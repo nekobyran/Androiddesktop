@@ -3,8 +3,9 @@ param(
     [string]$Phase = 'baseline',
     [int[]]$VmIndex = @(0, 1),
     [ValidateRange(3, 20)]
-    [int]$Runs = 7,
+        [int]$Runs = 7,
     [string]$ApkPath = 'D:\vibecoding\release\Androiddesktop\debug\Androiddesktop-debug.apk',
+    [string]$PackageName = 'io.github.androiddesktop.dev',
     [string]$OutputRoot = ''
 )
 
@@ -15,7 +16,8 @@ $loopbackPortByVmIndex = @{
     0 = 16384
     1 = 16416
 }
-$packageName = 'io.github.androiddesktop.dev'
+$packageName = $PackageName.Trim()
+if ([string]::IsNullOrWhiteSpace($packageName)) { throw 'PackageName must not be empty.' }
 $activity = "$packageName/io.github.androiddesktop.MainActivity"
 
 $benchmarkPackages = @(
@@ -77,29 +79,47 @@ function Get-PropValue {
     return ((Invoke-Adb -Serial $Serial -Arguments @('shell', 'getprop', $Name)) -join '').Trim()
 }
 
-function Get-UiXml {
+function Ensure-AppForeground {
+    param([string]$Serial)
+    for ($attempt = 1; $attempt -le 3; $attempt++) {
+        Invoke-Adb -Serial $Serial -Arguments @('shell', 'am', 'start', '-n', $activity) -AllowFailure | Out-Null
+        Start-Sleep -Milliseconds 350
+        $window = (Invoke-Adb -Serial $Serial -Arguments @('shell', 'dumpsys', 'window') -AllowFailure) -join "`n"
+        if ($window -match [regex]::Escape($packageName + '/')) { return $true }
+    }
+    return $false
+}
+
+
+function Get-UiDump {
     param([string]$Serial)
     $remote = '/sdcard/androiddesktop-perf-ui.xml'
     Invoke-Adb -Serial $Serial -Arguments @('shell', 'uiautomator', 'dump', $remote) -AllowFailure | Out-Null
     $raw = (Invoke-Adb -Serial $Serial -Arguments @('exec-out', 'cat', $remote) -AllowFailure) -join "`n"
-    if ([string]::IsNullOrWhiteSpace($raw) -or !$raw.TrimStart().StartsWith('<?xml')) { return $null }
-    try { return [xml]$raw } catch { return $null }
+    if ([string]::IsNullOrWhiteSpace($raw) -or !$raw.Contains('<hierarchy')) { return $null }
+    return $raw
 }
 
-function Tap-UiDescription {
+function Get-UiPoint {
     param([string]$Serial, [string]$Description)
-    $xml = Get-UiXml -Serial $Serial
-    if (!$xml) { return $false }
-    $escaped = $Description.Replace("'", "&apos;")
-    $node = @($xml.SelectNodes("//node[@content-desc='$escaped']")) | Where-Object { $_.bounds } | Select-Object -First 1
-    if (!$node) { return $false }
-    $match = [regex]::Match([string]$node.bounds, '^\[(\d+),(\d+)\]\[(\d+),(\d+)\]$')
-    if (!$match.Success) { return $false }
-    $x = [int]( ([int]$match.Groups[1].Value + [int]$match.Groups[3].Value) / 2 )
-    $y = [int]( ([int]$match.Groups[2].Value + [int]$match.Groups[4].Value) / 2 )
-    Invoke-Adb -Serial $Serial -Arguments @('shell', 'input', 'tap', [string]$x, [string]$y) | Out-Null
-    return $true
+    $raw = Get-UiDump -Serial $Serial
+    if (!$raw) { return $null }
+    $desc = [regex]::Escape($Description)
+    $pattern = '<node\b[^>]*content-desc="' + $desc + '"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"'
+    $match = [regex]::Match($raw, $pattern)
+    if (!$match.Success) { return $null }
+    return [pscustomobject]@{
+        X = [int]( ([int]$match.Groups[1].Value + [int]$match.Groups[3].Value) / 2 )
+        Y = [int]( ([int]$match.Groups[2].Value + [int]$match.Groups[4].Value) / 2 )
+    }
 }
+
+
+function Tap-UiPoint {
+    param([string]$Serial, [Parameter(Mandatory)]$Point)
+    Invoke-Adb -Serial $Serial -Arguments @('shell', 'input', 'tap', [string]$Point.X, [string]$Point.Y) | Out-Null
+}
+
 
 
 function Get-Percentile {
@@ -162,34 +182,64 @@ foreach ($index in $VmIndex) {
     }
     $startups | Export-Csv -NoTypeInformation -Encoding utf8 -Path (Join-Path $deviceDir 'startup.csv')
 
-    Invoke-Adb -Serial $serial -Arguments @('shell', 'dumpsys', 'gfxinfo', $packageName, 'reset') | Out-Null
-    Invoke-Adb -Serial $serial -Arguments @('shell', 'am', 'force-stop', $packageName) | Out-Null
+        # Discovery is intentionally separated from measurement. UIAutomator dumps can
+    # stall rendering and previously polluted gfxinfo percentiles with test-tool work.
+        Invoke-Adb -Serial $serial -Arguments @('shell', 'am', 'force-stop', $packageName) | Out-Null
     Invoke-Adb -Serial $serial -Arguments @('shell', 'am', 'start', '-W', '-n', $activity) | Out-Null
     Start-Sleep -Milliseconds 650
-
-            $interaction = [ordered]@{}
-    # Use ASCII accessibility ids so PowerShell/ADB console encoding cannot corrupt selectors.
-    $selectors = @(
-        @{ Key = 'launcher'; Desc = 'androiddesktop-dock-launcher' },
-        @{ Key = 'close-launcher'; Desc = 'androiddesktop-close' },
-        @{ Key = 'tools-1'; Desc = 'androiddesktop-dock-tools' },
-        @{ Key = 'wireless'; Desc = 'androiddesktop-tool-wireless' },
-        @{ Key = 'close-guide'; Desc = 'androiddesktop-guide-close' },
-        @{ Key = 'tools-2'; Desc = 'androiddesktop-dock-tools' },
-        @{ Key = 'performance'; Desc = 'androiddesktop-tool-performance' },
-        @{ Key = 'close-console'; Desc = 'androiddesktop-close' },
-        @{ Key = 'next'; Desc = 'androiddesktop-dock-next' },
-        @{ Key = 'previous'; Desc = 'androiddesktop-dock-prev' }
-    )
-    foreach ($selector in $selectors) {
-        $ok = Tap-UiDescription -Serial $serial -Description $selector.Desc
-        $interaction[$selector.Key] = $ok
-        Start-Sleep -Milliseconds 320
+    if (!(Ensure-AppForeground -Serial $serial)) {
+        throw "Unable to keep benchmark app foreground for discovery on vmindex=$index serial=$serial"
     }
 
+    # Use ASCII accessibility ids so PowerShell/ADB console encoding cannot corrupt selectors.
+            $selectors = @(
+        @{ Key = 'launcher'; Desc = 'androiddesktop-dock-launcher' },
+        @{ Key = 'close-launcher'; Desc = 'androiddesktop-close' },
+        @{ Key = 'tools-1'; Desc = 'androiddesktop-top-tools' },
+        @{ Key = 'wireless'; Desc = 'androiddesktop-tool-wireless' },
+        @{ Key = 'close-guide'; Desc = 'androiddesktop-guide-close' },
+        @{ Key = 'tools-2'; Desc = 'androiddesktop-top-tools' },
+        @{ Key = 'close-tools'; Desc = 'androiddesktop-close' }
+    )
+    $points = [ordered]@{}
+    $discovery = [ordered]@{}
+    foreach ($selector in $selectors) {
+        $point = Get-UiPoint -Serial $serial -Description $selector.Desc
+        $discovery[$selector.Key] = ($null -ne $point)
+        if ($null -ne $point) {
+            $points[$selector.Key] = $point
+            Tap-UiPoint -Serial $serial -Point $point
+        }
+        Start-Sleep -Milliseconds 320
+    }
+    $discovery.GetEnumerator() | ForEach-Object {
+        $point = $points[$_.Key]
+        if ($point) { "$($_.Key)=$($_.Value) x=$($point.X) y=$($point.Y)" } else { "$($_.Key)=False" }
+    } | Set-Content -Encoding utf8 -Path (Join-Path $deviceDir 'interaction-discovery.txt')
+
+    # Replay the same sequence in a fresh process using direct coordinates only.
+    # Reset gfxinfo after startup so frame statistics represent interactions, not launch.
+        Invoke-Adb -Serial $serial -Arguments @('shell', 'am', 'force-stop', $packageName) | Out-Null
+    Invoke-Adb -Serial $serial -Arguments @('shell', 'am', 'start', '-W', '-n', $activity) | Out-Null
+    Start-Sleep -Milliseconds 650
+    if (!(Ensure-AppForeground -Serial $serial)) {
+        throw "Unable to keep benchmark app foreground for replay on vmindex=$index serial=$serial"
+    }
+    Invoke-Adb -Serial $serial -Arguments @('shell', 'dumpsys', 'gfxinfo', $packageName, 'reset') | Out-Null
+
+
+    $interaction = [ordered]@{}
+    foreach ($selector in $selectors) {
+        $point = $points[$selector.Key]
+        $ok = $null -ne $point
+        $interaction[$selector.Key] = $ok
+        if ($ok) { Tap-UiPoint -Serial $serial -Point $point }
+        Start-Sleep -Milliseconds 260
+    }
 
     $interaction.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" } |
         Set-Content -Encoding utf8 -Path (Join-Path $deviceDir 'interaction.txt')
+
 
     $gfx = Invoke-Adb -Serial $serial -Arguments @('shell', 'dumpsys', 'gfxinfo', $packageName)
     $mem = Invoke-Adb -Serial $serial -Arguments @('shell', 'dumpsys', 'meminfo', $packageName)
@@ -203,9 +253,11 @@ foreach ($index in $VmIndex) {
     $frames = if ($gfxText -match 'Total frames rendered:\s*(\d+)') { [int]$Matches[1] } else { $null }
     $jankyFrames = if ($gfxText -match 'Janky frames:\s*(\d+)\s*\(([\d.]+)%\)') { [int]$Matches[1] } else { $null }
     $jankyPct = if ($gfxText -match 'Janky frames:\s*\d+\s*\(([\d.]+)%\)') { [double]$Matches[1] } else { $null }
-    $frameP50 = if ($gfxText -match '50th percentile:\s*(\d+)ms') { [int]$Matches[1] } else { $null }
-    $frameP95 = if ($gfxText -match '95th percentile:\s*(\d+)ms') { [int]$Matches[1] } else { $null }
-    $frameP99 = if ($gfxText -match '99th percentile:\s*(\d+)ms') { [int]$Matches[1] } else { $null }
+        $frameP50 = if ($frames -gt 0 -and $gfxText -match '50th percentile:\s*(\d+)ms') { [int]$Matches[1] } else { $null }
+    $frameP95 = if ($frames -gt 0 -and $gfxText -match '95th percentile:\s*(\d+)ms') { [int]$Matches[1] } else { $null }
+    $frameP99 = if ($frames -gt 0 -and $gfxText -match '99th percentile:\s*(\d+)ms') { [int]$Matches[1] } else { $null }
+    $interactionValid = @($interaction.Values | Where-Object { $_ -ne $true }).Count -eq 0
+
     $totalPssKb = if ($memText -match 'TOTAL PSS:\s*(\d+)') { [int]$Matches[1] } else { $null }
     $startupValues = @($startups | ForEach-Object { [double]$_.TotalTimeMs })
     $avg = [Math]::Round((($startupValues | Measure-Object -Average).Average), 1)
@@ -227,8 +279,9 @@ foreach ($index in $VmIndex) {
         JankyPct = $jankyPct
         FrameP50Ms = $frameP50
         FrameP95Ms = $frameP95
-        FrameP99Ms = $frameP99
+                FrameP99Ms = $frameP99
         TotalPssKb = $totalPssKb
+        InteractionValid = $interactionValid
         FanqieInstalled = [bool](($availability | Where-Object Package -eq 'com.dragon.read').Installed)
         CapturedAt = (Get-Date).ToString('o')
     }
@@ -245,9 +298,10 @@ $aggregate = [ordered]@{
     DeviceCount = $allSummaries.Count
     StartupAvgMs = if ($allSummaries.Count) { [Math]::Round((($allSummaries.StartupAvgMs | Measure-Object -Average).Average), 1) } else { $null }
     StartupP95WorstMs = if ($allSummaries.Count) { ($allSummaries.StartupP95Ms | Measure-Object -Maximum).Maximum } else { $null }
-    JankyPctWorst = if ($allSummaries.Count) { ($allSummaries.JankyPct | Measure-Object -Maximum).Maximum } else { $null }
-    FrameP95WorstMs = if ($allSummaries.Count) { ($allSummaries.FrameP95Ms | Measure-Object -Maximum).Maximum } else { $null }
+        JankyPctWorst = if ($allSummaries.Count) { ($allSummaries.JankyPct | Measure-Object -Maximum).Maximum } else { $null }
+    FrameP95WorstMs = @($allSummaries.FrameP95Ms | Where-Object { $null -ne $_ }).Count -gt 0 ? (($allSummaries.FrameP95Ms | Where-Object { $null -ne $_ } | Measure-Object -Maximum).Maximum) : $null
     TotalPssAvgKb = if ($allSummaries.Count) { [Math]::Round((($allSummaries.TotalPssKb | Measure-Object -Average).Average), 0) } else { $null }
+    InteractionValid = @($allSummaries.InteractionValid | Where-Object { $_ -ne $true }).Count -eq 0
     Devices = $allSummaries
     CapturedAt = (Get-Date).ToString('o')
 }

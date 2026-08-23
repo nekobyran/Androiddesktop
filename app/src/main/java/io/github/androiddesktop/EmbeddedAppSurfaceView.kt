@@ -81,11 +81,12 @@ class EmbeddedAppSurfaceView(
                 runCatching { holder.surface.setFrameRate(hostRefreshRate, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT) }
             }
         }
-        ensureDisplay(width.coerceAtLeast(320), height.coerceAtLeast(240))
-    }
+            }
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+        if (sessionStartNanos == 0L) sessionStartNanos = SystemClock.elapsedRealtimeNanos()
         ensureDisplay(width.coerceAtLeast(1), height.coerceAtLeast(1))
+
     }
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
@@ -102,13 +103,12 @@ class EmbeddedAppSurfaceView(
         if (released || !surfaceView.holder.surface.isValid) return
         val existing = virtualDisplay
         if (existing != null) {
-            if (width != lastWidth || height != lastHeight) {
-                                existing.resize(width, height, sessionDensityDpi)
-
-                existing.surface = surfaceView.holder.surface
+                        if (width != lastWidth || height != lastHeight) {
+                existing.resize(width, height, sessionDensityDpi)
                 lastWidth = width
                 lastHeight = height
             }
+
             return
         }
 

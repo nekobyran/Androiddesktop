@@ -51,8 +51,11 @@ class WirelessDebugGuidePanel(
 
     @Volatile
     private var discoveredEndpoint: AndroidAdbBridge.PairingEndpoint? = null
-    private var requiredSetup = false
+        private var requiredSetup = false
     private var setupComplete = false
+    private var statusRefreshInFlight = false
+    private var statusRefreshPending = false
+
 
     init {
         orientation = VERTICAL
@@ -239,15 +242,14 @@ class WirelessDebugGuidePanel(
             action = "复制诊断命令"
         ) { copyVerificationScript() })
 
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             pairingCodeInput.isEnabled = false
             pairingPortInput.isEnabled = false
             pairButton.isEnabled = false
             discoverButton.isEnabled = false
         }
-
-        refreshStatus()
     }
+
 
     fun setRequiredSetup(required: Boolean) {
         requiredSetup = required && !setupComplete
@@ -273,20 +275,34 @@ class WirelessDebugGuidePanel(
             "可在这里重新配对、恢复无线 ADB 连接或重启 shell core。"
         }
 
+                if (statusRefreshInFlight) {
+            statusRefreshPending = true
+            return
+        }
+        statusRefreshInFlight = true
         CoreIoDispatcher.execute {
-            val connected = bridge.connect(2_500L)
+            val connected = runCatching { bridge.connect(2_500L) }.getOrDefault(false)
             val ping = runCatching { PrivilegedCoreClient(host).ping() }.getOrNull()
             post {
-                if (ping?.success == true) {
-                    setStatus("pair", "已连接", true)
-                    setStatus("core", "CORE_READY · 已认证", true)
-                    completeSetupIfNeeded()
-                } else {
-                    setStatus("pair", if (connected) "ADB 已连接" else "等待配对", connected.takeIf { it })
-                    setStatus("core", if (connected) "ADB 已连接 · core 未运行" else "等待 ADB", false)
+                try {
+                    if (ping?.success == true) {
+                        setStatus("pair", "已连接", true)
+                        setStatus("core", "CORE_READY · 已认证", true)
+                        completeSetupIfNeeded()
+                    } else {
+                        setStatus("pair", if (connected) "ADB 已连接" else "等待配对", connected.takeIf { it })
+                        setStatus("core", if (connected) "ADB 已连接 · core 未运行" else "等待 ADB", false)
+                    }
+                } finally {
+                    statusRefreshInFlight = false
+                    if (statusRefreshPending) {
+                        statusRefreshPending = false
+                        post { refreshStatus() }
+                    }
                 }
             }
         }
+
     }
 
     private fun discoverPairingService() {

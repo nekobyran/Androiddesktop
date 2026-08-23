@@ -1,42 +1,17 @@
 package io.github.androiddesktop
 
-import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.view.View
-import android.view.animation.LinearInterpolator
-import kotlin.math.sin
+
 
 class VrSpatialPreviewView(context: Context) : View(context) {
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private var workspaceState = NiriWorkspaceState(emptyList(), -1, 0)
-    private var tick = 0f
-    private val animator = ValueAnimator.ofFloat(0f, 1f).apply {
-        duration = 2200L
-        repeatCount = ValueAnimator.INFINITE
-        interpolator = LinearInterpolator()
-        addUpdateListener {
-            tick = it.animatedFraction
-            invalidate()
-        }
-    }
 
-    init {
-        setLayerType(LAYER_TYPE_SOFTWARE, null)
-    }
-
-    override fun onAttachedToWindow() {
-        super.onAttachedToWindow()
-        if (!animator.isStarted) animator.start()
-    }
-
-    override fun onDetachedFromWindow() {
-        animator.cancel()
-        super.onDetachedFromWindow()
-    }
 
     fun setWorkspace(state: NiriWorkspaceState) {
         workspaceState = state
@@ -81,7 +56,8 @@ class VrSpatialPreviewView(context: Context) : View(context) {
             col++
         }
 
-        val floatY = sin(tick * Math.PI * 2.0).toFloat() * 10f
+                val floatY = 0f
+
         val visible = workspaceState.columns.takeLast(4)
         visible.forEachIndexed { index, column ->
             val depth = index.toFloat() / 4f

@@ -40,10 +40,11 @@ object PerformanceDiagnostics {
             @Suppress("DEPRECATION")
             wm.defaultDisplay.refreshRate
         }.getOrDefault(60f)
-                val pssLong: Long = runCatching {
+                        val pssLong: Long = runCatching {
             val activity = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
-            activity.getProcessMemoryInfo(intArrayOf(Process.myPid())).firstOrNull()?.totalPss?.toLong() ?: Debug.getPss()
-        }.getOrDefault(Debug.getPss())
+            activity.getProcessMemoryInfo(intArrayOf(Process.myPid())).firstOrNull()?.totalPss?.toLong()
+        }.getOrNull() ?: runCatching { Debug.getPss() }.getOrDefault(0L)
+
         val pss = pssLong.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
 
         val runtime = Runtime.getRuntime()

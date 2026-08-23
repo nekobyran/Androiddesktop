@@ -8,11 +8,12 @@ import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.graphics.Color
 import android.graphics.Rect
-import android.graphics.RenderEffect
-import android.graphics.Shader
+
 import android.graphics.drawable.Drawable
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
+
 import android.text.Editable
 import android.text.TextWatcher
 import android.util.Log
@@ -45,16 +46,29 @@ class MainActivity : Activity() {
     private lateinit var launcherGrid: GridLayout
     private lateinit var launcherSearchInput: EditText
     private lateinit var launcherCountView: TextView
+        private lateinit var pinnedDockAppsRow: LinearLayout
     private lateinit var dockAppsRow: LinearLayout
+    private var lastRunningDockPackages: List<String> = emptyList()
     private lateinit var toolsPanel: View
     private lateinit var scalePanel: View
     private lateinit var scaleValueView: TextView
-    private lateinit var wirelessGuidePanel: WirelessDebugGuidePanel
+        private var wirelessGuidePanel: WirelessDebugGuidePanel? = null
+
 
     private lateinit var homeStatusChip: TextView
     private val homeRoleRequestCode = 4102
-    private val layoutMetrics by lazy { AdaptiveDesktopMetrics.from(this) }
+        private val layoutMetrics by lazy { AdaptiveDesktopMetrics.from(this) }
     private val onboardingPrefs by lazy { getSharedPreferences("androiddesktop.onboarding", Context.MODE_PRIVATE) }
+    private val dockPrefs by lazy { getSharedPreferences("androiddesktop.dock", Context.MODE_PRIVATE) }
+    private val pinnedDockPackages: LinkedHashSet<String> by lazy {
+        LinkedHashSet<String>().apply {
+            dockPrefs.getString("pinned_packages_v1", "").orEmpty()
+                .lineSequence()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .forEach { add(it) }
+        }
+    }
     private var lastConsoleText = ""
     private var lastTargetPackage = "com.android.settings"
 
@@ -64,8 +78,12 @@ class MainActivity : Activity() {
     private var windowSeq = 1
     private val columnViews = linkedMapOf<Int, View>()
     private val windowApps = linkedMapOf<Int, DesktopApp>()
-    private val embeddedSessions = linkedMapOf<Int, EmbeddedAppSurfaceView>()
+        private val embeddedSessions = linkedMapOf<Int, EmbeddedAppSurfaceView>()
     private val iconCache = linkedMapOf<String, Drawable>()
+    private var launchableAppsCache: List<DesktopApp>? = null
+    private var launcherAppsLoading = false
+    private var launcherQuery = ""
+
 
             override fun attachBaseContext(newBase: Context) {
         val wrapped = GlobalUiScale.wrap(newBase)
@@ -216,7 +234,7 @@ class MainActivity : Activity() {
         return workspaceScroll
     }
 
-    private fun buildDock(): View {
+        private fun buildDock(): View {
         val holder = FrameLayout(this).apply {
             clipChildren = false
             clipToPadding = false
@@ -226,9 +244,9 @@ class MainActivity : Activity() {
             dp(layoutMetrics.dockHeightDp + 16)
         )
 
-        val scroll = HorizontalScrollView(this).apply {
-            isHorizontalScrollBarEnabled = false
-            overScrollMode = View.OVER_SCROLL_NEVER
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
             background = Material3Tokens.surface(
                 Color.argb(224, 31, 35, 41),
                 dp(24),
@@ -237,38 +255,179 @@ class MainActivity : Activity() {
             )
             setPadding(dp(4), dp(3), dp(4), dp(3))
         }
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+
+        fun divider(): View = View(this).apply {
+            setBackgroundColor(Color.argb(38, 255, 255, 255))
         }
-        row.addView(dockButton("启动台", "◉") { toggleLauncher() })
+
+        val launcherSection = FrameLayout(this).apply {
+            contentDescription = "androiddesktop-dock-section-launcher"
+            addView(
+                dockButton("启动台", "◉") { toggleLauncher() },
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    Gravity.START or Gravity.CENTER_VERTICAL
+                ).apply { leftMargin = dp(4) }
+            )
+        }
+
+        val pinnedScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            isFillViewport = true
+            overScrollMode = View.OVER_SCROLL_NEVER
+            contentDescription = "androiddesktop-dock-section-pinned"
+        }
+        pinnedDockAppsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            contentDescription = "androiddesktop-dock-pinned-apps"
+        }
+        pinnedScroll.addView(
+            pinnedDockAppsRow,
+            ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        )
+
+        val runningScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            isFillViewport = true
+            overScrollMode = View.OVER_SCROLL_NEVER
+            contentDescription = "androiddesktop-dock-section-running"
+        }
         dockAppsRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            contentDescription = "androiddesktop-dock-running-apps"
         }
-        row.addView(dockAppsRow)
-        scroll.addView(row)
-        holder.addView(
-            scroll,
-            FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(layoutMetrics.dockHeightDp + 6), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
+        runningScroll.addView(
+            dockAppsRow,
+            ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        )
+
+        bar.addView(
+            launcherSection,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+        )
+        bar.addView(
+            divider(),
+            LinearLayout.LayoutParams(dp(1), ViewGroup.LayoutParams.MATCH_PARENT).apply {
+                topMargin = dp(8)
+                bottomMargin = dp(8)
+            }
+        )
+        bar.addView(
+            pinnedScroll,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+        )
+        bar.addView(
+            divider(),
+            LinearLayout.LayoutParams(dp(1), ViewGroup.LayoutParams.MATCH_PARENT).apply {
+                topMargin = dp(8)
+                bottomMargin = dp(8)
+            }
+        )
+        bar.addView(
+            runningScroll,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+        )
+
+                holder.addView(
+            bar,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(layoutMetrics.dockHeightDp + 6),
+                Gravity.BOTTOM
+            ).apply {
+                leftMargin = dp(if (layoutMetrics.compactPhone) 8 else 18)
+                rightMargin = dp(if (layoutMetrics.compactPhone) 8 else 18)
                 bottomMargin = dp(10)
             }
         )
+        refreshPinnedDockApps()
         return holder
     }
 
-    private fun refreshDockApps() {
+        private fun refreshDockApps() {
         if (!::dockAppsRow.isInitialized) return
-        dockAppsRow.removeAllViews()
         val running = windowApps.values
             .filter { it.packageName.isNotBlank() }
             .distinctBy { it.packageName }
+        val packages = running.map { it.packageName }
+        if (packages == lastRunningDockPackages) return
+        lastRunningDockPackages = packages
+
+        dockAppsRow.removeAllViews()
         running.forEach { app ->
-            dockAppsRow.addView(appDockButton(app) {
-                val id = windowApps.entries.lastOrNull { it.value.packageName == app.packageName }?.key
-                if (id != null && columnViews.containsKey(id)) focusColumn(id)
-            })
+                        dockAppsRow.addView(
+                appDockButton(
+                    app = app,
+                    automationGroup = "running",
+                    onClick = {
+                        val id = windowApps.entries.lastOrNull { it.value.packageName == app.packageName }?.key
+                        if (id != null && columnViews.containsKey(id)) focusColumn(id)
+                    }
+                )
+            )
         }
+    }
+
+    private fun refreshPinnedDockApps() {
+        if (!::pinnedDockAppsRow.isInitialized) return
+        pinnedDockAppsRow.removeAllViews()
+        val stalePackages = mutableListOf<String>()
+        pinnedDockPackages.forEach { packageName ->
+            val app = resolveDockApp(packageName)
+            if (app == null) {
+                stalePackages += packageName
+            } else {
+                pinnedDockAppsRow.addView(
+                    appDockButton(
+                        app = app,
+                        automationGroup = "pinned",
+                        onClick = {
+                            val id = windowApps.entries.lastOrNull { it.value.packageName == app.packageName }?.key
+                            if (id != null && columnViews.containsKey(id)) {
+                                focusColumn(id)
+                            } else {
+                                addWindow(app, DisplayMode.PrivilegedVirtualDisplay, "从常驻 Dock 创建 VirtualDisplay 会话。")
+                            }
+                        },
+                        onLongClick = { togglePinnedDockApp(app) }
+                    )
+                )
+            }
+        }
+        if (stalePackages.isNotEmpty()) {
+            pinnedDockPackages.removeAll(stalePackages.toSet())
+            persistPinnedDockPackages()
+        }
+    }
+
+    private fun resolveDockApp(packageName: String): DesktopApp? {
+        launchableAppsCache?.firstOrNull { it.packageName == packageName }?.let { return it }
+        if (runCatching { packageManager.getLaunchIntentForPackage(packageName) }.getOrNull() == null) return null
+        return runCatching {
+            @Suppress("DEPRECATION")
+            val info = packageManager.getApplicationInfo(packageName, 0)
+            val label = info.loadLabel(packageManager).toString().trim().ifBlank { packageName.substringAfterLast('.') }
+            DesktopApp(label, packageName, label.firstOrNull()?.toString() ?: "●", packageName)
+        }.getOrNull()
+    }
+
+    private fun togglePinnedDockApp(app: DesktopApp) {
+        val pinned = if (pinnedDockPackages.remove(app.packageName)) {
+            false
+        } else {
+            pinnedDockPackages.add(app.packageName)
+            true
+        }
+        persistPinnedDockPackages()
+        refreshPinnedDockApps()
+        Toast.makeText(this, if (pinned) "已固定到 Dock" else "已从 Dock 取消固定", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun persistPinnedDockPackages() {
+        dockPrefs.edit().putString("pinned_packages_v1", pinnedDockPackages.joinToString("\n")).apply()
     }
 
     private fun buildLauncherPanel(): View {
@@ -341,7 +500,7 @@ class MainActivity : Activity() {
         }
         panel.addView(gridScroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
         panel.addView(
-            text("来自 Android PackageManager 的真实可启动 Activity · 点击后创建真实 VirtualDisplay 会话", if (layoutMetrics.compactPhone) 9f else 10.5f, color = Color.argb(176, 255, 255, 255)).apply {
+                        text("点击打开 · 长按固定到 Dock 中间常驻区 · 来自 Android PackageManager 的真实可启动 Activity", if (layoutMetrics.compactPhone) 9f else 10.5f, color = Color.argb(176, 255, 255, 255)).apply {
                 gravity = Gravity.CENTER
             },
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) }
@@ -384,9 +543,36 @@ class MainActivity : Activity() {
             .toList()
     }
 
-    private fun refreshLauncherApps(query: String = "") {
+        private fun refreshLauncherApps(query: String = "") {
         if (!::launcherGrid.isInitialized) return
-        val allApps = queryLaunchableApps()
+        launcherQuery = query
+        val cached = launchableAppsCache
+        if (cached == null) {
+            if (::launcherCountView.isInitialized) launcherCountView.text = "正在读取系统应用…"
+            loadLauncherAppsAsync()
+            return
+        }
+        renderLauncherApps(cached, query)
+    }
+
+    private fun loadLauncherAppsAsync() {
+        if (launcherAppsLoading) return
+        launcherAppsLoading = true
+        CoreIoDispatcher.execute {
+            val started = SystemClock.elapsedRealtimeNanos()
+            val apps = runCatching { queryLaunchableApps() }.getOrDefault(emptyList())
+            val elapsedMs = (SystemClock.elapsedRealtimeNanos() - started) / 1_000_000.0
+            Log.i("AndroiddesktopPerf", "launcherQueryMs=${"%.2f".format(elapsedMs)} apps=${apps.size}")
+            runOnUiThread {
+                launcherAppsLoading = false
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                launchableAppsCache = apps
+                if (::launcherGrid.isInitialized) renderLauncherApps(apps, launcherQuery)
+            }
+        }
+    }
+
+    private fun renderLauncherApps(allApps: List<DesktopApp>, query: String) {
         val normalized = query.trim().lowercase()
         val apps = if (normalized.isEmpty()) allApps else allApps.filter {
             it.label.lowercase().contains(normalized) || it.packageName.lowercase().contains(normalized)
@@ -402,6 +588,7 @@ class MainActivity : Activity() {
             launcherCountView.text = if (normalized.isEmpty()) "${allApps.size} 个可启动应用" else "${apps.size} / ${allApps.size} 个应用"
         }
     }
+
 
     private fun ensureLauncherPanel() {
         if (::launcherPanel.isInitialized) return
@@ -461,10 +648,9 @@ class MainActivity : Activity() {
             showCoreSessionContract()
             showDiagnosticConsole()
         }
-        addTool("性能", "⌁") {
+                addTool("性能", "⌁") {
             toggleToolsPanel(false)
             showPerformanceSnapshot()
-            showDiagnosticConsole()
         }
         addTool("无线调试", "⇄") {
             toggleToolsPanel(false)
@@ -646,11 +832,13 @@ class MainActivity : Activity() {
         onMessage = { updateConsole(it) }
     )
 
-    private fun ensureWirelessGuidePanel() {
-        if (::wirelessGuidePanel.isInitialized) return
-        wirelessGuidePanel = buildWirelessGuidePanel()
-        rootLayer.addView(wirelessGuidePanel)
+        private fun ensureWirelessGuidePanel() {
+        if (wirelessGuidePanel != null) return
+        val panel = buildWirelessGuidePanel()
+        wirelessGuidePanel = panel
+        rootLayer.addView(panel)
     }
+
 
     private fun addWindow(app: DesktopApp, mode: DisplayMode, note: String) {
         if (app.packageName.isBlank()) return
@@ -717,9 +905,8 @@ class MainActivity : Activity() {
                 if (state.launched && ::launcherPanel.isInitialized && launcherPanel.visibility == View.VISIBLE) {
                     toggleLauncher(false)
                 }
-                                if (::wirelessGuidePanel.isInitialized && wirelessGuidePanel.visibility == View.VISIBLE) {
-                    wirelessGuidePanel.refreshStatus()
-                }
+                                                wirelessGuidePanel?.takeIf { it.visibility == View.VISIBLE }?.refreshStatus()
+
                 updateConsole(buildString {
                     appendLine("== Embedded display session ==")
                     appendLine("windowId=${window.id}")
@@ -808,15 +995,13 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun applyLauncherBlur(enabled: Boolean) {
+        private fun applyLauncherBlur(enabled: Boolean) {
         if (!::shellContent.isInitialized) return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            shellContent.setRenderEffect(
-                if (enabled) RenderEffect.createBlurEffect(dp(18).toFloat(), dp(18).toFloat(), Shader.TileMode.CLAMP) else null
-            )
-        }
-        shellContent.alpha = if (enabled) 0.84f else 1f
+        // Full-screen RenderEffect blur is a costly offscreen pass on every launchpad transition.
+        // A compositor alpha dim keeps separation while avoiding the extra blur surface/bandwidth.
+        shellContent.alpha = if (enabled) 0.90f else 1f
     }
+
 
 
 
@@ -825,13 +1010,24 @@ class MainActivity : Activity() {
         updateConsole(corePlanner.sessionBlueprint(targetPackage, Rect(dp(80), dp(80), dp(920), dp(720))) + "\n" + niriManager.describe())
     }
 
-            private fun showPerformanceSnapshot() {
-        val snapshot = PerformanceDiagnostics.snapshot(this, embeddedSessions.size)
+                private fun showPerformanceSnapshot() {
+        val sessionCount = embeddedSessions.size
         val sessions = embeddedSessions.entries.joinToString("\n") { (id, session) ->
             val state = session.currentState
             "window=$id display=${state.displayId ?: "-"} launched=${state.launched} createMs=${state.displayCreateMs?.let { "%.2f".format(it) } ?: "-"} readyMs=${state.sessionReadyMs?.let { "%.2f".format(it) } ?: "-"}"
         }
-        updateConsole(snapshot.toHumanReport() + if (sessions.isNotEmpty()) "\n$sessions" else "")
+        showDiagnosticConsole("正在后台采样 PSS / heap / refresh rate…")
+        CoreIoDispatcher.execute {
+            val started = SystemClock.elapsedRealtimeNanos()
+            val snapshot = PerformanceDiagnostics.snapshot(this@MainActivity, sessionCount)
+            val elapsedMs = (SystemClock.elapsedRealtimeNanos() - started) / 1_000_000.0
+            val report = snapshot.toHumanReport() +
+                if (sessions.isNotEmpty()) "\n$sessions" else ""
+            Log.i("AndroiddesktopPerf", "diagnosticsSnapshotMs=${"%.2f".format(elapsedMs)}")
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) updateConsole(report)
+            }
+        }
     }
 
         private fun requestHomeRole() {
@@ -890,10 +1086,9 @@ class MainActivity : Activity() {
         Toast.makeText(this, "无线调试/核心脚本已复制", Toast.LENGTH_SHORT).show()
     }
 
-    private fun showWirelessDebugGuide(required: Boolean = false) {
+            private fun showWirelessDebugGuide(required: Boolean = false) {
         ensureWirelessGuidePanel()
-        wirelessGuidePanel.setRequiredSetup(required)
-        wirelessGuidePanel.refreshStatus()
+        wirelessGuidePanel?.setRequiredSetup(required)
         updateConsole(
             if (required) {
                 "首次启动：请完成无线调试系统开关、六位码本机配对与 shell core 启动。系统无线调试开关必须由用户亲自确认。"
@@ -907,13 +1102,20 @@ class MainActivity : Activity() {
     private fun toggleWirelessGuide(show: Boolean) {
         if (show) {
             ensureWirelessGuidePanel()
+            val panel = wirelessGuidePanel ?: return
             toggleLauncher(false)
             toggleToolsPanel(false)
             toggleConsolePanel(false)
-            wirelessGuidePanel.refreshStatus()
-            wirelessGuidePanel.post { AppMotion.showModal(wirelessGuidePanel) }
-        } else if (::wirelessGuidePanel.isInitialized && wirelessGuidePanel.visibility == View.VISIBLE) {
-            AppMotion.hideModal(wirelessGuidePanel) { }
+            panel.refreshStatus()
+            panel.post { AppMotion.showModal(panel) }
+        } else {
+            val panel = wirelessGuidePanel ?: return
+            if (panel.visibility == View.VISIBLE) {
+                AppMotion.hideModal(panel) {
+                    rootLayer.removeView(panel)
+                    if (wirelessGuidePanel === panel) wirelessGuidePanel = null
+                }
+            }
         }
     }
 
@@ -1027,10 +1229,14 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER
             setPadding(dp(6), dp(5), dp(6), dp(5))
             background = Material3Tokens.ripple(Color.argb(46, 255, 255, 255), dp(24))
-            contentDescription = "启动 ${app.label}"
-            AppMotion.installPressFeedback(this)
+                        contentDescription = "启动 ${app.label} · androiddesktop-launch-app-${app.packageName}"
+                        AppMotion.installPressFeedback(this)
             setOnClickListener {
                 addWindow(app, DisplayMode.PrivilegedVirtualDisplay, "从真实启动台创建 VirtualDisplay 会话。")
+            }
+            setOnLongClickListener {
+                togglePinnedDockApp(app)
+                true
             }
         }
         tile.addView(iconView(app, if (layoutMetrics.compactPhone) 44 else 58))
@@ -1042,14 +1248,26 @@ class MainActivity : Activity() {
     }
 
 
-        private fun appDockButton(app: DesktopApp, onClick: () -> Unit): View {
+                private fun appDockButton(
+        app: DesktopApp,
+        automationGroup: String = "running",
+        onClick: () -> Unit,
+        onLongClick: (() -> Unit)? = null
+    ): View {
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             background = Material3Tokens.ripple(Material3Tokens.SecondaryContainer, dp(18))
             setPadding(dp(if (layoutMetrics.compactPhone) 3 else 5), dp(2), dp(if (layoutMetrics.compactPhone) 3 else 5), dp(2))
+            contentDescription = "androiddesktop-dock-$automationGroup-${app.packageName}"
             AppMotion.installPressFeedback(this)
             setOnClickListener { onClick() }
+            if (onLongClick != null) {
+                setOnLongClickListener {
+                    onLongClick()
+                    true
+                }
+            }
         }
         box.addView(iconView(app, layoutMetrics.dockIconDp))
         box.addView(text(app.label, layoutMetrics.dockLabelSp, color = Material3Tokens.OnSurfaceVariant))
@@ -1195,9 +1413,8 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         refreshHomeRoleStatus()
-        if (::wirelessGuidePanel.isInitialized && wirelessGuidePanel.visibility == View.VISIBLE) {
-            wirelessGuidePanel.refreshStatus()
-        }
+                wirelessGuidePanel?.takeIf { it.visibility == View.VISIBLE }?.refreshStatus()
+
     }
 
     @Deprecated("Legacy Activity result callback is required for the platform RoleManager consent intent.")
