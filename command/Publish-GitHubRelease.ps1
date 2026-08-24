@@ -4,24 +4,25 @@ if (!(Test-Path -Path $apk)) { throw "APK missing: $apk" }
 
 $hash = (Get-FileHash -Algorithm SHA256 -Path $apk).Hash
 $bytes = (Get-Item -Path $apk).Length
-$tag = 'v0.3.0'
+$tag = 'v0.3.1'
 $repo = 'nekobyran/Androiddesktop'
 $notes = @"
-Androiddesktop 0.3.0 signed release APK.
+Androiddesktop 0.3.1 core-fix signed release APK.
 
 SHA-256: $hash
 Size: $bytes bytes
 
 Highlights:
-- Dock is now a strict three-way desktop taskbar: launcher on the left, pinned apps in the center, and running apps on the right.
-- Pinned apps default to empty; long-press a launchpad app to pin/unpin it, then click the pinned entry to focus or launch it.
-- Built-in wireless ADB pairing and the real PackageManager launchpad are included from the current main branch.
-- Performance work moves diagnostics and launchpad enumeration off the UI thread, coalesces wireless refreshes, removes redundant VirtualDisplay work, and cuts VR idle redraw cost.
-- App-local global UI scaling remains 50%-125% with shell / VirtualDisplay DPI alignment and HOME-role support.
+- Fixes privileged shell core startup by replacing broad pkill matching with precise app_process core PID cleanup.
+- Detects an already-running authenticated core before attempting a restart, then uses bounded readiness polling instead of a fixed startup sleep.
+- Core bootstrap failures now surface the tail of the shell-core log to make phone-side startup failures diagnosable.
+- Wireless debugging is now a normal desktop workspace window that can be closed manually and auto-closes after setup completes.
+- When Android's TLS pairing mDNS service is discovered, Androiddesktop can post a notification with RemoteInput for the six-digit pairing code and bootstrap the core after pairing.
+- Dock semantics remain launcher-only by default, with empty pinned/running app regions until apps are pinned or launched.
 
-Verification: MuMu loopback runtime validated the 1:1:1 Dock geometry, empty default pinned/running state, pin -> launch -> running separation, and 0% jank in the latest performance regression. A second MuMu instance was offline during this release cycle.
+Verification: source diff checks, Android lint/debug compilation, stable signed Release build, package badging, APK signature verification and SHA-256 verification. Emulator runtime verification was intentionally skipped for this patch release at the user's request.
 
-Boundary: real third-party app embedding still depends on the privileged shell/core path and Android platform permissions. The release does not bypass Android security prompts.
+Boundary: this release uses Android's Wireless debugging/ADB security model; it does not bypass system confirmation or signature/root restrictions.
 "@
 
 & gh release view $tag --repo $repo --json url,tagName,assets | Out-Host
@@ -30,7 +31,7 @@ $viewExit = $LASTEXITCODE
 if ($viewExit -eq 0) {
     & gh release upload $tag $apk --repo $repo --clobber
 } else {
-                    & gh release create $tag $apk --repo $repo --target main --title 'Androiddesktop 0.3.0 dock-performance release' --notes $notes
+                        & gh release create $tag $apk --repo $repo --target main --title 'Androiddesktop 0.3.1 core-fix release' --notes $notes
 }
 if ($LASTEXITCODE -ne 0) { throw "GitHub release publish failed with exit code $LASTEXITCODE" }
 

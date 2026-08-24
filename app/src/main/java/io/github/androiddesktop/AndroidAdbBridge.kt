@@ -85,13 +85,9 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
         }
     }
 
-    fun pair(pairingCode: String, explicitPort: Int? = null): PairingResult {
+        fun pair(pairingCode: String, explicitPort: Int? = null): PairingResult {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             return PairingResult(false, false, null, "无线调试内置配对需要 Android 11 或更高版本")
-        }
-        val code = pairingCode.trim()
-        if (!PAIRING_CODE.matches(code)) {
-            return PairingResult(false, false, null, "请输入系统无线调试页面显示的 6 位配对码")
         }
         val endpoint = when {
             explicitPort != null && explicitPort in 1..65535 -> {
@@ -102,7 +98,21 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
             }
             else -> cachedPairingEndpoint ?: discoverPairingEndpoint()
         } ?: return PairingResult(false, false, null, "没有发现 _adb-tls-pairing._tcp 服务；请保持“使用配对码配对设备”弹窗打开")
+        return pair(pairingCode, endpoint)
+    }
 
+    fun pair(pairingCode: String, endpoint: PairingEndpoint): PairingResult {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            return PairingResult(false, false, endpoint, "无线调试内置配对需要 Android 11 或更高版本")
+        }
+        val code = pairingCode.trim()
+        if (!PAIRING_CODE.matches(code)) {
+            return PairingResult(false, false, endpoint, "请输入系统无线调试页面显示的 6 位配对码")
+        }
+        if (endpoint.host.isBlank() || endpoint.port !in 1..65535) {
+            return PairingResult(false, false, endpoint, "配对服务地址无效，请重新检测")
+        }
+        cachedPairingEndpoint = endpoint
         return runCatching {
             val manager = AndroidAdbConnectionManager.getInstance(appContext)
             val paired = manager.pair(endpoint.host, endpoint.port, code)
@@ -119,6 +129,7 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
         }
     }
 
+
     fun connect(timeoutMs: Long = 8_000L): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return false
         return runCatching {
@@ -127,38 +138,78 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
         }.getOrDefault(false)
     }
 
-    fun bootstrapCore(hostPackage: String, token: String): BootstrapResult {
+        fun bootstrapCore(hostPackage: String, token: String): BootstrapResult {
         val safePackage = hostPackage.takeIf { PACKAGE_PATTERN.matches(it) }
             ?: return BootstrapResult(false, false, "宿主包名无效")
         if (!TOKEN_PATTERN.matches(token)) {
             return BootstrapResult(false, false, "core token 无效")
         }
-        if (!connect()) return BootstrapResult(false, false, "未连接本机 adbd，无法启动 shell core")
+
+        val coreClient = PrivilegedCoreClient(appContext)
+        val alreadyRunning = coreClient.ping(350)
+        if (alreadyRunning.success) {
+            return BootstrapResult(true, true, "检测到已运行的 shell core，认证状态正常")
+        }
+        if (!connect(4_000L)) return BootstrapResult(false, false, "未连接本机 adbd，无法启动 shell core")
 
         return runCatching {
             // Grants are best-effort because OEM builds may reject individual appops/settings.
-            runShell("appops set $safePackage SYSTEM_ALERT_WINDOW allow")
-            runShell("appops set $safePackage GET_USAGE_STATS allow")
-            runShell("pm grant $safePackage android.permission.WRITE_SECURE_SETTINGS")
-            runShell("settings put global enable_freeform_support 1")
-            runShell("settings put global force_resizable_activities 1")
+            runCatching { runShell("appops set $safePackage SYSTEM_ALERT_WINDOW allow") }
+            runCatching { runShell("appops set $safePackage GET_USAGE_STATS allow") }
+            runCatching { runShell("pm grant $safePackage android.permission.WRITE_SECURE_SETTINGS") }
+            runCatching { runShell("settings put global enable_freeform_support 1") }
+            runCatching { runShell("settings put global force_resizable_activities 1") }
 
             val apkPath = runShell("pm path $safePackage | head -n 1 | cut -d: -f2")
                 .lineSequence().map { it.trim() }.firstOrNull { it.startsWith("/") }
                 ?: return@runCatching BootstrapResult(true, false, "已连接 adbd，但未找到宿主 APK 路径")
 
-            runShell("pkill -f io.github.androiddesktop.PrivilegedShellCore || true")
+            // Do not use `pkill -f`: on Android it can match the shell that is executing this command.
+            // Match only the app_process whose argv actually names PrivilegedShellCore.
             runShell(
-                "CLASSPATH=$apkPath nohup app_process /system/bin io.github.androiddesktop.PrivilegedShellCore $token " +
+                "for pid in \$(ps -A -o PID,ARGS 2>/dev/null | " +
+                    "awk '\$2==\"app_process\" && /io\\.github\\.androiddesktop\\.PrivilegedShellCore/ {print \$1}'); " +
+                    "do kill \"\$pid\" 2>/dev/null || true; done; true"
+            )
+            runShell("rm -f /data/local/tmp/androiddesktop-core.log")
+            runShell(
+                "CLASSPATH=$apkPath app_process /system/bin io.github.androiddesktop.PrivilegedShellCore $token " +
                     ">/data/local/tmp/androiddesktop-core.log 2>&1 </dev/null &"
             )
-            Thread.sleep(350L)
-            val ping = PrivilegedCoreClient(appContext).ping()
-            BootstrapResult(true, ping.success, if (ping.success) "本机无线 ADB 已连接，shell core 已认证并运行" else "ADB 已连接，但 shell core 尚未就绪：${ping.response}")
+
+                        var lastPing = coreClient.ping(250)
+            for (attempt in 0 until 12) {
+                if (lastPing.success) break
+                if (attempt < 11) Thread.sleep(200L)
+                lastPing = coreClient.ping(250)
+            }
+
+            if (lastPing.success) {
+                BootstrapResult(true, true, "本机无线 ADB 已连接，shell core 已认证并运行")
+            } else {
+                val logTail = runCatching {
+                    runShell("tail -n 8 /data/local/tmp/androiddesktop-core.log 2>/dev/null")
+                        .lineSequence()
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() }
+                        .joinToString(" | ")
+                        .take(480)
+                }.getOrDefault("")
+                BootstrapResult(
+                    true,
+                    false,
+                    buildString {
+                        append("ADB 已连接，但 shell core 未就绪：")
+                        append(lastPing.response)
+                        if (logTail.isNotBlank()) append(" · core log: ").append(logTail)
+                    }
+                )
+            }
         }.getOrElse { error ->
             BootstrapResult(true, false, "启动 shell core 失败：${error.javaClass.simpleName}${error.message?.let { ": $it" }.orEmpty()}")
         }
     }
+
 
     fun runShell(command: String): String {
         require(command.isNotBlank())

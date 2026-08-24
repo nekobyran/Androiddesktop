@@ -12,10 +12,12 @@ class PrivilegedCoreClient(context: Context) {
 
     private val authToken = CoreAuthTokenStore(context.applicationContext).ensureToken()
 
-    fun ping(): Result = request("ping")
+        fun ping(timeoutMs: Int = 1_500): Result =
+        request("ping", connectTimeoutMs = timeoutMs.coerceIn(100, 3_500), readTimeoutMs = timeoutMs.coerceIn(250, 3_500))
 
     fun launch(displayId: Int, packageName: String): Result =
         request("launch|$displayId|${sanitizePackage(packageName)}")
+
 
     fun tap(displayId: Int, x: Int, y: Int): Result =
         request("tap|$displayId|${x.coerceAtLeast(0)}|${y.coerceAtLeast(0)}")
@@ -23,10 +25,15 @@ class PrivilegedCoreClient(context: Context) {
     fun key(displayId: Int, keyCode: Int): Result =
         request("key|$displayId|${keyCode.coerceAtLeast(0)}")
 
-    private fun request(command: String): Result = runCatching {
+        private fun request(
+        command: String,
+        connectTimeoutMs: Int = 1_500,
+        readTimeoutMs: Int = 3_500
+    ): Result = runCatching {
         Socket().use { socket ->
-            socket.connect(InetSocketAddress(LOOPBACK_HOST, PORT), 1500)
-            socket.soTimeout = 3500
+            socket.connect(InetSocketAddress(LOOPBACK_HOST, PORT), connectTimeoutMs)
+            socket.soTimeout = readTimeoutMs
+
             val writer = OutputStreamWriter(socket.outputStream, Charsets.UTF_8)
             writer.write(authToken)
             writer.write('|'.code)

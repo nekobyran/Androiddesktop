@@ -31,11 +31,13 @@ class WirelessDebugGuidePanel(
     private val host: Context,
     private val hostPackage: String,
     private val targetPackageProvider: () -> String,
-    private val sessionSummaryProvider: () -> String,
+        private val sessionSummaryProvider: () -> String,
     private val onClose: () -> Unit,
     private val onSetupComplete: () -> Unit,
+    private val onPairingServiceDiscovered: (AndroidAdbBridge.PairingEndpoint) -> Unit,
     private val onMessage: (String) -> Unit
 ) : LinearLayout(host) {
+
 
     private val bridge = AndroidAdbBridge.get(host)
     private val statusViews = linkedMapOf<String, TextView>()
@@ -53,14 +55,17 @@ class WirelessDebugGuidePanel(
     private var discoveredEndpoint: AndroidAdbBridge.PairingEndpoint? = null
         private var requiredSetup = false
     private var setupComplete = false
-    private var statusRefreshInFlight = false
+        private var statusRefreshInFlight = false
     private var statusRefreshPending = false
+    @Volatile private var pairingDiscoveryInFlight = false
+    @Volatile private var disposed = false
 
 
     init {
         orientation = VERTICAL
-        visibility = View.GONE
-        alpha = 0f
+        visibility = View.VISIBLE
+        alpha = 1f
+
         background = Material3Tokens.surface(
             Color.argb(250, 16, 20, 28),
             dp(28),
@@ -73,28 +78,22 @@ class WirelessDebugGuidePanel(
             dp(if (compactPhone) 18 else 30),
             dp(if (compactPhone) 14 else 24)
         )
-        elevation = dp(24).toFloat()
-        layoutParams = FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT,
-            FrameLayout.LayoutParams.MATCH_PARENT,
-            Gravity.CENTER
-        ).apply {
-            leftMargin = dp(if (compactPhone) 18 else 54)
-            rightMargin = dp(if (compactPhone) 18 else 54)
-            topMargin = dp(if (compactPhone) 10 else 30)
-            bottomMargin = dp(if (compactPhone) 10 else 30)
-        }
+                elevation = dp(12).toFloat()
+
+
 
         val header = LinearLayout(host).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
         header.addView(
-            label("无线调试配对", if (compactPhone) 19f else 24f, bold = true),
+                        label("无线调试", if (compactPhone) 18f else 22f, bold = true),
+
             LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
         )
         header.addView(actionButton("重新检测") { refreshStatus() })
-        closeButton = actionButton("关闭") { if (!requiredSetup || setupComplete) onClose() }
+                closeButton = actionButton("关闭") { onClose() }
+
         header.addView(closeButton, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
             leftMargin = dp(8)
         })
@@ -251,18 +250,29 @@ class WirelessDebugGuidePanel(
     }
 
 
-    fun setRequiredSetup(required: Boolean) {
+        fun setRequiredSetup(required: Boolean) {
         requiredSetup = required && !setupComplete
         updateCloseState()
     }
 
+    fun dispose() {
+        disposed = true
+        statusRefreshPending = false
+    }
+
     fun refreshStatus() {
+        if (disposed) return
+
         val development = readGlobalInt(Settings.Global.DEVELOPMENT_SETTINGS_ENABLED) == 1
         val wireless = readGlobalInt("adb_wifi_enabled") == 1
-        setStatus("developer", if (development) "已开启" else "待开启", development)
+                setStatus("developer", if (development) "已开启" else "待开启", development)
         setStatus("wireless", if (wireless) "已开启" else "未检测到", wireless)
         setStatus("session", sessionSummaryProvider(), null)
+        if (wireless && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && discoveredEndpoint == null) {
+            discoverPairingService()
+        }
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+
             setStatus("pair", "需要 Android 11+", false)
             setStatus("core", "当前系统不支持内置 TLS 配对", false)
             summaryView.text = "当前 Android ${Build.VERSION.RELEASE}。内置无线 ADB 配对要求 Android 11 或更高版本。"
@@ -305,20 +315,24 @@ class WirelessDebugGuidePanel(
 
     }
 
-    private fun discoverPairingService() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        fun discoverPairingService(timeoutMs: Long = 15_000L) {
+        if (disposed || Build.VERSION.SDK_INT < Build.VERSION_CODES.R || pairingDiscoveryInFlight) return
+        pairingDiscoveryInFlight = true
         discoverButton.isEnabled = false
         pairingServiceView.text = "配对服务：正在搜索… 请保持系统配对弹窗打开"
         setStatus("pair", "搜索中", null)
         CoreIoDispatcher.execute {
-            val endpoint = bridge.discoverPairingEndpoint(15_000L)
+            val endpoint = bridge.discoverPairingEndpoint(timeoutMs.coerceIn(2_000L, 60_000L))
             post {
+                pairingDiscoveryInFlight = false
+                if (disposed) return@post
                 discoverButton.isEnabled = true
                 discoveredEndpoint = endpoint
                 if (endpoint != null) {
                     pairingServiceView.text = "配对服务：${endpoint.host}:${endpoint.port}"
                     pairingPortInput.setText(endpoint.port.toString())
                     setStatus("pair", "已发现", true)
+                    onPairingServiceDiscovered(endpoint)
                 } else {
                     pairingServiceView.text = "配对服务：未发现。请重新打开“使用配对码配对设备”，或手动填写配对端口。"
                     setStatus("pair", "未发现", false)
@@ -326,6 +340,7 @@ class WirelessDebugGuidePanel(
             }
         }
     }
+
 
     private fun pairAndBootstrap() {
         val code = pairingCodeInput.text.toString().trim()
@@ -416,11 +431,14 @@ class WirelessDebugGuidePanel(
         postDelayed({ onClose() }, 450L)
     }
 
-    private fun updateCloseState() {
-        closeButton.isEnabled = !requiredSetup || setupComplete
-        closeButton.alpha = if (closeButton.isEnabled) 1f else 0.42f
-        closeButton.text = if (requiredSetup && !setupComplete) "完成配对后进入桌面" else "关闭"
+        private fun updateCloseState() {
+        // Wireless debugging is a normal desktop utility window. Even during first-run setup the
+        // user can close it and continue using the shell; successful setup still auto-closes it.
+        closeButton.isEnabled = true
+        closeButton.alpha = 1f
+        closeButton.text = "关闭"
     }
+
 
     private fun stepCard(
         key: String,
@@ -501,8 +519,14 @@ class WirelessDebugGuidePanel(
         if (bold) typeface = android.graphics.Typeface.DEFAULT_BOLD
     }
 
-    private fun openSettings(action: String) {
+        private fun openSettings(action: String) {
+        if (action == "android.settings.WIRELESS_DEBUGGING_SETTINGS") {
+            // Discovery continues while Settings is foreground. When the platform pairing-code
+            // dialog advertises _adb-tls-pairing._tcp, Androiddesktop can surface RemoteInput.
+            discoverPairingService(60_000L)
+        }
         val primary = Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+
         val launched = runCatching { host.startActivity(primary); true }.getOrDefault(false)
         if (!launched) {
             runCatching { host.startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }

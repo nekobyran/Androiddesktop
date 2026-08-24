@@ -1,11 +1,16 @@
 package io.github.androiddesktop
 
+import android.Manifest
 import android.app.Activity
+import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
+
 import android.graphics.Color
 import android.graphics.Rect
 
@@ -50,13 +55,32 @@ class MainActivity : Activity() {
     private lateinit var dockAppsRow: LinearLayout
     private var lastRunningDockPackages: List<String> = emptyList()
     private lateinit var toolsPanel: View
-    private lateinit var scalePanel: View
+        private lateinit var scalePanel: View
     private lateinit var scaleValueView: TextView
-        private var wirelessGuidePanel: WirelessDebugGuidePanel? = null
-
+    private var wirelessGuidePanel: WirelessDebugGuidePanel? = null
+    private var wirelessGuideWindowId: Int? = null
 
     private lateinit var homeStatusChip: TextView
+    private lateinit var coreStatusChip: TextView
     private val homeRoleRequestCode = 4102
+    private val notificationPermissionRequestCode = 4203
+    private var coreCheckInFlight = false
+    private var coreStateReceiverRegistered = false
+    private val coreStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != WirelessPairingNotification.ACTION_CORE_STATE_CHANGED) return
+            val ready = intent.getBooleanExtra(WirelessPairingNotification.EXTRA_CORE_READY, false)
+            val message = intent.getStringExtra(WirelessPairingNotification.EXTRA_MESSAGE).orEmpty()
+            if (ready) {
+                markCoreReady(message.ifBlank { "shell core 已认证并运行" })
+            } else {
+                updateCoreStatusUi(false, message.ifBlank { "shell core 尚未就绪" })
+                updateConsole("${buildNiriIntro()}\n\n$message")
+                wirelessGuidePanel?.refreshStatus()
+            }
+        }
+    }
+
         private val layoutMetrics by lazy { AdaptiveDesktopMetrics.from(this) }
     private val onboardingPrefs by lazy { getSharedPreferences("androiddesktop.onboarding", Context.MODE_PRIVATE) }
     private val dockPrefs by lazy { getSharedPreferences("androiddesktop.dock", Context.MODE_PRIVATE) }
@@ -106,17 +130,14 @@ class MainActivity : Activity() {
         }
                 corePlanner = ContainerCorePlanner(packageName, GlobalUiScale.effectiveDensityDpi(this))
 
-        niriManager = NiriStyleWindowManager(dp(18), dp(340), dp(330))
+                niriManager = NiriStyleWindowManager(dp(18), dp(340), dp(330))
         multiWindowLauncher = MultiWindowLauncher(this)
+        registerCoreStateReceiver()
         setContentView(buildDesktopShell())
         updateConsole(buildNiriIntro())
-        desktopLayer.post {
-            if (!wirelessSetupComplete()) {
-                showWirelessDebugGuide(required = true)
-            } else {
-                restoreWirelessCore()
-            }
-        }
+        updateCoreStatusUi(null, "正在检测 shell core")
+        desktopLayer.post { detectCoreOnStartup() }
+
     }
 
         private fun buildDesktopShell(): View {
@@ -169,12 +190,19 @@ class MainActivity : Activity() {
                                 text("Androiddesktop · 桌面容器", layoutMetrics.topTitleSp, bold = true, color = Material3Tokens.OnSurface),
                 LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             )
-            bar.addView(chip("工具").apply {
+                        bar.addView(chip("工具").apply {
                 contentDescription = "androiddesktop-top-tools"
                 AppMotion.installPressFeedback(this)
                 setOnClickListener { toggleToolsPanel() }
             })
+            coreStatusChip = chip("CORE …").apply {
+                contentDescription = "androiddesktop-core-status"
+                AppMotion.installPressFeedback(this)
+                setOnClickListener { showWirelessDebugGuide(required = false) }
+            }
+            bar.addView(coreStatusChip)
             val status = HomeRoleController.status(this)
+
             homeStatusChip = chip(if (status.isDefaultHome) "⌂ ✓" else "⌂").apply {
                 background = Material3Tokens.ripple(Material3Tokens.TertiaryContainer, dp(14))
                 contentDescription = if (status.isDefaultHome) {
@@ -191,12 +219,19 @@ class MainActivity : Activity() {
             titleBlock.addView(text("Androiddesktop", layoutMetrics.topTitleSp, bold = true, color = Material3Tokens.OnSurface))
                         titleBlock.addView(text("桌面容器 · 50%–125% 全局缩放（当前 ${GlobalUiScale.percent(this)}%）· 无线调试 · 可设为主屏幕", 9f, color = Material3Tokens.OnSurfaceVariant))
             bar.addView(titleBlock, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-            bar.addView(chip("工具").apply {
+                        bar.addView(chip("工具").apply {
                 contentDescription = "androiddesktop-top-tools"
                 AppMotion.installPressFeedback(this)
                 setOnClickListener { toggleToolsPanel() }
             })
+            coreStatusChip = chip("CORE …").apply {
+                contentDescription = "androiddesktop-core-status"
+                AppMotion.installPressFeedback(this)
+                setOnClickListener { showWirelessDebugGuide(required = false) }
+            }
+            bar.addView(coreStatusChip)
             bar.addView(chip("缩放").apply {
+
                 contentDescription = "androiddesktop-top-scale"
                 AppMotion.installPressFeedback(this)
                 setOnClickListener { toggleScalePanel() }
@@ -819,7 +854,7 @@ class MainActivity : Activity() {
         recreate()
     }
 
-    private fun buildWirelessGuidePanel(): WirelessDebugGuidePanel = WirelessDebugGuidePanel(
+        private fun buildWirelessGuidePanel(): WirelessDebugGuidePanel = WirelessDebugGuidePanel(
         host = this,
         hostPackage = packageName,
         targetPackageProvider = { lastTargetPackage },
@@ -827,17 +862,45 @@ class MainActivity : Activity() {
         onClose = { toggleWirelessGuide(false) },
         onSetupComplete = {
             onboardingPrefs.edit().putBoolean("wireless_pairing_complete_v1", true).apply()
+            updateCoreStatusUi(true, "shell core 已认证并运行")
+            WirelessPairingNotification.cancel(this)
             updateConsole("无线调试已完成本机配对，shell core 已就绪。")
+        },
+        onPairingServiceDiscovered = { endpoint ->
+            ensurePairingNotificationPermission()
+            val posted = WirelessPairingNotification.showPairingPrompt(this, endpoint)
+            if (!posted) {
+                updateConsole("已检测到本机配对服务 ${endpoint.host}:${endpoint.port}；通知权限未授权，请在无线调试窗口输入六位配对码。")
+            }
         },
         onMessage = { updateConsole(it) }
     )
 
-        private fun ensureWirelessGuidePanel() {
-        if (wirelessGuidePanel != null) return
-        val panel = buildWirelessGuidePanel()
+    private fun ensureWirelessGuidePanel() {
+        val existingId = wirelessGuideWindowId
+        if (wirelessGuidePanel != null && existingId != null && columnViews.containsKey(existingId)) return
+
+        val id = windowSeq++
+        val app = DesktopApp("无线调试", "", "⇄", "本机 ADB TLS 配对与 shell core 状态")
+        val state = niriManager.addWindow(id, app)
+        val panel = buildWirelessGuidePanel().apply {
+            tag = id
+            setOnClickListener { focusColumn(id) }
+            layoutParams = LinearLayout.LayoutParams(dp(340), LinearLayout.LayoutParams.MATCH_PARENT).apply {
+                leftMargin = dp(4)
+                rightMargin = dp(6)
+                topMargin = dp(2)
+                bottomMargin = dp(4)
+            }
+        }
+        wirelessGuideWindowId = id
         wirelessGuidePanel = panel
-        rootLayer.addView(panel)
+        columnViews[id] = panel
+        columnStrip.addView(panel)
+        NiriWindowMotion.enterColumn(panel)
+        applyWorkspaceState(state)
     }
+
 
 
     private fun addWindow(app: DesktopApp, mode: DisplayMode, note: String) {
@@ -944,7 +1007,12 @@ class MainActivity : Activity() {
         updateConsole(niriManager.describe())
     }
 
-    private fun removeColumn(id: Int) {
+        private fun removeColumn(id: Int) {
+        if (wirelessGuideWindowId == id) {
+            wirelessGuidePanel?.dispose()
+            wirelessGuidePanel = null
+            wirelessGuideWindowId = null
+        }
         embeddedSessions.remove(id)?.releaseSession()
         columnViews.remove(id)?.let { columnStrip.removeView(it) }
         windowApps.remove(id)
@@ -952,6 +1020,7 @@ class MainActivity : Activity() {
         applyWorkspaceState(niriManager.removeWindow(id))
         updateConsole(niriManager.describe())
     }
+
 
     private fun toggleFloating(id: Int) {
         val state = niriManager.toggleFloating(id)
@@ -1086,14 +1155,15 @@ class MainActivity : Activity() {
         Toast.makeText(this, "无线调试/核心脚本已复制", Toast.LENGTH_SHORT).show()
     }
 
-            private fun showWirelessDebugGuide(required: Boolean = false) {
+                private fun showWirelessDebugGuide(required: Boolean = false) {
+        ensurePairingNotificationPermission()
         ensureWirelessGuidePanel()
         wirelessGuidePanel?.setRequiredSetup(required)
         updateConsole(
             if (required) {
-                "首次启动：请完成无线调试系统开关、六位码本机配对与 shell core 启动。系统无线调试开关必须由用户亲自确认。"
+                "需要完成无线调试配对或恢复 shell core。该窗口可以随时关闭；检测到配对服务后也可直接在通知中输入六位配对码。"
             } else {
-                "无线调试配对已打开：Androiddesktop 会在设备内完成 mDNS 发现、TLS 配对、ADB 连接与 shell core 启动。"
+                "无线调试窗口已打开：Androiddesktop 会检测 mDNS 配对服务、TLS 配对、ADB 连接与 shell core 状态。"
             }
         )
         toggleWirelessGuide(true)
@@ -1103,38 +1173,127 @@ class MainActivity : Activity() {
         if (show) {
             ensureWirelessGuidePanel()
             val panel = wirelessGuidePanel ?: return
+            val id = wirelessGuideWindowId ?: return
             toggleLauncher(false)
             toggleToolsPanel(false)
             toggleConsolePanel(false)
             panel.refreshStatus()
-            panel.post { AppMotion.showModal(panel) }
+            applyWorkspaceState(niriManager.focusWindow(id))
         } else {
-            val panel = wirelessGuidePanel ?: return
-            if (panel.visibility == View.VISIBLE) {
-                AppMotion.hideModal(panel) {
-                    rootLayer.removeView(panel)
-                    if (wirelessGuidePanel === panel) wirelessGuidePanel = null
-                }
-            }
+            val id = wirelessGuideWindowId ?: return
+            WirelessPairingNotification.cancel(this)
+            removeColumn(id)
         }
     }
 
     private fun wirelessSetupComplete(): Boolean =
         onboardingPrefs.getBoolean("wireless_pairing_complete_v1", false)
 
-    private fun restoreWirelessCore() {
+    private fun detectCoreOnStartup() {
+        if (coreCheckInFlight) return
+        coreCheckInFlight = true
+        updateCoreStatusUi(null, "正在检测 shell core")
         CoreIoDispatcher.execute {
+            val initialPing = PrivilegedCoreClient(this).ping(350)
+            if (initialPing.success) {
+                runOnUiThread {
+                    coreCheckInFlight = false
+                    markCoreReady("检测到已运行的 shell core")
+                }
+                return@execute
+            }
+
+            if (!wirelessSetupComplete()) {
+                runOnUiThread {
+                    coreCheckInFlight = false
+                    updateCoreStatusUi(false, "尚未完成无线调试配对")
+                    showWirelessDebugGuide(required = true)
+                }
+                return@execute
+            }
+
             val token = runCatching { CoreAuthTokenStore(this).ensureToken() }.getOrNull()
-            val result = if (token != null) AndroidAdbBridge.get(this).bootstrapCore(packageName, token) else null
+            val result = token?.let { AndroidAdbBridge.get(this).bootstrapCore(packageName, it) }
             runOnUiThread {
+                coreCheckInFlight = false
                 if (result?.coreStarted == true) {
-                    updateConsole("${buildNiriIntro()}\n\n无线 ADB 已自动恢复，shell core 已就绪。")
-                } else if (result != null) {
-                    updateConsole("${buildNiriIntro()}\n\n无线 ADB 自动恢复未完成：${result.message}")
+                    markCoreReady(result.message)
+                } else {
+                    val message = result?.message ?: "无法创建本机 core token"
+                    updateCoreStatusUi(false, message)
+                    updateConsole("${buildNiriIntro()}\n\n无线 ADB/core 自动恢复未完成：$message")
+                    showWirelessDebugGuide(required = true)
                 }
             }
         }
     }
+
+    private fun probeCoreOnly() {
+        if (coreCheckInFlight) return
+        coreCheckInFlight = true
+        CoreIoDispatcher.execute {
+            val ping = PrivilegedCoreClient(this).ping(350)
+            runOnUiThread {
+                coreCheckInFlight = false
+                if (ping.success) markCoreReady("shell core 已认证并运行")
+                else updateCoreStatusUi(false, "shell core 未运行")
+            }
+        }
+    }
+
+    private fun markCoreReady(message: String) {
+        onboardingPrefs.edit().putBoolean("wireless_pairing_complete_v1", true).apply()
+        updateCoreStatusUi(true, message)
+        WirelessPairingNotification.cancel(this)
+        updateConsole("${buildNiriIntro()}\n\n$message")
+        if (wirelessGuideWindowId != null) {
+            rootLayer.postDelayed({ if (wirelessGuideWindowId != null) toggleWirelessGuide(false) }, 350L)
+        }
+    }
+
+    private fun updateCoreStatusUi(ready: Boolean?, detail: String) {
+        if (!::coreStatusChip.isInitialized) return
+        coreStatusChip.text = when (ready) {
+            true -> "CORE ✓"
+            false -> "CORE !"
+            null -> "CORE …"
+        }
+        coreStatusChip.background = Material3Tokens.ripple(
+            if (ready == true) Material3Tokens.TertiaryContainer else Material3Tokens.SecondaryContainer,
+            dp(14)
+        )
+        coreStatusChip.contentDescription = "androiddesktop-core-status · $detail"
+    }
+
+    private fun registerCoreStateReceiver() {
+        if (coreStateReceiverRegistered) return
+        val filter = IntentFilter(WirelessPairingNotification.ACTION_CORE_STATE_CHANGED)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(coreStateReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("DEPRECATION")
+            registerReceiver(coreStateReceiver, filter)
+        }
+        coreStateReceiverRegistered = true
+    }
+
+    private fun ensurePairingNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), notificationPermissionRequestCode)
+        }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == notificationPermissionRequestCode &&
+            grantResults.firstOrNull() != PackageManager.PERMISSION_GRANTED
+        ) {
+            Toast.makeText(this, "未授权通知：仍可在无线调试窗口输入配对码", Toast.LENGTH_SHORT).show()
+        }
+    }
+
 
 
             private fun updateConsole(value: String) {
@@ -1410,12 +1569,17 @@ class MainActivity : Activity() {
                 append(niriManager.describe())
     }
 
-    override fun onResume() {
+        override fun onResume() {
         super.onResume()
         refreshHomeRoleStatus()
-                wirelessGuidePanel?.takeIf { it.visibility == View.VISIBLE }?.refreshStatus()
-
+        val wirelessPanel = wirelessGuidePanel
+        if (wirelessPanel != null && wirelessPanel.visibility == View.VISIBLE) {
+            wirelessPanel.refreshStatus()
+        } else {
+            probeCoreOnly()
+        }
     }
+
 
     @Deprecated("Legacy Activity result callback is required for the platform RoleManager consent intent.")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -1429,11 +1593,17 @@ class MainActivity : Activity() {
         }
     }
 
-    override fun onDestroy() {
+        override fun onDestroy() {
+        wirelessGuidePanel?.dispose()
         embeddedSessions.values.toList().forEach { it.releaseSession() }
         embeddedSessions.clear()
+        if (coreStateReceiverRegistered) {
+            runCatching { unregisterReceiver(coreStateReceiver) }
+            coreStateReceiverRegistered = false
+        }
         super.onDestroy()
     }
+
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 }
