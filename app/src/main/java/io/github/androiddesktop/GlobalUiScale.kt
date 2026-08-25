@@ -34,7 +34,7 @@ object GlobalUiScale {
         val targetDpi = (sourceDpi * (percent / 100f))
             .roundToInt()
             .coerceIn(120, 640)
-                val source = base.resources.configuration
+        val source = base.resources.configuration
         val override = Configuration(source).apply {
             densityDpi = targetDpi
             if (source.screenWidthDp > 0) screenWidthDp = scaleLogicalDp(source.screenWidthDp, percent)
@@ -73,13 +73,12 @@ object GlobalUiScale {
         val prefs = context.getSharedPreferences(PrefsName, Context.MODE_PRIVATE)
         if (prefs.contains(ScaleKey)) return normalize(prefs.getInt(ScaleKey, SystemPercent))
 
-                val initial = DefaultPercent
+        val initial = DefaultPercent
         prefs.edit().putInt(ScaleKey, initial).apply()
         return initial
-
     }
 
-        private fun scaleLogicalDp(value: Int, percent: Int): Int =
+    private fun scaleLogicalDp(value: Int, percent: Int): Int =
         (value * (SystemPercent / percent.toFloat())).roundToInt().coerceAtLeast(1)
 
     private fun normalize(value: Int): Int {

@@ -1,0 +1,43 @@
+{
+  "schema": 1,
+  "skillMarker": "kotlin-app-design@init-1",
+  "state": "complete",
+  "project": {
+    "name": "Androiddesktop",
+    "namespace": "io.github.androiddesktop",
+    "applicationId": "io.github.androiddesktop"
+  },
+  "toolchain": {
+    "compileSdk": 36,
+    "targetSdk": 36,
+    "minSdk": 24,
+    "java": "17",
+    "kotlin": "2.1.21",
+    "agp": "8.13.2",
+    "gradle": "9.4.1"
+  },
+  "ui": {
+    "material3": true,
+    "edgeToEdge": false,
+    "baseline": "Classic Android Views with project Material3Tokens on the existing no-action-bar platform Material theme; system bars remain inset-owned by the platform baseline."
+  },
+  "releaseSigning": {
+    "materialized": true,
+    "debugFallbackForbidden": true,
+    "certificateSha256": "27241212c5b0088024c7bd270403db5feb63f7f21c2ac2312d32cacc0e602af1"
+  },
+  "verified": [
+    "namespace/applicationId/package source identity aligned to io.github.androiddesktop; minSdk 24, target/compile SDK 36",
+    "minSdk migration to API 24 is required by dev.rikka.shizuku:api:13.1.5; API 23 manifest merge fails closed rather than using tools:overrideLibrary",
+    "D:/vibecoding SDK/JDK/Gradle-home baseline confirmed; Java/Kotlin JVM target 17",
+    "Gradle :app:assembleDebug passed for the final source state; debug APK SHA-256 32F57DDCFF9E1B7CA0B4B9D2B38C73090899FAB5676AB9BDFC3D915EAFE3B37D",
+    "Gradle :app:testDebugUnitTest completed with NO-SOURCE and :app:lintDebug passed for the final source state",
+    "Gradle :app:assembleRelease passed after the latest source edits",
+    "stable signed release APK SHA-256 CE25362D6905BEB933FA38217E4BE37A16816EC5E0DD073C8E1F2629255C1EA1; project artifacts/ copy and D:/vibecoding/release copy match",
+    "current unsigned Release and signed Release contain 68 non-META-INF ZIP entries with identical per-entry SHA-256 hashes; content diff count 0",
+    "aapt badging confirms versionCode 5/versionName 0.3.2, minSdk 24 and targetSdk 36",
+    "apksigner verified one stable signer with APK Signature Scheme v2/v3; signer certificate SHA-256 27241212c5b0088024c7bd270403db5feb63f7f21c2ac2312d32cacc0e602af1",
+    "tracked-file scan found no release.local.properties, JKS/keystore, key.properties, or local.properties credential material",
+    "runtime emulator smoke was not rerun in accordance with the project instruction to skip MuMu validation"
+  ]
+}

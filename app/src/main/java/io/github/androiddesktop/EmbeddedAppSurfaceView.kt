@@ -3,7 +3,7 @@ package io.github.androiddesktop
 import android.content.Context
 import android.graphics.Color
 import android.graphics.PixelFormat
-import android.graphics.Rect
+
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.os.Build
@@ -20,9 +20,9 @@ import android.widget.TextView
 class EmbeddedAppSurfaceView(
     context: Context,
     private val targetPackage: String,
-    private val launcher: MultiWindowLauncher,
     private val onState: (State) -> Unit
 ) : FrameLayout(context), SurfaceHolder.Callback {
+
 
     data class State(
         val displayId: Int?,
@@ -147,44 +147,49 @@ class EmbeddedAppSurfaceView(
         launchTarget(created.display.displayId, width, height)
     }
 
-    private fun launchTarget(displayId: Int, width: Int, height: Int) {
+        private fun launchTarget(displayId: Int, width: Int, height: Int) {
         CoreIoDispatcher.execute {
-            val ping = coreClient.ping()
+            val ping = coreClient.ping(350)
             if (released) return@execute
+
+            val launchSuccess: Boolean
+            val privilegedReady: Boolean
+            val message: String
             if (ping.success) {
                 val launch = coreClient.launch(displayId, targetPackage)
-                val readyMs = nanosToMs(SystemClock.elapsedRealtimeNanos() - sessionStartNanos)
-                post {
-                    if (!released) {
-                        publish(
-                            State(
-                                displayId,
-                                true,
-                                launch.success,
-                                if (launch.success) "特权核心已连接 · $targetPackage → display=$displayId" else "核心启动失败: ${launch.response}",
-                                lastDisplayCreateMs,
-                                readyMs.takeIf { launch.success }
-                            )
-                        )
-                    }
+                launchSuccess = launch.success
+                privilegedReady = true
+                message = if (launch.success) {
+                    "CORE ✓ · $targetPackage → display=$displayId"
+                } else {
+                    "CORE 已连接，但目标启动失败：${launch.response}"
                 }
             } else {
-                post {
-                    if (released) return@post
-                    val direct = launcher.launchPackage(targetPackage, Rect(0, 0, width, height), displayId)
-                    val readyMs = nanosToMs(SystemClock.elapsedRealtimeNanos() - sessionStartNanos)
+                // Never fall back to Activity.startActivity(... launchDisplayId=...).
+                // A normal app UID is not allowed to launch another package onto an arbitrary display
+                // on production Android builds. Use the already-paired ADB connection as the robust
+                // shell-UID transport when an OEM prevents the persistent app_process core from living.
+                val adbLaunch = AndroidAdbBridge.get(context).launchOnDisplay(displayId, targetPackage)
+                launchSuccess = adbLaunch.success
+                privilegedReady = adbLaunch.success
+                message = if (adbLaunch.success) {
+                    "ADB ✓ · shell 直连启动 $targetPackage → display=$displayId"
+                } else {
+                    "display=$displayId 已创建，但特权通道未就绪；CORE=${ping.response} · ADB=${adbLaunch.output}"
+                }
+            }
+
+            val readyMs = nanosToMs(SystemClock.elapsedRealtimeNanos() - sessionStartNanos)
+            post {
+                if (!released) {
                     publish(
                         State(
                             displayId,
-                            false,
-                            direct.success,
-                            if (direct.success) {
-                                "未检测到 shell core；已直接请求 $targetPackage → display=$displayId"
-                            } else {
-                                "display=$displayId 已创建，但目标启动失败；请先按无线调试向导启动 shell core。${direct.message}"
-                            },
+                            privilegedReady,
+                            launchSuccess,
+                            message,
                             lastDisplayCreateMs,
-                            readyMs.takeIf { direct.success }
+                            readyMs.takeIf { launchSuccess }
                         )
                     )
                 }
@@ -192,19 +197,24 @@ class EmbeddedAppSurfaceView(
         }
     }
 
+
     private fun forwardTouch(event: MotionEvent) {
         val displayId = virtualDisplay?.display?.displayId ?: return
         if (event.actionMasked != MotionEvent.ACTION_UP) return
         val x = event.x.toInt().coerceIn(0, lastWidth.coerceAtLeast(1) - 1)
-        val y = event.y.toInt().coerceIn(0, lastHeight.coerceAtLeast(1) - 1)
+                val y = event.y.toInt().coerceIn(0, lastHeight.coerceAtLeast(1) - 1)
         CoreIoDispatcher.execute {
             val started = SystemClock.elapsedRealtimeNanos()
-            coreClient.tap(displayId, x, y)
+            val coreTap = coreClient.tap(displayId, x, y)
+            if (!coreTap.success) {
+                AndroidAdbBridge.get(context).tapOnDisplay(displayId, x, y)
+            }
             val elapsedMs = nanosToMs(SystemClock.elapsedRealtimeNanos() - started)
             if (elapsedMs >= 16.0) {
                 Log.d("AndroiddesktopPerf", "input display=$displayId target=$targetPackage roundTripMs=${"%.2f".format(elapsedMs)}")
             }
         }
+
     }
 
     private fun publish(state: State) {

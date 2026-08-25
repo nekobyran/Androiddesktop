@@ -27,20 +27,20 @@ class NiriStyleWindowManager(
     private val columns = mutableListOf<NiriColumnState>()
     private var focusedIndex = -1
 
-    fun addWindow(id: Int, app: DesktopApp): NiriWorkspaceState {
-        val index = columns.size
-        val left = gapPx + index * (columnWidthPx + gapPx)
+    fun addWindow(id: Int, app: DesktopApp, requestedWidthPx: Int = columnWidthPx): NiriWorkspaceState {
+        val width = requestedWidthPx.coerceAtLeast(columnWidthPx)
+        val left = columns.lastOrNull()?.bounds?.right?.plus(gapPx) ?: gapPx
         val top = gapPx
         val column = NiriColumnState(
             windowId = id,
             app = app,
-            bounds = Rect(left, top, left + columnWidthPx, top + columnHeightPx),
+            bounds = Rect(left, top, left + width, top + columnHeightPx),
             focused = true,
             floating = false
         )
         columns.replaceAll { it.copy(focused = false) }
         columns += column
-        focusedIndex = index
+        focusedIndex = columns.lastIndex
         return snapshot()
     }
 
@@ -59,6 +59,13 @@ class NiriStyleWindowManager(
         return snapshot()
     }
 
+    fun updateBounds(id: Int, bounds: Rect): NiriWorkspaceState {
+        val index = columns.indexOfFirst { it.windowId == id }
+        if (index >= 0) {
+            columns[index] = columns[index].copy(bounds = Rect(bounds))
+        }
+        return snapshot()
+    }
     fun focusNext(): NiriWorkspaceState {
         if (columns.isNotEmpty()) {
             focusedIndex = (focusedIndex + 1).coerceAtMost(columns.lastIndex)
@@ -85,7 +92,7 @@ class NiriStyleWindowManager(
     }
 
     fun toggleFloating(id: Int): NiriWorkspaceState {
-        columns.replaceAllIndexed { index, column ->
+        columns.replaceAllIndexed { _, column ->
             if (column.windowId == id) column.copy(floating = !column.floating, focused = true) else column.copy(focused = false)
         }
         focusedIndex = columns.indexOfFirst { it.windowId == id }
@@ -93,16 +100,17 @@ class NiriStyleWindowManager(
     }
 
     fun snapshot(): NiriWorkspaceState {
-        val scroll = if (focusedIndex < 0) 0 else (focusedIndex * (columnWidthPx + gapPx)).coerceAtLeast(0)
+        val scroll = 0
         return NiriWorkspaceState(columns.toList(), focusedIndex, scroll)
     }
 
     fun describe(): String = buildString {
-        appendLine("== niri-like window manager ==")
-        appendLine("layout=scrollable horizontal tiling columns")
-        appendLine("rule.newWindow=append-right; existing columns keep their width")
-        appendLine("rule.focus=smooth-scroll-to-column + focus scale/glow")
-        appendLine("rule.floating=utility layer; does not affect scroll strip")
+        appendLine("== borderless freeform window manager ==")
+        appendLine("layout=freeform overlapping windows")
+        appendLine("rule.newWindow=landscape default; centered with a small cascade")
+        appendLine("rule.focus=focused window is raised to the top")
+        appendLine("rule.drag=top-center translucent handle follows pointer 1:1")
+        appendLine("rule.resize=invisible edge and corner hit targets; continuous resize")
         appendLine("columns=${columns.size}")
         appendLine("focusedIndex=$focusedIndex")
         columns.forEachIndexed { index, column ->

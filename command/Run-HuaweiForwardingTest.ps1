@@ -87,6 +87,15 @@ Save-AdbText (Join-Path $OutputDir '21-activity.txt') @('shell', 'dumpsys', 'act
 Save-AdbText (Join-Path $OutputDir '22-window.txt') @('shell', 'dumpsys', 'window', 'windows')
 $embedLog = @(Invoke-Adb logcat -d -s AndroiddesktopEmbed:I '*:S')
 $embedLog | Set-Content (Join-Path $OutputDir '23-embed-log.txt') -Encoding utf8
+$embedRaw = $embedLog -join "`n"
+
+function Get-EmbedTiming([string]$PackageName) {
+    $escaped = [regex]::Escape($PackageName)
+    $matches = [regex]::Matches($embedRaw, "target=$escaped[^`r`n]*launched=true[^`r`n]*displayCreateMs=([0-9.]+)[^`r`n]*sessionReadyMs=([0-9.]+)")
+    if ($matches.Count -eq 0) { return $null }
+    $m = $matches[$matches.Count - 1]
+    [pscustomobject]@{ DisplayCreateMs=[double]$m.Groups[1].Value; SessionReadyMs=[double]$m.Groups[2].Value }
+}
 
 $displayRaw = Get-Content (Join-Path $OutputDir '20-display.txt') -Raw -Encoding utf8
 $activityRaw = Get-Content (Join-Path $OutputDir '21-activity.txt') -Raw -Encoding utf8
@@ -123,14 +132,22 @@ $hashLines = foreach ($name in $images) {
 }
 $hashLines | Set-Content (Join-Path $OutputDir '33-screenshot-sha256.txt') -Encoding ascii
 
+$settingsTiming = Get-EmbedTiming 'com.android.settings'
+$secondTiming = Get-EmbedTiming $SecondPackage
+
 $report = @(
     'RESULT=PASS'
     "MODEL=$model"
     "HOST_PACKAGE=$HostPackage"
     "SETTINGS_DISPLAY=$settingsDisplay"
+    "SETTINGS_DISPLAY_CREATE_MS=$($settingsTiming?.DisplayCreateMs)"
+    "SETTINGS_SESSION_READY_MS=$($settingsTiming?.SessionReadyMs)"
     "SECOND_PACKAGE=$SecondPackage"
     "SECOND_DISPLAY=$secondDisplay"
+    "SECOND_DISPLAY_CREATE_MS=$($secondTiming?.DisplayCreateMs)"
+    "SECOND_SESSION_READY_MS=$($secondTiming?.SessionReadyMs)"
     'CORE=READY_AUTHENTICATED_LOOPBACK'
+
     'ASSERTION=two distinct Androiddesktop VirtualDisplays each contain a real launcher Activity task'
     "EVIDENCE_DIR=$OutputDir"
 )

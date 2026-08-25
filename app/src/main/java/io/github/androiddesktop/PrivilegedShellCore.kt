@@ -7,7 +7,6 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.security.MessageDigest
-import java.util.concurrent.TimeUnit
 
 /**
  * Shell-UID companion started from wireless ADB via app_process.
@@ -93,18 +92,41 @@ object PrivilegedShellCore {
 
     private fun exec(argv: List<String>): String = runCatching {
         val process = ProcessBuilder(argv).redirectErrorStream(true).start()
-        val output = process.inputStream.bufferedReader(Charsets.UTF_8).readText().trim()
-        val completed = process.waitFor(8, TimeUnit.SECONDS)
+        val completed = waitForExit(process, timeoutMs = 8_000L)
         if (!completed) {
-            process.destroyForcibly()
+            process.destroy()
             return@runCatching "ERR timeout ${argv.firstOrNull().orEmpty()}"
         }
+        val output = process.inputStream.bufferedReader(Charsets.UTF_8).readText().trim()
         if (process.exitValue() == 0) {
             "OK ${output.take(320)}"
         } else {
             "ERR exit=${process.exitValue()} ${output.take(320)}"
         }
     }.getOrElse { "ERR ${it.javaClass.simpleName}: ${it.message}" }
+
+    private fun waitForExit(process: Process, timeoutMs: Long): Boolean {
+        val deadlineNanos = System.nanoTime() + timeoutMs * 1_000_000L
+        while (System.nanoTime() < deadlineNanos) {
+            try {
+                process.exitValue()
+                return true
+            } catch (_: IllegalThreadStateException) {
+                try {
+                    Thread.sleep(25L)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    return false
+                }
+            }
+        }
+        return try {
+            process.exitValue()
+            true
+        } catch (_: IllegalThreadStateException) {
+            false
+        }
+    }
 
     private val PACKAGE_REGEX = Regex("[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)+")
     private val TOKEN_PATTERN = Regex("[A-Za-z0-9_-]{40,64}")

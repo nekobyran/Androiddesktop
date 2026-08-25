@@ -1,0 +1,309 @@
+package io.github.androiddesktop
+
+import android.content.Context
+import android.graphics.Color
+import android.graphics.Rect
+import android.graphics.drawable.ColorDrawable
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewConfiguration
+import android.view.ViewGroup
+import android.widget.Button
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.PopupWindow
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+/** Borderless freeform desktop window with a single translucent top-center handle. */
+class BorderlessDesktopWindow(
+    context: Context,
+    val windowId: Int,
+    private val onFocusRequested: (Int) -> Unit,
+    private val onMinimizeRequested: (Int) -> Unit,
+    private val onFullscreenRequested: (Int) -> Unit,
+    private val onCloseRequested: (Int) -> Unit,
+    private val onBoundsChanged: (Int, Rect) -> Unit
+) : FrameLayout(context) {
+    private val density = resources.displayMetrics.density
+    private val edgeHitPx = dp(12)
+    private val minWidthPx = dp(280)
+    private val minHeightPx = dp(170)
+    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+    private val contentHost = FrameLayout(context)
+    private val handle = FrameLayout(context)
+    private var actionMenu: PopupWindow? = null
+    private var handleDownRawX = 0f
+    private var handleDownRawY = 0f
+    private var handleStartLeft = 0
+    private var handleStartTop = 0
+    private var handleMoved = false
+    private var resizeEdges = 0
+    private var resizeDownRawX = 0f
+    private var resizeDownRawY = 0f
+    private var resizeStartBounds = Rect()
+
+    var fullscreen: Boolean = false
+        private set
+
+    init {
+        clipChildren = false
+        clipToPadding = false
+        isClickable = true
+        isFocusable = true
+        elevation = dp(12).toFloat()
+        background = Material3Tokens.surface(Material3Tokens.SurfaceContainer, dp(18))
+        clipToOutline = true
+
+        addView(contentHost, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+
+        val pill = View(context).apply {
+            background = Material3Tokens.surface(Color.argb(150, 232, 236, 242), dp(4))
+        }
+        handle.apply {
+            isClickable = true
+            isFocusable = true
+            contentDescription = "窗口操作：拖动移动，点击打开最小化、全屏、关闭菜单"
+            addView(pill, LayoutParams(dp(68), dp(5), Gravity.CENTER))
+            setOnClickListener { showActionMenu() }
+            setOnTouchListener { view, event -> handleTouch(view, event) }
+        }
+        addView(
+            handle,
+            LayoutParams(dp(96), dp(24), Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
+                topMargin = dp(4)
+            }
+        )
+    }
+
+    fun setContent(content: View) {
+        (content.parent as? ViewGroup)?.removeView(content)
+        contentHost.removeAllViews()
+        contentHost.addView(content, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+    }
+
+    fun applyWindowBounds(bounds: Rect, notify: Boolean = true) {
+        val parentWidth = (parent as? View)?.width ?: 0
+        val parentHeight = (parent as? View)?.height ?: 0
+        val width = bounds.width().coerceAtLeast(minWidthPx).let {
+            if (parentWidth > 0) it.coerceAtMost(parentWidth) else it
+        }
+        val height = bounds.height().coerceAtLeast(minHeightPx).let {
+            if (parentHeight > 0) it.coerceAtMost(parentHeight) else it
+        }
+        val maxLeft = (parentWidth - width).coerceAtLeast(0)
+        val maxTop = (parentHeight - height).coerceAtLeast(0)
+        val left = if (parentWidth > 0) bounds.left.coerceIn(0, maxLeft) else bounds.left.coerceAtLeast(0)
+        val top = if (parentHeight > 0) bounds.top.coerceIn(0, maxTop) else bounds.top.coerceAtLeast(0)
+        val params = (layoutParams as? FrameLayout.LayoutParams) ?: FrameLayout.LayoutParams(width, height)
+        params.width = width
+        params.height = height
+        params.leftMargin = left
+        params.topMargin = top
+        layoutParams = params
+        if (notify) notifyBoundsChanged()
+    }
+
+    fun currentBounds(): Rect {
+        val params = layoutParams as? FrameLayout.LayoutParams
+        val currentLeft = params?.leftMargin ?: left
+        val currentTop = params?.topMargin ?: top
+        val currentWidth = if (params != null && params.width > 0) params.width else width
+        val currentHeight = if (params != null && params.height > 0) params.height else height
+        return Rect(currentLeft, currentTop, currentLeft + currentWidth, currentTop + currentHeight)
+    }
+
+    fun setFullscreenState(value: Boolean) {
+        fullscreen = value
+        handle.contentDescription = if (value) {
+            "窗口操作：当前全屏，点击打开最小化、全屏还原、关闭菜单"
+        } else {
+            "窗口操作：拖动移动，点击打开最小化、全屏、关闭菜单"
+        }
+    }
+
+    fun dismissActionMenu() {
+        actionMenu?.dismiss()
+        actionMenu = null
+    }
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) onFocusRequested(windowId)
+        return super.dispatchTouchEvent(event)
+    }
+
+    override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
+        if (fullscreen) return super.onInterceptTouchEvent(event)
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                val edges = detectResizeEdges(event.x, event.y)
+                if (edges != 0) {
+                    resizeEdges = edges
+                    resizeDownRawX = event.rawX
+                    resizeDownRawY = event.rawY
+                    resizeStartBounds = currentBounds()
+                    dismissActionMenu()
+                    onFocusRequested(windowId)
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                    return true
+                }
+            }
+            MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_UP -> resizeEdges = 0
+        }
+        return super.onInterceptTouchEvent(event)
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (resizeEdges == 0 || fullscreen) return super.onTouchEvent(event)
+        when (event.actionMasked) {
+            MotionEvent.ACTION_MOVE -> {
+                resizeFromPointer(event.rawX, event.rawY)
+                return true
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                resizeFromPointer(event.rawX, event.rawY)
+                resizeEdges = 0
+                parent?.requestDisallowInterceptTouchEvent(false)
+                notifyBoundsChanged()
+                return true
+            }
+        }
+        return true
+    }
+
+    override fun onDetachedFromWindow() {
+        dismissActionMenu()
+        super.onDetachedFromWindow()
+    }
+
+    private fun handleTouch(view: View, event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                dismissActionMenu()
+                onFocusRequested(windowId)
+                val bounds = currentBounds()
+                handleDownRawX = event.rawX
+                handleDownRawY = event.rawY
+                handleStartLeft = bounds.left
+                handleStartTop = bounds.top
+                handleMoved = false
+                parent?.requestDisallowInterceptTouchEvent(true)
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (fullscreen) return true
+                val dx = event.rawX - handleDownRawX
+                val dy = event.rawY - handleDownRawY
+                if (!handleMoved && (abs(dx) > touchSlop || abs(dy) > touchSlop)) handleMoved = true
+                if (handleMoved) {
+                    val current = currentBounds()
+                    val left = handleStartLeft + dx.roundToInt()
+                    val top = handleStartTop + dy.roundToInt()
+                    applyWindowBounds(Rect(left, top, left + current.width(), top + current.height()))
+                }
+                return true
+            }
+            MotionEvent.ACTION_UP -> {
+                parent?.requestDisallowInterceptTouchEvent(false)
+                if (!handleMoved) view.performClick() else notifyBoundsChanged()
+                return true
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                parent?.requestDisallowInterceptTouchEvent(false)
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun showActionMenu() {
+        dismissActionMenu()
+        val row = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(dp(6), dp(6), dp(6), dp(6))
+            background = Material3Tokens.surface(Color.argb(242, 31, 35, 41), dp(16))
+        }
+        fun action(label: String, description: String, block: () -> Unit): Button = Button(context).apply {
+            text = label
+            isAllCaps = false
+            minWidth = dp(72)
+            minimumHeight = dp(40)
+            contentDescription = description
+            setOnClickListener {
+                dismissActionMenu()
+                block()
+            }
+        }
+        row.addView(action("最小化", "最小化窗口") { onMinimizeRequested(windowId) })
+        row.addView(action("全屏", "切换窗口全屏") { onFullscreenRequested(windowId) })
+        row.addView(action("关闭", "关闭窗口") { onCloseRequested(windowId) })
+
+        val popupWidth = dp(252)
+        val popup = PopupWindow(row, popupWidth, ViewGroup.LayoutParams.WRAP_CONTENT, true).apply {
+            isOutsideTouchable = true
+            isClippingEnabled = true
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            elevation = dp(12).toFloat()
+            setOnDismissListener { if (actionMenu === this) actionMenu = null }
+        }
+        actionMenu = popup
+        popup.showAsDropDown(handle, (handle.width - popupWidth) / 2, dp(2))
+    }
+
+        private fun detectResizeEdges(localX: Float, localY: Float): Int {
+        var result = 0
+        val inHandleZone = localY <= dp(32) && abs(localX - width / 2f) <= dp(56)
+        if (localX <= edgeHitPx) result = result or EDGE_LEFT
+        if (localX >= width - edgeHitPx) result = result or EDGE_RIGHT
+        if (localY <= edgeHitPx && !inHandleZone) result = result or EDGE_TOP
+        if (localY >= height - edgeHitPx) result = result or EDGE_BOTTOM
+        return result
+    }
+
+    private fun resizeFromPointer(rawX: Float, rawY: Float) {
+        val parentView = parent as? View ?: return
+        val dx = (rawX - resizeDownRawX).roundToInt()
+        val dy = (rawY - resizeDownRawY).roundToInt()
+        var left = resizeStartBounds.left
+        var top = resizeStartBounds.top
+        var right = resizeStartBounds.right
+        var bottom = resizeStartBounds.bottom
+
+        if (resizeEdges and EDGE_LEFT != 0) left += dx
+        if (resizeEdges and EDGE_RIGHT != 0) right += dx
+        if (resizeEdges and EDGE_TOP != 0) top += dy
+        if (resizeEdges and EDGE_BOTTOM != 0) bottom += dy
+        if (right - left < minWidthPx) {
+            if (resizeEdges and EDGE_LEFT != 0) left = right - minWidthPx else right = left + minWidthPx
+        }
+        if (bottom - top < minHeightPx) {
+            if (resizeEdges and EDGE_TOP != 0) top = bottom - minHeightPx else bottom = top + minHeightPx
+        }
+
+        left = left.coerceAtLeast(0)
+        top = top.coerceAtLeast(0)
+        right = right.coerceAtMost(parentView.width)
+        bottom = bottom.coerceAtMost(parentView.height)
+        if (right - left < minWidthPx) {
+            if (resizeEdges and EDGE_LEFT != 0) left = (right - minWidthPx).coerceAtLeast(0)
+            else right = (left + minWidthPx).coerceAtMost(parentView.width)
+        }
+        if (bottom - top < minHeightPx) {
+            if (resizeEdges and EDGE_TOP != 0) top = (bottom - minHeightPx).coerceAtLeast(0)
+            else bottom = (top + minHeightPx).coerceAtMost(parentView.height)
+        }
+        applyWindowBounds(Rect(left, top, right, bottom))
+    }
+
+    private fun notifyBoundsChanged() = onBoundsChanged(windowId, currentBounds())
+    private fun dp(value: Int): Int = (value * density).roundToInt()
+
+    private companion object {
+        const val EDGE_LEFT = 1
+        const val EDGE_TOP = 1 shl 1
+        const val EDGE_RIGHT = 1 shl 2
+        const val EDGE_BOTTOM = 1 shl 3
+    }
+}

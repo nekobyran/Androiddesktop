@@ -16,8 +16,19 @@ New-Item -ItemType Directory -Force -Path $artifactDir | Out-Null
 $gradle = Join-Path $root 'gradlew.bat'
 if (!(Test-Path -Path $gradle)) { throw "Gradle wrapper missing: $gradle" }
 
-& $gradle --offline ':app:assembleRelease' '--stacktrace'
-if (-not $?) { throw "Gradle assembleRelease failed with exit code $LASTEXITCODE" }
+$releaseMutex = [System.Threading.Mutex]::new($false, 'Global\Androiddesktop.ReleaseBuild')
+$releaseLockAcquired = $false
+try {
+    try {
+        $releaseLockAcquired = $releaseMutex.WaitOne([TimeSpan]::FromMinutes(5))
+    } catch [System.Threading.AbandonedMutexException] {
+        $releaseLockAcquired = $true
+    }
+    if (-not $releaseLockAcquired) { throw 'Timed out waiting for another Androiddesktop release build to finish.' }
+
+    & $gradle --offline ':app:assembleRelease' '--stacktrace'
+    if (-not $?) { throw "Gradle assembleRelease failed with exit code $LASTEXITCODE" }
+
 
 $unsigned = Join-Path $root 'app\build\outputs\apk\release\app-release-unsigned.apk'
 if (!(Test-Path -Path $unsigned)) { throw "Unsigned release APK missing: $unsigned" }
@@ -40,6 +51,27 @@ function Read-LocalProperties([string]$path) {
     }
     return $map
 }
+
+function Wait-ForReadableFile([string]$path, [int]$timeoutSeconds = 30) {
+    $deadline = (Get-Date).AddSeconds($timeoutSeconds)
+    do {
+        if (Test-Path -Path $path) {
+            try {
+                $stream = [System.IO.File]::Open($path, 'Open', 'Read', 'Read')
+                try {
+                    if ($stream.Length -gt 0) { return }
+                } finally {
+                    $stream.Dispose()
+                }
+            } catch [System.IO.IOException] {
+                # Another process may still be finalizing the APK.
+            }
+        }
+        Start-Sleep -Milliseconds 250
+    } while ((Get-Date) -lt $deadline)
+    throw "Release artifact did not become readable within $timeoutSeconds seconds: $path"
+}
+
 
 $ks = $env:ANDROIDDESKTOP_KEYSTORE
 $ksAlias = $env:ANDROIDDESKTOP_KEY_ALIAS
@@ -75,18 +107,21 @@ $signatureReport = Join-Path $releaseDir 'Androiddesktop-release-signature.txt'
 $badgingReport = Join-Path $releaseDir 'Androiddesktop-release-badging.txt'
 $hashReport = Join-Path $releaseDir 'Androiddesktop-release.sha256'
 
-foreach ($path in @($aligned, $signed)) {
+foreach ($path in @($aligned, $signed, $signatureReport, $badgingReport, $hashReport)) {
     if (Test-Path -Path $path) { Remove-Item -Path $path -Force }
 }
+
 
 try {
     & $zipalign -p -f 4 $unsigned $aligned
     if (-not $?) { throw "zipalign failed with exit code $LASTEXITCODE" }
 
-    & $apksigner sign --ks $ks --ks-key-alias $ksAlias --ks-pass "pass:$ksPass" --key-pass "pass:$keyPass" --out $signed $aligned
+        & $apksigner sign --ks $ks --ks-key-alias $ksAlias --ks-pass "pass:$ksPass" --key-pass "pass:$keyPass" --out $signed $aligned
     if (-not $?) { throw "apksigner sign failed with exit code $LASTEXITCODE" }
+    Wait-ForReadableFile -path $signed -timeoutSeconds 30
 
     (& $apksigner verify --verbose --print-certs $signed) | Set-Content -Encoding utf8 -Path $signatureReport
+
     if (-not $?) { throw "apksigner verify failed with exit code $LASTEXITCODE" }
 
     (& $aapt dump badging $signed) | Set-Content -Encoding utf8 -Path $badgingReport
@@ -103,4 +138,8 @@ try {
     "RELEASE_OK path=$signed sha256=$($hash.Hash) bytes=$((Get-Item -Path $signed).Length) signerSource=$(if($usingEnv){'environment'}else{'app/signing/release.local.properties'}) artifactDir=$artifactDir"
 } finally {
     if (Test-Path -Path $aligned) { Remove-Item -Path $aligned -Force }
+}
+} finally {
+    if ($releaseLockAcquired) { $releaseMutex.ReleaseMutex() }
+    $releaseMutex.Dispose()
 }

@@ -9,19 +9,23 @@
 
 ## 当前产品定位
 
-Androiddesktop 是一个 clean-room Android 桌面容器原型。当前目标参考 niri 的 scrollable tiling 思路：窗口以横向滚动列排列，新窗口追加到右侧且不重排旧窗口，焦点切换使用平滑滚动和缩放/透明度动画。普通手机/平板默认横屏并只显示正常 2D 桌面；VR/XR 设备由运行时 gate 自动切到专用 VR 空间桌面 Activity。当前界面内置默认壁纸、默认/真实应用图标和完整无线调试导引。真实嵌入其他 App 画面仍需要特权核心创建/管理 display session，并转发输入。
+Androiddesktop 是一个 clean-room Android 桌面容器原型。正常 2D 桌面现在采用无边框自由窗口：所有 App 与工具窗口都移除标题栏和常驻关闭按钮，仅在顶部中央保留半透明拖拽横条；点击横条打开“最小化 / 全屏 / 关闭”动作菜单，拖动横条移动窗口，拖动窗口边缘或角落连续缩放。新窗口默认以横向比例居中并轻微错位叠放。普通手机/平板默认横屏；VR/XR 设备由运行时 gate 自动切到专用 VR 空间桌面 Activity。当前界面内置默认壁纸、默认/真实应用图标、完整无线调试导引，以及 Windows 风格双栏文件管理器；文件管理器可浏览共享存储，并通过与 NekoStar 文件注入器同类的 Shizuku/Sui 受限 UserService 访问 Android/data 与 Android/obb。真实嵌入其他 App 画面仍需要特权核心创建/管理 display session，并转发输入。
 
 ## 入口文件
 
-- `app/src/main/java/io/github/androiddesktop/MainActivity.kt`：Material 3 风格 niri-like 正常 2D 桌面容器 UI、默认横屏、默认壁纸、Dock、启动台、横向滚动列、无线导引、session contract 和核心脚本入口。
+- `app/src/main/java/io/github/androiddesktop/MainActivity.kt`：Material 3 风格正常 2D 桌面容器 UI、默认横屏、默认壁纸、Dock、启动台、无边框自由窗口层、无线导引、内建文件管理器入口、session contract 和核心脚本入口。
+- `app/src/main/java/io/github/androiddesktop/files/FileManagerPanel.kt`：Windows 风格文件管理窗口；左侧常用路径与 Android/data/obb，右侧目录列表，右上搜索，新建/重命名/删除/打开等交互。
+- `app/src/main/java/io/github/androiddesktop/files/AndroidFileManagerController.kt`：共享存储与受限目录访问控制器；普通目录走直接文件 API，Android/data/obb 在 Android 11+ 通过 Shizuku/Sui UserService 访问。
+- `app/src/main/java/io/github/androiddesktop/files/AndroidRestrictedStorageUserService.kt`：只允许 Android/data 与 Android/obb 的 Shizuku/Sui AIDL UserService，包含规范化、越界/符号链接防护、目录搜索和文件操作。
+- `app/src/main/java/io/github/androiddesktop/BorderlessDesktopWindow.kt`：统一无边框窗口外壳；顶部中央半透明拖拽横条、最小化/全屏/关闭动作菜单、点外收起、自由移动和边缘/角落连续缩放。
 - `app/src/main/java/io/github/androiddesktop/DesktopWallpaperDrawable.kt`：代码绘制默认壁纸。
 - `app/src/main/java/io/github/androiddesktop/DefaultAppIconDrawable.kt`：代码绘制 fallback 默认图标；可解析包名优先读取系统真实应用图标。
 - `app/src/main/java/io/github/androiddesktop/WirelessDebugGuide.kt`：完整无线调试、ADB 配对/连接、授权、shell core 和验证导引。
 - `app/src/main/java/io/github/androiddesktop/EmbeddedAppSurfaceView.kt`：SurfaceView + VirtualDisplay 会话槽，连接 privileged core 后用于目标 App 显示/输入桥接。
 - `app/src/main/java/io/github/androiddesktop/PrivilegedCoreClient.kt`：LocalSocket core 客户端。
 - `app/src/main/java/io/github/androiddesktop/PrivilegedShellCore.kt`：app_process shell-UID core 原型。
-- `app/src/main/java/io/github/androiddesktop/NiriStyleWindowManager.kt`：niri-like scrollable tiling 窗口管理模型，固定列宽、新窗口追加、焦点索引、浮动状态。
-- `app/src/main/java/io/github/androiddesktop/NiriWindowMotion.kt`：窗口入场、焦点列缩放/透明度、横向平滑滚动、pulse 动画。
+- `app/src/main/java/io/github/androiddesktop/NiriStyleWindowManager.kt`：保留窗口状态/焦点索引职责，当前记录自由窗口 bounds 并为无边框层提供焦点快照。
+- `app/src/main/java/io/github/androiddesktop/NiriWindowMotion.kt`：窗口入场与焦点 scale/alpha/elevation 动画；自由窗口移动和缩放由直接手势驱动，不使用滚动列。
 - `app/src/main/java/io/github/androiddesktop/VrRuntimeDetector.kt`：VR/XR 运行时 gate；普通设备留在 MainActivity，VR/XR 设备切到 VrDesktopActivity。
 - `app/src/main/java/io/github/androiddesktop/VrDesktopActivity.kt`：VR-only 空间桌面 Activity，承载双目漂浮面板和 VR Dock。
 - `app/src/main/java/io/github/androiddesktop/VrSpatialPreviewView.kt`：VR 专用双目空间桌面渲染，使用窗口列映射到漂浮面板。

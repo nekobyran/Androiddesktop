@@ -4,21 +4,21 @@ if (!(Test-Path -Path $apk)) { throw "APK missing: $apk" }
 
 $hash = (Get-FileHash -Algorithm SHA256 -Path $apk).Hash
 $bytes = (Get-Item -Path $apk).Length
-$tag = 'v0.3.1'
+$tag = 'v0.3.2'
 $repo = 'nekobyran/Androiddesktop'
 $notes = @"
-Androiddesktop 0.3.1 core-fix signed release APK.
+Androiddesktop 0.3.2 privileged-display fallback fix signed release APK.
 
 SHA-256: $hash
 Size: $bytes bytes
 
 Highlights:
-- Fixes privileged shell core startup by replacing broad pkill matching with precise app_process core PID cleanup.
-- Detects an already-running authenticated core before attempting a restart, then uses bounded readiness polling instead of a fixed startup sleep.
-- Core bootstrap failures now surface the tail of the shell-core log to make phone-side startup failures diagnosable.
-- Wireless debugging is now a normal desktop workspace window that can be closed manually and auto-closes after setup completes.
-- When Android's TLS pairing mDNS service is discovered, Androiddesktop can post a notification with RemoteInput for the six-digit pairing code and bootstrap the core after pairing.
-- Dock semantics remain launcher-only by default, with empty pinned/running app regions until apps are pinned or launched.
+- Fixes the phone-side Permission Denial seen when a VirtualDisplay was created but Androiddesktop's ordinary app UID attempted launchDisplayId directly.
+- Removes the ordinary-app specified-display fallback completely: third-party apps are now launched only through a privileged shell transport.
+- Keeps the authenticated persistent shell core as the low-latency first choice, but automatically falls back to the already-paired Wireless ADB shell stream when an OEM prevents app_process core persistence.
+- Wireless ADB shell fallback executes am start --display and input -d as the shell UID, so a persistent core failure no longer blocks embedded app launch/input.
+- Status now distinguishes CORE ready from ADB shell fallback ready; pairing/setup can complete when either privileged transport is usable.
+- Wireless debugging remains a normal desktop window, with inline notification pairing-code entry and automatic/manual close behavior.
 
 Verification: source diff checks, Android lint/debug compilation, stable signed Release build, package badging, APK signature verification and SHA-256 verification. Emulator runtime verification was intentionally skipped for this patch release at the user's request.
 
@@ -31,7 +31,7 @@ $viewExit = $LASTEXITCODE
 if ($viewExit -eq 0) {
     & gh release upload $tag $apk --repo $repo --clobber
 } else {
-                        & gh release create $tag $apk --repo $repo --target main --title 'Androiddesktop 0.3.1 core-fix release' --notes $notes
+                        & gh release create $tag $apk --repo $repo --target main --title 'Androiddesktop 0.3.2 privileged-display fallback fix' --notes $notes
 }
 if ($LASTEXITCODE -ne 0) { throw "GitHub release publish failed with exit code $LASTEXITCODE" }
 

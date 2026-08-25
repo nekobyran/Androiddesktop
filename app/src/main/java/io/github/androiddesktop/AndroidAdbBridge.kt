@@ -54,11 +54,17 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
         val message: String
     )
 
-    data class BootstrapResult(
+        data class BootstrapResult(
         val connected: Boolean,
         val coreStarted: Boolean,
         val message: String
     )
+
+    data class ShellCommandResult(
+        val success: Boolean,
+        val output: String
+    )
+
 
     @Volatile
     private var cachedPairingEndpoint: PairingEndpoint? = null
@@ -211,6 +217,50 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
     }
 
 
+        fun launchOnDisplay(displayId: Int, packageName: String): ShellCommandResult {
+        val safePackage = packageName.trim().takeIf { PACKAGE_PATTERN.matches(it) }
+            ?: return ShellCommandResult(false, "目标包名无效")
+        if (displayId < 0) return ShellCommandResult(false, "displayId 无效")
+        if (!connect(2_500L)) return ShellCommandResult(false, "无线 ADB shell 未连接")
+        return runShellChecked(
+            "am start --user current --display $displayId --activity-brought-to-front " +
+                "-a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p $safePackage"
+        )
+    }
+
+    fun tapOnDisplay(displayId: Int, x: Int, y: Int): ShellCommandResult {
+        if (displayId < 0) return ShellCommandResult(false, "displayId 无效")
+        if (!connect(1_500L)) return ShellCommandResult(false, "无线 ADB shell 未连接")
+        return runShellChecked(
+            "input -d $displayId tap ${x.coerceAtLeast(0)} ${y.coerceAtLeast(0)}"
+        )
+    }
+
+    fun keyOnDisplay(displayId: Int, keyCode: Int): ShellCommandResult {
+        if (displayId < 0) return ShellCommandResult(false, "displayId 无效")
+        if (!connect(1_500L)) return ShellCommandResult(false, "无线 ADB shell 未连接")
+        return runShellChecked(
+            "input -d $displayId keyevent ${keyCode.coerceAtLeast(0)}"
+        )
+    }
+
+    private fun runShellChecked(command: String): ShellCommandResult {
+        val marker = "__ANDROIDDESKTOP_RC__"
+        return runCatching {
+            val raw = runShell("$command; rc=\$?; printf '\\n$marker%s\\n' \"\$rc\"")
+            val markerIndex = raw.lastIndexOf(marker)
+            if (markerIndex < 0) {
+                ShellCommandResult(false, raw.ifBlank { "shell 未返回退出码" })
+            } else {
+                val body = raw.substring(0, markerIndex).trim()
+                val rc = raw.substring(markerIndex + marker.length).trim().lineSequence().firstOrNull()?.toIntOrNull()
+                ShellCommandResult(rc == 0, body.ifBlank { if (rc == 0) "OK" else "shell exit=${rc ?: "?"}" })
+            }
+        }.getOrElse { error ->
+            ShellCommandResult(false, "${error.javaClass.simpleName}: ${error.message}")
+        }
+    }
+
     fun runShell(command: String): String {
         require(command.isNotBlank())
         val manager = AndroidAdbConnectionManager.getInstance(appContext)
@@ -220,6 +270,7 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
             it.openInputStream().bufferedReader(Charsets.UTF_8).use { reader -> reader.readText().trim() }
         }
     }
+
 
     companion object {
         private val PAIRING_CODE = Regex("\\d{6}")

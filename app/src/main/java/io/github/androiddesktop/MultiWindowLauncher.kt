@@ -13,10 +13,18 @@ class MultiWindowLauncher(private val context: Context) {
         val normalized = packageName.trim()
         if (normalized.isEmpty()) return LaunchResult(false, "目标包名为空")
 
+        if (displayId != null) {
+            return LaunchResult(
+                false,
+                "普通应用进程不会再向指定 display 直接启动 Activity；请使用 shell core 或无线 ADB shell 特权通道"
+            )
+        }
+
         val launchIntent = context.packageManager.getLaunchIntentForPackage(normalized)
             ?: return LaunchResult(false, "未找到可启动入口: $normalized")
 
         launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+
         launchIntent.addFlags(Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
         if (Build.VERSION.SDK_INT >= 24) {
             launchIntent.addFlags(Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT)
@@ -26,9 +34,7 @@ class MultiWindowLauncher(private val context: Context) {
         if (Build.VERSION.SDK_INT >= 24) {
             options.launchBounds = bounds
         }
-        if (Build.VERSION.SDK_INT >= 26 && displayId != null) {
-            runCatching { options.setLaunchDisplayId(displayId) }
-        }
+
 
         return try {
             context.startActivity(launchIntent, options.toBundle())

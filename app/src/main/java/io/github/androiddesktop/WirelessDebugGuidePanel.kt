@@ -48,7 +48,6 @@ class WirelessDebugGuidePanel(
     private val pairButton: Button
     private val discoverButton: Button
     private val bootstrapButton: Button
-    private val closeButton: Button
     private val compactPhone = resources.configuration.screenHeightDp < 600
 
     @Volatile
@@ -68,9 +67,7 @@ class WirelessDebugGuidePanel(
 
         background = Material3Tokens.surface(
             Color.argb(250, 16, 20, 28),
-            dp(28),
-            Color.argb(70, 255, 255, 255),
-            1
+            dp(18)
         )
         setPadding(
             dp(if (compactPhone) 18 else 30),
@@ -78,27 +75,15 @@ class WirelessDebugGuidePanel(
             dp(if (compactPhone) 18 else 30),
             dp(if (compactPhone) 14 else 24)
         )
-                elevation = dp(12).toFloat()
 
 
 
-        val header = LinearLayout(host).apply {
+        val utilityRow = LinearLayout(host).apply {
             orientation = HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
         }
-        header.addView(
-                        label("无线调试", if (compactPhone) 18f else 22f, bold = true),
-
-            LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
-        )
-        header.addView(actionButton("重新检测") { refreshStatus() })
-                closeButton = actionButton("关闭") { onClose() }
-
-        header.addView(closeButton, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-            leftMargin = dp(8)
-        })
-        addView(header)
-
+        utilityRow.addView(actionButton("重新检测") { refreshStatus() })
+        addView(utilityRow)
         val intro = LinearLayout(host).apply {
             orientation = VERTICAL
             background = Material3Tokens.surface(
@@ -250,9 +235,8 @@ class WirelessDebugGuidePanel(
     }
 
 
-        fun setRequiredSetup(required: Boolean) {
+    fun setRequiredSetup(required: Boolean) {
         requiredSetup = required && !setupComplete
-        updateCloseState()
     }
 
     fun dispose() {
@@ -265,7 +249,7 @@ class WirelessDebugGuidePanel(
 
         val development = readGlobalInt(Settings.Global.DEVELOPMENT_SETTINGS_ENABLED) == 1
         val wireless = readGlobalInt("adb_wifi_enabled") == 1
-                setStatus("developer", if (development) "已开启" else "待开启", development)
+        setStatus("developer", if (development) "已开启" else "待开启", development)
         setStatus("wireless", if (wireless) "已开启" else "未检测到", wireless)
         setStatus("session", sessionSummaryProvider(), null)
         if (wireless && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && discoveredEndpoint == null) {
@@ -295,14 +279,19 @@ class WirelessDebugGuidePanel(
             val ping = runCatching { PrivilegedCoreClient(host).ping() }.getOrNull()
             post {
                 try {
-                    if (ping?.success == true) {
+                                        if (ping?.success == true) {
                         setStatus("pair", "已连接", true)
                         setStatus("core", "CORE_READY · 已认证", true)
                         completeSetupIfNeeded()
+                    } else if (connected) {
+                        setStatus("pair", "ADB 已连接", true)
+                        setStatus("core", "ADB_READY · shell 直连可用", true)
+                        completeSetupIfNeeded()
                     } else {
-                        setStatus("pair", if (connected) "ADB 已连接" else "等待配对", connected.takeIf { it })
-                        setStatus("core", if (connected) "ADB 已连接 · core 未运行" else "等待 ADB", false)
+                        setStatus("pair", "等待配对", null)
+                        setStatus("core", "等待 ADB", false)
                     }
+
                 } finally {
                     statusRefreshInFlight = false
                     if (statusRefreshPending) {
@@ -388,14 +377,19 @@ class WirelessDebugGuidePanel(
                     append(" · ")
                     append(result.message)
                 }
-                if (bootstrap?.coreStarted == true) {
+                                if (bootstrap?.coreStarted == true) {
                     setStatus("core", "CORE_READY · 已认证", true)
                     onMessage(bootstrap.message)
                     completeSetupIfNeeded()
+                } else if (result.connected || bootstrap?.connected == true) {
+                    setStatus("core", "ADB_READY · shell 直连可用", true)
+                    onMessage("持久 core 未能常驻，但无线 ADB shell 特权通道已就绪。${bootstrap?.message.orEmpty()}")
+                    completeSetupIfNeeded()
                 } else {
-                    setStatus("core", if (bootstrap?.connected == true) "ADB 已连接 · core 启动失败" else "等待连接", false)
+                    setStatus("core", "等待连接", false)
                     onMessage(bootstrap?.message ?: result.message)
                 }
+
             }
         }
     }
@@ -408,15 +402,21 @@ class WirelessDebugGuidePanel(
             val result = if (token != null) bridge.bootstrapCore(hostPackage, token) else null
             post {
                 bootstrapButton.isEnabled = true
-                if (result?.coreStarted == true) {
+                                if (result?.coreStarted == true) {
                     setStatus("pair", "ADB 已连接", true)
                     setStatus("core", "CORE_READY · 已认证", true)
                     onMessage(result.message)
+                    completeSetupIfNeeded()
+                } else if (result?.connected == true) {
+                    setStatus("pair", "ADB 已连接", true)
+                    setStatus("core", "ADB_READY · shell 直连可用", true)
+                    onMessage("持久 core 未能常驻，但无线 ADB shell 特权通道已就绪。${result.message}")
                     completeSetupIfNeeded()
                 } else {
                     setStatus("core", "启动失败", false)
                     onMessage(result?.message ?: "无法创建本机 core token")
                 }
+
             }
         }
     }
@@ -425,18 +425,9 @@ class WirelessDebugGuidePanel(
         if (setupComplete) return
         setupComplete = true
         requiredSetup = false
-        updateCloseState()
         onSetupComplete()
         Toast.makeText(host, "无线调试已就绪，可以进入桌面", Toast.LENGTH_SHORT).show()
         postDelayed({ onClose() }, 450L)
-    }
-
-        private fun updateCloseState() {
-        // Wireless debugging is a normal desktop utility window. Even during first-run setup the
-        // user can close it and continue using the shell; successful setup still auto-closes it.
-        closeButton.isEnabled = true
-        closeButton.alpha = 1f
-        closeButton.text = "关闭"
     }
 
 
