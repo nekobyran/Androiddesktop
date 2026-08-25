@@ -83,21 +83,16 @@ class MainActivity : Activity() {
             val ready = intent.getBooleanExtra(WirelessPairingNotification.EXTRA_CORE_READY, false)
             val message = intent.getStringExtra(WirelessPairingNotification.EXTRA_MESSAGE).orEmpty()
             if (ready) {
-                val detail = message.ifBlank { "特权通道已就绪" }
-                if (detail.contains("ADB shell", ignoreCase = true) || detail.contains("ADB 直连", ignoreCase = true)) {
-                    markAdbShellReady(detail)
-                } else {
-                    markCoreReady(detail)
-                }
+                markCoreReady(message.ifBlank { "shell core 已认证并运行" })
+            } else if (message.contains("ADB", ignoreCase = true)) {
+                markAdbShellReady(message.ifBlank { "无线 ADB 可用，但 persistent core 未就绪" })
             } else {
                 updateCoreStatusUi(false, message.ifBlank { "shell core 与无线 ADB shell 尚未就绪" })
                 updateConsole("${buildNiriIntro()}\n\n$message")
                 wirelessGuidePanel?.refreshStatus()
             }
-
         }
     }
-
         private val layoutMetrics by lazy { AdaptiveDesktopMetrics.from(this) }
     private val onboardingPrefs by lazy { getSharedPreferences("androiddesktop.onboarding", Context.MODE_PRIVATE) }
     private val dockPrefs by lazy { getSharedPreferences("androiddesktop.dock", Context.MODE_PRIVATE) }
@@ -1412,10 +1407,10 @@ class MainActivity : Activity() {
 
     private fun markAdbShellReady(message: String) {
         onboardingPrefs.edit().putBoolean("wireless_pairing_complete_v1", true).apply()
-        updateCoreStatusUi(true, message, "ADB")
-        WirelessPairingNotification.cancel(this)
+        updateCoreStatusUi(false, message, "ADB")
         updateConsole("${buildNiriIntro()}\n\n$message")
-        closeWirelessGuideAfterReady()
+        if (wirelessGuideWindowId == null) showWirelessDebugGuide(required = false)
+        wirelessGuidePanel?.refreshStatus()
     }
 
     private fun closeWirelessGuideAfterReady() {
@@ -1426,10 +1421,11 @@ class MainActivity : Activity() {
 
     private fun updateCoreStatusUi(ready: Boolean?, detail: String, channel: String = "CORE") {
         if (!::coreStatusChip.isInitialized) return
-        coreStatusChip.text = when (ready) {
-            true -> "✓"
-            false -> "!"
-            null -> "…"
+        coreStatusChip.text = when {
+            ready == true -> "✓"
+            ready == false && channel == "ADB" -> "ADB!"
+            ready == false -> "!"
+            else -> "…"
         }
 
         coreStatusChip.background = Material3Tokens.ripple(

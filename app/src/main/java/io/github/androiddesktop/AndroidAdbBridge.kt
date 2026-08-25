@@ -144,7 +144,7 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
         }.getOrDefault(false)
     }
 
-        fun bootstrapCore(hostPackage: String, token: String): BootstrapResult {
+            fun bootstrapCore(hostPackage: String, token: String): BootstrapResult {
         val safePackage = hostPackage.takeIf { PACKAGE_PATTERN.matches(it) }
             ?: return BootstrapResult(false, false, "宿主包名无效")
         if (!TOKEN_PATTERN.matches(token)) {
@@ -154,11 +154,19 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
         val coreClient = PrivilegedCoreClient(appContext)
         val alreadyRunning = coreClient.ping(350)
         if (alreadyRunning.success) {
-            return BootstrapResult(true, true, "检测到已运行的 shell core，认证状态正常")
+            return BootstrapResult(true, true, "检测到已运行的 shell core，认证状态正常 · ${alreadyRunning.response}")
         }
         if (!connect(4_000L)) return BootstrapResult(false, false, "未连接本机 adbd，无法启动 shell core")
 
         return runCatching {
+            val shellUid = runShell("id -u").lineSequence().firstOrNull()?.trim().orEmpty()
+            if (shellUid != "2000") {
+                return@runCatching BootstrapResult(true, false, "core 预检失败：ADB 通道 uid=$shellUid，期望 shell uid=2000")
+            }
+            if (!runShellChecked("command -v app_process >/dev/null 2>&1").success) {
+                return@runCatching BootstrapResult(true, false, "core 预检失败：ROM 未提供可执行 app_process")
+            }
+
             // Grants are best-effort because OEM builds may reject individual appops/settings.
             runCatching { runShell("appops set $safePackage SYSTEM_ALERT_WINDOW allow") }
             runCatching { runShell("appops set $safePackage GET_USAGE_STATS allow") }
@@ -166,55 +174,80 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
             runCatching { runShell("settings put global enable_freeform_support 1") }
             runCatching { runShell("settings put global force_resizable_activities 1") }
 
-            val apkPath = runShell("pm path $safePackage | head -n 1 | cut -d: -f2")
-                .lineSequence().map { it.trim() }.firstOrNull { it.startsWith("/") }
-                ?: return@runCatching BootstrapResult(true, false, "已连接 adbd，但未找到宿主 APK 路径")
+            val apkPath = runShell("pm path $safePackage")
+                .lineSequence()
+                .map { it.trim().removePrefix("package:").trim() }
+                .firstOrNull { it.startsWith("/") && it.endsWith(".apk") }
+                ?: return@runCatching BootstrapResult(true, false, "core 预检失败：pm path 未返回 base APK")
+            val quotedApk = shellQuote(apkPath)
+            if (!runShellChecked("test -r $quotedApk").success) {
+                return@runCatching BootstrapResult(true, false, "core 预检失败：shell 无法读取 APK：$apkPath")
+            }
 
-            // Do not use `pkill -f`: on Android it can match the shell that is executing this command.
-            // Match only the app_process whose argv actually names PrivilegedShellCore.
+            // New builds use a stable process name so OEM-specific `ps` formatting is irrelevant.
+            runShell("for pid in \$(pidof $CORE_PROCESS_NAME 2>/dev/null); do kill \"\$pid\" 2>/dev/null || true; done; true")
+            // Clean up legacy v0.3.1 cores that predate the stable process name.
             runShell(
-                "for pid in \$(ps -A -o PID,ARGS 2>/dev/null | " +
-                    "awk '\$2==\"app_process\" && /io\\.github\\.androiddesktop\\.PrivilegedShellCore/ {print \$1}'); " +
-                    "do kill \"\$pid\" 2>/dev/null || true; done; true"
+                "for pid in \$(pidof app_process 2>/dev/null); do " +
+                    "cmd=\$(tr '\\000' ' ' < /proc/\$pid/cmdline 2>/dev/null || true); " +
+                    "case \"\$cmd\" in *io.github.androiddesktop.PrivilegedShellCore*) kill \"\$pid\" 2>/dev/null || true ;; esac; " +
+                    "done; true"
             )
-            runShell("rm -f /data/local/tmp/androiddesktop-core.log")
-            runShell(
-                "CLASSPATH=$apkPath app_process /system/bin io.github.androiddesktop.PrivilegedShellCore $token " +
-                    ">/data/local/tmp/androiddesktop-core.log 2>&1 </dev/null &"
-            )
+            Thread.sleep(120L)
+            runShell("rm -f $CORE_LOG_PATH")
 
-                        var lastPing = coreClient.ping(250)
-            for (attempt in 0 until 12) {
+            val startOutput = runShell(
+                "CLASSPATH=$quotedApk app_process /system/bin --nice-name=$CORE_PROCESS_NAME " +
+                    "io.github.androiddesktop.PrivilegedShellCore $token " +
+                    ">$CORE_LOG_PATH 2>&1 </dev/null & echo \$!"
+            ).lineSequence().firstOrNull()?.trim().orEmpty()
+
+            var lastPing = coreClient.ping(250)
+            for (attempt in 0 until 15) {
                 if (lastPing.success) break
-                if (attempt < 11) Thread.sleep(200L)
+                if (attempt < 14) Thread.sleep(200L)
                 lastPing = coreClient.ping(250)
             }
 
             if (lastPing.success) {
-                BootstrapResult(true, true, "本机无线 ADB 已连接，shell core 已认证并运行")
+                BootstrapResult(
+                    true,
+                    true,
+                    "本机无线 ADB 已连接，shell core 已认证并运行 · pid=${startOutput.ifBlank { "?" }} · ${lastPing.response}"
+                )
             } else {
+                val processIds = runCatching { runShell("pidof $CORE_PROCESS_NAME 2>/dev/null") }
+                    .getOrDefault("")
+                    .trim()
                 val logTail = runCatching {
-                    runShell("tail -n 8 /data/local/tmp/androiddesktop-core.log 2>/dev/null")
+                    runShell("tail -n 12 $CORE_LOG_PATH 2>/dev/null")
                         .lineSequence()
                         .map { it.trim() }
                         .filter { it.isNotEmpty() }
                         .joinToString(" | ")
-                        .take(480)
+                        .take(700)
                 }.getOrDefault("")
+                val selinux = runCatching { runShell("getenforce 2>/dev/null") }.getOrDefault("").trim()
                 BootstrapResult(
                     true,
                     false,
                     buildString {
-                        append("ADB 已连接，但 shell core 未就绪：")
-                        append(lastPing.response)
-                        if (logTail.isNotBlank()) append(" · core log: ").append(logTail)
+                        append("core 启动清单失败：uid=2000")
+                        append(" · apk=OK")
+                        append(" · app_process=OK")
+                        append(" · startPid=").append(startOutput.ifBlank { "<none>" })
+                        append(" · livePid=").append(processIds.ifBlank { "<none>" })
+                        append(" · ping=").append(lastPing.response)
+                        if (selinux.isNotBlank()) append(" · SELinux=").append(selinux)
+                        if (logTail.isNotBlank()) append(" · log=").append(logTail)
                     }
                 )
             }
         }.getOrElse { error ->
-            BootstrapResult(true, false, "启动 shell core 失败：${error.javaClass.simpleName}${error.message?.let { ": $it" }.orEmpty()}")
+            BootstrapResult(true, false, "启动 shell core 异常：${error.javaClass.simpleName}${error.message?.let { ": $it" }.orEmpty()}")
         }
     }
+
 
 
         fun launchOnDisplay(displayId: Int, packageName: String): ShellCommandResult {
@@ -244,7 +277,10 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
         )
     }
 
+        private fun shellQuote(value: String): String = "'" + value.replace("'", "'\\''") + "'"
+
     private fun runShellChecked(command: String): ShellCommandResult {
+
         val marker = "__ANDROIDDESKTOP_RC__"
         return runCatching {
             val raw = runShell("$command; rc=\$?; printf '\\n$marker%s\\n' \"\$rc\"")
@@ -272,8 +308,11 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
     }
 
 
-    companion object {
+        companion object {
+        private const val CORE_PROCESS_NAME = "androiddesktop_core"
+        private const val CORE_LOG_PATH = "/data/local/tmp/androiddesktop-core.log"
         private val PAIRING_CODE = Regex("\\d{6}")
+
         private val PACKAGE_PATTERN = Regex("[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)+")
         private val TOKEN_PATTERN = Regex("[A-Za-z0-9_-]{40,64}")
 

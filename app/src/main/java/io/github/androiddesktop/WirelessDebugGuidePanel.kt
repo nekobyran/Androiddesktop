@@ -285,8 +285,7 @@ class WirelessDebugGuidePanel(
                         completeSetupIfNeeded()
                     } else if (connected) {
                         setStatus("pair", "ADB 已连接", true)
-                        setStatus("core", "ADB_READY · shell 直连可用", true)
-                        completeSetupIfNeeded()
+                        setStatus("core", "CORE_FAILED · ADB shell 容灾可用", false)
                     } else {
                         setStatus("pair", "等待配对", null)
                         setStatus("core", "等待 ADB", false)
@@ -382,9 +381,8 @@ class WirelessDebugGuidePanel(
                     onMessage(bootstrap.message)
                     completeSetupIfNeeded()
                 } else if (result.connected || bootstrap?.connected == true) {
-                    setStatus("core", "ADB_READY · shell 直连可用", true)
-                    onMessage("持久 core 未能常驻，但无线 ADB shell 特权通道已就绪。${bootstrap?.message.orEmpty()}")
-                    completeSetupIfNeeded()
+                    setStatus("core", "CORE_FAILED · ADB shell 容灾可用", false)
+                    onMessage("无线 ADB shell 已就绪，但持久 core 启动失败。${bootstrap?.message.orEmpty()}")
                 } else {
                     setStatus("core", "等待连接", false)
                     onMessage(bootstrap?.message ?: result.message)
@@ -409,9 +407,8 @@ class WirelessDebugGuidePanel(
                     completeSetupIfNeeded()
                 } else if (result?.connected == true) {
                     setStatus("pair", "ADB 已连接", true)
-                    setStatus("core", "ADB_READY · shell 直连可用", true)
-                    onMessage("持久 core 未能常驻，但无线 ADB shell 特权通道已就绪。${result.message}")
-                    completeSetupIfNeeded()
+                    setStatus("core", "CORE_FAILED · ADB shell 容灾可用", false)
+                    onMessage("无线 ADB shell 已就绪，但持久 core 启动失败。${result.message}")
                 } else {
                     setStatus("core", "启动失败", false)
                     onMessage(result?.message ?: "无法创建本机 core token")

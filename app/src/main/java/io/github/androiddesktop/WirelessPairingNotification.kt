@@ -203,24 +203,24 @@ class WirelessPairingReplyReceiver : BroadcastReceiver() {
                     token?.let { bridge.bootstrapCore(context.packageName, it) }
                 } else {
                     null
-                }
-                                val persistentCoreReady = bootstrap?.coreStarted == true
+                                }
+                val persistentCoreReady = bootstrap?.coreStarted == true
+
                 val adbShellReady = pairing.connected || bootstrap?.connected == true
-                val ready = persistentCoreReady || adbShellReady
                 val message = when {
                     persistentCoreReady -> bootstrap?.message ?: "shell core 已认证并运行"
-                    adbShellReady -> "无线 ADB shell 已连接；持久 core 未常驻时将自动使用 shell 直连。${bootstrap?.message.orEmpty()}"
+                    adbShellReady -> "无线 ADB 已配对并连接，但持久 core 启动失败。${bootstrap?.message.orEmpty()}"
                     bootstrap != null -> bootstrap.message
                     else -> pairing.message
                 }
-                if (ready) {
+                if (pairing.paired || adbShellReady) {
                     context.getSharedPreferences("androiddesktop.onboarding", Context.MODE_PRIVATE)
                         .edit()
                         .putBoolean("wireless_pairing_complete_v1", true)
                         .apply()
                 }
-                WirelessPairingNotification.showResult(context, ready, message, endpoint)
-                WirelessPairingNotification.sendCoreState(context, ready, message)
+                WirelessPairingNotification.showResult(context, persistentCoreReady, message, endpoint)
+                WirelessPairingNotification.sendCoreState(context, persistentCoreReady, message)
 
             } catch (error: Throwable) {
                 val message = "无线配对处理失败：${error.javaClass.simpleName}"

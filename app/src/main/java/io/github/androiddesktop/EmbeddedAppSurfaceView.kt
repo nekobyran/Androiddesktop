@@ -169,10 +169,12 @@ class EmbeddedAppSurfaceView(
                 // A normal app UID is not allowed to launch another package onto an arbitrary display
                 // on production Android builds. Use the already-paired ADB connection as the robust
                 // shell-UID transport when an OEM prevents the persistent app_process core from living.
-                val adbLaunch = AndroidAdbBridge.get(context).launchOnDisplay(displayId, targetPackage)
+                                val adbLaunch = AndroidAdbBridge.get(context).launchOnDisplay(displayId, targetPackage)
                 launchSuccess = adbLaunch.success
-                privilegedReady = adbLaunch.success
+                // ADB shell is only a transport fallback. It must not masquerade as a healthy persistent core.
+                privilegedReady = false
                 message = if (adbLaunch.success) {
+
                     "ADB ✓ · shell 直连启动 $targetPackage → display=$displayId"
                 } else {
                     "display=$displayId 已创建，但特权通道未就绪；CORE=${ping.response} · ADB=${adbLaunch.output}"
