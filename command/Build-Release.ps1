@@ -16,6 +16,51 @@ New-Item -ItemType Directory -Force -Path $artifactDir | Out-Null
 $gradle = Join-Path $root 'gradlew.bat'
 if (!(Test-Path -Path $gradle)) { throw "Gradle wrapper missing: $gradle" }
 
+function Invoke-ExternalProcess {
+    param(
+        [Parameter(Mandatory = $true)][string]$FilePath,
+        [Parameter(Mandatory = $true)][string[]]$Arguments,
+        [Parameter(Mandatory = $true)][string]$Label
+    )
+
+    $joinedArgs = ($Arguments | ForEach-Object {
+        if ($_ -match '\s') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ }
+    }) -join ' '
+
+    $psi = [System.Diagnostics.ProcessStartInfo]::new()
+    if ($FilePath.EndsWith('.bat', [System.StringComparison]::OrdinalIgnoreCase) -or
+        $FilePath.EndsWith('.cmd', [System.StringComparison]::OrdinalIgnoreCase)) {
+        $psi.FileName = 'cmd.exe'
+        $psi.Arguments = "/d /c `"$FilePath`" $joinedArgs"
+    } else {
+        $psi.FileName = $FilePath
+        $psi.Arguments = $joinedArgs
+    }
+    $psi.WorkingDirectory = $root
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.Environment['JAVA_HOME'] = $env:JAVA_HOME
+    $psi.Environment['ANDROID_HOME'] = $env:ANDROID_HOME
+    $psi.Environment['ANDROID_SDK_ROOT'] = $env:ANDROID_SDK_ROOT
+    $psi.Environment['GRADLE_USER_HOME'] = $env:GRADLE_USER_HOME
+    $psi.Environment['Path'] = $env:Path
+
+    $process = [System.Diagnostics.Process]::Start($psi)
+    $stdout = $process.StandardOutput.ReadToEnd()
+    $stderr = $process.StandardError.ReadToEnd()
+    $process.WaitForExit()
+    if ($process.ExitCode -ne 0) {
+        $tail = (($stderr + "`n" + $stdout) -split "`r?`n" | Select-Object -Last 16) -join "`n"
+        throw "$Label failed with exit code $($process.ExitCode).`n$tail"
+    }
+    [pscustomobject]@{
+        ExitCode = $process.ExitCode
+        Stdout = $stdout
+        Stderr = $stderr
+    }
+}
+
 $releaseMutex = [System.Threading.Mutex]::new($false, 'Global\Androiddesktop.ReleaseBuild')
 $releaseLockAcquired = $false
 try {
@@ -26,9 +71,9 @@ try {
     }
     if (-not $releaseLockAcquired) { throw 'Timed out waiting for another Androiddesktop release build to finish.' }
 
-    & $gradle --offline ':app:assembleRelease' '--stacktrace'
-    if (-not $?) { throw "Gradle assembleRelease failed with exit code $LASTEXITCODE" }
-
+        $gradleResult = Invoke-ExternalProcess -FilePath $gradle -Arguments @('--offline', ':app:assembleRelease', '--stacktrace') -Label 'Gradle assembleRelease'
+    $gradleResult.Stdout | Set-Content -Encoding utf8 -Path (Join-Path $root 'resource\analysis\gradle-release.stdout.log')
+    $gradleResult.Stderr | Set-Content -Encoding utf8 -Path (Join-Path $root 'resource\analysis\gradle-release.stderr.log')
 
 $unsigned = Join-Path $root 'app\build\outputs\apk\release\app-release-unsigned.apk'
 if (!(Test-Path -Path $unsigned)) { throw "Unsigned release APK missing: $unsigned" }
@@ -113,19 +158,21 @@ foreach ($path in @($aligned, $signed, $signatureReport, $badgingReport, $hashRe
 
 
 try {
-    & $zipalign -p -f 4 $unsigned $aligned
-    if (-not $?) { throw "zipalign failed with exit code $LASTEXITCODE" }
+    Invoke-ExternalProcess -FilePath $zipalign -Arguments @('-p', '-f', '4', $unsigned, $aligned) -Label 'zipalign' | Out-Null
 
-        & $apksigner sign --ks $ks --ks-key-alias $ksAlias --ks-pass "pass:$ksPass" --key-pass "pass:$keyPass" --out $signed $aligned
-    if (-not $?) { throw "apksigner sign failed with exit code $LASTEXITCODE" }
+    Invoke-ExternalProcess -FilePath $apksigner -Arguments @(
+        'sign', '--ks', $ks, '--ks-key-alias', $ksAlias,
+        '--ks-pass', "pass:$ksPass", '--key-pass', "pass:$keyPass",
+        '--out', $signed, $aligned
+    ) -Label 'apksigner sign' | Out-Null
     Wait-ForReadableFile -path $signed -timeoutSeconds 30
 
-    (& $apksigner verify --verbose --print-certs $signed) | Set-Content -Encoding utf8 -Path $signatureReport
+    $verifyResult = Invoke-ExternalProcess -FilePath $apksigner -Arguments @('verify', '--verbose', '--print-certs', $signed) -Label 'apksigner verify'
+    $verifyResult.Stdout | Set-Content -Encoding utf8 -Path $signatureReport
 
-    if (-not $?) { throw "apksigner verify failed with exit code $LASTEXITCODE" }
+    $badgingResult = Invoke-ExternalProcess -FilePath $aapt -Arguments @('dump', 'badging', $signed) -Label 'aapt badging'
+    $badgingResult.Stdout | Set-Content -Encoding utf8 -Path $badgingReport
 
-    (& $aapt dump badging $signed) | Set-Content -Encoding utf8 -Path $badgingReport
-    if (-not $?) { throw "aapt badging failed with exit code $LASTEXITCODE" }
 
     $hash = Get-FileHash -Algorithm SHA256 -Path $signed
     "$($hash.Hash)  Androiddesktop-release.apk" | Set-Content -Encoding ascii -Path $hashReport

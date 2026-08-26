@@ -163,9 +163,18 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
             if (shellUid != "2000") {
                 return@runCatching BootstrapResult(true, false, "core 预检失败：ADB 通道 uid=$shellUid，期望 shell uid=2000")
             }
-            if (!runShellChecked("command -v app_process >/dev/null 2>&1").success) {
+                        val appProcessPath = runCatching {
+                runShell("command -v app_process")
+                    .lineSequence()
+                    .map { it.trim() }
+                    .firstOrNull { it.startsWith("/") }
+                    .orEmpty()
+            }.getOrDefault("")
+            if (appProcessPath.isBlank()) {
                 return@runCatching BootstrapResult(true, false, "core 预检失败：ROM 未提供可执行 app_process")
             }
+            val quotedAppProcess = shellQuote(appProcessPath)
+
 
             // Grants are best-effort because OEM builds may reject individual appops/settings.
             runCatching { runShell("appops set $safePackage SYSTEM_ALERT_WINDOW allow") }
@@ -196,11 +205,25 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
             Thread.sleep(120L)
             runShell("rm -f $CORE_LOG_PATH")
 
-            val startOutput = runShell(
-                "CLASSPATH=$quotedApk app_process /system/bin --nice-name=$CORE_PROCESS_NAME " +
-                    "io.github.androiddesktop.PrivilegedShellCore $token " +
-                    ">$CORE_LOG_PATH 2>&1 </dev/null & echo \$!"
-            ).lineSequence().firstOrNull()?.trim().orEmpty()
+                        val detachMode = when {
+                runShellChecked("command -v setsid >/dev/null 2>&1").success -> "setsid"
+                runShellChecked("command -v nohup >/dev/null 2>&1").success -> "nohup"
+                else -> "trap-hup"
+            }
+                        val coreCommand = "$quotedAppProcess /system/bin --nice-name=$CORE_PROCESS_NAME " +
+                "io.github.androiddesktop.PrivilegedShellCore $token"
+
+            val detachedStart = when (detachMode) {
+                "setsid" -> "CLASSPATH=$quotedApk setsid $coreCommand >$CORE_LOG_PATH 2>&1 </dev/null"
+                "nohup" -> "CLASSPATH=$quotedApk nohup $coreCommand >$CORE_LOG_PATH 2>&1 </dev/null"
+                else -> "(trap '' HUP; CLASSPATH=$quotedApk $coreCommand >$CORE_LOG_PATH 2>&1 </dev/null)"
+            }
+            val startOutput = runShell("$detachedStart & echo \$!")
+                .lineSequence()
+                .firstOrNull()
+                ?.trim()
+                .orEmpty()
+
 
             var lastPing = coreClient.ping(250)
             for (attempt in 0 until 15) {
@@ -213,7 +236,8 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
                 BootstrapResult(
                     true,
                     true,
-                    "本机无线 ADB 已连接，shell core 已认证并运行 · pid=${startOutput.ifBlank { "?" }} · ${lastPing.response}"
+                                        "本机无线 ADB 已连接，shell core 已认证并运行 · detach=$detachMode · pid=${startOutput.ifBlank { "?" }} · ${lastPing.response}"
+
                 )
             } else {
                 val processIds = runCatching { runShell("pidof $CORE_PROCESS_NAME 2>/dev/null") }
@@ -227,19 +251,36 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
                         .joinToString(" | ")
                         .take(700)
                 }.getOrDefault("")
-                val selinux = runCatching { runShell("getenforce 2>/dev/null") }.getOrDefault("").trim()
+                                val selinux = runCatching { runShell("getenforce 2>/dev/null") }.getOrDefault("").trim()
+                val shellContext = runCatching { runShell("id -Z 2>/dev/null") }.getOrDefault("").trim().take(160)
+                val livePid = processIds.lineSequence()
+                    .flatMap { it.split(Regex("\\s+")).asSequence() }
+                    .firstOrNull { it.toIntOrNull() != null }
+                val processContext = livePid?.let { pid ->
+                    runCatching { runShell("cat /proc/$pid/attr/current 2>/dev/null") }
+                        .getOrDefault("")
+                        .trim()
+                        .take(160)
+                }.orEmpty()
                 BootstrapResult(
+
                     true,
                     false,
                     buildString {
                         append("core 启动清单失败：uid=2000")
                         append(" · apk=OK")
-                        append(" · app_process=OK")
+                                                                        append(" · app_process=").append(appProcessPath)
+
+                        append(" · detach=").append(detachMode)
                         append(" · startPid=").append(startOutput.ifBlank { "<none>" })
+
                         append(" · livePid=").append(processIds.ifBlank { "<none>" })
-                        append(" · ping=").append(lastPing.response)
+                                                append(" · ping=").append(lastPing.response)
                         if (selinux.isNotBlank()) append(" · SELinux=").append(selinux)
+                        if (shellContext.isNotBlank()) append(" · shellContext=").append(shellContext)
+                        if (processContext.isNotBlank()) append(" · processContext=").append(processContext)
                         if (logTail.isNotBlank()) append(" · log=").append(logTail)
+
                     }
                 )
             }

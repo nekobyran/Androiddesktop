@@ -37,7 +37,10 @@ object MotionTokens {
     const val PopoverMs = 200L
     const val ContentSwitchMs = 220L
     const val ModalMs = 240L
-    const val ExitMs = 180L
+        const val ExitMs = 180L
+    const val LaunchpadEnterMs = 110L
+    const val LaunchpadExitMs = 90L
+
 
     val EaseOut: TimeInterpolator = PathInterpolator(0.23f, 1f, 0.32f, 1f)
     val EaseInOut: TimeInterpolator = PathInterpolator(0.77f, 0f, 0.175f, 1f)
@@ -143,21 +146,18 @@ object AppMotion {
             view.translationY = 0f
             return
         }
-        view.visibility = View.VISIBLE
-        view.pivotX = view.width / 2f
-        view.pivotY = view.height / 2f
+                view.visibility = View.VISIBLE
         view.alpha = 0f
-        view.scaleX = 0.92f
-        view.scaleY = 0.92f
-        view.translationY = dp(view, 14).toFloat()
+        view.scaleX = 1f
+        view.scaleY = 1f
+        view.translationY = dp(view, 4).toFloat()
         val set = AnimatorSet().apply {
             playTogether(
                 ObjectAnimator.ofFloat(view, View.ALPHA, 0f, 1f),
-                ObjectAnimator.ofFloat(view, View.SCALE_X, 0.92f, 1f),
-                ObjectAnimator.ofFloat(view, View.SCALE_Y, 0.92f, 1f),
                 ObjectAnimator.ofFloat(view, View.TRANSLATION_Y, view.translationY, 0f)
             )
-            duration = 260L
+            duration = MotionTokens.LaunchpadEnterMs
+
             interpolator = MotionTokens.EaseOut
         }
         start(view, set)
@@ -172,13 +172,12 @@ object AppMotion {
             return
         }
         val set = AnimatorSet().apply {
-            playTogether(
+                        playTogether(
                 ObjectAnimator.ofFloat(view, View.ALPHA, view.alpha, 0f),
-                ObjectAnimator.ofFloat(view, View.SCALE_X, view.scaleX, 0.95f),
-                ObjectAnimator.ofFloat(view, View.SCALE_Y, view.scaleY, 0.95f),
-                ObjectAnimator.ofFloat(view, View.TRANSLATION_Y, view.translationY, dp(view, 10).toFloat())
+                ObjectAnimator.ofFloat(view, View.TRANSLATION_Y, view.translationY, dp(view, 3).toFloat())
             )
-            duration = 190L
+            duration = MotionTokens.LaunchpadExitMs
+
             interpolator = MotionTokens.EaseOut
             addListener(object : AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: Animator) {
