@@ -40,18 +40,62 @@ Verification: Android debug compilation, unit-test task, lint, stable signed Rel
 Boundary: this release uses Android's Wireless debugging/ADB security model; it does not bypass system confirmation, signature-level permissions or root restrictions.
 "@
 
-& $gh release view $tag --repo $repo --json url,tagName,assets | Out-Host
-$viewExit = $LASTEXITCODE
-"VIEW_EXIT=$viewExit"
-if ($viewExit -eq 0) {
-        & $gh release upload $tag $apk --repo $repo --clobber
-} else {
-    & $gh release create $tag $apk --repo $repo --target main --title 'Androiddesktop 0.3.3 desktop customization and core hardening' --notes $notes
+function Invoke-Gh {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string[]]$ArgumentList,
+        [switch]$AllowFailure
+    )
+
+    $psi = [System.Diagnostics.ProcessStartInfo]::new()
+    $psi.FileName = $gh
+    $psi.WorkingDirectory = (Get-Location).Path
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    foreach ($argument in $ArgumentList) {
+        $null = $psi.ArgumentList.Add($argument)
+    }
+
+    $process = [System.Diagnostics.Process]::Start($psi)
+    $stdout = $process.StandardOutput.ReadToEnd()
+    $stderr = $process.StandardError.ReadToEnd()
+    $process.WaitForExit()
+
+    if (-not $AllowFailure -and $process.ExitCode -ne 0) {
+        $detail = if ([string]::IsNullOrWhiteSpace($stderr)) { $stdout.Trim() } else { $stderr.Trim() }
+        throw "GitHub CLI failed with exit code $($process.ExitCode): $detail"
+    }
+
+    [pscustomobject]@{
+        ExitCode = [int]$process.ExitCode
+        StdOut = $stdout.Trim()
+        StdErr = $stderr.Trim()
+    }
 }
-if ($LASTEXITCODE -ne 0) { throw "GitHub release publish failed with exit code $LASTEXITCODE" }
+
+$view = Invoke-Gh -ArgumentList @('release', 'view', $tag, '--repo', $repo, '--json', 'url,tagName,assets') -AllowFailure
+if (-not [string]::IsNullOrWhiteSpace($view.StdOut)) { $view.StdOut }
+if (-not [string]::IsNullOrWhiteSpace($view.StdErr)) { $view.StdErr }
+"VIEW_EXIT=$($view.ExitCode)"
+
+if ($view.ExitCode -eq 0) {
+    $publish = Invoke-Gh -ArgumentList @('release', 'upload', $tag, $apk, '--repo', $repo, '--clobber')
+} else {
+    $publish = Invoke-Gh -ArgumentList @(
+        'release', 'create', $tag, $apk,
+        '--repo', $repo,
+        '--target', 'main',
+        '--title', 'Androiddesktop 0.3.3 desktop customization and core hardening',
+        '--notes', $notes
+    )
+}
+if (-not [string]::IsNullOrWhiteSpace($publish.StdOut)) { $publish.StdOut }
+if (-not [string]::IsNullOrWhiteSpace($publish.StdErr)) { $publish.StdErr }
 
 "---release---"
-& $gh release view $tag --repo $repo --json url,tagName,assets
+$finalView = Invoke-Gh -ArgumentList @('release', 'view', $tag, '--repo', $repo, '--json', 'url,tagName,targetCommitish,assets')
+$finalView.StdOut
 "---artifact---"
 "path=$apk"
 "sha256=$hash"
