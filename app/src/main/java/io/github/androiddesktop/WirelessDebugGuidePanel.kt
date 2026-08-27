@@ -35,6 +35,7 @@ class WirelessDebugGuidePanel(
     private val onClose: () -> Unit,
     private val onSetupComplete: () -> Unit,
     private val onPairingServiceDiscovered: (AndroidAdbBridge.PairingEndpoint) -> Unit,
+    private val onWirelessDebugSettingsOpened: () -> Unit,
     private val onMessage: (String) -> Unit
 ) : LinearLayout(host) {
 
@@ -264,7 +265,7 @@ class WirelessDebugGuidePanel(
         }
 
         summaryView.text = if (requiredSetup) {
-            "首次启动需要先完成无线调试配对与核心启动；完成后才进入桌面。"
+            "Shell Core 启动流程尚未完成。Androiddesktop 会自动尝试恢复；失败时保持此窗口并自动复制错误，你也可以手动关闭。"
         } else {
             "可在这里重新配对、恢复无线 ADB 连接或重启 shell core。"
         }
@@ -509,6 +510,7 @@ class WirelessDebugGuidePanel(
 
         private fun openSettings(action: String) {
         if (action == "android.settings.WIRELESS_DEBUGGING_SETTINGS") {
+            onWirelessDebugSettingsOpened()
             // Discovery continues while Settings is foreground. When the platform pairing-code
             // dialog advertises _adb-tls-pairing._tcp, Androiddesktop can surface RemoteInput.
             discoverPairingService(60_000L)

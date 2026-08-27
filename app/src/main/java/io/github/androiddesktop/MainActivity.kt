@@ -96,21 +96,26 @@ class MainActivity : Activity() {
     private val homeRoleRequestCode = 4102
     private val notificationPermissionRequestCode = 4203
     private var coreCheckInFlight = false
+    private var coreGuideDismissedByUser = false
+    private var pendingWirelessDebugSettingsReturn = false
     private var coreStateReceiverRegistered = false
     private val coreStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action != WirelessPairingNotification.ACTION_CORE_STATE_CHANGED) return
-            val ready = intent.getBooleanExtra(WirelessPairingNotification.EXTRA_CORE_READY, false)
+            val coreReady = intent.getBooleanExtra(WirelessPairingNotification.EXTRA_CORE_READY, false)
+            val adbReady = intent.getBooleanExtra(WirelessPairingNotification.EXTRA_ADB_READY, false)
             val message = intent.getStringExtra(WirelessPairingNotification.EXTRA_MESSAGE).orEmpty()
-            if (ready) {
-                markCoreReady(message.ifBlank { "shell core 已认证并运行" })
-            } else if (message.contains("ADB", ignoreCase = true)) {
-                markAdbShellReady(message.ifBlank { "无线 ADB 可用，但 persistent core 未就绪" })
-            } else {
-                autoCopyCoreFailure(message)
-                updateCoreStatusUi(false, message.ifBlank { "shell core 与无线 ADB shell 尚未就绪" })
-                updateConsole("${buildNiriIntro()}\n\n$message")
-                wirelessGuidePanel?.refreshStatus()
+            when {
+                coreReady -> markCoreReady(message.ifBlank { "shell core 已认证并运行" })
+                adbReady -> markAdbShellReady(message.ifBlank { "无线 ADB 可用，但 persistent core 未就绪" })
+                else -> {
+                    onboardingPrefs.edit().putBoolean("core_setup_complete_v2", false).apply()
+                    autoCopyCoreFailure(message)
+                    updateCoreStatusUi(false, message.ifBlank { "shell core 与无线 ADB shell 尚未就绪" })
+                    updateConsole("${buildNiriIntro()}\n\n$message")
+                    if (!coreGuideDismissedByUser) showWirelessDebugGuide(required = true)
+                    wirelessGuidePanel?.refreshStatus()
+                }
             }
         }
     }
@@ -1463,12 +1468,15 @@ class MainActivity : Activity() {
         hostPackage = packageName,
         targetPackageProvider = { lastTargetPackage },
         sessionSummaryProvider = { sessionSummary() },
-        onClose = { toggleWirelessGuide(false) },
+        onClose = {
+            coreGuideDismissedByUser = true
+            toggleWirelessGuide(false)
+        },
         onSetupComplete = {
-            onboardingPrefs.edit().putBoolean("wireless_pairing_complete_v1", true).apply()
-            updateCoreStatusUi(true, "shell core 已认证并运行")
-            WirelessPairingNotification.cancel(this)
-            updateConsole("无线调试已完成本机配对，shell core 已就绪。")
+            markCoreReady("无线调试已完成本机配对，shell core 已认证并运行")
+        },
+        onWirelessDebugSettingsOpened = {
+            pendingWirelessDebugSettingsReturn = true
         },
         onPairingServiceDiscovered = { endpoint ->
             ensurePairingNotificationPermission()
@@ -1604,7 +1612,10 @@ class MainActivity : Activity() {
         onFocusRequested = { focusColumn(it) },
         onMinimizeRequested = { minimizeWindow(it) },
         onFullscreenRequested = { toggleFullscreenWindow(it) },
-        onCloseRequested = { removeColumn(it) },
+        onCloseRequested = {
+            if (it == wirelessGuideWindowId) coreGuideDismissedByUser = true
+            removeColumn(it)
+        },
         onBoundsChanged = { windowId, bounds ->
             desktopWindows[windowId]?.bounds?.set(bounds)
             niriManager.updateBounds(windowId, bounds)
@@ -1924,8 +1935,8 @@ class MainActivity : Activity() {
         Toast.makeText(this, "无线调试/核心脚本已复制", Toast.LENGTH_SHORT).show()
     }
 
-                private fun showWirelessDebugGuide(required: Boolean = false) {
-        ensurePairingNotificationPermission()
+                private fun showWirelessDebugGuide(required: Boolean = false, refresh: Boolean = true) {
+        if (!required) coreGuideDismissedByUser = false
         ensureWirelessGuidePanel()
         wirelessGuidePanel?.setRequiredSetup(required)
         updateConsole(
@@ -1935,10 +1946,13 @@ class MainActivity : Activity() {
                 "无线调试窗口已打开：Androiddesktop 会检测 mDNS 配对服务、TLS 配对、ADB 连接与 shell core 状态。"
             }
         )
-        toggleWirelessGuide(true)
+        toggleWirelessGuide(true, refresh)
+        rootLayer.post {
+            if (!isFinishing && !isDestroyed) ensurePairingNotificationPermission()
+        }
     }
 
-    private fun toggleWirelessGuide(show: Boolean) {
+    private fun toggleWirelessGuide(show: Boolean, refresh: Boolean = true) {
         if (show) {
             ensureWirelessGuidePanel()
             val panel = wirelessGuidePanel ?: return
@@ -1946,7 +1960,7 @@ class MainActivity : Activity() {
             toggleLauncher(false)
             toggleToolsPanel(false)
             toggleConsolePanel(false)
-            panel.refreshStatus()
+            if (refresh) panel.refreshStatus()
             applyWorkspaceState(niriManager.focusWindow(id))
         } else {
             val id = wirelessGuideWindowId ?: return
@@ -1960,6 +1974,7 @@ class MainActivity : Activity() {
 
     private fun detectCoreOnStartup() {
         if (coreCheckInFlight) return
+        coreGuideDismissedByUser = false
         coreCheckInFlight = true
         updateCoreStatusUi(null, "正在检测 shell core")
         CoreIoDispatcher.execute {
@@ -1970,6 +1985,14 @@ class MainActivity : Activity() {
                     markCoreReady("检测到已运行的 shell core")
                 }
                 return@execute
+            }
+
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) {
+                    onboardingPrefs.edit().putBoolean("core_setup_complete_v2", false).apply()
+                    updateCoreStatusUi(null, "shell core 未运行，正在自动恢复")
+                    showWirelessDebugGuide(required = true, refresh = false)
+                }
             }
 
             val bridge = AndroidAdbBridge.get(this)
@@ -1991,6 +2014,7 @@ class MainActivity : Activity() {
 
             runOnUiThread {
                 coreCheckInFlight = false
+                onboardingPrefs.edit().putBoolean("core_setup_complete_v2", false).apply()
                 val message = if (wirelessSetupComplete()) {
                     "无线 ADB 未连接，无法恢复特权通道"
                 } else {
@@ -1998,32 +2022,56 @@ class MainActivity : Activity() {
                 }
                 updateCoreStatusUi(false, message)
                 updateConsole("${buildNiriIntro()}\n\n$message")
-                showWirelessDebugGuide(required = true)
+                if (!coreGuideDismissedByUser) showWirelessDebugGuide(required = true)
             }
         }
     }
-
-    private fun probeCoreOnly() {
+    private fun probeCoreOnly(resetGuideDismissal: Boolean = false) {
         if (coreCheckInFlight) return
+        if (resetGuideDismissal) coreGuideDismissedByUser = false
         coreCheckInFlight = true
         CoreIoDispatcher.execute {
             val ping = PrivilegedCoreClient(this).ping(350)
-            val adbConnected = if (ping.success) false else runCatching {
-                AndroidAdbBridge.get(this).connect(1_500L)
-            }.getOrDefault(false)
+            if (ping.success) {
+                runOnUiThread {
+                    coreCheckInFlight = false
+                    markCoreReady("shell core 已认证并运行")
+                }
+                return@execute
+            }
+
+            val bridge = AndroidAdbBridge.get(this)
+            val adbConnected = runCatching { bridge.connect(2_500L) }.getOrDefault(false)
+            val bootstrap = if (adbConnected) {
+                val token = runCatching { CoreAuthTokenStore(this).ensureToken() }.getOrNull()
+                token?.let { bridge.bootstrapCore(packageName, it) }
+            } else {
+                null
+            }
             runOnUiThread {
                 coreCheckInFlight = false
                 when {
-                    ping.success -> markCoreReady("shell core 已认证并运行")
-                    adbConnected -> markAdbShellReady("持久 core 未运行，但无线 ADB shell 特权通道可用")
-                    else -> updateCoreStatusUi(false, "shell core 与无线 ADB shell 均未就绪")
+                    bootstrap?.coreStarted == true -> markCoreReady(bootstrap.message)
+                    adbConnected -> markAdbShellReady(
+                        "无线 ADB shell 已连接；${bootstrap?.message ?: "core token 初始化失败"}"
+                    )
+                    else -> {
+                        onboardingPrefs.edit().putBoolean("core_setup_complete_v2", false).apply()
+                        val message = "shell core 未完成，且无线 ADB 当前未连接"
+                        updateCoreStatusUi(false, message)
+                        updateConsole("${buildNiriIntro()}\n\n$message")
+                        if (!coreGuideDismissedByUser) showWirelessDebugGuide(required = true)
+                    }
                 }
             }
         }
     }
 
     private fun markCoreReady(message: String) {
-        onboardingPrefs.edit().putBoolean("wireless_pairing_complete_v1", true).apply()
+        onboardingPrefs.edit()
+            .putBoolean("wireless_pairing_complete_v1", true)
+            .putBoolean("core_setup_complete_v2", true)
+            .apply()
         updateCoreStatusUi(true, message, "CORE")
         WirelessPairingNotification.cancel(this)
         updateConsole("${buildNiriIntro()}\n\n$message")
@@ -2031,11 +2079,14 @@ class MainActivity : Activity() {
     }
 
     private fun markAdbShellReady(message: String) {
-        onboardingPrefs.edit().putBoolean("wireless_pairing_complete_v1", true).apply()
+        onboardingPrefs.edit()
+            .putBoolean("wireless_pairing_complete_v1", true)
+            .putBoolean("core_setup_complete_v2", false)
+            .apply()
         updateCoreStatusUi(false, message, "ADB")
         updateConsole("${buildNiriIntro()}\n\n$message")
         autoCopyCoreFailure(message)
-        if (wirelessGuideWindowId == null) showWirelessDebugGuide(required = false)
+        if (!coreGuideDismissedByUser) showWirelessDebugGuide(required = true)
         wirelessGuidePanel?.refreshStatus()
     }
 
@@ -2416,16 +2467,12 @@ class MainActivity : Activity() {
         appendLine()
         append(niriManager.describe())
     }
-
-        override fun onResume() {
+    override fun onResume() {
         super.onResume()
         refreshHomeRoleStatus()
-        val wirelessPanel = wirelessGuidePanel
-        if (wirelessPanel != null && wirelessPanel.visibility == View.VISIBLE) {
-            wirelessPanel.refreshStatus()
-        } else {
-            probeCoreOnly()
-        }
+        val returnedFromWirelessDebugSettings = pendingWirelessDebugSettingsReturn
+        pendingWirelessDebugSettingsReturn = false
+        probeCoreOnly(resetGuideDismissal = returnedFromWirelessDebugSettings)
     }
 
 

@@ -46,10 +46,12 @@ function Invoke-ExternalProcess {
     $psi.Environment['GRADLE_USER_HOME'] = $env:GRADLE_USER_HOME
     $psi.Environment['Path'] = $env:Path
 
-    $process = [System.Diagnostics.Process]::Start($psi)
-    $stdout = $process.StandardOutput.ReadToEnd()
-    $stderr = $process.StandardError.ReadToEnd()
+        $process = [System.Diagnostics.Process]::Start($psi)
+    $stdoutTask = $process.StandardOutput.ReadToEndAsync()
+    $stderrTask = $process.StandardError.ReadToEndAsync()
     $process.WaitForExit()
+    $stdout = $stdoutTask.GetAwaiter().GetResult()
+    $stderr = $stderrTask.GetAwaiter().GetResult()
     if ($process.ExitCode -ne 0) {
         $tail = (($stderr + "`n" + $stdout) -split "`r?`n" | Select-Object -Last 16) -join "`n"
         throw "$Label failed with exit code $($process.ExitCode).`n$tail"

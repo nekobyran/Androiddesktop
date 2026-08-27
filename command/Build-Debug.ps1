@@ -58,10 +58,12 @@ function Invoke-GradleBuild {
     $psi.Environment['ANDROID_SDK_ROOT'] = $env:ANDROID_SDK_ROOT
     $psi.Environment['Path'] = $env:Path
 
-    $process = [System.Diagnostics.Process]::Start($psi)
-    $stdout = $process.StandardOutput.ReadToEnd()
-    $stderr = $process.StandardError.ReadToEnd()
+        $process = [System.Diagnostics.Process]::Start($psi)
+    $stdoutTask = $process.StandardOutput.ReadToEndAsync()
+    $stderrTask = $process.StandardError.ReadToEndAsync()
     $process.WaitForExit()
+    $stdout = $stdoutTask.GetAwaiter().GetResult()
+    $stderr = $stderrTask.GetAwaiter().GetResult()
     $stdout | Set-Content -Encoding utf8 -Path $stdoutPath
     $stderr | Set-Content -Encoding utf8 -Path $stderrPath
     Write-Host "GRADLE_LOG stdout=$stdoutPath stderr=$stderrPath exit=$($process.ExitCode)"

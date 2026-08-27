@@ -34,6 +34,7 @@ import java.util.Date
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
+import java.util.zip.ZipFile
 
 /**
  * Device-local ADB pairing/connection bridge.
@@ -143,8 +144,8 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
             manager.isConnected || manager.autoConnect(appContext, timeoutMs) || manager.isConnected
         }.getOrDefault(false)
     }
-
-            fun bootstrapCore(hostPackage: String, token: String): BootstrapResult {
+    @Synchronized
+    fun bootstrapCore(hostPackage: String, token: String): BootstrapResult {
         val safePackage = hostPackage.takeIf { PACKAGE_PATTERN.matches(it) }
             ?: return BootstrapResult(false, false, "宿主包名无效")
         if (!TOKEN_PATTERN.matches(token)) {
@@ -163,18 +164,38 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
             if (shellUid != "2000") {
                 return@runCatching BootstrapResult(true, false, "core 预检失败：ADB 通道 uid=$shellUid，期望 shell uid=2000")
             }
-                        val appProcessPath = runCatching {
-                runShell("command -v app_process")
+
+            val appProcessPaths = linkedSetOf<String>()
+            listOf("app_process", "app_process64", "app_process32").forEach { binary ->
+                runCatching { runShell("command -v $binary 2>/dev/null") }
+                    .getOrDefault("")
                     .lineSequence()
                     .map { it.trim() }
-                    .firstOrNull { it.startsWith("/") }
-                    .orEmpty()
-            }.getOrDefault("")
-            if (appProcessPath.isBlank()) {
-                return@runCatching BootstrapResult(true, false, "core 预检失败：ROM 未提供可执行 app_process")
+                    .filter { it.startsWith("/") }
+                    .forEach { appProcessPaths += it }
             }
-            val quotedAppProcess = shellQuote(appProcessPath)
-
+            listOf("/system/bin/app_process", "/system/bin/app_process64", "/system/bin/app_process32").forEach { path ->
+                if (runCatching { runShellChecked("test -x ${shellQuote(path)}").success }.getOrDefault(false)) {
+                    appProcessPaths += path
+                }
+            }
+            val dalvikVmPaths = linkedSetOf<String>()
+            listOf("dalvikvm", "dalvikvm64", "dalvikvm32").forEach { binary ->
+                runCatching { runShell("command -v $binary 2>/dev/null") }
+                    .getOrDefault("")
+                    .lineSequence()
+                    .map { it.trim() }
+                    .filter { it.startsWith("/") }
+                    .forEach { dalvikVmPaths += it }
+            }
+            listOf("/system/bin/dalvikvm", "/system/bin/dalvikvm64", "/system/bin/dalvikvm32").forEach { path ->
+                if (runCatching { runShellChecked("test -x ${shellQuote(path)}").success }.getOrDefault(false)) {
+                    dalvikVmPaths += path
+                }
+            }
+            if (appProcessPaths.isEmpty() && dalvikVmPaths.isEmpty()) {
+                return@runCatching BootstrapResult(true, false, "core 预检失败：ROM 未提供 app_process* 或 dalvikvm* Java 启动器")
+            }
 
             // Grants are best-effort because OEM builds may reject individual appops/settings.
             runCatching { runShell("appops set $safePackage SYSTEM_ALERT_WINDOW allow") }
@@ -183,115 +204,218 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
             runCatching { runShell("settings put global enable_freeform_support 1") }
             runCatching { runShell("settings put global force_resizable_activities 1") }
 
-            val apkPath = runShell("pm path $safePackage")
-                .lineSequence()
-                .map { it.trim().removePrefix("package:").trim() }
-                .firstOrNull { it.startsWith("/") && it.endsWith(".apk") }
-                ?: return@runCatching BootstrapResult(true, false, "core 预检失败：pm path 未返回 base APK")
-            val quotedApk = shellQuote(apkPath)
-            if (!runShellChecked("test -r $quotedApk").success) {
-                return@runCatching BootstrapResult(true, false, "core 预检失败：shell 无法读取 APK：$apkPath")
-            }
-
-            // New builds use a stable process name so OEM-specific `ps` formatting is irrelevant.
-            runShell("for pid in \$(pidof $CORE_PROCESS_NAME 2>/dev/null); do kill \"\$pid\" 2>/dev/null || true; done; true")
-            // Clean up legacy v0.3.1 cores that predate the stable process name.
-            runShell(
-                "for pid in \$(pidof app_process 2>/dev/null); do " +
-                    "cmd=\$(tr '\\000' ' ' < /proc/\$pid/cmdline 2>/dev/null || true); " +
-                    "case \"\$cmd\" in *io.github.androiddesktop.PrivilegedShellCore*) kill \"\$pid\" 2>/dev/null || true ;; esac; " +
-                    "done; true"
-            )
-            Thread.sleep(120L)
-            runShell("rm -f $CORE_LOG_PATH")
-
-                        val detachMode = when {
-                runShellChecked("command -v setsid >/dev/null 2>&1").success -> "setsid"
-                runShellChecked("command -v nohup >/dev/null 2>&1").success -> "nohup"
-                else -> "trap-hup"
-            }
-                        val coreCommand = "$quotedAppProcess /system/bin --nice-name=$CORE_PROCESS_NAME " +
-                "io.github.androiddesktop.PrivilegedShellCore $token"
-
-            val detachedStart = when (detachMode) {
-                "setsid" -> "CLASSPATH=$quotedApk setsid $coreCommand >$CORE_LOG_PATH 2>&1 </dev/null"
-                "nohup" -> "CLASSPATH=$quotedApk nohup $coreCommand >$CORE_LOG_PATH 2>&1 </dev/null"
-                else -> "(trap '' HUP; CLASSPATH=$quotedApk $coreCommand >$CORE_LOG_PATH 2>&1 </dev/null)"
-            }
-            val startOutput = runShell("$detachedStart & echo \$!")
-                .lineSequence()
-                .firstOrNull()
+            val apkCandidates = linkedSetOf<String>()
+            appContext.applicationInfo.sourceDir
                 ?.trim()
-                .orEmpty()
-
-
-            var lastPing = coreClient.ping(250)
-            for (attempt in 0 until 15) {
-                if (lastPing.success) break
-                if (attempt < 14) Thread.sleep(200L)
-                lastPing = coreClient.ping(250)
-            }
-
-            if (lastPing.success) {
-                BootstrapResult(
-                    true,
-                    true,
-                                        "本机无线 ADB 已连接，shell core 已认证并运行 · detach=$detachMode · pid=${startOutput.ifBlank { "?" }} · ${lastPing.response}"
-
-                )
-            } else {
-                val processIds = runCatching { runShell("pidof $CORE_PROCESS_NAME 2>/dev/null") }
+                ?.takeIf { it.startsWith("/") && it.endsWith(".apk") }
+                ?.let { apkCandidates += it }
+            listOf("pm path $safePackage", "cmd package path $safePackage").forEach { command ->
+                runCatching { runShell(command) }
                     .getOrDefault("")
-                    .trim()
-                val logTail = runCatching {
-                    runShell("tail -n 12 $CORE_LOG_PATH 2>/dev/null")
-                        .lineSequence()
-                        .map { it.trim() }
-                        .filter { it.isNotEmpty() }
-                        .joinToString(" | ")
-                        .take(700)
-                }.getOrDefault("")
-                                val selinux = runCatching { runShell("getenforce 2>/dev/null") }.getOrDefault("").trim()
-                val shellContext = runCatching { runShell("id -Z 2>/dev/null") }.getOrDefault("").trim().take(160)
-                val livePid = processIds.lineSequence()
-                    .flatMap { it.split(Regex("\\s+")).asSequence() }
-                    .firstOrNull { it.toIntOrNull() != null }
-                val processContext = livePid?.let { pid ->
-                    runCatching { runShell("cat /proc/$pid/attr/current 2>/dev/null") }
-                        .getOrDefault("")
-                        .trim()
-                        .take(160)
-                }.orEmpty()
-                BootstrapResult(
+                    .lineSequence()
+                    .map { it.trim().removePrefix("package:").trim() }
+                    .filter { it.startsWith("/") && it.endsWith(".apk") }
+                    .forEach { apkCandidates += it }
+            }
+            val apkPath = apkCandidates.firstOrNull { it.endsWith("/base.apk") }
+                ?: apkCandidates.firstOrNull()
 
+            val extractedCoreDex = materializeStandaloneCoreDex()
+            var coreDexState = if (extractedCoreDex == null) "extract-failed" else "external-ready"
+            val shellCoreDexReady = extractedCoreDex?.let { dexFile ->
+                val quotedExternalDex = shellQuote(dexFile.absolutePath)
+                if (!runShellChecked("test -r $quotedExternalDex").success) {
+                    coreDexState = "external-unreadable"
+                    false
+                } else {
+                    val quotedTmpDex = shellQuote(CORE_DEX_PATH)
+                    val copied = runShellChecked("cp $quotedExternalDex $quotedTmpDex 2>/dev/null && chmod 600 $quotedTmpDex").success ||
+                        runShellChecked("cat $quotedExternalDex > $quotedTmpDex && chmod 600 $quotedTmpDex").success
+                    val readable = copied && runShellChecked("test -r $quotedTmpDex").success
+                    coreDexState = if (readable) "ready" else "copy-to-tmp-failed"
+                    readable
+                }
+            } == true
+
+            val readableApkPath = apkPath?.takeIf { runShellChecked("test -r ${shellQuote(it)}").success }
+            val coreClasspathPath = when {
+                shellCoreDexReady -> CORE_DEX_PATH
+                readableApkPath != null -> readableApkPath
+                else -> return@runCatching BootstrapResult(
                     true,
                     false,
-                    buildString {
-                        append("core 启动清单失败：uid=2000")
-                        append(" · apk=OK")
-                                                                        append(" · app_process=").append(appProcessPath)
-
-                        append(" · detach=").append(detachMode)
-                        append(" · startPid=").append(startOutput.ifBlank { "<none>" })
-
-                        append(" · livePid=").append(processIds.ifBlank { "<none>" })
-                                                append(" · ping=").append(lastPing.response)
-                        if (selinux.isNotBlank()) append(" · SELinux=").append(selinux)
-                        if (shellContext.isNotBlank()) append(" · shellContext=").append(shellContext)
-                        if (processContext.isNotBlank()) append(" · processContext=").append(processContext)
-                        if (logTail.isNotBlank()) append(" · log=").append(logTail)
-
-                    }
+                    "core 预检失败：shell 无法读取 standalone core dex 或宿主 APK · coreDex=$coreDexState"
                 )
             }
+            val coreClasspathMode = if (shellCoreDexReady) "standalone-dex" else "base-apk"
+            val quotedCoreClasspath = shellQuote(coreClasspathPath)
+
+            fun stopCurrentCore() {
+                listOf(CORE_PROCESS_NAME, "androiddesktop_core", "androiddesktop_")
+                    .distinct()
+                    .forEach { processName ->
+                        runCatching {
+                            runShell("for pid in \$(pidof $processName 2>/dev/null); do kill \"\$pid\" 2>/dev/null || true; done; true")
+                        }
+                    }
+                // Some OEM pidof implementations only match a truncated comm name. Fall back to
+                // /proc cmdline scanning while explicitly excluding this shell process ($).
+                runCatching {
+                    runShell(
+                        "for f in /proc/[0-9]*/cmdline; do " +
+                            "pid=\${f#/proc/}; pid=\${pid%/cmdline}; " +
+                            "[ \"\$pid\" = \"\$\$\" ] && continue; " +
+                            "cmd=\$(tr '\\000' ' ' < \"\$f\" 2>/dev/null || true); " +
+                            "case \"\$cmd\" in *$CORE_PROCESS_NAME*|*androiddesktop_core*|*io.github.androiddesktop.ShellCoreMain*|*io.github.androiddesktop.PrivilegedShellCore*) " +
+                            "kill \"\$pid\" 2>/dev/null || true ;; esac; " +
+                            "done; true"
+                    )
+                }
+                Thread.sleep(80L)
+            }
+
+            fun queryCorePids(): String {
+                val byName = runCatching { runShell("pidof $CORE_PROCESS_NAME 2>/dev/null") }
+                    .getOrDefault("")
+                    .trim()
+                if (byName.isNotBlank()) return byName
+                return runCatching {
+                    runShell(
+                        "for f in /proc/[0-9]*/cmdline; do " +
+                            "pid=\${f#/proc/}; pid=\${pid%/cmdline}; " +
+                            "[ \"\$pid\" = \"\$\$\" ] && continue; " +
+                            "cmd=\$(tr '\\000' ' ' < \"\$f\" 2>/dev/null || true); " +
+                            "case \"\$cmd\" in *$CORE_PROCESS_NAME*|*io.github.androiddesktop.ShellCoreMain*|*io.github.androiddesktop.PrivilegedShellCore*) " +
+                            "printf '%s ' \"\$pid\" ;; esac; done"
+                    ).trim()
+                }.getOrDefault("")
+            }
+
+            stopCurrentCore()
+            runCatching { runShell("rm -f $CORE_LOG_PATH") }
+
+            val detachModes = buildList {
+                if (runShellChecked("command -v setsid >/dev/null 2>&1").success) add("setsid")
+                if (runShellChecked("command -v nohup >/dev/null 2>&1").success) add("nohup")
+                add("trap-hup")
+            }.distinct()
+            val shellContext = runCatching { runShell("id -Z 2>/dev/null") }.getOrDefault("").trim().take(160)
+            val selinux = runCatching { runShell("getenforce 2>/dev/null") }.getOrDefault("").trim()
+            val abiList = runCatching { runShell("getprop ro.product.cpu.abilist 2>/dev/null") }.getOrDefault("").trim().take(160)
+            val zygote = runCatching { runShell("getprop ro.zygote 2>/dev/null") }.getOrDefault("").trim().take(80)
+            val attemptReports = mutableListOf<String>()
+            val deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+
+            data class CoreRuntime(val family: String, val path: String)
+            val runtimeCandidates = buildList {
+                appProcessPaths.forEach { add(CoreRuntime("app_process", it)) }
+                dalvikVmPaths.forEach { add(CoreRuntime("dalvikvm", it)) }
+            }
+            val prefer64Bit = abiList.substringBefore(',').contains("64") || zygote.contains("64")
+            val orderedRuntimes = runtimeCandidates.sortedWith(
+                compareBy<CoreRuntime> { runtime ->
+                    val name = runtime.path.substringAfterLast('/')
+                    when {
+                        !name.endsWith("32") && !name.endsWith("64") -> 0
+                        prefer64Bit && name.endsWith("64") -> 1
+                        !prefer64Bit && name.endsWith("32") -> 1
+                        else -> 2
+                    }
+                }.thenBy { if (it.family == "app_process") 0 else 1 }
+            )
+
+            for (detachMode in detachModes) {
+                if (System.nanoTime() >= deadlineNanos) break
+                for (runtime in orderedRuntimes) {
+                    if (System.nanoTime() >= deadlineNanos) break
+                    stopCurrentCore()
+                    runCatching { runShell("rm -f $CORE_LOG_PATH") }
+
+                    val quotedRuntime = shellQuote(runtime.path)
+                    val invocation = if (runtime.family == "app_process") {
+                        "$quotedRuntime /system/bin --nice-name=$CORE_PROCESS_NAME io.github.androiddesktop.ShellCoreMain $token"
+                    } else {
+                        "$quotedRuntime -cp $quotedCoreClasspath io.github.androiddesktop.ShellCoreMain $token"
+                    }
+                    val envPrefix = "CLASSPATH=$quotedCoreClasspath ANDROID_DATA=/data ANDROID_ROOT=/system"
+                    val detachedStart = when (detachMode) {
+                        "setsid" -> "$envPrefix setsid $invocation >$CORE_LOG_PATH 2>&1 </dev/null"
+                        "nohup" -> "$envPrefix nohup $invocation >$CORE_LOG_PATH 2>&1 </dev/null"
+                        else -> "(trap '' HUP; export CLASSPATH=$quotedCoreClasspath ANDROID_DATA=/data ANDROID_ROOT=/system; $invocation >$CORE_LOG_PATH 2>&1 </dev/null)"
+                    }
+                    val startOutput = runCatching { runShell("$detachedStart & echo \$!") }
+                        .getOrDefault("")
+                        .lineSequence()
+                        .flatMap { it.trim().split(Regex("\\s+")).asSequence() }
+                        .firstOrNull { it.toIntOrNull() != null }
+                        .orEmpty()
+
+                    var lastPing = coreClient.ping(220)
+                    repeat(4) { attempt ->
+                        if (lastPing.success || System.nanoTime() >= deadlineNanos) return@repeat
+                        if (attempt < 3) Thread.sleep(120L)
+                        lastPing = coreClient.ping(220)
+                    }
+                    val runtimeName = runtime.path.substringAfterLast('/')
+                    if (lastPing.success) {
+                        return@runCatching BootstrapResult(
+                            true,
+                            true,
+                            "本机无线 ADB 已连接，shell core 已认证并运行 · runtime=$runtimeName · classpath=$coreClasspathMode · detach=$detachMode · pid=${startOutput.ifBlank { "?" }} · ${lastPing.response}"
+                        )
+                    }
+
+                    val processIds = queryCorePids()
+                    val livePid = processIds.split(Regex("\\s+")).firstOrNull { it.toIntOrNull() != null }
+                    val processContext = livePid?.let { pid ->
+                        runCatching { runShell("cat /proc/$pid/attr/current 2>/dev/null") }
+                            .getOrDefault("")
+                            .trim()
+                            .take(120)
+                    }.orEmpty()
+                    val logTail = runCatching {
+                        runShell("tail -n 8 $CORE_LOG_PATH 2>/dev/null")
+                            .lineSequence()
+                            .map { it.trim() }
+                            .filter { it.isNotEmpty() }
+                            .joinToString(" | ")
+                            .take(420)
+                    }.getOrDefault("")
+                    attemptReports += buildString {
+                        append(runtimeName).append('/').append(detachMode)
+                        append(":pid=").append(startOutput.ifBlank { "-" })
+                        append(",live=").append(processIds.ifBlank { "-" })
+                        append(",ping=").append(lastPing.response.take(160))
+                        if (processContext.isNotBlank()) append(",ctx=").append(processContext)
+                        if (logTail.isNotBlank()) append(",log=").append(logTail)
+                    }
+                }
+            }
+
+            stopCurrentCore()
+            BootstrapResult(
+                true,
+                false,
+                buildString {
+                    append("core 启动兼容矩阵失败：uid=2000")
+                    append(" · classpath=").append(coreClasspathMode)
+                    append(" · coreDex=").append(coreDexState)
+                                        append(" · runtimes=").append(orderedRuntimes.joinToString { "${it.family}:${it.path.substringAfterLast('/')}" })
+
+                    append(" · detach=").append(detachModes.joinToString())
+                    if (selinux.isNotBlank()) append(" · SELinux=").append(selinux)
+                    if (shellContext.isNotBlank()) append(" · shellContext=").append(shellContext)
+                    if (abiList.isNotBlank()) append(" · abi=").append(abiList)
+                    if (zygote.isNotBlank()) append(" · zygote=").append(zygote)
+                    if (attemptReports.isNotEmpty()) append(" · attempts=").append(attemptReports.joinToString(" || ").take(1800))
+                }
+            )
         }.getOrElse { error ->
             BootstrapResult(true, false, "启动 shell core 异常：${error.javaClass.simpleName}${error.message?.let { ": $it" }.orEmpty()}")
         }
     }
 
-
-
-        fun launchOnDisplay(displayId: Int, packageName: String): ShellCommandResult {
+    fun launchOnDisplay(displayId: Int, packageName: String): ShellCommandResult {
         val safePackage = packageName.trim().takeIf { PACKAGE_PATTERN.matches(it) }
             ?: return ShellCommandResult(false, "目标包名无效")
         if (displayId < 0) return ShellCommandResult(false, "displayId 无效")
@@ -318,7 +442,62 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
         )
     }
 
-        private fun shellQuote(value: String): String = "'" + value.replace("'", "'\\''") + "'"
+        private fun materializeStandaloneCoreDex(): File? = runCatching {
+        val sourcePath = appContext.applicationInfo.sourceDir?.takeIf { it.isNotBlank() }
+            ?: return@runCatching null
+        val sourceApk = File(sourcePath)
+        if (!sourceApk.isFile) return@runCatching null
+
+        val outputDir = appContext.getExternalFilesDir("core") ?: return@runCatching null
+        if (!outputDir.exists() && !outputDir.mkdirs()) return@runCatching null
+        val updateStamp = runCatching {
+            @Suppress("DEPRECATION")
+            appContext.packageManager.getPackageInfo(appContext.packageName, 0).lastUpdateTime
+        }.getOrDefault(sourceApk.lastModified())
+        val target = File(outputDir, "androiddesktop-shell-core-$updateStamp.dex")
+        if (target.isFile && target.length() > 0L) return@runCatching target
+
+        val marker = CORE_ENTRY_DESCRIPTOR.toByteArray(Charsets.UTF_8)
+        ZipFile(sourceApk).use { zip ->
+            val entries = zip.entries()
+            while (entries.hasMoreElements()) {
+                val entry = entries.nextElement()
+                if (!CLASSES_DEX_ENTRY.matches(entry.name)) continue
+                val bytes = zip.getInputStream(entry).use { input -> input.readBytes() }
+                if (!containsByteSequence(bytes, marker)) continue
+
+                val temp = File(outputDir, target.name + ".tmp")
+                temp.writeBytes(bytes)
+                if (target.exists()) target.delete()
+                if (!temp.renameTo(target)) {
+                    temp.copyTo(target, overwrite = true)
+                    temp.delete()
+                }
+                outputDir.listFiles()
+                    ?.filter { it != target && it.name.startsWith("androiddesktop-shell-core-") && it.name.endsWith(".dex") }
+                    ?.forEach { old -> runCatching { old.delete() } }
+                return@runCatching target.takeIf { it.isFile && it.length() > 0L }
+            }
+        }
+        null
+    }.getOrNull()
+
+    private fun containsByteSequence(haystack: ByteArray, needle: ByteArray): Boolean {
+        if (needle.isEmpty() || haystack.size < needle.size) return false
+        val lastStart = haystack.size - needle.size
+        for (start in 0..lastStart) {
+            var matched = true
+            for (offset in needle.indices) {
+                if (haystack[start + offset] != needle[offset]) {
+                    matched = false
+                    break
+                }
+            }
+            if (matched) return true
+        }
+        return false
+    }
+    private fun shellQuote(value: String): String = "'" + value.replace("'", "'\\''") + "'"
 
     private fun runShellChecked(command: String): ShellCommandResult {
 
@@ -350,8 +529,11 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
 
 
         companion object {
-        private const val CORE_PROCESS_NAME = "androiddesktop_core"
+        private const val CORE_PROCESS_NAME = "adesktop_core"
         private const val CORE_LOG_PATH = "/data/local/tmp/androiddesktop-core.log"
+        private const val CORE_DEX_PATH = "/data/local/tmp/androiddesktop-shell-core.dex"
+        private const val CORE_ENTRY_DESCRIPTOR = "Lio/github/androiddesktop/ShellCoreMain;"
+        private val CLASSES_DEX_ENTRY = Regex("classes(?:\\d+)?\\.dex")
         private val PAIRING_CODE = Regex("\\d{6}")
 
         private val PACKAGE_PATTERN = Regex("[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)+")

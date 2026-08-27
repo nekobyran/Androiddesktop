@@ -19,21 +19,21 @@ if ([string]::IsNullOrWhiteSpace($gh) -or !(Test-Path $gh)) {
 
 $hash = (Get-FileHash -Algorithm SHA256 -Path $apk).Hash
 $bytes = (Get-Item -Path $apk).Length
-$tag = 'v0.3.3'
+$tag = 'v0.3.4'
 $repo = 'nekobyran/Androiddesktop'
 $notes = @"
-Androiddesktop 0.3.3 desktop customization, motion and core-hardening release.
+Androiddesktop 0.3.4 persistent-core compatibility matrix release.
 
 SHA-256: $hash
 Size: $bytes bytes
 
 Highlights:
-- Adds the desktop Settings surface for Dock direction, size, opacity, material style and offset.
-- Adds compact DockFinder controls, including enable/disable, height/opacity, date/seconds, battery and core-status visibility.
-- Adds Start menu style selection and an optional centered Windows 11-like acrylic bottom bar with configurable direction, size and opacity.
-- Refines launchpad/Dock presentation and adds Dock-origin macOS-like app open/close motion while preserving reduced-motion behavior.
-- Hardens persistent core startup by resolving the real app_process path, selecting setsid/nohup/HUP-trap detachment, and surfacing richer SELinux/process diagnostics.
-- Moves the core authentication token to internal app storage with atomic writes while preserving legacy tokens during migration.
+- Keeps the v0.3.3 desktop Settings, DockFinder, bottom-bar and Dock-origin window motion changes.
+- Expands persistent-core startup across app_process/app_process64/app_process32 and available dalvikvm runtimes, ordered with ABI/zygote awareness.
+- Tries setsid, nohup and HUP-trap detachment modes within a bounded startup deadline instead of assuming one OEM shell layout.
+- Resolves the host APK from the application source path plus pm/cmd package fallbacks, preferring base.apk when available.
+- Adds per-runtime/per-detach startup diagnostics so OEM failures report the attempted compatibility matrix rather than a single opaque bootstrap error.
+- Tracks entry/return from Android Wireless debugging settings, retries core recovery on resume, and keeps onboarding incomplete until authenticated CORE is actually ready.
 
 Verification: Android debug compilation, unit-test task, lint, stable signed Release build, package badging, APK signature verification and SHA-256 verification. Emulator runtime verification remains skipped per project instruction.
 
@@ -86,7 +86,7 @@ if ($view.ExitCode -eq 0) {
         'release', 'create', $tag, $apk,
         '--repo', $repo,
         '--target', 'main',
-        '--title', 'Androiddesktop 0.3.3 desktop customization and core hardening',
+        '--title', 'Androiddesktop 0.3.4 persistent-core compatibility matrix',
         '--notes', $notes
     )
 }

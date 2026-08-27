@@ -21,8 +21,10 @@ import android.os.Build
  */
 object WirelessPairingNotification {
     const val ACTION_CORE_STATE_CHANGED = "io.github.androiddesktop.action.CORE_STATE_CHANGED"
-    const val EXTRA_CORE_READY = "core_ready"
+        const val EXTRA_CORE_READY = "core_ready"
+    const val EXTRA_ADB_READY = "adb_ready"
     const val EXTRA_MESSAGE = "message"
+
 
     internal const val ACTION_INLINE_PAIR = "io.github.androiddesktop.action.INLINE_PAIR"
     internal const val EXTRA_ENDPOINT_HOST = "endpoint_host"
@@ -138,15 +140,17 @@ object WirelessPairingNotification {
         notificationManager(context).cancel(NOTIFICATION_ID)
     }
 
-    fun sendCoreState(context: Context, ready: Boolean, message: String) {
+        fun sendCoreState(context: Context, coreReady: Boolean, adbReady: Boolean, message: String) {
         context.sendBroadcast(
             Intent(ACTION_CORE_STATE_CHANGED).apply {
                 setPackage(context.packageName)
-                putExtra(EXTRA_CORE_READY, ready)
+                putExtra(EXTRA_CORE_READY, coreReady)
+                putExtra(EXTRA_ADB_READY, adbReady)
                 putExtra(EXTRA_MESSAGE, message.take(240))
             }
         )
     }
+
 
     private fun builder(context: Context): Notification.Builder =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -213,19 +217,24 @@ class WirelessPairingReplyReceiver : BroadcastReceiver() {
                     bootstrap != null -> bootstrap.message
                     else -> pairing.message
                 }
+                val onboardingEdit = context.getSharedPreferences("androiddesktop.onboarding", Context.MODE_PRIVATE)
+                    .edit()
+                    .putBoolean("core_setup_complete_v2", persistentCoreReady)
                 if (pairing.paired || adbShellReady) {
-                    context.getSharedPreferences("androiddesktop.onboarding", Context.MODE_PRIVATE)
-                        .edit()
-                        .putBoolean("wireless_pairing_complete_v1", true)
-                        .apply()
+                    onboardingEdit.putBoolean("wireless_pairing_complete_v1", true)
                 }
+                onboardingEdit.apply()
                 WirelessPairingNotification.showResult(context, persistentCoreReady, message, endpoint)
-                WirelessPairingNotification.sendCoreState(context, persistentCoreReady, message)
+                                WirelessPairingNotification.sendCoreState(context, persistentCoreReady, adbShellReady, message)
+
 
             } catch (error: Throwable) {
+                context.getSharedPreferences("androiddesktop.onboarding", Context.MODE_PRIVATE)
+                    .edit().putBoolean("core_setup_complete_v2", false).apply()
                 val message = "无线配对处理失败：${error.javaClass.simpleName}"
                 WirelessPairingNotification.showResult(context, false, message, endpoint)
-                WirelessPairingNotification.sendCoreState(context, false, message)
+                                WirelessPairingNotification.sendCoreState(context, false, false, message)
+
             } finally {
                 pendingResult.finish()
             }
