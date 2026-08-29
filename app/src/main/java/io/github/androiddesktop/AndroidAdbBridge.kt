@@ -231,11 +231,12 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
                     false
                 } else {
                     val quotedTmpDex = shellQuote(CORE_DEX_PATH)
-                    val copied = runShellChecked("cp $quotedExternalDex $quotedTmpDex 2>/dev/null && chmod 600 $quotedTmpDex").success ||
-                        runShellChecked("cat $quotedExternalDex > $quotedTmpDex && chmod 600 $quotedTmpDex").success
-                    val readable = copied && runShellChecked("test -r $quotedTmpDex").success
-                    coreDexState = if (readable) "ready" else "copy-to-tmp-failed"
-                    readable
+                                                            val copied = runShellChecked("cp $quotedExternalDex $quotedTmpDex 2>/dev/null && chmod 400 $quotedTmpDex").success ||
+                        runShellChecked("cat $quotedExternalDex > $quotedTmpDex && chmod 400 $quotedTmpDex").success
+                    val readonlyReadable = copied &&
+                        runShellChecked("test -r $quotedTmpDex && test ! -w $quotedTmpDex").success
+                    coreDexState = if (readonlyReadable) "ready-ro" else "copy-or-readonly-failed"
+                    readonlyReadable
                 }
             } == true
 
