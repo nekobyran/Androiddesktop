@@ -20,7 +20,9 @@ import android.sun.security.x509.X509CertInfo
 import io.github.muntashirakon.adb.AbsAdbConnectionManager
 import io.github.muntashirakon.adb.android.AdbMdns
 import io.github.muntashirakon.adb.android.AndroidUtils
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 import java.net.InetAddress
 import java.security.KeyFactory
 import java.security.KeyPairGenerator
@@ -522,8 +524,24 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
         val manager = AndroidAdbConnectionManager.getInstance(appContext)
         check(manager.isConnected) { "ADB is not connected" }
         val stream = manager.openStream("shell:$command")
-        return stream.use {
-            it.openInputStream().bufferedReader(Charsets.UTF_8).use { reader -> reader.readText().trim() }
+        return stream.use { adbStream ->
+            val input = adbStream.openInputStream()
+            val output = ByteArrayOutputStream()
+            val buffer = ByteArray(8 * 1024)
+            while (true) {
+                val read = try {
+                    input.read(buffer)
+                } catch (error: IOException) {
+                    // libadb 3.1.1 has a close/read race: the remote CLSE can arrive after
+                    // AdbInputStream checked isClosed but before AdbStream.read(), which then
+                    // throws "Stream closed." instead of reporting EOF.
+                    if (adbStream.isClosed) break
+                    throw error
+                }
+                if (read < 0) break
+                if (read > 0) output.write(buffer, 0, read)
+            }
+            output.toString(Charsets.UTF_8.name()).trim()
         }
     }
 

@@ -19,21 +19,20 @@ if ([string]::IsNullOrWhiteSpace($gh) -or !(Test-Path $gh)) {
 
 $hash = (Get-FileHash -Algorithm SHA256 -Path $apk).Hash
 $bytes = (Get-Item -Path $apk).Length
-$tag = 'v0.3.4'
+$tag = 'v0.3.5'
 $repo = 'nekobyran/Androiddesktop'
 $notes = @"
-Androiddesktop 0.3.4 persistent-core compatibility matrix release.
+Androiddesktop 0.3.5 Xiaomi/HyperOS ADB stream-lifecycle compatibility release.
 
 SHA-256: $hash
 Size: $bytes bytes
 
 Highlights:
-- Keeps the v0.3.3 desktop Settings, DockFinder, bottom-bar and Dock-origin window motion changes.
-- Expands persistent-core startup across app_process/app_process64/app_process32 and available dalvikvm runtimes, ordered with ABI/zygote awareness.
-- Tries setsid, nohup and HUP-trap detachment modes within a bounded startup deadline instead of assuming one OEM shell layout.
-- Resolves the host APK from the application source path plus pm/cmd package fallbacks, preferring base.apk when available.
-- Adds per-runtime/per-detach startup diagnostics so OEM failures report the attempted compatibility matrix rather than a single opaque bootstrap error.
-- Tracks entry/return from Android Wireless debugging settings, retries core recovery on resume, and keeps onboarding incomplete until authenticated CORE is actually ready.
+- Fixes the libadb 3.1.1 remote-close/read race that surfaced on Xiaomi Android 16 as `IOException: Stream closed` after Wireless ADB had already connected.
+- Reads shell output as raw bytes and treats only a confirmed closed ADB stream as EOF, preserving output already delivered before the remote CLSE packet.
+- Keeps other I/O failures fatal instead of swallowing transport errors, so real ADB failures remain diagnosable.
+- Retains the v0.3.4 standalone ShellCoreMain/core-dex path, app_process/dalvikvm runtime matrix, detach modes, and ABI/zygote ordering.
+- Retains Wireless debugging return detection and automatic core recovery while onboarding stays incomplete until authenticated CORE is actually ready.
 
 Verification: Android debug compilation, unit-test task, lint, stable signed Release build, package badging, APK signature verification and SHA-256 verification. Emulator runtime verification remains skipped per project instruction.
 
@@ -86,7 +85,7 @@ if ($view.ExitCode -eq 0) {
         'release', 'create', $tag, $apk,
         '--repo', $repo,
         '--target', 'main',
-        '--title', 'Androiddesktop 0.3.4 persistent-core compatibility matrix',
+        '--title', 'Androiddesktop 0.3.5 Xiaomi/HyperOS ADB stream compatibility',
         '--notes', $notes
     )
 }
