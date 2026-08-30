@@ -18,8 +18,8 @@
   },
   "ui": {
     "material3": true,
-    "edgeToEdge": false,
-    "baseline": "Classic Android Views with project Material3Tokens on the existing no-action-bar platform Material theme; system bars remain inset-owned by the platform baseline."
+    "edgeToEdge": true,
+    "baseline": "Native Android Views on Theme.Material3.DayNight.NoActionBar with semantic Material 3 light/dark resources, supported dynamic color, transparent system bars, and WindowCompat edge-to-edge inset ownership."
   },
   "releaseSigning": {
     "materialized": true,
@@ -27,17 +27,19 @@
     "certificateSha256": "27241212c5b0088024c7bd270403db5feb63f7f21c2ac2312d32cacc0e602af1"
   },
   "verified": [
-    "namespace/applicationId/package source identity aligned to io.github.androiddesktop; minSdk 24, target/compile SDK 36",
-    "minSdk migration to API 24 is required by dev.rikka.shizuku:api:13.1.5; API 23 manifest merge fails closed rather than using tools:overrideLibrary",
-    "D:/vibecoding SDK/JDK/Gradle-home baseline confirmed; Java/Kotlin JVM target 17",
-    "Gradle :app:assembleDebug passed for the final source state; debug APK SHA-256 32F57DDCFF9E1B7CA0B4B9D2B38C73090899FAB5676AB9BDFC3D915EAFE3B37D",
-    "Gradle :app:testDebugUnitTest completed with NO-SOURCE and :app:lintDebug passed for the final source state",
-    "Gradle :app:assembleRelease passed after the latest source edits",
-        "stable signed release APK SHA-256 4E5C309066549DE8280A927CBBAA4E621D7AB12C078BA7DBC1FC9036877579ED; project artifacts/ copy and D:/vibecoding/release copy match",
-    "current unsigned Release and signed Release contain 68 non-META-INF ZIP entries with identical per-entry SHA-256 hashes; content diff count 0",
-    "aapt badging confirms versionCode 5/versionName 0.3.2, minSdk 24 and targetSdk 36",
-    "apksigner verified one stable signer with APK Signature Scheme v2/v3; signer certificate SHA-256 27241212c5b0088024c7bd270403db5feb63f7f21c2ac2312d32cacc0e602af1",
+    "namespace/applicationId/source package identity aligned to io.github.androiddesktop; minSdk 24, targetSdk 36, compileSdk 36",
+    "AGP 8.13.2, Kotlin 2.1.21, Gradle 9.4.1 and Java/Kotlin JVM target 17 use the repository Gradle wrapper with D-drive SDK/JDK/cache locations",
+    "AppTheme inherits Theme.Material3.DayNight.NoActionBar; light/dark semantic color resources and Material Components 1.13.0 are materialized",
+    "MainActivity calls WindowCompat.setDecorFitsSystemWindows(window, false); status/navigation bars are transparent and content owns insets",
+        "v0.3.7 final source passed assembleDebug + testDebugUnitTest (NO-SOURCE) + lintDebug; final Debug APK SHA-256 5BB5FF3FC9A6BECE29906358A25BA8C496B0D9E727D0C4FE7A0B532D54C7DA40",
+
+    "v0.3.7 replaces app-owned untrusted VirtualDisplay launching with uid=2000 ShellCoreMain trusted-display creation plus AVC MediaCodec streaming and app-side TrustedDisplayDecoder; EmbeddedAppSurfaceView contains no DisplayManager/createVirtualDisplay/ADB launch fallback",
+    "Android 16 permission surface was minimized by omitting VIRTUAL_DISPLAY_FLAG_ALWAYS_UNLOCKED, which has a separate ADD_ALWAYS_UNLOCKED_DISPLAY permission check and is not required for trusted activity hosting",
+        "v0.3.7 stable signed Release APK size 17123047 bytes SHA-256 C453026646413BEFED478C74BF806C03E8EE0C0E176E2FFBADBC6D224ECAD5A8; aapt confirms versionCode 10/versionName 0.3.7, minSdk 24 and targetSdk 36",
+
+    "apksigner verified one stable signer using APK Signature Scheme v2/v3; signer certificate SHA-256 27241212c5b0088024c7bd270403db5feb63f7f21c2ac2312d32cacc0e602af1",
+    "terminal embedded-display failures route through MainActivity.autoCopyCoreFailure(force=true), preserving automatic clipboard diagnostics",
     "tracked-file scan found no release.local.properties, JKS/keystore, key.properties, or local.properties credential material",
-    "runtime emulator smoke was not rerun in accordance with the project instruction to skip MuMu validation"
+    "physical-device runtime proof remains pending on the user's Xiaomi Android 16 device; the release reports the exact trusted-display permission/codec error if the OEM shell policy rejects the new path"
   ]
 }

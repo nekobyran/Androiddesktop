@@ -19,10 +19,10 @@ if ([string]::IsNullOrWhiteSpace($gh) -or !(Test-Path $gh)) {
 
 $hash = (Get-FileHash -Algorithm SHA256 -Path $apk).Hash
 $bytes = (Get-Item -Path $apk).Length
-$tag = 'v0.3.6'
+$tag = 'v0.3.7'
 $repo = 'nekobyran/Androiddesktop'
 $notes = @"
-Androiddesktop 0.3.6 Material 3, Wireless ADB persistence, shell/core diagnostics and external-display launch release.
+Androiddesktop 0.3.7 shell-owned trusted-display architecture release for Android 16 arbitrary-app launching.
 
 SHA-256: $hash
 Size: $bytes bytes
@@ -34,8 +34,12 @@ Highlights:
 - Separates ADB transport connectivity from verified shell readiness and only reports shell ready after `id -u` confirms uid 2000.
 - Automatically copies CORE/ADB failure diagnostics with app version, Android version and device model to the clipboard, while de-duplicating rapid repeats.
 - Keeps the Xiaomi/HyperOS libadb remote-close/read race tolerance from v0.3.5.
-- Uses a PUBLIC + OWN_CONTENT_ONLY + PRESENTATION VirtualDisplay, resolves the real MAIN/LAUNCHER component and explicitly starts it on the target display instead of relying on bring-to-front behavior.
-- Adds first-frame PixelCopy verification so an accepted launch command with a still-black VirtualDisplay is reported as a launch failure instead of a false success.
+- Removes the app-owned untrusted VirtualDisplay path that Android 10+ cannot use for arbitrary third-party activities.
+- Moves VirtualDisplay ownership into the uid=2000 shell core and requests Android 13+ TRUSTED/OWN_DISPLAY_GROUP plus Android 14+ OWN_FOCUS/DEVICE_DISPLAY_GROUP semantics; it intentionally omits ALWAYS_UNLOCKED because Android 16 checks that flag through a separate permission not required for trusted activity hosting.
+
+- Streams the shell-owned display through a local H.264 MediaCodec encoder/decoder path into the managed desktop window; the long-lived video stream never occupies the bounded core command dispatcher.
+- Resolves the real MAIN/LAUNCHER component and launches only after the trusted display video channel is connected; there is no ADB am-start fallback to an app-owned display.
+- Keeps PixelCopy visible-first-frame verification so an accepted launch command with an empty/black trusted display is reported as a terminal failure and automatically copied for diagnosis.
 
 Verification: Android debug compilation, unit-test task, lint, stable signed Release build, package badging, APK signature verification and SHA-256 verification. Emulator runtime verification remains skipped per project instruction.
 
@@ -88,7 +92,7 @@ if ($view.ExitCode -eq 0) {
         'release', 'create', $tag, $apk,
         '--repo', $repo,
         '--target', 'main',
-        '--title', 'Androiddesktop 0.3.6 Material 3 + Wireless ADB/core diagnostics',
+        '--title', 'Androiddesktop 0.3.7 trusted shell display + Android 16 app launch',
         '--notes', $notes
     )
 }

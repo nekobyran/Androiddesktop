@@ -1,33 +1,70 @@
 package io.github.androiddesktop;
 
+import android.annotation.TargetApi;
+import android.content.AttributionSource;
+import android.content.Context;
+import android.content.ContextWrapper;
+import android.content.pm.ApplicationInfo;
+import android.hardware.display.DisplayManager;
+import android.hardware.display.VirtualDisplay;
+import android.media.MediaCodec;
+import android.media.MediaCodecInfo;
+import android.media.MediaFormat;
+import android.os.Build;
+import android.os.Bundle;
 import android.os.Process;
+import android.view.Surface;
 
 import java.io.BufferedReader;
+import java.io.DataOutputStream;
+import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
+import java.lang.reflect.Constructor;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.regex.Pattern;
 
 /**
- * Minimal shell-UID entry point for app_process/dalvikvm.
+ * Standalone shell-UID entry point for app_process/dalvikvm.
  *
- * This class intentionally avoids Kotlin and Androiddesktop application classes so an OEM runtime
- * only needs this class plus bootclasspath classes to start the persistent core from base.apk.
+ * Keep this class independent from Androiddesktop application/Kotlin classes. It owns privileged
+ * display creation because an app-owned VirtualDisplay is untrusted and cannot host arbitrary
+ * third-party activities on current Android releases.
  */
 public final class ShellCoreMain {
     private static final String HOST = "127.0.0.1";
     private static final int PORT = 38388;
-    private static final Pattern TOKEN_PATTERN = Pattern.compile("[A-Za-z0-9_-]{40,64}");
-        private static final Pattern PACKAGE_PATTERN = Pattern.compile("[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)+");
-    private static final Pattern COMPONENT_PATTERN = Pattern.compile("[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)+/[A-Za-z0-9_.$]+");
+    private static final int MAX_DISPLAY_SESSIONS = 6;
+    private static final int STREAM_MAGIC = 0x41445631; // "ADV1"
+    private static final int MAX_STREAM_PACKET_BYTES = 8 * 1024 * 1024;
+    private static final String SHELL_PACKAGE = "com.android.shell";
 
+    // Hidden DisplayManager flags copied from current AOSP, matching scrcpy's new-display path.
+    private static final int VD_FLAG_SUPPORTS_TOUCH = 1 << 6;
+    private static final int VD_FLAG_ROTATES_WITH_CONTENT = 1 << 7;
+    private static final int VD_FLAG_DESTROY_CONTENT_ON_REMOVAL = 1 << 8;
+    private static final int VD_FLAG_TRUSTED = 1 << 10;
+        private static final int VD_FLAG_OWN_DISPLAY_GROUP = 1 << 11;
+
+    private static final int VD_FLAG_TOUCH_FEEDBACK_DISABLED = 1 << 13;
+
+    private static final int VD_FLAG_OWN_FOCUS = 1 << 14;
+    private static final int VD_FLAG_DEVICE_DISPLAY_GROUP = 1 << 15;
+
+    private static final Pattern TOKEN_PATTERN = Pattern.compile("[A-Za-z0-9_-]{40,64}");
+    private static final Pattern PACKAGE_PATTERN = Pattern.compile("[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)+");
+    private static final Pattern COMPONENT_PATTERN = Pattern.compile("[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)+/[A-Za-z0-9_.$]+");
+    private static final Map<Integer, TrustedDisplaySession> DISPLAY_SESSIONS = new HashMap<>();
 
     private ShellCoreMain() {}
 
@@ -37,6 +74,7 @@ public final class ShellCoreMain {
             throw new IllegalArgumentException("missing or invalid core auth token");
         }
 
+        Runtime.getRuntime().addShutdownHook(new Thread(ShellCoreMain::releaseAllDisplays, "Androiddesktop-core-shutdown"));
         try (ServerSocket server = new ServerSocket()) {
             server.setReuseAddress(true);
             server.bind(new InetSocketAddress(InetAddress.getByName(HOST), PORT));
@@ -60,6 +98,8 @@ public final class ShellCoreMain {
                     System.err.println("core-client-error " + error.getClass().getSimpleName() + ": " + safe(error.getMessage()));
                 }
             }
+        } finally {
+            releaseAllDisplays();
         }
     }
 
@@ -69,13 +109,61 @@ public final class ShellCoreMain {
         switch (operation) {
             case "ping":
                 return "OK shellUid=" + Process.myUid() + " pid=" + Process.myPid();
+            case "display-create": {
+                if (parts.length != 5) return "ERR usage display-create|width|height|density|fps";
+                final Integer width = parseInt(parts[1]);
+                final Integer height = parseInt(parts[2]);
+                final Integer density = parseInt(parts[3]);
+                final Integer fps = parseInt(parts[4]);
+                if (width == null || width < 320 || width > 4096) return "ERR invalid width";
+                if (height == null || height < 320 || height > 4096) return "ERR invalid height";
+                if (density == null || density < 80 || density > 1000) return "ERR invalid density";
+                if (fps == null || fps < 15 || fps > 120) return "ERR invalid fps";
+                synchronized (DISPLAY_SESSIONS) {
+                    if (DISPLAY_SESSIONS.size() >= MAX_DISPLAY_SESSIONS) {
+                        return "ERR trusted display session limit=" + MAX_DISPLAY_SESSIONS;
+                    }
+                }
+                TrustedDisplaySession session = null;
+                try {
+                    session = TrustedDisplaySession.create(width, height, density, fps);
+                    synchronized (DISPLAY_SESSIONS) {
+                        DISPLAY_SESSIONS.put(session.displayId, session);
+                    }
+                    return "OK trustedDisplay displayId=" + session.displayId
+                            + " streamPort=" + session.streamPort
+                            + " width=" + session.width
+                            + " height=" + session.height
+                            + " density=" + session.density
+                            + " fps=" + session.fps
+                            + " codec=avc trusted=true";
+                } catch (Throwable error) {
+                    if (session != null) session.close();
+                    return "ERR trusted-display-create " + errorChain(error);
+                }
+            }
+            case "display-release": {
+                if (parts.length != 2) return "ERR usage display-release|displayId";
+                final Integer displayId = parseInt(parts[1]);
+                if (displayId == null) return "ERR invalid displayId";
+                final TrustedDisplaySession session;
+                synchronized (DISPLAY_SESSIONS) {
+                    session = DISPLAY_SESSIONS.remove(displayId);
+                }
+                if (session == null) return "ERR display session not found id=" + displayId;
+                session.close();
+                return "OK display released id=" + displayId;
+            }
             case "launch": {
                 if (parts.length != 3) return "ERR usage launch|displayId|package";
                 final Integer displayId = parseInt(parts[1]);
                 final String pkg = validPackage(parts[2]);
                 if (displayId == null) return "ERR invalid displayId";
                 if (pkg == null) return "ERR invalid package";
-                                final String component = resolveLauncherComponent(pkg);
+                synchronized (DISPLAY_SESSIONS) {
+                    if (!DISPLAY_SESSIONS.containsKey(displayId)) return "ERR trusted display not owned id=" + displayId;
+                }
+                final String component = resolveLauncherComponent(pkg);
                 if (component == null) return "ERR launcher activity not found for " + pkg;
                 return exec(
                         "/system/bin/am", "start", "-W",
@@ -85,7 +173,6 @@ public final class ShellCoreMain {
                         "--activity-reset-task-if-needed",
                         "-n", component
                 );
-
             }
             case "tap": {
                 if (parts.length != 4) return "ERR usage tap|displayId|x|y";
@@ -110,8 +197,323 @@ public final class ShellCoreMain {
         }
     }
 
-        private static String resolveLauncherComponent(String pkg) {
-        final String[][] candidates = new String[][]{
+    private static final class TrustedDisplaySession implements AutoCloseable {
+        final int width;
+        final int height;
+        final int density;
+        final int fps;
+        final int displayId;
+        final int streamPort;
+        final MediaCodec encoder;
+        final Surface encoderSurface;
+        final VirtualDisplay virtualDisplay;
+        final ServerSocket streamServer;
+        final Thread acceptThread;
+        final Thread encodeThread;
+        final Object clientLock = new Object();
+        final List<EncodedPacket> codecConfig = new ArrayList<>();
+        volatile Socket streamClient;
+        volatile DataOutputStream streamOutput;
+        volatile boolean closed;
+
+        private TrustedDisplaySession(
+                int width,
+                int height,
+                int density,
+                int fps,
+                MediaCodec encoder,
+                Surface encoderSurface,
+                VirtualDisplay virtualDisplay,
+                ServerSocket streamServer
+        ) {
+            this.width = width;
+            this.height = height;
+            this.density = density;
+            this.fps = fps;
+            this.encoder = encoder;
+            this.encoderSurface = encoderSurface;
+            this.virtualDisplay = virtualDisplay;
+            this.displayId = virtualDisplay.getDisplay().getDisplayId();
+            this.streamServer = streamServer;
+            this.streamPort = streamServer.getLocalPort();
+            this.acceptThread = new Thread(this::acceptLoop, "Androiddesktop-display-accept-" + displayId);
+            this.acceptThread.setDaemon(true);
+            this.encodeThread = new Thread(this::encodeLoop, "Androiddesktop-display-encode-" + displayId);
+            this.encodeThread.setDaemon(true);
+        }
+
+        static TrustedDisplaySession create(int width, int height, int density, int fps) throws Exception {
+            if (Process.myUid() != Process.SHELL_UID) {
+                throw new SecurityException("trusted display owner uid=" + Process.myUid() + " expectedShellUid=" + Process.SHELL_UID);
+            }
+            final MediaCodec encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
+            Surface inputSurface = null;
+            VirtualDisplay display = null;
+            ServerSocket streamServer = null;
+            try {
+                final MediaFormat format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height);
+                final long pixelsPerSecond = (long) width * height * fps;
+                final int bitrate = (int) Math.max(1_500_000L, Math.min(16_000_000L, pixelsPerSecond / 5L));
+                format.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
+                format.setInteger(MediaFormat.KEY_BIT_RATE, bitrate);
+                format.setInteger(MediaFormat.KEY_FRAME_RATE, fps);
+                format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
+                encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+                inputSurface = encoder.createInputSurface();
+                encoder.start();
+
+                streamServer = new ServerSocket();
+                streamServer.setReuseAddress(true);
+                streamServer.bind(new InetSocketAddress(InetAddress.getByName(HOST), 0));
+
+                final int flags = buildTrustedDisplayFlags();
+                final Constructor<DisplayManager> constructor = DisplayManager.class.getDeclaredConstructor(Context.class);
+                constructor.setAccessible(true);
+                final DisplayManager displayManager = constructor.newInstance(ShellContext.INSTANCE);
+                display = displayManager.createVirtualDisplay(
+                        "Androiddesktop-trusted-" + Process.myPid() + "-" + System.nanoTime(),
+                        width,
+                        height,
+                        density,
+                        inputSurface,
+                        flags
+                );
+                if (display == null) throw new IllegalStateException("DisplayManager.createVirtualDisplay returned null flags=0x" + Integer.toHexString(flags));
+
+                final TrustedDisplaySession session = new TrustedDisplaySession(
+                        width, height, density, fps, encoder, inputSurface, display, streamServer);
+                session.acceptThread.start();
+                session.encodeThread.start();
+                return session;
+            } catch (Throwable error) {
+                if (display != null) runQuietly(display::release);
+                if (inputSurface != null) runQuietly(inputSurface::release);
+                runQuietly(encoder::stop);
+                runQuietly(encoder::release);
+                if (streamServer != null) closeQuietly(streamServer);
+                throw error;
+            }
+        }
+
+        private static int buildTrustedDisplayFlags() {
+            int flags = DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC
+                    | DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
+                    | DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION
+                    | VD_FLAG_SUPPORTS_TOUCH
+                    | VD_FLAG_ROTATES_WITH_CONTENT
+                    | VD_FLAG_DESTROY_CONTENT_ON_REMOVAL;
+            if (Build.VERSION.SDK_INT >= 33) {
+                                flags |= VD_FLAG_TRUSTED
+                        | VD_FLAG_OWN_DISPLAY_GROUP
+                        | VD_FLAG_TOUCH_FEEDBACK_DISABLED;
+
+            }
+            if (Build.VERSION.SDK_INT >= 34) {
+                flags |= VD_FLAG_OWN_FOCUS | VD_FLAG_DEVICE_DISPLAY_GROUP;
+            }
+            return flags;
+        }
+
+        private void acceptLoop() {
+            while (!closed) {
+                try {
+                    final Socket client = streamServer.accept();
+                    client.setTcpNoDelay(true);
+                    final DataOutputStream output = new DataOutputStream(client.getOutputStream());
+                    synchronized (clientLock) {
+                        closeClientLocked();
+                        streamClient = client;
+                        streamOutput = output;
+                        for (EncodedPacket packet : codecConfig) {
+                            writePacketLocked(output, packet.flags, packet.ptsUs, packet.data);
+                        }
+                        requestSyncFrame();
+                    }
+                } catch (IOException error) {
+                    if (!closed) System.err.println("trusted-display-accept display=" + displayId + " " + errorChain(error));
+                } catch (Throwable error) {
+                    if (!closed) System.err.println("trusted-display-accept display=" + displayId + " " + errorChain(error));
+                }
+            }
+        }
+
+        private void encodeLoop() {
+            final MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+            try {
+                while (!closed) {
+                    final int index = encoder.dequeueOutputBuffer(info, 10_000L);
+                    if (index >= 0) {
+                        try {
+                            if (info.size > 0) {
+                                final ByteBuffer buffer = encoder.getOutputBuffer(index);
+                                if (buffer == null) throw new IllegalStateException("encoder output buffer null index=" + index);
+                                buffer.position(info.offset);
+                                buffer.limit(info.offset + info.size);
+                                final byte[] data = new byte[info.size];
+                                buffer.get(data);
+                                if ((info.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) {
+                                    cacheCodecConfig(new EncodedPacket(info.flags, info.presentationTimeUs, data));
+                                }
+                                sendPacket(info.flags, info.presentationTimeUs, data);
+                            }
+                        } finally {
+                            encoder.releaseOutputBuffer(index, false);
+                        }
+                    } else if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                        cacheCodecConfigFromFormat(encoder.getOutputFormat());
+                    }
+                }
+            } catch (Throwable error) {
+                if (!closed) System.err.println("trusted-display-encoder display=" + displayId + " " + errorChain(error));
+            }
+        }
+
+        private void cacheCodecConfigFromFormat(MediaFormat format) {
+            final List<EncodedPacket> packets = new ArrayList<>(2);
+            for (String key : new String[] {"csd-0", "csd-1"}) {
+                final ByteBuffer source = format.getByteBuffer(key);
+                if (source == null) continue;
+                final ByteBuffer copy = source.duplicate();
+                final byte[] data = new byte[copy.remaining()];
+                copy.get(data);
+                if (data.length > 0) packets.add(new EncodedPacket(MediaCodec.BUFFER_FLAG_CODEC_CONFIG, 0L, data));
+            }
+            if (packets.isEmpty()) return;
+            synchronized (clientLock) {
+                codecConfig.clear();
+                codecConfig.addAll(packets);
+                final DataOutputStream output = streamOutput;
+                if (output != null) {
+                    try {
+                        for (EncodedPacket packet : packets) writePacketLocked(output, packet.flags, packet.ptsUs, packet.data);
+                    } catch (IOException error) {
+                        closeClientLocked();
+                    }
+                }
+            }
+        }
+
+        private void cacheCodecConfig(EncodedPacket packet) {
+            if (packet.data.length == 0) return;
+            synchronized (clientLock) {
+                codecConfig.clear();
+                codecConfig.add(packet);
+            }
+        }
+
+        private void requestSyncFrame() {
+            final Bundle parameters = new Bundle();
+            parameters.putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0);
+            encoder.setParameters(parameters);
+        }
+
+        private void sendPacket(int flags, long ptsUs, byte[] data) {
+            if (data.length <= 0 || data.length > MAX_STREAM_PACKET_BYTES) return;
+            synchronized (clientLock) {
+                final DataOutputStream output = streamOutput;
+                if (output == null) return;
+                try {
+                    writePacketLocked(output, flags, ptsUs, data);
+                } catch (IOException error) {
+                    closeClientLocked();
+                }
+            }
+        }
+
+        private static void writePacketLocked(DataOutputStream output, int flags, long ptsUs, byte[] data) throws IOException {
+            output.writeInt(STREAM_MAGIC);
+            output.writeInt(flags);
+            output.writeLong(ptsUs);
+            output.writeInt(data.length);
+            output.write(data);
+            output.flush();
+        }
+
+        @Override
+        public void close() {
+            if (closed) return;
+            closed = true;
+            closeQuietly(streamServer);
+            synchronized (clientLock) {
+                closeClientLocked();
+            }
+            acceptThread.interrupt();
+            encodeThread.interrupt();
+            runQuietly(virtualDisplay::release);
+            runQuietly(encoder::stop);
+            runQuietly(encoder::release);
+            runQuietly(encoderSurface::release);
+        }
+
+        private void closeClientLocked() {
+            final DataOutputStream output = streamOutput;
+            streamOutput = null;
+            if (output != null) runQuietly(output::close);
+            final Socket client = streamClient;
+            streamClient = null;
+            if (client != null) closeQuietly(client);
+        }
+    }
+
+    private static final class EncodedPacket {
+        final int flags;
+        final long ptsUs;
+        final byte[] data;
+
+        EncodedPacket(int flags, long ptsUs, byte[] data) {
+            this.flags = flags;
+            this.ptsUs = ptsUs;
+            this.data = data;
+        }
+    }
+
+    private static final class ShellContext extends ContextWrapper {
+        static final ShellContext INSTANCE = new ShellContext();
+
+        private ShellContext() {
+            super(null);
+        }
+
+        @Override
+        public String getPackageName() {
+            return SHELL_PACKAGE;
+        }
+
+        @Override
+        public String getOpPackageName() {
+            return SHELL_PACKAGE;
+        }
+
+        @Override
+        public ApplicationInfo getApplicationInfo() {
+            final ApplicationInfo info = new ApplicationInfo();
+            info.packageName = SHELL_PACKAGE;
+            info.uid = Process.SHELL_UID;
+            return info;
+        }
+
+        @TargetApi(31)
+        @Override
+        public AttributionSource getAttributionSource() {
+            if (Build.VERSION.SDK_INT < 31) return null;
+            return new AttributionSource.Builder(Process.SHELL_UID)
+                    .setPid(Process.myPid())
+                    .setPackageName(SHELL_PACKAGE)
+                    .build();
+        }
+    }
+
+    private static void releaseAllDisplays() {
+        final List<TrustedDisplaySession> sessions;
+        synchronized (DISPLAY_SESSIONS) {
+            sessions = new ArrayList<>(DISPLAY_SESSIONS.values());
+            DISPLAY_SESSIONS.clear();
+        }
+        for (TrustedDisplaySession session : sessions) session.close();
+    }
+
+    private static String resolveLauncherComponent(String pkg) {
+        final String[][] candidates = new String[][] {
                 {"/system/bin/cmd", "package", "resolve-activity", "--brief", "--user", "current", "-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER", "-p", pkg},
                 {"/system/bin/pm", "resolve-activity", "--brief", "-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER", pkg},
         };
@@ -151,7 +553,6 @@ public final class ShellCoreMain {
     }
 
     private static String exec(String... argv) {
-
         try {
             final List<String> command = new ArrayList<>(argv.length);
             for (String value : argv) command.add(value);
@@ -164,18 +565,16 @@ public final class ShellCoreMain {
             try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
                 final StringBuilder text = new StringBuilder();
                 String line;
-                while ((line = reader.readLine()) != null && text.length() < 400) {
+                while ((line = reader.readLine()) != null && text.length() < 800) {
                     if (text.length() > 0) text.append(' ');
                     text.append(line);
                 }
                 output = text.toString().trim();
             }
-            if (process.exitValue() == 0) {
-                return "OK " + limit(output, 320);
-            }
-            return "ERR exit=" + process.exitValue() + " " + limit(output, 320);
+            if (process.exitValue() == 0) return "OK " + limit(output, 700);
+            return "ERR exit=" + process.exitValue() + " " + limit(output, 700);
         } catch (Throwable error) {
-            return "ERR " + error.getClass().getSimpleName() + ": " + safe(error.getMessage());
+            return "ERR " + errorChain(error);
         }
     }
 
@@ -219,11 +618,54 @@ public final class ShellCoreMain {
         }
     }
 
+    private static String errorChain(Throwable error) {
+        final StringBuilder text = new StringBuilder();
+        Throwable current = error;
+        int depth = 0;
+        while (current != null && depth < 4) {
+            if (depth > 0) text.append(" <- ");
+            text.append(current.getClass().getSimpleName());
+            final String message = safe(current.getMessage()).trim();
+            if (!message.isEmpty()) text.append(": ").append(message);
+            current = current.getCause();
+            depth++;
+        }
+        return limit(text.toString(), 1200);
+    }
+
     private static String safe(String value) {
         return value == null ? "" : value;
     }
 
     private static String limit(String value, int max) {
         return value.length() <= max ? value : value.substring(0, max);
+    }
+
+    private static void closeQuietly(ServerSocket socket) {
+        try {
+            socket.close();
+        } catch (Throwable ignored) {
+            // Resource release only.
+        }
+    }
+
+    private static void closeQuietly(Socket socket) {
+        try {
+            socket.close();
+        } catch (Throwable ignored) {
+            // Resource release only.
+        }
+    }
+
+    private static void runQuietly(ThrowingRunnable action) {
+        try {
+            action.run();
+        } catch (Throwable ignored) {
+            // Resource release only.
+        }
+    }
+
+    private interface ThrowingRunnable {
+        void run() throws Exception;
     }
 }

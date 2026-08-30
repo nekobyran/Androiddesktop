@@ -1595,6 +1595,9 @@ class MainActivity : Activity() {
                 if (state.launched && ::launcherPanel.isInitialized && launcherPanel.visibility == View.VISIBLE) {
                     toggleLauncher(false)
                 }
+                if (state.terminalFailure) {
+                    autoCopyCoreFailure("Embedded launch failure: ${state.message}", force = true)
+                }
                 wirelessGuidePanel?.refreshStatus()
                 updateConsole(buildString {
                     appendLine("== Embedded display session ==")
