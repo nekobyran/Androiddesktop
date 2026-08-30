@@ -4,20 +4,22 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.graphics.Color
 import android.graphics.Rect
 import android.os.Build
 import android.provider.Settings
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
-import android.widget.Button
-import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.core.graphics.ColorUtils
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.color.MaterialColors
+import com.google.android.material.textfield.TextInputEditText
+import com.google.android.material.textfield.TextInputLayout
 
 /**
  * First-class, device-local wireless ADB onboarding.
@@ -44,11 +46,13 @@ class WirelessDebugGuidePanel(
     private val statusViews = linkedMapOf<String, TextView>()
     private val summaryView = TextView(host)
     private val pairingServiceView = TextView(host)
-    private val pairingCodeInput = EditText(host)
-    private val pairingPortInput = EditText(host)
-    private val pairButton: Button
-    private val discoverButton: Button
-    private val bootstrapButton: Button
+    private val pairingCodeInput = TextInputEditText(host)
+    private val pairingCodeLayout = TextInputLayout(host)
+    private val pairingPortInput = TextInputEditText(host)
+    private val pairingPortLayout = TextInputLayout(host)
+    private val pairButton: MaterialButton
+    private val discoverButton: MaterialButton
+    private val bootstrapButton: MaterialButton
     private val compactPhone = resources.configuration.screenHeightDp < 600
 
     @Volatile
@@ -66,10 +70,7 @@ class WirelessDebugGuidePanel(
         visibility = View.VISIBLE
         alpha = 1f
 
-        background = Material3Tokens.surface(
-            Color.argb(250, 16, 20, 28),
-            dp(18)
-        )
+        background = Material3Tokens.surface(Material3Tokens.Surface, dp(18))
         setPadding(
             dp(if (compactPhone) 18 else 30),
             dp(if (compactPhone) 14 else 24),
@@ -88,9 +89,9 @@ class WirelessDebugGuidePanel(
         val intro = LinearLayout(host).apply {
             orientation = VERTICAL
             background = Material3Tokens.surface(
-                Color.argb(235, 65, 73, 110),
+                Material3Tokens.PrimaryContainer,
                 dp(22),
-                Color.argb(54, 255, 255, 255),
+                Material3Tokens.Outline,
                 1
             )
             setPadding(dp(16), dp(12), dp(16), dp(12))
@@ -138,7 +139,7 @@ class WirelessDebugGuidePanel(
 
         val pairingCard = LinearLayout(host).apply {
             orientation = VERTICAL
-            background = Material3Tokens.surface(Material3Tokens.SurfaceContainer, dp(20), Color.argb(40, 255, 255, 255), 1)
+            background = Material3Tokens.surface(Material3Tokens.SurfaceContainer, dp(20), ColorUtils.setAlphaComponent(Material3Tokens.Outline, 40), 1)
             setPadding(dp(14), dp(10), dp(14), dp(12))
         }
         val pairingHeader = LinearLayout(host).apply { orientation = HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
@@ -163,28 +164,28 @@ class WirelessDebugGuidePanel(
         pairingCard.addView(pairingServiceView)
 
         val inputRow = LinearLayout(host).apply { orientation = HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        pairingCodeInput.apply {
+        pairingCodeLayout.apply {
             hint = "6 位配对码"
-            inputType = InputType.TYPE_CLASS_NUMBER
-            setSingleLine(true)
-            setTextColor(Material3Tokens.OnSurface)
-            setHintTextColor(Material3Tokens.OnSurfaceVariant)
-            background = Material3Tokens.surface(Material3Tokens.Surface, dp(16), Material3Tokens.Outline, 1)
-            setPadding(dp(12), dp(8), dp(12), dp(8))
-            contentDescription = "androiddesktop-pairing-code"
+            boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_OUTLINE
+            setBoxCornerRadii(dp(16).toFloat(), dp(16).toFloat(), dp(16).toFloat(), dp(16).toFloat())
+            addView(pairingCodeInput.apply {
+                inputType = InputType.TYPE_CLASS_NUMBER
+                setSingleLine(true)
+                contentDescription = "androiddesktop-pairing-code"
+            })
         }
-        inputRow.addView(pairingCodeInput, LayoutParams(0, LayoutParams.WRAP_CONTENT, 0.58f))
-        pairingPortInput.apply {
-            hint = "端口(可选)"
-            inputType = InputType.TYPE_CLASS_NUMBER
-            setSingleLine(true)
-            setTextColor(Material3Tokens.OnSurface)
-            setHintTextColor(Material3Tokens.OnSurfaceVariant)
-            background = Material3Tokens.surface(Material3Tokens.Surface, dp(16), Material3Tokens.Outline, 1)
-            setPadding(dp(12), dp(8), dp(12), dp(8))
-            contentDescription = "androiddesktop-pairing-port"
+        inputRow.addView(pairingCodeLayout, LayoutParams(0, LayoutParams.WRAP_CONTENT, 0.58f))
+        pairingPortLayout.apply {
+            hint = "端口（可选）"
+            boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_OUTLINE
+            setBoxCornerRadii(dp(16).toFloat(), dp(16).toFloat(), dp(16).toFloat(), dp(16).toFloat())
+            addView(pairingPortInput.apply {
+                inputType = InputType.TYPE_CLASS_NUMBER
+                setSingleLine(true)
+                contentDescription = "androiddesktop-pairing-port"
+            })
         }
-        inputRow.addView(pairingPortInput, LayoutParams(0, LayoutParams.WRAP_CONTENT, 0.42f).apply { leftMargin = dp(8) })
+        inputRow.addView(pairingPortLayout, LayoutParams(0, LayoutParams.WRAP_CONTENT, 0.42f).apply { leftMargin = dp(8) })
         pairingCard.addView(inputRow)
 
         val pairActions = LinearLayout(host).apply {
@@ -200,7 +201,7 @@ class WirelessDebugGuidePanel(
 
         val coreCard = LinearLayout(host).apply {
             orientation = VERTICAL
-            background = Material3Tokens.surface(Material3Tokens.SurfaceContainer, dp(20), Color.argb(40, 255, 255, 255), 1)
+            background = Material3Tokens.surface(Material3Tokens.SurfaceContainer, dp(20), ColorUtils.setAlphaComponent(Material3Tokens.Outline, 40), 1)
             setPadding(dp(14), dp(10), dp(14), dp(12))
         }
         val coreHeader = LinearLayout(host).apply { orientation = HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
@@ -227,7 +228,7 @@ class WirelessDebugGuidePanel(
             action = "复制诊断命令"
         ) { copyVerificationScript() })
 
-                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             pairingCodeInput.isEnabled = false
             pairingPortInput.isEnabled = false
             pairButton.isEnabled = false
@@ -250,10 +251,11 @@ class WirelessDebugGuidePanel(
 
         val development = readGlobalInt(Settings.Global.DEVELOPMENT_SETTINGS_ENABLED) == 1
         val wireless = readGlobalInt("adb_wifi_enabled") == 1
+        val savedAuthorization = bridge.hasSavedAuthorization()
         setStatus("developer", if (development) "已开启" else "待开启", development)
         setStatus("wireless", if (wireless) "已开启" else "未检测到", wireless)
         setStatus("session", sessionSummaryProvider(), null)
-        if (wireless && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && discoveredEndpoint == null) {
+        if (wireless && !savedAuthorization && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && discoveredEndpoint == null) {
             discoverPairingService()
         }
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
@@ -264,10 +266,11 @@ class WirelessDebugGuidePanel(
             return
         }
 
-        summaryView.text = if (requiredSetup) {
-            "Shell Core 启动流程尚未完成。Androiddesktop 会自动尝试恢复；失败时保持此窗口并自动复制错误，你也可以手动关闭。"
-        } else {
-            "可在这里重新配对、恢复无线 ADB 连接或重启 shell core。"
+        summaryView.text = when {
+            savedAuthorization && requiredSetup -> "无线 ADB 授权已保存。Androiddesktop 会优先自动重连；persistent core 未就绪不会要求你重复输入配对码，除非 Android 系统撤销了授权。"
+            savedAuthorization -> "无线 ADB 授权已保存。这里只用于查看连接状态、手动重连/重启 core，或在系统撤销授权后重新配对。"
+            requiredSetup -> "尚未保存无线 ADB 授权。首次配对完成后会保留 ADB 密钥，下次启动优先自动连接。"
+            else -> "可在这里首次配对、恢复无线 ADB 连接或重启 shell core。"
         }
 
                 if (statusRefreshInFlight) {
@@ -276,20 +279,26 @@ class WirelessDebugGuidePanel(
         }
         statusRefreshInFlight = true
         CoreIoDispatcher.execute {
-            val connected = runCatching { bridge.connect(2_500L) }.getOrDefault(false)
+            val shellProbe = runCatching { bridge.probeShell(2_500L) }.getOrNull()
             val ping = runCatching { PrivilegedCoreClient(host).ping() }.getOrNull()
             post {
                 try {
-                                        if (ping?.success == true) {
-                        setStatus("pair", "已连接", true)
+                    if (ping?.success == true) {
+                        setStatus("pair", "ADB shell uid=2000", true)
                         setStatus("core", "CORE_READY · 已认证", true)
                         completeSetupIfNeeded()
-                    } else if (connected) {
-                        setStatus("pair", "ADB 已连接", true)
-                        setStatus("core", "CORE_FAILED · ADB shell 容灾可用", false)
+                    } else if (shellProbe?.shellReady == true) {
+                        setStatus("pair", "ADB shell uid=2000", true)
+                        setStatus("core", "persistent core 未就绪 · shell 可直接使用", null)
+                    } else if (shellProbe?.transportConnected == true) {
+                        setStatus("pair", "ADB transport 已连接", true)
+                        setStatus("core", "shell 验证失败 · ${shellProbe.message.take(80)}", false)
+                    } else if (savedAuthorization) {
+                        setStatus("pair", "授权已保存 · 等待无线调试", null)
+                        setStatus("core", "等待 ADB 自动重连", null)
                     } else {
-                        setStatus("pair", "等待配对", null)
-                        setStatus("core", "等待 ADB", false)
+                        setStatus("pair", "等待首次配对", null)
+                        setStatus("core", "等待 ADB", null)
                     }
 
                 } finally {
@@ -336,13 +345,15 @@ class WirelessDebugGuidePanel(
         val portText = pairingPortInput.text.toString().trim()
         val port = portText.takeIf { it.isNotEmpty() }?.toIntOrNull()
         if (!Regex("\\d{6}").matches(code)) {
-            pairingCodeInput.error = "请输入 6 位配对码"
+            pairingCodeLayout.error = "请输入 6 位配对码"
             return
         }
         if (portText.isNotEmpty() && (port == null || port !in 1..65535)) {
-            pairingPortInput.error = "端口无效"
+            pairingPortLayout.error = "端口无效"
             return
         }
+        pairingCodeLayout.error = null
+        pairingPortLayout.error = null
         pairButton.isEnabled = false
         discoverButton.isEnabled = false
         bootstrapButton.isEnabled = false
@@ -439,7 +450,7 @@ class WirelessDebugGuidePanel(
     ): View {
         val card = LinearLayout(host).apply {
             orientation = VERTICAL
-            background = Material3Tokens.surface(Material3Tokens.SurfaceContainer, dp(20), Color.argb(40, 255, 255, 255), 1)
+            background = Material3Tokens.surface(Material3Tokens.SurfaceContainer, dp(20), ColorUtils.setAlphaComponent(Material3Tokens.Outline, 40), 1)
             setPadding(dp(14), dp(10), dp(14), dp(12))
         }
         val top = LinearLayout(host).apply { orientation = HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
@@ -474,8 +485,8 @@ class WirelessDebugGuidePanel(
         statusViews[key]?.apply {
             text = value
             val base = when (success) {
-                true -> 0xFF1B5E20.toInt()
-                false -> 0xFF6B3B16.toInt()
+                true -> Material3Tokens.TertiaryContainer
+                false -> Material3Tokens.Warning
                 null -> Material3Tokens.SecondaryContainer
             }
             background = Material3Tokens.surface(base, dp(13))
@@ -483,7 +494,7 @@ class WirelessDebugGuidePanel(
         }
     }
 
-    private fun actionButton(textValue: String, onClick: () -> Unit): Button = Button(host).apply {
+    private fun actionButton(textValue: String, onClick: () -> Unit): MaterialButton = MaterialButton(host).apply {
         text = textValue
         textSize = if (compactPhone) 10f else 11f
         isAllCaps = false
@@ -495,8 +506,10 @@ class WirelessDebugGuidePanel(
             "连接并启动核心" -> "androiddesktop-guide-bootstrap"
             else -> "androiddesktop-guide-action"
         }
-        setTextColor(Material3Tokens.OnSurface)
-        background = Material3Tokens.ripple(Material3Tokens.PrimaryContainer, dp(16))
+        minHeight = dp(48)
+        cornerRadius = dp(16)
+        backgroundTintList = android.content.res.ColorStateList.valueOf(themeColor(com.google.android.material.R.attr.colorPrimaryContainer, Material3Tokens.PrimaryContainer))
+        setTextColor(themeColor(com.google.android.material.R.attr.colorOnPrimaryContainer, Material3Tokens.OnSurface))
         AppMotion.installPressFeedback(this)
         setOnClickListener { onClick() }
     }
@@ -539,6 +552,8 @@ class WirelessDebugGuidePanel(
     private fun readGlobalInt(name: String): Int? = runCatching {
         Settings.Global.getInt(host.contentResolver, name)
     }.getOrNull()
+
+    private fun themeColor(attr: Int, fallback: Int): Int = MaterialColors.getColor(host, attr, fallback)
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 }

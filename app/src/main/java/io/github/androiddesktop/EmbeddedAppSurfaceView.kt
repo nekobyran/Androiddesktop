@@ -1,17 +1,24 @@
 package io.github.androiddesktop
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.PixelFormat
+
 
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
+
 import android.util.Log
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.PixelCopy
 import android.view.Surface
+
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.widget.FrameLayout
@@ -33,9 +40,11 @@ class EmbeddedAppSurfaceView(
         val sessionReadyMs: Double? = null
     )
 
-        private val displayManager = context.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+            private val displayManager = context.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
     private val coreClient = PrivilegedCoreClient(context)
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val sessionDensityDpi = GlobalUiScale.effectiveDensityDpi(context)
+
 
     private val surfaceView = SurfaceView(context)
     private val statusView = TextView(context)
@@ -114,8 +123,10 @@ class EmbeddedAppSurfaceView(
 
         if (sessionStartNanos == 0L) sessionStartNanos = SystemClock.elapsedRealtimeNanos()
         val createStart = SystemClock.elapsedRealtimeNanos()
-        val flags = DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY or
+                val flags = DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC or
+            DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY or
             DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION
+
         val created = displayManager.createVirtualDisplay(
             "Androiddesktop-${targetPackage.replace('.', '-')}-${hashCode()}",
             width,
@@ -147,7 +158,7 @@ class EmbeddedAppSurfaceView(
         launchTarget(created.display.displayId, width, height)
     }
 
-        private fun launchTarget(displayId: Int, width: Int, height: Int) {
+    private fun launchTarget(displayId: Int, width: Int, height: Int) {
         CoreIoDispatcher.execute {
             val ping = coreClient.ping(350)
             if (released) return@execute
@@ -165,40 +176,127 @@ class EmbeddedAppSurfaceView(
                     "CORE 已连接，但目标启动失败：${launch.response}"
                 }
             } else {
-                // Never fall back to Activity.startActivity(... launchDisplayId=...).
-                // A normal app UID is not allowed to launch another package onto an arbitrary display
-                // on production Android builds. Use the already-paired ADB connection as the robust
-                // shell-UID transport when an OEM prevents the persistent app_process core from living.
-                                val adbLaunch = AndroidAdbBridge.get(context).launchOnDisplay(displayId, targetPackage)
+                val adbLaunch = AndroidAdbBridge.get(context).launchOnDisplay(displayId, targetPackage)
                 launchSuccess = adbLaunch.success
-                // ADB shell is only a transport fallback. It must not masquerade as a healthy persistent core.
                 privilegedReady = false
                 message = if (adbLaunch.success) {
-
-                    "ADB ✓ · shell 直连启动 $targetPackage → display=$displayId"
+                    "ADB ✓ · $targetPackage → display=$displayId"
                 } else {
-                    "display=$displayId 已创建，但特权通道未就绪；CORE=${ping.response} · ADB=${adbLaunch.output}"
+                    "display=$displayId 已创建，但启动失败；CORE=${ping.response} · ADB=${adbLaunch.output}"
                 }
             }
 
             val readyMs = nanosToMs(SystemClock.elapsedRealtimeNanos() - sessionStartNanos)
             post {
-                if (!released) {
-                    publish(
-                        State(
-                            displayId,
-                            privilegedReady,
-                            launchSuccess,
-                            message,
-                            lastDisplayCreateMs,
-                            readyMs.takeIf { launchSuccess }
-                        )
-                    )
+                if (released) return@post
+                if (!launchSuccess) {
+                    publish(State(displayId, privilegedReady, false, message, lastDisplayCreateMs, null))
+                    return@post
                 }
+                publish(State(displayId, privilegedReady, false, "$message · 等待应用首帧…", lastDisplayCreateMs, null))
+                verifyFirstFrame(displayId, privilegedReady, message, readyMs, attempt = 0)
             }
         }
     }
 
+    private fun verifyFirstFrame(
+        displayId: Int,
+        privilegedReady: Boolean,
+        launchMessage: String,
+        readyMs: Double,
+        attempt: Int,
+    ) {
+        if (released) return
+        val surface = surfaceView.holder.surface
+        if (!surface.isValid) {
+            retryFirstFrame(displayId, privilegedReady, launchMessage, readyMs, attempt, "Surface 无效")
+            return
+        }
+        val bitmap = Bitmap.createBitmap(FRAME_PROBE_SIZE, FRAME_PROBE_SIZE, Bitmap.Config.ARGB_8888)
+        val requested = runCatching {
+            PixelCopy.request(surface, bitmap, { result ->
+                if (released) {
+                    bitmap.recycle()
+                    return@request
+                }
+                val rendered = result == PixelCopy.SUCCESS && looksRendered(bitmap)
+                bitmap.recycle()
+                if (rendered) {
+                    publish(
+                        State(
+                            displayId,
+                            privilegedReady,
+                            true,
+                            "$launchMessage · 首帧 ✓",
+                            lastDisplayCreateMs,
+                            readyMs,
+                        )
+                    )
+                } else {
+                    retryFirstFrame(
+                        displayId,
+                        privilegedReady,
+                        launchMessage,
+                        readyMs,
+                        attempt,
+                        "PixelCopy=$result",
+                    )
+                }
+            }, mainHandler)
+        }.isSuccess
+        if (!requested) {
+            bitmap.recycle()
+            retryFirstFrame(displayId, privilegedReady, launchMessage, readyMs, attempt, "PixelCopy 请求失败")
+        }
+    }
+
+    private fun retryFirstFrame(
+        displayId: Int,
+        privilegedReady: Boolean,
+        launchMessage: String,
+        readyMs: Double,
+        attempt: Int,
+        diagnostic: String,
+    ) {
+        if (released) return
+        if (attempt < FRAME_PROBE_RETRIES) {
+            mainHandler.postDelayed(
+                { verifyFirstFrame(displayId, privilegedReady, launchMessage, readyMs, attempt + 1) },
+                FRAME_PROBE_DELAY_MS,
+            )
+            return
+        }
+        publish(
+            State(
+                displayId,
+                privilegedReady,
+                false,
+                "$launchMessage · 启动命令已接受，但 display=$displayId 首帧仍为黑屏/无内容（$diagnostic）",
+                lastDisplayCreateMs,
+                null,
+            )
+        )
+    }
+
+    private fun looksRendered(bitmap: Bitmap): Boolean {
+        val pixels = IntArray(bitmap.width * bitmap.height)
+        bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+        var minLuma = 255
+        var maxLuma = 0
+        var lumaSum = 0L
+        var visible = 0
+        for (pixel in pixels) {
+            if (Color.alpha(pixel) < 16) continue
+            visible++
+            val luma = (Color.red(pixel) * 299 + Color.green(pixel) * 587 + Color.blue(pixel) * 114) / 1000
+            minLuma = minOf(minLuma, luma)
+            maxLuma = maxOf(maxLuma, luma)
+            lumaSum += luma
+        }
+        if (visible < pixels.size / 3) return false
+        val average = lumaSum.toDouble() / visible.coerceAtLeast(1)
+        return average >= FRAME_MIN_AVERAGE_LUMA || maxLuma - minLuma >= FRAME_MIN_LUMA_SPREAD
+    }
 
     private fun forwardTouch(event: MotionEvent) {
         val displayId = virtualDisplay?.display?.displayId ?: return
@@ -248,4 +346,12 @@ class EmbeddedAppSurfaceView(
 
     private fun nanosToMs(nanos: Long): Double = nanos / 1_000_000.0
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    private companion object {
+        const val FRAME_PROBE_SIZE = 48
+        const val FRAME_PROBE_RETRIES = 5
+        const val FRAME_PROBE_DELAY_MS = 240L
+        const val FRAME_MIN_AVERAGE_LUMA = 6.0
+        const val FRAME_MIN_LUMA_SPREAD = 10
+    }
 }

@@ -10,6 +10,7 @@ import android.content.Context
 import android.provider.Settings
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.animation.Interpolator
 import android.view.animation.PathInterpolator
 import java.util.WeakHashMap
@@ -242,6 +243,50 @@ object AppMotion {
         start(view, set)
     }
 
+    fun swapContent(container: ViewGroup, newView: View, direction: Int = 1) {
+        cancel(container)
+        (newView.parent as? ViewGroup)?.removeView(newView)
+        while (container.childCount > 1) container.removeViewAt(0)
+        val oldView = container.getChildAt(0)
+        if (oldView === newView) return
+        if (reducedMotion(container.context) || oldView == null) {
+            container.removeAllViews()
+            newView.alpha = 1f
+            newView.translationX = 0f
+            container.addView(newView, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            return
+        }
+
+        val enterOffset = dp(container, 16).toFloat() * if (direction >= 0) 1f else -1f
+        val exitOffset = -dp(container, 10).toFloat() * if (direction >= 0) 1f else -1f
+        newView.alpha = 0f
+        newView.translationX = enterOffset
+        container.addView(newView, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+
+        val set = AnimatorSet().apply {
+            playTogether(
+                ObjectAnimator.ofFloat(oldView, View.ALPHA, oldView.alpha, 0f),
+                ObjectAnimator.ofFloat(oldView, View.TRANSLATION_X, oldView.translationX, exitOffset),
+                ObjectAnimator.ofFloat(newView, View.ALPHA, 0f, 1f),
+                ObjectAnimator.ofFloat(newView, View.TRANSLATION_X, enterOffset, 0f),
+            )
+            duration = MotionTokens.ContentSwitchMs
+            interpolator = MotionTokens.EaseInOut
+            addListener(object : AnimatorListenerAdapter() {
+                private var finished = false
+                private fun finish() {
+                    if (finished) return
+                    finished = true
+                    container.removeView(oldView)
+                    newView.alpha = 1f
+                    newView.translationX = 0f
+                }
+                override fun onAnimationEnd(animation: Animator) = finish()
+                override fun onAnimationCancel(animation: Animator) = finish()
+            })
+        }
+        start(container, set)
+    }
     fun settlePulse(view: View) {
         cancel(view)
         if (reducedMotion(view.context)) {

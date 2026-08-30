@@ -15,8 +15,8 @@ android {
                 applicationId = "io.github.androiddesktop"
         minSdk = 24
         targetSdk = 36
-                        versionCode = 8
-        versionName = "0.3.5"
+                        versionCode = 9
+        versionName = "0.3.6"
     }
 
     buildTypes {
@@ -45,7 +45,8 @@ dependencies {
     val shizukuVersion = "13.1.5"
     implementation("dev.rikka.shizuku:api:$shizukuVersion")
     implementation("dev.rikka.shizuku:provider:$shizukuVersion")
-    implementation("androidx.core:core:1.16.0")
+        implementation("androidx.core:core:1.16.0")
+    implementation("com.google.android.material:material:1.13.0")
     implementation("com.github.MuntashirAkon:libadb-android:3.1.1")
     implementation("com.github.MuntashirAkon:sun-security-android:1.1")
     implementation("org.conscrypt:conscrypt-android:2.5.3")

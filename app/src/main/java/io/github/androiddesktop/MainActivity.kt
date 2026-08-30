@@ -32,9 +32,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.AbsListView
 import android.widget.BaseAdapter
-import android.widget.Button
 
-import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.GridLayout
 import android.widget.GridView
@@ -43,10 +41,20 @@ import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
-import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.ColorUtils
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.color.DynamicColors
+import com.google.android.material.slider.Slider
+import com.google.android.material.textfield.TextInputEditText
+import com.google.android.material.textfield.TextInputLayout
+
+
 import io.github.androiddesktop.files.AndroidFileManagerController
 import io.github.androiddesktop.files.FileManagerPanel
 import java.text.SimpleDateFormat
@@ -68,7 +76,7 @@ class MainActivity : Activity() {
     private lateinit var launcherPanel: View
     private lateinit var launcherGrid: GridView
     private lateinit var launcherAdapter: LauncherAdapter
-    private lateinit var launcherSearchInput: EditText
+        private lateinit var launcherSearchInput: TextInputEditText
     private lateinit var launcherCountView: TextView
     private lateinit var pinnedDockAppsRow: LinearLayout
     private lateinit var dockAppsRow: LinearLayout
@@ -110,7 +118,7 @@ class MainActivity : Activity() {
                 adbReady -> markAdbShellReady(message.ifBlank { "无线 ADB 可用，但 persistent core 未就绪" })
                 else -> {
                     onboardingPrefs.edit().putBoolean("core_setup_complete_v2", false).apply()
-                    autoCopyCoreFailure(message)
+                                        autoCopyCoreFailure(message, force = true)
                     updateCoreStatusUi(false, message.ifBlank { "shell core 与无线 ADB shell 尚未就绪" })
                     updateConsole("${buildNiriIntro()}\n\n$message")
                     if (!coreGuideDismissedByUser) showWirelessDebugGuide(required = true)
@@ -191,6 +199,10 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
 
         super.onCreate(savedInstanceState)
+                DynamicColors.applyToActivityIfAvailable(this)
+        Material3Tokens.bind(this)
+
+        WindowCompat.setDecorFitsSystemWindows(window, false)
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
         if (VrRuntimeDetector.shouldUseVr(this)) {
             startActivity(Intent(this, VrDesktopActivity::class.java))
@@ -218,7 +230,18 @@ class MainActivity : Activity() {
     }
 
         private fun buildDesktopShell(): View {
-        val root = FrameLayout(this).apply { background = DesktopWallpaperDrawable() }
+                val root = FrameLayout(this).apply {
+            background = DesktopWallpaperDrawable()
+            ViewCompat.setOnApplyWindowInsetsListener(this) { view, insets ->
+                val safe = insets.getInsets(
+                    WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+                )
+                view.setPadding(safe.left, safe.top, safe.right, safe.bottom)
+                insets
+            }
+        }
+        ViewCompat.requestApplyInsets(root)
+
         rootLayer = root
                 val main = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -307,10 +330,10 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(7), 0, dp(7), 0)
-            background = Material3Tokens.surface(
-                Color.argb((255 * alpha / 100), 24, 29, 36),
+                        background = Material3Tokens.surface(
+                ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainer, 255 * alpha / 100),
                 dp(12),
-                Color.argb(54, 255, 255, 255),
+                ColorUtils.setAlphaComponent(Material3Tokens.Outline, 54),
                 1,
             )
             elevation = dp(8).toFloat()
@@ -321,7 +344,7 @@ class MainActivity : Activity() {
                 gravity = Gravity.CENTER
                 contentDescription = description
                 setPadding(dp(7), dp(2), dp(7), dp(2))
-                background = Material3Tokens.ripple(Color.argb(72, 56, 64, 74), dp(10))
+                                background = Material3Tokens.ripple(Color.TRANSPARENT, dp(10))
                 AppMotion.installPressFeedback(this)
                 setOnClickListener { onClick() }
             }
@@ -962,7 +985,7 @@ class MainActivity : Activity() {
             visibility = View.GONE
             alpha = 0f
             setBackgroundColor(
-                Color.argb(if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) 112 else 218, 8, 12, 20)
+                ColorUtils.setAlphaComponent(Material3Tokens.Surface, if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) 214 else 246)
             )
 
             setPadding(
@@ -985,24 +1008,26 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
         }
         val titleBlock = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        titleBlock.addView(text("启动台", if (layoutMetrics.compactPhone) 24f else 30f, bold = true, color = Color.WHITE))
-        launcherCountView = text("正在读取系统应用…", if (layoutMetrics.compactPhone) 10f else 12f, color = Color.argb(196, 255, 255, 255))
+        titleBlock.addView(text("启动台", if (layoutMetrics.compactPhone) 24f else 30f, bold = true, color = Material3Tokens.OnSurface))
+        launcherCountView = text("正在读取系统应用…", if (layoutMetrics.compactPhone) 10f else 12f, color = Material3Tokens.OnSurfaceVariant)
         titleBlock.addView(launcherCountView)
         header.addView(titleBlock, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         header.addView(smallButton("关闭") { toggleLauncher(false) })
         panel.addView(header)
 
-        launcherSearchInput = EditText(this).apply {
+        val searchLayout = TextInputLayout(this).apply {
             hint = "搜索应用"
+            boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_OUTLINE
+            endIconMode = TextInputLayout.END_ICON_CLEAR_TEXT
+            val radius = dp(22).toFloat()
+            setBoxCornerRadii(radius, radius, radius, radius)
+        }
+        launcherSearchInput = TextInputEditText(this).apply {
             setSingleLine(true)
-            setTextColor(Color.WHITE)
-            setHintTextColor(Color.argb(164, 255, 255, 255))
-            background = Material3Tokens.surface(Color.argb(152, 42, 47, 58), dp(22), Color.argb(72, 255, 255, 255), 1)
-            setPadding(dp(16), dp(9), dp(16), dp(9))
             contentDescription = "androiddesktop-launchpad-search"
             addTextChangedListener(object : TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
-                                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
                     val query = s?.toString().orEmpty()
                     launcherSearchRunnable?.let { launcherSearchInput.removeCallbacks(it) }
                     val task = Runnable { refreshLauncherApps(query) }
@@ -1013,15 +1038,18 @@ class MainActivity : Activity() {
                 override fun afterTextChanged(s: Editable?) = Unit
             })
         }
-        panel.addView(
+        searchLayout.addView(
             launcherSearchInput,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT),
+        )
+        panel.addView(
+            searchLayout,
             LinearLayout.LayoutParams(dp(if (layoutMetrics.compactPhone) 330 else 430), LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                 gravity = Gravity.CENTER_HORIZONTAL
                 topMargin = dp(8)
                 bottomMargin = dp(10)
-            }
+            },
         )
-
                         launcherAdapter = LauncherAdapter()
         launcherGrid = GridView(this).apply {
             numColumns = launcherColumnCount()
@@ -1386,29 +1414,25 @@ class MainActivity : Activity() {
         )
 
         val current = GlobalUiScale.percent(this)
-        val slider = SeekBar(this).apply {
-            max = (GlobalUiScale.MaxPercent - GlobalUiScale.MinPercent) / GlobalUiScale.StepPercent
-            progress = (current - GlobalUiScale.MinPercent) / GlobalUiScale.StepPercent
+        val slider = Slider(this).apply {
+            valueFrom = GlobalUiScale.MinPercent.toFloat()
+            valueTo = GlobalUiScale.MaxPercent.toFloat()
+            stepSize = GlobalUiScale.StepPercent.toFloat()
+            value = current.toFloat()
             contentDescription = "androiddesktop-global-scale-slider"
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                    if (!fromUser) return
-                    val value = GlobalUiScale.MinPercent + progress * GlobalUiScale.StepPercent
-                    scaleValueView.text = "$value% · 松手应用"
-                }
-
-                override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
-
-                override fun onStopTrackingTouch(seekBar: SeekBar?) {
-                    val value = GlobalUiScale.MinPercent + (seekBar?.progress ?: 0) * GlobalUiScale.StepPercent
-                    applyGlobalScale(value)
+            addOnChangeListener { _, sliderValue, fromUser ->
+                if (fromUser) scaleValueView.text = "${sliderValue.toInt()}% · 松手应用"
+            }
+            addOnSliderTouchListener(object : Slider.OnSliderTouchListener {
+                override fun onStartTrackingTouch(slider: Slider) = Unit
+                override fun onStopTrackingTouch(slider: Slider) {
+                    applyGlobalScale(slider.value.toInt())
                 }
             })
         }
         panel.addView(slider, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
             topMargin = dp(6)
         })
-
         val presets = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -1970,7 +1994,7 @@ class MainActivity : Activity() {
     }
 
     private fun wirelessSetupComplete(): Boolean =
-        onboardingPrefs.getBoolean("wireless_pairing_complete_v1", false)
+        onboardingPrefs.getBoolean("wireless_pairing_complete_v1", false) || AndroidAdbBridge.get(this).hasSavedAuthorization()
 
     private fun detectCoreOnStartup() {
         if (coreCheckInFlight) return
@@ -1990,14 +2014,13 @@ class MainActivity : Activity() {
             runOnUiThread {
                 if (!isFinishing && !isDestroyed) {
                     onboardingPrefs.edit().putBoolean("core_setup_complete_v2", false).apply()
-                    updateCoreStatusUi(null, "shell core 未运行，正在自动恢复")
-                    showWirelessDebugGuide(required = true, refresh = false)
+                    updateCoreStatusUi(null, "shell core 未运行，正在后台恢复无线 ADB")
                 }
             }
 
             val bridge = AndroidAdbBridge.get(this)
-            val adbConnected = runCatching { bridge.connect(2_500L) }.getOrDefault(false)
-            if (adbConnected) {
+            val shellProbe = runCatching { bridge.probeShell(2_500L) }.getOrNull()
+            if (shellProbe?.shellReady == true) {
                 val token = runCatching { CoreAuthTokenStore(this).ensureToken() }.getOrNull()
                 val result = token?.let { bridge.bootstrapCore(packageName, it) }
                 runOnUiThread {
@@ -2005,9 +2028,21 @@ class MainActivity : Activity() {
                     if (result?.coreStarted == true) {
                         markCoreReady(result.message)
                     } else {
-                        val detail = result?.message ?: "持久 core 未启动"
-                        markAdbShellReady("无线 ADB shell 已连接；$detail")
+                        val detail = result?.message ?: "persistent core 未启动"
+                        markAdbShellReady("ADB shell uid=2000 已验证；$detail")
                     }
+                }
+                return@execute
+            }
+            if (shellProbe?.transportConnected == true) {
+                runOnUiThread {
+                    coreCheckInFlight = false
+                    onboardingPrefs.edit().putBoolean("core_setup_complete_v2", false).apply()
+                    val message = "ADB transport 已连接，但 shell 验证失败：${shellProbe.message}"
+                    updateCoreStatusUi(false, message, "ADB")
+                    updateConsole("${buildNiriIntro()}\n\n$message")
+                                        autoCopyCoreFailure(message, force = true)
+                    if (!coreGuideDismissedByUser) showWirelessDebugGuide(required = true)
                 }
                 return@execute
             }
@@ -2022,6 +2057,7 @@ class MainActivity : Activity() {
                 }
                 updateCoreStatusUi(false, message)
                 updateConsole("${buildNiriIntro()}\n\n$message")
+                autoCopyCoreFailure(message, force = true)
                 if (!coreGuideDismissedByUser) showWirelessDebugGuide(required = true)
             }
         }
@@ -2041,8 +2077,8 @@ class MainActivity : Activity() {
             }
 
             val bridge = AndroidAdbBridge.get(this)
-            val adbConnected = runCatching { bridge.connect(2_500L) }.getOrDefault(false)
-            val bootstrap = if (adbConnected) {
+            val shellProbe = runCatching { bridge.probeShell(2_500L) }.getOrNull()
+            val bootstrap = if (shellProbe?.shellReady == true) {
                 val token = runCatching { CoreAuthTokenStore(this).ensureToken() }.getOrNull()
                 token?.let { bridge.bootstrapCore(packageName, it) }
             } else {
@@ -2052,14 +2088,23 @@ class MainActivity : Activity() {
                 coreCheckInFlight = false
                 when {
                     bootstrap?.coreStarted == true -> markCoreReady(bootstrap.message)
-                    adbConnected -> markAdbShellReady(
-                        "无线 ADB shell 已连接；${bootstrap?.message ?: "core token 初始化失败"}"
+                    shellProbe?.shellReady == true -> markAdbShellReady(
+                        "ADB shell uid=2000 已验证；${bootstrap?.message ?: "core token 初始化失败"}"
                     )
+                    shellProbe?.transportConnected == true -> {
+                        onboardingPrefs.edit().putBoolean("core_setup_complete_v2", false).apply()
+                        val message = "ADB transport 已连接，但 shell 验证失败：${shellProbe.message}"
+                        updateCoreStatusUi(false, message, "ADB")
+                        updateConsole("${buildNiriIntro()}\n\n$message")
+                                            autoCopyCoreFailure(message, force = true)
+                        if (!coreGuideDismissedByUser) showWirelessDebugGuide(required = true)
+                    }
                     else -> {
                         onboardingPrefs.edit().putBoolean("core_setup_complete_v2", false).apply()
-                        val message = "shell core 未完成，且无线 ADB 当前未连接"
+                        val message = shellProbe?.message ?: "shell core 未完成，且无线 ADB 当前未连接"
                         updateCoreStatusUi(false, message)
                         updateConsole("${buildNiriIntro()}\n\n$message")
+                        autoCopyCoreFailure(message, force = true)
                         if (!coreGuideDismissedByUser) showWirelessDebugGuide(required = true)
                     }
                 }
@@ -2083,16 +2128,16 @@ class MainActivity : Activity() {
             .putBoolean("wireless_pairing_complete_v1", true)
             .putBoolean("core_setup_complete_v2", false)
             .apply()
-        updateCoreStatusUi(false, message, "ADB")
+        updateCoreStatusUi(true, message, "ADB")
+        WirelessPairingNotification.cancel(this)
         updateConsole("${buildNiriIntro()}\n\n$message")
-        autoCopyCoreFailure(message)
-        if (!coreGuideDismissedByUser) showWirelessDebugGuide(required = true)
+                            autoCopyCoreFailure(message, force = true)
         wirelessGuidePanel?.refreshStatus()
     }
 
-    private fun autoCopyCoreFailure(message: String) {
-                val detail = message.trim()
-        if (detail.isEmpty() || !looksLikeCoreFailure(detail)) return
+    private fun autoCopyCoreFailure(message: String, force: Boolean = false) {
+        val detail = message.trim()
+        if (detail.isEmpty() || (!force && !looksLikeCoreFailure(detail))) return
         val now = SystemClock.elapsedRealtime()
         if (detail == lastCopiedCoreFailure && now - lastCopiedCoreFailureAtMs < 4_000L) return
         val versionName = runCatching {
@@ -2105,7 +2150,8 @@ class MainActivity : Activity() {
             appendLine("package=$packageName version=$versionName")
             appendLine("android=${Build.VERSION.RELEASE} sdk=${Build.VERSION.SDK_INT}")
 
-            appendLine("device=${Build.MANUFACTURER} ${Build.MODEL}")
+                        appendLine("device=${Build.MANUFACTURER} ${Build.MODEL}")
+            appendLine("wirelessAuthorizationSaved=${AndroidAdbBridge.get(this@MainActivity).hasSavedAuthorization()}")
             append(detail)
         }
                 val copied = runCatching {
@@ -2140,6 +2186,7 @@ class MainActivity : Activity() {
     private fun updateCoreStatusUi(ready: Boolean?, detail: String, channel: String = "CORE") {
         if (!::coreStatusChip.isInitialized) return
         coreStatusChip.text = when {
+            ready == true && channel == "ADB" -> "ADB"
             ready == true -> "✓"
             ready == false && channel == "ADB" -> "ADB!"
             ready == false -> "!"
@@ -2147,7 +2194,11 @@ class MainActivity : Activity() {
         }
 
         coreStatusChip.background = Material3Tokens.ripple(
-            if (ready == true) Material3Tokens.TertiaryContainer else Material3Tokens.SecondaryContainer,
+            when {
+                ready == true && channel == "ADB" -> Material3Tokens.PrimaryContainer
+                ready == true -> Material3Tokens.TertiaryContainer
+                else -> Material3Tokens.SecondaryContainer
+            },
             dp(14)
         )
         coreStatusChip.contentDescription = "androiddesktop-core-status · $channel · $detail"
@@ -2401,20 +2452,22 @@ class MainActivity : Activity() {
             runCatching { packageManager.getLaunchIntentForPackage(candidate) != null }.getOrDefault(false)
         } ?: candidates.firstOrNull().orEmpty()
 
-            private fun smallButton(label: String, onClick: () -> Unit): Button = Button(this).apply {
+                        private fun smallButton(label: String, onClick: () -> Unit): MaterialButton = MaterialButton(this).apply {
         text = label
         textSize = if (layoutMetrics.compactPhone) 10.5f else 12f
         isAllCaps = false
         contentDescription = automationId(label) ?: label
 
+        minHeight = dp(48)
+        cornerRadius = dp(18)
+        backgroundTintList = android.content.res.ColorStateList.valueOf(Material3Tokens.PrimaryContainer)
         setTextColor(Material3Tokens.OnSurface)
-        background = Material3Tokens.ripple(Material3Tokens.PrimaryContainer, dp(18))
         AppMotion.installPressFeedback(this)
         setOnClickListener { onClick() }
     }
 
 
-    private fun smallButton(label: String, onClick: () -> Unit, params: LinearLayout.LayoutParams): Button = smallButton(label, onClick).apply { layoutParams = params }
+    private fun smallButton(label: String, onClick: () -> Unit, params: LinearLayout.LayoutParams): MaterialButton = smallButton(label, onClick).apply { layoutParams = params }
 
 
         private fun chip(label: String): TextView = text(label, 9f, bold = true, color = Material3Tokens.OnSurface).apply {

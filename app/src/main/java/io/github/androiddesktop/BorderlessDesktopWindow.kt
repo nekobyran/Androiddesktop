@@ -3,16 +3,14 @@ package io.github.androiddesktop
 import android.content.Context
 import android.graphics.Color
 import android.graphics.Rect
-import android.graphics.drawable.ColorDrawable
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
-import android.widget.Button
 import android.widget.FrameLayout
-import android.widget.LinearLayout
-import android.widget.PopupWindow
+import androidx.appcompat.widget.PopupMenu
+
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -33,7 +31,7 @@ class BorderlessDesktopWindow(
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
     private val contentHost = FrameLayout(context)
     private val handle = FrameLayout(context)
-    private var actionMenu: PopupWindow? = null
+        private var actionMenu: PopupMenu? = null
     private var handleDownRawX = 0f
     private var handleDownRawY = 0f
     private var handleStartLeft = 0
@@ -219,37 +217,15 @@ class BorderlessDesktopWindow(
 
     private fun showActionMenu() {
         dismissActionMenu()
-        val row = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            setPadding(dp(6), dp(6), dp(6), dp(6))
-            background = Material3Tokens.surface(Color.argb(242, 31, 35, 41), dp(16))
-        }
-        fun action(label: String, description: String, block: () -> Unit): Button = Button(context).apply {
-            text = label
-            isAllCaps = false
-            minWidth = dp(72)
-            minimumHeight = dp(40)
-            contentDescription = description
-            setOnClickListener {
-                dismissActionMenu()
-                block()
-            }
-        }
-        row.addView(action("最小化", "最小化窗口") { onMinimizeRequested(windowId) })
-        row.addView(action("全屏", "切换窗口全屏") { onFullscreenRequested(windowId) })
-        row.addView(action("关闭", "关闭窗口") { onCloseRequested(windowId) })
-
-        val popupWidth = dp(252)
-        val popup = PopupWindow(row, popupWidth, ViewGroup.LayoutParams.WRAP_CONTENT, true).apply {
-            isOutsideTouchable = true
-            isClippingEnabled = true
-            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-            elevation = dp(12).toFloat()
-            setOnDismissListener { if (actionMenu === this) actionMenu = null }
-        }
-        actionMenu = popup
-        popup.showAsDropDown(handle, (handle.width - popupWidth) / 2, dp(2))
+        actionMenu = Material3ActionMenu.show(
+            anchor = handle,
+            gravity = Gravity.CENTER_HORIZONTAL,
+            items = listOf(
+                Material3ActionMenu.Item(1, "最小化") { onMinimizeRequested(windowId) },
+                Material3ActionMenu.Item(2, if (fullscreen) "退出全屏" else "全屏") { onFullscreenRequested(windowId) },
+                Material3ActionMenu.Item(3, "关闭") { onCloseRequested(windowId) },
+            ),
+        )
     }
 
         private fun detectResizeEdges(localX: Float, localY: Float): Int {

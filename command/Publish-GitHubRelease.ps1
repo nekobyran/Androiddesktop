@@ -19,20 +19,23 @@ if ([string]::IsNullOrWhiteSpace($gh) -or !(Test-Path $gh)) {
 
 $hash = (Get-FileHash -Algorithm SHA256 -Path $apk).Hash
 $bytes = (Get-Item -Path $apk).Length
-$tag = 'v0.3.5'
+$tag = 'v0.3.6'
 $repo = 'nekobyran/Androiddesktop'
 $notes = @"
-Androiddesktop 0.3.5 Xiaomi/HyperOS ADB stream-lifecycle compatibility release.
+Androiddesktop 0.3.6 Material 3, Wireless ADB persistence, shell/core diagnostics and external-display launch release.
 
 SHA-256: $hash
 Size: $bytes bytes
 
 Highlights:
-- Fixes the libadb 3.1.1 remote-close/read race that surfaced on Xiaomi Android 16 as `IOException: Stream closed` after Wireless ADB had already connected.
-- Reads shell output as raw bytes and treats only a confirmed closed ADB stream as EOF, preserving output already delivered before the remote CLSE packet.
-- Keeps other I/O failures fatal instead of swallowing transport errors, so real ADB failures remain diagnosable.
-- Retains the v0.3.4 standalone ShellCoreMain/core-dex path, app_process/dalvikvm runtime matrix, detach modes, and ABI/zygote ordering.
-- Retains Wireless debugging return detection and automatic core recovery while onboarding stays incomplete until authenticated CORE is actually ready.
+- Migrates the desktop shell/settings surfaces toward a real Material 3 theme with dynamic color, edge-to-edge layout, Material controls, reusable Material action menus and shared content/window motion.
+- Splits Settings into a persistent side navigation for Dock, DockFinder, Start menu and Bottom bar configuration.
+- Persists the Wireless ADB RSA key/certificate and authorization state so a prior authorization is reused across ordinary app restarts; persistent-core failure no longer forces re-pairing.
+- Separates ADB transport connectivity from verified shell readiness and only reports shell ready after `id -u` confirms uid 2000.
+- Automatically copies CORE/ADB failure diagnostics with app version, Android version and device model to the clipboard, while de-duplicating rapid repeats.
+- Keeps the Xiaomi/HyperOS libadb remote-close/read race tolerance from v0.3.5.
+- Uses a PUBLIC + OWN_CONTENT_ONLY + PRESENTATION VirtualDisplay, resolves the real MAIN/LAUNCHER component and explicitly starts it on the target display instead of relying on bring-to-front behavior.
+- Adds first-frame PixelCopy verification so an accepted launch command with a still-black VirtualDisplay is reported as a launch failure instead of a false success.
 
 Verification: Android debug compilation, unit-test task, lint, stable signed Release build, package badging, APK signature verification and SHA-256 verification. Emulator runtime verification remains skipped per project instruction.
 
@@ -85,7 +88,7 @@ if ($view.ExitCode -eq 0) {
         'release', 'create', $tag, $apk,
         '--repo', $repo,
         '--target', 'main',
-        '--title', 'Androiddesktop 0.3.5 Xiaomi/HyperOS ADB stream compatibility',
+        '--title', 'Androiddesktop 0.3.6 Material 3 + Wireless ADB/core diagnostics',
         '--notes', $notes
     )
 }

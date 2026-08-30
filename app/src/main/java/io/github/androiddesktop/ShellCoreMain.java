@@ -25,7 +25,9 @@ public final class ShellCoreMain {
     private static final String HOST = "127.0.0.1";
     private static final int PORT = 38388;
     private static final Pattern TOKEN_PATTERN = Pattern.compile("[A-Za-z0-9_-]{40,64}");
-    private static final Pattern PACKAGE_PATTERN = Pattern.compile("[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)+");
+        private static final Pattern PACKAGE_PATTERN = Pattern.compile("[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)+");
+    private static final Pattern COMPONENT_PATTERN = Pattern.compile("[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)+/[A-Za-z0-9_.$]+");
+
 
     private ShellCoreMain() {}
 
@@ -73,14 +75,17 @@ public final class ShellCoreMain {
                 final String pkg = validPackage(parts[2]);
                 if (displayId == null) return "ERR invalid displayId";
                 if (pkg == null) return "ERR invalid package";
+                                final String component = resolveLauncherComponent(pkg);
+                if (component == null) return "ERR launcher activity not found for " + pkg;
                 return exec(
-                        "/system/bin/am", "start",
+                        "/system/bin/am", "start", "-W",
+                        "--user", "current",
                         "--display", String.valueOf(displayId),
-                        "--activity-brought-to-front",
-                        "-a", "android.intent.action.MAIN",
-                        "-c", "android.intent.category.LAUNCHER",
-                        "-p", pkg
+                        "--activity-new-task",
+                        "--activity-reset-task-if-needed",
+                        "-n", component
                 );
+
             }
             case "tap": {
                 if (parts.length != 4) return "ERR usage tap|displayId|x|y";
@@ -105,7 +110,48 @@ public final class ShellCoreMain {
         }
     }
 
+        private static String resolveLauncherComponent(String pkg) {
+        final String[][] candidates = new String[][]{
+                {"/system/bin/cmd", "package", "resolve-activity", "--brief", "--user", "current", "-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER", "-p", pkg},
+                {"/system/bin/pm", "resolve-activity", "--brief", "-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER", pkg},
+        };
+        for (String[] candidate : candidates) {
+            final String output = execCapture(candidate);
+            if (output == null) continue;
+            for (String line : output.split("\\R")) {
+                final String trimmed = line.trim();
+                if (COMPONENT_PATTERN.matcher(trimmed).matches()) return trimmed;
+            }
+        }
+        return null;
+    }
+
+    private static String execCapture(String... argv) {
+        try {
+            final List<String> command = new ArrayList<>(argv.length);
+            for (String value : argv) command.add(value);
+            final java.lang.Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
+            if (!waitForExit(process, 4_000L)) {
+                process.destroy();
+                return null;
+            }
+            if (process.exitValue() != 0) return null;
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
+                final StringBuilder text = new StringBuilder();
+                String line;
+                while ((line = reader.readLine()) != null && text.length() < 512) {
+                    if (text.length() > 0) text.append('\n');
+                    text.append(line);
+                }
+                return text.toString().trim();
+            }
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
     private static String exec(String... argv) {
+
         try {
             final List<String> command = new ArrayList<>(argv.length);
             for (String value : argv) command.add(value);

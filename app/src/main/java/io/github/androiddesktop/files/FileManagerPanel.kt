@@ -1,7 +1,7 @@
 package io.github.androiddesktop.files
 
 import android.app.Activity
-import android.app.AlertDialog
+
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -17,16 +17,24 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.MimeTypeMap
-import android.widget.Button
-import android.widget.EditText
+
+
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
-import android.widget.PopupMenu
+import io.github.androiddesktop.Material3ActionMenu
+
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.core.content.FileProvider
+import androidx.core.graphics.ColorUtils
+
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.google.android.material.textfield.TextInputEditText
+import com.google.android.material.textfield.TextInputLayout
+
 import io.github.androiddesktop.Material3Tokens
 import java.io.File
 import java.util.ArrayDeque
@@ -43,14 +51,14 @@ class FileManagerPanel(
     private val history = ArrayDeque<String>()
     private val locationButtons = LinkedHashMap<String, TextView>()
     private lateinit var pathView: TextView
-    private lateinit var searchInput: EditText
+        private lateinit var searchInput: TextInputEditText
     private lateinit var accessBar: LinearLayout
     private lateinit var accessText: TextView
-    private lateinit var accessButton: Button
+        private lateinit var accessButton: MaterialButton
     private lateinit var listHost: LinearLayout
     private lateinit var statusView: TextView
-    private lateinit var upButton: Button
-    private lateinit var backButton: Button
+        private lateinit var upButton: MaterialButton
+        private lateinit var backButton: MaterialButton
     private var currentPath = controller.sharedRoot.absolutePath
     private var currentParentPath: String? = null
     private var generation = 0
@@ -63,10 +71,10 @@ class FileManagerPanel(
 
     init {
         orientation = VERTICAL
-        background = Material3Tokens.surface(Material3Tokens.Surface, dp(16), Color.argb(42, 255, 255, 255), 1)
+        background = Material3Tokens.surface(Material3Tokens.Surface, dp(16), ColorUtils.setAlphaComponent(Material3Tokens.Outline, 42), 1)
         setPadding(dp(6), dp(6), dp(6), dp(6))
         controller.addAccessListener(accessListener)
-        addView(buildToolbar(), LayoutParams(LayoutParams.MATCH_PARENT, dp(48)))
+                addView(buildToolbar(), LayoutParams(LayoutParams.MATCH_PARENT, dp(64)))
         addView(buildBody(), LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f).apply { topMargin = dp(5) })
         navigate(controller.sharedRoot.absolutePath, addHistory = false)
     }
@@ -94,8 +102,8 @@ class FileManagerPanel(
         }
         backButton = actionButton("‹", "返回") { goBack() }
         upButton = actionButton("↑", "上一级") { currentParentPath?.let { navigate(it) } }
-        row.addView(backButton, LayoutParams(dp(42), LayoutParams.MATCH_PARENT))
-        row.addView(upButton, LayoutParams(dp(42), LayoutParams.MATCH_PARENT).apply { leftMargin = dp(2) })
+        row.addView(backButton, LayoutParams(dp(48), LayoutParams.MATCH_PARENT))
+        row.addView(upButton, LayoutParams(dp(48), LayoutParams.MATCH_PARENT).apply { leftMargin = dp(2) })
 
         pathView = TextView(activity).apply {
             setTextColor(Material3Tokens.OnSurface)
@@ -103,7 +111,7 @@ class FileManagerPanel(
             gravity = Gravity.CENTER_VERTICAL
             maxLines = 1
             setPadding(dp(10), 0, dp(8), 0)
-            background = Material3Tokens.surface(Material3Tokens.SurfaceContainer, dp(10), Color.argb(38, 255, 255, 255), 1)
+            background = Material3Tokens.surface(Material3Tokens.SurfaceContainer, dp(10), ColorUtils.setAlphaComponent(Material3Tokens.Outline, 38), 1)
             contentDescription = "androiddesktop-files-current-path"
         }
         row.addView(pathView, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f).apply {
@@ -111,17 +119,19 @@ class FileManagerPanel(
             rightMargin = dp(4)
         })
 
-        row.addView(actionButton("＋", "新建文件夹") { showCreateFolderDialog() }, LayoutParams(dp(42), LayoutParams.MATCH_PARENT))
-        row.addView(actionButton("↻", "刷新") { refresh() }, LayoutParams(dp(42), LayoutParams.MATCH_PARENT).apply { leftMargin = dp(2) })
+        row.addView(actionButton("＋", "新建文件夹") { showCreateFolderDialog() }, LayoutParams(dp(48), LayoutParams.MATCH_PARENT))
+        row.addView(actionButton("↻", "刷新") { refresh() }, LayoutParams(dp(48), LayoutParams.MATCH_PARENT).apply { leftMargin = dp(2) })
 
-        searchInput = EditText(activity).apply {
+        val searchLayout = TextInputLayout(activity).apply {
             hint = "搜索此文件夹"
+            boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_OUTLINE
+            endIconMode = TextInputLayout.END_ICON_CLEAR_TEXT
+            val radius = dp(14).toFloat()
+            setBoxCornerRadii(radius, radius, radius, radius)
+        }
+        searchInput = TextInputEditText(activity).apply {
             setSingleLine(true)
             textSize = 11f
-            setTextColor(Material3Tokens.OnSurface)
-            setHintTextColor(Color.argb(150, 226, 226, 233))
-            background = Material3Tokens.surface(Material3Tokens.SurfaceContainer, dp(11), Color.argb(44, 255, 255, 255), 1)
-            setPadding(dp(10), 0, dp(8), 0)
             contentDescription = "androiddesktop-files-search"
             addTextChangedListener(object : TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
@@ -129,7 +139,8 @@ class FileManagerPanel(
                 override fun afterTextChanged(s: Editable?) = Unit
             })
         }
-        row.addView(searchInput, LayoutParams(dp(168), LayoutParams.MATCH_PARENT).apply { leftMargin = dp(4) })
+        searchLayout.addView(searchInput, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+                row.addView(searchLayout, LayoutParams(dp(196), LayoutParams.MATCH_PARENT).apply { leftMargin = dp(4) })
         return row
     }
 
@@ -152,18 +163,19 @@ class FileManagerPanel(
             textSize = 9.5f
             maxLines = 2
         }
-        accessButton = Button(activity).apply {
+                accessButton = MaterialButton(activity).apply {
             isAllCaps = false
             textSize = 9.5f
+            backgroundTintList = android.content.res.ColorStateList.valueOf(Material3Tokens.PrimaryContainer)
             setTextColor(Material3Tokens.OnSurface)
-            background = Material3Tokens.ripple(Material3Tokens.PrimaryContainer, dp(10))
-            minimumHeight = dp(34)
-            minHeight = dp(34)
+            cornerRadius = dp(10)
+            minimumHeight = dp(48)
+            minHeight = dp(48)
             minWidth = 0
             setPadding(dp(9), 0, dp(9), 0)
         }
         accessBar.addView(accessText, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-        accessBar.addView(accessButton, LayoutParams(LayoutParams.WRAP_CONTENT, dp(34)).apply { leftMargin = dp(6) })
+        accessBar.addView(accessButton, LayoutParams(LayoutParams.WRAP_CONTENT, dp(48)).apply { leftMargin = dp(6) })
         right.addView(accessBar, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         right.addView(buildColumnHeader(), LayoutParams(LayoutParams.MATCH_PARENT, dp(30)).apply { topMargin = dp(4) })
 
@@ -399,14 +411,15 @@ class FileManagerPanel(
             setPadding(0, dp(5), 0, dp(8))
         })
         val restricted = isRestrictedPath(currentPath)
-        box.addView(Button(activity).apply {
+                box.addView(MaterialButton(activity).apply {
             text = if (restricted) "授权 Android/data 访问" else "授予文件访问权限"
             isAllCaps = false
             textSize = 10f
+            backgroundTintList = android.content.res.ColorStateList.valueOf(Material3Tokens.PrimaryContainer)
+            cornerRadius = dp(12)
             setTextColor(Material3Tokens.OnSurface)
-            background = Material3Tokens.ripple(Material3Tokens.PrimaryContainer, dp(12))
             setOnClickListener { if (restricted) requestRestrictedAccess() else controller.requestBroadStorageAccess() }
-        }, LayoutParams(LayoutParams.WRAP_CONTENT, dp(42)))
+        }, LayoutParams(LayoutParams.WRAP_CONTENT, dp(48)))
         listHost.addView(box, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         statusView.text = message
         onMessage("文件管理器：$message")
@@ -461,15 +474,25 @@ class FileManagerPanel(
         }
     }
 
-    private fun showCreateFolderDialog() {
-        val input = EditText(activity).apply {
-            hint = "新建文件夹"
-            setSingleLine(true)
-                        setSelectAllOnFocus(true)
+        private fun materialNameInput(label: String, initialValue: String = ""): Pair<TextInputLayout, TextInputEditText> {
+        val layout = TextInputLayout(activity).apply {
+            hint = label
+            boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_OUTLINE
         }
-        AlertDialog.Builder(activity)
+        val input = TextInputEditText(activity).apply {
+            setText(initialValue)
+            setSingleLine(true)
+            setSelectAllOnFocus(true)
+        }
+        layout.addView(input, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        return layout to input
+    }
+
+    private fun showCreateFolderDialog() {
+        val (inputLayout, input) = materialNameInput("文件夹名称")
+        MaterialAlertDialogBuilder(activity)
             .setTitle("新建文件夹")
-            .setView(input)
+            .setView(inputLayout)
             .setNegativeButton("取消", null)
             .setPositiveButton("创建") { _, _ ->
                 controller.createFolder(currentPath, input.text?.toString().orEmpty()) { result ->
@@ -483,14 +506,10 @@ class FileManagerPanel(
     }
 
     private fun showRenameDialog(entry: AndroidFileManagerController.FileEntry) {
-        val input = EditText(activity).apply {
-            setText(entry.name)
-            setSingleLine(true)
-            selectAll()
-        }
-        AlertDialog.Builder(activity)
+        val (inputLayout, input) = materialNameInput("新名称", entry.name)
+        MaterialAlertDialogBuilder(activity)
             .setTitle("重命名")
-            .setView(input)
+            .setView(inputLayout)
             .setNegativeButton("取消", null)
             .setPositiveButton("保存") { _, _ ->
                 controller.rename(entry, input.text?.toString().orEmpty()) { result ->
@@ -501,7 +520,7 @@ class FileManagerPanel(
     }
 
     private fun confirmDelete(entry: AndroidFileManagerController.FileEntry) {
-        AlertDialog.Builder(activity)
+        MaterialAlertDialogBuilder(activity)
             .setTitle("删除“${entry.name}”？")
             .setMessage(if (entry.isDirectory) "将递归删除此文件夹及其中内容，此操作无法撤销。" else "此操作无法撤销。")
             .setNegativeButton("取消", null)
@@ -517,22 +536,13 @@ class FileManagerPanel(
     }
 
     private fun showEntryMenu(anchor: View, entry: AndroidFileManagerController.FileEntry) {
-        PopupMenu(activity, anchor).apply {
-            if (!entry.isDirectory) menu.add("打开")
-            menu.add("重命名")
-            menu.add("复制路径")
-            menu.add("删除")
-            setOnMenuItemClickListener { item ->
-                when (item.title.toString()) {
-                    "打开" -> openFile(entry)
-                    "重命名" -> showRenameDialog(entry)
-                    "复制路径" -> copyPath(entry.path)
-                    "删除" -> confirmDelete(entry)
-                }
-                true
-            }
-            show()
+        val items = buildList {
+            if (!entry.isDirectory) add(Material3ActionMenu.Item(1, "打开") { openFile(entry) })
+            add(Material3ActionMenu.Item(2, "重命名") { showRenameDialog(entry) })
+            add(Material3ActionMenu.Item(3, "复制路径") { copyPath(entry.path) })
+            add(Material3ActionMenu.Item(4, "删除") { confirmDelete(entry) })
         }
+        Material3ActionMenu.show(anchor, items)
     }
 
     private fun openFile(entry: AndroidFileManagerController.FileEntry) {
@@ -561,7 +571,7 @@ class FileManagerPanel(
     }
 
     private fun showFileDetails(entry: AndroidFileManagerController.FileEntry) {
-        AlertDialog.Builder(activity)
+        MaterialAlertDialogBuilder(activity)
             .setTitle(entry.name)
             .setMessage("路径：${entry.path}\n类型：${fileType(entry.name)}\n大小：${formatBytes(entry.size ?: 0L)}\n修改：${formatDate(entry.modifiedAt)}")
             .setNegativeButton("关闭", null)
@@ -602,21 +612,22 @@ class FileManagerPanel(
         upButton.alpha = if (upButton.isEnabled) 1f else 0.42f
     }
 
-    private fun actionButton(glyph: String, description: String, onClick: () -> Unit): Button = Button(activity).apply {
+        private fun actionButton(glyph: String, description: String, onClick: () -> Unit): MaterialButton = MaterialButton(activity).apply {
         text = glyph
         textSize = 15f
         isAllCaps = false
         contentDescription = "androiddesktop-files-$description"
+        backgroundTintList = android.content.res.ColorStateList.valueOf(Material3Tokens.SurfaceContainer)
+        cornerRadius = dp(10)
         setTextColor(Material3Tokens.OnSurface)
-        background = Material3Tokens.ripple(Material3Tokens.SurfaceContainer, dp(10))
-        minimumHeight = 0
-        minHeight = 0
-        minWidth = 0
+        minimumHeight = dp(48)
+        minHeight = dp(48)
+        minWidth = dp(48)
         setPadding(0, 0, 0, 0)
         setOnClickListener { onClick() }
     }
 
-    private fun searchInputOrNull(): EditText? = if (::searchInput.isInitialized) searchInput else null
+        private fun searchInputOrNull(): TextInputEditText? = if (::searchInput.isInitialized) searchInput else null
 
     private fun compactPath(path: String): String {
         val root = controller.sharedRoot.absolutePath

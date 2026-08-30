@@ -11,6 +11,7 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.drawable.Drawable
+import androidx.core.graphics.ColorUtils
 import kotlin.math.min
 
 /** Static desktop wallpaper with geometry/shaders cached per bounds change. */
@@ -35,7 +36,7 @@ class DesktopWallpaperDrawable : Drawable() {
             0f,
             widthPx,
             heightPx,
-            intArrayOf(Color.rgb(8, 16, 28), Color.rgb(16, 34, 54), Color.rgb(10, 14, 24)),
+                        intArrayOf(Material3Tokens.Background, Material3Tokens.SurfaceContainer, Material3Tokens.Surface),
             floatArrayOf(0f, 0.52f, 1f),
             Shader.TileMode.CLAMP
         )
@@ -43,7 +44,7 @@ class DesktopWallpaperDrawable : Drawable() {
             widthPx * 0.72f,
             heightPx * 0.22f,
             minSide * 0.55f,
-            Color.argb(120, 89, 167, 255),
+                        ColorUtils.setAlphaComponent(Material3Tokens.Primary, 120),
             Color.TRANSPARENT,
             Shader.TileMode.CLAMP
         )
@@ -51,7 +52,7 @@ class DesktopWallpaperDrawable : Drawable() {
             widthPx * 0.18f,
             heightPx * 0.82f,
             minSide * 0.42f,
-            Color.argb(95, 124, 222, 169),
+                        ColorUtils.setAlphaComponent(Material3Tokens.TertiaryContainer, 95),
             Color.TRANSPARENT,
             Shader.TileMode.CLAMP
         )
@@ -80,7 +81,7 @@ class DesktopWallpaperDrawable : Drawable() {
         paint.shader = null
         paint.style = Paint.Style.STROKE
         paint.strokeWidth = 1.2f
-        paint.color = Color.argb(28, 255, 255, 255)
+                paint.color = ColorUtils.setAlphaComponent(Material3Tokens.OnSurface, 28)
         var x = -widthPx
         while (x < widthPx * 2f) {
             canvas.drawLine(x, heightPx, x + widthPx * 0.55f, 0f, paint)
@@ -88,12 +89,12 @@ class DesktopWallpaperDrawable : Drawable() {
         }
 
         paint.style = Paint.Style.FILL
-        paint.color = Color.argb(38, 255, 255, 255)
+                paint.color = ColorUtils.setAlphaComponent(Material3Tokens.OnSurfaceVariant, 38)
         canvas.drawPath(path, paint)
 
         paint.style = Paint.Style.STROKE
         paint.strokeWidth = 2f
-        paint.color = Color.argb(72, 157, 202, 255)
+                paint.color = ColorUtils.setAlphaComponent(Material3Tokens.Primary, 72)
         canvas.drawRoundRect(frame, 36f, 36f, paint)
     }
 

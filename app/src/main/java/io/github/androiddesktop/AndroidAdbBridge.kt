@@ -68,9 +68,32 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
         val output: String
     )
 
+    data class ShellProbeResult(
+        val transportConnected: Boolean,
+        val shellReady: Boolean,
+        val uid: Int?,
+        val message: String,
+    )
 
     @Volatile
     private var cachedPairingEndpoint: PairingEndpoint? = null
+    private val authorizationPrefs = appContext.getSharedPreferences("androiddesktop.adb.authorization", Context.MODE_PRIVATE)
+
+    fun hasSavedAuthorization(): Boolean {
+        if (authorizationPrefs.getBoolean("authorized_v1", false)) return true
+        val legacyPaired = appContext
+            .getSharedPreferences("androiddesktop.onboarding", Context.MODE_PRIVATE)
+            .getBoolean("wireless_pairing_complete_v1", false)
+        if (legacyPaired) markAuthorizationSaved()
+        return legacyPaired
+    }
+
+    private fun markAuthorizationSaved() {
+        authorizationPrefs.edit()
+            .putBoolean("authorized_v1", true)
+            .putLong("authorized_at_v1", System.currentTimeMillis())
+            .apply()
+    }
 
     fun discoverPairingEndpoint(timeoutMs: Long = 20_000L): PairingEndpoint? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
@@ -128,6 +151,7 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
             if (!paired) {
                 PairingResult(false, false, endpoint, "adbd 拒绝了本次配对，请重新生成配对码后重试")
             } else {
+                markAuthorizationSaved()
                 val connected = manager.isConnected || runCatching {
                     manager.autoConnect(appContext, 8_000L)
                 }.getOrDefault(false) || manager.isConnected
@@ -141,10 +165,36 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
 
     fun connect(timeoutMs: Long = 8_000L): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return false
-        return runCatching {
+        val connected = runCatching {
             val manager = AndroidAdbConnectionManager.getInstance(appContext)
             manager.isConnected || manager.autoConnect(appContext, timeoutMs) || manager.isConnected
         }.getOrDefault(false)
+        if (connected) markAuthorizationSaved()
+        return connected
+    }
+    fun probeShell(timeoutMs: Long = 2_500L): ShellProbeResult {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            return ShellProbeResult(false, false, null, "无线 ADB shell 需要 Android 11+")
+        }
+        if (!connect(timeoutMs)) {
+            return ShellProbeResult(false, false, null, "无线 ADB transport 未连接；如果之前已授权，请确认系统无线调试仍开启")
+        }
+        val checked = runShellChecked(
+            "uid=\$(id -u 2>/dev/null); " +
+                "if [ \"\$uid\" = \"2000\" ]; then printf 'shellUid=%s' \"\$uid\"; " +
+                "else printf 'unexpected shellUid=%s' \"\$uid\"; false; fi"
+        )
+        val uid = Regex("(?:shellUid|unexpected shellUid)=(\\d+)")
+            .find(checked.output)
+            ?.groupValues
+            ?.getOrNull(1)
+            ?.toIntOrNull()
+        return ShellProbeResult(
+            transportConnected = true,
+            shellReady = checked.success && uid == 2000,
+            uid = uid,
+            message = checked.output.ifBlank { if (checked.success) "shell uid=2000" else "ADB shell 未返回可验证结果" },
+        )
     }
     @Synchronized
     fun bootstrapCore(hostPackage: String, token: String): BootstrapResult {
@@ -159,14 +209,15 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
         if (alreadyRunning.success) {
             return BootstrapResult(true, true, "检测到已运行的 shell core，认证状态正常 · ${alreadyRunning.response}")
         }
-        if (!connect(4_000L)) return BootstrapResult(false, false, "未连接本机 adbd，无法启动 shell core")
+        val shellProbe = probeShell(4_000L)
+        if (!shellProbe.transportConnected) {
+            return BootstrapResult(false, false, shellProbe.message)
+        }
+        if (!shellProbe.shellReady) {
+            return BootstrapResult(true, false, "ADB transport 已连接，但 shell uid 验证失败：${shellProbe.message}")
+        }
 
         return runCatching {
-            val shellUid = runShell("id -u").lineSequence().firstOrNull()?.trim().orEmpty()
-            if (shellUid != "2000") {
-                return@runCatching BootstrapResult(true, false, "core 预检失败：ADB 通道 uid=$shellUid，期望 shell uid=2000")
-            }
-
             val appProcessPaths = linkedSetOf<String>()
             listOf("app_process", "app_process64", "app_process32").forEach { binary ->
                 runCatching { runShell("command -v $binary 2>/dev/null") }
@@ -242,15 +293,15 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
 
             val readableApkPath = apkPath?.takeIf { runShellChecked("test -r ${shellQuote(it)}").success }
             val coreClasspathPath = when {
-                shellCoreDexReady -> CORE_DEX_PATH
                 readableApkPath != null -> readableApkPath
+                shellCoreDexReady -> CORE_DEX_PATH
                 else -> return@runCatching BootstrapResult(
                     true,
                     false,
                     "core 预检失败：shell 无法读取 standalone core dex 或宿主 APK · coreDex=$coreDexState"
                 )
             }
-            val coreClasspathMode = if (shellCoreDexReady) "standalone-dex" else "base-apk"
+            val coreClasspathMode = if (readableApkPath != null) "base-apk-readonly" else "standalone-dex-readonly"
             val quotedCoreClasspath = shellQuote(coreClasspathPath)
 
             fun stopCurrentCore() {
@@ -423,10 +474,25 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
             ?: return ShellCommandResult(false, "目标包名无效")
         if (displayId < 0) return ShellCommandResult(false, "displayId 无效")
         if (!connect(2_500L)) return ShellCommandResult(false, "无线 ADB shell 未连接")
+        val component = resolveLauncherComponent(safePackage)
+            ?: return ShellCommandResult(false, "未解析到 $safePackage 的 LAUNCHER Activity")
         return runShellChecked(
-            "am start --user current --display $displayId --activity-brought-to-front " +
-                "-a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p $safePackage"
+            "am start -W --user current --display $displayId --activity-new-task --activity-reset-task-if-needed " +
+                "-n ${shellQuote(component)}"
         )
+    }
+
+    private fun resolveLauncherComponent(packageName: String): String? {
+        val quotedPackage = shellQuote(packageName)
+        val commands = listOf(
+            "cmd package resolve-activity --brief --user current -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p $quotedPackage",
+            "pm resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER $quotedPackage",
+        )
+        return commands.asSequence()
+            .mapNotNull { command -> runCatching { runShell(command) }.getOrNull() }
+            .flatMap { output -> output.lineSequence() }
+            .map { it.trim() }
+            .firstOrNull { COMPONENT_PATTERN.matches(it) }
     }
 
     fun tapOnDisplay(displayId: Int, x: Int, y: Int): ShellCommandResult {
@@ -555,7 +621,9 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
         private val CLASSES_DEX_ENTRY = Regex("classes(?:\\d+)?\\.dex")
         private val PAIRING_CODE = Regex("\\d{6}")
 
-        private val PACKAGE_PATTERN = Regex("[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)+")
+                private val PACKAGE_PATTERN = Regex("[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)+")
+        private val COMPONENT_PATTERN = Regex("[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)+/[A-Za-z0-9_.$]+")
+
         private val TOKEN_PATTERN = Regex("[A-Za-z0-9_-]{40,64}")
 
         @Volatile
