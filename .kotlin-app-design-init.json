@@ -29,16 +29,18 @@
   "verified": [
     "namespace/applicationId/source package identity aligned to io.github.androiddesktop; minSdk 24, targetSdk 36, compileSdk 36",
     "AGP 8.13.2, Kotlin 2.1.21, Gradle 9.4.1 and Java/Kotlin JVM target 17 use the repository Gradle wrapper with D-drive SDK/JDK/cache locations",
-    "AppTheme inherits Theme.Material3.DayNight.NoActionBar; light/dark semantic color resources and Material Components 1.13.0 are materialized",
-    "MainActivity calls WindowCompat.setDecorFitsSystemWindows(window, false); status/navigation bars are transparent and content owns insets",
-    "v0.3.8 final source passed assembleDebug + testDebugUnitTest (NO-SOURCE) + lintDebug; final Debug APK SHA-256 CA2508391F6A12AF9A2793A510D383EE20EA76C070D08C1E040452406B00DD14",
-    "v0.3.8 prioritizes Shizuku/Sui UserService CORE bootstrap as shell uid=2000 or root uid=0 and falls back to device-local Wireless ADB only when the Shizuku privileged backend is unavailable",
-    "v0.3.8 separates historical Wireless ADB pairing from current transport state and removes the misleading wirelessAuthorizationSaved/authorized_v1 status model",
-    "CORE automatic clipboard diagnostics report current Shizuku binder state, Androiddesktop Shizuku permission, Shizuku backend uid, and whether Wireless ADB pairing was completed previously",
-    "v0.3.8 preserves the v0.3.7 shell-owned TRUSTED VirtualDisplay plus AVC MediaCodec streaming architecture and omits VIRTUAL_DISPLAY_FLAG_ALWAYS_UNLOCKED to avoid its separate Android 16 permission gate",
-    "v0.3.8 stable signed Release APK size 17139431 bytes SHA-256 08070468636FA0E48F59A96C493D0C4E4FAFA0B46CC54440A778774A3E759B3D; aapt confirms versionCode 11/versionName 0.3.8, minSdk 24 and targetSdk 36",
-    "apksigner verified one stable signer using APK Signature Scheme v2/v3; signer certificate SHA-256 27241212c5b0088024c7bd270403db5feb63f7f21c2ac2312d32cacc0e602af1",
-    "tracked-file scan must exclude release.local.properties, JKS/keystore, key.properties, local.properties, analysis logs and unrelated workspace files",
-    "physical-device runtime proof remains pending; the release reports the exact Shizuku/ADB/CORE/trusted-display failure state for follow-up diagnosis"
+    "AppTheme inherits Theme.Material3.DayNight.NoActionBar; light/dark semantic color resources and Material Components 1.13.0 remain materialized",
+    "MainActivity uses WindowCompat edge-to-edge inset ownership with transparent system bars",
+    "v0.3.9 final source passed AIDL/Kotlin/Java assembleDebug + testDebugUnitTest (NO-SOURCE) + lintDebug; final Debug APK SHA-256 415D926FF72615A3514CC92C67A9F84B12F4873BE9626AB7493F325AF5671408",
+    "v0.3.9 bounds Shizuku UserService UID/start/state Binder transactions with hard client-side timeouts and a shared bootstrap deadline so a Binder stall cannot occupy CoreIoDispatcher indefinitely",
+    "WirelessDebugGuidePanel adds a 7-second Shizuku bootstrap watchdog that marks timeout, resets the stale daemon UserService, and allows retry instead of leaving CORE in an infinite starting state",
+    "Shizuku UserService uses stable tag androiddesktop_privileged_core plus app version service versioning, daemon persistence, default constructor, and the Shizuku v13 Context constructor compatibility path",
+    "IShizukuCoreService exposes getCoreState; ShizukuCoreUserService reports startup stages including start request, thread startup, ShellCoreMain entry/error, authenticated ready, timeout, interrupt and exit state",
+    "automatic CORE clipboard diagnostics include shizuku binder/permission/uid plus shizukuCore stage/binding/serviceAlive/detail without exposing the core auth token",
+    "v0.3.9 preserves Shizuku/Sui-first recovery with Wireless ADB fallback and the shell-owned TRUSTED VirtualDisplay plus AVC MediaCodec streaming architecture",
+    "v0.3.9 stable signed Release APK size 17155815 bytes SHA-256 C22D3F7F72BCD3FE465BC94147DC9CD41F7B92D50D6DA2C63859AC7CC9F6792D; aapt confirms versionCode 12/versionName 0.3.9, minSdk 24 and targetSdk 36",
+    "apksigner verified APK Signature Scheme v2/v3 with signer certificate SHA-256 27241212c5b0088024c7bd270403db5feb63f7f21c2ac2312d32cacc0e602af1 and RSA 4096-bit key",
+    "settings.gradle.kts remains the original Google/Maven configuration SHA-256 A21B25079DE3B7EC7947D31D33B00EC730BFD822CF2DB725551DB63FC28ADE5E",
+    "physical-device runtime proof remains pending; any Shizuku startup failure must terminate and be copied with a concrete stage instead of remaining in an infinite loading state"
   ]
 }

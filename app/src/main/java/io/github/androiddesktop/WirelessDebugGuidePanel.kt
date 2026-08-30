@@ -65,7 +65,9 @@ class WirelessDebugGuidePanel(
     private var setupComplete = false
         private var statusRefreshInFlight = false
     private var statusRefreshPending = false
-    @Volatile private var pairingDiscoveryInFlight = false
+        @Volatile private var pairingDiscoveryInFlight = false
+    @Volatile private var shizukuBootstrapInFlight = false
+    private var shizukuBootstrapGeneration = 0
     @Volatile private var disposed = false
 
     private val shizukuPermissionListener = Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
@@ -432,14 +434,34 @@ class WirelessDebugGuidePanel(
         }
     }
 
-    private fun bootstrapShizukuCore() {
+        private fun bootstrapShizukuCore() {
+        if (shizukuBootstrapInFlight) {
+            onMessage("Shizuku CORE 启动仍在进行 · ${shizukuBridge.diagnosticSummary()}")
+            return
+        }
+        shizukuBootstrapInFlight = true
+        val generation = ++shizukuBootstrapGeneration
         setStatus("shizuku", "正在启动 CORE", null)
         setStatus("core", "Shizuku 启动中", null)
+
+        postDelayed({
+            if (disposed || generation != shizukuBootstrapGeneration || !shizukuBootstrapInFlight) return@postDelayed
+            shizukuBootstrapInFlight = false
+            shizukuBootstrapGeneration++
+            shizukuBridge.resetUserService("ui-watchdog-timeout")
+            val detail = "Shizuku CORE 启动超过 7 秒，已终止本次 UserService 并允许重试 · ${shizukuBridge.diagnosticSummary()}"
+            setStatus("shizuku", "CORE 启动超时", false)
+            setStatus("core", "启动超时", false)
+            onMessage(detail)
+        }, 7_000L)
+
         CoreIoDispatcher.execute {
             val token = runCatching { CoreAuthTokenStore(host).ensureToken() }.getOrNull()
             val result = token?.let { shizukuBridge.bootstrapCore(it, 4_000L) }
             post {
-                if (disposed) return@post
+                if (disposed || generation != shizukuBootstrapGeneration) return@post
+                shizukuBootstrapInFlight = false
+                shizukuBootstrapGeneration++
                 if (result?.coreStarted == true) {
                     setStatus("shizuku", if (result.uid == 0) "ROOT CORE_READY" else "UID 2000 CORE_READY", true)
                     setStatus("pair", "Shizuku 模式 · 无需本应用 ADB", true)
@@ -449,11 +471,12 @@ class WirelessDebugGuidePanel(
                 } else {
                     setStatus("shizuku", "CORE 启动失败", false)
                     setStatus("core", "启动失败", false)
-                    onMessage(result?.message ?: "无法创建本机 core token")
+                    onMessage((result?.message ?: "无法创建本机 core token") + " · " + shizukuBridge.diagnosticSummary())
                 }
             }
         }
     }
+
 
     private fun openShizukuApp() {
         val launchIntent = host.packageManager.getLaunchIntentForPackage(ShizukuCoreBridge.SHIZUKU_PACKAGE)

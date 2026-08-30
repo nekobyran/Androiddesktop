@@ -19,27 +19,28 @@ if ([string]::IsNullOrWhiteSpace($gh) -or !(Test-Path $gh)) {
 
 $hash = (Get-FileHash -Algorithm SHA256 -Path $apk).Hash
 $bytes = (Get-Item -Path $apk).Length
-$tag = 'v0.3.8'
+$tag = 'v0.3.9'
 $repo = 'nekobyran/Androiddesktop'
 $notes = @"
-Androiddesktop 0.3.8 Shizuku/Sui-first privileged CORE recovery release.
+Androiddesktop 0.3.9 bounded Shizuku CORE startup + diagnostics release.
 
 SHA-256: $hash
 Size: $bytes bytes
 
 Highlights:
-- Makes Shizuku/Sui the preferred privileged transport. When Shizuku is already running and Androiddesktop is authorized, a Shizuku UserService starts the same authenticated CORE as shell uid=2000 or Sui/root uid=0 without Androiddesktop maintaining its own Wireless ADB transport.
-- Keeps device-local Wireless ADB TLS pairing as an explicit fallback for devices without a usable Shizuku/Sui backend.
-- Separates historical Wireless ADB pairing from current transport state; removes the misleading `wirelessAuthorizationSaved` status and no longer treats a saved key or prior pairing as proof that adbd is currently reachable.
-- CORE diagnostics now include current Shizuku binder state, Androiddesktop Shizuku permission state, Shizuku backend uid, and whether Wireless ADB pairing was completed previously.
-- Avoids unnecessary ADB discovery/connect waits when Shizuku is running but Androiddesktop is waiting for Shizuku permission.
-- Adds Material 3 actions for opening Shizuku and the official Shizuku Android 11+ wireless-debugging setup guide, while keeping the direct ADB pairing workflow available below as a fallback.
-- Adds OnePlus/OPPO guidance derived from the Shizuku troubleshooting flow: check developer-option permission monitoring and adb authorization timeout settings when the Shizuku backend is unstable.
-- Preserves v0.3.7 shell-owned TRUSTED VirtualDisplay + AVC MediaCodec streaming, explicit launcher-component startup, visible-first-frame validation, and automatic terminal CORE-error clipboard diagnostics.
+- Fixes the v0.3.8 failure mode where a synchronous Shizuku UserService Binder start call could leave Androiddesktop showing “CORE 启动中” indefinitely.
+- Wraps Shizuku UserService UID/start/state Binder transactions in hard client-side timeouts and keeps the total Shizuku CORE bootstrap within a bounded budget.
+- Adds a 7-second UI watchdog: a stuck startup is marked failed, the stale daemon UserService is removed, and the operation becomes retryable instead of staying in an infinite loading state.
+- Adds a stable Shizuku UserService tag plus app-version-based service versioning so Shizuku/Sui can reliably recreate updated service code; keeps daemon mode for normal CORE persistence.
+- Adds the Shizuku v13 Context constructor compatibility path and preserves the default constructor used by older supported service behavior.
+- Adds UserService-side startup stages and `getCoreState()` diagnostics covering bind, UID validation, core thread startup, loopback authentication, timeout, exit and exception state.
+- Automatic CORE clipboard diagnostics now include `shizukuCore=stage=... binding=... serviceAlive=... detail=...`, making the next physical-device failure directly actionable.
+- Keeps Shizuku/Sui as the preferred privileged transport and Wireless ADB as fallback; historical pairing is still kept separate from current ADB connectivity.
+- Preserves shell-owned TRUSTED VirtualDisplay + AVC MediaCodec streaming and Material 3 UI.
 
 Verification: Android AIDL/Kotlin/Java debug compilation, unit-test task, lint, stable signed Release build, package badging, APK signature verification and SHA-256 verification. Emulator runtime verification remains skipped per project instruction.
 
-Boundary: Shizuku still follows Android's security model. Non-root Shizuku must itself be running after device reboot; Androiddesktop does not bypass Shizuku authorization, system confirmations, signature-level permissions or root restrictions.
+Boundary: Shizuku follows Android's security model. Androiddesktop does not bypass Shizuku authorization, system confirmations, signature-level permissions or root restrictions.
 "@
 
 function Invoke-Gh {
@@ -88,7 +89,7 @@ if ($view.ExitCode -eq 0) {
         'release', 'create', $tag, $apk,
         '--repo', $repo,
         '--target', 'main',
-        '--title', 'Androiddesktop 0.3.8 Shizuku/Sui-first CORE recovery',
+                '--title', 'Androiddesktop 0.3.9 bounded Shizuku CORE startup diagnostics',
         '--notes', $notes
     )
 }

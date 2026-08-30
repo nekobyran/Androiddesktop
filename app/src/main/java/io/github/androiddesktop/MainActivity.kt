@@ -2160,9 +2160,12 @@ class MainActivity : Activity() {
             appendLine("android=${Build.VERSION.RELEASE} sdk=${Build.VERSION.SDK_INT}")
 
                         appendLine("device=${Build.MANUFACTURER} ${Build.MODEL}")
-            val shizuku = ShizukuCoreBridge.get(this@MainActivity).status()
+                        val shizukuBridge = ShizukuCoreBridge.get(this@MainActivity)
+            val shizuku = shizukuBridge.status()
             appendLine("shizukuBinderAlive=${shizuku.binderAlive} shizukuPermissionGranted=${shizuku.permissionGranted} shizukuUid=${shizuku.uid ?: "none"}")
+            appendLine("shizukuCore=${shizukuBridge.diagnosticSummary()}")
             appendLine("wirelessPairingCompletedBefore=${wirelessPairingCompletedBefore()}")
+
             append(detail)
         }
                 val copied = runCatching {
