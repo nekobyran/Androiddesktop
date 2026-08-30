@@ -2164,6 +2164,7 @@ class MainActivity : Activity() {
             val shizuku = shizukuBridge.status()
             appendLine("shizukuBinderAlive=${shizuku.binderAlive} shizukuPermissionGranted=${shizuku.permissionGranted} shizukuUid=${shizuku.uid ?: "none"}")
             appendLine("shizukuCore=${shizukuBridge.diagnosticSummary()}")
+            appendLine("adbCore=${AndroidAdbBridge.get(this@MainActivity).coreBootstrapDiagnostic()}")
             appendLine("wirelessPairingCompletedBefore=${wirelessPairingCompletedBefore()}")
 
             append(detail)

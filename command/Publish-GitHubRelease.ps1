@@ -19,28 +19,26 @@ if ([string]::IsNullOrWhiteSpace($gh) -or !(Test-Path $gh)) {
 
 $hash = (Get-FileHash -Algorithm SHA256 -Path $apk).Hash
 $bytes = (Get-Item -Path $apk).Length
-$tag = 'v0.3.9'
+$tag = 'v0.3.10'
 $repo = 'nekobyran/Androiddesktop'
 $notes = @"
-Androiddesktop 0.3.9 bounded Shizuku CORE startup + diagnostics release.
+Androiddesktop 0.3.10 bounded Wireless ADB CORE startup + real Huawei ADB verification release.
 
 SHA-256: $hash
 Size: $bytes bytes
 
 Highlights:
-- Fixes the v0.3.8 failure mode where a synchronous Shizuku UserService Binder start call could leave Androiddesktop showing “CORE 启动中” indefinitely.
-- Wraps Shizuku UserService UID/start/state Binder transactions in hard client-side timeouts and keeps the total Shizuku CORE bootstrap within a bounded budget.
-- Adds a 7-second UI watchdog: a stuck startup is marked failed, the stale daemon UserService is removed, and the operation becomes retryable instead of staying in an infinite loading state.
-- Adds a stable Shizuku UserService tag plus app-version-based service versioning so Shizuku/Sui can reliably recreate updated service code; keeps daemon mode for normal CORE persistence.
-- Adds the Shizuku v13 Context constructor compatibility path and preserves the default constructor used by older supported service behavior.
-- Adds UserService-side startup stages and `getCoreState()` diagnostics covering bind, UID validation, core thread startup, loopback authentication, timeout, exit and exception state.
-- Automatic CORE clipboard diagnostics now include `shizukuCore=stage=... binding=... serviceAlive=... detail=...`, making the next physical-device failure directly actionable.
-- Keeps Shizuku/Sui as the preferred privileged transport and Wireless ADB as fallback; historical pairing is still kept separate from current ADB connectivity.
-- Preserves shell-owned TRUSTED VirtualDisplay + AVC MediaCodec streaming and Material 3 UI.
+- Fixes the Wireless ADB failure mode where libadb shell stream reads could block indefinitely waiting for EOF and leave Androiddesktop showing CORE startup forever.
+- Every app-local libadb shell command now has a hard read budget. On timeout Androiddesktop closes the AdbStream, disconnects the stale libadb transport, cancels the worker and returns an actionable failure.
+- Wraps the complete Wireless ADB CORE bootstrap in a 15-second total budget, so transport/runtime/core startup cannot remain in an infinite loading state.
+- Adds adbCore=stage=... detail=... to automatic CORE clipboard diagnostics, including adb-shell-timeout, bootstrap-timeout, probe-shell and runtime-discovery stages.
+- Keeps the v0.3.9 bounded Shizuku/Sui UserService startup path and the shell-owned TRUSTED VirtualDisplay + AVC MediaCodec architecture.
+- Adds command/Test-RealAdbHuawei.ps1 as a repeatable physical-device gate. On a real HUAWEI BRQ-AN00 (HarmonyOS 4.2 / EMUI 14.2, Android API 31), adb shell was uid=2000 and Huawei Calculator, File Manager and AppGallery all completed real cold launches with live process/resumed-activity verification.
+- Preserves Material 3 UI and keeps historical Wireless ADB pairing separate from current transport state.
 
-Verification: Android AIDL/Kotlin/Java debug compilation, unit-test task, lint, stable signed Release build, package badging, APK signature verification and SHA-256 verification. Emulator runtime verification remains skipped per project instruction.
+Verification: real adb Huawei physical-device app launch test, Android AIDL/Kotlin/Java debug compilation, unit-test task, lint, stable signed Release build, package badging, APK signature verification and SHA-256 verification.
 
-Boundary: Shizuku follows Android's security model. Androiddesktop does not bypass Shizuku authorization, system confirmations, signature-level permissions or root restrictions.
+Boundary: the physical Huawei device currently has an older Androiddesktop installation and the execution environment blocked adb install -r of the new APK, so the real-device proof covers adb shell/uid/activity launch behavior rather than claiming the final v0.3.10 APK itself ran on that Huawei device.
 "@
 
 function Invoke-Gh {
@@ -89,7 +87,7 @@ if ($view.ExitCode -eq 0) {
         'release', 'create', $tag, $apk,
         '--repo', $repo,
         '--target', 'main',
-                '--title', 'Androiddesktop 0.3.9 bounded Shizuku CORE startup diagnostics',
+                '--title', 'Androiddesktop 0.3.10 bounded Wireless ADB CORE startup',
         '--notes', $notes
     )
 }

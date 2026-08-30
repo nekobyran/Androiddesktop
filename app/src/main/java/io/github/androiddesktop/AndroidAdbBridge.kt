@@ -18,6 +18,7 @@ import android.sun.security.x509.X500Name
 import android.sun.security.x509.X509CertImpl
 import android.sun.security.x509.X509CertInfo
 import io.github.muntashirakon.adb.AbsAdbConnectionManager
+import io.github.muntashirakon.adb.AdbStream
 import io.github.muntashirakon.adb.android.AdbMdns
 import io.github.muntashirakon.adb.android.AndroidUtils
 import java.io.ByteArrayOutputStream
@@ -34,7 +35,10 @@ import java.security.cert.CertificateFactory
 import java.security.spec.PKCS8EncodedKeySpec
 import java.util.Date
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicReference
 import java.util.zip.ZipFile
 
@@ -77,6 +81,13 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
 
     @Volatile
     private var cachedPairingEndpoint: PairingEndpoint? = null
+    private val bootstrapLock = Any()
+    @Volatile private var lastCoreBootstrapStage: String = "idle"
+    @Volatile private var lastCoreBootstrapDetail: String = ""
+
+    fun coreBootstrapDiagnostic(): String =
+        "stage=$lastCoreBootstrapStage detail=${lastCoreBootstrapDetail.ifBlank { "none" }.take(600)}"
+
     fun discoverPairingEndpoint(timeoutMs: Long = 20_000L): PairingEndpoint? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
         val endpoint = AtomicReference<PairingEndpoint?>(null)
@@ -162,7 +173,8 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
         val checked = runShellChecked(
             "uid=\$(id -u 2>/dev/null); " +
                 "if [ \"\$uid\" = \"2000\" ]; then printf 'shellUid=%s' \"\$uid\"; " +
-                "else printf 'unexpected shellUid=%s' \"\$uid\"; false; fi"
+                "else printf 'unexpected shellUid=%s' \"\$uid\"; false; fi",
+            timeoutMs.coerceIn(500L, 5_000L),
         )
         val uid = Regex("(?:shellUid|unexpected shellUid)=(\\d+)")
             .find(checked.output)
@@ -176,8 +188,38 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
             message = checked.output.ifBlank { if (checked.success) "shell uid=2000" else "ADB shell 未返回可验证结果" },
         )
     }
-    @Synchronized
-    fun bootstrapCore(hostPackage: String, token: String): BootstrapResult {
+
+    fun bootstrapCore(hostPackage: String, token: String): BootstrapResult = synchronized(bootstrapLock) {
+        lastCoreBootstrapStage = "bootstrap-submit"
+        lastCoreBootstrapDetail = "starting bounded Wireless ADB CORE bootstrap"
+        val future = ADB_BOOTSTRAP_EXECUTOR.submit<BootstrapResult> {
+            bootstrapCoreInternal(hostPackage, token)
+        }
+        try {
+            future.get(CORE_BOOTSTRAP_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        } catch (timeout: TimeoutException) {
+            lastCoreBootstrapStage = "bootstrap-timeout"
+            lastCoreBootstrapDetail = "total timeout ${CORE_BOOTSTRAP_TIMEOUT_MS}ms; disconnecting libadb transport"
+            runCatching { AndroidAdbConnectionManager.getInstance(appContext).disconnect() }
+            future.cancel(true)
+            BootstrapResult(false, false, "Wireless ADB CORE 启动总超时（${CORE_BOOTSTRAP_TIMEOUT_MS}ms）· ${coreBootstrapDiagnostic()}")
+        } catch (interrupted: InterruptedException) {
+            Thread.currentThread().interrupt()
+            lastCoreBootstrapStage = "bootstrap-interrupted"
+            lastCoreBootstrapDetail = "caller interrupted"
+            future.cancel(true)
+            BootstrapResult(false, false, "Wireless ADB CORE 启动被中断 · ${coreBootstrapDiagnostic()}")
+        } catch (execution: ExecutionException) {
+            val cause = execution.cause ?: execution
+            lastCoreBootstrapStage = "bootstrap-exception"
+            lastCoreBootstrapDetail = "${cause.javaClass.simpleName}: ${cause.message}"
+            BootstrapResult(false, false, "Wireless ADB CORE 启动异常 · ${coreBootstrapDiagnostic()}")
+        }
+    }
+
+    private fun bootstrapCoreInternal(hostPackage: String, token: String): BootstrapResult {
+        lastCoreBootstrapStage = "validate"
+        lastCoreBootstrapDetail = "validating host/token"
         val safePackage = hostPackage.takeIf { PACKAGE_PATTERN.matches(it) }
             ?: return BootstrapResult(false, false, "宿主包名无效")
         if (!TOKEN_PATTERN.matches(token)) {
@@ -189,6 +231,8 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
         if (alreadyRunning.success) {
             return BootstrapResult(true, true, "检测到已运行的 shell core，认证状态正常 · ${alreadyRunning.response}")
         }
+        lastCoreBootstrapStage = "probe-shell"
+        lastCoreBootstrapDetail = "verifying current Wireless ADB shell uid"
         val shellProbe = probeShell(4_000L)
         if (!shellProbe.transportConnected) {
             return BootstrapResult(false, false, shellProbe.message)
@@ -197,6 +241,8 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
             return BootstrapResult(true, false, "ADB transport 已连接，但 shell uid 验证失败：${shellProbe.message}")
         }
 
+        lastCoreBootstrapStage = "runtime-discovery"
+        lastCoreBootstrapDetail = "discovering app_process/dalvikvm and readable classpath"
         return runCatching {
             val appProcessPaths = linkedSetOf<String>()
             listOf("app_process", "app_process64", "app_process32").forEach { binary ->
@@ -548,11 +594,10 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
     }
     private fun shellQuote(value: String): String = "'" + value.replace("'", "'\\''") + "'"
 
-    private fun runShellChecked(command: String): ShellCommandResult {
-
+    private fun runShellChecked(command: String, timeoutMs: Long = SHELL_COMMAND_TIMEOUT_MS): ShellCommandResult {
         val marker = "__ANDROIDDESKTOP_RC__"
         return runCatching {
-            val raw = runShell("$command; rc=\$?; printf '\\n$marker%s\\n' \"\$rc\"")
+            val raw = runShell("$command; rc=\$?; printf '\\n$marker%s\\n' \"\$rc\"", timeoutMs)
             val markerIndex = raw.lastIndexOf(marker)
             if (markerIndex < 0) {
                 ShellCommandResult(false, raw.ifBlank { "shell 未返回退出码" })
@@ -566,34 +611,71 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
         }
     }
 
-    fun runShell(command: String): String {
+    fun runShell(command: String, timeoutMs: Long = SHELL_COMMAND_TIMEOUT_MS): String {
         require(command.isNotBlank())
         val manager = AndroidAdbConnectionManager.getInstance(appContext)
         check(manager.isConnected) { "ADB is not connected" }
-        val stream = manager.openStream("shell:$command")
-        return stream.use { adbStream ->
-            val input = adbStream.openInputStream()
-            val output = ByteArrayOutputStream()
-            val buffer = ByteArray(8 * 1024)
-            while (true) {
-                val read = try {
-                    input.read(buffer)
-                } catch (error: IOException) {
-                    // libadb 3.1.1 has a close/read race: the remote CLSE can arrive after
-                    // AdbInputStream checked isClosed but before AdbStream.read(), which then
-                    // throws "Stream closed." instead of reporting EOF.
-                    if (adbStream.isClosed) break
-                    throw error
+        val boundedTimeoutMs = timeoutMs.coerceIn(MIN_SHELL_COMMAND_TIMEOUT_MS, MAX_SHELL_COMMAND_TIMEOUT_MS)
+        val streamRef = AtomicReference<AdbStream?>(null)
+        val future = ADB_SHELL_EXECUTOR.submit<String> {
+            val stream = manager.openStream("shell:$command")
+            streamRef.set(stream)
+            stream.use { adbStream ->
+                val input = adbStream.openInputStream()
+                val output = ByteArrayOutputStream()
+                val buffer = ByteArray(8 * 1024)
+                while (true) {
+                    if (Thread.currentThread().isInterrupted) throw InterruptedException("ADB shell read interrupted")
+                    val read = try {
+                        input.read(buffer)
+                    } catch (error: IOException) {
+                        // libadb 3.1.1 can race remote CLSE against a blocking read. A locally
+                        // forced close is also the expected exit path for our watchdog timeout.
+                        if (adbStream.isClosed) break
+                        throw error
+                    }
+                    if (read < 0) break
+                    if (read > 0) output.write(buffer, 0, read)
                 }
-                if (read < 0) break
-                if (read > 0) output.write(buffer, 0, read)
+                output.toString(Charsets.UTF_8.name()).trim()
             }
-            output.toString(Charsets.UTF_8.name()).trim()
+        }
+        return try {
+            future.get(boundedTimeoutMs, TimeUnit.MILLISECONDS)
+        } catch (timeout: TimeoutException) {
+            lastCoreBootstrapStage = "adb-shell-timeout"
+            lastCoreBootstrapDetail = "shell stream exceeded ${boundedTimeoutMs}ms; forcing close/disconnect"
+            runCatching { streamRef.get()?.close() }
+            runCatching { manager.disconnect() }
+            future.cancel(true)
+            throw IOException("ADB shell stream timeout after ${boundedTimeoutMs}ms")
+        } catch (interrupted: InterruptedException) {
+            Thread.currentThread().interrupt()
+            runCatching { streamRef.get()?.close() }
+            future.cancel(true)
+            throw IOException("ADB shell interrupted", interrupted)
+        } catch (execution: ExecutionException) {
+            val cause = execution.cause ?: execution
+            if (cause is IOException) throw cause
+            if (cause is InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw IOException("ADB shell interrupted", cause)
+            }
+            throw IOException("ADB shell failed: ${cause.javaClass.simpleName}: ${cause.message}", cause)
         }
     }
 
-
         companion object {
+        private const val CORE_BOOTSTRAP_TIMEOUT_MS = 15_000L
+        private const val SHELL_COMMAND_TIMEOUT_MS = 4_000L
+        private const val MIN_SHELL_COMMAND_TIMEOUT_MS = 250L
+        private const val MAX_SHELL_COMMAND_TIMEOUT_MS = 15_000L
+        private val ADB_BOOTSTRAP_EXECUTOR = Executors.newCachedThreadPool { runnable ->
+            Thread(runnable, "Androiddesktop-adb-bootstrap").apply { isDaemon = true }
+        }
+        private val ADB_SHELL_EXECUTOR = Executors.newCachedThreadPool { runnable ->
+            Thread(runnable, "Androiddesktop-adb-shell").apply { isDaemon = true }
+        }
         private const val CORE_PROCESS_NAME = "adesktop_core"
         private const val CORE_LOG_PATH = "/data/local/tmp/androiddesktop-core.log"
         private const val CORE_DEX_PATH = "/data/local/tmp/androiddesktop-shell-core.dex"

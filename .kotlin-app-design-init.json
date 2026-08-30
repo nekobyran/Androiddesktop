@@ -29,18 +29,18 @@
   "verified": [
     "namespace/applicationId/source package identity aligned to io.github.androiddesktop; minSdk 24, targetSdk 36, compileSdk 36",
     "AGP 8.13.2, Kotlin 2.1.21, Gradle 9.4.1 and Java/Kotlin JVM target 17 use the repository Gradle wrapper with D-drive SDK/JDK/cache locations",
-    "AppTheme inherits Theme.Material3.DayNight.NoActionBar; light/dark semantic color resources and Material Components 1.13.0 remain materialized",
-    "MainActivity uses WindowCompat edge-to-edge inset ownership with transparent system bars",
-    "v0.3.9 final source passed AIDL/Kotlin/Java assembleDebug + testDebugUnitTest (NO-SOURCE) + lintDebug; final Debug APK SHA-256 415D926FF72615A3514CC92C67A9F84B12F4873BE9626AB7493F325AF5671408",
-    "v0.3.9 bounds Shizuku UserService UID/start/state Binder transactions with hard client-side timeouts and a shared bootstrap deadline so a Binder stall cannot occupy CoreIoDispatcher indefinitely",
-    "WirelessDebugGuidePanel adds a 7-second Shizuku bootstrap watchdog that marks timeout, resets the stale daemon UserService, and allows retry instead of leaving CORE in an infinite starting state",
-    "Shizuku UserService uses stable tag androiddesktop_privileged_core plus app version service versioning, daemon persistence, default constructor, and the Shizuku v13 Context constructor compatibility path",
-    "IShizukuCoreService exposes getCoreState; ShizukuCoreUserService reports startup stages including start request, thread startup, ShellCoreMain entry/error, authenticated ready, timeout, interrupt and exit state",
-    "automatic CORE clipboard diagnostics include shizuku binder/permission/uid plus shizukuCore stage/binding/serviceAlive/detail without exposing the core auth token",
-    "v0.3.9 preserves Shizuku/Sui-first recovery with Wireless ADB fallback and the shell-owned TRUSTED VirtualDisplay plus AVC MediaCodec streaming architecture",
-    "v0.3.9 stable signed Release APK size 17155815 bytes SHA-256 C22D3F7F72BCD3FE465BC94147DC9CD41F7B92D50D6DA2C63859AC7CC9F6792D; aapt confirms versionCode 12/versionName 0.3.9, minSdk 24 and targetSdk 36",
+    "AppTheme inherits Theme.Material3.DayNight.NoActionBar; Material 3 light/dark resources, supported dynamic color and WindowCompat edge-to-edge behavior remain materialized",
+    "v0.3.10 was built from an isolated clean worktree based on v0.3.9 commit c60bd3a0aae73181859e835a1bc03cfd2cfc60e4 so concurrent uncommitted launcher/wallpaper/Rust development in the primary worktree is excluded from the release",
+    "v0.3.10 Wireless ADB shell I/O uses a bounded worker and closes AdbStream plus disconnects stale libadb transport when a command exceeds its read budget instead of waiting indefinitely for EOF",
+    "v0.3.10 wraps the complete Wireless ADB CORE bootstrap in a 15000 ms total budget and records adb-shell-timeout, bootstrap-timeout, probe-shell and runtime-discovery diagnostics through AndroidAdbBridge.coreBootstrapDiagnostic",
+    "automatic CORE clipboard diagnostics include adbCore=stage=... detail=... in addition to the bounded Shizuku/Sui diagnostic state introduced in v0.3.9",
+    "command/Test-RealAdbHuawei.ps1 passed on physical HUAWEI BRQ-AN00 serial JXB0221819006346 running HarmonyOS 4.2 / EMUI 14.2 / Android API 31; adb shell reported uid=2000(shell)",
+    "real Huawei ADB gate cold-launched com.huawei.calculator, com.huawei.filemanager and com.huawei.appmarket successfully and verified live processes plus resumed com.huawei.appmarket/.MarketActivity; latest measured cold times were 408 ms, 737 ms and 956 ms respectively",
+    "physical-device boundary: the Huawei device had Androiddesktop 0.1.0 installed and this execution environment blocked adb install -r of the new APK, so the physical proof covers real adb shell/uid/Huawei activity launching rather than claiming the final v0.3.10 APK executed on that device",
+    "isolated v0.3.10 source passed assembleDebug + testDebugUnitTest (NO-SOURCE) + lintDebug with BUILD SUCCESSFUL in 2m26s on the final whitespace-cleaned incremental verification; Debug APK SHA-256 EF5B014737552717443351BBE9166D52A3A32700DF4A9399B501D6968E92DE2C",
+    "v0.3.10 stable signed Release APK size 17155815 bytes SHA-256 D5CAB3191A217EA2F110CB844FA2659861ED97B3A66827C649B30F89017EF2A9; aapt confirms versionCode 13/versionName 0.3.10, minSdk 24 and targetSdk 36",
     "apksigner verified APK Signature Scheme v2/v3 with signer certificate SHA-256 27241212c5b0088024c7bd270403db5feb63f7f21c2ac2312d32cacc0e602af1 and RSA 4096-bit key",
-    "settings.gradle.kts remains the original Google/Maven configuration SHA-256 A21B25079DE3B7EC7947D31D33B00EC730BFD822CF2DB725551DB63FC28ADE5E",
-    "physical-device runtime proof remains pending; any Shizuku startup failure must terminate and be copied with a concrete stage instead of remaining in an infinite loading state"
+    "release DEX inspection confirms AndroidAdbBridge contains coreBootstrapDiagnostic, adb-shell-timeout, bootstrap-timeout, 15000 ms bootstrap budget, AdbStream.close and libadb disconnect calls; MainActivity contains adbCore= diagnostics",
+    "tracked-file scan must exclude release.local.properties, JKS/keystore, key.properties, local.properties, analysis logs and unrelated workspace files"
   ]
 }
