@@ -1497,7 +1497,7 @@ class MainActivity : Activity() {
             toggleWirelessGuide(false)
         },
         onSetupComplete = {
-            markCoreReady("无线调试已完成本机配对，shell core 已认证并运行")
+            markCoreReady("特权 CORE 已认证并运行")
         },
         onWirelessDebugSettingsOpened = {
             pendingWirelessDebugSettingsReturn = true
@@ -1968,9 +1968,9 @@ class MainActivity : Activity() {
         wirelessGuidePanel?.setRequiredSetup(required)
         updateConsole(
             if (required) {
-                "需要完成无线调试配对或恢复 shell core。该窗口可以随时关闭；检测到配对服务后也可直接在通知中输入六位配对码。"
+                "需要恢复特权 CORE。优先启动并授权 Shizuku/Sui；没有 Shizuku 时再使用内置 Wireless ADB 配对。该窗口可以随时关闭。"
             } else {
-                "无线调试窗口已打开：Androiddesktop 会检测 mDNS 配对服务、TLS 配对、ADB 连接与 shell core 状态。"
+                "特权通道窗口已打开：优先检测 Shizuku/Sui 的运行、授权和 UID；Wireless ADB/mDNS/TLS 仅作为备用通道。"
             }
         )
         toggleWirelessGuide(true, refresh)
@@ -1996,20 +1996,72 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun wirelessSetupComplete(): Boolean =
-        onboardingPrefs.getBoolean("wireless_pairing_complete_v1", false) || AndroidAdbBridge.get(this).hasSavedAuthorization()
+    private fun wirelessPairingCompletedBefore(): Boolean =
+        onboardingPrefs.getBoolean("wireless_pairing_complete_v1", false)
+
+    private data class CoreRecoveryResult(
+        val coreStarted: Boolean,
+        val directShellReady: Boolean,
+        val channel: String,
+        val message: String,
+    )
+
+    private fun recoverCorePreferred(): CoreRecoveryResult {
+        val token = runCatching { CoreAuthTokenStore(this).ensureToken() }.getOrElse {
+            return CoreRecoveryResult(false, false, "NONE", "无法创建本机 core token：${it.javaClass.simpleName}: ${it.message}")
+        }
+
+        val shizuku = ShizukuCoreBridge.get(this).bootstrapCore(token, 4_000L)
+                if (shizuku.coreStarted) {
+            return CoreRecoveryResult(true, false, "SHIZUKU", shizuku.message)
+        }
+        if (shizuku.permissionRequired) {
+            return CoreRecoveryResult(false, false, "SHIZUKU", shizuku.message)
+        }
+
+        val adbBridge = AndroidAdbBridge.get(this)
+        val shellProbe = runCatching { adbBridge.probeShell(2_500L) }.getOrNull()
+        if (shellProbe?.shellReady == true) {
+            val bootstrap = adbBridge.bootstrapCore(packageName, token)
+            if (bootstrap.coreStarted) {
+                return CoreRecoveryResult(true, false, "CORE", "Wireless ADB CORE_READY · ${bootstrap.message}")
+            }
+            return CoreRecoveryResult(
+                false,
+                true,
+                "ADB",
+                "ADB shell uid=2000 已验证，但 persistent CORE 启动失败：${bootstrap.message} · Shizuku=${shizuku.message}",
+            )
+        }
+        if (shellProbe?.transportConnected == true) {
+            return CoreRecoveryResult(
+                false,
+                false,
+                "ADB",
+                "ADB transport 已连接，但 shell 验证失败：${shellProbe.message} · Shizuku=${shizuku.message}",
+            )
+        }
+
+        val pairingHistory = if (wirelessPairingCompletedBefore()) "曾完成配对" else "未完成过配对"
+        return CoreRecoveryResult(
+            false,
+            false,
+            "NONE",
+            "Shizuku=${shizuku.message}；Wireless ADB 当前 transport 未连接（$pairingHistory）。无线调试开关关闭后再开启会重建 adbd transport，历史配对不等于当前连接。",
+        )
+    }
 
     private fun detectCoreOnStartup() {
         if (coreCheckInFlight) return
         coreGuideDismissedByUser = false
         coreCheckInFlight = true
-        updateCoreStatusUi(null, "正在检测 shell core")
+        updateCoreStatusUi(null, "正在检测特权 CORE")
         CoreIoDispatcher.execute {
             val initialPing = PrivilegedCoreClient(this).ping(350)
             if (initialPing.success) {
                 runOnUiThread {
                     coreCheckInFlight = false
-                    markCoreReady("检测到已运行的 shell core")
+                    markCoreReady("检测到已运行的特权 CORE")
                 }
                 return@execute
             }
@@ -2017,54 +2069,28 @@ class MainActivity : Activity() {
             runOnUiThread {
                 if (!isFinishing && !isDestroyed) {
                     onboardingPrefs.edit().putBoolean("core_setup_complete_v2", false).apply()
-                    updateCoreStatusUi(null, "shell core 未运行，正在后台恢复无线 ADB")
+                    updateCoreStatusUi(null, "CORE 未运行，优先恢复 Shizuku/Sui")
                 }
             }
 
-            val bridge = AndroidAdbBridge.get(this)
-            val shellProbe = runCatching { bridge.probeShell(2_500L) }.getOrNull()
-            if (shellProbe?.shellReady == true) {
-                val token = runCatching { CoreAuthTokenStore(this).ensureToken() }.getOrNull()
-                val result = token?.let { bridge.bootstrapCore(packageName, it) }
-                runOnUiThread {
-                    coreCheckInFlight = false
-                    if (result?.coreStarted == true) {
-                        markCoreReady(result.message)
-                    } else {
-                        val detail = result?.message ?: "persistent core 未启动"
-                        markAdbShellReady("ADB shell uid=2000 已验证；$detail")
-                    }
-                }
-                return@execute
-            }
-            if (shellProbe?.transportConnected == true) {
-                runOnUiThread {
-                    coreCheckInFlight = false
-                    onboardingPrefs.edit().putBoolean("core_setup_complete_v2", false).apply()
-                    val message = "ADB transport 已连接，但 shell 验证失败：${shellProbe.message}"
-                    updateCoreStatusUi(false, message, "ADB")
-                    updateConsole("${buildNiriIntro()}\n\n$message")
-                                        autoCopyCoreFailure(message, force = true)
-                    if (!coreGuideDismissedByUser) showWirelessDebugGuide(required = true)
-                }
-                return@execute
-            }
-
+            val recovery = recoverCorePreferred()
             runOnUiThread {
                 coreCheckInFlight = false
-                onboardingPrefs.edit().putBoolean("core_setup_complete_v2", false).apply()
-                val message = if (wirelessSetupComplete()) {
-                    "无线 ADB 未连接，无法恢复特权通道"
-                } else {
-                    "尚未完成无线调试配对"
+                when {
+                    recovery.coreStarted -> markCoreReady(recovery.message, recovery.channel)
+                    recovery.directShellReady -> markAdbShellReady(recovery.message)
+                    else -> {
+                        onboardingPrefs.edit().putBoolean("core_setup_complete_v2", false).apply()
+                        updateCoreStatusUi(false, recovery.message, recovery.channel)
+                        updateConsole("${buildNiriIntro()}\n\n${recovery.message}")
+                        autoCopyCoreFailure(recovery.message, force = true)
+                        if (!coreGuideDismissedByUser) showWirelessDebugGuide(required = true)
+                    }
                 }
-                updateCoreStatusUi(false, message)
-                updateConsole("${buildNiriIntro()}\n\n$message")
-                autoCopyCoreFailure(message, force = true)
-                if (!coreGuideDismissedByUser) showWirelessDebugGuide(required = true)
             }
         }
     }
+
     private fun probeCoreOnly(resetGuideDismissal: Boolean = false) {
         if (coreCheckInFlight) return
         if (resetGuideDismissal) coreGuideDismissedByUser = false
@@ -2074,53 +2100,33 @@ class MainActivity : Activity() {
             if (ping.success) {
                 runOnUiThread {
                     coreCheckInFlight = false
-                    markCoreReady("shell core 已认证并运行")
+                    markCoreReady("特权 CORE 已认证并运行")
                 }
                 return@execute
             }
 
-            val bridge = AndroidAdbBridge.get(this)
-            val shellProbe = runCatching { bridge.probeShell(2_500L) }.getOrNull()
-            val bootstrap = if (shellProbe?.shellReady == true) {
-                val token = runCatching { CoreAuthTokenStore(this).ensureToken() }.getOrNull()
-                token?.let { bridge.bootstrapCore(packageName, it) }
-            } else {
-                null
-            }
+            val recovery = recoverCorePreferred()
             runOnUiThread {
                 coreCheckInFlight = false
                 when {
-                    bootstrap?.coreStarted == true -> markCoreReady(bootstrap.message)
-                    shellProbe?.shellReady == true -> markAdbShellReady(
-                        "ADB shell uid=2000 已验证；${bootstrap?.message ?: "core token 初始化失败"}"
-                    )
-                    shellProbe?.transportConnected == true -> {
-                        onboardingPrefs.edit().putBoolean("core_setup_complete_v2", false).apply()
-                        val message = "ADB transport 已连接，但 shell 验证失败：${shellProbe.message}"
-                        updateCoreStatusUi(false, message, "ADB")
-                        updateConsole("${buildNiriIntro()}\n\n$message")
-                                            autoCopyCoreFailure(message, force = true)
-                        if (!coreGuideDismissedByUser) showWirelessDebugGuide(required = true)
-                    }
+                    recovery.coreStarted -> markCoreReady(recovery.message, recovery.channel)
+                    recovery.directShellReady -> markAdbShellReady(recovery.message)
                     else -> {
                         onboardingPrefs.edit().putBoolean("core_setup_complete_v2", false).apply()
-                        val message = shellProbe?.message ?: "shell core 未完成，且无线 ADB 当前未连接"
-                        updateCoreStatusUi(false, message)
-                        updateConsole("${buildNiriIntro()}\n\n$message")
-                        autoCopyCoreFailure(message, force = true)
+                        updateCoreStatusUi(false, recovery.message, recovery.channel)
+                        updateConsole("${buildNiriIntro()}\n\n${recovery.message}")
+                        autoCopyCoreFailure(recovery.message, force = true)
                         if (!coreGuideDismissedByUser) showWirelessDebugGuide(required = true)
                     }
                 }
             }
         }
     }
-
-    private fun markCoreReady(message: String) {
+    private fun markCoreReady(message: String, channel: String = "CORE") {
         onboardingPrefs.edit()
-            .putBoolean("wireless_pairing_complete_v1", true)
             .putBoolean("core_setup_complete_v2", true)
             .apply()
-        updateCoreStatusUi(true, message, "CORE")
+        updateCoreStatusUi(true, message, channel)
         WirelessPairingNotification.cancel(this)
         updateConsole("${buildNiriIntro()}\n\n$message")
         closeWirelessGuideAfterReady()
@@ -2154,7 +2160,9 @@ class MainActivity : Activity() {
             appendLine("android=${Build.VERSION.RELEASE} sdk=${Build.VERSION.SDK_INT}")
 
                         appendLine("device=${Build.MANUFACTURER} ${Build.MODEL}")
-            appendLine("wirelessAuthorizationSaved=${AndroidAdbBridge.get(this@MainActivity).hasSavedAuthorization()}")
+            val shizuku = ShizukuCoreBridge.get(this@MainActivity).status()
+            appendLine("shizukuBinderAlive=${shizuku.binderAlive} shizukuPermissionGranted=${shizuku.permissionGranted} shizukuUid=${shizuku.uid ?: "none"}")
+            appendLine("wirelessPairingCompletedBefore=${wirelessPairingCompletedBefore()}")
             append(detail)
         }
                 val copied = runCatching {
@@ -2189,8 +2197,10 @@ class MainActivity : Activity() {
     private fun updateCoreStatusUi(ready: Boolean?, detail: String, channel: String = "CORE") {
         if (!::coreStatusChip.isInitialized) return
         coreStatusChip.text = when {
+            ready == true && channel == "SHIZUKU" -> "Shz"
             ready == true && channel == "ADB" -> "ADB"
             ready == true -> "✓"
+            ready == false && channel == "SHIZUKU" -> "Shz!"
             ready == false && channel == "ADB" -> "ADB!"
             ready == false -> "!"
             else -> "…"
@@ -2198,6 +2208,7 @@ class MainActivity : Activity() {
 
         coreStatusChip.background = Material3Tokens.ripple(
             when {
+                ready == true && channel == "SHIZUKU" -> Material3Tokens.PrimaryContainer
                 ready == true && channel == "ADB" -> Material3Tokens.PrimaryContainer
                 ready == true -> Material3Tokens.TertiaryContainer
                 else -> Material3Tokens.SecondaryContainer

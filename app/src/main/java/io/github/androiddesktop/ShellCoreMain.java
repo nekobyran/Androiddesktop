@@ -243,8 +243,9 @@ public final class ShellCoreMain {
         }
 
         static TrustedDisplaySession create(int width, int height, int density, int fps) throws Exception {
-            if (Process.myUid() != Process.SHELL_UID) {
-                throw new SecurityException("trusted display owner uid=" + Process.myUid() + " expectedShellUid=" + Process.SHELL_UID);
+                        final int ownerUid = Process.myUid();
+            if (ownerUid != Process.SHELL_UID && ownerUid != 0) {
+                throw new SecurityException("trusted display owner uid=" + ownerUid + " expectedShellOrRoot");
             }
             final MediaCodec encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
             Surface inputSurface = null;
@@ -487,8 +488,8 @@ public final class ShellCoreMain {
         @Override
         public ApplicationInfo getApplicationInfo() {
             final ApplicationInfo info = new ApplicationInfo();
-            info.packageName = SHELL_PACKAGE;
-            info.uid = Process.SHELL_UID;
+                        info.packageName = SHELL_PACKAGE;
+            info.uid = Process.myUid();
             return info;
         }
 
@@ -496,7 +497,7 @@ public final class ShellCoreMain {
         @Override
         public AttributionSource getAttributionSource() {
             if (Build.VERSION.SDK_INT < 31) return null;
-            return new AttributionSource.Builder(Process.SHELL_UID)
+                        return new AttributionSource.Builder(Process.myUid())
                     .setPid(Process.myPid())
                     .setPackageName(SHELL_PACKAGE)
                     .build();

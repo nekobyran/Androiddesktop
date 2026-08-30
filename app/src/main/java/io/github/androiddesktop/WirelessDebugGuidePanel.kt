@@ -4,6 +4,8 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
 import android.graphics.Rect
 import android.os.Build
 import android.provider.Settings
@@ -20,14 +22,14 @@ import com.google.android.material.button.MaterialButton
 import com.google.android.material.color.MaterialColors
 import com.google.android.material.textfield.TextInputEditText
 import com.google.android.material.textfield.TextInputLayout
+import rikka.shizuku.Shizuku
 
 /**
- * First-class, device-local wireless ADB onboarding.
+ * Privileged-core onboarding with Shizuku/Sui as the primary transport.
  *
- * The Android security boundary is preserved: the user explicitly enables Wireless debugging and
- * opens "Pair device with pairing code" in system Settings. Androiddesktop then discovers the
- * local TLS pairing service through mDNS, accepts the six-digit code inside the app, pairs with the
- * device adbd, reconnects locally and starts the existing shell-UID core without requiring a PC.
+ * An already-running, user-authorized Shizuku/Sui service starts the core through the official
+ * UserService API as shell/root. Androiddesktop's own Wireless ADB TLS pairing remains an explicit
+ * fallback when Shizuku is unavailable; pairing history is never treated as current transport state.
  */
 class WirelessDebugGuidePanel(
     private val host: Context,
@@ -43,6 +45,8 @@ class WirelessDebugGuidePanel(
 
 
     private val bridge = AndroidAdbBridge.get(host)
+    private val shizukuBridge = ShizukuCoreBridge.get(host)
+    private val onboardingPrefs = host.getSharedPreferences("androiddesktop.onboarding", Context.MODE_PRIVATE)
     private val statusViews = linkedMapOf<String, TextView>()
     private val summaryView = TextView(host)
     private val pairingServiceView = TextView(host)
@@ -64,8 +68,22 @@ class WirelessDebugGuidePanel(
     @Volatile private var pairingDiscoveryInFlight = false
     @Volatile private var disposed = false
 
+    private val shizukuPermissionListener = Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
+        if (requestCode != ShizukuCoreBridge.REQUEST_PERMISSION_CODE) return@OnRequestPermissionResultListener
+        post {
+            if (disposed) return@post
+            if (grantResult == PackageManager.PERMISSION_GRANTED) {
+                onMessage("Shizuku 已授权 Androiddesktop，正在启动特权 CORE。")
+                bootstrapShizukuCore()
+            } else {
+                onMessage("Shizuku 权限未授予；可在 Shizuku 应用中重新授权 Androiddesktop。")
+                refreshStatus()
+            }
+        }
+    }
 
     init {
+        runCatching { Shizuku.addRequestPermissionResultListener(shizukuPermissionListener) }
         orientation = VERTICAL
         visibility = View.VISIBLE
         alpha = 1f
@@ -84,7 +102,9 @@ class WirelessDebugGuidePanel(
             orientation = HORIZONTAL
             gravity = Gravity.END or Gravity.CENTER_VERTICAL
         }
-        utilityRow.addView(actionButton("重新检测") { refreshStatus() })
+        utilityRow.addView(actionButton("Shizuku 官方指南") { openOfficialShizukuGuide() })
+        utilityRow.addView(actionButton("打开 Shizuku") { openShizukuApp() }, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(6) })
+        utilityRow.addView(actionButton("重新检测") { refreshStatus() }, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(6) })
         addView(utilityRow)
         val intro = LinearLayout(host).apply {
             orientation = VERTICAL
@@ -96,9 +116,9 @@ class WirelessDebugGuidePanel(
             )
             setPadding(dp(16), dp(12), dp(16), dp(12))
         }
-        intro.addView(label("Androiddesktop 会在本机完成 ADB TLS 配对", if (compactPhone) 12f else 14f, bold = true))
+        intro.addView(label("优先使用 Shizuku / Sui 特权通道", if (compactPhone) 12f else 14f, bold = true))
         intro.addView(label(
-            "你仍需亲自开启系统“无线调试”并点“使用配对码配对设备”。之后保持系统配对弹窗打开，把六位代码输入这里即可；不需要电脑执行 adb pair。",
+            "如果 Shizuku/Sui 已运行，只需授权 Androiddesktop，即可直接用 Shizuku 的 shell/root UserService 启动 CORE；Androiddesktop 不再需要自己维持无线 ADB transport。下方 TLS 配对保留为没有 Shizuku 时的备用路径。",
             if (compactPhone) 10f else 12f,
             bold = false
         ).apply { setPadding(0, dp(4), 0, 0) })
@@ -122,8 +142,16 @@ class WirelessDebugGuidePanel(
         addView(contentScroll, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
 
         steps.addView(stepCard(
-            key = "developer",
+            key = "shizuku",
             number = "1",
+            title = "使用 Shizuku / Sui（推荐）",
+            description = "Shizuku 正在运行时，Androiddesktop 通过官方 UserService API 直接取得 shell/root UID 并启动 trusted-display CORE；关闭再开启系统无线调试不会要求 Androiddesktop 重新建立自己的 ADB transport。",
+            action = "授权并启动 CORE",
+        ) { requestOrBootstrapShizuku() })
+
+        steps.addView(stepCard(
+            key = "developer",
+            number = "2",
             title = "开启开发者选项",
             description = "如果开发者选项尚未开启，先在系统“关于手机”连续点击版本号，然后进入开发者选项。",
             action = "打开开发者选项"
@@ -131,9 +159,9 @@ class WirelessDebugGuidePanel(
 
         steps.addView(stepCard(
             key = "wireless",
-            number = "2",
-            title = "开启无线调试",
-            description = "打开系统“无线调试”。这是 Android 的安全开关，普通应用不能静默替你开启。",
+            number = "3",
+            title = "备用：开启无线调试",
+            description = "仅在 Shizuku/Sui 不可用时使用。打开系统“无线调试”；无线调试关闭再开启会重建 adbd transport/端口，因此历史配对不会被当成当前连接。",
             action = "打开无线调试"
         ) { openSettings("android.settings.WIRELESS_DEBUGGING_SETTINGS") })
 
@@ -143,8 +171,8 @@ class WirelessDebugGuidePanel(
             setPadding(dp(14), dp(10), dp(14), dp(12))
         }
         val pairingHeader = LinearLayout(host).apply { orientation = HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        pairingHeader.addView(numberBadge("3"))
-        pairingHeader.addView(label("在 Androiddesktop 内配对", if (compactPhone) 12f else 14f, bold = true), LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(10) })
+        pairingHeader.addView(numberBadge("4"))
+        pairingHeader.addView(label("备用：在 Androiddesktop 内配对", if (compactPhone) 12f else 14f, bold = true), LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(10) })
         val pairingStatus = statusLabel("等待配对码")
         statusViews["pair"] = pairingStatus
         pairingHeader.addView(pairingStatus)
@@ -205,14 +233,14 @@ class WirelessDebugGuidePanel(
             setPadding(dp(14), dp(10), dp(14), dp(12))
         }
         val coreHeader = LinearLayout(host).apply { orientation = HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        coreHeader.addView(numberBadge("4"))
-        coreHeader.addView(label("启动 shell 核心", if (compactPhone) 12f else 14f, bold = true), LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(10) })
+        coreHeader.addView(numberBadge("5"))
+        coreHeader.addView(label("恢复特权 CORE", if (compactPhone) 12f else 14f, bold = true), LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(10) })
         val coreStatus = statusLabel("等待 ADB")
         statusViews["core"] = coreStatus
         coreHeader.addView(coreStatus)
         coreCard.addView(coreHeader)
         coreCard.addView(label(
-            "配对成功后，Androiddesktop 会通过本机 ADB 给宿主必要的调试权限并启动认证 shell core。token 仅保存在本机，不显示、不复制。",
+            "优先使用 Shizuku/Sui UserService 启动 CORE；只有 Shizuku 不可用时才使用本机 Wireless ADB。core token 仅保存在本机，不显示、不复制。",
             if (compactPhone) 9.5f else 11f,
             bold = false
         ).apply { setPadding(0, dp(6), 0, dp(7)) })
@@ -222,7 +250,7 @@ class WirelessDebugGuidePanel(
 
         steps.addView(stepCard(
             key = "session",
-            number = "5",
+            number = "6",
             title = "进入桌面并打开真实应用",
             description = "核心就绪后，启动台读取系统真实可启动应用；点击应用创建 VirtualDisplay 会话，并把该应用启动到对应显示。",
             action = "复制诊断命令"
@@ -244,6 +272,7 @@ class WirelessDebugGuidePanel(
     fun dispose() {
         disposed = true
         statusRefreshPending = false
+        runCatching { Shizuku.removeRequestPermissionResultListener(shizukuPermissionListener) }
     }
 
     fun refreshStatus() {
@@ -251,56 +280,98 @@ class WirelessDebugGuidePanel(
 
         val development = readGlobalInt(Settings.Global.DEVELOPMENT_SETTINGS_ENABLED) == 1
         val wireless = readGlobalInt("adb_wifi_enabled") == 1
-        val savedAuthorization = bridge.hasSavedAuthorization()
+        val pairedBefore = onboardingPrefs.getBoolean("wireless_pairing_complete_v1", false)
+        val shizukuState = shizukuBridge.status()
         setStatus("developer", if (development) "已开启" else "待开启", development)
-        setStatus("wireless", if (wireless) "已开启" else "未检测到", wireless)
+        setStatus("wireless", if (wireless) "已开启" else "未开启", wireless)
         setStatus("session", sessionSummaryProvider(), null)
-        if (wireless && !savedAuthorization && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && discoveredEndpoint == null) {
+        setStatus(
+            "shizuku",
+            when {
+                !shizukuState.binderAlive -> "未运行"
+                shizukuState.permissionDeniedPermanently -> "权限已拒绝"
+                !shizukuState.permissionGranted -> "等待授权"
+                shizukuState.uid == 0 -> "ROOT 已授权"
+                shizukuState.uid == android.os.Process.SHELL_UID -> "UID 2000 已授权"
+                else -> "UID ${shizukuState.uid ?: "?"} 无效"
+            },
+            when {
+                shizukuState.privileged -> true
+                shizukuState.permissionDeniedPermanently -> false
+                shizukuState.permissionGranted && !shizukuState.privileged -> false
+                else -> null
+            },
+        )
+
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            setStatus("pair", "内置配对需要 Android 11+", null)
+        } else if (wireless && !pairedBefore && !shizukuState.binderAlive && discoveredEndpoint == null) {
             discoverPairingService()
         }
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
 
-            setStatus("pair", "需要 Android 11+", false)
-            setStatus("core", "当前系统不支持内置 TLS 配对", false)
-            summaryView.text = "当前 Android ${Build.VERSION.RELEASE}。内置无线 ADB 配对要求 Android 11 或更高版本。"
-            return
-        }
-
-        summaryView.text = when {
-            savedAuthorization && requiredSetup -> "无线 ADB 授权已保存。Androiddesktop 会优先自动重连；persistent core 未就绪不会要求你重复输入配对码，除非 Android 系统撤销了授权。"
-            savedAuthorization -> "无线 ADB 授权已保存。这里只用于查看连接状态、手动重连/重启 core，或在系统撤销授权后重新配对。"
-            requiredSetup -> "尚未保存无线 ADB 授权。首次配对完成后会保留 ADB 密钥，下次启动优先自动连接。"
-            else -> "可在这里首次配对、恢复无线 ADB 连接或重启 shell core。"
-        }
-
-                if (statusRefreshInFlight) {
+        if (statusRefreshInFlight) {
             statusRefreshPending = true
             return
         }
         statusRefreshInFlight = true
         CoreIoDispatcher.execute {
-            val shellProbe = runCatching { bridge.probeShell(2_500L) }.getOrNull()
-            val ping = runCatching { PrivilegedCoreClient(host).ping() }.getOrNull()
+            val token = runCatching { CoreAuthTokenStore(host).ensureToken() }.getOrNull()
+            val initialPing = runCatching { PrivilegedCoreClient(host).ping(500) }.getOrNull()
+            val shizukuBootstrap = if (initialPing?.success != true && shizukuState.privileged && token != null) {
+                runCatching { shizukuBridge.bootstrapCore(token, 4_000L) }.getOrNull()
+            } else {
+                null
+            }
+            val corePing = if (initialPing?.success == true) initialPing else runCatching { PrivilegedCoreClient(host).ping(700) }.getOrNull()
+                        val shellProbe = if (
+                corePing?.success != true &&
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                !(shizukuState.binderAlive && !shizukuState.permissionGranted)
+            ) {
+                runCatching { bridge.probeShell(1_500L) }.getOrNull()
+            } else {
+                null
+            }
             post {
                 try {
-                    if (ping?.success == true) {
-                        setStatus("pair", "ADB shell uid=2000", true)
+                    if (corePing?.success == true) {
                         setStatus("core", "CORE_READY · 已认证", true)
+                        if (shizukuState.privileged || shizukuBootstrap?.coreStarted == true) {
+                            setStatus("pair", "Shizuku 模式 · 无需本应用 ADB", true)
+                        } else if (pairedBefore) {
+                            setStatus("pair", "曾完成无线配对", null)
+                        }
                         completeSetupIfNeeded()
                     } else if (shellProbe?.shellReady == true) {
-                        setStatus("pair", "ADB shell uid=2000", true)
-                        setStatus("core", "persistent core 未就绪 · shell 可直接使用", null)
+                        setStatus("pair", "当前 ADB shell uid=2000", true)
+                        setStatus("core", "ADB 可用 · CORE 未就绪", false)
                     } else if (shellProbe?.transportConnected == true) {
-                        setStatus("pair", "ADB transport 已连接", true)
+                        setStatus("pair", "当前 ADB transport 已连接", true)
                         setStatus("core", "shell 验证失败 · ${shellProbe.message.take(80)}", false)
-                    } else if (savedAuthorization) {
-                        setStatus("pair", "授权已保存 · 等待无线调试", null)
-                        setStatus("core", "等待 ADB 自动重连", null)
                     } else {
-                        setStatus("pair", "等待首次配对", null)
-                        setStatus("core", "等待 ADB", null)
+                        setStatus("pair", if (pairedBefore) "曾配对 · 当前未连接" else "等待首次配对", null)
+                        setStatus("core", if (shizukuState.permissionGranted) "等待 Shizuku CORE" else "等待特权通道", null)
                     }
 
+                    summaryView.text = buildString {
+                        when {
+                            corePing?.success == true && (shizukuState.privileged || shizukuBootstrap?.coreStarted == true) ->
+                                append("Shizuku/Sui 已作为当前特权通道。Androiddesktop 不再依赖自己的 Wireless ADB transport；只要 Shizuku 服务仍在运行即可继续恢复 CORE。")
+                            corePing?.success == true ->
+                                append("特权 CORE 已运行。无线 ADB 的历史配对与当前 transport 分开显示，不再把历史状态当成当前授权。")
+                            shizukuState.binderAlive && !shizukuState.permissionGranted ->
+                                append("Shizuku 正在运行。授权 Androiddesktop 后可直接使用 Shizuku UserService，不需要等待 Androiddesktop 自己扫描/连接 adbd。")
+                            shizukuState.privileged ->
+                                append("Shizuku 已授权，但 CORE 尚未启动：${shizukuBootstrap?.message ?: shizukuState.message}")
+                            pairedBefore ->
+                                append("此前完成过无线配对，但当前 adbd transport 未连接。无线调试关闭再开启会重建 transport/端口；请重新检测当前连接，或优先启动并授权 Shizuku。")
+                            else ->
+                                append("推荐先启动 Shizuku 并授权 Androiddesktop。没有 Shizuku 时，再使用下面的 Androiddesktop 内置 TLS 配对作为备用。")
+                        }
+                        if (Build.MANUFACTURER.contains("OnePlus", ignoreCase = true) || Build.MANUFACTURER.contains("OPPO", ignoreCase = true)) {
+                            append("\nOnePlus / ColorOS：Shizuku 官方 FAQ 建议在开发者选项关闭“权限监控”；Android 11+ 还建议开启“停用 adb 授权超时功能”。")
+                        }
+                    }
                 } finally {
                     statusRefreshInFlight = false
                     if (statusRefreshPending) {
@@ -310,10 +381,8 @@ class WirelessDebugGuidePanel(
                 }
             }
         }
-
     }
-
-        fun discoverPairingService(timeoutMs: Long = 15_000L) {
+    fun discoverPairingService(timeoutMs: Long = 15_000L) {
         if (disposed || Build.VERSION.SDK_INT < Build.VERSION_CODES.R || pairingDiscoveryInFlight) return
         pairingDiscoveryInFlight = true
         discoverButton.isEnabled = false
@@ -340,6 +409,73 @@ class WirelessDebugGuidePanel(
     }
 
 
+    private fun requestOrBootstrapShizuku() {
+        val state = shizukuBridge.status()
+        when {
+            !state.binderAlive -> {
+                onMessage("Shizuku/Sui 当前未运行。已尝试打开 Shizuku；启动后返回 Androiddesktop 再授权。")
+                openShizukuApp()
+            }
+            state.permissionGranted -> bootstrapShizukuCore()
+            state.permissionDeniedPermanently -> {
+                onMessage("Shizuku 权限已拒绝。请在 Shizuku 的“已授权应用”中重新允许 Androiddesktop。")
+                openShizukuApp()
+            }
+            shizukuBridge.requestPermission() -> {
+                setStatus("shizuku", "等待授权确认", null)
+                onMessage("请在 Shizuku 授权对话框中允许 Androiddesktop。")
+            }
+            else -> {
+                setStatus("shizuku", "授权请求失败", false)
+                onMessage("无法发起 Shizuku 授权请求，请确认 Shizuku 正在运行。")
+            }
+        }
+    }
+
+    private fun bootstrapShizukuCore() {
+        setStatus("shizuku", "正在启动 CORE", null)
+        setStatus("core", "Shizuku 启动中", null)
+        CoreIoDispatcher.execute {
+            val token = runCatching { CoreAuthTokenStore(host).ensureToken() }.getOrNull()
+            val result = token?.let { shizukuBridge.bootstrapCore(it, 4_000L) }
+            post {
+                if (disposed) return@post
+                if (result?.coreStarted == true) {
+                    setStatus("shizuku", if (result.uid == 0) "ROOT CORE_READY" else "UID 2000 CORE_READY", true)
+                    setStatus("pair", "Shizuku 模式 · 无需本应用 ADB", true)
+                    setStatus("core", "CORE_READY · 已认证", true)
+                    onMessage(result.message)
+                    completeSetupIfNeeded()
+                } else {
+                    setStatus("shizuku", "CORE 启动失败", false)
+                    setStatus("core", "启动失败", false)
+                    onMessage(result?.message ?: "无法创建本机 core token")
+                }
+            }
+        }
+    }
+
+    private fun openShizukuApp() {
+        val launchIntent = host.packageManager.getLaunchIntentForPackage(ShizukuCoreBridge.SHIZUKU_PACKAGE)
+        if (launchIntent != null) {
+            launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            runCatching { host.startActivity(launchIntent) }
+                .onFailure { openWeb(ShizukuCoreBridge.OFFICIAL_DOWNLOAD_URL) }
+        } else {
+            openWeb(ShizukuCoreBridge.OFFICIAL_DOWNLOAD_URL)
+        }
+    }
+
+    private fun openOfficialShizukuGuide() {
+        openWeb(ShizukuCoreBridge.OFFICIAL_SETUP_URL)
+        onMessage("已打开 Shizuku 官方无线调试指南。OnePlus/ColorOS 请特别检查“权限监控”。")
+    }
+
+    private fun openWeb(url: String) {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { host.startActivity(intent) }
+            .onFailure { onMessage("无法打开链接：$url") }
+    }
     private fun pairAndBootstrap() {
         val code = pairingCodeInput.text.toString().trim()
         val portText = pairingPortInput.text.toString().trim()
@@ -406,36 +542,60 @@ class WirelessDebugGuidePanel(
 
     private fun bootstrapCore() {
         bootstrapButton.isEnabled = false
-        setStatus("core", "连接并启动中", null)
+        setStatus("core", "恢复特权通道中", null)
         CoreIoDispatcher.execute {
             val token = runCatching { CoreAuthTokenStore(host).ensureToken() }.getOrNull()
-            val result = if (token != null) bridge.bootstrapCore(hostPackage, token) else null
+            val shizukuResult = token?.let { shizukuBridge.bootstrapCore(it, 4_000L) }
+                        if (shizukuResult?.coreStarted == true) {
+                post {
+                    bootstrapButton.isEnabled = true
+                    setStatus("shizuku", if (shizukuResult.uid == 0) "ROOT CORE_READY" else "UID 2000 CORE_READY", true)
+                    setStatus("pair", "Shizuku 模式 · 无需本应用 ADB", true)
+                    setStatus("core", "CORE_READY · 已认证", true)
+                    onMessage(shizukuResult.message)
+                    completeSetupIfNeeded()
+                }
+                return@execute
+            }
+            if (shizukuResult?.permissionRequired == true) {
+                post {
+                    bootstrapButton.isEnabled = true
+                    setStatus("shizuku", "等待授权", null)
+                    setStatus("core", "等待 Shizuku 授权", null)
+                    onMessage(shizukuResult.message)
+                }
+                return@execute
+            }
+
+            val adbResult = token?.let { bridge.bootstrapCore(hostPackage, it) }
             post {
                 bootstrapButton.isEnabled = true
-                                if (result?.coreStarted == true) {
-                    setStatus("pair", "ADB 已连接", true)
-                    setStatus("core", "CORE_READY · 已认证", true)
-                    onMessage(result.message)
-                    completeSetupIfNeeded()
-                } else if (result?.connected == true) {
-                    setStatus("pair", "ADB 已连接", true)
-                    setStatus("core", "CORE_FAILED · ADB shell 容灾可用", false)
-                    onMessage("无线 ADB shell 已就绪，但持久 core 启动失败。${result.message}")
-                } else {
-                    setStatus("core", "启动失败", false)
-                    onMessage(result?.message ?: "无法创建本机 core token")
+                when {
+                    adbResult?.coreStarted == true -> {
+                        setStatus("pair", "当前 ADB shell 已连接", true)
+                        setStatus("core", "CORE_READY · 已认证", true)
+                        onMessage("Shizuku=${shizukuResult?.message ?: "不可用"}；${adbResult.message}")
+                        completeSetupIfNeeded()
+                    }
+                    adbResult?.connected == true -> {
+                        setStatus("pair", "当前 ADB shell 已连接", true)
+                        setStatus("core", "CORE_FAILED · ADB shell 可用", false)
+                        onMessage("Shizuku=${shizukuResult?.message ?: "不可用"}；Wireless ADB shell 已就绪，但 persistent CORE 启动失败：${adbResult.message}")
+                    }
+                    else -> {
+                        setStatus("core", "启动失败", false)
+                        onMessage("Shizuku=${shizukuResult?.message ?: "不可用"}；Wireless ADB=${adbResult?.message ?: "无法创建本机 core token"}")
+                    }
                 }
-
             }
         }
     }
-
     private fun completeSetupIfNeeded() {
         if (setupComplete) return
         setupComplete = true
         requiredSetup = false
         onSetupComplete()
-        Toast.makeText(host, "无线调试已就绪，可以进入桌面", Toast.LENGTH_SHORT).show()
+        Toast.makeText(host, "特权 CORE 已就绪，可以进入桌面", Toast.LENGTH_SHORT).show()
         postDelayed({ onClose() }, 450L)
     }
 
@@ -504,6 +664,9 @@ class WirelessDebugGuidePanel(
             "搜索配对服务" -> "androiddesktop-guide-discover"
             "开始配对" -> "androiddesktop-guide-pair"
             "连接并启动核心" -> "androiddesktop-guide-bootstrap"
+            "授权并启动 CORE" -> "androiddesktop-guide-shizuku"
+            "打开 Shizuku" -> "androiddesktop-guide-open-shizuku"
+            "Shizuku 官方指南" -> "androiddesktop-guide-shizuku-guide"
             else -> "androiddesktop-guide-action"
         }
         minHeight = dp(48)
@@ -524,9 +687,9 @@ class WirelessDebugGuidePanel(
         private fun openSettings(action: String) {
         if (action == "android.settings.WIRELESS_DEBUGGING_SETTINGS") {
             onWirelessDebugSettingsOpened()
-            // Discovery continues while Settings is foreground. When the platform pairing-code
-            // dialog advertises _adb-tls-pairing._tcp, Androiddesktop can surface RemoteInput.
-            discoverPairingService(60_000L)
+            // Shizuku is the preferred transport. mDNS discovery is only useful for the direct
+            // Wireless ADB fallback and is intentionally bounded so Settings navigation stays fast.
+            if (!shizukuBridge.status().privileged) discoverPairingService(20_000L)
         }
         val primary = Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
@@ -534,7 +697,7 @@ class WirelessDebugGuidePanel(
         if (!launched) {
             runCatching { host.startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
         }
-        onMessage("已打开系统设置。启用对应开关后返回 Androiddesktop；配对时请保持系统“使用配对码配对设备”弹窗打开。")
+        onMessage("已打开系统设置。Shizuku 已运行/授权时无需 Androiddesktop 维持自己的 ADB transport；使用备用直连配对时才需要保持“使用配对码配对设备”弹窗打开。")
     }
 
     private fun copyVerificationScript() {

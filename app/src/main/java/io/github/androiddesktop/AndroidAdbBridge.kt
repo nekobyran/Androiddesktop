@@ -77,24 +77,6 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
 
     @Volatile
     private var cachedPairingEndpoint: PairingEndpoint? = null
-    private val authorizationPrefs = appContext.getSharedPreferences("androiddesktop.adb.authorization", Context.MODE_PRIVATE)
-
-    fun hasSavedAuthorization(): Boolean {
-        if (authorizationPrefs.getBoolean("authorized_v1", false)) return true
-        val legacyPaired = appContext
-            .getSharedPreferences("androiddesktop.onboarding", Context.MODE_PRIVATE)
-            .getBoolean("wireless_pairing_complete_v1", false)
-        if (legacyPaired) markAuthorizationSaved()
-        return legacyPaired
-    }
-
-    private fun markAuthorizationSaved() {
-        authorizationPrefs.edit()
-            .putBoolean("authorized_v1", true)
-            .putLong("authorized_at_v1", System.currentTimeMillis())
-            .apply()
-    }
-
     fun discoverPairingEndpoint(timeoutMs: Long = 20_000L): PairingEndpoint? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
         val endpoint = AtomicReference<PairingEndpoint?>(null)
@@ -151,7 +133,6 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
             if (!paired) {
                 PairingResult(false, false, endpoint, "adbd 拒绝了本次配对，请重新生成配对码后重试")
             } else {
-                markAuthorizationSaved()
                 val connected = manager.isConnected || runCatching {
                     manager.autoConnect(appContext, 8_000L)
                 }.getOrDefault(false) || manager.isConnected
@@ -169,7 +150,6 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
             val manager = AndroidAdbConnectionManager.getInstance(appContext)
             manager.isConnected || manager.autoConnect(appContext, timeoutMs) || manager.isConnected
         }.getOrDefault(false)
-        if (connected) markAuthorizationSaved()
         return connected
     }
     fun probeShell(timeoutMs: Long = 2_500L): ShellProbeResult {
@@ -177,7 +157,7 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
             return ShellProbeResult(false, false, null, "无线 ADB shell 需要 Android 11+")
         }
         if (!connect(timeoutMs)) {
-            return ShellProbeResult(false, false, null, "无线 ADB transport 未连接；如果之前已授权，请确认系统无线调试仍开启")
+            return ShellProbeResult(false, false, null, "无线 ADB transport 未连接；如果此前配对过，请确认系统无线调试当前已开启。配对历史不代表当前 transport 可用")
         }
         val checked = runShellChecked(
             "uid=\$(id -u 2>/dev/null); " +

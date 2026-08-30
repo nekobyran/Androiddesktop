@@ -199,27 +199,42 @@ class EmbeddedAppSurfaceView(
         val initial = coreClient.ping(500)
         if (initial.success) return@synchronized CoreStatus(true, "CORE=${initial.response}")
 
+        val token = CoreAuthTokenStore(context).ensureToken()
+        val shizuku = ShizukuCoreBridge.get(context).bootstrapCore(token, 4_000L)
+                if (shizuku.coreStarted) {
+            val recovered = coreClient.ping(700)
+            return@synchronized CoreStatus(
+                recovered.success,
+                if (recovered.success) {
+                    "CORE recovered via Shizuku · ${shizuku.message}"
+                } else {
+                    "Shizuku reported CORE_READY but authenticated ping failed：${shizuku.message} · ${recovered.response}"
+                },
+            )
+        }
+        if (shizuku.permissionRequired) {
+            return@synchronized CoreStatus(false, "Shizuku 正在运行但 Androiddesktop 尚未获得授权：${shizuku.message}")
+        }
+
         val bridge = AndroidAdbBridge.get(context)
         val shellProbe = bridge.probeShell(2_500L)
         if (!shellProbe.shellReady) {
             return@synchronized CoreStatus(
                 false,
-                "CORE=${initial.response} · shellReady=false transport=${shellProbe.transportConnected} uid=${shellProbe.uid ?: "?"} · ${shellProbe.message}",
+                "Shizuku=${shizuku.message} · CORE=${initial.response} · ADB shellReady=false transport=${shellProbe.transportConnected} uid=${shellProbe.uid ?: "?"} · ${shellProbe.message}",
             )
         }
 
-        val token = CoreAuthTokenStore(context).ensureToken()
         val bootstrap = bridge.bootstrapCore(context.packageName, token)
         val recovered = coreClient.ping(1_000)
         if (!recovered.success) {
             return@synchronized CoreStatus(
                 false,
-                "ADB shell uid=2000 已验证，但 CORE 恢复失败：${bootstrap.message} · ping=${recovered.response}",
+                "Shizuku=${shizuku.message} · ADB shell uid=2000 已验证，但 CORE 恢复失败：${bootstrap.message} · ping=${recovered.response}",
             )
         }
-        CoreStatus(true, "CORE recovered · ${bootstrap.message} · ${recovered.response}")
+        CoreStatus(true, "CORE recovered via Wireless ADB · ${bootstrap.message} · ${recovered.response}")
     }
-
     private fun startDecoder(info: PrivilegedCoreClient.TrustedDisplayInfo, coreDetail: String) {
         val surface = surfaceView.holder.surface
         if (!surface.isValid) {

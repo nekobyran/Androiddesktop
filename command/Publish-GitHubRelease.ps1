@@ -19,31 +19,27 @@ if ([string]::IsNullOrWhiteSpace($gh) -or !(Test-Path $gh)) {
 
 $hash = (Get-FileHash -Algorithm SHA256 -Path $apk).Hash
 $bytes = (Get-Item -Path $apk).Length
-$tag = 'v0.3.7'
+$tag = 'v0.3.8'
 $repo = 'nekobyran/Androiddesktop'
 $notes = @"
-Androiddesktop 0.3.7 shell-owned trusted-display architecture release for Android 16 arbitrary-app launching.
+Androiddesktop 0.3.8 Shizuku/Sui-first privileged CORE recovery release.
 
 SHA-256: $hash
 Size: $bytes bytes
 
 Highlights:
-- Migrates the desktop shell/settings surfaces toward a real Material 3 theme with dynamic color, edge-to-edge layout, Material controls, reusable Material action menus and shared content/window motion.
-- Splits Settings into a persistent side navigation for Dock, DockFinder, Start menu and Bottom bar configuration.
-- Persists the Wireless ADB RSA key/certificate and authorization state so a prior authorization is reused across ordinary app restarts; persistent-core failure no longer forces re-pairing.
-- Separates ADB transport connectivity from verified shell readiness and only reports shell ready after `id -u` confirms uid 2000.
-- Automatically copies CORE/ADB failure diagnostics with app version, Android version and device model to the clipboard, while de-duplicating rapid repeats.
-- Keeps the Xiaomi/HyperOS libadb remote-close/read race tolerance from v0.3.5.
-- Removes the app-owned untrusted VirtualDisplay path that Android 10+ cannot use for arbitrary third-party activities.
-- Moves VirtualDisplay ownership into the uid=2000 shell core and requests Android 13+ TRUSTED/OWN_DISPLAY_GROUP plus Android 14+ OWN_FOCUS/DEVICE_DISPLAY_GROUP semantics; it intentionally omits ALWAYS_UNLOCKED because Android 16 checks that flag through a separate permission not required for trusted activity hosting.
+- Makes Shizuku/Sui the preferred privileged transport. When Shizuku is already running and Androiddesktop is authorized, a Shizuku UserService starts the same authenticated CORE as shell uid=2000 or Sui/root uid=0 without Androiddesktop maintaining its own Wireless ADB transport.
+- Keeps device-local Wireless ADB TLS pairing as an explicit fallback for devices without a usable Shizuku/Sui backend.
+- Separates historical Wireless ADB pairing from current transport state; removes the misleading `wirelessAuthorizationSaved` status and no longer treats a saved key or prior pairing as proof that adbd is currently reachable.
+- CORE diagnostics now include current Shizuku binder state, Androiddesktop Shizuku permission state, Shizuku backend uid, and whether Wireless ADB pairing was completed previously.
+- Avoids unnecessary ADB discovery/connect waits when Shizuku is running but Androiddesktop is waiting for Shizuku permission.
+- Adds Material 3 actions for opening Shizuku and the official Shizuku Android 11+ wireless-debugging setup guide, while keeping the direct ADB pairing workflow available below as a fallback.
+- Adds OnePlus/OPPO guidance derived from the Shizuku troubleshooting flow: check developer-option permission monitoring and adb authorization timeout settings when the Shizuku backend is unstable.
+- Preserves v0.3.7 shell-owned TRUSTED VirtualDisplay + AVC MediaCodec streaming, explicit launcher-component startup, visible-first-frame validation, and automatic terminal CORE-error clipboard diagnostics.
 
-- Streams the shell-owned display through a local H.264 MediaCodec encoder/decoder path into the managed desktop window; the long-lived video stream never occupies the bounded core command dispatcher.
-- Resolves the real MAIN/LAUNCHER component and launches only after the trusted display video channel is connected; there is no ADB am-start fallback to an app-owned display.
-- Keeps PixelCopy visible-first-frame verification so an accepted launch command with an empty/black trusted display is reported as a terminal failure and automatically copied for diagnosis.
+Verification: Android AIDL/Kotlin/Java debug compilation, unit-test task, lint, stable signed Release build, package badging, APK signature verification and SHA-256 verification. Emulator runtime verification remains skipped per project instruction.
 
-Verification: Android debug compilation, unit-test task, lint, stable signed Release build, package badging, APK signature verification and SHA-256 verification. Emulator runtime verification remains skipped per project instruction.
-
-Boundary: this release uses Android's Wireless debugging/ADB security model; it does not bypass system confirmation, signature-level permissions or root restrictions.
+Boundary: Shizuku still follows Android's security model. Non-root Shizuku must itself be running after device reboot; Androiddesktop does not bypass Shizuku authorization, system confirmations, signature-level permissions or root restrictions.
 "@
 
 function Invoke-Gh {
@@ -92,7 +88,7 @@ if ($view.ExitCode -eq 0) {
         'release', 'create', $tag, $apk,
         '--repo', $repo,
         '--target', 'main',
-        '--title', 'Androiddesktop 0.3.7 trusted shell display + Android 16 app launch',
+        '--title', 'Androiddesktop 0.3.8 Shizuku/Sui-first CORE recovery',
         '--notes', $notes
     )
 }
