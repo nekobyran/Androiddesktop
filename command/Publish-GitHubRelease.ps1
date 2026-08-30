@@ -19,26 +19,25 @@ if ([string]::IsNullOrWhiteSpace($gh) -or !(Test-Path $gh)) {
 
 $hash = (Get-FileHash -Algorithm SHA256 -Path $apk).Hash
 $bytes = (Get-Item -Path $apk).Length
-$tag = 'v0.3.10'
+$tag = 'v0.3.11'
 $repo = 'nekobyran/Androiddesktop'
 $notes = @"
-Androiddesktop 0.3.10 bounded Wireless ADB CORE startup + real Huawei ADB verification release.
+Androiddesktop 0.3.11 shell system-context compatibility release.
 
 SHA-256: $hash
 Size: $bytes bytes
 
 Highlights:
-- Fixes the Wireless ADB failure mode where libadb shell stream reads could block indefinitely waiting for EOF and leave Androiddesktop showing CORE startup forever.
-- Every app-local libadb shell command now has a hard read budget. On timeout Androiddesktop closes the AdbStream, disconnects the stale libadb transport, cancels the worker and returns an actionable failure.
-- Wraps the complete Wireless ADB CORE bootstrap in a 15-second total budget, so transport/runtime/core startup cannot remain in an infinite loading state.
-- Adds adbCore=stage=... detail=... to automatic CORE clipboard diagnostics, including adb-shell-timeout, bootstrap-timeout, probe-shell and runtime-discovery stages.
-- Keeps the v0.3.9 bounded Shizuku/Sui UserService startup path and the shell-owned TRUSTED VirtualDisplay + AVC MediaCodec architecture.
-- Adds command/Test-RealAdbHuawei.ps1 as a repeatable physical-device gate. On a real HUAWEI BRQ-AN00 (HarmonyOS 4.2 / EMUI 14.2, Android API 31), adb shell was uid=2000 and Huawei Calculator, File Manager and AppGallery all completed real cold launches with live process/resumed-activity verification.
-- Preserves Material 3 UI and keeps historical Wireless ADB pairing separate from current transport state.
+- Fixes the OnePlus Android 16 trusted-display failure reported by v0.3.10: ContextWrapper(null) caused OEM DisplayManager code to throw getSystemServiceName(Class) NullPointerException during VirtualDisplay creation.
+- ShellCoreMain no longer permits a null Context base. It first reuses the current ActivityThread system context and falls back to ActivityThread.systemMain().getSystemContext() when an app_process/UserService process has no usable current system context.
+- Keeps the shell identity explicit (com.android.shell, uid 2000/root, AttributionSource) while allowing OEM framework code to use normal Context services/resources safely.
+- If system-context construction itself fails, CORE now returns a concrete shell-context-init cause with per-attempt diagnostics instead of hiding the problem behind a ContextWrapper NullPointerException.
+- Keeps bounded Shizuku/Sui startup, bounded Wireless ADB shell/bootstrap watchdogs, shell-owned TRUSTED VirtualDisplay and AVC MediaCodec streaming from v0.3.10.
+- Retains the repeatable real-Huawei adb cold-launch gate and Material 3 UI without mixing unrelated launcher/wallpaper/Rust worktree changes into this release.
 
-Verification: real adb Huawei physical-device app launch test, Android AIDL/Kotlin/Java debug compilation, unit-test task, lint, stable signed Release build, package badging, APK signature verification and SHA-256 verification.
+Verification: Android AIDL/Kotlin/Java debug compilation, unit-test task, lint, real adb app_process ShellCoreMain context/display probe where supported, stable signed Release build, package badging, APK signature verification and SHA-256 verification.
 
-Boundary: the physical Huawei device currently has an older Androiddesktop installation and the execution environment blocked adb install -r of the new APK, so the real-device proof covers adb shell/uid/activity launch behavior rather than claiming the final v0.3.10 APK itself ran on that Huawei device.
+Boundary: final OnePlus OPD2404 Android 16 OEM runtime confirmation still requires installing this build on that device; no success claim is made before that physical-device retest.
 "@
 
 function Invoke-Gh {
@@ -87,7 +86,7 @@ if ($view.ExitCode -eq 0) {
         'release', 'create', $tag, $apk,
         '--repo', $repo,
         '--target', 'main',
-                '--title', 'Androiddesktop 0.3.10 bounded Wireless ADB CORE startup',
+                '--title', 'Androiddesktop 0.3.11 shell system-context compatibility',
         '--notes', $notes
     )
 }

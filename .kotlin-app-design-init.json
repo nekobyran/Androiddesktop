@@ -41,6 +41,13 @@
     "v0.3.10 stable signed Release APK size 17155815 bytes SHA-256 D5CAB3191A217EA2F110CB844FA2659861ED97B3A66827C649B30F89017EF2A9; aapt confirms versionCode 13/versionName 0.3.10, minSdk 24 and targetSdk 36",
     "apksigner verified APK Signature Scheme v2/v3 with signer certificate SHA-256 27241212c5b0088024c7bd270403db5feb63f7f21c2ac2312d32cacc0e602af1 and RSA 4096-bit key",
     "release DEX inspection confirms AndroidAdbBridge contains coreBootstrapDiagnostic, adb-shell-timeout, bootstrap-timeout, 15000 ms bootstrap budget, AdbStream.close and libadb disconnect calls; MainActivity contains adbCore= diagnostics",
-    "tracked-file scan must exclude release.local.properties, JKS/keystore, key.properties, local.properties, analysis logs and unrelated workspace files"
+    "tracked-file scan must exclude release.local.properties, JKS/keystore, key.properties, local.properties, analysis logs and unrelated workspace files",
+    "v0.3.11 fixes the OnePlus OPD2404 Android 16 trusted-display crash where ShellContext used ContextWrapper(null) and OEM DisplayManager dereferenced Context.getSystemServiceName(Class); ShellContext now always receives a real system Context base",
+    "ShellContext resolves android.app.ActivityThread.currentActivityThread().getSystemContext() first and falls back to ActivityThread.systemMain().getSystemContext(); failure returns shell-context-init with per-attempt causes instead of a null-base NPE",
+    "isolated v0.3.11 source passed assembleDebug + testDebugUnitTest (NO-SOURCE) + lintDebug with BUILD SUCCESSFUL in 1m43s using a separate Gradle daemon registry; Debug APK size 18765605 bytes SHA-256 4C2B44E331302FBA1F2E11A5F1C6BC3CAC3C87BC31E9FDF0449B86E3AF84CD30",
+    "v0.3.11 stable signed Release APK size 17155815 bytes SHA-256 53684E3B168354101563F3D1E77A81C489C94C977DD76AD8EC752E24055FB62F; aapt confirms versionCode 14/versionName 0.3.11, minSdk 24 and targetSdk 36",
+    "apksigner verifies APK Signature Scheme v2/v3 with signer certificate SHA-256 27241212c5b0088024c7bd270403db5feb63f7f21c2ac2312d32cacc0e602af1 and RSA 4096-bit key",
+    "release DEX inspection of ShellCoreMain$ShellContext confirms constructor signature <init>(Context) invokes ContextWrapper.<init>(Context), and contains currentActivityThread, getSystemContext, systemMain and shell-context-init; the v0.3.10 null-base constructor path is absent",
+    "physical OnePlus OPD2404 Android 16 retest remains the final OEM runtime boundary; direct adb app_process probing from this execution environment was blocked and is not claimed as passed"
   ]
 }

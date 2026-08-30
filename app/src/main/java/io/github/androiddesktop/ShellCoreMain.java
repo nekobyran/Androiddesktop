@@ -21,6 +21,8 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
 import java.lang.reflect.Constructor;
+import java.lang.reflect.Method;
+
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
@@ -469,10 +471,53 @@ public final class ShellCoreMain {
     }
 
     private static final class ShellContext extends ContextWrapper {
-        static final ShellContext INSTANCE = new ShellContext();
+        static final ShellContext INSTANCE = new ShellContext(resolveBaseContext());
 
-        private ShellContext() {
-            super(null);
+        private ShellContext(Context base) {
+            super(base);
+        }
+
+        private static Context resolveBaseContext() {
+            final List<String> failures = new ArrayList<>(2);
+            try {
+                final Class<?> activityThreadClass = Class.forName("android.app.ActivityThread");
+                final Method currentMethod = activityThreadClass.getDeclaredMethod("currentActivityThread");
+                currentMethod.setAccessible(true);
+                final Object currentThread = currentMethod.invoke(null);
+                final Context currentContext = getSystemContext(activityThreadClass, currentThread);
+                if (currentContext != null) return currentContext;
+                failures.add("currentActivityThread=null-or-no-system-context");
+            } catch (Throwable error) {
+                failures.add("currentActivityThread=" + errorChain(error));
+            }
+
+            try {
+                final Class<?> activityThreadClass = Class.forName("android.app.ActivityThread");
+                final Method systemMainMethod = activityThreadClass.getDeclaredMethod("systemMain");
+                systemMainMethod.setAccessible(true);
+                final Object systemThread = systemMainMethod.invoke(null);
+                final Context systemContext = getSystemContext(activityThreadClass, systemThread);
+                if (systemContext != null) return systemContext;
+                failures.add("systemMain=null-or-no-system-context");
+            } catch (Throwable error) {
+                failures.add("systemMain=" + errorChain(error));
+            }
+
+            throw new IllegalStateException(
+                    "shell-context-init uid=" + Process.myUid() + " attempts=" + String.join(" | ", failures));
+        }
+
+        private static Context getSystemContext(Class<?> activityThreadClass, Object activityThread) throws Exception {
+            if (activityThread == null) return null;
+            final Method getSystemContextMethod = activityThreadClass.getDeclaredMethod("getSystemContext");
+            getSystemContextMethod.setAccessible(true);
+            final Object context = getSystemContextMethod.invoke(activityThread);
+            return context instanceof Context ? (Context) context : null;
+        }
+
+        @Override
+        public Context getApplicationContext() {
+            return this;
         }
 
         @Override
@@ -488,7 +533,7 @@ public final class ShellCoreMain {
         @Override
         public ApplicationInfo getApplicationInfo() {
             final ApplicationInfo info = new ApplicationInfo();
-                        info.packageName = SHELL_PACKAGE;
+            info.packageName = SHELL_PACKAGE;
             info.uid = Process.myUid();
             return info;
         }
@@ -497,13 +542,12 @@ public final class ShellCoreMain {
         @Override
         public AttributionSource getAttributionSource() {
             if (Build.VERSION.SDK_INT < 31) return null;
-                        return new AttributionSource.Builder(Process.myUid())
+            return new AttributionSource.Builder(Process.myUid())
                     .setPid(Process.myPid())
                     .setPackageName(SHELL_PACKAGE)
                     .build();
         }
     }
-
     private static void releaseAllDisplays() {
         final List<TrustedDisplaySession> sessions;
         synchronized (DISPLAY_SESSIONS) {
