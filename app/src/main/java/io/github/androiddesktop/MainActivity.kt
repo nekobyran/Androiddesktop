@@ -32,6 +32,7 @@ import android.text.TextWatcher
 import android.util.Log
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.ViewOutlineProvider
 
 import android.view.View
@@ -63,10 +64,11 @@ import androidx.viewpager2.widget.ViewPager2
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.color.DynamicColors
 import com.google.android.material.color.DynamicColorsOptions
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.slider.Slider
 import com.google.android.material.textfield.TextInputEditText
 import com.google.android.material.textfield.TextInputLayout
+import eightbitlab.com.blurview.BlurTarget
+import eightbitlab.com.blurview.BlurView
 
 
 import io.github.androiddesktop.files.AndroidFileManagerController
@@ -76,12 +78,15 @@ import java.util.Date
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 
 
 
-class MainActivity : AppCompatActivity() {
+class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
     private lateinit var rootLayer: FrameLayout
+    private lateinit var desktopBlurTarget: BlurTarget
     private lateinit var shellContent: LinearLayout
         private lateinit var desktopLayer: FrameLayout
         private lateinit var desktopItemLayer: FrameLayout
@@ -117,12 +122,17 @@ class MainActivity : AppCompatActivity() {
     private var startMenuPanel: View? = null
     private var finderClockView: TextView? = null
     private var lastRunningDockPackages: List<String> = emptyList()
+    private data class DockMagnificationItem(val container: View, val icon: View)
+    private val dockMagnificationItems = mutableListOf<DockMagnificationItem>()
+    private var dockHoverGeneration = 0
 
     private lateinit var toolsPanel: View
         private lateinit var scalePanel: View
     private lateinit var scaleValueView: TextView
     private var wirelessGuidePanel: WirelessDebugGuidePanel? = null
     private var wirelessGuideWindowId: Int? = null
+    private var pairingPermissionDialog: DesktopMaterialDialogHandle? = null
+    private var pendingPairingEndpoint: AndroidAdbBridge.PairingEndpoint? = null
 
     private lateinit var homeStatusChip: TextView
     private lateinit var coreStatusChip: TextView
@@ -182,14 +192,17 @@ class MainActivity : AppCompatActivity() {
     private val desktopWindows = linkedMapOf<Int, DesktopWindow>()
         private val minimizedWindowIds = linkedSetOf<Int>()
     private val closingWindowIds = linkedSetOf<Int>()
-    private val fullscreenRestoreBounds = linkedMapOf<Int, Rect>()
+        private val fullscreenRestoreBounds = linkedMapOf<Int, Rect>()
+    private val desktopDialogDismissCallbacks = linkedMapOf<Int, () -> Unit>()
         private val embeddedSessions = linkedMapOf<Int, EmbeddedAppSurfaceView>()
         private val systemWindowSessions = linkedMapOf<Int, SystemWindowRouteView>()
     private val fileManagerPanels = linkedMapOf<Int, FileManagerPanel>()
     private val fileManagerControllerDelegate = lazy { AndroidFileManagerController(this) }
     private val fileManagerController by fileManagerControllerDelegate
         private val internalFileManagerPackage = "io.github.androiddesktop.internal.files"
-    private val internalSettingsPackage = "io.github.androiddesktop.internal.settings"
+        private val internalSettingsPackage = "io.github.androiddesktop.internal.settings"
+    private val internalWirelessPackage = "io.github.androiddesktop.internal.wireless"
+    private val internalDialogPackagePrefix = "io.github.androiddesktop.internal.dialog"
     private val launcherRepository by lazy { LauncherAppRepository(this) }
     private val iconCache = ConcurrentHashMap<String, Drawable>()
     private var launcherRecords: Map<String, LauncherAppRepository.Record> = emptyMap()
@@ -339,7 +352,7 @@ class MainActivity : AppCompatActivity() {
                 ?: error("Invalid debug window route: $routeRaw")
         }
         val target = targetRaw.takeIf(String::isNotEmpty)?.also { value ->
-            require(Regex("[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)+").matches(value)) {
+            require(DesktopCoreNative.adbValidPackage(value)) {
                 "Invalid debug window target: $value"
             }
         }
@@ -364,8 +377,19 @@ class MainActivity : AppCompatActivity() {
         ViewCompat.requestApplyInsets(root)
 
         rootLayer = root
+        desktopBlurTarget = BlurTarget(this).apply {
+            clipChildren = false
+            clipToPadding = false
+        }
+        root.addView(
+            desktopBlurTarget,
+            FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
+        )
         wallpaperHost = FrameLayout(this)
-        root.addView(wallpaperHost, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        desktopBlurTarget.addView(
+            wallpaperHost,
+            FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
+        )
                 wallpaperController = DesktopWallpaperController(this, wallpaperHost, ::onWallpaperMonetSeedChanged)
         wallpaperController.apply(customization)
                 val main = LinearLayout(this).apply {
@@ -379,7 +403,7 @@ class MainActivity : AppCompatActivity() {
         }
         shellContent = main
 
-        root.addView(main, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        desktopBlurTarget.addView(main, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         customization = customizationStore.load()
 
         desktopLayer = FrameLayout(this).apply {
@@ -408,6 +432,7 @@ class MainActivity : AppCompatActivity() {
                         resolveApp = ::resolveDockApp,
             resolveIcon = ::resolveLauncherIconFast,
             launchApp = { app, _ -> openAppFromChrome(app) },
+            dialogHost = this,
         ).also { it.refresh() }
 
                         desktopWidgetLayer = FrameLayout(this).apply {
@@ -451,7 +476,7 @@ class MainActivity : AppCompatActivity() {
                 bar,
                 FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.MATCH_PARENT,
-                    dp(maxOf(customization.finderHeightDp, 40)),
+                                        dp(maxOf(customization.finderHeightDp, 40)),
                     Gravity.TOP,
                 ),
             )
@@ -547,7 +572,33 @@ class MainActivity : AppCompatActivity() {
         )
         desktopSystemUi = controller
         controller.installDesktopContextMenu(desktopLayer)
-        return controller.buildTopBar()
+        val content = controller.buildTopBar()
+        val style = customization.finderSurfaceStyle
+        val blurEnabled = style == DesktopSurfaceStyle.Gaussian || style == DesktopSurfaceStyle.Acrylic
+        val requestedAlpha = (255 * customization.finderOpacityPercent / 100).coerceIn(0, 255)
+        val overlayColor = when (style) {
+            DesktopSurfaceStyle.Gaussian -> ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainer, (requestedAlpha * 0.48f).toInt().coerceIn(0, 255))
+            DesktopSurfaceStyle.Acrylic -> ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHigh, (requestedAlpha * 0.42f).toInt().coerceIn(0, 255))
+            DesktopSurfaceStyle.Transparent -> ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainer, (requestedAlpha * 0.20f).toInt().coerceIn(0, 255))
+            DesktopSurfaceStyle.Solid -> ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainer, (requestedAlpha * 0.94f).toInt().coerceIn(0, 255))
+        }
+        return BlurView(this).apply {
+            elevation = dp(8).toFloat()
+            background = Material3Tokens.surface(
+                Color.TRANSPARENT,
+                0,
+                ColorUtils.setAlphaComponent(Material3Tokens.OutlineVariant, 72),
+                1,
+            )
+            setupWith(desktopBlurTarget)
+                .setBlurRadius(if (blurEnabled) customization.finderBlurRadiusDp.toFloat() else 0f)
+                .setOverlayColor(overlayColor)
+                .setBlurEnabled(blurEnabled)
+            addView(
+                content,
+                FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
+            )
+        }
     }
     private val finderClockTicker = object : Runnable {
         override fun run() {
@@ -588,6 +639,7 @@ class MainActivity : AppCompatActivity() {
         return windowLayer
     }
     private fun buildDock(): View {
+        dockMagnificationItems.clear()
         val vertical = customization.dockDirection.vertical
         val scale = customization.dockSizePercent / 100f
         fun scaled(value: Int): Int = dp((value * scale).toInt().coerceAtLeast(1))
@@ -605,7 +657,7 @@ class MainActivity : AppCompatActivity() {
         dockContentBar.addView(dockButton("启动台", R.drawable.ic_material_apps_24) { toggleLauncher() })
 
         fun divider(): View = View(this).apply {
-                        setBackgroundColor(Color.argb(46, 31, 31, 31))
+                        setBackgroundColor(ColorUtils.setAlphaComponent(Material3Tokens.OutlineVariant, 92))
             visibility = View.GONE
         }
 
@@ -682,50 +734,31 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        val radius = scaled(22)
-        dockGlass = FrameLayout(this).apply {
-            background = Material3Tokens.surface(Color.TRANSPARENT, radius)
-            clipToOutline = true
-            clipChildren = true
-            elevation = dp(14).toFloat()
-        }
-
+        val radius = scaled(24)
         val style = customization.dockSurfaceStyle
-        if (style == DesktopSurfaceStyle.Gaussian || style == DesktopSurfaceStyle.Acrylic) {
-            dockGlass.addView(
-                View(this).apply {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                        setRenderEffect(
-                            RenderEffect.createBlurEffect(
-                                scaled(if (style == DesktopSurfaceStyle.Acrylic) 24 else 18).toFloat(),
-                                scaled(if (style == DesktopSurfaceStyle.Acrylic) 24 else 18).toFloat(),
-                                Shader.TileMode.CLAMP,
-                            ),
-                        )
-                    }
-                },
-                FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
-            )
-        }
-
+        val blurEnabled = style == DesktopSurfaceStyle.Gaussian || style == DesktopSurfaceStyle.Acrylic
         val requestedAlpha = (255 * customization.dockOpacityPercent / 100).coerceIn(0, 255)
         val surfaceColor = when (style) {
-            DesktopSurfaceStyle.Gaussian -> Color.argb((requestedAlpha * 0.62f).toInt(), 255, 255, 255)
-            DesktopSurfaceStyle.Acrylic -> Color.argb((requestedAlpha * 0.72f).toInt(), 255, 255, 255)
-            DesktopSurfaceStyle.Transparent -> Color.argb((requestedAlpha * 0.28f).toInt(), 255, 255, 255)
-            DesktopSurfaceStyle.Solid -> Color.argb((requestedAlpha * 0.88f).toInt(), 255, 255, 255)
+            DesktopSurfaceStyle.Gaussian -> ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHigh, (requestedAlpha * 0.52f).toInt().coerceIn(0, 255))
+            DesktopSurfaceStyle.Acrylic -> ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHighest, (requestedAlpha * 0.46f).toInt().coerceIn(0, 255))
+            DesktopSurfaceStyle.Transparent -> ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainer, (requestedAlpha * 0.24f).toInt().coerceIn(0, 255))
+            DesktopSurfaceStyle.Solid -> ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHigh, (requestedAlpha * 0.92f).toInt().coerceIn(0, 255))
         }
-        dockGlass.addView(
-            View(this).apply {
-                background = Material3Tokens.surface(
-                    surfaceColor,
-                    radius,
-                    Color.argb((requestedAlpha * 0.42f).toInt().coerceIn(18, 130), 255, 255, 255),
-                    1,
-                )
-            },
-            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
+        val borderColor = ColorUtils.setAlphaComponent(
+            Material3Tokens.OutlineVariant,
+            (requestedAlpha * 0.34f).toInt().coerceIn(18, 112),
         )
+        val blurView = BlurView(this).apply {
+            clipToOutline = true
+            clipChildren = true
+            elevation = dp(16).toFloat()
+            background = Material3Tokens.surface(Color.TRANSPARENT, radius, borderColor, 1)
+            setupWith(desktopBlurTarget)
+                .setBlurRadius(if (blurEnabled) customization.dockBlurRadiusDp.toFloat() else 0f)
+                .setOverlayColor(surfaceColor)
+                .setBlurEnabled(blurEnabled)
+        }
+        dockGlass = blurView
         dockGlass.addView(
             viewport,
             FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
@@ -843,9 +876,9 @@ class MainActivity : AppCompatActivity() {
         glass.addView(
             View(this).apply {
                 background = Material3Tokens.surface(
-                    Color.argb((alpha * 0.78f).toInt(), 25, 31, 39),
+                    ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHigh, (alpha * 0.78f).toInt().coerceIn(0, 255)),
                     scaled(15),
-                    Color.argb((alpha * 0.35f).toInt().coerceIn(24, 110), 255, 255, 255),
+                    ColorUtils.setAlphaComponent(Material3Tokens.OutlineVariant, (alpha * 0.35f).toInt().coerceIn(24, 110)),
                     1,
                 )
             },
@@ -880,7 +913,7 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             contentDescription = "androiddesktop-taskbar-$label"
-            background = Material3Tokens.ripple(Color.argb(56, 76, 87, 101), dp(10))
+            background = Material3Tokens.ripple(ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHighest, 104), dp(10))
             AppMotion.installPressFeedback(this)
             setOnClickListener { onClick() }
             addView(text(glyph, 15f, bold = true, color = Material3Tokens.OnSurface))
@@ -906,7 +939,7 @@ class MainActivity : AppCompatActivity() {
                     orientation = LinearLayout.VERTICAL
                     gravity = Gravity.CENTER
                     contentDescription = "androiddesktop-taskbar-running-${app.packageName}"
-                    background = Material3Tokens.ripple(Color.argb(52, 76, 87, 101), dp(10))
+                    background = Material3Tokens.ripple(ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHighest, 96), dp(10))
                     AppMotion.installPressFeedback(this)
                     setOnClickListener {
                         val id = windowApps.entries.lastOrNull { it.value.packageName == app.packageName }?.key
@@ -931,9 +964,9 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(16), dp(14), dp(16), dp(16))
             elevation = dp(26).toFloat()
             background = Material3Tokens.surface(
-                Color.argb(238, 30, 35, 43),
+                ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHigh, 238),
                 dp(20),
-                Color.argb(84, 255, 255, 255),
+                ColorUtils.setAlphaComponent(Material3Tokens.OutlineVariant, 116),
                 1,
             )
             isClickable = true
@@ -1070,34 +1103,34 @@ class MainActivity : AppCompatActivity() {
 
     private fun refreshDockApps() {
         if (!::dockAppsRow.isInitialized) return
-        val running = minimizedWindowIds
+                val running = windowApps.entries
             .asSequence()
-            .mapNotNull { windowApps[it] }
-            .filter { it.packageName.isNotBlank() }
-            .distinctBy { it.packageName }
+            .filter { (id, app) ->
+                app.packageName.isNotBlank() && columnViews.containsKey(id) && id in minimizedWindowIds
+            }
             .toList()
-        val packages = running.map { it.packageName }
-                if (packages == lastRunningDockPackages) {
+        val packages = running.map { (id, app) -> "${app.packageName}#$id" }
+        if (packages == lastRunningDockPackages) {
             refreshBottomBarApps()
             updateDockAutoVisibility()
             return
         }
         lastRunningDockPackages = packages
 
+        dockMagnificationItems.removeAll { it.container.parent === dockAppsRow }
         dockAppsRow.removeAllViews()
-        running.forEach { app ->
+        running.forEach { (id, app) ->
             dockAppsRow.addView(
                 appDockButton(
                     app = app,
                     automationGroup = "running",
                     onClick = {
-                        val id = minimizedWindowIds.lastOrNull { windowApps[it]?.packageName == app.packageName }
-                        if (id != null && columnViews.containsKey(id)) focusColumn(id)
-                    }
-                )
+                        if (columnViews.containsKey(id)) focusColumn(id)
+                    },
+                ),
             )
         }
-                refreshDockLayout()
+        refreshDockLayout()
         refreshBottomBarApps()
         updateDockAutoVisibility()
     }
@@ -1120,6 +1153,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun refreshPinnedDockApps() {
         if (!::pinnedDockAppsRow.isInitialized) return
+        dockMagnificationItems.removeAll { it.container.parent === pinnedDockAppsRow }
         pinnedDockAppsRow.removeAllViews()
         val stalePackages = mutableListOf<String>()
         pinnedDockPackages.forEach { packageName ->
@@ -1517,26 +1551,26 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renameLauncherApp(app: DesktopApp) {
-        val input = EditText(this).apply {
-            setSingleLine(true)
-            setText(app.label)
-            selectAll()
-            contentDescription = "重命名 ${app.label}"
-        }
-        MaterialAlertDialogBuilder(this)
-            .setTitle("重命名启动台项目")
-            .setView(input)
-            .setNegativeButton("取消", null)
-            .setPositiveButton("保存") { _, _ ->
-                launcherRepository.setLabelOverride(app.packageName, input.text?.toString().orEmpty())
-                val record = launcherRecords[app.packageName]
-                if (record != null) publishLauncherSnapshot(
-                    withInternalLauncherApps(launcherRecords.values.map(launcherRepository::appWithOverrides).sortedBy { it.label.lowercase() }),
-                    launcherRecords,
-                    "rename",
-                )
-            }
-            .show()
+        val field = createDesktopMaterialTextField(this, "名称", app.label)
+        field.input.contentDescription = "重命名 ${app.label}"
+        showDesktopMaterialDialog(
+            DesktopMaterialDialogSpec(
+                title = "重命名启动台项目",
+                content = field.layout,
+                negativeAction = DesktopMaterialDialogAction("cancel", "取消"),
+                positiveAction = DesktopMaterialDialogAction("save", "保存") {
+                    launcherRepository.setLabelOverride(app.packageName, field.input.text?.toString().orEmpty())
+                    val record = launcherRecords[app.packageName]
+                    if (record != null) publishLauncherSnapshot(
+                        withInternalLauncherApps(launcherRecords.values.map(launcherRepository::appWithOverrides).sortedBy { it.label.lowercase() }),
+                        launcherRecords,
+                        "rename",
+                    )
+                },
+                preferredWidthDp = 420,
+                preferredHeightDp = 250,
+            ),
+        )
     }
 
     private fun pickLauncherIcon(app: DesktopApp) {
@@ -1567,7 +1601,7 @@ class MainActivity : AppCompatActivity() {
             background = Material3Tokens.surface(
                 Material3Tokens.SurfaceContainerHigh,
                 dp(24),
-                Color.argb(70, 255, 255, 255),
+                ColorUtils.setAlphaComponent(Material3Tokens.OutlineVariant, 104),
                 1
             )
             setPadding(dp(12), dp(10), dp(12), dp(12))
@@ -1661,7 +1695,7 @@ class MainActivity : AppCompatActivity() {
             background = Material3Tokens.surface(
                 Material3Tokens.SurfaceContainerHigh,
                 dp(24),
-                Color.argb(70, 255, 255, 255),
+                ColorUtils.setAlphaComponent(Material3Tokens.OutlineVariant, 104),
                 1
             )
             setPadding(dp(14), dp(12), dp(14), dp(14))
@@ -1794,13 +1828,9 @@ class MainActivity : AppCompatActivity() {
             pendingWirelessDebugSettingsReturn = true
         },
         onPairingServiceDiscovered = { endpoint ->
-            ensurePairingNotificationPermission()
-            val posted = WirelessPairingNotification.showPairingPrompt(this, endpoint)
-            if (!posted) {
-                updateConsole("已检测到本机配对服务 ${endpoint.host}:${endpoint.port}；通知权限未授权，请在无线调试窗口输入六位配对码。")
-            }
+            handlePairingServiceDiscovered(endpoint)
         },
-                onMessage = { message ->
+        onMessage = { message ->
             updateConsole(message)
             autoCopyCoreFailure(message)
         }
@@ -1811,18 +1841,22 @@ class MainActivity : AppCompatActivity() {
         if (wirelessGuidePanel != null && existingId != null && columnViews.containsKey(existingId)) return
 
         val id = windowSeq++
-        val app = DesktopApp("无线调试", "", "⇄", "本机 ADB TLS 配对与 shell core 状态")
+        val app = DesktopApp("无线调试", internalWirelessPackage, "⇄", "本机 ADB TLS 配对与 shell core 状态")
         val state = niriManager.addWindow(id, app)
+        val initialBounds = Rect(0, 0, dp(620), dp(430))
+        desktopWindows[id] = DesktopWindow(id, app, Rect(initialBounds), DisplayMode.PlaceholderSurface, "无线调试与特权 CORE")
+        windowApps[id] = app
         val panel = buildWirelessGuidePanel()
         val frame = createManagedWindow(id, panel)
         wirelessGuideWindowId = id
         wirelessGuidePanel = panel
         attachManagedWindow(id, frame)
+        refreshDockApps()
         NiriWindowMotion.enterColumn(frame)
         applyWorkspaceState(state)
     }
 
-        private fun applyRuntimeCustomization(value: DesktopCustomization) {
+    private fun applyRuntimeCustomization(value: DesktopCustomization) {
         requestedOrientation = if (value.lockLandscape) {
             ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
         } else {
@@ -1833,15 +1867,7 @@ class MainActivity : AppCompatActivity() {
         } else {
             window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
-        WindowCompat.getInsetsController(window, window.decorView).apply {
-            systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            hide(WindowInsetsCompat.Type.navigationBars())
-            if (value.hideSystemStatusBar) {
-                hide(WindowInsetsCompat.Type.statusBars())
-            } else {
-                show(WindowInsetsCompat.Type.statusBars())
-            }
-        }
+        applySystemBarVisibility(value)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             val attributes = window.attributes
             attributes.preferredDisplayModeId = if (value.highRefreshRate) {
@@ -1853,17 +1879,24 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    override fun onWindowFocusChanged(hasFocus: Boolean) {
-        super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) {
-            WindowCompat.getInsetsController(window, window.decorView).apply {
-                systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                hide(WindowInsetsCompat.Type.navigationBars())
+    private fun applySystemBarVisibility(value: DesktopCustomization) {
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            hide(WindowInsetsCompat.Type.navigationBars())
+            if (value.hideSystemStatusBar) {
+                hide(WindowInsetsCompat.Type.statusBars())
+            } else {
+                show(WindowInsetsCompat.Type.statusBars())
             }
         }
     }
 
-        private fun onWallpaperMonetSeedChanged(seedArgb: Int) {
+        override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) applySystemBarVisibility(customization)
+    }
+
+    private fun onWallpaperMonetSeedChanged(seedArgb: Int) {
         if (customization.wallpaperColorSeedArgb == seedArgb) return
         customization = customization.copy(wallpaperColorSeedArgb = seedArgb)
         customizationStore.save(customization)
@@ -1928,10 +1961,8 @@ class MainActivity : AppCompatActivity() {
                 if (view.parent === windowLayer) session.launch(view.currentBounds())
             }
         }
-        if (builtIn) {
-            view.post {
-                if (view.parent === windowLayer) view.applyWindowBounds(defaultFileManagerWindowBounds(columnViews.size - 1))
-            }
+        if (builtIn && customization.windowMode == DesktopWindowMode.Freeform) {
+            view.applyWindowBounds(defaultFileManagerWindowBounds(columnViews.size - 1))
         }
         refreshDockApps()
         applyWorkspaceState(state)
@@ -1964,13 +1995,14 @@ class MainActivity : AppCompatActivity() {
                     shortcuts = shortcutStore.load()
                     rebuildDesktopChrome()
                 },
+                dialogHost = this,
             )
             surface.addView(
                 panel,
                 FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
             )
         } else if (isFileManagerApp(window.app)) {
-            val panel = FileManagerPanel(this, fileManagerController) { message -> updateConsole(message) }
+            val panel = FileManagerPanel(this, fileManagerController, this) { message -> updateConsole(message) }
             fileManagerPanels[window.id] = panel
             surface.addView(
                 panel,
@@ -1978,7 +2010,7 @@ class MainActivity : AppCompatActivity() {
             )
         } else if (targetPackage.isNotEmpty()) {
             val route = customization.windowRoute
-            if (route == DesktopWindowRoute.NativeFreeformAdb || route == DesktopWindowRoute.ActivityOptions) {
+            if (DesktopCoreNative.windowRoutePolicy(route.ordinal).usesSystemWindow) {
                                 val systemWindow = SystemWindowRouteView(this, targetPackage, route) { state ->
                     Log.i("AndroiddesktopRoute", "system windowId=${window.id} target=$targetPackage route=${state.route} launched=${state.launched} taskId=${state.taskId ?: -1} message=${state.message.take(480)}")
                     if (state.launched && ::launcherPanel.isInitialized && launcherPanel.visibility == View.VISIBLE) {
@@ -2045,6 +2077,69 @@ class MainActivity : AppCompatActivity() {
         return createManagedWindow(window.id, surface)
     }
 
+    override fun showDesktopMaterialDialog(spec: DesktopMaterialDialogSpec): DesktopMaterialDialogHandle {
+        val handle = DesktopMaterialDialogHandle()
+        val content = buildDesktopMaterialDialogContent(this, spec, handle)
+        val id = windowSeq++
+        val app = DesktopApp(
+            label = spec.title.toString(),
+            packageName = "$internalDialogPackagePrefix.$id",
+            glyph = "▣",
+            description = "Material 3 弹窗窗口",
+        )
+        val preferredBounds = Rect(0, 0, dp(spec.preferredWidthDp), dp(spec.preferredHeightDp))
+        val state = niriManager.addWindow(id, app)
+        desktopWindows[id] = DesktopWindow(id, app, Rect(preferredBounds), DisplayMode.PlaceholderSurface, "Material 3 弹窗窗口")
+        windowApps[id] = app
+
+        val frame = BorderlessDesktopWindow(
+            context = this,
+            windowId = id,
+            onFocusRequested = { focusColumn(it) },
+            onMinimizeRequested = { minimizeWindow(it) },
+            onFullscreenRequested = { },
+            onCloseRequested = { handle.dismiss() },
+            onBoundsChanged = { windowId, bounds ->
+                desktopWindows[windowId]?.bounds?.set(bounds)
+                niriManager.updateBounds(windowId, bounds)
+            },
+            onMoveFinished = { _, _ -> },
+            dialogStyle = true,
+        ).apply {
+            tag = id
+            setContent(content)
+        }
+
+        columnViews[id] = frame
+        windowLayer.addView(
+            frame,
+            FrameLayout.LayoutParams(preferredBounds.width(), preferredBounds.height()),
+        )
+        spec.onDismiss?.let { desktopDialogDismissCallbacks[id] = it }
+        handle.bindDismiss { removeColumn(id) }
+        refreshDockApps()
+        applyWorkspaceState(state)
+        windowLayer.post {
+            if (frame.parent === windowLayer) {
+                val parentWidth = windowLayer.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
+                val parentHeight = windowLayer.height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
+                frame.applyWindowBounds(
+                    DesktopCoreNative.defaultCenteredWindowBounds(
+                        parentWidth = parentWidth,
+                        parentHeight = parentHeight,
+                        inset = dp(12),
+                        preferredWidth = preferredBounds.width(),
+                        preferredHeight = preferredBounds.height(),
+                        cascadeIndex = columnViews.size - 1,
+                        cascadeStep = dp(10),
+                    ),
+                )
+                NiriWindowMotion.enterColumn(frame)
+            }
+        }
+        return handle
+    }
+
     private fun createManagedWindow(id: Int, content: View): BorderlessDesktopWindow = BorderlessDesktopWindow(
         context = this,
         windowId = id,
@@ -2068,15 +2163,19 @@ class MainActivity : AppCompatActivity() {
 
     private fun attachManagedWindow(id: Int, frame: BorderlessDesktopWindow) {
         val cascadeIndex = columnViews.size
+        val initialBounds = defaultLandscapeWindowBounds(cascadeIndex)
         columnViews[id] = frame
         windowLayer.addView(
             frame,
-            FrameLayout.LayoutParams(dp(560), dp(320))
+            FrameLayout.LayoutParams(initialBounds.width(), initialBounds.height()).apply {
+                leftMargin = initialBounds.left
+                topMargin = initialBounds.top
+            },
         )
-        windowLayer.post {
-            if (frame.parent === windowLayer) {
-                frame.applyWindowBounds(defaultLandscapeWindowBounds(cascadeIndex))
-            }
+        if (customization.windowMode == DesktopWindowMode.Freeform) {
+            // Freeform owns persisted geometry immediately. Rules mode is laid out synchronously by
+            // applyWorkspaceState; never post a freeform default that can overwrite a rule rect later.
+            frame.applyWindowBounds(initialBounds)
         }
     }
 
@@ -2085,62 +2184,49 @@ class MainActivity : AppCompatActivity() {
             ?: resources.displayMetrics.widthPixels
         val parentHeight = windowLayer.height.takeIf { it > 0 }
             ?: (resources.displayMetrics.heightPixels - dp(layoutMetrics.dockHeightDp + 64)).coerceAtLeast(dp(180))
-        val inset = dp(8)
-        val widthLimit = (parentWidth - inset * 2).coerceAtLeast(1)
-        val heightLimit = (parentHeight - inset * 2).coerceAtLeast(1)
-        var height = dp(if (layoutMetrics.compactPhone) 280 else 360).coerceAtMost(heightLimit)
-        var width = (height * 16) / 10
-        if (width > widthLimit) {
-            width = widthLimit
-            height = ((width * 10) / 16).coerceAtMost(heightLimit)
-        }
-        val cascade = dp(14) * (index % 4)
-        val maxLeft = (parentWidth - width).coerceAtLeast(0)
-        val maxTop = (parentHeight - height).coerceAtLeast(0)
-        val left = ((parentWidth - width) / 2 + cascade).coerceIn(0, maxLeft)
-        val top = ((parentHeight - height) / 2 + cascade / 2).coerceIn(0, maxTop)
-        return Rect(left, top, left + width, top + height)
+        return DesktopCoreNative.defaultLandscapeWindowBounds(
+            parentWidth = parentWidth,
+            parentHeight = parentHeight,
+            inset = dp(8),
+            preferredHeight = dp(if (layoutMetrics.compactPhone) 280 else 360),
+            cascadeIndex = index,
+            cascadeStep = dp(14),
+        )
     }
-
         private fun snapWindowAfterMove(id: Int, bounds: Rect) {
         if (!customization.windowSnappingEnabled || customization.windowMode != DesktopWindowMode.Freeform) return
         val frame = columnViews[id] as? BorderlessDesktopWindow ?: return
         val parentWidth = windowLayer.width.takeIf { it > 0 } ?: return
         val parentHeight = windowLayer.height.takeIf { it > 0 } ?: return
-        val threshold = dp(28)
-        val centerX = bounds.centerX()
-        when {
-            bounds.top <= threshold && centerX in (parentWidth / 4)..(parentWidth * 3 / 4) -> {
+        val target = DesktopCoreNative.snapWindowTarget(bounds, parentWidth, parentHeight, dp(28)) ?: return
+        when (target.kind) {
+            DesktopCoreNative.WINDOW_SNAP_FULLSCREEN -> {
                 if (!frame.fullscreen) fullscreenRestoreBounds[id] = Rect(bounds)
                 frame.setFullscreenState(true)
-                frame.applyWindowBounds(Rect(0, 0, parentWidth, parentHeight))
             }
-            bounds.left <= threshold -> {
+            DesktopCoreNative.WINDOW_SNAP_LEFT,
+            DesktopCoreNative.WINDOW_SNAP_RIGHT -> {
                 frame.setFullscreenState(false)
                 fullscreenRestoreBounds.remove(id)
-                frame.applyWindowBounds(Rect(0, 0, parentWidth / 2, parentHeight))
             }
-            bounds.right >= parentWidth - threshold -> {
-                frame.setFullscreenState(false)
-                fullscreenRestoreBounds.remove(id)
-                frame.applyWindowBounds(Rect(parentWidth / 2, 0, parentWidth, parentHeight))
-            }
+            else -> error("Unknown Rust snap target kind: ${target.kind}")
         }
+        frame.applyWindowBounds(target.bounds)
     }
-
     private fun defaultFileManagerWindowBounds(index: Int): Rect {
         val parentWidth = windowLayer.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
         val parentHeight = windowLayer.height.takeIf { it > 0 }
             ?: (resources.displayMetrics.heightPixels - dp(layoutMetrics.dockHeightDp + 64)).coerceAtLeast(dp(220))
-        val inset = dp(8)
-        val width = dp(if (layoutMetrics.compactPhone) 680 else 780).coerceAtMost((parentWidth - inset * 2).coerceAtLeast(1))
-        val height = dp(if (layoutMetrics.compactPhone) 390 else 470).coerceAtMost((parentHeight - inset * 2).coerceAtLeast(1))
-        val cascade = dp(12) * (index % 4)
-        val left = ((parentWidth - width) / 2 + cascade).coerceIn(0, (parentWidth - width).coerceAtLeast(0))
-        val top = ((parentHeight - height) / 2 + cascade / 2).coerceIn(0, (parentHeight - height).coerceAtLeast(0))
-        return Rect(left, top, left + width, top + height)
+        return DesktopCoreNative.defaultCenteredWindowBounds(
+            parentWidth = parentWidth,
+            parentHeight = parentHeight,
+            inset = dp(8),
+            preferredWidth = dp(if (layoutMetrics.compactPhone) 680 else 780),
+            preferredHeight = dp(if (layoutMetrics.compactPhone) 390 else 470),
+            cascadeIndex = index,
+            cascadeStep = dp(12),
+        )
     }
-
     private fun minimizeWindow(id: Int) {
         val frame = columnViews[id] as? BorderlessDesktopWindow ?: return
         if (!minimizedWindowIds.add(id)) return
@@ -2238,6 +2324,7 @@ class MainActivity : AppCompatActivity() {
         minimizedWindowIds.remove(id)
         closingWindowIds.remove(id)
         fullscreenRestoreBounds.remove(id)
+        desktopDialogDismissCallbacks.remove(id)?.invoke()
         refreshDockApps()
         applyWorkspaceState(niriManager.removeWindow(id))
         updateConsole(niriManager.describe())
@@ -2271,6 +2358,7 @@ class MainActivity : AppCompatActivity() {
             val view = columnViews[column.windowId] ?: return@forEach
             if (view.visibility == View.VISIBLE) {
                 NiriWindowMotion.focusColumn(view, column.focused)
+                (view as? BorderlessDesktopWindow)?.enforceVisualPolicy()
                 if (column.focused) view.bringToFront()
             }
         }
@@ -2582,21 +2670,25 @@ class MainActivity : AppCompatActivity() {
 
     private fun recoverCorePreferred(): CoreRecoveryResult {
         val route = customization.windowRoute
-        if (route == DesktopWindowRoute.NativeFreeformAdb || route == DesktopWindowRoute.ActivityOptions) {
+        val routePolicy = DesktopCoreNative.windowRoutePolicy(route.ordinal)
+        if (!routePolicy.requiresTrustedCore) {
             return CoreRecoveryResult(false, false, "ROUTE", "当前窗口路线 $route 不需要可信 Display CORE")
         }
         val token = runCatching { CoreAuthTokenStore(this).ensureToken() }.getOrElse {
             return CoreRecoveryResult(false, false, "NONE", "无法创建本机 core token：${it.javaClass.simpleName}: ${it.message}")
         }
-        var shizukuDetail = "forced-skip"
-        if (route != DesktopWindowRoute.TrustedWirelessAdb) {
+        var shizukuDetail = "policy-skip"
+        if (routePolicy.tryShizuku) {
             val shizuku = ShizukuCoreBridge.get(this).bootstrapCore(token, 4_000L)
             shizukuDetail = shizuku.message
             if (shizuku.coreStarted) return CoreRecoveryResult(true, false, "SHIZUKU", "route=$route · ${shizuku.message}")
-            if (route == DesktopWindowRoute.TrustedShizuku) {
-                return CoreRecoveryResult(false, false, "SHIZUKU", "强制 Shizuku 路线失败，不执行 ADB fallback：${shizuku.message}")
+            if (!routePolicy.allowAdb) {
+                return CoreRecoveryResult(false, false, "SHIZUKU", "路线 $route 的 Shizuku CORE 启动失败，Rust 策略禁止 ADB fallback：${shizuku.message}")
             }
             if (shizuku.permissionRequired) return CoreRecoveryResult(false, false, "SHIZUKU", shizuku.message)
+        }
+        if (!routePolicy.allowAdb) {
+            return CoreRecoveryResult(false, false, "ROUTE", "路线 $route 的 Rust 策略不允许 ADB CORE")
         }
         val adbBridge = AndroidAdbBridge.get(this)
         val shellProbe = runCatching { adbBridge.probeShell(2_500L) }.getOrNull()
@@ -2613,7 +2705,7 @@ class MainActivity : AppCompatActivity() {
     }
     private fun detectCoreOnStartup() {
         val selectedRoute = customization.windowRoute
-        if (selectedRoute == DesktopWindowRoute.NativeFreeformAdb || selectedRoute == DesktopWindowRoute.ActivityOptions) {
+        if (!DesktopCoreNative.windowRoutePolicy(selectedRoute.ordinal).requiresTrustedCore) {
             updateCoreStatusUi(true, "当前使用 $selectedRoute，不要求可信 Display CORE", "ROUTE")
             return
         }
@@ -2839,20 +2931,63 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun packageName(): String = this.packageName
-    private fun ensurePairingNotificationPermission() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+
+    private fun handlePairingServiceDiscovered(endpoint: AndroidAdbBridge.PairingEndpoint) {
+        pendingPairingEndpoint = endpoint
+        ensurePairingNotificationPermission(endpoint)
+    }
+
+    private fun ensurePairingNotificationPermission(endpoint: AndroidAdbBridge.PairingEndpoint? = null) {
+        endpoint?.let { pendingPairingEndpoint = it }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
         ) {
-            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), notificationPermissionRequestCode)
+            pendingPairingEndpoint?.let { discovered ->
+                pendingPairingEndpoint = null
+                postPairingNotification(discovered)
+            }
+            return
+        }
+        if (pairingPermissionDialog != null) return
+
+        pairingPermissionDialog = showDesktopMaterialDialog(
+            DesktopMaterialDialogSpec(
+                title = "无线调试通知权限",
+                message = "允许通知后，Androiddesktop 可以在发现本机无线调试配对服务时显示 6 位配对码快捷输入。即使不允许，也仍可在无线调试窗口内手动输入配对码。",
+                negativeAction = DesktopMaterialDialogAction("not_now", "暂不允许") {
+                    pendingPairingEndpoint = null
+                    updateConsole("无线调试通知权限暂未授予；仍可在无线调试窗口手动输入配对码。")
+                },
+                positiveAction = DesktopMaterialDialogAction("allow", "允许通知") {
+                    requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), notificationPermissionRequestCode)
+                },
+                preferredWidthDp = 500,
+                preferredHeightDp = 300,
+                onDismiss = { pairingPermissionDialog = null },
+            ),
+        )
+    }
+
+    private fun postPairingNotification(endpoint: AndroidAdbBridge.PairingEndpoint) {
+        val posted = WirelessPairingNotification.showPairingPrompt(this, endpoint)
+        if (!posted) {
+            updateConsole("已检测到本机配对服务 ${endpoint.host}:${endpoint.port}；通知不可用，请在无线调试窗口输入六位配对码。")
         }
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == notificationPermissionRequestCode &&
-            grantResults.firstOrNull() != PackageManager.PERMISSION_GRANTED
-        ) {
-            Toast.makeText(this, "未授权通知：仍可在无线调试窗口输入配对码", Toast.LENGTH_SHORT).show()
+        if (requestCode == notificationPermissionRequestCode) {
+            val granted = grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED
+            if (granted) {
+                pendingPairingEndpoint?.let { endpoint ->
+                    pendingPairingEndpoint = null
+                    postPairingNotification(endpoint)
+                }
+            } else {
+                pendingPairingEndpoint = null
+                Toast.makeText(this, "未授权通知：仍可在无线调试窗口输入配对码", Toast.LENGTH_SHORT).show()
+            }
         }
         if (requestCode == AndroidFileManagerController.REQUEST_SHARED_STORAGE_PERMISSION) {
             fileManagerPanels.values.forEach { it.onHostResume() }
@@ -2876,7 +3011,7 @@ class MainActivity : AppCompatActivity() {
             background = Material3Tokens.surface(
                 Material3Tokens.SurfaceContainerHigh,
                 dp(18),
-                Color.argb(50, 255, 255, 255),
+                ColorUtils.setAlphaComponent(Material3Tokens.OutlineVariant, 88),
                 1
             )
             setPadding(dp(10), dp(8), dp(10), dp(10))
@@ -2944,21 +3079,23 @@ class MainActivity : AppCompatActivity() {
             AppMotion.hidePopover(consolePanel) { }
         }
     }
+
+
     private fun appDockButton(
+
         app: DesktopApp,
         automationGroup: String = "running",
         onClick: () -> Unit,
-        onLongClick: (() -> Unit)? = null
+        onLongClick: (() -> Unit)? = null,
     ): View {
         val dockScale = customization.dockSizePercent / 100f
         val itemSize = dp((layoutMetrics.dockHeightDp * dockScale).toInt().coerceAtLeast(1))
-        val iconSizeDp = (layoutMetrics.dockIconDp * dockScale).toInt().coerceAtLeast(16)
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            background = Material3Tokens.ripple(Color.argb(18, 255, 255, 255), dp(18))
-            setPadding(dp(3), dp(2), dp(3), dp(2))
+        val iconSizeDp = ((layoutMetrics.dockHeightDp * 0.78f) * dockScale).roundToInt().coerceAtLeast(20)
+        val isRunning = windowApps.values.any { it.packageName == app.packageName }
+        val box = FrameLayout(this).apply {
+            background = Material3Tokens.ripple(Color.TRANSPARENT, dp(14))
             contentDescription = "androiddesktop-dock-$automationGroup-${app.packageName}"
+            ViewCompat.setTooltipText(this, app.label)
             AppMotion.installPressFeedback(this)
             setOnClickListener { onClick() }
             if (onLongClick != null) {
@@ -2968,47 +3105,180 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
-        box.addView(iconView(app, iconSizeDp))
-        box.addView(text(app.label, layoutMetrics.dockLabelSp, color = Color.argb(220, 31, 31, 31)).apply {
-            maxLines = 1
-            gravity = Gravity.CENTER
-        })
+        val icon = iconView(app, iconSizeDp)
+        box.addView(
+            icon,
+            FrameLayout.LayoutParams(dp(iconSizeDp), dp(iconSizeDp), Gravity.CENTER),
+        )
+        if (isRunning) {
+            val indicatorSize = dp(4)
+            val indicatorGravity = when (customization.dockDirection) {
+                DesktopBarDirection.Bottom -> Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+                DesktopBarDirection.Top -> Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                DesktopBarDirection.Left -> Gravity.START or Gravity.CENTER_VERTICAL
+                DesktopBarDirection.Right -> Gravity.END or Gravity.CENTER_VERTICAL
+            }
+            box.addView(
+                View(this).apply {
+                    background = Material3Tokens.surface(
+                        ColorUtils.setAlphaComponent(Material3Tokens.OnSurface, 204),
+                        indicatorSize / 2,
+                    )
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                },
+                FrameLayout.LayoutParams(indicatorSize, indicatorSize, indicatorGravity).apply {
+                    val edgeInset = dp(1)
+                    when (customization.dockDirection) {
+                        DesktopBarDirection.Bottom -> bottomMargin = edgeInset
+                        DesktopBarDirection.Top -> topMargin = edgeInset
+                        DesktopBarDirection.Left -> leftMargin = edgeInset
+                        DesktopBarDirection.Right -> rightMargin = edgeInset
+                    }
+                },
+            )
+        }
         box.layoutParams = LinearLayout.LayoutParams(itemSize, itemSize).apply {
             if (customization.dockDirection.vertical) bottomMargin = dp(4) else rightMargin = dp(4)
         }
+                registerDockMagnificationItem(box, icon)
         return box
     }
 
     private fun dockButton(label: String, iconRes: Int, onClick: () -> Unit): View {
         val dockScale = customization.dockSizePercent / 100f
         val itemSize = dp((layoutMetrics.dockHeightDp * dockScale).toInt().coerceAtLeast(1))
-        val iconSizeDp = (layoutMetrics.dockIconDp * dockScale).toInt().coerceAtLeast(16)
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            background = Material3Tokens.ripple(Color.argb(18, 255, 255, 255), dp(18))
-            setPadding(dp(3), dp(2), dp(3), dp(2))
+        val iconSizeDp = ((layoutMetrics.dockHeightDp * 0.76f) * dockScale).roundToInt().coerceAtLeast(20)
+        val box = FrameLayout(this).apply {
+            background = Material3Tokens.ripple(Color.TRANSPARENT, dp(14))
             contentDescription = automationId(label) ?: label
+            ViewCompat.setTooltipText(this, label)
             AppMotion.installPressFeedback(this)
             setOnClickListener { onClick() }
         }
-        box.addView(ImageView(this).apply {
+        val icon = ImageView(this).apply {
             setImageResource(iconRes)
             scaleType = ImageView.ScaleType.FIT_CENTER
             contentDescription = label
-        }, LinearLayout.LayoutParams(dp(iconSizeDp), dp(iconSizeDp)).apply {
-            bottomMargin = dp(4)
-        })
-        box.addView(text(label, layoutMetrics.dockLabelSp, color = Color.argb(220, 31, 31, 31)).apply {
-            maxLines = 1
-            gravity = Gravity.CENTER
-        })
+        }
+        box.addView(
+            icon,
+            FrameLayout.LayoutParams(dp(iconSizeDp), dp(iconSizeDp), Gravity.CENTER),
+        )
         box.layoutParams = LinearLayout.LayoutParams(itemSize, itemSize).apply {
             if (customization.dockDirection.vertical) bottomMargin = dp(4) else rightMargin = dp(4)
         }
+                registerDockMagnificationItem(box, icon)
         return box
     }
 
+    private fun registerDockMagnificationItem(container: View, icon: View) {
+        dockMagnificationItems += DockMagnificationItem(container, icon)
+        container.setOnHoverListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_HOVER_ENTER,
+                MotionEvent.ACTION_HOVER_MOVE,
+                -> {
+                    ++dockHoverGeneration
+                    val items = currentDockMagnificationItems()
+                    val index = items.indexOfFirst { it.container === container }
+                    if (index >= 0) {
+                        val extent = if (customization.dockDirection.vertical) container.height else container.width
+                        val pointerWithinCell = if (extent > 0) {
+                            val coordinate = if (customization.dockDirection.vertical) event.y else event.x
+                            (coordinate / extent.toFloat()).coerceIn(0f, 1f)
+                        } else {
+                            0.5f
+                        }
+                        applyDockMagnification(items, index + pointerWithinCell)
+                    }
+                }
+
+                MotionEvent.ACTION_HOVER_EXIT -> {
+                    val generation = ++dockHoverGeneration
+                    container.postDelayed({
+                        if (generation == dockHoverGeneration) resetDockMagnification()
+                    }, 70L)
+                }
+            }
+            false
+        }
+    }
+
+    private fun currentDockMagnificationItems(): List<DockMagnificationItem> {
+        val vertical = customization.dockDirection.vertical
+        val location = IntArray(2)
+        return dockMagnificationItems
+            .filter { it.container.isAttachedToWindow && it.container.visibility == View.VISIBLE }
+            .sortedBy { item ->
+                item.container.getLocationOnScreen(location)
+                if (vertical) location[1] else location[0]
+            }
+    }
+
+    private fun applyDockMagnification(items: List<DockMagnificationItem>, pointerCell: Float) {
+        if (items.isEmpty()) return
+        val vertical = customization.dockDirection.vertical
+        val baseExtent = if (vertical) items.first().container.height else items.first().container.width
+        if (baseExtent <= 0) return
+        val layout = DesktopCoreNative.dockFisheyeLayout(
+            count = items.size,
+            pointerCell = pointerCell,
+            cellSizePx = (baseExtent + dp(4)).toFloat(),
+        )
+        require(layout.size == items.size * 2) { "Rust dock fisheye layout returned ${layout.size} values for ${items.size} items" }
+        items.forEachIndexed { index, item ->
+            val scale = layout[index * 2]
+            val mainOffset = layout[index * 2 + 1]
+            item.container.animate().cancel()
+            item.icon.animate().cancel()
+            if (vertical) {
+                item.container.translationX = 0f
+                item.container.translationY = mainOffset
+            } else {
+                item.container.translationX = mainOffset
+                item.container.translationY = 0f
+            }
+            when (customization.dockDirection) {
+                DesktopBarDirection.Bottom -> {
+                    item.icon.pivotX = item.icon.width * 0.5f
+                    item.icon.pivotY = item.icon.height.toFloat()
+                }
+                DesktopBarDirection.Top -> {
+                    item.icon.pivotX = item.icon.width * 0.5f
+                    item.icon.pivotY = 0f
+                }
+                DesktopBarDirection.Left -> {
+                    item.icon.pivotX = 0f
+                    item.icon.pivotY = item.icon.height * 0.5f
+                }
+                DesktopBarDirection.Right -> {
+                    item.icon.pivotX = item.icon.width.toFloat()
+                    item.icon.pivotY = item.icon.height * 0.5f
+                }
+            }
+            item.icon.scaleX = scale
+            item.icon.scaleY = scale
+        }
+    }
+
+    private fun resetDockMagnification() {
+        currentDockMagnificationItems().forEach { item ->
+            item.container.animate().cancel()
+            item.icon.animate().cancel()
+            item.container.animate()
+                .translationX(0f)
+                .translationY(0f)
+                .setDuration(120L)
+                .setInterpolator(MotionTokens.EaseOut)
+                .start()
+            item.icon.animate()
+                .scaleX(1f)
+                .scaleY(1f)
+                .setDuration(120L)
+                .setInterpolator(MotionTokens.EaseOut)
+                .start()
+        }
+    }
     private fun toolTile(label: String, glyph: String, onClick: () -> Unit): View = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL

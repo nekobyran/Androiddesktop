@@ -1,0 +1,227 @@
+package io.github.androiddesktop
+
+import android.content.Context
+import android.content.res.ColorStateList
+import android.text.InputType
+import android.view.Gravity
+import android.view.KeyEvent
+import android.view.View
+import android.view.ViewGroup
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import androidx.core.graphics.ColorUtils
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.textfield.TextInputEditText
+import com.google.android.material.textfield.TextInputLayout
+
+/**
+ * Application-owned Material 3 dialog content hosted by the desktop window manager.
+ *
+ * This deliberately is not an Android Dialog/Window. Each instance is attached to the same managed
+ * desktop window layer as applications and tools, so it participates in focus, minimize/restore,
+ * close animation and Dock state. System-owned permission sheets remain system-owned.
+ */
+interface DesktopMaterialDialogHost {
+    fun showDesktopMaterialDialog(spec: DesktopMaterialDialogSpec): DesktopMaterialDialogHandle
+}
+
+data class DesktopMaterialDialogSpec(
+    val title: CharSequence,
+    val message: CharSequence? = null,
+    val content: View? = null,
+    val items: List<DesktopMaterialDialogItem> = emptyList(),
+    val negativeAction: DesktopMaterialDialogAction? = null,
+    val neutralAction: DesktopMaterialDialogAction? = null,
+    val positiveAction: DesktopMaterialDialogAction? = null,
+    val preferredWidthDp: Int = 440,
+    val preferredHeightDp: Int = 320,
+    val onKey: ((handle: DesktopMaterialDialogHandle, keyCode: Int, event: KeyEvent) -> Boolean)? = null,
+    val onDismiss: (() -> Unit)? = null,
+)
+
+data class DesktopMaterialDialogItem(
+    val label: CharSequence,
+    val onClick: (DesktopMaterialDialogHandle) -> Unit,
+    val dismissAfterClick: Boolean = true,
+)
+
+data class DesktopMaterialDialogAction(
+    val key: String,
+    val label: CharSequence,
+    val enabled: Boolean = true,
+    val dismissAfterClick: Boolean = true,
+    val onClick: (DesktopMaterialDialogHandle) -> Unit = {},
+)
+
+class DesktopMaterialDialogHandle internal constructor() {
+    private var dismissAction: (() -> Unit)? = null
+    private val actionButtons = linkedMapOf<String, MaterialButton>()
+    private var dismissed = false
+
+    internal fun bindDismiss(action: () -> Unit) {
+        dismissAction = action
+    }
+
+    internal fun bindAction(key: String, button: MaterialButton) {
+        actionButtons[key] = button
+    }
+
+    fun dismiss() {
+        if (dismissed) return
+        dismissed = true
+        dismissAction?.invoke()
+    }
+
+    fun setActionEnabled(key: String, enabled: Boolean) {
+        actionButtons[key]?.isEnabled = enabled
+    }
+}
+
+data class DesktopMaterialTextField(
+    val layout: TextInputLayout,
+    val input: TextInputEditText,
+)
+
+fun createDesktopMaterialTextField(
+    context: Context,
+    label: CharSequence,
+    initialValue: CharSequence = "",
+    inputType: Int = InputType.TYPE_CLASS_TEXT,
+): DesktopMaterialTextField {
+    val density = context.resources.displayMetrics.density
+    fun dp(value: Int): Int = (value * density).toInt()
+
+    val input = TextInputEditText(context).apply {
+        setText(initialValue)
+        this.inputType = inputType
+        setSingleLine(true)
+        setSelectAllOnFocus(true)
+    }
+    val layout = TextInputLayout(context).apply {
+        hint = label
+        boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_OUTLINE
+        val radius = dp(16).toFloat()
+        setBoxCornerRadii(radius, radius, radius, radius)
+        addView(input, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+    }
+    return DesktopMaterialTextField(layout, input)
+}
+
+internal fun buildDesktopMaterialDialogContent(
+    context: Context,
+    spec: DesktopMaterialDialogSpec,
+    handle: DesktopMaterialDialogHandle,
+): View {
+    val density = context.resources.displayMetrics.density
+    fun dp(value: Int): Int = (value * density).toInt()
+
+    val root = LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(24), dp(28), dp(24), dp(18))
+        background = Material3Tokens.surface(
+            Material3Tokens.SurfaceContainerHigh,
+            dp(28),
+            ColorUtils.setAlphaComponent(Material3Tokens.OutlineVariant, 132),
+            1,
+        )
+        elevation = 0f
+        translationZ = 0f
+        stateListAnimator = null
+        isFocusable = true
+        isFocusableInTouchMode = true
+        contentDescription = "Material 3 弹窗：${spec.title}"
+    }
+
+    root.addView(TextView(context).apply {
+        text = spec.title
+        Material3Tokens.run { titleStyle(if (resources.configuration.screenHeightDp < 600) 19f else 22f) }
+    }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+
+    spec.message?.takeIf { it.isNotBlank() }?.let { message ->
+        root.addView(TextView(context).apply {
+            text = message
+            Material3Tokens.run { bodyStyle(if (resources.configuration.screenHeightDp < 600) 11.5f else 13f) }
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(10)
+        })
+    }
+
+    spec.content?.let { content ->
+        (content.parent as? ViewGroup)?.removeView(content)
+        root.addView(content, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(14)
+        })
+    }
+
+    if (spec.items.isNotEmpty()) {
+        val itemColumn = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        spec.items.forEach { item ->
+            itemColumn.addView(MaterialButton(context).apply {
+                text = item.label
+                isAllCaps = false
+                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+                minHeight = dp(48)
+                setTextColor(Material3Tokens.OnSurface)
+                backgroundTintList = ColorStateList.valueOf(Material3Tokens.SurfaceContainer)
+                rippleColor = ColorStateList.valueOf(ColorUtils.setAlphaComponent(Material3Tokens.Primary, 54))
+                setOnClickListener {
+                    item.onClick(handle)
+                    if (item.dismissAfterClick) handle.dismiss()
+                }
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(6)
+            })
+        }
+        root.addView(ScrollView(context).apply {
+            isFillViewport = false
+            addView(itemColumn, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f).apply {
+            topMargin = dp(8)
+        })
+    } else {
+        root.addView(View(context), LinearLayout.LayoutParams(1, 0, 1f))
+    }
+
+    val actions = listOfNotNull(spec.negativeAction, spec.neutralAction, spec.positiveAction)
+    if (actions.isNotEmpty()) {
+        val actionRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+        }
+        actions.forEachIndexed { index, action ->
+            val isPrimary = action === spec.positiveAction
+            val button = MaterialButton(context).apply {
+                text = action.label
+                isAllCaps = false
+                isEnabled = action.enabled
+                minHeight = dp(48)
+                setTextColor(if (isPrimary) Material3Tokens.OnPrimaryContainer else Material3Tokens.Primary)
+                backgroundTintList = ColorStateList.valueOf(
+                    if (isPrimary) Material3Tokens.PrimaryContainer else Material3Tokens.SurfaceContainerHigh,
+                )
+                rippleColor = ColorStateList.valueOf(ColorUtils.setAlphaComponent(Material3Tokens.Primary, 54))
+                setOnClickListener {
+                    action.onClick(handle)
+                    if (action.dismissAfterClick) handle.dismiss()
+                }
+            }
+            handle.bindAction(action.key, button)
+            actionRow.addView(button, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                if (index > 0) leftMargin = dp(8)
+            })
+        }
+        root.addView(actionRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(12)
+        })
+    }
+
+    spec.onKey?.let { onKey ->
+        root.setOnKeyListener { _, keyCode, event -> onKey(handle, keyCode, event) }
+        root.post { root.requestFocus() }
+    }
+    return root
+}

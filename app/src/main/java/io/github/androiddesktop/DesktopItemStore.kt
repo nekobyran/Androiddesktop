@@ -7,15 +7,14 @@ import android.view.GestureDetector
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
-import android.widget.EditText
+
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
+
 import org.json.JSONArray
-import org.json.JSONObject
 import java.util.UUID
 import kotlin.math.max
 
@@ -38,8 +37,7 @@ class DesktopItemStore(context: Context) {
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     fun load(): List<DesktopItemRecord> {
-        val raw = prefs.getString(KEY_ITEMS, null) ?: return emptyList()
-        val array = JSONArray(raw)
+        val array = JSONArray(rawState())
         return buildList(array.length()) {
             for (index in 0 until array.length()) {
                 val item = array.getJSONObject(index)
@@ -58,122 +56,88 @@ class DesktopItemStore(context: Context) {
         }
     }
 
-    fun addFolder(title: String, x: Int, y: Int): DesktopItemRecord {
-        val normalized = title.trim()
-        require(normalized.isNotEmpty()) { "Folder title cannot be blank" }
-        val item = DesktopItemRecord(
+    fun addFolder(title: String, x: Int, y: Int) {
+        transition(
+            action = ACTION_ADD_FOLDER,
             id = UUID.randomUUID().toString(),
-            kind = DesktopItemKind.Folder,
-            title = normalized,
-            x = x,
-            y = y,
+            title = title,
+            value0 = x,
+            value1 = y,
         )
-        save(load() + item)
-        return item
     }
 
-    fun addApp(app: DesktopApp, parentFolderId: String?, x: Int, y: Int): DesktopItemRecord {
-        require(app.packageName.isNotBlank()) { "Desktop app requires a package id" }
-        val current = load()
-        require(current.none { it.kind == DesktopItemKind.App && it.packageName == app.packageName && it.parentFolderId == parentFolderId }) {
-            "App already exists in this desktop location"
-        }
-        if (parentFolderId != null) {
-            require(current.any { it.id == parentFolderId && it.kind == DesktopItemKind.Folder }) { "Folder does not exist" }
-        }
-        val item = DesktopItemRecord(
+    fun addApp(app: DesktopApp, parentFolderId: String?, x: Int, y: Int) {
+        transition(
+            action = ACTION_ADD_APP,
             id = UUID.randomUUID().toString(),
-            kind = DesktopItemKind.App,
             title = app.label,
             packageName = app.packageName,
-            parentFolderId = parentFolderId,
-            x = x,
-            y = y,
+            parentFolderId = parentFolderId.orEmpty(),
+            value0 = x,
+            value1 = y,
         )
-        save(current + item)
-        return item
     }
 
-    fun rename(id: String, title: String) {
-        val normalized = title.trim()
-        require(normalized.isNotEmpty()) { "Desktop item title cannot be blank" }
-        save(load().map { if (it.id == id) it.copy(title = normalized) else it })
+    fun rename(id: String, title: String) = transition(ACTION_RENAME, id = id, title = title)
+
+    fun move(id: String, x: Int, y: Int) = transition(ACTION_MOVE, id = id, value0 = x, value1 = y)
+
+    fun moveToFolder(id: String, folderId: String?) =
+        transition(ACTION_MOVE_TO_FOLDER, id = id, parentFolderId = folderId.orEmpty())
+
+    fun removeApp(id: String) = transition(ACTION_REMOVE_APP, id = id)
+
+    fun deleteFolder(id: String) = transition(ACTION_DELETE_FOLDER, id = id)
+
+    fun arrangeRoot(columns: Int, itemWidth: Int, itemHeight: Int, padding: Int) = transition(
+        action = ACTION_ARRANGE_ROOT,
+        value0 = columns,
+        value1 = itemWidth,
+        value2 = itemHeight,
+        value3 = padding,
+    )
+
+    private fun transition(
+        action: Int,
+        id: String = "",
+        title: String = "",
+        packageName: String = "",
+        parentFolderId: String = "",
+        value0: Int = 0,
+        value1: Int = 0,
+        value2: Int = 0,
+        value3: Int = 0,
+    ) {
+        val next = DesktopCoreNative.desktopItemsTransition(
+            rawState(),
+            action,
+            id,
+            title,
+            packageName,
+            parentFolderId,
+            value0,
+            value1,
+            value2,
+            value3,
+        )
+        check(prefs.edit().putString(KEY_ITEMS, next).commit()) { "Failed to persist desktop items" }
     }
 
-    fun move(id: String, x: Int, y: Int) {
-        save(load().map { if (it.id == id) it.copy(x = max(0, x), y = max(0, y)) else it })
-    }
-
-    fun moveToFolder(id: String, folderId: String?) {
-        val current = load()
-        val target = current.first { it.id == id }
-        require(target.kind == DesktopItemKind.App) { "Only apps can be moved into folders" }
-        if (folderId != null) {
-            require(current.any { it.id == folderId && it.kind == DesktopItemKind.Folder }) { "Folder does not exist" }
-            require(current.none {
-                it.id != id && it.kind == DesktopItemKind.App && it.packageName == target.packageName && it.parentFolderId == folderId
-            }) { "App already exists in destination folder" }
-        }
-        save(current.map { if (it.id == id) it.copy(parentFolderId = folderId) else it })
-    }
-
-    fun removeApp(id: String) {
-        val target = load().first { it.id == id }
-        require(target.kind == DesktopItemKind.App) { "Only app items can be removed directly" }
-        save(load().filterNot { it.id == id })
-    }
-
-    fun deleteFolder(id: String) {
-        val current = load()
-        require(current.any { it.id == id && it.kind == DesktopItemKind.Folder }) { "Folder does not exist" }
-        val restored = current.mapNotNull { item ->
-            when {
-                item.id == id -> null
-                item.parentFolderId == id -> item.copy(parentFolderId = null)
-                else -> item
-            }
-        }
-        save(restored)
-    }
-
-    fun arrangeRoot(columns: Int, itemWidth: Int, itemHeight: Int, padding: Int) {
-        require(columns > 0)
-        val current = load()
-        var rootIndex = 0
-        save(current.map { item ->
-            if (item.parentFolderId != null) return@map item
-            val index = rootIndex++
-            item.copy(
-                x = padding + (index % columns) * itemWidth,
-                y = padding + (index / columns) * itemHeight,
-            )
-        })
-    }
-
-    private fun save(items: List<DesktopItemRecord>) {
-        val array = JSONArray()
-        items.forEach { item ->
-            array.put(JSONObject().apply {
-                put("id", item.id)
-                put("kind", item.kind.name)
-                put("title", item.title)
-                put("package", item.packageName)
-                put("parent", item.parentFolderId ?: JSONObject.NULL)
-                put("x", item.x)
-                put("y", item.y)
-            })
-        }
-                check(prefs.edit().putString(KEY_ITEMS, array.toString()).commit()) {
-            "Failed to persist desktop items"
-        }
-    }
+    private fun rawState(): String = prefs.getString(KEY_ITEMS, null) ?: "[]"
 
     private companion object {
         const val PREFS_NAME = "androiddesktop.desktop-items.v1"
         const val KEY_ITEMS = "items"
+        const val ACTION_ADD_FOLDER = 0
+        const val ACTION_ADD_APP = 1
+        const val ACTION_RENAME = 2
+        const val ACTION_MOVE = 3
+        const val ACTION_MOVE_TO_FOLDER = 4
+        const val ACTION_REMOVE_APP = 5
+        const val ACTION_DELETE_FOLDER = 6
+        const val ACTION_ARRANGE_ROOT = 7
     }
 }
-
 class DesktopItemHost(
     private val context: Context,
     private val layer: FrameLayout,
@@ -181,7 +145,8 @@ class DesktopItemHost(
     private val availableApps: () -> List<DesktopApp>,
     private val resolveApp: (String) -> DesktopApp?,
     private val resolveIcon: (DesktopApp) -> Drawable,
-    private val launchApp: (DesktopApp, View) -> Unit,
+        private val launchApp: (DesktopApp, View) -> Unit,
+    private val dialogHost: DesktopMaterialDialogHost,
 ) {
     private val itemWidth = dp(92)
     private val itemHeight = dp(96)
@@ -204,22 +169,31 @@ class DesktopItemHost(
     }
 
     fun createFolder() {
-        val input = EditText(context).apply {
-            hint = context.getString(R.string.desktop_folder_name_hint)
-            setSingleLine(true)
-            setText(context.getString(R.string.desktop_folder_default_name))
-            selectAll()
-        }
-        MaterialAlertDialogBuilder(context)
-            .setTitle(R.string.desktop_new_folder)
-            .setView(input)
-            .setNegativeButton(android.R.string.cancel, null)
-            .setPositiveButton(android.R.string.ok) { _, _ ->
-                val position = nextRootPosition()
-                store.addFolder(input.text?.toString().orEmpty(), position.first, position.second)
-                refresh()
-            }
-            .show()
+        val field = createDesktopMaterialTextField(
+            context,
+            context.getString(R.string.desktop_folder_name_hint),
+            context.getString(R.string.desktop_folder_default_name),
+        )
+        dialogHost.showDesktopMaterialDialog(
+            DesktopMaterialDialogSpec(
+                title = context.getString(R.string.desktop_new_folder),
+                content = field.layout,
+                negativeAction = DesktopMaterialDialogAction("cancel", context.getString(android.R.string.cancel)),
+                positiveAction = DesktopMaterialDialogAction("create", context.getString(android.R.string.ok), dismissAfterClick = false) { handle ->
+                    val title = field.input.text?.toString().orEmpty().trim()
+                    if (title.isBlank()) {
+                        field.layout.error = context.getString(R.string.desktop_folder_name_hint)
+                        return@DesktopMaterialDialogAction
+                    }
+                    field.layout.error = null
+                    val position = nextRootPosition()
+                    store.addFolder(title, position.first, position.second)
+                    refresh()
+                    handle.dismiss()
+                },
+                preferredHeightDp = 270,
+            )
+        )
     }
 
     fun addAppToDesktop() = showAppPicker(parentFolderId = null)
@@ -341,19 +315,25 @@ class DesktopItemHost(
 
     private fun showFolder(folder: DesktopItemRecord) {
         val children = store.load().filter { it.parentFolderId == folder.id && it.kind == DesktopItemKind.App }
-        val labels = if (children.isEmpty()) arrayOf(context.getString(R.string.desktop_folder_empty)) else children.map { it.title }.toTypedArray()
-        MaterialAlertDialogBuilder(context)
-            .setTitle(folder.title)
-            .setItems(labels) { _, which ->
-                if (children.isNotEmpty()) {
-                    val child = children[which]
-                    resolveApp(child.packageName)?.let { app -> launchApp(app, layer) }
-                }
-            }
-            .setPositiveButton(R.string.desktop_folder_add_app) { _, _ -> showAppPicker(folder.id) }
-            .setNeutralButton(R.string.desktop_item_move_to_desktop) { _, _ -> chooseChildToMoveOut(folder) }
-            .setNegativeButton(android.R.string.cancel, null)
-            .show()
+        dialogHost.showDesktopMaterialDialog(
+            DesktopMaterialDialogSpec(
+                title = folder.title,
+                message = if (children.isEmpty()) context.getString(R.string.desktop_folder_empty) else null,
+                items = children.map { child ->
+                    DesktopMaterialDialogItem(child.title, onClick = { _ ->
+                        resolveApp(child.packageName)?.let { app -> launchApp(app, layer) }
+                    })
+                },
+                positiveAction = DesktopMaterialDialogAction("add", context.getString(R.string.desktop_folder_add_app)) {
+                    showAppPicker(folder.id)
+                },
+                neutralAction = DesktopMaterialDialogAction("move-out", context.getString(R.string.desktop_item_move_to_desktop)) {
+                    chooseChildToMoveOut(folder)
+                },
+                negativeAction = DesktopMaterialDialogAction("cancel", context.getString(android.R.string.cancel)),
+                preferredHeightDp = if (children.size > 3) 420 else 330,
+            )
+        )
     }
 
     private fun showAppPicker(parentFolderId: String?) {
@@ -366,17 +346,21 @@ class DesktopItemHost(
             Toast.makeText(context, R.string.desktop_no_available_apps, Toast.LENGTH_SHORT).show()
             return
         }
-        MaterialAlertDialogBuilder(context)
-            .setTitle(R.string.desktop_choose_app)
-            .setItems(apps.map { it.label }.toTypedArray()) { _, which ->
-                val app = apps[which]
-                val position = if (parentFolderId == null) nextRootPosition() else 0 to 0
-                store.addApp(app, parentFolderId, position.first, position.second)
-                refresh()
-                if (parentFolderId != null) store.load().firstOrNull { it.id == parentFolderId }?.let(::showFolder)
-            }
-            .setNegativeButton(android.R.string.cancel, null)
-            .show()
+        dialogHost.showDesktopMaterialDialog(
+            DesktopMaterialDialogSpec(
+                title = context.getString(R.string.desktop_choose_app),
+                items = apps.map { app ->
+                    DesktopMaterialDialogItem(app.label, onClick = { _ ->
+                        val position = if (parentFolderId == null) nextRootPosition() else 0 to 0
+                        store.addApp(app, parentFolderId, position.first, position.second)
+                        refresh()
+                        if (parentFolderId != null) store.load().firstOrNull { it.id == parentFolderId }?.let(::showFolder)
+                    })
+                },
+                negativeAction = DesktopMaterialDialogAction("cancel", context.getString(android.R.string.cancel)),
+                preferredHeightDp = 460,
+            )
+        )
     }
 
     private fun chooseFolderFor(appItem: DesktopItemRecord) {
@@ -385,14 +369,19 @@ class DesktopItemHost(
             Toast.makeText(context, R.string.desktop_no_folders, Toast.LENGTH_SHORT).show()
             return
         }
-        MaterialAlertDialogBuilder(context)
-            .setTitle(R.string.desktop_choose_folder)
-            .setItems(folders.map { it.title }.toTypedArray()) { _, which ->
-                store.moveToFolder(appItem.id, folders[which].id)
-                refresh()
-            }
-            .setNegativeButton(android.R.string.cancel, null)
-            .show()
+        dialogHost.showDesktopMaterialDialog(
+            DesktopMaterialDialogSpec(
+                title = context.getString(R.string.desktop_choose_folder),
+                items = folders.map { folder ->
+                    DesktopMaterialDialogItem(folder.title, onClick = { _ ->
+                        store.moveToFolder(appItem.id, folder.id)
+                        refresh()
+                    })
+                },
+                negativeAction = DesktopMaterialDialogAction("cancel", context.getString(android.R.string.cancel)),
+                preferredHeightDp = 400,
+            )
+        )
     }
 
     private fun chooseChildToMoveOut(folder: DesktopItemRecord) {
@@ -401,46 +390,59 @@ class DesktopItemHost(
             Toast.makeText(context, R.string.desktop_folder_empty, Toast.LENGTH_SHORT).show()
             return
         }
-        MaterialAlertDialogBuilder(context)
-            .setTitle(R.string.desktop_item_move_to_desktop)
-            .setItems(children.map { it.title }.toTypedArray()) { _, which ->
-                val child = children[which]
-                val position = nextRootPosition()
-                store.moveToFolder(child.id, null)
-                store.move(child.id, position.first, position.second)
-                refresh()
-            }
-            .setNegativeButton(android.R.string.cancel, null)
-            .show()
+        dialogHost.showDesktopMaterialDialog(
+            DesktopMaterialDialogSpec(
+                title = context.getString(R.string.desktop_item_move_to_desktop),
+                items = children.map { child ->
+                    DesktopMaterialDialogItem(child.title, onClick = { _ ->
+                        val position = nextRootPosition()
+                        store.moveToFolder(child.id, null)
+                        store.move(child.id, position.first, position.second)
+                        refresh()
+                    })
+                },
+                negativeAction = DesktopMaterialDialogAction("cancel", context.getString(android.R.string.cancel)),
+                preferredHeightDp = 400,
+            )
+        )
     }
 
     private fun renameItem(record: DesktopItemRecord) {
-        val input = EditText(context).apply {
-            setSingleLine(true)
-            setText(record.title)
-            selectAll()
-        }
-        MaterialAlertDialogBuilder(context)
-            .setTitle(R.string.desktop_item_rename)
-            .setView(input)
-            .setNegativeButton(android.R.string.cancel, null)
-            .setPositiveButton(android.R.string.ok) { _, _ ->
-                store.rename(record.id, input.text?.toString().orEmpty())
-                refresh()
-            }
-            .show()
+        val field = createDesktopMaterialTextField(context, context.getString(R.string.desktop_item_rename), record.title)
+        dialogHost.showDesktopMaterialDialog(
+            DesktopMaterialDialogSpec(
+                title = context.getString(R.string.desktop_item_rename),
+                content = field.layout,
+                negativeAction = DesktopMaterialDialogAction("cancel", context.getString(android.R.string.cancel)),
+                positiveAction = DesktopMaterialDialogAction("save", context.getString(android.R.string.ok), dismissAfterClick = false) { handle ->
+                    val title = field.input.text?.toString().orEmpty().trim()
+                    if (title.isBlank()) {
+                        field.layout.error = context.getString(R.string.desktop_folder_name_hint)
+                        return@DesktopMaterialDialogAction
+                    }
+                    field.layout.error = null
+                    store.rename(record.id, title)
+                    refresh()
+                    handle.dismiss()
+                },
+                preferredHeightDp = 270,
+            )
+        )
     }
 
     private fun confirmDeleteFolder(folder: DesktopItemRecord) {
-        MaterialAlertDialogBuilder(context)
-            .setTitle(R.string.desktop_item_delete_folder)
-            .setMessage(R.string.desktop_folder_delete_confirm)
-            .setNegativeButton(android.R.string.cancel, null)
-            .setPositiveButton(R.string.desktop_item_delete_folder) { _, _ ->
-                store.deleteFolder(folder.id)
-                arrange()
-            }
-            .show()
+        dialogHost.showDesktopMaterialDialog(
+            DesktopMaterialDialogSpec(
+                title = context.getString(R.string.desktop_item_delete_folder),
+                message = context.getString(R.string.desktop_folder_delete_confirm),
+                negativeAction = DesktopMaterialDialogAction("cancel", context.getString(android.R.string.cancel)),
+                positiveAction = DesktopMaterialDialogAction("delete", context.getString(R.string.desktop_item_delete_folder)) {
+                    store.deleteFolder(folder.id)
+                    arrange()
+                },
+                preferredHeightDp = 270,
+            )
+        )
     }
 
     private fun nextRootPosition(): Pair<Int, Int> {

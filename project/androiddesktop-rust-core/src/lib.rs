@@ -1,10 +1,11 @@
 use androiddesktop_pairing_core::{server_finish, server_start, tls_binding};
-use jni::objects::{JClass, JFloatArray, JIntArray, JString};
+use jni::objects::{JClass, JFloatArray, JIntArray, JLongArray, JString};
 use jni::sys::{
     jboolean, jfloat, jfloatArray, jint, jintArray, jlong, jstring, JNI_FALSE, JNI_TRUE,
 };
 
 use jni::JNIEnv;
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WindowRect {
@@ -66,6 +67,1192 @@ pub fn page_range(total: usize, rows: usize, columns: usize, page: usize) -> (us
     (start, end)
 }
 
+pub const DESKTOP_ITEM_ACTION_ADD_FOLDER: i32 = 0;
+pub const DESKTOP_ITEM_ACTION_ADD_APP: i32 = 1;
+pub const DESKTOP_ITEM_ACTION_RENAME: i32 = 2;
+pub const DESKTOP_ITEM_ACTION_MOVE: i32 = 3;
+pub const DESKTOP_ITEM_ACTION_MOVE_TO_FOLDER: i32 = 4;
+pub const DESKTOP_ITEM_ACTION_REMOVE_APP: i32 = 5;
+pub const DESKTOP_ITEM_ACTION_DELETE_FOLDER: i32 = 6;
+pub const DESKTOP_ITEM_ACTION_ARRANGE_ROOT: i32 = 7;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+enum DesktopItemKindCore {
+    App,
+    Folder,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct DesktopItemCore {
+    id: String,
+    kind: DesktopItemKindCore,
+    title: String,
+    #[serde(rename = "package", default)]
+    package_name: String,
+    #[serde(rename = "parent", default)]
+    parent_folder_id: Option<String>,
+    #[serde(default)]
+    x: i32,
+    #[serde(default)]
+    y: i32,
+}
+
+fn desktop_items_decode(state_json: &str) -> Result<Vec<DesktopItemCore>, String> {
+    serde_json::from_str(state_json).map_err(|error| format!("desktop items JSON invalid: {error}"))
+}
+
+fn desktop_items_encode(items: &[DesktopItemCore]) -> Result<String, String> {
+    serde_json::to_string(items)
+        .map_err(|error| format!("desktop items JSON encode failed: {error}"))
+}
+
+pub fn desktop_items_transition(
+    state_json: &str,
+    action: i32,
+    id: &str,
+    title: &str,
+    package_name: &str,
+    parent_folder_id: &str,
+    value0: i32,
+    value1: i32,
+    value2: i32,
+    value3: i32,
+) -> Result<String, String> {
+    let mut items = desktop_items_decode(state_json)?;
+    let parent = if parent_folder_id.is_empty() {
+        None
+    } else {
+        Some(parent_folder_id.to_string())
+    };
+    match action {
+        DESKTOP_ITEM_ACTION_ADD_FOLDER => {
+            let normalized = title.trim();
+            if normalized.is_empty() {
+                return Err("Folder title cannot be blank".to_string());
+            }
+            items.push(DesktopItemCore {
+                id: id.to_string(),
+                kind: DesktopItemKindCore::Folder,
+                title: normalized.to_string(),
+                package_name: String::new(),
+                parent_folder_id: None,
+                x: value0,
+                y: value1,
+            });
+        }
+        DESKTOP_ITEM_ACTION_ADD_APP => {
+            if package_name.trim().is_empty() {
+                return Err("Desktop app requires a package id".to_string());
+            }
+            if items.iter().any(|item| {
+                item.kind == DesktopItemKindCore::App
+                    && item.package_name == package_name
+                    && item.parent_folder_id == parent
+            }) {
+                return Err("App already exists in this desktop location".to_string());
+            }
+            if let Some(folder_id) = parent.as_deref() {
+                if !items
+                    .iter()
+                    .any(|item| item.id == folder_id && item.kind == DesktopItemKindCore::Folder)
+                {
+                    return Err("Folder does not exist".to_string());
+                }
+            }
+            items.push(DesktopItemCore {
+                id: id.to_string(),
+                kind: DesktopItemKindCore::App,
+                title: title.to_string(),
+                package_name: package_name.to_string(),
+                parent_folder_id: parent,
+                x: value0,
+                y: value1,
+            });
+        }
+        DESKTOP_ITEM_ACTION_RENAME => {
+            let normalized = title.trim();
+            if normalized.is_empty() {
+                return Err("Desktop item title cannot be blank".to_string());
+            }
+            for item in items.iter_mut().filter(|item| item.id == id) {
+                item.title = normalized.to_string();
+            }
+        }
+        DESKTOP_ITEM_ACTION_MOVE => {
+            for item in items.iter_mut().filter(|item| item.id == id) {
+                item.x = value0.max(0);
+                item.y = value1.max(0);
+            }
+        }
+        DESKTOP_ITEM_ACTION_MOVE_TO_FOLDER => {
+            let target_index = items
+                .iter()
+                .position(|item| item.id == id)
+                .ok_or_else(|| "Desktop item does not exist".to_string())?;
+            if items[target_index].kind != DesktopItemKindCore::App {
+                return Err("Only apps can be moved into folders".to_string());
+            }
+            if let Some(folder_id) = parent.as_deref() {
+                if !items
+                    .iter()
+                    .any(|item| item.id == folder_id && item.kind == DesktopItemKindCore::Folder)
+                {
+                    return Err("Folder does not exist".to_string());
+                }
+                let package = items[target_index].package_name.clone();
+                if items.iter().enumerate().any(|(index, item)| {
+                    index != target_index
+                        && item.kind == DesktopItemKindCore::App
+                        && item.package_name == package
+                        && item.parent_folder_id.as_deref() == Some(folder_id)
+                }) {
+                    return Err("App already exists in destination folder".to_string());
+                }
+            }
+            items[target_index].parent_folder_id = parent;
+        }
+        DESKTOP_ITEM_ACTION_REMOVE_APP => {
+            let target = items
+                .iter()
+                .find(|item| item.id == id)
+                .ok_or_else(|| "Desktop item does not exist".to_string())?;
+            if target.kind != DesktopItemKindCore::App {
+                return Err("Only app items can be removed directly".to_string());
+            }
+            items.retain(|item| item.id != id);
+        }
+        DESKTOP_ITEM_ACTION_DELETE_FOLDER => {
+            if !items
+                .iter()
+                .any(|item| item.id == id && item.kind == DesktopItemKindCore::Folder)
+            {
+                return Err("Folder does not exist".to_string());
+            }
+            items.retain(|item| item.id != id);
+            for item in items
+                .iter_mut()
+                .filter(|item| item.parent_folder_id.as_deref() == Some(id))
+            {
+                item.parent_folder_id = None;
+            }
+        }
+        DESKTOP_ITEM_ACTION_ARRANGE_ROOT => {
+            let columns = value0;
+            if columns <= 0 {
+                return Err("Desktop columns must be positive".to_string());
+            }
+            let mut root_index = 0i32;
+            for item in &mut items {
+                if item.parent_folder_id.is_some() {
+                    continue;
+                }
+                let index = root_index;
+                root_index += 1;
+                item.x = value3 + (index % columns) * value1;
+                item.y = value3 + (index / columns) * value2;
+            }
+        }
+        _ => return Err(format!("unknown desktop item action: {action}")),
+    }
+    desktop_items_encode(&items)
+}
+
+pub const CUSTOMIZATION_WALLPAPER_REFRESH_MINUTES: i32 = 0;
+
+pub const CUSTOMIZATION_WALLPAPER_CROSSFADE_MS: i32 = 1;
+pub const CUSTOMIZATION_LAUNCHER_COLUMNS: i32 = 2;
+pub const CUSTOMIZATION_LAUNCHER_ROWS: i32 = 3;
+pub const CUSTOMIZATION_LAUNCHER_BLUR_RADIUS_DP: i32 = 4;
+pub const CUSTOMIZATION_DOCK_SIZE_PERCENT: i32 = 5;
+pub const CUSTOMIZATION_DOCK_OPACITY_PERCENT: i32 = 6;
+pub const CUSTOMIZATION_DOCK_OFFSET_DP: i32 = 7;
+pub const CUSTOMIZATION_FINDER_HEIGHT_DP: i32 = 8;
+pub const CUSTOMIZATION_FINDER_OPACITY_PERCENT: i32 = 9;
+pub const CUSTOMIZATION_BOTTOM_BAR_SIZE_PERCENT: i32 = 10;
+pub const CUSTOMIZATION_BOTTOM_BAR_OPACITY_PERCENT: i32 = 11;
+pub const CUSTOMIZATION_DOCK_BLUR_RADIUS_DP: i32 = 12;
+pub const CUSTOMIZATION_FINDER_BLUR_RADIUS_DP: i32 = 13;
+
+pub const WINDOW_ROUTE_POLICY_SYSTEM_WINDOW: i32 = 1;
+pub const WINDOW_ROUTE_POLICY_REQUIRES_CORE: i32 = 1 << 1;
+pub const WINDOW_ROUTE_POLICY_TRY_SHIZUKU: i32 = 1 << 2;
+pub const WINDOW_ROUTE_POLICY_ALLOW_ADB: i32 = 1 << 3;
+
+pub fn window_route_policy(route: i32) -> Result<i32, String> {
+    match route {
+        // Auto: system freeform, Shizuku first with ADB fallback.
+        0 => Ok(WINDOW_ROUTE_POLICY_SYSTEM_WINDOW
+            | WINDOW_ROUTE_POLICY_TRY_SHIZUKU
+            | WINDOW_ROUTE_POLICY_ALLOW_ADB),
+        // android-tiling-wm: direct ADB shell freeform/task resize.
+        1 => Ok(WINDOW_ROUTE_POLICY_SYSTEM_WINDOW | WINDOW_ROUTE_POLICY_ALLOW_ADB),
+        // DroidOS: Shizuku/Sui system-task control only.
+        2 => Ok(WINDOW_ROUTE_POLICY_SYSTEM_WINDOW | WINDOW_ROUTE_POLICY_TRY_SHIZUKU),
+        // FreeformShell: Shizuku/Binder first, ADB shell fallback.
+        3 => Ok(WINDOW_ROUTE_POLICY_SYSTEM_WINDOW
+            | WINDOW_ROUTE_POLICY_TRY_SHIZUKU
+            | WINDOW_ROUTE_POLICY_ALLOW_ADB),
+        // Dextop: privileged-core VirtualDisplay, Shizuku first with ADB fallback.
+        4 => Ok(WINDOW_ROUTE_POLICY_REQUIRES_CORE
+            | WINDOW_ROUTE_POLICY_TRY_SHIZUKU
+            | WINDOW_ROUTE_POLICY_ALLOW_ADB),
+        // Public API compatibility fallback; not counted as a privileged multi-window chain.
+        5 => Ok(WINDOW_ROUTE_POLICY_SYSTEM_WINDOW),
+        _ => Err(format!("unknown window route id: {route}")),
+    }
+}
+
+pub const WINDOW_BACKEND_ADB: i32 = 0;
+pub const WINDOW_BACKEND_SHIZUKU: i32 = 1;
+pub const WINDOW_BACKEND_ACTIVITY_OPTIONS: i32 = 2;
+pub const WINDOW_BACKEND_EMBEDDED: i32 = 3;
+
+pub fn window_route_launch_plan(route: i32) -> Result<Vec<i32>, String> {
+    match route {
+        0 => Ok(vec![
+            WINDOW_BACKEND_ADB,
+            WINDOW_BACKEND_SHIZUKU,
+            WINDOW_BACKEND_ACTIVITY_OPTIONS,
+        ]),
+        1 => Ok(vec![WINDOW_BACKEND_ADB]),
+        2 => Ok(vec![WINDOW_BACKEND_SHIZUKU]),
+        3 => Ok(vec![WINDOW_BACKEND_SHIZUKU, WINDOW_BACKEND_ADB]),
+        4 => Ok(vec![WINDOW_BACKEND_EMBEDDED]),
+        5 => Ok(vec![WINDOW_BACKEND_ACTIVITY_OPTIONS]),
+        _ => Err(format!("unknown window route id: {route}")),
+    }
+}
+
+pub fn window_route_label(route: i32) -> Result<&'static str, String> {
+    match route {
+        0 => Ok("自动（推荐）"),
+        1 => Ok("Android 平铺 WM（ADB）"),
+        2 => Ok("DroidOS（Shizuku）"),
+        3 => Ok("自由窗 Shell 混合"),
+        4 => Ok("Dextop 虚拟显示"),
+        5 => Ok("ActivityOptions 兼容"),
+        _ => Err(format!("unknown window route id: {route}")),
+    }
+}
+
+pub fn window_route_summary(route: i32) -> Result<&'static str, String> {
+    match route {
+        0 => Ok("依次尝试 Wireless ADB 原生系统窗、Shizuku/Sui 系统窗，最后使用 ActivityOptions 兼容路线。"),
+        1 => Ok("仅通过 Wireless ADB shell 使用 Android 原生 windowingMode/task resize 驱动系统窗口。"),
+        2 => Ok("仅通过 Shizuku/Sui UserService shell 驱动原生自由窗与 task resize，不执行 ADB fallback。"),
+        3 => Ok("优先 Shizuku/Sui shell，失败后切换 Wireless ADB shell；两者都使用原生自由窗与 task resize。"),
+        4 => Ok("使用 App 内可信 VirtualDisplay；由 EmbeddedAppSurfaceView 执行，优先 Shizuku/Sui CORE 并允许 Wireless ADB CORE。"),
+        5 => Ok("仅使用公开 ActivityOptions.launchBounds + MULTIPLE_TASK；ROM 可忽略边界，且没有特权 task resize。"),
+        _ => Err(format!("unknown window route id: {route}")),
+    }
+}
+
+pub fn normalize_customization_int(setting: i32, value: i32) -> Result<i32, String> {
+    let range = match setting {
+        CUSTOMIZATION_WALLPAPER_REFRESH_MINUTES => 1..=1440,
+        CUSTOMIZATION_WALLPAPER_CROSSFADE_MS => 120..=1500,
+        CUSTOMIZATION_LAUNCHER_COLUMNS => 3..=12,
+        CUSTOMIZATION_LAUNCHER_ROWS => 2..=8,
+        CUSTOMIZATION_LAUNCHER_BLUR_RADIUS_DP => 8..=40,
+        CUSTOMIZATION_DOCK_SIZE_PERCENT => 70..=150,
+        CUSTOMIZATION_DOCK_OPACITY_PERCENT => 12..=100,
+        CUSTOMIZATION_DOCK_OFFSET_DP => 0..=48,
+        CUSTOMIZATION_FINDER_HEIGHT_DP => 22..=52,
+        CUSTOMIZATION_FINDER_OPACITY_PERCENT => 20..=100,
+        CUSTOMIZATION_BOTTOM_BAR_SIZE_PERCENT => 75..=140,
+        CUSTOMIZATION_BOTTOM_BAR_OPACITY_PERCENT => 20..=100,
+        CUSTOMIZATION_DOCK_BLUR_RADIUS_DP | CUSTOMIZATION_FINDER_BLUR_RADIUS_DP => 4..=40,
+        _ => return Err(format!("unknown customization setting id: {setting}")),
+    };
+    Ok(value.clamp(*range.start(), *range.end()))
+}
+
+const NIRI_STATE_HEADER_WIDTH: usize = 2;
+const NIRI_WINDOW_RECORD_WIDTH: usize = 6;
+pub const NIRI_ACTION_ADD: i32 = 0;
+pub const NIRI_ACTION_REMOVE: i32 = 1;
+pub const NIRI_ACTION_UPDATE_BOUNDS: i32 = 2;
+pub const NIRI_ACTION_FOCUS_NEXT: i32 = 3;
+pub const NIRI_ACTION_FOCUS_PREVIOUS: i32 = 4;
+pub const NIRI_ACTION_FOCUS_WINDOW: i32 = 5;
+pub const NIRI_ACTION_MOVE_FOCUSED: i32 = 6;
+pub const NIRI_ACTION_TOGGLE_FLOATING: i32 = 7;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct NiriWindowCore {
+    id: i32,
+    bounds: WindowRect,
+    floating: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct NiriStateCore {
+    windows: Vec<NiriWindowCore>,
+    focused_index: i32,
+}
+
+impl NiriStateCore {
+    fn decode(packed: &[i32]) -> Result<Self, String> {
+        if packed.len() < NIRI_STATE_HEADER_WIDTH {
+            return Err("niri state header is missing".into());
+        }
+        let records = &packed[NIRI_STATE_HEADER_WIDTH..];
+        if !records.len().is_multiple_of(NIRI_WINDOW_RECORD_WIDTH) {
+            return Err("niri state window payload is malformed".into());
+        }
+        let mut windows = Vec::with_capacity(records.len() / NIRI_WINDOW_RECORD_WIDTH);
+        for record in records.chunks_exact(NIRI_WINDOW_RECORD_WIDTH) {
+            let window = NiriWindowCore {
+                id: record[0],
+                bounds: WindowRect {
+                    left: record[1],
+                    top: record[2],
+                    right: record[3],
+                    bottom: record[4],
+                },
+                floating: record[5] != 0,
+            };
+            if windows
+                .iter()
+                .any(|existing: &NiriWindowCore| existing.id == window.id)
+            {
+                return Err(format!("duplicate niri window id: {}", window.id));
+            }
+            windows.push(window);
+        }
+        let focused_index = packed[0];
+        if windows.is_empty() {
+            if focused_index != -1 {
+                return Err("empty niri state must use focused index -1".into());
+            }
+        } else if focused_index < 0 || focused_index as usize >= windows.len() {
+            return Err(format!("niri focused index out of range: {focused_index}"));
+        }
+        Ok(Self {
+            windows,
+            focused_index,
+        })
+    }
+
+    fn encode(&self) -> Vec<i32> {
+        let mut packed = Vec::with_capacity(
+            NIRI_STATE_HEADER_WIDTH + self.windows.len() * NIRI_WINDOW_RECORD_WIDTH,
+        );
+        packed.push(self.focused_index);
+        packed.push(0);
+        for window in &self.windows {
+            packed.extend_from_slice(&[
+                window.id,
+                window.bounds.left,
+                window.bounds.top,
+                window.bounds.right,
+                window.bounds.bottom,
+                i32::from(window.floating),
+            ]);
+        }
+        packed
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn niri_transition(
+    packed: &[i32],
+    action: i32,
+    target_id: i32,
+    arg0: i32,
+    arg1: i32,
+    arg2: i32,
+    arg3: i32,
+    gap_px: i32,
+    column_width_px: i32,
+    column_height_px: i32,
+) -> Result<Vec<i32>, String> {
+    let mut state = NiriStateCore::decode(packed)?;
+    match action {
+        NIRI_ACTION_ADD => {
+            if state.windows.iter().any(|window| window.id == target_id) {
+                return Err(format!("niri window id already exists: {target_id}"));
+            }
+            let width = arg0.max(column_width_px);
+            let left = state
+                .windows
+                .last()
+                .map(|window| window.bounds.right.saturating_add(gap_px))
+                .unwrap_or(gap_px);
+            state.windows.push(NiriWindowCore {
+                id: target_id,
+                bounds: WindowRect {
+                    left,
+                    top: gap_px,
+                    right: left.saturating_add(width),
+                    bottom: gap_px.saturating_add(column_height_px),
+                },
+                floating: false,
+            });
+            state.focused_index = state.windows.len() as i32 - 1;
+        }
+        NIRI_ACTION_REMOVE => {
+            if let Some(index) = state
+                .windows
+                .iter()
+                .position(|window| window.id == target_id)
+            {
+                state.windows.remove(index);
+                state.focused_index = if state.windows.is_empty() {
+                    -1
+                } else if state.focused_index as usize >= state.windows.len() {
+                    state.windows.len() as i32 - 1
+                } else if state.focused_index > index as i32 {
+                    (state.focused_index - 1).max(0)
+                } else {
+                    state.focused_index.max(0)
+                };
+            }
+        }
+        NIRI_ACTION_UPDATE_BOUNDS => {
+            if let Some(window) = state
+                .windows
+                .iter_mut()
+                .find(|window| window.id == target_id)
+            {
+                window.bounds = WindowRect {
+                    left: arg0,
+                    top: arg1,
+                    right: arg2,
+                    bottom: arg3,
+                };
+            }
+        }
+        NIRI_ACTION_FOCUS_NEXT => {
+            if !state.windows.is_empty() {
+                state.focused_index = (state.focused_index + 1).min(state.windows.len() as i32 - 1);
+            }
+        }
+        NIRI_ACTION_FOCUS_PREVIOUS => {
+            if !state.windows.is_empty() {
+                state.focused_index = (state.focused_index - 1).max(0);
+            }
+        }
+        NIRI_ACTION_FOCUS_WINDOW => {
+            if let Some(index) = state
+                .windows
+                .iter()
+                .position(|window| window.id == target_id)
+            {
+                state.focused_index = index as i32;
+            }
+        }
+        NIRI_ACTION_MOVE_FOCUSED => {
+            if state.focused_index >= 0 {
+                let current = state.focused_index as usize;
+                let target = if arg0 != 0 {
+                    current.checked_add(1)
+                } else {
+                    current.checked_sub(1)
+                };
+                if let Some(target) = target.filter(|target| *target < state.windows.len()) {
+                    state.windows.swap(current, target);
+                    state.focused_index = target as i32;
+                }
+            }
+        }
+        NIRI_ACTION_TOGGLE_FLOATING => {
+            if let Some(index) = state
+                .windows
+                .iter()
+                .position(|window| window.id == target_id)
+            {
+                state.windows[index].floating = !state.windows[index].floating;
+                state.focused_index = index as i32;
+            } else {
+                state.focused_index = -1;
+            }
+        }
+        _ => return Err(format!("unknown niri action id: {action}")),
+    }
+    Ok(state.encode())
+}
+
+const SHORTCUT_FLAG_CTRL: i64 = 1 << 32;
+const SHORTCUT_FLAG_ALT: i64 = 1 << 33;
+const SHORTCUT_FLAG_SHIFT: i64 = 1 << 34;
+const SHORTCUT_FLAG_META: i64 = 1 << 35;
+
+pub fn shortcut_pack(key_code: i32, ctrl: bool, alt: bool, shift: bool, meta: bool) -> i64 {
+    i64::from(key_code)
+        | if ctrl { SHORTCUT_FLAG_CTRL } else { 0 }
+        | if alt { SHORTCUT_FLAG_ALT } else { 0 }
+        | if shift { SHORTCUT_FLAG_SHIFT } else { 0 }
+        | if meta { SHORTCUT_FLAG_META } else { 0 }
+}
+
+pub fn shortcut_default(action: i32) -> Result<i64, String> {
+    let packed = match action {
+        0 => shortcut_pack(34, true, false, false, false),
+        1 => shortcut_pack(68, true, false, false, false),
+        2 => shortcut_pack(21, false, true, false, false),
+        3 => shortcut_pack(22, false, true, false, false),
+        4 => shortcut_pack(21, false, true, true, false),
+        5 => shortcut_pack(22, false, true, true, false),
+        6 => shortcut_pack(66, false, true, false, false),
+        7 => shortcut_pack(41, false, true, false, false),
+        8 => shortcut_pack(51, false, true, false, false),
+        _ => return Err(format!("unknown shortcut action id: {action}")),
+    };
+    Ok(packed)
+}
+
+pub fn shortcut_is_modifier_only(key_code: i32) -> bool {
+    matches!(key_code, 57 | 58 | 59 | 60 | 113 | 114 | 117 | 118)
+}
+
+pub fn shortcut_conflict_index(current: &[i64], candidate: i64, except_index: i32) -> i32 {
+    current
+        .iter()
+        .enumerate()
+        .find(|(index, value)| *index as i32 != except_index && **value == candidate)
+        .map(|(index, _)| index as i32)
+        .unwrap_or(-1)
+}
+
+pub fn default_landscape_window_bounds(
+    parent_width: i32,
+    parent_height: i32,
+    inset: i32,
+    preferred_height: i32,
+    cascade_index: i32,
+    cascade_step: i32,
+) -> WindowRect {
+    let width_limit = (parent_width - inset * 2).max(1);
+    let height_limit = (parent_height - inset * 2).max(1);
+    let mut height = preferred_height.min(height_limit);
+    let mut width = height * 16 / 10;
+    if width > width_limit {
+        width = width_limit;
+        height = (width * 10 / 16).min(height_limit);
+    }
+    let cascade = cascade_step * cascade_index.rem_euclid(4);
+    let max_left = (parent_width - width).max(0);
+    let max_top = (parent_height - height).max(0);
+    let left = ((parent_width - width) / 2 + cascade).clamp(0, max_left);
+    let top = ((parent_height - height) / 2 + cascade / 2).clamp(0, max_top);
+    WindowRect {
+        left,
+        top,
+        right: left + width,
+        bottom: top + height,
+    }
+}
+
+pub fn default_centered_window_bounds(
+    parent_width: i32,
+    parent_height: i32,
+    inset: i32,
+    preferred_width: i32,
+    preferred_height: i32,
+    cascade_index: i32,
+    cascade_step: i32,
+) -> WindowRect {
+    let width = preferred_width.min((parent_width - inset * 2).max(1));
+    let height = preferred_height.min((parent_height - inset * 2).max(1));
+    let cascade = cascade_step * cascade_index.rem_euclid(4);
+    let max_left = (parent_width - width).max(0);
+    let max_top = (parent_height - height).max(0);
+    let left = ((parent_width - width) / 2 + cascade).clamp(0, max_left);
+    let top = ((parent_height - height) / 2 + cascade / 2).clamp(0, max_top);
+    WindowRect {
+        left,
+        top,
+        right: left + width,
+        bottom: top + height,
+    }
+}
+
+pub const SNAP_NONE: i32 = 0;
+pub const SNAP_FULLSCREEN: i32 = 1;
+pub const SNAP_LEFT: i32 = 2;
+pub const SNAP_RIGHT: i32 = 3;
+
+pub fn core_readiness_ready(
+    wireless_debug_connected: bool,
+    privileged_transport_ready: bool,
+    display_session_ready: bool,
+    input_bridge_ready: bool,
+    target_task_attached: bool,
+) -> bool {
+    wireless_debug_connected
+        && privileged_transport_ready
+        && display_session_ready
+        && input_bridge_ready
+        && target_task_attached
+}
+
+pub fn core_readiness_report(
+    wireless_debug_connected: bool,
+    privileged_transport_ready: bool,
+    display_session_ready: bool,
+    input_bridge_ready: bool,
+    target_task_attached: bool,
+) -> String {
+    let ready = core_readiness_ready(
+        wireless_debug_connected,
+        privileged_transport_ready,
+        display_session_ready,
+        input_bridge_ready,
+        target_task_attached,
+    );
+    let mut report = format!(
+        "== Core readiness ==\nwirelessDebugConnected={wireless_debug_connected}\nprivilegedTransportReady={privileged_transport_ready}\ndisplaySessionReady={display_session_ready}\ninputBridgeReady={input_bridge_ready}\ntargetTaskAttached={target_task_attached}\nreadyForRealEmbedding={ready}\n"
+    );
+    if !ready {
+        report.push_str(
+            "当前仍只能显示容器占位 Surface；必须完成全部 true 才能标记为真实 App 画面嵌入。\n",
+        );
+    }
+    report
+}
+
+pub fn container_principle() -> &'static str {
+    "== 正确软件模型 ==\n目标不是把系统 App 拉到 Android 系统自由窗，而是在 Androiddesktop 内部构建一个类 Windows 桌面容器。\n每个窗口应对应一个被托管 App 的显示会话: Surface/VirtualDisplay + ActivityTask + 输入转发。\n\n== 推测的特权核心链路 ==\n1. 手机开启无线调试，用户完成 adb pair/connect。\n2. App 通过 Shizuku、自建 adb shell core、root 或系统签名服务获得 Binder 调用能力。\n3. 特权核心创建 display/session，启动目标 App 到该 display/task。\n4. Androiddesktop 窗口分配 SurfaceView/TextureView 插槽并绑定 session descriptor。\n5. 窗口移动/缩放映射为目标 display 的裁剪、缩放和输入坐标转换。\n6. 输入事件通过 shell input 或 Binder 注入回目标显示。\n\n== 当前开源版状态 ==\n已实现 Material 3 桌面壳、Dock、启动台、可拖动窗口、核心 contract、命令规划。\n真实第三方 App 画面嵌入仍需完成 core 进程，不伪装已完成。\n"
+}
+
+fn normalized_target_package(target_package: &str) -> &str {
+    let trimmed = target_package.trim();
+    if trimmed.is_empty() {
+        "com.android.settings"
+    } else {
+        trimmed
+    }
+}
+
+pub fn container_session_blueprint(
+    target_package: &str,
+    bounds: WindowRect,
+    requested_density_dpi: i32,
+) -> String {
+    let pkg = normalized_target_package(target_package);
+    let width = (bounds.right - bounds.left).max(1);
+    let height = (bounds.bottom - bounds.top).max(1);
+    let session_id = format!("pending-{}", pkg.replace('.', "-"));
+    format!(
+        "== Session contract ==\nrequest.targetPackage={pkg}\nrequest.bounds={},{},{},{}\nrequest.size={}x{}\nrequest.densityDpi={requested_density_dpi}\nrequest.transport=WirelessAdbShell\n\ndescriptor.sessionId={session_id}\ndescriptor.displayId=<not-bound>\ndescriptor.surfaceState=Missing\ndescriptor.inputState=Missing\ndescriptor.lifecycleState=Created\ndescriptor.message=Host window created; privileged display session is not attached yet.\n\n{}",
+        bounds.left,
+        bounds.top,
+        bounds.right,
+        bounds.bottom,
+        width,
+        height,
+        core_readiness_report(false, false, false, false, false),
+    )
+}
+
+pub fn container_core_launch_script(
+    host_package_name: &str,
+    target_package: &str,
+    bounds: WindowRect,
+) -> String {
+    let pkg = normalized_target_package(target_package);
+    let bounds_arg = format!(
+        "{},{},{},{}",
+        bounds.left, bounds.top, bounds.right, bounds.bottom
+    );
+    format!(
+        "# Androiddesktop privileged core bootstrap draft\n# This script does not contain secrets. Fill in phone IP/ports from Wireless debugging UI.\nadb pair <phone-ip>:<pair-port> <pair-code>\nadb connect <phone-ip>:<adb-port>\nadb devices\n\n# Host grants; may fail on ROMs that block shell grants.\nadb shell appops set {host_package_name} SYSTEM_ALERT_WINDOW allow\nadb shell appops set {host_package_name} GET_USAGE_STATS allow\nadb shell pm grant {host_package_name} android.permission.WRITE_SECURE_SETTINGS\n\n# Feature gates for window/display experiments.\nadb shell settings put global force_resizable_activities 1\nadb shell settings put global enable_freeform_support 1\nadb shell settings put global freeform_window_management 1\n\n# Minimal external validation before a real core exists.\nadb shell cmd package resolve-activity --brief {pkg}\nadb shell am start --windowingMode 5 --activity-brought-to-front --bounds {bounds_arg} \\$(adb shell cmd package resolve-activity --brief {pkg} | tail -n 1)\n\n# Real next implementation target:\n# adb shell app_process /system/bin io.github.androiddesktop.core.PrivilegedCore --host {host_package_name} --target {pkg} --bounds {bounds_arg}\n# The app_process core must return a CoreSessionDescriptor: sessionId, displayId, surfaceState, inputState.\n"
+    )
+}
+
+pub fn container_wireless_debug_commands(
+    host_package_name: &str,
+    target_package: &str,
+    bounds: WindowRect,
+    display_id: i32,
+) -> String {
+    let pkg = normalized_target_package(target_package);
+    let display = if display_id >= 0 {
+        format!(" --display {display_id}")
+    } else {
+        String::new()
+    };
+    let bounds_arg = format!(
+        "{},{},{},{}",
+        bounds.left, bounds.top, bounds.right, bounds.bottom
+    );
+    [
+        "# 1) 手机设置 > 开发者选项 > 无线调试，先读取配对地址、连接地址和配对码".to_string(),
+        "adb pair <phone-ip>:<pair-port> <pair-code>".to_string(),
+        "adb connect <phone-ip>:<adb-port>".to_string(),
+        "adb devices".to_string(),
+        "# 2) 给宿主 App shell 级调试权限。普通安装不会自动获得这些权限。".to_string(),
+        format!("adb shell appops set {host_package_name} SYSTEM_ALERT_WINDOW allow"),
+        format!("adb shell appops set {host_package_name} GET_USAGE_STATS allow"),
+        format!("adb shell pm grant {host_package_name} android.permission.WRITE_SECURE_SETTINGS"),
+        "# 3) 打开多显示/自由窗相关全局开关，具体 ROM 可能忽略。".to_string(),
+        "adb shell settings put global force_resizable_activities 1".to_string(),
+        "adb shell settings put global enable_freeform_support 1".to_string(),
+        "adb shell settings put global freeform_window_management 1".to_string(),
+        "# 4) 原理验证: 把目标 App 启动到指定 display/windowing/bounds。完整容器需要 core 捕获/承载该 display 的 Surface。".to_string(),
+        format!("adb shell am start{display} --windowingMode 5 --activity-brought-to-front --bounds {bounds_arg} \\$(adb shell cmd package resolve-activity --brief {pkg} | tail -n 1)"),
+        "# 5) 证据采集".to_string(),
+        "adb shell dumpsys display".to_string(),
+        format!("adb shell dumpsys activity activities | grep -iE \\\"displayId|windowingMode|bounds|{pkg}\\\""),
+        "adb shell dumpsys input".to_string(),
+    ]
+    .join("\n")
+}
+
+pub fn privileged_command_explain() -> &'static str {
+    "同类型应用原理规划:\n1. 普通通道: 用公开 ActivityOptions.launchBounds/launchDisplayId 请求窗口边界与显示器。\n2. ADB 通道: 用 pm/appops/settings 打开 freeform 与必要权限，再用 am start --windowingMode/--bounds 验证窗口化。\n3. Shizuku/特权服务通道: 原 APK 声明了 Shizuku API 和 priv/display 服务痕迹；开源版保留命令规划和接口边界，不内置私有协议。\n4. 显示通道: 通过 DisplayManager 枚举外接/虚拟显示，结合 launchDisplayId 或 ADB --display 做画面测试。\n"
+}
+
+pub fn privileged_command_plan(
+    host_package_name: &str,
+    target_package: &str,
+    bounds: WindowRect,
+    display_id: i32,
+) -> String {
+    let target = normalized_target_package(target_package);
+    let display = if display_id >= 0 {
+        format!(" --display {display_id}")
+    } else {
+        String::new()
+    };
+    let bounds_arg = format!(
+        "{},{},{},{}",
+        bounds.left, bounds.top, bounds.right, bounds.bottom
+    );
+    [
+        "adb devices".to_string(),
+        format!("adb shell pm grant {host_package_name} android.permission.WRITE_SECURE_SETTINGS"),
+        format!("adb shell appops set {host_package_name} SYSTEM_ALERT_WINDOW allow"),
+        format!("adb shell appops set {host_package_name} GET_USAGE_STATS allow"),
+        "adb shell settings put global force_resizable_activities 1".to_string(),
+        "adb shell settings put global enable_freeform_support 1".to_string(),
+        "adb shell settings put global freeform_window_management 1".to_string(),
+        format!("adb shell cmd package resolve-activity --brief {target}"),
+        format!("adb shell monkey -p {target} 1"),
+        format!("adb shell am start{display} --windowingMode 5 --activity-brought-to-front --bounds {bounds_arg} \\$(adb shell cmd package resolve-activity --brief {target} | tail -n 1)"),
+        "adb shell dumpsys display".to_string(),
+        format!("adb shell dumpsys activity activities | grep -iE \\\"windowingMode|bounds|displayId|{target}\\\""),
+        "adb shell dumpsys window displays".to_string(),
+    ]
+    .join("\n")
+}
+
+pub fn adb_valid_pairing_code(value: &str) -> bool {
+    value.len() == 6 && value.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+pub fn adb_valid_package(value: &str) -> bool {
+    let value = value.trim();
+    let mut segments = value.split('.');
+    let Some(first) = segments.next() else {
+        return false;
+    };
+    if first.is_empty()
+        || !first
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+    {
+        return false;
+    }
+    let mut count = 1usize;
+    for segment in segments {
+        count += 1;
+        if segment.is_empty()
+            || !segment
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        {
+            return false;
+        }
+    }
+    count >= 2
+}
+
+pub fn adb_valid_token(value: &str) -> bool {
+    (40..=64).contains(&value.len())
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+}
+
+pub fn adb_valid_component(value: &str) -> bool {
+    let value = value.trim();
+    let Some((package, activity)) = value.split_once('/') else {
+        return false;
+    };
+    adb_valid_package(package)
+        && !activity.is_empty()
+        && activity
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'$'))
+}
+
+pub fn adb_shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+pub fn adb_parse_shell_uid(output: &str) -> Option<i32> {
+    ["shellUid=", "unexpected shellUid="]
+        .into_iter()
+        .find_map(|marker| parse_positive_or_zero_after(output, marker))
+}
+
+fn parse_positive_or_zero_after(text: &str, marker: &str) -> Option<i32> {
+    let start = text.find(marker)? + marker.len();
+    let digits: String = text[start..]
+        .chars()
+        .take_while(|character| character.is_ascii_digit())
+        .collect();
+    if digits.is_empty() {
+        None
+    } else {
+        digits.parse().ok()
+    }
+}
+
+fn parse_positive_after(text: &str, marker: &str) -> Option<i32> {
+    parse_positive_or_zero_after(text, marker).filter(|value| *value > 0)
+}
+
+pub fn adb_normalize_freeform_bounds(bounds: WindowRect) -> WindowRect {
+    let left = bounds.left.max(0);
+    let top = bounds.top.max(0);
+    WindowRect {
+        left,
+        top,
+        right: bounds.right.max(left + 160),
+        bottom: bounds.bottom.max(top + 120),
+    }
+}
+
+pub fn adb_parse_task_id(package_name: &str, launch_output: &str, task_dump: &str) -> Option<i32> {
+    let launch_lower = launch_output.to_ascii_lowercase();
+    for marker in ["taskid", "task"] {
+        let mut cursor = 0usize;
+        while let Some(relative) = launch_lower[cursor..].find(marker) {
+            let marker_end = cursor + relative + marker.len();
+            let tail = &launch_output[marker_end..];
+            let bounded: String = tail.chars().take(12).collect();
+            let digits: String = bounded
+                .chars()
+                .skip_while(|character| !character.is_ascii_digit())
+                .take_while(|character| character.is_ascii_digit())
+                .collect();
+            if let Ok(value) = digits.parse::<i32>() {
+                if value > 0 {
+                    return Some(value);
+                }
+            }
+            cursor = marker_end;
+            if cursor >= launch_lower.len() {
+                break;
+            }
+        }
+    }
+
+    for line in task_dump.lines().filter(|line| line.contains(package_name)) {
+        if let Some(value) = parse_positive_after(line, "taskId=") {
+            return Some(value);
+        }
+        if line.contains(&format!("A={package_name}")) {
+            if let Some(hash) = line.find('#') {
+                let digits: String = line[hash + 1..]
+                    .chars()
+                    .take_while(|character| character.is_ascii_digit())
+                    .collect();
+                if let Ok(value) = digits.parse::<i32>() {
+                    if value > 0 {
+                        return Some(value);
+                    }
+                }
+            }
+        }
+        for token in line.split_whitespace() {
+            let trimmed = token.trim_matches(|character: char| !character.is_ascii_alphanumeric());
+            if let Some(digits) = trimmed.strip_prefix('t') {
+                if let Ok(value) = digits.parse::<i32>() {
+                    if value > 0 {
+                        return Some(value);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+pub fn adb_parse_launcher_component(output: &str) -> Option<String> {
+    output
+        .lines()
+        .map(str::trim)
+        .find(|line| adb_valid_component(line))
+        .map(str::to_owned)
+}
+
+pub fn adb_shell_uid_probe_command() -> &'static str {
+    "uid=$(id -u 2>/dev/null); if [ \"$uid\" = \"2000\" ]; then printf 'shellUid=%s' \"$uid\"; else printf 'unexpected shellUid=%s' \"$uid\"; false; fi"
+}
+
+pub fn adb_launch_on_display_command(display_id: i32, component: &str) -> Result<String, String> {
+    if display_id < 0 {
+        return Err("displayId must be non-negative".to_string());
+    }
+    if !adb_valid_component(component) {
+        return Err("invalid launcher component".to_string());
+    }
+    Ok(format!(
+        "am start --user current --display {display_id} -f 0x10000000 --activity-multiple-task -n {}",
+        adb_shell_quote(component)
+    ))
+}
+
+pub fn adb_freeform_preparation_commands() -> &'static str {
+    "settings put global enable_freeform_support 1\nsettings put global force_resizable_activities 1"
+}
+
+pub fn adb_launch_freeform_command(component: &str) -> Result<String, String> {
+    if !adb_valid_component(component) {
+        return Err("invalid launcher component".to_string());
+    }
+    Ok(format!(
+        "am start --user current --display 0 --windowingMode 5 -f 0x10000000 --activity-multiple-task -n {}",
+        adb_shell_quote(component)
+    ))
+}
+
+pub fn adb_resize_task_command(task_id: i32, bounds: WindowRect) -> Result<String, String> {
+    if task_id <= 0 {
+        return Err("taskId must be positive".to_string());
+    }
+    let bounds = adb_normalize_freeform_bounds(bounds);
+    Ok(format!(
+        "am task resize {task_id} {} {} {} {}",
+        bounds.left, bounds.top, bounds.right, bounds.bottom
+    ))
+}
+
+pub fn adb_remove_task_command(task_id: i32) -> Result<String, String> {
+    if task_id <= 0 {
+        return Err("taskId must be positive".to_string());
+    }
+    Ok(format!("am task remove {task_id}"))
+}
+
+pub fn adb_tap_command(display_id: i32, x: i32, y: i32) -> Result<String, String> {
+    if display_id < 0 {
+        return Err("displayId must be non-negative".to_string());
+    }
+    Ok(format!(
+        "input -d {display_id} tap {} {}",
+        x.max(0),
+        y.max(0)
+    ))
+}
+
+pub fn adb_key_command(display_id: i32, key_code: i32) -> Result<String, String> {
+    if display_id < 0 {
+        return Err("displayId must be non-negative".to_string());
+    }
+    Ok(format!(
+        "input -d {display_id} keyevent {}",
+        key_code.max(0)
+    ))
+}
+
+const CORE_PROCESS_NAME: &str = "adesktop_core";
+const CORE_LOG_PATH: &str = "/data/local/tmp/androiddesktop-core.log";
+
+pub fn adb_core_grant_commands(package_name: &str) -> Result<String, String> {
+    if !adb_valid_package(package_name) {
+        return Err("invalid package name".to_string());
+    }
+    Ok([
+        format!("appops set {package_name} SYSTEM_ALERT_WINDOW allow"),
+        format!("appops set {package_name} GET_USAGE_STATS allow"),
+        format!("pm grant {package_name} android.permission.WRITE_SECURE_SETTINGS"),
+        "settings put global enable_freeform_support 1".to_string(),
+        "settings put global force_resizable_activities 1".to_string(),
+    ]
+    .join("\n"))
+}
+
+pub fn adb_core_apk_path_commands(package_name: &str) -> Result<String, String> {
+    if !adb_valid_package(package_name) {
+        return Err("invalid package name".to_string());
+    }
+    Ok(format!(
+        "pm path {package_name}\ncmd package path {package_name}"
+    ))
+}
+
+pub fn adb_core_ordered_runtimes(
+    app_process_paths: &str,
+    dalvik_vm_paths: &str,
+    abi_list: &str,
+    zygote: &str,
+) -> String {
+    let prefer_64 = abi_list
+        .split(',')
+        .next()
+        .unwrap_or_default()
+        .contains("64")
+        || zygote.contains("64");
+    let mut runtimes = Vec::<(&str, String)>::new();
+    for path in app_process_paths
+        .lines()
+        .map(str::trim)
+        .filter(|path| path.starts_with('/'))
+    {
+        if !runtimes.iter().any(|(_, existing)| existing == path) {
+            runtimes.push(("app_process", path.to_string()));
+        }
+    }
+    for path in dalvik_vm_paths
+        .lines()
+        .map(str::trim)
+        .filter(|path| path.starts_with('/'))
+    {
+        if !runtimes.iter().any(|(_, existing)| existing == path) {
+            runtimes.push(("dalvikvm", path.to_string()));
+        }
+    }
+    runtimes.sort_by_key(|(family, path)| {
+        let name = path.rsplit('/').next().unwrap_or(path.as_str());
+        let width_rank = if !name.ends_with("32") && !name.ends_with("64") {
+            0
+        } else if (prefer_64 && name.ends_with("64")) || (!prefer_64 && name.ends_with("32")) {
+            1
+        } else {
+            2
+        };
+        let family_rank = if *family == "app_process" { 0 } else { 1 };
+        (width_rank, family_rank, path.clone())
+    });
+    runtimes
+        .into_iter()
+        .map(|(family, path)| format!("{family}\t{path}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+pub fn adb_core_detach_modes(has_setsid: bool, has_nohup: bool) -> String {
+    let mut modes = Vec::with_capacity(3);
+    if has_setsid {
+        modes.push("setsid");
+    }
+    if has_nohup {
+        modes.push("nohup");
+    }
+    modes.push("trap-hup");
+    modes.join("\n")
+}
+
+pub fn adb_core_stop_command() -> &'static str {
+    "for name in adesktop_core androiddesktop_core androiddesktop_; do for pid in $(pidof $name 2>/dev/null); do kill \"$pid\" 2>/dev/null || true; done; done; for f in /proc/[0-9]*/cmdline; do pid=${f#/proc/}; pid=${pid%/cmdline}; [ \"$pid\" = \"$$\" ] && continue; cmd=$(tr '\\000' ' ' < \"$f\" 2>/dev/null || true); case \"$cmd\" in *adesktop_core*|*androiddesktop_core*|*io.github.androiddesktop.ShellCoreMain*|*io.github.androiddesktop.PrivilegedShellCore*) kill \"$pid\" 2>/dev/null || true ;; esac; done; true"
+}
+
+pub fn adb_core_query_pids_command() -> &'static str {
+    "pids=$(pidof adesktop_core 2>/dev/null); if [ -n \"$pids\" ]; then printf '%s' \"$pids\"; else for f in /proc/[0-9]*/cmdline; do pid=${f#/proc/}; pid=${pid%/cmdline}; [ \"$pid\" = \"$$\" ] && continue; cmd=$(tr '\\000' ' ' < \"$f\" 2>/dev/null || true); case \"$cmd\" in *adesktop_core*|*io.github.androiddesktop.ShellCoreMain*|*io.github.androiddesktop.PrivilegedShellCore*) printf '%s ' \"$pid\" ;; esac; done; fi"
+}
+
+pub fn adb_core_start_command(
+    family: &str,
+    runtime_path: &str,
+    classpath: &str,
+    detach_mode: &str,
+    token: &str,
+) -> Result<String, String> {
+    if !matches!(family, "app_process" | "dalvikvm") {
+        return Err("invalid runtime family".to_string());
+    }
+    if !runtime_path.starts_with('/') || classpath.is_empty() || !classpath.starts_with('/') {
+        return Err("invalid runtime/classpath path".to_string());
+    }
+    if !matches!(detach_mode, "setsid" | "nohup" | "trap-hup") {
+        return Err("invalid detach mode".to_string());
+    }
+    if !adb_valid_token(token) {
+        return Err("invalid core token".to_string());
+    }
+    let runtime = adb_shell_quote(runtime_path);
+    let classpath = adb_shell_quote(classpath);
+    let invocation = if family == "app_process" {
+        format!("{runtime} /system/bin --nice-name={CORE_PROCESS_NAME} io.github.androiddesktop.ShellCoreMain {token}")
+    } else {
+        format!("{runtime} -cp {classpath} io.github.androiddesktop.ShellCoreMain {token}")
+    };
+    let env_prefix = format!("CLASSPATH={classpath} ANDROID_DATA=/data ANDROID_ROOT=/system");
+    Ok(match detach_mode {
+        "setsid" => format!("{env_prefix} setsid {invocation} >{CORE_LOG_PATH} 2>&1 </dev/null & echo $!"),
+        "nohup" => format!("{env_prefix} nohup {invocation} >{CORE_LOG_PATH} 2>&1 </dev/null & echo $!"),
+        _ => format!("(trap '' HUP; export CLASSPATH={classpath} ANDROID_DATA=/data ANDROID_ROOT=/system; {invocation} >{CORE_LOG_PATH} 2>&1 </dev/null) & echo $!"),
+    })
+}
+
+pub fn adb_task_dump_command(package_name: &str) -> Result<String, String> {
+    if !adb_valid_package(package_name) {
+        return Err("invalid package name".to_string());
+    }
+    Ok(format!(
+        "am stack list | grep {} | head -n 24",
+        adb_shell_quote(package_name)
+    ))
+}
+
+pub fn adb_launcher_resolve_commands(package_name: &str) -> Result<String, String> {
+    if !adb_valid_package(package_name) {
+        return Err("invalid package name".to_string());
+    }
+    let package = adb_shell_quote(package_name);
+    Ok(format!(
+        "cmd package resolve-activity --brief --user current -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p {package}\npm resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER {package}"
+    ))
+}
+
+pub fn snap_window_target(
+    bounds: WindowRect,
+    parent_width: i32,
+    parent_height: i32,
+    threshold: i32,
+) -> (i32, Option<WindowRect>) {
+    let center_x = bounds.left + (bounds.right - bounds.left) / 2;
+    if bounds.top <= threshold && center_x >= parent_width / 4 && center_x <= parent_width * 3 / 4 {
+        return (
+            SNAP_FULLSCREEN,
+            Some(WindowRect {
+                left: 0,
+                top: 0,
+                right: parent_width,
+                bottom: parent_height,
+            }),
+        );
+    }
+    if bounds.left <= threshold {
+        return (
+            SNAP_LEFT,
+            Some(WindowRect {
+                left: 0,
+                top: 0,
+                right: parent_width / 2,
+                bottom: parent_height,
+            }),
+        );
+    }
+    if bounds.right >= parent_width - threshold {
+        return (
+            SNAP_RIGHT,
+            Some(WindowRect {
+                left: parent_width / 2,
+                top: 0,
+                right: parent_width,
+                bottom: parent_height,
+            }),
+        );
+    }
+    (SNAP_NONE, None)
+}
+
 const DEFAULT_MONET_SEED: i32 = 0xFF4E6478u32 as i32;
 const MONET_BUCKET_COUNT: usize = 16 * 16 * 16;
 
@@ -109,7 +1296,8 @@ pub fn monet_seed_from_pixels(pixels: &[i32]) -> i32 {
         let min_channel = red.min(green).min(blue);
         let chroma = max_channel - min_channel;
         let luminance = (red * 2126 + green * 7152 + blue * 722) / 10_000;
-        let center_distance = (luminance as i64 - 128).unsigned_abs().min(127) as u64;
+        let center_distance = (luminance as i64 - 128).unsigned_abs().min(127);
+
         let brightness_balance = 255 - center_distance;
         let score = count * (256 + chroma * 3) * brightness_balance;
         if score > best_score {
@@ -127,10 +1315,13 @@ pub fn monet_seed_from_pixels(pixels: &[i32]) -> i32 {
     let blue = (blue_sums[bucket] / count) as u32;
     (0xFF00_0000u32 | (red << 16) | (green << 8) | blue) as i32
 }
-pub const DOCK_FOLD_MESH_COLUMNS: usize = 32;
-pub const DOCK_FOLD_MESH_ROWS: usize = 24;
-const DOCK_FOLD_FRONT_BAND: f32 = 0.18;
-const DOCK_FOLD_CROSS_AXIS_SCALE: f32 = 0.58;
+const DOCK_GENIE_GRID_CROSS: usize = 8;
+const DOCK_GENIE_GRID_MAIN: usize = 20;
+const DOCK_GENIE_WIDTH_END: f32 = 0.40;
+const DOCK_GENIE_SLIDE_START: f32 = 0.15;
+const DOCK_GENIE_STRETCH_POWER: f32 = 2.0;
+const DOCK_GENIE_CURVE_P1: f32 = 0.45;
+const DOCK_GENIE_CURVE_P2: f32 = 0.65;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FloatRect {
@@ -142,11 +1333,11 @@ pub struct FloatRect {
 
 impl FloatRect {
     fn width(self) -> f32 {
-        self.right - self.left
+        (self.right - self.left).abs()
     }
 
     fn height(self) -> f32 {
-        self.bottom - self.top
+        (self.bottom - self.top).abs()
     }
 
     fn center_x(self) -> f32 {
@@ -159,132 +1350,523 @@ impl FloatRect {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DockFoldDirection {
+enum DockGenieDirection {
     Bottom,
     Top,
     Right,
     Left,
 }
 
-/// Returns a bitmap-mesh destination for the Dock/launcher "origami" transition.
+#[derive(Debug, Clone, Copy)]
+struct GeniePoint {
+    x: f32,
+    y: f32,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct GenieCurves {
+    left: [GeniePoint; 4],
+    right: [GeniePoint; 4],
+    fit: FloatRect,
+}
+
+/// Returns a 2D rubber-sheet mesh modeled after the MIT GenieWarpMesh geometry.
 ///
-/// `progress=0` is the complete window and `progress=1` is the collapsed app-icon rectangle.
-/// Intermediate frames intentionally do not transform the whole window as one homography: the
-/// wavefront starts at the icon-facing corner and sweeps diagonally across the final window, which
-/// matches the reference sequence where a triangular strip unfolds first and the already-open area
-/// quickly settles into its final, undistorted position.
-pub fn dock_fold_mesh(source: FloatRect, target: FloatRect, progress: f32) -> Vec<f32> {
-    let direction = dock_fold_direction(source, target);
-    let open_progress = 1.0 - progress.clamp(0.0, 1.0);
-    let exact_collapsed = open_progress <= f32::EPSILON;
-    let exact_open = open_progress >= 1.0 - f32::EPSILON;
-    let front = smoothstep01(open_progress);
-    let main_extent = match direction {
-        DockFoldDirection::Bottom | DockFoldDirection::Top => source.height().abs().max(1.0),
-        DockFoldDirection::Right | DockFoldDirection::Left => source.width().abs().max(1.0),
-    };
-    let cross_extent = match direction {
-        DockFoldDirection::Bottom | DockFoldDirection::Top => source.width().abs().max(1.0),
-        DockFoldDirection::Right | DockFoldDirection::Left => source.height().abs().max(1.0),
-    } * DOCK_FOLD_CROSS_AXIS_SCALE;
-    let distance_extent = (main_extent + cross_extent).max(1.0);
-    let target_cross_positive = match direction {
-        DockFoldDirection::Bottom | DockFoldDirection::Top => {
-            target.center_x() >= source.center_x()
+/// `progress=0` is the complete window and `progress=1` is the aspect-fitted app-icon rectangle.
+/// Width shaping leads the slide, the two sheet edges follow cubic Bézier paths, and trailing rows
+/// intentionally lag behind the Dock-facing edge. Android only rasterizes the Rust-owned vertices.
+pub fn dock_genie_mesh_dimensions(source: FloatRect, target: FloatRect) -> (usize, usize) {
+    match dock_genie_direction(source, target) {
+        DockGenieDirection::Bottom | DockGenieDirection::Top => {
+            (DOCK_GENIE_GRID_CROSS, DOCK_GENIE_GRID_MAIN)
         }
-        DockFoldDirection::Right | DockFoldDirection::Left => {
-            target.center_y() >= source.center_y()
+        DockGenieDirection::Right | DockGenieDirection::Left => {
+            (DOCK_GENIE_GRID_MAIN, DOCK_GENIE_GRID_CROSS)
         }
+    }
+}
+
+pub fn dock_genie_mesh(source: FloatRect, target: FloatRect, raw_progress: f32) -> Vec<f32> {
+    let direction = dock_genie_direction(source, target);
+    let (columns, rows) = dock_genie_mesh_dimensions(source, target);
+    if raw_progress <= 0.0 {
+        return rectangular_mesh(source, columns, rows);
+    }
+    if raw_progress >= 1.0 {
+        return rectangular_mesh(target, columns, rows);
+    }
+    let progress = ease_in_out_quart(raw_progress.clamp(0.0, 1.0));
+    let width_progress = smoothstep_range(0.0, DOCK_GENIE_WIDTH_END, progress);
+    let slide_progress = genie_slide_progress(progress);
+    let curves = genie_curves(source, target, direction);
+
+    let vertical = matches!(
+        direction,
+        DockGenieDirection::Bottom | DockGenieDirection::Top
+    );
+    let left_far_end;
+    let right_far_end;
+    let main_axis_dist;
+    let window_main_size;
+    if vertical {
+        let far_y = match direction {
+            DockGenieDirection::Bottom => target.bottom,
+            DockGenieDirection::Top => target.top,
+            _ => unreachable!(),
+        };
+        left_far_end = GeniePoint {
+            x: curves.left[3].x,
+            y: far_y,
+        };
+        right_far_end = GeniePoint {
+            x: curves.right[3].x,
+            y: far_y,
+        };
+        main_axis_dist = (curves.left[3].y - curves.left[0].y).abs().max(1.0);
+        window_main_size = source.height();
+    } else {
+        let sign = if direction == DockGenieDirection::Right {
+            1.0
+        } else {
+            -1.0
+        };
+        left_far_end = GeniePoint {
+            x: curves.left[3].x + curves.fit.width() * sign,
+            y: curves.left[3].y,
+        };
+        right_far_end = GeniePoint {
+            x: curves.right[3].x + curves.fit.width() * sign,
+            y: curves.right[3].y,
+        };
+        main_axis_dist = (curves.left[3].x - curves.left[0].x).abs().max(1.0);
+        window_main_size = source.width();
+    }
+
+    let far_end_axis_dist = if vertical {
+        (left_far_end.y - curves.left[3].y).abs()
+    } else {
+        (left_far_end.x - curves.left[3].x).abs()
     };
+    let t_max = 1.0 + far_end_axis_dist / main_axis_dist;
+    let win_t = (window_main_size / main_axis_dist).min(0.95);
 
-    let mut vertices =
-        Vec::with_capacity((DOCK_FOLD_MESH_COLUMNS + 1) * (DOCK_FOLD_MESH_ROWS + 1) * 2);
-    for row in 0..=DOCK_FOLD_MESH_ROWS {
-        let v = row as f32 / DOCK_FOLD_MESH_ROWS as f32;
-        for column in 0..=DOCK_FOLD_MESH_COLUMNS {
-            let u = column as f32 / DOCK_FOLD_MESH_COLUMNS as f32;
-            let source_x = lerp_f32(source.left, source.right, u);
-            let source_y = lerp_f32(source.top, source.bottom, v);
-            let target_x = lerp_f32(target.left, target.right, u);
-            let target_y = lerp_f32(target.top, target.bottom, v);
-
-            let main_distance = match direction {
-                DockFoldDirection::Bottom => 1.0 - v,
-                DockFoldDirection::Top => v,
-                DockFoldDirection::Right => 1.0 - u,
-                DockFoldDirection::Left => u,
+    let mut vertices = Vec::with_capacity((columns + 1) * (rows + 1) * 2);
+    for row in 0..=rows {
+        let v = row as f32 / rows as f32;
+        for column in 0..=columns {
+            let u = column as f32 / columns as f32;
+            let orig = GeniePoint {
+                x: lerp_f32(source.left, source.right, u),
+                y: lerp_f32(source.top, source.bottom, v),
             };
-            let cross_distance = match direction {
-                DockFoldDirection::Bottom | DockFoldDirection::Top => {
-                    if target_cross_positive {
-                        1.0 - u
-                    } else {
-                        u
-                    }
+            let (main_norm, cross_norm) = match direction {
+                DockGenieDirection::Bottom => (v, u),
+                DockGenieDirection::Top => (1.0 - v, u),
+                DockGenieDirection::Right => (u, v),
+                DockGenieDirection::Left => (1.0 - u, v),
+            };
+
+            let stretch_amount = DOCK_GENIE_STRETCH_POWER * width_progress * (1.0 - main_norm);
+            let row_slide = slide_progress.powf(1.0 + stretch_amount);
+            let initial_t = main_norm * win_t;
+            let t_end = lerp_f32(1.0, t_max, main_norm);
+            let curve_t = lerp_f32(initial_t, t_end, row_slide);
+            let left = extended_genie_curve(curves.left, left_far_end, curve_t, t_max);
+            let right = extended_genie_curve(curves.right, right_far_end, curve_t, t_max);
+            let mut curve = GeniePoint {
+                x: lerp_f32(left.x, right.x, cross_norm),
+                y: lerp_f32(left.y, right.y, cross_norm),
+            };
+            let bow_envelope =
+                4.0 * main_norm * (1.0 - main_norm) * width_progress * (1.0 - slide_progress);
+            match direction {
+                DockGenieDirection::Bottom | DockGenieDirection::Top => {
+                    curve.x -= (target.center_x() - source.center_x()) * 0.045 * bow_envelope;
                 }
-                DockFoldDirection::Right | DockFoldDirection::Left => {
-                    if target_cross_positive {
-                        1.0 - v
-                    } else {
-                        v
-                    }
+                DockGenieDirection::Left | DockGenieDirection::Right => {
+                    curve.y -= (target.center_y() - source.center_y()) * 0.045 * bow_envelope;
                 }
-            };
-            let normalized_distance =
-                (main_distance * main_extent + cross_distance * cross_extent) / distance_extent;
-
-            let phase = if exact_collapsed {
-                0.0
-            } else if exact_open {
-                1.0
-            } else {
-                let local =
-                    ((front - normalized_distance) / DOCK_FOLD_FRONT_BAND + 0.5).clamp(0.0, 1.0);
-                smoothstep01(local)
-            };
-
-            vertices.push(lerp_f32(target_x, source_x, phase));
-            vertices.push(lerp_f32(target_y, source_y, phase));
+            }
+            vertices.push(lerp_f32(orig.x, curve.x, width_progress));
+            vertices.push(lerp_f32(orig.y, curve.y, width_progress));
         }
     }
     vertices
 }
 
-fn dock_fold_direction(source: FloatRect, target: FloatRect) -> DockFoldDirection {
-    let dx = target.center_x() - source.center_x();
-    let dy = target.center_y() - source.center_y();
-    if dy.abs() >= dx.abs() {
-        if dy >= 0.0 {
-            DockFoldDirection::Bottom
+const DOCK_FISHEYE_MAX_SCALE: f32 = 1.72;
+const DOCK_FISHEYE_RADIUS_CELLS: f32 = 3.25;
+
+/// Returns [scale, main-axis offset] pairs for a macOS-style Dock fisheye.
+/// The layout uses a raised-cosine falloff and cumulatively reflows neighboring cells so enlarged
+/// icons never overlap. Android applies only the returned transforms.
+pub fn dock_fisheye_layout(count: usize, pointer_cell: f32, cell_size_px: f32) -> Vec<f32> {
+    assert!(cell_size_px.is_finite() && cell_size_px > 0.0);
+    assert!(pointer_cell.is_finite());
+    if count == 0 {
+        return Vec::new();
+    }
+
+    let pointer = pointer_cell.clamp(0.0, count as f32);
+    let mut scales = Vec::with_capacity(count);
+    for index in 0..count {
+        let center = index as f32 + 0.5;
+        let distance_cells = (center - pointer).abs();
+        let weight = if distance_cells >= DOCK_FISHEYE_RADIUS_CELLS {
+            0.0
         } else {
-            DockFoldDirection::Top
+            0.5 * (1.0 + (std::f32::consts::PI * distance_cells / DOCK_FISHEYE_RADIUS_CELLS).cos())
+        };
+        scales.push(1.0 + (DOCK_FISHEYE_MAX_SCALE - 1.0) * weight);
+    }
+
+    let base_total = count as f32 * cell_size_px;
+    let grown_total: f32 = scales.iter().map(|scale| scale * cell_size_px).sum();
+    let mut cursor = (base_total - grown_total) * 0.5;
+    let mut result = Vec::with_capacity(count * 2);
+    for (index, scale) in scales.into_iter().enumerate() {
+        let width = scale * cell_size_px;
+        let center = cursor + width * 0.5;
+        let base_center = (index as f32 + 0.5) * cell_size_px;
+        result.push(scale);
+        result.push(center - base_center);
+        cursor += width;
+    }
+    result
+}
+fn rectangular_mesh(rect: FloatRect, columns: usize, rows: usize) -> Vec<f32> {
+    let mut vertices = Vec::with_capacity((columns + 1) * (rows + 1) * 2);
+    for row in 0..=rows {
+        let v = row as f32 / rows as f32;
+        for column in 0..=columns {
+            let u = column as f32 / columns as f32;
+            vertices.push(lerp_f32(rect.left, rect.right, u));
+            vertices.push(lerp_f32(rect.top, rect.bottom, v));
         }
-    } else if dx >= 0.0 {
-        DockFoldDirection::Right
-    } else {
-        DockFoldDirection::Left
+    }
+    vertices
+}
+
+fn genie_curves(
+    source: FloatRect,
+    target: FloatRect,
+    direction: DockGenieDirection,
+) -> GenieCurves {
+    let fit = aspect_fit_rect(source, target);
+    let (left_p0, left_p3, right_p0, right_p3) = match direction {
+        DockGenieDirection::Bottom => (
+            GeniePoint {
+                x: source.left,
+                y: source.top,
+            },
+            GeniePoint {
+                x: fit.left,
+                y: target.top,
+            },
+            GeniePoint {
+                x: source.right,
+                y: source.top,
+            },
+            GeniePoint {
+                x: fit.right,
+                y: target.top,
+            },
+        ),
+        DockGenieDirection::Top => (
+            GeniePoint {
+                x: source.left,
+                y: source.bottom,
+            },
+            GeniePoint {
+                x: fit.left,
+                y: target.bottom,
+            },
+            GeniePoint {
+                x: source.right,
+                y: source.bottom,
+            },
+            GeniePoint {
+                x: fit.right,
+                y: target.bottom,
+            },
+        ),
+        DockGenieDirection::Left => (
+            GeniePoint {
+                x: source.right,
+                y: source.top,
+            },
+            GeniePoint {
+                x: target.right,
+                y: fit.top,
+            },
+            GeniePoint {
+                x: source.right,
+                y: source.bottom,
+            },
+            GeniePoint {
+                x: target.right,
+                y: fit.bottom,
+            },
+        ),
+        DockGenieDirection::Right => (
+            GeniePoint {
+                x: source.left,
+                y: source.top,
+            },
+            GeniePoint {
+                x: target.left,
+                y: fit.top,
+            },
+            GeniePoint {
+                x: source.left,
+                y: source.bottom,
+            },
+            GeniePoint {
+                x: target.left,
+                y: fit.bottom,
+            },
+        ),
+    };
+
+    let controls = |p0: GeniePoint, p3: GeniePoint| -> [GeniePoint; 4] {
+        match direction {
+            DockGenieDirection::Bottom | DockGenieDirection::Top => [
+                p0,
+                GeniePoint {
+                    x: p0.x,
+                    y: lerp_f32(p0.y, p3.y, DOCK_GENIE_CURVE_P1),
+                },
+                GeniePoint {
+                    x: p3.x,
+                    y: lerp_f32(p0.y, p3.y, DOCK_GENIE_CURVE_P2),
+                },
+                p3,
+            ],
+            DockGenieDirection::Left | DockGenieDirection::Right => [
+                p0,
+                GeniePoint {
+                    x: lerp_f32(p0.x, p3.x, DOCK_GENIE_CURVE_P1),
+                    y: p0.y,
+                },
+                GeniePoint {
+                    x: lerp_f32(p0.x, p3.x, DOCK_GENIE_CURVE_P2),
+                    y: p3.y,
+                },
+                p3,
+            ],
+        }
+    };
+
+    GenieCurves {
+        left: controls(left_p0, left_p3),
+        right: controls(right_p0, right_p3),
+        fit,
     }
 }
 
-fn smoothstep01(value: f32) -> f32 {
-    let x = value.clamp(0.0, 1.0);
-    x * x * (3.0 - 2.0 * x)
+fn aspect_fit_rect(source: FloatRect, target: FloatRect) -> FloatRect {
+    let source_aspect = source.width() / source.height().max(1.0);
+    let target_aspect = target.width() / target.height().max(1.0);
+    let (width, height) = if source_aspect > target_aspect {
+        (target.width(), target.width() / source_aspect)
+    } else {
+        (target.height() * source_aspect, target.height())
+    };
+    let center_x = target.center_x();
+    let center_y = target.center_y();
+    FloatRect {
+        left: center_x - width * 0.5,
+        top: center_y - height * 0.5,
+        right: center_x + width * 0.5,
+        bottom: center_y + height * 0.5,
+    }
+}
+
+fn cubic_genie_curve(points: [GeniePoint; 4], t: f32) -> GeniePoint {
+    let t = t.clamp(0.0, 1.0);
+    let u = 1.0 - t;
+    let uu = u * u;
+    let tt = t * t;
+    let uuu = uu * u;
+    let ttt = tt * t;
+    GeniePoint {
+        x: uuu * points[0].x
+            + 3.0 * uu * t * points[1].x
+            + 3.0 * u * tt * points[2].x
+            + ttt * points[3].x,
+        y: uuu * points[0].y
+            + 3.0 * uu * t * points[1].y
+            + 3.0 * u * tt * points[2].y
+            + ttt * points[3].y,
+    }
+}
+
+fn extended_genie_curve(
+    points: [GeniePoint; 4],
+    far_end: GeniePoint,
+    t: f32,
+    t_max: f32,
+) -> GeniePoint {
+    if t <= 1.0 {
+        return cubic_genie_curve(points, t.max(0.0));
+    }
+    let extension = (t_max - 1.0).max(f32::EPSILON);
+    let phase = ((t - 1.0) / extension).clamp(0.0, 1.0);
+    GeniePoint {
+        x: lerp_f32(points[3].x, far_end.x, phase),
+        y: lerp_f32(points[3].y, far_end.y, phase),
+    }
+}
+
+fn dock_genie_direction(source: FloatRect, target: FloatRect) -> DockGenieDirection {
+    let x = target.center_x();
+    let y = target.center_y();
+    if y >= source.bottom {
+        return DockGenieDirection::Bottom;
+    }
+    if y <= source.top {
+        return DockGenieDirection::Top;
+    }
+    if x >= source.right {
+        return DockGenieDirection::Right;
+    }
+    if x <= source.left {
+        return DockGenieDirection::Left;
+    }
+
+    let candidates = [
+        (DockGenieDirection::Bottom, source.bottom - y),
+        (DockGenieDirection::Top, y - source.top),
+        (DockGenieDirection::Right, source.right - x),
+        (DockGenieDirection::Left, x - source.left),
+    ];
+    candidates
+        .into_iter()
+        .min_by(|left, right| left.1.total_cmp(&right.1))
+        .map(|candidate| candidate.0)
+        .expect("dock genie direction candidates are non-empty")
+}
+
+fn ease_in_out_quart(value: f32) -> f32 {
+    let t = value.clamp(0.0, 1.0);
+    if t < 0.5 {
+        8.0 * t.powi(4)
+    } else {
+        let u = -2.0 * t + 2.0;
+        1.0 - u.powi(4) * 0.5
+    }
+}
+
+fn smoothstep_range(start: f32, end: f32, value: f32) -> f32 {
+    let t = ((value - start) / (end - start)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn genie_slide_progress(progress: f32) -> f32 {
+    let t = ((progress - DOCK_GENIE_SLIDE_START) / (1.0 - DOCK_GENIE_SLIDE_START)).clamp(0.0, 1.0);
+    let blend_zone = 0.30;
+    let scale = 1.0 / (1.0 - blend_zone * 0.5);
+    if t < blend_zone {
+        (t * t) / (2.0 * blend_zone) * scale
+    } else {
+        (t - blend_zone * 0.5) * scale
+    }
 }
 
 fn lerp_f32(start: f32, end: f32, fraction: f32) -> f32 {
     start + (end - start) * fraction
 }
 
-#[no_mangle]
-pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_dockFoldMeshDimensions(
-    _env: JNIEnv,
-    _class: JClass,
-) -> jlong {
-    ((DOCK_FOLD_MESH_COLUMNS as i64) << 32 | DOCK_FOLD_MESH_ROWS as i64) as jlong
+fn jni_int_array(env: &mut JNIEnv, values: &[jint], label: &str) -> jintArray {
+    let array: JIntArray = match env.new_int_array(values.len() as i32) {
+        Ok(array) => array,
+        Err(error) => {
+            let _ = env.throw_new(
+                "java/lang/IllegalStateException",
+                format!("{label} allocation failed: {error}"),
+            );
+            return std::ptr::null_mut();
+        }
+    };
+    if let Err(error) = env.set_int_array_region(&array, 0, values) {
+        let _ = env.throw_new(
+            "java/lang/IllegalStateException",
+            format!("{label} write failed: {error}"),
+        );
+        return std::ptr::null_mut();
+    }
+    array.into_raw()
+}
+
+fn jni_string_arg(env: &mut JNIEnv, value: &JString, label: &str) -> Result<String, String> {
+    env.get_string(value)
+        .map(Into::into)
+        .map_err(|error| format!("{label} JNI read failed: {error}"))
+}
+
+fn jni_string_result(env: &mut JNIEnv, value: String, label: &str) -> jstring {
+    match env.new_string(value) {
+        Ok(value) => value.into_raw(),
+        Err(error) => {
+            let _ = env.throw_new(
+                "java/lang/IllegalStateException",
+                format!("{label} JNI response allocation failed: {error}"),
+            );
+            std::ptr::null_mut()
+        }
+    }
+}
+
+fn jni_command_result(env: &mut JNIEnv, result: Result<String, String>, label: &str) -> jstring {
+    match result {
+        Ok(value) => jni_string_result(env, value, label),
+        Err(error) => {
+            let _ = env.throw_new("java/lang/IllegalArgumentException", error);
+            std::ptr::null_mut()
+        }
+    }
+}
+
+fn jni_bool(value: bool) -> jboolean {
+    if value {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
 }
 
 #[no_mangle]
-pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_dockFoldMeshVertices(
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_dockGenieMeshDimensions(
+    _env: JNIEnv,
+    _class: JClass,
+    source_left: jfloat,
+    source_top: jfloat,
+    source_right: jfloat,
+    source_bottom: jfloat,
+    target_left: jfloat,
+    target_top: jfloat,
+    target_right: jfloat,
+    target_bottom: jfloat,
+) -> jlong {
+    let (columns, rows) = dock_genie_mesh_dimensions(
+        FloatRect {
+            left: source_left,
+            top: source_top,
+            right: source_right,
+            bottom: source_bottom,
+        },
+        FloatRect {
+            left: target_left,
+            top: target_top,
+            right: target_right,
+            bottom: target_bottom,
+        },
+    );
+    ((columns as i64) << 32 | rows as i64) as jlong
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_dockGenieMeshVertices(
     mut env: JNIEnv,
     _class: JClass,
     source_left: jfloat,
@@ -297,7 +1879,7 @@ pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_dockFoldM
     target_bottom: jfloat,
     progress: jfloat,
 ) -> jfloatArray {
-    let vertices = dock_fold_mesh(
+    let vertices = dock_genie_mesh(
         FloatRect {
             left: source_left,
             top: source_top,
@@ -317,7 +1899,7 @@ pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_dockFoldM
         Err(error) => {
             let _ = env.throw_new(
                 "java/lang/IllegalStateException",
-                format!("dock fold result allocation failed: {error}"),
+                format!("dock genie result allocation failed: {error}"),
             );
             return std::ptr::null_mut();
         }
@@ -325,13 +1907,41 @@ pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_dockFoldM
     if let Err(error) = env.set_float_array_region(&array, 0, &vertices) {
         let _ = env.throw_new(
             "java/lang/IllegalStateException",
-            format!("dock fold result write failed: {error}"),
+            format!("dock genie result write failed: {error}"),
         );
         return std::ptr::null_mut();
     }
     array.into_raw()
 }
 
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_dockFisheyeLayout(
+    mut env: JNIEnv,
+    _class: JClass,
+    count: jint,
+    pointer_cell: jfloat,
+    cell_size_px: jfloat,
+) -> jfloatArray {
+    let values = dock_fisheye_layout(count.max(0) as usize, pointer_cell, cell_size_px);
+    let array: JFloatArray = match env.new_float_array(values.len() as i32) {
+        Ok(array) => array,
+        Err(error) => {
+            let _ = env.throw_new(
+                "java/lang/IllegalStateException",
+                format!("dock fisheye result allocation failed: {error}"),
+            );
+            return std::ptr::null_mut();
+        }
+    };
+    if let Err(error) = env.set_float_array_region(&array, 0, &values) {
+        let _ = env.throw_new(
+            "java/lang/IllegalStateException",
+            format!("dock fisheye result write failed: {error}"),
+        );
+        return std::ptr::null_mut();
+    }
+    array.into_raw()
+}
 #[no_mangle]
 pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_ruleLayout(
     mut env: JNIEnv,
@@ -406,6 +2016,975 @@ pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_pageRange
         page.max(0) as usize,
     );
     ((start as i64) << 32 | end as i64) as jlong
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_desktopItemsTransition(
+    mut env: JNIEnv,
+    _class: JClass,
+    state_json: JString,
+    action: jint,
+    id: JString,
+    title: JString,
+    package_name: JString,
+    parent_folder_id: JString,
+    value0: jint,
+    value1: jint,
+    value2: jint,
+    value3: jint,
+) -> jstring {
+    let result = (|| -> Result<String, String> {
+        let state_json = jni_string_arg(&mut env, &state_json, "desktop item state")?;
+        let id = jni_string_arg(&mut env, &id, "desktop item id")?;
+        let title = jni_string_arg(&mut env, &title, "desktop item title")?;
+        let package_name = jni_string_arg(&mut env, &package_name, "desktop item package")?;
+        let parent_folder_id = jni_string_arg(&mut env, &parent_folder_id, "desktop item parent")?;
+        desktop_items_transition(
+            &state_json,
+            action,
+            &id,
+            &title,
+            &package_name,
+            &parent_folder_id,
+            value0,
+            value1,
+            value2,
+            value3,
+        )
+    })();
+    jni_command_result(&mut env, result, "desktop item transition")
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_windowRoutePolicyBits(
+    mut env: JNIEnv,
+    _class: JClass,
+    route: jint,
+) -> jint {
+    match window_route_policy(route) {
+        Ok(policy) => policy,
+        Err(error) => {
+            let _ = env.throw_new("java/lang/IllegalArgumentException", error);
+            0
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_windowRouteLaunchPlan(
+    mut env: JNIEnv,
+    _class: JClass,
+    route: jint,
+) -> jintArray {
+    match window_route_launch_plan(route) {
+        Ok(plan) => jni_int_array(&mut env, &plan, "window route launch plan"),
+        Err(error) => {
+            let _ = env.throw_new("java/lang/IllegalArgumentException", error);
+            std::ptr::null_mut()
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_windowRouteLabelNative(
+    mut env: JNIEnv,
+    _class: JClass,
+    route: jint,
+) -> jstring {
+    match window_route_label(route) {
+        Ok(label) => jni_string_result(&mut env, label.to_string(), "window route label"),
+        Err(error) => {
+            let _ = env.throw_new("java/lang/IllegalArgumentException", error);
+            std::ptr::null_mut()
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_windowRouteSummaryNative(
+    mut env: JNIEnv,
+    _class: JClass,
+    route: jint,
+) -> jstring {
+    match window_route_summary(route) {
+        Ok(summary) => jni_string_result(&mut env, summary.to_string(), "window route summary"),
+        Err(error) => {
+            let _ = env.throw_new("java/lang/IllegalArgumentException", error);
+            std::ptr::null_mut()
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_coreReadinessReadyNative(
+    _env: JNIEnv,
+    _class: JClass,
+    wireless_debug_connected: jboolean,
+    privileged_transport_ready: jboolean,
+    display_session_ready: jboolean,
+    input_bridge_ready: jboolean,
+    target_task_attached: jboolean,
+) -> jboolean {
+    if core_readiness_ready(
+        wireless_debug_connected != JNI_FALSE,
+        privileged_transport_ready != JNI_FALSE,
+        display_session_ready != JNI_FALSE,
+        input_bridge_ready != JNI_FALSE,
+        target_task_attached != JNI_FALSE,
+    ) {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_coreReadinessReportNative(
+    mut env: JNIEnv,
+    _class: JClass,
+    wireless_debug_connected: jboolean,
+    privileged_transport_ready: jboolean,
+    display_session_ready: jboolean,
+    input_bridge_ready: jboolean,
+    target_task_attached: jboolean,
+) -> jstring {
+    jni_string_result(
+        &mut env,
+        core_readiness_report(
+            wireless_debug_connected != JNI_FALSE,
+            privileged_transport_ready != JNI_FALSE,
+            display_session_ready != JNI_FALSE,
+            input_bridge_ready != JNI_FALSE,
+            target_task_attached != JNI_FALSE,
+        ),
+        "core readiness report",
+    )
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_containerPrincipleNative(
+    mut env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    jni_string_result(
+        &mut env,
+        container_principle().to_string(),
+        "container principle",
+    )
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_containerSessionBlueprintNative(
+    mut env: JNIEnv,
+    _class: JClass,
+    target_package: JString,
+    left: jint,
+    top: jint,
+    right: jint,
+    bottom: jint,
+    requested_density_dpi: jint,
+) -> jstring {
+    let target_package = match jni_string_arg(&mut env, &target_package, "target package") {
+        Ok(value) => value,
+        Err(error) => {
+            let _ = env.throw_new("java/lang/IllegalArgumentException", error);
+            return std::ptr::null_mut();
+        }
+    };
+    jni_string_result(
+        &mut env,
+        container_session_blueprint(
+            &target_package,
+            WindowRect {
+                left,
+                top,
+                right,
+                bottom,
+            },
+            requested_density_dpi,
+        ),
+        "container session blueprint",
+    )
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_containerCoreLaunchScriptNative(
+    mut env: JNIEnv,
+    _class: JClass,
+    host_package: JString,
+    target_package: JString,
+    left: jint,
+    top: jint,
+    right: jint,
+    bottom: jint,
+) -> jstring {
+    let host_package = match jni_string_arg(&mut env, &host_package, "host package") {
+        Ok(value) => value,
+        Err(error) => {
+            let _ = env.throw_new("java/lang/IllegalArgumentException", error);
+            return std::ptr::null_mut();
+        }
+    };
+    let target_package = match jni_string_arg(&mut env, &target_package, "target package") {
+        Ok(value) => value,
+        Err(error) => {
+            let _ = env.throw_new("java/lang/IllegalArgumentException", error);
+            return std::ptr::null_mut();
+        }
+    };
+    jni_string_result(
+        &mut env,
+        container_core_launch_script(
+            &host_package,
+            &target_package,
+            WindowRect {
+                left,
+                top,
+                right,
+                bottom,
+            },
+        ),
+        "container core launch script",
+    )
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_containerWirelessDebugCommandsNative(
+    mut env: JNIEnv,
+    _class: JClass,
+    host_package: JString,
+    target_package: JString,
+    left: jint,
+    top: jint,
+    right: jint,
+    bottom: jint,
+    display_id: jint,
+) -> jstring {
+    let host_package = match jni_string_arg(&mut env, &host_package, "host package") {
+        Ok(value) => value,
+        Err(error) => {
+            let _ = env.throw_new("java/lang/IllegalArgumentException", error);
+            return std::ptr::null_mut();
+        }
+    };
+    let target_package = match jni_string_arg(&mut env, &target_package, "target package") {
+        Ok(value) => value,
+        Err(error) => {
+            let _ = env.throw_new("java/lang/IllegalArgumentException", error);
+            return std::ptr::null_mut();
+        }
+    };
+    jni_string_result(
+        &mut env,
+        container_wireless_debug_commands(
+            &host_package,
+            &target_package,
+            WindowRect {
+                left,
+                top,
+                right,
+                bottom,
+            },
+            display_id,
+        ),
+        "wireless debug command plan",
+    )
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_privilegedCommandExplainNative(
+    mut env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    jni_string_result(
+        &mut env,
+        privileged_command_explain().to_string(),
+        "privileged command explanation",
+    )
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_privilegedCommandPlanNative(
+    mut env: JNIEnv,
+    _class: JClass,
+    host_package: JString,
+    target_package: JString,
+    left: jint,
+    top: jint,
+    right: jint,
+    bottom: jint,
+    display_id: jint,
+) -> jstring {
+    let host_package = match jni_string_arg(&mut env, &host_package, "host package") {
+        Ok(value) => value,
+        Err(error) => {
+            let _ = env.throw_new("java/lang/IllegalArgumentException", error);
+            return std::ptr::null_mut();
+        }
+    };
+    let target_package = match jni_string_arg(&mut env, &target_package, "target package") {
+        Ok(value) => value,
+        Err(error) => {
+            let _ = env.throw_new("java/lang/IllegalArgumentException", error);
+            return std::ptr::null_mut();
+        }
+    };
+    jni_string_result(
+        &mut env,
+        privileged_command_plan(
+            &host_package,
+            &target_package,
+            WindowRect {
+                left,
+                top,
+                right,
+                bottom,
+            },
+            display_id,
+        ),
+        "privileged command plan",
+    )
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_normalizeCustomizationInt(
+    mut env: JNIEnv,
+    _class: JClass,
+    setting: jint,
+    value: jint,
+) -> jint {
+    match normalize_customization_int(setting, value) {
+        Ok(value) => value,
+        Err(error) => {
+            let _ = env.throw_new("java/lang/IllegalArgumentException", error);
+            0
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_defaultLandscapeWindowBoundsPacked(
+    mut env: JNIEnv,
+    _class: JClass,
+    parent_width: jint,
+    parent_height: jint,
+    inset: jint,
+    preferred_height: jint,
+    cascade_index: jint,
+    cascade_step: jint,
+) -> jintArray {
+    let rect = default_landscape_window_bounds(
+        parent_width,
+        parent_height,
+        inset,
+        preferred_height,
+        cascade_index,
+        cascade_step,
+    );
+    jni_int_array(
+        &mut env,
+        &[rect.left, rect.top, rect.right, rect.bottom],
+        "default landscape bounds",
+    )
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_defaultCenteredWindowBoundsPacked(
+    mut env: JNIEnv,
+    _class: JClass,
+    parent_width: jint,
+    parent_height: jint,
+    inset: jint,
+    preferred_width: jint,
+    preferred_height: jint,
+    cascade_index: jint,
+    cascade_step: jint,
+) -> jintArray {
+    let rect = default_centered_window_bounds(
+        parent_width,
+        parent_height,
+        inset,
+        preferred_width,
+        preferred_height,
+        cascade_index,
+        cascade_step,
+    );
+    jni_int_array(
+        &mut env,
+        &[rect.left, rect.top, rect.right, rect.bottom],
+        "default centered bounds",
+    )
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_snapWindowTargetPacked(
+    mut env: JNIEnv,
+    _class: JClass,
+    left: jint,
+    top: jint,
+    right: jint,
+    bottom: jint,
+    parent_width: jint,
+    parent_height: jint,
+    threshold: jint,
+) -> jintArray {
+    let (kind, target) = snap_window_target(
+        WindowRect {
+            left,
+            top,
+            right,
+            bottom,
+        },
+        parent_width,
+        parent_height,
+        threshold,
+    );
+    match target {
+        Some(rect) => jni_int_array(
+            &mut env,
+            &[kind, rect.left, rect.top, rect.right, rect.bottom],
+            "window snap target",
+        ),
+        None => jni_int_array(&mut env, &[SNAP_NONE], "window snap target"),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_niriTransition(
+    mut env: JNIEnv,
+    _class: JClass,
+    state: JIntArray,
+    action: jint,
+    target_id: jint,
+    arg0: jint,
+    arg1: jint,
+    arg2: jint,
+    arg3: jint,
+    gap_px: jint,
+    column_width_px: jint,
+    column_height_px: jint,
+) -> jintArray {
+    let length = match env.get_array_length(&state) {
+        Ok(length) => length.max(0) as usize,
+        Err(error) => {
+            let _ = env.throw_new(
+                "java/lang/IllegalStateException",
+                format!("niri state length read failed: {error}"),
+            );
+            return std::ptr::null_mut();
+        }
+    };
+    let mut packed = vec![0 as jint; length];
+    if let Err(error) = env.get_int_array_region(&state, 0, &mut packed) {
+        let _ = env.throw_new(
+            "java/lang/IllegalStateException",
+            format!("niri state read failed: {error}"),
+        );
+        return std::ptr::null_mut();
+    }
+    let result = match niri_transition(
+        &packed,
+        action,
+        target_id,
+        arg0,
+        arg1,
+        arg2,
+        arg3,
+        gap_px,
+        column_width_px,
+        column_height_px,
+    ) {
+        Ok(result) => result,
+        Err(error) => {
+            let _ = env.throw_new("java/lang/IllegalArgumentException", error);
+            return std::ptr::null_mut();
+        }
+    };
+    let array: JIntArray = match env.new_int_array(result.len() as i32) {
+        Ok(array) => array,
+        Err(error) => {
+            let _ = env.throw_new(
+                "java/lang/IllegalStateException",
+                format!("niri state result allocation failed: {error}"),
+            );
+            return std::ptr::null_mut();
+        }
+    };
+    if let Err(error) = env.set_int_array_region(&array, 0, &result) {
+        let _ = env.throw_new(
+            "java/lang/IllegalStateException",
+            format!("niri state result write failed: {error}"),
+        );
+        return std::ptr::null_mut();
+    }
+    array.into_raw()
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_shortcutPack(
+    _env: JNIEnv,
+    _class: JClass,
+    key_code: jint,
+    ctrl: jboolean,
+    alt: jboolean,
+    shift: jboolean,
+    meta: jboolean,
+) -> jlong {
+    shortcut_pack(
+        key_code,
+        ctrl != JNI_FALSE,
+        alt != JNI_FALSE,
+        shift != JNI_FALSE,
+        meta != JNI_FALSE,
+    ) as jlong
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_shortcutDefaultPacked(
+    mut env: JNIEnv,
+    _class: JClass,
+    action: jint,
+) -> jlong {
+    match shortcut_default(action) {
+        Ok(value) => value as jlong,
+        Err(error) => {
+            let _ = env.throw_new("java/lang/IllegalArgumentException", error);
+            0
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_shortcutIsModifierOnly(
+    _env: JNIEnv,
+    _class: JClass,
+    key_code: jint,
+) -> jboolean {
+    if shortcut_is_modifier_only(key_code) {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_shortcutConflictIndex(
+    mut env: JNIEnv,
+    _class: JClass,
+    current: JLongArray,
+    candidate: jlong,
+    except_index: jint,
+) -> jint {
+    let length = match env.get_array_length(&current) {
+        Ok(length) => length.max(0) as usize,
+        Err(error) => {
+            let _ = env.throw_new(
+                "java/lang/IllegalStateException",
+                format!("shortcut array length read failed: {error}"),
+            );
+            return -1;
+        }
+    };
+    let mut values = vec![0 as jlong; length];
+    if let Err(error) = env.get_long_array_region(&current, 0, &mut values) {
+        let _ = env.throw_new(
+            "java/lang/IllegalStateException",
+            format!("shortcut array read failed: {error}"),
+        );
+        return -1;
+    }
+    shortcut_conflict_index(&values, candidate, except_index)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_adbValidPairingCode(
+    mut env: JNIEnv,
+    _class: JClass,
+    value: JString,
+) -> jboolean {
+    match jni_string_arg(&mut env, &value, "pairing code") {
+        Ok(value) => jni_bool(adb_valid_pairing_code(value.trim())),
+        Err(error) => {
+            let _ = env.throw_new("java/lang/IllegalStateException", error);
+            JNI_FALSE
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_adbValidPackage(
+    mut env: JNIEnv,
+    _class: JClass,
+    value: JString,
+) -> jboolean {
+    match jni_string_arg(&mut env, &value, "package") {
+        Ok(value) => jni_bool(adb_valid_package(&value)),
+        Err(error) => {
+            let _ = env.throw_new("java/lang/IllegalStateException", error);
+            JNI_FALSE
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_adbValidToken(
+    mut env: JNIEnv,
+    _class: JClass,
+    value: JString,
+) -> jboolean {
+    match jni_string_arg(&mut env, &value, "token") {
+        Ok(value) => jni_bool(adb_valid_token(&value)),
+        Err(error) => {
+            let _ = env.throw_new("java/lang/IllegalStateException", error);
+            JNI_FALSE
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_adbValidComponent(
+    mut env: JNIEnv,
+    _class: JClass,
+    value: JString,
+) -> jboolean {
+    match jni_string_arg(&mut env, &value, "component") {
+        Ok(value) => jni_bool(adb_valid_component(&value)),
+        Err(error) => {
+            let _ = env.throw_new("java/lang/IllegalStateException", error);
+            JNI_FALSE
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_adbShellQuote(
+    mut env: JNIEnv,
+    _class: JClass,
+    value: JString,
+) -> jstring {
+    match jni_string_arg(&mut env, &value, "shell quote") {
+        Ok(value) => jni_string_result(&mut env, adb_shell_quote(&value), "shell quote"),
+        Err(error) => {
+            let _ = env.throw_new("java/lang/IllegalStateException", error);
+            std::ptr::null_mut()
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_adbParseShellUid(
+    mut env: JNIEnv,
+    _class: JClass,
+    output: JString,
+) -> jint {
+    match jni_string_arg(&mut env, &output, "shell uid output") {
+        Ok(output) => adb_parse_shell_uid(&output).unwrap_or(-1),
+        Err(error) => {
+            let _ = env.throw_new("java/lang/IllegalStateException", error);
+            -1
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_adbNormalizeFreeformBoundsPacked(
+    mut env: JNIEnv,
+    _class: JClass,
+    left: jint,
+    top: jint,
+    right: jint,
+    bottom: jint,
+) -> jintArray {
+    let rect = adb_normalize_freeform_bounds(WindowRect {
+        left,
+        top,
+        right,
+        bottom,
+    });
+    jni_int_array(
+        &mut env,
+        &[rect.left, rect.top, rect.right, rect.bottom],
+        "adb freeform bounds",
+    )
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_adbParseTaskId(
+    mut env: JNIEnv,
+    _class: JClass,
+    package_name: JString,
+    launch_output: JString,
+    task_dump: JString,
+) -> jint {
+    let result = (|| -> Result<i32, String> {
+        let package_name = jni_string_arg(&mut env, &package_name, "task package")?;
+        let launch_output = jni_string_arg(&mut env, &launch_output, "launch output")?;
+        let task_dump = jni_string_arg(&mut env, &task_dump, "task dump")?;
+        Ok(adb_parse_task_id(&package_name, &launch_output, &task_dump).unwrap_or(-1))
+    })();
+    match result {
+        Ok(value) => value,
+        Err(error) => {
+            let _ = env.throw_new("java/lang/IllegalStateException", error);
+            -1
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_adbParseLauncherComponent(
+    mut env: JNIEnv,
+    _class: JClass,
+    output: JString,
+) -> jstring {
+    match jni_string_arg(&mut env, &output, "launcher component output") {
+        Ok(output) => jni_string_result(
+            &mut env,
+            adb_parse_launcher_component(&output).unwrap_or_default(),
+            "launcher component",
+        ),
+        Err(error) => {
+            let _ = env.throw_new("java/lang/IllegalStateException", error);
+            std::ptr::null_mut()
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_adbFreeformPreparationCommands(
+    mut env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    jni_string_result(
+        &mut env,
+        adb_freeform_preparation_commands().to_string(),
+        "freeform preparation commands",
+    )
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_adbShellUidProbeCommand(
+    mut env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    jni_string_result(
+        &mut env,
+        adb_shell_uid_probe_command().to_string(),
+        "shell uid probe",
+    )
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_adbLaunchOnDisplayCommand(
+    mut env: JNIEnv,
+    _class: JClass,
+    display_id: jint,
+    component: JString,
+) -> jstring {
+    let result = jni_string_arg(&mut env, &component, "launcher component")
+        .and_then(|component| adb_launch_on_display_command(display_id, &component));
+    jni_command_result(&mut env, result, "launch on display command")
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_adbLaunchFreeformCommand(
+    mut env: JNIEnv,
+    _class: JClass,
+    component: JString,
+) -> jstring {
+    let result = jni_string_arg(&mut env, &component, "launcher component")
+        .and_then(|component| adb_launch_freeform_command(&component));
+    jni_command_result(&mut env, result, "freeform launch command")
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_adbResizeTaskCommand(
+    mut env: JNIEnv,
+    _class: JClass,
+    task_id: jint,
+    left: jint,
+    top: jint,
+    right: jint,
+    bottom: jint,
+) -> jstring {
+    jni_command_result(
+        &mut env,
+        adb_resize_task_command(
+            task_id,
+            WindowRect {
+                left,
+                top,
+                right,
+                bottom,
+            },
+        ),
+        "resize task command",
+    )
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_adbRemoveTaskCommand(
+    mut env: JNIEnv,
+    _class: JClass,
+    task_id: jint,
+) -> jstring {
+    jni_command_result(
+        &mut env,
+        adb_remove_task_command(task_id),
+        "remove task command",
+    )
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_adbTapCommand(
+    mut env: JNIEnv,
+    _class: JClass,
+    display_id: jint,
+    x: jint,
+    y: jint,
+) -> jstring {
+    jni_command_result(&mut env, adb_tap_command(display_id, x, y), "tap command")
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_adbKeyCommand(
+    mut env: JNIEnv,
+    _class: JClass,
+    display_id: jint,
+    key_code: jint,
+) -> jstring {
+    jni_command_result(
+        &mut env,
+        adb_key_command(display_id, key_code),
+        "key command",
+    )
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_adbCoreGrantCommands(
+    mut env: JNIEnv,
+    _class: JClass,
+    package_name: JString,
+) -> jstring {
+    let result = jni_string_arg(&mut env, &package_name, "core grant package")
+        .and_then(|package| adb_core_grant_commands(&package));
+    jni_command_result(&mut env, result, "core grant commands")
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_adbCoreApkPathCommands(
+    mut env: JNIEnv,
+    _class: JClass,
+    package_name: JString,
+) -> jstring {
+    let result = jni_string_arg(&mut env, &package_name, "core APK package")
+        .and_then(|package| adb_core_apk_path_commands(&package));
+    jni_command_result(&mut env, result, "core APK path commands")
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_adbCoreOrderedRuntimes(
+    mut env: JNIEnv,
+    _class: JClass,
+    app_process_paths: JString,
+    dalvik_vm_paths: JString,
+    abi_list: JString,
+    zygote: JString,
+) -> jstring {
+    let result = (|| -> Result<String, String> {
+        let app_process_paths = jni_string_arg(&mut env, &app_process_paths, "app_process paths")?;
+        let dalvik_vm_paths = jni_string_arg(&mut env, &dalvik_vm_paths, "dalvikvm paths")?;
+        let abi_list = jni_string_arg(&mut env, &abi_list, "ABI list")?;
+        let zygote = jni_string_arg(&mut env, &zygote, "zygote")?;
+        Ok(adb_core_ordered_runtimes(
+            &app_process_paths,
+            &dalvik_vm_paths,
+            &abi_list,
+            &zygote,
+        ))
+    })();
+    jni_command_result(&mut env, result, "core ordered runtimes")
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_adbCoreDetachModes(
+    mut env: JNIEnv,
+    _class: JClass,
+    has_setsid: jboolean,
+    has_nohup: jboolean,
+) -> jstring {
+    jni_string_result(
+        &mut env,
+        adb_core_detach_modes(has_setsid != JNI_FALSE, has_nohup != JNI_FALSE),
+        "core detach modes",
+    )
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_adbCoreStopCommand(
+    mut env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    jni_string_result(
+        &mut env,
+        adb_core_stop_command().to_string(),
+        "core stop command",
+    )
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_adbCoreQueryPidsCommand(
+    mut env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    jni_string_result(
+        &mut env,
+        adb_core_query_pids_command().to_string(),
+        "core PID query command",
+    )
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_adbCoreStartCommand(
+    mut env: JNIEnv,
+    _class: JClass,
+    family: JString,
+    runtime_path: JString,
+    classpath: JString,
+    detach_mode: JString,
+    token: JString,
+) -> jstring {
+    let result = (|| -> Result<String, String> {
+        let family = jni_string_arg(&mut env, &family, "runtime family")?;
+        let runtime_path = jni_string_arg(&mut env, &runtime_path, "runtime path")?;
+        let classpath = jni_string_arg(&mut env, &classpath, "runtime classpath")?;
+        let detach_mode = jni_string_arg(&mut env, &detach_mode, "detach mode")?;
+        let token = jni_string_arg(&mut env, &token, "core token")?;
+        adb_core_start_command(&family, &runtime_path, &classpath, &detach_mode, &token)
+    })();
+    jni_command_result(&mut env, result, "core start command")
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_adbTaskDumpCommand(
+    mut env: JNIEnv,
+    _class: JClass,
+    package_name: JString,
+) -> jstring {
+    let result = jni_string_arg(&mut env, &package_name, "task package")
+        .and_then(|package| adb_task_dump_command(&package));
+    jni_command_result(&mut env, result, "task dump command")
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_adbLauncherResolveCommands(
+    mut env: JNIEnv,
+    _class: JClass,
+    package_name: JString,
+) -> jstring {
+    let result = jni_string_arg(&mut env, &package_name, "launcher package")
+        .and_then(|package| adb_launcher_resolve_commands(&package));
+    jni_command_result(&mut env, result, "launcher resolve commands")
 }
 
 #[no_mangle]
@@ -538,7 +3117,6 @@ mod tests {
         assert_eq!(layout[1].bottom, 680);
     }
 
-
     #[test]
     fn monet_seed_prefers_the_dominant_opaque_color_bucket() {
         let red = 0xFFFF3030u32 as i32;
@@ -570,13 +3148,441 @@ mod tests {
         assert_eq!(page_range(36, 5, 7, 1), (35, 36));
     }
 
-    fn fold_vertex(mesh: &[f32], row: usize, column: usize) -> (f32, f32) {
-        let index = (row * (DOCK_FOLD_MESH_COLUMNS + 1) + column) * 2;
+    #[test]
+    fn core_planning_and_readiness_are_rust_owned() {
+        assert!(!core_readiness_ready(true, true, true, true, false));
+        assert!(core_readiness_ready(true, true, true, true, true));
+        let report = core_readiness_report(false, false, false, false, false);
+        assert!(report.contains("readyForRealEmbedding=false"));
+
+        let bounds = WindowRect {
+            left: 80,
+            top: 80,
+            right: 920,
+            bottom: 720,
+        };
+        let blueprint = container_session_blueprint("com.example.app", bounds, 420);
+        assert!(blueprint.contains("request.targetPackage=com.example.app"));
+        assert!(blueprint.contains("request.size=840x640"));
+        assert!(blueprint.contains("descriptor.sessionId=pending-com-example-app"));
+
+        let script = container_core_launch_script("io.github.androiddesktop", "", bounds);
+        assert!(script.contains("--target com.android.settings"));
+        assert!(script.contains("--bounds 80,80,920,720"));
+
+        let commands =
+            privileged_command_plan("io.github.androiddesktop", "com.example.app", bounds, 4);
+        assert!(commands.contains("am start --display 4 --windowingMode 5"));
+        assert!(
+            commands.contains("grep -iE \\\"windowingMode|bounds|displayId|com.example.app\\\"")
+        );
+    }
+
+    #[test]
+    fn adb_protocol_parsing_and_commands_are_rust_owned() {
+        assert!(adb_valid_pairing_code("123456"));
+        assert!(!adb_valid_pairing_code("12345x"));
+        assert!(adb_valid_package("io.github.androiddesktop"));
+        assert!(!adb_valid_package("androiddesktop"));
+        assert!(adb_valid_token("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMN"));
+        assert!(!adb_valid_token("short"));
+        assert!(adb_valid_component("com.example.app/.MainActivity"));
+        assert_eq!(adb_parse_shell_uid("shellUid=2000"), Some(2000));
+        assert_eq!(adb_parse_shell_uid("unexpected shellUid=1000"), Some(1000));
+        assert_eq!(adb_shell_quote("a'b"), "'a'\\''b'");
+
+        let normalized = adb_normalize_freeform_bounds(WindowRect {
+            left: -5,
+            top: -7,
+            right: 20,
+            bottom: 30,
+        });
+        assert_eq!(
+            normalized,
+            WindowRect {
+                left: 0,
+                top: 0,
+                right: 160,
+                bottom: 120
+            }
+        );
+
+        assert_eq!(
+            adb_parse_task_id("com.example.app", "Status: ok\ntaskId=42", ""),
+            Some(42)
+        );
+        assert_eq!(
+            adb_parse_task_id(
+                "com.example.app",
+                "",
+                "Task{abc #73 type=standard A=com.example.app U=0 visible=true}"
+            ),
+            Some(73)
+        );
+        assert_eq!(
+            adb_parse_task_id(
+                "com.android.settings",
+                "",
+                "taskId=84: com.android.settings/com.android.settings.Settings bounds=[282,51][502,403] userId=0 visible=true"
+            ),
+            Some(84)
+        );
+        assert!(adb_task_dump_command("com.android.settings")
+            .unwrap()
+            .contains("am stack list"));
+        assert_eq!(
+            adb_parse_launcher_component("No activity\ncom.example.app/.MainActivity\n"),
+            Some("com.example.app/.MainActivity".to_string())
+        );
+        assert_eq!(
+            adb_launch_on_display_command(3, "com.example.app/.MainActivity").unwrap(),
+            "am start --user current --display 3 -f 0x10000000 --activity-multiple-task -n 'com.example.app/.MainActivity'"
+        );
+        assert_eq!(
+            adb_resize_task_command(42, normalized).unwrap(),
+            "am task resize 42 0 0 160 120"
+        );
+        assert_eq!(adb_tap_command(2, -1, 9).unwrap(), "input -d 2 tap 0 9");
+        assert_eq!(adb_key_command(2, -1).unwrap(), "input -d 2 keyevent 0");
+
+        let ordered = adb_core_ordered_runtimes(
+            "/system/bin/app_process32\n/system/bin/app_process64\n/system/bin/app_process",
+            "/system/bin/dalvikvm64",
+            "arm64-v8a,armeabi-v7a",
+            "zygote64_32",
+        );
+        let rows: Vec<_> = ordered.lines().collect();
+        assert_eq!(rows[0], "app_process\t/system/bin/app_process");
+        assert_eq!(rows[1], "app_process\t/system/bin/app_process64");
+        assert_eq!(adb_core_detach_modes(true, false), "setsid\ntrap-hup");
+        assert!(adb_core_grant_commands("io.github.androiddesktop")
+            .unwrap()
+            .contains("WRITE_SECURE_SETTINGS"));
+        assert!(adb_core_stop_command().contains("adesktop_core"));
+        assert!(adb_core_query_pids_command().contains("pidof adesktop_core"));
+        let start = adb_core_start_command(
+            "app_process",
+            "/system/bin/app_process64",
+            "/data/app/base.apk",
+            "setsid",
+            "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMN",
+        )
+        .unwrap();
+        assert!(start.contains("--nice-name=adesktop_core"));
+        assert!(start.contains("setsid"));
+    }
+
+    #[test]
+    fn desktop_item_state_machine_is_rust_owned() {
+        let state = desktop_items_transition(
+            "[]",
+            DESKTOP_ITEM_ACTION_ADD_FOLDER,
+            "folder-1",
+            " Work ",
+            "",
+            "",
+            12,
+            18,
+            0,
+            0,
+        )
+        .unwrap();
+        let state = desktop_items_transition(
+            &state,
+            DESKTOP_ITEM_ACTION_ADD_APP,
+            "app-1",
+            "Browser",
+            "com.example.browser",
+            "",
+            40,
+            50,
+            0,
+            0,
+        )
+        .unwrap();
+        let state = desktop_items_transition(
+            &state,
+            DESKTOP_ITEM_ACTION_MOVE_TO_FOLDER,
+            "app-1",
+            "",
+            "",
+            "folder-1",
+            0,
+            0,
+            0,
+            0,
+        )
+        .unwrap();
+        let items = desktop_items_decode(&state).unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].title, "Work");
+        assert_eq!(items[1].parent_folder_id.as_deref(), Some("folder-1"));
+
+        assert!(desktop_items_transition(
+            &state,
+            DESKTOP_ITEM_ACTION_ADD_APP,
+            "app-2",
+            "Browser duplicate",
+            "com.example.browser",
+            "folder-1",
+            0,
+            0,
+            0,
+            0,
+        )
+        .is_err());
+
+        let state = desktop_items_transition(
+            &state,
+            DESKTOP_ITEM_ACTION_DELETE_FOLDER,
+            "folder-1",
+            "",
+            "",
+            "",
+            0,
+            0,
+            0,
+            0,
+        )
+        .unwrap();
+        let items = desktop_items_decode(&state).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].parent_folder_id, None);
+
+        let state = desktop_items_transition(
+            &state,
+            DESKTOP_ITEM_ACTION_ARRANGE_ROOT,
+            "",
+            "",
+            "",
+            "",
+            3,
+            100,
+            80,
+            10,
+        )
+        .unwrap();
+        let items = desktop_items_decode(&state).unwrap();
+        assert_eq!((items[0].x, items[0].y), (10, 10));
+    }
+
+    #[test]
+    fn window_route_policy_is_rust_owned() {
+        let auto = window_route_policy(0).unwrap();
+        assert_ne!(auto & WINDOW_ROUTE_POLICY_SYSTEM_WINDOW, 0);
+        assert_eq!(auto & WINDOW_ROUTE_POLICY_REQUIRES_CORE, 0);
+        assert_ne!(auto & WINDOW_ROUTE_POLICY_TRY_SHIZUKU, 0);
+        assert_ne!(auto & WINDOW_ROUTE_POLICY_ALLOW_ADB, 0);
+
+        let tiling = window_route_policy(1).unwrap();
+        assert_ne!(tiling & WINDOW_ROUTE_POLICY_SYSTEM_WINDOW, 0);
+        assert_eq!(tiling & WINDOW_ROUTE_POLICY_TRY_SHIZUKU, 0);
+        assert_ne!(tiling & WINDOW_ROUTE_POLICY_ALLOW_ADB, 0);
+
+        let droid_os = window_route_policy(2).unwrap();
+        assert_ne!(droid_os & WINDOW_ROUTE_POLICY_SYSTEM_WINDOW, 0);
+        assert_ne!(droid_os & WINDOW_ROUTE_POLICY_TRY_SHIZUKU, 0);
+        assert_eq!(droid_os & WINDOW_ROUTE_POLICY_ALLOW_ADB, 0);
+
+        let freeform_shell = window_route_policy(3).unwrap();
+        assert_ne!(freeform_shell & WINDOW_ROUTE_POLICY_TRY_SHIZUKU, 0);
+        assert_ne!(freeform_shell & WINDOW_ROUTE_POLICY_ALLOW_ADB, 0);
+
+        let dextop = window_route_policy(4).unwrap();
+        assert_eq!(dextop & WINDOW_ROUTE_POLICY_SYSTEM_WINDOW, 0);
+        assert_ne!(dextop & WINDOW_ROUTE_POLICY_REQUIRES_CORE, 0);
+        assert_ne!(dextop & WINDOW_ROUTE_POLICY_TRY_SHIZUKU, 0);
+        assert_ne!(dextop & WINDOW_ROUTE_POLICY_ALLOW_ADB, 0);
+
+        assert_eq!(
+            window_route_policy(5).unwrap(),
+            WINDOW_ROUTE_POLICY_SYSTEM_WINDOW
+        );
+        assert_eq!(
+            window_route_launch_plan(0).unwrap(),
+            vec![
+                WINDOW_BACKEND_ADB,
+                WINDOW_BACKEND_SHIZUKU,
+                WINDOW_BACKEND_ACTIVITY_OPTIONS
+            ]
+        );
+        assert_eq!(
+            window_route_launch_plan(1).unwrap(),
+            vec![WINDOW_BACKEND_ADB]
+        );
+        assert_eq!(
+            window_route_launch_plan(2).unwrap(),
+            vec![WINDOW_BACKEND_SHIZUKU]
+        );
+        assert_eq!(
+            window_route_launch_plan(3).unwrap(),
+            vec![WINDOW_BACKEND_SHIZUKU, WINDOW_BACKEND_ADB]
+        );
+        assert_eq!(
+            window_route_launch_plan(4).unwrap(),
+            vec![WINDOW_BACKEND_EMBEDDED]
+        );
+        assert_eq!(
+            window_route_launch_plan(5).unwrap(),
+            vec![WINDOW_BACKEND_ACTIVITY_OPTIONS]
+        );
+        assert_eq!(window_route_label(4).unwrap(), "Dextop 虚拟显示");
+        assert!(window_route_summary(3).unwrap().contains("Wireless ADB"));
+        assert!(window_route_policy(99).is_err());
+        assert!(window_route_launch_plan(99).is_err());
+    }
+
+    #[test]
+    fn customization_int_constraints_are_rust_owned() {
+        assert_eq!(
+            normalize_customization_int(CUSTOMIZATION_LAUNCHER_COLUMNS, 99).unwrap(),
+            12
+        );
+        assert_eq!(
+            normalize_customization_int(CUSTOMIZATION_DOCK_OPACITY_PERCENT, 3).unwrap(),
+            12
+        );
+        assert_eq!(
+            normalize_customization_int(CUSTOMIZATION_WALLPAPER_REFRESH_MINUTES, 0).unwrap(),
+            1
+        );
+        assert!(normalize_customization_int(999, 10).is_err());
+    }
+
+    #[test]
+    fn window_geometry_and_snap_policy_are_rust_owned() {
+        let landscape = default_landscape_window_bounds(1200, 800, 8, 360, 2, 14);
+        assert_eq!(landscape.right - landscape.left, 576);
+        assert_eq!(landscape.bottom - landscape.top, 360);
+        assert!(landscape.left > (1200 - 576) / 2);
+
+        let centered = default_centered_window_bounds(1000, 700, 8, 780, 470, 1, 12);
+        assert_eq!(centered.right - centered.left, 780);
+        assert_eq!(centered.bottom - centered.top, 470);
+
+        let (full_kind, full) = snap_window_target(
+            WindowRect {
+                left: 300,
+                top: 10,
+                right: 700,
+                bottom: 400,
+            },
+            1000,
+            700,
+            28,
+        );
+        assert_eq!(full_kind, SNAP_FULLSCREEN);
+        assert_eq!(
+            full.unwrap(),
+            WindowRect {
+                left: 0,
+                top: 0,
+                right: 1000,
+                bottom: 700
+            }
+        );
+
+        let (left_kind, left) = snap_window_target(
+            WindowRect {
+                left: 5,
+                top: 80,
+                right: 405,
+                bottom: 480,
+            },
+            1000,
+            700,
+            28,
+        );
+        assert_eq!(left_kind, SNAP_LEFT);
+        assert_eq!(left.unwrap().right, 500);
+    }
+
+    #[test]
+    fn niri_state_machine_owns_order_focus_bounds_and_floating() {
+        let empty = [-1, 0];
+        let first =
+            niri_transition(&empty, NIRI_ACTION_ADD, 10, 500, 0, 0, 0, 18, 560, 320).unwrap();
+        assert_eq!(first, vec![0, 0, 10, 18, 18, 578, 338, 0]);
+
+        let second =
+            niri_transition(&first, NIRI_ACTION_ADD, 20, 600, 0, 0, 0, 18, 560, 320).unwrap();
+        assert_eq!(second[0], 1);
+        assert_eq!(&second[2..8], &[10, 18, 18, 578, 338, 0]);
+        assert_eq!(&second[8..14], &[20, 596, 18, 1196, 338, 0]);
+
+        let moved = niri_transition(
+            &second,
+            NIRI_ACTION_MOVE_FOCUSED,
+            0,
+            0,
+            0,
+            0,
+            0,
+            18,
+            560,
+            320,
+        )
+        .unwrap();
+        assert_eq!(moved[0], 0);
+        assert_eq!(moved[2], 20);
+        assert_eq!(moved[8], 10);
+
+        let floating = niri_transition(
+            &moved,
+            NIRI_ACTION_TOGGLE_FLOATING,
+            20,
+            0,
+            0,
+            0,
+            0,
+            18,
+            560,
+            320,
+        )
+        .unwrap();
+        assert_eq!(floating[0], 0);
+        assert_eq!(floating[7], 1);
+
+        let updated = niri_transition(
+            &floating,
+            NIRI_ACTION_UPDATE_BOUNDS,
+            20,
+            5,
+            6,
+            705,
+            506,
+            18,
+            560,
+            320,
+        )
+        .unwrap();
+        assert_eq!(&updated[3..7], &[5, 6, 705, 506]);
+
+        let removed =
+            niri_transition(&updated, NIRI_ACTION_REMOVE, 20, 0, 0, 0, 0, 18, 560, 320).unwrap();
+        assert_eq!(removed[0], 0);
+        assert_eq!(removed[2], 10);
+    }
+
+    #[test]
+    fn shortcut_defaults_and_conflicts_are_rust_owned() {
+        let search = shortcut_default(0).unwrap();
+        let launcher = shortcut_default(1).unwrap();
+        assert_eq!(search, shortcut_pack(34, true, false, false, false));
+        assert_eq!(launcher, shortcut_pack(68, true, false, false, false));
+        assert!(shortcut_is_modifier_only(113));
+        assert!(!shortcut_is_modifier_only(34));
+        assert_eq!(shortcut_conflict_index(&[search, launcher], search, 1), 0);
+        assert_eq!(shortcut_conflict_index(&[search, launcher], search, 0), -1);
+    }
+
+    fn mesh_vertex(mesh: &[f32], columns: usize, row: usize, column: usize) -> (f32, f32) {
+        let index = (row * (columns + 1) + column) * 2;
         (mesh[index], mesh[index + 1])
     }
 
     #[test]
-    fn dock_fold_has_exact_window_and_anchor_endpoints() {
+    fn dock_genie_has_exact_window_and_anchor_endpoints() {
         let source = FloatRect {
             left: 100.0,
             top: 80.0,
@@ -584,28 +3590,36 @@ mod tests {
             bottom: 620.0,
         };
         let target = FloatRect {
-            left: 1060.0,
-            top: 680.0,
-            right: 1120.0,
-            bottom: 740.0,
+            left: 820.0,
+            top: 600.0,
+            right: 880.0,
+            bottom: 660.0,
         };
-        let full = dock_fold_mesh(source, target, 0.0);
-        let collapsed = dock_fold_mesh(source, target, 1.0);
-
-        assert_eq!(fold_vertex(&full, 0, 0), (source.left, source.top));
+        let (columns, rows) = dock_genie_mesh_dimensions(source, target);
         assert_eq!(
-            fold_vertex(&full, DOCK_FOLD_MESH_ROWS, DOCK_FOLD_MESH_COLUMNS),
+            (columns, rows),
+            (DOCK_GENIE_GRID_CROSS, DOCK_GENIE_GRID_MAIN)
+        );
+
+        let full = dock_genie_mesh(source, target, 0.0);
+        let collapsed = dock_genie_mesh(source, target, 1.0);
+        assert_eq!(mesh_vertex(&full, columns, 0, 0), (source.left, source.top));
+        assert_eq!(
+            mesh_vertex(&full, columns, rows, columns),
             (source.right, source.bottom)
         );
-        assert_eq!(fold_vertex(&collapsed, 0, 0), (target.left, target.top));
         assert_eq!(
-            fold_vertex(&collapsed, DOCK_FOLD_MESH_ROWS, DOCK_FOLD_MESH_COLUMNS,),
+            mesh_vertex(&collapsed, columns, 0, 0),
+            (target.left, target.top)
+        );
+        assert_eq!(
+            mesh_vertex(&collapsed, columns, rows, columns),
             (target.right, target.bottom)
         );
     }
 
     #[test]
-    fn bottom_right_anchor_unfolds_near_corner_before_opposite_corner() {
+    fn bottom_genie_forms_a_curved_neck_before_the_trailing_edge_catches_up() {
         let source = FloatRect {
             left: 100.0,
             top: 80.0,
@@ -619,117 +3633,99 @@ mod tests {
             bottom: 760.0,
         };
         assert_eq!(
-            dock_fold_direction(source, target),
-            DockFoldDirection::Bottom
+            dock_genie_direction(source, target),
+            DockGenieDirection::Bottom
         );
-        let mesh = dock_fold_mesh(source, target, 0.72);
-        let top_left = fold_vertex(&mesh, 0, 0);
-        let bottom_right = fold_vertex(&mesh, DOCK_FOLD_MESH_ROWS, DOCK_FOLD_MESH_COLUMNS);
+        let (columns, rows) = dock_genie_mesh_dimensions(source, target);
+        let mesh = dock_genie_mesh(source, target, 0.5);
 
-        let top_left_open = (top_left.0 - target.left).abs();
-        let bottom_right_open = (bottom_right.0 - target.right).abs();
-        assert!(bottom_right_open > top_left_open * 8.0);
-        assert!((bottom_right.0 - source.right).abs() < 2.0);
-        assert!((bottom_right.1 - source.bottom).abs() < 2.0);
+        let top_left = mesh_vertex(&mesh, columns, 0, 0);
+        let top_right = mesh_vertex(&mesh, columns, 0, columns);
+        let middle_left = mesh_vertex(&mesh, columns, rows / 2, 0);
+        let middle_right = mesh_vertex(&mesh, columns, rows / 2, columns);
+        let bottom_left = mesh_vertex(&mesh, columns, rows, 0);
+        let bottom_right = mesh_vertex(&mesh, columns, rows, columns);
+
+        let top_width = top_right.0 - top_left.0;
+        let middle_width = middle_right.0 - middle_left.0;
+        let bottom_width = bottom_right.0 - bottom_left.0;
+        assert!(top_width > middle_width);
+        assert!(middle_width > bottom_width);
+        assert!(top_width > source.width() * 0.70);
+        assert!(bottom_width < source.width() * 0.35);
+
+        let linear_middle_x = (top_left.0 + bottom_left.0) * 0.5;
+        assert!((middle_left.0 - linear_middle_x).abs() > 8.0);
     }
 
     #[test]
-    fn bottom_left_anchor_mirrors_the_diagonal_wavefront() {
-        let source = FloatRect {
-            left: 100.0,
-            top: 80.0,
-            right: 900.0,
-            bottom: 620.0,
-        };
-        let target = FloatRect {
-            left: 120.0,
-            top: 700.0,
-            right: 180.0,
-            bottom: 760.0,
-        };
-        let mesh = dock_fold_mesh(source, target, 0.72);
-        let bottom_left = fold_vertex(&mesh, DOCK_FOLD_MESH_ROWS, 0);
-        let bottom_right = fold_vertex(&mesh, DOCK_FOLD_MESH_ROWS, DOCK_FOLD_MESH_COLUMNS);
-        let left_open = (bottom_left.0 - target.left).abs();
-        let right_open = (bottom_right.0 - target.right).abs();
-        assert!(left_open > right_open * 4.0);
-    }
-
-    #[test]
-    fn dock_fold_midframe_contains_settled_fold_and_collapsed_regions() {
-        let source = FloatRect {
-            left: 100.0,
-            top: 80.0,
-            right: 900.0,
-            bottom: 620.0,
-        };
-        let target = FloatRect {
-            left: 820.0,
-            top: 700.0,
-            right: 880.0,
-            bottom: 760.0,
-        };
-        let mesh = dock_fold_mesh(source, target, 0.5);
-        let mut settled = 0usize;
-        let mut transitioning = 0usize;
-        let mut collapsed = 0usize;
-        for row in 0..=DOCK_FOLD_MESH_ROWS {
-            let v = row as f32 / DOCK_FOLD_MESH_ROWS as f32;
-            for column in 0..=DOCK_FOLD_MESH_COLUMNS {
-                let u = column as f32 / DOCK_FOLD_MESH_COLUMNS as f32;
-                let point = fold_vertex(&mesh, row, column);
-                let sx = lerp_f32(source.left, source.right, u);
-                let sy = lerp_f32(source.top, source.bottom, v);
-                let tx = lerp_f32(target.left, target.right, u);
-                let ty = lerp_f32(target.top, target.bottom, v);
-                let to_source = (point.0 - sx).abs() + (point.1 - sy).abs();
-                let to_target = (point.0 - tx).abs() + (point.1 - ty).abs();
-                if to_source < 0.5 {
-                    settled += 1;
-                } else if to_target < 0.5 {
-                    collapsed += 1;
-                } else {
-                    transitioning += 1;
-                }
-            }
-        }
-        assert!(settled > 30);
-        assert!(transitioning > 20);
-        assert!(collapsed > 30);
-    }
-
-    #[test]
-    fn dock_fold_direction_supports_side_anchors() {
+    fn dock_genie_direction_uses_the_closest_window_edge() {
         let source = FloatRect {
             left: 200.0,
             top: 100.0,
             right: 900.0,
             bottom: 600.0,
         };
+        let bottom_target = FloatRect {
+            left: 780.0,
+            top: 640.0,
+            right: 840.0,
+            bottom: 700.0,
+        };
         let right_target = FloatRect {
-            left: 1100.0,
-            top: 320.0,
-            right: 1160.0,
-            bottom: 380.0,
+            left: 940.0,
+            top: 300.0,
+            right: 1000.0,
+            bottom: 360.0,
         };
         let left_target = FloatRect {
-            left: 20.0,
-            top: 320.0,
-            right: 80.0,
-            bottom: 380.0,
+            left: 100.0,
+            top: 300.0,
+            right: 160.0,
+            bottom: 360.0,
         };
         assert_eq!(
-            dock_fold_direction(source, right_target),
-            DockFoldDirection::Right
+            dock_genie_direction(source, bottom_target),
+            DockGenieDirection::Bottom
         );
         assert_eq!(
-            dock_fold_direction(source, left_target),
-            DockFoldDirection::Left
+            dock_genie_direction(source, right_target),
+            DockGenieDirection::Right
         );
+        assert_eq!(
+            dock_genie_direction(source, left_target),
+            DockGenieDirection::Left
+        );
+        assert_eq!(
+            dock_genie_mesh_dimensions(source, right_target),
+            (DOCK_GENIE_GRID_MAIN, DOCK_GENIE_GRID_CROSS)
+        );
+    }
 
-        let right_mesh = dock_fold_mesh(source, right_target, 0.72);
-        let right_near = fold_vertex(&right_mesh, DOCK_FOLD_MESH_ROWS / 2, DOCK_FOLD_MESH_COLUMNS);
-        let right_far = fold_vertex(&right_mesh, DOCK_FOLD_MESH_ROWS / 2, 0);
-        assert!((right_near.0 - source.right).abs() < (right_far.0 - source.left).abs());
+    #[test]
+    fn side_genie_uses_a_two_dimensional_mesh_and_tapers_toward_the_icon() {
+        let source = FloatRect {
+            left: 200.0,
+            top: 100.0,
+            right: 900.0,
+            bottom: 600.0,
+        };
+        let target = FloatRect {
+            left: 940.0,
+            top: 300.0,
+            right: 1000.0,
+            bottom: 360.0,
+        };
+        let (columns, rows) = dock_genie_mesh_dimensions(source, target);
+        assert_eq!(
+            (columns, rows),
+            (DOCK_GENIE_GRID_MAIN, DOCK_GENIE_GRID_CROSS)
+        );
+        let mesh = dock_genie_mesh(source, target, 0.5);
+        let left_top = mesh_vertex(&mesh, columns, 0, 0);
+        let left_bottom = mesh_vertex(&mesh, columns, rows, 0);
+        let right_top = mesh_vertex(&mesh, columns, 0, columns);
+        let right_bottom = mesh_vertex(&mesh, columns, rows, columns);
+        assert!(left_bottom.1 - left_top.1 > right_bottom.1 - right_top.1);
     }
 }

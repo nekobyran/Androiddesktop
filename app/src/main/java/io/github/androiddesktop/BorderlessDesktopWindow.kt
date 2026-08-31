@@ -1,7 +1,7 @@
 package io.github.androiddesktop
 
 import android.content.Context
-import android.graphics.Color
+import androidx.core.graphics.ColorUtils
 import android.graphics.Rect
 import android.view.Gravity
 import android.view.MotionEvent
@@ -21,9 +21,10 @@ class BorderlessDesktopWindow(
     private val onFocusRequested: (Int) -> Unit,
     private val onMinimizeRequested: (Int) -> Unit,
     private val onFullscreenRequested: (Int) -> Unit,
-        private val onCloseRequested: (Int) -> Unit,
+    private val onCloseRequested: (Int) -> Unit,
     private val onBoundsChanged: (Int, Rect) -> Unit,
     private val onMoveFinished: (Int, Rect) -> Unit,
+    private val dialogStyle: Boolean = false,
 ) : FrameLayout(context) {
     private val density = resources.displayMetrics.density
     private val edgeHitPx = dp(12)
@@ -53,14 +54,20 @@ class BorderlessDesktopWindow(
         clipToPadding = false
         isClickable = true
         isFocusable = true
-        elevation = dp(12).toFloat()
-        background = Material3Tokens.surface(Material3Tokens.SurfaceContainer, dp(18))
+                elevation = if (dialogStyle) 0f else dp(12).toFloat()
+        translationZ = 0f
+        if (dialogStyle) stateListAnimator = null
+        background = if (dialogStyle) {
+            Material3Tokens.surface(Material3Tokens.SurfaceContainerHigh, dp(28))
+        } else {
+            Material3Tokens.surface(Material3Tokens.SurfaceContainer, dp(18))
+        }
         clipToOutline = true
 
         addView(contentHost, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
 
         val pill = View(context).apply {
-            background = Material3Tokens.surface(Color.argb(150, 232, 236, 242), dp(4))
+            background = Material3Tokens.surface(ColorUtils.setAlphaComponent(Material3Tokens.OnSurfaceVariant, 164), dp(4))
         }
         handle.apply {
             isClickable = true
@@ -78,6 +85,12 @@ class BorderlessDesktopWindow(
         )
     }
 
+    fun enforceVisualPolicy() {
+        if (!dialogStyle) return
+        elevation = 0f
+        translationZ = 0f
+        stateListAnimator = null
+    }
     fun setContent(content: View) {
         (content.parent as? ViewGroup)?.removeView(content)
         contentHost.removeAllViews()
@@ -250,18 +263,21 @@ class BorderlessDesktopWindow(
 
     private fun showActionMenu() {
         dismissActionMenu()
+        val items = buildList {
+            add(Material3ActionMenu.Item(1, "最小化") { onMinimizeRequested(windowId) })
+            if (!dialogStyle) {
+                add(Material3ActionMenu.Item(2, if (fullscreen) "退出全屏" else "全屏") { onFullscreenRequested(windowId) })
+            }
+            add(Material3ActionMenu.Item(3, "关闭") { onCloseRequested(windowId) })
+        }
         actionMenu = Material3ActionMenu.show(
             anchor = handle,
             gravity = Gravity.CENTER_HORIZONTAL,
-            items = listOf(
-                Material3ActionMenu.Item(1, "最小化") { onMinimizeRequested(windowId) },
-                Material3ActionMenu.Item(2, if (fullscreen) "退出全屏" else "全屏") { onFullscreenRequested(windowId) },
-                Material3ActionMenu.Item(3, "关闭") { onCloseRequested(windowId) },
-            ),
+            items = items,
         )
     }
 
-        private fun detectResizeEdges(localX: Float, localY: Float): Int {
+    private fun detectResizeEdges(localX: Float, localY: Float): Int {
         var result = 0
         val inHandleZone = localY <= dp(32) && abs(localX - width / 2f) <= dp(56)
         if (localX <= edgeHitPx) result = result or EDGE_LEFT

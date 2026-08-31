@@ -15,8 +15,8 @@ android {
                 applicationId = "io.github.androiddesktop"
         minSdk = 24
         targetSdk = 36
-                                                                                                                                                        versionCode = 16
-        versionName = "0.3.13"
+                                                                                                                                                        versionCode = 15
+        versionName = "0.3.12"
     }
 
     buildTypes {
@@ -52,7 +52,8 @@ dependencies {
                 implementation("androidx.core:core:1.16.0")
     implementation("androidx.recyclerview:recyclerview:1.4.0")
     implementation("androidx.viewpager2:viewpager2:1.1.0")
-    implementation("com.google.android.material:material:1.13.0")
+        implementation("com.google.android.material:material:1.13.0")
+    implementation("com.github.Dimezis:BlurView:version-3.2.0")
     implementation("com.github.MuntashirAkon:libadb-android:3.1.1")
     implementation("com.github.MuntashirAkon:sun-security-android:1.1")
     implementation("org.conscrypt:conscrypt-android:2.5.3")

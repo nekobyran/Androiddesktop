@@ -4,7 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.bluetooth.BluetoothAdapter
 import android.content.Context
-import android.content.DialogInterface
+
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
@@ -32,7 +32,7 @@ import android.widget.Toast
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.button.MaterialButtonToggleGroup
 import com.google.android.material.color.MaterialColors
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
+
 import com.google.android.material.divider.MaterialDivider
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.navigation.NavigationView
@@ -48,7 +48,8 @@ class DesktopSettingsPanel(
         private val onPickWallpaper: () -> Unit,
     private val onAddDesktopWidget: (DesktopWidgetType) -> Unit,
     private val shortcutStore: DesktopShortcutStore,
-    private val onShortcutsChanged: () -> Unit,
+        private val onShortcutsChanged: () -> Unit,
+    private val dialogHost: DesktopMaterialDialogHost,
 ) : LinearLayout(context) {
         private enum class Category(val menuId: Int, val label: String, val subtitle: String) {
         Appearance(4100, "外观", "主题、壁纸与桌面视觉"),
@@ -217,8 +218,9 @@ class DesktopSettingsPanel(
     }
 
     private fun buildDisplayPage(parent: LinearLayout) = with(parent) {
-        addView(toggleRow("毛玻璃特效", "Dock、顶栏与启动台使用高斯模糊/半透明材质", state.dockSurfaceStyle == DesktopSurfaceStyle.Gaussian) { enabled ->
-            update { copy(dockSurfaceStyle = if (enabled) DesktopSurfaceStyle.Gaussian else DesktopSurfaceStyle.Solid) }
+                addView(toggleRow("毛玻璃特效", "Dock、顶栏与启动台使用高斯模糊/半透明材质", state.dockSurfaceStyle == DesktopSurfaceStyle.Gaussian && state.finderSurfaceStyle == DesktopSurfaceStyle.Gaussian) { enabled ->
+            val style = if (enabled) DesktopSurfaceStyle.Gaussian else DesktopSurfaceStyle.Solid
+            update { copy(dockSurfaceStyle = style, finderSurfaceStyle = style) }
         })
         addDivider()
                 addView(toggleRow("保持屏幕常亮", "桌面运行期间保持屏幕点亮", state.keepScreenOn) { update { copy(keepScreenOn = it) } })
@@ -319,65 +321,67 @@ class DesktopSettingsPanel(
             addView(label(context.getString(R.string.settings_shortcut_capture_prompt), 13f, true, onSurface()))
             addView(status, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = dp(12) })
         }
-        val dialog = MaterialAlertDialogBuilder(context)
-            .setTitle(context.getString(action.titleRes))
-            .setView(body)
-            .setNegativeButton(android.R.string.cancel, null)
-            .setNeutralButton(R.string.settings_shortcut_restore_default, null)
-            .setPositiveButton(android.R.string.ok, null)
-            .create()
-        dialog.setOnShowListener {
-            val saveButton = dialog.getButton(DialogInterface.BUTTON_POSITIVE).apply { isEnabled = false }
-            dialog.getButton(DialogInterface.BUTTON_NEUTRAL).setOnClickListener {
-                shortcutStore.reset(action)
-                onShortcutsChanged()
-                dialog.dismiss()
-                renderCategory(Category.Shortcuts, animate = false)
-            }
-            saveButton.setOnClickListener {
-                val selected = candidate ?: return@setOnClickListener
-                shortcutStore.save(action, selected)
-                onShortcutsChanged()
-                Toast.makeText(context, R.string.settings_shortcut_saved, Toast.LENGTH_SHORT).show()
-                dialog.dismiss()
-                renderCategory(Category.Shortcuts, animate = false)
-            }
-            dialog.setOnKeyListener { _, keyCode, event ->
-                if (event.action != KeyEvent.ACTION_DOWN) return@setOnKeyListener false
-                if (keyCode == KeyEvent.KEYCODE_BACK) return@setOnKeyListener false
-                val next = DesktopShortcut(
-                    keyCode = keyCode,
-                    ctrl = event.isCtrlPressed,
-                    alt = event.isAltPressed,
-                    shift = event.isShiftPressed,
-                    meta = event.isMetaPressed,
-                )
-                when {
-                    next.isModifierOnly() -> {
-                        candidate = null
-                        status.text = context.getString(R.string.settings_shortcut_modifier_only)
-                        saveButton.isEnabled = false
-                    }
-                    else -> {
-                        val conflict = shortcutStore.conflictFor(next, action)
-                        if (conflict != null) {
-                            candidate = null
-                            status.text = context.getString(
-                                R.string.settings_shortcut_conflict,
-                                context.getString(conflict.titleRes),
-                            )
-                            saveButton.isEnabled = false
-                        } else {
-                            candidate = next
-                            status.text = context.getString(R.string.settings_shortcut_capture_candidate, next.displayLabel())
-                            saveButton.isEnabled = true
+        dialogHost.showDesktopMaterialDialog(
+            DesktopMaterialDialogSpec(
+                title = context.getString(action.titleRes),
+                content = body,
+                negativeAction = DesktopMaterialDialogAction("cancel", context.getString(android.R.string.cancel)),
+                neutralAction = DesktopMaterialDialogAction("restore", context.getString(R.string.settings_shortcut_restore_default), dismissAfterClick = false) { handle ->
+                    shortcutStore.reset(action)
+                    onShortcutsChanged()
+                    handle.dismiss()
+                    renderCategory(Category.Shortcuts, animate = false)
+                },
+                positiveAction = DesktopMaterialDialogAction("save", context.getString(android.R.string.ok), enabled = false, dismissAfterClick = false) { handle ->
+                    val selected = candidate ?: return@DesktopMaterialDialogAction
+                    shortcutStore.save(action, selected)
+                    onShortcutsChanged()
+                    Toast.makeText(context, R.string.settings_shortcut_saved, Toast.LENGTH_SHORT).show()
+                    handle.dismiss()
+                    renderCategory(Category.Shortcuts, animate = false)
+                },
+                preferredHeightDp = 320,
+                onKey = { handle, keyCode, event ->
+                    if (event.action != KeyEvent.ACTION_DOWN) {
+                        false
+                    } else if (keyCode == KeyEvent.KEYCODE_BACK) {
+                        handle.dismiss()
+                        true
+                    } else {
+                        val next = DesktopShortcut(
+                            keyCode = keyCode,
+                            ctrl = event.isCtrlPressed,
+                            alt = event.isAltPressed,
+                            shift = event.isShiftPressed,
+                            meta = event.isMetaPressed,
+                        )
+                        when {
+                            next.isModifierOnly() -> {
+                                candidate = null
+                                status.text = context.getString(R.string.settings_shortcut_modifier_only)
+                                handle.setActionEnabled("save", false)
+                            }
+                            else -> {
+                                val conflict = shortcutStore.conflictFor(next, action)
+                                if (conflict != null) {
+                                    candidate = null
+                                    status.text = context.getString(
+                                        R.string.settings_shortcut_conflict,
+                                        context.getString(conflict.titleRes),
+                                    )
+                                    handle.setActionEnabled("save", false)
+                                } else {
+                                    candidate = next
+                                    status.text = context.getString(R.string.settings_shortcut_capture_candidate, next.displayLabel())
+                                    handle.setActionEnabled("save", true)
+                                }
+                            }
                         }
+                        true
                     }
-                }
-                true
-            }
-        }
-        dialog.show()
+                },
+            )
+        )
     }
 
         private fun buildBatteryPage(parent: LinearLayout) = with(parent) {
@@ -790,19 +794,25 @@ class DesktopSettingsPanel(
         addDivider()
         addView(sliderRow("透明度", state.dockOpacityPercent, 12, 100, "%") { update { copy(dockOpacityPercent = it) } })
         addDivider()
-        addView(choiceRow("模糊类型", DesktopSurfaceStyle.entries, state.dockSurfaceStyle, ::surfaceLabel) { update { copy(dockSurfaceStyle = it) } })
+                addView(choiceRow("模糊类型", DesktopSurfaceStyle.entries, state.dockSurfaceStyle, ::surfaceLabel) { update { copy(dockSurfaceStyle = it) } })
+        addDivider()
+        addView(sliderRow("模糊半径", state.dockBlurRadiusDp, 4, 40, " dp") { update { copy(dockBlurRadiusDp = it) } })
         addDivider()
         addView(sliderRow("偏移距离", state.dockOffsetDp, 0, 48, " dp") { update { copy(dockOffsetDp = it) } })
         addDivider()
         addView(infoRow("运行区规则", "第三栏只显示已经最小化的应用；前台窗口不会重复出现"))
     }
 
-    private fun buildFinderSettings(parent: LinearLayout) = with(parent) {
+        private fun buildFinderSettings(parent: LinearLayout) = with(parent) {
         addView(toggleRow("显示 DockFinder", "顶部紧凑状态栏", state.finderEnabled) { update { copy(finderEnabled = it) } })
         addDivider()
         addView(sliderRow("高度", state.finderHeightDp, 40, 52, " dp") { update { copy(finderHeightDp = it) } })
         addDivider()
         addView(sliderRow("透明度", state.finderOpacityPercent, 20, 100, "%") { update { copy(finderOpacityPercent = it) } })
+        addDivider()
+        addView(choiceRow("模糊类型", DesktopSurfaceStyle.entries, state.finderSurfaceStyle, ::surfaceLabel) { update { copy(finderSurfaceStyle = it) } })
+        addDivider()
+        addView(sliderRow("模糊半径", state.finderBlurRadiusDp, 4, 40, " dp") { update { copy(finderBlurRadiusDp = it) } })
         addDivider()
         addView(toggleRow("显示日期", null, state.finderShowDate) { update { copy(finderShowDate = it) } })
         addDivider()
@@ -988,23 +998,12 @@ class DesktopSettingsPanel(
         DesktopWindowMode.Freeform -> "自由"
     }
 
-    private fun windowRouteLabel(value: DesktopWindowRoute): String = when (value) {
-        DesktopWindowRoute.Auto -> "自动（推荐）"
-        DesktopWindowRoute.TrustedShizuku -> "Shizuku 可信显示"
-        DesktopWindowRoute.TrustedWirelessAdb -> "无线 ADB 可信显示"
-        DesktopWindowRoute.NativeFreeformAdb -> "ADB 原生自由窗"
-        DesktopWindowRoute.ActivityOptions -> "应用兼容窗口"
-    }
+        private fun windowRouteLabel(value: DesktopWindowRoute): String =
+        DesktopCoreNative.windowRouteLabelNative(value.ordinal)
 
-    private fun windowRouteSummary(value: DesktopWindowRoute): String = when (value) {
-        DesktopWindowRoute.Auto -> "优先复用已认证 CORE，再尝试 Shizuku/Sui，最后尝试内置 Wireless ADB；保持 App 内可信 VirtualDisplay。"
-        DesktopWindowRoute.TrustedShizuku -> "只使用 Shizuku/Sui UserService 启动可信 Display CORE；失败时不自动切换，便于独立验证。"
-        DesktopWindowRoute.TrustedWirelessAdb -> "只使用内置 Wireless ADB shell 启动可信 Display CORE；失败时不自动切换，便于独立验证。"
-        DesktopWindowRoute.NativeFreeformAdb -> "使用 Android 原生 --windowingMode 5，并用 am task resize 同步移动/缩放；这是系统窗口，不是嵌入画面。"
-        DesktopWindowRoute.ActivityOptions -> "无特权最佳努力路线：ActivityOptions.launchBounds + MULTIPLE_TASK；ROM 可忽略边界，且无法保证后续 task resize。"
-    }
-
-        private fun themeLabel(value: DesktopThemeMode): String = when (value) {
+    private fun windowRouteSummary(value: DesktopWindowRoute): String =
+        DesktopCoreNative.windowRouteSummaryNative(value.ordinal)
+    private fun themeLabel(value: DesktopThemeMode): String = when (value) {
         DesktopThemeMode.System -> "跟随系统"
         DesktopThemeMode.Light -> "浅色"
         DesktopThemeMode.Dark -> "深色"

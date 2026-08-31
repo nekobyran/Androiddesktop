@@ -28,8 +28,8 @@ import java.util.WeakHashMap
 
 /** Window motion for the desktop shell. */
 object NiriWindowMotion {
-    private const val DockFoldOpenMs = 430L
-    private const val DockFoldCloseMs = 430L
+    private const val DockGenieOpenMs = 430L
+    private const val DockGenieCloseMs = 430L
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val operationGeneration = WeakHashMap<View, Int>()
@@ -77,8 +77,9 @@ object NiriWindowMotion {
     }
 
     /**
-     * Opens a newly created window from a launcher/Dock icon using the same non-linear mesh as
-     * restore. The source is captured before this call so hiding the launcher cannot move it.
+          * Opens a newly created window from a launcher/Dock icon using the same Rust-owned Genie strip
+     * warp as restore. The source is captured before this call so hiding the launcher cannot move it.
+
      */
     fun openFromAnchor(view: View, sourceRect: RectF, root: ViewGroup, onOpened: () -> Unit = {}) {
         val generation = beginOperation(view)
@@ -113,7 +114,7 @@ object NiriWindowMotion {
         AppMotion.cancel(view)
         view.alpha = 0f
         view.visibility = View.VISIBLE
-        runDockFold(
+        runDockGenie(
             view = view,
             root = root,
             bitmap = snapshot,
@@ -121,7 +122,7 @@ object NiriWindowMotion {
             dockRect = sourceRect,
             fromProgress = 1f,
             toProgress = 0f,
-            durationMs = DockFoldOpenMs,
+            durationMs = DockGenieOpenMs,
             generation = generation,
             recycleBitmap = true,
         ) {
@@ -159,7 +160,7 @@ object NiriWindowMotion {
             minimizedSnapshots[view] = snapshot
             AppMotion.cancel(view)
             view.visibility = View.INVISIBLE
-            runDockFold(
+            runDockGenie(
                 view = view,
                 root = root,
                 bitmap = snapshot,
@@ -167,7 +168,7 @@ object NiriWindowMotion {
                 dockRect = dockRect,
                 fromProgress = 0f,
                 toProgress = 1f,
-                durationMs = DockFoldCloseMs,
+                durationMs = DockGenieCloseMs,
                 generation = generation,
                 recycleBitmap = false,
                 onEnd = onMinimized,
@@ -197,7 +198,7 @@ object NiriWindowMotion {
         AppMotion.cancel(view)
         view.alpha = 0f
         view.visibility = View.VISIBLE
-        runDockFold(
+        runDockGenie(
             view = view,
             root = root,
             bitmap = snapshot,
@@ -205,7 +206,7 @@ object NiriWindowMotion {
                         dockRect = sourceDockRect ?: dockRect(null, root),
             fromProgress = 1f,
             toProgress = 0f,
-            durationMs = DockFoldOpenMs,
+            durationMs = DockGenieOpenMs,
             generation = generation,
             recycleBitmap = true,
         ) {
@@ -238,7 +239,7 @@ object NiriWindowMotion {
             }
             AppMotion.cancel(view)
             view.visibility = View.INVISIBLE
-            runDockFold(
+            runDockGenie(
                 view = view,
                 root = root,
                 bitmap = snapshot,
@@ -246,7 +247,7 @@ object NiriWindowMotion {
                 dockRect = dockRect,
                 fromProgress = 0f,
                 toProgress = 1f,
-                durationMs = DockFoldCloseMs,
+                durationMs = DockGenieCloseMs,
                 generation = generation,
                 recycleBitmap = true,
                 onEnd = onClosed,
@@ -259,34 +260,14 @@ object NiriWindowMotion {
         minimizedSnapshots.remove(view)?.recycle()
     }
 
-    fun focusColumn(view: View, focused: Boolean) {
-        val targetScale = if (focused) 1f else MotionTokens.UnfocusedWindowScale
-        val targetAlpha = if (focused) 1f else 0.84f
-        val targetTranslationY = if (focused) 0f else dp(view, 4).toFloat()
-        if (AppMotion.reducedMotion(view.context)) {
-            view.scaleX = targetScale
-            view.scaleY = targetScale
-            view.alpha = targetAlpha
-            view.translationY = targetTranslationY
-            view.elevation = if (focused) dp(view, 18).toFloat() else dp(view, 8).toFloat()
-            return
-        }
-        val alreadyAtTarget = kotlin.math.abs(view.scaleX - targetScale) < 0.001f &&
-            kotlin.math.abs(view.alpha - targetAlpha) < 0.01f &&
-            kotlin.math.abs(view.translationY - targetTranslationY) < 0.5f
-        if (!alreadyAtTarget) {
-            val set = AnimatorSet().apply {
-                playTogether(
-                    ObjectAnimator.ofFloat(view, View.SCALE_X, view.scaleX, targetScale),
-                    ObjectAnimator.ofFloat(view, View.SCALE_Y, view.scaleY, targetScale),
-                    ObjectAnimator.ofFloat(view, View.ALPHA, view.alpha, targetAlpha),
-                    ObjectAnimator.ofFloat(view, View.TRANSLATION_Y, view.translationY, targetTranslationY),
-                )
-                duration = MotionTokens.ContentSwitchMs
-                interpolator = MotionTokens.EaseInOut
-            }
-            AppMotion.start(view, set)
-        }
+        fun focusColumn(view: View, focused: Boolean) {
+        // Focus must never change window geometry. Scaling an unfocused window made a click appear to
+        // resize the window and also distorted the captured Genie source between focus transitions.
+        AppMotion.cancel(view)
+        view.scaleX = 1f
+        view.scaleY = 1f
+        view.alpha = 1f
+        view.translationY = 0f
         view.elevation = if (focused) dp(view, 18).toFloat() else dp(view, 8).toFloat()
     }
 
@@ -306,7 +287,7 @@ object NiriWindowMotion {
 
     fun pulse(view: View) = AppMotion.settlePulse(view)
 
-    private fun runDockFold(
+    private fun runDockGenie(
         view: View,
         root: ViewGroup,
         bitmap: Bitmap,
@@ -326,9 +307,9 @@ object NiriWindowMotion {
                 val startedAt = SystemClock.elapsedRealtime()
         Log.d(
             "AndroiddesktopMotion",
-            "dock-fold start window=${view.tag ?: "?"} from=$fromProgress to=$toProgress durationMs=$durationMs windowRect=$windowRect targetRect=$dockRect",
+            "dock-genie start window=${view.tag ?: "?"} from=$fromProgress to=$toProgress durationMs=$durationMs windowRect=$windowRect targetRect=$dockRect",
         )
-                val overlay = DockWindowFoldOverlay(root.context).apply {
+                val overlay = DockWindowGenieOverlay(root.context).apply {
             configure(bitmap, windowRect, dockRect)
             setProgress(fromProgress)
         }
@@ -340,7 +321,7 @@ object NiriWindowMotion {
         )
         val animator = ValueAnimator.ofFloat(fromProgress, toProgress).apply {
             duration = durationMs
-                        // Rust owns the diagonal fold wavefront and easing; keep the Android clock linear so
+                        // Rust owns the Genie strip geometry and local easing; keep the Android clock linear so
                         // restore/minimize remain exact geometric reverses without a second easing layer.
             interpolator = android.view.animation.LinearInterpolator()
             addUpdateListener { valueAnimator ->
@@ -361,7 +342,7 @@ object NiriWindowMotion {
                     if (recycleBitmap && !bitmap.isRecycled) bitmap.recycle()
                     Log.d(
                         "AndroiddesktopMotion",
-                        "dock-fold end window=${view.tag ?: "?"} cancelled=$cancelled elapsedMs=${SystemClock.elapsedRealtime() - startedAt}",
+                        "dock-genie end window=${view.tag ?: "?"} cancelled=$cancelled elapsedMs=${SystemClock.elapsedRealtime() - startedAt}",
                     )
                     if (!cancelled && generation == currentGeneration(view)) onEnd()
 

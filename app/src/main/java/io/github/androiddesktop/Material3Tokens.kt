@@ -19,47 +19,47 @@ import com.google.android.material.color.MaterialColors
  * the same semantic color roles as Material Components instead of maintaining a parallel dark theme.
  */
 object Material3Tokens {
-        @Volatile var Background: Int = 0xFF101418.toInt()
+        @Volatile var Background: Int = 0xFF1C1B1F.toInt()
         private set
-    @Volatile var Surface: Int = 0xFF191C20.toInt()
+    @Volatile var Surface: Int = 0xFF1C1B1F.toInt()
         private set
-    @Volatile var SurfaceContainerLowest: Int = 0xFF14181C.toInt()
+    @Volatile var SurfaceContainerLowest: Int = 0xFF0F0D13.toInt()
         private set
-    @Volatile var SurfaceContainerLow: Int = 0xFF1B1F24.toInt()
+    @Volatile var SurfaceContainerLow: Int = 0xFF1D1B20.toInt()
         private set
-    @Volatile var SurfaceContainer: Int = 0xFF1F2329.toInt()
+    @Volatile var SurfaceContainer: Int = 0xFF211F26.toInt()
         private set
-    @Volatile var SurfaceContainerHigh: Int = 0xFF2A2F36.toInt()
+    @Volatile var SurfaceContainerHigh: Int = 0xFF2B2930.toInt()
         private set
-    @Volatile var SurfaceContainerHighest: Int = 0xFF353A41.toInt()
+    @Volatile var SurfaceContainerHighest: Int = 0xFF36343B.toInt()
         private set
-    @Volatile var Primary: Int = 0xFF9DCAFF.toInt()
+    @Volatile var Primary: Int = 0xFFD0BCFF.toInt()
         private set
-    @Volatile var OnPrimary: Int = 0xFF003258.toInt()
+    @Volatile var OnPrimary: Int = 0xFF381E72.toInt()
         private set
-    @Volatile var PrimaryContainer: Int = 0xFF174A75.toInt()
+    @Volatile var PrimaryContainer: Int = 0xFF4F378B.toInt()
         private set
-    @Volatile var OnPrimaryContainer: Int = 0xFFD0E4FF.toInt()
+    @Volatile var OnPrimaryContainer: Int = 0xFFEADDFF.toInt()
         private set
-    @Volatile var SecondaryContainer: Int = 0xFF39485A.toInt()
+    @Volatile var SecondaryContainer: Int = 0xFF4A4458.toInt()
         private set
-    @Volatile var OnSecondaryContainer: Int = 0xFFD7E3F7.toInt()
+    @Volatile var OnSecondaryContainer: Int = 0xFFE8DEF8.toInt()
         private set
-    @Volatile var TertiaryContainer: Int = 0xFF553F5D.toInt()
+    @Volatile var TertiaryContainer: Int = 0xFF633B48.toInt()
         private set
-    @Volatile var OnTertiaryContainer: Int = 0xFFFAD8FD.toInt()
+    @Volatile var OnTertiaryContainer: Int = 0xFFFFD8E4.toInt()
         private set
-    @Volatile var Outline: Int = 0xFF8A929C.toInt()
+    @Volatile var Outline: Int = 0xFF938F99.toInt()
         private set
-    @Volatile var OutlineVariant: Int = 0xFF444A52.toInt()
+    @Volatile var OutlineVariant: Int = 0xFF49454F.toInt()
         private set
-    @Volatile var OnSurface: Int = 0xFFE2E2E9.toInt()
+    @Volatile var OnSurface: Int = 0xFFE6E1E5.toInt()
         private set
-    @Volatile var OnSurfaceVariant: Int = 0xFFC4C7CF.toInt()
+    @Volatile var OnSurfaceVariant: Int = 0xFFCAC4D0.toInt()
         private set
-    @Volatile var Error: Int = 0xFFFFB4AB.toInt()
+    @Volatile var Error: Int = 0xFFF2B8B5.toInt()
         private set
-    @Volatile var Warning: Int = 0xFFFFDAD6.toInt()
+    @Volatile var Warning: Int = 0xFFF9DEDC.toInt()
         private set
 
 

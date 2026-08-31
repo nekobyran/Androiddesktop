@@ -66,19 +66,21 @@ data class CoreReadinessReport(
     val inputBridgeReady: Boolean,
     val targetTaskAttached: Boolean
 ) {
-    val readyForRealEmbedding: Boolean
-        get() = wirelessDebugConnected && privilegedTransportReady && displaySessionReady && inputBridgeReady && targetTaskAttached
+        val readyForRealEmbedding: Boolean
+        get() = DesktopCoreNative.coreReadinessReadyNative(
+            wirelessDebugConnected,
+            privilegedTransportReady,
+            displaySessionReady,
+            inputBridgeReady,
+            targetTaskAttached,
+        )
 
-    fun toHumanReport(): String = buildString {
-        appendLine("== Core readiness ==")
-        appendLine("wirelessDebugConnected=$wirelessDebugConnected")
-        appendLine("privilegedTransportReady=$privilegedTransportReady")
-        appendLine("displaySessionReady=$displaySessionReady")
-        appendLine("inputBridgeReady=$inputBridgeReady")
-        appendLine("targetTaskAttached=$targetTaskAttached")
-        appendLine("readyForRealEmbedding=$readyForRealEmbedding")
-        if (!readyForRealEmbedding) {
-            appendLine("当前仍只能显示容器占位 Surface；必须完成全部 true 才能标记为真实 App 画面嵌入。")
-        }
-    }
+    fun toHumanReport(): String = DesktopCoreNative.coreReadinessReportNative(
+        wirelessDebugConnected,
+        privilegedTransportReady,
+        displaySessionReady,
+        inputBridgeReady,
+        targetTaskAttached,
+    )
+
 }

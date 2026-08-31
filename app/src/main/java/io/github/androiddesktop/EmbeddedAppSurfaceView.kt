@@ -201,7 +201,11 @@ class EmbeddedAppSurfaceView(
         if (initial.success) return@synchronized CoreStatus(true, "CORE=${initial.response} · requestedRoute=$windowRoute")
 
         val token = CoreAuthTokenStore(context).ensureToken()
-        if (windowRoute == DesktopWindowRoute.TrustedWirelessAdb) {
+        val routePolicy = DesktopCoreNative.windowRoutePolicy(windowRoute.ordinal)
+        if (!routePolicy.requiresTrustedCore) {
+            return@synchronized CoreStatus(false, "路线 $windowRoute 不使用可信显示 CORE")
+        }
+        if (!routePolicy.tryShizuku) {
             return@synchronized recoverCoreViaWirelessAdb(token, initial.response, shizukuDetail = "forced-skip")
         }
 
@@ -217,14 +221,11 @@ class EmbeddedAppSurfaceView(
                 },
             )
         }
-        if (windowRoute == DesktopWindowRoute.TrustedShizuku) {
+        if (!routePolicy.allowAdb) {
             return@synchronized CoreStatus(false, "强制 Shizuku 路线失败，不执行 ADB fallback：${shizuku.message}")
         }
         if (shizuku.permissionRequired) {
             return@synchronized CoreStatus(false, "Shizuku 正在运行但 Androiddesktop 尚未获得授权：${shizuku.message}")
-        }
-        if (windowRoute != DesktopWindowRoute.Auto) {
-            return@synchronized CoreStatus(false, "路线 $windowRoute 不使用可信显示 CORE")
         }
 
         recoverCoreViaWirelessAdb(token, initial.response, shizuku.message)

@@ -36,13 +36,21 @@ class ShizukuCoreBridge private constructor(context: Context) {
             get() = permissionGranted && (uid == 0 || uid == android.os.Process.SHELL_UID)
     }
 
-    data class BootstrapResult(
+        data class BootstrapResult(
         val available: Boolean,
         val permissionRequired: Boolean,
         val coreStarted: Boolean,
         val uid: Int?,
         val message: String,
     )
+
+    data class ShellCommandResult(
+        val success: Boolean,
+        val uid: Int?,
+        val output: String,
+        val message: String,
+    )
+
 
     private val appContext = context.applicationContext
     private val connectionLock = Any()
@@ -266,6 +274,46 @@ class ShizukuCoreBridge private constructor(context: Context) {
         }
     }
 
+        fun runShellCommand(command: String, timeoutMs: Long = 4_000L): ShellCommandResult {
+        val safeCommand = command.trim()
+        if (safeCommand.isEmpty() || safeCommand.length > 4096) {
+            return ShellCommandResult(false, null, "", "Shizuku shell 命令为空或过长")
+        }
+        val state = status()
+        if (!state.binderAlive) return ShellCommandResult(false, null, "", state.message)
+        if (!state.permissionGranted) return ShellCommandResult(false, null, "", state.message)
+        if (!state.privileged) return ShellCommandResult(false, state.uid, "", state.message)
+
+        val remote = connectUserService(minOf(2_000L, timeoutMs.coerceAtLeast(250L)))
+            ?: return ShellCommandResult(false, state.uid, "", "Shizuku UserService 连接失败 · ${diagnosticSummary()}")
+        val uidCall = callRemoteBounded("window-shell-uid", 650L) { remote.uid }
+        val remoteUid = uidCall.value ?: state.uid
+        if (uidCall.failure != null || (remoteUid != 0 && remoteUid != android.os.Process.SHELL_UID)) {
+            return ShellCommandResult(false, remoteUid, "", "Shizuku UserService uid=${remoteUid ?: "?"} 无效 · ${uidCall.failure.orEmpty()}")
+        }
+
+        val boundedTimeout = timeoutMs.coerceIn(250L, 15_000L)
+        val call = callRemoteBounded("window-shell", boundedTimeout + 500L) {
+            remote.execShell(safeCommand, boundedTimeout.toInt())
+        }
+        val reply = call.value.orEmpty()
+        if (call.failure != null) {
+            return ShellCommandResult(false, remoteUid, reply, "Shizuku shell RPC 失败：${call.failure}")
+        }
+        if (reply.startsWith("TIMEOUT")) {
+            return ShellCommandResult(false, remoteUid, reply.removePrefix("TIMEOUT").trim(), "Shizuku shell 超时")
+        }
+        val firstLine = reply.lineSequence().firstOrNull().orEmpty()
+        val rc = firstLine.removePrefix("RC=").takeIf { firstLine.startsWith("RC=") }?.toIntOrNull()
+        val body = reply.lineSequence().drop(1).joinToString("\n").trim()
+        return ShellCommandResult(
+            success = rc == 0,
+            uid = remoteUid,
+            output = body,
+            message = if (rc == 0) body.ifBlank { "OK" } else "shell exit=${rc ?: "?"}${body.takeIf(String::isNotBlank)?.let { " · $it" }.orEmpty()}",
+        )
+    }
+
     fun resetUserService(reason: String) {
         lastStage = "user-service-reset"
         lastDetail = reason.take(600)
@@ -343,7 +391,7 @@ class ShizukuCoreBridge private constructor(context: Context) {
         }
         worker.start()
         return try {
-            val value = task.get(timeoutMs.coerceIn(100L, 3_000L), TimeUnit.MILLISECONDS)
+                        val value = task.get(timeoutMs.coerceIn(100L, 15_500L), TimeUnit.MILLISECONDS)
             lastStage = "$label-returned"
             lastDetail = "ok"
             BoundedCall(value = value)

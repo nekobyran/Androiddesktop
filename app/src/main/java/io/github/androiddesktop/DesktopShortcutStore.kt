@@ -39,20 +39,11 @@ data class DesktopShortcut(
         add(keyLabel(keyCode))
     }.joinToString("+")
 
-    fun isModifierOnly(): Boolean = keyCode in MODIFIER_KEY_CODES
+        fun isModifierOnly(): Boolean = DesktopCoreNative.shortcutIsModifierOnly(keyCode)
+
+    fun packed(): Long = DesktopCoreNative.shortcutPack(keyCode, ctrl, alt, shift, meta)
 
     private companion object {
-        val MODIFIER_KEY_CODES = setOf(
-            KeyEvent.KEYCODE_CTRL_LEFT,
-            KeyEvent.KEYCODE_CTRL_RIGHT,
-            KeyEvent.KEYCODE_ALT_LEFT,
-            KeyEvent.KEYCODE_ALT_RIGHT,
-            KeyEvent.KEYCODE_SHIFT_LEFT,
-            KeyEvent.KEYCODE_SHIFT_RIGHT,
-            KeyEvent.KEYCODE_META_LEFT,
-            KeyEvent.KEYCODE_META_RIGHT,
-        )
-
         fun keyLabel(keyCode: Int): String = when (keyCode) {
             KeyEvent.KEYCODE_DPAD_LEFT -> "←"
             KeyEvent.KEYCODE_DPAD_RIGHT -> "→"
@@ -100,25 +91,23 @@ class DesktopShortcutStore(context: Context) {
         }
     }
 
-    fun conflictFor(
+        fun conflictFor(
         candidate: DesktopShortcut,
         except: DesktopShortcutAction,
         current: Map<DesktopShortcutAction, DesktopShortcut> = load(),
-    ): DesktopShortcutAction? = current.entries.firstOrNull { (action, shortcut) ->
-        action != except && shortcut == candidate
-    }?.key
-
-    fun defaultFor(action: DesktopShortcutAction): DesktopShortcut = when (action) {
-        DesktopShortcutAction.Search -> DesktopShortcut(KeyEvent.KEYCODE_F, ctrl = true)
-        DesktopShortcutAction.ToggleLauncher -> DesktopShortcut(KeyEvent.KEYCODE_GRAVE, ctrl = true)
-        DesktopShortcutAction.FocusPrevious -> DesktopShortcut(KeyEvent.KEYCODE_DPAD_LEFT, alt = true)
-        DesktopShortcutAction.FocusNext -> DesktopShortcut(KeyEvent.KEYCODE_DPAD_RIGHT, alt = true)
-        DesktopShortcutAction.MovePrevious -> DesktopShortcut(KeyEvent.KEYCODE_DPAD_LEFT, alt = true, shift = true)
-        DesktopShortcutAction.MoveNext -> DesktopShortcut(KeyEvent.KEYCODE_DPAD_RIGHT, alt = true, shift = true)
-        DesktopShortcutAction.ToggleFullscreen -> DesktopShortcut(KeyEvent.KEYCODE_ENTER, alt = true)
-        DesktopShortcutAction.MinimizeWindow -> DesktopShortcut(KeyEvent.KEYCODE_M, alt = true)
-        DesktopShortcutAction.CloseWindow -> DesktopShortcut(KeyEvent.KEYCODE_W, alt = true)
+    ): DesktopShortcutAction? {
+        val actions = current.keys.toList()
+        val conflictIndex = DesktopCoreNative.shortcutConflictIndex(
+            current = LongArray(actions.size) { index -> current.getValue(actions[index]).packed() },
+            candidate = candidate.packed(),
+            exceptIndex = actions.indexOf(except),
+        )
+        return actions.getOrNull(conflictIndex)
     }
+
+    fun defaultFor(action: DesktopShortcutAction): DesktopShortcut =
+        decodePacked(DesktopCoreNative.shortcutDefaultPacked(action.ordinal))
+
 
     private fun encode(shortcut: DesktopShortcut): String = listOf(
         shortcut.keyCode,
@@ -128,7 +117,7 @@ class DesktopShortcutStore(context: Context) {
         shortcut.meta.toBit(),
     ).joinToString(",")
 
-    private fun decode(raw: String): DesktopShortcut {
+        private fun decode(raw: String): DesktopShortcut {
         val parts = raw.split(',')
         require(parts.size == 5) { "Invalid shortcut record" }
         return DesktopShortcut(
@@ -140,7 +129,16 @@ class DesktopShortcutStore(context: Context) {
         )
     }
 
+    private fun decodePacked(packed: Long): DesktopShortcut = DesktopShortcut(
+        keyCode = packed.toInt(),
+        ctrl = packed and (1L shl 32) != 0L,
+        alt = packed and (1L shl 33) != 0L,
+        shift = packed and (1L shl 34) != 0L,
+        meta = packed and (1L shl 35) != 0L,
+    )
+
     private fun Boolean.toBit(): Int = if (this) 1 else 0
+
 
     private companion object {
         const val PREFS_NAME = "androiddesktop.shortcuts.v1"

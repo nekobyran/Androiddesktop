@@ -3,7 +3,7 @@ package io.github.androiddesktop
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.graphics.Color
+import androidx.core.graphics.ColorUtils
 import android.os.BatteryManager
 import android.os.Handler
 import android.os.Looper
@@ -108,9 +108,9 @@ class DesktopWidgetHost(
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(18), dp(12), dp(18), dp(12))
             background = Material3Tokens.surface(
-                Color.argb(220, 35, 38, 46),
+                ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHigh, 220),
                 dp(18),
-                Color.argb(62, 255, 255, 255),
+                ColorUtils.setAlphaComponent(Material3Tokens.OutlineVariant, 92),
                 1,
             )
             elevation = dp(10).toFloat()

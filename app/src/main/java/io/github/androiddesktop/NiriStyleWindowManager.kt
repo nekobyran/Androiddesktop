@@ -1,134 +1,148 @@
 package io.github.androiddesktop
 
 import android.graphics.Rect
-import kotlin.math.max
 
 data class NiriColumnState(
     val windowId: Int,
     val app: DesktopApp,
     val bounds: Rect,
     val focused: Boolean,
-    val floating: Boolean = false
+    val floating: Boolean = false,
 )
 
 data class NiriWorkspaceState(
     val columns: List<NiriColumnState>,
     val focusedIndex: Int,
-    val scrollX: Int
+    val scrollX: Int,
 ) {
     val focusedColumn: NiriColumnState? get() = columns.getOrNull(focusedIndex)
 }
 
+/** Android DTO adapter for the Rust-owned ordered-window state machine. */
 class NiriStyleWindowManager(
     private val gapPx: Int,
     private val columnWidthPx: Int,
-    private val columnHeightPx: Int
+    private val columnHeightPx: Int,
 ) {
-    private val columns = mutableListOf<NiriColumnState>()
-    private var focusedIndex = -1
+    private val appsByWindowId = linkedMapOf<Int, DesktopApp>()
+    private var packedState = intArrayOf(-1, 0)
 
     fun addWindow(id: Int, app: DesktopApp, requestedWidthPx: Int = columnWidthPx): NiriWorkspaceState {
-        val width = requestedWidthPx.coerceAtLeast(columnWidthPx)
-        val left = columns.lastOrNull()?.bounds?.right?.plus(gapPx) ?: gapPx
-        val top = gapPx
-        val column = NiriColumnState(
-            windowId = id,
-            app = app,
-            bounds = Rect(left, top, left + width, top + columnHeightPx),
-            focused = true,
-            floating = false
-        )
-        columns.replaceAll { it.copy(focused = false) }
-        columns += column
-        focusedIndex = columns.lastIndex
+        val next = nativeTransition(ACTION_ADD, id, requestedWidthPx)
+        appsByWindowId[id] = app
+        packedState = next
         return snapshot()
     }
 
     fun removeWindow(id: Int): NiriWorkspaceState {
-        val removedIndex = columns.indexOfFirst { it.windowId == id }
-        if (removedIndex >= 0) {
-            columns.removeAt(removedIndex)
-            focusedIndex = when {
-                columns.isEmpty() -> -1
-                focusedIndex >= columns.size -> columns.lastIndex
-                focusedIndex > removedIndex -> max(0, focusedIndex - 1)
-                else -> focusedIndex.coerceAtLeast(0)
-            }
-            columns.replaceAllIndexed { index, column -> column.copy(focused = index == focusedIndex) }
-        }
+        val next = nativeTransition(ACTION_REMOVE, id)
+        appsByWindowId.remove(id)
+        packedState = next
         return snapshot()
     }
 
-    fun updateBounds(id: Int, bounds: Rect): NiriWorkspaceState {
-        val index = columns.indexOfFirst { it.windowId == id }
-        if (index >= 0) {
-            columns[index] = columns[index].copy(bounds = Rect(bounds))
-        }
-        return snapshot()
-    }
-    fun focusNext(): NiriWorkspaceState {
-        if (columns.isNotEmpty()) {
-            focusedIndex = (focusedIndex + 1).coerceAtMost(columns.lastIndex)
-            columns.replaceAllIndexed { index, column -> column.copy(focused = index == focusedIndex) }
-        }
-        return snapshot()
-    }
+    fun updateBounds(id: Int, bounds: Rect): NiriWorkspaceState =
+        commit(nativeTransition(ACTION_UPDATE_BOUNDS, id, bounds.left, bounds.top, bounds.right, bounds.bottom))
 
-    fun focusPrevious(): NiriWorkspaceState {
-        if (columns.isNotEmpty()) {
-            focusedIndex = (focusedIndex - 1).coerceAtLeast(0)
-            columns.replaceAllIndexed { index, column -> column.copy(focused = index == focusedIndex) }
-        }
-        return snapshot()
-    }
+    fun focusNext(): NiriWorkspaceState = commit(nativeTransition(ACTION_FOCUS_NEXT))
 
-        fun focusWindow(id: Int): NiriWorkspaceState {
-        val index = columns.indexOfFirst { it.windowId == id }
-        if (index >= 0) {
-            focusedIndex = index
-            columns.replaceAllIndexed { itemIndex, column -> column.copy(focused = itemIndex == focusedIndex) }
-        }
-        return snapshot()
-    }
+    fun focusPrevious(): NiriWorkspaceState = commit(nativeTransition(ACTION_FOCUS_PREVIOUS))
 
-    fun moveFocused(forward: Boolean): NiriWorkspaceState {
-        if (focusedIndex !in columns.indices) return snapshot()
-        val target = if (forward) focusedIndex + 1 else focusedIndex - 1
-        if (target !in columns.indices) return snapshot()
-        val focused = columns[focusedIndex]
-        columns[focusedIndex] = columns[target]
-        columns[target] = focused
-        focusedIndex = target
-        columns.replaceAllIndexed { index, column -> column.copy(focused = index == focusedIndex) }
-        return snapshot()
-    }
+    fun focusWindow(id: Int): NiriWorkspaceState = commit(nativeTransition(ACTION_FOCUS_WINDOW, id))
 
-    fun toggleFloating(id: Int): NiriWorkspaceState {
-        columns.replaceAllIndexed { _, column ->
-            if (column.windowId == id) column.copy(floating = !column.floating, focused = true) else column.copy(focused = false)
-        }
-        focusedIndex = columns.indexOfFirst { it.windowId == id }
-        return snapshot()
-    }
+    fun moveFocused(forward: Boolean): NiriWorkspaceState =
+        commit(nativeTransition(ACTION_MOVE_FOCUSED, arg0 = if (forward) 1 else 0))
+
+    fun toggleFloating(id: Int): NiriWorkspaceState = commit(nativeTransition(ACTION_TOGGLE_FLOATING, id))
 
     fun snapshot(): NiriWorkspaceState {
-        val scroll = 0
-        return NiriWorkspaceState(columns.toList(), focusedIndex, scroll)
+        require(packedState.size >= STATE_HEADER_WIDTH) { "Rust Niri state header is missing" }
+        require((packedState.size - STATE_HEADER_WIDTH) % WINDOW_RECORD_WIDTH == 0) {
+            "Rust Niri state payload is malformed"
+        }
+        val focusedIndex = packedState[0]
+        val scrollX = packedState[1]
+        val columns = buildList((packedState.size - STATE_HEADER_WIDTH) / WINDOW_RECORD_WIDTH) {
+            var offset = STATE_HEADER_WIDTH
+            var index = 0
+            while (offset < packedState.size) {
+                val id = packedState[offset]
+                val app = requireNotNull(appsByWindowId[id]) { "Missing Android app DTO for Rust Niri window $id" }
+                add(
+                    NiriColumnState(
+                        windowId = id,
+                        app = app,
+                        bounds = Rect(
+                            packedState[offset + 1],
+                            packedState[offset + 2],
+                            packedState[offset + 3],
+                            packedState[offset + 4],
+                        ),
+                        focused = index == focusedIndex,
+                        floating = packedState[offset + 5] != 0,
+                    ),
+                )
+                offset += WINDOW_RECORD_WIDTH
+                index += 1
+            }
+        }
+        return NiriWorkspaceState(columns, focusedIndex, scrollX)
     }
 
-    fun describe(): String = buildString {
-        appendLine("== desktop window state ==")
-        appendLine("model=ordered windows + focus + persisted freeform bounds")
-        appendLine("rules.layout=Rust-owned centered horizontal columns")
-        appendLine("freeform.layout=direct drag/resize bounds")
-        appendLine("columns=${columns.size}")
-        appendLine("focusedIndex=$focusedIndex")
-        columns.forEachIndexed { index, column ->
-            appendLine("[$index] id=${column.windowId} app=${column.app.packageName.ifEmpty { column.app.label }} bounds=${column.bounds.flattenToString()} focused=${column.focused} floating=${column.floating}")
+    fun describe(): String {
+        val state = snapshot()
+        return buildString {
+            appendLine("== desktop window state ==")
+            appendLine("model=Rust-owned ordered windows + focus + persisted freeform bounds")
+            appendLine("rules.layout=Rust-owned centered horizontal columns")
+            appendLine("freeform.layout=direct drag/resize bounds")
+            appendLine("columns=${state.columns.size}")
+            appendLine("focusedIndex=${state.focusedIndex}")
+            state.columns.forEachIndexed { index, column ->
+                appendLine(
+                    "[$index] id=${column.windowId} app=${column.app.packageName.ifEmpty { column.app.label }} " +
+                        "bounds=${column.bounds.flattenToString()} focused=${column.focused} floating=${column.floating}",
+                )
+            }
         }
-        }
-}
+    }
 
-private inline fun <T> MutableList<T>.replaceAllIndexed(transform: (Int, T) -> T) {
-    for (index in indices) this[index] = transform(index, this[index])
+    private fun nativeTransition(
+        action: Int,
+        targetId: Int = 0,
+        arg0: Int = 0,
+        arg1: Int = 0,
+        arg2: Int = 0,
+        arg3: Int = 0,
+    ): IntArray = DesktopCoreNative.niriTransition(
+        packedState,
+        action,
+        targetId,
+        arg0,
+        arg1,
+        arg2,
+        arg3,
+        gapPx,
+        columnWidthPx,
+        columnHeightPx,
+    )
+
+    private fun commit(next: IntArray): NiriWorkspaceState {
+        packedState = next
+        return snapshot()
+    }
+
+    private companion object {
+        const val STATE_HEADER_WIDTH = 2
+        const val WINDOW_RECORD_WIDTH = 6
+
+        const val ACTION_ADD = 0
+        const val ACTION_REMOVE = 1
+        const val ACTION_UPDATE_BOUNDS = 2
+        const val ACTION_FOCUS_NEXT = 3
+        const val ACTION_FOCUS_PREVIOUS = 4
+        const val ACTION_FOCUS_WINDOW = 5
+        const val ACTION_MOVE_FOCUSED = 6
+        const val ACTION_TOGGLE_FLOATING = 7
+    }
 }

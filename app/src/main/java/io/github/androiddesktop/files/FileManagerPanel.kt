@@ -23,6 +23,10 @@ import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import io.github.androiddesktop.Material3ActionMenu
+import io.github.androiddesktop.DesktopMaterialDialogAction
+import io.github.androiddesktop.DesktopMaterialDialogHost
+import io.github.androiddesktop.DesktopMaterialDialogSpec
+
 
 import android.widget.ScrollView
 import android.widget.TextView
@@ -31,7 +35,8 @@ import androidx.core.content.FileProvider
 import androidx.core.graphics.ColorUtils
 
 import com.google.android.material.button.MaterialButton
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
+
+
 import com.google.android.material.textfield.TextInputEditText
 import com.google.android.material.textfield.TextInputLayout
 
@@ -45,6 +50,7 @@ import kotlin.math.pow
 class FileManagerPanel(
     private val activity: Activity,
     private val controller: AndroidFileManagerController,
+    private val dialogHost: DesktopMaterialDialogHost,
     private val onMessage: (String) -> Unit,
 ) : LinearLayout(activity) {
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -490,49 +496,61 @@ class FileManagerPanel(
 
     private fun showCreateFolderDialog() {
         val (inputLayout, input) = materialNameInput("文件夹名称")
-        MaterialAlertDialogBuilder(activity)
-            .setTitle("新建文件夹")
-            .setView(inputLayout)
-            .setNegativeButton("取消", null)
-            .setPositiveButton("创建") { _, _ ->
-                controller.createFolder(currentPath, input.text?.toString().orEmpty()) { result ->
-                    result.onSuccess {
-                        Toast.makeText(activity, "文件夹已创建", Toast.LENGTH_SHORT).show()
-                        refresh()
-                    }.onFailure { showOperationError("创建失败", it) }
-                }
-            }
-            .show()
+        dialogHost.showDesktopMaterialDialog(
+            DesktopMaterialDialogSpec(
+                title = "新建文件夹",
+                content = inputLayout,
+                negativeAction = DesktopMaterialDialogAction("cancel", "取消"),
+                positiveAction = DesktopMaterialDialogAction("create", "创建") {
+                    controller.createFolder(currentPath, input.text?.toString().orEmpty()) { result ->
+                        result.onSuccess {
+                            Toast.makeText(activity, "文件夹已创建", Toast.LENGTH_SHORT).show()
+                            refresh()
+                        }.onFailure { showOperationError("创建失败", it) }
+                    }
+                },
+                preferredWidthDp = 430,
+                preferredHeightDp = 260,
+            ),
+        )
     }
 
     private fun showRenameDialog(entry: AndroidFileManagerController.FileEntry) {
         val (inputLayout, input) = materialNameInput("新名称", entry.name)
-        MaterialAlertDialogBuilder(activity)
-            .setTitle("重命名")
-            .setView(inputLayout)
-            .setNegativeButton("取消", null)
-            .setPositiveButton("保存") { _, _ ->
-                controller.rename(entry, input.text?.toString().orEmpty()) { result ->
-                    result.onSuccess { refresh() }.onFailure { showOperationError("重命名失败", it) }
-                }
-            }
-            .show()
+        dialogHost.showDesktopMaterialDialog(
+            DesktopMaterialDialogSpec(
+                title = "重命名",
+                content = inputLayout,
+                negativeAction = DesktopMaterialDialogAction("cancel", "取消"),
+                positiveAction = DesktopMaterialDialogAction("save", "保存") {
+                    controller.rename(entry, input.text?.toString().orEmpty()) { result ->
+                        result.onSuccess { refresh() }.onFailure { showOperationError("重命名失败", it) }
+                    }
+                },
+                preferredWidthDp = 430,
+                preferredHeightDp = 260,
+            ),
+        )
     }
 
     private fun confirmDelete(entry: AndroidFileManagerController.FileEntry) {
-        MaterialAlertDialogBuilder(activity)
-            .setTitle("删除“${entry.name}”？")
-            .setMessage(if (entry.isDirectory) "将递归删除此文件夹及其中内容，此操作无法撤销。" else "此操作无法撤销。")
-            .setNegativeButton("取消", null)
-            .setPositiveButton("删除") { _, _ ->
-                controller.delete(entry) { result ->
-                    result.onSuccess {
-                        Toast.makeText(activity, "已删除", Toast.LENGTH_SHORT).show()
-                        refresh()
-                    }.onFailure { showOperationError("删除失败", it) }
-                }
-            }
-            .show()
+        dialogHost.showDesktopMaterialDialog(
+            DesktopMaterialDialogSpec(
+                title = "删除“${entry.name}”？",
+                message = if (entry.isDirectory) "将递归删除此文件夹及其中内容，此操作无法撤销。" else "此操作无法撤销。",
+                negativeAction = DesktopMaterialDialogAction("cancel", "取消"),
+                positiveAction = DesktopMaterialDialogAction("delete", "删除") {
+                    controller.delete(entry) { result ->
+                        result.onSuccess {
+                            Toast.makeText(activity, "已删除", Toast.LENGTH_SHORT).show()
+                            refresh()
+                        }.onFailure { showOperationError("删除失败", it) }
+                    }
+                },
+                preferredWidthDp = 440,
+                preferredHeightDp = 260,
+            ),
+        )
     }
 
     private fun showEntryMenu(anchor: View, entry: AndroidFileManagerController.FileEntry) {
@@ -571,12 +589,16 @@ class FileManagerPanel(
     }
 
     private fun showFileDetails(entry: AndroidFileManagerController.FileEntry) {
-        MaterialAlertDialogBuilder(activity)
-            .setTitle(entry.name)
-            .setMessage("路径：${entry.path}\n类型：${fileType(entry.name)}\n大小：${formatBytes(entry.size ?: 0L)}\n修改：${formatDate(entry.modifiedAt)}")
-            .setNegativeButton("关闭", null)
-            .setPositiveButton("复制路径") { _, _ -> copyPath(entry.path) }
-            .show()
+        dialogHost.showDesktopMaterialDialog(
+            DesktopMaterialDialogSpec(
+                title = entry.name,
+                message = "路径：${entry.path}\n类型：${fileType(entry.name)}\n大小：${formatBytes(entry.size ?: 0L)}\n修改：${formatDate(entry.modifiedAt)}",
+                negativeAction = DesktopMaterialDialogAction("close", "关闭"),
+                positiveAction = DesktopMaterialDialogAction("copy", "复制路径") { copyPath(entry.path) },
+                preferredWidthDp = 500,
+                preferredHeightDp = 310,
+            ),
+        )
     }
 
     private fun copyPath(path: String) {

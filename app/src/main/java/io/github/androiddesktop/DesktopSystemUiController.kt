@@ -9,7 +9,7 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
-import android.graphics.drawable.GradientDrawable
+
 
 import android.media.AudioManager
 
@@ -36,6 +36,10 @@ import android.widget.Toast
 
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.ColorUtils
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 
 import com.google.android.material.button.MaterialButton
 
@@ -114,26 +118,19 @@ class DesktopSystemUiController(
 
     fun buildTopBar(): View {
         disposed = false
-                val config = callbacks.customization()
-                val barAlpha = (255 * config.finderOpacityPercent / 100).coerceIn(96, 255)
+                        val config = callbacks.customization()
         val bar = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(10), dp(2), dp(10), dp(2))
-            background = GradientDrawable(
-                GradientDrawable.Orientation.LEFT_RIGHT,
-                intArrayOf(
-                    Color.argb(barAlpha, 54, 82, 122),
-                    Color.argb(barAlpha, 39, 58, 88),
-                ),
-            )
-            elevation = dp(8).toFloat()
+            setBackgroundColor(Color.TRANSPARENT)
+            elevation = 0f
             contentDescription = "Androiddesktop 桌面顶栏"
         }
 
 
         bar.addView(chip("◉", "Androiddesktop 菜单") { callbacks.openTools() })
-        titleView = label("Androiddesktop", 12.5f, true, Material3Tokens.OnSurface).apply {
+                titleView = label("Androiddesktop", 12.5f, true, Material3Tokens.OnSurface).apply {
             setPadding(dp(7), 0, dp(10), 0)
         }
         bar.addView(titleView, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
@@ -493,7 +490,7 @@ class DesktopSystemUiController(
             background = Material3Tokens.surface(
                 Material3Tokens.SurfaceContainerHigh,
                 dp(18),
-                Color.argb(76, 255, 255, 255),
+                ColorUtils.setAlphaComponent(Material3Tokens.OutlineVariant, 112),
                 1,
             )
             elevation = dp(18).toFloat()
@@ -519,13 +516,13 @@ class DesktopSystemUiController(
                 activity.window.decorView,
                 Gravity.TOP or Gravity.END,
                 dp(10),
-                dp(maxOf(callbacks.customization().finderHeightDp, TOP_BAR_MIN_HEIGHT_DP) + 8),
+                                dp(maxOf(callbacks.customization().finderHeightDp, TOP_BAR_MIN_HEIGHT_DP) + 8),
             )
         }
     }
 
 
-        private fun chip(text: String, description: String, onClick: (View) -> Unit): TextView =
+                private fun chip(text: String, description: String, onClick: (View) -> Unit): TextView =
         label(text, 11.5f, true, Material3Tokens.OnSurface).apply {
             gravity = Gravity.CENTER
             minHeight = dp(32)
@@ -673,7 +670,7 @@ class DesktopSystemUiController(
 
     private fun dp(value: Int): Int = (value * activity.resources.displayMetrics.density).toInt()
 
-    private companion object {
+        private companion object {
         const val BLUETOOTH_PERMISSION_REQUEST = 4208
         const val TOP_BAR_MIN_HEIGHT_DP = 40
     }
