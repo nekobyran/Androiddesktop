@@ -83,15 +83,21 @@ class DesktopShortcutStore(context: Context) {
 
     fun save(action: DesktopShortcutAction, shortcut: DesktopShortcut) {
         require(!shortcut.isModifierOnly()) { "Shortcut requires a non-modifier key" }
-        prefs.edit().putString(action.name, encode(shortcut)).apply()
+        check(prefs.edit().putString(action.name, encode(shortcut)).commit()) {
+            "Failed to persist shortcut"
+        }
     }
 
     fun reset(action: DesktopShortcutAction) {
-        prefs.edit().remove(action.name).apply()
+        check(prefs.edit().remove(action.name).commit()) {
+            "Failed to reset shortcut"
+        }
     }
 
     fun resetAll() {
-        prefs.edit().clear().apply()
+        check(prefs.edit().clear().commit()) {
+            "Failed to reset shortcuts"
+        }
     }
 
     fun conflictFor(

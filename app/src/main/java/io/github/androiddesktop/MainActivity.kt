@@ -1371,7 +1371,7 @@ class MainActivity : AppCompatActivity() {
         launcherRecords = records
         launcherDataGeneration++
         launcherRenderedGeneration = -1
-                                renderLauncherApps(apps, launcherQuery)
+        renderLauncherApps(apps, launcherQuery)
         refreshPinnedDockApps()
         if (::desktopItemHost.isInitialized) desktopItemHost.refresh()
         Log.d("AndroiddesktopLauncher", "launcher snapshot source=$source generation=$launcherDataGeneration apps=${apps.size}")
