@@ -10,8 +10,10 @@ import android.os.Looper
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.widget.FrameLayout
+
 import android.widget.LinearLayout
 import android.widget.TextView
 import org.json.JSONArray
@@ -122,18 +124,20 @@ class DesktopWidgetHost(
             addView(supporting, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 topMargin = dp(2)
             })
-        }
+                }
         bindDrag(card, record)
+
         card.setOnLongClickListener {
-            Material3ActionMenu.show(
-                anchor = card,
-                items = listOf(Material3ActionMenu.Item(1, "移除小组件") { remove(record.id) }),
-                gravity = Gravity.CENTER,
-            )
+            showWidgetMenu(card, record)
             true
         }
+        card.setOnContextClickListener {
+            showWidgetMenu(card, record)
+            true
+                }
 
         val params = FrameLayout.LayoutParams(dp(210), dp(92)).apply {
+
             leftMargin = record.leftPx
             topMargin = record.topPx
         }
@@ -143,6 +147,17 @@ class DesktopWidgetHost(
         refreshValues()
     }
 
+            private fun showWidgetMenu(anchor: View, record: Record) {
+
+        Material3ActionMenu.show(
+            anchor = anchor,
+            items = listOf(
+                Material3ActionMenu.Item(1, "删除组件") { remove(record.id) },
+            ),
+            gravity = Gravity.CENTER,
+        )
+    }
+
     private fun remove(id: Long) {
         val widget = views.remove(id) ?: return
         host.removeView(widget.root)
@@ -150,11 +165,19 @@ class DesktopWidgetHost(
     }
 
     private fun bindDrag(view: View, record: Record) {
+        val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+        val longPressTimeoutMs = ViewConfiguration.getLongPressTimeout().toLong()
         var downRawX = 0f
         var downRawY = 0f
         var startLeft = 0
         var startTop = 0
         var moved = false
+        var longPressTriggered = false
+        val longPressRunnable = Runnable {
+            if (!moved && view.isAttachedToWindow) {
+                longPressTriggered = view.performLongClick()
+            }
+        }
         view.setOnTouchListener { target, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
@@ -164,14 +187,20 @@ class DesktopWidgetHost(
                     startLeft = params.leftMargin
                     startTop = params.topMargin
                     moved = false
+                    longPressTriggered = false
+                    target.removeCallbacks(longPressRunnable)
+                    target.postDelayed(longPressRunnable, longPressTimeoutMs)
                     target.parent?.requestDisallowInterceptTouchEvent(true)
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val dx = (event.rawX - downRawX).roundToInt()
                     val dy = (event.rawY - downRawY).roundToInt()
-                    if (kotlin.math.abs(dx) > dp(4) || kotlin.math.abs(dy) > dp(4)) moved = true
-                    if (moved) {
+                    if (!moved && (kotlin.math.abs(dx) > touchSlop || kotlin.math.abs(dy) > touchSlop)) {
+                        moved = true
+                        target.removeCallbacks(longPressRunnable)
+                    }
+                    if (moved && !longPressTriggered) {
                         val params = target.layoutParams as FrameLayout.LayoutParams
                         params.leftMargin = startLeft + dx
                         params.topMargin = startTop + dy
@@ -180,22 +209,24 @@ class DesktopWidgetHost(
                     true
                 }
                 MotionEvent.ACTION_UP -> {
+                    target.removeCallbacks(longPressRunnable)
                     target.parent?.requestDisallowInterceptTouchEvent(false)
-                    if (moved) {
-                        clampIntoHost(record, target, persist = true)
-                    } else {
-                        target.performClick()
+                    when {
+                        longPressTriggered -> Unit
+                        moved -> clampIntoHost(record, target, persist = true)
+                        else -> target.performClick()
                     }
                     true
                 }
                 MotionEvent.ACTION_CANCEL -> {
+                    target.removeCallbacks(longPressRunnable)
                     target.parent?.requestDisallowInterceptTouchEvent(false)
                     true
                 }
                 else -> false
             }
         }
-    }
+        }
 
     private fun clampIntoHost(record: Record, view: View, persist: Boolean) {
         if (host.width <= 0 || host.height <= 0) return
@@ -249,9 +280,12 @@ class DesktopWidgetHost(
                 put("leftPx", widget.record.leftPx)
                 put("topPx", widget.record.topPx)
             })
+                }
+        check(prefs.edit().putString(KEY_WIDGETS, array.toString()).commit()) {
+            "Failed to persist desktop widgets"
         }
-        prefs.edit().putString(KEY_WIDGETS, array.toString()).apply()
     }
+
 
     private fun text(value: String, sizeSp: Float, bold: Boolean, color: Int): TextView = TextView(context).apply {
         text = value
