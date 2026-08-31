@@ -19,25 +19,23 @@ if ([string]::IsNullOrWhiteSpace($gh) -or !(Test-Path $gh)) {
 
 $hash = (Get-FileHash -Algorithm SHA256 -Path $apk).Hash
 $bytes = (Get-Item -Path $apk).Length
-$tag = 'v0.3.11'
+$tag = 'v0.3.15'
 $repo = 'nekobyran/Androiddesktop'
 $notes = @"
-Androiddesktop 0.3.11 shell system-context compatibility release.
+Androiddesktop 0.3.15 Voyage Workbench release.
 
 SHA-256: $hash
 Size: $bytes bytes
 
 Highlights:
-- Fixes the OnePlus Android 16 trusted-display failure reported by v0.3.10: ContextWrapper(null) caused OEM DisplayManager code to throw getSystemServiceName(Class) NullPointerException during VirtualDisplay creation.
-- ShellCoreMain no longer permits a null Context base. It first reuses the current ActivityThread system context and falls back to ActivityThread.systemMain().getSystemContext() when an app_process/UserService process has no usable current system context.
-- Keeps the shell identity explicit (com.android.shell, uid 2000/root, AttributionSource) while allowing OEM framework code to use normal Context services/resources safely.
-- If system-context construction itself fails, CORE now returns a concrete shell-context-init cause with per-attempt diagnostics instead of hiding the problem behind a ContextWrapper NullPointerException.
-- Keeps bounded Shizuku/Sui startup, bounded Wireless ADB shell/bootstrap watchdogs, shell-owned TRUSTED VirtualDisplay and AVC MediaCodec streaming from v0.3.10.
-- Retains the repeatable real-Huawei adb cold-launch gate and Material 3 UI without mixing unrelated launcher/wallpaper/Rust worktree changes into this release.
+- Replaces the legacy workbench list with the full-screen Voyage-style workbench surface from the reference video; white onboarding/tutorial pages are intentionally excluded.
+- Adds the blurred primary workspace, right-side app rail, selected-app indicator, close/add controls, grouped app picker, and enter/exit/switch motion.
+- Runs selected apps through the existing shell-owned trusted VirtualDisplay path instead of using static mock content.
+- Adds the centered two-stage VirtualDisplay/privileged-core loading state and suppresses the embedded surface diagnostic badge while hosted by the workbench.
+- Persists app order, membership, and selection through the Rust core/JNI state machine while Kotlin remains the thin Android presentation layer.
+- Routes the top-bar workbench button directly to the new Voyage workbench and removes the legacy overview from the primary entry path.
 
-Verification: Android AIDL/Kotlin/Java debug compilation, unit-test task, lint, real adb app_process ShellCoreMain context/display probe where supported, stable signed Release build, package badging, APK signature verification and SHA-256 verification.
-
-Boundary: final OnePlus OPD2404 Android 16 OEM runtime confirmation still requires installing this build on that device; no success claim is made before that physical-device retest.
+Verification: Rust core tests, Android Kotlin compilation, Android lint with zero errors, debug APK install/cold launch, runtime workbench/app-picker hierarchy checks, release-variant build, stable APK signing, package badging, signature verification, and SHA-256 verification.
 "@
 
 function Invoke-Gh {
@@ -86,7 +84,7 @@ if ($view.ExitCode -eq 0) {
         'release', 'create', $tag, $apk,
         '--repo', $repo,
         '--target', 'main',
-                '--title', 'Androiddesktop 0.3.11 shell system-context compatibility',
+                '--title', 'Androiddesktop 0.3.15 Voyage Workbench',
         '--notes', $notes
     )
 }
