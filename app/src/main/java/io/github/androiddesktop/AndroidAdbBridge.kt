@@ -510,12 +510,12 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
         val component = resolveLauncherComponent(safePackage)
             ?: return ShellCommandResult(false, "未解析到 $safePackage 的 LAUNCHER Activity")
         return runShellChecked(
-            "am start -W --user current --display $displayId --activity-new-task --activity-multiple-task " +
+            "am start -W --user current --display $displayId -f 0x10000000 --activity-multiple-task " +
                 "-n ${shellQuote(component)}"
         )
     }
 
-        fun launchFreeform(packageName: String, bounds: Rect): FreeformLaunchResult {
+    fun launchFreeform(packageName: String, bounds: Rect): FreeformLaunchResult {
         val safePackage = packageName.trim().takeIf { PACKAGE_PATTERN.matches(it) }
             ?: return FreeformLaunchResult(false, null, "目标包名无效")
         if (!connect(2_500L)) return FreeformLaunchResult(false, null, "无线 ADB shell 未连接")
@@ -527,19 +527,22 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
         runCatching { runShellChecked("settings put global force_resizable_activities 1") }
         val launch = runShellChecked(
             "am start -W --user current --display 0 --windowingMode 5 " +
-                "--bounds ${safeBounds.left},${safeBounds.top},${safeBounds.right},${safeBounds.bottom} " +
-                "--activity-new-task --activity-multiple-task -n ${shellQuote(component)}",
+                "-f 0x10000000 --activity-multiple-task -n ${shellQuote(component)}",
             10_000L,
         )
         if (!launch.success) return FreeformLaunchResult(false, null, launch.output)
 
         val taskId = findTopTaskId(safePackage, launch.output)
-        val detail = if (taskId != null) {
-            "${launch.output} · taskId=$taskId · bounds=$safeBounds · windowingMode=5"
-        } else {
-            "${launch.output} · freeform 已提交，但未解析到 taskId；后续 resize 不可用"
+            ?: return FreeformLaunchResult(false, null, "${launch.output} · freeform 已启动，但未解析到 taskId，无法同步窗口边界")
+        val resize = resizeTask(taskId, safeBounds)
+        if (!resize.success) {
+            return FreeformLaunchResult(false, taskId, "${launch.output} · taskId=$taskId · task resize 失败：${resize.output}")
         }
-        return FreeformLaunchResult(true, taskId, detail)
+        return FreeformLaunchResult(
+            true,
+            taskId,
+            "${launch.output} · taskId=$taskId · bounds=$safeBounds · windowingMode=5 · resize=${resize.output}",
+        )
     }
 
     fun resizeTask(taskId: Int, bounds: Rect): ShellCommandResult {

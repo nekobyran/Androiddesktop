@@ -171,7 +171,7 @@ public final class ShellCoreMain {
                         "/system/bin/am", "start", "-W",
                         "--user", "current",
                         "--display", String.valueOf(displayId),
-                        "--activity-new-task",
+                        "-f", "0x10000000",
                         "--activity-multiple-task",
                         "-n", component
                 );
