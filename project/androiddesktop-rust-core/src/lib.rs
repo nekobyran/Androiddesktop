@@ -257,6 +257,84 @@ pub fn desktop_items_transition(
     desktop_items_encode(&items)
 }
 
+pub const WORKBENCH_ACTION_ADD: i32 = 0;
+pub const WORKBENCH_ACTION_REMOVE: i32 = 1;
+pub const WORKBENCH_ACTION_SELECT: i32 = 2;
+pub const WORKBENCH_ACTION_CLEAR_SELECTION: i32 = 3;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+struct WorkbenchStateCore {
+    #[serde(default)]
+    apps: Vec<String>,
+    #[serde(default)]
+    selected: Option<String>,
+}
+
+fn normalize_workbench_package(package_name: &str) -> Result<&str, String> {
+    let normalized = package_name.trim();
+    if normalized.is_empty() {
+        return Err("Workbench package cannot be blank".to_string());
+    }
+    if !adb_valid_package(normalized) {
+        return Err(format!("Invalid workbench package: {normalized}"));
+    }
+    Ok(normalized)
+}
+
+fn workbench_decode(state_json: &str) -> Result<WorkbenchStateCore, String> {
+    serde_json::from_str(state_json).map_err(|error| format!("workbench JSON invalid: {error}"))
+}
+
+fn workbench_encode(state: &WorkbenchStateCore) -> Result<String, String> {
+    serde_json::to_string(state).map_err(|error| format!("workbench JSON encode failed: {error}"))
+}
+
+pub fn workbench_transition(
+    state_json: &str,
+    action: i32,
+    package_name: &str,
+) -> Result<String, String> {
+    let mut state = workbench_decode(state_json)?;
+    match action {
+        WORKBENCH_ACTION_ADD => {
+            let package = normalize_workbench_package(package_name)?;
+            if !state.apps.iter().any(|existing| existing == package) {
+                state.apps.push(package.to_string());
+            }
+        }
+        WORKBENCH_ACTION_REMOVE => {
+            let package = normalize_workbench_package(package_name)?;
+            if !state.apps.iter().any(|existing| existing == package) {
+                return Err("Workbench app is not present".to_string());
+            }
+            state.apps.retain(|existing| existing != package);
+            if state.selected.as_deref() == Some(package) {
+                state.selected = None;
+            }
+        }
+        WORKBENCH_ACTION_SELECT => {
+            let package = normalize_workbench_package(package_name)?;
+            if !state.apps.iter().any(|existing| existing == package) {
+                return Err("Workbench app must be added before selection".to_string());
+            }
+            state.selected = Some(package.to_string());
+        }
+        WORKBENCH_ACTION_CLEAR_SELECTION => {
+            state.selected = None;
+        }
+        _ => return Err(format!("unknown workbench action: {action}")),
+    }
+    workbench_encode(&state)
+}
+
+pub fn workbench_packages(state_json: &str) -> Result<String, String> {
+    Ok(workbench_decode(state_json)?.apps.join("\n"))
+}
+
+pub fn workbench_selected_package(state_json: &str) -> Result<String, String> {
+    Ok(workbench_decode(state_json)?.selected.unwrap_or_default())
+}
+
 pub const CUSTOMIZATION_WALLPAPER_REFRESH_MINUTES: i32 = 0;
 
 pub const CUSTOMIZATION_WALLPAPER_CROSSFADE_MS: i32 = 1;
@@ -2056,6 +2134,44 @@ pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_desktopIt
 }
 
 #[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_workbenchTransition(
+    mut env: JNIEnv,
+    _class: JClass,
+    state_json: JString,
+    action: jint,
+    package_name: JString,
+) -> jstring {
+    let result = (|| -> Result<String, String> {
+        let state_json = jni_string_arg(&mut env, &state_json, "workbench state")?;
+        let package_name = jni_string_arg(&mut env, &package_name, "workbench package")?;
+        workbench_transition(&state_json, action, &package_name)
+    })();
+    jni_command_result(&mut env, result, "workbench transition")
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_workbenchPackagesNative(
+    mut env: JNIEnv,
+    _class: JClass,
+    state_json: JString,
+) -> jstring {
+    let result = jni_string_arg(&mut env, &state_json, "workbench state")
+        .and_then(|state| workbench_packages(&state));
+    jni_command_result(&mut env, result, "workbench packages")
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_workbenchSelectedPackageNative(
+    mut env: JNIEnv,
+    _class: JClass,
+    state_json: JString,
+) -> jstring {
+    let result = jni_string_arg(&mut env, &state_json, "workbench state")
+        .and_then(|state| workbench_selected_package(&state));
+    jni_command_result(&mut env, result, "workbench selected package")
+}
+
+#[no_mangle]
 pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_windowRoutePolicyBits(
     mut env: JNIEnv,
     _class: JClass,
@@ -3728,4 +3844,23 @@ mod tests {
         let right_bottom = mesh_vertex(&mesh, columns, rows, columns);
         assert!(left_bottom.1 - left_top.1 > right_bottom.1 - right_top.1);
     }
-}
+
+    #[test]
+    fn workbench_state_preserves_order_and_selection() {
+        let empty = r#"{"apps":[],"selected":null}"#;
+        let one = workbench_transition(empty, WORKBENCH_ACTION_ADD, "com.example.one").unwrap();
+        let two = workbench_transition(&one, WORKBENCH_ACTION_ADD, "com.example.two").unwrap();
+        assert_eq!(workbench_packages(&two).unwrap(), "com.example.one\ncom.example.two");
+        let selected = workbench_transition(&two, WORKBENCH_ACTION_SELECT, "com.example.two").unwrap();
+        assert_eq!(workbench_selected_package(&selected).unwrap(), "com.example.two");
+        let removed = workbench_transition(&selected, WORKBENCH_ACTION_REMOVE, "com.example.two").unwrap();
+        assert_eq!(workbench_packages(&removed).unwrap(), "com.example.one");
+        assert_eq!(workbench_selected_package(&removed).unwrap(), "");
+    }
+
+    #[test]
+    fn workbench_requires_added_apps_before_selection() {
+        let empty = r#"{"apps":[],"selected":null}"#;
+        let error = workbench_transition(empty, WORKBENCH_ACTION_SELECT, "com.example.missing").unwrap_err();
+        assert!(error.contains("must be added"));
+    }}

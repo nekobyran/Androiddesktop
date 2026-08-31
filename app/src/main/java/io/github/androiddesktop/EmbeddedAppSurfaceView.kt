@@ -15,6 +15,7 @@ import android.view.PixelCopy
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import android.view.View
 import android.widget.FrameLayout
 import android.widget.TextView
 import kotlin.math.roundToInt
@@ -120,6 +121,10 @@ class EmbeddedAppSurfaceView(
         released = true
         surfaceView.holder.removeCallback(this)
         stopActiveSession(permanent = true)
+    }
+
+        fun setStatusBadgeVisible(visible: Boolean) {
+        statusView.visibility = if (visible) View.VISIBLE else View.GONE
     }
 
     private fun startTrustedSession(viewWidth: Int, viewHeight: Int) {

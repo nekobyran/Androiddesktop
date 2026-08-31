@@ -73,6 +73,15 @@ object DesktopCoreNative {
 
 
     @JvmStatic
+        external fun workbenchTransition(stateJson: String, action: Int, packageName: String): String
+
+    @JvmStatic
+    external fun workbenchPackagesNative(stateJson: String): String
+
+    @JvmStatic
+    external fun workbenchSelectedPackageNative(stateJson: String): String
+
+    @JvmStatic
     private external fun windowRoutePolicyBits(route: Int): Int
 
     @JvmStatic

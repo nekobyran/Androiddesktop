@@ -116,7 +116,8 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
     private lateinit var dockRunningDivider: View
         private lateinit var dockHolder: View
         private var finderBar: View? = null
-    private var desktopSystemUi: DesktopSystemUiController? = null
+        private var desktopSystemUi: DesktopSystemUiController? = null
+    private var voyageWorkbench: VoyageWorkbenchView? = null
         private var bottomBar: View? = null
     private var bottomBarAppsRow: LinearLayout? = null
     private var startMenuPanel: View? = null
@@ -541,13 +542,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
 
                 override fun openSettings() = openAppFromChrome(settingsApp())
                 override fun openTools() = toggleToolsPanel(true)
-                                override fun openWorkbench() {
-                    if (customization.workbenchEnabled) {
-                        desktopSystemUi?.showWorkbench()
-                    } else {
-                        Toast.makeText(this@MainActivity, "领航工作台已在设置中关闭", Toast.LENGTH_SHORT).show()
-                    }
-                }
+                override fun openWorkbench() = toggleWorkbench(true)
                                                                 override fun pickWallpaper() = pickDesktopWallpaper()
                 override fun addDesktopWidget(type: DesktopWidgetType) {
                     desktopWidgetHost.add(type)
@@ -600,6 +595,66 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
             )
         }
     }
+        private fun toggleWorkbench(forceVisible: Boolean? = null) {
+        if (!customization.workbenchEnabled) {
+            Toast.makeText(this, "领航工作台已在设置中关闭", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val workbench = voyageWorkbench ?: VoyageWorkbenchView(
+            context = this,
+            blurTarget = desktopBlurTarget,
+            availableApps = {
+                launchableAppsCache.orEmpty().filter { app ->
+                    app.packageName.isNotBlank() && !app.packageName.startsWith("io.github.androiddesktop.internal.")
+                }
+            },
+            resolveApp = ::resolveDockApp,
+            resolveIcon = ::resolveLauncherIconFast,
+            onSessionState = { state ->
+                updateConsole(buildString {
+                    appendLine("== 领航工作台 ==")
+                    appendLine("displayId=${state.displayId ?: "<none>"}")
+                    appendLine("coreConnected=${state.coreConnected}")
+                    appendLine("launched=${state.launched}")
+                    appendLine("message=${state.message}")
+                })
+            },
+            onOpenStateChanged = ::setWorkbenchChromeSuppressed,
+        ).also { view ->
+            voyageWorkbench = view
+            rootLayer.addView(
+                view,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                ),
+            )
+        }
+        val show = forceVisible ?: !workbench.isOpen()
+        if (show) {
+            toggleLauncher(false)
+            toggleToolsPanel(false)
+            toggleStartMenu(false)
+            workbench.bringToFront()
+            workbench.open()
+        } else {
+            workbench.close()
+        }
+    }
+
+    private fun setWorkbenchChromeSuppressed(suppressed: Boolean) {
+        if (suppressed) {
+            finderBar?.visibility = View.INVISIBLE
+            if (::dockHolder.isInitialized) dockHolder.visibility = View.INVISIBLE
+            bottomBar?.visibility = View.INVISIBLE
+            startMenuPanel?.visibility = View.GONE
+            return
+        }
+        finderBar?.visibility = if (customization.finderEnabled) View.VISIBLE else View.GONE
+        bottomBar?.visibility = if (customization.bottomBarEnabled) View.VISIBLE else View.GONE
+        updateDockAutoVisibility()
+    }
+
     private val finderClockTicker = object : Runnable {
         override fun run() {
             val clock = finderClockView ?: return
@@ -1103,7 +1158,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
 
     private fun refreshDockApps() {
         if (!::dockAppsRow.isInitialized) return
-                val running = windowApps.entries
+        val running = windowApps.entries
             .asSequence()
             .filter { (id, app) ->
                 app.packageName.isNotBlank() && columnViews.containsKey(id) && id in minimizedWindowIds
@@ -2419,6 +2474,11 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
                 override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (event.action != KeyEvent.ACTION_DOWN) return super.dispatchKeyEvent(event)
 
+        if ((event.keyCode == KeyEvent.KEYCODE_BACK || event.keyCode == KeyEvent.KEYCODE_ESCAPE) && voyageWorkbench?.isOpen() == true) {
+            voyageWorkbench?.close()
+            return true
+        }
+
         when {
             shortcutMatches(DesktopShortcutAction.Search, event) -> {
                 toggleLauncher(true)
@@ -3480,7 +3540,9 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
         launcherBlurAnimator = null
         if (::wallpaperController.isInitialized) wallpaperController.dispose()
         desktopSystemUi?.dispose()
-        desktopSystemUi = null
+                desktopSystemUi = null
+        voyageWorkbench?.release()
+        voyageWorkbench = null
         if (::desktopWidgetHost.isInitialized) desktopWidgetHost.dispose()
 
         finderClockView?.removeCallbacks(finderClockTicker)

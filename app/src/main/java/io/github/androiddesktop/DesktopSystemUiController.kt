@@ -144,7 +144,7 @@ class DesktopSystemUiController(
         bluetoothView = chip("⌁", "蓝牙") { anchor -> showBluetoothPanel(anchor) }.also(bar::addView)
         soundView = chip("◕", "声音") { anchor -> showSoundPanel(anchor) }.also(bar::addView)
         if (config.workbenchEnabled) {
-            bar.addView(chip("▦", "领航工作台") { anchor -> showWorkspaceOverview(anchor) })
+            bar.addView(chip("▦", "领航工作台") { callbacks.openWorkbench() })
         }
         bar.addView(chip("♢", "通知中心") { anchor -> showNotificationCenter(anchor) })
         bar.addView(chip("☷", "控制中心") { anchor -> showControlCenter(anchor) })
