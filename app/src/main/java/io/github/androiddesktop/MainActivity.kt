@@ -643,6 +643,16 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
         val vertical = customization.dockDirection.vertical
         val scale = customization.dockSizePercent / 100f
         fun scaled(value: Int): Int = dp((value * scale).toInt().coerceAtLeast(1))
+        val style = customization.dockSurfaceStyle
+        val blurEnabled = style == DesktopSurfaceStyle.Gaussian || style == DesktopSurfaceStyle.Acrylic
+        val requestedAlpha = (255 * customization.dockOpacityPercent / 100).coerceIn(0, 255)
+        val surfaceColor = when (style) {
+            DesktopSurfaceStyle.Gaussian -> ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHigh, (requestedAlpha * 0.52f).toInt().coerceIn(0, 255))
+            DesktopSurfaceStyle.Acrylic -> ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHighest, (requestedAlpha * 0.46f).toInt().coerceIn(0, 255))
+            DesktopSurfaceStyle.Transparent -> ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainer, (requestedAlpha * 0.24f).toInt().coerceIn(0, 255))
+            DesktopSurfaceStyle.Solid -> ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHigh, (requestedAlpha * 0.92f).toInt().coerceIn(0, 255))
+        }
+        val dockContentColor = resolveDockContentColor(surfaceColor)
 
         val holder = FrameLayout(this).apply {
             clipChildren = false
@@ -654,7 +664,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
             gravity = Gravity.CENTER
             setPadding(scaled(4), scaled(3), scaled(4), scaled(3))
         }
-        dockContentBar.addView(dockButton("启动台", R.drawable.ic_material_apps_24) { toggleLauncher() })
+        dockContentBar.addView(dockButton("启动台", R.drawable.ic_material_apps_24, dockContentColor) { toggleLauncher() })
 
         fun divider(): View = View(this).apply {
                         setBackgroundColor(ColorUtils.setAlphaComponent(Material3Tokens.OutlineVariant, 92))
@@ -735,15 +745,6 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
         }
 
         val radius = scaled(24)
-        val style = customization.dockSurfaceStyle
-        val blurEnabled = style == DesktopSurfaceStyle.Gaussian || style == DesktopSurfaceStyle.Acrylic
-        val requestedAlpha = (255 * customization.dockOpacityPercent / 100).coerceIn(0, 255)
-        val surfaceColor = when (style) {
-            DesktopSurfaceStyle.Gaussian -> ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHigh, (requestedAlpha * 0.52f).toInt().coerceIn(0, 255))
-            DesktopSurfaceStyle.Acrylic -> ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHighest, (requestedAlpha * 0.46f).toInt().coerceIn(0, 255))
-            DesktopSurfaceStyle.Transparent -> ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainer, (requestedAlpha * 0.24f).toInt().coerceIn(0, 255))
-            DesktopSurfaceStyle.Solid -> ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHigh, (requestedAlpha * 0.92f).toInt().coerceIn(0, 255))
-        }
         val borderColor = ColorUtils.setAlphaComponent(
             Material3Tokens.OutlineVariant,
             (requestedAlpha * 0.34f).toInt().coerceIn(18, 112),
@@ -3144,7 +3145,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
         return box
     }
 
-    private fun dockButton(label: String, iconRes: Int, onClick: () -> Unit): View {
+    private fun dockButton(label: String, iconRes: Int, iconTint: Int, onClick: () -> Unit): View {
         val dockScale = customization.dockSizePercent / 100f
         val itemSize = dp((layoutMetrics.dockHeightDp * dockScale).toInt().coerceAtLeast(1))
         val iconSizeDp = ((layoutMetrics.dockHeightDp * 0.76f) * dockScale).roundToInt().coerceAtLeast(20)
@@ -3157,7 +3158,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
         }
         val icon = ImageView(this).apply {
             setImageResource(iconRes)
-            imageTintList = android.content.res.ColorStateList.valueOf(Material3Tokens.OnSurface)
+            imageTintList = android.content.res.ColorStateList.valueOf(iconTint)
             scaleType = ImageView.ScaleType.FIT_CENTER
             contentDescription = label
         }
@@ -3170,6 +3171,14 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
         }
                 registerDockMagnificationItem(box, icon)
         return box
+    }
+
+    private fun resolveDockContentColor(surfaceColor: Int): Int {
+        val wallpaperColor = ColorUtils.setAlphaComponent(customization.wallpaperColorSeedArgb, 255)
+        val estimatedBackground = ColorUtils.compositeColors(surfaceColor, wallpaperColor)
+        val onSurfaceContrast = ColorUtils.calculateContrast(Material3Tokens.OnSurface, estimatedBackground)
+        val surfaceContrast = ColorUtils.calculateContrast(Material3Tokens.Surface, estimatedBackground)
+        return if (onSurfaceContrast >= surfaceContrast) Material3Tokens.OnSurface else Material3Tokens.Surface
     }
 
     private fun registerDockMagnificationItem(container: View, icon: View) {
