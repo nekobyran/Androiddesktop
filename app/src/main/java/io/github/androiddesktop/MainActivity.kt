@@ -3157,6 +3157,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
         }
         val icon = ImageView(this).apply {
             setImageResource(iconRes)
+            imageTintList = android.content.res.ColorStateList.valueOf(Material3Tokens.OnSurface)
             scaleType = ImageView.ScaleType.FIT_CENTER
             contentDescription = label
         }
