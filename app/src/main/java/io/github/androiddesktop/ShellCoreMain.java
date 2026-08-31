@@ -172,7 +172,7 @@ public final class ShellCoreMain {
                         "--user", "current",
                         "--display", String.valueOf(displayId),
                         "--activity-new-task",
-                        "--activity-reset-task-if-needed",
+                        "--activity-multiple-task",
                         "-n", component
                 );
             }

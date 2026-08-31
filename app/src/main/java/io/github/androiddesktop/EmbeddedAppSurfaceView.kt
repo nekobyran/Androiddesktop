@@ -29,6 +29,7 @@ import kotlin.math.roundToInt
 class EmbeddedAppSurfaceView(
     context: Context,
     private val targetPackage: String,
+    private val windowRoute: DesktopWindowRoute = DesktopWindowRoute.Auto,
     private val onState: (State) -> Unit,
 ) : FrameLayout(context), SurfaceHolder.Callback {
 
@@ -193,47 +194,61 @@ class EmbeddedAppSurfaceView(
         }
     }
 
-    private data class CoreStatus(val ready: Boolean, val detail: String)
+        private data class CoreStatus(val ready: Boolean, val detail: String)
 
     private fun ensureShellCore(): CoreStatus = synchronized(CORE_RECOVERY_LOCK) {
         val initial = coreClient.ping(500)
-        if (initial.success) return@synchronized CoreStatus(true, "CORE=${initial.response}")
+        if (initial.success) return@synchronized CoreStatus(true, "CORE=${initial.response} · requestedRoute=$windowRoute")
 
         val token = CoreAuthTokenStore(context).ensureToken()
+        if (windowRoute == DesktopWindowRoute.TrustedWirelessAdb) {
+            return@synchronized recoverCoreViaWirelessAdb(token, initial.response, shizukuDetail = "forced-skip")
+        }
+
         val shizuku = ShizukuCoreBridge.get(context).bootstrapCore(token, 4_000L)
         if (shizuku.coreStarted) {
             val recovered = coreClient.ping(700)
             return@synchronized CoreStatus(
                 recovered.success,
                 if (recovered.success) {
-                    "CORE recovered via Shizuku · ${shizuku.message}"
+                    "CORE recovered via Shizuku · route=$windowRoute · ${shizuku.message}"
                 } else {
                     "Shizuku reported CORE_READY but authenticated ping failed：${shizuku.message} · ${recovered.response}"
                 },
             )
         }
+        if (windowRoute == DesktopWindowRoute.TrustedShizuku) {
+            return@synchronized CoreStatus(false, "强制 Shizuku 路线失败，不执行 ADB fallback：${shizuku.message}")
+        }
         if (shizuku.permissionRequired) {
             return@synchronized CoreStatus(false, "Shizuku 正在运行但 Androiddesktop 尚未获得授权：${shizuku.message}")
         }
+        if (windowRoute != DesktopWindowRoute.Auto) {
+            return@synchronized CoreStatus(false, "路线 $windowRoute 不使用可信显示 CORE")
+        }
 
+        recoverCoreViaWirelessAdb(token, initial.response, shizuku.message)
+    }
+
+    private fun recoverCoreViaWirelessAdb(token: String, initialResponse: String, shizukuDetail: String): CoreStatus {
         val bridge = AndroidAdbBridge.get(context)
         val shellProbe = bridge.probeShell(2_500L)
         if (!shellProbe.shellReady) {
-            return@synchronized CoreStatus(
+            return CoreStatus(
                 false,
-                "Shizuku=${shizuku.message} · CORE=${initial.response} · ADB shellReady=false transport=${shellProbe.transportConnected} uid=${shellProbe.uid ?: "?"} · ${shellProbe.message}",
+                "Shizuku=$shizukuDetail · CORE=$initialResponse · ADB shellReady=false transport=${shellProbe.transportConnected} uid=${shellProbe.uid ?: "?"} · ${shellProbe.message}",
             )
         }
 
         val bootstrap = bridge.bootstrapCore(context.packageName, token)
         val recovered = coreClient.ping(1_000)
-        if (!recovered.success) {
-            return@synchronized CoreStatus(
+        if (!bootstrap.coreStarted || !recovered.success) {
+            return CoreStatus(
                 false,
-                "Shizuku=${shizuku.message} · ADB shell uid=2000 已验证，但 CORE 恢复失败：${bootstrap.message} · ping=${recovered.response}",
+                "ADB shell uid=2000 已验证，但 CORE 恢复失败：${bootstrap.message} · ping=${recovered.response} · Shizuku=$shizukuDetail",
             )
         }
-        CoreStatus(true, "CORE recovered via Wireless ADB · ${bootstrap.message} · ${recovered.response}")
+        return CoreStatus(true, "CORE recovered via Wireless ADB · route=$windowRoute · ${bootstrap.message} · ${recovered.response}")
     }
     private fun startDecoder(info: PrivilegedCoreClient.TrustedDisplayInfo, coreDetail: String) {
         val surface = surfaceView.holder.surface

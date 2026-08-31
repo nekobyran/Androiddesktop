@@ -1,6 +1,7 @@
 package io.github.androiddesktop
 
 import android.content.Context
+import android.graphics.Rect
 import android.os.Build
 import android.sun.security.x509.AlgorithmId
 import android.sun.security.x509.CertificateAlgorithmId
@@ -70,6 +71,12 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
     data class ShellCommandResult(
         val success: Boolean,
         val output: String
+    )
+
+        data class FreeformLaunchResult(
+        val success: Boolean,
+        val taskId: Int?,
+        val output: String,
     )
 
     data class ShellProbeResult(
@@ -503,9 +510,84 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
         val component = resolveLauncherComponent(safePackage)
             ?: return ShellCommandResult(false, "未解析到 $safePackage 的 LAUNCHER Activity")
         return runShellChecked(
-            "am start -W --user current --display $displayId --activity-new-task --activity-reset-task-if-needed " +
+            "am start -W --user current --display $displayId --activity-new-task --activity-multiple-task " +
                 "-n ${shellQuote(component)}"
         )
+    }
+
+        fun launchFreeform(packageName: String, bounds: Rect): FreeformLaunchResult {
+        val safePackage = packageName.trim().takeIf { PACKAGE_PATTERN.matches(it) }
+            ?: return FreeformLaunchResult(false, null, "目标包名无效")
+        if (!connect(2_500L)) return FreeformLaunchResult(false, null, "无线 ADB shell 未连接")
+        val component = resolveLauncherComponent(safePackage)
+            ?: return FreeformLaunchResult(false, null, "未解析到 $safePackage 的 LAUNCHER Activity")
+        val safeBounds = normalizeFreeformBounds(bounds)
+
+        runCatching { runShellChecked("settings put global enable_freeform_support 1") }
+        runCatching { runShellChecked("settings put global force_resizable_activities 1") }
+        val launch = runShellChecked(
+            "am start -W --user current --display 0 --windowingMode 5 " +
+                "--bounds ${safeBounds.left},${safeBounds.top},${safeBounds.right},${safeBounds.bottom} " +
+                "--activity-new-task --activity-multiple-task -n ${shellQuote(component)}",
+            10_000L,
+        )
+        if (!launch.success) return FreeformLaunchResult(false, null, launch.output)
+
+        val taskId = findTopTaskId(safePackage, launch.output)
+        val detail = if (taskId != null) {
+            "${launch.output} · taskId=$taskId · bounds=$safeBounds · windowingMode=5"
+        } else {
+            "${launch.output} · freeform 已提交，但未解析到 taskId；后续 resize 不可用"
+        }
+        return FreeformLaunchResult(true, taskId, detail)
+    }
+
+    fun resizeTask(taskId: Int, bounds: Rect): ShellCommandResult {
+        if (taskId <= 0) return ShellCommandResult(false, "taskId 无效")
+        if (!connect(1_500L)) return ShellCommandResult(false, "无线 ADB shell 未连接")
+        val safeBounds = normalizeFreeformBounds(bounds)
+        return runShellChecked(
+            "am task resize $taskId ${safeBounds.left} ${safeBounds.top} ${safeBounds.right} ${safeBounds.bottom}",
+            4_000L,
+        )
+    }
+
+    fun removeTask(taskId: Int): ShellCommandResult {
+        if (taskId <= 0) return ShellCommandResult(false, "taskId 无效")
+        if (!connect(1_500L)) return ShellCommandResult(false, "无线 ADB shell 未连接")
+        return runShellChecked("am task remove $taskId", 4_000L)
+    }
+
+    private fun findTopTaskId(packageName: String, launchOutput: String = ""): Int? {
+        Regex("(?i)(?:taskId|task)[^0-9]{0,12}(\\d+)")
+            .find(launchOutput)
+            ?.groupValues
+            ?.getOrNull(1)
+            ?.toIntOrNull()
+            ?.takeIf { it > 0 }
+            ?.let { return it }
+
+        val dump = runCatching {
+            runShell("dumpsys activity activities | grep ${shellQuote(packageName)} | head -n 96", 4_000L)
+        }.getOrDefault("")
+        val escaped = Regex.escape(packageName)
+        val patterns = listOf(
+            Regex("Task\\{[^#\\n]*#(\\d+)[^\\n]*\\bA=$escaped\\b"),
+            Regex("\\btaskId=(\\d+)\\b[^\\n]*$escaped"),
+            Regex("$escaped/[^\\s}]+[^\\n]*\\bt(\\d+)\\b"),
+            Regex("\\bt(\\d+)\\b[^\\n]*$escaped/"),
+        )
+        return patterns.asSequence()
+            .mapNotNull { pattern -> pattern.find(dump)?.groupValues?.getOrNull(1)?.toIntOrNull() }
+            .firstOrNull { it > 0 }
+    }
+
+    private fun normalizeFreeformBounds(bounds: Rect): Rect {
+        val left = bounds.left.coerceAtLeast(0)
+        val top = bounds.top.coerceAtLeast(0)
+        val right = bounds.right.coerceAtLeast(left + 160)
+        val bottom = bounds.bottom.coerceAtLeast(top + 120)
+        return Rect(left, top, right, bottom)
     }
 
     private fun resolveLauncherComponent(packageName: String): String? {

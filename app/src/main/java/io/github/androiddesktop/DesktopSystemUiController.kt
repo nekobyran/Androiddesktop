@@ -71,12 +71,17 @@ class DesktopSystemUiController(
         fun showDesktop()
         fun openSettings()
         fun openTools()
-        fun openWorkbench()
+                fun openWorkbench()
                 fun pickWallpaper()
         fun addDesktopWidget(type: DesktopWidgetType)
+        fun createDesktopFolder()
+        fun addAppToDesktop()
+        fun arrangeDesktopItems()
         fun refreshDesktop()
+        fun shortcutLabel(action: DesktopShortcutAction): String
 
         fun toggleTheme()
+
         fun requestNotificationPermission()
     }
 
@@ -419,16 +424,17 @@ class DesktopSystemUiController(
         val popup = Material3ActionMenu.show(
             anchor = menuAnchor,
             gravity = Gravity.START,
-            items = listOf(
+                        items = listOf(
                 Material3ActionMenu.Item(1, "添加桌面组件", groupId = 1) { showWidgetPalette(menuAnchor) },
-                Material3ActionMenu.Item(2, "添加 App 到桌面", groupId = 1) { callbacks.showLauncher(false) },
-                Material3ActionMenu.Item(3, "整理桌面图标", groupId = 1) { callbacks.refreshDesktop() },
-                Material3ActionMenu.Item(4, "刷新桌面", groupId = 2) { callbacks.refreshDesktop() },
-                Material3ActionMenu.Item(5, "更改壁纸…", groupId = 2) { callbacks.pickWallpaper() },
-                Material3ActionMenu.Item(6, "显示启动台    Ctrl+`", groupId = 3) { callbacks.showLauncher(false) },
-                Material3ActionMenu.Item(7, "全局搜索    Ctrl+F", groupId = 3) { callbacks.showLauncher(true) },
-                Material3ActionMenu.Item(8, "领航工作台", groupId = 4) { callbacks.openWorkbench() },
-                Material3ActionMenu.Item(9, "系统设置…", groupId = 5) { callbacks.openSettings() },
+                Material3ActionMenu.Item(2, activity.getString(R.string.desktop_new_folder), groupId = 1) { callbacks.createDesktopFolder() },
+                Material3ActionMenu.Item(3, activity.getString(R.string.desktop_add_app), groupId = 1) { callbacks.addAppToDesktop() },
+                Material3ActionMenu.Item(4, activity.getString(R.string.desktop_arrange_items), groupId = 1) { callbacks.arrangeDesktopItems() },
+                Material3ActionMenu.Item(5, activity.getString(R.string.desktop_refresh), groupId = 2) { callbacks.refreshDesktop() },
+                Material3ActionMenu.Item(6, "更改壁纸…", groupId = 2) { callbacks.pickWallpaper() },
+                Material3ActionMenu.Item(7, "显示启动台    ${callbacks.shortcutLabel(DesktopShortcutAction.ToggleLauncher)}", groupId = 3) { callbacks.showLauncher(false) },
+                Material3ActionMenu.Item(8, "全局搜索    ${callbacks.shortcutLabel(DesktopShortcutAction.Search)}", groupId = 3) { callbacks.showLauncher(true) },
+                Material3ActionMenu.Item(9, "领航工作台", groupId = 4) { callbacks.openWorkbench() },
+                Material3ActionMenu.Item(10, "系统设置…", groupId = 5) { callbacks.openSettings() },
             ),
         )
         if (host != null) {

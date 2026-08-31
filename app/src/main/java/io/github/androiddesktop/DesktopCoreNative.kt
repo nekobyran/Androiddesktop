@@ -9,8 +9,11 @@ object DesktopCoreNative {
         System.loadLibrary("androiddesktop_core")
     }
 
+        @JvmStatic
+    private external fun dockFoldMeshDimensions(): Long
+
     @JvmStatic
-    private external fun dockWarpQuadVertices(
+    private external fun dockFoldMeshVertices(
         sourceLeft: Float,
         sourceTop: Float,
         sourceRight: Float,
@@ -21,6 +24,7 @@ object DesktopCoreNative {
         targetBottom: Float,
         progress: Float,
     ): FloatArray
+
 
     @JvmStatic
     private external fun ruleLayout(
@@ -59,8 +63,23 @@ object DesktopCoreNative {
         certificateSha256: String,
     ): String
 
-    fun dockWarpQuad(source: RectF, target: RectF, progress: Float): FloatArray {
-        val vertices = dockWarpQuadVertices(
+        data class DockFoldMesh(
+        val columns: Int,
+        val rows: Int,
+        val vertices: FloatArray,
+    )
+
+    private val dockFoldDimensions: Pair<Int, Int> by lazy {
+        val packed = dockFoldMeshDimensions()
+        val columns = (packed ushr 32).toInt()
+        val rows = packed.toInt()
+        require(columns > 0 && rows > 0) { "Rust Dock fold returned invalid mesh dimensions" }
+        columns to rows
+    }
+
+    fun dockFoldMesh(source: RectF, target: RectF, progress: Float): DockFoldMesh {
+        val (columns, rows) = dockFoldDimensions
+        val vertices = dockFoldMeshVertices(
             source.left,
             source.top,
             source.right,
@@ -71,9 +90,11 @@ object DesktopCoreNative {
             target.bottom,
             progress,
         )
-        require(vertices.size == 8) { "Rust Dock warp returned an invalid quad payload" }
-        return vertices
+        val expected = (columns + 1) * (rows + 1) * 2
+        require(vertices.size == expected) { "Rust Dock fold returned an invalid mesh payload" }
+        return DockFoldMesh(columns, rows, vertices)
     }
+
 
     fun ruleRects(
         count: Int,

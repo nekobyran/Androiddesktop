@@ -51,9 +51,10 @@ class DesktopWallpaperController(
                 state = customization
         host.removeCallbacks(refreshRunnable)
         val generation = requestGeneration.incrementAndGet()
-        when (customization.wallpaperMode) {
+                when (customization.wallpaperMode) {
             DesktopWallpaperMode.BuiltIn -> showDrawable(builtInWallpaper(), customization.wallpaperCrossfadeMs)
             DesktopWallpaperMode.Local -> loadLocal(customization.wallpaperUri, generation)
+
             DesktopWallpaperMode.Remote -> {
                 loadRemoteCache(generation)
                 loadRemote(generation)
@@ -67,7 +68,7 @@ class DesktopWallpaperController(
         executor.shutdownNow()
     }
 
-    private fun wallpaperView(): ImageView = ImageView(context).apply {
+        private fun wallpaperView(): ImageView = ImageView(context).apply {
         scaleType = ImageView.ScaleType.CENTER_CROP
         isClickable = false
         isFocusable = false
@@ -77,10 +78,12 @@ class DesktopWallpaperController(
     private fun builtInWallpaper(): Drawable = requireNotNull(context.getDrawable(R.drawable.default_wallpaper))
 
         private fun loadLocal(uriText: String, generation: Long) {
-        if (uriText.isBlank()) {
+
+                if (uriText.isBlank()) {
             showDrawable(builtInWallpaper(), state.wallpaperCrossfadeMs)
             return
         }
+
         executor.execute {
             val drawable = runCatching { decodeUri(Uri.parse(uriText)) }
                 .onFailure { Log.w(TAG, "Local wallpaper decode failed", it) }

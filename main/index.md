@@ -29,7 +29,9 @@ Androiddesktop 是一个 clean-room Android 桌面容器原型。正常 2D 桌�
 - `app/src/main/java/io/github/androiddesktop/VrRuntimeDetector.kt`：VR/XR 运行时 gate；普通设备留在 MainActivity，VR/XR 设备切到 VrDesktopActivity。
 - `app/src/main/java/io/github/androiddesktop/VrDesktopActivity.kt`：VR-only 空间桌面 Activity，承载双目漂浮面板和 VR Dock。
 - `app/src/main/java/io/github/androiddesktop/VrSpatialPreviewView.kt`：VR 专用双目空间桌面渲染，使用窗口列映射到漂浮面板。
-- `app/src/main/java/io/github/androiddesktop/Material3Tokens.kt`：Material 3 风格颜色、surface、ripple token。
+- `app/src/main/java/io/github/androiddesktop/DesktopCustomizationStore.kt`：桌面个性化持久化；包含 System / Wallpaper / Custom 三种 Material Monet 颜色源及种子色。
+- `app/src/main/java/io/github/androiddesktop/DesktopWallpaperController.kt`：本地/远程/内置壁纸 IO、渐隐切换，并使用 Material QuantizerCelebi + Score 从当前实际壁纸提取内容动态色种子。
+- `app/src/main/java/io/github/androiddesktop/Material3Tokens.kt`：绑定官方 Material 3 语义角色与完整 SurfaceContainerLowest → Highest 层级，供经典 View 桌面壳统一使用。
 - `app/src/main/java/io/github/androiddesktop/DesktopContainerModels.kt`：桌面 App、窗口、特权核心状态模型。
 - `app/src/main/java/io/github/androiddesktop/CoreSessionContracts.kt`：特权核心会话、显示 Surface、输入桥接和窗口生命周期契约。
 - `app/src/main/java/io/github/androiddesktop/ContainerCorePlanner.kt`：无线调试/特权核心/虚拟显示架构说明、session blueprint 与 bootstrap 脚本规划。
@@ -45,12 +47,13 @@ Androiddesktop 是一个 clean-room Android 桌面容器原型。正常 2D 桌�
 - `command/Publish-GitHubRelease.ps1`：把当前 release APK 发布/覆盖到 GitHub Releases。
 - `command/Run-HuaweiForwardingTest.ps1`：华为真机验证默认横屏、无线导引、两个系统 App freeform 多窗口转发显示、bounds resize 和 dumpsys/screenshot 证据。
 
-## Androiddesktop Remote
+## Androiddesktop Remote 桌面控制端
 
-- `project/androiddesktop-desktop-flutter/`：Windows / Linux / macOS Flutter 薄显示层桌面控制端。
-- `project/androiddesktop-remote-rust-core/`：mDNS 自动发现、永久配对状态、TLS pin、会话和输入控制 Rust 核心。
-- `project/androiddesktop-pairing-core/`：Android / 桌面共用 SPAKE2、key confirmation 与 TLS binding。
-- `project/androiddesktop-pairing-jni-rust-core/`：Android 首次安全配对 JNI 边界。
-- `command/Build-DesktopRemote.ps1`：Windows Release 构建、打包 ZIP 和 SHA-256。
-- `command/Verify-DesktopRemote.ps1`：Flutter/Rust/Windows 桌面端验证。
-- `command/Build-RemotePairingJni.ps1`：Android 四 ABI 配对 JNI 构建。
+- `project/androiddesktop-desktop-flutter/`：Windows / Linux / macOS Flutter 薄显示层，多设备发现、配对入口、远程画面与输入工作区。
+- `project/androiddesktop-remote-rust-core/`：桌面端 mDNS 发现、永久配对存储、TLS pin、会话/控制协议与视频流转发核心。
+- `project/androiddesktop-pairing-core/`：Android 与桌面端共享的 SPAKE2、双向 key confirmation 与 TLS binding Rust 核心。
+- `app/src/main/java/io/github/androiddesktop/RemoteDesktopInitializer.kt`：Android 进程初始化时自动启动远程配对服务。
+- `app/src/main/java/io/github/androiddesktop/RemoteDesktopGateway.kt`：Android 侧 mDNS、SPAKE2 配对、TLS 控制/视频网关与多客户端授权边界。
+- `command/Build-DesktopRemote.ps1`：Windows 短路径 Flutter 构建及正式 ZIP/SHA-256 打包。
+- `command/Verify-DesktopRemote.ps1`：Flutter + Rust remote/pairing core 统一验证；可附带 Windows Debug 构建。
+- Windows Release：`release/androiddesktop-desktop-flutter/windows/release/`。

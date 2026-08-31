@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.bluetooth.BluetoothAdapter
 import android.content.Context
+import android.content.DialogInterface
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
@@ -16,6 +17,7 @@ import android.os.Build
 import android.provider.Settings
 import android.view.Gravity
 import android.view.InputDevice
+import android.view.KeyEvent
 import android.view.View
 import androidx.core.content.ContextCompat
 import androidx.core.content.pm.PackageInfoCompat
@@ -26,9 +28,11 @@ import android.widget.GridLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.button.MaterialButtonToggleGroup
 import com.google.android.material.color.MaterialColors
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.divider.MaterialDivider
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.navigation.NavigationView
@@ -41,13 +45,16 @@ class DesktopSettingsPanel(
     context: Context,
     private val store: DesktopCustomizationStore,
         private val onCustomizationChanged: (DesktopCustomization) -> Unit,
-    private val onPickWallpaper: () -> Unit,
+        private val onPickWallpaper: () -> Unit,
     private val onAddDesktopWidget: (DesktopWidgetType) -> Unit,
+    private val shortcutStore: DesktopShortcutStore,
+    private val onShortcutsChanged: () -> Unit,
 ) : LinearLayout(context) {
         private enum class Category(val menuId: Int, val label: String, val subtitle: String) {
         Appearance(4100, "外观", "主题、壁纸与桌面视觉"),
         Display(4101, "显示", "毛玻璃、常亮、横屏、高帧率与界面大小"),
-        Desktop(4102, "桌面", "工作台、Dock、顶栏、启动台与窗口吸附"),
+                Desktop(4102, "桌面", "工作台、Dock、顶栏、启动台与窗口吸附"),
+        Shortcuts(4113, "快捷键", "查看、修改和恢复桌面功能快捷键"),
         Battery(4103, "电池", "设备电量与配件状态"),
         Gamepad(4104, "手柄", "Android 输入设备与按键测试"),
         Wifi(4105, "无线局域网", "连接状态与系统网络设置"),
@@ -158,8 +165,9 @@ class DesktopSettingsPanel(
             })
                                     when (category) {
                 Category.Appearance -> buildAppearancePage(this)
-                Category.Display -> buildDisplayPage(this)
+                                Category.Display -> buildDisplayPage(this)
                 Category.Desktop -> buildDesktopPage(this)
+                Category.Shortcuts -> buildShortcutsPage(this)
                 Category.Battery -> buildBatteryPage(this)
                 Category.Gamepad -> buildGamepadPage(this)
                 Category.Wifi -> buildWifiPage(this)
@@ -241,7 +249,9 @@ class DesktopSettingsPanel(
         addDivider()
         addView(toggleRow("启用窗口吸附", "自由窗口拖到桌面边缘后吸附到半屏/全屏区域", state.windowSnappingEnabled) { update { copy(windowSnappingEnabled = it) } })
         addDivider()
-        addView(choiceRow("窗口管理方式", DesktopWindowMode.entries, state.windowMode, ::windowModeLabel) { update { copy(windowMode = it) } })
+                addView(choiceRow("窗口管理方式", DesktopWindowMode.entries, state.windowMode, ::windowModeLabel) { update { copy(windowMode = it) } })
+        addDivider()
+        addView(choiceRow("窗口执行路线", DesktopWindowRoute.entries, state.windowRoute, ::windowRouteLabel) { update { copy(windowRoute = it) } })
         addDivider()
         addView(choiceRow("启动台显示", DesktopLauncherPresentation.entries, state.launcherPresentation, ::launcherPresentationLabel) { update { copy(launcherPresentation = it) } })
         addDivider()
@@ -255,7 +265,119 @@ class DesktopSettingsPanel(
         addDivider()
         addView(sliderRow("Dock 大小", state.dockSizePercent, 70, 150, "%") { update { copy(dockSizePercent = it) } })
         addDivider()
-        addView(infoRow("快捷键", "Ctrl+F 全局搜索 · Alt+←/→ 聚焦 · Alt+M 最小化 · Alt+W 关闭"))
+                addView(infoRow("快捷键", "请在左侧“快捷键”页面查看和修改全部桌面快捷键"))
+    }
+
+    private fun buildShortcutsPage(parent: LinearLayout) = with(parent) {
+        addView(infoRow("说明", context.getString(R.string.settings_shortcuts_help)))
+        addDivider()
+        val current = shortcutStore.load()
+        DesktopShortcutAction.entries.forEach { action ->
+            addView(shortcutRow(action, current.getValue(action)))
+            addDivider()
+        }
+        addView(MaterialButton(context).apply {
+            text = context.getString(R.string.settings_shortcuts_reset_all)
+            isAllCaps = false
+            minHeight = dp(48)
+            setOnClickListener {
+                shortcutStore.resetAll()
+                onShortcutsChanged()
+                Toast.makeText(context, R.string.settings_shortcut_saved, Toast.LENGTH_SHORT).show()
+                renderCategory(Category.Shortcuts, animate = false)
+            }
+        }, LayoutParams(LayoutParams.WRAP_CONTENT, dp(48)).apply { topMargin = dp(16) })
+    }
+
+    private fun shortcutRow(action: DesktopShortcutAction, shortcut: DesktopShortcut): View =
+        LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(56)
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            background = Material3Tokens.ripple(Material3Tokens.Surface, dp(12))
+            isClickable = true
+            isFocusable = true
+            contentDescription = "${context.getString(action.titleRes)} · ${shortcut.displayLabel()}"
+            addView(label(context.getString(action.titleRes), 13f, false, onSurface()), LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+            addView(label(shortcut.displayLabel(), 12f, true, themeColor(androidx.appcompat.R.attr.colorPrimary, Material3Tokens.Primary)))
+            setOnClickListener { showShortcutEditor(action) }
+        }
+
+    private fun showShortcutEditor(action: DesktopShortcutAction) {
+        val current = shortcutStore.load().getValue(action)
+        var candidate: DesktopShortcut? = null
+        val status = label(
+            context.getString(R.string.settings_shortcut_capture_current, current.displayLabel()),
+            12f,
+            false,
+            onSurfaceVariant(),
+        )
+        val body = LinearLayout(context).apply {
+            orientation = VERTICAL
+            setPadding(dp(24), dp(10), dp(24), dp(4))
+            addView(label(context.getString(R.string.settings_shortcut_capture_prompt), 13f, true, onSurface()))
+            addView(status, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = dp(12) })
+        }
+        val dialog = MaterialAlertDialogBuilder(context)
+            .setTitle(context.getString(action.titleRes))
+            .setView(body)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setNeutralButton(R.string.settings_shortcut_restore_default, null)
+            .setPositiveButton(android.R.string.ok, null)
+            .create()
+        dialog.setOnShowListener {
+            val saveButton = dialog.getButton(DialogInterface.BUTTON_POSITIVE).apply { isEnabled = false }
+            dialog.getButton(DialogInterface.BUTTON_NEUTRAL).setOnClickListener {
+                shortcutStore.reset(action)
+                onShortcutsChanged()
+                dialog.dismiss()
+                renderCategory(Category.Shortcuts, animate = false)
+            }
+            saveButton.setOnClickListener {
+                val selected = candidate ?: return@setOnClickListener
+                shortcutStore.save(action, selected)
+                onShortcutsChanged()
+                Toast.makeText(context, R.string.settings_shortcut_saved, Toast.LENGTH_SHORT).show()
+                dialog.dismiss()
+                renderCategory(Category.Shortcuts, animate = false)
+            }
+            dialog.setOnKeyListener { _, keyCode, event ->
+                if (event.action != KeyEvent.ACTION_DOWN) return@setOnKeyListener false
+                if (keyCode == KeyEvent.KEYCODE_BACK) return@setOnKeyListener false
+                val next = DesktopShortcut(
+                    keyCode = keyCode,
+                    ctrl = event.isCtrlPressed,
+                    alt = event.isAltPressed,
+                    shift = event.isShiftPressed,
+                    meta = event.isMetaPressed,
+                )
+                when {
+                    next.isModifierOnly() -> {
+                        candidate = null
+                        status.text = context.getString(R.string.settings_shortcut_modifier_only)
+                        saveButton.isEnabled = false
+                    }
+                    else -> {
+                        val conflict = shortcutStore.conflictFor(next, action)
+                        if (conflict != null) {
+                            candidate = null
+                            status.text = context.getString(
+                                R.string.settings_shortcut_conflict,
+                                context.getString(conflict.titleRes),
+                            )
+                            saveButton.isEnabled = false
+                        } else {
+                            candidate = next
+                            status.text = context.getString(R.string.settings_shortcut_capture_candidate, next.displayLabel())
+                            saveButton.isEnabled = true
+                        }
+                    }
+                }
+                true
+            }
+        }
+        dialog.show()
     }
 
         private fun buildBatteryPage(parent: LinearLayout) = with(parent) {
@@ -456,9 +578,15 @@ class DesktopSettingsPanel(
         addView(infoRow("功能授权", "Android 权限、桌面角色、Shizuku/Sui 与无线调试分别由系统授权"))
     }
     private fun buildWindowSettings(parent: LinearLayout) = with(parent) {
-        addView(choiceRow("窗口管理方式", DesktopWindowMode.entries, state.windowMode, ::windowModeLabel) {
+                addView(choiceRow("窗口管理方式", DesktopWindowMode.entries, state.windowMode, ::windowModeLabel) {
             update { copy(windowMode = it) }
         })
+        addDivider()
+        addView(choiceRow("窗口执行路线", DesktopWindowRoute.entries, state.windowRoute, ::windowRouteLabel) {
+            update { copy(windowRoute = it) }
+        })
+        addDivider()
+        addView(infoRow("路线说明", windowRouteSummary(state.windowRoute)))
         addDivider()
         addView(infoRow(
             "规则模式快捷键",
@@ -855,9 +983,25 @@ class DesktopSettingsPanel(
     private fun onSurfaceVariant(): Int = themeColor(com.google.android.material.R.attr.colorOnSurfaceVariant, Material3Tokens.OnSurfaceVariant)
     private fun themeColor(attr: Int, fallback: Int): Int = MaterialColors.getColor(context, attr, fallback)
 
-    private fun windowModeLabel(value: DesktopWindowMode): String = when (value) {
+        private fun windowModeLabel(value: DesktopWindowMode): String = when (value) {
         DesktopWindowMode.Rules -> "规则"
         DesktopWindowMode.Freeform -> "自由"
+    }
+
+    private fun windowRouteLabel(value: DesktopWindowRoute): String = when (value) {
+        DesktopWindowRoute.Auto -> "自动（推荐）"
+        DesktopWindowRoute.TrustedShizuku -> "Shizuku 可信显示"
+        DesktopWindowRoute.TrustedWirelessAdb -> "无线 ADB 可信显示"
+        DesktopWindowRoute.NativeFreeformAdb -> "ADB 原生自由窗"
+        DesktopWindowRoute.ActivityOptions -> "应用兼容窗口"
+    }
+
+    private fun windowRouteSummary(value: DesktopWindowRoute): String = when (value) {
+        DesktopWindowRoute.Auto -> "优先复用已认证 CORE，再尝试 Shizuku/Sui，最后尝试内置 Wireless ADB；保持 App 内可信 VirtualDisplay。"
+        DesktopWindowRoute.TrustedShizuku -> "只使用 Shizuku/Sui UserService 启动可信 Display CORE；失败时不自动切换，便于独立验证。"
+        DesktopWindowRoute.TrustedWirelessAdb -> "只使用内置 Wireless ADB shell 启动可信 Display CORE；失败时不自动切换，便于独立验证。"
+        DesktopWindowRoute.NativeFreeformAdb -> "使用 Android 原生 --windowingMode 5，并用 am task resize 同步移动/缩放；这是系统窗口，不是嵌入画面。"
+        DesktopWindowRoute.ActivityOptions -> "无特权最佳努力路线：ActivityOptions.launchBounds + MULTIPLE_TASK；ROM 可忽略边界，且无法保证后续 task resize。"
     }
 
         private fun themeLabel(value: DesktopThemeMode): String = when (value) {

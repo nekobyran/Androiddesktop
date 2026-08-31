@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="desktop_new_folder">新建文件夹</string>
+    <string name="desktop_add_app">添加 App 到桌面</string>
+    <string name="desktop_arrange_items">整理桌面项目</string>
+    <string name="desktop_refresh">刷新桌面</string>
+    <string name="desktop_folder_default_name">新建文件夹</string>
+    <string name="desktop_folder_name_hint">文件夹名称</string>
+    <string name="desktop_folder_empty">此文件夹为空</string>
+    <string name="desktop_folder_add_app">添加应用</string>
+    <string name="desktop_item_open">打开</string>
+    <string name="desktop_item_rename">重命名</string>
+    <string name="desktop_item_move_to_folder">移入文件夹</string>
+    <string name="desktop_item_move_to_desktop">移到桌面</string>
+    <string name="desktop_item_remove">从桌面移除</string>
+    <string name="desktop_item_delete_folder">删除文件夹</string>
+    <string name="desktop_choose_app">选择应用</string>
+    <string name="desktop_choose_folder">选择文件夹</string>
+    <string name="desktop_no_available_apps">没有可添加的应用</string>
+    <string name="desktop_no_folders">当前没有文件夹</string>
+    <string name="desktop_folder_delete_confirm">删除文件夹会把其中的应用移回桌面。</string>
+
+    <string name="settings_shortcuts_title">快捷键</string>
+    <string name="settings_shortcuts_subtitle">查看、修改和恢复桌面功能快捷键</string>
+    <string name="settings_shortcuts_help">点击任意功能后，按下新的键盘组合。快捷键必须包含一个非修饰键，且不能与其他功能重复。</string>
+    <string name="settings_shortcuts_reset_all">恢复全部默认快捷键</string>
+    <string name="settings_shortcut_capture_title">设置快捷键</string>
+    <string name="settings_shortcut_capture_prompt">请按新的快捷键组合</string>
+    <string name="settings_shortcut_capture_current">当前：%1$s</string>
+    <string name="settings_shortcut_capture_candidate">新快捷键：%1$s</string>
+    <string name="settings_shortcut_conflict">该组合已用于“%1$s”</string>
+    <string name="settings_shortcut_modifier_only">请同时按下一个非 Ctrl / Alt / Shift / Meta 的按键</string>
+    <string name="settings_shortcut_restore_default">恢复默认</string>
+    <string name="settings_shortcut_saved">快捷键已更新</string>
+
+    <string name="shortcut_action_search">全局搜索</string>
+    <string name="shortcut_action_launcher">显示 / 隐藏启动台</string>
+    <string name="shortcut_action_focus_previous">聚焦上一个窗口</string>
+    <string name="shortcut_action_focus_next">聚焦下一个窗口</string>
+    <string name="shortcut_action_move_previous">向前移动当前窗口</string>
+    <string name="shortcut_action_move_next">向后移动当前窗口</string>
+    <string name="shortcut_action_fullscreen">切换当前窗口全屏</string>
+    <string name="shortcut_action_minimize">最小化当前窗口</string>
+    <string name="shortcut_action_close">关闭当前窗口</string>
+</resources>

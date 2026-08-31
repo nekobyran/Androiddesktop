@@ -28,8 +28,8 @@ import java.util.WeakHashMap
 
 /** Window motion for the desktop shell. */
 object NiriWindowMotion {
-    private const val DockWarpOpenMs = 430L
-    private const val DockWarpCloseMs = 430L
+    private const val DockFoldOpenMs = 430L
+    private const val DockFoldCloseMs = 430L
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val operationGeneration = WeakHashMap<View, Int>()
@@ -113,7 +113,7 @@ object NiriWindowMotion {
         AppMotion.cancel(view)
         view.alpha = 0f
         view.visibility = View.VISIBLE
-        runDockWarp(
+        runDockFold(
             view = view,
             root = root,
             bitmap = snapshot,
@@ -121,7 +121,7 @@ object NiriWindowMotion {
             dockRect = sourceRect,
             fromProgress = 1f,
             toProgress = 0f,
-            durationMs = DockWarpOpenMs,
+            durationMs = DockFoldOpenMs,
             generation = generation,
             recycleBitmap = true,
         ) {
@@ -159,7 +159,7 @@ object NiriWindowMotion {
             minimizedSnapshots[view] = snapshot
             AppMotion.cancel(view)
             view.visibility = View.INVISIBLE
-            runDockWarp(
+            runDockFold(
                 view = view,
                 root = root,
                 bitmap = snapshot,
@@ -167,7 +167,7 @@ object NiriWindowMotion {
                 dockRect = dockRect,
                 fromProgress = 0f,
                 toProgress = 1f,
-                durationMs = DockWarpCloseMs,
+                durationMs = DockFoldCloseMs,
                 generation = generation,
                 recycleBitmap = false,
                 onEnd = onMinimized,
@@ -197,7 +197,7 @@ object NiriWindowMotion {
         AppMotion.cancel(view)
         view.alpha = 0f
         view.visibility = View.VISIBLE
-        runDockWarp(
+        runDockFold(
             view = view,
             root = root,
             bitmap = snapshot,
@@ -205,7 +205,7 @@ object NiriWindowMotion {
                         dockRect = sourceDockRect ?: dockRect(null, root),
             fromProgress = 1f,
             toProgress = 0f,
-            durationMs = DockWarpOpenMs,
+            durationMs = DockFoldOpenMs,
             generation = generation,
             recycleBitmap = true,
         ) {
@@ -238,7 +238,7 @@ object NiriWindowMotion {
             }
             AppMotion.cancel(view)
             view.visibility = View.INVISIBLE
-            runDockWarp(
+            runDockFold(
                 view = view,
                 root = root,
                 bitmap = snapshot,
@@ -246,7 +246,7 @@ object NiriWindowMotion {
                 dockRect = dockRect,
                 fromProgress = 0f,
                 toProgress = 1f,
-                durationMs = DockWarpCloseMs,
+                durationMs = DockFoldCloseMs,
                 generation = generation,
                 recycleBitmap = true,
                 onEnd = onClosed,
@@ -306,7 +306,7 @@ object NiriWindowMotion {
 
     fun pulse(view: View) = AppMotion.settlePulse(view)
 
-    private fun runDockWarp(
+    private fun runDockFold(
         view: View,
         root: ViewGroup,
         bitmap: Bitmap,
@@ -326,12 +326,13 @@ object NiriWindowMotion {
                 val startedAt = SystemClock.elapsedRealtime()
         Log.d(
             "AndroiddesktopMotion",
-            "dock-warp start window=${view.tag ?: "?"} from=$fromProgress to=$toProgress durationMs=$durationMs windowRect=$windowRect targetRect=$dockRect",
+            "dock-fold start window=${view.tag ?: "?"} from=$fromProgress to=$toProgress durationMs=$durationMs windowRect=$windowRect targetRect=$dockRect",
         )
-        val overlay = DockWindowWarpOverlay(root.context).apply {
+                val overlay = DockWindowFoldOverlay(root.context).apply {
             configure(bitmap, windowRect, dockRect)
             setProgress(fromProgress)
         }
+
 
         root.addView(
             overlay,
@@ -339,8 +340,8 @@ object NiriWindowMotion {
         )
         val animator = ValueAnimator.ofFloat(fromProgress, toProgress).apply {
             duration = durationMs
-            // Rust owns the projective Dock geometry; keep the Android clock linear so restore is
-            // the exact geometric reverse instead of applying a second easing layer.
+                        // Rust owns the diagonal fold wavefront and easing; keep the Android clock linear so
+                        // restore/minimize remain exact geometric reverses without a second easing layer.
             interpolator = android.view.animation.LinearInterpolator()
             addUpdateListener { valueAnimator ->
                 if (generation == currentGeneration(view)) {
@@ -360,7 +361,7 @@ object NiriWindowMotion {
                     if (recycleBitmap && !bitmap.isRecycled) bitmap.recycle()
                     Log.d(
                         "AndroiddesktopMotion",
-                        "dock-warp end window=${view.tag ?: "?"} cancelled=$cancelled elapsedMs=${SystemClock.elapsedRealtime() - startedAt}",
+                        "dock-fold end window=${view.tag ?: "?"} cancelled=$cancelled elapsedMs=${SystemClock.elapsedRealtime() - startedAt}",
                     )
                     if (!cancelled && generation == currentGeneration(view)) onEnd()
 

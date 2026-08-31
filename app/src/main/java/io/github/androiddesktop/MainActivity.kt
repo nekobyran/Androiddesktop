@@ -84,6 +84,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var rootLayer: FrameLayout
     private lateinit var shellContent: LinearLayout
         private lateinit var desktopLayer: FrameLayout
+        private lateinit var desktopItemLayer: FrameLayout
+    private lateinit var desktopItemHost: DesktopItemHost
     private lateinit var desktopWidgetLayer: FrameLayout
     private lateinit var desktopWidgetHost: DesktopWidgetHost
     private lateinit var windowLayer: FrameLayout
@@ -153,7 +155,10 @@ class MainActivity : AppCompatActivity() {
         private val layoutMetrics by lazy { AdaptiveDesktopMetrics.from(this) }
     private val onboardingPrefs by lazy { getSharedPreferences("androiddesktop.onboarding", Context.MODE_PRIVATE) }
         private val dockPrefs by lazy { getSharedPreferences("androiddesktop.dock", Context.MODE_PRIVATE) }
-    private val customizationStore by lazy { DesktopCustomizationStore(this) }
+        private val customizationStore by lazy { DesktopCustomizationStore(this) }
+    private val desktopItemStore by lazy { DesktopItemStore(this) }
+    private val shortcutStore by lazy { DesktopShortcutStore(this) }
+    private var shortcuts: Map<DesktopShortcutAction, DesktopShortcut> = emptyMap()
         private var customization = DesktopCustomization.Default
     private var wallpaperThemeRecreatePosted = false
     private val pinnedDockPackages: LinkedHashSet<String> by lazy {
@@ -179,6 +184,7 @@ class MainActivity : AppCompatActivity() {
     private val closingWindowIds = linkedSetOf<Int>()
     private val fullscreenRestoreBounds = linkedMapOf<Int, Rect>()
         private val embeddedSessions = linkedMapOf<Int, EmbeddedAppSurfaceView>()
+        private val systemWindowSessions = linkedMapOf<Int, SystemWindowRouteView>()
     private val fileManagerPanels = linkedMapOf<Int, FileManagerPanel>()
     private val fileManagerControllerDelegate = lazy { AndroidFileManagerController(this) }
     private val fileManagerController by fileManagerControllerDelegate
@@ -253,8 +259,10 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    override fun onCreate(savedInstanceState: Bundle?) {
+        override fun onCreate(savedInstanceState: Bundle?) {
+        applyDebugWindowRouteOverride()
         customization = customizationStore.load()
+        shortcuts = shortcutStore.load()
         AppCompatDelegate.setDefaultNightMode(
             when (customization.themeMode) {
                 DesktopThemeMode.System -> AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM
@@ -283,9 +291,18 @@ class MainActivity : AppCompatActivity() {
         setContentView(buildDesktopShell())
         updateConsole(buildNiriIntro())
                 updateCoreStatusUi(null, "正在检测 shell core")
+        val debugRouteTarget = debugWindowRouteTarget()
         desktopLayer.post {
             detectCoreOnStartup()
             loadLauncherAppsAsync()
+            debugRouteTarget?.let { targetPackage ->
+                desktopLayer.postDelayed({
+                    if (!isFinishing && !isDestroyed) {
+                        resolveDockApp(targetPackage)?.let(::openAppFromChrome)
+                            ?: updateConsole("debug route target not launchable: $targetPackage")
+                    }
+                }, 650L)
+            }
         }
         desktopLayer.postDelayed({
             if (!isFinishing && !isDestroyed) ensureLauncherPanel()
@@ -294,6 +311,46 @@ class MainActivity : AppCompatActivity() {
 
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        applyDebugWindowRouteOverride()
+        val targetPackage = debugWindowRouteTarget() ?: return
+        customization = customizationStore.load()
+        if (!::rootLayer.isInitialized) return
+        rootLayer.post {
+            if (!isFinishing && !isDestroyed) {
+                resolveDockApp(targetPackage)?.let(::openAppFromChrome)
+                    ?: updateConsole("debug route target not launchable: $targetPackage")
+            }
+        }
+    }
+    private fun applyDebugWindowRouteOverride() {
+        if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE == 0) {
+            DebugWindowRouteOverride.clear()
+            return
+        }
+        val routeRaw = intent?.getStringExtra("androiddesktop_debug_window_route").orEmpty().trim()
+        val targetRaw = intent?.getStringExtra("androiddesktop_debug_window_target").orEmpty().trim()
+        val route = if (routeRaw.isEmpty()) {
+            null
+        } else {
+            DesktopWindowRoute.entries.firstOrNull { it.name.equals(routeRaw, ignoreCase = true) }
+                ?: error("Invalid debug window route: $routeRaw")
+        }
+        val target = targetRaw.takeIf(String::isNotEmpty)?.also { value ->
+            require(Regex("[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)+").matches(value)) {
+                "Invalid debug window target: $value"
+            }
+        }
+        DebugWindowRouteOverride.route = route
+        DebugWindowRouteOverride.targetPackage = target
+        if (route != null || target != null) {
+            Log.i("AndroiddesktopRoute", "debug override route=${route ?: "none"} target=${target ?: "none"}")
+        }
+    }
+
+    private fun debugWindowRouteTarget(): String? = DebugWindowRouteOverride.targetPackage
         private fun buildDesktopShell(): View {
                 val root = FrameLayout(this).apply {
             ViewCompat.setOnApplyWindowInsetsListener(this) { view, insets ->
@@ -335,6 +392,24 @@ class MainActivity : AppCompatActivity() {
             topMargin = dp(3)
             bottomMargin = dp(3)
         })
+                                desktopItemLayer = FrameLayout(this).apply {
+            clipChildren = false
+            clipToPadding = false
+        }
+        desktopLayer.addView(
+            desktopItemLayer,
+            FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
+        )
+        desktopItemHost = DesktopItemHost(
+            context = this,
+            layer = desktopItemLayer,
+            store = desktopItemStore,
+            availableApps = { launchableAppsCache ?: listOf(settingsApp(), fileManagerApp()) },
+                        resolveApp = ::resolveDockApp,
+            resolveIcon = ::resolveLauncherIconFast,
+            launchApp = { app, _ -> openAppFromChrome(app) },
+        ).also { it.refresh() }
+
                         desktopWidgetLayer = FrameLayout(this).apply {
             clipChildren = false
             clipToPadding = false
@@ -448,14 +523,20 @@ class MainActivity : AppCompatActivity() {
                         Toast.makeText(this@MainActivity, "领航工作台已在设置中关闭", Toast.LENGTH_SHORT).show()
                     }
                 }
-                                override fun pickWallpaper() = pickDesktopWallpaper()
+                                                                override fun pickWallpaper() = pickDesktopWallpaper()
                 override fun addDesktopWidget(type: DesktopWidgetType) {
                     desktopWidgetHost.add(type)
                 }
+                override fun createDesktopFolder() = desktopItemHost.createFolder()
+                override fun addAppToDesktop() = desktopItemHost.addAppToDesktop()
+                override fun arrangeDesktopItems() = desktopItemHost.arrange()
                 override fun refreshDesktop() {
                     loadLauncherAppsAsync()
+                    desktopItemHost.refresh()
                     rebuildDesktopChrome()
                 }
+                override fun shortcutLabel(action: DesktopShortcutAction): String =
+                    (shortcuts[action] ?: shortcutStore.defaultFor(action)).displayLabel()
                 override fun toggleTheme() {
                     val next = if (customization.themeMode == DesktopThemeMode.Dark) DesktopThemeMode.Light else DesktopThemeMode.Dark
                     customizationStore.save(customization.copy(themeMode = next))
@@ -1290,8 +1371,9 @@ class MainActivity : AppCompatActivity() {
         launcherRecords = records
         launcherDataGeneration++
         launcherRenderedGeneration = -1
-        renderLauncherApps(apps, launcherQuery)
+                                renderLauncherApps(apps, launcherQuery)
         refreshPinnedDockApps()
+        if (::desktopItemHost.isInitialized) desktopItemHost.refresh()
         Log.d("AndroiddesktopLauncher", "launcher snapshot source=$source generation=$launcherDataGeneration apps=${apps.size}")
     }
 
@@ -1830,6 +1912,11 @@ class MainActivity : AppCompatActivity() {
         windowApps[id] = app
         val view = buildColumnView(window)
         attachManagedWindow(id, view)
+        systemWindowSessions[id]?.let { session ->
+            view.post {
+                if (view.parent === windowLayer) session.launch(view.currentBounds())
+            }
+        }
         if (builtIn) {
             view.post {
                 if (view.parent === windowLayer) view.applyWindowBounds(defaultFileManagerWindowBounds(columnViews.size - 1))
@@ -1859,8 +1946,13 @@ class MainActivity : AppCompatActivity() {
                 context = this,
                 store = customizationStore,
                                 onCustomizationChanged = { updated -> applyDesktopCustomization(updated) },
-                onPickWallpaper = { pickDesktopWallpaper() },
+                                onPickWallpaper = { pickDesktopWallpaper() },
                 onAddDesktopWidget = { type -> desktopWidgetHost.add(type) },
+                shortcutStore = shortcutStore,
+                onShortcutsChanged = {
+                    shortcuts = shortcutStore.load()
+                    rebuildDesktopChrome()
+                },
             )
             surface.addView(
                 panel,
@@ -1874,33 +1966,59 @@ class MainActivity : AppCompatActivity() {
                 FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
             )
         } else if (targetPackage.isNotEmpty()) {
-            val embedded = EmbeddedAppSurfaceView(this, targetPackage) { state ->
-                if (state.launched && ::launcherPanel.isInitialized && launcherPanel.visibility == View.VISIBLE) {
-                    toggleLauncher(false)
+            val route = customization.windowRoute
+            if (route == DesktopWindowRoute.NativeFreeformAdb || route == DesktopWindowRoute.ActivityOptions) {
+                                val systemWindow = SystemWindowRouteView(this, targetPackage, route) { state ->
+                    Log.i("AndroiddesktopRoute", "system windowId=${window.id} target=$targetPackage route=${state.route} launched=${state.launched} taskId=${state.taskId ?: -1} message=${state.message.take(480)}")
+                    if (state.launched && ::launcherPanel.isInitialized && launcherPanel.visibility == View.VISIBLE) {
+                        toggleLauncher(false)
+                    }
+                    updateConsole(buildString {
+                        appendLine("== System window route ==")
+                        appendLine("windowId=${window.id}")
+                        appendLine("target=$targetPackage")
+                        appendLine("route=${state.route}")
+                        appendLine("launched=${state.launched}")
+                        appendLine("taskId=${state.taskId ?: "<none>"}")
+                        appendLine("message=${state.message}")
+                    })
                 }
-                if (state.terminalFailure) {
-                    autoCopyCoreFailure("Embedded launch failure: ${state.message}", force = true)
+                systemWindowSessions[window.id] = systemWindow
+                surface.addView(
+                    systemWindow,
+                    FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
+                )
+            } else {
+                                val embedded = EmbeddedAppSurfaceView(this, targetPackage, route) { state ->
+                    Log.i("AndroiddesktopRoute", "embedded windowId=${window.id} target=$targetPackage route=$route displayId=${state.displayId ?: -1} core=${state.coreConnected} launched=${state.launched} terminal=${state.terminalFailure} message=${state.message.take(480)}")
+                    if (state.launched && ::launcherPanel.isInitialized && launcherPanel.visibility == View.VISIBLE) {
+                        toggleLauncher(false)
+                    }
+                    if (state.terminalFailure) {
+                        autoCopyCoreFailure("Embedded launch failure: ${state.message}", force = true)
+                    }
+                    wirelessGuidePanel?.refreshStatus()
+                    updateConsole(buildString {
+                        appendLine("== Embedded display session ==")
+                        appendLine("windowId=${window.id}")
+                        appendLine("target=$targetPackage")
+                        appendLine("route=$route")
+                        appendLine("displayId=${state.displayId ?: "<none>"}")
+                        appendLine("coreConnected=${state.coreConnected}")
+                        appendLine("launched=${state.launched}")
+                        appendLine("displayCreateMs=${state.displayCreateMs?.let { "%.2f".format(it) } ?: "<pending>"}")
+                        appendLine("sessionReadyMs=${state.sessionReadyMs?.let { "%.2f".format(it) } ?: "<pending>"}")
+                        appendLine("message=${state.message}")
+                        appendLine()
+                        append(corePlanner.readinessReport().toHumanReport())
+                    })
                 }
-                wirelessGuidePanel?.refreshStatus()
-                updateConsole(buildString {
-                    appendLine("== Embedded display session ==")
-                    appendLine("windowId=${window.id}")
-                    appendLine("target=$targetPackage")
-                    appendLine("displayId=${state.displayId ?: "<none>"}")
-                    appendLine("coreConnected=${state.coreConnected}")
-                    appendLine("launched=${state.launched}")
-                    appendLine("displayCreateMs=${state.displayCreateMs?.let { "%.2f".format(it) } ?: "<pending>"}")
-                    appendLine("sessionReadyMs=${state.sessionReadyMs?.let { "%.2f".format(it) } ?: "<pending>"}")
-                    appendLine("message=${state.message}")
-                    appendLine()
-                    append(corePlanner.readinessReport().toHumanReport())
-                })
+                embeddedSessions[window.id] = embedded
+                surface.addView(
+                    embedded,
+                    FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+                )
             }
-            embeddedSessions[window.id] = embedded
-            surface.addView(
-                embedded,
-                FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
-            )
         } else {
             val body = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
@@ -1929,6 +2047,7 @@ class MainActivity : AppCompatActivity() {
         onBoundsChanged = { windowId, bounds ->
             desktopWindows[windowId]?.bounds?.set(bounds)
             niriManager.updateBounds(windowId, bounds)
+            systemWindowSessions[windowId]?.updateBounds(bounds)
                 },
         onMoveFinished = { windowId, bounds -> snapWindowAfterMove(windowId, bounds) },
     ).apply {
@@ -2094,6 +2213,7 @@ class MainActivity : AppCompatActivity() {
         }
         fileManagerPanels.remove(id)?.dispose()
         embeddedSessions.remove(id)?.releaseSession()
+        systemWindowSessions.remove(id)?.releaseSession()
         val removedView = columnViews.remove(id) as? BorderlessDesktopWindow
         removedView?.let { NiriWindowMotion.discardSnapshot(it) }
         removedView?.dismissActionMenu()
@@ -2197,58 +2317,60 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-        override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (event.action == KeyEvent.ACTION_DOWN && event.isCtrlPressed) {
-            when (event.keyCode) {
-                KeyEvent.KEYCODE_F -> {
-                    toggleLauncher(true)
-                    launcherPanel.post {
-                        launcherSearchInput.requestFocus()
-                        launcherSearchInput.selectAll()
-                    }
-                    return true
+                override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action != KeyEvent.ACTION_DOWN) return super.dispatchKeyEvent(event)
+
+        when {
+            shortcutMatches(DesktopShortcutAction.Search, event) -> {
+                toggleLauncher(true)
+                launcherPanel.post {
+                    launcherSearchInput.requestFocus()
+                    launcherSearchInput.selectAll()
                 }
-                KeyEvent.KEYCODE_GRAVE -> {
-                    toggleLauncher()
-                    return true
-                }
+                return true
+            }
+            shortcutMatches(DesktopShortcutAction.ToggleLauncher, event) -> {
+                toggleLauncher()
+                return true
+            }
+            shortcutMatches(DesktopShortcutAction.MovePrevious, event) && customization.windowMode == DesktopWindowMode.Rules -> {
+                applyWorkspaceState(niriManager.moveFocused(forward = false))
+                return true
+            }
+            shortcutMatches(DesktopShortcutAction.MoveNext, event) && customization.windowMode == DesktopWindowMode.Rules -> {
+                applyWorkspaceState(niriManager.moveFocused(forward = true))
+                return true
+            }
+            shortcutMatches(DesktopShortcutAction.FocusPrevious, event) -> {
+                focusPreviousColumn()
+                return true
+            }
+            shortcutMatches(DesktopShortcutAction.FocusNext, event) -> {
+                focusNextColumn()
+                return true
             }
         }
-        if (event.action == KeyEvent.ACTION_DOWN && event.isAltPressed) {
-            val focusedId = niriManager.snapshot().focusedColumn?.windowId
-            when (event.keyCode) {
-                KeyEvent.KEYCODE_DPAD_LEFT -> {
-                    if (event.isShiftPressed && customization.windowMode == DesktopWindowMode.Rules) {
-                        applyWorkspaceState(niriManager.moveFocused(forward = false))
-                    } else {
-                        focusPreviousColumn()
-                    }
-                    return true
-                }
-                KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                    if (event.isShiftPressed && customization.windowMode == DesktopWindowMode.Rules) {
-                        applyWorkspaceState(niriManager.moveFocused(forward = true))
-                    } else {
-                        focusNextColumn()
-                    }
-                    return true
-                }
-                KeyEvent.KEYCODE_ENTER -> {
-                    focusedId?.let(::toggleFullscreenWindow)
-                    return focusedId != null
-                }
-                KeyEvent.KEYCODE_M -> {
-                    focusedId?.let(::minimizeWindow)
-                    return focusedId != null
-                }
-                KeyEvent.KEYCODE_W -> {
-                    focusedId?.let(::removeColumn)
-                    return focusedId != null
-                }
+
+        val focusedId = niriManager.snapshot().focusedColumn?.windowId
+        when {
+            shortcutMatches(DesktopShortcutAction.ToggleFullscreen, event) && focusedId != null -> {
+                toggleFullscreenWindow(focusedId)
+                return true
+            }
+            shortcutMatches(DesktopShortcutAction.MinimizeWindow, event) && focusedId != null -> {
+                minimizeWindow(focusedId)
+                return true
+            }
+            shortcutMatches(DesktopShortcutAction.CloseWindow, event) && focusedId != null -> {
+                removeColumn(focusedId)
+                return true
             }
         }
         return super.dispatchKeyEvent(event)
     }
+
+    private fun shortcutMatches(action: DesktopShortcutAction, event: KeyEvent): Boolean =
+        (shortcuts[action] ?: shortcutStore.defaultFor(action)).matches(event)
         private fun toggleLauncher(forceVisible: Boolean? = null) {
         val started = SystemClock.elapsedRealtimeNanos()
         val currentlyVisible = ::launcherPanel.isInitialized && launcherPanel.visibility == View.VISIBLE
@@ -2448,51 +2570,42 @@ class MainActivity : AppCompatActivity() {
     )
 
     private fun recoverCorePreferred(): CoreRecoveryResult {
+        val route = customization.windowRoute
+        if (route == DesktopWindowRoute.NativeFreeformAdb || route == DesktopWindowRoute.ActivityOptions) {
+            return CoreRecoveryResult(false, false, "ROUTE", "当前窗口路线 $route 不需要可信 Display CORE")
+        }
         val token = runCatching { CoreAuthTokenStore(this).ensureToken() }.getOrElse {
             return CoreRecoveryResult(false, false, "NONE", "无法创建本机 core token：${it.javaClass.simpleName}: ${it.message}")
         }
-
-        val shizuku = ShizukuCoreBridge.get(this).bootstrapCore(token, 4_000L)
-        if (shizuku.coreStarted) {
-            return CoreRecoveryResult(true, false, "SHIZUKU", shizuku.message)
+        var shizukuDetail = "forced-skip"
+        if (route != DesktopWindowRoute.TrustedWirelessAdb) {
+            val shizuku = ShizukuCoreBridge.get(this).bootstrapCore(token, 4_000L)
+            shizukuDetail = shizuku.message
+            if (shizuku.coreStarted) return CoreRecoveryResult(true, false, "SHIZUKU", "route=$route · ${shizuku.message}")
+            if (route == DesktopWindowRoute.TrustedShizuku) {
+                return CoreRecoveryResult(false, false, "SHIZUKU", "强制 Shizuku 路线失败，不执行 ADB fallback：${shizuku.message}")
+            }
+            if (shizuku.permissionRequired) return CoreRecoveryResult(false, false, "SHIZUKU", shizuku.message)
         }
-        if (shizuku.permissionRequired) {
-            return CoreRecoveryResult(false, false, "SHIZUKU", shizuku.message)
-        }
-
         val adbBridge = AndroidAdbBridge.get(this)
         val shellProbe = runCatching { adbBridge.probeShell(2_500L) }.getOrNull()
         if (shellProbe?.shellReady == true) {
             val bootstrap = adbBridge.bootstrapCore(packageName, token)
-            if (bootstrap.coreStarted) {
-                return CoreRecoveryResult(true, false, "CORE", "Wireless ADB CORE_READY · ${bootstrap.message}")
-            }
-            return CoreRecoveryResult(
-                false,
-                true,
-                "ADB",
-                "ADB shell uid=2000 已验证，但 persistent CORE 启动失败：${bootstrap.message} · Shizuku=${shizuku.message}",
-            )
+            if (bootstrap.coreStarted) return CoreRecoveryResult(true, false, "CORE", "Wireless ADB CORE_READY · route=$route · ${bootstrap.message}")
+            return CoreRecoveryResult(false, true, "ADB", "ADB shell uid=2000 已验证，但 persistent CORE 启动失败：${bootstrap.message} · Shizuku=$shizukuDetail")
         }
         if (shellProbe?.transportConnected == true) {
-            return CoreRecoveryResult(
-                false,
-                false,
-                "ADB",
-                "ADB transport 已连接，但 shell 验证失败：${shellProbe.message} · Shizuku=${shizuku.message}",
-            )
+            return CoreRecoveryResult(false, false, "ADB", "ADB transport 已连接，但 shell 验证失败：${shellProbe.message} · Shizuku=$shizukuDetail")
         }
-
         val pairingHistory = if (wirelessPairingCompletedBefore()) "曾完成配对" else "未完成过配对"
-        return CoreRecoveryResult(
-            false,
-            false,
-            "NONE",
-            "Shizuku=${shizuku.message}；Wireless ADB 当前 transport 未连接（$pairingHistory）。无线调试开关关闭后再开启会重建 adbd transport，历史配对不等于当前连接。",
-        )
+        return CoreRecoveryResult(false, false, "NONE", "Shizuku=$shizukuDetail；Wireless ADB 当前 transport 未连接（$pairingHistory）。无线调试开关关闭后再开启会重建 adbd transport，历史配对不等于当前连接。")
     }
-
     private fun detectCoreOnStartup() {
+        val selectedRoute = customization.windowRoute
+        if (selectedRoute == DesktopWindowRoute.NativeFreeformAdb || selectedRoute == DesktopWindowRoute.ActivityOptions) {
+            updateCoreStatusUi(true, "当前使用 $selectedRoute，不要求可信 Display CORE", "ROUTE")
+            return
+        }
         if (coreCheckInFlight) return
         coreGuideDismissedByUser = false
         coreCheckInFlight = true
@@ -3097,6 +3210,8 @@ class MainActivity : AppCompatActivity() {
         if (fileManagerControllerDelegate.isInitialized()) fileManagerController.dispose()
         embeddedSessions.values.toList().forEach { it.releaseSession() }
         embeddedSessions.clear()
+        systemWindowSessions.values.toList().forEach { it.releaseSession() }
+        systemWindowSessions.clear()
         if (coreStateReceiverRegistered) {
             unregisterReceiver(coreStateReceiver)
             coreStateReceiverRegistered = false

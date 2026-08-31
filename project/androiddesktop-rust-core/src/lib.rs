@@ -127,9 +127,10 @@ pub fn monet_seed_from_pixels(pixels: &[i32]) -> i32 {
     let blue = (blue_sums[bucket] / count) as u32;
     (0xFF00_0000u32 | (red << 16) | (green << 8) | blue) as i32
 }
-pub const DOCK_WARP_CORNER_COUNT: usize = 4;
-const DOCK_WARP_FAR_EDGE_END: f32 = 0.58;
-const DOCK_WARP_NEAR_EDGE_DELAY: f32 = 0.42;
+pub const DOCK_FOLD_MESH_COLUMNS: usize = 32;
+pub const DOCK_FOLD_MESH_ROWS: usize = 24;
+const DOCK_FOLD_FRONT_BAND: f32 = 0.18;
+const DOCK_FOLD_CROSS_AXIS_SCALE: f32 = 0.58;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FloatRect {
@@ -140,6 +141,14 @@ pub struct FloatRect {
 }
 
 impl FloatRect {
+    fn width(self) -> f32 {
+        self.right - self.left
+    }
+
+    fn height(self) -> f32 {
+        self.bottom - self.top
+    }
+
     fn center_x(self) -> f32 {
         (self.left + self.right) * 0.5
     }
@@ -150,82 +159,111 @@ impl FloatRect {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DockWarpDirection {
+enum DockFoldDirection {
     Bottom,
     Top,
     Right,
     Left,
 }
 
-/// Returns four destination corners (TL, TR, BR, BL) for the projective Dock transition.
-/// progress=0 is the full window; progress=1 is the collapsed Dock/app-icon rectangle.
-pub fn dock_warp_quad(source: FloatRect, target: FloatRect, progress: f32) -> [f32; 8] {
-    let direction = dock_warp_direction(source, target);
-
+/// Returns a bitmap-mesh destination for the Dock/launcher "origami" transition.
+///
+/// `progress=0` is the complete window and `progress=1` is the collapsed app-icon rectangle.
+/// Intermediate frames intentionally do not transform the whole window as one homography: the
+/// wavefront starts at the icon-facing corner and sweeps diagonally across the final window, which
+/// matches the reference sequence where a triangular strip unfolds first and the already-open area
+/// quickly settles into its final, undistorted position.
+pub fn dock_fold_mesh(source: FloatRect, target: FloatRect, progress: f32) -> Vec<f32> {
+    let direction = dock_fold_direction(source, target);
     let open_progress = 1.0 - progress.clamp(0.0, 1.0);
-
-    // Reference frames show a projective trapezoid, not a curved Genie funnel. The edge farthest
-    // from the Dock opens first while the Dock-facing edge stays narrow until late in the motion.
-    let far = ease_out_cubic((open_progress / DOCK_WARP_FAR_EDGE_END).clamp(0.0, 1.0));
-    let near = smoothstep01(
-        ((open_progress - DOCK_WARP_NEAR_EDGE_DELAY) / (1.0 - DOCK_WARP_NEAR_EDGE_DELAY))
-            .clamp(0.0, 1.0),
-    );
-
-    let target_corners = [
-        (target.left, target.top),
-        (target.right, target.top),
-        (target.right, target.bottom),
-        (target.left, target.bottom),
-    ];
-    let source_corners = [
-        (source.left, source.top),
-        (source.right, source.top),
-        (source.right, source.bottom),
-        (source.left, source.bottom),
-    ];
-    let phases = match direction {
-        DockWarpDirection::Bottom => [far, far, near, near],
-        DockWarpDirection::Top => [near, near, far, far],
-        DockWarpDirection::Right => [far, near, near, far],
-        DockWarpDirection::Left => [near, far, far, near],
+    let exact_collapsed = open_progress <= f32::EPSILON;
+    let exact_open = open_progress >= 1.0 - f32::EPSILON;
+    let front = smoothstep01(open_progress);
+    let main_extent = match direction {
+        DockFoldDirection::Bottom | DockFoldDirection::Top => source.height().abs().max(1.0),
+        DockFoldDirection::Right | DockFoldDirection::Left => source.width().abs().max(1.0),
+    };
+    let cross_extent = match direction {
+        DockFoldDirection::Bottom | DockFoldDirection::Top => source.width().abs().max(1.0),
+        DockFoldDirection::Right | DockFoldDirection::Left => source.height().abs().max(1.0),
+    } * DOCK_FOLD_CROSS_AXIS_SCALE;
+    let distance_extent = (main_extent + cross_extent).max(1.0);
+    let target_cross_positive = match direction {
+        DockFoldDirection::Bottom | DockFoldDirection::Top => {
+            target.center_x() >= source.center_x()
+        }
+        DockFoldDirection::Right | DockFoldDirection::Left => {
+            target.center_y() >= source.center_y()
+        }
     };
 
-    let mut output = [0.0_f32; 8];
-    for index in 0..DOCK_WARP_CORNER_COUNT {
-        output[index * 2] = lerp_f32(
-            target_corners[index].0,
-            source_corners[index].0,
-            phases[index],
-        );
-        output[index * 2 + 1] = lerp_f32(
-            target_corners[index].1,
-            source_corners[index].1,
-            phases[index],
-        );
+    let mut vertices =
+        Vec::with_capacity((DOCK_FOLD_MESH_COLUMNS + 1) * (DOCK_FOLD_MESH_ROWS + 1) * 2);
+    for row in 0..=DOCK_FOLD_MESH_ROWS {
+        let v = row as f32 / DOCK_FOLD_MESH_ROWS as f32;
+        for column in 0..=DOCK_FOLD_MESH_COLUMNS {
+            let u = column as f32 / DOCK_FOLD_MESH_COLUMNS as f32;
+            let source_x = lerp_f32(source.left, source.right, u);
+            let source_y = lerp_f32(source.top, source.bottom, v);
+            let target_x = lerp_f32(target.left, target.right, u);
+            let target_y = lerp_f32(target.top, target.bottom, v);
+
+            let main_distance = match direction {
+                DockFoldDirection::Bottom => 1.0 - v,
+                DockFoldDirection::Top => v,
+                DockFoldDirection::Right => 1.0 - u,
+                DockFoldDirection::Left => u,
+            };
+            let cross_distance = match direction {
+                DockFoldDirection::Bottom | DockFoldDirection::Top => {
+                    if target_cross_positive {
+                        1.0 - u
+                    } else {
+                        u
+                    }
+                }
+                DockFoldDirection::Right | DockFoldDirection::Left => {
+                    if target_cross_positive {
+                        1.0 - v
+                    } else {
+                        v
+                    }
+                }
+            };
+            let normalized_distance =
+                (main_distance * main_extent + cross_distance * cross_extent) / distance_extent;
+
+            let phase = if exact_collapsed {
+                0.0
+            } else if exact_open {
+                1.0
+            } else {
+                let local =
+                    ((front - normalized_distance) / DOCK_FOLD_FRONT_BAND + 0.5).clamp(0.0, 1.0);
+                smoothstep01(local)
+            };
+
+            vertices.push(lerp_f32(target_x, source_x, phase));
+            vertices.push(lerp_f32(target_y, source_y, phase));
+        }
     }
-    output
+    vertices
 }
 
-fn dock_warp_direction(source: FloatRect, target: FloatRect) -> DockWarpDirection {
+fn dock_fold_direction(source: FloatRect, target: FloatRect) -> DockFoldDirection {
     let dx = target.center_x() - source.center_x();
     let dy = target.center_y() - source.center_y();
     if dy.abs() >= dx.abs() {
         if dy >= 0.0 {
-            DockWarpDirection::Bottom
+            DockFoldDirection::Bottom
         } else {
-            DockWarpDirection::Top
+            DockFoldDirection::Top
         }
     } else if dx >= 0.0 {
-        DockWarpDirection::Right
+        DockFoldDirection::Right
     } else {
-        DockWarpDirection::Left
+        DockFoldDirection::Left
     }
-}
-
-fn ease_out_cubic(value: f32) -> f32 {
-    let x = value.clamp(0.0, 1.0);
-    1.0 - (1.0 - x).powi(3)
 }
 
 fn smoothstep01(value: f32) -> f32 {
@@ -238,7 +276,15 @@ fn lerp_f32(start: f32, end: f32, fraction: f32) -> f32 {
 }
 
 #[no_mangle]
-pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_dockWarpQuadVertices(
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_dockFoldMeshDimensions(
+    _env: JNIEnv,
+    _class: JClass,
+) -> jlong {
+    ((DOCK_FOLD_MESH_COLUMNS as i64) << 32 | DOCK_FOLD_MESH_ROWS as i64) as jlong
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_dockFoldMeshVertices(
     mut env: JNIEnv,
     _class: JClass,
     source_left: jfloat,
@@ -251,7 +297,7 @@ pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_dockWarpQ
     target_bottom: jfloat,
     progress: jfloat,
 ) -> jfloatArray {
-    let vertices = dock_warp_quad(
+    let vertices = dock_fold_mesh(
         FloatRect {
             left: source_left,
             top: source_top,
@@ -271,7 +317,7 @@ pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_dockWarpQ
         Err(error) => {
             let _ = env.throw_new(
                 "java/lang/IllegalStateException",
-                format!("dock warp result allocation failed: {error}"),
+                format!("dock fold result allocation failed: {error}"),
             );
             return std::ptr::null_mut();
         }
@@ -279,12 +325,13 @@ pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_dockWarpQ
     if let Err(error) = env.set_float_array_region(&array, 0, &vertices) {
         let _ = env.throw_new(
             "java/lang/IllegalStateException",
-            format!("dock warp result write failed: {error}"),
+            format!("dock fold result write failed: {error}"),
         );
         return std::ptr::null_mut();
     }
     array.into_raw()
 }
+
 #[no_mangle]
 pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_ruleLayout(
     mut env: JNIEnv,
@@ -491,6 +538,7 @@ mod tests {
         assert_eq!(layout[1].bottom, 680);
     }
 
+
     #[test]
     fn monet_seed_prefers_the_dominant_opaque_color_bucket() {
         let red = 0xFFFF3030u32 as i32;
@@ -522,8 +570,13 @@ mod tests {
         assert_eq!(page_range(36, 5, 7, 1), (35, 36));
     }
 
+    fn fold_vertex(mesh: &[f32], row: usize, column: usize) -> (f32, f32) {
+        let index = (row * (DOCK_FOLD_MESH_COLUMNS + 1) + column) * 2;
+        (mesh[index], mesh[index + 1])
+    }
+
     #[test]
-    fn dock_warp_has_exact_window_and_anchor_endpoints() {
+    fn dock_fold_has_exact_window_and_anchor_endpoints() {
         let source = FloatRect {
             left: 100.0,
             top: 80.0,
@@ -536,39 +589,23 @@ mod tests {
             right: 1120.0,
             bottom: 740.0,
         };
-        let full = dock_warp_quad(source, target, 0.0);
+        let full = dock_fold_mesh(source, target, 0.0);
+        let collapsed = dock_fold_mesh(source, target, 1.0);
 
-        let collapsed = dock_warp_quad(source, target, 1.0);
+        assert_eq!(fold_vertex(&full, 0, 0), (source.left, source.top));
         assert_eq!(
-            full,
-            [
-                source.left,
-                source.top,
-                source.right,
-                source.top,
-                source.right,
-                source.bottom,
-                source.left,
-                source.bottom,
-            ]
+            fold_vertex(&full, DOCK_FOLD_MESH_ROWS, DOCK_FOLD_MESH_COLUMNS),
+            (source.right, source.bottom)
         );
+        assert_eq!(fold_vertex(&collapsed, 0, 0), (target.left, target.top));
         assert_eq!(
-            collapsed,
-            [
-                target.left,
-                target.top,
-                target.right,
-                target.top,
-                target.right,
-                target.bottom,
-                target.left,
-                target.bottom,
-            ]
+            fold_vertex(&collapsed, DOCK_FOLD_MESH_ROWS, DOCK_FOLD_MESH_COLUMNS,),
+            (target.right, target.bottom)
         );
     }
 
     #[test]
-    fn bottom_dock_opening_forms_reference_trapezoid() {
+    fn bottom_right_anchor_unfolds_near_corner_before_opposite_corner() {
         let source = FloatRect {
             left: 100.0,
             top: 80.0,
@@ -576,24 +613,28 @@ mod tests {
             bottom: 620.0,
         };
         let target = FloatRect {
-            left: 470.0,
+            left: 820.0,
             top: 700.0,
-            right: 530.0,
+            right: 880.0,
             bottom: 760.0,
         };
         assert_eq!(
-            dock_warp_direction(source, target),
-            DockWarpDirection::Bottom
+            dock_fold_direction(source, target),
+            DockFoldDirection::Bottom
         );
-        let quad = dock_warp_quad(source, target, 0.50);
-        let top_width = quad[2] - quad[0];
-        let bottom_width = quad[4] - quad[6];
-        assert!(top_width > bottom_width * 2.0);
-        assert!(quad[1] < quad[7]);
+        let mesh = dock_fold_mesh(source, target, 0.72);
+        let top_left = fold_vertex(&mesh, 0, 0);
+        let bottom_right = fold_vertex(&mesh, DOCK_FOLD_MESH_ROWS, DOCK_FOLD_MESH_COLUMNS);
+
+        let top_left_open = (top_left.0 - target.left).abs();
+        let bottom_right_open = (bottom_right.0 - target.right).abs();
+        assert!(bottom_right_open > top_left_open * 8.0);
+        assert!((bottom_right.0 - source.right).abs() < 2.0);
+        assert!((bottom_right.1 - source.bottom).abs() < 2.0);
     }
 
     #[test]
-    fn bottom_dock_far_edge_moves_before_dock_facing_edge() {
+    fn bottom_left_anchor_mirrors_the_diagonal_wavefront() {
         let source = FloatRect {
             left: 100.0,
             top: 80.0,
@@ -601,20 +642,21 @@ mod tests {
             bottom: 620.0,
         };
         let target = FloatRect {
-            left: 470.0,
+            left: 120.0,
             top: 700.0,
-            right: 530.0,
+            right: 180.0,
             bottom: 760.0,
         };
-        let early_open = dock_warp_quad(source, target, 0.75);
-        let top_travel = (early_open[1] - target.top).abs();
-        let bottom_travel = (early_open[7] - target.bottom).abs();
-
-        assert!(top_travel > bottom_travel * 4.0);
+        let mesh = dock_fold_mesh(source, target, 0.72);
+        let bottom_left = fold_vertex(&mesh, DOCK_FOLD_MESH_ROWS, 0);
+        let bottom_right = fold_vertex(&mesh, DOCK_FOLD_MESH_ROWS, DOCK_FOLD_MESH_COLUMNS);
+        let left_open = (bottom_left.0 - target.left).abs();
+        let right_open = (bottom_right.0 - target.right).abs();
+        assert!(left_open > right_open * 4.0);
     }
 
     #[test]
-    fn bottom_dock_reference_frame_phase_calibration() {
+    fn dock_fold_midframe_contains_settled_fold_and_collapsed_regions() {
         let source = FloatRect {
             left: 100.0,
             top: 80.0,
@@ -622,29 +664,42 @@ mod tests {
             bottom: 620.0,
         };
         let target = FloatRect {
-            left: 470.0,
+            left: 820.0,
             top: 700.0,
-            right: 530.0,
+            right: 880.0,
             bottom: 760.0,
         };
-        let phase = |open_progress: f32, corner_x_index: usize| {
-            let quad = dock_warp_quad(source, target, 1.0 - open_progress);
-            (target.left - quad[corner_x_index]) / (target.left - source.left)
-        };
-
-        let far_at_22 = phase(0.22, 0);
-        let near_at_56 = phase(0.56, 6);
-        let near_at_67 = phase(0.67, 6);
-        let near_at_89 = phase(0.89, 6);
-
-        assert!((0.70..0.84).contains(&far_at_22));
-        assert!((0.10..0.22).contains(&near_at_56));
-        assert!((0.32..0.48).contains(&near_at_67));
-        assert!((0.84..0.96).contains(&near_at_89));
+        let mesh = dock_fold_mesh(source, target, 0.5);
+        let mut settled = 0usize;
+        let mut transitioning = 0usize;
+        let mut collapsed = 0usize;
+        for row in 0..=DOCK_FOLD_MESH_ROWS {
+            let v = row as f32 / DOCK_FOLD_MESH_ROWS as f32;
+            for column in 0..=DOCK_FOLD_MESH_COLUMNS {
+                let u = column as f32 / DOCK_FOLD_MESH_COLUMNS as f32;
+                let point = fold_vertex(&mesh, row, column);
+                let sx = lerp_f32(source.left, source.right, u);
+                let sy = lerp_f32(source.top, source.bottom, v);
+                let tx = lerp_f32(target.left, target.right, u);
+                let ty = lerp_f32(target.top, target.bottom, v);
+                let to_source = (point.0 - sx).abs() + (point.1 - sy).abs();
+                let to_target = (point.0 - tx).abs() + (point.1 - ty).abs();
+                if to_source < 0.5 {
+                    settled += 1;
+                } else if to_target < 0.5 {
+                    collapsed += 1;
+                } else {
+                    transitioning += 1;
+                }
+            }
+        }
+        assert!(settled > 30);
+        assert!(transitioning > 20);
+        assert!(collapsed > 30);
     }
 
     #[test]
-    fn dock_warp_direction_supports_side_anchors() {
+    fn dock_fold_direction_supports_side_anchors() {
         let source = FloatRect {
             left: 200.0,
             top: 100.0,
@@ -664,17 +719,17 @@ mod tests {
             bottom: 380.0,
         };
         assert_eq!(
-            dock_warp_direction(source, right_target),
-            DockWarpDirection::Right
+            dock_fold_direction(source, right_target),
+            DockFoldDirection::Right
         );
         assert_eq!(
-            dock_warp_direction(source, left_target),
-            DockWarpDirection::Left
+            dock_fold_direction(source, left_target),
+            DockFoldDirection::Left
         );
 
-        let right_quad = dock_warp_quad(source, right_target, 0.50);
-        let left_edge_height = right_quad[7] - right_quad[1];
-        let right_edge_height = right_quad[5] - right_quad[3];
-        assert!(left_edge_height > right_edge_height * 2.0);
+        let right_mesh = dock_fold_mesh(source, right_target, 0.72);
+        let right_near = fold_vertex(&right_mesh, DOCK_FOLD_MESH_ROWS / 2, DOCK_FOLD_MESH_COLUMNS);
+        let right_far = fold_vertex(&right_mesh, DOCK_FOLD_MESH_ROWS / 2, 0);
+        assert!((right_near.0 - source.right).abs() < (right_far.0 - source.left).abs());
     }
 }

@@ -2,6 +2,7 @@ package io.github.androiddesktop
 
 import android.content.Context
 
+
 enum class DesktopBarDirection {
     Bottom,
     Top,
@@ -27,6 +28,25 @@ enum class DesktopWindowMode {
     Rules,
     Freeform,
 }
+
+enum class DesktopWindowRoute {
+    Auto,
+    TrustedShizuku,
+    TrustedWirelessAdb,
+    NativeFreeformAdb,
+    ActivityOptions,
+}
+
+object DebugWindowRouteOverride {
+    @Volatile var route: DesktopWindowRoute? = null
+    @Volatile var targetPackage: String? = null
+
+    fun clear() {
+        route = null
+        targetPackage = null
+    }
+}
+
 
 enum class DesktopThemeMode {
     System,
@@ -58,6 +78,7 @@ enum class DesktopWallpaperMode {
 
 data class DesktopCustomization(
     val windowMode: DesktopWindowMode = DesktopWindowMode.Rules,
+    val windowRoute: DesktopWindowRoute = DesktopWindowRoute.Auto,
     val themeMode: DesktopThemeMode = DesktopThemeMode.System,
     val colorSource: DesktopColorSource = DesktopColorSource.System,
     val customColorSeedArgb: Int = 0xFF6750A4.toInt(),
@@ -105,10 +126,12 @@ data class DesktopCustomization(
 }
 
 class DesktopCustomizationStore(context: Context) {
-    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val appContext = context.applicationContext
+    private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    fun load(): DesktopCustomization = DesktopCustomization(
+        fun load(): DesktopCustomization = DesktopCustomization(
                 windowMode = enumValue(PREF_WINDOW_MODE, DesktopCustomization.Default.windowMode),
+                                windowRoute = DebugWindowRouteOverride.route ?: enumValue(PREF_WINDOW_ROUTE, DesktopCustomization.Default.windowRoute),
         themeMode = enumValue(PREF_THEME_MODE, DesktopCustomization.Default.themeMode),
         colorSource = enumValue(PREF_COLOR_SOURCE, DesktopCustomization.Default.colorSource),
         customColorSeedArgb = prefs.getInt(PREF_CUSTOM_COLOR_SEED, DesktopCustomization.Default.customColorSeedArgb),
@@ -153,7 +176,8 @@ class DesktopCustomizationStore(context: Context) {
 
     fun save(value: DesktopCustomization) {
         prefs.edit()
-                        .putString(PREF_WINDOW_MODE, value.windowMode.name)
+                                                .putString(PREF_WINDOW_MODE, value.windowMode.name)
+            .putString(PREF_WINDOW_ROUTE, value.windowRoute.name)
             .putString(PREF_THEME_MODE, value.themeMode.name)
             .putString(PREF_COLOR_SOURCE, value.colorSource.name)
             .putInt(PREF_CUSTOM_COLOR_SEED, value.customColorSeedArgb)
@@ -197,16 +221,16 @@ class DesktopCustomizationStore(context: Context) {
             .apply()
     }
 
-    fun reset(): DesktopCustomization = DesktopCustomization.Default.also(::save)
-
-
+        fun reset(): DesktopCustomization = DesktopCustomization.Default.also(::save)
 
     private inline fun <reified T : Enum<T>> enumValue(key: String, fallback: T): T =
         runCatching { enumValueOf<T>(prefs.getString(key, fallback.name).orEmpty()) }.getOrDefault(fallback)
 
     private companion object {
-        const val PREFS_NAME = "androiddesktop.customization.v1"
-                const val PREF_WINDOW_MODE = "window_mode"
+                const val PREFS_NAME = "androiddesktop.customization.v1"
+
+                                const val PREF_WINDOW_MODE = "window_mode"
+        const val PREF_WINDOW_ROUTE = "window_route"
         const val PREF_THEME_MODE = "theme_mode"
         const val PREF_COLOR_SOURCE = "color_source"
         const val PREF_CUSTOM_COLOR_SEED = "custom_color_seed_argb"
