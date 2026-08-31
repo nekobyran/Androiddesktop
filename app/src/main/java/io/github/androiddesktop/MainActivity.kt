@@ -451,7 +451,7 @@ class MainActivity : AppCompatActivity() {
                 bar,
                 FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.MATCH_PARENT,
-                    dp(customization.finderHeightDp),
+                    dp(maxOf(customization.finderHeightDp, 40)),
                     Gravity.TOP,
                 ),
             )
@@ -1835,6 +1835,7 @@ class MainActivity : AppCompatActivity() {
         }
         WindowCompat.getInsetsController(window, window.decorView).apply {
             systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            hide(WindowInsetsCompat.Type.navigationBars())
             if (value.hideSystemStatusBar) {
                 hide(WindowInsetsCompat.Type.statusBars())
             } else {
@@ -1849,6 +1850,16 @@ class MainActivity : AppCompatActivity() {
                 0
             }
             window.attributes = attributes
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            WindowCompat.getInsetsController(window, window.decorView).apply {
+                systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                hide(WindowInsetsCompat.Type.navigationBars())
+            }
         }
     }
 

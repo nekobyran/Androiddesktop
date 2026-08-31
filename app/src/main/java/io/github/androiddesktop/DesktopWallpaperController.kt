@@ -47,11 +47,11 @@ class DesktopWallpaperController(
         host.addView(secondary, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
     }
 
-    fun apply(customization: DesktopCustomization) {
-                state = customization
+        fun apply(customization: DesktopCustomization) {
+        state = customization
         host.removeCallbacks(refreshRunnable)
         val generation = requestGeneration.incrementAndGet()
-                when (customization.wallpaperMode) {
+        when (customization.wallpaperMode) {
             DesktopWallpaperMode.BuiltIn -> showDrawable(builtInWallpaper(), customization.wallpaperCrossfadeMs)
             DesktopWallpaperMode.Local -> loadLocal(customization.wallpaperUri, generation)
 
@@ -77,9 +77,8 @@ class DesktopWallpaperController(
 
     private fun builtInWallpaper(): Drawable = requireNotNull(context.getDrawable(R.drawable.default_wallpaper))
 
-        private fun loadLocal(uriText: String, generation: Long) {
-
-                if (uriText.isBlank()) {
+            private fun loadLocal(uriText: String, generation: Long) {
+        if (uriText.isBlank()) {
             showDrawable(builtInWallpaper(), state.wallpaperCrossfadeMs)
             return
         }
@@ -89,8 +88,8 @@ class DesktopWallpaperController(
                 .onFailure { Log.w(TAG, "Local wallpaper decode failed", it) }
                 .getOrNull()
             host.post {
-                if (generation == requestGeneration.get() && drawable != null) {
-                    showDrawable(drawable, state.wallpaperCrossfadeMs)
+                if (generation == requestGeneration.get()) {
+                    showDrawable(drawable ?: builtInWallpaper(), state.wallpaperCrossfadeMs)
                 }
             }
         }
@@ -109,12 +108,14 @@ class DesktopWallpaperController(
         }
     }
 
-        private fun loadRemote(generation: Long) {
+            private fun loadRemote(generation: Long) {
         host.removeCallbacks(refreshRunnable)
         val url = state.wallpaperUrl.trim()
-        if (url.isBlank()) return
-        val parsed = runCatching { URI(url) }.getOrNull() ?: return
-        if (parsed.scheme != "https" && parsed.scheme != "http") return
+        val parsed = runCatching { URI(url) }.getOrNull()
+        if (url.isBlank() || parsed == null || (parsed.scheme != "https" && parsed.scheme != "http")) {
+            if (!remoteCache.isFile) showDrawable(builtInWallpaper(), state.wallpaperCrossfadeMs)
+            return
+        }
         executor.execute {
             val bytes = runCatching { download(url) }
                 .onFailure { Log.w(TAG, "Remote wallpaper refresh failed", it) }
@@ -125,13 +126,18 @@ class DesktopWallpaperController(
                 val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
                 val drawable = bitmap?.let { BitmapDrawable(context.resources, it) }
                 host.post {
-                    if (generation == requestGeneration.get() && drawable != null && state.wallpaperMode == DesktopWallpaperMode.Remote) {
-                        showDrawable(drawable, state.wallpaperCrossfadeMs)
+                    if (generation == requestGeneration.get() && state.wallpaperMode == DesktopWallpaperMode.Remote) {
+                        showDrawable(drawable ?: builtInWallpaper(), state.wallpaperCrossfadeMs)
                     }
                     scheduleRemoteRefresh()
                 }
             } else {
-                host.post { scheduleRemoteRefresh() }
+                host.post {
+                    if (generation == requestGeneration.get() && state.wallpaperMode == DesktopWallpaperMode.Remote && !remoteCache.isFile) {
+                        showDrawable(builtInWallpaper(), state.wallpaperCrossfadeMs)
+                    }
+                    scheduleRemoteRefresh()
+                }
             }
         }
     }
@@ -193,18 +199,30 @@ class DesktopWallpaperController(
         onMonetSeedChanged(seed)
     }
 
-    private fun showDrawable(drawable: Drawable, durationMs: Int) {
-        publishMonetSeed(drawable)
+        private fun showDrawable(drawable: Drawable, durationMs: Int) {
+        host.visibility = View.VISIBLE
+        host.alpha = 1f
         back.animate().cancel()
         front.animate().cancel()
-        back.setImageDrawable(drawable)
-        back.alpha = 0f
-        val duration = if (AppMotion.reducedMotion(context)) 0L else durationMs.coerceIn(120, 1500).toLong()
-        back.animate().alpha(1f).setDuration(duration).start()
-        front.animate().alpha(0f).setDuration(duration).withEndAction { front.setImageDrawable(null) }.start()
-        val oldFront = front
-        front = back
-        back = oldFront
+
+        if (front.drawable == null) {
+            front.setImageDrawable(drawable)
+            front.alpha = 1f
+            back.setImageDrawable(null)
+            back.alpha = 0f
+        } else {
+            back.setImageDrawable(drawable)
+            back.alpha = 0f
+            val duration = if (AppMotion.reducedMotion(context)) 0L else durationMs.coerceIn(120, 1500).toLong()
+            back.animate().alpha(1f).setDuration(duration).start()
+            front.animate().alpha(0f).setDuration(duration).withEndAction { front.setImageDrawable(null) }.start()
+            val oldFront = front
+            front = back
+            back = oldFront
+        }
+
+        runCatching { publishMonetSeed(drawable) }
+            .onFailure { Log.w(TAG, "Wallpaper color seed extraction failed", it) }
     }
 
         private companion object {

@@ -119,7 +119,7 @@ class DesktopSystemUiController(
         val bar = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(8), 0, dp(8), 0)
+            setPadding(dp(10), dp(2), dp(10), dp(2))
             background = GradientDrawable(
                 GradientDrawable.Orientation.LEFT_RIGHT,
                 intArrayOf(
@@ -133,8 +133,8 @@ class DesktopSystemUiController(
 
 
         bar.addView(chip("◉", "Androiddesktop 菜单") { callbacks.openTools() })
-        titleView = label("Androiddesktop", 10.5f, true, Material3Tokens.OnSurface).apply {
-            setPadding(dp(5), 0, dp(8), 0)
+        titleView = label("Androiddesktop", 12.5f, true, Material3Tokens.OnSurface).apply {
+            setPadding(dp(7), 0, dp(10), 0)
         }
         bar.addView(titleView, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
 
@@ -519,18 +519,19 @@ class DesktopSystemUiController(
                 activity.window.decorView,
                 Gravity.TOP or Gravity.END,
                 dp(10),
-                dp(callbacks.customization().finderHeightDp + 8),
+                dp(maxOf(callbacks.customization().finderHeightDp, TOP_BAR_MIN_HEIGHT_DP) + 8),
             )
         }
     }
 
 
         private fun chip(text: String, description: String, onClick: (View) -> Unit): TextView =
-        label(text, 9.5f, true, Material3Tokens.OnSurface).apply {
+        label(text, 11.5f, true, Material3Tokens.OnSurface).apply {
             gravity = Gravity.CENTER
+            minHeight = dp(32)
             contentDescription = description
-            setPadding(dp(6), dp(3), dp(6), dp(3))
-            background = Material3Tokens.ripple(Color.TRANSPARENT, dp(8))
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+            background = Material3Tokens.ripple(Color.TRANSPARENT, dp(10))
             AppMotion.installPressFeedback(this)
             setOnClickListener(onClick)
         }
@@ -674,5 +675,6 @@ class DesktopSystemUiController(
 
     private companion object {
         const val BLUETOOTH_PERMISSION_REQUEST = 4208
+        const val TOP_BAR_MIN_HEIGHT_DP = 40
     }
 }

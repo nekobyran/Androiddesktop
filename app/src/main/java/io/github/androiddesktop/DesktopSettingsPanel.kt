@@ -800,7 +800,7 @@ class DesktopSettingsPanel(
     private fun buildFinderSettings(parent: LinearLayout) = with(parent) {
         addView(toggleRow("显示 DockFinder", "顶部紧凑状态栏", state.finderEnabled) { update { copy(finderEnabled = it) } })
         addDivider()
-        addView(sliderRow("高度", state.finderHeightDp, 22, 52, " dp") { update { copy(finderHeightDp = it) } })
+        addView(sliderRow("高度", state.finderHeightDp, 40, 52, " dp") { update { copy(finderHeightDp = it) } })
         addDivider()
         addView(sliderRow("透明度", state.finderOpacityPercent, 20, 100, "%") { update { copy(finderOpacityPercent = it) } })
         addDivider()
