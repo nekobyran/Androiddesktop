@@ -52,7 +52,7 @@ class DesktopWallpaperController(
         host.removeCallbacks(refreshRunnable)
         val generation = requestGeneration.incrementAndGet()
         when (customization.wallpaperMode) {
-            DesktopWallpaperMode.BuiltIn -> showDrawable(DesktopWallpaperDrawable(), customization.wallpaperCrossfadeMs)
+            DesktopWallpaperMode.BuiltIn -> showDrawable(builtInWallpaper(), customization.wallpaperCrossfadeMs)
             DesktopWallpaperMode.Local -> loadLocal(customization.wallpaperUri, generation)
             DesktopWallpaperMode.Remote -> {
                 loadRemoteCache(generation)
@@ -74,9 +74,11 @@ class DesktopWallpaperController(
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
     }
 
+    private fun builtInWallpaper(): Drawable = requireNotNull(context.getDrawable(R.drawable.default_wallpaper))
+
         private fun loadLocal(uriText: String, generation: Long) {
         if (uriText.isBlank()) {
-            showDrawable(DesktopWallpaperDrawable(), state.wallpaperCrossfadeMs)
+            showDrawable(builtInWallpaper(), state.wallpaperCrossfadeMs)
             return
         }
         executor.execute {
