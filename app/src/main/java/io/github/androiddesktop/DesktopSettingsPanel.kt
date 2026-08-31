@@ -30,6 +30,7 @@ class DesktopSettingsPanel(
         Finder(4102, "DockFinder", "顶部状态栏、时间与核心状态"),
         StartMenu(4103, "开始菜单", "底栏启动入口与菜单布局"),
         BottomBar(4104, "底栏", "任务栏方向、尺寸与透明度"),
+        Remote(4112, "远程配对", "6 位安全配对与永久信任"),
     }
 
     private var state = store.load()
@@ -130,10 +131,23 @@ class DesktopSettingsPanel(
                 Category.Finder -> buildFinderSettings(this)
                 Category.StartMenu -> buildStartMenuSettings(this)
                 Category.BottomBar -> buildBottomBarSettings(this)
+                Category.Remote -> buildRemoteSettings(this)
             }
                 }, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
     }
 
+    private fun buildRemoteSettings(parent: LinearLayout) = with(parent) {
+        val code = RemoteDesktopGateway.currentPairingCode()
+        addView(infoRow("6 位配对码", code))
+        addDivider()
+        addView(infoRow("连接方式", "Androiddesktop 启动即自动广播；桌面控制端会自动搜索局域网 / Bluetooth PAN 中的设备"))
+        addDivider()
+        addView(infoRow("永久配对", "首次输入 6 位码完成 SPAKE2 配对；后续使用永久凭据自动认证"))
+        addDivider()
+        addView(infoRow("已配对控制端", "${RemoteDesktopGateway.pairedClientCount()} 台"))
+        addDivider()
+        addView(infoRow("设备 ID", RemoteDesktopGateway.stableDeviceId().ifBlank { "服务初始化中" }))
+    }
     private fun buildDockSettings(parent: LinearLayout) = with(parent) {
         addView(choiceRow("方向", DesktopBarDirection.entries, state.dockDirection, ::directionLabel) { update { copy(dockDirection = it) } })
         addDivider()

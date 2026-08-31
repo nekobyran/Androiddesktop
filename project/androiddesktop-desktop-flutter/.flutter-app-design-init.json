@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 1,
+  "skillMarker": "flutter-app-design@init-1",
+  "state": "complete",
+  "platforms": [
+    "windows",
+    "linux",
+    "macos"
+  ],
+  "template": {
+    "id": "initialized-blank-flutter",
+    "version": 3
+  },
+  "completedChecks": [
+    "flutter-stable-3.47.2",
+    "project-identity-materialized",
+    "material3-theme-and-shared-shell",
+    "thin-dart-boundary-source-and-test",
+    "windows-custom-shell-contract-source",
+    "windows-debug-build",
+    "windows-release-build",
+    "flutter-analyze-no-issues",
+    "flutter-tests-6-passed",
+    "rust-pairing-core-tests-and-clippy",
+    "rust-remote-core-tests-and-clippy",
+    "linux-rust-native-packaging-source",
+    "macos-rust-native-packaging-and-local-network-source"
+  ],
+  "projectIdentityMaterialized": true,
+  "androidReleaseSigningMaterialized": false,
+  "verifiedAt": "2026-08-31T05:36:45.6076084+08:00"
+}

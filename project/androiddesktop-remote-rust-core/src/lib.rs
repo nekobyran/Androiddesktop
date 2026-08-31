@@ -1,0 +1,1079 @@
+use androiddesktop_pairing_core::{client_finish, client_start, tls_binding, verify_proof};
+use mdns_sd::{ServiceDaemon, ServiceEvent};
+use native_tls::{TlsConnector, TlsStream};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::env;
+use std::ffi::{CStr, CString, c_char};
+use std::fs;
+use std::io::{Read, Write};
+use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
+use std::path::PathBuf;
+use std::process;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const SERVICE_TYPE: &str = "_androiddesktop._tcp.local.";
+const CONTROL_PROTOCOL_PREFIX: &str = "ADREMOTE/3";
+const PAIRING_PROTOCOL_PREFIX: &str = "ADPAIR/2";
+
+const STREAM_MAGIC: u32 = 0x4144_5631;
+const MAX_STREAM_PACKET_BYTES: usize = 8 * 1024 * 1024;
+const MAX_RESPONSE_BYTES: usize = 16 * 1024;
+const PAIRING_SCHEMA: u32 = 2;
+
+#[derive(Debug, Clone)]
+struct RemoteDevice {
+    id: String,
+    name: String,
+    host: String,
+    port: u16,
+    transport: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteDeviceSnapshot {
+    pub id: String,
+    pub name: String,
+    pub host: String,
+    pub port: u16,
+    pub transport: String,
+    pub paired: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteSessionSnapshot {
+    pub id: String,
+    pub device_id: String,
+    pub device_name: String,
+    pub display_id: i32,
+    pub width: i32,
+    pub height: i32,
+    pub fps: i32,
+    pub media_uri: String,
+}
+
+struct RemoteSession {
+    snapshot: RemoteSessionSnapshot,
+    device: RemoteDevice,
+    access_token: String,
+    tls_sha256: String,
+    relay_stop: Arc<AtomicBool>,
+    relay_port: u16,
+}
+
+#[derive(Default)]
+struct CoreState {
+    devices: HashMap<String, RemoteDevice>,
+    sessions: HashMap<String, RemoteSession>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PairedDevice {
+    access_token: String,
+    tls_sha256: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PairingFile {
+    schema: u32,
+    client_id: String,
+    devices: HashMap<String, PairedDevice>,
+}
+
+static CORE_STATE: OnceLock<Mutex<CoreState>> = OnceLock::new();
+static PAIRING_FILE: OnceLock<Result<Mutex<PairingFile>, String>> = OnceLock::new();
+static SESSION_SEQUENCE: AtomicU64 = AtomicU64::new(1);
+static CLIENT_SEQUENCE: AtomicU64 = AtomicU64::new(1);
+
+fn state() -> &'static Mutex<CoreState> {
+    CORE_STATE.get_or_init(|| Mutex::new(CoreState::default()))
+}
+
+fn pairings() -> Result<&'static Mutex<PairingFile>, String> {
+    match PAIRING_FILE.get_or_init(load_pairing_file) {
+        Ok(value) => Ok(value),
+        Err(error) => Err(error.clone()),
+    }
+}
+
+fn pairing_store_path() -> Result<PathBuf, String> {
+    #[cfg(target_os = "windows")]
+    {
+        let root = env::var_os("LOCALAPPDATA")
+            .ok_or_else(|| "LOCALAPPDATA is not available".to_owned())?;
+        return Ok(PathBuf::from(root)
+            .join("AndroiddesktopRemote")
+            .join("pairing.json"));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let home = env::var_os("HOME").ok_or_else(|| "HOME is not available".to_owned())?;
+        return Ok(PathBuf::from(home)
+            .join("Library")
+            .join("Application Support")
+            .join("AndroiddesktopRemote")
+            .join("pairing.json"));
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        if let Some(root) = env::var_os("XDG_CONFIG_HOME") {
+            return Ok(PathBuf::from(root)
+                .join("androiddesktop-remote")
+                .join("pairing.json"));
+        }
+        let home = env::var_os("HOME").ok_or_else(|| "HOME is not available".to_owned())?;
+        return Ok(PathBuf::from(home)
+            .join(".config")
+            .join("androiddesktop-remote")
+            .join("pairing.json"));
+    }
+    #[allow(unreachable_code)]
+    Err("unsupported pairing store platform".to_owned())
+}
+
+fn load_pairing_file() -> Result<Mutex<PairingFile>, String> {
+    let path = pairing_store_path()?;
+    if path.exists() {
+        let raw = fs::read_to_string(&path)
+            .map_err(|error| format!("pairing store read failed: {error}"))?;
+        let parsed: PairingFile = serde_json::from_str(&raw)
+            .map_err(|error| format!("pairing store parse failed: {error}"))?;
+        if parsed.schema != PAIRING_SCHEMA {
+            return Err(format!(
+                "unsupported pairing store schema={}",
+                parsed.schema
+            ));
+        }
+        validate_client_id(&parsed.client_id)?;
+        for (device_id, paired) in &parsed.devices {
+            validate_device_id(device_id)?;
+            validate_access_token(&paired.access_token)?;
+            validate_tls_sha256(&paired.tls_sha256)?;
+        }
+
+        return Ok(Mutex::new(parsed));
+    }
+
+    let created = PairingFile {
+        schema: PAIRING_SCHEMA,
+        client_id: generate_client_id(),
+        devices: HashMap::new(),
+    };
+    persist_pairing_file(&created)?;
+    Ok(Mutex::new(created))
+}
+
+fn persist_pairing_file(value: &PairingFile) -> Result<(), String> {
+    let path = pairing_store_path()?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| "pairing store has no parent directory".to_owned())?;
+    fs::create_dir_all(parent)
+        .map_err(|error| format!("pairing store directory create failed: {error}"))?;
+    let payload = serde_json::to_vec_pretty(value)
+        .map_err(|error| format!("pairing store encode failed: {error}"))?;
+    fs::write(&path, payload).map_err(|error| format!("pairing store write failed: {error}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut permissions = fs::metadata(&path)
+            .map_err(|error| format!("pairing store metadata failed: {error}"))?
+            .permissions();
+        permissions.set_mode(0o600);
+        fs::set_permissions(&path, permissions)
+            .map_err(|error| format!("pairing store permission update failed: {error}"))?;
+    }
+    Ok(())
+}
+
+fn generate_client_id() -> String {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system clock predates unix epoch")
+        .as_nanos();
+    let sequence = CLIENT_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    format!("desktop-{nanos:032x}-{:08x}-{sequence:016x}", process::id())
+}
+
+fn validate_client_id(value: &str) -> Result<(), String> {
+    if (16..=80).contains(&value.len())
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+    {
+        Ok(())
+    } else {
+        Err("invalid client id".to_owned())
+    }
+}
+
+fn validate_device_id(value: &str) -> Result<(), String> {
+    if (20..=64).contains(&value.len())
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+    {
+        Ok(())
+    } else {
+        Err("invalid device id".to_owned())
+    }
+}
+
+fn validate_access_token(value: &str) -> Result<(), String> {
+    if (40..=64).contains(&value.len())
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+    {
+        Ok(())
+    } else {
+        Err("invalid access token".to_owned())
+    }
+}
+
+fn validate_tls_sha256(value: &str) -> Result<(), String> {
+    if value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        Ok(())
+    } else {
+        Err("invalid TLS certificate SHA-256 fingerprint".to_owned())
+    }
+}
+
+fn validate_pairing_code(value: &str) -> Result<(), String> {
+    if value.len() == 6 && value.bytes().all(|byte| byte.is_ascii_digit()) {
+        Ok(())
+    } else {
+        Err("pairing code must contain exactly 6 digits".to_owned())
+    }
+}
+
+fn paired_device_for(device_id: &str) -> Result<Option<PairedDevice>, String> {
+    let guard = pairings()?
+        .lock()
+        .map_err(|_| "pairing store lock poisoned".to_owned())?;
+    Ok(guard.devices.get(device_id).cloned())
+}
+
+fn token_for(device_id: &str) -> Result<Option<String>, String> {
+    Ok(paired_device_for(device_id)?.map(|paired| paired.access_token))
+}
+
+fn save_pairing(device_id: &str, access_token: String, tls_sha256: String) -> Result<(), String> {
+    validate_device_id(device_id)?;
+    validate_access_token(&access_token)?;
+    validate_tls_sha256(&tls_sha256)?;
+    let store = pairings()?;
+    let mut guard = store
+        .lock()
+        .map_err(|_| "pairing store lock poisoned".to_owned())?;
+    guard.devices.insert(
+        device_id.to_owned(),
+        PairedDevice {
+            access_token,
+            tls_sha256,
+        },
+    );
+    persist_pairing_file(&guard)
+}
+
+fn remove_pairing(device_id: &str) -> Result<(), String> {
+    let store = pairings()?;
+    let mut guard = store
+        .lock()
+        .map_err(|_| "pairing store lock poisoned".to_owned())?;
+    if guard.devices.remove(device_id).is_some() {
+        persist_pairing_file(&guard)?;
+    }
+    Ok(())
+}
+
+fn reject_expired_pairing(device_id: &str, response: &str) -> Result<(), String> {
+    if response == "ERR auth" {
+        remove_pairing(device_id)?;
+        Err("permanent pairing is no longer valid; pair this device again".to_owned())
+    } else {
+        Ok(())
+    }
+}
+
+fn discover_devices(timeout: Duration) -> Result<Vec<RemoteDevice>, String> {
+    let daemon = ServiceDaemon::new().map_err(|error| format!("mDNS init failed: {error}"))?;
+    let receiver = daemon
+        .browse(SERVICE_TYPE)
+        .map_err(|error| format!("mDNS browse failed: {error}"))?;
+    let deadline = Instant::now() + timeout;
+    let mut devices = HashMap::<String, RemoteDevice>::new();
+
+    while Instant::now() < deadline {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        match receiver.recv_timeout(remaining.min(Duration::from_millis(250))) {
+            Ok(ServiceEvent::ServiceResolved(info)) => {
+                if info.get_property_val_str("protocol") != Some("3")
+                    || info.get_property_val_str("tls") != Some("1")
+                {
+                    continue;
+                }
+
+                let Some(device_id) = info.get_property_val_str("device") else {
+                    continue;
+                };
+                let device_id = device_id.trim().to_owned();
+                if validate_device_id(&device_id).is_err() {
+                    continue;
+                }
+                let Some(address) = preferred_address(info.get_addresses()) else {
+                    continue;
+                };
+                let name = info
+                    .get_property_val_str("name")
+                    .map(str::to_owned)
+                    .filter(|value| !value.is_empty())
+                    .unwrap_or_else(|| info.get_fullname().trim_end_matches('.').to_owned());
+                devices.insert(
+                    device_id.clone(),
+                    RemoteDevice {
+                        id: device_id,
+                        name,
+                        host: address.to_string(),
+                        port: info.get_port(),
+                        transport: "LAN / Bluetooth PAN".to_owned(),
+                    },
+                );
+            }
+            Ok(_) => {}
+            Err(_) => {}
+        }
+    }
+
+    let _ = daemon.stop_browse(SERVICE_TYPE);
+    let _ = daemon.shutdown();
+    let mut output: Vec<_> = devices.into_values().collect();
+    output.sort_by(|left, right| left.name.cmp(&right.name).then(left.id.cmp(&right.id)));
+    Ok(output)
+}
+
+fn preferred_address(addresses: &std::collections::HashSet<IpAddr>) -> Option<IpAddr> {
+    addresses
+        .iter()
+        .copied()
+        .find(|address| matches!(address, IpAddr::V4(v4) if v4.is_private() || v4.is_link_local()))
+        .or_else(|| {
+            addresses
+                .iter()
+                .copied()
+                .find(|address| matches!(address, IpAddr::V6(v6) if v6.is_unicast_link_local()))
+        })
+        .or_else(|| addresses.iter().copied().next())
+}
+
+fn snapshot_for(device: &RemoteDevice) -> Result<RemoteDeviceSnapshot, String> {
+    Ok(RemoteDeviceSnapshot {
+        id: device.id.clone(),
+        name: device.name.clone(),
+        host: device.host.clone(),
+        port: device.port,
+        transport: device.transport.clone(),
+        paired: token_for(&device.id)?.is_some(),
+    })
+}
+
+fn replace_discovered_devices(
+    devices: Vec<RemoteDevice>,
+) -> Result<Vec<RemoteDeviceSnapshot>, String> {
+    let snapshots = devices
+        .iter()
+        .map(snapshot_for)
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut guard = state()
+        .lock()
+        .map_err(|_| "core state lock poisoned".to_owned())?;
+    guard.devices = devices
+        .into_iter()
+        .map(|device| (device.id.clone(), device))
+        .collect();
+    Ok(snapshots)
+}
+
+fn discovered_device(device_id: &str) -> Result<RemoteDevice, String> {
+    state()
+        .lock()
+        .map_err(|_| "core state lock poisoned".to_owned())?
+        .devices
+        .get(device_id)
+        .cloned()
+        .ok_or_else(|| format!("device is no longer discovered: {device_id}"))
+}
+
+fn pair_device(device_id: &str, code: &str) -> Result<RemoteDeviceSnapshot, String> {
+    validate_pairing_code(code)?;
+    let device = discovered_device(device_id)?;
+    let client_id = pairings()?
+        .lock()
+        .map_err(|_| "pairing store lock poisoned".to_owned())?
+        .client_id
+        .clone();
+    let (access_token, tls_sha256) = pairing_request(&device, &client_id, code)?;
+    validate_access_token(&access_token)?;
+    validate_tls_sha256(&tls_sha256)?;
+    save_pairing(device_id, access_token, tls_sha256)?;
+
+    snapshot_for(&device)
+}
+
+fn open_session_by_id(
+    device_id: &str,
+    width: i32,
+    height: i32,
+    density: i32,
+    fps: i32,
+) -> Result<RemoteSessionSnapshot, String> {
+    let device = discovered_device(device_id)?;
+    open_session(device, width, height, density, fps)
+}
+
+fn open_session(
+    device: RemoteDevice,
+    width: i32,
+    height: i32,
+    density: i32,
+    fps: i32,
+) -> Result<RemoteSessionSnapshot, String> {
+    {
+        let guard = state()
+            .lock()
+            .map_err(|_| "core state lock poisoned".to_owned())?;
+        if guard
+            .sessions
+            .values()
+            .any(|session| session.device.id == device.id)
+        {
+            return Err(format!(
+                "device already has an active session: {}",
+                device.name
+            ));
+        }
+    }
+    if !(320..=4096).contains(&width) || !(320..=4096).contains(&height) {
+        return Err(format!("invalid display size {width}x{height}"));
+    }
+    if !(80..=1000).contains(&density) {
+        return Err(format!("invalid density {density}"));
+    }
+    if !(15..=120).contains(&fps) {
+        return Err(format!("invalid fps {fps}"));
+    }
+    let paired = paired_device_for(&device.id)?
+        .ok_or_else(|| format!("pairing required for device {}", device.name))?;
+
+    let response = control_request_with_token(
+        &device,
+        &paired.access_token,
+        &paired.tls_sha256,
+        &format!("display-create|{width}|{height}|{density}|{fps}"),
+    )?;
+    reject_expired_pairing(&device.id, &response)?;
+    let fields = parse_ok_fields(&response, "OK remoteDisplay ")?;
+    let display_id = parse_i32_field(&fields, "displayId")?;
+    let remote_stream_port = parse_u16_field(&fields, "streamPort")?;
+    let actual_width = parse_i32_field(&fields, "width")?;
+    let actual_height = parse_i32_field(&fields, "height")?;
+    let actual_fps = parse_i32_field(&fields, "fps")?;
+
+    let listener = TcpListener::bind(("127.0.0.1", 0))
+        .map_err(|error| format!("local media relay bind failed: {error}"))?;
+    let relay_port = listener
+        .local_addr()
+        .map_err(|error| format!("local media relay address failed: {error}"))?
+        .port();
+    let relay_stop = Arc::new(AtomicBool::new(false));
+    spawn_media_relay(
+        listener,
+        device.clone(),
+        paired.access_token.clone(),
+        paired.tls_sha256.clone(),
+        remote_stream_port,
+        relay_stop.clone(),
+    );
+
+    let sequence = SESSION_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let session_id = format!("remote-{sequence}");
+    let snapshot = RemoteSessionSnapshot {
+        id: session_id.clone(),
+        device_id: device.id.clone(),
+        device_name: device.name.clone(),
+        display_id,
+        width: actual_width,
+        height: actual_height,
+        fps: actual_fps,
+        media_uri: format!("tcp://127.0.0.1:{relay_port}"),
+    };
+
+    state()
+        .lock()
+        .map_err(|_| "core state lock poisoned".to_owned())?
+        .sessions
+        .insert(
+            session_id,
+            RemoteSession {
+                snapshot: snapshot.clone(),
+                device,
+                access_token: paired.access_token,
+                tls_sha256: paired.tls_sha256,
+                relay_stop,
+                relay_port,
+            },
+        );
+    Ok(snapshot)
+}
+
+pub fn tap(session_id: &str, x: i32, y: i32) -> Result<(), String> {
+    let (device, display_id, access_token, tls_sha256) = session_target(session_id)?;
+    let response = control_request_with_token(
+        &device,
+        &access_token,
+        &tls_sha256,
+        &format!("tap|{display_id}|{}|{}", x.max(0), y.max(0)),
+    )?;
+    reject_expired_pairing(&device.id, &response)?;
+    ensure_ok(&response)
+}
+
+pub fn key(session_id: &str, key_code: i32) -> Result<(), String> {
+    let (device, display_id, access_token, tls_sha256) = session_target(session_id)?;
+    let response = control_request_with_token(
+        &device,
+        &access_token,
+        &tls_sha256,
+        &format!("key|{display_id}|{}", key_code.max(0)),
+    )?;
+    reject_expired_pairing(&device.id, &response)?;
+    ensure_ok(&response)
+}
+
+pub fn close_session(session_id: &str) -> Result<(), String> {
+    let session = state()
+        .lock()
+        .map_err(|_| "core state lock poisoned".to_owned())?
+        .sessions
+        .remove(session_id)
+        .ok_or_else(|| format!("session not found: {session_id}"))?;
+    session.relay_stop.store(true, Ordering::Release);
+    let _ = TcpStream::connect(("127.0.0.1", session.relay_port));
+    let response = control_request_with_token(
+        &session.device,
+        &session.access_token,
+        &session.tls_sha256,
+        &format!("display-release|{}", session.snapshot.display_id),
+    )?;
+    reject_expired_pairing(&session.device.id, &response)?;
+    ensure_ok(&response)
+}
+
+pub fn session_snapshots() -> Result<Vec<RemoteSessionSnapshot>, String> {
+    let guard = state()
+        .lock()
+        .map_err(|_| "core state lock poisoned".to_owned())?;
+    let mut sessions: Vec<_> = guard
+        .sessions
+        .values()
+        .map(|session| session.snapshot.clone())
+        .collect();
+    sessions.sort_by(|left, right| left.id.cmp(&right.id));
+    Ok(sessions)
+}
+
+fn session_target(session_id: &str) -> Result<(RemoteDevice, i32, String, String), String> {
+    let guard = state()
+        .lock()
+        .map_err(|_| "core state lock poisoned".to_owned())?;
+    let session = guard
+        .sessions
+        .get(session_id)
+        .ok_or_else(|| format!("session not found: {session_id}"))?;
+    Ok((
+        session.device.clone(),
+        session.snapshot.display_id,
+        session.access_token.clone(),
+        session.tls_sha256.clone(),
+    ))
+}
+
+fn spawn_media_relay(
+    listener: TcpListener,
+    device: RemoteDevice,
+    access_token: String,
+    tls_sha256: String,
+    remote_stream_port: u16,
+
+    stop: Arc<AtomicBool>,
+) {
+    thread::Builder::new()
+        .name(format!("androiddesktop-media-relay-{remote_stream_port}"))
+        .spawn(move || {
+            while !stop.load(Ordering::Acquire) {
+                let Ok((mut player, _)) = listener.accept() else {
+                    break;
+                };
+                if stop.load(Ordering::Acquire) {
+                    break;
+                }
+                let result = relay_one_player(
+                    &mut player,
+                    &device,
+                    &access_token,
+                    &tls_sha256,
+                    remote_stream_port,
+                    &stop,
+                );
+                if result.is_err() && stop.load(Ordering::Acquire) {
+                    break;
+                }
+            }
+        })
+        .expect("failed to start media relay thread");
+}
+
+fn relay_one_player(
+    player: &mut TcpStream,
+    device: &RemoteDevice,
+    access_token: &str,
+    tls_sha256: &str,
+    remote_stream_port: u16,
+
+    stop: &AtomicBool,
+) -> Result<(), String> {
+    player
+        .set_nodelay(true)
+        .map_err(|error| format!("player nodelay failed: {error}"))?;
+    let (mut remote, _) = connect_tls_host(device, remote_stream_port, Some(tls_sha256))?;
+    remote
+        .get_mut()
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .map_err(|error| format!("remote stream timeout setup failed: {error}"))?;
+
+    remote
+        .write_all(format!("{CONTROL_PROTOCOL_PREFIX}|{access_token}|stream\n").as_bytes())
+        .map_err(|error| format!("remote stream auth failed: {error}"))?;
+    remote
+        .flush()
+        .map_err(|error| format!("remote stream auth flush failed: {error}"))?;
+
+    let mut header = [0u8; 20];
+    while !stop.load(Ordering::Acquire) {
+        remote
+            .read_exact(&mut header)
+            .map_err(|error| format!("remote stream header failed: {error}"))?;
+        let magic = u32::from_be_bytes(header[0..4].try_into().unwrap());
+        if magic != STREAM_MAGIC {
+            return Err(format!("invalid stream magic 0x{magic:08x}"));
+        }
+        let size = u32::from_be_bytes(header[16..20].try_into().unwrap()) as usize;
+        if size == 0 || size > MAX_STREAM_PACKET_BYTES {
+            return Err(format!("invalid stream packet size {size}"));
+        }
+        let mut packet = vec![0u8; size];
+        remote
+            .read_exact(&mut packet)
+            .map_err(|error| format!("remote stream packet failed: {error}"))?;
+        if !has_annex_b_start_code(&packet) {
+            player
+                .write_all(&[0, 0, 0, 1])
+                .map_err(|error| format!("player stream write failed: {error}"))?;
+        }
+        player
+            .write_all(&packet)
+            .map_err(|error| format!("player stream write failed: {error}"))?;
+        player
+            .flush()
+            .map_err(|error| format!("player stream flush failed: {error}"))?;
+    }
+    Ok(())
+}
+
+fn has_annex_b_start_code(packet: &[u8]) -> bool {
+    packet.starts_with(&[0, 0, 0, 1]) || packet.starts_with(&[0, 0, 1])
+}
+
+fn pairing_request(
+    device: &RemoteDevice,
+    client_id: &str,
+    code: &str,
+) -> Result<(String, String), String> {
+    let (handshake, client_message) = client_start(code, client_id, &device.id)
+        .map_err(|error| format!("pairing SPAKE2 start failed: {error}"))?;
+    let (mut stream, peer_tls_sha256) = connect_tls_host(device, device.port, None)?;
+    stream
+        .write_all(
+            format!("{PAIRING_PROTOCOL_PREFIX}|start|{client_id}|{client_message}\n").as_bytes(),
+        )
+        .map_err(|error| format!("pairing start write failed: {error}"))?;
+    stream
+        .flush()
+        .map_err(|error| format!("pairing start flush failed: {error}"))?;
+
+    let challenge = read_line_limited(&mut stream, MAX_RESPONSE_BYTES)?;
+    let fields = parse_ok_fields(&challenge, "OK pairChallenge ")?;
+    let returned_device_id = fields
+        .get("deviceId")
+        .ok_or_else(|| "pairing challenge missing deviceId".to_owned())?;
+    if returned_device_id != &device.id {
+        return Err("pairing challenge deviceId mismatch".to_owned());
+    }
+    let server_message = fields
+        .get("message")
+        .ok_or_else(|| "pairing challenge missing SPAKE2 message".to_owned())?;
+    let server_proof = fields
+        .get("proof")
+        .ok_or_else(|| "pairing challenge missing server proof".to_owned())?;
+    let announced_tls_sha256 = fields
+        .get("tlsSha256")
+        .ok_or_else(|| "pairing challenge missing TLS certificate fingerprint".to_owned())?;
+    validate_tls_sha256(announced_tls_sha256)?;
+    let announced_tls_binding = fields
+        .get("tlsBinding")
+        .ok_or_else(|| "pairing challenge missing TLS certificate binding".to_owned())?;
+    let material = client_finish(handshake, server_message)
+        .map_err(|error| format!("pairing SPAKE2 finish failed: {error}"))?;
+    let server_confirmed = verify_proof(&material.server_proof, server_proof);
+    let expected_tls_binding = tls_binding(&material.access_token, announced_tls_sha256)
+        .map_err(|error| format!("pairing TLS binding derivation failed: {error}"))?;
+    let tls_binding_confirmed = verify_proof(&expected_tls_binding, announced_tls_binding);
+    let tls_certificate_matches = announced_tls_sha256 == &peer_tls_sha256;
+
+    stream
+        .write_all(
+            format!(
+                "{PAIRING_PROTOCOL_PREFIX}|finish|{client_id}|{}\n",
+                material.client_proof
+            )
+            .as_bytes(),
+        )
+        .map_err(|error| format!("pairing finish write failed: {error}"))?;
+    stream
+        .flush()
+        .map_err(|error| format!("pairing finish flush failed: {error}"))?;
+    let final_response = read_line_limited(&mut stream, MAX_RESPONSE_BYTES)?;
+    if !server_confirmed {
+        return Err("pairing code rejected by SPAKE2 key confirmation".to_owned());
+    }
+    if !tls_binding_confirmed || !tls_certificate_matches {
+        return Err("pairing TLS certificate binding was not authenticated".to_owned());
+    }
+    let final_fields = parse_ok_fields(&final_response, "OK paired ")?;
+    let final_device_id = final_fields
+        .get("deviceId")
+        .ok_or_else(|| "pairing completion missing deviceId".to_owned())?;
+    if final_device_id != &device.id {
+        return Err("pairing completion deviceId mismatch".to_owned());
+    }
+    Ok((material.access_token, peer_tls_sha256))
+}
+
+fn control_request_with_token(
+    device: &RemoteDevice,
+    access_token: &str,
+    tls_sha256: &str,
+    command: &str,
+) -> Result<String, String> {
+    let (mut stream, _) = connect_tls_host(device, device.port, Some(tls_sha256))?;
+    stream
+        .write_all(format!("{CONTROL_PROTOCOL_PREFIX}|{access_token}|{command}\n").as_bytes())
+        .map_err(|error| format!("control write failed: {error}"))?;
+    stream
+        .flush()
+        .map_err(|error| format!("control flush failed: {error}"))?;
+    read_line_limited(&mut stream, MAX_RESPONSE_BYTES)
+}
+
+fn connect_tls_host(
+    device: &RemoteDevice,
+    port: u16,
+    expected_tls_sha256: Option<&str>,
+) -> Result<(TlsStream<TcpStream>, String), String> {
+    let host = device
+        .host
+        .parse::<IpAddr>()
+        .map_err(|error| format!("invalid device address {}: {error}", device.host))?;
+    let address = SocketAddr::new(host, port);
+    let tcp = TcpStream::connect_timeout(&address, Duration::from_secs(3))
+        .map_err(|error| format!("TLS TCP connect failed: {error}"))?;
+    tcp.set_nodelay(true)
+        .map_err(|error| format!("TLS TCP nodelay failed: {error}"))?;
+    tcp.set_read_timeout(Some(Duration::from_secs(10)))
+        .map_err(|error| format!("TLS read-timeout setup failed: {error}"))?;
+    tcp.set_write_timeout(Some(Duration::from_secs(5)))
+        .map_err(|error| format!("TLS write-timeout setup failed: {error}"))?;
+
+    let connector = TlsConnector::builder()
+        .danger_accept_invalid_certs(true)
+        .danger_accept_invalid_hostnames(true)
+        .build()
+        .map_err(|error| format!("TLS connector init failed: {error}"))?;
+    let tls_name = "androiddesktop.local";
+    let stream = connector
+        .connect(tls_name, tcp)
+        .map_err(|error| format!("TLS handshake failed: {error}"))?;
+    let certificate = stream
+        .peer_certificate()
+        .map_err(|error| format!("TLS peer certificate read failed: {error}"))?
+        .ok_or_else(|| "TLS peer did not present a certificate".to_owned())?;
+    let der = certificate
+        .to_der()
+        .map_err(|error| format!("TLS peer certificate encode failed: {error}"))?;
+    let actual_tls_sha256 = Sha256::digest(der)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    validate_tls_sha256(&actual_tls_sha256)?;
+    if let Some(expected) = expected_tls_sha256 {
+        validate_tls_sha256(expected)?;
+        if expected != actual_tls_sha256 {
+            return Err("TLS certificate pin mismatch; pair this device again".to_owned());
+        }
+    }
+    Ok((stream, actual_tls_sha256))
+}
+
+fn read_line_limited(stream: &mut impl Read, max_bytes: usize) -> Result<String, String> {
+    let mut output = Vec::with_capacity(256);
+    let mut one = [0u8; 1];
+    loop {
+        let count = stream
+            .read(&mut one)
+            .map_err(|error| format!("control read failed: {error}"))?;
+        if count == 0 {
+            break;
+        }
+        if one[0] == b'\n' {
+            break;
+        }
+        if output.len() >= max_bytes {
+            return Err("control response exceeds limit".to_owned());
+        }
+        output.push(one[0]);
+    }
+    String::from_utf8(output).map_err(|error| format!("control response utf8 failed: {error}"))
+}
+
+fn parse_ok_fields(response: &str, prefix: &str) -> Result<HashMap<String, String>, String> {
+    let body = response
+        .strip_prefix(prefix)
+        .ok_or_else(|| format!("remote rejected request: {response}"))?;
+    let mut fields = HashMap::new();
+    for token in body.split_ascii_whitespace() {
+        let Some((key, value)) = token.split_once('=') else {
+            continue;
+        };
+        fields.insert(key.to_owned(), value.to_owned());
+    }
+    Ok(fields)
+}
+
+fn parse_i32_field(fields: &HashMap<String, String>, name: &str) -> Result<i32, String> {
+    fields
+        .get(name)
+        .ok_or_else(|| format!("missing remote field {name}"))?
+        .parse::<i32>()
+        .map_err(|error| format!("invalid remote field {name}: {error}"))
+}
+
+fn parse_u16_field(fields: &HashMap<String, String>, name: &str) -> Result<u16, String> {
+    fields
+        .get(name)
+        .ok_or_else(|| format!("missing remote field {name}"))?
+        .parse::<u16>()
+        .map_err(|error| format!("invalid remote field {name}: {error}"))
+}
+
+fn ensure_ok(response: &str) -> Result<(), String> {
+    if response.starts_with("OK") {
+        Ok(())
+    } else {
+        Err(response.to_owned())
+    }
+}
+
+fn dispatch(input: &str) -> Value {
+    let request: Value = match serde_json::from_str(input) {
+        Ok(value) => value,
+        Err(error) => {
+            return json!({"ok": false, "error": format!("invalid request json: {error}")});
+        }
+    };
+    let operation = request.get("op").and_then(Value::as_str).unwrap_or("");
+    let result: Result<Value, String> = match operation {
+        "discover" => {
+            let timeout_ms = request
+                .get("timeoutMs")
+                .and_then(Value::as_u64)
+                .unwrap_or(1200)
+                .clamp(250, 5000);
+            discover_devices(Duration::from_millis(timeout_ms))
+                .and_then(replace_discovered_devices)
+                .and_then(|devices| {
+                    serde_json::to_value(devices).map_err(|error| error.to_string())
+                })
+                .map(|devices| json!({"devices": devices}))
+        }
+        "pair" => {
+            let device_id = request
+                .get("deviceId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "missing deviceId".to_owned());
+            let code = request
+                .get("code")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "missing pairing code".to_owned());
+            device_id.and_then(|device_id| {
+                code.and_then(|code| pair_device(device_id, code))
+                    .and_then(|device| {
+                        serde_json::to_value(device).map_err(|error| error.to_string())
+                    })
+                    .map(|device| json!({"device": device}))
+            })
+        }
+        "openSession" => {
+            let device_id = request
+                .get("deviceId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "missing deviceId".to_owned());
+            device_id.and_then(|device_id| {
+                open_session_by_id(
+                    device_id,
+                    request.get("width").and_then(Value::as_i64).unwrap_or(1280) as i32,
+                    request.get("height").and_then(Value::as_i64).unwrap_or(720) as i32,
+                    request
+                        .get("density")
+                        .and_then(Value::as_i64)
+                        .unwrap_or(240) as i32,
+                    request.get("fps").and_then(Value::as_i64).unwrap_or(60) as i32,
+                )
+                .and_then(|session| {
+                    serde_json::to_value(session).map_err(|error| error.to_string())
+                })
+                .map(|session| json!({"session": session}))
+            })
+        }
+        "tap" => {
+            let session_id = request
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let x = request.get("x").and_then(Value::as_i64).unwrap_or(0) as i32;
+            let y = request.get("y").and_then(Value::as_i64).unwrap_or(0) as i32;
+            tap(session_id, x, y).map(|_| json!({}))
+        }
+        "key" => {
+            let session_id = request
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let key_code = request.get("keyCode").and_then(Value::as_i64).unwrap_or(0) as i32;
+            key(session_id, key_code).map(|_| json!({}))
+        }
+        "closeSession" => {
+            let session_id = request
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            close_session(session_id).map(|_| json!({}))
+        }
+        "sessions" => session_snapshots()
+            .and_then(|sessions| serde_json::to_value(sessions).map_err(|error| error.to_string()))
+            .map(|sessions| json!({"sessions": sessions})),
+        _ => Err(format!("unknown operation: {operation}")),
+    };
+    match result {
+        Ok(value) => {
+            let mut object = value.as_object().cloned().unwrap_or_default();
+            object.insert("ok".to_owned(), Value::Bool(true));
+            Value::Object(object)
+        }
+        Err(error) => json!({"ok": false, "error": error}),
+    }
+}
+
+/// Dispatches one UTF-8 JSON command and returns an owned UTF-8 JSON response.
+///
+/// # Safety
+/// `input` must be either null or point to a valid NUL-terminated C string for the
+/// duration of this call. The returned pointer must be released exactly once with
+/// [`ad_remote_string_free`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ad_remote_command(input: *const c_char) -> *mut c_char {
+    if input.is_null() {
+        return CString::new(r#"{"ok":false,"error":"null request"}"#)
+            .unwrap()
+            .into_raw();
+    }
+    let input = unsafe { CStr::from_ptr(input) };
+    let response = match input.to_str() {
+        Ok(text) => dispatch(text).to_string(),
+        Err(error) => {
+            json!({"ok": false, "error": format!("request utf8 failed: {error}")}).to_string()
+        }
+    };
+    CString::new(response)
+        .expect("JSON response unexpectedly contained NUL")
+        .into_raw()
+}
+
+/// Releases a response pointer returned by [`ad_remote_command`].
+///
+/// # Safety
+/// `value` must be null or a pointer returned by [`ad_remote_command`] that has
+/// not already been released.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ad_remote_string_free(value: *mut c_char) {
+    if value.is_null() {
+        return;
+    }
+    unsafe {
+        drop(CString::from_raw(value));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn annex_b_detection_accepts_three_and_four_byte_start_codes() {
+        assert!(has_annex_b_start_code(&[0, 0, 0, 1, 0x67]));
+        assert!(has_annex_b_start_code(&[0, 0, 1, 0x68]));
+        assert!(!has_annex_b_start_code(&[0x67, 1, 2, 3]));
+    }
+
+    #[test]
+    fn field_parser_reads_remote_display_contract() {
+        let fields = parse_ok_fields(
+            "OK remoteDisplay displayId=12 streamPort=39000 width=1280 height=720 fps=60",
+            "OK remoteDisplay ",
+        )
+        .unwrap();
+        assert_eq!(parse_i32_field(&fields, "displayId").unwrap(), 12);
+        assert_eq!(parse_u16_field(&fields, "streamPort").unwrap(), 39000);
+    }
+
+    #[test]
+    fn pairing_code_contract_is_exactly_six_digits() {
+        assert!(validate_pairing_code("000042").is_ok());
+        assert!(validate_pairing_code("123456").is_ok());
+        assert!(validate_pairing_code("12345").is_err());
+        assert!(validate_pairing_code("12345x").is_err());
+    }
+}

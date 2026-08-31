@@ -44,3 +44,13 @@ Androiddesktop 是一个 clean-room Android 桌面容器原型。正常 2D 桌�
 - `command/Analyze-Apk.ps1`：授权 APK 的 Manifest/权限/字符串证据分析。
 - `command/Publish-GitHubRelease.ps1`：把当前 release APK 发布/覆盖到 GitHub Releases。
 - `command/Run-HuaweiForwardingTest.ps1`：华为真机验证默认横屏、无线导引、两个系统 App freeform 多窗口转发显示、bounds resize 和 dumpsys/screenshot 证据。
+
+## Androiddesktop Remote
+
+- `project/androiddesktop-desktop-flutter/`：Windows / Linux / macOS Flutter 薄显示层桌面控制端。
+- `project/androiddesktop-remote-rust-core/`：mDNS 自动发现、永久配对状态、TLS pin、会话和输入控制 Rust 核心。
+- `project/androiddesktop-pairing-core/`：Android / 桌面共用 SPAKE2、key confirmation 与 TLS binding。
+- `project/androiddesktop-pairing-jni-rust-core/`：Android 首次安全配对 JNI 边界。
+- `command/Build-DesktopRemote.ps1`：Windows Release 构建、打包 ZIP 和 SHA-256。
+- `command/Verify-DesktopRemote.ps1`：Flutter/Rust/Windows 桌面端验证。
+- `command/Build-RemotePairingJni.ps1`：Android 四 ABI 配对 JNI 构建。

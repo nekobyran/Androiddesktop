@@ -39,6 +39,8 @@ android {
         checkReleaseBuilds = false
         abortOnError = false
     }
+
+    sourceSets.getByName("main").jniLibs.srcDir(layout.buildDirectory.dir("generated/remotePairingJniLibs"))
 }
 
 dependencies {
@@ -51,3 +53,16 @@ dependencies {
     implementation("com.github.MuntashirAkon:sun-security-android:1.1")
     implementation("org.conscrypt:conscrypt-android:2.5.3")
 }
+
+val buildRemotePairingJniDebug = tasks.register<Exec>("buildRemotePairingJniDebug") {
+    workingDir(rootDir)
+    commandLine("pwsh", "-NoProfile", "-File", rootProject.file("command/Build-RemotePairingJni.ps1").absolutePath, "-Configuration", "debug")
+}
+
+val buildRemotePairingJniRelease = tasks.register<Exec>("buildRemotePairingJniRelease") {
+    workingDir(rootDir)
+    commandLine("pwsh", "-NoProfile", "-File", rootProject.file("command/Build-RemotePairingJni.ps1").absolutePath, "-Configuration", "release")
+}
+
+tasks.matching { it.name == "mergeDebugNativeLibs" }.configureEach { dependsOn(buildRemotePairingJniDebug) }
+tasks.matching { it.name == "mergeReleaseNativeLibs" }.configureEach { dependsOn(buildRemotePairingJniRelease) }

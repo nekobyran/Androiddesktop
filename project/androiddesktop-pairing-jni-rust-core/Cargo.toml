@@ -1,0 +1,12 @@
+[package]
+name = "androiddesktop-pairing-jni"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "androiddesktop_pairing_jni"
+crate-type = ["cdylib"]
+
+[dependencies]
+androiddesktop-pairing-core = { path = "../androiddesktop-pairing-core" }
+jni = "0.21"

@@ -1,0 +1,11 @@
+[package]
+name = "androiddesktop-pairing-core"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+base64 = "0.22"
+hmac = "0.12"
+sha2 = "0.10"
+spake2 = "0.4"
+subtle = "2.6"
