@@ -40,19 +40,36 @@ android {
         abortOnError = false
     }
 
+        sourceSets.getByName("main").jniLibs.srcDir(layout.buildDirectory.dir("generated/rustJniLibs"))
     sourceSets.getByName("main").jniLibs.srcDir(layout.buildDirectory.dir("generated/remotePairingJniLibs"))
+
 }
 
 dependencies {
     val shizukuVersion = "13.1.5"
     implementation("dev.rikka.shizuku:api:$shizukuVersion")
     implementation("dev.rikka.shizuku:provider:$shizukuVersion")
-        implementation("androidx.core:core:1.16.0")
+                implementation("androidx.core:core:1.16.0")
+    implementation("androidx.recyclerview:recyclerview:1.4.0")
+    implementation("androidx.viewpager2:viewpager2:1.1.0")
     implementation("com.google.android.material:material:1.13.0")
     implementation("com.github.MuntashirAkon:libadb-android:3.1.1")
     implementation("com.github.MuntashirAkon:sun-security-android:1.1")
     implementation("org.conscrypt:conscrypt-android:2.5.3")
 }
+
+val buildRustCoreDebug = tasks.register<Exec>("buildRustCoreDebug") {
+    workingDir(rootDir)
+    commandLine("pwsh", "-NoProfile", "-File", rootProject.file("command/Build-RustCore.ps1").absolutePath, "-Configuration", "debug")
+}
+
+val buildRustCoreRelease = tasks.register<Exec>("buildRustCoreRelease") {
+    workingDir(rootDir)
+    commandLine("pwsh", "-NoProfile", "-File", rootProject.file("command/Build-RustCore.ps1").absolutePath, "-Configuration", "release")
+}
+
+tasks.matching { it.name == "mergeDebugNativeLibs" }.configureEach { dependsOn(buildRustCoreDebug) }
+tasks.matching { it.name == "mergeReleaseNativeLibs" }.configureEach { dependsOn(buildRustCoreRelease) }
 
 val buildRemotePairingJniDebug = tasks.register<Exec>("buildRemotePairingJniDebug") {
     workingDir(rootDir)

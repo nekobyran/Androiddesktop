@@ -4,21 +4,37 @@ import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.AnimatorSet
 import android.animation.ObjectAnimator
-import android.view.View
-import android.widget.HorizontalScrollView
-import kotlin.math.min
+import android.animation.ValueAnimator
+import android.app.Activity
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.Rect
+import android.graphics.RectF
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.util.Log
+import android.view.PixelCopy
 
-/**
- * Window motion for the desktop shell.
- *
- * Normal focus/scroll transitions stay compact, while app open/close uses a
- * Dock-origin zoom similar to macOS: the window grows from the corresponding
- * Dock item and collapses back to it when closed. Only the window view is
- * transformed, so VirtualDisplay content is not re-created during animation.
- */
+import android.view.View
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
+import java.util.WeakHashMap
+
+/** Window motion for the desktop shell. */
 object NiriWindowMotion {
-    private const val DockOpenMs = 320L
-    private const val DockCloseMs = 260L
+    private const val DockWarpOpenMs = 430L
+    private const val DockWarpCloseMs = 430L
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val operationGeneration = WeakHashMap<View, Int>()
+    private val activeMorphs = WeakHashMap<View, ValueAnimator>()
+    private val minimizedSnapshots = WeakHashMap<View, Bitmap>()
 
     fun enterColumn(view: View, delayMs: Long = 0L) {
         AppMotion.cancel(view)
@@ -36,7 +52,7 @@ object NiriWindowMotion {
                 ObjectAnimator.ofFloat(view, View.ALPHA, 0f, 1f),
                 ObjectAnimator.ofFloat(view, View.TRANSLATION_X, offset, 0f),
                 ObjectAnimator.ofFloat(view, View.SCALE_X, MotionTokens.SurfaceEnterScale, 1f),
-                ObjectAnimator.ofFloat(view, View.SCALE_Y, MotionTokens.SurfaceEnterScale, 1f)
+                ObjectAnimator.ofFloat(view, View.SCALE_Y, MotionTokens.SurfaceEnterScale, 1f),
             )
             duration = MotionTokens.ContentSwitchMs
             startDelay = delayMs
@@ -45,66 +61,202 @@ object NiriWindowMotion {
         AppMotion.start(view, set)
     }
 
-    fun openFromDock(view: View, dockAnchor: View?, fallbackContainer: View) {
-        AppMotion.cancel(view)
-        if (AppMotion.reducedMotion(view.context)) {
-            resetTransform(view)
-            return
-        }
-        val origin = originFor(view, dockAnchor, fallbackContainer)
-        view.pivotX = view.width / 2f
-        view.pivotY = view.height / 2f
-        view.alpha = 0.18f
-        view.translationX = origin.dx
-        view.translationY = origin.dy
-        view.scaleX = origin.scale
-        view.scaleY = origin.scale
-
-        val set = AnimatorSet().apply {
-            playTogether(
-                ObjectAnimator.ofFloat(view, View.ALPHA, 0.18f, 0.92f, 1f),
-                ObjectAnimator.ofFloat(view, View.TRANSLATION_X, origin.dx, origin.dx * 0.06f, 0f),
-                ObjectAnimator.ofFloat(view, View.TRANSLATION_Y, origin.dy, -dp(view, 4).toFloat(), 0f),
-                ObjectAnimator.ofFloat(view, View.SCALE_X, origin.scale, 1.018f, 1f),
-                ObjectAnimator.ofFloat(view, View.SCALE_Y, origin.scale, 1.018f, 1f)
-            )
-            duration = DockOpenMs
-            interpolator = MotionTokens.EaseOut
-        }
-        AppMotion.start(view, set)
+    /** Returns an anchor rectangle in [root]'s local coordinate space. */
+    fun anchorRect(anchor: View, root: View): RectF? {
+        if (anchor.width <= 0 || anchor.height <= 0 || root.width <= 0 || root.height <= 0) return null
+        val anchorLocation = IntArray(2)
+        val rootLocation = IntArray(2)
+        anchor.getLocationInWindow(anchorLocation)
+        root.getLocationInWindow(rootLocation)
+        return RectF(
+            (anchorLocation[0] - rootLocation[0]).toFloat(),
+            (anchorLocation[1] - rootLocation[1]).toFloat(),
+            (anchorLocation[0] - rootLocation[0] + anchor.width).toFloat(),
+            (anchorLocation[1] - rootLocation[1] + anchor.height).toFloat(),
+        )
     }
 
-    fun closeToDock(view: View, dockAnchor: View?, fallbackContainer: View, onClosed: () -> Unit) {
+    /**
+     * Opens a newly created window from a launcher/Dock icon using the same non-linear mesh as
+     * restore. The source is captured before this call so hiding the launcher cannot move it.
+     */
+    fun openFromAnchor(view: View, sourceRect: RectF, root: ViewGroup, onOpened: () -> Unit = {}) {
+        val generation = beginOperation(view)
+        if (AppMotion.reducedMotion(view.context)) {
+            view.visibility = View.VISIBLE
+            resetTransform(view)
+            onOpened()
+            return
+        }
+                // The owner hides the real window before the first screen frame so it cannot flash at full
+        // size. Restore alpha only while drawing into the off-screen bitmap, then hide it again
+        // before the compositor gets another frame.
+        view.alpha = 1f
+        val snapshot = captureViewSnapshot(view)
+        view.alpha = 0f
+
+        if (snapshot == null || generation != currentGeneration(view)) {
+            snapshot?.recycle()
+            view.visibility = View.VISIBLE
+            resetTransform(view)
+            onOpened()
+            return
+        }
+        val destination = viewRectInRoot(view, root)
+        if (destination == null) {
+            snapshot.recycle()
+            view.visibility = View.VISIBLE
+            resetTransform(view)
+            onOpened()
+            return
+        }
         AppMotion.cancel(view)
+        view.alpha = 0f
+        view.visibility = View.VISIBLE
+        runDockWarp(
+            view = view,
+            root = root,
+            bitmap = snapshot,
+            windowRect = destination,
+            dockRect = sourceRect,
+            fromProgress = 1f,
+            toProgress = 0f,
+            durationMs = DockWarpOpenMs,
+            generation = generation,
+            recycleBitmap = true,
+        ) {
+            resetTransform(view)
+            onOpened()
+        }
+    }
+
+    /** Captures the current live window and collapses it into its real Dock icon. */
+    fun minimizeToDock(view: View, dockAnchor: View?, root: ViewGroup, onMinimized: () -> Unit) {
+        val generation = beginOperation(view)
+        if (AppMotion.reducedMotion(view.context)) {
+            view.visibility = View.INVISIBLE
+            onMinimized()
+            return
+        }
+        val windowRect = viewRectInRoot(view, root)
+        val dockRect = dockRect(dockAnchor, root)
+        if (windowRect == null) {
+            view.visibility = View.INVISIBLE
+            onMinimized()
+            return
+        }
+        captureLiveSnapshot(view) { snapshot ->
+            if (generation != currentGeneration(view)) {
+                snapshot?.recycle()
+                return@captureLiveSnapshot
+            }
+            if (snapshot == null) {
+                view.visibility = View.INVISIBLE
+                onMinimized()
+                return@captureLiveSnapshot
+            }
+            minimizedSnapshots.remove(view)?.recycle()
+            minimizedSnapshots[view] = snapshot
+            AppMotion.cancel(view)
+            view.visibility = View.INVISIBLE
+            runDockWarp(
+                view = view,
+                root = root,
+                bitmap = snapshot,
+                windowRect = windowRect,
+                dockRect = dockRect,
+                fromProgress = 0f,
+                toProgress = 1f,
+                durationMs = DockWarpCloseMs,
+                generation = generation,
+                recycleBitmap = false,
+                onEnd = onMinimized,
+            )
+        }
+    }
+
+    /** Restores the cached pre-minimize frame from the Dock while the live Surface restarts behind it. */
+        fun restoreFromDock(view: View, sourceDockRect: RectF?, root: ViewGroup, onRestored: () -> Unit = {}) {
+        val generation = beginOperation(view)
+        val snapshot = minimizedSnapshots.remove(view)
+        if (AppMotion.reducedMotion(view.context) || snapshot == null) {
+            snapshot?.recycle()
+            view.visibility = View.VISIBLE
+            resetTransform(view)
+            onRestored()
+            return
+        }
+        val windowRect = viewRectInRoot(view, root)
+        if (windowRect == null) {
+            snapshot.recycle()
+            view.visibility = View.VISIBLE
+            resetTransform(view)
+            onRestored()
+            return
+        }
+        AppMotion.cancel(view)
+        view.alpha = 0f
+        view.visibility = View.VISIBLE
+        runDockWarp(
+            view = view,
+            root = root,
+            bitmap = snapshot,
+            windowRect = windowRect,
+                        dockRect = sourceDockRect ?: dockRect(null, root),
+            fromProgress = 1f,
+            toProgress = 0f,
+            durationMs = DockWarpOpenMs,
+            generation = generation,
+            recycleBitmap = true,
+        ) {
+            resetTransform(view)
+            onRestored()
+        }
+    }
+
+    /** Close uses a fresh live capture but does not retain it after the funnel reaches the Dock. */
+    fun closeToDock(view: View, dockAnchor: View?, root: ViewGroup, onClosed: () -> Unit) {
+        val generation = beginOperation(view)
         if (AppMotion.reducedMotion(view.context)) {
             onClosed()
             return
         }
-        val target = originFor(view, dockAnchor, fallbackContainer)
-        view.pivotX = view.width / 2f
-        view.pivotY = view.height / 2f
-        val set = AnimatorSet().apply {
-            playTogether(
-                ObjectAnimator.ofFloat(view, View.ALPHA, view.alpha, 0.90f, 0.04f),
-                ObjectAnimator.ofFloat(view, View.TRANSLATION_X, view.translationX, target.dx * 0.08f, target.dx),
-                ObjectAnimator.ofFloat(view, View.TRANSLATION_Y, view.translationY, dp(view, 4).toFloat(), target.dy),
-                ObjectAnimator.ofFloat(view, View.SCALE_X, view.scaleX, 0.94f, target.scale),
-                ObjectAnimator.ofFloat(view, View.SCALE_Y, view.scaleY, 0.94f, target.scale)
-            )
-            duration = DockCloseMs
-            interpolator = MotionTokens.EaseInOut
-            addListener(object : AnimatorListenerAdapter() {
-                private var finished = false
-                private fun finishOnce() {
-                    if (finished) return
-                    finished = true
-                    onClosed()
-                }
-                override fun onAnimationEnd(animation: Animator) = finishOnce()
-                override fun onAnimationCancel(animation: Animator) = finishOnce()
-            })
+        val windowRect = viewRectInRoot(view, root)
+        val dockRect = dockRect(dockAnchor, root)
+        if (windowRect == null) {
+            onClosed()
+            return
         }
-        AppMotion.start(view, set)
+        captureLiveSnapshot(view) { snapshot ->
+            if (generation != currentGeneration(view)) {
+                snapshot?.recycle()
+                return@captureLiveSnapshot
+            }
+            if (snapshot == null) {
+                onClosed()
+                return@captureLiveSnapshot
+            }
+            AppMotion.cancel(view)
+            view.visibility = View.INVISIBLE
+            runDockWarp(
+                view = view,
+                root = root,
+                bitmap = snapshot,
+                windowRect = windowRect,
+                dockRect = dockRect,
+                fromProgress = 0f,
+                toProgress = 1f,
+                durationMs = DockWarpCloseMs,
+                generation = generation,
+                recycleBitmap = true,
+                onEnd = onClosed,
+            )
+        }
+    }
+
+    fun discardSnapshot(view: View) {
+        beginOperation(view)
+        minimizedSnapshots.remove(view)?.recycle()
     }
 
     fun focusColumn(view: View, focused: Boolean) {
@@ -128,7 +280,7 @@ object NiriWindowMotion {
                     ObjectAnimator.ofFloat(view, View.SCALE_X, view.scaleX, targetScale),
                     ObjectAnimator.ofFloat(view, View.SCALE_Y, view.scaleY, targetScale),
                     ObjectAnimator.ofFloat(view, View.ALPHA, view.alpha, targetAlpha),
-                    ObjectAnimator.ofFloat(view, View.TRANSLATION_Y, view.translationY, targetTranslationY)
+                    ObjectAnimator.ofFloat(view, View.TRANSLATION_Y, view.translationY, targetTranslationY),
                 )
                 duration = MotionTokens.ContentSwitchMs
                 interpolator = MotionTokens.EaseInOut
@@ -154,42 +306,169 @@ object NiriWindowMotion {
 
     fun pulse(view: View) = AppMotion.settlePulse(view)
 
-    private data class DockOrigin(val dx: Float, val dy: Float, val scale: Float)
-
-    private fun originFor(view: View, dockAnchor: View?, fallbackContainer: View): DockOrigin {
-        val viewLocation = IntArray(2)
-        view.getLocationInWindow(viewLocation)
-        val viewCenterX = viewLocation[0] + view.width / 2f
-        val viewCenterY = viewLocation[1] + view.height / 2f
-
-        val anchorUsable = dockAnchor != null && dockAnchor.isShown && dockAnchor.width > 0 && dockAnchor.height > 0
-        val targetCenterX: Float
-        val targetCenterY: Float
-        val targetScale: Float
-        if (anchorUsable) {
-            val anchorLocation = IntArray(2)
-            dockAnchor!!.getLocationInWindow(anchorLocation)
-            targetCenterX = anchorLocation[0] + dockAnchor.width / 2f
-            targetCenterY = anchorLocation[1] + dockAnchor.height / 2f
-            val sx = dockAnchor.width.toFloat() / view.width.coerceAtLeast(1)
-            val sy = dockAnchor.height.toFloat() / view.height.coerceAtLeast(1)
-            targetScale = min(sx, sy).coerceIn(0.14f, 0.34f)
-        } else {
-            val fallbackLocation = IntArray(2)
-            fallbackContainer.getLocationInWindow(fallbackLocation)
-            targetCenterX = fallbackLocation[0] + fallbackContainer.width / 2f
-            targetCenterY = fallbackLocation[1] + fallbackContainer.height.toFloat()
-            targetScale = 0.18f
+    private fun runDockWarp(
+        view: View,
+        root: ViewGroup,
+        bitmap: Bitmap,
+        windowRect: RectF,
+        dockRect: RectF,
+        fromProgress: Float,
+        toProgress: Float,
+        durationMs: Long,
+        generation: Int,
+        recycleBitmap: Boolean,
+        onEnd: () -> Unit,
+    ) {
+        if (generation != currentGeneration(view)) {
+            if (recycleBitmap && !bitmap.isRecycled) bitmap.recycle()
+            return
         }
-        return DockOrigin(targetCenterX - viewCenterX, targetCenterY - viewCenterY, targetScale)
+                val startedAt = SystemClock.elapsedRealtime()
+        Log.d(
+            "AndroiddesktopMotion",
+            "dock-warp start window=${view.tag ?: "?"} from=$fromProgress to=$toProgress durationMs=$durationMs windowRect=$windowRect targetRect=$dockRect",
+        )
+        val overlay = DockWindowWarpOverlay(root.context).apply {
+            configure(bitmap, windowRect, dockRect)
+            setProgress(fromProgress)
+        }
+
+        root.addView(
+            overlay,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
+        )
+        val animator = ValueAnimator.ofFloat(fromProgress, toProgress).apply {
+            duration = durationMs
+            // Rust owns the projective Dock geometry; keep the Android clock linear so restore is
+            // the exact geometric reverse instead of applying a second easing layer.
+            interpolator = android.view.animation.LinearInterpolator()
+            addUpdateListener { valueAnimator ->
+                if (generation == currentGeneration(view)) {
+                    overlay.setProgress(valueAnimator.animatedValue as Float)
+                }
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                private var cancelled = false
+
+                override fun onAnimationCancel(animation: Animator) {
+                    cancelled = true
+                }
+
+                override fun onAnimationEnd(animation: Animator) {
+                                        if (overlay.parent === root) root.removeView(overlay)
+                    activeMorphs.remove(view)
+                    if (recycleBitmap && !bitmap.isRecycled) bitmap.recycle()
+                    Log.d(
+                        "AndroiddesktopMotion",
+                        "dock-warp end window=${view.tag ?: "?"} cancelled=$cancelled elapsedMs=${SystemClock.elapsedRealtime() - startedAt}",
+                    )
+                    if (!cancelled && generation == currentGeneration(view)) onEnd()
+
+                }
+            })
+        }
+        activeMorphs[view] = animator
+        animator.start()
     }
 
+    private fun captureLiveSnapshot(view: View, callback: (Bitmap?) -> Unit) {
+        if (view.width <= 0 || view.height <= 0) {
+            callback(null)
+            return
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            callback(captureViewSnapshot(view))
+            return
+        }
+        val activity = view.context as? Activity
+        if (activity == null) {
+            callback(null)
+            return
+        }
+        val location = IntArray(2)
+        view.getLocationInWindow(location)
+        val source = Rect(location[0], location[1], location[0] + view.width, location[1] + view.height)
+        val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+        PixelCopy.request(
+            activity.window,
+            source,
+            bitmap,
+            { result ->
+                if (result == PixelCopy.SUCCESS) {
+                    callback(maskRoundedCorners(bitmap, view.resources.displayMetrics.density * 18f))
+                } else {
+                    bitmap.recycle()
+                    callback(null)
+                }
+            },
+            mainHandler,
+        )
+    }
+
+    private fun captureViewSnapshot(view: View): Bitmap? {
+        if (view.width <= 0 || view.height <= 0) return null
+        val raw = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(raw)
+        view.draw(canvas)
+        return maskRoundedCorners(raw, view.resources.displayMetrics.density * 18f)
+    }
+
+    private fun maskRoundedCorners(source: Bitmap, radiusPx: Float): Bitmap {
+        val output = Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(output)
+        val path = Path().apply {
+            addRoundRect(RectF(0f, 0f, source.width.toFloat(), source.height.toFloat()), radiusPx, radiusPx, Path.Direction.CW)
+        }
+        canvas.clipPath(path)
+        canvas.drawBitmap(source, 0f, 0f, Paint(Paint.ANTI_ALIAS_FLAG))
+        source.recycle()
+        return output
+    }
+
+    private fun viewRectInRoot(view: View, root: View): RectF? {
+        if (view.width <= 0 || view.height <= 0 || root.width <= 0 || root.height <= 0) return null
+        val viewLocation = IntArray(2)
+        val rootLocation = IntArray(2)
+        view.getLocationInWindow(viewLocation)
+        root.getLocationInWindow(rootLocation)
+        return RectF(
+            (viewLocation[0] - rootLocation[0]).toFloat(),
+            (viewLocation[1] - rootLocation[1]).toFloat(),
+            (viewLocation[0] - rootLocation[0] + view.width).toFloat(),
+            (viewLocation[1] - rootLocation[1] + view.height).toFloat(),
+        )
+    }
+
+    private fun dockRect(dockAnchor: View?, root: View): RectF {
+        val exact = dockAnchor?.let { anchorRect(it, root) }
+        if (exact != null) return exact
+        val size = dp(root, 48).toFloat()
+        val centerX = root.width / 2f
+        return RectF(
+            centerX - size / 2f,
+            root.height - size,
+            centerX + size / 2f,
+            root.height.toFloat(),
+        )
+    }
+
+    private fun beginOperation(view: View): Int {
+        activeMorphs.remove(view)?.cancel()
+        val next = (operationGeneration[view] ?: 0) + 1
+        operationGeneration[view] = next
+        return next
+    }
+
+    private fun currentGeneration(view: View): Int = operationGeneration[view] ?: 0
+
     private fun resetTransform(view: View) {
+        view.visibility = View.VISIBLE
         view.alpha = 1f
         view.translationX = 0f
         view.translationY = 0f
         view.scaleX = 1f
         view.scaleY = 1f
+        view.rotationY = 0f
     }
 
     private fun dp(view: View, value: Int): Int = (value * view.resources.displayMetrics.density).toInt()

@@ -21,8 +21,9 @@ class BorderlessDesktopWindow(
     private val onFocusRequested: (Int) -> Unit,
     private val onMinimizeRequested: (Int) -> Unit,
     private val onFullscreenRequested: (Int) -> Unit,
-    private val onCloseRequested: (Int) -> Unit,
-    private val onBoundsChanged: (Int, Rect) -> Unit
+        private val onCloseRequested: (Int) -> Unit,
+    private val onBoundsChanged: (Int, Rect) -> Unit,
+    private val onMoveFinished: (Int, Rect) -> Unit,
 ) : FrameLayout(context) {
     private val density = resources.displayMetrics.density
     private val edgeHitPx = dp(12)
@@ -42,8 +43,10 @@ class BorderlessDesktopWindow(
     private var resizeDownRawY = 0f
     private var resizeStartBounds = Rect()
 
-    var fullscreen: Boolean = false
+        var fullscreen: Boolean = false
         private set
+    private var freeformEnabled: Boolean = true
+
 
     init {
         clipChildren = false
@@ -112,14 +115,36 @@ class BorderlessDesktopWindow(
         return Rect(currentLeft, currentTop, currentLeft + currentWidth, currentTop + currentHeight)
     }
 
-    fun setFullscreenState(value: Boolean) {
+        fun setFullscreenState(value: Boolean) {
         fullscreen = value
-        handle.contentDescription = if (value) {
-            "窗口操作：当前全屏，点击打开最小化、全屏还原、关闭菜单"
-        } else {
-            "窗口操作：拖动移动，点击打开最小化、全屏、关闭菜单"
+        updateHandleDescription()
+    }
+
+    fun setFreeformEnabled(value: Boolean) {
+        freeformEnabled = value
+        resizeEdges = 0
+        updateHandleDescription()
+    }
+
+    fun applyRuleBounds(bounds: Rect) {
+        val width = bounds.width().coerceAtLeast(minWidthPx)
+        val height = bounds.height().coerceAtLeast(minHeightPx)
+        val params = (layoutParams as? FrameLayout.LayoutParams) ?: FrameLayout.LayoutParams(width, height)
+        params.width = width
+        params.height = height
+        params.leftMargin = bounds.left
+        params.topMargin = bounds.top.coerceAtLeast(0)
+        layoutParams = params
+    }
+
+    private fun updateHandleDescription() {
+        handle.contentDescription = when {
+            fullscreen -> "窗口操作：当前全屏，点击打开最小化、全屏还原、关闭菜单"
+            freeformEnabled -> "窗口操作：自由模式，拖动移动，点击打开最小化、全屏、关闭菜单"
+            else -> "窗口操作：规则模式由窗口管理器排列，点击打开最小化、全屏、关闭菜单"
         }
     }
+
 
     fun dismissActionMenu() {
         actionMenu?.dismiss()
@@ -132,7 +157,8 @@ class BorderlessDesktopWindow(
     }
 
     override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
-        if (fullscreen) return super.onInterceptTouchEvent(event)
+                if (fullscreen || !freeformEnabled) return super.onInterceptTouchEvent(event)
+
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 val edges = detectResizeEdges(event.x, event.y)
@@ -153,7 +179,8 @@ class BorderlessDesktopWindow(
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (resizeEdges == 0 || fullscreen) return super.onTouchEvent(event)
+                if (resizeEdges == 0 || fullscreen || !freeformEnabled) return super.onTouchEvent(event)
+
         when (event.actionMasked) {
             MotionEvent.ACTION_MOVE -> {
                 resizeFromPointer(event.rawX, event.rawY)
@@ -190,7 +217,8 @@ class BorderlessDesktopWindow(
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
-                if (fullscreen) return true
+                                if (fullscreen || !freeformEnabled) return true
+
                 val dx = event.rawX - handleDownRawX
                 val dy = event.rawY - handleDownRawY
                 if (!handleMoved && (abs(dx) > touchSlop || abs(dy) > touchSlop)) handleMoved = true
@@ -202,9 +230,14 @@ class BorderlessDesktopWindow(
                 }
                 return true
             }
-            MotionEvent.ACTION_UP -> {
+                        MotionEvent.ACTION_UP -> {
                 parent?.requestDisallowInterceptTouchEvent(false)
-                if (!handleMoved) view.performClick() else notifyBoundsChanged()
+                if (!handleMoved) {
+                    view.performClick()
+                } else {
+                    notifyBoundsChanged()
+                    onMoveFinished(windowId, currentBounds())
+                }
                 return true
             }
             MotionEvent.ACTION_CANCEL -> {

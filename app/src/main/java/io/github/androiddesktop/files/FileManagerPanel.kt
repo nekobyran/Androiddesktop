@@ -411,7 +411,7 @@ class FileManagerPanel(
             setPadding(0, dp(5), 0, dp(8))
         })
         val restricted = isRestrictedPath(currentPath)
-                box.addView(MaterialButton(activity).apply {
+        box.addView(MaterialButton(activity).apply {
             text = if (restricted) "授权 Android/data 访问" else "授予文件访问权限"
             isAllCaps = false
             textSize = 10f

@@ -1,0 +1,672 @@
+package io.github.androiddesktop
+
+import android.Manifest
+import android.app.Activity
+import android.bluetooth.BluetoothAdapter
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.GradientDrawable
+
+import android.media.AudioManager
+
+import android.net.Uri
+import android.net.wifi.WifiManager
+import android.os.BatteryManager
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+
+import android.view.ViewGroup
+
+import android.widget.FrameLayout
+import android.widget.GridLayout
+import android.widget.LinearLayout
+import android.widget.PopupWindow
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
+
+import com.google.android.material.button.MaterialButton
+
+import com.google.android.material.divider.MaterialDivider
+import com.google.android.material.materialswitch.MaterialSwitch
+import com.google.android.material.slider.Slider
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+import android.icu.util.ChineseCalendar
+
+/**
+ * VoyageOS-inspired desktop system chrome backed by Android's real platform state.
+ * This class owns presentation/platform integration only; desktop/window state stays in MainActivity/Rust core.
+ */
+class DesktopSystemUiController(
+    private val activity: Activity,
+    private val callbacks: Callbacks,
+) {
+    data class WindowEntry(
+        val id: Int,
+        val app: DesktopApp,
+        val minimized: Boolean,
+    )
+
+    interface Callbacks {
+        fun activeAppTitle(): String
+        fun customization(): DesktopCustomization
+        fun openWindows(): List<WindowEntry>
+        fun focusWindow(id: Int)
+        fun showLauncher(focusSearch: Boolean)
+        fun showDesktop()
+        fun openSettings()
+        fun openTools()
+        fun openWorkbench()
+                fun pickWallpaper()
+        fun addDesktopWidget(type: DesktopWidgetType)
+        fun refreshDesktop()
+
+        fun toggleTheme()
+        fun requestNotificationPermission()
+    }
+
+    private val handler = Handler(Looper.getMainLooper())
+    private val audioManager = activity.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    private val wifiManager = activity.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+    private var titleView: TextView? = null
+    private var batteryView: TextView? = null
+    private var wifiView: TextView? = null
+    private var bluetoothView: TextView? = null
+    private var soundView: TextView? = null
+        private var clockView: TextView? = null
+    private var disposed = false
+    private var desktopPointerX = Float.NaN
+    private var desktopPointerY = Float.NaN
+
+
+    private val ticker = object : Runnable {
+        override fun run() {
+            if (disposed) return
+            refreshTopBarState()
+            handler.postDelayed(this, 1_000L)
+        }
+    }
+
+    fun dispose() {
+        disposed = true
+        handler.removeCallbacks(ticker)
+    }
+
+    fun buildTopBar(): View {
+        disposed = false
+                val config = callbacks.customization()
+                val barAlpha = (255 * config.finderOpacityPercent / 100).coerceIn(96, 255)
+        val bar = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), 0, dp(8), 0)
+            background = GradientDrawable(
+                GradientDrawable.Orientation.LEFT_RIGHT,
+                intArrayOf(
+                    Color.argb(barAlpha, 54, 82, 122),
+                    Color.argb(barAlpha, 39, 58, 88),
+                ),
+            )
+            elevation = dp(8).toFloat()
+            contentDescription = "Androiddesktop 桌面顶栏"
+        }
+
+
+        bar.addView(chip("◉", "Androiddesktop 菜单") { callbacks.openTools() })
+        titleView = label("Androiddesktop", 10.5f, true, Material3Tokens.OnSurface).apply {
+            setPadding(dp(5), 0, dp(8), 0)
+        }
+        bar.addView(titleView, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
+        if (config.finderShowBattery) {
+            batteryView = chip("▰ --", "电池状态") { anchor -> showBatteryPanel(anchor) }.also(bar::addView)
+        } else {
+            batteryView = null
+        }
+        wifiView = chip("◒", "无线局域网") { anchor -> showWifiPanel(anchor) }.also(bar::addView)
+        bluetoothView = chip("⌁", "蓝牙") { anchor -> showBluetoothPanel(anchor) }.also(bar::addView)
+        soundView = chip("◕", "声音") { anchor -> showSoundPanel(anchor) }.also(bar::addView)
+        if (config.workbenchEnabled) {
+            bar.addView(chip("▦", "领航工作台") { anchor -> showWorkspaceOverview(anchor) })
+        }
+        bar.addView(chip("♢", "通知中心") { anchor -> showNotificationCenter(anchor) })
+        bar.addView(chip("☷", "控制中心") { anchor -> showControlCenter(anchor) })
+                clockView = chip("--:--", "日期与时间") { anchor -> showDateTimePanel(anchor) }.apply {
+            setTextColor(Material3Tokens.OnPrimary)
+            setPadding(dp(8), dp(3), dp(8), dp(3))
+            background = Material3Tokens.ripple(Material3Tokens.Primary, dp(8))
+        }.also(bar::addView)
+
+
+        handler.removeCallbacks(ticker)
+        handler.post(ticker)
+        return bar
+    }
+
+        fun showWorkbench() = showWorkspaceOverview()
+
+        fun installDesktopContextMenu(target: View) {
+        target.setOnGenericMotionListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_HOVER_ENTER,
+                MotionEvent.ACTION_HOVER_MOVE,
+                MotionEvent.ACTION_BUTTON_PRESS,
+                -> {
+                    desktopPointerX = event.x
+                    desktopPointerY = event.y
+                }
+            }
+            false
+        }
+        target.setOnLongClickListener {
+            showDesktopMenu(target, target.width * 0.5f, target.height * 0.5f)
+            true
+        }
+        target.setOnContextClickListener {
+            val x = desktopPointerX.takeIf { it.isFinite() } ?: target.width * 0.5f
+            val y = desktopPointerY.takeIf { it.isFinite() } ?: target.height * 0.5f
+            showDesktopMenu(target, x, y)
+            true
+        }
+    }
+
+
+    private fun refreshTopBarState() {
+        titleView?.text = callbacks.activeAppTitle().ifBlank { "Androiddesktop" }
+                batteryView?.text = "▰ ${batteryPercent().let { if (it >= 0) "$it%" else "--" }}"
+        wifiView?.text = if (wifiManager.isWifiEnabled) "◒" else "○"
+        bluetoothView?.text = if (bluetoothEnabled()) "⌁" else "○"
+        val current = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+        soundView?.text = if (current > 0) "◕" else "○"
+        clockView?.text = buildClockText()
+
+    }
+
+    private fun showWifiPanel(anchor: View? = null) {
+        val enabled = wifiManager.isWifiEnabled
+        showCompactPanel(anchor, "无线局域网") { body ->
+            body.addView(toggleStatusRow("已开启", enabled) { openInternetSettings() })
+            body.addView(divider())
+            body.addView(infoRow("当前网络", if (enabled) "无线局域网已开启" else "未连接"))
+            body.addView(actionButton("网络设置…") { openInternetSettings() })
+        }
+    }
+
+    private fun showBluetoothPanel(anchor: View? = null) {
+        ensureBluetoothPermission()
+        showCompactPanel(anchor, "蓝牙") { body ->
+            body.addView(toggleStatusRow("已开启", bluetoothEnabled()) { openBluetoothSettings() })
+            body.addView(divider())
+            body.addView(infoRow("设备", "${bondedBluetoothDeviceCount()} 个已配对设备"))
+            body.addView(actionButton("蓝牙设置…") { openBluetoothSettings() })
+        }
+    }
+
+        private fun showSoundPanel(anchor: View? = null) {
+        showCompactPanel(anchor, "声音") { body ->
+            val max = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+            val current = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+            val value = label("媒体音量 ${current * 100 / max}%", 12f, false, Material3Tokens.OnSurfaceVariant)
+            body.addView(value)
+            body.addView(Slider(activity).apply {
+                valueFrom = 0f
+                valueTo = max.toFloat()
+                stepSize = 1f
+                this.value = current.toFloat()
+                addOnChangeListener { _, next, fromUser ->
+                    if (fromUser) {
+                        audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, next.toInt(), 0)
+                        value.text = "媒体音量 ${next.toInt() * 100 / max}%"
+                        refreshTopBarState()
+                    }
+                }
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)))
+        }
+    }
+
+        private fun showBatteryPanel(anchor: View? = null) {
+        showCompactPanel(anchor, "电池") { body ->
+            val percent = batteryPercent()
+            body.addView(label(if (percent >= 0) "$percent%" else "--", 30f, true, Material3Tokens.OnSurface))
+            body.addView(infoRow("状态", batteryStatusText()))
+            body.addView(infoRow("配件电量", "由 Android 输入设备与蓝牙系统报告"))
+        }
+    }
+
+        private fun showDateTimePanel(anchor: View? = null) {
+                showCompactPanel(anchor, "日期与时间", widthDp = 264) { body ->
+            val now = Calendar.getInstance()
+            body.addView(label(SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date()), 34f, true, Material3Tokens.OnSurface))
+            body.addView(label(SimpleDateFormat("yyyy年M月d日 EEEE", Locale.getDefault()).format(Date()), 13f, false, Material3Tokens.OnSurfaceVariant))
+            if (callbacks.customization().finderShowLunar) {
+                body.addView(label(lunarDateText(now.timeInMillis), 12f, false, Material3Tokens.Primary))
+            }
+            body.addView(divider())
+            val week = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+            repeat(7) { index ->
+                val day = Calendar.getInstance().apply {
+                    firstDayOfWeek = Calendar.SUNDAY
+                    set(Calendar.DAY_OF_WEEK, Calendar.SUNDAY)
+                    add(Calendar.DAY_OF_MONTH, index)
+                }
+                val selected = day.get(Calendar.DAY_OF_YEAR) == now.get(Calendar.DAY_OF_YEAR) && day.get(Calendar.YEAR) == now.get(Calendar.YEAR)
+                val cell = LinearLayout(activity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    gravity = Gravity.CENTER
+                    setPadding(dp(4), dp(6), dp(4), dp(6))
+                    if (selected) background = Material3Tokens.surface(Material3Tokens.SecondaryContainer, dp(14))
+                    addView(label(SimpleDateFormat("E", Locale.getDefault()).format(day.time), 10f, false, Material3Tokens.OnSurfaceVariant))
+                    addView(label(day.get(Calendar.DAY_OF_MONTH).toString(), 13f, selected, Material3Tokens.OnSurface))
+                }
+                week.addView(cell, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            }
+            body.addView(week, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+    }
+    private fun showNotificationCenter(anchor: View? = null) {
+        val listenerEnabled = NotificationManagerCompat.getEnabledListenerPackages(activity).contains(activity.packageName)
+        val entries = if (listenerEnabled) DesktopNotificationRepository.snapshot() else emptyList()
+        showLargePanel(anchor, "通知中心", 520) { body ->
+            if (!listenerEnabled) {
+                body.gravity = Gravity.CENTER_HORIZONTAL
+                body.addView(label("暂无通知", 20f, true, Material3Tokens.OnSurface))
+                body.addView(label("开启通知使用权后，Androiddesktop 会在这里显示当前系统通知。", 12f, false, Material3Tokens.OnSurfaceVariant), marginTop(8))
+                body.addView(actionButton("前往设置") {
+                    activity.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                })
+            } else if (entries.isEmpty()) {
+                body.gravity = Gravity.CENTER_HORIZONTAL
+                body.addView(label("暂无通知", 20f, true, Material3Tokens.OnSurface))
+                body.addView(label("当前没有可显示的系统通知。", 12f, false, Material3Tokens.OnSurfaceVariant), marginTop(8))
+            } else {
+                entries.take(12).forEach { entry ->
+                    val card = LinearLayout(activity).apply {
+                        orientation = LinearLayout.VERTICAL
+                        setPadding(dp(14), dp(10), dp(14), dp(10))
+                        background = Material3Tokens.surface(Material3Tokens.SurfaceContainer, dp(14))
+                        addView(label(entry.appLabel, 10.5f, true, Material3Tokens.Primary))
+                        addView(label(entry.title, 13f, true, Material3Tokens.OnSurface), marginTop(3))
+                        if (entry.text.isNotBlank()) addView(label(entry.text, 11.5f, false, Material3Tokens.OnSurfaceVariant), marginTop(3))
+                        if (entry.contentIntent != null) {
+                            isClickable = true
+                            isFocusable = true
+                            background = Material3Tokens.ripple(Material3Tokens.SurfaceContainer, dp(14))
+                            setOnClickListener {
+                                runCatching { entry.contentIntent.send() }
+                                    .onFailure { Toast.makeText(activity, "通知已失效", Toast.LENGTH_SHORT).show() }
+                            }
+                        }
+                    }
+                    body.addView(card, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        topMargin = dp(7)
+                    })
+                }
+            }
+        }
+    }
+
+    private fun showWorkspaceOverview(anchor: View? = null) {
+        val entries = callbacks.openWindows()
+        showLargePanel(anchor, "领航工作台", 640) { body ->
+            body.addView(label("从列表选择 App 进入工作台", 12f, false, Material3Tokens.OnSurfaceVariant))
+            if (entries.isEmpty()) {
+                body.addView(label("当前没有已打开窗口", 17f, true, Material3Tokens.OnSurface), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(28) })
+            } else {
+                entries.forEach { entry ->
+                    body.addView(actionButton("${if (entry.minimized) "▱" else "▣"}  ${entry.app.label}") { callbacks.focusWindow(entry.id) })
+                }
+            }
+            body.addView(actionButton("＋ 打开启动台") { callbacks.showLauncher(false) })
+        }
+    }
+
+        private fun showControlCenter(anchor: View? = null) {
+        showLargePanel(anchor, "控制中心", 420) { body ->
+            body.addView(infoRow(SimpleDateFormat("M月d日 EEEE", Locale.getDefault()).format(Date()), "电量 ${batteryPercent().coerceAtLeast(0)}%"))
+            val toggles = GridLayout(activity).apply { columnCount = 2 }
+            toggles.addView(controlTile(if (wifiManager.isWifiEnabled) "无线局域网 · 开" else "无线局域网 · 关") { showWifiPanel() })
+            toggles.addView(controlTile(if (bluetoothEnabled()) "蓝牙 · 开" else "蓝牙 · 关") { showBluetoothPanel() })
+            toggles.addView(controlTile("领航工作台") { callbacks.openWorkbench() })
+            toggles.addView(controlTile("勿扰/通知") { showNotificationCenter() })
+            body.addView(toggles, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+
+            body.addView(label("亮度", 11f, true, Material3Tokens.OnSurfaceVariant), marginTop(12))
+            body.addView(brightnessSlider(), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)))
+            body.addView(label("音量", 11f, true, Material3Tokens.OnSurfaceVariant), marginTop(4))
+            body.addView(volumeSlider(), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)))
+            if (!Settings.System.canWrite(activity)) {
+                body.addView(actionButton("允许修改系统设置以控制真实亮度") { requestWriteSettings() })
+            }
+
+            val tiles = GridLayout(activity).apply { columnCount = 2 }
+            listOf(
+                "浅色/深色" to { callbacks.toggleTheme() },
+                "通知" to { showNotificationCenter() },
+                "启动台" to { callbacks.showLauncher(false) },
+                "显示桌面" to { callbacks.showDesktop() },
+                "搜索" to { callbacks.showLauncher(true) },
+                "网络" to { openInternetSettings() },
+                "设置" to { callbacks.openSettings() },
+                "工具" to { callbacks.openTools() },
+            ).forEach { (name, action) -> tiles.addView(controlTile(name, action)) }
+            body.addView(tiles, marginTop(10))
+        }
+    }
+
+    private fun brightnessSlider(): Slider {
+        val current = runCatching { Settings.System.getInt(activity.contentResolver, Settings.System.SCREEN_BRIGHTNESS) }.getOrDefault(128)
+        return Slider(activity).apply {
+            valueFrom = 1f
+            valueTo = 255f
+            value = current.coerceIn(1, 255).toFloat()
+            addOnChangeListener { _, next, fromUser ->
+                if (!fromUser) return@addOnChangeListener
+                activity.window.attributes = activity.window.attributes.apply { screenBrightness = next / 255f }
+                if (Settings.System.canWrite(activity)) {
+                    Settings.System.putInt(activity.contentResolver, Settings.System.SCREEN_BRIGHTNESS, next.toInt())
+                }
+            }
+        }
+    }
+
+    private fun volumeSlider(): Slider {
+        val max = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        return Slider(activity).apply {
+            valueFrom = 0f
+            valueTo = max.toFloat()
+            stepSize = 1f
+            value = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat()
+            addOnChangeListener { _, next, fromUser ->
+                if (fromUser) {
+                    audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, next.toInt(), 0)
+                    refreshTopBarState()
+                }
+            }
+        }
+    }
+
+        private fun showDesktopMenu(target: View, x: Float, y: Float) {
+        val host = target as? FrameLayout
+        val menuAnchor = if (host != null) {
+            View(activity).also { point ->
+                val pointSize = dp(1).coerceAtLeast(1)
+                host.addView(
+                    point,
+                    FrameLayout.LayoutParams(pointSize, pointSize).apply {
+                        leftMargin = x.toInt().coerceIn(0, (host.width - pointSize).coerceAtLeast(0))
+                        topMargin = y.toInt().coerceIn(0, (host.height - pointSize).coerceAtLeast(0))
+                    },
+                )
+            }
+        } else {
+            target
+        }
+        val popup = Material3ActionMenu.show(
+            anchor = menuAnchor,
+            gravity = Gravity.START,
+            items = listOf(
+                Material3ActionMenu.Item(1, "添加桌面组件", groupId = 1) { showWidgetPalette(menuAnchor) },
+                Material3ActionMenu.Item(2, "添加 App 到桌面", groupId = 1) { callbacks.showLauncher(false) },
+                Material3ActionMenu.Item(3, "整理桌面图标", groupId = 1) { callbacks.refreshDesktop() },
+                Material3ActionMenu.Item(4, "刷新桌面", groupId = 2) { callbacks.refreshDesktop() },
+                Material3ActionMenu.Item(5, "更改壁纸…", groupId = 2) { callbacks.pickWallpaper() },
+                Material3ActionMenu.Item(6, "显示启动台    Ctrl+`", groupId = 3) { callbacks.showLauncher(false) },
+                Material3ActionMenu.Item(7, "全局搜索    Ctrl+F", groupId = 3) { callbacks.showLauncher(true) },
+                Material3ActionMenu.Item(8, "领航工作台", groupId = 4) { callbacks.openWorkbench() },
+                Material3ActionMenu.Item(9, "系统设置…", groupId = 5) { callbacks.openSettings() },
+            ),
+        )
+        if (host != null) {
+            popup.setOnDismissListener { host.removeView(menuAnchor) }
+        }
+    }
+
+
+            private fun showWidgetPalette(anchor: View) {
+        showCompactPanel(anchor, "添加桌面组件", widthDp = 320) { body ->
+            body.addView(actionButton("时钟") { callbacks.addDesktopWidget(DesktopWidgetType.Clock) })
+            body.addView(actionButton("电量") { callbacks.addDesktopWidget(DesktopWidgetType.Battery) })
+            body.addView(label("组件可在桌面拖动；长按组件可移除。", 11f, false, Material3Tokens.OnSurfaceVariant), marginTop(8))
+        }
+    }
+
+    private fun showCompactPanel(anchor: View?, title: String, widthDp: Int = 360, build: (LinearLayout) -> Unit) {
+
+        showPanel(anchor, title, widthDp, build)
+    }
+
+    private fun showLargePanel(anchor: View?, title: String, widthDp: Int, build: (LinearLayout) -> Unit) {
+        showPanel(anchor, title, widthDp, build)
+    }
+
+        private fun showPanel(anchor: View?, title: String, widthDp: Int, build: (LinearLayout) -> Unit) {
+        val body = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(8), dp(14), dp(14))
+        }
+        build(body)
+
+        lateinit var popup: PopupWindow
+        val header = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(10), 0, dp(2), dp(4))
+            addView(
+                label(title, 14f, true, Material3Tokens.OnSurface),
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+            )
+            addView(
+                label("×", 18f, false, Material3Tokens.OnSurfaceVariant).apply {
+                    gravity = Gravity.CENTER
+                    contentDescription = "关闭$title"
+                    background = Material3Tokens.ripple(Color.TRANSPARENT, dp(12))
+                    setOnClickListener { popup.dismiss() }
+                },
+                LinearLayout.LayoutParams(dp(32), dp(32)),
+            )
+        }
+
+        val container = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+            background = Material3Tokens.surface(
+                Material3Tokens.SurfaceContainerHigh,
+                dp(18),
+                Color.argb(76, 255, 255, 255),
+                1,
+            )
+            elevation = dp(18).toFloat()
+            addView(header, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            addView(divider(), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)))
+            addView(ScrollView(activity).apply {
+                isVerticalScrollBarEnabled = false
+                addView(body, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+
+        val width = dp(widthDp).coerceAtMost(activity.resources.displayMetrics.widthPixels - dp(20))
+        popup = PopupWindow(container, width, ViewGroup.LayoutParams.WRAP_CONTENT, true).apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            isOutsideTouchable = true
+            elevation = dp(18).toFloat()
+            animationStyle = android.R.style.Animation_Dialog
+        }
+        if (anchor != null) {
+            popup.showAsDropDown(anchor, 0, dp(4), Gravity.END)
+        } else {
+            popup.showAtLocation(
+                activity.window.decorView,
+                Gravity.TOP or Gravity.END,
+                dp(10),
+                dp(callbacks.customization().finderHeightDp + 8),
+            )
+        }
+    }
+
+
+        private fun chip(text: String, description: String, onClick: (View) -> Unit): TextView =
+        label(text, 9.5f, true, Material3Tokens.OnSurface).apply {
+            gravity = Gravity.CENTER
+            contentDescription = description
+            setPadding(dp(6), dp(3), dp(6), dp(3))
+            background = Material3Tokens.ripple(Color.TRANSPARENT, dp(8))
+            AppMotion.installPressFeedback(this)
+            setOnClickListener(onClick)
+        }
+
+
+    private fun controlTile(text: String, onClick: () -> Unit): View = MaterialButton(activity).apply {
+        this.text = text
+        isAllCaps = false
+        minHeight = dp(48)
+        setOnClickListener { onClick() }
+        layoutParams = GridLayout.LayoutParams().apply {
+            width = 0
+            height = dp(52)
+            columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f)
+            setMargins(dp(4), dp(4), dp(4), dp(4))
+        }
+    }
+
+    private fun actionButton(text: String, onClick: () -> Unit): View = MaterialButton(activity).apply {
+        this.text = text
+        isAllCaps = false
+        minHeight = dp(48)
+        setOnClickListener { onClick() }
+        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)).apply { topMargin = dp(8) }
+    }
+
+    private fun toggleStatusRow(text: String, checked: Boolean, onToggle: () -> Unit): View = LinearLayout(activity).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        addView(label(text, 13f, true, Material3Tokens.OnSurface), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        addView(MaterialSwitch(activity).apply {
+            isChecked = checked
+            setOnClickListener { onToggle() }
+        })
+    }
+
+    private fun infoRow(name: String, value: String): View = LinearLayout(activity).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(0, dp(8), 0, dp(8))
+        addView(label(name, 12f, true, Material3Tokens.OnSurface), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        addView(label(value, 11f, false, Material3Tokens.OnSurfaceVariant))
+    }
+
+    private fun divider(): View = MaterialDivider(activity).apply {
+        dividerColor = Material3Tokens.Outline
+    }
+
+    private fun label(text: String, sizeSp: Float, bold: Boolean, color: Int): TextView = TextView(activity).apply {
+        this.text = text
+        textSize = sizeSp
+        setTextColor(color)
+        includeFontPadding = false
+        if (bold) setTypeface(typeface, android.graphics.Typeface.BOLD)
+    }
+
+    private fun marginTop(dpValue: Int) = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+        topMargin = dp(dpValue)
+    }
+
+        private fun buildClockText(): String {
+        val config = callbacks.customization()
+        val now = Date()
+        val parts = mutableListOf<String>()
+        if (config.finderShowDate) {
+            parts += SimpleDateFormat("M月d日 E", Locale.getDefault()).format(now)
+        }
+        if (config.finderShowLunar) {
+            parts += lunarDateText(now.time).removePrefix("农历 ")
+        }
+        parts += SimpleDateFormat(if (config.finderShowSeconds) "HH:mm:ss" else "HH:mm", Locale.getDefault()).format(now)
+        return parts.joinToString("  ")
+    }
+
+
+    private fun lunarDateText(timeMs: Long): String {
+        val calendar = ChineseCalendar().apply { timeInMillis = timeMs }
+        val months = arrayOf("正月", "二月", "三月", "四月", "五月", "六月", "七月", "八月", "九月", "十月", "冬月", "腊月")
+        val days = arrayOf(
+            "初一", "初二", "初三", "初四", "初五", "初六", "初七", "初八", "初九", "初十",
+            "十一", "十二", "十三", "十四", "十五", "十六", "十七", "十八", "十九", "二十",
+            "廿一", "廿二", "廿三", "廿四", "廿五", "廿六", "廿七", "廿八", "廿九", "三十",
+        )
+        val month = calendar.get(Calendar.MONTH).coerceIn(0, 11)
+        val day = calendar.get(Calendar.DAY_OF_MONTH).coerceIn(1, 30)
+        return "农历 ${months[month]}${days[day - 1]}"
+    }
+
+    private fun batteryPercent(): Int {
+        val intent = activity.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) ?: return -1
+        val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+        val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
+        return if (level >= 0 && scale > 0) (level * 100 / scale).coerceIn(0, 100) else -1
+    }
+
+    private fun batteryStatusText(): String {
+        val intent = activity.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) ?: return "未知"
+        return when (intent.getIntExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_UNKNOWN)) {
+            BatteryManager.BATTERY_STATUS_CHARGING -> "正在充电"
+            BatteryManager.BATTERY_STATUS_FULL -> "已充满"
+            BatteryManager.BATTERY_STATUS_DISCHARGING -> "正在使用电池"
+            BatteryManager.BATTERY_STATUS_NOT_CHARGING -> "未充电"
+            else -> "未知"
+        }
+    }
+
+    private fun bluetoothEnabled(): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && ContextCompat.checkSelfPermission(activity, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
+            return false
+        }
+        return runCatching { BluetoothAdapter.getDefaultAdapter()?.isEnabled == true }.getOrDefault(false)
+    }
+
+    private fun bondedBluetoothDeviceCount(): Int {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && ContextCompat.checkSelfPermission(activity, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
+            return 0
+        }
+        return runCatching { BluetoothAdapter.getDefaultAdapter()?.bondedDevices?.size ?: 0 }.getOrDefault(0)
+    }
+
+    private fun ensureBluetoothPermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && ContextCompat.checkSelfPermission(activity, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
+            activity.requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT), BLUETOOTH_PERMISSION_REQUEST)
+        }
+    }
+
+    private fun openInternetSettings() {
+        val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY) else Intent(Settings.ACTION_WIFI_SETTINGS)
+        activity.startActivity(intent)
+    }
+
+    private fun openBluetoothSettings() {
+        activity.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+    }
+
+    private fun requestWriteSettings() {
+        activity.startActivity(Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:${activity.packageName}")))
+    }
+
+    private fun dp(value: Int): Int = (value * activity.resources.displayMetrics.density).toInt()
+
+    private companion object {
+        const val BLUETOOTH_PERMISSION_REQUEST = 4208
+    }
+}

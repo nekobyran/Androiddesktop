@@ -82,12 +82,24 @@ class NiriStyleWindowManager(
         return snapshot()
     }
 
-    fun focusWindow(id: Int): NiriWorkspaceState {
+        fun focusWindow(id: Int): NiriWorkspaceState {
         val index = columns.indexOfFirst { it.windowId == id }
         if (index >= 0) {
             focusedIndex = index
             columns.replaceAllIndexed { itemIndex, column -> column.copy(focused = itemIndex == focusedIndex) }
         }
+        return snapshot()
+    }
+
+    fun moveFocused(forward: Boolean): NiriWorkspaceState {
+        if (focusedIndex !in columns.indices) return snapshot()
+        val target = if (forward) focusedIndex + 1 else focusedIndex - 1
+        if (target !in columns.indices) return snapshot()
+        val focused = columns[focusedIndex]
+        columns[focusedIndex] = columns[target]
+        columns[target] = focused
+        focusedIndex = target
+        columns.replaceAllIndexed { index, column -> column.copy(focused = index == focusedIndex) }
         return snapshot()
     }
 
@@ -105,18 +117,16 @@ class NiriStyleWindowManager(
     }
 
     fun describe(): String = buildString {
-        appendLine("== borderless freeform window manager ==")
-        appendLine("layout=freeform overlapping windows")
-        appendLine("rule.newWindow=landscape default; centered with a small cascade")
-        appendLine("rule.focus=focused window is raised to the top")
-        appendLine("rule.drag=top-center translucent handle follows pointer 1:1")
-        appendLine("rule.resize=invisible edge and corner hit targets; continuous resize")
+        appendLine("== desktop window state ==")
+        appendLine("model=ordered windows + focus + persisted freeform bounds")
+        appendLine("rules.layout=Rust-owned centered horizontal columns")
+        appendLine("freeform.layout=direct drag/resize bounds")
         appendLine("columns=${columns.size}")
         appendLine("focusedIndex=$focusedIndex")
         columns.forEachIndexed { index, column ->
             appendLine("[$index] id=${column.windowId} app=${column.app.packageName.ifEmpty { column.app.label }} bounds=${column.bounds.flattenToString()} focused=${column.focused} floating=${column.floating}")
         }
-    }
+        }
 }
 
 private inline fun <T> MutableList<T>.replaceAllIndexed(transform: (Int, T) -> T) {

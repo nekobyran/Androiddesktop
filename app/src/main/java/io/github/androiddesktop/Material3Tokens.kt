@@ -19,50 +19,72 @@ import com.google.android.material.color.MaterialColors
  * the same semantic color roles as Material Components instead of maintaining a parallel dark theme.
  */
 object Material3Tokens {
-    @Volatile var Background: Int = 0xFF101418.toInt()
+        @Volatile var Background: Int = 0xFF101418.toInt()
         private set
     @Volatile var Surface: Int = 0xFF191C20.toInt()
+        private set
+    @Volatile var SurfaceContainerLowest: Int = 0xFF14181C.toInt()
+        private set
+    @Volatile var SurfaceContainerLow: Int = 0xFF1B1F24.toInt()
         private set
     @Volatile var SurfaceContainer: Int = 0xFF1F2329.toInt()
         private set
     @Volatile var SurfaceContainerHigh: Int = 0xFF2A2F36.toInt()
         private set
+    @Volatile var SurfaceContainerHighest: Int = 0xFF353A41.toInt()
+        private set
     @Volatile var Primary: Int = 0xFF9DCAFF.toInt()
+        private set
+    @Volatile var OnPrimary: Int = 0xFF003258.toInt()
         private set
     @Volatile var PrimaryContainer: Int = 0xFF174A75.toInt()
         private set
+    @Volatile var OnPrimaryContainer: Int = 0xFFD0E4FF.toInt()
+        private set
     @Volatile var SecondaryContainer: Int = 0xFF39485A.toInt()
+        private set
+    @Volatile var OnSecondaryContainer: Int = 0xFFD7E3F7.toInt()
         private set
     @Volatile var TertiaryContainer: Int = 0xFF553F5D.toInt()
         private set
+    @Volatile var OnTertiaryContainer: Int = 0xFFFAD8FD.toInt()
+        private set
     @Volatile var Outline: Int = 0xFF8A929C.toInt()
+        private set
+    @Volatile var OutlineVariant: Int = 0xFF444A52.toInt()
         private set
     @Volatile var OnSurface: Int = 0xFFE2E2E9.toInt()
         private set
     @Volatile var OnSurfaceVariant: Int = 0xFFC4C7CF.toInt()
         private set
+    @Volatile var Error: Int = 0xFFFFB4AB.toInt()
+        private set
     @Volatile var Warning: Int = 0xFFFFDAD6.toInt()
         private set
 
-    fun bind(context: Context) {
-        val themedSurface = MaterialColors.getColor(context, com.google.android.material.R.attr.colorSurface, Surface)
-        val themedOnSurface = MaterialColors.getColor(context, com.google.android.material.R.attr.colorOnSurface, OnSurface)
+
+        fun bind(context: Context) {
         Background = MaterialColors.getColor(context, android.R.attr.colorBackground, Background)
-        Surface = themedSurface
-        OnSurface = themedOnSurface
+        Surface = MaterialColors.getColor(context, com.google.android.material.R.attr.colorSurface, Surface)
+        SurfaceContainerLowest = MaterialColors.getColor(context, com.google.android.material.R.attr.colorSurfaceContainerLowest, SurfaceContainerLowest)
+        SurfaceContainerLow = MaterialColors.getColor(context, com.google.android.material.R.attr.colorSurfaceContainerLow, SurfaceContainerLow)
+        SurfaceContainer = MaterialColors.getColor(context, com.google.android.material.R.attr.colorSurfaceContainer, SurfaceContainer)
+        SurfaceContainerHigh = MaterialColors.getColor(context, com.google.android.material.R.attr.colorSurfaceContainerHigh, SurfaceContainerHigh)
+        SurfaceContainerHighest = MaterialColors.getColor(context, com.google.android.material.R.attr.colorSurfaceContainerHighest, SurfaceContainerHighest)
+        OnSurface = MaterialColors.getColor(context, com.google.android.material.R.attr.colorOnSurface, OnSurface)
         OnSurfaceVariant = MaterialColors.getColor(context, com.google.android.material.R.attr.colorOnSurfaceVariant, OnSurfaceVariant)
         Primary = MaterialColors.getColor(context, androidx.appcompat.R.attr.colorPrimary, Primary)
+        OnPrimary = MaterialColors.getColor(context, com.google.android.material.R.attr.colorOnPrimary, OnPrimary)
         PrimaryContainer = MaterialColors.getColor(context, com.google.android.material.R.attr.colorPrimaryContainer, PrimaryContainer)
+        OnPrimaryContainer = MaterialColors.getColor(context, com.google.android.material.R.attr.colorOnPrimaryContainer, OnPrimaryContainer)
         SecondaryContainer = MaterialColors.getColor(context, com.google.android.material.R.attr.colorSecondaryContainer, SecondaryContainer)
+        OnSecondaryContainer = MaterialColors.getColor(context, com.google.android.material.R.attr.colorOnSecondaryContainer, OnSecondaryContainer)
         TertiaryContainer = MaterialColors.getColor(context, com.google.android.material.R.attr.colorTertiaryContainer, TertiaryContainer)
+        OnTertiaryContainer = MaterialColors.getColor(context, com.google.android.material.R.attr.colorOnTertiaryContainer, OnTertiaryContainer)
         Outline = MaterialColors.getColor(context, com.google.android.material.R.attr.colorOutline, Outline)
+        OutlineVariant = MaterialColors.getColor(context, com.google.android.material.R.attr.colorOutlineVariant, OutlineVariant)
+        Error = MaterialColors.getColor(context, android.R.attr.colorError, Error)
         Warning = MaterialColors.getColor(context, com.google.android.material.R.attr.colorErrorContainer, Warning)
-
-        // Material 3 surface containers are tonal elevations. Derive them from the active semantic
-        // surface/on-surface pair so dynamic color, light mode and dark mode remain coherent even on
-        // classic Views that do not expose the newer surface-container attrs directly.
-        SurfaceContainer = ColorUtils.blendARGB(themedSurface, themedOnSurface, 0.08f)
-        SurfaceContainerHigh = ColorUtils.blendARGB(themedSurface, themedOnSurface, 0.12f)
     }
 
     fun surface(color: Int, radiusDp: Int, strokeColor: Int? = null, strokeDp: Int = 1): GradientDrawable =

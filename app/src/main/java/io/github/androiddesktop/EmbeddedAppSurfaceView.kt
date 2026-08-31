@@ -201,7 +201,7 @@ class EmbeddedAppSurfaceView(
 
         val token = CoreAuthTokenStore(context).ensureToken()
         val shizuku = ShizukuCoreBridge.get(context).bootstrapCore(token, 4_000L)
-                if (shizuku.coreStarted) {
+        if (shizuku.coreStarted) {
             val recovered = coreClient.ping(700)
             return@synchronized CoreStatus(
                 recovered.success,

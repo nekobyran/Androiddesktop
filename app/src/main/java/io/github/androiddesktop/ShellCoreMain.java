@@ -542,10 +542,10 @@ public final class ShellCoreMain {
         @Override
         public AttributionSource getAttributionSource() {
             if (Build.VERSION.SDK_INT < 31) return null;
-            return new AttributionSource.Builder(Process.myUid())
-                    .setPid(Process.myPid())
-                    .setPackageName(SHELL_PACKAGE)
-                    .build();
+            final AttributionSource.Builder builder = new AttributionSource.Builder(Process.myUid())
+                    .setPackageName(SHELL_PACKAGE);
+            if (Build.VERSION.SDK_INT >= 34) builder.setPid(Process.myPid());
+            return builder.build();
         }
     }
     private static void releaseAllDisplays() {
