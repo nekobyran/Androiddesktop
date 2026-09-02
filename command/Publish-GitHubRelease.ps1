@@ -16,7 +16,6 @@ if ([string]::IsNullOrWhiteSpace($gh) -or !(Test-Path $gh)) {
     throw 'GitHub CLI (gh.exe) was not found in PATH or the WinGet package directory.'
 }
 
-
 $hash = (Get-FileHash -Algorithm SHA256 -Path $apk).Hash
 $bytes = (Get-Item -Path $apk).Length
 $tag = 'v0.3.15'
@@ -38,6 +37,12 @@ Highlights:
 Verification: Rust core tests, Android Kotlin compilation, Android lint with zero errors, debug APK install/cold launch, runtime workbench/app-picker hierarchy checks, release-variant build, stable APK signing, package badging, signature verification, and SHA-256 verification.
 "@
 
+function Quote-ProcessArgument([string]$value) {
+    if ($null -eq $value) { return '""' }
+    if ($value -notmatch '[\s"]') { return $value }
+    return '"' + ($value -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"'
+}
+
 function Invoke-Gh {
     param(
         [Parameter(Mandatory = $true)]
@@ -51,9 +56,7 @@ function Invoke-Gh {
     $psi.UseShellExecute = $false
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
-    foreach ($argument in $ArgumentList) {
-        $null = $psi.ArgumentList.Add($argument)
-    }
+    $psi.Arguments = (($ArgumentList | ForEach-Object { Quote-ProcessArgument ([string]$_) }) -join ' ')
 
     $process = [System.Diagnostics.Process]::Start($psi)
     $stdout = $process.StandardOutput.ReadToEnd()
@@ -84,7 +87,7 @@ if ($view.ExitCode -eq 0) {
         'release', 'create', $tag, $apk,
         '--repo', $repo,
         '--target', 'main',
-                '--title', 'Androiddesktop 0.3.15 Voyage Workbench',
+        '--title', 'Androiddesktop 0.3.15 Voyage Workbench',
         '--notes', $notes
     )
 }
