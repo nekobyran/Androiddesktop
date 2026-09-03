@@ -71,6 +71,8 @@ import eightbitlab.com.blurview.BlurTarget
 import eightbitlab.com.blurview.BlurView
 
 
+import io.github.androiddesktop.browser.AndroidDesktopBrowserPanel
+import io.github.androiddesktop.browser.BrowserTabSnapshot
 import io.github.androiddesktop.files.AndroidFileManagerController
 import io.github.androiddesktop.files.FileManagerPanel
 import java.text.SimpleDateFormat
@@ -198,10 +200,13 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
         private val embeddedSessions = linkedMapOf<Int, EmbeddedAppSurfaceView>()
         private val systemWindowSessions = linkedMapOf<Int, SystemWindowRouteView>()
     private val fileManagerPanels = linkedMapOf<Int, FileManagerPanel>()
+    private val browserPanels = linkedMapOf<Int, AndroidDesktopBrowserPanel>()
+    private val pendingBrowserTabs = linkedMapOf<Int, BrowserTabSnapshot>()
     private val fileManagerControllerDelegate = lazy { AndroidFileManagerController(this) }
     private val fileManagerController by fileManagerControllerDelegate
         private val internalFileManagerPackage = "io.github.androiddesktop.internal.files"
         private val internalSettingsPackage = "io.github.androiddesktop.internal.settings"
+    private val internalBrowserPackage = "io.github.androiddesktop.internal.browser"
     private val internalWirelessPackage = "io.github.androiddesktop.internal.wireless"
     private val internalDialogPackagePrefix = "io.github.androiddesktop.internal.dialog"
     private val launcherRepository by lazy { LauncherAppRepository(this) }
@@ -1112,7 +1117,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
     }
 
     private fun openAppFromChrome(app: DesktopApp) {
-        val builtIn = isFileManagerApp(app) || isSettingsApp(app)
+        val builtIn = isFileManagerApp(app) || isSettingsApp(app) || isBrowserApp(app)
         addWindow(
             app,
             if (builtIn) DisplayMode.PlaceholderSurface else DisplayMode.PrivilegedVirtualDisplay,
@@ -1411,8 +1416,16 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
 
     private fun isFileManagerApp(app: DesktopApp): Boolean = app.packageName == internalFileManagerPackage
 
+    private fun browserApp(): DesktopApp = DesktopApp(
+        "浏览器",
+        internalBrowserPackage,
+        "◎",
+        "Androiddesktop 内建浏览器 · 原生主页 / 系统 WebView / 多标签窗口",
+    )
+
+    private fun isBrowserApp(app: DesktopApp): Boolean = app.packageName == internalBrowserPackage
     private fun withInternalLauncherApps(systemApps: List<DesktopApp>): List<DesktopApp> =
-        listOf(settingsApp(), fileManagerApp()) + systemApps
+        listOf(settingsApp(), fileManagerApp(), browserApp()) + systemApps
 
     private fun refreshLauncherApps(query: String = "") {
         launcherQuery = query
@@ -1577,11 +1590,12 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
                 }
                 lastClickAt = 0L
             }
-            val builtIn = isFileManagerApp(app) || isSettingsApp(app)
+            val builtIn = isFileManagerApp(app) || isSettingsApp(app) || isBrowserApp(app)
             val mode = if (builtIn) DisplayMode.PlaceholderSurface else DisplayMode.PrivilegedVirtualDisplay
             val note = when {
                 isSettingsApp(app) -> "Androiddesktop 内建设置。"
-                isFileManagerApp(app) -> "Androiddesktop 内建文件管理器。"
+                                isFileManagerApp(app) -> "Androiddesktop 内建文件管理器。"
+                isBrowserApp(app) -> "Androiddesktop 内建浏览器。"
                 else -> "从真实启动台创建 VirtualDisplay 会话。"
             }
                         val launchOrigin = NiriWindowMotion.anchorRect(launchAnchor, rootLayer)
@@ -1594,7 +1608,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
     }
 
     private fun showLauncherItemMenu(app: DesktopApp, anchor: View) {
-        val builtIn = isFileManagerApp(app) || isSettingsApp(app)
+        val builtIn = isFileManagerApp(app) || isSettingsApp(app) || isBrowserApp(app)
         val items = mutableListOf<Material3ActionMenu.Item>()
         items += Material3ActionMenu.Item(1, if (app.packageName in pinnedDockPackages) "从 Dock 移除" else "添加到 Dock") { togglePinnedDockApp(app) }
         if (!builtIn) {
@@ -1992,23 +2006,50 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
         }, wallpaperPickerRequestCode)
     }
-    private fun addWindow(app: DesktopApp, mode: DisplayMode, note: String, launchOriginRect: RectF? = null) {
+    private fun addWindow(
+        app: DesktopApp,
+        mode: DisplayMode,
+        note: String,
+        launchOriginRect: RectF? = null,
+        allowDuplicate: Boolean = false,
+        browserInitialTab: BrowserTabSnapshot? = null,
+    ) {
         if (app.packageName.isBlank()) return
         val builtInFiles = isFileManagerApp(app)
         val builtInSettings = isSettingsApp(app)
-        val builtIn = builtInFiles || builtInSettings
+        val builtInBrowser = isBrowserApp(app)
+        val builtIn = builtInFiles || builtInSettings || builtInBrowser
         if (!builtIn) lastTargetPackage = app.packageName
+
+        if (builtInBrowser && !allowDuplicate) {
+            val existingWindowId = windowApps.entries
+                .lastOrNull { (id, existingApp) ->
+                    existingApp.packageName == internalBrowserPackage &&
+                        columnViews.containsKey(id) &&
+                        id !in closingWindowIds
+                }
+                ?.key
+            if (existingWindowId != null) {
+                focusColumn(existingWindowId)
+                toggleLauncher(false)
+                updateConsole("复用已打开浏览器 · windowId=$existingWindowId")
+                return
+            }
+        }
+
         val id = windowSeq++
         val state = niriManager.addWindow(id, app)
         val bounds = when {
             builtInSettings -> Rect(0, 0, dp(780), dp(520))
             builtInFiles -> Rect(0, 0, dp(760), dp(460))
+            builtInBrowser -> Rect(0, 0, dp(1060), dp(640))
             else -> Rect(0, 0, dp(560), dp(320))
         }
         val effectiveMode = if (builtIn) DisplayMode.PlaceholderSurface else mode
         val window = DesktopWindow(id, app, bounds, effectiveMode, note)
         desktopWindows[id] = window
         windowApps[id] = app
+        if (builtInBrowser && browserInitialTab != null) pendingBrowserTabs[id] = browserInitialTab
         val view = buildColumnView(window)
         attachManagedWindow(id, view)
         systemWindowSessions[id]?.let { session ->
@@ -2017,21 +2058,26 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
             }
         }
         if (builtIn && customization.windowMode == DesktopWindowMode.Freeform) {
-            view.applyWindowBounds(defaultFileManagerWindowBounds(columnViews.size - 1))
+            val freeformBounds = if (builtInBrowser) {
+                defaultBrowserWindowBounds(columnViews.size - 1)
+            } else {
+                defaultFileManagerWindowBounds(columnViews.size - 1)
+            }
+            view.applyWindowBounds(freeformBounds)
         }
         refreshDockApps()
         applyWorkspaceState(state)
-                animateWindowOpen(view, app, launchOriginRect)
+        animateWindowOpen(view, app, launchOriginRect)
         updateConsole(
             when {
                 builtInSettings -> "== 设置 ==\nwindowId=$id\nDock / DockFinder / Start menu / taskbar customization\n\n${niriManager.describe()}"
                 builtInFiles -> "== 文件管理器 ==\nwindowId=$id\nAndroid/data backend=Shizuku/Sui restricted user-service\n\n${niriManager.describe()}"
+                builtInBrowser -> "== 浏览器 ==\nwindowId=$id\nAndroid system WebView · native home · isolated tabs\n\n${niriManager.describe()}"
                 else -> corePlanner.sessionBlueprint(app.packageName, bounds) + "\n" + niriManager.describe()
             }
         )
         toggleLauncher(false)
     }
-
     private fun buildColumnView(window: DesktopWindow): BorderlessDesktopWindow {
         val surface = FrameLayout(this).apply {
             background = Material3Tokens.surface(Material3Tokens.Surface, dp(18))
@@ -2059,6 +2105,35 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
         } else if (isFileManagerApp(window.app)) {
             val panel = FileManagerPanel(this, fileManagerController, this) { message -> updateConsole(message) }
             fileManagerPanels[window.id] = panel
+            surface.addView(
+                panel,
+                FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
+            )
+        } else if (isBrowserApp(window.app)) {
+            val panel = AndroidDesktopBrowserPanel(
+                context = this,
+                initialTab = pendingBrowserTabs.remove(window.id),
+                onDetachTab = { snapshot ->
+                    addWindow(
+                        app = browserApp(),
+                        mode = DisplayMode.PlaceholderSurface,
+                        note = "浏览器标签拖出窗口",
+                        allowDuplicate = true,
+                        browserInitialTab = snapshot,
+                    )
+                },
+                onOpenNewWindow = {
+                    addWindow(
+                        app = browserApp(),
+                        mode = DisplayMode.PlaceholderSurface,
+                        note = "浏览器新窗口",
+                        allowDuplicate = true,
+                    )
+                },
+                onCloseWindow = { removeColumn(window.id) },
+                onStatus = { message -> updateConsole(message) },
+            )
+            browserPanels[window.id] = panel
             surface.addView(
                 panel,
                 FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
@@ -2282,6 +2357,20 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
             cascadeStep = dp(12),
         )
     }
+    private fun defaultBrowserWindowBounds(index: Int): Rect {
+        val parentWidth = windowLayer.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
+        val parentHeight = windowLayer.height.takeIf { it > 0 }
+            ?: (resources.displayMetrics.heightPixels - dp(layoutMetrics.dockHeightDp + 64)).coerceAtLeast(dp(300))
+        return DesktopCoreNative.defaultCenteredWindowBounds(
+            parentWidth = parentWidth,
+            parentHeight = parentHeight,
+            inset = dp(8),
+            preferredWidth = dp(if (layoutMetrics.compactPhone) 860 else 1060),
+            preferredHeight = dp(if (layoutMetrics.compactPhone) 500 else 640),
+            cascadeIndex = index,
+            cascadeStep = dp(12),
+        )
+    }
     private fun minimizeWindow(id: Int) {
         val frame = columnViews[id] as? BorderlessDesktopWindow ?: return
         if (!minimizedWindowIds.add(id)) return
@@ -2364,6 +2453,8 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
             wirelessGuideWindowId = null
         }
         fileManagerPanels.remove(id)?.dispose()
+        browserPanels.remove(id)?.dispose()
+        pendingBrowserTabs.remove(id)
         embeddedSessions.remove(id)?.releaseSession()
         systemWindowSessions.remove(id)?.releaseSession()
         val removedView = columnViews.remove(id) as? BorderlessDesktopWindow

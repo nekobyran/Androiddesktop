@@ -82,6 +82,20 @@ object DesktopCoreNative {
     external fun workbenchSelectedPackageNative(stateJson: String): String
 
     @JvmStatic
+    external fun browserSearchEngineCount(): Int
+
+    @JvmStatic
+    external fun browserSearchEngineTitleNative(engineId: Int): String
+
+    @JvmStatic
+    external fun browserSearchEngineShortLabelNative(engineId: Int): String
+
+    @JvmStatic
+    external fun browserSearchEngineHomeHintNative(engineId: Int): String
+
+    @JvmStatic
+    external fun browserResolveInput(engineId: Int, input: String): String
+    @JvmStatic
     private external fun windowRoutePolicyBits(route: Int): Int
 
     @JvmStatic

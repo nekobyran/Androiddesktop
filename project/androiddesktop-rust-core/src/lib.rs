@@ -335,6 +335,89 @@ pub fn workbench_selected_package(state_json: &str) -> Result<String, String> {
     Ok(workbench_decode(state_json)?.selected.unwrap_or_default())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BrowserSearchEngineSpec {
+    pub title: &'static str,
+    pub short_label: &'static str,
+    pub home_hint: &'static str,
+    pub search_prefix: &'static str,
+}
+
+const BROWSER_SEARCH_ENGINES: [BrowserSearchEngineSpec; 4] = [
+    BrowserSearchEngineSpec {
+        title: "Bing",
+        short_label: "B",
+        home_hint: "使用 Bing 搜索或输入网址",
+        search_prefix: "https://www.bing.com/search?q=",
+    },
+    BrowserSearchEngineSpec {
+        title: "Google",
+        short_label: "G",
+        home_hint: "使用 Google 搜索或输入网址",
+        search_prefix: "https://www.google.com/search?q=",
+    },
+    BrowserSearchEngineSpec {
+        title: "DuckDuckGo",
+        short_label: "D",
+        home_hint: "使用 DuckDuckGo 搜索或输入网址",
+        search_prefix: "https://duckduckgo.com/?q=",
+    },
+    BrowserSearchEngineSpec {
+        title: "百度",
+        short_label: "百",
+        home_hint: "使用百度搜索或输入网址",
+        search_prefix: "https://www.baidu.com/s?wd=",
+    },
+];
+
+pub fn browser_search_engine_count() -> usize {
+    BROWSER_SEARCH_ENGINES.len()
+}
+
+pub fn browser_search_engine_spec(engine_id: i32) -> Result<BrowserSearchEngineSpec, String> {
+    if engine_id < 0 {
+        return Err(format!("unknown browser search engine: {engine_id}"));
+    }
+    BROWSER_SEARCH_ENGINES
+        .get(engine_id as usize)
+        .copied()
+        .ok_or_else(|| format!("unknown browser search engine: {engine_id}"))
+}
+
+fn browser_percent_encode_query(input: &str) -> String {
+    let mut encoded = String::with_capacity(input.len());
+    for byte in input.as_bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(*byte, b'-' | b'.' | b'_' | b'~') {
+            encoded.push(*byte as char);
+        } else {
+            use std::fmt::Write as _;
+            let _ = write!(encoded, "%{byte:02X}");
+        }
+    }
+    encoded
+}
+
+pub fn browser_resolve_input(engine_id: i32, raw_input: &str) -> Result<String, String> {
+    let input = raw_input.trim();
+    if input.is_empty() {
+        return Err("browser input cannot be blank".to_string());
+    }
+    let lower = input.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        return Ok(input.to_string());
+    }
+    if !input.chars().any(char::is_whitespace)
+        && (input.contains('.') || lower.starts_with("localhost") || lower.starts_with("127.0.0.1"))
+    {
+        return Ok(format!("https://{input}"));
+    }
+    let engine = browser_search_engine_spec(engine_id)?;
+    Ok(format!(
+        "{}{}",
+        engine.search_prefix,
+        browser_percent_encode_query(input)
+    ))
+}
 pub const CUSTOMIZATION_WALLPAPER_REFRESH_MINUTES: i32 = 0;
 
 pub const CUSTOMIZATION_WALLPAPER_CROSSFADE_MS: i32 = 1;
@@ -2172,6 +2255,64 @@ pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_workbench
 }
 
 #[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_browserSearchEngineCount(
+    _env: JNIEnv,
+    _class: JClass,
+) -> jint {
+    browser_search_engine_count() as jint
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_browserSearchEngineTitleNative(
+    mut env: JNIEnv,
+    _class: JClass,
+    engine_id: jint,
+) -> jstring {
+    jni_command_result(
+        &mut env,
+        browser_search_engine_spec(engine_id).map(|spec| spec.title.to_string()),
+        "browser search engine title",
+    )
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_browserSearchEngineShortLabelNative(
+    mut env: JNIEnv,
+    _class: JClass,
+    engine_id: jint,
+) -> jstring {
+    jni_command_result(
+        &mut env,
+        browser_search_engine_spec(engine_id).map(|spec| spec.short_label.to_string()),
+        "browser search engine short label",
+    )
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_browserSearchEngineHomeHintNative(
+    mut env: JNIEnv,
+    _class: JClass,
+    engine_id: jint,
+) -> jstring {
+    jni_command_result(
+        &mut env,
+        browser_search_engine_spec(engine_id).map(|spec| spec.home_hint.to_string()),
+        "browser search engine home hint",
+    )
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_browserResolveInput(
+    mut env: JNIEnv,
+    _class: JClass,
+    engine_id: jint,
+    input: JString,
+) -> jstring {
+    let result = jni_string_arg(&mut env, &input, "browser input")
+        .and_then(|input| browser_resolve_input(engine_id, &input));
+    jni_command_result(&mut env, result, "browser resolve input")
+}
+#[no_mangle]
 pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_windowRoutePolicyBits(
     mut env: JNIEnv,
     _class: JClass,
@@ -3218,6 +3359,38 @@ pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_remotePai
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn browser_search_engine_contract_is_rust_owned() {
+        assert_eq!(browser_search_engine_count(), 4);
+        let bing = browser_search_engine_spec(0).unwrap();
+        assert_eq!(bing.title, "Bing");
+        assert_eq!(bing.short_label, "B");
+        assert!(bing.home_hint.contains("Bing"));
+        assert!(browser_search_engine_spec(-1).is_err());
+        assert!(browser_search_engine_spec(4).is_err());
+    }
+
+    #[test]
+    fn browser_input_resolution_handles_urls_hosts_and_searches() {
+        assert_eq!(
+            browser_resolve_input(0, " https://example.com/a ").unwrap(),
+            "https://example.com/a"
+        );
+        assert_eq!(
+            browser_resolve_input(0, "example.com/path").unwrap(),
+            "https://example.com/path"
+        );
+        assert_eq!(
+            browser_resolve_input(0, "localhost:8080").unwrap(),
+            "https://localhost:8080"
+        );
+        assert_eq!(
+            browser_resolve_input(0, "猫 猫").unwrap(),
+            "https://www.bing.com/search?q=%E7%8C%AB%20%E7%8C%AB"
+        );
+        assert!(browser_resolve_input(0, "   ").is_err());
+    }
 
     #[test]
     fn focused_rule_column_is_centered_and_neighbors_are_ordered() {
