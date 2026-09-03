@@ -22,6 +22,9 @@ object RemotePairingNative {
     external fun pairingGuardRegisterSuccess()
 
     @JvmStatic
+    external fun verifyProof(expected: String, actual: String): Boolean
+
+    @JvmStatic
     external fun serverExchange(
         code: String,
         clientId: String,
