@@ -18,8 +18,9 @@ object RemotePairingNative {
     @JvmStatic
     external fun pairingGuardRegisterFailure(nowElapsedMs: Long): Long
 
+    /** Returns whether the Android lifecycle layer should generate a fresh pairing code. */
     @JvmStatic
-    external fun pairingGuardRegisterSuccess()
+    external fun pairingGuardRegisterSuccess(): Boolean
 
     @JvmStatic
     external fun verifyProof(expected: String, actual: String): Boolean
