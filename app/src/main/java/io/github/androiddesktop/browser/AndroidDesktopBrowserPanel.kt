@@ -151,7 +151,7 @@ class AndroidDesktopBrowserPanel(
 
         addressInput.setOnEditorActionListener { _, actionId, event ->
             val go = actionId == EditorInfo.IME_ACTION_GO ||
-                (event?.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_UP)
+                (event?.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN)
             if (go) navigateFromInput(addressInput.text?.toString().orEmpty())
             go
         }
@@ -351,7 +351,7 @@ class AndroidDesktopBrowserPanel(
         }
         search.setOnEditorActionListener { _, actionId, event ->
             val go = actionId == EditorInfo.IME_ACTION_GO ||
-                (event?.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_UP)
+                (event?.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN)
             if (go) navigateFromInput(search.text?.toString().orEmpty())
             go
         }
