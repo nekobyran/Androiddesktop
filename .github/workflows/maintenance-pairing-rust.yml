@@ -8,6 +8,8 @@ on:
     branches:
       - main
     paths:
+      - 'app/src/main/java/io/github/androiddesktop/RemoteDesktopGateway.kt'
+      - 'app/src/main/java/io/github/androiddesktop/RemotePairingNative.kt'
       - 'project/androiddesktop-pairing-core/**'
       - 'project/androiddesktop-pairing-jni-rust-core/**'
       - '.github/workflows/maintenance-pairing-rust.yml'
@@ -106,4 +108,47 @@ jobs:
               throw "Pairing JNI library missing for $($target.Rust): $built"
             }
             Write-Host "PASS $($target.Rust) -> $built"
+          }
+
+  android-kotlin-compile:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android 36 platform
+        shell: pwsh
+        run: |
+          $sdkmanager = Join-Path $env:ANDROID_HOME 'cmdline-tools\latest\bin\sdkmanager.bat'
+          & $sdkmanager 'platforms;android-36' 'build-tools;36.0.0' 'platform-tools'
+          if ($LASTEXITCODE -ne 0) {
+            throw 'Android platform installation failed'
+          }
+
+      - name: Use official Gradle distribution mirror in CI checkout
+        shell: pwsh
+        run: |
+          $path = 'gradle\wrapper\gradle-wrapper.properties'
+          $content = Get-Content -LiteralPath $path -Raw
+          $content = $content.Replace(
+            'https\://mirrors.cloud.tencent.com/gradle/gradle-9.4.1-bin.zip',
+            'https\://services.gradle.org/distributions/gradle-9.4.1-bin.zip'
+          )
+          Set-Content -LiteralPath $path -Value $content -Encoding utf8
+
+      - name: Compile Android Kotlin
+        shell: pwsh
+        run: |
+          .\gradlew.bat --no-daemon --max-workers=1 :app:compileDebugKotlin
+          if ($LASTEXITCODE -ne 0) {
+            throw 'compileDebugKotlin failed'
           }
