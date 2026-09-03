@@ -243,10 +243,10 @@ jobs:
             $core = Join-Path 'app\build\generated\rustJniLibs' "$abi\libandroiddesktop_core.so"
             $pairing = Join-Path 'app\build\generated\remotePairingJniLibs' "$abi\libandroiddesktop_pairing_jni.so"
             if (-not (Test-Path -LiteralPath $core -PathType Leaf)) {
-              throw "Main Rust JNI missing for $abi: $core"
+              throw "Main Rust JNI missing for ${abi}: $core"
             }
             if (-not (Test-Path -LiteralPath $pairing -PathType Leaf)) {
-              throw "Pairing JNI missing for $abi: $pairing"
+              throw "Pairing JNI missing for ${abi}: $pairing"
             }
             Write-Host "PASS JNI $abi"
           }
