@@ -435,4 +435,60 @@ mod tests {
             }
         ));
     }
+
+    #[test]
+    fn pairing_guard_unlocks_after_retry_window() {
+        let mut guard = PairingGuard::default();
+        for attempt in 0..5 {
+            assert_eq!(
+                guard.begin_attempt(attempt * 1_000),
+                PairingGuardDecision::Allowed
+            );
+            let decision = guard.register_failure(attempt * 1_000 + 10);
+            if attempt < 4 {
+                assert_eq!(decision, PairingGuardDecision::Rejected);
+            } else {
+                assert!(matches!(
+                    decision,
+                    PairingGuardDecision::Locked {
+                        retry_after_ms: PAIR_LOCK_MS,
+                        newly_locked: true,
+                    }
+                ));
+            }
+        }
+        assert_eq!(
+            guard.begin_attempt(4_010 + PAIR_LOCK_MS - 1),
+            PairingGuardDecision::Locked {
+                retry_after_ms: 1,
+                newly_locked: false,
+            }
+        );
+        assert_eq!(
+            guard.begin_attempt(4_010 + PAIR_LOCK_MS),
+            PairingGuardDecision::Allowed
+        );
+        assert_eq!(
+            guard.register_failure(4_011 + PAIR_LOCK_MS),
+            PairingGuardDecision::Rejected
+        );
+    }
+
+    #[test]
+    fn pairing_guard_abandoned_starts_lock_the_sixth_attempt() {
+        let mut guard = PairingGuard::default();
+        for attempt in 0..MAX_PAIR_FAILURES {
+            assert_eq!(
+                guard.begin_attempt(attempt as u64 * 1_000),
+                PairingGuardDecision::Allowed
+            );
+        }
+        assert_eq!(
+            guard.begin_attempt(MAX_PAIR_FAILURES as u64 * 1_000),
+            PairingGuardDecision::Locked {
+                retry_after_ms: PAIR_LOCK_MS,
+                newly_locked: true,
+            }
+        );
+    }
 }
