@@ -346,6 +346,12 @@ object RemoteDesktopGateway {
             val first = address.address.firstOrNull()?.toInt()?.and(0xff) ?: return false
             return first and 0xfe == 0xfc
         }
+        val octets = address.address
+        if (octets.size == 4) {
+            val first = octets[0].toInt() and 0xff
+            val second = octets[1].toInt() and 0xff
+            if (first == 198 && second in 18..19) return true
+        }
         return false
     }
 
