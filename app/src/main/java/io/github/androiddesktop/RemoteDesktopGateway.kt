@@ -14,7 +14,6 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
-import java.security.MessageDigest
 import java.security.SecureRandom
 
 import java.util.concurrent.ConcurrentHashMap
@@ -237,7 +236,7 @@ object RemoteDesktopGateway {
             return
         }
         val suppliedClientProof = finish[3]
-        if (!PAIR_PROOF_PATTERN.matches(suppliedClientProof) || !constantTimeEquals(expectedClientProof, suppliedClientProof)) {
+        if (!PAIR_PROOF_PATTERN.matches(suppliedClientProof) || !RemotePairingNative.verifyProof(expectedClientProof, suppliedClientProof)) {
             writeLine(output, registerPairingFailure("ERR pairing-code"))
             return
         }
@@ -343,11 +342,6 @@ object RemoteDesktopGateway {
         }
         return false
     }
-
-    private fun constantTimeEquals(expected: String, actual: String): Boolean = MessageDigest.isEqual(
-        expected.toByteArray(Charsets.UTF_8),
-        actual.toByteArray(Charsets.UTF_8),
-    )
 
     private fun sanitizeField(value: String): String = value.trim().replace(Regex("\\s+"), "_").take(80)
 
