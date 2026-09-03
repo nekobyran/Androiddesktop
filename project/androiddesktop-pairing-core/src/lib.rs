@@ -83,9 +83,15 @@ impl PairingGuard {
         }
     }
 
-    pub fn register_success(&mut self) {
+    /// Clears failure/lock state after a successful permanent pairing.
+    ///
+    /// The returned flag owns the policy decision for whether the Android lifecycle
+    /// layer should generate a fresh six-digit pairing code. Kotlin performs the
+    /// SecureRandom operation, but it does not decide when rotation is required.
+    pub fn register_success(&mut self) -> bool {
         self.failure_count = 0;
         self.locked_until_ms = 0;
+        true
     }
 
     fn lock(&mut self, now_ms: u64) -> PairingGuardDecision {
@@ -398,7 +404,7 @@ mod tests {
                 assert_eq!(decision, PairingGuardDecision::Rejected);
             }
         }
-        guard.register_success();
+        assert!(guard.register_success());
         assert_eq!(guard.begin_attempt(5_000), PairingGuardDecision::Allowed);
         assert_eq!(
             guard.register_failure(5_010),
