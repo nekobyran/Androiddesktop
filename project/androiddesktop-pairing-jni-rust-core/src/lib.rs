@@ -1,7 +1,70 @@
-use androiddesktop_pairing_core::{server_finish, server_start, tls_binding};
+use androiddesktop_pairing_core::{
+    server_finish, server_start, tls_binding, PairingGuard, PairingGuardDecision,
+};
 use jni::objects::{JClass, JString};
-use jni::sys::jstring;
+use jni::sys::{jlong, jstring};
 use jni::JNIEnv;
+use std::sync::{Mutex, OnceLock};
+
+static PAIRING_GUARD: OnceLock<Mutex<PairingGuard>> = OnceLock::new();
+
+fn pairing_guard() -> &'static Mutex<PairingGuard> {
+    PAIRING_GUARD.get_or_init(|| Mutex::new(PairingGuard::default()))
+}
+
+fn with_pairing_guard<T>(action: impl FnOnce(&mut PairingGuard) -> T) -> T {
+    let mut guard = pairing_guard()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    action(&mut guard)
+}
+
+fn encode_pairing_guard_decision(decision: PairingGuardDecision) -> jlong {
+    match decision {
+        PairingGuardDecision::Allowed | PairingGuardDecision::Rejected => 0,
+        PairingGuardDecision::Locked {
+            retry_after_ms,
+            newly_locked,
+        } => {
+            let retry_after_ms = retry_after_ms.min(i64::MAX as u64).max(1) as i64;
+            if newly_locked {
+                -retry_after_ms
+            } else {
+                retry_after_ms
+            }
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_RemotePairingNative_pairingGuardBeginAttempt(
+    _env: JNIEnv,
+    _class: JClass,
+    now_ms: jlong,
+) -> jlong {
+    with_pairing_guard(|guard| {
+        encode_pairing_guard_decision(guard.begin_attempt(now_ms.max(0) as u64))
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_RemotePairingNative_pairingGuardRegisterFailure(
+    _env: JNIEnv,
+    _class: JClass,
+    now_ms: jlong,
+) -> jlong {
+    with_pairing_guard(|guard| {
+        encode_pairing_guard_decision(guard.register_failure(now_ms.max(0) as u64))
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_RemotePairingNative_pairingGuardRegisterSuccess(
+    _env: JNIEnv,
+    _class: JClass,
+) {
+    with_pairing_guard(PairingGuard::register_success);
+}
 
 #[no_mangle]
 pub extern "system" fn Java_io_github_androiddesktop_RemotePairingNative_serverExchange(
@@ -117,6 +180,32 @@ mod tests {
         assert_eq!(
             tls_binding(&client_material.access_token, &certificate).unwrap(),
             fields[5]
+        );
+    }
+
+    #[test]
+    fn pairing_guard_jni_encoding_distinguishes_new_and_existing_lock() {
+        assert_eq!(
+            encode_pairing_guard_decision(PairingGuardDecision::Allowed),
+            0
+        );
+        assert_eq!(
+            encode_pairing_guard_decision(PairingGuardDecision::Rejected),
+            0
+        );
+        assert_eq!(
+            encode_pairing_guard_decision(PairingGuardDecision::Locked {
+                retry_after_ms: 42_000,
+                newly_locked: false,
+            }),
+            42_000
+        );
+        assert_eq!(
+            encode_pairing_guard_decision(PairingGuardDecision::Locked {
+                retry_after_ms: 60_000,
+                newly_locked: true,
+            }),
+            -60_000
         );
     }
 
