@@ -9,6 +9,8 @@ type HmacSha256 = Hmac<Sha256>;
 
 const PROTOCOL_CONTEXT: &[u8] = b"Androiddesktop remote pairing SPAKE2 v1";
 const MAX_ID_BYTES: usize = 128;
+const MAX_PAIR_FAILURES: u32 = 5;
+const PAIR_LOCK_MS: u64 = 60_000;
 
 pub struct ClientHandshake {
     inner: Spake2<Ed25519Group>,
@@ -27,6 +29,73 @@ pub struct PairingMaterial {
     pub access_token: String,
     pub client_proof: String,
     pub server_proof: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PairingGuardDecision {
+    Allowed,
+    Rejected,
+    Locked {
+        retry_after_ms: u64,
+        newly_locked: bool,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PairingGuard {
+    failure_count: u32,
+    locked_until_ms: u64,
+}
+
+impl PairingGuard {
+    pub fn begin_attempt(&mut self, now_ms: u64) -> PairingGuardDecision {
+        if now_ms < self.locked_until_ms {
+            return PairingGuardDecision::Locked {
+                retry_after_ms: self.locked_until_ms - now_ms,
+                newly_locked: false,
+            };
+        }
+        if self.locked_until_ms != 0 {
+            self.locked_until_ms = 0;
+        }
+        self.failure_count = self.failure_count.saturating_add(1);
+        if self.failure_count > MAX_PAIR_FAILURES {
+            self.lock(now_ms)
+        } else {
+            PairingGuardDecision::Allowed
+        }
+    }
+
+    pub fn register_failure(&mut self, now_ms: u64) -> PairingGuardDecision {
+        if now_ms < self.locked_until_ms {
+            return PairingGuardDecision::Locked {
+                retry_after_ms: self.locked_until_ms - now_ms,
+                newly_locked: false,
+            };
+        }
+        if self.locked_until_ms != 0 {
+            self.locked_until_ms = 0;
+        }
+        if self.failure_count < MAX_PAIR_FAILURES {
+            PairingGuardDecision::Rejected
+        } else {
+            self.lock(now_ms)
+        }
+    }
+
+    pub fn register_success(&mut self) {
+        self.failure_count = 0;
+        self.locked_until_ms = 0;
+    }
+
+    fn lock(&mut self, now_ms: u64) -> PairingGuardDecision {
+        self.failure_count = 0;
+        self.locked_until_ms = now_ms.saturating_add(PAIR_LOCK_MS);
+        PairingGuardDecision::Locked {
+            retry_after_ms: PAIR_LOCK_MS,
+            newly_locked: true,
+        }
+    }
 }
 
 pub fn validate_pairing_code(code: &str) -> Result<(), String> {
@@ -284,5 +353,86 @@ mod tests {
         }
         assert!(validate_pairing_code("000000").is_ok());
         assert!(validate_pairing_code("999999").is_ok());
+    }
+
+    #[test]
+    fn pairing_guard_locks_on_fifth_failed_attempt() {
+        let mut guard = PairingGuard::default();
+        for attempt in 0..4 {
+            assert_eq!(
+                guard.begin_attempt(attempt * 1_000),
+                PairingGuardDecision::Allowed
+            );
+            assert_eq!(
+                guard.register_failure(attempt * 1_000 + 10),
+                PairingGuardDecision::Rejected
+            );
+        }
+        assert_eq!(guard.begin_attempt(4_000), PairingGuardDecision::Allowed);
+        assert_eq!(
+            guard.register_failure(4_010),
+            PairingGuardDecision::Locked {
+                retry_after_ms: PAIR_LOCK_MS,
+                newly_locked: true,
+            }
+        );
+        assert_eq!(
+            guard.begin_attempt(4_510),
+            PairingGuardDecision::Locked {
+                retry_after_ms: PAIR_LOCK_MS - 500,
+                newly_locked: false,
+            }
+        );
+    }
+
+    #[test]
+    fn pairing_guard_success_clears_failures_and_lock() {
+        let mut guard = PairingGuard::default();
+        for attempt in 0..5 {
+            assert_eq!(
+                guard.begin_attempt(attempt * 1_000),
+                PairingGuardDecision::Allowed
+            );
+            let decision = guard.register_failure(attempt * 1_000 + 10);
+            if attempt < 4 {
+                assert_eq!(decision, PairingGuardDecision::Rejected);
+            }
+        }
+        guard.register_success();
+        assert_eq!(guard.begin_attempt(5_000), PairingGuardDecision::Allowed);
+        assert_eq!(
+            guard.register_failure(5_010),
+            PairingGuardDecision::Rejected
+        );
+    }
+
+    #[test]
+    fn pairing_guard_stale_attempt_cannot_rotate_code_twice() {
+        let mut guard = PairingGuard::default();
+        for attempt in 0..4 {
+            assert_eq!(
+                guard.begin_attempt(attempt * 1_000),
+                PairingGuardDecision::Allowed
+            );
+            assert_eq!(
+                guard.register_failure(attempt * 1_000 + 10),
+                PairingGuardDecision::Rejected
+            );
+        }
+        assert_eq!(guard.begin_attempt(4_000), PairingGuardDecision::Allowed);
+        assert!(matches!(
+            guard.register_failure(4_010),
+            PairingGuardDecision::Locked {
+                newly_locked: true,
+                ..
+            }
+        ));
+        assert!(matches!(
+            guard.register_failure(4_020),
+            PairingGuardDecision::Locked {
+                newly_locked: false,
+                ..
+            }
+        ));
     }
 }
