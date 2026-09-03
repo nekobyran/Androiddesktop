@@ -1,8 +1,8 @@
 use androiddesktop_pairing_core::{
-    server_finish, server_start, tls_binding, PairingGuard, PairingGuardDecision,
+    server_finish, server_start, tls_binding, verify_proof, PairingGuard, PairingGuardDecision,
 };
 use jni::objects::{JClass, JString};
-use jni::sys::{jlong, jstring};
+use jni::sys::{jboolean, jlong, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 use std::sync::{Mutex, OnceLock};
 
@@ -64,6 +64,28 @@ pub extern "system" fn Java_io_github_androiddesktop_RemotePairingNative_pairing
     _class: JClass,
 ) {
     with_pairing_guard(PairingGuard::register_success);
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_RemotePairingNative_verifyProof(
+    mut env: JNIEnv,
+    _class: JClass,
+    expected: JString,
+    actual: JString,
+) -> jboolean {
+    let result = (|| -> Result<bool, String> {
+        let expected = read_string(&mut env, &expected, "expected proof")?;
+        let actual = read_string(&mut env, &actual, "actual proof")?;
+        Ok(verify_proof(&expected, &actual))
+    })();
+    match result {
+        Ok(true) => JNI_TRUE,
+        Ok(false) => JNI_FALSE,
+        Err(error) => {
+            let _ = env.throw_new("java/lang/IllegalStateException", error);
+            JNI_FALSE
+        }
+    }
 }
 
 #[no_mangle]
@@ -153,7 +175,7 @@ fn sanitize_error(error: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use androiddesktop_pairing_core::{client_finish, client_start, verify_proof};
+    use androiddesktop_pairing_core::{client_finish, client_start};
 
     #[test]
     fn server_exchange_matches_client_material_and_tls_binding() {
@@ -207,6 +229,14 @@ mod tests {
             }),
             -60_000
         );
+    }
+
+    #[test]
+    fn proof_verification_rejects_invalid_or_different_values() {
+        let token = "A".repeat(43);
+        assert!(verify_proof(&token, &token));
+        assert!(!verify_proof(&token, &"B".repeat(43)));
+        assert!(!verify_proof("not-base64!", "not-base64!"));
     }
 
     #[test]
