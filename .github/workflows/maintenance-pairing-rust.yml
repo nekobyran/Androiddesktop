@@ -66,6 +66,14 @@ jobs:
         with:
           targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
 
+      - name: Test pairing core on Windows host
+        shell: pwsh
+        run: cargo test --manifest-path project/androiddesktop-pairing-core/Cargo.toml --locked
+
+      - name: Test pairing JNI on Windows host
+        shell: pwsh
+        run: cargo test --manifest-path project/androiddesktop-pairing-jni-rust-core/Cargo.toml --locked
+
       - name: Build pairing JNI for Android ABIs
         shell: pwsh
         run: |
