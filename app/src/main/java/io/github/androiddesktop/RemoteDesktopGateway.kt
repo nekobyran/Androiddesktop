@@ -30,8 +30,6 @@ object RemoteDesktopGateway {
     private const val PAIRING_PROTOCOL_PREFIX = "ADPAIR/2"
 
     private const val MAX_LINE_BYTES = 4096
-    private const val MAX_PAIR_FAILURES = 5
-    private const val PAIR_LOCK_MS = 60_000L
 
     private val started = AtomicBoolean(false)
     private val workers = Executors.newCachedThreadPool { runnable ->
@@ -56,9 +54,6 @@ object RemoteDesktopGateway {
 
     @Volatile
     private var controlServer: ServerSocket? = null
-
-    private var pairFailureCount = 0
-    private var pairLockedUntilElapsedMs = 0L
 
     fun start(context: Context) {
         if (!started.compareAndSet(false, true)) return
@@ -188,17 +183,10 @@ object RemoteDesktopGateway {
         }
 
         val code = synchronized(pairingLock) {
-            val now = SystemClock.elapsedRealtime()
-            if (now < pairLockedUntilElapsedMs) {
-                writeLine(output, "ERR pairing-locked retryAfterMs=${pairLockedUntilElapsedMs - now}")
-                return
-            }
-            pairFailureCount += 1
-            if (pairFailureCount > MAX_PAIR_FAILURES) {
-                pairFailureCount = 0
-                pairLockedUntilElapsedMs = now + PAIR_LOCK_MS
-                pairingCodeValue = generatePairingCode()
-                writeLine(output, "ERR pairing-locked retryAfterMs=$PAIR_LOCK_MS")
+            val guardDecision = RemotePairingNative.pairingGuardBeginAttempt(SystemClock.elapsedRealtime())
+            if (guardDecision != 0L) {
+                if (guardDecision < 0L) pairingCodeValue = generatePairingCode()
+                writeLine(output, "ERR pairing-locked retryAfterMs=${pairingRetryAfterMs(guardDecision)}")
                 return
             }
             pairingCodeValue
@@ -257,8 +245,7 @@ object RemoteDesktopGateway {
         try {
             pairingStore.pair(clientId, accessToken)
             synchronized(pairingLock) {
-                pairFailureCount = 0
-                pairLockedUntilElapsedMs = 0L
+                RemotePairingNative.pairingGuardRegisterSuccess()
                 pairingCodeValue = generatePairingCode()
             }
             writeLine(output, "OK paired deviceId=${pairingStore.deviceId}")
@@ -268,12 +255,14 @@ object RemoteDesktopGateway {
     }
 
     private fun registerPairingFailure(message: String): String = synchronized(pairingLock) {
-        if (pairFailureCount < MAX_PAIR_FAILURES) return@synchronized message
-        pairFailureCount = 0
-        pairLockedUntilElapsedMs = SystemClock.elapsedRealtime() + PAIR_LOCK_MS
-        pairingCodeValue = generatePairingCode()
-        "ERR pairing-locked retryAfterMs=$PAIR_LOCK_MS"
+        val guardDecision = RemotePairingNative.pairingGuardRegisterFailure(SystemClock.elapsedRealtime())
+        if (guardDecision == 0L) return@synchronized message
+        if (guardDecision < 0L) pairingCodeValue = generatePairingCode()
+        "ERR pairing-locked retryAfterMs=${pairingRetryAfterMs(guardDecision)}"
     }
+
+    private fun pairingRetryAfterMs(guardDecision: Long): Long =
+        if (guardDecision < 0L) -guardDecision else guardDecision
 
 
     private fun createDisplay(parts: List<String>, ownerClientId: String, accessToken: String): String {
