@@ -39,3 +39,63 @@ jobs:
 
       - name: Clippy pairing JNI
         run: cargo clippy --manifest-path project/androiddesktop-pairing-jni-rust-core/Cargo.toml --locked --all-targets -- -D warnings
+
+  pairing-android-abi:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install project NDK
+        shell: pwsh
+        run: |
+          $sdkmanager = Join-Path $env:ANDROID_HOME 'cmdline-tools\latest\bin\sdkmanager.bat'
+          if (-not (Test-Path -LiteralPath $sdkmanager -PathType Leaf)) {
+            throw "sdkmanager missing: $sdkmanager"
+          }
+          & $sdkmanager 'ndk;29.0.14206865'
+          if ($LASTEXITCODE -ne 0) {
+            throw 'NDK installation failed'
+          }
+
+      - name: Install Rust Android targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
+
+      - name: Build pairing JNI for Android ABIs
+        shell: pwsh
+        run: |
+          $ndk = Join-Path $env:ANDROID_HOME 'ndk\29.0.14206865'
+          $toolBin = Join-Path $ndk 'toolchains\llvm\prebuilt\windows-x86_64\bin'
+          if (-not (Test-Path -LiteralPath $toolBin -PathType Container)) {
+            throw "NDK toolchain missing: $toolBin"
+          }
+
+          $targets = @(
+            @{ Rust = 'aarch64-linux-android'; Linker = 'aarch64-linux-android24-clang.cmd' },
+            @{ Rust = 'armv7-linux-androideabi'; Linker = 'armv7a-linux-androideabi24-clang.cmd' },
+            @{ Rust = 'i686-linux-android'; Linker = 'i686-linux-android24-clang.cmd' },
+            @{ Rust = 'x86_64-linux-android'; Linker = 'x86_64-linux-android24-clang.cmd' }
+          )
+
+          foreach ($target in $targets) {
+            $linker = Join-Path $toolBin $target.Linker
+            if (-not (Test-Path -LiteralPath $linker -PathType Leaf)) {
+              throw "NDK linker missing: $linker"
+            }
+            $envName = 'CARGO_TARGET_' + ($target.Rust.ToUpperInvariant().Replace('-', '_')) + '_LINKER'
+            Set-Item -Path "Env:$envName" -Value $linker
+            cargo build --manifest-path project/androiddesktop-pairing-jni-rust-core/Cargo.toml --target $target.Rust --locked
+            if ($LASTEXITCODE -ne 0) {
+              throw "Pairing JNI cargo build failed for $($target.Rust)"
+            }
+            $built = Join-Path 'project\androiddesktop-pairing-jni-rust-core\target' "$($target.Rust)\debug\libandroiddesktop_pairing_jni.so"
+            if (-not (Test-Path -LiteralPath $built -PathType Leaf)) {
+              throw "Pairing JNI library missing for $($target.Rust): $built"
+            }
+            Write-Host "PASS $($target.Rust) -> $built"
+          }
