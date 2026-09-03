@@ -1,0 +1,41 @@
+name: Maintenance Pairing Rust
+
+on:
+  push:
+    branches:
+      - maintenance/recover-handoffs-20260904
+  pull_request:
+    branches:
+      - main
+    paths:
+      - 'project/androiddesktop-pairing-core/**'
+      - 'project/androiddesktop-pairing-jni-rust-core/**'
+      - '.github/workflows/maintenance-pairing-rust.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pairing-rust:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Test pairing core
+        run: cargo test --manifest-path project/androiddesktop-pairing-core/Cargo.toml --locked
+
+      - name: Clippy pairing core
+        run: cargo clippy --manifest-path project/androiddesktop-pairing-core/Cargo.toml --locked --all-targets -- -D warnings
+
+      - name: Test pairing JNI
+        run: cargo test --manifest-path project/androiddesktop-pairing-jni-rust-core/Cargo.toml --locked
+
+      - name: Clippy pairing JNI
+        run: cargo clippy --manifest-path project/androiddesktop-pairing-jni-rust-core/Cargo.toml --locked --all-targets -- -D warnings
