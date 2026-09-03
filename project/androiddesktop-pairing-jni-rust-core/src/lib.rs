@@ -62,8 +62,12 @@ pub extern "system" fn Java_io_github_androiddesktop_RemotePairingNative_pairing
 pub extern "system" fn Java_io_github_androiddesktop_RemotePairingNative_pairingGuardRegisterSuccess(
     _env: JNIEnv,
     _class: JClass,
-) {
-    with_pairing_guard(PairingGuard::register_success);
+) -> jboolean {
+    if with_pairing_guard(PairingGuard::register_success) {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
 }
 
 #[no_mangle]
