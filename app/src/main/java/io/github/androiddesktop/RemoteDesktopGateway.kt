@@ -244,8 +244,9 @@ object RemoteDesktopGateway {
         try {
             pairingStore.pair(clientId, accessToken)
             synchronized(pairingLock) {
-                RemotePairingNative.pairingGuardRegisterSuccess()
-                pairingCodeValue = generatePairingCode()
+                if (RemotePairingNative.pairingGuardRegisterSuccess()) {
+                    pairingCodeValue = generatePairingCode()
+                }
             }
             writeLine(output, "OK paired deviceId=${pairingStore.deviceId}")
         } catch (error: Exception) {
@@ -333,12 +334,6 @@ object RemoteDesktopGateway {
         if (address is Inet6Address) {
             val first = address.address.firstOrNull()?.toInt()?.and(0xff) ?: return false
             return first and 0xfe == 0xfc
-        }
-        val octets = address.address
-        if (octets.size == 4) {
-            val first = octets[0].toInt() and 0xff
-            val second = octets[1].toInt() and 0xff
-            if (first == 198 && second in 18..19) return true
         }
         return false
     }
