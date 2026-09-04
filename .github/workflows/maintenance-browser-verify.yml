@@ -111,10 +111,13 @@ jobs:
 
           $aapt2 = Join-Path $env:ANDROID_HOME 'build-tools\36.0.0\aapt2.exe'
           $badging = (& $aapt2 dump badging $apk.FullName | Out-String)
+          if ($badging -notmatch "package: name='io\.github\.androiddesktop\.dev'") {
+            throw "Unexpected package name in debug APK: $badging"
+          }
           if ($badging -notmatch "versionCode='20'") {
             throw "Unexpected versionCode in debug APK: $badging"
           }
-          if ($badging -notmatch "versionName='0\.3\.17'") {
+          if ($badging -notmatch "versionName='0\.3\.17-dev'") {
             throw "Unexpected versionName in debug APK: $badging"
           }
 
@@ -142,4 +145,4 @@ jobs:
             Write-Host "PASS browser JNI $abi"
           }
 
-          Write-Host "PASS browser debug badging: versionCode=20 versionName=0.3.17"
+          Write-Host "PASS browser debug badging: package=io.github.androiddesktop.dev versionCode=20 versionName=0.3.17-dev"
