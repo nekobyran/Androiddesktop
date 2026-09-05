@@ -12,6 +12,8 @@ import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Rect
 import android.graphics.RectF
@@ -122,8 +124,9 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
     private lateinit var dockContentBar: LinearLayout
     private lateinit var dockPinnedDivider: View
 
-        private lateinit var dockRunningDivider: View
+    private lateinit var dockRunningDivider: View
     private lateinit var dockViewport: View
+    private var dockLauncherIcon: ImageView? = null
         private lateinit var dockHolder: View
 
         private var finderBar: View? = null
@@ -872,6 +875,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
     private fun buildDock(): View {
         dockMagnificationItems.clear()
         lastRunningDockPackages = emptyList()
+        dockLauncherIcon = null
         val vertical = customization.dockDirection.vertical
         val scale = customization.dockSizePercent / 100f
         fun scaled(value: Int): Int = dp((value * scale).toInt().coerceAtLeast(1))
@@ -1029,6 +1033,9 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
 
         refreshPinnedDockApps()
         refreshDockLayout()
+        dockGlass.post {
+            dockGlass.post { refreshDockLauncherContentColor(surfaceColor) }
+        }
         return holder
     }
 
@@ -3621,6 +3628,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
             scaleType = ImageView.ScaleType.FIT_CENTER
             contentDescription = label
         }
+        if (label == "启动台") dockLauncherIcon = icon
         box.addView(
             icon,
             FrameLayout.LayoutParams(dp(iconSizeDp), dp(iconSizeDp), Gravity.CENTER),
@@ -3630,6 +3638,54 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
         }
                 registerDockMagnificationItem(box, icon, glow)
         return box
+    }
+
+    private fun refreshDockLauncherContentColor(surfaceColor: Int) {
+        val icon = dockLauncherIcon ?: return
+        val wallpaperColor = sampleWallpaperColorBehind(dockGlass) ?: return
+        val actualBackground = ColorUtils.compositeColors(surfaceColor, wallpaperColor)
+        val onSurfaceContrast = ColorUtils.calculateContrast(Material3Tokens.OnSurface, actualBackground)
+        val surfaceContrast = ColorUtils.calculateContrast(Material3Tokens.Surface, actualBackground)
+        val resolved = if (onSurfaceContrast >= surfaceContrast) Material3Tokens.OnSurface else Material3Tokens.Surface
+        icon.imageTintList = android.content.res.ColorStateList.valueOf(resolved)
+        Log.i(
+            "AndroiddesktopDock",
+            "launcher tint sampled local wallpaper onSurface=${"%.2f".format(Locale.US, onSurfaceContrast)} surface=${"%.2f".format(Locale.US, surfaceContrast)}",
+        )
+    }
+
+    private fun sampleWallpaperColorBehind(view: View): Int? {
+        if (!::wallpaperHost.isInitialized || view.width <= 0 || view.height <= 0 || wallpaperHost.width <= 0 || wallpaperHost.height <= 0) return null
+        val viewLocation = IntArray(2)
+        val wallpaperLocation = IntArray(2)
+        view.getLocationInWindow(viewLocation)
+        wallpaperHost.getLocationInWindow(wallpaperLocation)
+        val left = (viewLocation[0] - wallpaperLocation[0]).coerceIn(0, wallpaperHost.width)
+        val top = (viewLocation[1] - wallpaperLocation[1]).coerceIn(0, wallpaperHost.height)
+        val right = (left + view.width).coerceAtMost(wallpaperHost.width)
+        val bottom = (top + view.height).coerceAtMost(wallpaperHost.height)
+        if (right <= left || bottom <= top) return null
+
+        val bitmap = Bitmap.createBitmap(right - left, bottom - top, Bitmap.Config.ARGB_8888)
+        return try {
+            val canvas = Canvas(bitmap)
+            canvas.translate(-left.toFloat(), -top.toFloat())
+            wallpaperHost.draw(canvas)
+            val pixels = IntArray(bitmap.width * bitmap.height)
+            bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+            if (pixels.isEmpty()) return null
+            var red = 0L
+            var green = 0L
+            var blue = 0L
+            for (pixel in pixels) {
+                red += Color.red(pixel)
+                green += Color.green(pixel)
+                blue += Color.blue(pixel)
+            }
+            Color.rgb((red / pixels.size).toInt(), (green / pixels.size).toInt(), (blue / pixels.size).toInt())
+        } finally {
+            bitmap.recycle()
+        }
     }
 
     private fun resolveDockContentColor(surfaceColor: Int): Int {
@@ -4015,3 +4071,5 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 }
+
+
