@@ -37,9 +37,9 @@ class VoyageWorkbenchView(
     private val blurTarget: BlurTarget,
     private val availableApps: () -> List<DesktopApp>,
     private val resolveApp: (String) -> DesktopApp?,
-        private val resolveIcon: (DesktopApp) -> Drawable,
+    private val resolveIcon: (DesktopApp) -> Drawable,
+        private val privilegeChannel: () -> DesktopPrivilegeChannel,
     private val onSessionState: (EmbeddedAppSurfaceView.State) -> Unit,
-
     private val onOpenStateChanged: (Boolean) -> Unit,
 ) : FrameLayout(context) {
 
@@ -77,7 +77,7 @@ class VoyageWorkbenchView(
 
     fun open() {
         if (visibility == View.VISIBLE) return
-        visibility = View.VISIBLE
+                visibility = View.VISIBLE
         onOpenStateChanged(true)
         alpha = 0f
         mainCard.translationY = dp(18).toFloat()
@@ -481,10 +481,10 @@ class VoyageWorkbenchView(
 
         val session = EmbeddedAppSurfaceView(
             context = context,
-                        targetPackage = app.packageName,
-            windowRoute = DesktopWindowRoute.DextopVirtualDisplay,
+            targetPackage = app.packageName,
+            windowRoute = DesktopWindowRoute.VirtualDisplayWorkspace,
+            privilegeChannel = privilegeChannel(),
             onState = { state ->
-
                 onSessionState(state)
                 when {
                     state.launched -> {

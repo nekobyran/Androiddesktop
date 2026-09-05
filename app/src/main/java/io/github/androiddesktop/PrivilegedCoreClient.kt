@@ -1,6 +1,7 @@
 package io.github.androiddesktop
 
 import android.content.Context
+
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
@@ -40,6 +41,10 @@ class PrivilegedCoreClient(context: Context) {
         require(height in 320..4096) { "invalid trusted display height=$height" }
         require(densityDpi in 80..1000) { "invalid trusted display density=$densityDpi" }
         require(fps in 15..120) { "invalid trusted display fps=$fps" }
+        val reclaim = reclaimOrphanSessionsOnce()
+        if (!reclaim.success) {
+            return TrustedDisplayCreateResult(false, null, "trusted display orphan reclaim failed: ${reclaim.response}")
+        }
         val raw = request(
             "display-create|$width|$height|$densityDpi|$fps",
             connectTimeoutMs = 2_000,
@@ -62,10 +67,43 @@ class PrivilegedCoreClient(context: Context) {
         )
 
     fun tap(displayId: Int, x: Int, y: Int): Result =
-        request("tap|$displayId|${x.coerceAtLeast(0)}|${y.coerceAtLeast(0)}")
+        requestInput("tap|$displayId|${x.coerceAtLeast(0)}|${y.coerceAtLeast(0)}")
+
+    fun touch(
+        displayId: Int,
+        action: Int,
+        x: Int,
+        y: Int,
+        downTimeMs: Long,
+        eventTimeMs: Long,
+    ): Result = requestInput(
+        "touch|$displayId|$action|${x.coerceAtLeast(0)}|${y.coerceAtLeast(0)}|${downTimeMs.coerceAtLeast(0L)}|${eventTimeMs.coerceAtLeast(downTimeMs)}",
+        connectTimeoutMs = 600,
+        readTimeoutMs = 1_200,
+    )
 
     fun key(displayId: Int, keyCode: Int): Result =
-        request("key|$displayId|${keyCode.coerceAtLeast(0)}")
+        requestInput("key|$displayId|${keyCode.coerceAtLeast(0)}")
+
+    fun keyEvent(
+        displayId: Int,
+        action: Int,
+        keyCode: Int,
+        downTimeMs: Long,
+        eventTimeMs: Long,
+        metaState: Int,
+        repeatCount: Int,
+    ): Result = requestInput(
+        "key-event|$displayId|$action|${keyCode.coerceAtLeast(0)}|${downTimeMs.coerceAtLeast(0L)}|${eventTimeMs.coerceAtLeast(downTimeMs)}|$metaState|${repeatCount.coerceAtLeast(0)}",
+        connectTimeoutMs = 600,
+        readTimeoutMs = 1_200,
+    )
+    private fun reclaimOrphanSessionsOnce(): Result = synchronized(PROCESS_SESSION_LOCK) {
+        if (orphanSessionsReclaimed) return@synchronized Result(true, "OK display orphan reclaim already completed")
+        val reclaim = request("display-release-all", readTimeoutMs = 10_000)
+        if (reclaim.success) orphanSessionsReclaimed = true
+        reclaim
+    }
 
     private fun parseTrustedDisplay(response: String): TrustedDisplayCreateResult {
         val prefix = "OK trustedDisplay "
@@ -108,13 +146,61 @@ class PrivilegedCoreClient(context: Context) {
         }
     }
 
-    private fun request(
+    private data class InputChannel(
+        val socket: Socket,
+        val reader: BufferedReader,
+        val writer: OutputStreamWriter,
+    )
+
+    private fun requestInput(
+        command: String,
+        connectTimeoutMs: Int = 600,
+        readTimeoutMs: Int = 1_200,
+    ): Result = synchronized(PROCESS_INPUT_LOCK) {
+        try {
+            val channel = processInputChannel ?: Socket().let { socket ->
+                socket.connect(InetSocketAddress(LOOPBACK_HOST, PORT), connectTimeoutMs)
+                socket.tcpNoDelay = true
+                socket.soTimeout = readTimeoutMs
+                InputChannel(
+                    socket = socket,
+                    reader = BufferedReader(InputStreamReader(socket.inputStream, Charsets.UTF_8)),
+                    writer = OutputStreamWriter(socket.outputStream, Charsets.UTF_8),
+                ).also { processInputChannel = it }
+            }
+            channel.socket.soTimeout = readTimeoutMs
+            channel.writer.write(authToken)
+            channel.writer.write('|'.code)
+            channel.writer.write(command)
+            channel.writer.write("\n")
+            channel.writer.flush()
+            val response = channel.reader.readLine()
+            if (response == null) {
+                closeInputChannelLocked()
+                Result(false, "empty response")
+            } else {
+                Result(response.startsWith("OK"), response)
+            }
+        } catch (error: Exception) {
+            closeInputChannelLocked()
+            Result(false, "${error.javaClass.simpleName}: ${error.message}")
+        }
+    }
+
+    private fun closeInputChannelLocked() {
+        val channel = processInputChannel
+        processInputChannel = null
+        channel?.socket?.close()
+    }
+
+            private fun request(
         command: String,
         connectTimeoutMs: Int = 1_500,
         readTimeoutMs: Int = 3_500,
     ): Result = runCatching {
         Socket().use { socket ->
             socket.connect(InetSocketAddress(LOOPBACK_HOST, PORT), connectTimeoutMs)
+            socket.tcpNoDelay = true
             socket.soTimeout = readTimeoutMs
             val writer = OutputStreamWriter(socket.outputStream, Charsets.UTF_8)
             writer.write(authToken)
@@ -126,16 +212,20 @@ class PrivilegedCoreClient(context: Context) {
             Result(response.startsWith("OK"), response.ifEmpty { "empty response" })
         }
     }.getOrElse { Result(false, "${it.javaClass.simpleName}: ${it.message}") }
-
     private fun sanitizePackage(value: String): String {
         val normalized = value.trim()
-        require(PACKAGE_REGEX.matches(normalized)) { "invalid package: $value" }
+        require(DesktopCoreNative.adbValidPackage(normalized)) { "invalid package: $value" }
         return normalized
     }
 
     companion object {
+        private val PROCESS_SESSION_LOCK = Any()
+        private val PROCESS_INPUT_LOCK = Any()
+        @Volatile private var orphanSessionsReclaimed = false
+        private var processInputChannel: InputChannel? = null
+
         const val LOOPBACK_HOST = "127.0.0.1"
         const val PORT = 38388
-        private val PACKAGE_REGEX = Regex("[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)+")
     }
+
 }

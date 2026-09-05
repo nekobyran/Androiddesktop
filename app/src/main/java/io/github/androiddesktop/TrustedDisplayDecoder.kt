@@ -1,8 +1,13 @@
 package io.github.androiddesktop
 
 import android.media.MediaCodec
+import android.media.MediaCodecInfo
+import android.media.MediaCodecList
 import android.media.MediaFormat
+import android.os.Build
+import android.util.Log
 import android.view.Surface
+
 import java.io.DataInputStream
 import java.io.EOFException
 import java.net.InetSocketAddress
@@ -48,11 +53,10 @@ class TrustedDisplayDecoder(
             connection.tcpNoDelay = true
             connection.connect(InetSocketAddress(LOOPBACK_HOST, streamPort), CONNECT_TIMEOUT_MS)
 
-            decoder = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-            val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, 16, 16)
-            decoder.configure(format, surface, null, 0)
-            decoder.start()
+                        val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, 16, 16)
+            decoder = createStartedDecoder(format)
             onConnected()
+
 
             val input = DataInputStream(connection.getInputStream())
             val outputInfo = MediaCodec.BufferInfo()
@@ -93,8 +97,52 @@ class TrustedDisplayDecoder(
         }
     }
 
+        private fun createStartedDecoder(format: MediaFormat): MediaCodec {
+        val primary = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+        val primaryName = primary.name
+        try {
+            primary.configure(format, surface, null, 0)
+            primary.start()
+            return primary
+        } catch (error: MediaCodec.CodecException) {
+            runCatching { primary.release() }
+            if (error.errorCode != MediaCodec.CodecException.ERROR_INSUFFICIENT_RESOURCE) throw error
+
+            val softwareName = findSoftwareAvcDecoderName(primaryName) ?: throw error
+            val software = MediaCodec.createByCodecName(softwareName)
+            try {
+                software.configure(format, surface, null, 0)
+                software.start()
+                Log.w(TAG, "AVC decoder resource exhausted on $primaryName; using software decoder $softwareName")
+                return software
+            } catch (softwareError: Throwable) {
+                runCatching { software.release() }
+                softwareError.addSuppressed(error)
+                throw softwareError
+            }
+        } catch (error: Throwable) {
+            runCatching { primary.release() }
+            throw error
+        }
+    }
+
+    private fun findSoftwareAvcDecoderName(excludedName: String): String? =
+        MediaCodecList(MediaCodecList.ALL_CODECS).codecInfos.firstOrNull { info ->
+            !info.isEncoder &&
+                !info.name.equals(excludedName, ignoreCase = true) &&
+                info.supportedTypes.any { it.equals(MediaFormat.MIMETYPE_VIDEO_AVC, ignoreCase = true) } &&
+                isSoftwareCodec(info)
+        }?.name
+
+    private fun isSoftwareCodec(info: MediaCodecInfo): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && info.isSoftwareOnly) return true
+        return info.name.startsWith("OMX.google.", ignoreCase = true) ||
+            info.name.startsWith("c2.android.", ignoreCase = true)
+    }
+
     private fun queueInput(
         decoder: MediaCodec,
+
         payload: ByteArray,
         ptsUs: Long,
         sourceFlags: Int,
@@ -140,8 +188,10 @@ class TrustedDisplayDecoder(
         }
     }
 
-    private companion object {
+        private companion object {
+        const val TAG = "AndroiddesktopDecoder"
         const val LOOPBACK_HOST = "127.0.0.1"
+
         const val STREAM_MAGIC = 0x41445631
         const val CONNECT_TIMEOUT_MS = 3_000
         const val CODEC_TIMEOUT_US = 10_000L

@@ -1,6 +1,7 @@
 package io.github.androiddesktop;
 
 import android.annotation.TargetApi;
+
 import android.content.AttributionSource;
 import android.content.Context;
 import android.content.ContextWrapper;
@@ -12,11 +13,18 @@ import android.media.MediaCodecInfo;
 import android.media.MediaFormat;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Looper;
 import android.os.Process;
+import android.view.InputDevice;
+import android.view.KeyCharacterMap;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.Surface;
+
 
 import java.io.BufferedReader;
 import java.io.DataOutputStream;
+import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
@@ -29,7 +37,7 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
+
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -37,7 +45,7 @@ import java.util.Map;
 import java.util.regex.Pattern;
 
 /**
- * Standalone shell-UID entry point for app_process/dalvikvm.
+ * Standalone shell-UID entry point for app_process.
  *
  * Keep this class independent from Androiddesktop application/Kotlin classes. It owns privileged
  * display creation because an app-owned VirtualDisplay is untrusted and cannot host arbitrary
@@ -71,11 +79,18 @@ public final class ShellCoreMain {
     private ShellCoreMain() {}
 
     public static void main(String[] args) throws Exception {
-        final String expectedToken = args != null && args.length > 0 ? args[0].trim() : "";
+        if (Looper.myLooper() == null) {
+            if (Looper.getMainLooper() == null) {
+                Looper.prepareMainLooper();
+            } else {
+                Looper.prepare();
+            }
+        }
+        final String expectedToken = resolveExpectedToken(args);
         if (!TOKEN_PATTERN.matcher(expectedToken).matches()) {
             throw new IllegalArgumentException("missing or invalid core auth token");
         }
-
+        ShellContext.INSTANCE.getPackageName();
         Runtime.getRuntime().addShutdownHook(new Thread(ShellCoreMain::releaseAllDisplays, "Androiddesktop-core-shutdown"));
         try (ServerSocket server = new ServerSocket()) {
             server.setReuseAddress(true);
@@ -83,28 +98,54 @@ public final class ShellCoreMain {
             System.out.println("ANDROIDDESKTOP_CORE_READY host=" + HOST + " port=" + PORT + " uid=" + Process.myUid());
             while (true) {
                 final Socket accepted = server.accept();
-                try (Socket client = accepted;
-                     BufferedReader reader = new BufferedReader(new InputStreamReader(client.getInputStream(), StandardCharsets.UTF_8));
-                     OutputStreamWriter writer = new OutputStreamWriter(client.getOutputStream(), StandardCharsets.UTF_8)) {
-                    final String request = safe(reader.readLine());
-                    final int delimiter = request.indexOf('|');
-                    final String suppliedToken = delimiter > 0 ? request.substring(0, delimiter) : "";
-                    final String command = delimiter > 0 ? request.substring(delimiter + 1) : "";
-                    final String response = constantTimeEquals(expectedToken, suppliedToken)
-                            ? handle(command)
-                            : "ERR auth";
-                    writer.write(response.replace('\n', ' '));
-                    writer.write("\n");
-                    writer.flush();
-                } catch (Throwable error) {
-                    System.err.println("core-client-error " + error.getClass().getSimpleName() + ": " + safe(error.getMessage()));
-                }
+                accepted.setTcpNoDelay(true);
+                final Thread handler = new Thread(
+                        () -> handleClient(expectedToken, accepted),
+                        "Androiddesktop-core-client"
+                );
+                handler.setDaemon(true);
+                handler.start();
             }
         } finally {
             releaseAllDisplays();
         }
     }
 
+        private static void handleClient(String expectedToken, Socket accepted) {
+        try (Socket client = accepted;
+             BufferedReader reader = new BufferedReader(new InputStreamReader(client.getInputStream(), StandardCharsets.UTF_8));
+             OutputStreamWriter writer = new OutputStreamWriter(client.getOutputStream(), StandardCharsets.UTF_8)) {
+            boolean inputPriorityApplied = false;
+            String request;
+            while ((request = reader.readLine()) != null) {
+                final int delimiter = request.indexOf('|');
+                final String suppliedToken = delimiter > 0 ? request.substring(0, delimiter) : "";
+                final String command = delimiter > 0 ? request.substring(delimiter + 1) : "";
+                final boolean authenticated = constantTimeEquals(expectedToken, suppliedToken);
+                if (!inputPriorityApplied && authenticated
+                        && (command.startsWith("tap|") || command.startsWith("touch|")
+                        || command.startsWith("key|") || command.startsWith("key-event|"))) {
+                    Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY);
+                    inputPriorityApplied = true;
+                }
+                final String response = authenticated ? handle(command) : "ERR auth";
+                writer.write(response.replace('\n', ' '));
+                writer.write("\n");
+                writer.flush();
+            }
+        } catch (Throwable error) {
+            System.err.println("core-client-error " + error.getClass().getSimpleName() + ": " + safe(error.getMessage()));
+        }
+    }
+    private static String resolveExpectedToken(String[] args) throws IOException {
+        if (args == null || args.length == 0) return "";
+        if ("--token-file".equals(args[0]) && args.length >= 2) {
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(new FileInputStream(args[1]), StandardCharsets.UTF_8))) {
+                return safe(reader.readLine()).trim();
+            }
+        }
+        return safe(args[0]).trim();
+    }
     private static String handle(String command) {
         final String[] parts = command.split("\\|", -1);
         final String operation = parts.length == 0 ? "" : parts[0];
@@ -156,6 +197,16 @@ public final class ShellCoreMain {
                 session.close();
                 return "OK display released id=" + displayId;
             }
+            case "display-release-all": {
+                if (parts.length != 1) return "ERR usage display-release-all";
+                final List<TrustedDisplaySession> sessions;
+                synchronized (DISPLAY_SESSIONS) {
+                    sessions = new ArrayList<>(DISPLAY_SESSIONS.values());
+                    DISPLAY_SESSIONS.clear();
+                }
+                for (TrustedDisplaySession session : sessions) session.close();
+                return "OK display released-all count=" + sessions.size();
+            }
             case "launch": {
                 if (parts.length != 3) return "ERR usage launch|displayId|package";
                 final Integer displayId = parseInt(parts[1]);
@@ -168,14 +219,16 @@ public final class ShellCoreMain {
                 final String component = resolveLauncherComponent(pkg);
                 if (component == null) return "ERR launcher activity not found for " + pkg;
                 return exec(
-                        "/system/bin/am", "start", "-W",
+                        "/system/bin/am", "start",
                         "--user", "current",
                         "--display", String.valueOf(displayId),
-                        "-f", "0x10000000",
-                        "--activity-multiple-task",
+                        "-a", "android.intent.action.MAIN",
+                        "-c", "android.intent.category.LAUNCHER",
+                                                "-f", "0x10200000",
                         "-n", component
                 );
             }
+
             case "tap": {
                 if (parts.length != 4) return "ERR usage tap|displayId|x|y";
                 final Integer displayId = parseInt(parts[1]);
@@ -184,7 +237,24 @@ public final class ShellCoreMain {
                 if (displayId == null) return "ERR invalid displayId";
                 if (x == null) return "ERR invalid x";
                 if (y == null) return "ERR invalid y";
-                return exec("/system/bin/input", "-d", String.valueOf(displayId), "tap", String.valueOf(x), String.valueOf(y));
+                final long now = android.os.SystemClock.uptimeMillis();
+                final String down = InputInjector.touch(displayId, MotionEvent.ACTION_DOWN, x, y, now, now);
+                if (!down.startsWith("OK")) return down;
+                return InputInjector.touch(displayId, MotionEvent.ACTION_UP, x, y, now, android.os.SystemClock.uptimeMillis());
+            }
+            case "touch": {
+                if (parts.length != 7) return "ERR usage touch|displayId|action|x|y|downTime|eventTime";
+                final Integer displayId = parseInt(parts[1]);
+                final Integer action = parseInt(parts[2]);
+                final Integer x = parseInt(parts[3]);
+                final Integer y = parseInt(parts[4]);
+                final Long downTime = parseLong(parts[5]);
+                final Long eventTime = parseLong(parts[6]);
+                if (displayId == null) return "ERR invalid displayId";
+                if (action == null || (action != MotionEvent.ACTION_DOWN && action != MotionEvent.ACTION_MOVE && action != MotionEvent.ACTION_UP && action != MotionEvent.ACTION_CANCEL)) return "ERR invalid action";
+                if (x == null || y == null) return "ERR invalid coordinates";
+                if (downTime == null || eventTime == null || downTime < 0L || eventTime < downTime) return "ERR invalid event time";
+                return InputInjector.touch(displayId, action, x, y, downTime, eventTime);
             }
             case "key": {
                 if (parts.length != 3) return "ERR usage key|displayId|keyCode";
@@ -192,7 +262,26 @@ public final class ShellCoreMain {
                 final Integer keyCode = parseInt(parts[2]);
                 if (displayId == null) return "ERR invalid displayId";
                 if (keyCode == null) return "ERR invalid keyCode";
-                return exec("/system/bin/input", "-d", String.valueOf(displayId), "keyevent", String.valueOf(keyCode));
+                final long now = android.os.SystemClock.uptimeMillis();
+                final String down = InputInjector.key(displayId, KeyEvent.ACTION_DOWN, keyCode, now, now, 0, 0);
+                if (!down.startsWith("OK")) return down;
+                return InputInjector.key(displayId, KeyEvent.ACTION_UP, keyCode, now, android.os.SystemClock.uptimeMillis(), 0, 0);
+            }
+            case "key-event": {
+                if (parts.length != 8) return "ERR usage key-event|displayId|action|keyCode|downTime|eventTime|metaState|repeatCount";
+                final Integer displayId = parseInt(parts[1]);
+                final Integer action = parseInt(parts[2]);
+                final Integer keyCode = parseInt(parts[3]);
+                final Long downTime = parseLong(parts[4]);
+                final Long eventTime = parseLong(parts[5]);
+                final Integer metaState = parseInt(parts[6]);
+                final Integer repeatCount = parseInt(parts[7]);
+                if (displayId == null) return "ERR invalid displayId";
+                if (action == null || (action != KeyEvent.ACTION_DOWN && action != KeyEvent.ACTION_UP)) return "ERR invalid key action";
+                if (keyCode == null || keyCode < 0) return "ERR invalid keyCode";
+                if (downTime == null || eventTime == null || downTime < 0L || eventTime < downTime) return "ERR invalid key event time";
+                if (metaState == null || repeatCount == null || repeatCount < 0) return "ERR invalid key state";
+                return InputInjector.key(displayId, action, keyCode, downTime, eventTime, metaState, repeatCount);
             }
             default:
                 return "ERR unknown command";
@@ -298,18 +387,19 @@ public final class ShellCoreMain {
             }
         }
 
-        private static int buildTrustedDisplayFlags() {
+                        private static int buildTrustedDisplayFlags() {
+            if (Build.VERSION.SDK_INT < 30) {
+                throw new UnsupportedOperationException("Trusted VirtualDisplay requires Android 11+");
+            }
             int flags = DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC
                     | DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
                     | DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION
                     | VD_FLAG_SUPPORTS_TOUCH
                     | VD_FLAG_ROTATES_WITH_CONTENT
-                    | VD_FLAG_DESTROY_CONTENT_ON_REMOVAL;
+                    | VD_FLAG_DESTROY_CONTENT_ON_REMOVAL
+                    | VD_FLAG_TRUSTED;
             if (Build.VERSION.SDK_INT >= 33) {
-                                flags |= VD_FLAG_TRUSTED
-                        | VD_FLAG_OWN_DISPLAY_GROUP
-                        | VD_FLAG_TOUCH_FEEDBACK_DISABLED;
-
+                flags |= VD_FLAG_OWN_DISPLAY_GROUP | VD_FLAG_TOUCH_FEEDBACK_DISABLED;
             }
             if (Build.VERSION.SDK_INT >= 34) {
                 flags |= VD_FLAG_OWN_FOCUS | VD_FLAG_DEVICE_DISPLAY_GROUP;
@@ -458,6 +548,71 @@ public final class ShellCoreMain {
         }
     }
 
+    private static final class InputInjector {
+        private static final int INJECT_ASYNC = 0;
+        private static final Object INPUT_MANAGER;
+        private static final Method SET_DISPLAY_ID;
+        private static final Method INJECT_INPUT_EVENT;
+
+        static {
+            try {
+                final Class<?> inputManagerClass = Class.forName("android.hardware.input.InputManager");
+                final Method getInstance = inputManagerClass.getDeclaredMethod("getInstance");
+                getInstance.setAccessible(true);
+                INPUT_MANAGER = getInstance.invoke(null);
+                final Class<?> inputEventClass = Class.forName("android.view.InputEvent");
+                SET_DISPLAY_ID = inputEventClass.getDeclaredMethod("setDisplayId", int.class);
+                SET_DISPLAY_ID.setAccessible(true);
+                INJECT_INPUT_EVENT = inputManagerClass.getDeclaredMethod("injectInputEvent", inputEventClass, int.class);
+                INJECT_INPUT_EVENT.setAccessible(true);
+            } catch (Throwable error) {
+                throw new ExceptionInInitializerError(error);
+            }
+        }
+
+                        static String touch(int displayId, int action, int x, int y, long downTime, long eventTime) {
+            final MotionEvent event = MotionEvent.obtain(
+                    downTime,
+                    eventTime,
+                    action,
+                    Math.max(0, x),
+                    Math.max(0, y),
+                    0
+            );
+            try {
+                event.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+                SET_DISPLAY_ID.invoke(event, displayId);
+                final Object injected = INJECT_INPUT_EVENT.invoke(INPUT_MANAGER, event, INJECT_ASYNC);
+                return Boolean.TRUE.equals(injected) ? "OK touch" : "ERR touch injection rejected";
+            } catch (Throwable error) {
+                return "ERR touch injection " + errorChain(error);
+            } finally {
+                event.recycle();
+            }
+        }
+
+        static String key(int displayId, int action, int keyCode, long downTime, long eventTime, int metaState, int repeatCount) {
+            final KeyEvent event = new KeyEvent(
+                    downTime,
+                    eventTime,
+                    action,
+                    keyCode,
+                    repeatCount,
+                    metaState,
+                    KeyCharacterMap.VIRTUAL_KEYBOARD,
+                    0,
+                    KeyEvent.FLAG_FROM_SYSTEM,
+                    InputDevice.SOURCE_KEYBOARD
+            );
+            try {
+                SET_DISPLAY_ID.invoke(event, displayId);
+                final Object injected = INJECT_INPUT_EVENT.invoke(INPUT_MANAGER, event, INJECT_ASYNC);
+                return Boolean.TRUE.equals(injected) ? "OK key" : "ERR key injection rejected";
+            } catch (Throwable error) {
+                return "ERR key injection " + errorChain(error);
+            }
+        }
+    }
     private static final class EncodedPacket {
         final int flags;
         final long ptsUs;
@@ -470,7 +625,10 @@ public final class ShellCoreMain {
         }
     }
 
+
+
     private static final class ShellContext extends ContextWrapper {
+
         static final ShellContext INSTANCE = new ShellContext(resolveBaseContext());
 
         private ShellContext(Context base) {
@@ -647,14 +805,23 @@ public final class ShellCoreMain {
     }
 
     private static boolean constantTimeEquals(String expected, String actual) {
-        return MessageDigest.isEqual(expected.getBytes(StandardCharsets.UTF_8), actual.getBytes(StandardCharsets.UTF_8));
+        final byte[] left = expected.getBytes(StandardCharsets.UTF_8);
+        final byte[] right = actual.getBytes(StandardCharsets.UTF_8);
+        int diff = left.length ^ right.length;
+        final int count = Math.max(left.length, right.length);
+        for (int i = 0; i < count; i++) {
+            final int a = i < left.length ? left[i] & 0xff : 0;
+            final int b = i < right.length ? right[i] & 0xff : 0;
+            diff |= a ^ b;
+        }
+        return diff == 0;
     }
+
 
     private static String validPackage(String value) {
-        final String trimmed = safe(value).trim();
-        return PACKAGE_PATTERN.matcher(trimmed).matches() ? trimmed : null;
+        final String normalized = safe(value).trim();
+        return PACKAGE_PATTERN.matcher(normalized).matches() ? normalized : null;
     }
-
     private static Integer parseInt(String value) {
         try {
             return Integer.valueOf(value);
@@ -663,6 +830,13 @@ public final class ShellCoreMain {
         }
     }
 
+    private static Long parseLong(String value) {
+        try {
+            return Long.valueOf(value);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
     private static String errorChain(Throwable error) {
         final StringBuilder text = new StringBuilder();
         Throwable current = error;

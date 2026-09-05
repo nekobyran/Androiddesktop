@@ -5,6 +5,8 @@ import android.content.pm.PackageManager
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
+
 
 object DesktopNotificationRepository {
     data class Entry(
@@ -13,18 +15,29 @@ object DesktopNotificationRepository {
         val appLabel: String,
         val title: String,
         val text: String,
-        val postedAtMs: Long,
+                        val postedAtMs: Long,
+        val updatedAtMs: Long,
+        val revision: Long,
+
         val contentIntent: PendingIntent?,
+
     )
 
-    private val entries = ConcurrentHashMap<String, Entry>()
+        private val entries = ConcurrentHashMap<String, Entry>()
+    private val revisionCounter = AtomicLong(0L)
 
-    fun replaceAll(values: Array<StatusBarNotification>, packageManager: PackageManager) {
+
+        fun replaceAll(values: Array<StatusBarNotification>, packageManager: PackageManager) {
         entries.clear()
-        values.forEach { posted(it, packageManager) }
+        values.forEach { posted(it, packageManager, updatedAtMs = it.postTime) }
     }
 
-    fun posted(value: StatusBarNotification, packageManager: PackageManager) {
+    fun posted(
+        value: StatusBarNotification,
+        packageManager: PackageManager,
+        updatedAtMs: Long = System.currentTimeMillis(),
+    ) {
+
         val notification = value.notification
         val extras = notification.extras
         val title = extras.getCharSequence(android.app.Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
@@ -39,8 +52,13 @@ object DesktopNotificationRepository {
             appLabel = appLabel,
             title = title.ifBlank { appLabel },
             text = text,
-            postedAtMs = value.postTime,
+                                    postedAtMs = value.postTime,
+                        updatedAtMs = updatedAtMs,
+
+            revision = revisionCounter.incrementAndGet(),
+
             contentIntent = notification.contentIntent,
+
         )
     }
 
@@ -48,7 +66,8 @@ object DesktopNotificationRepository {
         entries.remove(key)
     }
 
-    fun snapshot(): List<Entry> = entries.values.sortedByDescending { it.postedAtMs }
+        fun snapshot(): List<Entry> = entries.values.sortedByDescending { it.revision }
+
 }
 
 class DesktopNotificationListenerService : NotificationListenerService() {
