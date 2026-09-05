@@ -15,8 +15,8 @@ android {
                 applicationId = "io.github.androiddesktop"
         minSdk = 24
         targetSdk = 36
-                                                                                                                                                        versionCode = 20
-        versionName = "0.3.17"
+                                                                                                                                                        versionCode = 21
+        versionName = "0.3.18"
     }
 
     buildTypes {
