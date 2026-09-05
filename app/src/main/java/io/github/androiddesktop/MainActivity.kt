@@ -200,6 +200,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
         private val embeddedSessions = linkedMapOf<Int, EmbeddedAppSurfaceView>()
         private val systemWindowSessions = linkedMapOf<Int, SystemWindowRouteView>()
     private val fileManagerPanels = linkedMapOf<Int, FileManagerPanel>()
+    private val settingsPanels = linkedMapOf<Int, DesktopSettingsPanel>()
     private val browserPanels = linkedMapOf<Int, AndroidDesktopBrowserPanel>()
     private val pendingBrowserTabs = linkedMapOf<Int, BrowserTabSnapshot>()
     private val fileManagerControllerDelegate = lazy { AndroidFileManagerController(this) }
@@ -2098,6 +2099,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
                 },
                 dialogHost = this,
             )
+            settingsPanels[window.id] = panel
             surface.addView(
                 panel,
                 FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
@@ -2453,6 +2455,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
             wirelessGuideWindowId = null
         }
         fileManagerPanels.remove(id)?.dispose()
+        settingsPanels.remove(id)
         browserPanels.remove(id)?.dispose()
         pendingBrowserTabs.remove(id)
         embeddedSessions.remove(id)?.releaseSession()
@@ -3601,6 +3604,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
                         )
                         customizationStore.save(updated)
                         applyDesktopCustomization(updated)
+                        settingsPanels.values.toList().forEach { it.refreshFromStore() }
                     }
                 }
             }
@@ -3641,6 +3645,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
         wirelessGuidePanel?.dispose()
         fileManagerPanels.values.toList().forEach { it.dispose() }
         fileManagerPanels.clear()
+        settingsPanels.clear()
         if (fileManagerControllerDelegate.isInitialized()) fileManagerController.dispose()
         embeddedSessions.values.toList().forEach { it.releaseSession() }
         embeddedSessions.clear()
