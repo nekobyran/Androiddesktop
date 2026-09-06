@@ -27,7 +27,7 @@ class BorderlessDesktopWindow(
     private val dialogStyle: Boolean = false,
 ) : FrameLayout(context) {
     private val density = resources.displayMetrics.density
-    private val edgeHitPx = dp(12)
+        private val edgeHitPx = dp(20)
     private val minWidthPx = dp(280)
     private val minHeightPx = dp(170)
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
