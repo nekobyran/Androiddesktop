@@ -73,6 +73,7 @@ class EmbeddedAppSurfaceView(
         private var decodedFrameSeen = false
     private var lastViewWidth = 0
     private var lastViewHeight = 0
+    private var resizeRunnable: Runnable? = null
             private val touchQueueLock = Any()
     private val touchQueue = ArrayDeque<TouchInput>()
     private var touchDrainScheduled = false
@@ -115,6 +116,14 @@ class EmbeddedAppSurfaceView(
         )
     }
 
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (w <= 0 || h <= 0) return
+        lastViewWidth = w
+        lastViewHeight = h
+        sessionInfo?.let { scheduleDisplayResize(it, w, h) }
+    }
+
     override fun surfaceCreated(holder: SurfaceHolder) {
         sessionStartNanos = SystemClock.elapsedRealtimeNanos()
         if (Build.VERSION.SDK_INT >= 30) {
@@ -130,13 +139,17 @@ class EmbeddedAppSurfaceView(
         lastViewHeight = height.coerceAtLeast(1)
         if (sessionStartNanos == 0L) sessionStartNanos = SystemClock.elapsedRealtimeNanos()
         val existing = sessionInfo
-        when {
-            existing == null && !startInFlight -> startTrustedSession(lastViewWidth, lastViewHeight)
-            existing != null && decoder == null -> startDecoder(existing, "reused trusted display after Surface recreation")
+        if (existing == null) {
+            if (!startInFlight) startTrustedSession(lastViewWidth, lastViewHeight)
+        } else {
+            if (decoder == null) startDecoder(existing, "reused display after Surface recreation")
+            scheduleDisplayResize(existing, lastViewWidth, lastViewHeight)
         }
     }
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
+        resizeRunnable?.let(mainHandler::removeCallbacks)
+        resizeRunnable = null
         detachDecoderForSurfaceLoss()
     }
 
@@ -150,6 +163,46 @@ class EmbeddedAppSurfaceView(
 
     fun setStatusBadgeVisible(visible: Boolean) {
         statusView.visibility = if (visible) View.VISIBLE else View.GONE
+    }
+
+    private fun scheduleDisplayResize(
+        info: PrivilegedCoreClient.TrustedDisplayInfo,
+        viewWidth: Int,
+        viewHeight: Int,
+    ) {
+        val width = alignEven(viewWidth.coerceIn(MIN_DISPLAY_EDGE, MAX_DISPLAY_EDGE))
+        val height = alignEven(viewHeight.coerceIn(MIN_DISPLAY_EDGE, MAX_DISPLAY_EDGE))
+        if (width == info.width && height == info.height && info.densityDpi == sessionDensityDpi) return
+
+        resizeRunnable?.let(mainHandler::removeCallbacks)
+        val runnable = Runnable {
+            resizeRunnable = null
+            val active = sessionInfo
+            if (released || active?.displayId != info.displayId || !surfaceView.holder.surface.isValid) return@Runnable
+            CoreIoDispatcher.execute {
+                val started = SystemClock.elapsedRealtimeNanos()
+                val result = coreClient.resizeDisplay(info.displayId, width, height, sessionDensityDpi)
+                val elapsedMs = nanosToMs(SystemClock.elapsedRealtimeNanos() - started)
+                post {
+                    val current = sessionInfo
+                    if (released || current?.displayId != info.displayId) return@post
+                    if (result.success) {
+                        sessionInfo = current.copy(width = width, height = height, densityDpi = sessionDensityDpi)
+                        Log.i(
+                            "AndroiddesktopPerf",
+                            "displayResize display=${info.displayId} logical=${width}x$height density=$sessionDensityDpi roundTripMs=${"%.2f".format(elapsedMs)}",
+                        )
+                    } else {
+                        Log.w(
+                            "AndroiddesktopEmbed",
+                            "display resize failed id=${info.displayId} requested=${width}x$height density=$sessionDensityDpi: ${result.response}",
+                        )
+                    }
+                }
+            }
+        }
+        resizeRunnable = runnable
+        mainHandler.postDelayed(runnable, DISPLAY_RESIZE_SETTLE_MS)
     }
 
     private fun startTrustedSession(viewWidth: Int, viewHeight: Int) {
@@ -215,7 +268,7 @@ class EmbeddedAppSurfaceView(
                         displayId = info.displayId,
                         coreConnected = true,
                         launched = false,
-                        message = "TRUSTED display=${info.displayId} · ${info.width}×${info.height}@${info.fps} · 正在连接 AVC 流…",
+                        message = "${displayTier(info)} display=${info.displayId} · ${info.width}×${info.height}@${info.fps} · 正在连接 AVC 流…",
                         displayCreateMs = createMs,
                     ),
                 )
@@ -302,7 +355,7 @@ class EmbeddedAppSurfaceView(
     private fun startDecoder(info: PrivilegedCoreClient.TrustedDisplayInfo, coreDetail: String) {
         val surface = surfaceView.holder.surface
         if (!surface.isValid) {
-            terminalAndRelease("TRUSTED display=${info.displayId} 已创建，但解码 Surface 无效", true)
+            terminalAndRelease("${displayTier(info)} display=${info.displayId} 已创建，但解码 Surface 无效", true)
             return
         }
         val activeDecoder = TrustedDisplayDecoder(
@@ -317,7 +370,7 @@ class EmbeddedAppSurfaceView(
                                 info.displayId,
                                 true,
                                 false,
-                                "TRUSTED display=${info.displayId} · AVC 已重连，复用现有应用会话…",
+                                "${displayTier(info)} display=${info.displayId} · AVC 已重连，复用现有应用会话…",
                                 lastDisplayCreateMs,
                             ),
                         )
@@ -328,7 +381,7 @@ class EmbeddedAppSurfaceView(
                                 info.displayId,
                                 true,
                                 false,
-                                "TRUSTED display=${info.displayId} · AVC 已连接，正在启动 $targetPackage…",
+                                "${displayTier(info)} display=${info.displayId} · AVC 已连接，正在启动 $targetPackage…",
                                 lastDisplayCreateMs,
                             ),
                         )
@@ -347,7 +400,7 @@ class EmbeddedAppSurfaceView(
                                 info.displayId,
                                 true,
                                 false,
-                                "TRUSTED display=${info.displayId} · AVC 解码通道已出帧，等待应用启动…",
+                                "${displayTier(info)} display=${info.displayId} · AVC 解码通道已出帧，等待应用启动…",
                                 lastDisplayCreateMs,
                             ),
                         )
@@ -362,7 +415,7 @@ class EmbeddedAppSurfaceView(
         runCatching { activeDecoder.start() }
             .onFailure { error ->
                 terminalAndRelease(
-                    "TRUSTED display=${info.displayId} 解码器启动失败：${error.javaClass.simpleName}: ${error.message.orEmpty()}",
+                    "${displayTier(info)} display=${info.displayId} 解码器启动失败：${error.javaClass.simpleName}: ${error.message.orEmpty()}",
                     coreConnected = true,
                 )
             }
@@ -375,7 +428,7 @@ class EmbeddedAppSurfaceView(
                 if (released || sessionInfo?.displayId != info.displayId) return@post
                 if (coreProbe.success) {
                     terminalAndRelease(
-                        "TRUSTED display=${info.displayId} 视频流失败：$error",
+                        "${displayTier(info)} display=${info.displayId} 视频流失败：$error",
                         coreConnected = true,
                     )
                     return@post
@@ -422,7 +475,7 @@ class EmbeddedAppSurfaceView(
                 if (released || sessionInfo?.displayId != info.displayId) return@post
                 if (!launch.success) {
                     terminalAndRelease(
-                        "TRUSTED display=${info.displayId} 已创建，但 $targetPackage 启动失败：${launch.response} · launchMs=${"%.1f".format(launchMs)} · $coreDetail",
+                        "${displayTier(info)} display=${info.displayId} 已创建，但 $targetPackage 启动失败：${launch.response} · launchMs=${"%.1f".format(launchMs)} · $coreDetail",
                         coreConnected = true,
                     )
                     return@post
@@ -434,7 +487,7 @@ class EmbeddedAppSurfaceView(
                         info.displayId,
                         true,
                         false,
-                        "CORE ✓ · $targetPackage → TRUSTED display=${info.displayId} · 等待可见首帧…",
+                        "CORE ✓ · $targetPackage → ${displayTier(info)} display=${info.displayId} · 等待可见首帧…",
                         lastDisplayCreateMs,
                     ),
                 )
@@ -469,7 +522,7 @@ class EmbeddedAppSurfaceView(
                                 info.displayId,
                                 true,
                                 true,
-                                "CORE ✓ · $targetPackage → TRUSTED display=${info.displayId} · 首帧 ✓",
+                                "CORE ✓ · $targetPackage → ${displayTier(info)} display=${info.displayId} · 首帧 ✓",
                                 lastDisplayCreateMs,
                                 readyMs,
                             ),
@@ -501,7 +554,7 @@ class EmbeddedAppSurfaceView(
             return
         }
         terminalAndRelease(
-            "启动命令已接受且 AVC=${if (decodedFrameSeen) "有帧" else "无帧"}，但 TRUSTED display=${info.displayId} 仍无可见应用首帧（$diagnostic）",
+            "启动命令已接受且 AVC=${if (decodedFrameSeen) "有帧" else "无帧"}，但 ${displayTier(info)} display=${info.displayId} 仍无可见应用首帧（$diagnostic）",
             coreConnected = true,
         )
     }
@@ -631,6 +684,8 @@ class EmbeddedAppSurfaceView(
     }
 
 
+    private fun displayTier(info: PrivilegedCoreClient.TrustedDisplayInfo): String =
+        if (info.trusted) "TRUSTED" else "SHELL"
     private fun terminalAndRelease(message: String, coreConnected: Boolean) {
         val displayId = sessionInfo?.displayId
         startInFlight = false
@@ -674,6 +729,8 @@ class EmbeddedAppSurfaceView(
 
     private fun stopActiveSession(permanent: Boolean) {
         if (permanent) released = true
+        resizeRunnable?.let(mainHandler::removeCallbacks)
+        resizeRunnable = null
         startInFlight = false
         launchAccepted = false
         decodedFrameSeen = false
@@ -731,6 +788,7 @@ class EmbeddedAppSurfaceView(
         const val MIN_DISPLAY_EDGE = 320
         const val MAX_DISPLAY_EDGE = 4096
         const val DEFAULT_FPS = 60
+        const val DISPLAY_RESIZE_SETTLE_MS = 90L
         const val MIN_FPS = 30
         const val MAX_FPS = 60
         const val FRAME_PROBE_SIZE = 48

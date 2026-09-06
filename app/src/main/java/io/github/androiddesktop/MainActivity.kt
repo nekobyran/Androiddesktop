@@ -374,8 +374,10 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
         debugRouteTarget?.let { targetPackage ->
             desktopLayer.postDelayed({
                 if (!isFinishing && !isDestroyed) {
-                    resolveDockApp(targetPackage)?.let(::openAppFromChrome)
-                        ?: updateConsole("debug route target not launchable: $targetPackage")
+                    resolveDockApp(targetPackage)?.let { app ->
+                        openAppFromChrome(app)
+                        scheduleDebugWindowResizeOverride()
+                    } ?: updateConsole("debug route target not launchable: $targetPackage")
                 }
             }, 650L)
         }
@@ -400,8 +402,10 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
         if (!::rootLayer.isInitialized) return
         rootLayer.post {
             if (!isFinishing && !isDestroyed) {
-                resolveDockApp(targetPackage)?.let(::openAppFromChrome)
-                    ?: updateConsole("debug route target not launchable: $targetPackage")
+                resolveDockApp(targetPackage)?.let { app ->
+                    openAppFromChrome(app)
+                    scheduleDebugWindowResizeOverride()
+                } ?: updateConsole("debug route target not launchable: $targetPackage")
             }
         }
     }
@@ -449,6 +453,25 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
         if (route != null || target != null) {
             Log.i("AndroiddesktopRoute", "debug override route=${route ?: "none"} target=${target ?: "none"}")
         }
+    }
+
+    private fun scheduleDebugWindowResizeOverride() {
+        if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE == 0) return
+        val requestedWidth = intent?.getIntExtra("androiddesktop_debug_window_width_px", 0) ?: 0
+        val requestedHeight = intent?.getIntExtra("androiddesktop_debug_window_height_px", 0) ?: 0
+        if (requestedWidth <= 0 || requestedHeight <= 0) return
+        rootLayer.postDelayed({
+            if (isFinishing || isDestroyed) return@postDelayed
+            val id = columnViews.keys.maxOrNull() ?: return@postDelayed
+            val frame = columnViews[id] as? BorderlessDesktopWindow ?: return@postDelayed
+            val current = frame.currentBounds()
+            val parentWidth = windowLayer.width.coerceAtLeast(requestedWidth)
+            val parentHeight = windowLayer.height.coerceAtLeast(requestedHeight)
+            val left = (current.centerX() - requestedWidth / 2).coerceIn(0, (parentWidth - requestedWidth).coerceAtLeast(0))
+            val top = (current.centerY() - requestedHeight / 2).coerceIn(0, (parentHeight - requestedHeight).coerceAtLeast(0))
+            frame.applyWindowBounds(Rect(left, top, left + requestedWidth, top + requestedHeight))
+            Log.i("AndroiddesktopRoute", "debug resize windowId=$id bounds=${frame.currentBounds()}")
+        }, 1_200L)
     }
 
     private fun debugWindowRouteTarget(): String? = DebugWindowRouteOverride.targetPackage

@@ -19,6 +19,7 @@ class PrivilegedCoreClient(context: Context) {
         val densityDpi: Int,
         val fps: Int,
         val codec: String,
+        val trusted: Boolean,
     )
 
     data class TrustedDisplayCreateResult(
@@ -52,6 +53,18 @@ class PrivilegedCoreClient(context: Context) {
         )
         if (!raw.success) return TrustedDisplayCreateResult(false, null, raw.response)
         return parseTrustedDisplay(raw.response)
+    }
+
+    fun resizeDisplay(displayId: Int, width: Int, height: Int, densityDpi: Int): Result {
+        require(displayId >= 0) { "invalid displayId=$displayId" }
+        require(width in 320..4096) { "invalid display width=$width" }
+        require(height in 320..4096) { "invalid display height=$height" }
+        require(densityDpi in 80..1000) { "invalid display density=$densityDpi" }
+        return request(
+            "display-resize|$displayId|$width|$height|$densityDpi",
+            connectTimeoutMs = 1_000,
+            readTimeoutMs = 3_000,
+        )
     }
 
     fun releaseTrustedDisplay(displayId: Int): Result {
@@ -106,7 +119,7 @@ class PrivilegedCoreClient(context: Context) {
     }
 
     private fun parseTrustedDisplay(response: String): TrustedDisplayCreateResult {
-        val prefix = "OK trustedDisplay "
+        val prefix = "OK display "
         if (!response.startsWith(prefix)) {
             return TrustedDisplayCreateResult(false, null, "malformed trusted display response: $response")
         }
@@ -119,7 +132,7 @@ class PrivilegedCoreClient(context: Context) {
                 token.substring(0, separator) to token.substring(separator + 1)
             }
         return runCatching {
-            check(fields["trusted"] == "true") { "trusted flag missing" }
+            val trusted = fields.getValue("trusted").toBooleanStrict()
             val codec = fields.getValue("codec")
             check(codec == "avc") { "unsupported codec=$codec" }
             val info = TrustedDisplayInfo(
@@ -130,6 +143,7 @@ class PrivilegedCoreClient(context: Context) {
                 densityDpi = fields.getValue("density").toInt(),
                 fps = fields.getValue("fps").toInt(),
                 codec = codec,
+                trusted = trusted,
             )
             check(info.displayId >= 0) { "displayId=${info.displayId}" }
             check(info.streamPort in 1..65535) { "streamPort=${info.streamPort}" }

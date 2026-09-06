@@ -173,16 +173,41 @@ public final class ShellCoreMain {
                     synchronized (DISPLAY_SESSIONS) {
                         DISPLAY_SESSIONS.put(session.displayId, session);
                     }
-                    return "OK trustedDisplay displayId=" + session.displayId
+                    return "OK display displayId=" + session.displayId
                             + " streamPort=" + session.streamPort
                             + " width=" + session.width
                             + " height=" + session.height
                             + " density=" + session.density
                             + " fps=" + session.fps
-                            + " codec=avc trusted=true";
+                            + " codec=avc trusted=" + session.trusted;
                 } catch (Throwable error) {
                     if (session != null) session.close();
                     return "ERR trusted-display-create " + errorChain(error);
+                }
+            }
+            case "display-resize": {
+                if (parts.length != 5) return "ERR usage display-resize|displayId|width|height|density";
+                final Integer displayId = parseInt(parts[1]);
+                final Integer width = parseInt(parts[2]);
+                final Integer height = parseInt(parts[3]);
+                final Integer density = parseInt(parts[4]);
+                if (displayId == null) return "ERR invalid displayId";
+                if (width == null || width < 320 || width > 4096) return "ERR invalid width";
+                if (height == null || height < 320 || height > 4096) return "ERR invalid height";
+                if (density == null || density < 80 || density > 1000) return "ERR invalid density";
+                final TrustedDisplaySession session;
+                synchronized (DISPLAY_SESSIONS) {
+                    session = DISPLAY_SESSIONS.get(displayId);
+                }
+                if (session == null) return "ERR display session not found id=" + displayId;
+                try {
+                    session.resize(width, height, density);
+                    return "OK display resized id=" + displayId
+                            + " width=" + width
+                            + " height=" + height
+                            + " density=" + density;
+                } catch (Throwable error) {
+                    return "ERR display-resize " + errorChain(error);
                 }
             }
             case "display-release": {
@@ -289,12 +314,13 @@ public final class ShellCoreMain {
     }
 
     private static final class TrustedDisplaySession implements AutoCloseable {
-        final int width;
-        final int height;
-        final int density;
+        volatile int width;
+        volatile int height;
+        volatile int density;
         final int fps;
         final int displayId;
         final int streamPort;
+        final boolean trusted;
         final MediaCodec encoder;
         final Surface encoderSurface;
         final VirtualDisplay virtualDisplay;
@@ -315,7 +341,8 @@ public final class ShellCoreMain {
                 MediaCodec encoder,
                 Surface encoderSurface,
                 VirtualDisplay virtualDisplay,
-                ServerSocket streamServer
+                ServerSocket streamServer,
+                boolean trusted
         ) {
             this.width = width;
             this.height = height;
@@ -327,6 +354,7 @@ public final class ShellCoreMain {
             this.displayId = virtualDisplay.getDisplay().getDisplayId();
             this.streamServer = streamServer;
             this.streamPort = streamServer.getLocalPort();
+            this.trusted = trusted;
             this.acceptThread = new Thread(this::acceptLoop, "Androiddesktop-display-accept-" + displayId);
             this.acceptThread.setDaemon(true);
             this.encodeThread = new Thread(this::encodeLoop, "Androiddesktop-display-encode-" + displayId);
@@ -334,9 +362,9 @@ public final class ShellCoreMain {
         }
 
         static TrustedDisplaySession create(int width, int height, int density, int fps) throws Exception {
-                        final int ownerUid = Process.myUid();
+            final int ownerUid = Process.myUid();
             if (ownerUid != Process.SHELL_UID && ownerUid != 0) {
-                throw new SecurityException("trusted display owner uid=" + ownerUid + " expectedShellOrRoot");
+                throw new SecurityException("embedded display owner uid=" + ownerUid + " expectedShellOrRoot");
             }
             final MediaCodec encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
             Surface inputSurface = null;
@@ -358,22 +386,41 @@ public final class ShellCoreMain {
                 streamServer.setReuseAddress(true);
                 streamServer.bind(new InetSocketAddress(InetAddress.getByName(HOST), 0));
 
-                final int flags = buildTrustedDisplayFlags();
                 final Constructor<DisplayManager> constructor = DisplayManager.class.getDeclaredConstructor(Context.class);
                 constructor.setAccessible(true);
                 final DisplayManager displayManager = constructor.newInstance(ShellContext.INSTANCE);
-                display = displayManager.createVirtualDisplay(
-                        "Androiddesktop-trusted-" + Process.myPid() + "-" + System.nanoTime(),
-                        width,
-                        height,
-                        density,
-                        inputSurface,
-                        flags
-                );
-                if (display == null) throw new IllegalStateException("DisplayManager.createVirtualDisplay returned null flags=0x" + Integer.toHexString(flags));
+                boolean trusted = false;
+                final int trustedFlags = buildTrustedDisplayFlags();
+                try {
+                    display = displayManager.createVirtualDisplay(
+                            "Androiddesktop-trusted-" + Process.myPid() + "-" + System.nanoTime(),
+                            width,
+                            height,
+                            density,
+                            inputSurface,
+                            trustedFlags
+                    );
+                    trusted = true;
+                } catch (SecurityException trustedDenied) {
+                    final int shellFlags = buildShellCompatibleDisplayFlags();
+                    System.err.println(
+                            "trusted-display-unavailable " + safe(trustedDenied.getMessage())
+                                    + " fallbackFlags=0x" + Integer.toHexString(shellFlags));
+                    display = displayManager.createVirtualDisplay(
+                            "Androiddesktop-shell-" + Process.myPid() + "-" + System.nanoTime(),
+                            width,
+                            height,
+                            density,
+                            inputSurface,
+                            shellFlags
+                    );
+                }
+                if (display == null) {
+                    throw new IllegalStateException("DisplayManager.createVirtualDisplay returned null");
+                }
 
                 final TrustedDisplaySession session = new TrustedDisplaySession(
-                        width, height, density, fps, encoder, inputSurface, display, streamServer);
+                        width, height, density, fps, encoder, inputSurface, display, streamServer, trusted);
                 session.acceptThread.start();
                 session.encodeThread.start();
                 return session;
@@ -387,17 +434,11 @@ public final class ShellCoreMain {
             }
         }
 
-                        private static int buildTrustedDisplayFlags() {
+        private static int buildTrustedDisplayFlags() {
             if (Build.VERSION.SDK_INT < 30) {
-                throw new UnsupportedOperationException("Trusted VirtualDisplay requires Android 11+");
+                throw new UnsupportedOperationException("Embedded VirtualDisplay requires Android 11+");
             }
-            int flags = DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC
-                    | DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
-                    | DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION
-                    | VD_FLAG_SUPPORTS_TOUCH
-                    | VD_FLAG_ROTATES_WITH_CONTENT
-                    | VD_FLAG_DESTROY_CONTENT_ON_REMOVAL
-                    | VD_FLAG_TRUSTED;
+            int flags = buildShellCompatibleDisplayFlags() | VD_FLAG_TRUSTED;
             if (Build.VERSION.SDK_INT >= 33) {
                 flags |= VD_FLAG_OWN_DISPLAY_GROUP | VD_FLAG_TOUCH_FEEDBACK_DISABLED;
             }
@@ -405,6 +446,26 @@ public final class ShellCoreMain {
                 flags |= VD_FLAG_OWN_FOCUS | VD_FLAG_DEVICE_DISPLAY_GROUP;
             }
             return flags;
+        }
+
+        private static int buildShellCompatibleDisplayFlags() {
+            if (Build.VERSION.SDK_INT < 30) {
+                throw new UnsupportedOperationException("Embedded VirtualDisplay requires Android 11+");
+            }
+            return DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC
+                    | DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
+                    | DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION
+                    | VD_FLAG_SUPPORTS_TOUCH
+                    | VD_FLAG_ROTATES_WITH_CONTENT
+                    | VD_FLAG_DESTROY_CONTENT_ON_REMOVAL;
+        }
+
+        synchronized void resize(int width, int height, int density) {
+            if (closed) throw new IllegalStateException("display session already closed id=" + displayId);
+            virtualDisplay.resize(width, height, density);
+            this.width = width;
+            this.height = height;
+            this.density = density;
         }
 
         private void acceptLoop() {
