@@ -276,13 +276,6 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
                 return@runCatching BootstrapResult(true, false, "core 预检失败：ROM 未提供 app_process* 或 dalvikvm* Java 启动器")
             }
 
-            // Grants are best-effort because OEM builds may reject individual appops/settings.
-            runCatching { runShell("appops set $safePackage SYSTEM_ALERT_WINDOW allow") }
-            runCatching { runShell("appops set $safePackage GET_USAGE_STATS allow") }
-            runCatching { runShell("pm grant $safePackage android.permission.WRITE_SECURE_SETTINGS") }
-            runCatching { runShell("settings put global enable_freeform_support 1") }
-            runCatching { runShell("settings put global force_resizable_activities 1") }
-
             val apkCandidates = linkedSetOf<String>()
             appContext.applicationInfo.sourceDir
                 ?.trim()
@@ -299,35 +292,53 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
             val apkPath = apkCandidates.firstOrNull { it.endsWith("/base.apk") }
                 ?: apkCandidates.firstOrNull()
 
-            val extractedCoreDex = materializeStandaloneCoreDex()
-            var coreDexState = if (extractedCoreDex == null) "extract-failed" else "external-ready"
-            val shellCoreDexReady = extractedCoreDex?.let { dexFile ->
-                val quotedExternalDex = shellQuote(dexFile.absolutePath)
-                if (!runShellChecked("test -r $quotedExternalDex").success) {
-                    coreDexState = "external-unreadable"
+            lastCoreBootstrapStage = "classpath-probe"
+            lastCoreBootstrapDetail = "checking whether shell can read the installed base APK"
+            val readableApkPath = apkPath?.takeIf {
+                runShellChecked("test -r ${shellQuote(it)}", 2_000L).success
+            }
+
+            var coreDexState = if (readableApkPath != null) "not-needed" else "pending"
+            val shellCoreDexReady = if (readableApkPath != null) {
+                false
+            } else {
+                lastCoreBootstrapStage = "core-dex-extract"
+                lastCoreBootstrapDetail = "extracting ShellCoreMain dex inside app-private cache"
+                val extractedCoreDex = materializeStandaloneCoreDex()
+                if (extractedCoreDex == null) {
+                    coreDexState = "extract-failed"
                     false
                 } else {
-                    val quotedTmpDex = shellQuote(CORE_DEX_PATH)
-                                                            val copied = runShellChecked("cp $quotedExternalDex $quotedTmpDex 2>/dev/null && chmod 400 $quotedTmpDex").success ||
-                        runShellChecked("cat $quotedExternalDex > $quotedTmpDex && chmod 400 $quotedTmpDex").success
-                    val readonlyReadable = copied &&
-                        runShellChecked("test -r $quotedTmpDex && test ! -w $quotedTmpDex").success
-                    coreDexState = if (readonlyReadable) "ready-ro" else "copy-or-readonly-failed"
-                    readonlyReadable
+                    lastCoreBootstrapStage = "core-dex-upload"
+                    lastCoreBootstrapDetail = "streaming ${extractedCoreDex.length()} bytes directly to shell stdin"
+                    val upload = uploadStandaloneCoreDexToShell(extractedCoreDex)
+                    coreDexState = upload.output.take(300)
+                    if (upload.success) {
+                        lastCoreBootstrapStage = "core-dex-ready"
+                        lastCoreBootstrapDetail = coreDexState
+                        true
+                    } else {
+                        lastCoreBootstrapStage = "core-dex-upload-failed"
+                        lastCoreBootstrapDetail = coreDexState
+                        false
+                    }
                 }
-            } == true
+            }
 
-            val readableApkPath = apkPath?.takeIf { runShellChecked("test -r ${shellQuote(it)}").success }
             val coreClasspathPath = when {
                 readableApkPath != null -> readableApkPath
                 shellCoreDexReady -> CORE_DEX_PATH
-                else -> return@runCatching BootstrapResult(
-                    true,
-                    false,
-                    "core 预检失败：shell 无法读取 standalone core dex 或宿主 APK · coreDex=$coreDexState"
-                )
+                else -> {
+                    lastCoreBootstrapStage = "core-classpath-unavailable"
+                    lastCoreBootstrapDetail = "installed APK unreadable; coreDex=$coreDexState"
+                    return@runCatching BootstrapResult(
+                        true,
+                        false,
+                        "core 预检失败：宿主 APK 对 shell 不可读，standalone core dex 直传失败 · coreDex=$coreDexState"
+                    )
+                }
             }
-            val coreClasspathMode = if (readableApkPath != null) "base-apk-readonly" else "standalone-dex-readonly"
+            val coreClasspathMode = if (readableApkPath != null) "base-apk-readonly" else "standalone-dex-adb-stdin"
             val quotedCoreClasspath = shellQuote(coreClasspathPath)
 
             fun stopCurrentCore() {
@@ -508,6 +519,197 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
         )
     }
 
+    fun launchFreeform(
+        packageName: String,
+        preferredWidth: Int,
+        preferredHeight: Int,
+        multiple: Boolean = true,
+    ): ShellCommandResult {
+        val safePackage = packageName.trim().takeIf { PACKAGE_PATTERN.matches(it) }
+            ?: return ShellCommandResult(false, "目标包名无效")
+        if (!connect(2_500L)) return ShellCommandResult(false, "Wireless ADB shell 未连接")
+        val component = resolveLauncherComponent(safePackage)
+            ?: return ShellCommandResult(false, "未解析到 $safePackage 的 LAUNCHER Activity")
+        val preparation = prepareFreeformEnvironment()
+        if (!connect(2_500L)) {
+            return ShellCommandResult(false, "Wireless ADB shell 在 Freeform 准备后失联 · $preparation")
+        }
+
+        val before = queryStackList()
+        val existingTaskIds = FreeformTaskParser.findFreeformTasks(before, safePackage).map { it.taskId }.toSet()
+        val (screenWidth, screenHeight) = readShellDisplaySize()
+        val bounds = computeFreeformBounds(screenWidth, screenHeight, preferredWidth, preferredHeight)
+        val flags = if (multiple) MULTI_INSTANCE_FLAGS else SINGLE_INSTANCE_FLAGS
+        val launch = runShellChecked(
+            "am start -W --user current --windowingMode 5 -f $flags -n ${shellQuote(component)}",
+            5_000L,
+        )
+        if (!launch.success) return ShellCommandResult(false, "freeform launch failed · ${launch.output.take(500)}")
+
+                var tasks = emptyList<FreeformTaskParser.TaskInfo>()
+        for (attempt in 0 until 8) {
+            tasks = FreeformTaskParser.findFreeformTasks(queryStackList(), safePackage)
+            val ready = if (multiple) tasks.any { it.taskId !in existingTaskIds } else tasks.isNotEmpty()
+            if (ready) break
+            if (attempt < 7) {
+                try {
+                    Thread.sleep(90L)
+                } catch (interrupted: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    return ShellCommandResult(false, "freeform launch interrupted")
+                }
+            }
+        }
+
+        val task = if (multiple) {
+            tasks.firstOrNull { it.taskId !in existingTaskIds }
+                ?: return ShellCommandResult(
+                    false,
+                    "multi-instance-rejected package=$safePackage existing=${existingTaskIds.sorted()} after=${tasks.map { it.taskId }.sorted()}",
+                )
+        } else {
+            tasks.firstOrNull()
+                ?: return ShellCommandResult(false, "freeform task not found · ${launch.output.take(260)}")
+        }
+
+        val resize = resizeFreeformTask(task.taskId, bounds[0], bounds[1], bounds[2], bounds[3])
+        if (!resize.success) {
+            return ShellCommandResult(false, "freeform task=${task.taskId} resize failed · ${resize.output.take(420)}")
+        }
+        return ShellCommandResult(
+            true,
+            "OK freeform taskId=${task.taskId} component=$component bounds=${bounds.joinToString(",")} multiple=$multiple via=wireless-adb prep=$preparation",
+        )
+    }
+
+    fun resizeFreeformTask(taskId: Int, left: Int, top: Int, right: Int, bottom: Int): ShellCommandResult {
+        if (taskId < 0 || right <= left || bottom <= top) return ShellCommandResult(false, "freeform resize 参数无效")
+        if (!connect(1_500L)) return ShellCommandResult(false, "Wireless ADB shell 未连接")
+        val result = runShellChecked(
+            "am task resize $taskId ${left.coerceAtLeast(0)} ${top.coerceAtLeast(0)} ${right.coerceAtLeast(1)} ${bottom.coerceAtLeast(1)}",
+            3_000L,
+        )
+        return if (result.success) {
+            ShellCommandResult(true, "OK taskId=$taskId bounds=${left.coerceAtLeast(0)},${top.coerceAtLeast(0)},${right.coerceAtLeast(1)},${bottom.coerceAtLeast(1)}")
+        } else result
+    }
+
+    fun focusFreeformTask(taskId: Int): ShellCommandResult {
+        if (taskId < 0) return ShellCommandResult(false, "taskId 无效")
+        if (!connect(1_500L)) return ShellCommandResult(false, "Wireless ADB shell 未连接")
+        val focus = runShellChecked(
+            "am task lock $taskId >/dev/null 2>&1 || true; am task lock stop >/dev/null 2>&1 || true",
+            2_500L,
+        )
+        val info = queryTaskInfo(taskId)
+        return if (focus.success && info?.visible == true) {
+            ShellCommandResult(true, "OK taskId=$taskId via=am-task-lock-focus")
+        } else {
+            ShellCommandResult(false, "focus taskId=$taskId failed query=${formatTaskInfo(info)}")
+        }
+    }
+
+    fun minimizeFreeformTask(taskId: Int): ShellCommandResult {
+        if (taskId < 0) return ShellCommandResult(false, "taskId 无效")
+        if (!connect(1_500L)) return ShellCommandResult(false, "Wireless ADB shell 未连接")
+        val selfPackage = appContext.packageName.takeIf { PACKAGE_PATTERN.matches(it) }
+            ?: return ShellCommandResult(false, "Androiddesktop package 无效")
+        val component = resolveLauncherComponent(selfPackage)
+            ?: return ShellCommandResult(false, "无法解析 Androiddesktop launcher，Wireless ADB 无法回到桌面")
+        val result = runShellChecked(
+            "am start -W --user current --activity-reorder-to-front -n ${shellQuote(component)}",
+            3_000L,
+        )
+        return if (result.success) {
+            ShellCommandResult(true, "OK taskId=$taskId scope=display via=wireless-adb-desktop-front")
+        } else {
+            ShellCommandResult(false, "minimize taskId=$taskId failed · ${result.output.take(420)}")
+        }
+    }
+
+    fun removeFreeformTask(taskId: Int): ShellCommandResult {
+        if (taskId < 0) return ShellCommandResult(false, "taskId 无效")
+        if (!connect(1_500L)) return ShellCommandResult(false, "Wireless ADB shell 未连接")
+        val info = queryTaskInfo(taskId)
+            ?: return ShellCommandResult(false, "taskId=$taskId 不存在")
+        if (!info.freeform || info.tasksInRoot != 1) {
+            return ShellCommandResult(false, "taskId=$taskId 无法安全关闭 · ${formatTaskInfo(info)}")
+        }
+        val remove = runShellChecked("am stack remove ${info.rootTaskId}", 2_500L)
+        val disappeared = queryTaskInfo(taskId) == null
+        return if (remove.success && disappeared) {
+            ShellCommandResult(true, "OK taskId=$taskId rootTaskId=${info.rootTaskId} via=am-stack-remove")
+        } else {
+            ShellCommandResult(false, "remove taskId=$taskId failed rootTaskId=${info.rootTaskId} · ${remove.output.take(360)}")
+        }
+    }
+
+    fun queryFreeformTask(taskId: Int): ShellCommandResult {
+        if (taskId < 0) return ShellCommandResult(false, "taskId 无效")
+        if (!connect(1_500L)) return ShellCommandResult(false, "Wireless ADB shell 未连接")
+        val info = queryTaskInfo(taskId) ?: return ShellCommandResult(false, "taskId=$taskId not-found")
+        return ShellCommandResult(true, "OK ${formatTaskInfo(info)}")
+    }
+
+    private fun prepareFreeformEnvironment(): String {
+        val keys = listOf(
+            "enable_freeform_support",
+            "force_resizable_activities",
+            "enable_non_resizable_multi_window",
+        )
+        return keys.joinToString(",") { key ->
+            if (!connect(1_500L)) {
+                "$key=connect-failed"
+            } else {
+                val current = runCatching { runShell("settings get global $key", 1_000L) }.getOrDefault("").trim()
+                if (current == "1") {
+                    "$key=already-1"
+                } else {
+                    val result = runShellChecked("settings put global $key 1", 1_500L)
+                    "$key=${if (result.success) "enabled" else result.output.take(80)}"
+                }
+            }
+        }
+    }
+
+    private fun queryStackList(): String {
+        if (!connect(1_500L)) return ""
+        return runCatching { runShell("am stack list", 4_000L) }.getOrDefault("")
+    }
+
+    private fun queryTaskInfo(taskId: Int): FreeformTaskParser.TaskInfo? =
+        FreeformTaskParser.findTask(queryStackList(), taskId)
+
+        private fun readShellDisplaySize(): Pair<Int, Int> {
+        val currentDisplay = runCatching { runShell("dumpsys window displays", 2_000L) }.getOrDefault("")
+        CURRENT_DISPLAY_SIZE_PATTERN.find(currentDisplay)?.let { match ->
+            val width = match.groupValues.getOrNull(1)?.toIntOrNull()
+            val height = match.groupValues.getOrNull(2)?.toIntOrNull()
+            if (width != null && height != null && width >= 320 && height >= 320) {
+                return width to height
+            }
+        }
+        val output = runCatching { runShell("wm size", 1_500L) }.getOrDefault("")
+        val match = DISPLAY_SIZE_PATTERN.findAll(output).lastOrNull()
+        val width = match?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 1080
+        val height = match?.groupValues?.getOrNull(2)?.toIntOrNull() ?: 1920
+        return width.coerceAtLeast(320) to height.coerceAtLeast(320)
+    }
+
+
+    private fun computeFreeformBounds(screenWidth: Int, screenHeight: Int, preferredWidth: Int, preferredHeight: Int): IntArray {
+        val width = preferredWidth.coerceIn(320, screenWidth)
+        val height = preferredHeight.coerceIn(320, screenHeight)
+        val left = ((screenWidth - width) / 2).coerceAtLeast(0)
+        val top = ((screenHeight - height) / 2).coerceAtLeast(0)
+        return intArrayOf(left, top, (left + width).coerceAtMost(screenWidth), (top + height).coerceAtMost(screenHeight))
+    }
+
+    private fun formatTaskInfo(info: FreeformTaskParser.TaskInfo?): String {
+        if (info == null) return "not-found"
+        val bounds = info.bounds?.let { "${it.left},${it.top},${it.right},${it.bottom}" } ?: "unknown"
+        return "taskId=${info.taskId} rootTaskId=${info.rootTaskId} package=${info.packageName ?: "unknown"} bounds=$bounds freeform=${info.freeform} visible=${info.visible ?: "unknown"} rootTasks=${info.tasksInRoot}"
+    }
     private fun resolveLauncherComponent(packageName: String): String? {
         val quotedPackage = shellQuote(packageName)
         val commands = listOf(
@@ -543,7 +745,7 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
         val sourceApk = File(sourcePath)
         if (!sourceApk.isFile) return@runCatching null
 
-        val outputDir = appContext.getExternalFilesDir("core") ?: return@runCatching null
+                val outputDir = File(appContext.cacheDir, "shell-core")
         if (!outputDir.exists() && !outputDir.mkdirs()) return@runCatching null
         val updateStamp = runCatching {
             @Suppress("DEPRECATION")
@@ -576,6 +778,114 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
         }
         null
     }.getOrNull()
+
+    private fun uploadStandaloneCoreDexToShell(source: File): ShellCommandResult {
+        if (!source.isFile || source.length() <= 0L) {
+            return ShellCommandResult(false, "core dex source missing or empty")
+        }
+        val sourceSize = source.length()
+        if (sourceSize > MAX_CORE_DEX_BYTES) {
+            return ShellCommandResult(false, "core dex too large: $sourceSize bytes")
+        }
+
+        val manager = AndroidAdbConnectionManager.getInstance(appContext)
+        if (!manager.isConnected) {
+            return ShellCommandResult(false, "ADB transport disconnected before core dex upload")
+        }
+
+        val marker = "__ANDROIDDESKTOP_UPLOAD_RC__"
+        val quotedRemote = shellQuote(CORE_DEX_PATH)
+        val quotedTemp = shellQuote("$CORE_DEX_PATH.upload")
+        val command =
+            "rm -f $quotedTemp; " +
+                "head -c $sourceSize > $quotedTemp; rc=\$?; size=0; " +
+                "if [ \"\$rc\" = \"0\" ]; then chmod 400 $quotedTemp && mv -f $quotedTemp $quotedRemote; rc=\$?; fi; " +
+                "if [ \"\$rc\" = \"0\" ]; then size=\$(wc -c < $quotedRemote 2>/dev/null || printf '0'); fi; " +
+                "rm -f $quotedTemp; printf '\\n$marker%s:%s\\n' \"\$rc\" \"\$size\""
+
+        val streamRef = AtomicReference<AdbStream?>(null)
+        val future = ADB_SHELL_EXECUTOR.submit<ShellCommandResult> {
+            val stream = manager.openStream("shell:$command")
+            streamRef.set(stream)
+            stream.use { adbStream ->
+                val shellInput = adbStream.openInputStream()
+                val shellOutput = adbStream.openOutputStream()
+                source.inputStream().use { fileInput ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        if (Thread.currentThread().isInterrupted) {
+                            throw InterruptedException("core dex upload interrupted")
+                        }
+                        val read = fileInput.read(buffer)
+                        if (read < 0) break
+                        if (read > 0) shellOutput.write(buffer, 0, read)
+                    }
+                }
+                shellOutput.flush()
+
+                val response = ByteArrayOutputStream()
+                val buffer = ByteArray(8 * 1024)
+                while (true) {
+                    if (Thread.currentThread().isInterrupted) {
+                        throw InterruptedException("core dex upload response interrupted")
+                    }
+                    val read = try {
+                        shellInput.read(buffer)
+                    } catch (error: IOException) {
+                        if (adbStream.isClosed) break
+                        throw error
+                    }
+                    if (read < 0) break
+                    if (read > 0) response.write(buffer, 0, read)
+                }
+
+                val raw = response.toString(Charsets.UTF_8.name()).trim()
+                val markerIndex = raw.lastIndexOf(marker)
+                if (markerIndex < 0) {
+                    return@submit ShellCommandResult(
+                        false,
+                        "upload marker missing · ${raw.take(220).ifBlank { "no shell response" }}"
+                    )
+                }
+                val status = raw.substring(markerIndex + marker.length)
+                    .trim()
+                    .lineSequence()
+                    .firstOrNull()
+                    .orEmpty()
+                val fields = status.split(':', limit = 2)
+                val rc = fields.getOrNull(0)?.toIntOrNull()
+                val remoteSize = fields.getOrNull(1)?.toLongOrNull()
+                val success = rc == 0 && remoteSize == sourceSize
+                ShellCommandResult(
+                    success,
+                    if (success) {
+                        "ready-ro bytes=$remoteSize via=adb-stdin"
+                    } else {
+                        "upload rc=${rc ?: "?"} remoteBytes=${remoteSize ?: -1L} expectedBytes=$sourceSize"
+                    }
+                )
+            }
+        }
+
+        return try {
+            future.get(CORE_UPLOAD_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        } catch (timeout: TimeoutException) {
+            lastCoreBootstrapStage = "core-dex-upload-timeout"
+            lastCoreBootstrapDetail = "upload exceeded ${CORE_UPLOAD_TIMEOUT_MS}ms; forcing close/disconnect"
+            runCatching { streamRef.get()?.close() }
+            runCatching { manager.disconnect() }
+            future.cancel(true)
+            ShellCommandResult(false, "upload timeout ${CORE_UPLOAD_TIMEOUT_MS}ms")
+        } catch (interrupted: InterruptedException) {
+            Thread.currentThread().interrupt()
+            runCatching { streamRef.get()?.close() }
+            future.cancel(true)
+            ShellCommandResult(false, "upload interrupted")
+        } catch (execution: ExecutionException) {
+            val cause = execution.cause ?: execution
+            ShellCommandResult(false, "upload ${cause.javaClass.simpleName}: ${cause.message}")
+        }
+    }
 
     private fun containsByteSequence(haystack: ByteArray, needle: ByteArray): Boolean {
         if (needle.isEmpty() || haystack.size < needle.size) return false
@@ -665,11 +975,15 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
         }
     }
 
-        companion object {
-        private const val CORE_BOOTSTRAP_TIMEOUT_MS = 15_000L
+    companion object {
+        private const val CORE_BOOTSTRAP_TIMEOUT_MS = 30_000L
+        private const val CORE_UPLOAD_TIMEOUT_MS = 12_000L
+        private const val MAX_CORE_DEX_BYTES = 16L * 1024L * 1024L
         private const val SHELL_COMMAND_TIMEOUT_MS = 4_000L
         private const val MIN_SHELL_COMMAND_TIMEOUT_MS = 250L
         private const val MAX_SHELL_COMMAND_TIMEOUT_MS = 15_000L
+        private const val SINGLE_INSTANCE_FLAGS = "0x10000000"
+        private const val MULTI_INSTANCE_FLAGS = "0x18080000" // NEW_TASK | MULTIPLE_TASK | NEW_DOCUMENT
         private val ADB_BOOTSTRAP_EXECUTOR = Executors.newCachedThreadPool { runnable ->
             Thread(runnable, "Androiddesktop-adb-bootstrap").apply { isDaemon = true }
         }
@@ -682,12 +996,12 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
         private const val CORE_ENTRY_DESCRIPTOR = "Lio/github/androiddesktop/ShellCoreMain;"
         private val CLASSES_DEX_ENTRY = Regex("classes(?:\\d+)?\\.dex")
         private val PAIRING_CODE = Regex("\\d{6}")
-
-                private val PACKAGE_PATTERN = Regex("[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)+")
+        private val PACKAGE_PATTERN = Regex("[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)+")
         private val COMPONENT_PATTERN = Regex("[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)+/[A-Za-z0-9_.$]+")
+                private val CURRENT_DISPLAY_SIZE_PATTERN = Regex("\\bcur=(\\d+)x(\\d+)\\b")
+        private val DISPLAY_SIZE_PATTERN = Regex("(\\d+)x(\\d+)")
 
         private val TOKEN_PATTERN = Regex("[A-Za-z0-9_-]{40,64}")
-
         @Volatile
         private var instance: AndroidAdbBridge? = null
 
@@ -772,3 +1086,4 @@ private class AndroidAdbConnectionManager private constructor(context: Context) 
         }
     }
 }
+

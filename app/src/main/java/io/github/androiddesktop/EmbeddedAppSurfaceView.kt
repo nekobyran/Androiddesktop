@@ -29,8 +29,15 @@ import kotlin.math.roundToInt
 class EmbeddedAppSurfaceView(
     context: Context,
     private val targetPackage: String,
+    private val corePolicy: CorePolicy = CorePolicy.RecoverIfNeeded,
+    private val multiInstance: Boolean = true,
     private val onState: (State) -> Unit,
 ) : FrameLayout(context), SurfaceHolder.Callback {
+
+    enum class CorePolicy {
+        RecoverIfNeeded,
+        ExistingOnly,
+    }
 
     data class State(
         val displayId: Int?,
@@ -197,7 +204,10 @@ class EmbeddedAppSurfaceView(
 
     private fun ensureShellCore(): CoreStatus = synchronized(CORE_RECOVERY_LOCK) {
         val initial = coreClient.ping(500)
-        if (initial.success) return@synchronized CoreStatus(true, "CORE=${initial.response}")
+                if (initial.success) return@synchronized CoreStatus(true, "CORE=${initial.response}")
+        if (corePolicy == CorePolicy.ExistingOnly) {
+            return@synchronized CoreStatus(false, "Persistent CORE 未运行：${initial.response}")
+        }
 
         val token = CoreAuthTokenStore(context).ensureToken()
         val shizuku = ShizukuCoreBridge.get(context).bootstrapCore(token, 4_000L)
@@ -299,7 +309,7 @@ class EmbeddedAppSurfaceView(
     private fun launchOnTrustedDisplay(info: PrivilegedCoreClient.TrustedDisplayInfo, coreDetail: String) {
         CoreIoDispatcher.execute {
             val launchStarted = SystemClock.elapsedRealtimeNanos()
-            val launch = coreClient.launch(info.displayId, targetPackage)
+                        val launch = coreClient.launch(info.displayId, targetPackage, multiInstance)
             val launchMs = nanosToMs(SystemClock.elapsedRealtimeNanos() - launchStarted)
             post {
                 if (released || sessionInfo?.displayId != info.displayId) return@post

@@ -23,6 +23,15 @@ enum class DesktopStartMenuStyle {
     Tiles,
 }
 
+enum class DesktopWindowBackend {
+    Auto,
+    SystemFreeform,
+    ShizukuFreeform,
+    WirelessAdbFreeform,
+    TrustedVirtualDisplay,
+    PersistentCore,
+}
+
 data class DesktopCustomization(
     val dockDirection: DesktopBarDirection = DesktopBarDirection.Bottom,
     val dockSizePercent: Int = 100,
@@ -41,6 +50,8 @@ data class DesktopCustomization(
     val bottomBarSizePercent: Int = 100,
     val bottomBarOpacityPercent: Int = 82,
     val startMenuStyle: DesktopStartMenuStyle = DesktopStartMenuStyle.Windows11,
+    val windowBackend: DesktopWindowBackend = DesktopWindowBackend.Auto,
+    val multiInstanceEnabled: Boolean = true,
 ) {
     companion object {
         val Default = DesktopCustomization()
@@ -68,6 +79,8 @@ class DesktopCustomizationStore(context: Context) {
         bottomBarSizePercent = prefs.getInt(PREF_BOTTOM_SIZE, DesktopCustomization.Default.bottomBarSizePercent).coerceIn(75, 140),
         bottomBarOpacityPercent = prefs.getInt(PREF_BOTTOM_OPACITY, DesktopCustomization.Default.bottomBarOpacityPercent).coerceIn(20, 100),
         startMenuStyle = enumValue(PREF_START_STYLE, DesktopCustomization.Default.startMenuStyle),
+        windowBackend = enumValue(PREF_WINDOW_BACKEND, DesktopCustomization.Default.windowBackend),
+        multiInstanceEnabled = prefs.getBoolean(PREF_MULTI_INSTANCE, DesktopCustomization.Default.multiInstanceEnabled),
     )
 
     fun save(value: DesktopCustomization) {
@@ -89,6 +102,8 @@ class DesktopCustomizationStore(context: Context) {
             .putInt(PREF_BOTTOM_SIZE, value.bottomBarSizePercent)
             .putInt(PREF_BOTTOM_OPACITY, value.bottomBarOpacityPercent)
             .putString(PREF_START_STYLE, value.startMenuStyle.name)
+            .putString(PREF_WINDOW_BACKEND, value.windowBackend.name)
+            .putBoolean(PREF_MULTI_INSTANCE, value.multiInstanceEnabled)
             .apply()
     }
 
@@ -116,5 +131,7 @@ class DesktopCustomizationStore(context: Context) {
         const val PREF_BOTTOM_SIZE = "bottom_bar_size_percent"
         const val PREF_BOTTOM_OPACITY = "bottom_bar_opacity_percent"
         const val PREF_START_STYLE = "start_menu_style"
+        const val PREF_WINDOW_BACKEND = "window_backend"
+        const val PREF_MULTI_INSTANCE = "window_multi_instance"
     }
 }

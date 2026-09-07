@@ -44,6 +44,15 @@ class ShizukuCoreBridge private constructor(context: Context) {
         val message: String,
     )
 
+    data class FreeformResult(
+        val available: Boolean,
+        val permissionRequired: Boolean,
+        val success: Boolean,
+        val uid: Int?,
+        val taskId: Int?,
+        val message: String,
+    )
+
     private val appContext = context.applicationContext
     private val connectionLock = Any()
 
@@ -164,7 +173,104 @@ class ShizukuCoreBridge private constructor(context: Context) {
         }.getOrDefault(false)
     }
 
-        fun diagnosticSummary(): String {
+        fun launchFreeform(
+        packageName: String,
+        width: Int,
+        height: Int,
+        multiple: Boolean = true,
+        timeoutMs: Long = 5_000L,
+    ): FreeformResult {
+        val state = status()
+        lastStage = "freeform-start"
+        lastDetail = "package=$packageName size=${width}x$height"
+        if (!state.binderAlive) {
+            lastStage = "freeform-shizuku-unavailable"
+            lastDetail = state.message
+            return FreeformResult(false, false, false, null, null, state.message)
+        }
+        if (!state.permissionGranted) {
+            lastStage = "freeform-permission-required"
+            lastDetail = state.message
+            return FreeformResult(true, true, false, null, null, state.message)
+        }
+        if (!state.privileged) {
+            lastStage = "freeform-invalid-uid"
+            lastDetail = state.message
+            return FreeformResult(true, false, false, state.uid, null, state.message)
+        }
+        val remote = connectUserService(minOf(2_000L, timeoutMs.coerceAtLeast(500L)))
+            ?: return FreeformResult(true, false, false, state.uid, null, "Shizuku UserService 连接失败 · ${diagnosticSummary()}")
+        val call = callRemoteBounded("freeform-launch", timeoutMs.coerceIn(500L, 5_000L)) {
+            remote.launchFreeform(packageName, width, height, multiple)
+        }
+        if (call.failure != null) {
+            lastStage = "freeform-call-failed"
+            lastDetail = call.failure
+            return FreeformResult(true, false, false, state.uid, null, "Shizuku freeform 调用失败：${call.failure}")
+        }
+        val reply = call.value.orEmpty().ifBlank { "ERR empty freeform reply" }
+        val success = reply.startsWith("OK")
+        val taskId = FREEFORM_TASK_PATTERN.find(reply)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        lastStage = if (success) "freeform-ready" else "freeform-rejected"
+        lastDetail = reply.take(600)
+        return FreeformResult(true, false, success, state.uid, taskId, reply)
+    }
+
+    fun resizeFreeformTask(
+        taskId: Int,
+        left: Int,
+        top: Int,
+        right: Int,
+        bottom: Int,
+        timeoutMs: Long = 3_000L,
+    ): FreeformResult {
+        val state = status()
+        if (!state.privileged) {
+            return FreeformResult(state.binderAlive, !state.permissionGranted, false, state.uid, taskId, state.message)
+        }
+        val remote = connectUserService(minOf(1_500L, timeoutMs.coerceAtLeast(500L)))
+            ?: return FreeformResult(true, false, false, state.uid, taskId, "Shizuku UserService 连接失败")
+        val call = callRemoteBounded("freeform-resize", timeoutMs.coerceIn(500L, 4_000L)) {
+            remote.resizeTask(taskId, left, top, right, bottom)
+        }
+        val reply = call.value.orEmpty().ifBlank { call.failure ?: "ERR empty resize reply" }
+        val success = call.failure == null && reply.startsWith("OK")
+        return FreeformResult(true, false, success, state.uid, taskId, reply)
+    }
+
+    fun focusFreeformTask(taskId: Int, timeoutMs: Long = 2_500L): FreeformResult =
+        taskControl("freeform-focus", taskId, timeoutMs) { remote, id -> remote.focusTask(id) }
+
+    fun minimizeFreeformTask(taskId: Int, timeoutMs: Long = 2_500L): FreeformResult =
+        taskControl("freeform-minimize", taskId, timeoutMs) { remote, id -> remote.moveTaskToBack(id) }
+
+        fun removeFreeformTask(taskId: Int, timeoutMs: Long = 2_500L): FreeformResult =
+        taskControl("freeform-remove", taskId, timeoutMs) { remote, id -> remote.removeTask(id) }
+
+    fun queryFreeformTask(taskId: Int, timeoutMs: Long = 2_500L): FreeformResult =
+        taskControl("freeform-query", taskId, timeoutMs) { remote, id -> remote.queryTask(id) }
+
+    private fun taskControl(
+        label: String,
+        taskId: Int,
+        timeoutMs: Long,
+        call: (IShizukuCoreService, Int) -> String,
+    ): FreeformResult {
+        if (taskId < 0) return FreeformResult(false, false, false, status().uid, taskId, "taskId 无效")
+        val state = status()
+        if (!state.privileged) {
+            return FreeformResult(state.binderAlive, !state.permissionGranted, false, state.uid, taskId, state.message)
+        }
+        val remote = connectUserService(minOf(1_500L, timeoutMs.coerceAtLeast(500L)))
+            ?: return FreeformResult(true, false, false, state.uid, taskId, "Shizuku UserService 连接失败")
+        val result = callRemoteBounded(label, timeoutMs.coerceIn(500L, 3_000L)) { call(remote, taskId) }
+        val reply = result.value.orEmpty().ifBlank { result.failure ?: "ERR empty task control reply" }
+        val success = result.failure == null && reply.startsWith("OK")
+        lastStage = if (success) "$label-ready" else "$label-failed"
+        lastDetail = reply.take(600)
+        return FreeformResult(true, false, success, state.uid, taskId, reply)
+    }
+    fun diagnosticSummary(): String {
         val serviceAlive = service?.let { runCatching { it.asBinder().isBinderAlive }.getOrDefault(false) } == true
         return "stage=$lastStage binding=$binding serviceAlive=$serviceAlive detail=${lastDetail.ifBlank { "none" }.take(600)}"
     }
@@ -343,7 +449,7 @@ class ShizukuCoreBridge private constructor(context: Context) {
         }
         worker.start()
         return try {
-            val value = task.get(timeoutMs.coerceIn(100L, 3_000L), TimeUnit.MILLISECONDS)
+                        val value = task.get(timeoutMs.coerceIn(100L, 6_000L), TimeUnit.MILLISECONDS)
             lastStage = "$label-returned"
             lastDetail = "ok"
             BoundedCall(value = value)
@@ -374,6 +480,7 @@ class ShizukuCoreBridge private constructor(context: Context) {
         const val REQUEST_PERMISSION_CODE = 0x5348
         const val SHIZUKU_PACKAGE = "moe.shizuku.privileged.api"
         private const val USER_SERVICE_TAG = "androiddesktop_privileged_core"
+        private val FREEFORM_TASK_PATTERN = Regex("taskId=(\\d+)")
 
         const val OFFICIAL_SETUP_URL = "https://shizuku.rikka.app/zh-hans/guide/setup/"
         const val OFFICIAL_DOWNLOAD_URL = "https://shizuku.rikka.app/download/"
@@ -386,3 +493,4 @@ class ShizukuCoreBridge private constructor(context: Context) {
         }
     }
 }
+

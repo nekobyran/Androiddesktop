@@ -49,6 +49,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import com.google.android.material.button.MaterialButton
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.color.DynamicColors
 import com.google.android.material.slider.Slider
 import com.google.android.material.textfield.TextInputEditText
@@ -147,10 +148,21 @@ class MainActivity : Activity() {
     private lateinit var corePlanner: ContainerCorePlanner
     private lateinit var niriManager: NiriStyleWindowManager
 
+        private data class ExternalTaskSession(
+        val windowId: Int,
+        val app: DesktopApp,
+        val taskId: Int,
+        val transport: SystemFreeformController.Transport,
+        val backend: String,
+        var bounds: Rect,
+        var minimized: Boolean = false,
+    )
+
     private var windowSeq = 1
     private val columnViews = linkedMapOf<Int, View>()
     private val windowApps = linkedMapOf<Int, DesktopApp>()
-    private val desktopWindows = linkedMapOf<Int, DesktopWindow>()
+        private val desktopWindows = linkedMapOf<Int, DesktopWindow>()
+    private val externalTaskSessions = linkedMapOf<Int, ExternalTaskSession>()
         private val minimizedWindowIds = linkedSetOf<Int>()
     private val closingWindowIds = linkedSetOf<Int>()
     private val fullscreenRestoreBounds = linkedMapOf<Int, Rect>()
@@ -723,33 +735,140 @@ class MainActivity : Activity() {
         row.removeAllViews()
         val vertical = customization.bottomBarDirection.vertical
         val scale = customization.bottomBarSizePercent / 100f
-        windowApps.values
-            .filter { it.packageName.isNotBlank() }
-            .distinctBy { it.packageName }
-            .take(8)
-            .forEach { app ->
-                row.addView(LinearLayout(this).apply {
+        windowApps.entries
+            .filter { it.value.packageName.isNotBlank() }
+            .takeLast(12)
+            .forEach { (windowId, app) ->
+                val instance = LinearLayout(this).apply {
                     orientation = LinearLayout.VERTICAL
                     gravity = Gravity.CENTER
-                    contentDescription = "androiddesktop-taskbar-running-${app.packageName}"
+                    contentDescription = "androiddesktop-taskbar-running-${app.packageName}-$windowId"
                     background = Material3Tokens.ripple(Color.argb(52, 76, 87, 101), dp(10))
                     AppMotion.installPressFeedback(this)
-                    setOnClickListener {
-                        val id = windowApps.entries.lastOrNull { it.value.packageName == app.packageName }?.key
-                        if (id != null && columnViews.containsKey(id)) focusColumn(id)
+                    setOnClickListener { focusColumn(windowId) }
+                    setOnLongClickListener {
+                        showWindowActions(windowId, app)
+                        true
                     }
                     addView(iconView(app, ((22 * scale).toInt()).coerceIn(18, 32)))
+                    addView(text("${windowId}", 8f, bold = true, color = Material3Tokens.OnSurfaceVariant).apply {
+                        gravity = Gravity.CENTER
+                        maxLines = 1
+                    })
                     layoutParams = LinearLayout.LayoutParams(
                         dp(((if (vertical) 38 else 42) * scale).toInt().coerceAtLeast(30)),
                         dp(((if (vertical) 42 else 38) * scale).toInt().coerceAtLeast(30)),
                     ).apply {
                         if (vertical) bottomMargin = dp(3) else rightMargin = dp(3)
                     }
-                })
+                }
+                row.addView(instance)
             }
     }
 
+    private fun showWindowActions(windowId: Int, app: DesktopApp) {
+        val external = externalTaskSessions[windowId]
+        val backendText = if (external != null) {
+            "${external.backend} · task ${external.taskId}"
+        } else {
+            "TRUSTED/内部窗口"
+        }
+                val actions = mutableListOf("聚焦", "最小化", "最大化 / 恢复")
+        if (external != null) actions += "移动 / 调整大小"
+        actions += "关闭"
+        if (customization.multiInstanceEnabled && app.packageName.isNotBlank()) actions += "再开一个实例"
+
+        MaterialAlertDialogBuilder(this)
+            .setTitle("${app.label} · 窗口 $windowId")
+            .setMessage(backendText)
+            .setItems(actions.toTypedArray()) { dialog, which ->
+                when (actions[which]) {
+                    "聚焦" -> focusColumn(windowId)
+                    "最小化" -> minimizeWindow(windowId)
+                                        "最大化 / 恢复" -> toggleFullscreenWindow(windowId)
+                    "移动 / 调整大小" -> externalTaskSessions[windowId]?.let { showExternalTaskLayoutDialog(windowId, it) }
+                    "关闭" -> removeColumn(windowId)
+
+                    "再开一个实例" -> addWindow(app, DisplayMode.PrivilegedVirtualDisplay, "从窗口操作菜单创建独立实例。")
+                }
+                dialog.dismiss()
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+        private fun showExternalTaskLayoutDialog(windowId: Int, session: ExternalTaskSession) {
+        val labels = arrayOf("左半屏", "右半屏", "居中 70%", "级联窗口")
+        MaterialAlertDialogBuilder(this)
+            .setTitle("移动 / 调整大小 · Task ${session.taskId}")
+            .setMessage("${session.app.label} · ${session.backend}\n当前 ${session.bounds.flattenToString()}")
+            .setItems(labels) { dialog, which ->
+                val target = externalTaskPresetBounds(which, windowId)
+                applyExternalTaskBounds(windowId, session, target, labels[which])
+                dialog.dismiss()
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun externalTaskPresetBounds(preset: Int, windowId: Int): Rect {
+        val width = resources.displayMetrics.widthPixels.coerceAtLeast(320)
+        val height = resources.displayMetrics.heightPixels.coerceAtLeast(320)
+        val inset = dp(12).coerceAtMost((minOf(width, height) / 8).coerceAtLeast(1))
+        val gap = dp(8).coerceAtLeast(4)
+        val usableWidth = (width - inset * 2).coerceAtLeast(220)
+        val usableHeight = (height - inset * 2).coerceAtLeast(220)
+        return when (preset) {
+            0 -> Rect(inset, inset, (width / 2 - gap).coerceAtLeast(inset + 220), height - inset)
+            1 -> Rect((width / 2 + gap).coerceAtMost(width - inset - 220), inset, width - inset, height - inset)
+            2 -> {
+                val targetWidth = (usableWidth * 0.70f).toInt().coerceIn(220, usableWidth)
+                val targetHeight = (usableHeight * 0.72f).toInt().coerceIn(220, usableHeight)
+                val left = ((width - targetWidth) / 2).coerceAtLeast(0)
+                val top = ((height - targetHeight) / 2).coerceAtLeast(0)
+                Rect(left, top, left + targetWidth, top + targetHeight)
+            }
+            else -> {
+                val targetWidth = (usableWidth * 0.68f).toInt().coerceIn(220, usableWidth)
+                val targetHeight = (usableHeight * 0.72f).toInt().coerceIn(220, usableHeight)
+                val cascade = dp(28) * (windowId % 5)
+                val left = (inset + cascade).coerceIn(0, (width - targetWidth).coerceAtLeast(0))
+                val top = (inset + cascade / 2).coerceIn(0, (height - targetHeight).coerceAtLeast(0))
+                Rect(left, top, left + targetWidth, top + targetHeight)
+            }
+        }
+    }
+
+    private fun applyExternalTaskBounds(
+        windowId: Int,
+        session: ExternalTaskSession,
+        target: Rect,
+        label: String,
+    ) {
+        CoreIoDispatcher.execute {
+            val result = SystemFreeformController.get(this).resize(session.taskId, target, session.transport)
+            runOnUiThread {
+                val live = externalTaskSessions[windowId]
+                if (live?.taskId != session.taskId) return@runOnUiThread
+                if (result.success) {
+                    live.bounds = Rect(target)
+                    live.minimized = false
+                    fullscreenRestoreBounds.remove(windowId)
+                    updateConsole(
+                        "System Freeform layout=$label windowId=$windowId taskId=${session.taskId} " +
+                            "bounds=${target.flattenToString()} via=${result.backend}"
+                    )
+                } else {
+                    updateConsole(
+                        "System Freeform layout failed windowId=$windowId taskId=${session.taskId}: ${result.message}"
+                    )
+                }
+                refreshDockApps()
+            }
+        }
+    }
+
     private fun buildStartMenuPanel(): View {
+
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
@@ -886,36 +1005,36 @@ class MainActivity : Activity() {
     }
 
     private fun refreshDockApps() {
-
         if (!::dockAppsRow.isInitialized) return
         val running = windowApps.values
             .filter { it.packageName.isNotBlank() }
             .distinctBy { it.packageName }
         val packages = running.map { it.packageName }
-                if (packages == lastRunningDockPackages) {
+        if (packages == lastRunningDockPackages) {
             refreshBottomBarApps()
             return
         }
         lastRunningDockPackages = packages
 
         dockAppsRow.removeAllViews()
-                running.forEach { app ->
+        running.forEach { app ->
             dockAppsRow.addView(
                 appDockButton(
                     app = app,
                     automationGroup = "running",
                     onClick = {
                         val id = windowApps.entries.lastOrNull { it.value.packageName == app.packageName }?.key
-                        if (id != null && columnViews.containsKey(id)) focusColumn(id)
-                    }
+                        if (id != null) focusColumn(id)
+                    },
+                    onLongClick = if (customization.multiInstanceEnabled) {
+                        { addWindow(app, DisplayMode.PrivilegedVirtualDisplay, "从 Dock 长按创建同应用独立实例。") }
+                    } else null,
                 )
             )
         }
         refreshDockLayout()
         refreshBottomBarApps()
     }
-
-
     private fun refreshPinnedDockApps() {
         if (!::pinnedDockAppsRow.isInitialized) return
         pinnedDockAppsRow.removeAllViews()
@@ -931,10 +1050,10 @@ class MainActivity : Activity() {
                         automationGroup = "pinned",
                         onClick = {
                             val id = windowApps.entries.lastOrNull { it.value.packageName == app.packageName }?.key
-                            if (id != null && columnViews.containsKey(id)) {
+                            if (id != null) {
                                 focusColumn(id)
                             } else {
-                                addWindow(app, DisplayMode.PrivilegedVirtualDisplay, "从常驻 Dock 创建 VirtualDisplay 会话。")
+                                addWindow(app, DisplayMode.PrivilegedVirtualDisplay, "从常驻 Dock 创建窗口会话。")
                             }
                         },
                         onLongClick = { togglePinnedDockApp(app) }
@@ -1533,18 +1652,127 @@ class MainActivity : Activity() {
 
         private fun addWindow(app: DesktopApp, mode: DisplayMode, note: String) {
         if (app.packageName.isBlank()) return
-                val builtInFiles = isFileManagerApp(app)
+        val builtInFiles = isFileManagerApp(app)
         val builtInSettings = isSettingsApp(app)
         val builtIn = builtInFiles || builtInSettings
-                if (!builtIn) lastTargetPackage = app.packageName
+        if (!builtIn) lastTargetPackage = app.packageName
+
+        if (!builtIn && !customization.multiInstanceEnabled) {
+            val existingId = windowApps.entries.lastOrNull { it.value.packageName == app.packageName }?.key
+            if (existingId != null) {
+                focusColumn(existingId)
+                toggleLauncher(false)
+                return
+            }
+        }
+
         val id = windowSeq++
+        if (!builtIn) {
+            when (customization.windowBackend) {
+                DesktopWindowBackend.Auto,
+                DesktopWindowBackend.SystemFreeform,
+                DesktopWindowBackend.ShizukuFreeform,
+                DesktopWindowBackend.WirelessAdbFreeform -> {
+                    launchExternalFreeformWindow(id, app, note, customization.windowBackend)
+                    toggleLauncher(false)
+                    return
+                }
+                DesktopWindowBackend.TrustedVirtualDisplay,
+                DesktopWindowBackend.PersistentCore -> Unit
+            }
+        }
+
+        addManagedWindow(id, app, mode, note, builtInFiles, builtInSettings)
+        toggleLauncher(false)
+    }
+
+    private fun launchExternalFreeformWindow(
+        id: Int,
+        app: DesktopApp,
+        note: String,
+        backendPreference: DesktopWindowBackend,
+    ) {
+        val transport = when (backendPreference) {
+            DesktopWindowBackend.ShizukuFreeform -> SystemFreeformController.Transport.Shizuku
+            DesktopWindowBackend.WirelessAdbFreeform -> SystemFreeformController.Transport.WirelessAdb
+            else -> SystemFreeformController.Transport.Auto
+        }
+        val desiredBounds = defaultExternalTaskBounds(externalTaskSessions.size)
+        updateConsole(
+            "== System Freeform launch ==\nwindowId=$id\ntarget=${app.packageName}\nbackend=$backendPreference\ntransport=$transport\nmultiple=${customization.multiInstanceEnabled}\n$note"
+        )
+        CoreIoDispatcher.execute {
+            val controller = SystemFreeformController.get(this)
+            val result = controller.launch(
+                packageName = app.packageName,
+                preferredWidth = desiredBounds.width(),
+                preferredHeight = desiredBounds.height(),
+                transport = transport,
+                multiple = customization.multiInstanceEnabled,
+            )
+            if (result.success && result.taskId != null) {
+                val resize = controller.resize(result.taskId, desiredBounds, transport)
+                val finalBounds = if (resize.success) desiredBounds else result.bounds ?: desiredBounds
+                runOnUiThread {
+                    if (externalTaskSessions.containsKey(id)) return@runOnUiThread
+                    externalTaskSessions[id] = ExternalTaskSession(
+                        windowId = id,
+                        app = app,
+                        taskId = result.taskId,
+                                                transport = transport,
+                        backend = "${result.backend}/${result.transport.name.lowercase()}",
+
+                        bounds = Rect(finalBounds),
+                    )
+                    windowApps[id] = app
+                    refreshDockApps()
+                    updateConsole(
+                        "== System Freeform ready ==\nwindowId=$id\ntarget=${app.packageName}\ntaskId=${result.taskId}\nbackend=${result.backend}\ntransport=$transport\nbounds=${finalBounds.flattenToString()}\nresize=${resize.message}\nlaunch=${result.message}"
+                    )
+                }
+                return@execute
+            }
+
+            if (backendPreference == DesktopWindowBackend.Auto) {
+                runOnUiThread {
+                    updateConsole(
+                        "System Freeform 自动路径失败，回退 TRUSTED VirtualDisplay：${result.message}"
+                    )
+                    addManagedWindow(
+                        id = id,
+                        app = app,
+                        mode = DisplayMode.PrivilegedVirtualDisplay,
+                        note = "$note\nAuto Freeform failed: ${result.message}",
+                        builtInFiles = false,
+                        builtInSettings = false,
+                    )
+                }
+            } else {
+                runOnUiThread {
+                    val message = "${backendPreference.name} 启动失败：${result.message}"
+                    updateConsole(message)
+                    autoCopyCoreFailure("Window backend failure: $message", force = true)
+                }
+            }
+        }
+    }
+
+    private fun addManagedWindow(
+        id: Int,
+        app: DesktopApp,
+        mode: DisplayMode,
+        note: String,
+        builtInFiles: Boolean,
+        builtInSettings: Boolean,
+    ) {
+        val builtIn = builtInFiles || builtInSettings
         val state = niriManager.addWindow(id, app)
-                val bounds = when {
+        val bounds = when {
             builtInSettings -> Rect(0, 0, dp(780), dp(520))
             builtInFiles -> Rect(0, 0, dp(760), dp(460))
             else -> Rect(0, 0, dp(560), dp(320))
         }
-                val effectiveMode = if (builtIn) DisplayMode.PlaceholderSurface else mode
+        val effectiveMode = if (builtIn) DisplayMode.PlaceholderSurface else mode
         val window = DesktopWindow(id, app, bounds, effectiveMode, note)
         desktopWindows[id] = window
         windowApps[id] = app
@@ -1560,14 +1788,26 @@ class MainActivity : Activity() {
         animateWindowOpen(view, app)
         updateConsole(
             when {
-                builtInSettings -> "== 设置 ==\nwindowId=$id\nDock / DockFinder / Start menu / taskbar customization\n\n${niriManager.describe()}"
+                builtInSettings -> "== 设置 ==\nwindowId=$id\nDock / DockFinder / Start menu / taskbar / window backend customization\n\n${niriManager.describe()}"
                 builtInFiles -> "== 文件管理器 ==\nwindowId=$id\nAndroid/data backend=Shizuku/Sui restricted user-service\n\n${niriManager.describe()}"
                 else -> corePlanner.sessionBlueprint(app.packageName, bounds) + "\n" + niriManager.describe()
             }
         )
-        toggleLauncher(false)
     }
 
+    private fun defaultExternalTaskBounds(index: Int): Rect {
+        val screenWidth = resources.displayMetrics.widthPixels.coerceAtLeast(640)
+        val screenHeight = resources.displayMetrics.heightPixels.coerceAtLeast(480)
+        val margin = dp(20).coerceAtLeast(12)
+        val maxWidth = (screenWidth - margin * 2).coerceAtLeast(320)
+        val maxHeight = (screenHeight - margin * 2).coerceAtLeast(320)
+        val width = (screenWidth * 0.68f).toInt().coerceIn(320, maxWidth)
+        val height = (screenHeight * 0.72f).toInt().coerceIn(320, maxHeight)
+        val cascade = dp(28) * (index % 5)
+        val left = (((screenWidth - width) / 2) + cascade).coerceIn(0, (screenWidth - width).coerceAtLeast(0))
+        val top = (((screenHeight - height) / 2) + cascade / 2).coerceIn(0, (screenHeight - height).coerceAtLeast(0))
+        return Rect(left, top, left + width, top + height)
+    }
     private fun buildColumnView(window: DesktopWindow): BorderlessDesktopWindow {
         val surface = FrameLayout(this).apply {
             background = Material3Tokens.surface(Material3Tokens.Surface, dp(18))
@@ -1591,7 +1831,17 @@ class MainActivity : Activity() {
                 FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
             )
         } else if (targetPackage.isNotEmpty()) {
-            val embedded = EmbeddedAppSurfaceView(this, targetPackage) { state ->
+                        val corePolicy = if (customization.windowBackend == DesktopWindowBackend.PersistentCore) {
+                EmbeddedAppSurfaceView.CorePolicy.ExistingOnly
+            } else {
+                EmbeddedAppSurfaceView.CorePolicy.RecoverIfNeeded
+            }
+            val embedded = EmbeddedAppSurfaceView(
+                context = this,
+                targetPackage = targetPackage,
+                corePolicy = corePolicy,
+                multiInstance = customization.multiInstanceEnabled,
+            ) { state ->
                 if (state.launched && ::launcherPanel.isInitialized && launcherPanel.visibility == View.VISIBLE) {
                     toggleLauncher(false)
                 }
@@ -1702,6 +1952,24 @@ class MainActivity : Activity() {
     }
 
     private fun minimizeWindow(id: Int) {
+        externalTaskSessions[id]?.let { session ->
+            if (session.minimized) return
+            session.minimized = true
+            CoreIoDispatcher.execute {
+                val result = SystemFreeformController.get(this).minimize(session.taskId, session.transport)
+                runOnUiThread {
+                    if (!result.success) {
+                        session.minimized = false
+                        updateConsole("System Freeform minimize failed windowId=$id taskId=${session.taskId}: ${result.message}")
+                    } else {
+                        updateConsole("System Freeform minimized windowId=$id taskId=${session.taskId} via=${result.backend}")
+                    }
+                    refreshDockApps()
+                }
+            }
+            return
+        }
+
         val frame = columnViews[id] as? BorderlessDesktopWindow ?: return
         if (!minimizedWindowIds.add(id)) return
         frame.dismissActionMenu()
@@ -1717,6 +1985,32 @@ class MainActivity : Activity() {
     }
 
     private fun toggleFullscreenWindow(id: Int) {
+        externalTaskSessions[id]?.let { session ->
+            val controller = SystemFreeformController.get(this)
+            CoreIoDispatcher.execute {
+                val current = controller.queryBounds(session.taskId, session.transport) ?: Rect(session.bounds)
+                val fullscreen = fullscreenRestoreBounds[id] == null
+                val target = if (fullscreen) {
+                    fullscreenRestoreBounds[id] = Rect(current)
+                    Rect(0, 0, resources.displayMetrics.widthPixels, resources.displayMetrics.heightPixels)
+                } else {
+                    fullscreenRestoreBounds.remove(id) ?: Rect(session.bounds)
+                }
+                val result = controller.resize(session.taskId, target, session.transport)
+                runOnUiThread {
+                    if (result.success) {
+                        session.bounds = Rect(target)
+                        session.minimized = false
+                        updateConsole("System Freeform ${if (fullscreen) "maximize" else "restore"} windowId=$id taskId=${session.taskId} bounds=${target.flattenToString()} via=${result.backend}")
+                    } else {
+                        if (fullscreen) fullscreenRestoreBounds.remove(id) else fullscreenRestoreBounds[id] = Rect(current)
+                        updateConsole("System Freeform resize failed windowId=$id taskId=${session.taskId}: ${result.message}")
+                    }
+                }
+            }
+            return
+        }
+
         val frame = columnViews[id] as? BorderlessDesktopWindow ?: return
         minimizedWindowIds.remove(id)
         frame.visibility = View.VISIBLE
@@ -1734,6 +2028,22 @@ class MainActivity : Activity() {
     }
 
     private fun focusColumn(id: Int) {
+        externalTaskSessions[id]?.let { session ->
+            CoreIoDispatcher.execute {
+                val result = SystemFreeformController.get(this).focus(session.taskId, session.transport)
+                runOnUiThread {
+                    if (result.success) {
+                        session.minimized = false
+                        updateConsole("System Freeform focused windowId=$id taskId=${session.taskId} via=${result.backend}")
+                    } else {
+                        updateConsole("System Freeform focus failed windowId=$id taskId=${session.taskId}: ${result.message}")
+                    }
+                    refreshDockApps()
+                }
+            }
+            return
+        }
+
         val view = columnViews[id] ?: return
         val restoring = id in minimizedWindowIds
         if (restoring) {
@@ -1754,6 +2064,23 @@ class MainActivity : Activity() {
     }
 
     private fun removeColumn(id: Int) {
+        externalTaskSessions[id]?.let { session ->
+            if (!closingWindowIds.add(id)) return
+            CoreIoDispatcher.execute {
+                val result = SystemFreeformController.get(this).close(session.taskId, session.transport)
+                runOnUiThread {
+                    if (result.success) {
+                        removeExternalTaskSessionLocal(id)
+                        updateConsole("System Freeform closed windowId=$id taskId=${session.taskId} via=${result.backend}")
+                    } else {
+                        closingWindowIds.remove(id)
+                        updateConsole("System Freeform close failed windowId=$id taskId=${session.taskId}: ${result.message}")
+                    }
+                }
+            }
+            return
+        }
+
         if (!closingWindowIds.add(id)) return
         val frame = columnViews[id] as? BorderlessDesktopWindow
         if (frame == null) {
@@ -1767,7 +2094,20 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun removeExternalTaskSessionLocal(id: Int) {
+        externalTaskSessions.remove(id)
+        windowApps.remove(id)
+        minimizedWindowIds.remove(id)
+        closingWindowIds.remove(id)
+        fullscreenRestoreBounds.remove(id)
+        refreshDockApps()
+    }
+
     private fun removeColumnImmediate(id: Int) {
+        if (externalTaskSessions.containsKey(id)) {
+            removeExternalTaskSessionLocal(id)
+            return
+        }
         if (wirelessGuideWindowId == id) {
             wirelessGuidePanel?.dispose()
             wirelessGuidePanel = null
@@ -1791,7 +2131,6 @@ class MainActivity : Activity() {
         applyWorkspaceState(niriManager.removeWindow(id))
         updateConsole(niriManager.describe())
     }
-
     private fun focusNextColumn() {
         focusAdjacentWindow(forward = true)
     }
@@ -2163,7 +2502,10 @@ class MainActivity : Activity() {
                         val shizukuBridge = ShizukuCoreBridge.get(this@MainActivity)
             val shizuku = shizukuBridge.status()
             appendLine("shizukuBinderAlive=${shizuku.binderAlive} shizukuPermissionGranted=${shizuku.permissionGranted} shizukuUid=${shizuku.uid ?: "none"}")
-            appendLine("shizukuCore=${shizukuBridge.diagnosticSummary()}")
+                        appendLine("shizukuCore=${shizukuBridge.diagnosticSummary()}")
+            appendLine("windowBackendPref=${customization.windowBackend} multiInstance=${customization.multiInstanceEnabled}")
+
+            appendLine("systemFreeform=${SystemFreeformController.get(this@MainActivity).diagnosticSummary()}")
             appendLine("adbCore=${AndroidAdbBridge.get(this@MainActivity).coreBootstrapDiagnostic()}")
             appendLine("wirelessPairingCompletedBefore=${wirelessPairingCompletedBefore()}")
 

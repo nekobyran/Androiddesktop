@@ -157,9 +157,10 @@ public final class ShellCoreMain {
                 return "OK display released id=" + displayId;
             }
             case "launch": {
-                if (parts.length != 3) return "ERR usage launch|displayId|package";
+                if (parts.length != 3 && parts.length != 4) return "ERR usage launch|displayId|package|multiple";
                 final Integer displayId = parseInt(parts[1]);
                 final String pkg = validPackage(parts[2]);
+                final boolean multiple = parts.length == 4 && "1".equals(parts[3]);
                 if (displayId == null) return "ERR invalid displayId";
                 if (pkg == null) return "ERR invalid package";
                 synchronized (DISPLAY_SESSIONS) {
@@ -167,6 +168,15 @@ public final class ShellCoreMain {
                 }
                 final String component = resolveLauncherComponent(pkg);
                 if (component == null) return "ERR launcher activity not found for " + pkg;
+                if (multiple) {
+                    return exec(
+                            "/system/bin/am", "start", "-W",
+                            "--user", "current",
+                            "--display", String.valueOf(displayId),
+                            "-f", "0x18080000",
+                            "-n", component
+                    );
+                }
                 return exec(
                         "/system/bin/am", "start", "-W",
                         "--user", "current",
@@ -175,8 +185,7 @@ public final class ShellCoreMain {
                         "--activity-reset-task-if-needed",
                         "-n", component
                 );
-            }
-            case "tap": {
+            }            case "tap": {
                 if (parts.length != 4) return "ERR usage tap|displayId|x|y";
                 final Integer displayId = parseInt(parts[1]);
                 final Integer x = parseInt(parts[2]);

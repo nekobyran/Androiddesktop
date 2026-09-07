@@ -54,9 +54,9 @@ class PrivilegedCoreClient(context: Context) {
         return request("display-release|$displayId", readTimeoutMs = 5_000)
     }
 
-    fun launch(displayId: Int, packageName: String): Result =
+        fun launch(displayId: Int, packageName: String, multiple: Boolean = false): Result =
         request(
-            "launch|$displayId|${sanitizePackage(packageName)}",
+                        "launch|$displayId|${sanitizePackage(packageName)}|${if (multiple) 1 else 0}",
             connectTimeoutMs = 1_500,
             readTimeoutMs = 10_000,
         )

@@ -29,7 +29,8 @@ class DesktopSettingsPanel(
         Dock(4101, "Dock", "位置、尺寸、材质与离屏偏移"),
         Finder(4102, "DockFinder", "顶部状态栏、时间与核心状态"),
         StartMenu(4103, "开始菜单", "底栏启动入口与菜单布局"),
-        BottomBar(4104, "底栏", "任务栏方向、尺寸与透明度"),
+        Windowing(4104, "窗口后端", "自动最优、Freeform、Shizuku、VirtualDisplay 与 ADB 路线"),
+        BottomBar(4105, "底栏", "任务栏方向、尺寸与透明度"),
     }
 
     private var state = store.load()
@@ -129,6 +130,7 @@ class DesktopSettingsPanel(
                 Category.Dock -> buildDockSettings(this)
                 Category.Finder -> buildFinderSettings(this)
                 Category.StartMenu -> buildStartMenuSettings(this)
+                Category.Windowing -> buildWindowingSettings(this)
                 Category.BottomBar -> buildBottomBarSettings(this)
             }
                 }, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
@@ -179,6 +181,50 @@ class DesktopSettingsPanel(
         addDivider()
         addView(infoRow("材质", "Material 3 surface + Android 12+ blur"))
     }
+
+    private fun buildWindowingSettings(parent: LinearLayout) = with(parent) {
+                addView(infoRow("默认策略", "自动：Shizuku Freeform → Wireless ADB Freeform → TRUSTED VirtualDisplay；Persistent CORE 不再是窗口启动前置条件"))
+
+        addDivider()
+        addView(backendChoiceRow(state.windowBackend) { update { copy(windowBackend = it) } })
+        addDivider()
+        addView(toggleRow("允许同应用多开", "使用 MULTIPLE_TASK + NEW_DOCUMENT；应用自身 singleTask 时会明确拒绝", state.multiInstanceEnabled) { update { copy(multiInstanceEnabled = it) } })
+        addDivider()
+        addView(infoRow("实际命中", SystemFreeformController.get(context).diagnosticSummary()))
+        addDivider()
+        addView(infoRow("应用范围", "后端切换对新建窗口生效；已有窗口保持原后端直到关闭"))
+    }
+
+    private fun backendChoiceRow(selected: DesktopWindowBackend, onSelected: (DesktopWindowBackend) -> Unit): View =
+        LinearLayout(context).apply {
+            orientation = VERTICAL
+            setPadding(0, dp(8), 0, dp(14))
+            addView(label("窗口后端", 12f, true, onSurfaceVariant()))
+            val group = MaterialButtonToggleGroup(context).apply {
+                isSingleSelection = true
+                isSelectionRequired = true
+                orientation = VERTICAL
+            }
+            val ids = linkedMapOf<Int, DesktopWindowBackend>()
+            DesktopWindowBackend.entries.forEach { backend ->
+                val id = View.generateViewId()
+                ids[id] = backend
+                group.addView(MaterialButton(context).apply {
+                    this.id = id
+                    text = backendLabel(backend)
+                    isAllCaps = false
+                    isCheckable = true
+                    minHeight = dp(48)
+                    contentDescription = "${backendLabel(backend)}：${backendDescription(backend)}"
+                }, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, dp(48)))
+                if (backend == selected) group.check(id)
+            }
+            group.addOnButtonCheckedListener { _, checkedId, isChecked ->
+                if (isChecked) ids[checkedId]?.let(onSelected)
+            }
+            addView(group, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
+            addView(label(backendDescription(selected), 11f, false, onSurfaceVariant()), LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
+        }
 
     private fun update(transform: DesktopCustomization.() -> DesktopCustomization) {
         state = state.transform()
@@ -328,9 +374,31 @@ class DesktopSettingsPanel(
         DesktopStartMenuStyle.Tiles -> "磁贴"
     }
 
+    private fun backendLabel(value: DesktopWindowBackend): String = when (value) {
+        DesktopWindowBackend.Auto -> "自动（推荐）"
+        DesktopWindowBackend.SystemFreeform -> "系统 Freeform"
+        DesktopWindowBackend.ShizukuFreeform -> "Shizuku Freeform"
+        DesktopWindowBackend.WirelessAdbFreeform -> "无线 ADB Freeform"
+        DesktopWindowBackend.TrustedVirtualDisplay -> "TRUSTED VirtualDisplay"
+        DesktopWindowBackend.PersistentCore -> "仅 Persistent CORE"
+    }
+
+    private fun backendDescription(value: DesktopWindowBackend): String = when (value) {
+                DesktopWindowBackend.Auto -> "按设备动态选最优：Shizuku 原生 Task/Freeform 优先，其次 Wireless ADB Freeform，失败才进入可信 VirtualDisplay。"
+
+        DesktopWindowBackend.SystemFreeform -> "原生 display 0 Freeform；传输自动优先 Shizuku，再回退无线 ADB。"
+        DesktopWindowBackend.ShizukuFreeform -> "只用 Shizuku/Sui uid=2000/root 控制 ActivityTaskManager/Freeform。"
+        DesktopWindowBackend.WirelessAdbFreeform -> "只用内置无线 ADB shell 的 am start / am task resize 路线。"
+        DesktopWindowBackend.TrustedVirtualDisplay -> "强制 shell-owned TRUSTED VirtualDisplay + AVC；CORE 可由 Shizuku/ADB 恢复。"
+        DesktopWindowBackend.PersistentCore -> "只使用已运行 persistent CORE；不自动切到系统 Freeform。"
+    }
+
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     private companion object {
         const val NAV_GROUP = 44
     }
 }
+
+
+
