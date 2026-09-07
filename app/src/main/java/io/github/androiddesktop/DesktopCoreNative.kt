@@ -258,6 +258,9 @@ object DesktopCoreNative {
     external fun wallpaperRotationIndex(itemCount: Int, intervalMinutes: Int, epochMinute: Long): Int
 
     @JvmStatic
+    external fun wallpaperDayPeriodId(dayStartHour: Int, nightStartHour: Int, currentHour: Int): Int
+
+    @JvmStatic
     external fun normalizeUiScalePercent(value: Int): Int
 
     @JvmStatic

@@ -11,6 +11,7 @@ import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
+import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.BatteryManager
 import android.os.Build
@@ -20,20 +21,22 @@ import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.View
 import androidx.core.content.ContextCompat
-import androidx.core.content.pm.PackageInfoCompat
 import androidx.core.graphics.ColorUtils
 
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.GridLayout
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import com.google.android.material.button.MaterialButton
-import com.google.android.material.button.MaterialButtonToggleGroup
+import com.google.android.material.card.MaterialCardView
+import com.google.android.material.chip.Chip
+import com.google.android.material.chip.ChipGroup
 import com.google.android.material.color.MaterialColors
 
-import com.google.android.material.divider.MaterialDivider
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.navigation.NavigationView
 import com.google.android.material.progressindicator.LinearProgressIndicator
@@ -65,11 +68,6 @@ class DesktopSettingsPanel(
         Gamepad(4104, "手柄", "Android 输入设备与按键测试"),
         Wifi(4105, "无线局域网", "连接状态与系统网络设置"),
         Bluetooth(4106, "蓝牙", "蓝牙状态、已配对设备与系统设置"),
-        InputAuthorization(4107, "输入授权", "桌面角色、无线调试与特权核心"),
-        Updates(4108, "更新记录", "当前版本与功能变更"),
-        About(4109, "关于", "运行模式、设备、系统与构建信息"),
-        Developer(4110, "关于开发者", "Androiddesktop 项目信息"),
-        Activation(4111, "软件激活", "开源构建与授权状态"),
         Remote(4112, "远程配对", "6 位安全配对与永久信任"),
     }
 
@@ -93,7 +91,13 @@ class DesktopSettingsPanel(
     private fun buildHeader(): View = LinearLayout(context).apply {
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
-        setPadding(dp(28), dp(10), dp(20), dp(6))
+        setPadding(dp(24), dp(8), dp(20), dp(8))
+        addView(ImageView(context).apply {
+            setImageResource(android.R.drawable.ic_menu_preferences)
+            imageTintList = ColorStateList.valueOf(onSurface())
+            contentDescription = null
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }, LayoutParams(dp(32), dp(32)).apply { marginEnd = dp(10) })
         addView(title("设置"), LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
         addView(MaterialButton(context).apply {
             text = "恢复默认"
@@ -124,13 +128,16 @@ class DesktopSettingsPanel(
         navigation = NavigationView(context).apply {
             id = View.generateViewId()
             setBackgroundColor(Color.TRANSPARENT)
-            itemIconTintList = null
+            itemIconTintList = navigationTextColors()
             itemTextColor = navigationTextColors()
             itemHorizontalPadding = dp(18)
             itemVerticalPadding = dp(2)
             setPadding(0, dp(8), 0, dp(8))
             Category.entries.forEachIndexed { order, category ->
-                menu.add(NAV_GROUP, category.menuId, order, category.label).isCheckable = true
+                menu.add(NAV_GROUP, category.menuId, order, category.label).apply {
+                    isCheckable = true
+                    setIcon(categoryIcon(category))
+                }
             }
             menu.setGroupCheckable(NAV_GROUP, true, true)
             setNavigationItemSelectedListener { item ->
@@ -145,7 +152,7 @@ class DesktopSettingsPanel(
                 true
             }
         }
-        addView(navigation, LayoutParams(dp(200), LayoutParams.MATCH_PARENT).apply { rightMargin = dp(16) })
+        addView(navigation, LayoutParams(dp(224), LayoutParams.MATCH_PARENT).apply { rightMargin = dp(18) })
 
         contentHost.setBackgroundColor(Color.TRANSPARENT)
         addView(contentHost, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
@@ -188,99 +195,128 @@ class DesktopSettingsPanel(
                 Category.Gamepad -> buildGamepadPage(this)
                 Category.Wifi -> buildWifiPage(this)
                 Category.Bluetooth -> buildBluetoothPage(this)
-                Category.InputAuthorization -> buildInputAuthorizationPage(this)
-                Category.Updates -> buildUpdatesPage(this)
-                Category.About -> buildAboutPage(this)
-                Category.Developer -> buildDeveloperPage(this)
-                Category.Activation -> buildActivationPage(this)
                 Category.Remote -> buildRemoteSettings(this)
             }
         }, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
     }
-
-        private fun buildAppearancePage(parent: LinearLayout) = with(parent) {
-        addView(choiceRow("主题", DesktopThemeMode.entries, state.themeMode, ::themeLabel) {
-            update { copy(themeMode = it) }
-        })
-        addDivider()
-        addView(choiceRow("Material 莫奈取色", DesktopColorSource.entries, state.colorSource, ::colorSourceLabel) {
-            update { copy(colorSource = it) }
-        })
-        addDivider()
-        addView(infoRow("当前颜色源", colorSourceSummary()))
-        if (state.colorSource == DesktopColorSource.Custom) {
-            addDivider()
-            addView(customMonetPalette())
-        }
-        addDivider()
-        addView(materialColorHierarchyPreview())
-        addDivider()
+    private fun buildAppearancePage(parent: LinearLayout) = with(parent) {
         addView(actionRow(
             if (state.wallpaperUris.isEmpty()) "选择本地壁纸" else "管理本地壁纸（${state.wallpaperUris.size} 张）",
-            "可一次选择多张本机图片；本地模式按轮换间隔自动切换",
-        ) {
-            onPickWallpaper()
+            "默认壁纸与已选择壁纸会显示在下方横向壁纸栏",
+        ) { onPickWallpaper() })
+        addView(choiceRow("壁纸来源", DesktopWallpaperMode.entries, state.wallpaperMode, ::wallpaperModeLabel) { mode ->
+            update { copy(wallpaperMode = mode) }
+            renderCategory(Category.Appearance, animate = false)
         })
-        addDivider()
-        addView(choiceRow("壁纸来源", DesktopWallpaperMode.entries, state.wallpaperMode, ::wallpaperModeLabel) {
-            update { copy(wallpaperMode = it) }
+        addView(wallpaperSelectionStrip("当前壁纸", setOf(activeWallpaperId()), multiSelect = false) { id ->
+            update {
+                if (id == BUILT_IN_WALLPAPER_ID) {
+                    copy(
+                        wallpaperMode = DesktopWallpaperMode.BuiltIn,
+                        wallpaperActiveUri = BUILT_IN_WALLPAPER_ID,
+                        wallpaperRotationEnabled = false,
+                        wallpaperDayNightEnabled = false,
+                    )
+                } else {
+                    copy(
+                        wallpaperMode = DesktopWallpaperMode.Local,
+                        wallpaperActiveUri = id,
+                        wallpaperRotationEnabled = false,
+                        wallpaperDayNightEnabled = false,
+                    )
+                }
+            }
+            renderCategory(Category.Appearance, animate = false)
         })
-        addDivider()
-        addView(remoteWallpaperEditor())
-        addDivider()
-        addView(sliderRow("壁纸轮换间隔", state.wallpaperRefreshMinutes, 1, 1440, " 分钟") {
-            update { copy(wallpaperRefreshMinutes = it) }
+        addView(toggleRow("壁纸轮换", "仅在勾选的壁纸之间按间隔渐隐轮换", state.wallpaperRotationEnabled) { enabled ->
+            val candidates = wallpaperCandidateIds()
+            update {
+                val kept = wallpaperRotationUris.filter { it in candidates }
+                copy(
+                    wallpaperMode = if (enabled) DesktopWallpaperMode.Local else wallpaperMode,
+                    wallpaperRotationEnabled = enabled,
+                    wallpaperRotationUris = if (enabled && kept.isEmpty()) candidates else kept,
+                )
+            }
+            renderCategory(Category.Appearance, animate = false)
         })
-        addDivider()
-        addView(infoRow("壁纸支持", "默认桌面 · 本地多选轮播 · 网络图片 / 图片 API"))
-        addDivider()
+        if (state.wallpaperRotationEnabled) {
+            addView(wallpaperSelectionStrip("参与轮换", state.wallpaperRotationUris.toSet(), multiSelect = true) { id ->
+                update { copy(wallpaperMode = DesktopWallpaperMode.Local, wallpaperRotationUris = toggleWallpaperId(wallpaperRotationUris, id)) }
+                renderCategory(Category.Appearance, animate = false)
+            })
+            addView(sliderRow("壁纸轮换间隔", state.wallpaperRefreshMinutes, 1, 1440, " 分钟") {
+                update { copy(wallpaperRefreshMinutes = it) }
+            })
+        }
+        addView(toggleRow("昼夜不同轮换", "白天与夜间可使用不同的壁纸集合", state.wallpaperDayNightEnabled) { enabled ->
+            val candidates = wallpaperCandidateIds()
+            update {
+                val base = wallpaperRotationUris.filter { it in candidates }.ifEmpty { candidates }
+                copy(
+                    wallpaperMode = if (enabled) DesktopWallpaperMode.Local else wallpaperMode,
+                    wallpaperDayNightEnabled = enabled,
+                    wallpaperDayUris = wallpaperDayUris.filter { it in candidates }.ifEmpty { if (enabled) base else emptyList() },
+                    wallpaperNightUris = wallpaperNightUris.filter { it in candidates }.ifEmpty { if (enabled) base else emptyList() },
+                )
+            }
+            renderCategory(Category.Appearance, animate = false)
+        })
+        if (state.wallpaperDayNightEnabled) {
+            addView(sliderRow("白天开始", state.wallpaperDayStartHour, 0, 23, " 时") { update { copy(wallpaperDayStartHour = it) } })
+            addView(sliderRow("夜间开始", state.wallpaperNightStartHour, 0, 23, " 时") { update { copy(wallpaperNightStartHour = it) } })
+            addView(wallpaperSelectionStrip("白天轮换", state.wallpaperDayUris.toSet(), multiSelect = true) { id ->
+                update { copy(wallpaperMode = DesktopWallpaperMode.Local, wallpaperDayUris = toggleWallpaperId(wallpaperDayUris, id)) }
+                renderCategory(Category.Appearance, animate = false)
+            })
+            addView(wallpaperSelectionStrip("夜间轮换", state.wallpaperNightUris.toSet(), multiSelect = true) { id ->
+                update { copy(wallpaperMode = DesktopWallpaperMode.Local, wallpaperNightUris = toggleWallpaperId(wallpaperNightUris, id)) }
+                renderCategory(Category.Appearance, animate = false)
+            })
+        }
+        if (state.wallpaperMode == DesktopWallpaperMode.Remote) addView(remoteWallpaperEditor())
         addView(sliderRow("壁纸渐隐切换", state.wallpaperCrossfadeMs, 120, 1500, " ms") {
             update { copy(wallpaperCrossfadeMs = it) }
         })
+        addView(infoRow("壁纸支持", "默认壁纸 · 指定轮换集合 · 昼夜独立集合 · 网络图片/API"))
+
+        addView(choiceRow("主题", DesktopThemeMode.entries, state.themeMode, ::themeLabel) {
+            update { copy(themeMode = it) }
+        })
+        addView(choiceRow("Material 莫奈取色", DesktopColorSource.entries, state.colorSource, ::colorSourceLabel) {
+            update { copy(colorSource = it) }
+        })
+        addView(infoRow("当前颜色源", colorSourceSummary()))
+        if (state.colorSource == DesktopColorSource.Custom) addView(customMonetPalette())
+        addView(materialColorHierarchyPreview())
     }
 
     private fun buildDisplayPage(parent: LinearLayout) = with(parent) {
-                                addView(toggleRow("毛玻璃特效", "Dock 与启动台使用高斯模糊/半透明材质；顶栏始终使用纯背景模糊", state.dockSurfaceStyle == DesktopSurfaceStyle.Gaussian) { enabled ->
-            val style = if (enabled) DesktopSurfaceStyle.Gaussian else DesktopSurfaceStyle.Solid
-            update { copy(dockSurfaceStyle = style) }
-        })
-        addDivider()
                 addView(toggleRow("保持屏幕常亮", "桌面运行期间保持屏幕点亮", state.keepScreenOn) { update { copy(keepScreenOn = it) } })
-        addDivider()
         addView(toggleRow("自动隐藏系统顶栏", "隐藏 Android 状态栏；从屏幕边缘滑动可临时呼出", state.hideSystemStatusBar) { update { copy(hideSystemStatusBar = it) } })
-        addDivider()
         addView(toggleRow("锁定横屏", "关闭后允许跟随设备方向", state.lockLandscape) { update { copy(lockLandscape = it) } })
-        addDivider()
         addView(toggleRow("高帧率（90 / 120 Hz）", "优先选择设备支持的最高刷新率", state.highRefreshRate) { update { copy(highRefreshRate = it) } })
-        addDivider()
         val currentScale = GlobalUiScale.percent(context)
         addView(choiceRow("界面大小", listOf(55, 65, 80, 100), nearestScalePreset(currentScale), ::scalePresetLabel) { value ->
             GlobalUiScale.setPercent(context, value)
             (context as? Activity)?.recreate()
         })
-        addDivider()
         addView(infoRow("当前逻辑缩放", GlobalUiScale.summary(context)))
     }
 
     private fun buildDesktopPage(parent: LinearLayout) = with(parent) {
         addView(toggleRow("领航工作台", "顶栏工作台概览与窗口快速切换", state.workbenchEnabled) { update { copy(workbenchEnabled = it) } })
-        addDivider()
         addView(toggleRow("双击打开", "启动台项目需双击后启动", state.doubleClickOpen) { update { copy(doubleClickOpen = it) } })
-        addDivider()
         addView(toggleRow("启用窗口吸附", "自由窗口拖到桌面边缘后吸附到半屏/全屏区域", state.windowSnappingEnabled) { update { copy(windowSnappingEnabled = it) } })
-        addDivider()
         addView(infoRow("独立设置", "Dock、顶栏、底栏、窗口与启动台均为左侧独立设置页"))
-        addDivider()
         addView(infoRow("快捷键", "请在左侧“快捷键”页面查看和修改全部桌面快捷键"))
     }
 
     private fun buildShortcutsPage(parent: LinearLayout) = with(parent) {
         addView(infoRow("说明", context.getString(R.string.settings_shortcuts_help)))
-        addDivider()
         val current = shortcutStore.load()
         DesktopShortcutAction.entries.forEach { action ->
             addView(shortcutRow(action, current.getValue(action)))
-            addDivider()
         }
         addView(MaterialButton(context).apply {
             text = context.getString(R.string.settings_shortcuts_reset_all)
@@ -480,7 +516,6 @@ class DesktopSettingsPanel(
                     else -> "INPUT"
                 }
                 addView(infoRow(device.name, "$source · vendor=${device.vendorId} product=${device.productId}"))
-                addDivider()
             }
         }
         addView(infoRow("按键测试", "在桌面获得焦点后可直接使用键盘/手柄控制窗口；系统会把真实 KeyEvent 送入当前窗口"))
@@ -489,9 +524,7 @@ class DesktopSettingsPanel(
     private fun buildWifiPage(parent: LinearLayout) = with(parent) {
         val manager = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
         addView(infoRow("无线局域网", if (manager.isWifiEnabled) "已开启" else "已关闭"))
-        addDivider()
         addView(infoRow("附近的网络", "Android 10+ 的扫描与连接由系统网络面板负责"))
-        addDivider()
         addView(actionRow("扫描 / 打开系统网络设置", "进入系统互联网连接面板") {
             val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY) else Intent(Settings.ACTION_WIFI_SETTINGS)
             context.startActivity(intent)
@@ -506,109 +539,42 @@ class DesktopSettingsPanel(
             adapter?.isEnabled == true -> "已开启"
             else -> "已关闭"
         }))
-        addDivider()
         addView(infoRow("已配对设备", if (granted) "${runCatching { adapter?.bondedDevices?.size ?: 0 }.getOrDefault(0)} 个" else "授权后可读取"))
-        addDivider()
         if (!granted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             addView(actionRow("授予附近设备权限", "用于读取真实蓝牙开关与已配对设备状态") {
                 (context as? Activity)?.requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT), 4208)
             })
-            addDivider()
         }
         addView(actionRow("打开系统蓝牙设置", "配对、连接和断开设备") {
             context.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
         })
     }
-
-    private fun buildInputAuthorizationPage(parent: LinearLayout) = with(parent) {
-        val home = HomeRoleController.status(context)
-        val shizuku = ShizukuCoreBridge.get(context).status()
-        addView(infoRow("桌面主屏幕角色", if (home.isDefaultHome) "已启用" else "待选择"))
-        addDivider()
-        addView(infoRow("Shizuku / Sui", shizuku.message))
-        addDivider()
-        addView(infoRow("运行时诊断", ShizukuCoreBridge.get(context).diagnosticSummary()))
-        addDivider()
-        addView(actionRow("桌面角色设置", "由 Android 系统确认默认主屏幕应用") {
-            context.startActivity(HomeRoleController.requestIntent(context))
-        })
-        addDivider()
-        addView(actionRow("开发者 / 无线调试设置", "进入系统开发者设置完成 ADB 配对或授权") {
-            context.startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
-        })
-    }
-
-    private fun buildUpdatesPage(parent: LinearLayout) = with(parent) {
-        val packageInfo = context.packageManager.getPackageInfo(context.packageName, 0)
-        addView(infoRow("当前版本", "${packageInfo.versionName} (${PackageInfoCompat.getLongVersionCode(packageInfo)})"))
-        addDivider()
-        addView(infoRow("顶栏与控制中心", "真实电池、Wi‑Fi、蓝牙、音量、日期/农历、通知与亮度入口"))
-        addDivider()
-        addView(infoRow("领航工作台", "窗口概览、快速切换、显示桌面与全局搜索入口"))
-        addDivider()
-        addView(infoRow("桌面体验", "全屏启动台、Dock、自由/规则窗口、壁纸和高斯模糊"))
-        addDivider()
-        addView(infoRow("远程控制", "局域网自动发现、6 位配对码与长期信任凭据"))
-    }
-
-    private fun buildAboutPage(parent: LinearLayout) = with(parent) {
-        val packageInfo = context.packageManager.getPackageInfo(context.packageName, 0)
-        addView(label("Androiddesktop", 28f, true, onSurface()))
-        addView(label("${packageInfo.versionName} (${PackageInfoCompat.getLongVersionCode(packageInfo)})", 12f, false, onSurfaceVariant()))
-        addDivider()
-        addView(infoRow("运行模式", "VirtualDisplay 窗口化 · Kotlin 薄显示层 / Rust 核心"))
-        addDivider()
-        addView(infoRow("设备", "${Build.MANUFACTURER} ${Build.MODEL}"))
-        addDivider()
-        addView(infoRow("系统", "Android ${Build.VERSION.RELEASE} · API ${Build.VERSION.SDK_INT}"))
-        addDivider()
-        addView(infoRow("构建", Build.SUPPORTED_ABIS.joinToString()))
-        addDivider()
-        addView(infoRow("窗口管理", if (state.windowMode == DesktopWindowMode.Rules) "规则模式（niri 风格）" else "自由窗口"))
-    }
-
-    private fun buildDeveloperPage(parent: LinearLayout) = with(parent) {
-        addView(infoRow("项目", "Androiddesktop"))
-        addDivider()
-        addView(infoRow("架构", "Android/Kotlin 负责 UI 与平台集成；可复用核心逻辑由 Rust 维护"))
-        addDivider()
-        addView(infoRow("许可", "以仓库 LICENSE 为准"))
-        addDivider()
-        addView(infoRow("隐私", "设置页不展示视频中第三方作者的私人联系方式"))
-    }
-
-    private fun buildActivationPage(parent: LinearLayout) = with(parent) {
-        addView(label("开源构建", 22f, true, onSurface()))
-        addView(label("当前 Androiddesktop 构建不使用视频应用的商业激活体系。", 12f, false, onSurfaceVariant()), LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
-        addDivider()
-        addView(infoRow("激活状态", "无需激活"))
-        addDivider()
-        addView(infoRow("功能授权", "Android 权限、桌面角色、Shizuku/Sui 与无线调试分别由系统授权"))
-    }
     private fun buildWindowSettings(parent: LinearLayout) = with(parent) {
                 addView(choiceRow("窗口管理方式", DesktopWindowMode.entries, state.windowMode, ::windowModeLabel) {
             update { copy(windowMode = it) }
         })
-        addDivider()
+        addView(choiceRow("窗口弹出动画", DesktopWindowTransitionStyle.entries, state.windowOpenAnimation, ::windowTransitionLabel) {
+            update { copy(windowOpenAnimation = it) }
+        })
+        addView(choiceRow("窗口关闭动画", DesktopWindowTransitionStyle.entries, state.windowCloseAnimation, ::windowTransitionLabel) {
+            update { copy(windowCloseAnimation = it) }
+        })
+        addView(choiceRow("Dock / 运行栏恢复动画", DesktopWindowRestoreStyle.entries, state.windowRestoreAnimation, ::windowRestoreLabel) {
+            update { copy(windowRestoreAnimation = it) }
+        })
                 addView(choiceRow("窗口技术路线", DesktopWindowRoute.entries, state.windowRoute, ::windowRouteLabel) {
             update { copy(windowRoute = it) }
         })
-        addDivider()
         addView(infoRow("技术原理", windowRouteSummary(state.windowRoute)))
-        addDivider()
         addView(choiceRow("特权通道", DesktopPrivilegeChannel.entries, state.privilegeChannel, ::privilegeChannelLabel) {
             update { copy(privilegeChannel = it) }
         })
-        addDivider()
         addView(infoRow("通道说明", privilegeChannelSummary(state.privilegeChannel)))
-        addDivider()
                 addView(infoRow(
             "Niri 快捷键",
             "Meta+←/→ 聚焦 · Meta+Ctrl+←/→ 重排 · Meta+V 浮动切换 · Meta+Shift+V 平铺/浮动焦点切换 · Meta+Shift+F 全屏 · Meta+Q 关闭",
         ))
-        addDivider()
         addView(infoRow("Androiddesktop 扩展", "Alt+M 最小化；Niri 原生没有最小化语义"))
-        addDivider()
         addView(infoRow("自由模式", "Niri Floating：窗口保持独立几何，标题栏 1:1 拖动，边缘/角落连续调整大小；浮动窗口始终位于平铺窗口之上"))
     }
 
@@ -616,20 +582,21 @@ class DesktopSettingsPanel(
         addView(choiceRow("显示方式", DesktopLauncherPresentation.entries, state.launcherPresentation, ::launcherPresentationLabel) {
             update { copy(launcherPresentation = it) }
         })
-        addDivider()
         addView(choiceRow("排列方式", DesktopLauncherLayoutMode.entries, state.launcherLayoutMode, ::launcherLayoutLabel) {
             update { copy(launcherLayoutMode = it) }
         })
-        addDivider()
+        val blurRadiusRow = sliderRow("模糊半径", state.launcherBlurRadiusDp, 8, 40, " dp") { update { copy(launcherBlurRadiusDp = it) } }.apply {
+            visibility = if (state.launcherSurfaceStyle == DesktopSurfaceStyle.Gaussian || state.launcherSurfaceStyle == DesktopSurfaceStyle.Acrylic) View.VISIBLE else View.GONE
+        }
+        addView(choiceRow("材质类型", DesktopSurfaceStyle.entries, state.launcherSurfaceStyle, ::surfaceLabel) { style ->
+            update { copy(launcherSurfaceStyle = style) }
+            animateSettingsRowVisibility(blurRadiusRow, style == DesktopSurfaceStyle.Gaussian || style == DesktopSurfaceStyle.Acrylic)
+        })
+        addView(blurRadiusRow)
         addView(sliderRow("每行图标", state.launcherColumns, 3, 12, "") { update { copy(launcherColumns = it) } })
-        addDivider()
         addView(sliderRow("每页行数", state.launcherRows, 2, 8, "") { update { copy(launcherRows = it) } })
-        addDivider()
-        addView(sliderRow("高斯模糊半径", state.launcherBlurRadiusDp, 8, 40, " dp") { update { copy(launcherBlurRadiusDp = it) } })
-        addDivider()
         addView(infoRow("默认分页", "7 × 5 = 35 个应用/页；左右滑动换页"))
     }
-
         private fun customMonetPalette(): View = LinearLayout(context).apply {
         orientation = VERTICAL
         setPadding(0, dp(10), 0, dp(12))
@@ -761,104 +728,169 @@ class DesktopSettingsPanel(
         private fun buildRemoteSettings(parent: LinearLayout) = with(parent) {
         val code = RemoteDesktopGateway.currentPairingCode()
         addView(infoRow("6 位配对码", code))
-        addDivider()
         addView(infoRow("连接方式", "Androiddesktop 启动即自动广播；桌面控制端会自动搜索局域网 / Bluetooth PAN 中的设备"))
-        addDivider()
         addView(infoRow("永久配对", "首次输入 6 位码后签发独立长期凭据；后续自动认证，不再重复输入配对码"))
-        addDivider()
         addView(infoRow("已配对控制端", "${RemoteDesktopGateway.pairedClientCount()} 台"))
-        addDivider()
         addView(infoRow("设备 ID", RemoteDesktopGateway.stableDeviceId().ifBlank { "服务初始化中" }))
     }
 
     private fun buildDockPage(parent: LinearLayout) = with(parent) {
         addView(toggleRow("智能隐藏 Dock", "窗口工作时减少 Dock 遮挡", state.autoHideDock) { update { copy(autoHideDock = it) } })
-        addDivider()
         buildDockSettings(this)
     }
 
     private fun buildDockSettings(parent: LinearLayout) = with(parent) {
         addView(choiceRow("方向", DesktopBarDirection.entries, state.dockDirection, ::directionLabel) { update { copy(dockDirection = it) } })
-        addDivider()
         addView(sliderRow("大小", state.dockSizePercent, 70, 150, "%") { update { copy(dockSizePercent = it) } })
-        addDivider()
-        addView(sliderRow("透明度", state.dockOpacityPercent, 12, 100, "%") { update { copy(dockOpacityPercent = it) } })
-        addDivider()
-        addView(choiceRow("模糊类型", DesktopSurfaceStyle.entries, state.dockSurfaceStyle, ::surfaceLabel) { update { copy(dockSurfaceStyle = it) } })
-        addDivider()
+        val opacityRow = sliderRow("透明度", state.dockOpacityPercent, 12, 100, "%") { update { copy(dockOpacityPercent = it) } }.apply {
+            visibility = if (state.dockSurfaceStyle == DesktopSurfaceStyle.Solid) View.GONE else View.VISIBLE
+        }
+        addView(choiceRow("材质类型", DesktopSurfaceStyle.entries, state.dockSurfaceStyle, ::surfaceLabel) { style ->
+            update { copy(dockSurfaceStyle = style) }
+            animateSettingsRowVisibility(opacityRow, style != DesktopSurfaceStyle.Solid)
+        })
+        addView(opacityRow)
         addView(sliderRow("模糊半径", state.dockBlurRadiusDp, 4, 40, " dp") { update { copy(dockBlurRadiusDp = it) } })
-        addDivider()
         addView(sliderRow("偏移距离", state.dockOffsetDp, 0, 48, " dp") { update { copy(dockOffsetDp = it) } })
-        addDivider()
         addView(choiceRow("鼠标聚焦预设", DesktopDockHoverStyle.entries, state.dockHoverStyle, ::dockHoverStyleLabel) { update { copy(dockHoverStyle = it) } })
-        addDivider()
         addView(sliderRow("聚焦最大缩放", state.dockHoverScalePercent, 100, 240, "%") { update { copy(dockHoverScalePercent = it) } })
-        addDivider()
         addView(sliderRow("聚焦影响半径", state.dockHoverRadiusPercent, 100, 500, "% 图标间距") { update { copy(dockHoverRadiusPercent = it) } })
-        addDivider()
         addView(sliderRow("聚焦抬升", state.dockHoverLiftPercent, 0, 60, "% 图标间距") { update { copy(dockHoverLiftPercent = it) } })
-        addDivider()
         addView(sliderRow("光照强度", state.dockHoverGlowPercent, 0, 100, "%") { update { copy(dockHoverGlowPercent = it) } })
-        addDivider()
         addView(sliderRow("跟手动画", state.dockHoverAnimationMs, 0, 240, " ms") { update { copy(dockHoverAnimationMs = it) } })
-        addDivider()
         addView(sliderRow("分割线粗细", state.dockSeparatorThicknessDp, 1, 4, " dp") { update { copy(dockSeparatorThicknessDp = it) } })
-        addDivider()
         addView(sliderRow("分割线长度", state.dockSeparatorLengthPercent, 30, 100, "%") { update { copy(dockSeparatorLengthPercent = it) } })
-        addDivider()
         addView(sliderRow("分割线透明度", state.dockSeparatorOpacityPercent, 0, 100, "%") { update { copy(dockSeparatorOpacityPercent = it) } })
-        addDivider()
         addView(sliderRow("分割线间距", state.dockSeparatorMarginDp, 0, 24, " dp") { update { copy(dockSeparatorMarginDp = it) } })
-        addDivider()
         addView(infoRow("排列规则", "固定应用、运行区与最小化窗口按组排列；鼠标聚焦时由 Rust 累计让位，图标不会互相覆盖"))
-        addDivider()
         addView(infoRow("运行区规则", "第三栏只显示已经最小化的应用；前台窗口不会重复出现"))
     }
 
-
     private fun buildFinderSettings(parent: LinearLayout) = with(parent) {
-                addView(toggleRow("显示顶栏", "DMS / niri 三段式顶栏", state.finderEnabled) { update { copy(finderEnabled = it) } })
-        addDivider()
-                        addView(sliderRow("高度", state.finderHeightDp, 56, 72, " dp") { update { copy(finderHeightDp = it) } })
-        addDivider()
-        addView(infoRow("背景", "纯透明背景，仅显示真实桌面模糊，不叠加 Material / 莫奈颜色"))
-        addDivider()
-        addView(choiceRow("模糊类型", listOf(DesktopSurfaceStyle.Gaussian, DesktopSurfaceStyle.Acrylic), state.finderSurfaceStyle, ::finderBlurLabel) { update { copy(finderSurfaceStyle = it) } })
-        addDivider()
-        addView(sliderRow("模糊半径", state.finderBlurRadiusDp, 4, 40, " dp") { update { copy(finderBlurRadiusDp = it) } })
-        addDivider()
+        addView(toggleRow("显示顶栏", "DMS / niri 三段式顶栏", state.finderEnabled) { update { copy(finderEnabled = it) } })
+        addView(sliderRow("高度", state.finderHeightDp, 48, 72, " dp") { update { copy(finderHeightDp = it) } })
+        addView(sliderRow("卡片圆角", state.finderCornerRadiusDp, 8, 32, " dp") { update { copy(finderCornerRadiusDp = it) } })
+        addView(infoRow("背景", "三段胶囊卡片支持高斯、亚克力、透明与 Material 不透明层级色"))
+        val blurRadiusRow = sliderRow("模糊半径", state.finderBlurRadiusDp, 4, 40, " dp") { update { copy(finderBlurRadiusDp = it) } }.apply {
+            visibility = if (state.finderSurfaceStyle == DesktopSurfaceStyle.Gaussian || state.finderSurfaceStyle == DesktopSurfaceStyle.Acrylic) View.VISIBLE else View.GONE
+        }
+        addView(choiceRow("材质类型", DesktopSurfaceStyle.entries, state.finderSurfaceStyle, ::surfaceLabel) { style ->
+            update { copy(finderSurfaceStyle = style) }
+            animateSettingsRowVisibility(blurRadiusRow, style == DesktopSurfaceStyle.Gaussian || style == DesktopSurfaceStyle.Acrylic)
+        })
+        addView(blurRadiusRow)
         addView(toggleRow("显示日期", null, state.finderShowDate) { update { copy(finderShowDate = it) } })
-        addDivider()
         addView(toggleRow("显示农历", "日期与时间面板显示农历日期", state.finderShowLunar) { update { copy(finderShowLunar = it) } })
-        addDivider()
         addView(toggleRow("显示秒数", null, state.finderShowSeconds) { update { copy(finderShowSeconds = it) } })
-        addDivider()
         addView(toggleRow("显示电量", null, state.finderShowBattery) { update { copy(finderShowBattery = it) } })
-        addDivider()
         addView(toggleRow("显示核心状态", "区分 ADB shell 与 persistent core", state.finderShowCoreStatus) { update { copy(finderShowCoreStatus = it) } })
+        val islandAppsRow = actionRow(
+            "允许上岛的应用",
+            if (state.finderIslandAllowedPackages.isEmpty()) "尚未选择应用" else "已允许 ${state.finderIslandAllowedPackages.size} 个应用",
+        ) { showIslandAppPicker() }.apply {
+            visibility = if (state.finderIslandAllowlistEnabled) View.VISIBLE else View.GONE
+        }
+        addView(toggleRow("限制通知上岛", "开启后只有选中的应用通知可以替换居中时间条", state.finderIslandAllowlistEnabled) { enabled ->
+            update { copy(finderIslandAllowlistEnabled = enabled) }
+            animateSettingsRowVisibility(islandAppsRow, enabled)
+        })
+        addView(islandAppsRow)
     }
+    private fun showIslandAppPicker() {
+        val packageManager = context.packageManager
+        val allowed = state.finderIslandAllowedPackages.toMutableSet()
+        val apps = linkedMapOf<String, Pair<String, android.graphics.drawable.Drawable?>>()
+        val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        packageManager.queryIntentActivities(launcherIntent, 0).forEach { resolveInfo ->
+            val packageName = resolveInfo.activityInfo?.packageName?.trim().orEmpty()
+            if (packageName.isEmpty()) return@forEach
+            val label = resolveInfo.loadLabel(packageManager)?.toString()?.trim().orEmpty().ifBlank { packageName }
+            val icon = runCatching { resolveInfo.loadIcon(packageManager) }.getOrNull()
+            apps[packageName] = label to icon
+        }
+        DesktopNotificationRepository.snapshot().forEach { entry ->
+            if (entry.packageName !in apps) {
+                val icon = runCatching { packageManager.getApplicationIcon(entry.packageName) }.getOrNull()
+                apps[entry.packageName] = entry.appLabel to icon
+            }
+        }
 
+        val list = LinearLayout(context).apply {
+            orientation = VERTICAL
+            setPadding(dp(8), dp(4), dp(8), dp(8))
+            addView(label("只有选中的应用通知可以临时替换居中时间条；通知中心仍显示全部通知。", 11f, false, onSurfaceVariant()), LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(10)
+            })
+        }
+        if (apps.isEmpty()) {
+            list.addView(infoRow("应用", "未发现可选择的应用"))
+        } else {
+            apps.entries.sortedBy { it.value.first.lowercase() }.forEach { (packageName, appInfo) ->
+                val selector = MaterialSwitch(context).apply {
+                    isChecked = packageName in allowed
+                    minimumWidth = dp(52)
+                    minimumHeight = dp(48)
+                    setOnCheckedChangeListener { _, checked ->
+                        if (checked) allowed += packageName else allowed -= packageName
+                    }
+                }
+                list.addView(LinearLayout(context).apply {
+                    orientation = HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    minimumHeight = dp(56)
+                    setPadding(dp(8), dp(4), dp(4), dp(4))
+                    isClickable = true
+                    isFocusable = true
+                    background = Material3Tokens.ripple(Color.TRANSPARENT, dp(14))
+                    addView(ImageView(context).apply {
+                        setImageDrawable(appInfo.second)
+                        scaleType = ImageView.ScaleType.CENTER_INSIDE
+                        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                    }, LayoutParams(dp(36), dp(36)).apply { marginEnd = dp(10) })
+                    addView(LinearLayout(context).apply {
+                        orientation = VERTICAL
+                        addView(label(appInfo.first, 13f, false, onSurface()))
+                        addView(label(packageName, 10f, false, onSurfaceVariant()), LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = dp(2) })
+                    }, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+                    addView(selector)
+                    setOnClickListener { selector.isChecked = !selector.isChecked }
+                }, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+            }
+        }
+        val content = ScrollView(context).apply {
+            isFillViewport = true
+            isVerticalScrollBarEnabled = true
+            addView(list, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
+        }
+        dialogHost.showDesktopMaterialDialog(
+            DesktopMaterialDialogSpec(
+                title = "允许通知上岛",
+                content = content,
+                negativeAction = DesktopMaterialDialogAction("cancel", context.getString(android.R.string.cancel)),
+                positiveAction = DesktopMaterialDialogAction("save", context.getString(android.R.string.ok), dismissAfterClick = false) { handle ->
+                    update { copy(finderIslandAllowedPackages = allowed.toSet()) }
+                    handle.dismiss()
+                    renderCategory(Category.TopBar, animate = false)
+                },
+                preferredHeightDp = 560,
+            )
+        )
+    }
     private fun buildBottomBarPage(parent: LinearLayout) = with(parent) {
         buildBottomBarSettings(this)
-        addDivider()
         buildStartMenuSettings(this)
     }
 
     private fun buildStartMenuSettings(parent: LinearLayout) = with(parent) {
         addView(choiceRow("样式", DesktopStartMenuStyle.entries, state.startMenuStyle, ::startMenuLabel) { update { copy(startMenuStyle = it) } })
-        addDivider()
         addView(infoRow("启用状态", if (state.bottomBarEnabled) "底栏已开启，开始菜单可用" else "底栏关闭时开始菜单不占用桌面"))
     }
 
     private fun buildBottomBarSettings(parent: LinearLayout) = with(parent) {
         addView(toggleRow("启用底栏", "类 Windows 11 的居中任务栏", state.bottomBarEnabled) { update { copy(bottomBarEnabled = it) } })
-        addDivider()
         addView(choiceRow("方向", DesktopBarDirection.entries, state.bottomBarDirection, ::directionLabel) { update { copy(bottomBarDirection = it) } })
-        addDivider()
         addView(sliderRow("大小", state.bottomBarSizePercent, 75, 140, "%") { update { copy(bottomBarSizePercent = it) } })
-        addDivider()
         addView(sliderRow("透明度", state.bottomBarOpacityPercent, 20, 100, "%") { update { copy(bottomBarOpacityPercent = it) } })
-        addDivider()
         addView(infoRow("材质", "Material 3 surface + Gaussian blur"))
     }
 
@@ -887,6 +919,82 @@ class DesktopSettingsPanel(
         else -> "未知"
     }
 
+    private fun wallpaperCandidateIds(): List<String> =
+        (listOf(BUILT_IN_WALLPAPER_ID) + state.wallpaperUris).distinct()
+
+    private fun activeWallpaperId(): String = when {
+        state.wallpaperMode == DesktopWallpaperMode.BuiltIn -> BUILT_IN_WALLPAPER_ID
+        state.wallpaperActiveUri == BUILT_IN_WALLPAPER_ID -> BUILT_IN_WALLPAPER_ID
+        state.wallpaperActiveUri in state.wallpaperUris -> state.wallpaperActiveUri
+        else -> state.wallpaperUris.firstOrNull() ?: BUILT_IN_WALLPAPER_ID
+    }
+
+    private fun toggleWallpaperId(current: List<String>, id: String): List<String> =
+        if (id in current) current.filterNot { it == id } else current + id
+
+    private fun wallpaperSelectionStrip(
+        title: String,
+        selectedIds: Set<String>,
+        multiSelect: Boolean,
+        onSelected: (String) -> Unit,
+    ): View = LinearLayout(context).apply {
+        orientation = VERTICAL
+        setPadding(0, dp(8), 0, dp(12))
+        addView(label(title, 12f, true, onSurfaceVariant()))
+        val row = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(2), dp(8), dp(2), dp(4))
+        }
+        wallpaperCandidateIds().forEachIndexed { index, id ->
+            val selected = id in selectedIds
+            val card = MaterialCardView(context).apply {
+                radius = dp(18).toFloat()
+                strokeWidth = dp(if (selected) 3 else 1)
+                strokeColor = if (selected) {
+                    themeColor(androidx.appcompat.R.attr.colorPrimary, Material3Tokens.Primary)
+                } else {
+                    ColorUtils.setAlphaComponent(onSurfaceVariant(), 72)
+                }
+                setCardBackgroundColor(themeColor(com.google.android.material.R.attr.colorSurfaceContainer, Material3Tokens.SurfaceContainer))
+                isClickable = true
+                isFocusable = true
+                contentDescription = buildString {
+                    append(if (id == BUILT_IN_WALLPAPER_ID) "默认壁纸" else "壁纸 ${index}")
+                    if (selected) append(if (multiSelect) "，已加入集合" else "，当前选中")
+                }
+                val frame = FrameLayout(context)
+                frame.addView(ImageView(context).apply {
+                    scaleType = ImageView.ScaleType.CENTER_CROP
+                    if (id == BUILT_IN_WALLPAPER_ID) {
+                        setImageResource(R.drawable.default_wallpaper)
+                    } else {
+                        runCatching { setImageURI(Uri.parse(id)) }
+                    }
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                }, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+                frame.addView(label(
+                    (if (selected) "✓ " else "") + if (id == BUILT_IN_WALLPAPER_ID) "默认" else "壁纸 ${index}",
+                    10.5f,
+                    true,
+                    Color.WHITE,
+                ).apply {
+                    gravity = Gravity.CENTER
+                    setBackgroundColor(ColorUtils.setAlphaComponent(Color.BLACK, 132))
+                    setPadding(dp(8), dp(4), dp(8), dp(4))
+                }, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, dp(30), Gravity.BOTTOM))
+                addView(frame, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+                AppMotion.installPressFeedback(this)
+                setOnClickListener { onSelected(id) }
+            }
+            row.addView(card, LayoutParams(dp(132), dp(84)).apply { marginEnd = dp(10) })
+        }
+        addView(HorizontalScrollView(context).apply {
+            isHorizontalScrollBarEnabled = false
+            isFillViewport = false
+            addView(row, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+        }, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+    }
     private fun update(transform: DesktopCustomization.() -> DesktopCustomization) {
         state = state.transform()
         store.save(state)
@@ -903,30 +1011,31 @@ class DesktopSettingsPanel(
         orientation = VERTICAL
         setPadding(0, dp(8), 0, dp(14))
         addView(label(name, 12f, true, onSurfaceVariant()))
-        val group = MaterialButtonToggleGroup(context).apply {
+        val group = ChipGroup(context).apply {
             isSingleSelection = true
             isSelectionRequired = true
-            orientation = HORIZONTAL
+            chipSpacingHorizontal = dp(8)
+            chipSpacingVertical = dp(8)
         }
         val ids = linkedMapOf<Int, T>()
         values.forEach { value ->
             val id = View.generateViewId()
             ids[id] = value
-            group.addView(MaterialButton(context).apply {
+            group.addView(Chip(context).apply {
                 this.id = id
                 text = labeler(value)
-                isAllCaps = false
                 isCheckable = true
+                setEnsureMinTouchTargetSize(true)
+                setCheckedIconVisible(false)
                 minHeight = dp(48)
-            }, LayoutParams(0, dp(48), 1f))
-            if (value == selected) group.check(id)
+                isChecked = value == selected
+            })
         }
-        group.addOnButtonCheckedListener { _, checkedId, isChecked ->
-            if (isChecked) ids[checkedId]?.let(onSelected)
+        group.setOnCheckedStateChangeListener { _, checkedIds ->
+            checkedIds.firstOrNull()?.let(ids::get)?.let(onSelected)
         }
-        addView(group, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
+        addView(group, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) })
     }
-
     private fun sliderRow(
         name: String,
         value: Int,
@@ -955,6 +1064,40 @@ class DesktopSettingsPanel(
         addView(slider, LayoutParams(LayoutParams.MATCH_PARENT, dp(48)).apply { topMargin = dp(4) })
     }
 
+    private fun animateSettingsRowVisibility(view: View, visible: Boolean) {
+        view.animate().cancel()
+        if (AppMotion.reducedMotion(context)) {
+            view.alpha = 1f
+            view.translationY = 0f
+            view.visibility = if (visible) View.VISIBLE else View.GONE
+            return
+        }
+        if (visible) {
+            if (view.visibility == View.VISIBLE) return
+            view.visibility = View.VISIBLE
+            view.alpha = 0f
+            view.translationY = -dp(8).toFloat()
+            view.animate()
+                .alpha(1f)
+                .translationY(0f)
+                .setDuration(AppMotion.duration(context, 180L))
+                .setInterpolator(MotionTokens.EaseOut)
+                .start()
+        } else {
+            if (view.visibility != View.VISIBLE) return
+            view.animate()
+                .alpha(0f)
+                .translationY(-dp(8).toFloat())
+                .setDuration(AppMotion.duration(context, 160L))
+                .setInterpolator(MotionTokens.EaseOut)
+                .withEndAction {
+                    view.visibility = View.GONE
+                    view.alpha = 1f
+                    view.translationY = 0f
+                }
+                .start()
+        }
+    }
     private fun toggleRow(name: String, supportingText: String?, checked: Boolean, onChanged: (Boolean) -> Unit): View =
         LinearLayout(context).apply {
             orientation = HORIZONTAL
@@ -983,14 +1126,6 @@ class DesktopSettingsPanel(
         addView(label(value, 12f, false, themeColor(androidx.appcompat.R.attr.colorPrimary, Material3Tokens.Primary)), LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
     }
 
-    private fun LinearLayout.addDivider() {
-        addView(MaterialDivider(context).apply {
-            dividerInsetStart = 0
-            dividerInsetEnd = 0
-            dividerColor = themeColor(com.google.android.material.R.attr.colorOutlineVariant, Material3Tokens.Outline)
-        }, LayoutParams(LayoutParams.MATCH_PARENT, dp(1)))
-    }
-
     private fun title(text: String): TextView = label(text, 24f, true, onSurface())
 
     private fun label(text: String, sizeSp: Float, bold: Boolean, color: Int): TextView = TextView(context).apply {
@@ -1001,6 +1136,22 @@ class DesktopSettingsPanel(
         if (bold) typeface = Typeface.DEFAULT_BOLD
     }
 
+    private fun categoryIcon(category: Category): Int = when (category) {
+        Category.Appearance -> android.R.drawable.ic_menu_gallery
+        Category.Display -> android.R.drawable.ic_menu_view
+        Category.Desktop -> android.R.drawable.ic_menu_manage
+        Category.Dock -> android.R.drawable.ic_menu_directions
+        Category.TopBar -> android.R.drawable.ic_menu_info_details
+        Category.BottomBar -> android.R.drawable.ic_menu_more
+        Category.Window -> android.R.drawable.ic_menu_crop
+        Category.Launcher -> android.R.drawable.ic_menu_agenda
+        Category.Shortcuts -> android.R.drawable.ic_menu_preferences
+        Category.Battery -> android.R.drawable.ic_menu_recent_history
+        Category.Gamepad -> android.R.drawable.ic_menu_compass
+        Category.Wifi -> android.R.drawable.ic_menu_share
+        Category.Bluetooth -> android.R.drawable.ic_menu_send
+        Category.Remote -> android.R.drawable.ic_menu_upload
+    }
     private fun navigationTextColors(): ColorStateList {
         val checked = themeColor(com.google.android.material.R.attr.colorOnSecondaryContainer, Material3Tokens.OnSurface)
         val normal = onSurfaceVariant()
@@ -1014,7 +1165,18 @@ class DesktopSettingsPanel(
     private fun onSurfaceVariant(): Int = themeColor(com.google.android.material.R.attr.colorOnSurfaceVariant, Material3Tokens.OnSurfaceVariant)
     private fun themeColor(attr: Int, fallback: Int): Int = MaterialColors.getColor(context, attr, fallback)
 
-        private fun windowModeLabel(value: DesktopWindowMode): String = when (value) {
+        private fun windowTransitionLabel(value: DesktopWindowTransitionStyle): String = when (value) {
+        DesktopWindowTransitionStyle.OvershootScale -> "放大回落"
+        DesktopWindowTransitionStyle.CenterReveal -> "中心矩形展开"
+        DesktopWindowTransitionStyle.VerticalReveal -> "顶部向下渐显"
+    }
+
+    private fun windowRestoreLabel(value: DesktopWindowRestoreStyle): String = when (value) {
+        DesktopWindowRestoreStyle.Genie -> "原先默认"
+        DesktopWindowRestoreStyle.ContinuousScaleMove -> "原位无极缩放移动"
+    }
+
+    private fun windowModeLabel(value: DesktopWindowMode): String = when (value) {
         DesktopWindowMode.Rules -> "规则"
         DesktopWindowMode.Freeform -> "自由"
     }
@@ -1085,7 +1247,7 @@ class DesktopSettingsPanel(
         DesktopSurfaceStyle.Gaussian -> "高斯模糊"
         DesktopSurfaceStyle.Acrylic -> "亚克力"
         DesktopSurfaceStyle.Transparent -> "透明"
-        DesktopSurfaceStyle.Solid -> "纯色"
+        DesktopSurfaceStyle.Solid -> "不透明"
     }
 
     private fun finderBlurLabel(value: DesktopSurfaceStyle): String = when (value) {

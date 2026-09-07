@@ -40,54 +40,179 @@ object NiriWindowMotion {
     private val activeMorphs = WeakHashMap<View, ValueAnimator>()
     private val activeBounds = WeakHashMap<View, ValueAnimator>()
     private val minimizedSnapshots = WeakHashMap<View, Bitmap>()
-
-    fun enterColumn(view: View, delayMs: Long = 0L) = openWindow(view, delayMs)
-
-    fun openWindow(view: View, delayMs: Long = 0L) {
+    fun openWindow(
+        view: View,
+        style: DesktopWindowTransitionStyle,
+        delayMs: Long = 0L,
+    ) {
         AppMotion.cancel(view)
         cancelBounds(view)
         if (AppMotion.reducedMotion(view.context)) {
+            view.clipBounds = null
             resetTransform(view)
             return
         }
+        if (view.width <= 0 || view.height <= 0) {
+            view.visibility = View.VISIBLE
+            view.alpha = 0f
+            view.post { if (view.parent != null) openWindow(view, style, delayMs) }
+            return
+        }
+        Log.i("AndroiddesktopMotion", "open style=${style.name} tag=${view.tag}")
         view.visibility = View.VISIBLE
-        view.alpha = 0f
-        view.scaleX = 1f
-        view.scaleY = 1f
-        view.translationX = 0f
-        view.translationY = 0f
-        val animator = ObjectAnimator.ofFloat(view, View.ALPHA, 0f, 1f).apply {
-            duration = NiriOpenMs
-            startDelay = delayMs
-            interpolator = android.animation.TimeInterpolator { input ->
-                if (input >= 1f) 1f else (1.0 - 2.0.pow(-10.0 * input.toDouble())).toFloat()
+        view.pivotX = view.width / 2f
+        view.pivotY = view.height / 2f
+        when (style) {
+            DesktopWindowTransitionStyle.OvershootScale -> {
+                view.clipBounds = null
+                view.alpha = 0f
+                view.scaleX = 1.085f
+                view.scaleY = 1.085f
+                view.translationX = 0f
+                view.translationY = 0f
+                val animator = AnimatorSet().apply {
+                    playTogether(
+                        ObjectAnimator.ofFloat(view, View.ALPHA, 0f, 1f),
+                        ObjectAnimator.ofFloat(view, View.SCALE_X, 1.085f, 1f),
+                        ObjectAnimator.ofFloat(view, View.SCALE_Y, 1.085f, 1f),
+                    )
+                    duration = 260L
+                    startDelay = delayMs
+                    interpolator = MotionTokens.EaseOut
+                    addListener(object : AnimatorListenerAdapter() {
+                        override fun onAnimationEnd(animation: Animator) = resetTransform(view)
+                    })
+                }
+                AppMotion.start(view, animator)
+            }
+            DesktopWindowTransitionStyle.CenterReveal -> {
+                resetTransform(view)
+                view.alpha = 1f
+                val width = view.width.coerceAtLeast(1)
+                val height = view.height.coerceAtLeast(1)
+                val centerX = width / 2
+                val centerY = height / 2
+                val animator = ValueAnimator.ofFloat(0f, 1f).apply {
+                    duration = 280L
+                    startDelay = delayMs
+                    interpolator = MotionTokens.EaseOut
+                    addUpdateListener { valueAnimator ->
+                        val p = valueAnimator.animatedValue as Float
+                        val left = (centerX * (1f - p)).toInt()
+                        val top = (centerY * (1f - p)).toInt()
+                        val right = (centerX + (width - centerX) * p).toInt().coerceAtLeast(left + 1)
+                        val bottom = (centerY + (height - centerY) * p).toInt().coerceAtLeast(top + 1)
+                        view.clipBounds = Rect(left, top, right, bottom)
+                    }
+                    addListener(object : AnimatorListenerAdapter() {
+                        override fun onAnimationEnd(animation: Animator) { view.clipBounds = null }
+                        override fun onAnimationCancel(animation: Animator) { view.clipBounds = null }
+                    })
+                }
+                AppMotion.start(view, animator)
+            }
+            DesktopWindowTransitionStyle.VerticalReveal -> {
+                resetTransform(view)
+                view.alpha = 1f
+                val width = view.width.coerceAtLeast(1)
+                val height = view.height.coerceAtLeast(1)
+                val animator = ValueAnimator.ofFloat(0f, 1f).apply {
+                    duration = 260L
+                    startDelay = delayMs
+                    interpolator = MotionTokens.EaseOut
+                    addUpdateListener { valueAnimator ->
+                        val p = valueAnimator.animatedValue as Float
+                        view.clipBounds = Rect(0, 0, width, (height * p).toInt().coerceAtLeast(1))
+                    }
+                    addListener(object : AnimatorListenerAdapter() {
+                        override fun onAnimationEnd(animation: Animator) { view.clipBounds = null }
+                        override fun onAnimationCancel(animation: Animator) { view.clipBounds = null }
+                    })
+                }
+                AppMotion.start(view, animator)
             }
         }
-        AppMotion.start(view, animator)
     }
 
-    fun closeWindow(view: View, onClosed: () -> Unit) {
+    fun closeWindow(
+        view: View,
+        style: DesktopWindowTransitionStyle,
+        onClosed: () -> Unit,
+    ) {
         beginOperation(view)
         AppMotion.cancel(view)
         cancelBounds(view)
-        if (AppMotion.reducedMotion(view.context)) {
+        val reduced = AppMotion.reducedMotion(view.context)
+        Log.i("AndroiddesktopMotion", "close requested style=${style.name} tag=${view.tag} reduced=$reduced")
+        if (reduced) {
             onClosed()
             return
         }
-        val animator = ObjectAnimator.ofFloat(view, View.ALPHA, view.alpha.coerceIn(0f, 1f), 0f).apply {
-            duration = NiriCloseMs
-            interpolator = android.animation.TimeInterpolator { input ->
-                1f - (1f - input) * (1f - input)
-            }
-            addListener(object : AnimatorListenerAdapter() {
+        if (view.width <= 0 || view.height <= 0) {
+            onClosed()
+            return
+        }
+        Log.i("AndroiddesktopMotion", "close style=${style.name} tag=${view.tag}")
+        fun finishAnimator(animator: Animator) {
+            animator.addListener(object : AnimatorListenerAdapter() {
                 private var cancelled = false
                 override fun onAnimationCancel(animation: Animator) { cancelled = true }
                 override fun onAnimationEnd(animation: Animator) {
+                    view.clipBounds = null
                     if (!cancelled) onClosed()
                 }
             })
+            AppMotion.start(view, animator)
         }
-        AppMotion.start(view, animator)
+        when (style) {
+            DesktopWindowTransitionStyle.OvershootScale -> {
+                view.clipBounds = null
+                val animator = AnimatorSet().apply {
+                    playTogether(
+                        ObjectAnimator.ofFloat(view, View.ALPHA, view.alpha.coerceIn(0f, 1f), 0f),
+                        ObjectAnimator.ofFloat(view, View.SCALE_X, view.scaleX, 1.085f),
+                        ObjectAnimator.ofFloat(view, View.SCALE_Y, view.scaleY, 1.085f),
+                    )
+                    duration = 220L
+                    interpolator = MotionTokens.EaseOut
+                }
+                finishAnimator(animator)
+            }
+            DesktopWindowTransitionStyle.CenterReveal -> {
+                resetTransform(view)
+                val width = view.width.coerceAtLeast(1)
+                val height = view.height.coerceAtLeast(1)
+                val centerX = width / 2
+                val centerY = height / 2
+                val animator = ValueAnimator.ofFloat(1f, 0f).apply {
+                    duration = 240L
+                    interpolator = MotionTokens.EaseOut
+                    addUpdateListener { valueAnimator ->
+                        val p = valueAnimator.animatedValue as Float
+                        val left = (centerX * (1f - p)).toInt()
+                        val top = (centerY * (1f - p)).toInt()
+                        val right = (centerX + (width - centerX) * p).toInt().coerceAtLeast(left + 1)
+                        val bottom = (centerY + (height - centerY) * p).toInt().coerceAtLeast(top + 1)
+                        view.clipBounds = Rect(left, top, right, bottom)
+                    }
+                }
+                finishAnimator(animator)
+            }
+            DesktopWindowTransitionStyle.VerticalReveal -> {
+                resetTransform(view)
+                val width = view.width.coerceAtLeast(1)
+                val height = view.height.coerceAtLeast(1)
+                val animator = ValueAnimator.ofFloat(1f, 0f).apply {
+                    duration = 220L
+                    interpolator = MotionTokens.EaseOut
+                    addUpdateListener { valueAnimator ->
+                        val p = valueAnimator.animatedValue as Float
+                        view.clipBounds = Rect(0, 0, width, (height * p).toInt().coerceAtLeast(1))
+                    }
+                }
+                finishAnimator(animator)
+            }
+        }
     }
 
     fun animateBounds(view: View, from: Rect, to: Rect, apply: (Rect) -> Unit) {
@@ -153,12 +278,12 @@ object NiriWindowMotion {
         )
     }
 
-    /**
-          * Opens a newly created window from a launcher/Dock icon using the same Rust-owned Genie strip
-     * warp as restore. The source is captured before this call so hiding the launcher cannot move it.
-
-     */
-    fun openFromAnchor(view: View, sourceRect: RectF, root: ViewGroup, onOpened: () -> Unit = {}) {
+    private fun openScaleMoveFromAnchor(
+        view: View,
+        sourceRect: RectF,
+        root: ViewGroup,
+        onOpened: () -> Unit,
+    ) {
         val generation = beginOperation(view)
         if (AppMotion.reducedMotion(view.context)) {
             view.visibility = View.VISIBLE
@@ -166,48 +291,48 @@ object NiriWindowMotion {
             onOpened()
             return
         }
-                // The owner hides the real window before the first screen frame so it cannot flash at full
-        // size. Restore alpha only while drawing into the off-screen bitmap, then hide it again
-        // before the compositor gets another frame.
-        view.alpha = 1f
-        val snapshot = captureViewSnapshot(view)
-        view.alpha = 0f
-
-        if (snapshot == null || generation != currentGeneration(view)) {
-            snapshot?.recycle()
-            view.visibility = View.VISIBLE
-            resetTransform(view)
-            onOpened()
-            return
-        }
         val destination = viewRectInRoot(view, root)
-        if (destination == null) {
-            snapshot.recycle()
+        if (destination == null || destination.width() <= 0f || destination.height() <= 0f) {
             view.visibility = View.VISIBLE
             resetTransform(view)
             onOpened()
             return
         }
         AppMotion.cancel(view)
-        view.alpha = 0f
         view.visibility = View.VISIBLE
-        runDockGenie(
-            view = view,
-            root = root,
-            bitmap = snapshot,
-            windowRect = destination,
-            dockRect = sourceRect,
-            fromProgress = 1f,
-            toProgress = 0f,
-            durationMs = DockGenieOpenMs,
-            generation = generation,
-            recycleBitmap = true,
-        ) {
-            resetTransform(view)
-            onOpened()
+        view.clipBounds = null
+        view.pivotX = 0f
+        view.pivotY = 0f
+        val startScaleX = (sourceRect.width() / destination.width()).coerceIn(0.08f, 1.4f)
+        val startScaleY = (sourceRect.height() / destination.height()).coerceIn(0.08f, 1.4f)
+        val startTranslationX = sourceRect.left - destination.left
+        val startTranslationY = sourceRect.top - destination.top
+        view.alpha = 0.72f
+        view.scaleX = startScaleX
+        view.scaleY = startScaleY
+        view.translationX = startTranslationX
+        view.translationY = startTranslationY
+        val animator = AnimatorSet().apply {
+            playTogether(
+                ObjectAnimator.ofFloat(view, View.ALPHA, 0.72f, 1f),
+                ObjectAnimator.ofFloat(view, View.SCALE_X, startScaleX, 1f),
+                ObjectAnimator.ofFloat(view, View.SCALE_Y, startScaleY, 1f),
+                ObjectAnimator.ofFloat(view, View.TRANSLATION_X, startTranslationX, 0f),
+                ObjectAnimator.ofFloat(view, View.TRANSLATION_Y, startTranslationY, 0f),
+            )
+            duration = 360L
+            interpolator = MotionTokens.EaseOut
+            addListener(object : AnimatorListenerAdapter() {
+                private var cancelled = false
+                override fun onAnimationCancel(animation: Animator) { cancelled = true }
+                override fun onAnimationEnd(animation: Animator) {
+                    if (generation == currentGeneration(view)) resetTransform(view)
+                    if (!cancelled) onOpened()
+                }
+            })
         }
+        AppMotion.start(view, animator)
     }
-
     /** Captures the current live window and collapses it into its real Dock icon. */
     fun minimizeToDock(view: View, dockAnchor: View?, root: ViewGroup, onMinimized: () -> Unit) {
         val generation = beginOperation(view)
@@ -254,81 +379,66 @@ object NiriWindowMotion {
     }
 
     /** Restores the cached pre-minimize frame from the Dock while the live Surface restarts behind it. */
-        fun restoreFromDock(view: View, sourceDockRect: RectF?, root: ViewGroup, onRestored: () -> Unit = {}) {
-        val generation = beginOperation(view)
+    fun restoreFromDock(
+        view: View,
+        sourceRect: RectF?,
+        root: ViewGroup,
+        style: DesktopWindowRestoreStyle,
+        onRestored: () -> Unit = {},
+    ) {
         val snapshot = minimizedSnapshots.remove(view)
-        if (AppMotion.reducedMotion(view.context) || snapshot == null) {
+        val reduced = AppMotion.reducedMotion(view.context)
+                Log.i("AndroiddesktopMotion", "restore style=${style.name} tag=${view.tag} sourceRect=$sourceRect reduced=$reduced")
+        if (reduced) {
             snapshot?.recycle()
             view.visibility = View.VISIBLE
             resetTransform(view)
             onRestored()
             return
         }
-        val windowRect = viewRectInRoot(view, root)
-        if (windowRect == null) {
-            snapshot.recycle()
-            view.visibility = View.VISIBLE
-            resetTransform(view)
-            onRestored()
-            return
-        }
-        AppMotion.cancel(view)
-        view.alpha = 0f
-        view.visibility = View.VISIBLE
-        runDockGenie(
-            view = view,
-            root = root,
-            bitmap = snapshot,
-            windowRect = windowRect,
-                        dockRect = sourceDockRect ?: dockRect(null, root),
-            fromProgress = 1f,
-            toProgress = 0f,
-            durationMs = DockGenieOpenMs,
-            generation = generation,
-            recycleBitmap = true,
-        ) {
-            resetTransform(view)
-            onRestored()
-        }
-    }
-
-    /** Close uses a fresh live capture but does not retain it after the funnel reaches the Dock. */
-    fun closeToDock(view: View, dockAnchor: View?, root: ViewGroup, onClosed: () -> Unit) {
-        val generation = beginOperation(view)
-        if (AppMotion.reducedMotion(view.context)) {
-            onClosed()
-            return
-        }
-        val windowRect = viewRectInRoot(view, root)
-        val dockRect = dockRect(dockAnchor, root)
-        if (windowRect == null) {
-            onClosed()
-            return
-        }
-        captureLiveSnapshot(view) { snapshot ->
-            if (generation != currentGeneration(view)) {
+        when (style) {
+            DesktopWindowRestoreStyle.Genie -> {
+                if (snapshot == null) {
+                    view.visibility = View.VISIBLE
+                    resetTransform(view)
+                    onRestored()
+                    return
+                }
+                val generation = beginOperation(view)
+                val windowRect = viewRectInRoot(view, root)
+                if (windowRect == null) {
+                    snapshot.recycle()
+                    view.visibility = View.VISIBLE
+                    resetTransform(view)
+                    onRestored()
+                    return
+                }
+                AppMotion.cancel(view)
+                view.alpha = 0f
+                view.visibility = View.VISIBLE
+                runDockGenie(
+                    view = view,
+                    root = root,
+                    bitmap = snapshot,
+                    windowRect = windowRect,
+                    dockRect = sourceRect ?: dockRect(null, root),
+                    fromProgress = 1f,
+                    toProgress = 0f,
+                    durationMs = DockGenieOpenMs,
+                    generation = generation,
+                    recycleBitmap = true,
+                ) {
+                    resetTransform(view)
+                    onRestored()
+                }
+            }
+            DesktopWindowRestoreStyle.ContinuousScaleMove -> {
                 snapshot?.recycle()
-                return@captureLiveSnapshot
+                val source = sourceRect ?: dockRect(null, root)
+                view.visibility = View.VISIBLE
+                view.alpha = 1f
+                openScaleMoveFromAnchor(view, source, root, onRestored)
             }
-            if (snapshot == null) {
-                onClosed()
-                return@captureLiveSnapshot
-            }
-            AppMotion.cancel(view)
-            view.visibility = View.INVISIBLE
-            runDockGenie(
-                view = view,
-                root = root,
-                bitmap = snapshot,
-                windowRect = windowRect,
-                dockRect = dockRect,
-                fromProgress = 0f,
-                toProgress = 1f,
-                durationMs = DockGenieCloseMs,
-                generation = generation,
-                recycleBitmap = true,
-                onEnd = onClosed,
-            )
         }
     }
 
@@ -462,7 +572,8 @@ object NiriWindowMotion {
                     callback(maskRoundedCorners(bitmap, view.resources.displayMetrics.density * 18f))
                 } else {
                     bitmap.recycle()
-                    callback(null)
+                    Log.w("AndroiddesktopMotion", "PixelCopy failed result=$result tag=${view.tag}; using View snapshot")
+                    callback(captureViewSnapshot(view))
                 }
             },
             mainHandler,

@@ -10,6 +10,7 @@ import android.util.Log
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.net.Inet6Address
+import java.net.BindException
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
@@ -66,10 +67,15 @@ object RemoteDesktopGateway {
         pairingStore = RemotePairingStore(appContext)
         tlsIdentity = RemoteTlsIdentity()
         pairingCodeValue = generatePairingCode()
-        val server = tlsIdentity.createServerSocket(CONTROL_PORT)
+        val server = try {
+            tlsIdentity.createServerSocket(CONTROL_PORT)
+        } catch (error: BindException) {
+            Log.w(TAG, "control port $CONTROL_PORT already in use; using an ephemeral mDNS-advertised port", error)
+            tlsIdentity.createServerSocket(0)
+        }
 
         controlServer = server
-        registerMdns()
+        registerMdns(server.localPort)
         workers.execute { acceptControlLoop(server) }
     }
 
@@ -85,7 +91,7 @@ object RemoteDesktopGateway {
 
 
 
-    private fun registerMdns() {
+    private fun registerMdns(controlPort: Int) {
         val manager = appContext.getSystemService(Context.NSD_SERVICE) as NsdManager
         val model = Build.MODEL.trim().ifEmpty { "Android" }
         val displayName = "Androiddesktop · $model"
@@ -93,7 +99,7 @@ object RemoteDesktopGateway {
         val info = NsdServiceInfo().apply {
             serviceName = "Androiddesktop-${deviceId.take(12)}"
             serviceType = SERVICE_TYPE
-            port = CONTROL_PORT
+            port = controlPort
             setAttribute("name", displayName)
             setAttribute("device", deviceId)
                         setAttribute("protocol", "3")

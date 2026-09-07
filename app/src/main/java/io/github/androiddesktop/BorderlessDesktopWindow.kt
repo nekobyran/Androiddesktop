@@ -10,7 +10,6 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.widget.FrameLayout
-import androidx.appcompat.widget.PopupMenu
 
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -35,7 +34,7 @@ class BorderlessDesktopWindow(
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
     private val contentHost = FrameLayout(context)
     private val handle = FrameLayout(context)
-        private var actionMenu: PopupMenu? = null
+        private var actionMenu: KotlinDesignActionMenu.Handle? = null
     private var handleDownRawX = 0f
     private var handleDownRawY = 0f
     private var handleStartLeft = 0
@@ -270,13 +269,21 @@ class BorderlessDesktopWindow(
     private fun showActionMenu() {
         dismissActionMenu()
         val items = buildList {
-            add(Material3ActionMenu.Item(1, "最小化") { onMinimizeRequested(windowId) })
+                        add(KotlinDesignActionMenu.Item(1, "最小化", iconRes = R.drawable.ic_minimize_24) {
+                android.util.Log.i("AndroiddesktopMotion", "action minimize windowId=$windowId")
+                onMinimizeRequested(windowId)
+            })
+
             if (!dialogStyle) {
-                add(Material3ActionMenu.Item(2, if (fullscreen) "退出全屏" else "全屏") { onFullscreenRequested(windowId) })
+                add(KotlinDesignActionMenu.Item(2, if (fullscreen) "退出全屏" else "全屏", iconRes = R.drawable.ic_fullscreen_24) { onFullscreenRequested(windowId) })
             }
-            add(Material3ActionMenu.Item(3, "关闭") { onCloseRequested(windowId) })
+                        add(KotlinDesignActionMenu.Item(3, "关闭", iconRes = R.drawable.ic_close_24, destructive = true) {
+                android.util.Log.i("AndroiddesktopMotion", "action close windowId=$windowId")
+                onCloseRequested(windowId)
+            })
+
         }
-        actionMenu = Material3ActionMenu.show(
+        actionMenu = KotlinDesignActionMenu.show(
             anchor = handle,
             gravity = Gravity.CENTER_HORIZONTAL,
             items = items,

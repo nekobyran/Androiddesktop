@@ -39,6 +39,17 @@ enum class DesktopWindowMode {
     Freeform,
 }
 
+enum class DesktopWindowTransitionStyle {
+    OvershootScale,
+    CenterReveal,
+    VerticalReveal,
+}
+
+enum class DesktopWindowRestoreStyle {
+    Genie,
+    ContinuousScaleMove,
+}
+
 enum class DesktopWindowRoute {
     VirtualDisplayWorkspace,
 }
@@ -84,14 +95,22 @@ enum class DesktopLauncherLayoutMode {
     AlphabeticalList,
 }
 
+
+
+
 enum class DesktopWallpaperMode {
     BuiltIn,
     Local,
     Remote,
 }
 
+const val BUILT_IN_WALLPAPER_ID = "androiddesktop://wallpaper/default"
+
 data class DesktopCustomization(
         val windowMode: DesktopWindowMode = DesktopWindowMode.Rules,
+    val windowOpenAnimation: DesktopWindowTransitionStyle = DesktopWindowTransitionStyle.OvershootScale,
+    val windowCloseAnimation: DesktopWindowTransitionStyle = DesktopWindowTransitionStyle.OvershootScale,
+    val windowRestoreAnimation: DesktopWindowRestoreStyle = DesktopWindowRestoreStyle.Genie,
         val windowRoute: DesktopWindowRoute = DesktopWindowRoute.VirtualDisplayWorkspace,
     val privilegeChannel: DesktopPrivilegeChannel = DesktopPrivilegeChannel.Auto,
     val themeMode: DesktopThemeMode = DesktopThemeMode.System,
@@ -104,11 +123,22 @@ data class DesktopCustomization(
     val wallpaperUrl: String = "",
     val wallpaperRefreshMinutes: Int = 15,
     val wallpaperCrossfadeMs: Int = 420,
+    val wallpaperActiveUri: String = "",
+    val wallpaperRotationEnabled: Boolean = true,
+    val wallpaperRotationUris: List<String> = emptyList(),
+    val wallpaperDayNightEnabled: Boolean = false,
+    val wallpaperDayUris: List<String> = emptyList(),
+    val wallpaperNightUris: List<String> = emptyList(),
+    val wallpaperDayStartHour: Int = 7,
+    val wallpaperNightStartHour: Int = 19,
     val launcherPresentation: DesktopLauncherPresentation = DesktopLauncherPresentation.Fullscreen,
     val launcherLayoutMode: DesktopLauncherLayoutMode = DesktopLauncherLayoutMode.PagedGrid,
     val launcherColumns: Int = 7,
     val launcherRows: Int = 5,
+    val launcherSurfaceStyle: DesktopSurfaceStyle = DesktopSurfaceStyle.Gaussian,
     val launcherBlurRadiusDp: Int = 22,
+    val launcherWindowWidthDp: Int = 980,
+    val launcherWindowHeightDp: Int = 640,
     val dockDirection: DesktopBarDirection = DesktopBarDirection.Bottom,
     val dockSizePercent: Int = 100,
         val dockOpacityPercent: Int = 78,
@@ -128,6 +158,7 @@ data class DesktopCustomization(
 
         val finderEnabled: Boolean = true,
                 val finderHeightDp: Int = 56,
+    val finderCornerRadiusDp: Int = 22,
     val finderSurfaceStyle: DesktopSurfaceStyle = DesktopSurfaceStyle.Gaussian,
     val finderBlurRadiusDp: Int = 18,
         val finderShowDate: Boolean = true,
@@ -135,6 +166,8 @@ data class DesktopCustomization(
     val finderShowSeconds: Boolean = false,
     val finderShowBattery: Boolean = true,
     val finderShowCoreStatus: Boolean = true,
+    val finderIslandAllowlistEnabled: Boolean = false,
+    val finderIslandAllowedPackages: Set<String> = emptySet(),
         val keepScreenOn: Boolean = false,
     val hideSystemStatusBar: Boolean = true,
     val lockLandscape: Boolean = true,
@@ -160,6 +193,9 @@ class DesktopCustomizationStore(context: Context) {
 
         fun load(): DesktopCustomization = DesktopCustomization(
                 windowMode = enumValue(ENUM_WINDOW_MODE, PREF_WINDOW_MODE, DesktopCustomization.Default.windowMode),
+        windowOpenAnimation = enumValue(ENUM_WINDOW_TRANSITION_STYLE, PREF_WINDOW_OPEN_ANIMATION, DesktopCustomization.Default.windowOpenAnimation),
+        windowCloseAnimation = enumValue(ENUM_WINDOW_TRANSITION_STYLE, PREF_WINDOW_CLOSE_ANIMATION, DesktopCustomization.Default.windowCloseAnimation),
+        windowRestoreAnimation = enumValue(ENUM_WINDOW_RESTORE_STYLE, PREF_WINDOW_RESTORE_ANIMATION, DesktopCustomization.Default.windowRestoreAnimation),
                                                                                                                                                                                                                                                                 windowRoute = DebugWindowRouteOverride.route ?: windowRouteValue(),
         privilegeChannel = enumValue(ENUM_PRIVILEGE_CHANNEL, PREF_PRIVILEGE_CHANNEL, DesktopCustomization.Default.privilegeChannel),
         themeMode = enumValue(ENUM_THEME_MODE, PREF_THEME_MODE, DesktopCustomization.Default.themeMode),
@@ -172,11 +208,22 @@ class DesktopCustomizationStore(context: Context) {
         wallpaperUrl = prefs.getString(PREF_WALLPAPER_URL, DesktopCustomization.Default.wallpaperUrl).orEmpty(),
                 wallpaperRefreshMinutes = normalizedInt(PREF_WALLPAPER_REFRESH, DesktopCustomization.Default.wallpaperRefreshMinutes, SETTING_WALLPAPER_REFRESH_MINUTES),
         wallpaperCrossfadeMs = normalizedInt(PREF_WALLPAPER_CROSSFADE, DesktopCustomization.Default.wallpaperCrossfadeMs, SETTING_WALLPAPER_CROSSFADE_MS),
+        wallpaperActiveUri = prefs.getString(PREF_WALLPAPER_ACTIVE_URI, DesktopCustomization.Default.wallpaperActiveUri).orEmpty(),
+        wallpaperRotationEnabled = prefs.getBoolean(PREF_WALLPAPER_ROTATION_ENABLED, DesktopCustomization.Default.wallpaperRotationEnabled),
+        wallpaperRotationUris = wallpaperSubsetValue(PREF_WALLPAPER_ROTATION_URIS),
+        wallpaperDayNightEnabled = prefs.getBoolean(PREF_WALLPAPER_DAY_NIGHT_ENABLED, DesktopCustomization.Default.wallpaperDayNightEnabled),
+        wallpaperDayUris = wallpaperSubsetValue(PREF_WALLPAPER_DAY_URIS),
+        wallpaperNightUris = wallpaperSubsetValue(PREF_WALLPAPER_NIGHT_URIS),
+        wallpaperDayStartHour = normalizedInt(PREF_WALLPAPER_DAY_START_HOUR, DesktopCustomization.Default.wallpaperDayStartHour, SETTING_WALLPAPER_DAY_START_HOUR),
+        wallpaperNightStartHour = normalizedInt(PREF_WALLPAPER_NIGHT_START_HOUR, DesktopCustomization.Default.wallpaperNightStartHour, SETTING_WALLPAPER_NIGHT_START_HOUR),
         launcherPresentation = enumValue(ENUM_LAUNCHER_PRESENTATION, PREF_LAUNCHER_PRESENTATION, DesktopCustomization.Default.launcherPresentation),
         launcherLayoutMode = enumValue(ENUM_LAUNCHER_LAYOUT, PREF_LAUNCHER_LAYOUT, DesktopCustomization.Default.launcherLayoutMode),
         launcherColumns = normalizedInt(PREF_LAUNCHER_COLUMNS, DesktopCustomization.Default.launcherColumns, SETTING_LAUNCHER_COLUMNS),
         launcherRows = normalizedInt(PREF_LAUNCHER_ROWS, DesktopCustomization.Default.launcherRows, SETTING_LAUNCHER_ROWS),
+        launcherSurfaceStyle = enumValue(ENUM_SURFACE_STYLE, PREF_LAUNCHER_SURFACE, DesktopCustomization.Default.launcherSurfaceStyle),
         launcherBlurRadiusDp = normalizedInt(PREF_LAUNCHER_BLUR_RADIUS, DesktopCustomization.Default.launcherBlurRadiusDp, SETTING_LAUNCHER_BLUR_RADIUS_DP),
+        launcherWindowWidthDp = normalizedInt(PREF_LAUNCHER_WINDOW_WIDTH, DesktopCustomization.Default.launcherWindowWidthDp, SETTING_LAUNCHER_WINDOW_WIDTH_DP),
+        launcherWindowHeightDp = normalizedInt(PREF_LAUNCHER_WINDOW_HEIGHT, DesktopCustomization.Default.launcherWindowHeightDp, SETTING_LAUNCHER_WINDOW_HEIGHT_DP),
         dockDirection = enumValue(ENUM_BAR_DIRECTION, PREF_DOCK_DIRECTION, DesktopCustomization.Default.dockDirection),
         dockSizePercent = normalizedInt(PREF_DOCK_SIZE, DesktopCustomization.Default.dockSizePercent, SETTING_DOCK_SIZE_PERCENT),
                 dockOpacityPercent = normalizedInt(PREF_DOCK_OPACITY, DesktopCustomization.Default.dockOpacityPercent, SETTING_DOCK_OPACITY_PERCENT),
@@ -196,6 +243,7 @@ class DesktopCustomizationStore(context: Context) {
 
                 finderEnabled = prefs.getBoolean(PREF_FINDER_ENABLED, DesktopCustomization.Default.finderEnabled),
                         finderHeightDp = normalizedInt(PREF_FINDER_HEIGHT, DesktopCustomization.Default.finderHeightDp, SETTING_FINDER_HEIGHT_DP),
+        finderCornerRadiusDp = normalizedInt(PREF_FINDER_CORNER_RADIUS, DesktopCustomization.Default.finderCornerRadiusDp, SETTING_FINDER_CORNER_RADIUS_DP),
         finderSurfaceStyle = finderBlurStyleValue(),
         finderBlurRadiusDp = normalizedInt(PREF_FINDER_BLUR_RADIUS, DesktopCustomization.Default.finderBlurRadiusDp, SETTING_FINDER_BLUR_RADIUS_DP),
                 finderShowDate = prefs.getBoolean(PREF_FINDER_DATE, DesktopCustomization.Default.finderShowDate),
@@ -203,6 +251,8 @@ class DesktopCustomizationStore(context: Context) {
         finderShowSeconds = prefs.getBoolean(PREF_FINDER_SECONDS, DesktopCustomization.Default.finderShowSeconds),
         finderShowBattery = prefs.getBoolean(PREF_FINDER_BATTERY, DesktopCustomization.Default.finderShowBattery),
         finderShowCoreStatus = prefs.getBoolean(PREF_FINDER_CORE, DesktopCustomization.Default.finderShowCoreStatus),
+        finderIslandAllowlistEnabled = prefs.getBoolean(PREF_FINDER_ISLAND_ALLOWLIST_ENABLED, DesktopCustomization.Default.finderIslandAllowlistEnabled),
+        finderIslandAllowedPackages = prefs.getStringSet(PREF_FINDER_ISLAND_ALLOWED_PACKAGES, DesktopCustomization.Default.finderIslandAllowedPackages)?.toSet() ?: emptySet(),
                 keepScreenOn = prefs.getBoolean(PREF_KEEP_SCREEN_ON, DesktopCustomization.Default.keepScreenOn),
         hideSystemStatusBar = prefs.getBoolean(PREF_HIDE_SYSTEM_STATUS_BAR, DesktopCustomization.Default.hideSystemStatusBar),
         lockLandscape = prefs.getBoolean(PREF_LOCK_LANDSCAPE, DesktopCustomization.Default.lockLandscape),
@@ -221,6 +271,9 @@ class DesktopCustomizationStore(context: Context) {
     fun save(value: DesktopCustomization) {
         prefs.edit()
                                                 .putString(PREF_WINDOW_MODE, value.windowMode.name)
+            .putString(PREF_WINDOW_OPEN_ANIMATION, value.windowOpenAnimation.name)
+            .putString(PREF_WINDOW_CLOSE_ANIMATION, value.windowCloseAnimation.name)
+            .putString(PREF_WINDOW_RESTORE_ANIMATION, value.windowRestoreAnimation.name)
                         .putString(PREF_WINDOW_ROUTE, value.windowRoute.name)
             .putString(PREF_PRIVILEGE_CHANNEL, value.privilegeChannel.name)
             .putString(PREF_THEME_MODE, value.themeMode.name)
@@ -234,11 +287,22 @@ class DesktopCustomizationStore(context: Context) {
             .putString(PREF_WALLPAPER_URL, value.wallpaperUrl)
             .putInt(PREF_WALLPAPER_REFRESH, value.wallpaperRefreshMinutes)
             .putInt(PREF_WALLPAPER_CROSSFADE, value.wallpaperCrossfadeMs)
+            .putString(PREF_WALLPAPER_ACTIVE_URI, value.wallpaperActiveUri)
+            .putBoolean(PREF_WALLPAPER_ROTATION_ENABLED, value.wallpaperRotationEnabled)
+            .putString(PREF_WALLPAPER_ROTATION_URIS, encodeWallpaperUris(value.wallpaperRotationUris))
+            .putBoolean(PREF_WALLPAPER_DAY_NIGHT_ENABLED, value.wallpaperDayNightEnabled)
+            .putString(PREF_WALLPAPER_DAY_URIS, encodeWallpaperUris(value.wallpaperDayUris))
+            .putString(PREF_WALLPAPER_NIGHT_URIS, encodeWallpaperUris(value.wallpaperNightUris))
+            .putInt(PREF_WALLPAPER_DAY_START_HOUR, value.wallpaperDayStartHour)
+            .putInt(PREF_WALLPAPER_NIGHT_START_HOUR, value.wallpaperNightStartHour)
             .putString(PREF_LAUNCHER_PRESENTATION, value.launcherPresentation.name)
             .putString(PREF_LAUNCHER_LAYOUT, value.launcherLayoutMode.name)
             .putInt(PREF_LAUNCHER_COLUMNS, value.launcherColumns)
             .putInt(PREF_LAUNCHER_ROWS, value.launcherRows)
+            .putString(PREF_LAUNCHER_SURFACE, value.launcherSurfaceStyle.name)
             .putInt(PREF_LAUNCHER_BLUR_RADIUS, value.launcherBlurRadiusDp)
+            .putInt(PREF_LAUNCHER_WINDOW_WIDTH, value.launcherWindowWidthDp)
+            .putInt(PREF_LAUNCHER_WINDOW_HEIGHT, value.launcherWindowHeightDp)
             .putString(PREF_DOCK_DIRECTION, value.dockDirection.name)
             .putInt(PREF_DOCK_SIZE, value.dockSizePercent)
                         .putInt(PREF_DOCK_OPACITY, value.dockOpacityPercent)
@@ -265,6 +329,8 @@ class DesktopCustomizationStore(context: Context) {
             .putBoolean(PREF_FINDER_SECONDS, value.finderShowSeconds)
             .putBoolean(PREF_FINDER_BATTERY, value.finderShowBattery)
             .putBoolean(PREF_FINDER_CORE, value.finderShowCoreStatus)
+            .putBoolean(PREF_FINDER_ISLAND_ALLOWLIST_ENABLED, value.finderIslandAllowlistEnabled)
+            .putStringSet(PREF_FINDER_ISLAND_ALLOWED_PACKAGES, value.finderIslandAllowedPackages)
                         .putBoolean(PREF_KEEP_SCREEN_ON, value.keepScreenOn)
             .putBoolean(PREF_HIDE_SYSTEM_STATUS_BAR, value.hideSystemStatusBar)
             .putBoolean(PREF_LOCK_LANDSCAPE, value.lockLandscape)
@@ -285,6 +351,15 @@ class DesktopCustomizationStore(context: Context) {
 
         private fun normalizedInt(key: String, fallback: Int, setting: Int): Int =
         DesktopCoreNative.normalizeCustomizationInt(setting, prefs.getInt(key, fallback))
+
+    fun normalizedLauncherWindowSize(widthDp: Int, heightDp: Int): Pair<Int, Int> =
+        DesktopCoreNative.normalizeCustomizationInt(SETTING_LAUNCHER_WINDOW_WIDTH_DP, widthDp) to
+            DesktopCoreNative.normalizeCustomizationInt(SETTING_LAUNCHER_WINDOW_HEIGHT_DP, heightDp)
+
+    private fun wallpaperSubsetValue(key: String): List<String> {
+        val stored = prefs.getString(key, null) ?: return wallpaperUrisValue()
+        return decodeWallpaperUris(stored)
+    }
 
     private fun wallpaperUrisValue(): List<String> {
         val stored = prefs.getString(PREF_WALLPAPER_URIS, null)
@@ -354,6 +429,8 @@ class DesktopCustomizationStore(context: Context) {
         const val ENUM_SURFACE_STYLE = 8
         const val ENUM_DOCK_HOVER_STYLE = 9
         const val ENUM_START_MENU_STYLE = 10
+        const val ENUM_WINDOW_TRANSITION_STYLE = 11
+        const val ENUM_WINDOW_RESTORE_STYLE = 12
 
         const val SETTING_WALLPAPER_REFRESH_MINUTES = 0
 
@@ -378,12 +455,20 @@ class DesktopCustomizationStore(context: Context) {
         const val SETTING_DOCK_SEPARATOR_LENGTH_PERCENT = 20
         const val SETTING_DOCK_SEPARATOR_OPACITY_PERCENT = 21
         const val SETTING_DOCK_SEPARATOR_MARGIN_DP = 22
+        const val SETTING_FINDER_CORNER_RADIUS_DP = 23
+        const val SETTING_LAUNCHER_WINDOW_WIDTH_DP = 24
+        const val SETTING_LAUNCHER_WINDOW_HEIGHT_DP = 25
+        const val SETTING_WALLPAPER_DAY_START_HOUR = 26
+        const val SETTING_WALLPAPER_NIGHT_START_HOUR = 27
 
 
                 const val PREFS_NAME = "androiddesktop.customization.v1"
 
 
                                 const val PREF_WINDOW_MODE = "window_mode"
+        const val PREF_WINDOW_OPEN_ANIMATION = "window_open_animation"
+        const val PREF_WINDOW_CLOSE_ANIMATION = "window_close_animation"
+        const val PREF_WINDOW_RESTORE_ANIMATION = "window_restore_animation"
                 const val PREF_WINDOW_ROUTE = "window_route"
         const val PREF_PRIVILEGE_CHANNEL = "privilege_channel"
         const val PREF_THEME_MODE = "theme_mode"
@@ -397,11 +482,22 @@ class DesktopCustomizationStore(context: Context) {
         const val PREF_WALLPAPER_URL = "wallpaper_url"
         const val PREF_WALLPAPER_REFRESH = "wallpaper_refresh_minutes"
         const val PREF_WALLPAPER_CROSSFADE = "wallpaper_crossfade_ms"
+        const val PREF_WALLPAPER_ACTIVE_URI = "wallpaper_active_uri"
+        const val PREF_WALLPAPER_ROTATION_ENABLED = "wallpaper_rotation_enabled"
+        const val PREF_WALLPAPER_ROTATION_URIS = "wallpaper_rotation_uris_json"
+        const val PREF_WALLPAPER_DAY_NIGHT_ENABLED = "wallpaper_day_night_enabled"
+        const val PREF_WALLPAPER_DAY_URIS = "wallpaper_day_uris_json"
+        const val PREF_WALLPAPER_NIGHT_URIS = "wallpaper_night_uris_json"
+        const val PREF_WALLPAPER_DAY_START_HOUR = "wallpaper_day_start_hour"
+        const val PREF_WALLPAPER_NIGHT_START_HOUR = "wallpaper_night_start_hour"
         const val PREF_LAUNCHER_PRESENTATION = "launcher_presentation"
         const val PREF_LAUNCHER_LAYOUT = "launcher_layout"
         const val PREF_LAUNCHER_COLUMNS = "launcher_columns"
         const val PREF_LAUNCHER_ROWS = "launcher_rows"
+        const val PREF_LAUNCHER_SURFACE = "launcher_surface_style"
         const val PREF_LAUNCHER_BLUR_RADIUS = "launcher_blur_radius_dp"
+        const val PREF_LAUNCHER_WINDOW_WIDTH = "launcher_window_width_dp"
+        const val PREF_LAUNCHER_WINDOW_HEIGHT = "launcher_window_height_dp"
         const val PREF_DOCK_DIRECTION = "dock_direction"
         const val PREF_DOCK_SIZE = "dock_size_percent"
                 const val PREF_DOCK_OPACITY = "dock_opacity_percent"
@@ -421,6 +517,7 @@ class DesktopCustomizationStore(context: Context) {
 
                 const val PREF_FINDER_ENABLED = "finder_enabled"
         const val PREF_FINDER_HEIGHT = "finder_height_dp"
+        const val PREF_FINDER_CORNER_RADIUS = "finder_corner_radius_dp"
         const val PREF_FINDER_SURFACE = "finder_surface_style"
         const val PREF_FINDER_BLUR_RADIUS = "finder_blur_radius_dp"
                 const val PREF_FINDER_DATE = "finder_show_date"
@@ -428,6 +525,8 @@ class DesktopCustomizationStore(context: Context) {
         const val PREF_FINDER_SECONDS = "finder_show_seconds"
         const val PREF_FINDER_BATTERY = "finder_show_battery"
         const val PREF_FINDER_CORE = "finder_show_core_status"
+        const val PREF_FINDER_ISLAND_ALLOWLIST_ENABLED = "finder_island_allowlist_enabled"
+        const val PREF_FINDER_ISLAND_ALLOWED_PACKAGES = "finder_island_allowed_packages"
                 const val PREF_KEEP_SCREEN_ON = "keep_screen_on"
         const val PREF_HIDE_SYSTEM_STATUS_BAR = "hide_system_status_bar"
         const val PREF_LOCK_LANDSCAPE = "lock_landscape"

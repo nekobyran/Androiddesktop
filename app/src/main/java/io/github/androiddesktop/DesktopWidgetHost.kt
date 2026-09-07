@@ -144,10 +144,10 @@ class DesktopWidgetHost(
 
             private fun showWidgetMenu(anchor: View, record: Record) {
 
-        Material3ActionMenu.show(
+        KotlinDesignActionMenu.show(
             anchor = anchor,
             items = listOf(
-                Material3ActionMenu.Item(1, "删除组件") { remove(record.id) },
+                KotlinDesignActionMenu.Item(1, "删除组件", iconRes = R.drawable.ic_delete_24, destructive = true) { remove(record.id) },
             ),
             gravity = Gravity.CENTER,
         )

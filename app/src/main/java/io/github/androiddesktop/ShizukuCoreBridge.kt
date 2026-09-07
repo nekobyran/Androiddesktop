@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.IBinder
 import rikka.shizuku.Shizuku
 import java.util.concurrent.Callable
+import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
@@ -24,6 +25,9 @@ import java.util.concurrent.atomic.AtomicInteger
  * uid 2000/root and the existing authenticated loopback protocol takes over from there.
  */
 class ShizukuCoreBridge private constructor(context: Context) {
+    fun interface AvailabilityListener {
+        fun onShizukuStateChanged(reason: String)
+    }
     data class Status(
         val binderAlive: Boolean,
         val permissionGranted: Boolean,
@@ -71,6 +75,7 @@ class ShizukuCoreBridge private constructor(context: Context) {
     private var lastDetail: String = ""
 
     private val remoteCallSequence = AtomicInteger(1)
+    private val availabilityListeners = CopyOnWriteArraySet<AvailabilityListener>()
 
     private val userServiceArgs: Shizuku.UserServiceArgs by lazy {
 
@@ -112,17 +117,49 @@ class ShizukuCoreBridge private constructor(context: Context) {
         }
     }
 
+    private val binderReceivedListener = Shizuku.OnBinderReceivedListener {
+        service = null
+        binding = false
+        lastStage = "shizuku-binder-received"
+        lastDetail = "Shizuku service binder is available"
+        bindLatch?.countDown()
+        notifyAvailabilityListeners("binder-received")
+    }
+
     private val binderDeadListener = Shizuku.OnBinderDeadListener {
         service = null
         binding = false
         lastStage = "shizuku-binder-dead"
         lastDetail = "Shizuku service binder died"
         bindLatch?.countDown()
+        notifyAvailabilityListeners("binder-dead")
     }
 
+    private val permissionResultListener = Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
+        if (requestCode != REQUEST_PERMISSION_CODE) return@OnRequestPermissionResultListener
+        lastStage = if (grantResult == PackageManager.PERMISSION_GRANTED) "permission-granted" else "permission-denied"
+        lastDetail = "requestCode=$requestCode grantResult=$grantResult"
+        notifyAvailabilityListeners(if (grantResult == PackageManager.PERMISSION_GRANTED) "permission-granted" else "permission-denied")
+    }
 
     init {
+        runCatching { Shizuku.addBinderReceivedListenerSticky(binderReceivedListener) }
         runCatching { Shizuku.addBinderDeadListener(binderDeadListener) }
+        runCatching { Shizuku.addRequestPermissionResultListener(permissionResultListener) }
+    }
+
+    fun addAvailabilityListener(listener: AvailabilityListener) {
+        availabilityListeners += listener
+        val state = status()
+        if (state.binderAlive) listener.onShizukuStateChanged("listener-attached")
+    }
+
+    fun removeAvailabilityListener(listener: AvailabilityListener) {
+        availabilityListeners -= listener
+    }
+
+    private fun notifyAvailabilityListeners(reason: String) {
+        availabilityListeners.forEach { listener -> listener.onShizukuStateChanged(reason) }
     }
 
     fun status(): Status {
@@ -177,6 +214,7 @@ class ShizukuCoreBridge private constructor(context: Context) {
         return "stage=$lastStage binding=$binding serviceAlive=$serviceAlive detail=${lastDetail.ifBlank { "none" }.take(600)}"
     }
 
+    @Synchronized
     fun bootstrapCore(token: String, timeoutMs: Long = 4_000L): BootstrapResult {
         val budgetMs = timeoutMs.coerceIn(2_000L, 6_000L)
         val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(budgetMs)

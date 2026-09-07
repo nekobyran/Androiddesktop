@@ -296,21 +296,21 @@ class DesktopItemHost(
     private fun showItemMenu(record: DesktopItemRecord, anchor: View) {
         val items = when (record.kind) {
             DesktopItemKind.Folder -> listOf(
-                Material3ActionMenu.Item(1, context.getString(R.string.desktop_item_open)) { showFolder(record) },
-                Material3ActionMenu.Item(2, context.getString(R.string.desktop_folder_add_app)) { showAppPicker(record.id) },
-                Material3ActionMenu.Item(3, context.getString(R.string.desktop_item_rename)) { renameItem(record) },
-                Material3ActionMenu.Item(4, context.getString(R.string.desktop_item_delete_folder)) { confirmDeleteFolder(record) },
+                KotlinDesignActionMenu.Item(1, context.getString(R.string.desktop_item_open), iconRes = R.drawable.ic_open_24) { showFolder(record) },
+                KotlinDesignActionMenu.Item(2, context.getString(R.string.desktop_folder_add_app), iconRes = R.drawable.ic_folder_add_24) { showAppPicker(record.id) },
+                KotlinDesignActionMenu.Item(3, context.getString(R.string.desktop_item_rename), iconRes = R.drawable.ic_edit_24) { renameItem(record) },
+                KotlinDesignActionMenu.Item(4, context.getString(R.string.desktop_item_delete_folder), iconRes = R.drawable.ic_delete_24, destructive = true) { confirmDeleteFolder(record) },
             )
             DesktopItemKind.App -> buildList {
-                add(Material3ActionMenu.Item(1, context.getString(R.string.desktop_item_open)) { openRecord(record, anchor) })
-                add(Material3ActionMenu.Item(2, context.getString(R.string.desktop_item_move_to_folder)) { chooseFolderFor(record) })
-                add(Material3ActionMenu.Item(3, context.getString(R.string.desktop_item_remove)) {
+                add(KotlinDesignActionMenu.Item(1, context.getString(R.string.desktop_item_open), iconRes = R.drawable.ic_open_24) { openRecord(record, anchor) })
+                add(KotlinDesignActionMenu.Item(2, context.getString(R.string.desktop_item_move_to_folder), iconRes = R.drawable.ic_folder_24) { chooseFolderFor(record) })
+                add(KotlinDesignActionMenu.Item(3, context.getString(R.string.desktop_item_remove), iconRes = R.drawable.ic_delete_24, destructive = true) {
                     store.removeApp(record.id)
                     refresh()
                 })
             }
         }
-        Material3ActionMenu.show(anchor, items, Gravity.CENTER)
+        KotlinDesignActionMenu.show(anchor, items, Gravity.CENTER)
     }
 
     private fun showFolder(folder: DesktopItemRecord) {

@@ -9,6 +9,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.res.ColorStateList
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 
@@ -50,6 +51,7 @@ import android.widget.GridView
 
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
+import android.widget.ImageButton
 import android.widget.EditText
 import android.widget.ListView
 import android.widget.LinearLayout
@@ -111,7 +113,9 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
     private lateinit var launcherContentHost: FrameLayout
     private lateinit var launcherPager: ViewPager2
     private lateinit var launcherPagedAdapter: LauncherPagedGridAdapter
-    private lateinit var launcherList: ListView
+    private lateinit var launcherList: GridView
+    private lateinit var launcherAlphabetNav: LinearLayout
+    private lateinit var launcherAlphabetScroll: ScrollView
     private lateinit var launcherListAdapter: LauncherListAdapter
     private lateinit var launcherSearchInput: TextInputEditText
     private lateinit var launcherCountView: TextView
@@ -179,6 +183,11 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
             }
         }
     }
+    private val shizukuCoreAvailabilityListener = ShizukuCoreBridge.AvailabilityListener { reason ->
+        runOnUiThread { scheduleShizukuCoreRecovery(reason) }
+    }
+    private var shizukuAvailabilityListenerRegistered = false
+    private var shizukuRecoveryRunnable: Runnable? = null
         private val layoutMetrics by lazy { AdaptiveDesktopMetrics.from(this) }
     private val onboardingPrefs by lazy { getSharedPreferences("androiddesktop.onboarding", Context.MODE_PRIVATE) }
         private val dockPrefs by lazy { getSharedPreferences("androiddesktop.dock", Context.MODE_PRIVATE) }
@@ -244,9 +253,16 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
             uris.forEach { uri ->
                 contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
+            val selectedWallpaperUris = uris.map(Uri::toString).distinct()
+            val activeWallpaper = customization.wallpaperActiveUri.takeIf { it in selectedWallpaperUris }
+                ?: selectedWallpaperUris.first()
             val updated = customization.copy(
                 wallpaperMode = DesktopWallpaperMode.Local,
-                wallpaperUris = uris.map(Uri::toString),
+                wallpaperUris = selectedWallpaperUris,
+                wallpaperActiveUri = activeWallpaper,
+                wallpaperRotationUris = selectedWallpaperUris,
+                wallpaperDayUris = customization.wallpaperDayUris.filter { it in selectedWallpaperUris },
+                wallpaperNightUris = customization.wallpaperNightUris.filter { it in selectedWallpaperUris },
             )
             customizationStore.save(updated)
             applyDesktopCustomization(updated)
@@ -367,6 +383,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
         registerLauncherPackageReceiver()
         customization = customizationStore.load()
         setContentView(buildDesktopShell())
+        registerShizukuCoreAvailabilityListener()
         applyDebugDockHoverOverride()
         updateConsole(buildNiriIntro())
                 updateCoreStatusUi(null, "正在检测 shell core")
@@ -712,6 +729,18 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
                     return focusedId?.let { windowApps[it]?.label } ?: "Androiddesktop"
                 }
                                 override fun runningAppCount(): Int = niriManager.snapshot().columns.size
+                override fun runningApps(): List<DesktopApp> = windowApps.values
+                    .filter { it.packageName.isNotBlank() }
+                    .distinctBy { it.packageName }
+                override fun focusedAppPackage(): String? = niriManager.snapshot().focusedColumn?.windowId?.let { windowApps[it]?.packageName }
+                override fun focusRunningApp(packageName: String, anchor: View) {
+                    val id = windowApps.entries.lastOrNull { it.value.packageName == packageName }?.key ?: return
+                    if (columnViews.containsKey(id)) {
+                        val origin = NiriWindowMotion.anchorRect(anchor, rootLayer)
+                        focusColumn(id, restoreOrigin = origin)
+                    }
+                }
+                override fun resolveAppIcon(app: DesktopApp): Drawable = resolveLauncherIconFast(app)
                 override fun coreStatusLabel(): String = topBarCoreStatusLabel
                 override fun coreStatusDescription(): String = topBarCoreStatusDescription
                 override fun customization(): DesktopCustomization = customization
@@ -767,17 +796,25 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
         desktopSystemUi = controller
         controller.installDesktopContextMenu(desktopLayer)
                 val content = controller.buildTopBar()
-        val blurRadius = when (customization.finderSurfaceStyle) {
+        val topBarStyle = customization.finderSurfaceStyle
+        val blurEnabled = topBarStyle == DesktopSurfaceStyle.Gaussian || topBarStyle == DesktopSurfaceStyle.Acrylic
+        val blurRadius = when (topBarStyle) {
             DesktopSurfaceStyle.Acrylic -> customization.finderBlurRadiusDp * 1.35f
             else -> customization.finderBlurRadiusDp.toFloat()
+        }
+        val overlayColor = when (topBarStyle) {
+            DesktopSurfaceStyle.Gaussian -> ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHigh, 74)
+            DesktopSurfaceStyle.Acrylic -> ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHighest, 106)
+            DesktopSurfaceStyle.Transparent -> Color.TRANSPARENT
+            DesktopSurfaceStyle.Solid -> Material3Tokens.SurfaceContainerHigh
         }
         return BlurView(this).apply {
             elevation = 0f
             setBackgroundColor(Color.TRANSPARENT)
             setupWith(desktopBlurTarget)
                 .setBlurRadius(blurRadius)
-                .setOverlayColor(Color.TRANSPARENT)
-                .setBlurEnabled(true)
+                .setOverlayColor(overlayColor)
+                .setBlurEnabled(blurEnabled)
             addView(
                 content,
                 FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
@@ -800,14 +837,18 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
             resolveApp = ::resolveDockApp,
             resolveIcon = ::resolveLauncherIconFast,
             privilegeChannel = { customization.privilegeChannel },
-            onSessionState = { state ->
-                updateConsole(buildString {
-                    appendLine("== 领航工作台 ==")
-                    appendLine("displayId=${state.displayId ?: "<none>"}")
-                    appendLine("coreConnected=${state.coreConnected}")
-                    appendLine("launched=${state.launched}")
-                    appendLine("message=${state.message}")
-                })
+            onSessionState = { app, state ->
+                Log.i(
+                    "AndroiddesktopRoute",
+                    "workbench target=${app.packageName} displayId=${state.displayId ?: -1} core=${state.coreConnected} launched=${state.launched} terminal=${state.terminalFailure} message=${state.message.take(480)}",
+                )
+                if (state.terminalFailure) {
+                    voyageWorkbench?.close()
+                    rootLayer.postDelayed(
+                        { showAppLaunchFailureDialog(app) },
+                        AppMotion.duration(this, 180L),
+                    )
+                }
             },
             onOpenStateChanged = ::setWorkbenchChromeSuppressed,
         ).also { view ->
@@ -908,8 +949,8 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
         val surfaceColor = when (style) {
             DesktopSurfaceStyle.Gaussian -> ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHigh, (requestedAlpha * 0.52f).toInt().coerceIn(0, 255))
             DesktopSurfaceStyle.Acrylic -> ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHighest, (requestedAlpha * 0.46f).toInt().coerceIn(0, 255))
-            DesktopSurfaceStyle.Transparent -> ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainer, (requestedAlpha * 0.24f).toInt().coerceIn(0, 255))
-            DesktopSurfaceStyle.Solid -> ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHigh, (requestedAlpha * 0.92f).toInt().coerceIn(0, 255))
+            DesktopSurfaceStyle.Transparent -> Color.TRANSPARENT
+            DesktopSurfaceStyle.Solid -> Material3Tokens.SurfaceContainerHigh
         }
         val dockContentColor = resolveDockContentColor(surfaceColor)
 
@@ -1246,7 +1287,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
     }
 
     private fun buildStartMenuPanel(): View {
-        val panel = LinearLayout(this).apply {
+        val panel = ResizableLauncherLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
             alpha = 0f
@@ -1374,24 +1415,8 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
         if (::pinnedDockAppsRow.isInitialized) findIn(pinnedDockAppsRow)?.let { return it }
         return null
     }
-
-        private fun animateWindowOpen(view: View, app: DesktopApp, launchOriginRect: RectF?) {
-                val origin = launchOriginRect
-            ?: findDockAnchor(app.packageName)?.let { NiriWindowMotion.anchorRect(it, rootLayer) }
-        if (origin == null) {
-            NiriWindowMotion.enterColumn(view)
-            return
-        }
-
-        AppMotion.cancel(view)
-        view.alpha = 0f
-        rootLayer.postOnAnimation {
-            rootLayer.postOnAnimation {
-                if (view.parent === windowLayer) {
-                    NiriWindowMotion.openFromAnchor(view, origin, rootLayer)
-                }
-            }
-        }
+    private fun animateWindowOpen(view: View) {
+        NiriWindowMotion.openWindow(view, customization.windowOpenAnimation)
     }
 
 
@@ -1509,14 +1534,134 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
         dockPrefs.edit().putString("pinned_packages_v1", pinnedDockPackages.joinToString("\n")).apply()
     }
 
+    private inner class ResizableLauncherLayout(context: Context) : LinearLayout(context) {
+        private val resizeHitPx = dp(20)
+        private var resizeEdges = 0
+        private var resizeDownRawX = 0f
+        private var resizeDownRawY = 0f
+        private var resizeStartBounds = Rect()
+
+        override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
+            if (customization.launcherPresentation != DesktopLauncherPresentation.Window) {
+                resizeEdges = 0
+                return super.onInterceptTouchEvent(event)
+            }
+            if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                val edges = detectLauncherResizeEdges(event.x, event.y)
+                if (edges != 0) {
+                    resizeEdges = edges
+                    resizeDownRawX = event.rawX
+                    resizeDownRawY = event.rawY
+                    resizeStartBounds = Rect(left, top, right, bottom)
+                    val params = layoutParams as? FrameLayout.LayoutParams
+                    if (params != null) {
+                        params.gravity = Gravity.TOP or Gravity.START
+                        params.leftMargin = left
+                        params.topMargin = top
+                        params.width = width
+                        params.height = height
+                        layoutParams = params
+                    }
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                    return true
+                }
+            }
+            return resizeEdges != 0
+        }
+
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            if (customization.launcherPresentation != DesktopLauncherPresentation.Window || resizeEdges == 0) {
+                return super.onTouchEvent(event)
+            }
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> return true
+                MotionEvent.ACTION_MOVE -> {
+                    applyLauncherResize(event.rawX - resizeDownRawX, event.rawY - resizeDownRawY)
+                    return true
+                }
+                MotionEvent.ACTION_UP -> {
+                    persistLauncherWindowSize()
+                    resizeEdges = 0
+                    parent?.requestDisallowInterceptTouchEvent(false)
+                    return true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    resizeEdges = 0
+                    parent?.requestDisallowInterceptTouchEvent(false)
+                    return true
+                }
+            }
+            return true
+        }
+
+        private fun detectLauncherResizeEdges(x: Float, y: Float): Int {
+            var result = 0
+            if (x <= resizeHitPx) result = result or 1
+            if (x >= width - resizeHitPx) result = result or 2
+            if (y <= resizeHitPx) result = result or 4
+            if (y >= height - resizeHitPx) result = result or 8
+            return result
+        }
+
+        private fun applyLauncherResize(deltaX: Float, deltaY: Float) {
+            val parentView = parent as? View ?: return
+            val parentWidth = parentView.width.coerceAtLeast(1)
+            val parentHeight = parentView.height.coerceAtLeast(1)
+            val minWidth = dp(420).coerceAtMost(parentWidth)
+            val minHeight = dp(320).coerceAtMost(parentHeight)
+            var newLeft = resizeStartBounds.left
+            var newTop = resizeStartBounds.top
+            var newRight = resizeStartBounds.right
+            var newBottom = resizeStartBounds.bottom
+            if (resizeEdges and 1 != 0) {
+                newLeft = (resizeStartBounds.left + deltaX).roundToInt().coerceIn(0, (resizeStartBounds.right - minWidth).coerceAtLeast(0))
+            }
+            if (resizeEdges and 2 != 0) {
+                newRight = (resizeStartBounds.right + deltaX).roundToInt().coerceIn((resizeStartBounds.left + minWidth).coerceAtMost(parentWidth), parentWidth)
+            }
+            if (resizeEdges and 4 != 0) {
+                newTop = (resizeStartBounds.top + deltaY).roundToInt().coerceIn(0, (resizeStartBounds.bottom - minHeight).coerceAtLeast(0))
+            }
+            if (resizeEdges and 8 != 0) {
+                newBottom = (resizeStartBounds.bottom + deltaY).roundToInt().coerceIn((resizeStartBounds.top + minHeight).coerceAtMost(parentHeight), parentHeight)
+            }
+            val params = layoutParams as? FrameLayout.LayoutParams ?: return
+            params.gravity = Gravity.TOP or Gravity.START
+            params.leftMargin = newLeft
+            params.topMargin = newTop
+            params.width = (newRight - newLeft).coerceAtLeast(minWidth)
+            params.height = (newBottom - newTop).coerceAtLeast(minHeight)
+            layoutParams = params
+        }
+
+        private fun persistLauncherWindowSize() {
+            val density = resources.displayMetrics.density.coerceAtLeast(0.1f)
+            val normalized = customizationStore.normalizedLauncherWindowSize(
+                (width / density).roundToInt(),
+                (height / density).roundToInt(),
+            )
+            val updated = customization.copy(
+                launcherWindowWidthDp = normalized.first,
+                launcherWindowHeightDp = normalized.second,
+            )
+            customization = updated
+            customizationStore.save(updated)
+            Log.i("AndroiddesktopLauncher", "windowResize widthDp=${normalized.first} heightDp=${normalized.second}")
+        }
+    }
     private fun buildLauncherPanel(): View {
-        val panel = LinearLayout(this).apply {
+        val panel = ResizableLauncherLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
             alpha = 0f
-            val surfaceAlpha = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) 72 else 196
+            val surfaceColor = when (customization.launcherSurfaceStyle) {
+                DesktopSurfaceStyle.Gaussian -> ColorUtils.setAlphaComponent(Material3Tokens.Surface, if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) 72 else 196)
+                DesktopSurfaceStyle.Acrylic -> ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHigh, if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) 108 else 220)
+                DesktopSurfaceStyle.Transparent -> Color.TRANSPARENT
+                DesktopSurfaceStyle.Solid -> Material3Tokens.SurfaceContainerHigh
+            }
             background = Material3Tokens.surface(
-                ColorUtils.setAlphaComponent(Material3Tokens.Surface, surfaceAlpha),
+                surfaceColor,
                 if (customization.launcherPresentation == DesktopLauncherPresentation.Fullscreen) 0 else dp(30),
                 if (customization.launcherPresentation == DesktopLauncherPresentation.Fullscreen) null else ColorUtils.setAlphaComponent(Material3Tokens.Outline, 72),
                 1,
@@ -1536,12 +1681,19 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        val titleBlock = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        titleBlock.addView(text("启动台", if (layoutMetrics.compactPhone) 24f else 30f, bold = true, color = Material3Tokens.OnSurface))
         launcherCountView = text("正在读取应用缓存…", if (layoutMetrics.compactPhone) 10f else 12f, color = Material3Tokens.OnSurfaceVariant)
-        titleBlock.addView(launcherCountView)
-        header.addView(titleBlock, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        header.addView(smallButton("关闭") { toggleLauncher(false) })
+        header.addView(launcherCountView, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        header.addView(ImageButton(this).apply {
+            setImageResource(R.drawable.ic_close_24)
+            imageTintList = ColorStateList.valueOf(Material3Tokens.OnSurface)
+            background = Material3Tokens.ripple(Color.TRANSPARENT, dp(24))
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            contentDescription = "关闭启动台"
+            minimumWidth = dp(48)
+            minimumHeight = dp(48)
+            AppMotion.installPressFeedback(this)
+            setOnClickListener { toggleLauncher(false) }
+        }, LinearLayout.LayoutParams(dp(48), dp(48)))
         panel.addView(header)
 
         val searchLayout = TextInputLayout(this).apply {
@@ -1594,15 +1746,38 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
             })
         }
         launcherListAdapter = LauncherListAdapter()
-        launcherList = ListView(this).apply {
-            divider = null
-            dividerHeight = 0
+        launcherList = GridView(this).apply {
+            numColumns = customization.launcherColumns.coerceIn(1, 12)
+            horizontalSpacing = dp(6)
+            verticalSpacing = dp(4)
+            stretchMode = GridView.STRETCH_COLUMN_WIDTH
+            gravity = Gravity.TOP
             selector = android.graphics.drawable.ColorDrawable(Color.TRANSPARENT)
-            isVerticalScrollBarEnabled = true
+            isVerticalScrollBarEnabled = false
+            clipToPadding = false
+            setPadding(0, 0, dp(52), 0)
             adapter = launcherListAdapter
         }
+        launcherAlphabetNav = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(2), dp(2), dp(2), dp(2))
+        }
+        launcherAlphabetScroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            isFillViewport = false
+            background = Material3Tokens.surface(ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHigh, 148), dp(22))
+            addView(launcherAlphabetNav, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
+        }
+        val alphabeticalLayer = FrameLayout(this).apply {
+            addView(launcherList, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+            addView(launcherAlphabetScroll, FrameLayout.LayoutParams(dp(48), FrameLayout.LayoutParams.MATCH_PARENT, Gravity.END).apply {
+                topMargin = dp(6)
+                bottomMargin = dp(6)
+            })
+        }
         launcherContentHost.addView(launcherPager, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
-        launcherContentHost.addView(launcherList, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        launcherContentHost.addView(alphabeticalLayer, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         panel.addView(launcherContentHost, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
 
         launcherPageIndicator = text("", 10f, color = Material3Tokens.OnSurfaceVariant).apply { gravity = Gravity.CENTER }
@@ -1622,8 +1797,8 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
         val availableWidth = resources.displayMetrics.widthPixels - dp(48)
         val availableHeight = resources.displayMetrics.heightPixels - dp(48)
         return FrameLayout.LayoutParams(
-            dp(980).coerceAtMost(availableWidth),
-            dp(640).coerceAtMost(availableHeight),
+            dp(customization.launcherWindowWidthDp).coerceAtMost(availableWidth),
+            dp(customization.launcherWindowHeightDp).coerceAtMost(availableHeight),
             Gravity.CENTER,
         )
     }
@@ -1632,10 +1807,12 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
         if (!::launcherPager.isInitialized || !::launcherList.isInitialized) return
         val grid = customization.launcherLayoutMode == DesktopLauncherLayoutMode.PagedGrid
         launcherPager.visibility = if (grid) View.VISIBLE else View.GONE
+        launcherList.numColumns = customization.launcherColumns.coerceIn(1, 12)
         launcherList.visibility = if (grid) View.GONE else View.VISIBLE
+        if (::launcherAlphabetScroll.isInitialized) launcherAlphabetScroll.visibility = if (grid) View.GONE else View.VISIBLE
+        if (!grid) rebuildLauncherAlphabetNav()
         if (::launcherPageIndicator.isInitialized) launcherPageIndicator.visibility = if (grid) View.VISIBLE else View.GONE
     }
-
     private fun settingsApp(): DesktopApp = DesktopApp(
         "设置",
         internalSettingsPackage,
@@ -1741,12 +1918,46 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
         launcherPageIndicator.text = if (pages <= 1) "" else "${page.coerceIn(0, (pages - 1).coerceAtLeast(0)) + 1} / $pages"
     }
 
+    private fun launcherAlphabetKey(app: DesktopApp): Char {
+        val labelInitial = app.label.trim().firstOrNull()?.uppercaseChar()
+        if (labelInitial != null && labelInitial in 'A'..'Z') return labelInitial
+        val packageInitial = app.packageName.substringAfterLast('.').firstOrNull()?.uppercaseChar()
+        return packageInitial?.takeIf { it in 'A'..'Z' } ?: '#'
+    }
+
+    private fun rebuildLauncherAlphabetNav() {
+        if (!::launcherAlphabetNav.isInitialized || !::launcherListAdapter.isInitialized || !::launcherList.isInitialized) return
+        launcherAlphabetNav.removeAllViews()
+                val alphabet = launcherListAdapter.alphabet()
+        alphabet.forEach { initial ->
+            launcherAlphabetNav.addView(text(initial.toString(), 11f, bold = true, color = Material3Tokens.OnSurfaceVariant).apply {
+                gravity = Gravity.CENTER
+                minimumHeight = dp(48)
+                contentDescription = "跳转到 $initial"
+                isClickable = true
+                isFocusable = true
+                background = Material3Tokens.ripple(Color.TRANSPARENT, dp(18))
+                AppMotion.installPressFeedback(this)
+                setOnClickListener {
+                    val position = launcherListAdapter.positionForLetter(initial)
+                                        if (position >= 0) {
+                        Log.i("AndroiddesktopLauncher", "alphabetJump letter=$initial position=$position")
+                        launcherList.smoothScrollToPosition(position)
+                    }
+                }
+            }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(48)))
+                }
+
+    }
     private inner class LauncherListAdapter : BaseAdapter() {
         private var apps: List<DesktopApp> = emptyList()
         fun submit(value: List<DesktopApp>) {
-            apps = value.sortedBy { it.label.lowercase() }
+            apps = value.sortedWith(compareBy<DesktopApp>({ launcherAlphabetKey(it) }, { it.label.lowercase() }))
             notifyDataSetChanged()
+            if (::launcherAlphabetNav.isInitialized) rebuildLauncherAlphabetNav()
         }
+        fun alphabet(): List<Char> = apps.map(::launcherAlphabetKey).distinct()
+        fun positionForLetter(initial: Char): Int = apps.indexOfFirst { launcherAlphabetKey(it) == initial }
         override fun getCount(): Int = apps.size
         override fun getItem(position: Int): DesktopApp = apps[position]
         override fun getItemId(position: Int): Long = getItem(position).packageName.hashCode().toLong()
@@ -1836,8 +2047,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
                 isFileManagerApp(app) -> "Androiddesktop 内建文件管理器。"
                 else -> "从真实启动台创建 VirtualDisplay 会话。"
             }
-                        val origin = NiriWindowMotion.anchorRect(launchAnchor, rootLayer)
-            addWindow(app, mode, note, launchOriginRect = origin)
+            addWindow(app, mode, note)
 
         }
         target.setOnLongClickListener {
@@ -1848,16 +2058,27 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
 
     private fun showLauncherItemMenu(app: DesktopApp, anchor: View) {
         val builtIn = isFileManagerApp(app) || isSettingsApp(app)
-        val items = mutableListOf<Material3ActionMenu.Item>()
-        items += Material3ActionMenu.Item(1, if (app.packageName in pinnedDockPackages) "从 Dock 移除" else "添加到 Dock") { togglePinnedDockApp(app) }
+        val items = mutableListOf<KotlinDesignActionMenu.Item>()
+        items += KotlinDesignActionMenu.Item(1, if (app.packageName in pinnedDockPackages) "从 Dock 移除" else "添加到 Dock", iconRes = R.drawable.ic_pin_24) { togglePinnedDockApp(app) }
         if (!builtIn) {
-            items += Material3ActionMenu.Item(2, "重命名") { renameLauncherApp(app) }
-            items += Material3ActionMenu.Item(3, "更换图标") { pickLauncherIcon(app) }
-            items += Material3ActionMenu.Item(4, "卸载") { uninstallLauncherApp(app) }
+            items += KotlinDesignActionMenu.Item(2, "重命名", iconRes = R.drawable.ic_edit_24) { renameLauncherApp(app) }
+            items += KotlinDesignActionMenu.Item(3, "更换图标", iconRes = R.drawable.ic_wallpaper_24) { pickLauncherIcon(app) }
+            items += KotlinDesignActionMenu.Item(4, "卸载", iconRes = R.drawable.ic_delete_24, destructive = true) { uninstallLauncherApp(app) }
         }
-        Material3ActionMenu.show(anchor, items, Gravity.CENTER)
+        KotlinDesignActionMenu.show(anchor, items, Gravity.CENTER)
     }
 
+    private fun showAppLaunchFailureDialog(app: DesktopApp) {
+        showDesktopMaterialDialog(
+            DesktopMaterialDialogSpec(
+                title = "${app.label}应用启动失败",
+                message = "Androiddesktop 无法创建该应用窗口。请检查特权授权或应用状态后重试。",
+                positiveAction = DesktopMaterialDialogAction("close", "关闭"),
+                preferredWidthDp = 440,
+                preferredHeightDp = 260,
+            ),
+        )
+    }
     private fun renameLauncherApp(app: DesktopApp) {
         val field = createDesktopMaterialTextField(this, "名称", app.label)
         field.input.contentDescription = "重命名 ${app.label}"
@@ -1900,7 +2121,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
     }
 
     private fun buildToolsPanel(): View {
-        val panel = LinearLayout(this).apply {
+        val panel = ResizableLauncherLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
             alpha = 0f
@@ -1996,7 +2217,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
     }
 
     private fun buildScalePanel(): View {
-        val panel = LinearLayout(this).apply {
+        val panel = ResizableLauncherLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
             alpha = 0f
@@ -2177,7 +2398,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
                 attachManagedWindow(id, frame, initialBounds)
         refreshDockApps()
         applyWorkspaceState(state)
-        NiriWindowMotion.enterColumn(frame)
+        NiriWindowMotion.openWindow(frame, customization.windowOpenAnimation)
     }
 
     private fun applyRuntimeCustomization(value: DesktopCustomization) {
@@ -2246,11 +2467,13 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
             previous.launcherLayoutMode != updated.launcherLayoutMode ||
             previous.launcherColumns != updated.launcherColumns ||
             previous.launcherRows != updated.launcherRows ||
-            previous.launcherBlurRadiusDp != updated.launcherBlurRadiusDp
+            previous.launcherSurfaceStyle != updated.launcherSurfaceStyle ||
+            previous.launcherBlurRadiusDp != updated.launcherBlurRadiusDp ||
+            previous.launcherWindowWidthDp != updated.launcherWindowWidthDp ||
+            previous.launcherWindowHeightDp != updated.launcherWindowHeightDp
         val launcherWasVisible = launcherChanged && ::launcherPanel.isInitialized && launcherPanel.visibility == View.VISIBLE
         val launcherPageBeforeRebuild = if (launcherChanged && ::launcherPager.isInitialized) launcherPager.currentItem else 0
         val launcherListPositionBeforeRebuild = if (launcherChanged && ::launcherList.isInitialized) launcherList.firstVisiblePosition else 0
-        val launcherListOffsetBeforeRebuild = if (launcherChanged && ::launcherList.isInitialized) launcherList.getChildAt(0)?.top ?: 0 else 0
         customization = updated
         if (windowModeChanged) {
             niriManager.setAllFloating(updated.windowMode == DesktopWindowMode.Freeform)
@@ -2281,10 +2504,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
                     )
                 }
                 if (::launcherList.isInitialized && launcherListAdapter.count > 0) {
-                    launcherList.setSelectionFromTop(
-                        launcherListPositionBeforeRebuild.coerceIn(0, launcherListAdapter.count - 1),
-                        launcherListOffsetBeforeRebuild,
-                    )
+                    launcherList.setSelection(launcherListPositionBeforeRebuild.coerceIn(0, launcherListAdapter.count - 1))
                 }
                 if (launcherWasVisible) {
                     launcherPanel.visibility = View.VISIBLE
@@ -2306,7 +2526,6 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
         note: String,
                 allowDuplicate: Boolean = false,
         browserInitialTab: BrowserTabSnapshot? = null,
-        launchOriginRect: RectF? = null,
     ) {
 
         if (app.packageName.isBlank()) return
@@ -2356,7 +2575,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
 
         refreshDockApps()
                 applyWorkspaceState(state)
-        animateWindowOpen(view, app, launchOriginRect)
+        animateWindowOpen(view)
 
         updateConsole(
             when {
@@ -2431,29 +2650,20 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
             )
         } else if (targetPackage.isNotEmpty()) {
             val route = DesktopWindowRoute.VirtualDisplayWorkspace
+            var launchFailurePresented = false
             val embedded = EmbeddedAppSurfaceView(this, targetPackage, route, customization.privilegeChannel) { state ->
                 Log.i("AndroiddesktopRoute", "embedded windowId=${window.id} target=$targetPackage route=$route displayId=${state.displayId ?: -1} core=${state.coreConnected} launched=${state.launched} terminal=${state.terminalFailure} message=${state.message.take(480)}")
                 if (state.launched && ::launcherPanel.isInitialized && launcherPanel.visibility == View.VISIBLE) {
                     toggleLauncher(false)
                 }
-                if (state.terminalFailure) {
-                    autoCopyCoreFailure("Embedded launch failure: ${state.message}", force = true)
+                if (state.terminalFailure && !launchFailurePresented) {
+                    launchFailurePresented = true
+                    windowLayer.post {
+                        if (desktopWindows.containsKey(window.id)) removeColumn(window.id)
+                        showAppLaunchFailureDialog(window.app)
+                    }
                 }
                 wirelessGuidePanel?.refreshStatus()
-                updateConsole(buildString {
-                    appendLine("== Embedded display session ==")
-                    appendLine("windowId=${window.id}")
-                    appendLine("target=$targetPackage")
-                    appendLine("route=$route")
-                    appendLine("displayId=${state.displayId ?: "<none>"}")
-                    appendLine("coreConnected=${state.coreConnected}")
-                    appendLine("launched=${state.launched}")
-                    appendLine("displayCreateMs=${state.displayCreateMs?.let { "%.2f".format(it) } ?: "<pending>"}")
-                    appendLine("sessionReadyMs=${state.sessionReadyMs?.let { "%.2f".format(it) } ?: "<pending>"}")
-                    appendLine("message=${state.message}")
-                    appendLine()
-                    append(corePlanner.readinessReport().toHumanReport())
-                })
             }
             embeddedSessions[window.id] = embedded
             surface.addView(
@@ -2528,7 +2738,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
         handle.bindDismiss { removeColumn(id) }
         refreshDockApps()
         applyWorkspaceState(state)
-                NiriWindowMotion.enterColumn(frame)
+                NiriWindowMotion.openWindow(frame, customization.windowOpenAnimation)
         return handle
     }
 
@@ -2656,15 +2866,17 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
         frame.dismissActionMenu()
         refreshDockApps()
         rootLayer.postOnAnimation {
-            if (id !in minimizedWindowIds || frame.parent !== windowLayer) return@postOnAnimation
-            val anchor = windowApps[id]?.packageName?.takeIf { it.isNotBlank() }?.let { findDockAnchor(it) }
-                        NiriWindowMotion.minimizeToDock(frame, anchor, rootLayer) {
-                if (id !in minimizedWindowIds || frame.parent !== windowLayer) return@minimizeToDock
-                frame.visibility = View.GONE
-                val next = niriManager.snapshot().columns.lastOrNull {
-                    it.windowId != id && it.windowId !in minimizedWindowIds && columnViews[it.windowId]?.visibility == View.VISIBLE
+            rootLayer.postOnAnimation {
+                if (id !in minimizedWindowIds || frame.parent !== windowLayer) return@postOnAnimation
+                val anchor = windowApps[id]?.packageName?.takeIf { it.isNotBlank() }?.let { findDockAnchor(it) }
+                NiriWindowMotion.minimizeToDock(frame, anchor, rootLayer) {
+                    if (id !in minimizedWindowIds || frame.parent !== windowLayer) return@minimizeToDock
+                    frame.visibility = View.GONE
+                    val next = niriManager.snapshot().columns.lastOrNull {
+                        it.windowId != id && it.windowId !in minimizedWindowIds && columnViews[it.windowId]?.visibility == View.VISIBLE
+                    }
+                    if (next != null) applyWorkspaceState(niriManager.focusWindow(next.windowId))
                 }
-                if (next != null) applyWorkspaceState(niriManager.focusWindow(next.windowId))
             }
         }
     }
@@ -2683,12 +2895,14 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
         }
     }
 
-    private fun focusColumn(id: Int) {
+    private fun focusColumn(id: Int, restoreOrigin: RectF? = null) {
         val view = columnViews[id] ?: return
         val restoring = id in minimizedWindowIds
-        val restoreDockRect = if (restoring) {
-            val anchor = windowApps[id]?.packageName?.takeIf { it.isNotBlank() }?.let { findDockAnchor(it) }
-            anchor?.let { NiriWindowMotion.anchorRect(it, rootLayer) }
+        val restoreRect = if (restoring) {
+            restoreOrigin ?: windowApps[id]?.packageName
+                ?.takeIf { it.isNotBlank() }
+                ?.let { findDockAnchor(it) }
+                ?.let { NiriWindowMotion.anchorRect(it, rootLayer) }
         } else {
             null
         }
@@ -2705,7 +2919,12 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
             view.alpha = 0f
             rootLayer.postOnAnimation {
                 if (view.parent === windowLayer) {
-                    NiriWindowMotion.restoreFromDock(view, restoreDockRect, rootLayer)
+                    NiriWindowMotion.restoreFromDock(
+                        view = view,
+                        sourceRect = restoreRect,
+                        root = rootLayer,
+                        style = customization.windowRestoreAnimation,
+                    )
                 }
             }
         }
@@ -2718,18 +2937,10 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
             removeColumnImmediate(id)
             return
         }
-                frame.dismissActionMenu()
-        val dockAnchor = windowApps[id]?.let { findDockAnchor(it.packageName) }
-        if (dockAnchor != null) {
-            NiriWindowMotion.closeToDock(frame, dockAnchor, rootLayer) {
-                removeColumnImmediate(id)
-            }
-        } else {
-            NiriWindowMotion.closeWindow(frame) {
-                removeColumnImmediate(id)
-            }
+        frame.dismissActionMenu()
+        NiriWindowMotion.closeWindow(frame, customization.windowCloseAnimation) {
+            removeColumnImmediate(id)
         }
-
     }
 
     private fun removeColumnImmediate(id: Int) {
@@ -2789,6 +3000,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
     private fun applyWorkspaceState(state: NiriWorkspaceState) {
         applyWindowManagementMode(animated = true)
         state.columns.forEach { column ->
+            if (column.windowId in closingWindowIds) return@forEach
             val view = columnViews[column.windowId] ?: return@forEach
             if (view.visibility == View.VISIBLE) {
                 NiriWindowMotion.focusColumn(view, column.focused)
@@ -2805,7 +3017,9 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
         }
         val state = niriManager.snapshot()
         val visible = state.columns.filter { column ->
-            column.windowId !in minimizedWindowIds && columnViews[column.windowId]?.visibility == View.VISIBLE
+            column.windowId !in minimizedWindowIds &&
+                column.windowId !in closingWindowIds &&
+                columnViews[column.windowId]?.visibility == View.VISIBLE
         }
         if (visible.isEmpty()) return
 
@@ -2947,7 +3161,18 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
 
             launcherPanel.postOnAnimation {
                 val elapsedMs = (SystemClock.elapsedRealtimeNanos() - started) / 1_000_000.0
-                Log.i("AndroiddesktopPerf", "launcherFirstVisibleFrameMs=${"%.2f".format(elapsedMs)} cached=${launchableAppsCache != null}")
+                                Log.i("AndroiddesktopPerf", "launcherFirstVisibleFrameMs=${"%.2f".format(elapsedMs)} cached=${launchableAppsCache != null}")
+                                launcherPanel.postDelayed({
+                    if (customization.launcherLayoutMode == DesktopLauncherLayoutMode.AlphabeticalList && ::launcherAlphabetScroll.isInitialized) {
+                        val location = IntArray(2)
+                        launcherAlphabetScroll.getLocationOnScreen(location)
+                        val itemHeight = launcherAlphabetNav.getChildAt(0)?.height ?: 0
+                        Log.i(
+                            "AndroiddesktopLauncher",
+                            "alphabetNav x=${location[0]} y=${location[1]} width=${launcherAlphabetScroll.width} height=${launcherAlphabetScroll.height} itemHeight=$itemHeight count=${launcherAlphabetNav.childCount}",
+                        )
+                    }
+                }, 220L)
             }
         } else if (currentlyVisible) {
             AppMotion.hideLaunchpad(launcherPanel) { applyLauncherBlur(false) }
@@ -2958,6 +3183,14 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
 
     private fun applyLauncherBlur(enabled: Boolean) {
         if (!::shellContent.isInitialized) return
+        shizukuRecoveryRunnable?.let { task ->
+            if (::rootLayer.isInitialized) rootLayer.removeCallbacks(task)
+        }
+        shizukuRecoveryRunnable = null
+        if (shizukuAvailabilityListenerRegistered) {
+            ShizukuCoreBridge.get(this).removeAvailabilityListener(shizukuCoreAvailabilityListener)
+            shizukuAvailabilityListenerRegistered = false
+        }
         launcherBlurAnimator?.cancel()
         launcherBlurAnimator = null
         if (!enabled) {
@@ -2965,8 +3198,15 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
             shellContent.alpha = 1f
             return
         }
+        val launcherStyle = customization.launcherSurfaceStyle
+        if (launcherStyle == DesktopSurfaceStyle.Transparent || launcherStyle == DesktopSurfaceStyle.Solid) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) shellContent.setRenderEffect(null)
+            shellContent.alpha = 1f
+            return
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val targetRadius = dp(customization.launcherBlurRadiusDp).toFloat().coerceAtLeast(1f)
+            val styleScale = if (launcherStyle == DesktopSurfaceStyle.Acrylic) 1.35f else 1f
+            val targetRadius = (dp(customization.launcherBlurRadiusDp).toFloat() * styleScale).coerceAtLeast(1f)
             val animator = ValueAnimator.ofFloat(1f, targetRadius).apply {
                 duration = AppMotion.duration(this@MainActivity, 220L)
                 interpolator = MotionTokens.EaseOut
@@ -3344,6 +3584,40 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
         topBarCoreStatusDescription = "androiddesktop-core-status · $channel · $detail"
     }
 
+    private fun registerShizukuCoreAvailabilityListener() {
+        if (shizukuAvailabilityListenerRegistered) return
+        ShizukuCoreBridge.get(this).addAvailabilityListener(shizukuCoreAvailabilityListener)
+        shizukuAvailabilityListenerRegistered = true
+    }
+
+    private fun scheduleShizukuCoreRecovery(reason: String) {
+        if (!::rootLayer.isInitialized || isFinishing || isDestroyed) return
+        shizukuRecoveryRunnable?.let(rootLayer::removeCallbacks)
+        val task = Runnable {
+            shizukuRecoveryRunnable = null
+            if (isFinishing || isDestroyed) return@Runnable
+            customization = customizationStore.load()
+            val policy = DesktopCoreNative.windowRoutePolicy(customization.windowRoute.ordinal)
+            val channel = customization.privilegeChannel
+            if (!policy.requiresTrustedCore || (channel != DesktopPrivilegeChannel.Auto && channel != DesktopPrivilegeChannel.ShizukuSui)) {
+                return@Runnable
+            }
+            val shizuku = ShizukuCoreBridge.get(this).status()
+            Log.i(
+                "AndroiddesktopShizuku",
+                "lifecycle reason=$reason binder=${shizuku.binderAlive} permission=${shizuku.permissionGranted} uid=${shizuku.uid ?: -1} coreCheckInFlight=$coreCheckInFlight",
+            )
+            if (!shizuku.binderAlive || !shizuku.permissionGranted || !shizuku.privileged) {
+                updateCoreStatusUi(false, shizuku.message, "SHIZUKU")
+                wirelessGuidePanel?.refreshStatus()
+                return@Runnable
+            }
+            if (!coreCheckInFlight) probeCoreOnly(resetGuideDismissal = false)
+        }
+        shizukuRecoveryRunnable = task
+        rootLayer.postDelayed(task, 180L)
+    }
+
     private fun registerCoreStateReceiver() {
         if (coreStateReceiverRegistered) return
         val filter = IntentFilter(WirelessPairingNotification.ACTION_CORE_STATE_CHANGED)
@@ -3469,7 +3743,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
     }
 
     private fun buildConsolePanel(): View {
-        val panel = LinearLayout(this).apply {
+        val panel = ResizableLauncherLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
             alpha = 0f
@@ -4074,6 +4348,14 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
     override fun onDestroy() {
         launcherSearchRunnable?.let { task ->
             if (::launcherSearchInput.isInitialized) launcherSearchInput.removeCallbacks(task)
+        }
+        shizukuRecoveryRunnable?.let { task ->
+            if (::rootLayer.isInitialized) rootLayer.removeCallbacks(task)
+        }
+        shizukuRecoveryRunnable = null
+        if (shizukuAvailabilityListenerRegistered) {
+            ShizukuCoreBridge.get(this).removeAvailabilityListener(shizukuCoreAvailabilityListener)
+            shizukuAvailabilityListenerRegistered = false
         }
         launcherBlurAnimator?.cancel()
         launcherBlurAnimator = null

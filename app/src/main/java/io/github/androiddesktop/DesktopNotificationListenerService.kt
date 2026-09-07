@@ -4,6 +4,7 @@ import android.app.PendingIntent
 import android.content.pm.PackageManager
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import android.util.Log
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
@@ -76,7 +77,10 @@ class DesktopNotificationListenerService : NotificationListenerService() {
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
-        if (sbn != null) DesktopNotificationRepository.posted(sbn, packageManager)
+        if (sbn != null) {
+            DesktopNotificationRepository.posted(sbn, packageManager)
+            Log.i("AndroiddesktopNotif", "posted package=${sbn.packageName} key=${sbn.key}")
+        }
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {

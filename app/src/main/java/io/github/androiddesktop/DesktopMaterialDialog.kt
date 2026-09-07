@@ -135,6 +135,8 @@ internal fun buildDesktopMaterialDialogContent(
 
     root.addView(TextView(context).apply {
         text = spec.title
+        gravity = Gravity.CENTER
+        textAlignment = View.TEXT_ALIGNMENT_CENTER
         Material3Tokens.run { titleStyle(if (resources.configuration.screenHeightDp < 600) 19f else 22f) }
     }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 

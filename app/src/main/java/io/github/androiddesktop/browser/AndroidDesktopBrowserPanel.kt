@@ -27,7 +27,7 @@ import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.PopupMenu
+
 import android.widget.ProgressBar
 import android.widget.Space
 import android.widget.TextView
@@ -37,6 +37,8 @@ import androidx.core.graphics.ColorUtils
 import com.google.android.material.button.MaterialButton
 import io.github.androiddesktop.DesktopCoreNative
 import io.github.androiddesktop.Material3Tokens
+import io.github.androiddesktop.KotlinDesignActionMenu
+
 import io.github.androiddesktop.R
 import java.util.Locale
 import kotlin.math.abs
@@ -573,18 +575,17 @@ class AndroidDesktopBrowserPanel(
         DesktopCoreNative.browserResolveInput(searchEngine.id, input)
 
     private fun showSearchEngineMenu(anchor: View) {
-        PopupMenu(context, anchor).apply {
-            searchEngines.forEachIndexed { index, engine -> menu.add(0, index + 1, index, engine.title) }
-            setOnMenuItemClickListener { item ->
-                val selected = searchEngines[item.itemId - 1]
-                searchEngine = selected
-                prefs.edit().putInt("search_engine_id", selected.id).apply()
-                refreshSearchEngineUi()
-                onStatus("默认搜索引擎：${selected.title}")
-                true
-            }
-            show()
-        }
+        KotlinDesignActionMenu.show(
+            anchor = anchor,
+            items = searchEngines.mapIndexed { index, engine ->
+                KotlinDesignActionMenu.Item(index + 1, engine.title) {
+                    searchEngine = engine
+                    prefs.edit().putInt("search_engine_id", engine.id).apply()
+                    refreshSearchEngineUi()
+                    onStatus("默认搜索引擎：${engine.title}")
+                }
+            },
+        )
     }
 
     private fun refreshSearchEngineUi() {
@@ -606,36 +607,19 @@ class AndroidDesktopBrowserPanel(
     }
 
     private fun showBrowserMenu(anchor: View) {
-        PopupMenu(context, anchor).apply {
-            menu.add(0, 1, 0, "新建标签页")
-            menu.add(0, 2, 1, "新建窗口")
-            menu.add(0, 3, 2, "打开主页")
-            menu.add(0, 4, 3, "关闭当前标签页")
-            setOnMenuItemClickListener { item ->
-                when (item.itemId) {
-                    1 -> {
-                        val tab = createTab(showHome = true, activate = true)
-                        renderTabs()
-                        showTab(tab)
-                        true
-                    }
-                    2 -> {
-                        onOpenNewWindow()
-                        true
-                    }
-                    3 -> {
-                        activeTab?.let(::showHome)
-                        true
-                    }
-                    4 -> {
-                        activeTab?.let(::closeTab)
-                        true
-                    }
-                    else -> false
-                }
-            }
-            show()
-        }
+        KotlinDesignActionMenu.show(
+            anchor = anchor,
+            items = listOf(
+                KotlinDesignActionMenu.Item(1, "新建标签页", iconRes = R.drawable.ic_browser_add_24) {
+                    val tab = createTab(showHome = true, activate = true)
+                    renderTabs()
+                    showTab(tab)
+                },
+                KotlinDesignActionMenu.Item(2, "新建窗口", iconRes = R.drawable.ic_open_24) { onOpenNewWindow() },
+                KotlinDesignActionMenu.Item(3, "打开主页", iconRes = R.drawable.ic_browser_home_24) { activeTab?.let(::showHome) },
+                KotlinDesignActionMenu.Item(4, "关闭当前标签页", iconRes = R.drawable.ic_browser_close_24, destructive = true) { activeTab?.let(::closeTab) },
+            ),
+        )
     }
 
     private fun snapshot(tab: BrowserTab): BrowserTabSnapshot {

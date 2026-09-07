@@ -657,6 +657,11 @@ pub const CUSTOMIZATION_DOCK_SEPARATOR_THICKNESS_DP: i32 = 19;
 pub const CUSTOMIZATION_DOCK_SEPARATOR_LENGTH_PERCENT: i32 = 20;
 pub const CUSTOMIZATION_DOCK_SEPARATOR_OPACITY_PERCENT: i32 = 21;
 pub const CUSTOMIZATION_DOCK_SEPARATOR_MARGIN_DP: i32 = 22;
+pub const CUSTOMIZATION_FINDER_CORNER_RADIUS_DP: i32 = 23;
+pub const CUSTOMIZATION_LAUNCHER_WINDOW_WIDTH_DP: i32 = 24;
+pub const CUSTOMIZATION_LAUNCHER_WINDOW_HEIGHT_DP: i32 = 25;
+pub const CUSTOMIZATION_WALLPAPER_DAY_START_HOUR: i32 = 26;
+pub const CUSTOMIZATION_WALLPAPER_NIGHT_START_HOUR: i32 = 27;
 
 pub const WINDOW_ROUTE_POLICY_REQUIRES_CORE: i32 = 1 << 1;
 pub const WINDOW_ROUTE_POLICY_REQUIRES_PRIVILEGE: i32 = 1 << 2;
@@ -772,6 +777,20 @@ pub fn wallpaper_rotation_index(
         .rem_euclid(i64::from(item_count)) as i32)
 }
 
+pub fn wallpaper_day_period_id(day_start_hour: i32, night_start_hour: i32, current_hour: i32) -> Result<i32, String> {
+    if !(0..=23).contains(&day_start_hour) || !(0..=23).contains(&night_start_hour) || !(0..=23).contains(&current_hour) {
+        return Err("wallpaper day/night hours must be within 0..=23".to_string());
+    }
+    if day_start_hour == night_start_hour {
+        return Ok(0);
+    }
+    let is_day = if day_start_hour < night_start_hour {
+        current_hour >= day_start_hour && current_hour < night_start_hour
+    } else {
+        current_hour >= day_start_hour || current_hour < night_start_hour
+    };
+    Ok(if is_day { 0 } else { 1 })
+}
 pub fn wallpaper_uris_decode(encoded: &str) -> Result<Vec<String>, String> {
     serde_json::from_str::<Vec<String>>(encoded)
         .map_err(|error| format!("wallpaper URI list JSON is invalid: {error}"))
@@ -834,6 +853,10 @@ pub fn normalize_customization_int(setting: i32, value: i32) -> Result<i32, Stri
         CUSTOMIZATION_DOCK_SEPARATOR_LENGTH_PERCENT => 30..=100,
         CUSTOMIZATION_DOCK_SEPARATOR_OPACITY_PERCENT => 0..=100,
         CUSTOMIZATION_DOCK_SEPARATOR_MARGIN_DP => 0..=24,
+        CUSTOMIZATION_FINDER_CORNER_RADIUS_DP => 8..=32,
+        CUSTOMIZATION_LAUNCHER_WINDOW_WIDTH_DP => 420..=1600,
+        CUSTOMIZATION_LAUNCHER_WINDOW_HEIGHT_DP => 320..=1200,
+        CUSTOMIZATION_WALLPAPER_DAY_START_HOUR | CUSTOMIZATION_WALLPAPER_NIGHT_START_HOUR => 0..=23,
 
         _ => return Err(format!("unknown customization setting id: {setting}")),
     };
@@ -851,6 +874,8 @@ pub const CUSTOMIZATION_ENUM_BAR_DIRECTION: i32 = 7;
 pub const CUSTOMIZATION_ENUM_SURFACE_STYLE: i32 = 8;
 pub const CUSTOMIZATION_ENUM_DOCK_HOVER_STYLE: i32 = 9;
 pub const CUSTOMIZATION_ENUM_START_MENU_STYLE: i32 = 10;
+pub const CUSTOMIZATION_ENUM_WINDOW_TRANSITION_STYLE: i32 = 11;
+pub const CUSTOMIZATION_ENUM_WINDOW_RESTORE_STYLE: i32 = 12;
 
 pub fn customization_enum_current_id(setting: i32, stored: &str) -> Result<i32, String> {
     let id = match setting {
@@ -910,6 +935,15 @@ pub fn customization_enum_current_id(setting: i32, stored: &str) -> Result<i32, 
             "Tiles" => 1,
             _ => 0,
         },
+        CUSTOMIZATION_ENUM_WINDOW_TRANSITION_STYLE => match stored {
+            "CenterReveal" => 1,
+            "VerticalReveal" => 2,
+            _ => 0,
+        },
+        CUSTOMIZATION_ENUM_WINDOW_RESTORE_STYLE => match stored {
+            "ContinuousScaleMove" => 1,
+            _ => 0,
+        },
         _ => return Err(format!("unknown customization enum setting id: {setting}")),
     };
     Ok(id)
@@ -917,8 +951,10 @@ pub fn customization_enum_current_id(setting: i32, stored: &str) -> Result<i32, 
 
 pub fn finder_surface_style_current_id(stored: &str) -> i32 {
     match stored {
+        "Gaussian" => 0,
         "Acrylic" => 1,
-        "Gaussian" | "Transparent" | "Solid" => 0,
+        "Transparent" => 2,
+        "Solid" => 3,
         _ => 0,
     }
 }
@@ -3286,6 +3322,23 @@ pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_wallpaper
 }
 
 #[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_wallpaperDayPeriodId(
+    mut env: JNIEnv,
+    _class: JClass,
+    day_start_hour: jint,
+    night_start_hour: jint,
+    current_hour: jint,
+) -> jint {
+    match wallpaper_day_period_id(day_start_hour, night_start_hour, current_hour) {
+        Ok(value) => value,
+        Err(error) => {
+            let _ = env.throw_new("java/lang/IllegalArgumentException", error);
+            0
+        }
+    }
+}
+
+#[no_mangle]
 pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_normalizeUiScalePercent(
     _env: JNIEnv,
     _class: JClass,
@@ -4701,6 +4754,11 @@ mod tests {
             normalize_customization_int(CUSTOMIZATION_WALLPAPER_REFRESH_MINUTES, 0).unwrap(),
             1
         );
+        assert_eq!(normalize_customization_int(CUSTOMIZATION_FINDER_CORNER_RADIUS_DP, 99).unwrap(), 32);
+        assert_eq!(normalize_customization_int(CUSTOMIZATION_LAUNCHER_WINDOW_WIDTH_DP, 200).unwrap(), 420);
+        assert_eq!(normalize_customization_int(CUSTOMIZATION_LAUNCHER_WINDOW_HEIGHT_DP, 9000).unwrap(), 1200);
+        assert_eq!(normalize_customization_int(CUSTOMIZATION_WALLPAPER_DAY_START_HOUR, -4).unwrap(), 0);
+        assert_eq!(normalize_customization_int(CUSTOMIZATION_WALLPAPER_NIGHT_START_HOUR, 28).unwrap(), 23);
         assert!(normalize_customization_int(999, 10).is_err());
     }
 
@@ -4745,6 +4803,18 @@ mod tests {
     }
 
     #[test]
+    fn wallpaper_day_night_period_is_core_owned() {
+        assert_eq!(wallpaper_day_period_id(7, 19, 7).unwrap(), 0);
+        assert_eq!(wallpaper_day_period_id(7, 19, 18).unwrap(), 0);
+        assert_eq!(wallpaper_day_period_id(7, 19, 19).unwrap(), 1);
+        assert_eq!(wallpaper_day_period_id(20, 6, 23).unwrap(), 0);
+        assert_eq!(wallpaper_day_period_id(20, 6, 3).unwrap(), 0);
+        assert_eq!(wallpaper_day_period_id(20, 6, 12).unwrap(), 1);
+        assert_eq!(wallpaper_day_period_id(8, 8, 3).unwrap(), 0);
+        assert!(wallpaper_day_period_id(-1, 19, 12).is_err());
+    }
+
+    #[test]
     fn customization_enum_schema_is_rust_owned() {
         assert_eq!(
             customization_enum_current_id(CUSTOMIZATION_ENUM_WINDOW_MODE, "Rules").unwrap(),
@@ -4781,8 +4851,8 @@ mod tests {
     fn finder_surface_style_policy_is_rust_owned() {
         assert_eq!(finder_surface_style_current_id("Gaussian"), 0);
         assert_eq!(finder_surface_style_current_id("Acrylic"), 1);
-        assert_eq!(finder_surface_style_current_id("Transparent"), 0);
-        assert_eq!(finder_surface_style_current_id("Solid"), 0);
+        assert_eq!(finder_surface_style_current_id("Transparent"), 2);
+        assert_eq!(finder_surface_style_current_id("Solid"), 3);
         assert_eq!(finder_surface_style_current_id("unknown"), 0);
     }
 

@@ -18,7 +18,7 @@ import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
 import android.widget.FrameLayout
-import android.widget.TextView
+import android.widget.ImageView
 import kotlin.math.roundToInt
 
 /**
@@ -61,7 +61,7 @@ class EmbeddedAppSurfaceView(
     private val mainHandler = Handler(Looper.getMainLooper())
     private val sessionDensityDpi = GlobalUiScale.effectiveDensityDpi(context)
     private val surfaceView = SurfaceView(context)
-    private val statusView = TextView(context)
+    private val loadingOverlay = FrameLayout(context)
 
     @Volatile private var released = false
     @Volatile private var startInFlight = false
@@ -87,7 +87,7 @@ class EmbeddedAppSurfaceView(
         private set
 
     init {
-                setBackgroundColor(Color.BLACK)
+        setBackgroundColor(Material3Tokens.SurfaceContainerHigh)
         clipChildren = true
         isFocusable = true
         isFocusableInTouchMode = true
@@ -100,19 +100,30 @@ class EmbeddedAppSurfaceView(
         }
         addView(surfaceView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
 
-        statusView.apply {
-            text = "正在建立可信应用显示会话…"
-            textSize = 10f
-            setTextColor(Color.WHITE)
-            setBackgroundColor(Color.argb(176, 8, 16, 28))
-            setPadding(dp(8), dp(5), dp(8), dp(5))
+        val appIcon = ImageView(context).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            contentDescription = runCatching {
+                context.packageManager.getApplicationLabel(
+                    context.packageManager.getApplicationInfo(targetPackage, 0),
+                ).toString()
+            }.getOrDefault(targetPackage)
+            setImageDrawable(
+                runCatching { context.packageManager.getApplicationIcon(targetPackage) }
+                    .getOrElse { context.getDrawable(R.drawable.ic_material_apps_24) },
+            )
+        }
+        loadingOverlay.apply {
+            setBackgroundColor(Material3Tokens.SurfaceContainerHigh)
+            isClickable = true
+            isFocusable = false
+            addView(
+                appIcon,
+                LayoutParams(dp(76), dp(76), Gravity.CENTER),
+            )
         }
         addView(
-            statusView,
-            LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.START).apply {
-                leftMargin = dp(8)
-                topMargin = dp(8)
-            },
+            loadingOverlay,
+            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT),
         )
     }
 
@@ -161,9 +172,6 @@ class EmbeddedAppSurfaceView(
         stopActiveSession(permanent = true)
     }
 
-    fun setStatusBadgeVisible(visible: Boolean) {
-        statusView.visibility = if (visible) View.VISIBLE else View.GONE
-    }
 
     private fun scheduleDisplayResize(
         info: PrivilegedCoreClient.TrustedDisplayInfo,
@@ -689,6 +697,8 @@ class EmbeddedAppSurfaceView(
     private fun terminalAndRelease(message: String, coreConnected: Boolean) {
         val displayId = sessionInfo?.displayId
         startInFlight = false
+        released = true
+        surfaceView.holder.removeCallback(this)
         publish(
             State(
                 displayId = displayId,
@@ -769,11 +779,27 @@ class EmbeddedAppSurfaceView(
                 "terminal=${state.terminalFailure} displayCreateMs=${state.displayCreateMs?.let { "%.2f".format(it) }} " +
                 "sessionReadyMs=${state.sessionReadyMs?.let { "%.2f".format(it) }} message=${state.message}",
         )
-        statusView.text = state.message
-        statusView.visibility = if (state.launched) GONE else VISIBLE
+        if (state.launched) {
+            hideLoadingOverlay()
+        }
         onState(state)
     }
 
+    private fun hideLoadingOverlay() {
+        if (loadingOverlay.visibility != VISIBLE) return
+        loadingOverlay.animate().cancel()
+        if (AppMotion.reducedMotion(context)) {
+            loadingOverlay.visibility = GONE
+            loadingOverlay.alpha = 0f
+            return
+        }
+        loadingOverlay.animate()
+            .alpha(0f)
+            .setDuration(160L)
+            .setInterpolator(MotionTokens.EaseOut)
+            .withEndAction { loadingOverlay.visibility = GONE }
+            .start()
+    }
     override fun onDetachedFromWindow() {
         releaseSession()
         super.onDetachedFromWindow()
