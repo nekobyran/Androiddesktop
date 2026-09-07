@@ -12,8 +12,10 @@ enum class DesktopShortcutAction(@StringRes val titleRes: Int) {
     MovePrevious(R.string.shortcut_action_move_previous),
     MoveNext(R.string.shortcut_action_move_next),
     ToggleFullscreen(R.string.shortcut_action_fullscreen),
-    MinimizeWindow(R.string.shortcut_action_minimize),
+        MinimizeWindow(R.string.shortcut_action_minimize),
     CloseWindow(R.string.shortcut_action_close),
+    ToggleFloating(R.string.shortcut_action_toggle_floating),
+    SwitchFloatingTilingFocus(R.string.shortcut_action_switch_layout_focus),
 }
 
 data class DesktopShortcut(
@@ -69,12 +71,12 @@ class DesktopShortcutStore(context: Context) {
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     fun load(): Map<DesktopShortcutAction, DesktopShortcut> = DesktopShortcutAction.entries.associateWith { action ->
-        prefs.getString(action.name, null)?.let(::decode) ?: defaultFor(action)
+                prefs.getString(action.name, null)?.let { decodePacked(DesktopCoreNative.shortcutDecodeRecord(it)) } ?: defaultFor(action)
     }
 
     fun save(action: DesktopShortcutAction, shortcut: DesktopShortcut) {
         require(!shortcut.isModifierOnly()) { "Shortcut requires a non-modifier key" }
-        check(prefs.edit().putString(action.name, encode(shortcut)).commit()) {
+                check(prefs.edit().putString(action.name, DesktopCoreNative.shortcutEncodeRecord(shortcut.packed())).commit()) {
             "Failed to persist shortcut"
         }
     }
@@ -109,35 +111,23 @@ class DesktopShortcutStore(context: Context) {
         decodePacked(DesktopCoreNative.shortcutDefaultPacked(action.ordinal))
 
 
-    private fun encode(shortcut: DesktopShortcut): String = listOf(
-        shortcut.keyCode,
-        shortcut.ctrl.toBit(),
-        shortcut.alt.toBit(),
-        shortcut.shift.toBit(),
-        shortcut.meta.toBit(),
-    ).joinToString(",")
+    
 
-        private fun decode(raw: String): DesktopShortcut {
-        val parts = raw.split(',')
-        require(parts.size == 5) { "Invalid shortcut record" }
+        private fun decodePacked(packed: Long): DesktopShortcut {
+        val values = DesktopCoreNative.shortcutUnpack(packed)
+        require(values.size == 5) { "Shortcut unpack shape mismatch" }
         return DesktopShortcut(
-            keyCode = parts[0].toInt(),
-            ctrl = parts[1] == "1",
-            alt = parts[2] == "1",
-            shift = parts[3] == "1",
-            meta = parts[4] == "1",
+            keyCode = values[0],
+            ctrl = values[1] != 0,
+            alt = values[2] != 0,
+            shift = values[3] != 0,
+            meta = values[4] != 0,
         )
     }
 
-    private fun decodePacked(packed: Long): DesktopShortcut = DesktopShortcut(
-        keyCode = packed.toInt(),
-        ctrl = packed and (1L shl 32) != 0L,
-        alt = packed and (1L shl 33) != 0L,
-        shift = packed and (1L shl 34) != 0L,
-        meta = packed and (1L shl 35) != 0L,
-    )
 
-    private fun Boolean.toBit(): Int = if (this) 1 else 0
+    
+
 
 
     private companion object {

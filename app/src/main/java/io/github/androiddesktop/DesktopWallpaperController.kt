@@ -36,10 +36,16 @@ class DesktopWallpaperController(
     private val executor: ExecutorService = Executors.newSingleThreadExecutor { task ->
         Thread(task, "AndroiddesktopWallpaper").apply { isDaemon = true }
     }
-    private val requestGeneration = AtomicLong(0L)
+            private val requestGeneration = AtomicLong(0L)
+    private val renderGeneration = AtomicLong(0L)
     private val remoteCache = File(context.filesDir, "wallpaper/remote-last.img")
-        private val refreshRunnable = Runnable {
+    private val remoteRefreshRunnable = Runnable {
         loadRemote(requestGeneration.incrementAndGet())
+    }
+    private val localRotationRunnable = Runnable {
+        val generation = requestGeneration.incrementAndGet()
+        loadLocalSelection(generation)
+        scheduleLocalRotation()
     }
 
     init {
@@ -47,14 +53,17 @@ class DesktopWallpaperController(
         host.addView(secondary, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
     }
 
-        fun apply(customization: DesktopCustomization) {
+            fun apply(customization: DesktopCustomization) {
         state = customization
-        host.removeCallbacks(refreshRunnable)
+        host.removeCallbacks(remoteRefreshRunnable)
+        host.removeCallbacks(localRotationRunnable)
         val generation = requestGeneration.incrementAndGet()
         when (customization.wallpaperMode) {
             DesktopWallpaperMode.BuiltIn -> showDrawable(builtInWallpaper(), customization.wallpaperCrossfadeMs)
-            DesktopWallpaperMode.Local -> loadLocal(customization.wallpaperUri, generation)
-
+            DesktopWallpaperMode.Local -> {
+                loadLocalSelection(generation)
+                scheduleLocalRotation()
+            }
             DesktopWallpaperMode.Remote -> {
                 loadRemoteCache(generation)
                 loadRemote(generation)
@@ -63,7 +72,8 @@ class DesktopWallpaperController(
     }
 
     fun dispose() {
-        host.removeCallbacks(refreshRunnable)
+        host.removeCallbacks(remoteRefreshRunnable)
+        host.removeCallbacks(localRotationRunnable)
         requestGeneration.incrementAndGet()
         executor.shutdownNow()
     }
@@ -77,22 +87,38 @@ class DesktopWallpaperController(
 
     private fun builtInWallpaper(): Drawable = requireNotNull(context.getDrawable(R.drawable.default_wallpaper))
 
-            private fun loadLocal(uriText: String, generation: Long) {
-        if (uriText.isBlank()) {
+                private fun loadLocalSelection(generation: Long) {
+        val uris = state.wallpaperUris
+        if (uris.isEmpty()) {
             showDrawable(builtInWallpaper(), state.wallpaperCrossfadeMs)
             return
         }
-
+        val epochMinute = System.currentTimeMillis() / MILLIS_PER_MINUTE
+        val index = DesktopCoreNative.wallpaperRotationIndex(
+            itemCount = uris.size,
+            intervalMinutes = state.wallpaperRefreshMinutes,
+            epochMinute = epochMinute,
+        )
+        val uri = Uri.parse(uris[index])
         executor.execute {
-            val drawable = runCatching { decodeUri(Uri.parse(uriText)) }
+            val drawable = runCatching { decodeUri(uri) }
                 .onFailure { Log.w(TAG, "Local wallpaper decode failed", it) }
                 .getOrNull()
             host.post {
-                if (generation == requestGeneration.get()) {
+                if (generation == requestGeneration.get() && state.wallpaperMode == DesktopWallpaperMode.Local) {
                     showDrawable(drawable ?: builtInWallpaper(), state.wallpaperCrossfadeMs)
                 }
             }
         }
+    }
+
+    private fun scheduleLocalRotation() {
+        host.removeCallbacks(localRotationRunnable)
+        if (state.wallpaperMode != DesktopWallpaperMode.Local || state.wallpaperUris.size <= 1) return
+        val intervalMs = state.wallpaperRefreshMinutes.toLong() * MILLIS_PER_MINUTE
+        val now = System.currentTimeMillis()
+                val delay = intervalMs - (now % intervalMs)
+        host.postDelayed(localRotationRunnable, delay)
     }
 
         private fun loadRemoteCache(generation: Long) {
@@ -109,7 +135,7 @@ class DesktopWallpaperController(
     }
 
             private fun loadRemote(generation: Long) {
-        host.removeCallbacks(refreshRunnable)
+                host.removeCallbacks(remoteRefreshRunnable)
         val url = state.wallpaperUrl.trim()
         val parsed = runCatching { URI(url) }.getOrNull()
         if (url.isBlank() || parsed == null || (parsed.scheme != "https" && parsed.scheme != "http")) {
@@ -143,9 +169,9 @@ class DesktopWallpaperController(
     }
 
     private fun scheduleRemoteRefresh() {
-        host.removeCallbacks(refreshRunnable)
+                host.removeCallbacks(remoteRefreshRunnable)
         if (state.wallpaperMode != DesktopWallpaperMode.Remote || state.wallpaperUrl.isBlank()) return
-        host.postDelayed(refreshRunnable, state.wallpaperRefreshMinutes.coerceIn(1, 1440) * 60_000L)
+                host.postDelayed(remoteRefreshRunnable, state.wallpaperRefreshMinutes.toLong() * MILLIS_PER_MINUTE)
     }
 
     private fun download(url: String): ByteArray {
@@ -199,9 +225,10 @@ class DesktopWallpaperController(
         onMonetSeedChanged(seed)
     }
 
-        private fun showDrawable(drawable: Drawable, durationMs: Int) {
+                private fun showDrawable(drawable: Drawable, durationMs: Int) {
         host.visibility = View.VISIBLE
         host.alpha = 1f
+        val transition = renderGeneration.incrementAndGet()
         back.animate().cancel()
         front.animate().cancel()
 
@@ -211,14 +238,24 @@ class DesktopWallpaperController(
             back.setImageDrawable(null)
             back.alpha = 0f
         } else {
-            back.setImageDrawable(drawable)
-            back.alpha = 0f
+            val outgoing = front
+            val incoming = back
+            incoming.setImageDrawable(drawable)
+            incoming.alpha = 0f
             val duration = if (AppMotion.reducedMotion(context)) 0L else durationMs.coerceIn(120, 1500).toLong()
-            back.animate().alpha(1f).setDuration(duration).start()
-            front.animate().alpha(0f).setDuration(duration).withEndAction { front.setImageDrawable(null) }.start()
-            val oldFront = front
-            front = back
-            back = oldFront
+            incoming.animate().alpha(1f).setDuration(duration).start()
+            outgoing.animate()
+                .alpha(0f)
+                .setDuration(duration)
+                .withEndAction {
+                    if (transition == renderGeneration.get() && back === outgoing) {
+                        outgoing.setImageDrawable(null)
+                        outgoing.alpha = 0f
+                    }
+                }
+                .start()
+            front = incoming
+            back = outgoing
         }
 
         runCatching { publishMonetSeed(drawable) }
@@ -227,7 +264,8 @@ class DesktopWallpaperController(
 
         private companion object {
         const val TAG = "AndroiddesktopWallpaper"
-        const val MAX_REMOTE_BYTES = 24 * 1024 * 1024
+                const val MAX_REMOTE_BYTES = 24 * 1024 * 1024
         const val MONET_SAMPLE_SIZE = 48
+        const val MILLIS_PER_MINUTE = 60_000L
     }
 }

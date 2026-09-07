@@ -394,12 +394,8 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
                         detachMode,
                         token,
                     )
-                    val startOutput = runCatching { runShell(detachedStart) }
-                        .getOrDefault("")
-                        .lineSequence()
-                        .flatMap { it.trim().split(Regex("\\s+")).asSequence() }
-                        .firstOrNull { it.toIntOrNull() != null }
-                        .orEmpty()
+                    val startOutput = DesktopCoreNative.adbFirstPid(runCatching { runShell(detachedStart) }.getOrDefault(""))
+                        .takeIf { it > 0 }?.toString().orEmpty()
 
                     var lastPing = coreClient.ping(220)
                     repeat(4) { attempt ->
@@ -417,7 +413,7 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
                     }
 
                     val processIds = queryCorePids()
-                    val livePid = processIds.split(Regex("\\s+")).firstOrNull { it.toIntOrNull() != null }
+                    val livePid = DesktopCoreNative.adbFirstPid(processIds).takeIf { it > 0 }?.toString()
                     val processContext = livePid?.let { pid ->
                         runCatching { runShell("cat /proc/$pid/attr/current 2>/dev/null") }
                             .getOrDefault("")
@@ -488,11 +484,15 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
         runCatching { runShellChecked("settings put global force_resizable_activities 1") }
         if (!connect(2_500L)) return FreeformLaunchResult(false, null, "freeform 预处理后无线 ADB shell 已断开")
 
-        // libadb 3.1.1 can keep a shell stream open after `am start` even after ActivityTaskManager
-        // accepted the launch. Detach the command and treat the system task list as completion.
-        val launchCommand = "${DesktopCoreNative.adbLaunchFreeformCommand(component)} >/dev/null 2>&1 </dev/null &"
-        val launch = runShellChecked(launchCommand, 2_500L)
+                        // libadb 3.1.1 may never observe remote CLSE after ActivityTaskManager has already accepted
+        // `am start`. Submission therefore must not depend on shell stream EOF: open the remote shell,
+        // give it a short dispatch grace period, close our local stream, then use the system task list
+        // as the authoritative completion signal.
+        val launchCommand = "sh -c ${shellQuote("${DesktopCoreNative.adbLaunchFreeformCommand(component)} >/dev/null 2>&1 </dev/null &")}"
+        val launch = submitShellDetached(launchCommand)
+
         if (!launch.success) return FreeformLaunchResult(false, null, launch.output)
+
 
         var taskId: Int? = null
         val taskDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(4)
@@ -593,7 +593,7 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
             val entries = zip.entries()
             while (entries.hasMoreElements()) {
                 val entry = entries.nextElement()
-                if (!CLASSES_DEX_ENTRY.matches(entry.name)) continue
+                if (!DesktopCoreNative.adbIsClassesDexEntry(entry.name)) continue
                 val bytes = zip.getInputStream(entry).use { input -> input.readBytes() }
                 if (!containsByteSequence(bytes, marker)) continue
 
@@ -630,7 +630,23 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
     }
     private fun shellQuote(value: String): String = DesktopCoreNative.adbShellQuote(value)
 
+        private fun submitShellDetached(command: String, dispatchGraceMs: Long = 300L): ShellCommandResult = runCatching {
+        require(command.isNotBlank())
+        val manager = AndroidAdbConnectionManager.getInstance(appContext)
+        check(manager.isConnected) { "ADB is not connected" }
+        val stream = manager.openStream("shell:$command")
+        try {
+            Thread.sleep(dispatchGraceMs.coerceIn(80L, 800L))
+        } finally {
+            runCatching { stream.close() }
+        }
+        ShellCommandResult(true, "ADB shell command submitted; awaiting Task evidence")
+    }.getOrElse { error ->
+        ShellCommandResult(false, "${error.javaClass.simpleName}: ${error.message}")
+    }
+
     private fun runShellChecked(command: String, timeoutMs: Long = SHELL_COMMAND_TIMEOUT_MS): ShellCommandResult {
+
         val marker = "__ANDROIDDESKTOP_RC__"
         return runCatching {
             val raw = runShell("$command; rc=\$?; printf '\\n$marker%s\\n' \"\$rc\"", timeoutMs)
@@ -721,7 +737,6 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
         private const val CORE_LOG_PATH = "/data/local/tmp/androiddesktop-core.log"
         private const val CORE_DEX_PATH = "/data/local/tmp/androiddesktop-shell-core.dex"
         private const val CORE_ENTRY_DESCRIPTOR = "Lio/github/androiddesktop/ShellCoreMain;"
-        private val CLASSES_DEX_ENTRY = Regex("classes(?:\\d+)?\\.dex")
 
         @Volatile
         private var instance: AndroidAdbBridge? = null

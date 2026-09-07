@@ -2,7 +2,6 @@ package io.github.androiddesktop
 
 import android.content.Context
 import android.content.res.Configuration
-import kotlin.math.roundToInt
 
 /**
  * App-local logical density controller.
@@ -18,7 +17,7 @@ object GlobalUiScale {
     const val StepPercent = 5
     const val DesktopPresetPercent = 60
     const val SystemPercent = 100
-        const val DefaultPercent = 65
+        const val DefaultPercent = 80
 
 
     private const val PrefsName = "androiddesktop_ui"
@@ -31,9 +30,7 @@ object GlobalUiScale {
         val sourceDpi = base.resources.configuration.densityDpi
             .takeIf { it > 0 }
             ?: base.resources.displayMetrics.densityDpi
-        val targetDpi = (sourceDpi * (percent / 100f))
-            .roundToInt()
-            .coerceIn(120, 640)
+        val targetDpi = DesktopCoreNative.uiScaleTargetDensity(sourceDpi, percent)
         val source = base.resources.configuration
         val override = Configuration(source).apply {
             densityDpi = targetDpi
@@ -79,10 +76,7 @@ object GlobalUiScale {
     }
 
     private fun scaleLogicalDp(value: Int, percent: Int): Int =
-        (value * (SystemPercent / percent.toFloat())).roundToInt().coerceAtLeast(1)
+        DesktopCoreNative.uiScaleLogicalDp(value, percent)
 
-    private fun normalize(value: Int): Int {
-        val stepped = (value.toFloat() / StepPercent).roundToInt() * StepPercent
-        return stepped.coerceIn(MinPercent, MaxPercent)
-    }
+    private fun normalize(value: Int): Int = DesktopCoreNative.normalizeUiScalePercent(value)
 }

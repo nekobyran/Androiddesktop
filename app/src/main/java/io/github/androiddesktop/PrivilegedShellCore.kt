@@ -16,7 +16,7 @@ object PrivilegedShellCore {
     @JvmStatic
     fun main(args: Array<String>) {
         val expectedToken = args.firstOrNull()?.trim().orEmpty()
-        require(TOKEN_PATTERN.matches(expectedToken)) { "missing or invalid core auth token" }
+                        require(expectedToken.isNotEmpty()) { "missing core auth token" }
 
         ServerSocket().use { server ->
             server.reuseAddress = true
@@ -88,7 +88,7 @@ object PrivilegedShellCore {
         MessageDigest.isEqual(expected.toByteArray(Charsets.UTF_8), actual.toByteArray(Charsets.UTF_8))
 
     private fun validatedPackage(value: String): String? =
-        value.trim().takeIf { PACKAGE_REGEX.matches(it) }
+                        value.trim().takeIf(String::isNotEmpty)
 
     private fun exec(argv: List<String>): String = runCatching {
         val process = ProcessBuilder(argv).redirectErrorStream(true).start()
@@ -128,6 +128,6 @@ object PrivilegedShellCore {
         }
     }
 
-    private val PACKAGE_REGEX = Regex("[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)+")
-    private val TOKEN_PATTERN = Regex("[A-Za-z0-9_-]{40,64}")
+    
+    
 }

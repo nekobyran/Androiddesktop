@@ -9,8 +9,7 @@ import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.os.Build
-import org.json.JSONArray
-import org.json.JSONObject
+
 import java.io.File
 
 /**
@@ -34,23 +33,25 @@ class LauncherAppRepository(private val context: Context) {
     private val iconDir = File(context.filesDir, "launcher/icons-v2")
     private val overrides = context.getSharedPreferences("androiddesktop.launcher.overrides.v1", Context.MODE_PRIVATE)
 
-    fun loadCached(): Snapshot {
+        fun loadCached(): Snapshot {
         if (!snapshotFile.isFile) return Snapshot(emptyList(), emptyMap())
-        val array = runCatching { JSONArray(snapshotFile.readText(Charsets.UTF_8)) }.getOrNull()
-            ?: return Snapshot(emptyList(), emptyMap())
-        val records = LinkedHashMap<String, Record>(array.length())
-        val apps = ArrayList<DesktopApp>(array.length())
-        for (index in 0 until array.length()) {
-            val item = array.optJSONObject(index) ?: continue
-            val packageName = item.optString("packageName").trim()
-            if (packageName.isBlank()) continue
-            val rawLabel = item.optString("label").trim().ifBlank { packageName.substringAfterLast('.') }
-            val record = Record(packageName, rawLabel, item.optLong("sourceModifiedMs", 0L))
-            records[packageName] = record
-            apps += record.toDesktopApp()
+        val normalized = runCatching {
+            DesktopCoreNative.launcherSnapshotNormalize(snapshotFile.readText(Charsets.UTF_8))
+        }.getOrNull() ?: return Snapshot(emptyList(), emptyMap())
+        val packages = DesktopCoreNative.launcherSnapshotPackages(normalized)
+        val labels = DesktopCoreNative.launcherSnapshotLabels(normalized)
+        val modified = DesktopCoreNative.launcherSnapshotModified(normalized)
+        if (packages.size != labels.size || packages.size != modified.size) {
+            return Snapshot(emptyList(), emptyMap())
         }
-        return Snapshot(apps.sortedBy { it.label.lowercase() }, records)
+        val records = LinkedHashMap<String, Record>(packages.size)
+        packages.indices.forEach { index ->
+            val record = Record(packages[index], labels[index], modified[index])
+            records[record.packageName] = record
+        }
+        return Snapshot(records.values.map { it.toDesktopApp() }.sortedBy { it.label.lowercase() }, records)
     }
+
 
     fun reconcileAll(previous: Map<String, Record>): Snapshot {
         val intent = android.content.Intent(android.content.Intent.ACTION_MAIN).addCategory(android.content.Intent.CATEGORY_LAUNCHER)
@@ -150,21 +151,23 @@ class LauncherAppRepository(private val context: Context) {
         )
     }
 
-    private fun persistSnapshot(records: Collection<Record>) {
+        private fun persistSnapshot(records: Collection<Record>) {
         snapshotFile.parentFile?.mkdirs()
-        val array = JSONArray()
-        records.sortedBy { it.packageName }.forEach { record ->
-            array.put(JSONObject().apply {
-                put("packageName", record.packageName)
-                put("label", record.label)
-                put("sourceModifiedMs", record.sourceModifiedMs)
-            })
+        var state = "[]"
+        records.forEach { record ->
+            state = DesktopCoreNative.launcherSnapshotAdd(
+                stateJson = state,
+                packageName = record.packageName,
+                label = record.label,
+                sourceModifiedMs = record.sourceModifiedMs,
+            )
         }
         val tmp = File(snapshotFile.parentFile, "${snapshotFile.name}.tmp")
-        tmp.writeText(array.toString(), Charsets.UTF_8)
+        tmp.writeText(state, Charsets.UTF_8)
         if (snapshotFile.exists()) snapshotFile.delete()
         check(tmp.renameTo(snapshotFile)) { "Unable to atomically persist launcher snapshot" }
     }
+
 
     private fun persistSystemIcon(packageName: String) {
         val icon = runCatching { pm.getApplicationIcon(packageName) }.getOrNull() ?: return

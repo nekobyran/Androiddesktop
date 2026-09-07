@@ -34,7 +34,7 @@ class CoreAuthTokenStore(context: Context) {
         if (file?.isFile != true) return null
         return runCatching { file.readText(Charsets.UTF_8).trim() }
             .getOrNull()
-            ?.takeIf { TOKEN_PATTERN.matches(it) }
+                        ?.takeIf(DesktopCoreNative::adbValidToken)
     }
 
     private fun writeAtomically(file: File, token: String) {
@@ -49,7 +49,7 @@ class CoreAuthTokenStore(context: Context) {
 
     companion object {
         const val TOKEN_FILE_NAME = "androiddesktop-core.token"
-        private val TOKEN_PATTERN = Regex("[A-Za-z0-9_-]{40,64}")
+        
         private val PROCESS_LOCK = Any()
     }
 }

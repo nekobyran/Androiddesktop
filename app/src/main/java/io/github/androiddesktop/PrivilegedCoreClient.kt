@@ -1,6 +1,8 @@
 package io.github.androiddesktop
 
 import android.content.Context
+import android.graphics.Rect
+
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
@@ -61,8 +63,39 @@ class PrivilegedCoreClient(context: Context) {
             readTimeoutMs = 10_000,
         )
 
+        fun findTask(packageName: String): Result =
+        request("task-find|${sanitizePackage(packageName)}", readTimeoutMs = 4_000)
+
+    fun setTaskFreeform(taskId: Int, bounds: Rect): Result {
+        require(taskId > 0) { "invalid taskId=$taskId" }
+        val safe = DesktopCoreNative.adbNormalizeFreeformBounds(bounds)
+        return request(
+            "task-freeform|$taskId|${safe.left}|${safe.top}|${safe.right}|${safe.bottom}",
+            readTimeoutMs = 5_000,
+        )
+    }
+
+    fun resizeTask(taskId: Int, bounds: Rect): Result {
+        require(taskId > 0) { "invalid taskId=$taskId" }
+        val safe = DesktopCoreNative.adbNormalizeFreeformBounds(bounds)
+        return request(
+            "task-resize|$taskId|${safe.left}|${safe.top}|${safe.right}|${safe.bottom}",
+            readTimeoutMs = 5_000,
+        )
+    }
+
+    fun removeTask(taskId: Int): Result {
+        require(taskId > 0) { "invalid taskId=$taskId" }
+        return request("task-remove|$taskId", readTimeoutMs = 5_000)
+    }
+
+        fun parseTaskId(response: String): Int? =
+        DesktopCoreNative.adbParseTaskId("", response, "").takeIf { it > 0 }
+
+
     fun tap(displayId: Int, x: Int, y: Int): Result =
         request("tap|$displayId|${x.coerceAtLeast(0)}|${y.coerceAtLeast(0)}")
+
 
     fun key(displayId: Int, keyCode: Int): Result =
         request("key|$displayId|${keyCode.coerceAtLeast(0)}")
@@ -127,15 +160,15 @@ class PrivilegedCoreClient(context: Context) {
         }
     }.getOrElse { Result(false, "${it.javaClass.simpleName}: ${it.message}") }
 
-    private fun sanitizePackage(value: String): String {
+        private fun sanitizePackage(value: String): String {
         val normalized = value.trim()
-        require(PACKAGE_REGEX.matches(normalized)) { "invalid package: $value" }
+        require(DesktopCoreNative.adbValidPackage(normalized)) { "invalid package: $value" }
         return normalized
     }
 
     companion object {
         const val LOOPBACK_HOST = "127.0.0.1"
         const val PORT = 38388
-        private val PACKAGE_REGEX = Regex("[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)+")
     }
+
 }

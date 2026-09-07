@@ -1,7 +1,7 @@
 package io.github.androiddesktop
 
 import android.content.Context
-import kotlin.math.min
+
 
 /**
  * Shared adaptive-density contract for the desktop shell.
@@ -28,51 +28,33 @@ data class AdaptiveDesktopMetrics(
     val consoleWidthDp: Int,
     val consoleHeightDp: Int
 ) {
-    companion object {
+        companion object {
         fun from(context: Context): AdaptiveDesktopMetrics {
             val configuration = context.resources.configuration
-            val widthDp = configuration.screenWidthDp.coerceAtLeast(320)
-            val heightDp = configuration.screenHeightDp.coerceAtLeast(240)
-            val compact = heightDp < 600
-            return if (compact) {
-                AdaptiveDesktopMetrics(
-                    compactPhone = true,
-                    outerHorizontalDp = 6,
-                    outerVerticalDp = 3,
-                    topTitleSp = 16f,
-                    dockButtonWidthDp = 56,
-                    dockAppWidthDp = 54,
-                    dockHeightDp = 44,
-                    dockIconDp = 22,
-                    dockLabelSp = 7f,
-                    launcherWidthDp = min(widthDp - 16, 420).coerceAtLeast(340),
-                    launcherPaddingDp = 12,
-                    launcherTileWidthDp = 92,
-                    launcherTileHeightDp = 68,
-                    launcherIconDp = 30,
-                    consoleWidthDp = min(widthDp - 16, 360).coerceAtLeast(300),
-                    consoleHeightDp = min(heightDp - 96, 150).coerceAtLeast(112)
-                )
-            } else {
-                AdaptiveDesktopMetrics(
-                    compactPhone = false,
-                    outerHorizontalDp = 12,
-                    outerVerticalDp = 6,
-                    topTitleSp = 20f,
-                    dockButtonWidthDp = 68,
-                    dockAppWidthDp = 62,
-                    dockHeightDp = 48,
-                    dockIconDp = 24,
-                    dockLabelSp = 8f,
-                    launcherWidthDp = 470,
-                    launcherPaddingDp = 18,
-                    launcherTileWidthDp = 104,
-                    launcherTileHeightDp = 88,
-                    launcherIconDp = 38,
-                    consoleWidthDp = 430,
-                    consoleHeightDp = 190
-                )
-            }
+            val packed = DesktopCoreNative.adaptiveDesktopMetrics(
+                configuration.screenWidthDp,
+                configuration.screenHeightDp,
+            )
+            check(packed.size == 16) { "Rust adaptive desktop metrics returned ${packed.size} fields" }
+            return AdaptiveDesktopMetrics(
+                compactPhone = packed[0] != 0,
+                outerHorizontalDp = packed[1],
+                outerVerticalDp = packed[2],
+                topTitleSp = packed[3].toFloat(),
+                dockButtonWidthDp = packed[4],
+                dockAppWidthDp = packed[5],
+                dockHeightDp = packed[6],
+                dockIconDp = packed[7],
+                dockLabelSp = packed[8].toFloat(),
+                launcherWidthDp = packed[9],
+                launcherPaddingDp = packed[10],
+                launcherTileWidthDp = packed[11],
+                launcherTileHeightDp = packed[12],
+                launcherIconDp = packed[13],
+                consoleWidthDp = packed[14],
+                consoleHeightDp = packed[15],
+            )
         }
     }
+
 }

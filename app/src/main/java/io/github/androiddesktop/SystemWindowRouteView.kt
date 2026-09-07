@@ -11,9 +11,11 @@ import android.widget.TextView
 /** Controller surface for routes that intentionally render through Android's system window layer. */
 class SystemWindowRouteView(
     context: Context,
-    private val targetPackage: String,
+        private val targetPackage: String,
     private val route: DesktopWindowRoute,
+    private val privilegeChannel: DesktopPrivilegeChannel,
     private val onState: (State) -> Unit,
+
 ) : LinearLayout(context) {
 
     data class State(
@@ -75,7 +77,7 @@ class SystemWindowRouteView(
         launchInFlight = true
         publish(State(route, false, null, "正在启动 $targetPackage · bounds=$lastBounds"))
         CoreIoDispatcher.execute {
-            val result = executor.launch(route, targetPackage, Rect(lastBounds))
+                        val result = executor.launch(route, privilegeChannel, targetPackage, Rect(lastBounds))
             post {
                 if (released) return@post
                 launchInFlight = false

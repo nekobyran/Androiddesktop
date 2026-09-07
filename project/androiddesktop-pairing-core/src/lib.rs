@@ -1,8 +1,10 @@
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use hmac::{Hmac, Mac};
-use sha2::Sha256;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use spake2::{Ed25519Group, Identity, Password, Spake2};
+use std::collections::HashSet;
 use subtle::ConstantTimeEq;
 
 type HmacSha256 = Hmac<Sha256>;
@@ -47,6 +49,163 @@ pub fn validate_identity(value: &str, name: &str) -> Result<(), String> {
         return Err(format!("{name} contains invalid characters"));
     }
     Ok(())
+}
+
+fn validate_urlsafe_field(
+    value: &str,
+    min_len: usize,
+    max_len: usize,
+    label: &str,
+) -> Result<(), String> {
+    if !(min_len..=max_len).contains(&value.len()) {
+        return Err(format!("{label} length is invalid"));
+    }
+    if !value
+        .bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    {
+        return Err(format!("{label} contains invalid characters"));
+    }
+    Ok(())
+}
+
+pub fn validate_remote_client_id(value: &str) -> Result<(), String> {
+    validate_urlsafe_field(value, 16, 80, "remote client id")
+}
+
+pub fn validate_remote_device_id(value: &str) -> Result<(), String> {
+    validate_urlsafe_field(value, 20, 64, "remote device id")
+}
+
+pub fn validate_remote_access_token(value: &str) -> Result<(), String> {
+    validate_urlsafe_field(value, 40, 64, "remote access token")
+}
+
+pub fn validate_remote_token_hash(value: &str) -> Result<(), String> {
+    if value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        Ok(())
+    } else {
+        Err("remote token hash must be 64 lowercase hexadecimal characters".to_owned())
+    }
+}
+
+pub fn validate_spake2_message(value: &str) -> Result<(), String> {
+    decode_message(value).map(|_| ())
+}
+
+pub fn remote_access_token_sha256(value: &str) -> Result<String, String> {
+    validate_remote_access_token(value)?;
+    let digest = Sha256::digest(value.as_bytes());
+    Ok(digest.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+pub fn remote_access_token_matches(stored_hash: &str, access_token: &str) -> bool {
+    if validate_remote_token_hash(stored_hash).is_err() {
+        return false;
+    }
+    let Ok(computed) = remote_access_token_sha256(access_token) else {
+        return false;
+    };
+    stored_hash.as_bytes().ct_eq(computed.as_bytes()).into()
+}
+
+const REMOTE_PAIRING_STORE_SCHEMA: u32 = 1;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct RemotePairingState {
+    schema: u32,
+    clients: Vec<RemotePairingRecord>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct RemotePairingRecord {
+    #[serde(rename = "clientId")]
+    client_id: String,
+    #[serde(rename = "tokenSha256")]
+    token_sha256: String,
+}
+
+impl RemotePairingState {
+    fn empty() -> Self {
+        Self {
+            schema: REMOTE_PAIRING_STORE_SCHEMA,
+            clients: Vec::new(),
+        }
+    }
+
+    fn parse(json: &str) -> Result<Self, String> {
+        let state: Self = serde_json::from_str(json)
+            .map_err(|error| format!("invalid remote pairing store JSON: {error}"))?;
+        if state.schema != REMOTE_PAIRING_STORE_SCHEMA {
+            return Err(format!("unsupported remote pairing schema={}", state.schema));
+        }
+        let mut ids = HashSet::with_capacity(state.clients.len());
+        for record in &state.clients {
+            validate_remote_client_id(&record.client_id)?;
+            validate_remote_token_hash(&record.token_sha256)?;
+            if !ids.insert(record.client_id.as_str()) {
+                return Err(format!("duplicate remote pairing client id: {}", record.client_id));
+            }
+        }
+        Ok(state)
+    }
+
+    fn encode(&self) -> Result<String, String> {
+        serde_json::to_string(self)
+            .map_err(|error| format!("remote pairing store encode failed: {error}"))
+    }
+}
+
+pub fn remote_pairing_state_empty() -> String {
+    RemotePairingState::empty()
+        .encode()
+        .expect("empty remote pairing state is serializable")
+}
+
+pub fn remote_pairing_state_normalize(json: &str) -> Result<String, String> {
+    RemotePairingState::parse(json)?.encode()
+}
+
+pub fn remote_pairing_state_pair(
+    json: &str,
+    client_id: &str,
+    access_token: &str,
+) -> Result<String, String> {
+    validate_remote_client_id(client_id)?;
+    let token_sha256 = remote_access_token_sha256(access_token)?;
+    let mut state = RemotePairingState::parse(json)?;
+    if let Some(record) = state.clients.iter_mut().find(|record| record.client_id == client_id) {
+        record.token_sha256 = token_sha256;
+    } else {
+        state.clients.push(RemotePairingRecord {
+            client_id: client_id.to_owned(),
+            token_sha256,
+        });
+    }
+    state.encode()
+}
+
+pub fn remote_pairing_state_authenticate(
+    json: &str,
+    access_token: &str,
+) -> Result<Option<String>, String> {
+    if validate_remote_access_token(access_token).is_err() {
+        return Ok(None);
+    }
+    let state = RemotePairingState::parse(json)?;
+    Ok(state
+        .clients
+        .iter()
+        .find(|record| remote_access_token_matches(&record.token_sha256, access_token))
+        .map(|record| record.client_id.clone()))
+}
+
+pub fn remote_pairing_state_count(json: &str) -> Result<usize, String> {
+    Ok(RemotePairingState::parse(json)?.clients.len())
 }
 
 pub fn client_start(
@@ -275,6 +434,69 @@ mod tests {
         let other = tls_binding(&token, &"cd".repeat(32)).unwrap();
         assert_eq!(first, same);
         assert_ne!(first, other);
+    }
+
+    #[test]
+    fn remote_pairing_store_rules_are_rust_owned() {
+        let token = URL_SAFE_NO_PAD.encode([9u8; 32]);
+        assert!(validate_remote_client_id("client-abcdefghijkl").is_ok());
+        assert!(validate_remote_client_id("short").is_err());
+        assert!(validate_remote_device_id("device-abcdefghijklmnop").is_ok());
+        assert!(validate_remote_access_token(&token).is_ok());
+        let hash = remote_access_token_sha256(&token).unwrap();
+        assert!(validate_remote_token_hash(&hash).is_ok());
+        assert!(remote_access_token_matches(&hash, &token));
+        assert!(!remote_access_token_matches(&hash, "invalid"));
+
+        let (_, message) = client_start(
+            "482913",
+            "client-abcdefghijklmnop",
+            "device-abcdefghijklmnop",
+        )
+        .unwrap();
+        assert!(validate_spake2_message(&message).is_ok());
+        assert!(validate_spake2_message("invalid").is_err());
+    }
+
+        #[test]
+    fn remote_pairing_json_state_is_rust_owned() {
+        let first_token = URL_SAFE_NO_PAD.encode([9u8; 32]);
+        let replacement_token = URL_SAFE_NO_PAD.encode([8u8; 32]);
+        let empty = remote_pairing_state_empty();
+        assert_eq!(remote_pairing_state_count(&empty).unwrap(), 0);
+
+        let paired = remote_pairing_state_pair(
+            &empty,
+            "client-abcdefghijkl",
+            &first_token,
+        )
+        .unwrap();
+        assert_eq!(remote_pairing_state_count(&paired).unwrap(), 1);
+        assert_eq!(
+            remote_pairing_state_authenticate(&paired, &first_token).unwrap(),
+            Some("client-abcdefghijkl".to_string()),
+        );
+
+        let replaced = remote_pairing_state_pair(
+            &paired,
+            "client-abcdefghijkl",
+            &replacement_token,
+        )
+        .unwrap();
+        assert_eq!(remote_pairing_state_count(&replaced).unwrap(), 1);
+        assert_eq!(remote_pairing_state_authenticate(&replaced, &first_token).unwrap(), None);
+        assert_eq!(
+            remote_pairing_state_authenticate(&replaced, &replacement_token).unwrap(),
+            Some("client-abcdefghijkl".to_string()),
+        );
+        assert_eq!(remote_pairing_state_normalize(&replaced).unwrap(), replaced);
+
+        let duplicate = format!(
+            "{{\"schema\":1,\"clients\":[{{\"clientId\":\"client-abcdefghijkl\",\"tokenSha256\":\"{}\"}},{{\"clientId\":\"client-abcdefghijkl\",\"tokenSha256\":\"{}\"}}]}}",
+            remote_access_token_sha256(&first_token).unwrap(),
+            remote_access_token_sha256(&replacement_token).unwrap(),
+        );
+        assert!(remote_pairing_state_normalize(&duplicate).is_err());
     }
 
     #[test]

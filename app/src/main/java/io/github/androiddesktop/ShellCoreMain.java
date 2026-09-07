@@ -1,6 +1,8 @@
 package io.github.androiddesktop;
 
 import android.annotation.TargetApi;
+import android.app.ActivityManager;
+import android.graphics.Rect;
 import android.content.AttributionSource;
 import android.content.Context;
 import android.content.ContextWrapper;
@@ -171,12 +173,70 @@ public final class ShellCoreMain {
                         "/system/bin/am", "start", "-W",
                         "--user", "current",
                         "--display", String.valueOf(displayId),
-                        "-f", "0x10000000",
-                        "--activity-multiple-task",
+                        "-a", "android.intent.action.MAIN",
+                        "-c", "android.intent.category.LAUNCHER",
+                                                "-f", "0x10200000",
                         "-n", component
                 );
             }
+                        case "task-find": {
+                if (parts.length != 2) return "ERR usage task-find|package";
+                final String pkg = validPackage(parts[1]);
+                if (pkg == null) return "ERR invalid package";
+                try {
+                    final int taskId = SystemTaskController.findTaskId(pkg);
+                    return taskId > 0 ? "OK taskId=" + taskId : "ERR task not found package=" + pkg;
+                } catch (Throwable error) {
+                    return "ERR task-find " + errorChain(error);
+                }
+            }
+            case "task-freeform": {
+                if (parts.length != 6) return "ERR usage task-freeform|taskId|left|top|right|bottom";
+                final Integer taskId = parseInt(parts[1]);
+                final Integer left = parseInt(parts[2]);
+                final Integer top = parseInt(parts[3]);
+                final Integer right = parseInt(parts[4]);
+                final Integer bottom = parseInt(parts[5]);
+                if (taskId == null || taskId <= 0) return "ERR invalid taskId";
+                if (!validBounds(left, top, right, bottom)) return "ERR invalid bounds";
+                try {
+                    final Rect bounds = new Rect(left, top, right, bottom);
+                    SystemTaskController.setFreeform(taskId, bounds);
+                    return "OK taskFreeform taskId=" + taskId + " bounds=" + bounds.flattenToString();
+                } catch (Throwable error) {
+                    return "ERR task-freeform " + errorChain(error);
+                }
+            }
+            case "task-resize": {
+                if (parts.length != 6) return "ERR usage task-resize|taskId|left|top|right|bottom";
+                final Integer taskId = parseInt(parts[1]);
+                final Integer left = parseInt(parts[2]);
+                final Integer top = parseInt(parts[3]);
+                final Integer right = parseInt(parts[4]);
+                final Integer bottom = parseInt(parts[5]);
+                if (taskId == null || taskId <= 0) return "ERR invalid taskId";
+                if (!validBounds(left, top, right, bottom)) return "ERR invalid bounds";
+                try {
+                    final Rect bounds = new Rect(left, top, right, bottom);
+                    SystemTaskController.resize(taskId, bounds);
+                    return "OK taskResize taskId=" + taskId + " bounds=" + bounds.flattenToString();
+                } catch (Throwable error) {
+                    return "ERR task-resize " + errorChain(error);
+                }
+            }
+            case "task-remove": {
+                if (parts.length != 2) return "ERR usage task-remove|taskId";
+                final Integer taskId = parseInt(parts[1]);
+                if (taskId == null || taskId <= 0) return "ERR invalid taskId";
+                try {
+                    final boolean removed = SystemTaskController.remove(taskId);
+                    return removed ? "OK taskRemoved taskId=" + taskId : "ERR task remove rejected taskId=" + taskId;
+                } catch (Throwable error) {
+                    return "ERR task-remove " + errorChain(error);
+                }
+            }
             case "tap": {
+
                 if (parts.length != 4) return "ERR usage tap|displayId|x|y";
                 final Integer displayId = parseInt(parts[1]);
                 final Integer x = parseInt(parts[2]);
@@ -470,7 +530,82 @@ public final class ShellCoreMain {
         }
     }
 
+        /** Direct privileged ActivityTaskManager interface; no `am`/shell command is used here. */
+    private static final class SystemTaskController {
+        private static final String I_ACTIVITY_TASK_MANAGER = "android.app.IActivityTaskManager";
+        private static final int WINDOWING_MODE_FREEFORM = 5;
+        private static final int RESIZE_MODE_USER_FORCED = 3;
+        private static final int INVALID_DISPLAY = -1;
+        private static final int MAX_TASKS = 96;
+
+        private static Object service() throws Exception {
+            final Class<?> activityTaskManager = Class.forName("android.app.ActivityTaskManager");
+            final Method getService = activityTaskManager.getDeclaredMethod("getService");
+            getService.setAccessible(true);
+            final Object service = getService.invoke(null);
+            if (service == null) throw new IllegalStateException("ActivityTaskManager.getService returned null");
+            return service;
+        }
+
+        private static Object invoke(String name, Class<?>[] parameterTypes, Object... args) throws Exception {
+            final Class<?> api = Class.forName(I_ACTIVITY_TASK_MANAGER);
+            final Method method = api.getMethod(name, parameterTypes);
+            method.setAccessible(true);
+            return method.invoke(service(), args);
+        }
+
+        static int findTaskId(String packageName) throws Exception {
+            final Object raw = invoke(
+                    "getTasks",
+                    new Class<?>[] {int.class, boolean.class, boolean.class, int.class},
+                    MAX_TASKS, false, false, INVALID_DISPLAY
+            );
+            if (!(raw instanceof List)) return -1;
+            final List<?> tasks = (List<?>) raw;
+            for (Object item : tasks) {
+                if (!(item instanceof ActivityManager.RunningTaskInfo)) continue;
+                final ActivityManager.RunningTaskInfo info = (ActivityManager.RunningTaskInfo) item;
+                if ((info.baseIntent != null && info.baseIntent.getComponent() != null
+                        && packageName.equals(info.baseIntent.getComponent().getPackageName()))
+                        || (info.topActivity != null && packageName.equals(info.topActivity.getPackageName()))
+                        || (info.baseActivity != null && packageName.equals(info.baseActivity.getPackageName()))) {
+                    return info.taskId;
+                }
+            }
+            return -1;
+        }
+
+        static void setFreeform(int taskId, Rect bounds) throws Exception {
+            final Object modeResult = invoke(
+                    "setTaskWindowingMode",
+                    new Class<?>[] {int.class, int.class, boolean.class},
+                    taskId, WINDOWING_MODE_FREEFORM, true
+            );
+            if (modeResult instanceof Boolean && !((Boolean) modeResult)) {
+                throw new IllegalStateException("setTaskWindowingMode rejected taskId=" + taskId);
+            }
+            resize(taskId, bounds);
+        }
+
+        static void resize(int taskId, Rect bounds) throws Exception {
+            final Object resizeResult = invoke(
+                    "resizeTask",
+                    new Class<?>[] {int.class, Rect.class, int.class},
+                    taskId, bounds, RESIZE_MODE_USER_FORCED
+            );
+            if (resizeResult instanceof Boolean && !((Boolean) resizeResult)) {
+                throw new IllegalStateException("resizeTask rejected taskId=" + taskId + " bounds=" + bounds);
+            }
+        }
+
+        static boolean remove(int taskId) throws Exception {
+            final Object result = invoke("removeTask", new Class<?>[] {int.class}, taskId);
+            return !(result instanceof Boolean) || ((Boolean) result);
+        }
+    }
+
     private static final class ShellContext extends ContextWrapper {
+
         static final ShellContext INSTANCE = new ShellContext(resolveBaseContext());
 
         private ShellContext(Context base) {
@@ -653,6 +788,12 @@ public final class ShellCoreMain {
     private static String validPackage(String value) {
         final String trimmed = safe(value).trim();
         return PACKAGE_PATTERN.matcher(trimmed).matches() ? trimmed : null;
+    }
+
+        private static boolean validBounds(Integer left, Integer top, Integer right, Integer bottom) {
+        return left != null && top != null && right != null && bottom != null
+                && left >= 0 && top >= 0 && right > left && bottom > top
+                && right - left >= 120 && bottom - top >= 120;
     }
 
     private static Integer parseInt(String value) {

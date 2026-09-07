@@ -27,10 +27,24 @@ class NiriStyleWindowManager(
     private val appsByWindowId = linkedMapOf<Int, DesktopApp>()
     private var packedState = intArrayOf(-1, 0)
 
-    fun addWindow(id: Int, app: DesktopApp, requestedWidthPx: Int = columnWidthPx): NiriWorkspaceState {
-        val next = nativeTransition(ACTION_ADD, id, requestedWidthPx)
+        fun addWindow(
+        id: Int,
+        app: DesktopApp,
+        initialFloatingBounds: Rect,
+        openFloating: Boolean,
+        requestedWidthPx: Int = columnWidthPx,
+    ): NiriWorkspaceState {
         appsByWindowId[id] = app
-        packedState = next
+        packedState = nativeTransition(ACTION_ADD, id, requestedWidthPx)
+        packedState = nativeTransition(
+            ACTION_UPDATE_BOUNDS,
+            id,
+            initialFloatingBounds.left,
+            initialFloatingBounds.top,
+            initialFloatingBounds.right,
+            initialFloatingBounds.bottom,
+        )
+        if (openFloating) packedState = nativeTransition(ACTION_TOGGLE_FLOATING, id)
         return snapshot()
     }
 
@@ -53,7 +67,19 @@ class NiriStyleWindowManager(
     fun moveFocused(forward: Boolean): NiriWorkspaceState =
         commit(nativeTransition(ACTION_MOVE_FOCUSED, arg0 = if (forward) 1 else 0))
 
-    fun toggleFloating(id: Int): NiriWorkspaceState = commit(nativeTransition(ACTION_TOGGLE_FLOATING, id))
+        fun toggleFloating(id: Int): NiriWorkspaceState = commit(nativeTransition(ACTION_TOGGLE_FLOATING, id))
+
+        fun setFloating(id: Int, floating: Boolean): NiriWorkspaceState {
+        val current = snapshot().columns.firstOrNull { it.windowId == id }
+            ?: error("Unknown Niri window $id")
+        return if (current.floating == floating) snapshot() else toggleFloating(id)
+    }
+
+                                fun setAllFloating(floating: Boolean): NiriWorkspaceState =
+        commit(nativeTransition(ACTION_SET_ALL_FLOATING, arg0 = if (floating) 1 else 0))
+
+    fun switchFocusBetweenFloatingAndTiling(): NiriWorkspaceState =
+        commit(nativeTransition(ACTION_SWITCH_LAYOUT_FOCUS))
 
     fun snapshot(): NiriWorkspaceState {
         require(packedState.size >= STATE_HEADER_WIDTH) { "Rust Niri state header is missing" }
@@ -93,9 +119,9 @@ class NiriStyleWindowManager(
         val state = snapshot()
         return buildString {
             appendLine("== desktop window state ==")
-            appendLine("model=Rust-owned ordered windows + focus + persisted freeform bounds")
-            appendLine("rules.layout=Rust-owned centered horizontal columns")
-            appendLine("freeform.layout=direct drag/resize bounds")
+                        appendLine("model=Rust-owned ordered windows + focus + persisted niri floating bounds")
+            appendLine("rules.default=niri scrolling-tiling; individual windows may toggle floating")
+            appendLine("freeform.default=niri floating; floating layout is non-scrolling and direct-manipulation")
             appendLine("columns=${state.columns.size}")
             appendLine("focusedIndex=${state.focusedIndex}")
             state.columns.forEachIndexed { index, column ->
@@ -143,6 +169,8 @@ class NiriStyleWindowManager(
         const val ACTION_FOCUS_PREVIOUS = 4
         const val ACTION_FOCUS_WINDOW = 5
         const val ACTION_MOVE_FOCUSED = 6
-        const val ACTION_TOGGLE_FLOATING = 7
+                                const val ACTION_TOGGLE_FLOATING = 7
+        const val ACTION_SWITCH_LAYOUT_FOCUS = 8
+        const val ACTION_SET_ALL_FLOATING = 9
     }
 }

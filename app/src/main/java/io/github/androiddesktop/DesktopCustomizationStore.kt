@@ -3,6 +3,7 @@ package io.github.androiddesktop
 import android.content.Context
 
 
+
 enum class DesktopBarDirection {
     Bottom,
     Top,
@@ -24,6 +25,15 @@ enum class DesktopStartMenuStyle {
     Tiles,
 }
 
+enum class DesktopDockHoverStyle {
+    Macos,
+    MyDockFinder,
+    ScaleOnly,
+    GlowScale,
+    Disabled,
+}
+
+
 enum class DesktopWindowMode {
     Rules,
     Freeform,
@@ -31,12 +41,19 @@ enum class DesktopWindowMode {
 
 enum class DesktopWindowRoute {
     Auto,
-    AndroidTilingWmAdb,
-    DroidOsShizuku,
-    FreeformShellHybrid,
-    DextopVirtualDisplay,
-    ActivityOptionsCompatibility,
+    ShellTaskFreeform,
+    SystemServiceWindowControl,
+    BinderFreeformControl,
+    VirtualDisplayWorkspace,
 }
+
+enum class DesktopPrivilegeChannel {
+    Auto,
+    ShizukuSui,
+    WirelessAdb,
+    Stellar,
+}
+
 
 object DebugWindowRouteOverride {
     @Volatile var route: DesktopWindowRoute? = null
@@ -78,14 +95,16 @@ enum class DesktopWallpaperMode {
 }
 
 data class DesktopCustomization(
-    val windowMode: DesktopWindowMode = DesktopWindowMode.Rules,
-    val windowRoute: DesktopWindowRoute = DesktopWindowRoute.Auto,
+        val windowMode: DesktopWindowMode = DesktopWindowMode.Rules,
+        val windowRoute: DesktopWindowRoute = DesktopWindowRoute.VirtualDisplayWorkspace,
+    val privilegeChannel: DesktopPrivilegeChannel = DesktopPrivilegeChannel.Auto,
     val themeMode: DesktopThemeMode = DesktopThemeMode.System,
+
     val colorSource: DesktopColorSource = DesktopColorSource.Custom,
     val customColorSeedArgb: Int = 0xFF6750A4.toInt(),
     val wallpaperColorSeedArgb: Int = 0xFF4E6478.toInt(),
     val wallpaperMode: DesktopWallpaperMode = DesktopWallpaperMode.BuiltIn,
-    val wallpaperUri: String = "",
+    val wallpaperUris: List<String> = emptyList(),
     val wallpaperUrl: String = "",
     val wallpaperRefreshMinutes: Int = 15,
     val wallpaperCrossfadeMs: Int = 420,
@@ -98,11 +117,21 @@ data class DesktopCustomization(
     val dockSizePercent: Int = 100,
         val dockOpacityPercent: Int = 78,
     val dockSurfaceStyle: DesktopSurfaceStyle = DesktopSurfaceStyle.Gaussian,
-    val dockBlurRadiusDp: Int = 18,
+        val dockBlurRadiusDp: Int = 18,
     val dockOffsetDp: Int = 10,
-    val finderEnabled: Boolean = true,
-        val finderHeightDp: Int = 40,
-    val finderOpacityPercent: Int = 72,
+    val dockHoverStyle: DesktopDockHoverStyle = DesktopDockHoverStyle.Macos,
+    val dockHoverScalePercent: Int = 200,
+    val dockHoverRadiusPercent: Int = 325,
+    val dockHoverLiftPercent: Int = 20,
+    val dockHoverGlowPercent: Int = 58,
+    val dockHoverAnimationMs: Int = 85,
+    val dockSeparatorThicknessDp: Int = 1,
+    val dockSeparatorLengthPercent: Int = 56,
+    val dockSeparatorOpacityPercent: Int = 36,
+    val dockSeparatorMarginDp: Int = 5,
+
+        val finderEnabled: Boolean = true,
+                val finderHeightDp: Int = 56,
     val finderSurfaceStyle: DesktopSurfaceStyle = DesktopSurfaceStyle.Gaussian,
     val finderBlurRadiusDp: Int = 18,
         val finderShowDate: Boolean = true,
@@ -134,32 +163,44 @@ class DesktopCustomizationStore(context: Context) {
     private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
         fun load(): DesktopCustomization = DesktopCustomization(
-                windowMode = enumValue(PREF_WINDOW_MODE, DesktopCustomization.Default.windowMode),
-                                                                windowRoute = DebugWindowRouteOverride.route ?: enumValue(PREF_WINDOW_ROUTE, DesktopCustomization.Default.windowRoute),
-        themeMode = enumValue(PREF_THEME_MODE, DesktopCustomization.Default.themeMode),
-        colorSource = enumValue(PREF_COLOR_SOURCE, DesktopCustomization.Default.colorSource),
+                windowMode = enumValue(ENUM_WINDOW_MODE, PREF_WINDOW_MODE, DesktopCustomization.Default.windowMode),
+                                                                                                                                                                                                                                                                windowRoute = DebugWindowRouteOverride.route ?: windowRouteValue(),
+        privilegeChannel = enumValue(ENUM_PRIVILEGE_CHANNEL, PREF_PRIVILEGE_CHANNEL, DesktopCustomization.Default.privilegeChannel),
+        themeMode = enumValue(ENUM_THEME_MODE, PREF_THEME_MODE, DesktopCustomization.Default.themeMode),
+
+        colorSource = enumValue(ENUM_COLOR_SOURCE, PREF_COLOR_SOURCE, DesktopCustomization.Default.colorSource),
         customColorSeedArgb = prefs.getInt(PREF_CUSTOM_COLOR_SEED, DesktopCustomization.Default.customColorSeedArgb),
         wallpaperColorSeedArgb = prefs.getInt(PREF_WALLPAPER_COLOR_SEED, DesktopCustomization.Default.wallpaperColorSeedArgb),
-        wallpaperMode = enumValue(PREF_WALLPAPER_MODE, DesktopCustomization.Default.wallpaperMode),
-        wallpaperUri = prefs.getString(PREF_WALLPAPER_URI, DesktopCustomization.Default.wallpaperUri).orEmpty(),
+        wallpaperMode = enumValue(ENUM_WALLPAPER_MODE, PREF_WALLPAPER_MODE, DesktopCustomization.Default.wallpaperMode),
+        wallpaperUris = wallpaperUrisValue(),
         wallpaperUrl = prefs.getString(PREF_WALLPAPER_URL, DesktopCustomization.Default.wallpaperUrl).orEmpty(),
                 wallpaperRefreshMinutes = normalizedInt(PREF_WALLPAPER_REFRESH, DesktopCustomization.Default.wallpaperRefreshMinutes, SETTING_WALLPAPER_REFRESH_MINUTES),
         wallpaperCrossfadeMs = normalizedInt(PREF_WALLPAPER_CROSSFADE, DesktopCustomization.Default.wallpaperCrossfadeMs, SETTING_WALLPAPER_CROSSFADE_MS),
-        launcherPresentation = enumValue(PREF_LAUNCHER_PRESENTATION, DesktopCustomization.Default.launcherPresentation),
-        launcherLayoutMode = enumValue(PREF_LAUNCHER_LAYOUT, DesktopCustomization.Default.launcherLayoutMode),
+        launcherPresentation = enumValue(ENUM_LAUNCHER_PRESENTATION, PREF_LAUNCHER_PRESENTATION, DesktopCustomization.Default.launcherPresentation),
+        launcherLayoutMode = enumValue(ENUM_LAUNCHER_LAYOUT, PREF_LAUNCHER_LAYOUT, DesktopCustomization.Default.launcherLayoutMode),
         launcherColumns = normalizedInt(PREF_LAUNCHER_COLUMNS, DesktopCustomization.Default.launcherColumns, SETTING_LAUNCHER_COLUMNS),
         launcherRows = normalizedInt(PREF_LAUNCHER_ROWS, DesktopCustomization.Default.launcherRows, SETTING_LAUNCHER_ROWS),
         launcherBlurRadiusDp = normalizedInt(PREF_LAUNCHER_BLUR_RADIUS, DesktopCustomization.Default.launcherBlurRadiusDp, SETTING_LAUNCHER_BLUR_RADIUS_DP),
-        dockDirection = enumValue(PREF_DOCK_DIRECTION, DesktopCustomization.Default.dockDirection),
+        dockDirection = enumValue(ENUM_BAR_DIRECTION, PREF_DOCK_DIRECTION, DesktopCustomization.Default.dockDirection),
         dockSizePercent = normalizedInt(PREF_DOCK_SIZE, DesktopCustomization.Default.dockSizePercent, SETTING_DOCK_SIZE_PERCENT),
                 dockOpacityPercent = normalizedInt(PREF_DOCK_OPACITY, DesktopCustomization.Default.dockOpacityPercent, SETTING_DOCK_OPACITY_PERCENT),
-                        dockSurfaceStyle = enumValue(PREF_DOCK_SURFACE, DesktopCustomization.Default.dockSurfaceStyle),
-        dockBlurRadiusDp = normalizedInt(PREF_DOCK_BLUR_RADIUS, DesktopCustomization.Default.dockBlurRadiusDp, SETTING_DOCK_BLUR_RADIUS_DP),
+                        dockSurfaceStyle = enumValue(ENUM_SURFACE_STYLE, PREF_DOCK_SURFACE, DesktopCustomization.Default.dockSurfaceStyle),
+                dockBlurRadiusDp = normalizedInt(PREF_DOCK_BLUR_RADIUS, DesktopCustomization.Default.dockBlurRadiusDp, SETTING_DOCK_BLUR_RADIUS_DP),
         dockOffsetDp = normalizedInt(PREF_DOCK_OFFSET, DesktopCustomization.Default.dockOffsetDp, SETTING_DOCK_OFFSET_DP),
-        finderEnabled = prefs.getBoolean(PREF_FINDER_ENABLED, DesktopCustomization.Default.finderEnabled),
-                finderHeightDp = normalizedInt(PREF_FINDER_HEIGHT, DesktopCustomization.Default.finderHeightDp, SETTING_FINDER_HEIGHT_DP).coerceIn(40, 52),
-        finderOpacityPercent = normalizedInt(PREF_FINDER_OPACITY, DesktopCustomization.Default.finderOpacityPercent, SETTING_FINDER_OPACITY_PERCENT),
-        finderSurfaceStyle = enumValue(PREF_FINDER_SURFACE, DesktopCustomization.Default.finderSurfaceStyle),
+        dockHoverStyle = enumValue(ENUM_DOCK_HOVER_STYLE, PREF_DOCK_HOVER_STYLE, DesktopCustomization.Default.dockHoverStyle),
+        dockHoverScalePercent = normalizedInt(PREF_DOCK_HOVER_SCALE, DesktopCustomization.Default.dockHoverScalePercent, SETTING_DOCK_HOVER_SCALE_PERCENT),
+        dockHoverRadiusPercent = normalizedInt(PREF_DOCK_HOVER_RADIUS, DesktopCustomization.Default.dockHoverRadiusPercent, SETTING_DOCK_HOVER_RADIUS_PERCENT),
+        dockHoverLiftPercent = normalizedInt(PREF_DOCK_HOVER_LIFT, DesktopCustomization.Default.dockHoverLiftPercent, SETTING_DOCK_HOVER_LIFT_PERCENT),
+        dockHoverGlowPercent = normalizedInt(PREF_DOCK_HOVER_GLOW, DesktopCustomization.Default.dockHoverGlowPercent, SETTING_DOCK_HOVER_GLOW_PERCENT),
+        dockHoverAnimationMs = normalizedInt(PREF_DOCK_HOVER_ANIMATION, DesktopCustomization.Default.dockHoverAnimationMs, SETTING_DOCK_HOVER_ANIMATION_MS),
+        dockSeparatorThicknessDp = normalizedInt(PREF_DOCK_SEPARATOR_THICKNESS, DesktopCustomization.Default.dockSeparatorThicknessDp, SETTING_DOCK_SEPARATOR_THICKNESS_DP),
+        dockSeparatorLengthPercent = normalizedInt(PREF_DOCK_SEPARATOR_LENGTH, DesktopCustomization.Default.dockSeparatorLengthPercent, SETTING_DOCK_SEPARATOR_LENGTH_PERCENT),
+        dockSeparatorOpacityPercent = normalizedInt(PREF_DOCK_SEPARATOR_OPACITY, DesktopCustomization.Default.dockSeparatorOpacityPercent, SETTING_DOCK_SEPARATOR_OPACITY_PERCENT),
+        dockSeparatorMarginDp = normalizedInt(PREF_DOCK_SEPARATOR_MARGIN, DesktopCustomization.Default.dockSeparatorMarginDp, SETTING_DOCK_SEPARATOR_MARGIN_DP),
+
+                finderEnabled = prefs.getBoolean(PREF_FINDER_ENABLED, DesktopCustomization.Default.finderEnabled),
+                        finderHeightDp = normalizedInt(PREF_FINDER_HEIGHT, DesktopCustomization.Default.finderHeightDp, SETTING_FINDER_HEIGHT_DP),
+        finderSurfaceStyle = finderBlurStyleValue(),
         finderBlurRadiusDp = normalizedInt(PREF_FINDER_BLUR_RADIUS, DesktopCustomization.Default.finderBlurRadiusDp, SETTING_FINDER_BLUR_RADIUS_DP),
                 finderShowDate = prefs.getBoolean(PREF_FINDER_DATE, DesktopCustomization.Default.finderShowDate),
         finderShowLunar = prefs.getBoolean(PREF_FINDER_LUNAR, DesktopCustomization.Default.finderShowLunar),
@@ -175,22 +216,25 @@ class DesktopCustomizationStore(context: Context) {
         doubleClickOpen = prefs.getBoolean(PREF_DOUBLE_CLICK_OPEN, DesktopCustomization.Default.doubleClickOpen),
         windowSnappingEnabled = prefs.getBoolean(PREF_WINDOW_SNAPPING, DesktopCustomization.Default.windowSnappingEnabled),
         bottomBarEnabled = prefs.getBoolean(PREF_BOTTOM_ENABLED, DesktopCustomization.Default.bottomBarEnabled),
-        bottomBarDirection = enumValue(PREF_BOTTOM_DIRECTION, DesktopCustomization.Default.bottomBarDirection),
+        bottomBarDirection = enumValue(ENUM_BAR_DIRECTION, PREF_BOTTOM_DIRECTION, DesktopCustomization.Default.bottomBarDirection),
         bottomBarSizePercent = normalizedInt(PREF_BOTTOM_SIZE, DesktopCustomization.Default.bottomBarSizePercent, SETTING_BOTTOM_BAR_SIZE_PERCENT),
         bottomBarOpacityPercent = normalizedInt(PREF_BOTTOM_OPACITY, DesktopCustomization.Default.bottomBarOpacityPercent, SETTING_BOTTOM_BAR_OPACITY_PERCENT),
-        startMenuStyle = enumValue(PREF_START_STYLE, DesktopCustomization.Default.startMenuStyle),
+        startMenuStyle = enumValue(ENUM_START_MENU_STYLE, PREF_START_STYLE, DesktopCustomization.Default.startMenuStyle),
     )
 
     fun save(value: DesktopCustomization) {
         prefs.edit()
                                                 .putString(PREF_WINDOW_MODE, value.windowMode.name)
-            .putString(PREF_WINDOW_ROUTE, value.windowRoute.name)
+                        .putString(PREF_WINDOW_ROUTE, value.windowRoute.name)
+            .putString(PREF_PRIVILEGE_CHANNEL, value.privilegeChannel.name)
             .putString(PREF_THEME_MODE, value.themeMode.name)
+
             .putString(PREF_COLOR_SOURCE, value.colorSource.name)
             .putInt(PREF_CUSTOM_COLOR_SEED, value.customColorSeedArgb)
             .putInt(PREF_WALLPAPER_COLOR_SEED, value.wallpaperColorSeedArgb)
             .putString(PREF_WALLPAPER_MODE, value.wallpaperMode.name)
-            .putString(PREF_WALLPAPER_URI, value.wallpaperUri)
+            .putString(PREF_WALLPAPER_URIS, encodeWallpaperUris(value.wallpaperUris))
+            .remove(LEGACY_PREF_WALLPAPER_URI)
             .putString(PREF_WALLPAPER_URL, value.wallpaperUrl)
             .putInt(PREF_WALLPAPER_REFRESH, value.wallpaperRefreshMinutes)
             .putInt(PREF_WALLPAPER_CROSSFADE, value.wallpaperCrossfadeMs)
@@ -203,11 +247,21 @@ class DesktopCustomizationStore(context: Context) {
             .putInt(PREF_DOCK_SIZE, value.dockSizePercent)
                         .putInt(PREF_DOCK_OPACITY, value.dockOpacityPercent)
             .putString(PREF_DOCK_SURFACE, value.dockSurfaceStyle.name)
-            .putInt(PREF_DOCK_BLUR_RADIUS, value.dockBlurRadiusDp)
+                        .putInt(PREF_DOCK_BLUR_RADIUS, value.dockBlurRadiusDp)
             .putInt(PREF_DOCK_OFFSET, value.dockOffsetDp)
-            .putBoolean(PREF_FINDER_ENABLED, value.finderEnabled)
+            .putString(PREF_DOCK_HOVER_STYLE, value.dockHoverStyle.name)
+            .putInt(PREF_DOCK_HOVER_SCALE, value.dockHoverScalePercent)
+            .putInt(PREF_DOCK_HOVER_RADIUS, value.dockHoverRadiusPercent)
+            .putInt(PREF_DOCK_HOVER_LIFT, value.dockHoverLiftPercent)
+            .putInt(PREF_DOCK_HOVER_GLOW, value.dockHoverGlowPercent)
+            .putInt(PREF_DOCK_HOVER_ANIMATION, value.dockHoverAnimationMs)
+            .putInt(PREF_DOCK_SEPARATOR_THICKNESS, value.dockSeparatorThicknessDp)
+            .putInt(PREF_DOCK_SEPARATOR_LENGTH, value.dockSeparatorLengthPercent)
+            .putInt(PREF_DOCK_SEPARATOR_OPACITY, value.dockSeparatorOpacityPercent)
+            .putInt(PREF_DOCK_SEPARATOR_MARGIN, value.dockSeparatorMarginDp)
+
+                        .putBoolean(PREF_FINDER_ENABLED, value.finderEnabled)
             .putInt(PREF_FINDER_HEIGHT, value.finderHeightDp)
-            .putInt(PREF_FINDER_OPACITY, value.finderOpacityPercent)
             .putString(PREF_FINDER_SURFACE, value.finderSurfaceStyle.name)
             .putInt(PREF_FINDER_BLUR_RADIUS, value.finderBlurRadiusDp)
                         .putBoolean(PREF_FINDER_DATE, value.finderShowDate)
@@ -236,36 +290,114 @@ class DesktopCustomizationStore(context: Context) {
         private fun normalizedInt(key: String, fallback: Int, setting: Int): Int =
         DesktopCoreNative.normalizeCustomizationInt(setting, prefs.getInt(key, fallback))
 
-    private inline fun <reified T : Enum<T>> enumValue(key: String, fallback: T): T =
-        runCatching { enumValueOf<T>(prefs.getString(key, fallback.name).orEmpty()) }.getOrDefault(fallback)
+    private fun wallpaperUrisValue(): List<String> {
+        val stored = prefs.getString(PREF_WALLPAPER_URIS, null)
+        if (stored != null) return decodeWallpaperUris(stored)
 
-        private companion object {
+        val legacy = prefs.getString(LEGACY_PREF_WALLPAPER_URI, null)?.trim().orEmpty()
+        val migrated = if (legacy.isEmpty()) emptyList() else listOf(legacy)
+        check(
+            prefs.edit()
+                .putString(PREF_WALLPAPER_URIS, encodeWallpaperUris(migrated))
+                .remove(LEGACY_PREF_WALLPAPER_URI)
+                .commit()
+        ) { "Failed to migrate local wallpaper selection" }
+        return migrated
+    }
+
+        private fun decodeWallpaperUris(encoded: String): List<String> =
+        DesktopCoreNative.wallpaperUrisDecode(encoded).toList()
+
+    private fun encodeWallpaperUris(uris: List<String>): String =
+        DesktopCoreNative.wallpaperUrisEncode(uris.toTypedArray())
+
+
+            private fun windowRouteValue(): DesktopWindowRoute {
+        val stored = prefs.getString(PREF_WINDOW_ROUTE, DesktopCustomization.Default.windowRoute.name).orEmpty()
+        val routeId = DesktopCoreNative.windowRouteStorageV1ToCurrentId(stored)
+        val route = DesktopWindowRoute.entries[routeId]
+        if (stored != route.name) {
+            check(prefs.edit().putString(PREF_WINDOW_ROUTE, route.name).commit()) {
+                "Failed to persist migrated window route"
+            }
+        }
+        return route
+    }
+
+
+                private fun finderBlurStyleValue(): DesktopSurfaceStyle {
+        val stored = prefs.getString(PREF_FINDER_SURFACE, DesktopCustomization.Default.finderSurfaceStyle.name).orEmpty()
+        val normalized = DesktopSurfaceStyle.entries[DesktopCoreNative.finderSurfaceStyleCurrentId(stored)]
+        if (stored != normalized.name) {
+            prefs.edit().putString(PREF_FINDER_SURFACE, normalized.name).apply()
+        }
+        return normalized
+    }
+
+
+        private inline fun <reified T : Enum<T>> enumValue(setting: Int, key: String, fallback: T): T {
+        val stored = prefs.getString(key, fallback.name).orEmpty()
+        val normalized = enumValues<T>()[DesktopCoreNative.customizationEnumCurrentId(setting, stored)]
+        if (stored != normalized.name) {
+            prefs.edit().putString(key, normalized.name).apply()
+        }
+        return normalized
+    }
+
+
+
+                private companion object {
+        const val ENUM_WINDOW_MODE = 0
+        const val ENUM_PRIVILEGE_CHANNEL = 1
+        const val ENUM_THEME_MODE = 2
+        const val ENUM_COLOR_SOURCE = 3
+        const val ENUM_WALLPAPER_MODE = 4
+        const val ENUM_LAUNCHER_PRESENTATION = 5
+        const val ENUM_LAUNCHER_LAYOUT = 6
+        const val ENUM_BAR_DIRECTION = 7
+        const val ENUM_SURFACE_STYLE = 8
+        const val ENUM_DOCK_HOVER_STYLE = 9
+        const val ENUM_START_MENU_STYLE = 10
+
         const val SETTING_WALLPAPER_REFRESH_MINUTES = 0
+
         const val SETTING_WALLPAPER_CROSSFADE_MS = 1
         const val SETTING_LAUNCHER_COLUMNS = 2
         const val SETTING_LAUNCHER_ROWS = 3
         const val SETTING_LAUNCHER_BLUR_RADIUS_DP = 4
         const val SETTING_DOCK_SIZE_PERCENT = 5
         const val SETTING_DOCK_OPACITY_PERCENT = 6
-        const val SETTING_DOCK_OFFSET_DP = 7
+                const val SETTING_DOCK_OFFSET_DP = 7
         const val SETTING_FINDER_HEIGHT_DP = 8
-        const val SETTING_FINDER_OPACITY_PERCENT = 9
                 const val SETTING_BOTTOM_BAR_SIZE_PERCENT = 10
         const val SETTING_BOTTOM_BAR_OPACITY_PERCENT = 11
-        const val SETTING_DOCK_BLUR_RADIUS_DP = 12
+                const val SETTING_DOCK_BLUR_RADIUS_DP = 12
         const val SETTING_FINDER_BLUR_RADIUS_DP = 13
+        const val SETTING_DOCK_HOVER_SCALE_PERCENT = 14
+        const val SETTING_DOCK_HOVER_RADIUS_PERCENT = 15
+        const val SETTING_DOCK_HOVER_LIFT_PERCENT = 16
+        const val SETTING_DOCK_HOVER_GLOW_PERCENT = 17
+        const val SETTING_DOCK_HOVER_ANIMATION_MS = 18
+        const val SETTING_DOCK_SEPARATOR_THICKNESS_DP = 19
+        const val SETTING_DOCK_SEPARATOR_LENGTH_PERCENT = 20
+        const val SETTING_DOCK_SEPARATOR_OPACITY_PERCENT = 21
+        const val SETTING_DOCK_SEPARATOR_MARGIN_DP = 22
+
 
                 const val PREFS_NAME = "androiddesktop.customization.v1"
 
 
                                 const val PREF_WINDOW_MODE = "window_mode"
-        const val PREF_WINDOW_ROUTE = "window_route"
+                const val PREF_WINDOW_ROUTE = "window_route"
+        const val PREF_PRIVILEGE_CHANNEL = "privilege_channel"
         const val PREF_THEME_MODE = "theme_mode"
+
         const val PREF_COLOR_SOURCE = "color_source"
         const val PREF_CUSTOM_COLOR_SEED = "custom_color_seed_argb"
         const val PREF_WALLPAPER_COLOR_SEED = "wallpaper_color_seed_argb"
         const val PREF_WALLPAPER_MODE = "wallpaper_mode"
-        const val PREF_WALLPAPER_URI = "wallpaper_uri"
+        const val PREF_WALLPAPER_URIS = "wallpaper_uris_json"
+        const val LEGACY_PREF_WALLPAPER_URI = "wallpaper_uri"
         const val PREF_WALLPAPER_URL = "wallpaper_url"
         const val PREF_WALLPAPER_REFRESH = "wallpaper_refresh_minutes"
         const val PREF_WALLPAPER_CROSSFADE = "wallpaper_crossfade_ms"
@@ -278,11 +410,21 @@ class DesktopCustomizationStore(context: Context) {
         const val PREF_DOCK_SIZE = "dock_size_percent"
                 const val PREF_DOCK_OPACITY = "dock_opacity_percent"
         const val PREF_DOCK_SURFACE = "dock_surface_style"
-        const val PREF_DOCK_BLUR_RADIUS = "dock_blur_radius_dp"
+                const val PREF_DOCK_BLUR_RADIUS = "dock_blur_radius_dp"
         const val PREF_DOCK_OFFSET = "dock_offset_dp"
-        const val PREF_FINDER_ENABLED = "finder_enabled"
+        const val PREF_DOCK_HOVER_STYLE = "dock_hover_style"
+        const val PREF_DOCK_HOVER_SCALE = "dock_hover_scale_percent"
+        const val PREF_DOCK_HOVER_RADIUS = "dock_hover_radius_percent"
+        const val PREF_DOCK_HOVER_LIFT = "dock_hover_lift_percent"
+        const val PREF_DOCK_HOVER_GLOW = "dock_hover_glow_percent"
+        const val PREF_DOCK_HOVER_ANIMATION = "dock_hover_animation_ms"
+        const val PREF_DOCK_SEPARATOR_THICKNESS = "dock_separator_thickness_dp"
+        const val PREF_DOCK_SEPARATOR_LENGTH = "dock_separator_length_percent"
+        const val PREF_DOCK_SEPARATOR_OPACITY = "dock_separator_opacity_percent"
+        const val PREF_DOCK_SEPARATOR_MARGIN = "dock_separator_margin_dp"
+
+                const val PREF_FINDER_ENABLED = "finder_enabled"
         const val PREF_FINDER_HEIGHT = "finder_height_dp"
-        const val PREF_FINDER_OPACITY = "finder_opacity_percent"
         const val PREF_FINDER_SURFACE = "finder_surface_style"
         const val PREF_FINDER_BLUR_RADIUS = "finder_blur_radius_dp"
                 const val PREF_FINDER_DATE = "finder_show_date"

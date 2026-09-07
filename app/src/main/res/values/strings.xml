@@ -41,12 +41,14 @@
     <string name="shortcut_action_move_next">向后移动当前窗口</string>
     <string name="shortcut_action_fullscreen">切换当前窗口全屏</string>
     <string name="shortcut_action_minimize">最小化当前窗口</string>
-    <string name="shortcut_action_close">关闭当前窗口</string>
+        <string name="shortcut_action_close">关闭当前窗口</string>
+    <string name="shortcut_action_toggle_floating">切换平铺 / 浮动</string>
+    <string name="shortcut_action_switch_layout_focus">在浮动 / 平铺间切换焦点</string>
     <string name="workbench_close">关闭领航工作台</string>
     <string name="workbench_add_app">添加应用到工作台</string>
     <string name="workbench_add_title">添加到工作台</string>
     <string name="workbench_picker_close">关闭应用选择</string>
-    <string name="workbench_empty">从右侧选择 App 进入工作台</string>
+        <string name="workbench_empty">从右侧选择 App 进入工作台</string>
     <string name="workbench_add_app_description">添加 %1$s 到工作台</string>
     <string name="workbench_loading_display">正在创建虚拟显示…</string>
     <string name="workbench_loading_core">正在连接特权内核…</string>
@@ -54,3 +56,4 @@
     <string name="workbench_loading_starting">正在启动 %1$s…</string>
     <string name="workbench_loading_failed">工作台启动失败</string>
 </resources>
+
