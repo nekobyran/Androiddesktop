@@ -577,6 +577,8 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
         desktopItemHost = DesktopItemHost(
             context = this,
             layer = desktopItemLayer,
+            overlayLayer = rootLayer,
+            blurTarget = desktopBlurTarget,
             store = desktopItemStore,
             availableApps = { launchableAppsCache ?: listOf(settingsApp(), fileManagerApp()) },
                         resolveApp = ::resolveDockApp,

@@ -17,7 +17,8 @@
     <string name="desktop_choose_app">选择应用</string>
     <string name="desktop_choose_folder">选择文件夹</string>
     <string name="desktop_no_available_apps">没有可添加的应用</string>
-    <string name="desktop_no_folders">当前没有文件夹</string>
+        <string name="desktop_no_folders">当前没有文件夹</string>
+    <string name="desktop_no_compatible_folders">没有可接收此应用的文件夹</string>
     <string name="desktop_folder_delete_confirm">删除文件夹会把其中的应用移回桌面。</string>
 
     <string name="settings_shortcuts_title">快捷键</string>

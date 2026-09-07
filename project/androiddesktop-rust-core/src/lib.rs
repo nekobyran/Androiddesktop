@@ -105,6 +105,7 @@ pub const DESKTOP_ITEM_ACTION_MOVE_TO_FOLDER: i32 = 4;
 pub const DESKTOP_ITEM_ACTION_REMOVE_APP: i32 = 5;
 pub const DESKTOP_ITEM_ACTION_DELETE_FOLDER: i32 = 6;
 pub const DESKTOP_ITEM_ACTION_ARRANGE_ROOT: i32 = 7;
+pub const DESKTOP_ITEM_ACTION_MERGE_APPS: i32 = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 enum DesktopItemKindCore {
@@ -315,6 +316,55 @@ pub fn desktop_items_transition(request: DesktopItemsTransition<'_>) -> Result<S
             {
                 item.parent_folder_id = None;
             }
+        }
+        DESKTOP_ITEM_ACTION_MERGE_APPS => {
+            let source_index = items
+                .iter()
+                .position(|item| item.id == id)
+                .ok_or_else(|| "Dragged desktop app does not exist".to_string())?;
+            let target_id = parent_folder_id;
+            let target_index = items
+                .iter()
+                .position(|item| item.id == target_id)
+                .ok_or_else(|| "Folder merge target does not exist".to_string())?;
+            if source_index == target_index {
+                return Err("Cannot merge a desktop app with itself".to_string());
+            }
+                        if items[source_index].kind != DesktopItemKindCore::App
+                || items[target_index].kind != DesktopItemKindCore::App
+                || items[source_index].parent_folder_id.is_some()
+                || items[target_index].parent_folder_id.is_some()
+            {
+                return Err("Folder merge requires two root desktop apps".to_string());
+            }
+            if items[source_index].package_name == items[target_index].package_name {
+                return Err("Folder cannot contain duplicate app packages".to_string());
+            }
+            let folder_id = package_name.trim();
+            if folder_id.is_empty() || items.iter().any(|item| item.id == folder_id) {
+                return Err("Folder merge requires a unique folder id".to_string());
+            }
+            let folder_title = title.trim();
+            if folder_title.is_empty() {
+                return Err("Folder title cannot be blank".to_string());
+            }
+            let folder_x = items[target_index].x;
+            let folder_y = items[target_index].y;
+            items[source_index].parent_folder_id = Some(folder_id.to_string());
+            items[target_index].parent_folder_id = Some(folder_id.to_string());
+            let insert_index = source_index.min(target_index);
+            items.insert(
+                insert_index,
+                DesktopItemCore {
+                    id: folder_id.to_string(),
+                    kind: DesktopItemKindCore::Folder,
+                    title: folder_title.to_string(),
+                    package_name: String::new(),
+                    parent_folder_id: None,
+                    x: folder_x,
+                    y: folder_y,
+                },
+            );
         }
         DESKTOP_ITEM_ACTION_ARRANGE_ROOT => {
             let columns = value0;
@@ -4648,6 +4698,59 @@ mod tests {
         assert_eq!((items[0].x, items[0].y), (10, 10));
     }
 
+    #[test]
+    fn desktop_apps_merge_into_one_root_folder_atomically() {
+        let state = desktop_transition(
+            "[]",
+            DESKTOP_ITEM_ACTION_ADD_APP,
+            "app-a",
+            "Alpha",
+            "com.example.alpha",
+            "",
+            [20, 30, 0, 0],
+        )
+        .unwrap();
+        let state = desktop_transition(
+            &state,
+            DESKTOP_ITEM_ACTION_ADD_APP,
+            "app-b",
+            "Beta",
+            "com.example.beta",
+            "",
+            [140, 30, 0, 0],
+        )
+        .unwrap();
+        let merged = desktop_transition(
+            &state,
+            DESKTOP_ITEM_ACTION_MERGE_APPS,
+            "app-a",
+            "Utilities",
+            "folder-new",
+            "app-b",
+            [0, 0, 0, 0],
+        )
+        .unwrap();
+        let items = desktop_items_decode(&merged).unwrap();
+        let folder = items.iter().find(|item| item.id == "folder-new").unwrap();
+        assert_eq!(folder.kind, DesktopItemKindCore::Folder);
+        assert_eq!(folder.title, "Utilities");
+        assert_eq!((folder.x, folder.y), (140, 30));
+        assert_eq!(items.iter().filter(|item| item.parent_folder_id.is_none()).count(), 1);
+        assert_eq!(
+            items.iter().filter(|item| item.parent_folder_id.as_deref() == Some("folder-new")).count(),
+            2,
+        );
+        assert!(desktop_transition(
+            &merged,
+            DESKTOP_ITEM_ACTION_MERGE_APPS,
+            "app-a",
+            "Again",
+            "folder-again",
+            "app-b",
+            [0, 0, 0, 0],
+        )
+        .is_err());
+    }
     #[test]
     fn desktop_widget_state_and_geometry_are_rust_owned() {
         let state =
