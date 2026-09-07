@@ -36,12 +36,11 @@ object DesktopCoreNative {
 
     @JvmStatic
     private external fun ruleLayout(
-        count: Int,
+        requestedWidths: IntArray,
         focusIndex: Int,
         workspaceWidth: Int,
         workspaceHeight: Int,
         gap: Int,
-        columnWidthPercent: Int,
     ): IntArray
 
     @JvmStatic
@@ -477,15 +476,14 @@ object DesktopCoreNative {
     }
 
     fun ruleRects(
-        count: Int,
+        requestedWidths: IntArray,
         focusIndex: Int,
         workspaceWidth: Int,
         workspaceHeight: Int,
         gap: Int,
-        columnWidthPercent: Int = 72,
     ): List<Rect> {
-        val packed = ruleLayout(count, focusIndex, workspaceWidth, workspaceHeight, gap, columnWidthPercent)
-        require(packed.size == count.coerceAtLeast(0) * 4) { "Rust rule layout returned an invalid rectangle payload" }
+        val packed = ruleLayout(requestedWidths, focusIndex, workspaceWidth, workspaceHeight, gap)
+        require(packed.size == requestedWidths.size * 4) { "Rust rule layout returned an invalid rectangle payload" }
         return packed.asList().chunked(4).map { values ->
             Rect(values[0], values[1], values[2], values[3])
         }

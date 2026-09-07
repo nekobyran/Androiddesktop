@@ -2166,7 +2166,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
             app = app,
             initialFloatingBounds = initialBounds,
             openFloating = customization.windowMode == DesktopWindowMode.Freeform,
-            requestedWidthPx = initialBounds.width(),
+            requestedWidthPx = if (customization.windowMode == DesktopWindowMode.Rules) defaultRuleColumnWidthPx() else initialBounds.width(),
         )
         desktopWindows[id] = DesktopWindow(id, app, Rect(initialBounds), DisplayMode.PlaceholderSurface, "无线调试与特权 CORE")
         windowApps[id] = app
@@ -2344,7 +2344,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
             app = app,
             initialFloatingBounds = initialBounds,
             openFloating = customization.windowMode == DesktopWindowMode.Freeform,
-            requestedWidthPx = initialBounds.width(),
+            requestedWidthPx = if (customization.windowMode == DesktopWindowMode.Rules) defaultRuleColumnWidthPx() else initialBounds.width(),
         )
         val effectiveMode = if (builtIn) DisplayMode.PlaceholderSurface else mode
         val window = DesktopWindow(id, app, Rect(initialBounds), effectiveMode, note)
@@ -2516,6 +2516,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
                 niriManager.updateBounds(windowId, bounds)
             },
             onMoveFinished = { _, _ -> },
+            onResizeFinished = { _, _ -> },
             dialogStyle = true,
         ).apply {
             tag = id
@@ -2547,6 +2548,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
 
                 },
         onMoveFinished = { windowId, bounds -> snapWindowAfterMove(windowId, bounds) },
+        onResizeFinished = { windowId, _ -> finishWindowResize(windowId) },
     ).apply {
         tag = id
         setContent(content)
@@ -2588,6 +2590,11 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
         )
         else -> defaultLandscapeWindowBounds(index)
     }
+    private fun defaultRuleColumnWidthPx(): Int {
+        val parentWidth = windowLayer.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
+        return ((parentWidth - dp(32)).coerceAtLeast(dp(280)) / 2).coerceAtLeast(dp(280))
+    }
+
     private fun defaultLandscapeWindowBounds(index: Int): Rect {
         val parentWidth = windowLayer.width.takeIf { it > 0 }
             ?: resources.displayMetrics.widthPixels
@@ -2602,7 +2609,14 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
             cascadeStep = dp(14),
         )
     }
-        private fun snapWindowAfterMove(id: Int, bounds: Rect) {
+        private fun finishWindowResize(id: Int) {
+        if (customization.windowMode != DesktopWindowMode.Rules) return
+        val frame = columnViews[id] as? BorderlessDesktopWindow ?: return
+        if (frame.fullscreen) return
+        applyWindowManagementMode(animated = true)
+    }
+
+    private fun snapWindowAfterMove(id: Int, bounds: Rect) {
         if (!customization.windowSnappingEnabled || customization.windowMode != DesktopWindowMode.Freeform) return
         val frame = columnViews[id] as? BorderlessDesktopWindow ?: return
         val parentWidth = windowLayer.width.takeIf { it > 0 } ?: return
@@ -2806,12 +2820,11 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
 
         if (tiled.isNotEmpty()) {
             val rects = DesktopCoreNative.ruleRects(
-                count = tiled.size,
+                requestedWidths = tiled.map { it.bounds.width() }.toIntArray(),
                 focusIndex = focusedTiledIndex,
                 workspaceWidth = windowLayer.width,
                 workspaceHeight = windowLayer.height,
                 gap = dp(16),
-                columnWidthPercent = 82,
             )
             tiled.zip(rects).forEach { (column, rect) ->
                 val frame = columnViews[column.windowId] as? BorderlessDesktopWindow ?: return@forEach

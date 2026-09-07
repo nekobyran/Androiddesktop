@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.core.graphics.ColorUtils
 import android.graphics.Rect
 import android.view.Gravity
+import android.util.Log
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
@@ -24,6 +25,7 @@ class BorderlessDesktopWindow(
     private val onCloseRequested: (Int) -> Unit,
     private val onBoundsChanged: (Int, Rect) -> Unit,
     private val onMoveFinished: (Int, Rect) -> Unit,
+    private val onResizeFinished: (Int, Rect) -> Unit,
     private val dialogStyle: Boolean = false,
 ) : FrameLayout(context) {
     private val density = resources.displayMetrics.density
@@ -170,7 +172,7 @@ class BorderlessDesktopWindow(
     }
 
     override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
-                if (fullscreen || !freeformEnabled) return super.onInterceptTouchEvent(event)
+                if (fullscreen) return super.onInterceptTouchEvent(event)
 
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
@@ -178,11 +180,11 @@ class BorderlessDesktopWindow(
                                 if (edges != 0) {
                     NiriWindowMotion.cancelBounds(this)
                     resizeEdges = edges
+                    Log.i("AndroiddesktopWindow", "resizeStart id=$windowId edges=$edges bounds=${currentBounds().flattenToString()} freeform=$freeformEnabled")
                     resizeDownRawX = event.rawX
                     resizeDownRawY = event.rawY
                     resizeStartBounds = currentBounds()
                     dismissActionMenu()
-                    onFocusRequested(windowId)
                     parent?.requestDisallowInterceptTouchEvent(true)
                     return true
                 }
@@ -193,7 +195,7 @@ class BorderlessDesktopWindow(
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
-                if (resizeEdges == 0 || fullscreen || !freeformEnabled) return super.onTouchEvent(event)
+                if (resizeEdges == 0 || fullscreen) return super.onTouchEvent(event)
 
         when (event.actionMasked) {
             MotionEvent.ACTION_MOVE -> {
@@ -205,6 +207,8 @@ class BorderlessDesktopWindow(
                 resizeEdges = 0
                 parent?.requestDisallowInterceptTouchEvent(false)
                 notifyBoundsChanged()
+                Log.i("AndroiddesktopWindow", "resizeFinish id=$windowId bounds=${currentBounds().flattenToString()} freeform=$freeformEnabled")
+                onResizeFinished(windowId, currentBounds())
                 return true
             }
         }

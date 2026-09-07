@@ -18,44 +18,63 @@ pub struct WindowRect {
 }
 
 pub fn rule_layout(
-    count: usize,
+    requested_widths: &[i32],
     focus_index: usize,
     workspace_width: i32,
     workspace_height: i32,
     gap: i32,
-    column_width_percent: i32,
 ) -> Vec<WindowRect> {
-    if count == 0 || workspace_width <= 0 || workspace_height <= 0 {
+    if requested_widths.is_empty() || workspace_width <= 0 || workspace_height <= 0 {
         return Vec::new();
     }
     let gap = gap.max(0);
-    let width_percent = column_width_percent.clamp(40, 92);
     let usable_width = (workspace_width - gap * 2).max(1);
-    let column_width = (usable_width * width_percent / 100).max(1);
     let column_height = (workspace_height - gap * 2).max(1);
-    let stride = column_width + gap;
-    let focus = focus_index.min(count - 1) as i32;
+    let preset_width = |requested: i32| {
+        let candidates = [
+            (usable_width / 3).max(1),
+            (usable_width / 2).max(1),
+            (usable_width * 2 / 3).max(1),
+        ];
+        let requested = if requested > 0 {
+            requested.clamp(candidates[0], candidates[2])
+        } else {
+            candidates[1]
+        };
+        candidates
+            .into_iter()
+            .min_by_key(|candidate| (candidate - requested).abs())
+            .unwrap_or(candidates[1])
+    };
+    let widths: Vec<i32> = requested_widths
+        .iter()
+        .map(|requested| preset_width(*requested))
+        .collect();
+    let focus = focus_index.min(widths.len() - 1);
     let content_width = gap
         .saturating_mul(2)
-        .saturating_add(column_width.saturating_mul(count as i32))
-        .saturating_add(gap.saturating_mul(count.saturating_sub(1) as i32));
-    let max_scroll = (content_width - workspace_width).max(0);
+        .saturating_add(widths.iter().copied().sum::<i32>())
+        .saturating_add(gap.saturating_mul(widths.len().saturating_sub(1) as i32));
     let focused_right_world = gap
-        .saturating_add(focus.saturating_mul(stride))
-        .saturating_add(column_width);
+        .saturating_add(widths.iter().take(focus + 1).copied().sum::<i32>())
+        .saturating_add(gap.saturating_mul(focus as i32));
+    let max_scroll = (content_width - workspace_width).max(0);
     let scroll_x = (focused_right_world - (workspace_width - gap))
         .max(0)
         .min(max_scroll);
 
-    (0..count)
-        .map(|index| {
-            let left = gap + index as i32 * stride - scroll_x;
-            WindowRect {
+    let mut left = gap - scroll_x;
+    widths
+        .into_iter()
+        .map(|width| {
+            let rect = WindowRect {
                 left,
                 top: gap,
-                right: left + column_width,
+                right: left + width,
                 bottom: gap + column_height,
-            }
+            };
+            left = left.saturating_add(width).saturating_add(gap);
+            rect
         })
         .collect()
 }
@@ -2385,20 +2404,36 @@ pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_dockInter
 pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_ruleLayout(
     mut env: JNIEnv,
     _class: JClass,
-    count: jint,
+    requested_widths: JIntArray,
     focus_index: jint,
     workspace_width: jint,
     workspace_height: jint,
     gap: jint,
-    column_width_percent: jint,
 ) -> jintArray {
+    let len = match env.get_array_length(&requested_widths) {
+        Ok(len) => len.max(0) as usize,
+        Err(error) => {
+            let _ = env.throw_new(
+                "java/lang/IllegalArgumentException",
+                format!("rule layout width array length failed: {error}"),
+            );
+            return std::ptr::null_mut();
+        }
+    };
+    let mut requested = vec![0_i32; len];
+    if let Err(error) = env.get_int_array_region(&requested_widths, 0, &mut requested) {
+        let _ = env.throw_new(
+            "java/lang/IllegalArgumentException",
+            format!("rule layout width array read failed: {error}"),
+        );
+        return std::ptr::null_mut();
+    }
     let rects = rule_layout(
-        count.max(0) as usize,
+        &requested,
         focus_index.max(0) as usize,
         workspace_width,
         workspace_height,
         gap,
-        column_width_percent,
     );
     let mut packed = Vec::<jint>::with_capacity(rects.len() * 4);
     for rect in rects {
@@ -2423,7 +2458,6 @@ pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_ruleLayou
     }
     array.into_raw()
 }
-
 #[no_mangle]
 pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_pageCount(
     _env: JNIEnv,
@@ -4286,14 +4320,23 @@ mod tests {
 
     #[test]
     fn focused_rule_column_stays_visible_in_scrolling_layout() {
-        let layout = rule_layout(3, 1, 1200, 700, 20, 82);
+        let layout = rule_layout(&[380, 580, 800], 1, 1200, 700, 20);
         assert_eq!(layout.len(), 3);
         assert!(layout[0].left < layout[1].left);
         assert!(layout[2].left > layout[1].left);
         assert!(layout[1].right <= 1180);
         assert_eq!(layout[1].top, 20);
         assert_eq!(layout[1].bottom, 680);
-        assert!(layout[1].right - layout[1].left > 900);
+        assert_eq!(layout[0].right - layout[0].left, 386);
+        assert_eq!(layout[1].right - layout[1].left, 580);
+        assert_eq!(layout[2].right - layout[2].left, 773);
+    }
+
+    #[test]
+    fn rule_column_widths_snap_to_niri_default_proportions() {
+        let thirds = rule_layout(&[350, 600, 900], 0, 1200, 700, 20);
+        let widths: Vec<i32> = thirds.iter().map(|rect| rect.right - rect.left).collect();
+        assert_eq!(widths, vec![386, 580, 773]);
     }
 
     #[test]
