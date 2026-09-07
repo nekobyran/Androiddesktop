@@ -131,18 +131,18 @@ data class DesktopCustomization(
     val wallpaperNightUris: List<String> = emptyList(),
     val wallpaperDayStartHour: Int = 7,
     val wallpaperNightStartHour: Int = 19,
+    val surfaceStyle: DesktopSurfaceStyle = DesktopSurfaceStyle.Gaussian,
+
     val launcherPresentation: DesktopLauncherPresentation = DesktopLauncherPresentation.Fullscreen,
     val launcherLayoutMode: DesktopLauncherLayoutMode = DesktopLauncherLayoutMode.PagedGrid,
     val launcherColumns: Int = 7,
     val launcherRows: Int = 5,
-    val launcherSurfaceStyle: DesktopSurfaceStyle = DesktopSurfaceStyle.Gaussian,
     val launcherBlurRadiusDp: Int = 22,
     val launcherWindowWidthDp: Int = 980,
     val launcherWindowHeightDp: Int = 640,
     val dockDirection: DesktopBarDirection = DesktopBarDirection.Bottom,
     val dockSizePercent: Int = 100,
         val dockOpacityPercent: Int = 78,
-    val dockSurfaceStyle: DesktopSurfaceStyle = DesktopSurfaceStyle.Gaussian,
         val dockBlurRadiusDp: Int = 18,
     val dockOffsetDp: Int = 10,
     val dockHoverStyle: DesktopDockHoverStyle = DesktopDockHoverStyle.Macos,
@@ -159,7 +159,6 @@ data class DesktopCustomization(
         val finderEnabled: Boolean = true,
                 val finderHeightDp: Int = 56,
     val finderCornerRadiusDp: Int = 22,
-    val finderSurfaceStyle: DesktopSurfaceStyle = DesktopSurfaceStyle.Gaussian,
     val finderBlurRadiusDp: Int = 18,
         val finderShowDate: Boolean = true,
     val finderShowLunar: Boolean = true,
@@ -216,18 +215,18 @@ class DesktopCustomizationStore(context: Context) {
         wallpaperNightUris = wallpaperSubsetValue(PREF_WALLPAPER_NIGHT_URIS),
         wallpaperDayStartHour = normalizedInt(PREF_WALLPAPER_DAY_START_HOUR, DesktopCustomization.Default.wallpaperDayStartHour, SETTING_WALLPAPER_DAY_START_HOUR),
         wallpaperNightStartHour = normalizedInt(PREF_WALLPAPER_NIGHT_START_HOUR, DesktopCustomization.Default.wallpaperNightStartHour, SETTING_WALLPAPER_NIGHT_START_HOUR),
+        surfaceStyle = enumValue(ENUM_SURFACE_STYLE, PREF_SURFACE_STYLE, DesktopCustomization.Default.surfaceStyle),
+
         launcherPresentation = enumValue(ENUM_LAUNCHER_PRESENTATION, PREF_LAUNCHER_PRESENTATION, DesktopCustomization.Default.launcherPresentation),
         launcherLayoutMode = enumValue(ENUM_LAUNCHER_LAYOUT, PREF_LAUNCHER_LAYOUT, DesktopCustomization.Default.launcherLayoutMode),
         launcherColumns = normalizedInt(PREF_LAUNCHER_COLUMNS, DesktopCustomization.Default.launcherColumns, SETTING_LAUNCHER_COLUMNS),
         launcherRows = normalizedInt(PREF_LAUNCHER_ROWS, DesktopCustomization.Default.launcherRows, SETTING_LAUNCHER_ROWS),
-        launcherSurfaceStyle = enumValue(ENUM_SURFACE_STYLE, PREF_LAUNCHER_SURFACE, DesktopCustomization.Default.launcherSurfaceStyle),
         launcherBlurRadiusDp = normalizedInt(PREF_LAUNCHER_BLUR_RADIUS, DesktopCustomization.Default.launcherBlurRadiusDp, SETTING_LAUNCHER_BLUR_RADIUS_DP),
         launcherWindowWidthDp = normalizedInt(PREF_LAUNCHER_WINDOW_WIDTH, DesktopCustomization.Default.launcherWindowWidthDp, SETTING_LAUNCHER_WINDOW_WIDTH_DP),
         launcherWindowHeightDp = normalizedInt(PREF_LAUNCHER_WINDOW_HEIGHT, DesktopCustomization.Default.launcherWindowHeightDp, SETTING_LAUNCHER_WINDOW_HEIGHT_DP),
         dockDirection = enumValue(ENUM_BAR_DIRECTION, PREF_DOCK_DIRECTION, DesktopCustomization.Default.dockDirection),
         dockSizePercent = normalizedInt(PREF_DOCK_SIZE, DesktopCustomization.Default.dockSizePercent, SETTING_DOCK_SIZE_PERCENT),
                 dockOpacityPercent = normalizedInt(PREF_DOCK_OPACITY, DesktopCustomization.Default.dockOpacityPercent, SETTING_DOCK_OPACITY_PERCENT),
-                        dockSurfaceStyle = enumValue(ENUM_SURFACE_STYLE, PREF_DOCK_SURFACE, DesktopCustomization.Default.dockSurfaceStyle),
                 dockBlurRadiusDp = normalizedInt(PREF_DOCK_BLUR_RADIUS, DesktopCustomization.Default.dockBlurRadiusDp, SETTING_DOCK_BLUR_RADIUS_DP),
         dockOffsetDp = normalizedInt(PREF_DOCK_OFFSET, DesktopCustomization.Default.dockOffsetDp, SETTING_DOCK_OFFSET_DP),
         dockHoverStyle = enumValue(ENUM_DOCK_HOVER_STYLE, PREF_DOCK_HOVER_STYLE, DesktopCustomization.Default.dockHoverStyle),
@@ -244,7 +243,6 @@ class DesktopCustomizationStore(context: Context) {
                 finderEnabled = prefs.getBoolean(PREF_FINDER_ENABLED, DesktopCustomization.Default.finderEnabled),
                         finderHeightDp = normalizedInt(PREF_FINDER_HEIGHT, DesktopCustomization.Default.finderHeightDp, SETTING_FINDER_HEIGHT_DP),
         finderCornerRadiusDp = normalizedInt(PREF_FINDER_CORNER_RADIUS, DesktopCustomization.Default.finderCornerRadiusDp, SETTING_FINDER_CORNER_RADIUS_DP),
-        finderSurfaceStyle = finderBlurStyleValue(),
         finderBlurRadiusDp = normalizedInt(PREF_FINDER_BLUR_RADIUS, DesktopCustomization.Default.finderBlurRadiusDp, SETTING_FINDER_BLUR_RADIUS_DP),
                 finderShowDate = prefs.getBoolean(PREF_FINDER_DATE, DesktopCustomization.Default.finderShowDate),
         finderShowLunar = prefs.getBoolean(PREF_FINDER_LUNAR, DesktopCustomization.Default.finderShowLunar),
@@ -295,18 +293,18 @@ class DesktopCustomizationStore(context: Context) {
             .putString(PREF_WALLPAPER_NIGHT_URIS, encodeWallpaperUris(value.wallpaperNightUris))
             .putInt(PREF_WALLPAPER_DAY_START_HOUR, value.wallpaperDayStartHour)
             .putInt(PREF_WALLPAPER_NIGHT_START_HOUR, value.wallpaperNightStartHour)
+            .putString(PREF_SURFACE_STYLE, value.surfaceStyle.name)
+
             .putString(PREF_LAUNCHER_PRESENTATION, value.launcherPresentation.name)
             .putString(PREF_LAUNCHER_LAYOUT, value.launcherLayoutMode.name)
             .putInt(PREF_LAUNCHER_COLUMNS, value.launcherColumns)
             .putInt(PREF_LAUNCHER_ROWS, value.launcherRows)
-            .putString(PREF_LAUNCHER_SURFACE, value.launcherSurfaceStyle.name)
             .putInt(PREF_LAUNCHER_BLUR_RADIUS, value.launcherBlurRadiusDp)
             .putInt(PREF_LAUNCHER_WINDOW_WIDTH, value.launcherWindowWidthDp)
             .putInt(PREF_LAUNCHER_WINDOW_HEIGHT, value.launcherWindowHeightDp)
             .putString(PREF_DOCK_DIRECTION, value.dockDirection.name)
             .putInt(PREF_DOCK_SIZE, value.dockSizePercent)
                         .putInt(PREF_DOCK_OPACITY, value.dockOpacityPercent)
-            .putString(PREF_DOCK_SURFACE, value.dockSurfaceStyle.name)
                         .putInt(PREF_DOCK_BLUR_RADIUS, value.dockBlurRadiusDp)
             .putInt(PREF_DOCK_OFFSET, value.dockOffsetDp)
             .putString(PREF_DOCK_HOVER_STYLE, value.dockHoverStyle.name)
@@ -322,7 +320,6 @@ class DesktopCustomizationStore(context: Context) {
 
                         .putBoolean(PREF_FINDER_ENABLED, value.finderEnabled)
             .putInt(PREF_FINDER_HEIGHT, value.finderHeightDp)
-            .putString(PREF_FINDER_SURFACE, value.finderSurfaceStyle.name)
             .putInt(PREF_FINDER_BLUR_RADIUS, value.finderBlurRadiusDp)
                         .putBoolean(PREF_FINDER_DATE, value.finderShowDate)
             .putBoolean(PREF_FINDER_LUNAR, value.finderShowLunar)
@@ -394,17 +391,6 @@ class DesktopCustomizationStore(context: Context) {
         }
         return route
     }
-
-
-                private fun finderBlurStyleValue(): DesktopSurfaceStyle {
-        val stored = prefs.getString(PREF_FINDER_SURFACE, DesktopCustomization.Default.finderSurfaceStyle.name).orEmpty()
-        val normalized = DesktopSurfaceStyle.entries[DesktopCoreNative.finderSurfaceStyleCurrentId(stored)]
-        if (stored != normalized.name) {
-            prefs.edit().putString(PREF_FINDER_SURFACE, normalized.name).apply()
-        }
-        return normalized
-    }
-
 
         private inline fun <reified T : Enum<T>> enumValue(setting: Int, key: String, fallback: T): T {
         val stored = prefs.getString(key, fallback.name).orEmpty()
@@ -490,18 +476,18 @@ class DesktopCustomizationStore(context: Context) {
         const val PREF_WALLPAPER_NIGHT_URIS = "wallpaper_night_uris_json"
         const val PREF_WALLPAPER_DAY_START_HOUR = "wallpaper_day_start_hour"
         const val PREF_WALLPAPER_NIGHT_START_HOUR = "wallpaper_night_start_hour"
+        const val PREF_SURFACE_STYLE = "surface_style"
+
         const val PREF_LAUNCHER_PRESENTATION = "launcher_presentation"
         const val PREF_LAUNCHER_LAYOUT = "launcher_layout"
         const val PREF_LAUNCHER_COLUMNS = "launcher_columns"
         const val PREF_LAUNCHER_ROWS = "launcher_rows"
-        const val PREF_LAUNCHER_SURFACE = "launcher_surface_style"
         const val PREF_LAUNCHER_BLUR_RADIUS = "launcher_blur_radius_dp"
         const val PREF_LAUNCHER_WINDOW_WIDTH = "launcher_window_width_dp"
         const val PREF_LAUNCHER_WINDOW_HEIGHT = "launcher_window_height_dp"
         const val PREF_DOCK_DIRECTION = "dock_direction"
         const val PREF_DOCK_SIZE = "dock_size_percent"
                 const val PREF_DOCK_OPACITY = "dock_opacity_percent"
-        const val PREF_DOCK_SURFACE = "dock_surface_style"
                 const val PREF_DOCK_BLUR_RADIUS = "dock_blur_radius_dp"
         const val PREF_DOCK_OFFSET = "dock_offset_dp"
         const val PREF_DOCK_HOVER_STYLE = "dock_hover_style"
@@ -518,7 +504,6 @@ class DesktopCustomizationStore(context: Context) {
                 const val PREF_FINDER_ENABLED = "finder_enabled"
         const val PREF_FINDER_HEIGHT = "finder_height_dp"
         const val PREF_FINDER_CORNER_RADIUS = "finder_corner_radius_dp"
-        const val PREF_FINDER_SURFACE = "finder_surface_style"
         const val PREF_FINDER_BLUR_RADIUS = "finder_blur_radius_dp"
                 const val PREF_FINDER_DATE = "finder_show_date"
         const val PREF_FINDER_LUNAR = "finder_show_lunar"

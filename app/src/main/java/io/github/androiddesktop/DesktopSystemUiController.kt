@@ -157,7 +157,7 @@ class DesktopSystemUiController(
         disposed = false
         val config = callbacks.customization()
         val sectionRadius = dp(config.finderCornerRadiusDp)
-        val sectionColor = when (config.finderSurfaceStyle) {
+        val sectionColor = when (config.surfaceStyle) {
             DesktopSurfaceStyle.Gaussian -> ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHigh, 118)
             DesktopSurfaceStyle.Acrylic -> ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHighest, 148)
             DesktopSurfaceStyle.Transparent -> Color.TRANSPARENT

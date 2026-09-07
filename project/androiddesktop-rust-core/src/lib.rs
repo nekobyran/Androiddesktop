@@ -999,16 +999,6 @@ pub fn customization_enum_current_id(setting: i32, stored: &str) -> Result<i32, 
     Ok(id)
 }
 
-pub fn finder_surface_style_current_id(stored: &str) -> i32 {
-    match stored {
-        "Gaussian" => 0,
-        "Acrylic" => 1,
-        "Transparent" => 2,
-        "Solid" => 3,
-        _ => 0,
-    }
-}
-
 pub fn normalize_ui_scale_percent(value: i32) -> i32 {
     let stepped = ((value as f32 / 5.0).round() as i32).saturating_mul(5);
     stepped.clamp(50, 125)
@@ -3340,21 +3330,6 @@ pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_customiza
 }
 
 #[no_mangle]
-pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_finderSurfaceStyleCurrentId(
-    mut env: JNIEnv,
-    _class: JClass,
-    stored: JString,
-) -> jint {
-    match jni_string_arg(&mut env, &stored, "finder surface style") {
-        Ok(stored) => finder_surface_style_current_id(&stored),
-        Err(error) => {
-            let _ = env.throw_new("java/lang/IllegalArgumentException", error);
-            0
-        }
-    }
-}
-
-#[no_mangle]
 pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_wallpaperRotationIndex(
     mut env: JNIEnv,
     _class: JClass,
@@ -4949,14 +4924,13 @@ mod tests {
         );
         assert!(customization_enum_current_id(999, "anything").is_err());
     }
-
     #[test]
-    fn finder_surface_style_policy_is_rust_owned() {
-        assert_eq!(finder_surface_style_current_id("Gaussian"), 0);
-        assert_eq!(finder_surface_style_current_id("Acrylic"), 1);
-        assert_eq!(finder_surface_style_current_id("Transparent"), 2);
-        assert_eq!(finder_surface_style_current_id("Solid"), 3);
-        assert_eq!(finder_surface_style_current_id("unknown"), 0);
+    fn global_surface_style_policy_is_rust_owned() {
+        assert_eq!(customization_enum_current_id(CUSTOMIZATION_ENUM_SURFACE_STYLE, "Gaussian").unwrap(), 0);
+        assert_eq!(customization_enum_current_id(CUSTOMIZATION_ENUM_SURFACE_STYLE, "Acrylic").unwrap(), 1);
+        assert_eq!(customization_enum_current_id(CUSTOMIZATION_ENUM_SURFACE_STYLE, "Transparent").unwrap(), 2);
+        assert_eq!(customization_enum_current_id(CUSTOMIZATION_ENUM_SURFACE_STYLE, "Solid").unwrap(), 3);
+        assert_eq!(customization_enum_current_id(CUSTOMIZATION_ENUM_SURFACE_STYLE, "unknown").unwrap(), 0);
     }
 
     #[test]

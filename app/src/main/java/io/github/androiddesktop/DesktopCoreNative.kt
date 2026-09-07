@@ -251,10 +251,6 @@ object DesktopCoreNative {
     external fun customizationEnumCurrentId(setting: Int, stored: String): Int
 
     @JvmStatic
-    external fun finderSurfaceStyleCurrentId(stored: String): Int
-
-
-    @JvmStatic
     external fun wallpaperRotationIndex(itemCount: Int, intervalMinutes: Int, epochMinute: Long): Int
 
     @JvmStatic

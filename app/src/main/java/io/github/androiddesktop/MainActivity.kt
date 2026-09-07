@@ -802,7 +802,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
         desktopSystemUi = controller
         controller.installDesktopContextMenu(desktopLayer)
                 val content = controller.buildTopBar()
-        val topBarStyle = customization.finderSurfaceStyle
+        val topBarStyle = customization.surfaceStyle
         val blurEnabled = topBarStyle == DesktopSurfaceStyle.Gaussian || topBarStyle == DesktopSurfaceStyle.Acrylic
         val blurRadius = when (topBarStyle) {
             DesktopSurfaceStyle.Acrylic -> customization.finderBlurRadiusDp * 1.35f
@@ -949,7 +949,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
         val vertical = customization.dockDirection.vertical
         val scale = customization.dockSizePercent / 100f
         fun scaled(value: Int): Int = dp((value * scale).toInt().coerceAtLeast(1))
-        val style = customization.dockSurfaceStyle
+        val style = customization.surfaceStyle
         val blurEnabled = style == DesktopSurfaceStyle.Gaussian || style == DesktopSurfaceStyle.Acrylic
         val requestedAlpha = (255 * customization.dockOpacityPercent / 100).coerceIn(0, 255)
         val surfaceColor = when (style) {
@@ -1080,10 +1080,10 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
             clipToOutline = true
             elevation = dp(Material3Tokens.ElevationLevel4Dp).toFloat()
             background = Material3Tokens.surface(Color.TRANSPARENT, radius, borderColor, 1)
-            setupWith(desktopBlurTarget)
-                .setBlurRadius(if (blurEnabled) customization.dockBlurRadiusDp.toFloat() else 0f)
+            val blurController = setupWith(desktopBlurTarget)
                 .setOverlayColor(surfaceColor)
                 .setBlurEnabled(blurEnabled)
+            if (blurEnabled) blurController.setBlurRadius(customization.dockBlurRadiusDp.toFloat())
         }
         dockGlass = blurView
         dockViewport = viewport
@@ -1193,38 +1193,36 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
         }
         content.addView(bottomBarAppsRow)
 
-        val glass = FrameLayout(this).apply {
+        val style = customization.surfaceStyle
+        val blurEnabled = style == DesktopSurfaceStyle.Gaussian || style == DesktopSurfaceStyle.Acrylic
+        val requestedAlpha = (255 * customization.bottomBarOpacityPercent / 100).coerceIn(0, 255)
+        val surfaceColor = when (style) {
+            DesktopSurfaceStyle.Gaussian -> ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHigh, (requestedAlpha * 0.58f).toInt().coerceIn(0, 255))
+            DesktopSurfaceStyle.Acrylic -> ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHighest, (requestedAlpha * 0.52f).toInt().coerceIn(0, 255))
+            DesktopSurfaceStyle.Transparent -> Color.TRANSPARENT
+            DesktopSurfaceStyle.Solid -> Material3Tokens.SurfaceContainerHigh
+        }
+        val borderColor = if (style == DesktopSurfaceStyle.Transparent) {
+            ColorUtils.setAlphaComponent(Material3Tokens.OutlineVariant, 40)
+        } else {
+            ColorUtils.setAlphaComponent(Material3Tokens.OutlineVariant, (requestedAlpha * 0.35f).toInt().coerceIn(24, 110))
+        }
+        val glass = BlurView(this).apply {
             clipToOutline = true
             clipChildren = true
             elevation = dp(Material3Tokens.ElevationLevel4Dp).toFloat()
+            background = Material3Tokens.surface(Color.TRANSPARENT, scaled(15), borderColor, 1)
+            val blurController = setupWith(desktopBlurTarget)
+                .setOverlayColor(surfaceColor)
+                .setBlurEnabled(blurEnabled)
+            if (blurEnabled) {
+                blurController.setBlurRadius(scaled(if (style == DesktopSurfaceStyle.Acrylic) 30 else 22).toFloat())
+            }
+            addView(
+                content,
+                FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER),
+            )
         }
-        glass.addView(
-            View(this).apply {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    setRenderEffect(
-                        RenderEffect.createBlurEffect(scaled(22).toFloat(), scaled(22).toFloat(), Shader.TileMode.CLAMP),
-                    )
-                }
-            },
-            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
-        )
-        val alpha = (255 * customization.bottomBarOpacityPercent / 100).coerceIn(0, 255)
-        glass.addView(
-            View(this).apply {
-                background = Material3Tokens.surface(
-                    ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHigh, (alpha * 0.78f).toInt().coerceIn(0, 255)),
-                    scaled(15),
-                    ColorUtils.setAlphaComponent(Material3Tokens.OutlineVariant, (alpha * 0.35f).toInt().coerceIn(24, 110)),
-                    1,
-                )
-            },
-            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
-        )
-        glass.addView(
-            content,
-            FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER),
-        )
-
         val thickness = scaled(48)
         val params = FrameLayout.LayoutParams(
             if (vertical) thickness else ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -1660,7 +1658,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
             alpha = 0f
-            val surfaceColor = when (customization.launcherSurfaceStyle) {
+            val surfaceColor = when (customization.surfaceStyle) {
                 DesktopSurfaceStyle.Gaussian -> ColorUtils.setAlphaComponent(Material3Tokens.Surface, if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) 72 else 196)
                 DesktopSurfaceStyle.Acrylic -> ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHigh, if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) 108 else 220)
                 DesktopSurfaceStyle.Transparent -> Color.TRANSPARENT
@@ -2473,7 +2471,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
             previous.launcherLayoutMode != updated.launcherLayoutMode ||
             previous.launcherColumns != updated.launcherColumns ||
             previous.launcherRows != updated.launcherRows ||
-            previous.launcherSurfaceStyle != updated.launcherSurfaceStyle ||
+            previous.surfaceStyle != updated.surfaceStyle ||
             previous.launcherBlurRadiusDp != updated.launcherBlurRadiusDp ||
             previous.launcherWindowWidthDp != updated.launcherWindowWidthDp ||
             previous.launcherWindowHeightDp != updated.launcherWindowHeightDp
@@ -3206,7 +3204,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
             shellContent.alpha = 1f
             return
         }
-        val launcherStyle = customization.launcherSurfaceStyle
+        val launcherStyle = customization.surfaceStyle
         if (launcherStyle == DesktopSurfaceStyle.Transparent || launcherStyle == DesktopSurfaceStyle.Solid) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) shellContent.setRenderEffect(null)
             shellContent.alpha = 1f

@@ -279,6 +279,10 @@ class DesktopSettingsPanel(
             update { copy(wallpaperCrossfadeMs = it) }
         })
         addView(infoRow("壁纸支持", "默认壁纸 · 指定轮换集合 · 昼夜独立集合 · 网络图片/API"))
+        addView(choiceRow("全局材质", DesktopSurfaceStyle.entries, state.surfaceStyle, ::surfaceLabel) { style ->
+            update { copy(surfaceStyle = style) }
+        })
+        addView(infoRow("材质作用范围", "Dock、顶栏、底栏与启动台统一使用这一材质类型；各区域仅保留自身尺寸、透明度与模糊半径参数"))
 
         addView(choiceRow("主题", DesktopThemeMode.entries, state.themeMode, ::themeLabel) {
             update { copy(themeMode = it) }
@@ -586,12 +590,8 @@ class DesktopSettingsPanel(
             update { copy(launcherLayoutMode = it) }
         })
         val blurRadiusRow = sliderRow("模糊半径", state.launcherBlurRadiusDp, 8, 40, " dp") { update { copy(launcherBlurRadiusDp = it) } }.apply {
-            visibility = if (state.launcherSurfaceStyle == DesktopSurfaceStyle.Gaussian || state.launcherSurfaceStyle == DesktopSurfaceStyle.Acrylic) View.VISIBLE else View.GONE
+            visibility = if (state.surfaceStyle == DesktopSurfaceStyle.Gaussian || state.surfaceStyle == DesktopSurfaceStyle.Acrylic) View.VISIBLE else View.GONE
         }
-        addView(choiceRow("材质类型", DesktopSurfaceStyle.entries, state.launcherSurfaceStyle, ::surfaceLabel) { style ->
-            update { copy(launcherSurfaceStyle = style) }
-            animateSettingsRowVisibility(blurRadiusRow, style == DesktopSurfaceStyle.Gaussian || style == DesktopSurfaceStyle.Acrylic)
-        })
         addView(blurRadiusRow)
         addView(sliderRow("每行图标", state.launcherColumns, 3, 12, "") { update { copy(launcherColumns = it) } })
         addView(sliderRow("每页行数", state.launcherRows, 2, 8, "") { update { copy(launcherRows = it) } })
@@ -743,14 +743,12 @@ class DesktopSettingsPanel(
         addView(choiceRow("方向", DesktopBarDirection.entries, state.dockDirection, ::directionLabel) { update { copy(dockDirection = it) } })
         addView(sliderRow("大小", state.dockSizePercent, 70, 150, "%") { update { copy(dockSizePercent = it) } })
         val opacityRow = sliderRow("透明度", state.dockOpacityPercent, 12, 100, "%") { update { copy(dockOpacityPercent = it) } }.apply {
-            visibility = if (state.dockSurfaceStyle == DesktopSurfaceStyle.Solid) View.GONE else View.VISIBLE
+            visibility = if (state.surfaceStyle == DesktopSurfaceStyle.Solid) View.GONE else View.VISIBLE
         }
-        addView(choiceRow("材质类型", DesktopSurfaceStyle.entries, state.dockSurfaceStyle, ::surfaceLabel) { style ->
-            update { copy(dockSurfaceStyle = style) }
-            animateSettingsRowVisibility(opacityRow, style != DesktopSurfaceStyle.Solid)
-        })
         addView(opacityRow)
-        addView(sliderRow("模糊半径", state.dockBlurRadiusDp, 4, 40, " dp") { update { copy(dockBlurRadiusDp = it) } })
+        addView(sliderRow("模糊半径", state.dockBlurRadiusDp, 4, 40, " dp") { update { copy(dockBlurRadiusDp = it) } }.apply {
+            visibility = if (state.surfaceStyle == DesktopSurfaceStyle.Gaussian || state.surfaceStyle == DesktopSurfaceStyle.Acrylic) View.VISIBLE else View.GONE
+        })
         addView(sliderRow("偏移距离", state.dockOffsetDp, 0, 48, " dp") { update { copy(dockOffsetDp = it) } })
         addView(choiceRow("鼠标聚焦预设", DesktopDockHoverStyle.entries, state.dockHoverStyle, ::dockHoverStyleLabel) { update { copy(dockHoverStyle = it) } })
         addView(sliderRow("聚焦最大缩放", state.dockHoverScalePercent, 100, 240, "%") { update { copy(dockHoverScalePercent = it) } })
@@ -772,12 +770,8 @@ class DesktopSettingsPanel(
         addView(sliderRow("卡片圆角", state.finderCornerRadiusDp, 8, 32, " dp") { update { copy(finderCornerRadiusDp = it) } })
         addView(infoRow("背景", "三段胶囊卡片支持高斯、亚克力、透明与 Material 不透明层级色"))
         val blurRadiusRow = sliderRow("模糊半径", state.finderBlurRadiusDp, 4, 40, " dp") { update { copy(finderBlurRadiusDp = it) } }.apply {
-            visibility = if (state.finderSurfaceStyle == DesktopSurfaceStyle.Gaussian || state.finderSurfaceStyle == DesktopSurfaceStyle.Acrylic) View.VISIBLE else View.GONE
+            visibility = if (state.surfaceStyle == DesktopSurfaceStyle.Gaussian || state.surfaceStyle == DesktopSurfaceStyle.Acrylic) View.VISIBLE else View.GONE
         }
-        addView(choiceRow("材质类型", DesktopSurfaceStyle.entries, state.finderSurfaceStyle, ::surfaceLabel) { style ->
-            update { copy(finderSurfaceStyle = style) }
-            animateSettingsRowVisibility(blurRadiusRow, style == DesktopSurfaceStyle.Gaussian || style == DesktopSurfaceStyle.Acrylic)
-        })
         addView(blurRadiusRow)
         addView(toggleRow("显示日期", null, state.finderShowDate) { update { copy(finderShowDate = it) } })
         addView(toggleRow("显示农历", "日期与时间面板显示农历日期", state.finderShowLunar) { update { copy(finderShowLunar = it) } })
@@ -890,8 +884,10 @@ class DesktopSettingsPanel(
         addView(toggleRow("启用底栏", "类 Windows 11 的居中任务栏", state.bottomBarEnabled) { update { copy(bottomBarEnabled = it) } })
         addView(choiceRow("方向", DesktopBarDirection.entries, state.bottomBarDirection, ::directionLabel) { update { copy(bottomBarDirection = it) } })
         addView(sliderRow("大小", state.bottomBarSizePercent, 75, 140, "%") { update { copy(bottomBarSizePercent = it) } })
-        addView(sliderRow("透明度", state.bottomBarOpacityPercent, 20, 100, "%") { update { copy(bottomBarOpacityPercent = it) } })
-        addView(infoRow("材质", "Material 3 surface + Gaussian blur"))
+        addView(sliderRow("透明度", state.bottomBarOpacityPercent, 20, 100, "%") { update { copy(bottomBarOpacityPercent = it) } }.apply {
+            visibility = if (state.surfaceStyle == DesktopSurfaceStyle.Solid) View.GONE else View.VISIBLE
+        })
+        addView(infoRow("材质", "跟随“外观 → 全局材质”"))
     }
 
         private fun actionRow(name: String, supportingText: String, onClick: () -> Unit): View = MaterialButton(context).apply {
@@ -1249,15 +1245,6 @@ class DesktopSettingsPanel(
         DesktopSurfaceStyle.Transparent -> "透明"
         DesktopSurfaceStyle.Solid -> "不透明"
     }
-
-    private fun finderBlurLabel(value: DesktopSurfaceStyle): String = when (value) {
-        DesktopSurfaceStyle.Gaussian -> "高斯模糊"
-        DesktopSurfaceStyle.Acrylic -> "增强模糊"
-        DesktopSurfaceStyle.Transparent,
-        DesktopSurfaceStyle.Solid,
-        -> "高斯模糊"
-    }
-
     private fun startMenuLabel(value: DesktopStartMenuStyle): String = when (value) {
         DesktopStartMenuStyle.Windows11 -> "Win11"
         DesktopStartMenuStyle.Tiles -> "磁贴"
