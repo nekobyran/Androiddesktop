@@ -382,6 +382,54 @@ class DesktopSystemUiController(
             refreshMediaIsland()
         }
     }
+    private fun animateClockToIsland(island: View) {
+        val clock = clockView
+        island.animate().cancel()
+        clock?.animate()?.cancel()
+        if (AppMotion.reducedMotion(activity)) {
+            clock?.apply {
+                visibility = View.GONE
+                alpha = 1f
+                scaleX = 1f
+                scaleY = 1f
+            }
+            island.visibility = View.VISIBLE
+            island.alpha = 1f
+            island.scaleX = 1f
+            island.scaleY = 1f
+            return
+        }
+        island.visibility = View.VISIBLE
+        island.alpha = 0f
+        island.scaleX = 0.92f
+        island.scaleY = 0.92f
+        clock?.apply {
+            visibility = View.VISIBLE
+            alpha = 1f
+            scaleX = 1f
+            scaleY = 1f
+            animate()
+                .alpha(0f)
+                .scaleX(0.92f)
+                .scaleY(0.92f)
+                .setDuration(150L)
+                .setInterpolator(MotionTokens.EaseInOut)
+                .withEndAction {
+                    visibility = View.GONE
+                    alpha = 1f
+                    scaleX = 1f
+                    scaleY = 1f
+                }
+                .start()
+        }
+        island.animate()
+            .alpha(1f)
+            .scaleX(1f)
+            .scaleY(1f)
+            .setDuration(190L)
+            .setInterpolator(MotionTokens.EaseOut)
+            .start()
+    }
     private fun showMessageIsland(entry: DesktopNotificationRepository.Entry) {
         Log.i("AndroiddesktopIsland", "show package=${entry.packageName} revision=${entry.revision}")
                 val island = messageIslandView ?: return
@@ -398,22 +446,7 @@ class DesktopSystemUiController(
                 append(detail)
             }
         }
-        clockView?.apply {
-            animate().cancel()
-            visibility = View.GONE
-            alpha = 1f
-        }
-        island.animate().cancel()
-        island.alpha = 0f
-        island.scaleX = 0.94f
-        island.scaleY = 0.94f
-        island.visibility = View.VISIBLE
-        island.animate()
-            .alpha(1f)
-            .scaleX(1f)
-            .scaleY(1f)
-            .setDuration(180L)
-            .start()
+        animateClockToIsland(island)
         val hide = Runnable { hideMessageIsland() }
         islandHideRunnable = hide
         handler.postDelayed(hide, 5_500L)
@@ -445,19 +478,8 @@ class DesktopSystemUiController(
             }
         }
         island.contentDescription = "媒体控制，点击播放或暂停，长按打开完整媒体控制"
-        clockView?.apply {
-            animate().cancel()
-            visibility = View.GONE
-            alpha = 1f
-        }
-        if (island.visibility != View.VISIBLE) {
-            island.animate().cancel()
-            island.alpha = 0f
-            island.scaleX = 0.94f
-            island.scaleY = 0.94f
-            island.visibility = View.VISIBLE
-            island.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(180L).start()
-        }
+        if (island.visibility != View.VISIBLE) animateClockToIsland(island)
+
     }
 
     private fun activeMediaController(): MediaController? {
@@ -658,16 +680,33 @@ class DesktopSystemUiController(
         val listenerEnabled = NotificationManagerCompat.getEnabledListenerPackages(activity).contains(activity.packageName)
         val entries = if (listenerEnabled) DesktopNotificationRepository.snapshot() else emptyList()
         showLargePanel(anchor, "通知中心", 520) { body ->
+            body.addView(
+                LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER
+                    addView(notificationCenterOption(R.drawable.ic_notifications_24, "通知使用权", listenerEnabled) {
+                        activity.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                    }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                    addView(notificationCenterOption(R.drawable.ic_material_apps_24, "上岛应用", callbacks.customization().finderIslandAllowlistEnabled) {
+                        callbacks.openSettings()
+                    }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                    addView(notificationCenterOption(R.drawable.ic_tune_24, "通知设置", false) {
+                        activity.startActivity(
+                            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                .putExtra(Settings.EXTRA_APP_PACKAGE, activity.packageName)
+                        )
+                    }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                },
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
+            )
+
             if (!listenerEnabled) {
                 body.gravity = Gravity.CENTER_HORIZONTAL
-                body.addView(label("暂无通知", 20f, true, Material3Tokens.OnSurface))
+                body.addView(label("暂无通知", 20f, true, Material3Tokens.OnSurface), marginTop(12))
                 body.addView(label("开启通知使用权后，Androiddesktop 会在这里显示当前系统通知。", 12f, false, Material3Tokens.OnSurfaceVariant), marginTop(8))
-                body.addView(actionButton("前往设置") {
-                    activity.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-                })
             } else if (entries.isEmpty()) {
                 body.gravity = Gravity.CENTER_HORIZONTAL
-                body.addView(label("暂无通知", 20f, true, Material3Tokens.OnSurface))
+                body.addView(label("暂无通知", 20f, true, Material3Tokens.OnSurface), marginTop(12))
                 body.addView(label("当前没有可显示的系统通知。", 12f, false, Material3Tokens.OnSurfaceVariant), marginTop(8))
             } else {
                 entries.take(12).forEach { entry ->
@@ -703,6 +742,45 @@ class DesktopSystemUiController(
         }
     }
 
+    private fun notificationCenterOption(iconRes: Int, text: String, active: Boolean, onClick: () -> Unit): View =
+        LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            isClickable = true
+            isFocusable = true
+            contentDescription = text
+            setPadding(dp(4), dp(4), dp(4), dp(6))
+            val iconButton = MaterialButton(activity).apply {
+                this.text = ""
+                icon = ContextCompat.getDrawable(activity, iconRes)
+                iconTint = ColorStateList.valueOf(if (active) Material3Tokens.OnSecondaryContainer else Material3Tokens.OnSurface)
+                iconSize = dp(24)
+                iconPadding = 0
+                minWidth = dp(56)
+                minimumWidth = dp(56)
+                minHeight = dp(56)
+                minimumHeight = dp(56)
+                insetTop = 0
+                insetBottom = 0
+                cornerRadius = dp(28)
+                backgroundTintList = ColorStateList.valueOf(
+                    if (active) Material3Tokens.SecondaryContainer else Material3Tokens.SurfaceContainerHighest
+                )
+                rippleColor = ColorStateList.valueOf(ColorUtils.setAlphaComponent(Material3Tokens.OnSurface, 30))
+                isClickable = false
+                isFocusable = false
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+            addView(iconButton, LinearLayout.LayoutParams(dp(56), dp(56)))
+            addView(label(text, 10.5f, active, Material3Tokens.OnSurface).apply {
+                gravity = Gravity.CENTER
+                maxLines = 1
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(5)
+            })
+            AppMotion.installPressFeedback(this)
+            setOnClickListener { onClick() }
+        }
     private fun showControlCenter(anchor: View? = null) {
         showLargePanel(anchor, "控制中心", 420) { body ->
             body.addView(infoRow(SimpleDateFormat("M月d日 EEEE", Locale.getDefault()).format(Date()), "电量 ${batteryPercent().coerceAtLeast(0)}%"))
