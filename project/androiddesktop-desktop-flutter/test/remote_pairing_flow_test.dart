@@ -42,6 +42,25 @@ void main() {
 
     expect(api.openedDeviceIds, ['phone-abcdefghijklmnop']);
   });
+
+  testWidgets('transient auto-connect failure does not disable later retry', (
+    tester,
+  ) async {
+    final api = _FakeRemoteApi();
+    await tester.pumpWidget(MaterialApp(home: HomePage(remoteApi: api)));
+
+    api.emit(_device(paired: true));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 20));
+    api.emit(_device(paired: true));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 20));
+
+    expect(api.openedDeviceIds, [
+      'phone-abcdefghijklmnop',
+      'phone-abcdefghijklmnop',
+    ]);
+  });
 }
 
 RemoteDeviceView _device({required bool paired}) => RemoteDeviceView(

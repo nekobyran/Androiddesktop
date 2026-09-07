@@ -229,8 +229,7 @@ class _HomePageState extends State<HomePage> {
       }
       setState(() => _sessions.add(session));
     } catch (error) {
-      if (mounted) {
-        _manuallyDisconnectedDeviceIds.add(device.id);
+      if (mounted && !automatic) {
         _showError(error);
       }
     } finally {

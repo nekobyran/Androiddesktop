@@ -26,6 +26,7 @@ const STREAM_MAGIC: u32 = 0x4144_5631;
 const MAX_STREAM_PACKET_BYTES: usize = 8 * 1024 * 1024;
 const MAX_RESPONSE_BYTES: usize = 16 * 1024;
 const PAIRING_SCHEMA: u32 = 2;
+const DISCOVERY_DEVICE_LEASE: Duration = Duration::from_secs(6);
 
 #[derive(Debug, Clone)]
 struct RemoteDevice {
@@ -34,6 +35,12 @@ struct RemoteDevice {
     host: String,
     port: u16,
     transport: String,
+}
+
+#[derive(Debug, Clone)]
+struct DiscoveredDevice {
+    device: RemoteDevice,
+    last_seen: Instant,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -71,7 +78,7 @@ struct RemoteSession {
 
 #[derive(Default)]
 struct CoreState {
-    devices: HashMap<String, RemoteDevice>,
+    devices: HashMap<String, DiscoveredDevice>,
     sessions: HashMap<String, RemoteSession>,
 }
 
@@ -391,21 +398,43 @@ fn snapshot_for(device: &RemoteDevice) -> Result<RemoteDeviceSnapshot, String> {
     })
 }
 
+fn merge_discovered_devices(
+    current: &mut HashMap<String, DiscoveredDevice>,
+    discovered: Vec<RemoteDevice>,
+    now: Instant,
+) -> Vec<RemoteDevice> {
+    for device in discovered {
+        current.insert(
+            device.id.clone(),
+            DiscoveredDevice {
+                device,
+                last_seen: now,
+            },
+        );
+    }
+    current.retain(|_, entry| now.duration_since(entry.last_seen) <= DISCOVERY_DEVICE_LEASE);
+
+    let mut retained = current
+        .values()
+        .map(|entry| entry.device.clone())
+        .collect::<Vec<_>>();
+    retained.sort_by(|left, right| left.name.cmp(&right.name).then(left.id.cmp(&right.id)));
+    retained
+}
+
 fn replace_discovered_devices(
     devices: Vec<RemoteDevice>,
 ) -> Result<Vec<RemoteDeviceSnapshot>, String> {
-    let snapshots = devices
+    let retained = {
+        let mut guard = state()
+            .lock()
+            .map_err(|_| "core state lock poisoned".to_owned())?;
+        merge_discovered_devices(&mut guard.devices, devices, Instant::now())
+    };
+    retained
         .iter()
         .map(snapshot_for)
-        .collect::<Result<Vec<_>, _>>()?;
-    let mut guard = state()
-        .lock()
-        .map_err(|_| "core state lock poisoned".to_owned())?;
-    guard.devices = devices
-        .into_iter()
-        .map(|device| (device.id.clone(), device))
-        .collect();
-    Ok(snapshots)
+        .collect::<Result<Vec<_>, _>>()
 }
 
 fn discovered_device(device_id: &str) -> Result<RemoteDevice, String> {
@@ -414,7 +443,7 @@ fn discovered_device(device_id: &str) -> Result<RemoteDevice, String> {
         .map_err(|_| "core state lock poisoned".to_owned())?
         .devices
         .get(device_id)
-        .cloned()
+        .map(|entry| entry.device.clone())
         .ok_or_else(|| format!("device is no longer discovered: {device_id}"))
 }
 
@@ -1075,5 +1104,64 @@ mod tests {
         assert!(validate_pairing_code("123456").is_ok());
         assert!(validate_pairing_code("12345").is_err());
         assert!(validate_pairing_code("12345x").is_err());
+    }
+
+    #[test]
+    fn discovery_keeps_device_across_transient_empty_scans() {
+        let now = Instant::now();
+        let mut devices = HashMap::new();
+        let device = RemoteDevice {
+            id: "phone-abcdefghijklmnop".to_owned(),
+            name: "Androiddesktop · Test Phone".to_owned(),
+            host: "192.168.1.20".to_owned(),
+            port: 38490,
+            transport: "LAN / Bluetooth PAN".to_owned(),
+        };
+
+        assert_eq!(
+            merge_discovered_devices(&mut devices, vec![device], now).len(),
+            1
+        );
+        assert_eq!(
+            merge_discovered_devices(
+                &mut devices,
+                Vec::new(),
+                now + DISCOVERY_DEVICE_LEASE - Duration::from_millis(1),
+            )
+            .len(),
+            1
+        );
+        assert!(
+            merge_discovered_devices(
+                &mut devices,
+                Vec::new(),
+                now + DISCOVERY_DEVICE_LEASE + Duration::from_millis(1),
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn discovery_refreshes_cached_endpoint_when_device_is_seen_again() {
+        let now = Instant::now();
+        let mut devices = HashMap::new();
+        let first = RemoteDevice {
+            id: "phone-abcdefghijklmnop".to_owned(),
+            name: "Androiddesktop · Test Phone".to_owned(),
+            host: "192.168.1.20".to_owned(),
+            port: 38490,
+            transport: "LAN / Bluetooth PAN".to_owned(),
+        };
+        let updated = RemoteDevice {
+            host: "192.168.1.21".to_owned(),
+            ..first.clone()
+        };
+
+        merge_discovered_devices(&mut devices, vec![first], now);
+        let snapshots =
+            merge_discovered_devices(&mut devices, vec![updated], now + Duration::from_secs(1));
+
+        assert_eq!(snapshots.len(), 1);
+        assert_eq!(snapshots[0].host, "192.168.1.21");
     }
 }
