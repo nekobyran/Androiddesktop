@@ -1087,6 +1087,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
         }
         dockGlass = blurView
         dockViewport = viewport
+        installDockMagnificationHover(dockViewport)
 
 
         val minimumMain = scaled(layoutMetrics.dockHeightDp + 12)
@@ -4012,28 +4013,29 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
         return if (onSurfaceContrast >= surfaceContrast) Material3Tokens.OnSurface else Material3Tokens.Surface
     }
 
-        private fun registerDockMagnificationItem(container: View, icon: View, glow: View) {
+    private fun registerDockMagnificationItem(container: View, icon: View, glow: View) {
         dockMagnificationItems += DockMagnificationItem(container, icon, glow)
+    }
 
-        container.setOnHoverListener { _, event ->
+    private fun installDockMagnificationHover(surface: View) {
+        surface.setOnHoverListener { _, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_HOVER_ENTER,
                 MotionEvent.ACTION_HOVER_MOVE,
                 -> {
                     ++dockHoverGeneration
                     val items = currentDockMagnificationItems()
-                    val index = items.indexOfFirst { it.container === container }
-                    if (index >= 0) {
-                        val extent = if (customization.dockDirection.vertical) container.height else container.width
-                        val pointerWithinCell = if (extent > 0) {
-                            val coordinate = if (customization.dockDirection.vertical) event.y else event.x
-                            (coordinate / extent.toFloat()).coerceIn(0f, 1f)
-                        } else {
-                            0.5f
+                    val pointerCell = dockPointerCell(items, event.rawX, event.rawY)
+                    if (pointerCell != null) {
+                        if (event.actionMasked == MotionEvent.ACTION_HOVER_ENTER) {
+                            Log.i(
+                                "AndroiddesktopDock",
+                                "hover enter pointerCell=${"%.3f".format(Locale.US, pointerCell)} items=${items.size}",
+                            )
                         }
                         applyDockMagnification(
                             items = items,
-                            pointerCell = index + pointerWithinCell,
+                            pointerCell = pointerCell,
                             animate = event.actionMasked == MotionEvent.ACTION_HOVER_ENTER,
                         )
                     }
@@ -4041,7 +4043,8 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
 
                 MotionEvent.ACTION_HOVER_EXIT -> {
                     val generation = ++dockHoverGeneration
-                    container.postDelayed({
+                    Log.i("AndroiddesktopDock", "hover exit generation=$generation")
+                    surface.postDelayed({
                         if (generation == dockHoverGeneration) resetDockMagnification()
                     }, 70L)
                 }
@@ -4050,14 +4053,50 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
         }
     }
 
+    private fun dockPointerCell(
+        items: List<DockMagnificationItem>,
+        rawX: Float,
+        rawY: Float,
+    ): Float? {
+        if (items.isEmpty()) return null
+        val vertical = customization.dockDirection.vertical
+        val pointer = if (vertical) rawY else rawX
+        val location = IntArray(2)
+        val centers = FloatArray(items.size)
+        items.forEachIndexed { index, item ->
+            item.container.getLocationOnScreen(location)
+            val visualStart = if (vertical) location[1].toFloat() else location[0].toFloat()
+            val translation = if (vertical) item.container.translationY else item.container.translationX
+            val extent = if (vertical) item.container.height else item.container.width
+            if (extent <= 0) return null
+            centers[index] = visualStart - translation + extent * 0.5f
+        }
+        if (centers.size == 1) return 0.5f
+        if (pointer <= centers.first()) return 0.5f
+        if (pointer >= centers.last()) return centers.lastIndex + 0.5f
+        for (index in 0 until centers.lastIndex) {
+            val start = centers[index]
+            val end = centers[index + 1]
+            if (pointer <= end) {
+                val span = (end - start).coerceAtLeast(1f)
+                val fraction = ((pointer - start) / span).coerceIn(0f, 1f)
+                return index + 0.5f + fraction
+            }
+        }
+        return centers.lastIndex + 0.5f
+    }
+
     private fun currentDockMagnificationItems(): List<DockMagnificationItem> {
+        dockMagnificationItems.removeAll { !it.container.isAttachedToWindow && it.container.parent == null }
         val vertical = customization.dockDirection.vertical
         val location = IntArray(2)
         return dockMagnificationItems
             .filter { it.container.isAttachedToWindow && it.container.visibility == View.VISIBLE }
             .sortedBy { item ->
                 item.container.getLocationOnScreen(location)
-                if (vertical) location[1] else location[0]
+                val visualStart = if (vertical) location[1].toFloat() else location[0].toFloat()
+                val translation = if (vertical) item.container.translationY else item.container.translationX
+                visualStart - translation
             }
     }
 
@@ -4160,7 +4199,9 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
 
     private fun resetDockMagnification() {
         val duration = customization.dockHoverAnimationMs.toLong()
-        currentDockMagnificationItems().forEach { item ->
+        val items = currentDockMagnificationItems()
+        Log.i("AndroiddesktopDock", "hover reset items=${items.size} durationMs=$duration")
+        items.forEach { item ->
             item.container.animate().cancel()
             item.icon.animate().cancel()
             item.glow.animate().cancel()
