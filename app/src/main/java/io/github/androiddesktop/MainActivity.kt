@@ -718,6 +718,10 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
                 refreshDockApps()
         refreshPinnedDockApps()
         applyDesktopSafeInsets()
+        if (::launcherPanel.isInitialized && launcherPanel.parent === rootLayer && launcherPanel.visibility == View.VISIBLE) {
+            launcherPanel.bringToFront()
+            Log.i("AndroiddesktopLauncher", "zOrderAfterChrome index=${rootLayer.indexOfChild(launcherPanel)} childCount=${rootLayer.childCount}")
+        }
     }
 
 
@@ -3153,6 +3157,8 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
         val show = forceVisible ?: !currentlyVisible
         if (show) {
             ensureLauncherPanel()
+            launcherPanel.bringToFront()
+            Log.i("AndroiddesktopLauncher", "zOrderOnShow index=${rootLayer.indexOfChild(launcherPanel)} childCount=${rootLayer.childCount}")
             toggleToolsPanel(false)
             toggleScalePanel(false)
             toggleConsolePanel(false)
