@@ -729,6 +729,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
         desktopSystemUi?.dispose()
         val controller = DesktopSystemUiController(
             activity = this,
+            blurTarget = desktopBlurTarget,
             callbacks = object : DesktopSystemUiController.Callbacks {
                                 override fun activeAppTitle(): String {
                     val focusedId = niriManager.snapshot().focusedColumn?.windowId
@@ -801,31 +802,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
         )
         desktopSystemUi = controller
         controller.installDesktopContextMenu(desktopLayer)
-                val content = controller.buildTopBar()
-        val topBarStyle = customization.surfaceStyle
-        val blurEnabled = topBarStyle == DesktopSurfaceStyle.Gaussian || topBarStyle == DesktopSurfaceStyle.Acrylic
-        val blurRadius = when (topBarStyle) {
-            DesktopSurfaceStyle.Acrylic -> customization.finderBlurRadiusDp * 1.35f
-            else -> customization.finderBlurRadiusDp.toFloat()
-        }
-        val overlayColor = when (topBarStyle) {
-            DesktopSurfaceStyle.Gaussian -> ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHigh, 74)
-            DesktopSurfaceStyle.Acrylic -> ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHighest, 106)
-            DesktopSurfaceStyle.Transparent -> Color.TRANSPARENT
-            DesktopSurfaceStyle.Solid -> Material3Tokens.SurfaceContainerHigh
-        }
-        return BlurView(this).apply {
-            elevation = 0f
-            setBackgroundColor(Color.TRANSPARENT)
-            setupWith(desktopBlurTarget)
-                .setBlurRadius(blurRadius)
-                .setOverlayColor(overlayColor)
-                .setBlurEnabled(blurEnabled)
-            addView(
-                content,
-                FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
-            )
-        }
+        return controller.buildTopBar()
     }
     private fun toggleWorkbench(forceVisible: Boolean? = null) {
         if (!customization.workbenchEnabled) {

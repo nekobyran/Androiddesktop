@@ -58,6 +58,8 @@ import com.google.android.material.button.MaterialButton
 import com.google.android.material.divider.MaterialDivider
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.slider.Slider
+import eightbitlab.com.blurview.BlurTarget
+import eightbitlab.com.blurview.BlurView
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -72,6 +74,7 @@ import android.icu.util.ChineseCalendar
 class DesktopSystemUiController(
     private val activity: Activity,
     private val callbacks: Callbacks,
+    private val blurTarget: BlurTarget,
 ) {
     interface Callbacks {
                 fun activeAppTitle(): String
@@ -153,11 +156,16 @@ class DesktopSystemUiController(
         islandHideRunnable = null
     }
 
-            fun buildTopBar(): View {
+    fun buildTopBar(): View {
         disposed = false
         val config = callbacks.customization()
         val sectionRadius = dp(config.finderCornerRadiusDp)
-        val sectionColor = when (config.surfaceStyle) {
+        val blurEnabled = config.surfaceStyle == DesktopSurfaceStyle.Gaussian || config.surfaceStyle == DesktopSurfaceStyle.Acrylic
+        val blurRadius = when (config.surfaceStyle) {
+            DesktopSurfaceStyle.Acrylic -> config.finderBlurRadiusDp * 1.35f
+            else -> config.finderBlurRadiusDp.toFloat()
+        }
+        val sectionOverlayColor = when (config.surfaceStyle) {
             DesktopSurfaceStyle.Gaussian -> ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHigh, 118)
             DesktopSurfaceStyle.Acrylic -> ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHighest, 148)
             DesktopSurfaceStyle.Transparent -> Color.TRANSPARENT
@@ -179,13 +187,31 @@ class DesktopSystemUiController(
         }
         bar.addView(sections, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
-        fun card(orientationValue: Int): LinearLayout = LinearLayout(activity).apply {
+        fun cardContent(orientationValue: Int): LinearLayout = LinearLayout(activity).apply {
             orientation = orientationValue
             gravity = Gravity.CENTER_VERTICAL
             clipChildren = false
             clipToPadding = false
             setPadding(dp(5), dp(2), dp(5), dp(2))
-            background = Material3Tokens.surface(sectionColor, sectionRadius)
+            setBackgroundColor(Color.TRANSPARENT)
+        }
+
+        fun surfaceCard(content: View, fillWidth: Boolean = false): BlurView = BlurView(activity).apply {
+            clipToOutline = true
+            clipChildren = true
+            clipToPadding = false
+            background = Material3Tokens.surface(Color.TRANSPARENT, sectionRadius)
+            val controller = setupWith(blurTarget)
+                .setOverlayColor(sectionOverlayColor)
+                .setBlurEnabled(blurEnabled)
+            if (blurEnabled) controller.setBlurRadius(blurRadius)
+            addView(
+                content,
+                FrameLayout.LayoutParams(
+                    if (fillWidth) ViewGroup.LayoutParams.MATCH_PARENT else ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                ),
+            )
         }
 
         val leftZone = LinearLayout(activity).apply {
@@ -195,7 +221,7 @@ class DesktopSystemUiController(
             clipToPadding = false
             contentDescription = "顶栏左段"
         }
-        val launcherActions = card(LinearLayout.HORIZONTAL).apply {
+        val launcherActions = cardContent(LinearLayout.HORIZONTAL).apply {
             addView(iconActionButton(R.drawable.ic_material_apps_24, "启动台") { callbacks.showLauncher(false) })
             addView(iconActionButton(R.drawable.ic_desktop_24, "领航工作台") { callbacks.openWorkbench() })
             if (config.finderShowCoreStatus) {
@@ -204,20 +230,26 @@ class DesktopSystemUiController(
                 coreView = null
             }
         }
-        leftZone.addView(launcherActions, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT).apply {
-            marginEnd = dp(6)
-        })
-        runningAppsRow = card(LinearLayout.HORIZONTAL).apply {
+        leftZone.addView(
+            surfaceCard(launcherActions),
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT).apply {
+                marginEnd = dp(6)
+            },
+        )
+        runningAppsRow = cardContent(LinearLayout.HORIZONTAL).apply {
             contentDescription = "运行中的应用"
         }
-        leftZone.addView(runningAppsRow, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
+        leftZone.addView(
+            surfaceCard(requireNotNull(runningAppsRow), fillWidth = true),
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f),
+        )
         sections.addView(leftZone, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply { marginEnd = dp(8) })
 
         val centerLayer = FrameLayout(activity).apply {
             clipChildren = false
             clipToPadding = false
             contentDescription = "顶栏中段"
-            background = Material3Tokens.surface(sectionColor, sectionRadius)
+            setBackgroundColor(Color.TRANSPARENT)
         }
         clockView = label("--:--", 15f, true, Material3Tokens.OnSurface).apply {
             gravity = Gravity.CENTER
@@ -251,10 +283,13 @@ class DesktopSystemUiController(
             }
         }
         centerLayer.addView(messageIslandView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER))
-        sections.addView(centerLayer, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0.72f).apply {
-            marginStart = dp(2)
-            marginEnd = dp(8)
-        })
+        sections.addView(
+            surfaceCard(centerLayer, fillWidth = true),
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0.72f).apply {
+                marginStart = dp(2)
+                marginEnd = dp(8)
+            },
+        )
 
         val rightZone = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -263,34 +298,40 @@ class DesktopSystemUiController(
             clipToPadding = false
             contentDescription = "顶栏右段"
         }
-        notificationPreviewRow = card(LinearLayout.HORIZONTAL).apply {
+        notificationPreviewRow = cardContent(LinearLayout.HORIZONTAL).apply {
             contentDescription = "通知中心，显示最近有消息的应用"
             isClickable = true
             isFocusable = true
             setOnClickListener { showNotificationCenter(this) }
         }
-        rightZone.addView(notificationPreviewRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT).apply { marginEnd = dp(6) })
+        rightZone.addView(
+            surfaceCard(requireNotNull(notificationPreviewRow)),
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT).apply { marginEnd = dp(6) },
+        )
 
         if (config.finderShowBattery) {
             batteryView = label("电量 -- · CPU -- · RAM --", 10.5f, true, Material3Tokens.OnSurface).apply {
                 gravity = Gravity.CENTER
                 maxLines = 1
                 setPadding(dp(10), dp(5), dp(10), dp(5))
-                background = Material3Tokens.ripple(sectionColor, sectionRadius)
+                background = Material3Tokens.ripple(Color.TRANSPARENT, sectionRadius)
                 contentDescription = "电量、CPU 与内存占用"
                 setOnClickListener { callbacks.openPerformance() }
             }
-            rightZone.addView(batteryView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT).apply { marginEnd = dp(6) })
+            rightZone.addView(
+                surfaceCard(requireNotNull(batteryView)),
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT).apply { marginEnd = dp(6) },
+            )
         } else {
             batteryView = null
         }
 
-        val actionCard = card(LinearLayout.HORIZONTAL)
+        val actionCard = cardContent(LinearLayout.HORIZONTAL)
         wifiView = iconActionButton(R.drawable.ic_wifi_24, "无线局域网") { anchor -> showWifiPanel(anchor) }.also(actionCard::addView)
         bluetoothView = iconActionButton(R.drawable.ic_bluetooth_24, "蓝牙") { anchor -> showBluetoothPanel(anchor) }.also(actionCard::addView)
         soundView = iconActionButton(R.drawable.ic_volume_up_24, "声音") { anchor -> showSoundPanel(anchor) }.also(actionCard::addView)
         actionCard.addView(iconActionButton(R.drawable.ic_tune_24, "控制中心") { anchor -> showControlCenter(anchor) })
-        rightZone.addView(actionCard, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        rightZone.addView(surfaceCard(actionCard), LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT))
         sections.addView(rightZone, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1.28f))
 
         refreshRunningApps()
@@ -299,8 +340,7 @@ class DesktopSystemUiController(
         handler.post(ticker)
         return bar
     }
-
-        fun installDesktopContextMenu(target: View) {
+    fun installDesktopContextMenu(target: View) {
         target.setOnGenericMotionListener { _, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_HOVER_ENTER,
