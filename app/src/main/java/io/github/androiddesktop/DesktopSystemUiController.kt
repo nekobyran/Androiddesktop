@@ -39,6 +39,7 @@ import android.view.ViewGroup
 
 import android.widget.FrameLayout
 import android.widget.GridLayout
+import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.PopupWindow
@@ -949,6 +950,16 @@ class DesktopSystemUiController(
         build(body)
 
         lateinit var popup: PopupWindow
+        val closeButton = ImageButton(activity).apply {
+            setImageResource(R.drawable.ic_close_24)
+            imageTintList = ColorStateList.valueOf(Material3Tokens.OnSurfaceVariant)
+            background = Material3Tokens.ripple(Color.TRANSPARENT, dp(18))
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+            contentDescription = "关闭$title"
+            minimumWidth = dp(36)
+            minimumHeight = dp(36)
+            AppMotion.installPressFeedback(this)
+        }
         val header = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -957,17 +968,8 @@ class DesktopSystemUiController(
                 label(title, 14f, true, Material3Tokens.OnSurface),
                 LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
             )
-            addView(
-                label("×", 18f, false, Material3Tokens.OnSurfaceVariant).apply {
-                    gravity = Gravity.CENTER
-                    contentDescription = "关闭$title"
-                    background = Material3Tokens.ripple(Color.TRANSPARENT, dp(12))
-                    setOnClickListener { popup.dismiss() }
-                },
-                LinearLayout.LayoutParams(dp(32), dp(32)),
-            )
+            addView(closeButton, LinearLayout.LayoutParams(dp(36), dp(36)))
         }
-
         val container = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(8), dp(8), dp(8), dp(8))
@@ -991,8 +993,8 @@ class DesktopSystemUiController(
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
             isOutsideTouchable = true
             elevation = dp(Material3Tokens.ElevationLevel5Dp).toFloat()
-            animationStyle = android.R.style.Animation_Dialog
         }
+        closeButton.setOnClickListener { dismissPanelPopup(popup, container) }
         if (anchor != null) {
             popup.showAsDropDown(anchor, 0, dp(4), Gravity.END)
         } else {
@@ -1000,12 +1002,59 @@ class DesktopSystemUiController(
                 activity.window.decorView,
                 Gravity.TOP or Gravity.END,
                 dp(10),
-                                dp(maxOf(callbacks.customization().finderHeightDp, TOP_BAR_MIN_HEIGHT_DP) + 8),
+                dp(maxOf(callbacks.customization().finderHeightDp, TOP_BAR_MIN_HEIGHT_DP) + 8),
             )
         }
+        Log.i("AndroiddesktopPanel", "show title=$title anchored=${anchor != null} width=$width")
+        animatePanelPopupIn(container)
     }
 
+    private fun animatePanelPopupIn(container: View) {
+        container.animate().cancel()
+        if (AppMotion.reducedMotion(activity)) {
+            container.alpha = 1f
+            container.scaleX = 1f
+            container.scaleY = 1f
+            container.translationY = 0f
+            return
+        }
+        container.alpha = 0f
+        container.scaleX = 0.96f
+        container.scaleY = 0.96f
+        container.translationY = -dp(6).toFloat()
+        container.animate()
+            .alpha(1f)
+            .scaleX(1f)
+            .scaleY(1f)
+            .translationY(0f)
+            .setDuration(AppMotion.duration(activity, 180L))
+            .setInterpolator(MotionTokens.EaseOut)
+            .start()
+    }
 
+    private fun dismissPanelPopup(popup: PopupWindow, container: View) {
+        Log.i("AndroiddesktopPanel", "dismiss animated=${!AppMotion.reducedMotion(activity)}")
+        container.animate().cancel()
+        if (AppMotion.reducedMotion(activity)) {
+            popup.dismiss()
+            return
+        }
+        container.animate()
+            .alpha(0f)
+            .scaleX(0.97f)
+            .scaleY(0.97f)
+            .translationY(-dp(4).toFloat())
+            .setDuration(AppMotion.duration(activity, 120L))
+            .setInterpolator(MotionTokens.EaseInOut)
+            .withEndAction {
+                popup.dismiss()
+                container.alpha = 1f
+                container.scaleX = 1f
+                container.scaleY = 1f
+                container.translationY = 0f
+            }
+            .start()
+    }
     private fun iconActionButton(iconRes: Int, description: String, onClick: (View) -> Unit): MaterialButton =
         MaterialButton(activity).apply {
             text = ""
