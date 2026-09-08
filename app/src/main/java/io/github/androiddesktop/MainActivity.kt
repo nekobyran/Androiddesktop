@@ -3191,14 +3191,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
 
     private fun applyLauncherBlur(enabled: Boolean) {
         if (!::shellContent.isInitialized) return
-        shizukuRecoveryRunnable?.let { task ->
-            if (::rootLayer.isInitialized) rootLayer.removeCallbacks(task)
-        }
-        shizukuRecoveryRunnable = null
-        if (shizukuAvailabilityListenerRegistered) {
-            ShizukuCoreBridge.get(this).removeAvailabilityListener(shizukuCoreAvailabilityListener)
-            shizukuAvailabilityListenerRegistered = false
-        }
+
         launcherBlurAnimator?.cancel()
         launcherBlurAnimator = null
         if (!enabled) {
