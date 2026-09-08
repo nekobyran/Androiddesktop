@@ -67,7 +67,11 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.recyclerview.widget.RecyclerView
+import androidx.viewpager2.widget.CompositePageTransformer
+import androidx.viewpager2.widget.MarginPageTransformer
 import androidx.viewpager2.widget.ViewPager2
+
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.color.DynamicColors
 import com.google.android.material.color.DynamicColorsOptions
@@ -1715,15 +1719,35 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
         launcherPagedAdapter = LauncherPagedGridAdapter(
             rowsProvider = { customization.launcherRows },
             columnsProvider = { customization.launcherColumns },
+            surfaceStyleProvider = { customization.surfaceStyle },
             tileFactory = { app -> LauncherTileView().apply { bind(app) } },
         )
         launcherPager = ViewPager2(this).apply {
             orientation = ViewPager2.ORIENTATION_HORIZONTAL
             offscreenPageLimit = 1
             adapter = launcherPagedAdapter
+            (getChildAt(0) as? RecyclerView)?.apply {
+                clipToPadding = false
+                setPadding(dp(18), dp(6), dp(18), dp(6))
+                overScrollMode = View.OVER_SCROLL_NEVER
+            }
+            val pageTransformer = CompositePageTransformer().apply {
+                addTransformer(MarginPageTransformer(dp(12)))
+                if (!AppMotion.reducedMotion(this@MainActivity)) {
+                    addTransformer { page, position ->
+                        val distance = abs(position).coerceIn(0f, 1f)
+                        val scale = 1f - 0.035f * distance
+                        page.scaleX = scale
+                        page.scaleY = scale
+                        page.alpha = 1f - 0.12f * distance
+                    }
+                }
+            }
+            setPageTransformer(pageTransformer)
             registerOnPageChangeCallback(object : ViewPager2.OnPageChangeCallback() {
                 override fun onPageSelected(position: Int) {
                     updateLauncherPageIndicator(position)
+                    Log.i("AndroiddesktopLauncher", "pageSelected position=$position pages=${launcherPagedAdapter.itemCount}")
                 }
             })
         }
