@@ -490,6 +490,10 @@ class EmbeddedAppSurfaceView(
                 }
                 launchAccepted = true
                 startInFlight = false
+                Log.i(
+                    "AndroiddesktopEmbed",
+                    "launch accepted display=${info.displayId} target=$targetPackage response=${launch.response} launchMs=${"%.2f".format(launchMs)}",
+                )
                 publish(
                     State(
                         info.displayId,

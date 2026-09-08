@@ -1,10 +1,14 @@
 package io.github.androiddesktop;
 
 import android.annotation.TargetApi;
+import android.app.ActivityManager;
+import android.app.ActivityOptions;
 
 import android.content.AttributionSource;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.ContextWrapper;
+import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.hardware.display.DisplayManager;
 import android.hardware.display.VirtualDisplay;
@@ -29,6 +33,7 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
 import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 
 import java.net.InetAddress;
@@ -73,7 +78,6 @@ public final class ShellCoreMain {
 
     private static final Pattern TOKEN_PATTERN = Pattern.compile("[A-Za-z0-9_-]{40,64}");
     private static final Pattern PACKAGE_PATTERN = Pattern.compile("[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)+");
-    private static final Pattern COMPONENT_PATTERN = Pattern.compile("[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)+/[A-Za-z0-9_.$]+");
     private static final Map<Integer, TrustedDisplaySession> DISPLAY_SESSIONS = new HashMap<>();
 
     private ShellCoreMain() {}
@@ -241,17 +245,7 @@ public final class ShellCoreMain {
                 synchronized (DISPLAY_SESSIONS) {
                     if (!DISPLAY_SESSIONS.containsKey(displayId)) return "ERR trusted display not owned id=" + displayId;
                 }
-                final String component = resolveLauncherComponent(pkg);
-                if (component == null) return "ERR launcher activity not found for " + pkg;
-                return exec(
-                        "/system/bin/am", "start",
-                        "--user", "current",
-                        "--display", String.valueOf(displayId),
-                        "-a", "android.intent.action.MAIN",
-                        "-c", "android.intent.category.LAUNCHER",
-                                                "-f", "0x10200000",
-                        "-n", component
-                );
+                return ActivityTaskControl.launchOnDisplay(displayId, pkg);
             }
 
             case "tap": {
@@ -674,6 +668,183 @@ public final class ShellCoreMain {
             }
         }
     }
+    private static final class ActivityTaskControl {
+        private static final int TASK_QUERY_LIMIT = 128;
+        private static final long TASK_DISCOVERY_TIMEOUT_MS = 2_500L;
+
+        static String launchOnDisplay(int displayId, String pkg) {
+            try {
+                final ActivityManager activityManager =
+                        (ActivityManager) ShellContext.INSTANCE.getSystemService(Context.ACTIVITY_SERVICE);
+                if (activityManager == null) return "ERR activity task manager unavailable";
+
+                final ActivityManager.RunningTaskInfo before = findTask(activityManager, pkg, null);
+                final int previousDisplayId = before == null ? -1 : taskDisplayId(before);
+
+                final Intent launchIntent = ShellContext.INSTANCE.getPackageManager().getLaunchIntentForPackage(pkg);
+                if (launchIntent == null) return "ERR launcher activity not found for " + pkg;
+                launchIntent.addFlags(
+                        Intent.FLAG_ACTIVITY_NEW_TASK
+                                | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED
+                                | Intent.FLAG_ACTIVITY_NO_ANIMATION
+                );
+                final ActivityOptions options = ActivityOptions.makeBasic();
+                options.setLaunchDisplayId(displayId);
+                final int startResult = startActivityDirect(launchIntent, options.toBundle());
+                if (startResult < 0) {
+                    return "ERR direct activity start result=" + startResult + " displayId=" + displayId;
+                }
+
+                final ActivityManager.RunningTaskInfo task =
+                        waitForTask(activityManager, pkg, displayId, TASK_DISCOVERY_TIMEOUT_MS);
+                if (task == null) {
+                    return "ERR direct launch not observed on displayId=" + displayId
+                            + " package=" + pkg + " startResult=" + startResult;
+                }
+
+                final ComponentName top = task.topActivity != null ? task.topActivity : task.baseActivity;
+                return "OK launch-direct taskId=" + task.taskId
+                        + " displayId=" + displayId
+                        + " existing=" + (before != null)
+                        + " previousDisplayId=" + previousDisplayId
+                        + " startResult=" + startResult
+                        + " component=" + (top == null ? pkg : top.flattenToShortString());
+            } catch (Throwable error) {
+                return "ERR activity-task-direct " + errorChain(error);
+            }
+        }
+
+        private static int startActivityDirect(Intent intent, Bundle options) throws Exception {
+            final String managerName;
+            final String serviceMethodName;
+            final String interfaceName;
+            if (Build.VERSION.SDK_INT >= 29) {
+                managerName = "android.app.ActivityTaskManager";
+                serviceMethodName = "getService";
+                interfaceName = "android.app.IActivityTaskManager";
+            } else if (Build.VERSION.SDK_INT >= 26) {
+                managerName = "android.app.ActivityManager";
+                serviceMethodName = "getService";
+                interfaceName = "android.app.IActivityManager";
+            } else {
+                managerName = "android.app.ActivityManagerNative";
+                serviceMethodName = "getDefault";
+                interfaceName = "android.app.IActivityManager";
+            }
+
+            final Class<?> managerClass = Class.forName(managerName);
+            final Method getService = managerClass.getDeclaredMethod(serviceMethodName);
+            getService.setAccessible(true);
+            final Object service = getService.invoke(null);
+            if (service == null) throw new IllegalStateException(managerName + " service unavailable");
+
+            final Class<?> interfaceClass = Class.forName(interfaceName);
+            Method start = null;
+            for (Method candidate : interfaceClass.getDeclaredMethods()) {
+                if (!"startActivity".equals(candidate.getName())) continue;
+                final Class<?>[] params = candidate.getParameterTypes();
+                if (params.length != 10 && params.length != 11) continue;
+                boolean hasIntent = false;
+                boolean hasBundle = false;
+                for (Class<?> type : params) {
+                    if (type == Intent.class) hasIntent = true;
+                    if (type == Bundle.class) hasBundle = true;
+                }
+                if (hasIntent && hasBundle) {
+                    start = candidate;
+                    break;
+                }
+            }
+            if (start == null) throw new NoSuchMethodException(interfaceName + ".startActivity compatible signature");
+            start.setAccessible(true);
+
+            final Object[] args;
+            if (start.getParameterCount() == 11) {
+                args = new Object[] {
+                        null,
+                        SHELL_PACKAGE,
+                        null,
+                        intent,
+                        null,
+                        null,
+                        null,
+                        0,
+                        0,
+                        null,
+                        options,
+                };
+            } else {
+                args = new Object[] {
+                        null,
+                        SHELL_PACKAGE,
+                        intent,
+                        null,
+                        null,
+                        null,
+                        0,
+                        0,
+                        null,
+                        options,
+                };
+            }
+            final Object result = start.invoke(service, args);
+            return result instanceof Number ? ((Number) result).intValue() : 0;
+        }
+
+        private static ActivityManager.RunningTaskInfo waitForTask(
+                ActivityManager activityManager,
+                String pkg,
+                Integer requiredDisplayId,
+                long timeoutMs
+        ) {
+            final long deadline = android.os.SystemClock.uptimeMillis() + timeoutMs;
+            ActivityManager.RunningTaskInfo task;
+            do {
+                task = findTask(activityManager, pkg, requiredDisplayId);
+                if (task != null) return task;
+                try {
+                    Thread.sleep(25L);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    return null;
+                }
+            } while (android.os.SystemClock.uptimeMillis() < deadline);
+            return findTask(activityManager, pkg, requiredDisplayId);
+        }
+
+        private static ActivityManager.RunningTaskInfo findTask(
+                ActivityManager activityManager,
+                String pkg,
+                Integer requiredDisplayId
+        ) {
+            final List<ActivityManager.RunningTaskInfo> tasks = activityManager.getRunningTasks(TASK_QUERY_LIMIT);
+            for (ActivityManager.RunningTaskInfo task : tasks) {
+                if (requiredDisplayId != null && taskDisplayId(task) != requiredDisplayId) continue;
+                if (matchesPackage(task.topActivity, pkg) || matchesPackage(task.baseActivity, pkg)) return task;
+            }
+            return null;
+        }
+
+        private static int taskDisplayId(ActivityManager.RunningTaskInfo task) {
+            Class<?> type = task.getClass();
+            while (type != null) {
+                try {
+                    final Field field = type.getDeclaredField("displayId");
+                    field.setAccessible(true);
+                    return field.getInt(task);
+                } catch (NoSuchFieldException ignored) {
+                    type = type.getSuperclass();
+                } catch (Throwable error) {
+                    return -1;
+                }
+            }
+            return -1;
+        }
+
+        private static boolean matchesPackage(ComponentName component, String pkg) {
+            return component != null && pkg.equals(component.getPackageName());
+        }
+    }
     private static final class EncodedPacket {
         final int flags;
         final long ptsUs;
@@ -774,95 +945,6 @@ public final class ShellCoreMain {
             DISPLAY_SESSIONS.clear();
         }
         for (TrustedDisplaySession session : sessions) session.close();
-    }
-
-    private static String resolveLauncherComponent(String pkg) {
-        final String[][] candidates = new String[][] {
-                {"/system/bin/cmd", "package", "resolve-activity", "--brief", "--user", "current", "-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER", "-p", pkg},
-                {"/system/bin/pm", "resolve-activity", "--brief", "-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER", pkg},
-        };
-        for (String[] candidate : candidates) {
-            final String output = execCapture(candidate);
-            if (output == null) continue;
-            for (String line : output.split("\\R")) {
-                final String trimmed = line.trim();
-                if (COMPONENT_PATTERN.matcher(trimmed).matches()) return trimmed;
-            }
-        }
-        return null;
-    }
-
-    private static String execCapture(String... argv) {
-        try {
-            final List<String> command = new ArrayList<>(argv.length);
-            for (String value : argv) command.add(value);
-            final java.lang.Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
-            if (!waitForExit(process, 4_000L)) {
-                process.destroy();
-                return null;
-            }
-            if (process.exitValue() != 0) return null;
-            try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
-                final StringBuilder text = new StringBuilder();
-                String line;
-                while ((line = reader.readLine()) != null && text.length() < 512) {
-                    if (text.length() > 0) text.append('\n');
-                    text.append(line);
-                }
-                return text.toString().trim();
-            }
-        } catch (Throwable ignored) {
-            return null;
-        }
-    }
-
-    private static String exec(String... argv) {
-        try {
-            final List<String> command = new ArrayList<>(argv.length);
-            for (String value : argv) command.add(value);
-            final java.lang.Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
-            if (!waitForExit(process, 8_000L)) {
-                process.destroy();
-                return "ERR timeout " + (argv.length > 0 ? argv[0] : "");
-            }
-            final String output;
-            try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
-                final StringBuilder text = new StringBuilder();
-                String line;
-                while ((line = reader.readLine()) != null && text.length() < 800) {
-                    if (text.length() > 0) text.append(' ');
-                    text.append(line);
-                }
-                output = text.toString().trim();
-            }
-            if (process.exitValue() == 0) return "OK " + limit(output, 700);
-            return "ERR exit=" + process.exitValue() + " " + limit(output, 700);
-        } catch (Throwable error) {
-            return "ERR " + errorChain(error);
-        }
-    }
-
-    private static boolean waitForExit(java.lang.Process process, long timeoutMs) {
-        final long deadline = System.nanoTime() + timeoutMs * 1_000_000L;
-        while (System.nanoTime() < deadline) {
-            try {
-                process.exitValue();
-                return true;
-            } catch (IllegalThreadStateException ignored) {
-                try {
-                    Thread.sleep(25L);
-                } catch (InterruptedException interrupted) {
-                    Thread.currentThread().interrupt();
-                    return false;
-                }
-            }
-        }
-        try {
-            process.exitValue();
-            return true;
-        } catch (IllegalThreadStateException ignored) {
-            return false;
-        }
     }
 
     private static boolean constantTimeEquals(String expected, String actual) {
