@@ -131,8 +131,6 @@ data class DesktopCustomization(
     val wallpaperNightUris: List<String> = emptyList(),
     val wallpaperDayStartHour: Int = 7,
     val wallpaperNightStartHour: Int = 19,
-    val surfaceStyle: DesktopSurfaceStyle = DesktopSurfaceStyle.Gaussian,
-
     val launcherPresentation: DesktopLauncherPresentation = DesktopLauncherPresentation.Fullscreen,
     val launcherLayoutMode: DesktopLauncherLayoutMode = DesktopLauncherLayoutMode.PagedGrid,
     val launcherColumns: Int = 7,
@@ -140,7 +138,9 @@ data class DesktopCustomization(
     val launcherBlurRadiusDp: Int = 22,
     val launcherWindowWidthDp: Int = 980,
     val launcherWindowHeightDp: Int = 640,
+    val launcherSurfaceStyle: DesktopSurfaceStyle = DesktopSurfaceStyle.Gaussian,
     val dockDirection: DesktopBarDirection = DesktopBarDirection.Bottom,
+    val dockSurfaceStyle: DesktopSurfaceStyle = DesktopSurfaceStyle.Gaussian,
     val dockSizePercent: Int = 100,
         val dockOpacityPercent: Int = 78,
         val dockBlurRadiusDp: Int = 18,
@@ -160,6 +160,7 @@ data class DesktopCustomization(
                 val finderHeightDp: Int = 56,
     val finderCornerRadiusDp: Int = 22,
     val finderBlurRadiusDp: Int = 18,
+    val finderSurfaceStyle: DesktopSurfaceStyle = DesktopSurfaceStyle.Gaussian,
         val finderShowDate: Boolean = true,
     val finderShowLunar: Boolean = true,
     val finderShowSeconds: Boolean = false,
@@ -179,6 +180,7 @@ data class DesktopCustomization(
     val bottomBarDirection: DesktopBarDirection = DesktopBarDirection.Bottom,
     val bottomBarSizePercent: Int = 100,
     val bottomBarOpacityPercent: Int = 82,
+    val bottomBarSurfaceStyle: DesktopSurfaceStyle = DesktopSurfaceStyle.Gaussian,
     val startMenuStyle: DesktopStartMenuStyle = DesktopStartMenuStyle.Windows11,
 ) {
     companion object {
@@ -215,7 +217,10 @@ class DesktopCustomizationStore(context: Context) {
         wallpaperNightUris = wallpaperSubsetValue(PREF_WALLPAPER_NIGHT_URIS),
         wallpaperDayStartHour = normalizedInt(PREF_WALLPAPER_DAY_START_HOUR, DesktopCustomization.Default.wallpaperDayStartHour, SETTING_WALLPAPER_DAY_START_HOUR),
         wallpaperNightStartHour = normalizedInt(PREF_WALLPAPER_NIGHT_START_HOUR, DesktopCustomization.Default.wallpaperNightStartHour, SETTING_WALLPAPER_NIGHT_START_HOUR),
-        surfaceStyle = enumValue(ENUM_SURFACE_STYLE, PREF_SURFACE_STYLE, DesktopCustomization.Default.surfaceStyle),
+        launcherSurfaceStyle = surfaceStyleValue(PREF_LAUNCHER_SURFACE_STYLE, DesktopCustomization.Default.launcherSurfaceStyle),
+        dockSurfaceStyle = surfaceStyleValue(PREF_DOCK_SURFACE_STYLE, DesktopCustomization.Default.dockSurfaceStyle),
+        finderSurfaceStyle = surfaceStyleValue(PREF_FINDER_SURFACE_STYLE, DesktopCustomization.Default.finderSurfaceStyle),
+        bottomBarSurfaceStyle = surfaceStyleValue(PREF_BOTTOM_SURFACE_STYLE, DesktopCustomization.Default.bottomBarSurfaceStyle),
 
         launcherPresentation = enumValue(ENUM_LAUNCHER_PRESENTATION, PREF_LAUNCHER_PRESENTATION, DesktopCustomization.Default.launcherPresentation),
         launcherLayoutMode = enumValue(ENUM_LAUNCHER_LAYOUT, PREF_LAUNCHER_LAYOUT, DesktopCustomization.Default.launcherLayoutMode),
@@ -293,7 +298,11 @@ class DesktopCustomizationStore(context: Context) {
             .putString(PREF_WALLPAPER_NIGHT_URIS, encodeWallpaperUris(value.wallpaperNightUris))
             .putInt(PREF_WALLPAPER_DAY_START_HOUR, value.wallpaperDayStartHour)
             .putInt(PREF_WALLPAPER_NIGHT_START_HOUR, value.wallpaperNightStartHour)
-            .putString(PREF_SURFACE_STYLE, value.surfaceStyle.name)
+            .putString(PREF_LAUNCHER_SURFACE_STYLE, value.launcherSurfaceStyle.name)
+            .putString(PREF_DOCK_SURFACE_STYLE, value.dockSurfaceStyle.name)
+            .putString(PREF_FINDER_SURFACE_STYLE, value.finderSurfaceStyle.name)
+            .putString(PREF_BOTTOM_SURFACE_STYLE, value.bottomBarSurfaceStyle.name)
+            .remove(LEGACY_PREF_SURFACE_STYLE)
 
             .putString(PREF_LAUNCHER_PRESENTATION, value.launcherPresentation.name)
             .putString(PREF_LAUNCHER_LAYOUT, value.launcherLayoutMode.name)
@@ -392,6 +401,17 @@ class DesktopCustomizationStore(context: Context) {
         return route
     }
 
+    private fun surfaceStyleValue(key: String, fallback: DesktopSurfaceStyle): DesktopSurfaceStyle {
+        val migratedDefault = prefs.getString(LEGACY_PREF_SURFACE_STYLE, fallback.name).orEmpty()
+        val stored = prefs.getString(key, migratedDefault).orEmpty()
+        val normalized = DesktopSurfaceStyle.entries[
+            DesktopCoreNative.customizationEnumCurrentId(ENUM_SURFACE_STYLE, stored)
+        ]
+        if (!prefs.contains(key) || stored != normalized.name) {
+            prefs.edit().putString(key, normalized.name).apply()
+        }
+        return normalized
+    }
         private inline fun <reified T : Enum<T>> enumValue(setting: Int, key: String, fallback: T): T {
         val stored = prefs.getString(key, fallback.name).orEmpty()
         val normalized = enumValues<T>()[DesktopCoreNative.customizationEnumCurrentId(setting, stored)]
@@ -476,7 +496,11 @@ class DesktopCustomizationStore(context: Context) {
         const val PREF_WALLPAPER_NIGHT_URIS = "wallpaper_night_uris_json"
         const val PREF_WALLPAPER_DAY_START_HOUR = "wallpaper_day_start_hour"
         const val PREF_WALLPAPER_NIGHT_START_HOUR = "wallpaper_night_start_hour"
-        const val PREF_SURFACE_STYLE = "surface_style"
+        const val LEGACY_PREF_SURFACE_STYLE = "surface_style"
+        const val PREF_LAUNCHER_SURFACE_STYLE = "launcher_surface_style"
+        const val PREF_DOCK_SURFACE_STYLE = "dock_surface_style"
+        const val PREF_FINDER_SURFACE_STYLE = "finder_surface_style"
+        const val PREF_BOTTOM_SURFACE_STYLE = "bottom_bar_surface_style"
 
         const val PREF_LAUNCHER_PRESENTATION = "launcher_presentation"
         const val PREF_LAUNCHER_LAYOUT = "launcher_layout"

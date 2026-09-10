@@ -161,12 +161,12 @@ class DesktopSystemUiController(
         disposed = false
         val config = callbacks.customization()
         val sectionRadius = dp(config.finderCornerRadiusDp)
-        val blurEnabled = config.surfaceStyle == DesktopSurfaceStyle.Gaussian || config.surfaceStyle == DesktopSurfaceStyle.Acrylic
-        val blurRadius = when (config.surfaceStyle) {
+        val blurEnabled = config.finderSurfaceStyle == DesktopSurfaceStyle.Gaussian || config.finderSurfaceStyle == DesktopSurfaceStyle.Acrylic
+        val blurRadius = when (config.finderSurfaceStyle) {
             DesktopSurfaceStyle.Acrylic -> config.finderBlurRadiusDp * 1.35f
             else -> config.finderBlurRadiusDp.toFloat()
         }
-        val sectionOverlayColor = when (config.surfaceStyle) {
+        val sectionOverlayColor = when (config.finderSurfaceStyle) {
             DesktopSurfaceStyle.Gaussian -> ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHigh, 118)
             DesktopSurfaceStyle.Acrylic -> ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHighest, 148)
             DesktopSurfaceStyle.Transparent -> Color.TRANSPARENT

@@ -4925,7 +4925,7 @@ mod tests {
         assert!(customization_enum_current_id(999, "anything").is_err());
     }
     #[test]
-    fn global_surface_style_policy_is_rust_owned() {
+            fn surface_style_enum_policy_is_rust_owned() {
         assert_eq!(customization_enum_current_id(CUSTOMIZATION_ENUM_SURFACE_STYLE, "Gaussian").unwrap(), 0);
         assert_eq!(customization_enum_current_id(CUSTOMIZATION_ENUM_SURFACE_STYLE, "Acrylic").unwrap(), 1);
         assert_eq!(customization_enum_current_id(CUSTOMIZATION_ENUM_SURFACE_STYLE, "Transparent").unwrap(), 2);

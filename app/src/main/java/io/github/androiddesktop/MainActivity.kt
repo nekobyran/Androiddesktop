@@ -930,7 +930,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
         val vertical = customization.dockDirection.vertical
         val scale = customization.dockSizePercent / 100f
         fun scaled(value: Int): Int = dp((value * scale).toInt().coerceAtLeast(1))
-        val style = customization.surfaceStyle
+        val style = customization.dockSurfaceStyle
         val blurEnabled = style == DesktopSurfaceStyle.Gaussian || style == DesktopSurfaceStyle.Acrylic
         val requestedAlpha = (255 * customization.dockOpacityPercent / 100).coerceIn(0, 255)
         val surfaceColor = when (style) {
@@ -1175,7 +1175,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
         }
         content.addView(bottomBarAppsRow)
 
-        val style = customization.surfaceStyle
+        val style = customization.bottomBarSurfaceStyle
         val blurEnabled = style == DesktopSurfaceStyle.Gaussian || style == DesktopSurfaceStyle.Acrylic
         val requestedAlpha = (255 * customization.bottomBarOpacityPercent / 100).coerceIn(0, 255)
         val surfaceColor = when (style) {
@@ -1411,8 +1411,9 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
         val running = windowApps.entries
             .asSequence()
             .filter { (id, app) ->
-                app.packageName.isNotBlank() && columnViews.containsKey(id) && id in minimizedWindowIds
+                app.packageName.isNotBlank() && columnViews.containsKey(id) && app.packageName !in pinnedDockPackages
             }
+            .distinctBy { (_, app) -> app.packageName }
             .toList()
         val packages = running.map { (id, app) -> "${app.packageName}#$id" }
         if (packages == lastRunningDockPackages) {
@@ -1424,6 +1425,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
 
         dockMagnificationItems.removeAll { it.container.parent === dockAppsRow }
         dockAppsRow.removeAllViews()
+        Log.i("AndroiddesktopDock", "running row count=${running.size} packages=${running.joinToString { (_, app) -> app.packageName }} minimized=${running.count { (id, _) -> id in minimizedWindowIds }}")
         running.forEach { (id, app) ->
             dockAppsRow.addView(
                 appDockButton(
@@ -1640,7 +1642,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
             alpha = 0f
-            val surfaceColor = when (customization.surfaceStyle) {
+            val surfaceColor = when (customization.launcherSurfaceStyle) {
                 DesktopSurfaceStyle.Gaussian -> ColorUtils.setAlphaComponent(Material3Tokens.Surface, if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) 72 else 196)
                 DesktopSurfaceStyle.Acrylic -> ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHigh, if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) 108 else 220)
                 DesktopSurfaceStyle.Transparent -> Color.TRANSPARENT
@@ -1719,7 +1721,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
         launcherPagedAdapter = LauncherPagedGridAdapter(
             rowsProvider = { customization.launcherRows },
             columnsProvider = { customization.launcherColumns },
-            surfaceStyleProvider = { customization.surfaceStyle },
+            surfaceStyleProvider = { customization.launcherSurfaceStyle },
             tileFactory = { app -> LauncherTileView().apply { bind(app) } },
         )
         launcherPager = ViewPager2(this).apply {
@@ -2473,7 +2475,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
             previous.launcherLayoutMode != updated.launcherLayoutMode ||
             previous.launcherColumns != updated.launcherColumns ||
             previous.launcherRows != updated.launcherRows ||
-            previous.surfaceStyle != updated.surfaceStyle ||
+            previous.launcherSurfaceStyle != updated.launcherSurfaceStyle ||
             previous.launcherBlurRadiusDp != updated.launcherBlurRadiusDp ||
             previous.launcherWindowWidthDp != updated.launcherWindowWidthDp ||
             previous.launcherWindowHeightDp != updated.launcherWindowHeightDp
@@ -3199,7 +3201,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
             shellContent.alpha = 1f
             return
         }
-        val launcherStyle = customization.surfaceStyle
+        val launcherStyle = customization.launcherSurfaceStyle
         if (launcherStyle == DesktopSurfaceStyle.Transparent || launcherStyle == DesktopSurfaceStyle.Solid) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) shellContent.setRenderEffect(null)
             shellContent.alpha = 1f

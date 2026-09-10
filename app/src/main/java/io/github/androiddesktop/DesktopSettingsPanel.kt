@@ -279,10 +279,7 @@ class DesktopSettingsPanel(
             update { copy(wallpaperCrossfadeMs = it) }
         })
         addView(infoRow("壁纸支持", "默认壁纸 · 指定轮换集合 · 昼夜独立集合 · 网络图片/API"))
-        addView(choiceRow("全局材质", DesktopSurfaceStyle.entries, state.surfaceStyle, ::surfaceLabel) { style ->
-            update { copy(surfaceStyle = style) }
-        })
-        addView(infoRow("材质作用范围", "Dock、顶栏、底栏与启动台统一使用这一材质类型；各区域仅保留自身尺寸、透明度与模糊半径参数"))
+        addView(infoRow("材质设置", "Dock、顶栏、底栏与启动台可在各自页面独立选择高斯、亚克力、透明或不透明"))
 
         addView(choiceRow("主题", DesktopThemeMode.entries, state.themeMode, ::themeLabel) {
             update { copy(themeMode = it) }
@@ -583,6 +580,10 @@ class DesktopSettingsPanel(
     }
 
     private fun buildLauncherSettings(parent: LinearLayout) = with(parent) {
+                addView(choiceRow("材质", DesktopSurfaceStyle.entries, state.launcherSurfaceStyle, ::surfaceLabel) { style ->
+            update { copy(launcherSurfaceStyle = style) }
+            renderCategory(Category.Launcher, animate = false)
+        })
         addView(choiceRow("显示方式", DesktopLauncherPresentation.entries, state.launcherPresentation, ::launcherPresentationLabel) {
             update { copy(launcherPresentation = it) }
         })
@@ -590,7 +591,7 @@ class DesktopSettingsPanel(
             update { copy(launcherLayoutMode = it) }
         })
         val blurRadiusRow = sliderRow("模糊半径", state.launcherBlurRadiusDp, 8, 40, " dp") { update { copy(launcherBlurRadiusDp = it) } }.apply {
-            visibility = if (state.surfaceStyle == DesktopSurfaceStyle.Gaussian || state.surfaceStyle == DesktopSurfaceStyle.Acrylic) View.VISIBLE else View.GONE
+            visibility = if (state.launcherSurfaceStyle == DesktopSurfaceStyle.Gaussian || state.launcherSurfaceStyle == DesktopSurfaceStyle.Acrylic) View.VISIBLE else View.GONE
         }
         addView(blurRadiusRow)
         addView(sliderRow("每行图标", state.launcherColumns, 3, 12, "") { update { copy(launcherColumns = it) } })
@@ -740,14 +741,18 @@ class DesktopSettingsPanel(
     }
 
     private fun buildDockSettings(parent: LinearLayout) = with(parent) {
+                addView(choiceRow("材质", DesktopSurfaceStyle.entries, state.dockSurfaceStyle, ::surfaceLabel) { style ->
+            update { copy(dockSurfaceStyle = style) }
+            renderCategory(Category.Dock, animate = false)
+        })
         addView(choiceRow("方向", DesktopBarDirection.entries, state.dockDirection, ::directionLabel) { update { copy(dockDirection = it) } })
         addView(sliderRow("大小", state.dockSizePercent, 70, 150, "%") { update { copy(dockSizePercent = it) } })
         val opacityRow = sliderRow("透明度", state.dockOpacityPercent, 12, 100, "%") { update { copy(dockOpacityPercent = it) } }.apply {
-            visibility = if (state.surfaceStyle == DesktopSurfaceStyle.Solid) View.GONE else View.VISIBLE
+            visibility = if (state.dockSurfaceStyle == DesktopSurfaceStyle.Solid) View.GONE else View.VISIBLE
         }
         addView(opacityRow)
         addView(sliderRow("模糊半径", state.dockBlurRadiusDp, 4, 40, " dp") { update { copy(dockBlurRadiusDp = it) } }.apply {
-            visibility = if (state.surfaceStyle == DesktopSurfaceStyle.Gaussian || state.surfaceStyle == DesktopSurfaceStyle.Acrylic) View.VISIBLE else View.GONE
+            visibility = if (state.dockSurfaceStyle == DesktopSurfaceStyle.Gaussian || state.dockSurfaceStyle == DesktopSurfaceStyle.Acrylic) View.VISIBLE else View.GONE
         })
         addView(sliderRow("偏移距离", state.dockOffsetDp, 0, 48, " dp") { update { copy(dockOffsetDp = it) } })
         addView(choiceRow("鼠标聚焦预设", DesktopDockHoverStyle.entries, state.dockHoverStyle, ::dockHoverStyleLabel) { update { copy(dockHoverStyle = it) } })
@@ -761,16 +766,20 @@ class DesktopSettingsPanel(
         addView(sliderRow("分割线透明度", state.dockSeparatorOpacityPercent, 0, 100, "%") { update { copy(dockSeparatorOpacityPercent = it) } })
         addView(sliderRow("分割线间距", state.dockSeparatorMarginDp, 0, 24, " dp") { update { copy(dockSeparatorMarginDp = it) } })
         addView(infoRow("排列规则", "固定应用、运行区与最小化窗口按组排列；鼠标聚焦时由 Rust 累计让位，图标不会互相覆盖"))
-        addView(infoRow("运行区规则", "第三栏只显示已经最小化的应用；前台窗口不会重复出现"))
+        addView(infoRow("运行区规则", "所有运行中的应用都会显示；已固定应用只在固定区显示一次"))
     }
 
     private fun buildFinderSettings(parent: LinearLayout) = with(parent) {
+                addView(choiceRow("材质", DesktopSurfaceStyle.entries, state.finderSurfaceStyle, ::surfaceLabel) { style ->
+            update { copy(finderSurfaceStyle = style) }
+            renderCategory(Category.TopBar, animate = false)
+        })
         addView(toggleRow("显示顶栏", "DMS / niri 三段式顶栏", state.finderEnabled) { update { copy(finderEnabled = it) } })
         addView(sliderRow("高度", state.finderHeightDp, 48, 72, " dp") { update { copy(finderHeightDp = it) } })
         addView(sliderRow("卡片圆角", state.finderCornerRadiusDp, 8, 32, " dp") { update { copy(finderCornerRadiusDp = it) } })
         addView(infoRow("背景", "三段胶囊卡片支持高斯、亚克力、透明与 Material 不透明层级色"))
         val blurRadiusRow = sliderRow("模糊半径", state.finderBlurRadiusDp, 4, 40, " dp") { update { copy(finderBlurRadiusDp = it) } }.apply {
-            visibility = if (state.surfaceStyle == DesktopSurfaceStyle.Gaussian || state.surfaceStyle == DesktopSurfaceStyle.Acrylic) View.VISIBLE else View.GONE
+            visibility = if (state.finderSurfaceStyle == DesktopSurfaceStyle.Gaussian || state.finderSurfaceStyle == DesktopSurfaceStyle.Acrylic) View.VISIBLE else View.GONE
         }
         addView(blurRadiusRow)
         addView(toggleRow("显示日期", null, state.finderShowDate) { update { copy(finderShowDate = it) } })
@@ -881,13 +890,18 @@ class DesktopSettingsPanel(
     }
 
     private fun buildBottomBarSettings(parent: LinearLayout) = with(parent) {
+
+                addView(choiceRow("材质", DesktopSurfaceStyle.entries, state.bottomBarSurfaceStyle, ::surfaceLabel) { style ->
+            update { copy(bottomBarSurfaceStyle = style) }
+            renderCategory(Category.BottomBar, animate = false)
+        })
         addView(toggleRow("启用底栏", "类 Windows 11 的居中任务栏", state.bottomBarEnabled) { update { copy(bottomBarEnabled = it) } })
         addView(choiceRow("方向", DesktopBarDirection.entries, state.bottomBarDirection, ::directionLabel) { update { copy(bottomBarDirection = it) } })
         addView(sliderRow("大小", state.bottomBarSizePercent, 75, 140, "%") { update { copy(bottomBarSizePercent = it) } })
         addView(sliderRow("透明度", state.bottomBarOpacityPercent, 20, 100, "%") { update { copy(bottomBarOpacityPercent = it) } }.apply {
-            visibility = if (state.surfaceStyle == DesktopSurfaceStyle.Solid) View.GONE else View.VISIBLE
+            visibility = if (state.bottomBarSurfaceStyle == DesktopSurfaceStyle.Solid) View.GONE else View.VISIBLE
         })
-        addView(infoRow("材质", "跟随“外观 → 全局材质”"))
+        addView(infoRow("材质说明", "底栏材质独立设置，不再跟随 Dock、顶栏或启动台"))
     }
 
         private fun actionRow(name: String, supportingText: String, onClick: () -> Unit): View = MaterialButton(context).apply {
