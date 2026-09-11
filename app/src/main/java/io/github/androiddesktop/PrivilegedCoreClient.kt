@@ -17,7 +17,7 @@ class PrivilegedCoreClient(context: Context) {
         val width: Int,
         val height: Int,
         val densityDpi: Int,
-        val fps: Int,
+                val fps: Int,
         val codec: String,
         val trusted: Boolean,
     )
@@ -30,12 +30,19 @@ class PrivilegedCoreClient(context: Context) {
 
     private val authToken = CoreAuthTokenStore(context.applicationContext).ensureToken()
 
-    fun ping(timeoutMs: Int = 1_500): Result =
-        request(
+        fun ping(timeoutMs: Int = 1_500): Result {
+        val raw = request(
             "ping",
             connectTimeoutMs = timeoutMs.coerceIn(100, 3_500),
             readTimeoutMs = timeoutMs.coerceIn(250, 3_500),
         )
+        return if (raw.success && !isCurrentProtocolResponse(raw.response)) {
+            Result(false, "stale core protocol · ${raw.response}")
+        } else {
+            raw
+        }
+    }
+
 
     fun createTrustedDisplay(width: Int, height: Int, densityDpi: Int, fps: Int): TrustedDisplayCreateResult {
         require(width in 320..4096) { "invalid trusted display width=$width" }
@@ -51,23 +58,34 @@ class PrivilegedCoreClient(context: Context) {
             connectTimeoutMs = 2_000,
             readTimeoutMs = 10_000,
         )
+                if (!raw.success) return TrustedDisplayCreateResult(false, null, raw.response)
+        return parseTrustedDisplay(raw.response)
+    }
+
+    fun resizeTrustedDisplay(
+        displayId: Int,
+        packageName: String,
+        width: Int,
+        height: Int,
+        densityDpi: Int,
+        fps: Int,
+    ): TrustedDisplayCreateResult {
+        require(displayId >= 0) { "invalid displayId=$displayId" }
+        require(width in 320..4096) { "invalid trusted display width=$width" }
+        require(height in 320..4096) { "invalid trusted display height=$height" }
+        require(densityDpi in 80..1000) { "invalid trusted display density=$densityDpi" }
+        require(fps in 15..120) { "invalid trusted display fps=$fps" }
+        val raw = request(
+            "display-resize|$displayId|${sanitizePackage(packageName)}|$width|$height|$densityDpi|$fps",
+            connectTimeoutMs = 2_000,
+            readTimeoutMs = 12_000,
+        )
         if (!raw.success) return TrustedDisplayCreateResult(false, null, raw.response)
         return parseTrustedDisplay(raw.response)
     }
 
-    fun resizeDisplay(displayId: Int, width: Int, height: Int, densityDpi: Int): Result {
-        require(displayId >= 0) { "invalid displayId=$displayId" }
-        require(width in 320..4096) { "invalid display width=$width" }
-        require(height in 320..4096) { "invalid display height=$height" }
-        require(densityDpi in 80..1000) { "invalid display density=$densityDpi" }
-        return request(
-            "display-resize|$displayId|$width|$height|$densityDpi",
-            connectTimeoutMs = 1_000,
-            readTimeoutMs = 3_000,
-        )
-    }
-
     fun releaseTrustedDisplay(displayId: Int): Result {
+
         require(displayId >= 0) { "invalid displayId=$displayId" }
         return request("display-release|$displayId", readTimeoutMs = 5_000)
     }
@@ -119,7 +137,7 @@ class PrivilegedCoreClient(context: Context) {
     }
 
     private fun parseTrustedDisplay(response: String): TrustedDisplayCreateResult {
-        val prefix = "OK display "
+        val prefix = "OK trustedDisplay "
         if (!response.startsWith(prefix)) {
             return TrustedDisplayCreateResult(false, null, "malformed trusted display response: $response")
         }
@@ -132,8 +150,13 @@ class PrivilegedCoreClient(context: Context) {
                 token.substring(0, separator) to token.substring(separator + 1)
             }
         return runCatching {
-            val trusted = fields.getValue("trusted").toBooleanStrict()
+                        val trusted = when (fields["trusted"]) {
+                "true" -> true
+                "false" -> false
+                else -> error("trusted flag missing")
+            }
             val codec = fields.getValue("codec")
+
             check(codec == "avc") { "unsupported codec=$codec" }
             val info = TrustedDisplayInfo(
                 displayId = fields.getValue("displayId").toInt(),
@@ -141,7 +164,7 @@ class PrivilegedCoreClient(context: Context) {
                 width = fields.getValue("width").toInt(),
                 height = fields.getValue("height").toInt(),
                 densityDpi = fields.getValue("density").toInt(),
-                fps = fields.getValue("fps").toInt(),
+                                fps = fields.getValue("fps").toInt(),
                 codec = codec,
                 trusted = trusted,
             )
@@ -238,8 +261,13 @@ class PrivilegedCoreClient(context: Context) {
         @Volatile private var orphanSessionsReclaimed = false
         private var processInputChannel: InputChannel? = null
 
+                        const val CORE_PROTOCOL_VERSION = 4
         const val LOOPBACK_HOST = "127.0.0.1"
         const val PORT = 38388
+
+        fun isCurrentProtocolResponse(value: String): Boolean =
+            value.startsWith("OK") && value.contains("protocol=$CORE_PROTOCOL_VERSION")
+
     }
 
 }

@@ -33,19 +33,27 @@ object MotionTokens {
     const val PopoverEnterScale = 0.96f
     const val UnfocusedWindowScale = 0.985f
 
-    const val PressMs = 120L
+        const val PressMs = 120L
     const val StateMs = 160L
     const val PopoverMs = 200L
     const val ContentSwitchMs = 220L
     const val ModalMs = 240L
-        const val ExitMs = 180L
-    const val LaunchpadEnterMs = 110L
-    const val LaunchpadExitMs = 90L
+    const val ExitMs = 180L
 
+    // DankMaterialShell's normal timing profile: shorter/short/medium/long = 100/150/300/500 ms.
+    const val DmsShorterMs = 100L
+    const val DmsShortMs = 150L
+    const val DmsMediumMs = 300L
+    const val DmsLongMs = 500L
+    const val LaunchpadEnterMs = DmsMediumMs
+    const val LaunchpadExitMs = DmsShortMs
 
     val EaseOut: TimeInterpolator = PathInterpolator(0.23f, 1f, 0.32f, 1f)
     val EaseInOut: TimeInterpolator = PathInterpolator(0.77f, 0f, 0.175f, 1f)
     val Drawer: TimeInterpolator = PathInterpolator(0.32f, 0.72f, 0f, 1f)
+    val DmsStandard: TimeInterpolator = PathInterpolator(0.2f, 0f, 0f, 1f)
+    val DmsEmphasizedDecel: TimeInterpolator = PathInterpolator(0.05f, 0.7f, 0.1f, 1f)
+    val DmsEmphasizedAccel: TimeInterpolator = PathInterpolator(0.3f, 0f, 0.8f, 0.15f)
 
     /** Flutter-design boundary settle token: mass=1, stiffness=420, damping=30. */
     val BoundarySpring: TimeInterpolator = DampedSpringInterpolator(
@@ -68,7 +76,7 @@ object AppMotion {
 
     fun duration(context: Context, normalMs: Long): Long = if (reducedMotion(context)) 0L else normalMs
 
-    fun installPressFeedback(view: View) {
+        fun installPressFeedback(view: View) {
         view.setOnTouchListener { target, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> animateScale(target, MotionTokens.PressScale, MotionTokens.PressMs)
@@ -76,6 +84,93 @@ object AppMotion {
             }
             false
         }
+    }
+
+    fun showTopBarIsland(clock: View?, island: View) {
+        cancel(island)
+        clock?.animate()?.cancel()
+        if (reducedMotion(island.context)) {
+            clock?.alpha = 0f
+            island.visibility = View.VISIBLE
+            island.alpha = 1f
+            island.scaleX = 1f
+            island.scaleY = 1f
+            island.translationY = 0f
+            return
+        }
+        clock?.animate()
+            ?.alpha(0f)
+            ?.setDuration(MotionTokens.DmsShorterMs)
+            ?.setInterpolator(MotionTokens.DmsEmphasizedAccel)
+            ?.start()
+        island.visibility = View.VISIBLE
+        island.alpha = 0f
+        island.scaleX = 0.86f
+        island.scaleY = 0.88f
+        island.translationY = -dp(island, 4).toFloat()
+        val set = AnimatorSet().apply {
+            playTogether(
+                ObjectAnimator.ofFloat(island, View.ALPHA, 0f, 1f),
+                ObjectAnimator.ofFloat(island, View.SCALE_X, 0.86f, 1f),
+                ObjectAnimator.ofFloat(island, View.SCALE_Y, 0.88f, 1f),
+                ObjectAnimator.ofFloat(island, View.TRANSLATION_Y, island.translationY, 0f),
+            )
+            duration = MotionTokens.DmsMediumMs
+            interpolator = MotionTokens.DmsEmphasizedDecel
+        }
+        start(island, set)
+    }
+
+    fun hideTopBarIsland(clock: View?, island: View, onHidden: () -> Unit = {}) {
+        cancel(island)
+        if (reducedMotion(island.context)) {
+            island.visibility = View.GONE
+            island.alpha = 0f
+            island.scaleX = 1f
+            island.scaleY = 1f
+            island.translationY = 0f
+            clock?.alpha = 1f
+            onHidden()
+            return
+        }
+        val set = AnimatorSet().apply {
+            playTogether(
+                ObjectAnimator.ofFloat(island, View.ALPHA, island.alpha, 0f),
+                ObjectAnimator.ofFloat(island, View.SCALE_X, island.scaleX, 0.90f),
+                ObjectAnimator.ofFloat(island, View.SCALE_Y, island.scaleY, 0.92f),
+                ObjectAnimator.ofFloat(island, View.TRANSLATION_Y, island.translationY, -dp(island, 3).toFloat()),
+            )
+            duration = MotionTokens.DmsShortMs
+            interpolator = MotionTokens.DmsEmphasizedAccel
+            addListener(object : AnimatorListenerAdapter() {
+                private var cancelled = false
+                override fun onAnimationCancel(animation: Animator) { cancelled = true }
+                override fun onAnimationEnd(animation: Animator) {
+                    if (cancelled) return
+                    island.visibility = View.GONE
+                    island.scaleX = 1f
+                    island.scaleY = 1f
+                    island.translationY = 0f
+                    restoreTopBarClock(clock)
+                    onHidden()
+                }
+            })
+        }
+        start(island, set)
+    }
+
+    fun restoreTopBarClock(clock: View?) {
+        clock ?: return
+        clock.animate().cancel()
+        if (reducedMotion(clock.context)) {
+            clock.alpha = 1f
+            return
+        }
+        clock.animate()
+            .alpha(1f)
+            .setDuration(MotionTokens.DmsShortMs)
+            .setInterpolator(MotionTokens.DmsEmphasizedDecel)
+            .start()
     }
 
     fun showPopover(view: View, fromBottomStart: Boolean = true) {
@@ -147,19 +242,20 @@ object AppMotion {
             view.translationY = 0f
             return
         }
-                view.visibility = View.VISIBLE
+                        view.visibility = View.VISIBLE
         view.alpha = 0f
-        view.scaleX = 1f
-        view.scaleY = 1f
-        view.translationY = dp(view, 4).toFloat()
+        view.scaleX = 1.035f
+        view.scaleY = 1.035f
+        view.translationY = dp(view, 10).toFloat()
         val set = AnimatorSet().apply {
             playTogether(
                 ObjectAnimator.ofFloat(view, View.ALPHA, 0f, 1f),
+                ObjectAnimator.ofFloat(view, View.SCALE_X, 1.035f, 1f),
+                ObjectAnimator.ofFloat(view, View.SCALE_Y, 1.035f, 1f),
                 ObjectAnimator.ofFloat(view, View.TRANSLATION_Y, view.translationY, 0f)
             )
             duration = MotionTokens.LaunchpadEnterMs
-
-            interpolator = MotionTokens.EaseOut
+            interpolator = MotionTokens.DmsEmphasizedDecel
         }
         start(view, set)
     }
@@ -172,14 +268,15 @@ object AppMotion {
             onHidden()
             return
         }
-        val set = AnimatorSet().apply {
-                        playTogether(
+                val set = AnimatorSet().apply {
+            playTogether(
                 ObjectAnimator.ofFloat(view, View.ALPHA, view.alpha, 0f),
-                ObjectAnimator.ofFloat(view, View.TRANSLATION_Y, view.translationY, dp(view, 3).toFloat())
+                ObjectAnimator.ofFloat(view, View.SCALE_X, view.scaleX, 1.025f),
+                ObjectAnimator.ofFloat(view, View.SCALE_Y, view.scaleY, 1.025f),
+                ObjectAnimator.ofFloat(view, View.TRANSLATION_Y, view.translationY, dp(view, 7).toFloat())
             )
             duration = MotionTokens.LaunchpadExitMs
-
-            interpolator = MotionTokens.EaseOut
+            interpolator = MotionTokens.DmsEmphasizedAccel
             addListener(object : AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: Animator) {
                     view.visibility = View.GONE

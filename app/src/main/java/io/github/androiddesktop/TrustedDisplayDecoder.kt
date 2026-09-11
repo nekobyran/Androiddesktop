@@ -18,6 +18,9 @@ import java.util.concurrent.atomic.AtomicBoolean
 /** Decodes the shell core's loopback AVC stream directly into the managed window Surface. */
 class TrustedDisplayDecoder(
     private val streamPort: Int,
+    private val width: Int,
+    private val height: Int,
+    private val fps: Int,
     private val surface: Surface,
     private val onConnected: () -> Unit,
     private val onFirstFrame: () -> Unit,
@@ -45,7 +48,9 @@ class TrustedDisplayDecoder(
     private fun runDecoder() {
         var decoder: MediaCodec? = null
         try {
-            check(streamPort in 1..65535) { "invalid trusted display stream port=$streamPort" }
+                        check(streamPort in 1..65535) { "invalid trusted display stream port=$streamPort" }
+            check(width in 320..4096 && height in 320..4096) { "invalid trusted display size=${width}x$height" }
+            check(fps in 15..120) { "invalid trusted display fps=$fps" }
             check(surface.isValid) { "decoder target Surface is invalid" }
 
             val connection = Socket()
@@ -53,7 +58,9 @@ class TrustedDisplayDecoder(
             connection.tcpNoDelay = true
             connection.connect(InetSocketAddress(LOOPBACK_HOST, streamPort), CONNECT_TIMEOUT_MS)
 
-                        val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, 16, 16)
+                                    val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
+                setInteger(MediaFormat.KEY_FRAME_RATE, fps)
+            }
             decoder = createStartedDecoder(format)
             onConnected()
 

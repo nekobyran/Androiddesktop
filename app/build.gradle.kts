@@ -15,9 +15,13 @@ android {
                 applicationId = "io.github.androiddesktop"
         minSdk = 24
         targetSdk = 36
-                                                                                                                                                        versionCode = 23
-        versionName = "0.3.20"
+                                                                                                                                                                versionCode = 24
+                versionName = "0.3.21"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
+
+
+        testBuildType = "release"
 
     buildTypes {
         debug {
@@ -56,8 +60,14 @@ dependencies {
     implementation("com.github.Dimezis:BlurView:version-3.2.0")
     implementation("com.github.MuntashirAkon:libadb-android:3.1.1")
     implementation("com.github.MuntashirAkon:sun-security-android:1.1")
-    implementation("org.conscrypt:conscrypt-android:2.5.3")
+        implementation("org.conscrypt:conscrypt-android:2.5.3")
+
+    androidTestImplementation("androidx.test:core-ktx:1.6.1")
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test.ext:junit-ktx:1.2.1")
+    androidTestImplementation("junit:junit:4.13.2")
 }
+
 
 val buildRustCoreDebug = tasks.register<Exec>("buildRustCoreDebug") {
     workingDir(rootDir)

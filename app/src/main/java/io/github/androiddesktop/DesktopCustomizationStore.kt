@@ -160,6 +160,7 @@ data class DesktopCustomization(
                 val finderHeightDp: Int = 56,
     val finderCornerRadiusDp: Int = 22,
     val finderBlurRadiusDp: Int = 18,
+    val finderOpacityPercent: Int = 72,
     val finderSurfaceStyle: DesktopSurfaceStyle = DesktopSurfaceStyle.Gaussian,
         val finderShowDate: Boolean = true,
     val finderShowLunar: Boolean = true,
@@ -249,6 +250,7 @@ class DesktopCustomizationStore(context: Context) {
                         finderHeightDp = normalizedInt(PREF_FINDER_HEIGHT, DesktopCustomization.Default.finderHeightDp, SETTING_FINDER_HEIGHT_DP),
         finderCornerRadiusDp = normalizedInt(PREF_FINDER_CORNER_RADIUS, DesktopCustomization.Default.finderCornerRadiusDp, SETTING_FINDER_CORNER_RADIUS_DP),
         finderBlurRadiusDp = normalizedInt(PREF_FINDER_BLUR_RADIUS, DesktopCustomization.Default.finderBlurRadiusDp, SETTING_FINDER_BLUR_RADIUS_DP),
+        finderOpacityPercent = prefs.getInt(PREF_FINDER_OPACITY, DesktopCustomization.Default.finderOpacityPercent).coerceIn(20, 100),
                 finderShowDate = prefs.getBoolean(PREF_FINDER_DATE, DesktopCustomization.Default.finderShowDate),
         finderShowLunar = prefs.getBoolean(PREF_FINDER_LUNAR, DesktopCustomization.Default.finderShowLunar),
         finderShowSeconds = prefs.getBoolean(PREF_FINDER_SECONDS, DesktopCustomization.Default.finderShowSeconds),
@@ -330,6 +332,7 @@ class DesktopCustomizationStore(context: Context) {
                         .putBoolean(PREF_FINDER_ENABLED, value.finderEnabled)
             .putInt(PREF_FINDER_HEIGHT, value.finderHeightDp)
             .putInt(PREF_FINDER_BLUR_RADIUS, value.finderBlurRadiusDp)
+            .putInt(PREF_FINDER_OPACITY, value.finderOpacityPercent)
                         .putBoolean(PREF_FINDER_DATE, value.finderShowDate)
             .putBoolean(PREF_FINDER_LUNAR, value.finderShowLunar)
             .putBoolean(PREF_FINDER_SECONDS, value.finderShowSeconds)
@@ -529,6 +532,7 @@ class DesktopCustomizationStore(context: Context) {
         const val PREF_FINDER_HEIGHT = "finder_height_dp"
         const val PREF_FINDER_CORNER_RADIUS = "finder_corner_radius_dp"
         const val PREF_FINDER_BLUR_RADIUS = "finder_blur_radius_dp"
+        const val PREF_FINDER_OPACITY = "finder_opacity_percent"
                 const val PREF_FINDER_DATE = "finder_show_date"
         const val PREF_FINDER_LUNAR = "finder_show_lunar"
         const val PREF_FINDER_SECONDS = "finder_show_seconds"

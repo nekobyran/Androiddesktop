@@ -1,8 +1,8 @@
 package io.github.androiddesktop;
 
+import android.annotation.SuppressLint;
 import android.annotation.TargetApi;
 import android.app.ActivityManager;
-import android.app.ActivityOptions;
 
 import android.content.AttributionSource;
 import android.content.ComponentName;
@@ -17,6 +17,7 @@ import android.media.MediaCodecInfo;
 import android.media.MediaFormat;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.IBinder;
 import android.os.Looper;
 import android.os.Process;
 import android.view.InputDevice;
@@ -66,7 +67,7 @@ public final class ShellCoreMain {
 
     // Hidden DisplayManager flags copied from current AOSP, matching scrcpy's new-display path.
     private static final int VD_FLAG_SUPPORTS_TOUCH = 1 << 6;
-    private static final int VD_FLAG_ROTATES_WITH_CONTENT = 1 << 7;
+
     private static final int VD_FLAG_DESTROY_CONTENT_ON_REMOVAL = 1 << 8;
     private static final int VD_FLAG_TRUSTED = 1 << 10;
         private static final int VD_FLAG_OWN_DISPLAY_GROUP = 1 << 11;
@@ -155,7 +156,8 @@ public final class ShellCoreMain {
         final String operation = parts.length == 0 ? "" : parts[0];
         switch (operation) {
             case "ping":
-                return "OK shellUid=" + Process.myUid() + " pid=" + Process.myPid();
+                                return "OK shellUid=" + Process.myUid() + " pid=" + Process.myPid() + " protocol=4";
+
             case "display-create": {
                 if (parts.length != 5) return "ERR usage display-create|width|height|density|fps";
                 final Integer width = parseInt(parts[1]);
@@ -189,32 +191,53 @@ public final class ShellCoreMain {
                     return "ERR trusted-display-create " + errorChain(error);
                 }
             }
-            case "display-resize": {
-                if (parts.length != 5) return "ERR usage display-resize|displayId|width|height|density";
-                final Integer displayId = parseInt(parts[1]);
-                final Integer width = parseInt(parts[2]);
-                final Integer height = parseInt(parts[3]);
-                final Integer density = parseInt(parts[4]);
-                if (displayId == null) return "ERR invalid displayId";
+                        case "display-resize": {
+                if (parts.length != 7) return "ERR usage display-resize|displayId|package|width|height|density|fps";
+                final Integer oldDisplayId = parseInt(parts[1]);
+                final String pkg = validPackage(parts[2]);
+                final Integer width = parseInt(parts[3]);
+                final Integer height = parseInt(parts[4]);
+                final Integer density = parseInt(parts[5]);
+                final Integer fps = parseInt(parts[6]);
+                if (oldDisplayId == null) return "ERR invalid displayId";
+                if (pkg == null) return "ERR invalid package";
                 if (width == null || width < 320 || width > 4096) return "ERR invalid width";
                 if (height == null || height < 320 || height > 4096) return "ERR invalid height";
                 if (density == null || density < 80 || density > 1000) return "ERR invalid density";
-                final TrustedDisplaySession session;
+                if (fps == null || fps < 15 || fps > 120) return "ERR invalid fps";
+                final TrustedDisplaySession oldSession;
                 synchronized (DISPLAY_SESSIONS) {
-                    session = DISPLAY_SESSIONS.get(displayId);
+                    oldSession = DISPLAY_SESSIONS.get(oldDisplayId);
                 }
-                if (session == null) return "ERR display session not found id=" + displayId;
+                if (oldSession == null) return "ERR display session not found id=" + oldDisplayId;
+                TrustedDisplaySession replacement = null;
                 try {
-                    session.resize(width, height, density);
-                    return "OK display resized id=" + displayId
-                            + " width=" + width
-                            + " height=" + height
-                            + " density=" + density;
+                    replacement = TrustedDisplaySession.create(width, height, density, fps);
+                    final String moved = ActivityTaskRouter.moveTaskToDisplay(oldDisplayId, replacement.displayId, pkg);
+                    if (!moved.startsWith("OK")) {
+                        replacement.close();
+                        return "ERR trusted-display-resize " + moved;
+                    }
+                    synchronized (DISPLAY_SESSIONS) {
+                        DISPLAY_SESSIONS.remove(oldDisplayId);
+                        DISPLAY_SESSIONS.put(replacement.displayId, replacement);
+                    }
+                    oldSession.close();
+                    return "OK trustedDisplay displayId=" + replacement.displayId
+                            + " streamPort=" + replacement.streamPort
+                            + " width=" + replacement.width
+                            + " height=" + replacement.height
+                            + " density=" + replacement.density
+                            + " fps=" + replacement.fps
+                                                        + " codec=avc trusted=" + replacement.trusted;
+
                 } catch (Throwable error) {
-                    return "ERR display-resize " + errorChain(error);
+                    if (replacement != null) replacement.close();
+                    return "ERR trusted-display-resize " + errorChain(error);
                 }
             }
             case "display-release": {
+
                 if (parts.length != 2) return "ERR usage display-release|displayId";
                 final Integer displayId = parseInt(parts[1]);
                 if (displayId == null) return "ERR invalid displayId";
@@ -223,8 +246,9 @@ public final class ShellCoreMain {
                     session = DISPLAY_SESSIONS.remove(displayId);
                 }
                 if (session == null) return "ERR display session not found id=" + displayId;
+                final int removedTasks = ActivityTaskRouter.removeTasksOnDisplay(displayId);
                 session.close();
-                return "OK display released id=" + displayId;
+                return "OK display released id=" + displayId + " tasksRemoved=" + removedTasks;
             }
             case "display-release-all": {
                 if (parts.length != 1) return "ERR usage display-release-all";
@@ -233,7 +257,10 @@ public final class ShellCoreMain {
                     sessions = new ArrayList<>(DISPLAY_SESSIONS.values());
                     DISPLAY_SESSIONS.clear();
                 }
-                for (TrustedDisplaySession session : sessions) session.close();
+                for (TrustedDisplaySession session : sessions) {
+            ActivityTaskRouter.removeTasksOnDisplay(session.displayId);
+            session.close();
+        }
                 return "OK display released-all count=" + sessions.size();
             }
             case "launch": {
@@ -245,7 +272,13 @@ public final class ShellCoreMain {
                 synchronized (DISPLAY_SESSIONS) {
                     if (!DISPLAY_SESSIONS.containsKey(displayId)) return "ERR trusted display not owned id=" + displayId;
                 }
-                return ActivityTaskControl.launchOnDisplay(displayId, pkg);
+
+                                try {
+                    return ActivityTaskRouter.launchOnDisplay(displayId, pkg);
+                } catch (Throwable error) {
+                    return "ERR task-router " + errorChain(error);
+                }
+
             }
 
             case "tap": {
@@ -313,7 +346,7 @@ public final class ShellCoreMain {
         volatile int density;
         final int fps;
         final int displayId;
-        final int streamPort;
+                final int streamPort;
         final boolean trusted;
         final MediaCodec encoder;
         final Surface encoderSurface;
@@ -331,24 +364,24 @@ public final class ShellCoreMain {
                 int width,
                 int height,
                 int density,
-                int fps,
+                                int fps,
+                boolean trusted,
                 MediaCodec encoder,
                 Surface encoderSurface,
                 VirtualDisplay virtualDisplay,
-                ServerSocket streamServer,
-                boolean trusted
+                ServerSocket streamServer
         ) {
             this.width = width;
             this.height = height;
             this.density = density;
             this.fps = fps;
+            this.trusted = trusted;
             this.encoder = encoder;
             this.encoderSurface = encoderSurface;
             this.virtualDisplay = virtualDisplay;
             this.displayId = virtualDisplay.getDisplay().getDisplayId();
             this.streamServer = streamServer;
             this.streamPort = streamServer.getLocalPort();
-            this.trusted = trusted;
             this.acceptThread = new Thread(this::acceptLoop, "Androiddesktop-display-accept-" + displayId);
             this.acceptThread.setDaemon(true);
             this.encodeThread = new Thread(this::encodeLoop, "Androiddesktop-display-encode-" + displayId);
@@ -380,11 +413,11 @@ public final class ShellCoreMain {
                 streamServer.setReuseAddress(true);
                 streamServer.bind(new InetSocketAddress(InetAddress.getByName(HOST), 0));
 
-                final Constructor<DisplayManager> constructor = DisplayManager.class.getDeclaredConstructor(Context.class);
+                                final Constructor<DisplayManager> constructor = DisplayManager.class.getDeclaredConstructor(Context.class);
                 constructor.setAccessible(true);
                 final DisplayManager displayManager = constructor.newInstance(ShellContext.INSTANCE);
-                boolean trusted = false;
-                final int trustedFlags = buildTrustedDisplayFlags();
+                boolean trusted = true;
+                int flags = buildDisplayFlags(true);
                 try {
                     display = displayManager.createVirtualDisplay(
                             "Androiddesktop-trusted-" + Process.myPid() + "-" + System.nanoTime(),
@@ -392,29 +425,26 @@ public final class ShellCoreMain {
                             height,
                             density,
                             inputSurface,
-                            trustedFlags
+                            flags
                     );
-                    trusted = true;
-                } catch (SecurityException trustedDenied) {
-                    final int shellFlags = buildShellCompatibleDisplayFlags();
-                    System.err.println(
-                            "trusted-display-unavailable " + safe(trustedDenied.getMessage())
-                                    + " fallbackFlags=0x" + Integer.toHexString(shellFlags));
+                } catch (SecurityException error) {
+                    final String message = safe(error.getMessage());
+                    if (!message.contains("ADD_TRUSTED_DISPLAY")) throw error;
+                    trusted = false;
+                    flags = buildDisplayFlags(false);
                     display = displayManager.createVirtualDisplay(
                             "Androiddesktop-shell-" + Process.myPid() + "-" + System.nanoTime(),
                             width,
                             height,
                             density,
                             inputSurface,
-                            shellFlags
+                            flags
                     );
                 }
-                if (display == null) {
-                    throw new IllegalStateException("DisplayManager.createVirtualDisplay returned null");
-                }
+                if (display == null) throw new IllegalStateException("DisplayManager.createVirtualDisplay returned null flags=0x" + Integer.toHexString(flags));
 
                 final TrustedDisplaySession session = new TrustedDisplaySession(
-                        width, height, density, fps, encoder, inputSurface, display, streamServer, trusted);
+                        width, height, density, fps, trusted, encoder, inputSurface, display, streamServer);
                 session.acceptThread.start();
                 session.encodeThread.start();
                 return session;
@@ -428,11 +458,17 @@ public final class ShellCoreMain {
             }
         }
 
-        private static int buildTrustedDisplayFlags() {
+                                                private static int buildDisplayFlags(boolean trusted) {
             if (Build.VERSION.SDK_INT < 30) {
-                throw new UnsupportedOperationException("Embedded VirtualDisplay requires Android 11+");
+                throw new UnsupportedOperationException("Shell-owned VirtualDisplay requires Android 11+");
             }
-            int flags = buildShellCompatibleDisplayFlags() | VD_FLAG_TRUSTED;
+            int flags = DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC
+                    | DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
+                    | DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION
+                    | VD_FLAG_SUPPORTS_TOUCH
+                    | VD_FLAG_DESTROY_CONTENT_ON_REMOVAL;
+            if (!trusted) return flags;
+            flags |= VD_FLAG_TRUSTED;
             if (Build.VERSION.SDK_INT >= 33) {
                 flags |= VD_FLAG_OWN_DISPLAY_GROUP | VD_FLAG_TOUCH_FEEDBACK_DISABLED;
             }
@@ -440,18 +476,6 @@ public final class ShellCoreMain {
                 flags |= VD_FLAG_OWN_FOCUS | VD_FLAG_DEVICE_DISPLAY_GROUP;
             }
             return flags;
-        }
-
-        private static int buildShellCompatibleDisplayFlags() {
-            if (Build.VERSION.SDK_INT < 30) {
-                throw new UnsupportedOperationException("Embedded VirtualDisplay requires Android 11+");
-            }
-            return DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC
-                    | DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
-                    | DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION
-                    | VD_FLAG_SUPPORTS_TOUCH
-                    | VD_FLAG_ROTATES_WITH_CONTENT
-                    | VD_FLAG_DESTROY_CONTENT_ON_REMOVAL;
         }
 
         synchronized void resize(int width, int height, int density) {
@@ -603,6 +627,194 @@ public final class ShellCoreMain {
         }
     }
 
+        @SuppressLint({"PrivateApi", "BlockedPrivateApi"})
+    private static final class ActivityTaskRouter {
+        private static final String KEY_LAUNCH_DISPLAY_ID = "android.activity.launchDisplayId";
+        private static final int USER_CURRENT = -2;
+        private static final Object ACTIVITY_TASK_MANAGER;
+                private static final Method START_ACTIVITY_AS_USER;
+                private static final Method GET_TASKS;
+                private static final Field TASK_DISPLAY_ID;
+        private static final Method MOVE_ROOT_TASK_TO_DISPLAY;
+        private static final Method REMOVE_TASK;
+
+
+
+        static {
+            try {
+                final Class<?> activityTaskManagerClass = Class.forName("android.app.ActivityTaskManager");
+                final Method getService = activityTaskManagerClass.getDeclaredMethod("getService");
+                getService.setAccessible(true);
+                ACTIVITY_TASK_MANAGER = getService.invoke(null);
+                if (ACTIVITY_TASK_MANAGER == null) {
+                    throw new IllegalStateException("ActivityTaskManager service unavailable");
+                }
+                final Class<?> applicationThreadClass = Class.forName("android.app.IApplicationThread");
+                final Class<?> profilerInfoClass = Class.forName("android.app.ProfilerInfo");
+                START_ACTIVITY_AS_USER = ACTIVITY_TASK_MANAGER.getClass().getMethod(
+                        "startActivityAsUser",
+                        applicationThreadClass,
+                        String.class,
+                        String.class,
+                        Intent.class,
+                        String.class,
+                        IBinder.class,
+                        String.class,
+                        int.class,
+                        int.class,
+                        profilerInfoClass,
+                        Bundle.class,
+                        int.class
+                );
+                                                                GET_TASKS = resolveGetTasksMethod(ACTIVITY_TASK_MANAGER.getClass());
+                TASK_DISPLAY_ID = Class.forName("android.app.TaskInfo").getDeclaredField("displayId");
+                TASK_DISPLAY_ID.setAccessible(true);
+
+                                MOVE_ROOT_TASK_TO_DISPLAY = ACTIVITY_TASK_MANAGER.getClass().getMethod(
+                        "moveRootTaskToDisplay", int.class, int.class
+                );
+                REMOVE_TASK = ACTIVITY_TASK_MANAGER.getClass().getMethod("removeTask", int.class);
+
+            } catch (Throwable error) {
+                throw new ExceptionInInitializerError(error);
+            }
+        }
+
+        static String launchOnDisplay(int displayId, String packageName) {
+            final Intent launchIntent = resolveLaunchIntent(packageName);
+            if (launchIntent == null) return "ERR launcher activity not found for " + packageName;
+            launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+            final Bundle options = new Bundle();
+            options.putInt(KEY_LAUNCH_DISPLAY_ID, displayId);
+            final int startResult;
+            try {
+                startResult = (Integer) START_ACTIVITY_AS_USER.invoke(
+                        ACTIVITY_TASK_MANAGER,
+                        null,
+                        SHELL_PACKAGE,
+                        null,
+                        launchIntent,
+                        null,
+                        null,
+                        null,
+                        0,
+                        0,
+                        null,
+                        options,
+                        USER_CURRENT
+                );
+            } catch (Throwable error) {
+                return "ERR task-launch " + errorChain(error);
+            }
+            if (startResult < 0) return "ERR task-launch result=" + startResult;
+            final ActivityManager.RunningTaskInfo task = awaitTaskOnDisplay(displayId, packageName, 2_000L);
+            if (task == null) {
+                return "ERR task-launch accepted result=" + startResult
+                        + " but package=" + packageName + " not present on display=" + displayId;
+            }
+            final ComponentName top = task.topActivity;
+            return "OK taskLaunch displayId=" + displayId
+                    + " taskId=" + task.taskId
+                    + " startResult=" + startResult
+                    + " top=" + (top != null ? safe(top.flattenToShortString()) : packageName);
+        }
+
+                static String moveTaskToDisplay(int sourceDisplayId, int targetDisplayId, String packageName) {
+            final ActivityManager.RunningTaskInfo task = findTaskOnDisplay(sourceDisplayId, packageName);
+            if (task == null) {
+                return "ERR task-move source task not found package=" + packageName + " display=" + sourceDisplayId;
+            }
+            try {
+                MOVE_ROOT_TASK_TO_DISPLAY.invoke(ACTIVITY_TASK_MANAGER, task.taskId, targetDisplayId);
+            } catch (Throwable error) {
+                return "ERR task-move " + errorChain(error);
+            }
+            final ActivityManager.RunningTaskInfo moved = awaitTaskOnDisplay(targetDisplayId, packageName, 2_000L);
+            if (moved == null) {
+                return "ERR task-move package=" + packageName + " not present on target display=" + targetDisplayId;
+            }
+            return "OK taskMove taskId=" + moved.taskId + " from=" + sourceDisplayId + " to=" + targetDisplayId;
+        }
+
+                static int removeTasksOnDisplay(int displayId) {
+            try {
+                final Object raw = getTasks(displayId);
+                if (!(raw instanceof List<?>)) return 0;
+                int removed = 0;
+                for (Object item : (List<?>) raw) {
+                    if (!(item instanceof ActivityManager.RunningTaskInfo)) continue;
+                    final ActivityManager.RunningTaskInfo task = (ActivityManager.RunningTaskInfo) item;
+                    if (TASK_DISPLAY_ID.getInt(task) != displayId) continue;
+                    final Object result = REMOVE_TASK.invoke(ACTIVITY_TASK_MANAGER, task.taskId);
+                    if (!(result instanceof Boolean) || (Boolean) result) removed++;
+                }
+                return removed;
+            } catch (Throwable error) {
+                System.err.println("task-cleanup-error display=" + displayId + " " + errorChain(error));
+                return 0;
+            }
+        }
+        private static Intent resolveLaunchIntent(String packageName) {
+
+            final android.content.pm.PackageManager packageManager = ShellContext.INSTANCE.getPackageManager();
+            Intent intent = packageManager.getLaunchIntentForPackage(packageName);
+            if (intent == null) intent = packageManager.getLeanbackLaunchIntentForPackage(packageName);
+            return intent;
+        }
+
+        private static Method resolveGetTasksMethod(Class<?> serviceClass) throws NoSuchMethodException {
+            try {
+                return serviceClass.getMethod("getTasks", int.class, boolean.class, boolean.class, int.class);
+            } catch (NoSuchMethodException fourArgumentSignatureMissing) {
+                return serviceClass.getMethod("getTasks", int.class, boolean.class, boolean.class);
+            }
+        }
+
+        private static Object getTasks(int displayId) throws Exception {
+            if (GET_TASKS.getParameterCount() == 4) {
+                return GET_TASKS.invoke(ACTIVITY_TASK_MANAGER, 64, false, true, displayId);
+            }
+            return GET_TASKS.invoke(ACTIVITY_TASK_MANAGER, 64, false, true);
+        }
+
+        private static ActivityManager.RunningTaskInfo findTaskOnDisplay(int displayId, String packageName) {
+            try {
+                final Object raw = getTasks(displayId);
+
+                if (!(raw instanceof List<?>)) return null;
+                for (Object item : (List<?>) raw) {
+                    if (!(item instanceof ActivityManager.RunningTaskInfo)) continue;
+                                        final ActivityManager.RunningTaskInfo task = (ActivityManager.RunningTaskInfo) item;
+                                        if (TASK_DISPLAY_ID.getInt(task) != displayId) continue;
+                    if (belongsToPackage(task, packageName)) return task;
+
+                }
+            } catch (Throwable error) {
+                System.err.println("task-query-error " + errorChain(error));
+            }
+            return null;
+        }
+
+        private static ActivityManager.RunningTaskInfo awaitTaskOnDisplay(int displayId, String packageName, long timeoutMs) {
+            final long deadline = android.os.SystemClock.uptimeMillis() + timeoutMs;
+            do {
+                final ActivityManager.RunningTaskInfo task = findTaskOnDisplay(displayId, packageName);
+                if (task != null) return task;
+                android.os.SystemClock.sleep(25L);
+            } while (android.os.SystemClock.uptimeMillis() < deadline);
+            return findTaskOnDisplay(displayId, packageName);
+        }
+
+        private static boolean belongsToPackage(ActivityManager.RunningTaskInfo task, String packageName) {
+            if (task.topActivity != null && packageName.equals(task.topActivity.getPackageName())) return true;
+            if (task.baseActivity != null && packageName.equals(task.baseActivity.getPackageName())) return true;
+            final Intent baseIntent = task.baseIntent;
+            final ComponentName component = baseIntent != null ? baseIntent.getComponent() : null;
+            return component != null && packageName.equals(component.getPackageName());
+        }
+    }
+
+    @SuppressLint({"PrivateApi", "BlockedPrivateApi"})
     private static final class InputInjector {
         private static final int INJECT_ASYNC = 0;
         private static final Object INPUT_MANAGER;
@@ -666,183 +878,6 @@ public final class ShellCoreMain {
             } catch (Throwable error) {
                 return "ERR key injection " + errorChain(error);
             }
-        }
-    }
-    private static final class ActivityTaskControl {
-        private static final int TASK_QUERY_LIMIT = 128;
-        private static final long TASK_DISCOVERY_TIMEOUT_MS = 2_500L;
-
-        static String launchOnDisplay(int displayId, String pkg) {
-            try {
-                final ActivityManager activityManager =
-                        (ActivityManager) ShellContext.INSTANCE.getSystemService(Context.ACTIVITY_SERVICE);
-                if (activityManager == null) return "ERR activity task manager unavailable";
-
-                final ActivityManager.RunningTaskInfo before = findTask(activityManager, pkg, null);
-                final int previousDisplayId = before == null ? -1 : taskDisplayId(before);
-
-                final Intent launchIntent = ShellContext.INSTANCE.getPackageManager().getLaunchIntentForPackage(pkg);
-                if (launchIntent == null) return "ERR launcher activity not found for " + pkg;
-                launchIntent.addFlags(
-                        Intent.FLAG_ACTIVITY_NEW_TASK
-                                | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED
-                                | Intent.FLAG_ACTIVITY_NO_ANIMATION
-                );
-                final ActivityOptions options = ActivityOptions.makeBasic();
-                options.setLaunchDisplayId(displayId);
-                final int startResult = startActivityDirect(launchIntent, options.toBundle());
-                if (startResult < 0) {
-                    return "ERR direct activity start result=" + startResult + " displayId=" + displayId;
-                }
-
-                final ActivityManager.RunningTaskInfo task =
-                        waitForTask(activityManager, pkg, displayId, TASK_DISCOVERY_TIMEOUT_MS);
-                if (task == null) {
-                    return "ERR direct launch not observed on displayId=" + displayId
-                            + " package=" + pkg + " startResult=" + startResult;
-                }
-
-                final ComponentName top = task.topActivity != null ? task.topActivity : task.baseActivity;
-                return "OK launch-direct taskId=" + task.taskId
-                        + " displayId=" + displayId
-                        + " existing=" + (before != null)
-                        + " previousDisplayId=" + previousDisplayId
-                        + " startResult=" + startResult
-                        + " component=" + (top == null ? pkg : top.flattenToShortString());
-            } catch (Throwable error) {
-                return "ERR activity-task-direct " + errorChain(error);
-            }
-        }
-
-        private static int startActivityDirect(Intent intent, Bundle options) throws Exception {
-            final String managerName;
-            final String serviceMethodName;
-            final String interfaceName;
-            if (Build.VERSION.SDK_INT >= 29) {
-                managerName = "android.app.ActivityTaskManager";
-                serviceMethodName = "getService";
-                interfaceName = "android.app.IActivityTaskManager";
-            } else if (Build.VERSION.SDK_INT >= 26) {
-                managerName = "android.app.ActivityManager";
-                serviceMethodName = "getService";
-                interfaceName = "android.app.IActivityManager";
-            } else {
-                managerName = "android.app.ActivityManagerNative";
-                serviceMethodName = "getDefault";
-                interfaceName = "android.app.IActivityManager";
-            }
-
-            final Class<?> managerClass = Class.forName(managerName);
-            final Method getService = managerClass.getDeclaredMethod(serviceMethodName);
-            getService.setAccessible(true);
-            final Object service = getService.invoke(null);
-            if (service == null) throw new IllegalStateException(managerName + " service unavailable");
-
-            final Class<?> interfaceClass = Class.forName(interfaceName);
-            Method start = null;
-            for (Method candidate : interfaceClass.getDeclaredMethods()) {
-                if (!"startActivity".equals(candidate.getName())) continue;
-                final Class<?>[] params = candidate.getParameterTypes();
-                if (params.length != 10 && params.length != 11) continue;
-                boolean hasIntent = false;
-                boolean hasBundle = false;
-                for (Class<?> type : params) {
-                    if (type == Intent.class) hasIntent = true;
-                    if (type == Bundle.class) hasBundle = true;
-                }
-                if (hasIntent && hasBundle) {
-                    start = candidate;
-                    break;
-                }
-            }
-            if (start == null) throw new NoSuchMethodException(interfaceName + ".startActivity compatible signature");
-            start.setAccessible(true);
-
-            final Object[] args;
-            if (start.getParameterCount() == 11) {
-                args = new Object[] {
-                        null,
-                        SHELL_PACKAGE,
-                        null,
-                        intent,
-                        null,
-                        null,
-                        null,
-                        0,
-                        0,
-                        null,
-                        options,
-                };
-            } else {
-                args = new Object[] {
-                        null,
-                        SHELL_PACKAGE,
-                        intent,
-                        null,
-                        null,
-                        null,
-                        0,
-                        0,
-                        null,
-                        options,
-                };
-            }
-            final Object result = start.invoke(service, args);
-            return result instanceof Number ? ((Number) result).intValue() : 0;
-        }
-
-        private static ActivityManager.RunningTaskInfo waitForTask(
-                ActivityManager activityManager,
-                String pkg,
-                Integer requiredDisplayId,
-                long timeoutMs
-        ) {
-            final long deadline = android.os.SystemClock.uptimeMillis() + timeoutMs;
-            ActivityManager.RunningTaskInfo task;
-            do {
-                task = findTask(activityManager, pkg, requiredDisplayId);
-                if (task != null) return task;
-                try {
-                    Thread.sleep(25L);
-                } catch (InterruptedException interrupted) {
-                    Thread.currentThread().interrupt();
-                    return null;
-                }
-            } while (android.os.SystemClock.uptimeMillis() < deadline);
-            return findTask(activityManager, pkg, requiredDisplayId);
-        }
-
-        private static ActivityManager.RunningTaskInfo findTask(
-                ActivityManager activityManager,
-                String pkg,
-                Integer requiredDisplayId
-        ) {
-            final List<ActivityManager.RunningTaskInfo> tasks = activityManager.getRunningTasks(TASK_QUERY_LIMIT);
-            for (ActivityManager.RunningTaskInfo task : tasks) {
-                if (requiredDisplayId != null && taskDisplayId(task) != requiredDisplayId) continue;
-                if (matchesPackage(task.topActivity, pkg) || matchesPackage(task.baseActivity, pkg)) return task;
-            }
-            return null;
-        }
-
-        private static int taskDisplayId(ActivityManager.RunningTaskInfo task) {
-            Class<?> type = task.getClass();
-            while (type != null) {
-                try {
-                    final Field field = type.getDeclaredField("displayId");
-                    field.setAccessible(true);
-                    return field.getInt(task);
-                } catch (NoSuchFieldException ignored) {
-                    type = type.getSuperclass();
-                } catch (Throwable error) {
-                    return -1;
-                }
-            }
-            return -1;
-        }
-
-        private static boolean matchesPackage(ComponentName component, String pkg) {
-            return component != null && pkg.equals(component.getPackageName());
         }
     }
     private static final class EncodedPacket {
@@ -944,7 +979,10 @@ public final class ShellCoreMain {
             sessions = new ArrayList<>(DISPLAY_SESSIONS.values());
             DISPLAY_SESSIONS.clear();
         }
-        for (TrustedDisplaySession session : sessions) session.close();
+        for (TrustedDisplaySession session : sessions) {
+            ActivityTaskRouter.removeTasksOnDisplay(session.displayId);
+            session.close();
+        }
     }
 
     private static boolean constantTimeEquals(String expected, String actual) {

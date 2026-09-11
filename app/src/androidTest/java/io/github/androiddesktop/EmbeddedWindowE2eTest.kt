@@ -1,0 +1,565 @@
+package io.github.androiddesktop
+
+import android.app.Instrumentation
+import android.content.Context
+import android.graphics.Rect
+import android.os.SystemClock
+import android.view.MotionEvent
+import androidx.test.core.app.ActivityScenario
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.lang.reflect.Field
+import java.lang.reflect.Method
+import java.util.concurrent.atomic.AtomicReference
+
+@RunWith(AndroidJUnit4::class)
+class EmbeddedWindowE2eTest {
+    private val instrumentation: Instrumentation
+        get() = InstrumentationRegistry.getInstrumentation()
+
+    @Test
+    fun huaweiMultiWindowResizeRotateRecycleStress() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val store = DesktopCustomizationStore(context)
+        val original = store.load()
+        val testConfig = original.copy(
+            windowMode = DesktopWindowMode.Freeform,
+            windowRoute = DesktopWindowRoute.VirtualDisplayWorkspace,
+            privilegeChannel = DesktopPrivilegeChannel.Auto,
+            lockLandscape = false,
+            autoHideDock = false,
+        )
+        store.save(testConfig)
+
+        val launchable = listOf(
+            "com.huawei.calculator",
+            "com.huawei.notepad",
+            "com.android.settings",
+            "com.huawei.filemanager",
+            "com.huawei.browser",
+        ).filter { context.packageManager.getLaunchIntentForPackage(it) != null }
+        assertTrue("Huawei device needs at least two launchable test apps: $launchable", launchable.size >= 2)
+
+        val scenario = ActivityScenario.launch(MainActivity::class.java)
+        var activity: MainActivity? = null
+        try {
+                        scenario.onActivity {
+                activity = it
+                allowTestHostOverKeyguard(it)
+            }
+            val host = requireNotNull(activity)
+
+
+            val firstId = addExternalWindow(host, launchable[0])
+
+            val secondId = addExternalWindow(host, launchable[1])
+            val firstSession = awaitSession(host, firstId)
+            val secondSession = awaitSession(host, secondId)
+                        awaitLaunched(firstSession, "initial-${launchable[0]}")
+            awaitLaunched(secondSession, "initial-${launchable[1]}")
+            assertCoreProtocol2(context)
+
+            val firstInitial = sessionInfo(firstSession)
+
+            val secondInitial = sessionInfo(secondSession)
+            assertNotNull(firstInitial)
+            assertNotNull(secondInitial)
+            assertNotEquals("Concurrent windows must have distinct trusted displays", firstInitial!!.displayId, secondInitial!!.displayId)
+
+            val inputDown = PrivilegedCoreClient(context).touch(
+                firstInitial.displayId,
+                MotionEvent.ACTION_DOWN,
+                firstInitial.width / 2,
+                firstInitial.height / 2,
+                SystemClock.uptimeMillis(),
+                SystemClock.uptimeMillis(),
+            )
+            assertTrue("Trusted-display touch down failed: ${inputDown.response}", inputDown.success)
+            val inputUpTime = SystemClock.uptimeMillis()
+            val inputUp = PrivilegedCoreClient(context).touch(
+                firstInitial.displayId,
+                MotionEvent.ACTION_UP,
+                firstInitial.width / 2,
+                firstInitial.height / 2,
+                inputUpTime,
+                inputUpTime,
+            )
+            assertTrue("Trusted-display touch up failed: ${inputUp.response}", inputUp.success)
+
+            val frame = windowFrame(host, firstId)
+            val parentHeight = onMain { (frame.parent as android.view.View).height }
+            val portraitTargetWidth = onMain { (frame.width * 0.78f).toInt().coerceAtLeast((280 * frame.resources.displayMetrics.density).toInt()) }
+            val portraitTargetHeight = onMain {
+                val top = frame.currentBounds().top
+                (portraitTargetWidth * 1.45f).toInt().coerceAtMost((parentHeight - top - 4).coerceAtLeast(frame.height))
+            }
+                        applyBounds(frame, portraitTargetWidth, portraitTargetHeight)
+            val portraitInfo = awaitDisplayChange(firstSession, firstInitial.displayId, "portrait-resize")
+            assertTrue("Drag-resized display must become portrait, got ${portraitInfo.width}x${portraitInfo.height}", portraitInfo.height > portraitInfo.width)
+            awaitLaunched(firstSession, "portrait-first-frame")
+            assertTrue("Second window must stay launched while first resizes", secondSession.currentState.launched)
+
+            val landscapeTargetWidth = onMain {
+                val parentWidth = (frame.parent as android.view.View).width
+                (parentWidth - 8).coerceAtLeast(portraitInfo.width)
+            }
+            val landscapeTargetHeight = onMain {
+                (landscapeTargetWidth * 0.58f).toInt().coerceAtLeast((170 * frame.resources.displayMetrics.density).toInt())
+            }
+                        applyBounds(frame, landscapeTargetWidth, landscapeTargetHeight)
+            val landscapeInfo = awaitDisplayChange(firstSession, portraitInfo.displayId, "landscape-resize")
+            assertTrue("Drag-resized display must become landscape, got ${landscapeInfo.width}x${landscapeInfo.height}", landscapeInfo.width > landscapeInfo.height)
+            awaitLaunched(firstSession, "landscape-first-frame")
+
+            removeWindow(host, firstId)
+            removeWindow(host, secondId)
+            awaitSessionRemoved(host, firstId)
+            awaitSessionRemoved(host, secondId)
+
+                        val stressPackages = launchable.take(2)
+            repeat(STRESS_LOOPS) { index ->
+                val firstStressId = addExternalWindow(host, stressPackages[0])
+                val secondStressId = addExternalWindow(host, stressPackages[1])
+                val firstStressSession = awaitSession(host, firstStressId)
+                val secondStressSession = awaitSession(host, secondStressId)
+                awaitLaunched(firstStressSession, "stress-$index-first-open")
+                awaitLaunched(secondStressSession, "stress-$index-second-open")
+                val firstBefore = requireNotNull(sessionInfo(firstStressSession))
+                val secondBefore = requireNotNull(sessionInfo(secondStressSession))
+                assertNotEquals(
+                    "Stress round $index must keep two distinct trusted displays",
+                    firstBefore.displayId,
+                    secondBefore.displayId,
+                )
+                if (index % 4 == 0) {
+                    val stressFrame = windowFrame(host, firstStressId)
+                    val width = onMain { (stressFrame.width * 0.86f).toInt().coerceAtLeast((280 * stressFrame.resources.displayMetrics.density).toInt()) }
+                    val height = onMain { (stressFrame.height * 1.12f).toInt().coerceAtMost((stressFrame.parent as android.view.View).height - stressFrame.currentBounds().top) }
+                    applyBounds(stressFrame, width, height)
+                    val after = awaitDisplayChange(firstStressSession, firstBefore.displayId, "stress-$index-resize")
+                    awaitLaunched(firstStressSession, "stress-$index-resize-frame")
+                    assertTrue("Resized stress display must be valid", after.width >= 320 && after.height >= 320)
+                    assertTrue("Second stress window must remain launched while first resizes", secondStressSession.currentState.launched)
+                }
+                removeWindow(host, firstStressId)
+                removeWindow(host, secondStressId)
+                awaitSessionRemoved(host, firstStressId)
+                awaitSessionRemoved(host, secondStressId)
+                assertCoreProtocol2(context)
+            }
+
+
+            assertEquals("All embedded sessions must be reclaimed", 0, embeddedSessionCount(host))
+            assertFalse("Host activity must remain alive", host.isFinishing)
+        } finally {
+            scenario.close()
+            store.save(original)
+        }
+    }
+
+        @Test
+    fun huaweiZeroAuthorizationGrantResumesPendingWindow() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val store = DesktopCustomizationStore(context)
+        val original = store.load()
+        store.save(
+            original.copy(
+                windowMode = DesktopWindowMode.Freeform,
+                windowRoute = DesktopWindowRoute.VirtualDisplayWorkspace,
+                                privilegeChannel = DesktopPrivilegeChannel.ShizukuSui,
+                lockLandscape = false,
+            ),
+        )
+        assertEquals(
+            "Test must start from zero Shizuku authorization",
+            android.content.pm.PackageManager.PERMISSION_DENIED,
+            rikka.shizuku.Shizuku.checkSelfPermission(),
+        )
+
+        val launchPackage = listOf(
+            "com.huawei.calculator",
+            "com.huawei.notepad",
+            "com.android.settings",
+        ).firstOrNull { context.packageManager.getLaunchIntentForPackage(it) != null }
+            ?: fail("Huawei device needs one launchable external app").let { error("unreachable") }
+
+        val scenario = ActivityScenario.launch(MainActivity::class.java)
+        var activity: MainActivity? = null
+        try {
+                                    scenario.onActivity {
+                activity = it
+                allowTestHostOverKeyguard(it)
+            }
+                        val host = requireNotNull(activity)
+            awaitHostSurfaceReady(host)
+            val id = addExternalWindow(host, launchPackage)
+            val session = awaitSession(host, id)
+            awaitTerminalWithoutCore(session, "zero-auth-pending")
+
+                        onMain {
+                showWirelessGuideMethod(host).invoke(host, true, true)
+            }
+            assertTrue(
+                "Shizuku permission request must be accepted by the running Shizuku service",
+                ShizukuCoreBridge.get(context).requestPermission(),
+            )
+            approveShizukuPermissionDialog()
+            awaitShizukuPermissionGranted()
+            awaitLaunched(session, "post-auth-resume")
+            assertCoreProtocol2(context)
+            assertFalse("Host activity must remain alive after authorization resume", host.isFinishing)
+            removeWindow(host, id)
+            awaitSessionRemoved(host, id)
+        } finally {
+            scenario.close()
+            store.save(original)
+        }
+        }
+
+        @Test
+    fun huaweiPendingWindowResumesAfterExternalCoreAuthorizationAndPortRecovery() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val store = DesktopCustomizationStore(context)
+        val originalConfig = store.load()
+        CoreAuthTokenStore(context).ensureToken()
+        assertEquals(
+            "Fixture requires the real Shizuku zero-authorization state",
+            android.content.pm.PackageManager.PERMISSION_DENIED,
+            rikka.shizuku.Shizuku.checkSelfPermission(),
+        )
+        store.save(
+            originalConfig.copy(
+                windowMode = DesktopWindowMode.Freeform,
+                windowRoute = DesktopWindowRoute.VirtualDisplayWorkspace,
+                privilegeChannel = DesktopPrivilegeChannel.ShizukuSui,
+                lockLandscape = false,
+            ),
+        )
+
+        val launchPackage = listOf(
+            "com.huawei.calculator",
+            "com.huawei.notepad",
+            "com.android.settings",
+        ).firstOrNull { context.packageManager.getLaunchIntentForPackage(it) != null }
+            ?: fail("Huawei device needs one launchable external app").let { error("unreachable") }
+
+        val scenario = ActivityScenario.launch(MainActivity::class.java)
+        var activity: MainActivity? = null
+        try {
+            scenario.onActivity {
+                activity = it
+                allowTestHostOverKeyguard(it)
+            }
+            val host = requireNotNull(activity)
+            awaitHostSurfaceReady(host)
+            val id = addExternalWindow(host, launchPackage)
+            val session = awaitSession(host, id)
+            awaitTerminalWithoutCore(session, "fixture-zero-auth-pending")
+
+            awaitCorePing(context, expectedReady = true, stage = "external-core-recovery", timeoutMs = 30_000L)
+                        onMain { showWirelessGuideMethod(host).invoke(host, true, true) }
+            awaitLaunchedAfterPending(session, "fixture-post-auth-resume")
+            assertFalse("Host activity must remain alive after pending-window resume", host.isFinishing)
+            removeWindow(host, id)
+            awaitSessionRemoved(host, id)
+        } finally {
+            scenario.close()
+            store.save(originalConfig)
+        }
+    }
+
+    private fun awaitCorePing(context: Context, expectedReady: Boolean, stage: String, timeoutMs: Long = 4_000L) {
+        val deadline = SystemClock.uptimeMillis() + timeoutMs
+        var last = PrivilegedCoreClient(context).ping(500)
+        while (SystemClock.uptimeMillis() < deadline) {
+            if (last.success == expectedReady) return
+            Thread.sleep(80L)
+            last = PrivilegedCoreClient(context).ping(500)
+        }
+        fail("$stage CORE readiness expected=$expectedReady actual=${last.success}: ${last.response}")
+    }
+
+
+                private fun allowTestHostOverKeyguard(activity: MainActivity) {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O_MR1) {
+            activity.setShowWhenLocked(true)
+            activity.setTurnScreenOn(true)
+        } else {
+            @Suppress("DEPRECATION")
+            activity.window.addFlags(
+                android.view.WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                    android.view.WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON,
+            )
+        }
+        activity.window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+
+    private fun awaitHostSurfaceReady(activity: MainActivity) {
+        val deadline = SystemClock.uptimeMillis() + HOST_READY_TIMEOUT_MS
+        while (SystemClock.uptimeMillis() < deadline) {
+            val ready = onMain {
+                val decor = activity.window.decorView
+                decor.isShown && decor.width > 0 && decor.height > 0
+            }
+            if (ready) return
+            Thread.sleep(80)
+        }
+        fail("Androiddesktop host window did not become visible on the physical device")
+    }
+
+
+
+    private fun awaitTerminalWithoutCore(session: EmbeddedAppSurfaceView, stage: String) {
+        val deadline = SystemClock.uptimeMillis() + SESSION_TIMEOUT_MS
+        while (SystemClock.uptimeMillis() < deadline) {
+            val state = session.currentState
+            if (state.terminalFailure) {
+                assertFalse("$stage unexpectedly connected CORE: ${state.message}", state.coreConnected)
+                assertFalse("$stage unexpectedly launched target: ${state.message}", state.launched)
+                assertTrue("$stage must identify missing Shizuku authorization: ${state.message}", state.message.contains("授权"))
+                return
+            }
+            Thread.sleep(80)
+        }
+        fail("$stage did not reach the expected pending authorization state: ${session.currentState}")
+    }
+
+            private fun approveShizukuPermissionDialog() {
+        val automation = instrumentation.uiAutomation
+        val deadline = SystemClock.uptimeMillis() + SHIZUKU_PERMISSION_TIMEOUT_MS
+        var observedWindowCount = 0
+        while (SystemClock.uptimeMillis() < deadline) {
+            val roots = mutableListOf<android.view.accessibility.AccessibilityNodeInfo>()
+            automation.rootInActiveWindow?.let(roots::add)
+            automation.windows.forEach { window ->
+                window.root?.let { root ->
+                    if (roots.none { it == root }) roots += root
+                }
+            }
+            observedWindowCount = maxOf(observedWindowCount, roots.size)
+            for (root in roots) {
+                val allowNode = root.findAccessibilityNodeInfosByText("允许")
+                    .firstOrNull { it.text?.toString() == "允许" }
+                    ?: root.findAccessibilityNodeInfosByText("Allow")
+                        .firstOrNull { it.text?.toString().equals("Allow", ignoreCase = true) }
+                if (allowNode != null) {
+                    var clickable: android.view.accessibility.AccessibilityNodeInfo? = allowNode
+                    while (clickable != null && !clickable.isClickable) clickable = clickable.parent
+                    if (clickable?.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK) == true) {
+                        return
+                    }
+                }
+            }
+            Thread.sleep(100)
+        }
+        fail("Shizuku permission dialog did not expose a clickable Allow action across $observedWindowCount accessibility windows")
+    }
+
+    private fun awaitShizukuPermissionGranted() {
+        val deadline = SystemClock.uptimeMillis() + SHIZUKU_PERMISSION_TIMEOUT_MS
+        while (SystemClock.uptimeMillis() < deadline) {
+            if (rikka.shizuku.Shizuku.checkSelfPermission() == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                return
+            }
+            Thread.sleep(100)
+        }
+        fail("Shizuku permission grant did not become visible through the Shizuku API")
+    }
+
+
+    private fun showWirelessGuideMethod(activity: MainActivity): Method =
+        activity.javaClass.declaredMethods.first {
+            it.name == "showWirelessDebugGuide" && it.parameterTypes.contentEquals(
+                arrayOf(Boolean::class.javaPrimitiveType, Boolean::class.javaPrimitiveType),
+            )
+        }.apply { isAccessible = true }
+
+    private fun addExternalWindow(activity: MainActivity, packageName: String): Int = onMain {
+        val pm = activity.packageManager
+        val appInfo = pm.getApplicationInfo(packageName, 0)
+        val label = appInfo.loadLabel(pm).toString().ifBlank { packageName.substringAfterLast('.') }
+        val app = DesktopApp(label, packageName, label.take(1), "Huawei instrumentation E2E")
+        val before = readField<Int>(activity, "windowSeq")
+        addWindowMethod(activity).invoke(
+            activity,
+            app,
+            DisplayMode.PrivilegedVirtualDisplay,
+            "Huawei instrumentation E2E",
+                        true,
+            null,
+        )
+        val after = readField<Int>(activity, "windowSeq")
+        assertTrue("addWindow did not allocate an id for $packageName", after > before)
+        after - 1
+    }
+
+    private fun removeWindow(activity: MainActivity, windowId: Int) = onMain {
+        removeWindowMethod(activity).invoke(activity, windowId)
+    }
+
+    private fun awaitSession(activity: MainActivity, windowId: Int): EmbeddedAppSurfaceView {
+        val deadline = SystemClock.uptimeMillis() + SESSION_TIMEOUT_MS
+        while (SystemClock.uptimeMillis() < deadline) {
+            val session = onMain { embeddedSessions(activity)[windowId] }
+            if (session != null) return session
+            Thread.sleep(40)
+        }
+        fail("Embedded session was not created for windowId=$windowId")
+        error("unreachable")
+    }
+
+        private fun awaitLaunched(session: EmbeddedAppSurfaceView, stage: String) {
+        val deadline = SystemClock.uptimeMillis() + SESSION_TIMEOUT_MS
+        while (SystemClock.uptimeMillis() < deadline) {
+            val state = session.currentState
+            if (state.terminalFailure) fail("$stage terminal failure: ${state.message}")
+            if (state.launched) return
+            Thread.sleep(80)
+        }
+        fail("$stage did not reach visible first frame: ${session.currentState}")
+    }
+
+    private fun awaitLaunchedAfterPending(session: EmbeddedAppSurfaceView, stage: String) {
+        val deadline = SystemClock.uptimeMillis() + SESSION_TIMEOUT_MS
+        while (SystemClock.uptimeMillis() < deadline) {
+            if (session.currentState.launched) return
+            Thread.sleep(80)
+        }
+        fail("$stage did not resume from pending state: ${session.currentState}")
+    }
+
+
+    private fun awaitDisplayChange(
+        session: EmbeddedAppSurfaceView,
+        previousDisplayId: Int,
+        stage: String,
+    ): PrivilegedCoreClient.TrustedDisplayInfo {
+        val deadline = SystemClock.uptimeMillis() + SESSION_TIMEOUT_MS
+        while (SystemClock.uptimeMillis() < deadline) {
+            val state = session.currentState
+            if (state.terminalFailure) fail("$stage terminal failure: ${state.message}")
+            val info = sessionInfo(session)
+            if (info != null && info.displayId != previousDisplayId) return info
+            Thread.sleep(80)
+        }
+        fail("$stage did not migrate trusted display: ${session.currentState}")
+        error("unreachable")
+    }
+
+    private fun awaitSessionRemoved(activity: MainActivity, windowId: Int) {
+        val deadline = SystemClock.uptimeMillis() + RELEASE_TIMEOUT_MS
+        while (SystemClock.uptimeMillis() < deadline) {
+            if (onMain { embeddedSessions(activity)[windowId] == null }) return
+            Thread.sleep(50)
+        }
+        fail("Embedded session windowId=$windowId was not removed")
+    }
+
+    private fun dragBottomRight(frame: BorderlessDesktopWindow, targetWidth: Int, targetHeight: Int) {
+        val geometry = onMain {
+            val location = IntArray(2)
+            frame.getLocationOnScreen(location)
+            intArrayOf(location[0], location[1], frame.width, frame.height)
+        }
+        val startX = geometry[0] + geometry[2] - 3f
+        val startY = geometry[1] + geometry[3] - 3f
+        val endX = geometry[0] + targetWidth - 3f
+        val endY = geometry[1] + targetHeight - 3f
+        val downTime = SystemClock.uptimeMillis()
+        instrumentation.sendPointerSync(MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, startX, startY, 0))
+        repeat(6) { step ->
+            val t = SystemClock.uptimeMillis()
+            val fraction = (step + 1) / 6f
+            instrumentation.sendPointerSync(
+                MotionEvent.obtain(
+                    downTime,
+                    t,
+                    MotionEvent.ACTION_MOVE,
+                    startX + (endX - startX) * fraction,
+                    startY + (endY - startY) * fraction,
+                    0,
+                ),
+            )
+            Thread.sleep(24)
+        }
+        val upTime = SystemClock.uptimeMillis()
+        instrumentation.sendPointerSync(MotionEvent.obtain(downTime, upTime, MotionEvent.ACTION_UP, endX, endY, 0))
+        Thread.sleep(260)
+    }
+
+    private fun applyBounds(frame: BorderlessDesktopWindow, width: Int, height: Int) = onMain {
+        val current = frame.currentBounds()
+        frame.applyWindowBounds(Rect(current.left, current.top, current.left + width, current.top + height))
+    }
+
+    private fun windowFrame(activity: MainActivity, windowId: Int): BorderlessDesktopWindow = onMain {
+        @Suppress("UNCHECKED_CAST")
+        val map = readField<MutableMap<Int, android.view.View>>(activity, "columnViews")
+        map[windowId] as? BorderlessDesktopWindow
+            ?: error("Window frame missing for id=$windowId")
+    }
+
+    private fun embeddedSessionCount(activity: MainActivity): Int = onMain { embeddedSessions(activity).size }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun embeddedSessions(activity: MainActivity): MutableMap<Int, EmbeddedAppSurfaceView> =
+        readField(activity, "embeddedSessions")
+
+    private fun sessionInfo(session: EmbeddedAppSurfaceView): PrivilegedCoreClient.TrustedDisplayInfo? =
+        readField(session, "sessionInfo")
+
+    private fun assertCoreProtocol2(context: Context) {
+        val ping = PrivilegedCoreClient(context).ping(1_500)
+        assertTrue("CORE ping failed: ${ping.response}", ping.success)
+                assertTrue(
+            "CORE protocol mismatch: ${ping.response}",
+            ping.response.contains("protocol=${PrivilegedCoreClient.CORE_PROTOCOL_VERSION}"),
+        )
+    }
+
+    private fun addWindowMethod(activity: MainActivity): Method =
+        activity.javaClass.declaredMethods.first { it.name == "addWindow" && it.parameterTypes.size == 5 }.apply {
+            isAccessible = true
+        }
+
+    private fun removeWindowMethod(activity: MainActivity): Method =
+        activity.javaClass.declaredMethods.first { it.name == "removeColumn" && it.parameterTypes.size == 1 }.apply {
+            isAccessible = true
+        }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun <T> readField(instance: Any, name: String): T {
+        var type: Class<*>? = instance.javaClass
+        var field: Field? = null
+        while (type != null && field == null) {
+            field = runCatching { type.getDeclaredField(name) }.getOrNull()
+            type = type.superclass
+        }
+        val resolved = field ?: error("Field $name not found on ${instance.javaClass.name}")
+        resolved.isAccessible = true
+        return resolved.get(instance) as T
+    }
+
+    private fun <T> onMain(block: () -> T): T {
+        val result = AtomicReference<Result<T>>()
+        instrumentation.runOnMainSync { result.set(runCatching(block)) }
+        return result.get().getOrThrow()
+    }
+
+    private companion object {
+                        const val SESSION_TIMEOUT_MS = 20_000L
+        const val RELEASE_TIMEOUT_MS = 5_000L
+        const val HOST_READY_TIMEOUT_MS = 8_000L
+        const val SHIZUKU_PERMISSION_TIMEOUT_MS = 10_000L
+        const val STRESS_LOOPS = 20
+    }
+}
