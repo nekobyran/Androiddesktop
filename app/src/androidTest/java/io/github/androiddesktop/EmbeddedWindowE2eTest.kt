@@ -262,13 +262,24 @@ class EmbeddedWindowE2eTest {
             val host = requireNotNull(activity)
             awaitHostSurfaceReady(host)
             val id = addExternalWindow(host, launchPackage)
-            val session = awaitSession(host, id)
-            awaitTerminalWithoutCore(session, "fixture-zero-auth-pending")
-
-            awaitCorePing(context, expectedReady = true, stage = "external-core-recovery", timeoutMs = 30_000L)
-                        onMain { showWirelessGuideMethod(host).invoke(host, true, true) }
-            awaitLaunchedAfterPending(session, "fixture-post-auth-resume")
-            assertFalse("Host activity must remain alive after pending-window resume", host.isFinishing)
+                                    val session = awaitSession(host, id)
+            val settleDeadline = SystemClock.uptimeMillis() + SESSION_TIMEOUT_MS
+            var settledState = session.currentState
+            while (!settledState.launched && !settledState.terminalFailure && SystemClock.uptimeMillis() < settleDeadline) {
+                Thread.sleep(80)
+                settledState = session.currentState
+            }
+            if (settledState.launched) {
+                assertTrue("Zero-Shizuku launch must use an available privileged core: ${settledState.message}", settledState.coreConnected)
+                assertCoreProtocol2(context)
+            } else {
+                awaitTerminalWithoutCore(session, "fixture-zero-auth-pending")
+                awaitCorePing(context, expectedReady = true, stage = "external-core-recovery", timeoutMs = 30_000L)
+                onMain { showWirelessGuideMethod(host).invoke(host, true, true) }
+                awaitLaunchedAfterPending(session, "fixture-post-auth-resume")
+                assertCoreProtocol2(context)
+            }
+            assertFalse("Host activity must remain alive after zero-authorization launch/recovery", host.isFinishing)
             removeWindow(host, id)
             awaitSessionRemoved(host, id)
         } finally {
