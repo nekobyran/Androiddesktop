@@ -1,9 +1,13 @@
 package io.github.androiddesktop
 
+import android.accessibilityservice.AccessibilityService
 import android.app.Instrumentation
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Rect
 import android.os.SystemClock
+import android.util.Log
+import android.view.KeyEvent
 import android.view.MotionEvent
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
@@ -19,6 +23,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.lang.reflect.Field
 import java.lang.reflect.Method
+import java.io.File
 import java.util.concurrent.atomic.AtomicReference
 
 @RunWith(AndroidJUnit4::class)
@@ -219,6 +224,12 @@ class EmbeddedWindowE2eTest {
             assertFalse("Host activity must remain alive after authorization resume", host.isFinishing)
             removeWindow(host, id)
             awaitSessionRemoved(host, id)
+            scenario.recreate()
+            scenario.onActivity { recreated ->
+                allowTestHostOverKeyguard(recreated)
+                assertFalse("MainActivity must survive recreation after Shizuku authorization", recreated.isFinishing)
+            }
+            assertCoreProtocol2(context)
         } finally {
             scenario.close()
             store.save(original)
@@ -262,13 +273,24 @@ class EmbeddedWindowE2eTest {
             val host = requireNotNull(activity)
             awaitHostSurfaceReady(host)
             val id = addExternalWindow(host, launchPackage)
-            val session = awaitSession(host, id)
-            awaitTerminalWithoutCore(session, "fixture-zero-auth-pending")
-
-            awaitCorePing(context, expectedReady = true, stage = "external-core-recovery", timeoutMs = 30_000L)
-                        onMain { showWirelessGuideMethod(host).invoke(host, true, true) }
-            awaitLaunchedAfterPending(session, "fixture-post-auth-resume")
-            assertFalse("Host activity must remain alive after pending-window resume", host.isFinishing)
+                                    val session = awaitSession(host, id)
+            val settleDeadline = SystemClock.uptimeMillis() + SESSION_TIMEOUT_MS
+            var settledState = session.currentState
+            while (!settledState.launched && !settledState.terminalFailure && SystemClock.uptimeMillis() < settleDeadline) {
+                Thread.sleep(80)
+                settledState = session.currentState
+            }
+            if (settledState.launched) {
+                assertTrue("Zero-Shizuku launch must use an available privileged core: ${settledState.message}", settledState.coreConnected)
+                assertCoreProtocol2(context)
+            } else {
+                awaitTerminalWithoutCore(session, "fixture-zero-auth-pending")
+                onMain { showWirelessGuideMethod(host).invoke(host, true, true) }
+                awaitCorePing(context, expectedReady = true, stage = "external-core-recovery", timeoutMs = 30_000L)
+                awaitLaunchedAfterPending(session, "fixture-post-auth-resume")
+                assertCoreProtocol2(context)
+            }
+            assertFalse("Host activity must remain alive after zero-authorization launch/recovery", host.isFinishing)
             removeWindow(host, id)
             awaitSessionRemoved(host, id)
         } finally {
@@ -277,6 +299,98 @@ class EmbeddedWindowE2eTest {
         }
     }
 
+    @Test
+    fun systemChromeVisualEvidence() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val scenario = ActivityScenario.launch(MainActivity::class.java)
+        var activity: MainActivity? = null
+        try {
+            scenario.onActivity {
+                activity = it
+                allowTestHostOverKeyguard(it)
+            }
+            val host = requireNotNull(activity)
+            awaitHostSurfaceReady(host)
+            Thread.sleep(500)
+            captureUiEvidence(context, "topbar-current-final.png")
+
+            clickAccessibilityNodeByDescription("控制中心")
+            listOf("浅色/深色", "通知", "启动台", "显示桌面", "搜索", "网络", "设置", "工具").forEach {
+                awaitAccessibilityText(it)
+            }
+            captureUiEvidence(context, "control-center-current-final.png")
+            instrumentation.uiAutomation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
+            Thread.sleep(500)
+
+            clickAccessibilityNodeByDescription("应用启动器")
+            awaitAccessibilityDescription("关闭启动台")
+            captureUiEvidence(context, "launchpad-current-final.png")
+            Log.i("AndroiddesktopE2E", "VISUAL_EVIDENCE topbar/control-center/launchpad captured")
+        } finally {
+            scenario.close()
+        }
+    }
+    @Test
+    fun edgeMainRealLaunchBackAndWindowBinding() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val edgePackage = "com.microsoft.emmx"
+        val launchIntent = context.packageManager.getLaunchIntentForPackage(edgePackage)
+            ?: fail("Microsoft Edge is not installed or has no launcher activity").let { error("unreachable") }
+        assertNotNull("Edge launcher component must resolve", launchIntent.component)
+        assertEquals("Edge launcher activity changed unexpectedly", "com.microsoft.ruby.Main", launchIntent.component?.className)
+
+        val store = DesktopCustomizationStore(context)
+        val original = store.load()
+        store.save(original.copy(
+            windowMode = DesktopWindowMode.Freeform,
+            windowRoute = DesktopWindowRoute.VirtualDisplayWorkspace,
+            privilegeChannel = DesktopPrivilegeChannel.Auto,
+            lockLandscape = false,
+        ))
+        val scenario = ActivityScenario.launch(MainActivity::class.java)
+        var activity: MainActivity? = null
+        try {
+            scenario.onActivity {
+                activity = it
+                allowTestHostOverKeyguard(it)
+            }
+            val host = requireNotNull(activity)
+            awaitHostSurfaceReady(host)
+            val id = addExternalWindow(host, edgePackage)
+            val session = awaitSession(host, id)
+            val adbAuthHandled = approveAdbDebuggingDialogIfPresent()
+            assertFalse("Host activity finished after ADB authorization flow", host.isFinishing)
+            assertFalse("Host activity destroyed after ADB authorization flow", host.isDestroyed)
+            awaitLaunched(session, "edge-main-launch")
+            val info = requireNotNull(sessionInfo(session))
+            val launchedState = session.currentState
+            Log.i("AndroiddesktopE2E", "EDGE_CHAIN entry=${launchIntent.component?.flattenToShortString()} authDialogHandled=$adbAuthHandled trusted=${info.trusted} displayId=${info.displayId} state=${launchedState.message}")
+            assertTrue("Edge launch response must bind a real task: ${launchedState.message}", launchedState.message.contains("OK taskLaunch"))
+            assertTrue("Edge launch response must keep the final task inside Edge: ${launchedState.message}", launchedState.message.contains("top=com.microsoft.emmx/"))
+            if (info.trusted) {
+                assertTrue("Trusted Edge session must be labelled TRUSTED: ${launchedState.message}", launchedState.message.contains("TRUSTED display="))
+            } else {
+                assertTrue("Compatibility Edge session must be labelled non-trusted: ${launchedState.message}", launchedState.message.contains("COMPAT display=") && launchedState.message.contains("non-trusted"))
+                assertFalse("Compatibility Edge session must never be reported as TRUSTED: ${launchedState.message}", launchedState.message.contains("TRUSTED display="))
+            }
+            assertTrue("Edge display must be valid", info.displayId > 0)
+            assertTrue("Edge window must remain bound to its embedded session", onMain { embeddedSessions(host)[id] === session })
+            assertCoreProtocol2(context)
+
+            val back = PrivilegedCoreClient(context).key(info.displayId, KeyEvent.KEYCODE_BACK)
+            assertTrue("Edge BACK injection failed: ${back.response}", back.success)
+            Thread.sleep(800)
+            assertTrue("Edge session lost after BACK", session.currentState.coreConnected)
+            assertFalse("Host activity finished after Edge BACK", host.isFinishing)
+            assertTrue("Edge window binding disappeared after BACK", onMain { embeddedSessions(host)[id] === session })
+
+            removeWindow(host, id)
+            awaitSessionRemoved(host, id)
+        } finally {
+            scenario.close()
+            store.save(original)
+        }
+    }
     private fun awaitCorePing(context: Context, expectedReady: Boolean, stage: String, timeoutMs: Long = 4_000L) {
         val deadline = SystemClock.uptimeMillis() + timeoutMs
         var last = PrivilegedCoreClient(context).ping(500)
@@ -333,7 +447,108 @@ class EmbeddedWindowE2eTest {
         fail("$stage did not reach the expected pending authorization state: ${session.currentState}")
     }
 
-            private fun approveShizukuPermissionDialog() {
+    private fun captureUiEvidence(context: Context, fileName: String) {
+        val bitmap = requireNotNull(instrumentation.uiAutomation.takeScreenshot()) { "UiAutomation screenshot unavailable" }
+        val dir = File(requireNotNull(context.getExternalFilesDir(null)), "verification").apply { mkdirs() }
+        val file = File(dir, fileName)
+        file.outputStream().use { output ->
+            check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) { "Failed to encode $fileName" }
+        }
+        bitmap.recycle()
+        Log.i("AndroiddesktopE2E", "VISUAL_FILE ${file.absolutePath}")
+    }
+
+    private fun clickAccessibilityNodeByDescription(description: String) {
+        val node = awaitAccessibilityNode(3_000L) { it.contentDescription?.toString() == description }
+            ?: fail("Accessibility node not found for contentDescription=$description").let { error("unreachable") }
+        var clickable: android.view.accessibility.AccessibilityNodeInfo? = node
+        while (clickable != null && !clickable.isClickable) clickable = clickable.parent
+        assertTrue("Accessibility node is not clickable: $description", clickable?.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK) == true)
+        Thread.sleep(500)
+    }
+
+    private fun awaitAccessibilityText(text: String) {
+        assertNotNull("Accessibility text not visible: $text", awaitAccessibilityNode(2_000L) { it.text?.toString() == text })
+    }
+
+    private fun awaitAccessibilityDescription(description: String) {
+        assertNotNull("Accessibility description not visible: $description", awaitAccessibilityNode(2_000L) { it.contentDescription?.toString() == description })
+    }
+
+    private fun awaitAccessibilityNode(
+        timeoutMs: Long,
+        predicate: (android.view.accessibility.AccessibilityNodeInfo) -> Boolean,
+    ): android.view.accessibility.AccessibilityNodeInfo? {
+        val deadline = SystemClock.uptimeMillis() + timeoutMs
+        while (SystemClock.uptimeMillis() < deadline) {
+            val roots = mutableListOf<android.view.accessibility.AccessibilityNodeInfo>()
+            instrumentation.uiAutomation.rootInActiveWindow?.let(roots::add)
+            instrumentation.uiAutomation.windows.forEach { window ->
+                window.root?.let { root -> if (roots.none { it == root }) roots += root }
+            }
+            roots.forEach { root ->
+                findAccessibilityNode(root, predicate)?.let { return it }
+            }
+            Thread.sleep(80)
+        }
+        return null
+    }
+
+    private fun findAccessibilityNode(
+        node: android.view.accessibility.AccessibilityNodeInfo,
+        predicate: (android.view.accessibility.AccessibilityNodeInfo) -> Boolean,
+    ): android.view.accessibility.AccessibilityNodeInfo? {
+        if (predicate(node)) return node
+        for (index in 0 until node.childCount) {
+            val child = runCatching { node.getChild(index) }.getOrNull() ?: continue
+            findAccessibilityNode(child, predicate)?.let { return it }
+        }
+        return null
+    }
+    private fun approveAdbDebuggingDialogIfPresent(): Boolean {
+        val automation = instrumentation.uiAutomation
+        val deadline = SystemClock.uptimeMillis() + 8_000L
+        while (SystemClock.uptimeMillis() < deadline) {
+            val roots = mutableListOf<android.view.accessibility.AccessibilityNodeInfo>()
+            automation.rootInActiveWindow?.let(roots::add)
+            automation.windows.forEach { window ->
+                window.root?.let { root ->
+                    if (roots.none { it == root }) roots += root
+                }
+            }
+            for (root in roots) {
+                val title = root.findAccessibilityNodeInfosByText("是否允许 USB 调试？")
+                    .firstOrNull { it.text?.toString() == "是否允许 USB 调试？" }
+                    ?: root.findAccessibilityNodeInfosByText("Allow USB debugging?")
+                        .firstOrNull { it.text?.toString().equals("Allow USB debugging?", ignoreCase = true) }
+                if (title == null) continue
+
+                val always = root.findAccessibilityNodeInfosByText("始终允许使用这台计算机进行调试")
+                    .firstOrNull { it.text?.toString() == "始终允许使用这台计算机进行调试" }
+                if (always != null && !always.isChecked) {
+                    var clickableAlways: android.view.accessibility.AccessibilityNodeInfo? = always
+                    while (clickableAlways != null && !clickableAlways.isClickable) clickableAlways = clickableAlways.parent
+                    clickableAlways?.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)
+                }
+
+                val confirm = root.findAccessibilityNodeInfosByText("确定")
+                    .firstOrNull { it.text?.toString() == "确定" }
+                    ?: root.findAccessibilityNodeInfosByText("OK")
+                        .firstOrNull { it.text?.toString().equals("OK", ignoreCase = true) }
+                    ?: root.findAccessibilityNodeInfosByText("Allow")
+                        .firstOrNull { it.text?.toString().equals("Allow", ignoreCase = true) }
+                if (confirm != null) {
+                    var clickable: android.view.accessibility.AccessibilityNodeInfo? = confirm
+                    while (clickable != null && !clickable.isClickable) clickable = clickable.parent
+                    if (clickable?.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK) == true) return true
+                }
+            }
+            Thread.sleep(100)
+        }
+        return false
+    }
+
+    private fun approveShizukuPermissionDialog() {
         val automation = instrumentation.uiAutomation
         val deadline = SystemClock.uptimeMillis() + SHIZUKU_PERMISSION_TIMEOUT_MS
         var observedWindowCount = 0

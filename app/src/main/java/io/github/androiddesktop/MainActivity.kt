@@ -627,7 +627,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
                 finderBar?.let { bar ->
             bar.setPadding(desktopSafeInsets.left, desktopSafeInsets.top, desktopSafeInsets.right, 0)
             (bar.layoutParams as? FrameLayout.LayoutParams)?.let { params ->
-                val targetHeight = dp(maxOf(customization.finderHeightDp, 48)) + desktopSafeInsets.top
+                val targetHeight = dp(maxOf(customization.finderHeightDp, 56)) + desktopSafeInsets.top
                 if (params.height != targetHeight) {
                     params.height = targetHeight
                     bar.layoutParams = params
@@ -702,7 +702,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
                 bar,
                 FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.MATCH_PARENT,
-                                                                                dp(maxOf(customization.finderHeightDp, 48)),
+                                                                                dp(maxOf(customization.finderHeightDp, 56)),
                     Gravity.TOP,
                 ),
             )
@@ -913,7 +913,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
 
     private fun applyWindowWorkspaceTopBarInset() {
         if (!::windowLayer.isInitialized) return
-        val topBarHeightDp = if (customization.finderEnabled) maxOf(customization.finderHeightDp, 48) else 0
+        val topBarHeightDp = if (customization.finderEnabled) maxOf(customization.finderHeightDp, 56) else 0
         val desktopLayerTopDp = layoutMetrics.outerVerticalDp + desktopLayerVerticalMarginDp
         val topMargin = dp((topBarHeightDp - desktopLayerTopDp).coerceAtLeast(0))
         val params = windowLayer.layoutParams as FrameLayout.LayoutParams
@@ -1998,7 +1998,14 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
         fun bind(app: DesktopApp) {
             label.text = app.label
             pkg.text = app.packageName
-            icon.setImageDrawable(resolveLauncherIconFast(app))
+            icon.apply {
+                alpha = 1f
+                visibility = View.VISIBLE
+                background = null
+                imageTintList = null
+                clearColorFilter()
+                setImageDrawable(resolveLauncherIconFast(app))
+            }
                         bindLauncherActions(this, app, icon)
         }
     }
@@ -2022,19 +2029,26 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
             contentDescription = "启动 ${app.label} · androiddesktop-launch-app-${app.packageName}"
             labelView.text = app.label
             icon.contentDescription = app.label
-            icon.setImageDrawable(resolveLauncherIconFast(app))
+            icon.apply {
+                alpha = 1f
+                visibility = View.VISIBLE
+                background = null
+                imageTintList = null
+                clearColorFilter()
+                setImageDrawable(resolveLauncherIconFast(app))
+            }
                         bindLauncherActions(this, app, icon)
         }
     }
 
     private fun roundedLauncherIconView(sizeDp: Int): ImageView = ImageView(this).apply {
         scaleType = ImageView.ScaleType.FIT_CENTER
-        clipToOutline = true
-        outlineProvider = object : ViewOutlineProvider() {
-            override fun getOutline(view: View, outline: Outline) {
-                outline.setRoundRect(0, 0, view.width.coerceAtLeast(1), view.height.coerceAtLeast(1), dp((sizeDp * 0.22f).toInt()).toFloat())
-            }
-        }
+        adjustViewBounds = true
+        clipToOutline = false
+        background = null
+        imageTintList = null
+        alpha = 1f
+        setPadding(dp(2), dp(2), dp(2), dp(2))
     }
 
             private fun bindLauncherActions(target: View, app: DesktopApp, launchAnchor: View) {
@@ -2665,10 +2679,20 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
                     toggleLauncher(false)
                 }
                 if (state.terminalFailure && !launchFailurePresented) {
-                    launchFailurePresented = true
-                    windowLayer.post {
-                        if (desktopWindows.containsKey(window.id)) removeColumn(window.id)
-                        showAppLaunchFailureDialog(window.app)
+                    if (!state.coreConnected) {
+                        windowLayer.post {
+                            if (desktopWindows.containsKey(window.id) && !isFinishing && !isDestroyed) {
+                                toggleWirelessGuide(true)
+                                wirelessGuidePanel?.setRequiredSetup(true)
+                                wirelessGuidePanel?.refreshStatus()
+                            }
+                        }
+                    } else {
+                        launchFailurePresented = true
+                        windowLayer.post {
+                            if (desktopWindows.containsKey(window.id)) removeColumn(window.id)
+                            showAppLaunchFailureDialog(window.app)
+                        }
                     }
                 }
                 wirelessGuidePanel?.refreshStatus()
@@ -3414,7 +3438,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
             )
             DesktopPrivilegeChannel.Auto -> {
                 val shizuku = viaShizuku()
-                if (shizuku.coreStarted || shizuku.message.contains("尚未获得授权")) shizuku
+                if (shizuku.coreStarted) shizuku
                 else {
                     val adb = viaAdb(shizuku.message)
                     if (adb.coreStarted) adb else adb.copy(message = "${adb.message} · Stellar=尚未接入")
@@ -3505,7 +3529,8 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
         updateCoreStatusUi(true, message, channel)
         WirelessPairingNotification.cancel(this)
         updateConsole("${buildNiriIntro()}\n\n$message")
-        closeWirelessGuideAfterReady()
+        embeddedSessions.values.toList().forEach { it.retryAfterCoreReady() }
+        wirelessGuidePanel?.refreshStatus()
     }
 
     private fun markAdbShellReady(message: String) {
@@ -3567,11 +3592,6 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
             message.contains("未启动") ||
             message.contains("清单") ||
             lower.contains("persistent core")
-    }
-    private fun closeWirelessGuideAfterReady() {
-        if (wirelessGuideWindowId != null) {
-            rootLayer.postDelayed({ if (wirelessGuideWindowId != null) toggleWirelessGuide(false) }, 350L)
-        }
     }
 
         private fun updateCoreStatusUi(ready: Boolean?, detail: String, channel: String = "CORE") {

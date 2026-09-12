@@ -15,6 +15,7 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.Color
+import android.graphics.Outline
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
 
@@ -36,6 +37,7 @@ import android.text.TextUtils
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewOutlineProvider
 
 import android.view.ViewGroup
 
@@ -181,7 +183,7 @@ class DesktopSystemUiController(
         disposed = false
         val config = callbacks.customization()
         val bar = FrameLayout(activity).apply {
-            setPadding(dp(10), dp(3), dp(10), dp(3))
+            setPadding(dp(10), dp(4), dp(10), dp(4))
             setBackgroundColor(Color.TRANSPARENT)
             elevation = 0f
             clipChildren = false
@@ -315,6 +317,14 @@ class DesktopSystemUiController(
         }
         return BlurView(activity).apply {
             clipToOutline = true
+            clipChildren = true
+            clipToPadding = true
+            outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: Outline) {
+                    val radius = dp(config.finderCornerRadiusDp).toFloat()
+                    outline.setRoundRect(0, 0, view.width.coerceAtLeast(1), view.height.coerceAtLeast(1), radius)
+                }
+            }
             background = Material3Tokens.surface(
                 materialColor,
                 dp(config.finderCornerRadiusDp),
@@ -1027,15 +1037,15 @@ class DesktopSystemUiController(
 
             val tiles = GridLayout(activity).apply { columnCount = 2 }
             listOf(
-                "浅色/深色" to { callbacks.toggleTheme() },
-                "通知" to { showNotificationCenter() },
-                "启动台" to { callbacks.showLauncher(false) },
-                "显示桌面" to { callbacks.showDesktop() },
-                "搜索" to { callbacks.showLauncher(true) },
-                "网络" to { openInternetSettings() },
-                "设置" to { callbacks.openSettings() },
-                "工具" to { callbacks.openTools() },
-                        ).forEach { (name, action) -> tiles.addView(controlTile(name, onClick = action)) }
+                Triple("浅色/深色", R.drawable.ic_dark_mode_24, { callbacks.toggleTheme() }),
+                Triple("通知", R.drawable.ic_notifications_24, { showNotificationCenter() }),
+                Triple("启动台", R.drawable.ic_material_apps_24, { callbacks.showLauncher(false) }),
+                Triple("显示桌面", R.drawable.ic_desktop_24, { callbacks.showDesktop() }),
+                Triple("搜索", R.drawable.ic_search_24, { callbacks.showLauncher(true) }),
+                Triple("网络", R.drawable.ic_language_24, { openInternetSettings() }),
+                Triple("设置", R.drawable.ic_settings_24, { callbacks.openSettings() }),
+                Triple("工具", R.drawable.ic_terminal_24, { callbacks.openTools() }),
+            ).forEach { (name, iconRes, action) -> tiles.addView(controlTile(name, iconRes, action)) }
             body.addView(tiles, marginTop(10))
         }
     }
@@ -1192,7 +1202,7 @@ class DesktopSystemUiController(
 
 
 
-        private fun controlTile(text: String, iconRes: Int = R.drawable.ic_tune_24, onClick: () -> Unit): View =
+        private fun controlTile(text: String, iconRes: Int, onClick: () -> Unit): View =
         LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER

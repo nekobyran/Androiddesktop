@@ -137,9 +137,10 @@ class PrivilegedCoreClient(context: Context) {
     }
 
     private fun parseTrustedDisplay(response: String): TrustedDisplayCreateResult {
-        val prefix = "OK trustedDisplay "
-        if (!response.startsWith(prefix)) {
-            return TrustedDisplayCreateResult(false, null, "malformed trusted display response: $response")
+        val prefix = when {
+            response.startsWith("OK trustedDisplay ") -> "OK trustedDisplay "
+            response.startsWith("OK display ") -> "OK display "
+            else -> return TrustedDisplayCreateResult(false, null, "malformed trusted display response: $response")
         }
         val fields = response.removePrefix(prefix)
             .split(' ')

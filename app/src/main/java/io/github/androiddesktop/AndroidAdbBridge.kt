@@ -162,6 +162,7 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
         val connected = runCatching {
             val manager = AndroidAdbConnectionManager.getInstance(appContext)
             manager.isConnected ||
+                connectLegacyDeviceTcp(manager) ||
                 manager.autoConnect(appContext, timeoutMs) ||
                 connectDebugEmulatorTcp(manager) ||
                 manager.isConnected
@@ -169,6 +170,16 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
         return connected
     }
 
+    private fun connectLegacyDeviceTcp(manager: AndroidAdbConnectionManager): Boolean {
+        val host = runCatching { AndroidUtils.getHostIpAddress(appContext) }
+            .getOrNull()
+            ?.trim()
+            ?.takeIf { it.isNotBlank() && it != "127.0.0.1" }
+            ?: return false
+        lastCoreBootstrapStage = "legacy-tcp-connect"
+        lastCoreBootstrapDetail = "probing local device adbd at $host:5555"
+        return runCatching { manager.connect(host, 5555) }.getOrDefault(false) || manager.isConnected
+    }
     private fun connectDebugEmulatorTcp(manager: AndroidAdbConnectionManager): Boolean {
         val debuggable = appContext.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
         val emulator = Build.FINGERPRINT.startsWith("generic", ignoreCase = true) ||

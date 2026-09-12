@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
+import android.graphics.drawable.AdaptiveIconDrawable
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.net.Uri
@@ -106,6 +107,11 @@ class LauncherAppRepository(private val context: Context) {
         if (overrideUri.isNotBlank()) {
             decodeUriDrawable(Uri.parse(overrideUri))?.let { return it }
         }
+        val liveIcon = runCatching { pm.getApplicationIcon(packageName) }.getOrNull()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && liveIcon is AdaptiveIconDrawable) {
+            iconFile(packageName).delete()
+            return liveIcon
+        }
         val file = iconFile(packageName)
         val bitmap = if (file.isFile) BitmapFactory.decodeFile(file.absolutePath) else null
         return bitmap?.let { BitmapDrawable(context.resources, it) }
@@ -115,7 +121,11 @@ class LauncherAppRepository(private val context: Context) {
         val overrideUri = iconOverride(packageName)
         if (overrideUri.isNotBlank()) return decodeUriDrawable(Uri.parse(overrideUri))
         val icon = runCatching { pm.getApplicationIcon(packageName) }.getOrNull() ?: return null
-        persistDrawable(icon, iconFile(packageName))
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && icon is AdaptiveIconDrawable) {
+            iconFile(packageName).delete()
+        } else {
+            persistDrawable(icon, iconFile(packageName))
+        }
         return icon
     }
 
@@ -168,7 +178,11 @@ class LauncherAppRepository(private val context: Context) {
 
     private fun persistSystemIcon(packageName: String) {
         val icon = runCatching { pm.getApplicationIcon(packageName) }.getOrNull() ?: return
-        persistDrawable(icon, iconFile(packageName))
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && icon is AdaptiveIconDrawable) {
+            iconFile(packageName).delete()
+        } else {
+            persistDrawable(icon, iconFile(packageName))
+        }
     }
 
     private fun persistDrawable(drawable: Drawable, destination: File) {
@@ -177,7 +191,8 @@ class LauncherAppRepository(private val context: Context) {
         val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         val oldBounds = drawable.bounds
-        drawable.setBounds(0, 0, size, size)
+        val inset = 8
+        drawable.setBounds(inset, inset, size - inset, size - inset)
         drawable.draw(canvas)
         drawable.bounds = oldBounds
         val tmp = File(destination.parentFile, "${destination.name}.tmp")

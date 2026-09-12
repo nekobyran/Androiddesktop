@@ -22,11 +22,11 @@ import android.widget.TextView
 import kotlin.math.roundToInt
 
 /**
- * Hosts an arbitrary third-party app through a shell-owned trusted VirtualDisplay.
+ * Hosts an arbitrary third-party app through a shell-owned VirtualDisplay.
  *
- * Androiddesktop itself must not own the VirtualDisplay: app-owned displays are untrusted and
- * Android does not allow arbitrary other-package activities on them. The uid=2000 shell core owns
- * the display and AVC encoder; this view only decodes the loopback stream into its SurfaceView.
+ * The uid=2000 shell core owns the display and AVC encoder. It requests trusted mode first;
+ * OEM builds that deny signature-only ADD_TRUSTED_DISPLAY can fall back to an explicitly marked
+ * non-trusted compatibility display; this view must preserve and report that distinction.
  */
 class EmbeddedAppSurfaceView(
     context: Context,
@@ -73,6 +73,7 @@ class EmbeddedAppSurfaceView(
     private var sessionStartNanos = 0L
         private var lastDisplayCreateMs: Double? = null
     private var launchAccepted = false
+    private var lastLaunchResponse = ""
         private var decodedFrameSeen = false
     private var lastViewWidth = 0
     private var lastViewHeight = 0
@@ -103,7 +104,7 @@ class EmbeddedAppSurfaceView(
         addView(surfaceView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
 
         statusView.apply {
-            text = "正在建立可信应用显示会话…"
+            text = "正在建立应用显示会话…"
             textSize = 10f
             setTextColor(Color.WHITE)
             setBackgroundColor(Color.argb(176, 8, 16, 28))
@@ -136,7 +137,7 @@ class EmbeddedAppSurfaceView(
         when {
             existing == null && !startInFlight -> startTrustedSession(lastViewWidth, lastViewHeight)
             existing != null -> {
-                if (decoder == null) startDecoder(existing, "reused trusted display after Surface recreation")
+                if (decoder == null) startDecoder(existing, "reused display after Surface recreation")
                 if (launchAccepted) scheduleTrustedResize(lastViewWidth, lastViewHeight)
             }
         }
@@ -191,6 +192,7 @@ class EmbeddedAppSurfaceView(
         if (released || startInFlight || !surfaceView.holder.surface.isValid) return
         startInFlight = true
         launchAccepted = false
+        lastLaunchResponse = ""
         decodedFrameSeen = false
         if (sessionStartNanos == 0L) sessionStartNanos = SystemClock.elapsedRealtimeNanos()
         publish(State(null, false, false, "正在验证 uid=2000 shell core…"))
@@ -250,7 +252,7 @@ class EmbeddedAppSurfaceView(
                         displayId = info.displayId,
                         coreConnected = true,
                         launched = false,
-                        message = "TRUSTED display=${info.displayId} · ${info.width}×${info.height}@${info.fps} · 正在连接 AVC 流…",
+                        message = "${displayLabel(info)} · ${info.width}×${info.height}@${info.fps} · 正在连接 AVC 流…",
                         displayCreateMs = createMs,
                     ),
                 )
@@ -313,7 +315,7 @@ class EmbeddedAppSurfaceView(
                 if (!resized.success || next == null) {
                     publish(
                         currentState.copy(
-                            message = "TRUSTED display=${previous.displayId} 保持运行；尺寸 ${requestedWidth}×${requestedHeight} 更新失败：${resized.response}",
+                            message = "${displayLabel(previous)} 保持运行；尺寸 ${requestedWidth}×${requestedHeight} 更新失败：${resized.response}",
                             terminalFailure = false,
                         ),
                     )
@@ -334,7 +336,7 @@ class EmbeddedAppSurfaceView(
                         displayId = next.displayId,
                         coreConnected = true,
                         launched = false,
-                        message = "TRUSTED display ${previous.displayId} → ${next.displayId} · ${next.width}×${next.height} · Task 已原位迁移，等待新尺寸首帧…",
+                        message = "${displayLabel(previous)} → ${displayLabel(next)} · ${next.width}×${next.height} · Task 已原位迁移，等待新尺寸首帧…",
                         displayCreateMs = elapsedMs,
                     ),
                 )
@@ -345,6 +347,9 @@ class EmbeddedAppSurfaceView(
             }
         }
     }
+
+    private fun displayLabel(info: PrivilegedCoreClient.TrustedDisplayInfo): String =
+        if (info.trusted) "TRUSTED display=${info.displayId}" else "COMPAT display=${info.displayId} (non-trusted)"
 
     private data class CoreStatus(val ready: Boolean, val detail: String)
 
@@ -425,7 +430,7 @@ class EmbeddedAppSurfaceView(
     private fun startDecoder(info: PrivilegedCoreClient.TrustedDisplayInfo, coreDetail: String) {
         val surface = surfaceView.holder.surface
         if (!surface.isValid) {
-            terminalAndRelease("TRUSTED display=${info.displayId} 已创建，但解码 Surface 无效", true)
+            terminalAndRelease("${displayLabel(info)} 已创建，但解码 Surface 无效", true)
             return
         }
                 val activeDecoder = TrustedDisplayDecoder(
@@ -443,7 +448,7 @@ class EmbeddedAppSurfaceView(
                                 info.displayId,
                                 true,
                                 false,
-                                "TRUSTED display=${info.displayId} · AVC 已重连，复用现有应用会话…",
+                                "${displayLabel(info)} · AVC 已重连，复用现有应用会话…",
                                 lastDisplayCreateMs,
                             ),
                         )
@@ -454,7 +459,7 @@ class EmbeddedAppSurfaceView(
                                 info.displayId,
                                 true,
                                 false,
-                                "TRUSTED display=${info.displayId} · AVC 已连接，正在启动 $targetPackage…",
+                                "${displayLabel(info)} · AVC 已连接，正在启动 $targetPackage…",
                                 lastDisplayCreateMs,
                             ),
                         )
@@ -473,7 +478,7 @@ class EmbeddedAppSurfaceView(
                                 info.displayId,
                                 true,
                                 false,
-                                "TRUSTED display=${info.displayId} · AVC 解码通道已出帧，等待应用启动…",
+                                "${displayLabel(info)} · AVC 解码通道已出帧，等待应用启动…",
                                 lastDisplayCreateMs,
                             ),
                         )
@@ -488,7 +493,7 @@ class EmbeddedAppSurfaceView(
         runCatching { activeDecoder.start() }
             .onFailure { error ->
                 terminalAndRelease(
-                    "TRUSTED display=${info.displayId} 解码器启动失败：${error.javaClass.simpleName}: ${error.message.orEmpty()}",
+                    "${displayLabel(info)} 解码器启动失败：${error.javaClass.simpleName}: ${error.message.orEmpty()}",
                     coreConnected = true,
                 )
             }
@@ -503,7 +508,7 @@ class EmbeddedAppSurfaceView(
                 if (released || sessionInfo?.displayId != info.displayId) return@post
                 if (coreProbe.success) {
                     terminalAndRelease(
-                        "TRUSTED display=${info.displayId} 视频流失败：$error",
+                        "${displayLabel(info)} 视频流失败：$error",
                         coreConnected = true,
                     )
                     return@post
@@ -523,6 +528,7 @@ class EmbeddedAppSurfaceView(
         sessionInfo = null
         startInFlight = false
         launchAccepted = false
+        lastLaunchResponse = ""
         decodedFrameSeen = false
         synchronized(touchQueueLock) { touchQueue.clear() }
         sessionStartNanos = SystemClock.elapsedRealtimeNanos()
@@ -550,11 +556,12 @@ class EmbeddedAppSurfaceView(
                 if (released || sessionInfo?.displayId != info.displayId) return@post
                 if (!launch.success) {
                     terminalAndRelease(
-                        "TRUSTED display=${info.displayId} 已创建，但 $targetPackage 启动失败：${launch.response} · launchMs=${"%.1f".format(launchMs)} · $coreDetail",
+                        "${displayLabel(info)} 已创建，但 $targetPackage 启动失败：${launch.response} · launchMs=${"%.1f".format(launchMs)} · $coreDetail",
                         coreConnected = true,
                     )
                     return@post
                 }
+                lastLaunchResponse = launch.response
                 launchAccepted = true
                 startInFlight = false
                 publish(
@@ -562,7 +569,7 @@ class EmbeddedAppSurfaceView(
                         info.displayId,
                         true,
                         false,
-                        "CORE ✓ · $targetPackage → TRUSTED display=${info.displayId} · 等待可见首帧…",
+                        "CORE ✓ · $targetPackage → ${displayLabel(info)} · ${launch.response} · 等待可见首帧…",
                         lastDisplayCreateMs,
                     ),
                 )
@@ -597,7 +604,7 @@ class EmbeddedAppSurfaceView(
                                 info.displayId,
                                 true,
                                 true,
-                                "CORE ✓ · $targetPackage → TRUSTED display=${info.displayId} · 首帧 ✓",
+                                "CORE ✓ · $targetPackage → ${displayLabel(info)} · 首帧 ✓ · $lastLaunchResponse",
                                 lastDisplayCreateMs,
                                 readyMs,
                             ),
@@ -633,7 +640,7 @@ class EmbeddedAppSurfaceView(
             return
         }
         terminalAndRelease(
-            "启动命令已接受且 AVC=${if (decodedFrameSeen) "有帧" else "无帧"}，但 TRUSTED display=${info.displayId} 仍无可见应用首帧（$diagnostic）",
+            "启动命令已接受且 AVC=${if (decodedFrameSeen) "有帧" else "无帧"}，但 ${displayLabel(info)} 仍无可见应用首帧（$diagnostic）",
             coreConnected = true,
         )
     }
@@ -814,6 +821,7 @@ class EmbeddedAppSurfaceView(
         resizeInFlight = false
         startInFlight = false
         launchAccepted = false
+        lastLaunchResponse = ""
 
                 decodedFrameSeen = false
         decoder?.stop()
