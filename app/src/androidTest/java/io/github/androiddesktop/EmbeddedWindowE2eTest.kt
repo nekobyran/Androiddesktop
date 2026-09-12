@@ -3,12 +3,21 @@ package io.github.androiddesktop
 import android.accessibilityservice.AccessibilityService
 import android.app.Instrumentation
 import android.content.Context
+import android.content.pm.PackageManager
+import android.content.pm.PermissionInfo
+
 import android.graphics.Bitmap
 import android.graphics.Rect
+import android.os.Bundle
 import android.os.SystemClock
+
 import android.util.Log
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import android.widget.ImageView
+
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -29,7 +38,12 @@ import java.util.concurrent.atomic.AtomicReference
 @RunWith(AndroidJUnit4::class)
 class EmbeddedWindowE2eTest {
     private val instrumentation: Instrumentation
-        get() = InstrumentationRegistry.getInstrumentation()
+                get() = InstrumentationRegistry.getInstrumentation()
+
+    private fun emitEvidence(line: String) {
+        Log.i("AndroiddesktopE2E", line)
+        instrumentation.sendStatus(2, Bundle().apply { putString("evidence", line) })
+    }
 
     @Test
     fun huaweiMultiWindowResizeRotateRecycleStress() {
@@ -323,11 +337,84 @@ class EmbeddedWindowE2eTest {
             Thread.sleep(500)
 
             clickAccessibilityNodeByDescription("应用启动器")
-            awaitAccessibilityDescription("关闭启动台")
+                                    awaitAccessibilityDescription("关闭启动台")
+            val launcherStats = onMain {
+                val panel = readField<View>(host, "launcherPanel")
+                val root = readField<ViewGroup>(host, "rootLayer")
+                val appIcons = mutableListOf<ImageView>()
+                fun collect(view: View) {
+                    if (view.javaClass == ImageView::class.java && view is ImageView && view.drawable != null) appIcons += view
+                    if (view is ViewGroup) {
+                        for (index in 0 until view.childCount) collect(view.getChildAt(index))
+                    }
+                }
+                collect(panel)
+                intArrayOf(
+                    root.indexOfChild(panel),
+                    root.childCount,
+                    appIcons.size,
+                    appIcons.minOfOrNull { (it.alpha * 1000f).toInt() } ?: 0,
+                    appIcons.count { it.background != null },
+                    appIcons.count { it.imageTintList != null },
+                    appIcons.count { it.visibility != View.VISIBLE },
+                )
+            }
+            assertTrue("Launchpad must expose real app icon views", launcherStats[2] > 0)
+            assertTrue("Launchpad app icon alpha must stay fully visible: ${launcherStats[3]}", launcherStats[3] >= 990)
+            assertEquals("Launchpad app icons must not carry tile backgrounds", 0, launcherStats[4])
+            assertEquals("Launchpad app icons must not be globally tinted", 0, launcherStats[5])
+            assertEquals("Launchpad app icons must remain visible", 0, launcherStats[6])
+            assertEquals("Launchpad must stay on top of the desktop chrome", launcherStats[1] - 1, launcherStats[0])
+            emitEvidence("LAUNCHER_VISUAL zIndex=${launcherStats[0]}/${launcherStats[1] - 1} iconCount=${launcherStats[2]} minAlphaMilli=${launcherStats[3]} backgroundCount=${launcherStats[4]} tintCount=${launcherStats[5]} hiddenCount=${launcherStats[6]}")
             captureUiEvidence(context, "launchpad-current-final.png")
-            Log.i("AndroiddesktopE2E", "VISUAL_EVIDENCE topbar/control-center/launchpad captured")
+                                    emitEvidence("VISUAL_EVIDENCE topbar/control-center/launchpad captured")
         } finally {
             scenario.close()
+        }
+    }
+    @Test
+    fun huaweiTrustedDisplayCapabilityIsReportedWithoutSpoofing() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val packageManager = context.packageManager
+        val permission = packageManager.getPermissionInfo("android.permission.ADD_TRUSTED_DISPLAY", 0)
+        val baseProtection = permission.protectionLevel and PermissionInfo.PROTECTION_MASK_BASE
+        val shellGrant = packageManager.checkPermission(
+            "android.permission.ADD_TRUSTED_DISPLAY",
+            "com.android.shell",
+        )
+        Log.i(
+            "AndroiddesktopE2E",
+            "TRUSTED_CAPABILITY permissionBase=$baseProtection signatureBase=${PermissionInfo.PROTECTION_SIGNATURE} shellGranted=${shellGrant == PackageManager.PERMISSION_GRANTED}",
+        )
+        assertEquals(
+            "Huawei ADD_TRUSTED_DISPLAY must remain signature-protected",
+            PermissionInfo.PROTECTION_SIGNATURE,
+            baseProtection,
+        )
+        assertTrue(
+            "com.android.shell must not be reported as holding ADD_TRUSTED_DISPLAY",
+            shellGrant != PackageManager.PERMISSION_GRANTED,
+        )
+
+        val core = PrivilegedCoreClient(context)
+        val ping = core.ping(1_500)
+        assertTrue("shell core must be ready before trusted capability probe: ${ping.response}", ping.success)
+        val created = core.createTrustedDisplay(width = 720, height = 480, densityDpi = 320, fps = 30)
+        assertTrue("display-create must return a usable compatibility display: ${created.response}", created.success)
+        val info = requireNotNull(created.info)
+        try {
+            Log.i(
+                "AndroiddesktopE2E",
+                "TRUSTED_CAPABILITY core=${ping.response} displayId=${info.displayId} trusted=${info.trusted} create=${created.response}",
+            )
+                                                            emitEvidence("TRUSTED_CAPABILITY core=${ping.response} displayId=${info.displayId} trusted=${info.trusted} create=${created.response}")
+            assertFalse("Huawei shell display must not be spoofed as trusted", info.trusted)
+            assertTrue("display response must disclose trusted=false: ${created.response}", created.response.contains("trusted=false"))
+        } finally {
+            val released = core.releaseTrustedDisplay(info.displayId)
+                                                Log.i("AndroiddesktopE2E", "TRUSTED_CAPABILITY release=${released.response}")
+                                                emitEvidence("TRUSTED_CAPABILITY release=${released.response}")
+            assertTrue("capability probe display must be released: ${released.response}", released.success)
         }
     }
     @Test
@@ -364,7 +451,8 @@ class EmbeddedWindowE2eTest {
             awaitLaunched(session, "edge-main-launch")
             val info = requireNotNull(sessionInfo(session))
             val launchedState = session.currentState
-            Log.i("AndroiddesktopE2E", "EDGE_CHAIN entry=${launchIntent.component?.flattenToShortString()} authDialogHandled=$adbAuthHandled trusted=${info.trusted} displayId=${info.displayId} state=${launchedState.message}")
+                        val edgeChainLine = "EDGE_CHAIN entry=${launchIntent.component?.flattenToShortString()} authDialogHandled=$adbAuthHandled trusted=${info.trusted} displayId=${info.displayId} state=${launchedState.message}"
+                        emitEvidence(edgeChainLine)
             assertTrue("Edge launch response must bind a real task: ${launchedState.message}", launchedState.message.contains("OK taskLaunch"))
             assertTrue("Edge launch response must keep the final task inside Edge: ${launchedState.message}", launchedState.message.contains("top=com.microsoft.emmx/"))
             if (info.trusted) {
@@ -540,7 +628,10 @@ class EmbeddedWindowE2eTest {
                 if (confirm != null) {
                     var clickable: android.view.accessibility.AccessibilityNodeInfo? = confirm
                     while (clickable != null && !clickable.isClickable) clickable = clickable.parent
-                    if (clickable?.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK) == true) return true
+                                        if (clickable?.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK) == true) {
+                                                emitEvidence("ADB_AUTH_ACTIVITY observed=true confirmed=true title=${title.text}")
+                        return true
+                    }
                 }
             }
             Thread.sleep(100)
