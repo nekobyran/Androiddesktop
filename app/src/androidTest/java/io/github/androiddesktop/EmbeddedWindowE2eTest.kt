@@ -60,6 +60,7 @@ class EmbeddedWindowE2eTest {
         store.save(testConfig)
 
         val launchable = listOf(
+            "com.microsoft.emmx",
             "com.huawei.calculator",
             "com.huawei.notepad",
             "com.android.settings",
@@ -67,6 +68,9 @@ class EmbeddedWindowE2eTest {
             "com.huawei.browser",
         ).filter { context.packageManager.getLaunchIntentForPackage(it) != null }
         assertTrue("Huawei device needs at least two launchable test apps: $launchable", launchable.size >= 2)
+        assertEquals("Edge must participate in the Huawei stress chain", "com.microsoft.emmx", launchable.first())
+        assertEquals("Edge launcher activity changed unexpectedly", "com.microsoft.ruby.Main", context.packageManager.getLaunchIntentForPackage("com.microsoft.emmx")?.component?.className)
+        emitEvidence("STRESS_CHAIN primary=${launchable.first()} secondary=${launchable[1]}")
 
         val scenario = ActivityScenario.launch(MainActivity::class.java)
         var activity: MainActivity? = null
@@ -83,6 +87,10 @@ class EmbeddedWindowE2eTest {
             val secondId = addExternalWindow(host, launchable[1])
             val firstSession = awaitSession(host, firstId)
             val secondSession = awaitSession(host, secondId)
+            val adbAuthHandled = approveAdbDebuggingDialogIfPresent()
+            assertFalse("Host activity finished during stress ADB authorization", host.isFinishing)
+            assertFalse("Host activity destroyed during stress ADB authorization", host.isDestroyed)
+            emitEvidence("STRESS_AUTH handled=$adbAuthHandled")
                         awaitLaunched(firstSession, "initial-${launchable[0]}")
             awaitLaunched(secondSession, "initial-${launchable[1]}")
             assertCoreProtocol2(context)
@@ -92,7 +100,8 @@ class EmbeddedWindowE2eTest {
             val secondInitial = sessionInfo(secondSession)
             assertNotNull(firstInitial)
             assertNotNull(secondInitial)
-            assertNotEquals("Concurrent windows must have distinct trusted displays", firstInitial!!.displayId, secondInitial!!.displayId)
+            assertNotEquals("Concurrent windows must have distinct embedded displays", firstInitial!!.displayId, secondInitial!!.displayId)
+            emitEvidence("STRESS_INITIAL edgeDisplay=${firstInitial.displayId} edgeTrusted=${firstInitial.trusted} secondDisplay=${secondInitial.displayId} secondTrusted=${secondInitial.trusted}")
 
             val inputDown = PrivilegedCoreClient(context).touch(
                 firstInitial.displayId,
@@ -102,7 +111,7 @@ class EmbeddedWindowE2eTest {
                 SystemClock.uptimeMillis(),
                 SystemClock.uptimeMillis(),
             )
-            assertTrue("Trusted-display touch down failed: ${inputDown.response}", inputDown.success)
+            assertTrue("Embedded-display touch down failed: ${inputDown.response}", inputDown.success)
             val inputUpTime = SystemClock.uptimeMillis()
             val inputUp = PrivilegedCoreClient(context).touch(
                 firstInitial.displayId,
@@ -112,7 +121,7 @@ class EmbeddedWindowE2eTest {
                 inputUpTime,
                 inputUpTime,
             )
-            assertTrue("Trusted-display touch up failed: ${inputUp.response}", inputUp.success)
+            assertTrue("Embedded-display touch up failed: ${inputUp.response}", inputUp.success)
 
             val frame = windowFrame(host, firstId)
             val parentHeight = onMain { (frame.parent as android.view.View).height }
@@ -155,10 +164,11 @@ class EmbeddedWindowE2eTest {
                 val firstBefore = requireNotNull(sessionInfo(firstStressSession))
                 val secondBefore = requireNotNull(sessionInfo(secondStressSession))
                 assertNotEquals(
-                    "Stress round $index must keep two distinct trusted displays",
+                    "Stress round $index must keep two distinct embedded displays",
                     firstBefore.displayId,
                     secondBefore.displayId,
                 )
+                emitEvidence("STRESS_ROUND index=$index edgeDisplay=${firstBefore.displayId} edgeTrusted=${firstBefore.trusted} secondDisplay=${secondBefore.displayId} secondTrusted=${secondBefore.trusted}")
                 if (index % 4 == 0) {
                     val stressFrame = windowFrame(host, firstStressId)
                     val width = onMain { (stressFrame.width * 0.86f).toInt().coerceAtLeast((280 * stressFrame.resources.displayMetrics.density).toInt()) }
@@ -326,6 +336,53 @@ class EmbeddedWindowE2eTest {
             val host = requireNotNull(activity)
             awaitHostSurfaceReady(host)
             Thread.sleep(500)
+            val topbarStats = onMain {
+                val bar = readField<View?>(host, "finderBar") ?: error("finderBar not initialized")
+                val rounded = mutableListOf<View>()
+                fun collect(view: View) {
+                    if (view.clipToOutline && view.width > 0 && view.height > 0) rounded += view
+                    if (view is ViewGroup) {
+                        for (index in 0 until view.childCount) collect(view.getChildAt(index))
+                    }
+                }
+                collect(bar)
+                var fullBounds = 0
+                var minRadiusMilli = Int.MAX_VALUE
+                rounded.forEach { view ->
+                    val outline = android.graphics.Outline()
+                    view.outlineProvider?.getOutline(view, outline)
+                    val rect = Rect()
+                    if (outline.getRect(rect) && rect.left == 0 && rect.top == 0 && rect.right == view.width && rect.bottom == view.height) fullBounds++
+                    minRadiusMilli = minOf(minRadiusMilli, (outline.radius * 1000f).toInt())
+                }
+                intArrayOf(
+                    bar.height,
+                    (56f * bar.resources.displayMetrics.density).toInt(),
+                    rounded.size,
+                    fullBounds,
+                    if (minRadiusMilli == Int.MAX_VALUE) 0 else minRadiusMilli,
+                )
+            }
+            assertTrue("Top bar must keep the 56dp minimum height: ${topbarStats[0]} < ${topbarStats[1]}", topbarStats[0] >= topbarStats[1])
+            assertTrue("Top bar must expose rounded material regions", topbarStats[2] >= 3)
+            assertEquals("Every clipped top-bar region must outline its full bounds", topbarStats[2], topbarStats[3])
+            assertTrue("Top-bar regions must keep a positive corner radius", topbarStats[4] > 0)
+            emitEvidence("TOPBAR_VISUAL heightPx=${topbarStats[0]} minHeightPx=${topbarStats[1]} roundedRegions=${topbarStats[2]} fullBounds=${topbarStats[3]} minRadiusMilli=${topbarStats[4]}")
+
+            val controlIconIds = intArrayOf(
+                R.drawable.ic_dark_mode_24,
+                R.drawable.ic_notifications_24,
+                R.drawable.ic_material_apps_24,
+                R.drawable.ic_desktop_24,
+                R.drawable.ic_search_24,
+                R.drawable.ic_language_24,
+                R.drawable.ic_settings_24,
+                R.drawable.ic_terminal_24,
+            )
+            val controlIconStates = controlIconIds.map { id -> context.getDrawable(id)?.constantState }
+            assertTrue("Every control-center icon resource must resolve", controlIconStates.none { it == null })
+            assertEquals("Control-center secondary items must use eight distinct icon resources", controlIconIds.size, controlIconStates.distinct().size)
+            emitEvidence("CONTROL_ICONS distinct=${controlIconStates.distinct().size}/${controlIconIds.size}")
             captureUiEvidence(context, "topbar-current-final.png")
 
             clickAccessibilityNodeByDescription("控制中心")
