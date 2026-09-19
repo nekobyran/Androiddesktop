@@ -67,6 +67,7 @@ class WirelessDebugGuidePanel(
     private var setupComplete = false
         private var statusRefreshInFlight = false
     private var statusRefreshPending = false
+    private var statusRetryScheduled = false
         @Volatile private var pairingDiscoveryInFlight = false
     @Volatile private var shizukuBootstrapInFlight = false
     private var shizukuBootstrapGeneration = 0
@@ -276,6 +277,7 @@ class WirelessDebugGuidePanel(
     fun dispose() {
         disposed = true
         statusRefreshPending = false
+        statusRetryScheduled = false
         runCatching { Shizuku.removeRequestPermissionResultListener(shizukuPermissionListener) }
     }
 
@@ -381,6 +383,12 @@ class WirelessDebugGuidePanel(
                     if (statusRefreshPending) {
                         statusRefreshPending = false
                         post { refreshStatus() }
+                    } else if (!disposed && requiredSetup && !setupComplete && corePing?.success != true && !statusRetryScheduled) {
+                        statusRetryScheduled = true
+                        postDelayed({
+                            statusRetryScheduled = false
+                            if (!disposed && requiredSetup && !setupComplete) refreshStatus()
+                        }, 1_000L)
                     }
                 }
             }

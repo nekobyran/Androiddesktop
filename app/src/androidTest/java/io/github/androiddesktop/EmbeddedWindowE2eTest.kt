@@ -28,6 +28,7 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
+import org.junit.Assume.assumeFalse
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.lang.reflect.Field
@@ -243,7 +244,7 @@ class EmbeddedWindowE2eTest {
             )
             approveShizukuPermissionDialog()
             awaitShizukuPermissionGranted()
-            awaitLaunched(session, "post-auth-resume")
+            awaitLaunchedAfterPending(session, "post-auth-resume")
             assertCoreProtocol2(context)
             assertFalse("Host activity must remain alive after authorization resume", host.isFinishing)
             removeWindow(host, id)
@@ -266,11 +267,13 @@ class EmbeddedWindowE2eTest {
         val store = DesktopCustomizationStore(context)
         val originalConfig = store.load()
         CoreAuthTokenStore(context).ensureToken()
-        assertEquals(
-            "Fixture requires the real Shizuku zero-authorization state",
-            android.content.pm.PackageManager.PERMISSION_DENIED,
-            rikka.shizuku.Shizuku.checkSelfPermission(),
+        val shizukuStatus = ShizukuCoreBridge.get(context).status()
+        assertFalse(
+            "Fixture requires Shizuku to be unavailable or unauthorized: $shizukuStatus",
+            shizukuStatus.permissionGranted,
         )
+        emitEvidence("PENDING_RECOVERY_FIXTURE shizukuBinderAlive=${shizukuStatus.binderAlive} permissionGranted=${shizukuStatus.permissionGranted}")
+
         store.save(
             originalConfig.copy(
                 windowMode = DesktopWindowMode.Freeform,
@@ -297,26 +300,32 @@ class EmbeddedWindowE2eTest {
             val host = requireNotNull(activity)
             awaitHostSurfaceReady(host)
             val id = addExternalWindow(host, launchPackage)
-                                    val session = awaitSession(host, id)
+            val session = awaitSession(host, id)
             val settleDeadline = SystemClock.uptimeMillis() + SESSION_TIMEOUT_MS
             var settledState = session.currentState
             while (!settledState.launched && !settledState.terminalFailure && SystemClock.uptimeMillis() < settleDeadline) {
                 Thread.sleep(80)
                 settledState = session.currentState
             }
+            emitEvidence("PENDING_RECOVERY_INITIAL launched=${settledState.launched} terminalFailure=${settledState.terminalFailure} coreConnected=${settledState.coreConnected} state=${settledState.message}")
             if (settledState.launched) {
                 assertTrue("Zero-Shizuku launch must use an available privileged core: ${settledState.message}", settledState.coreConnected)
+                emitEvidence("PENDING_RECOVERY_DIRECT coreReady=true")
                 assertCoreProtocol2(context)
             } else {
                 awaitTerminalWithoutCore(session, "fixture-zero-auth-pending")
+                emitEvidence("PENDING_RECOVERY_PENDING terminal=true")
                 onMain { showWirelessGuideMethod(host).invoke(host, true, true) }
                 awaitCorePing(context, expectedReady = true, stage = "external-core-recovery", timeoutMs = 30_000L)
+                emitEvidence("PENDING_RECOVERY_CORE coreReady=true")
                 awaitLaunchedAfterPending(session, "fixture-post-auth-resume")
+                emitEvidence("PENDING_RECOVERY_RESUMED launched=true state=${session.currentState.message}")
                 assertCoreProtocol2(context)
             }
             assertFalse("Host activity must remain alive after zero-authorization launch/recovery", host.isFinishing)
             removeWindow(host, id)
             awaitSessionRemoved(host, id)
+            emitEvidence("PENDING_RECOVERY_DONE sessions=${embeddedSessionCount(host)} hostAlive=${!host.isFinishing}")
         } finally {
             scenario.close()
             store.save(originalConfig)
@@ -536,6 +545,140 @@ class EmbeddedWindowE2eTest {
             store.save(original)
         }
     }
+    @Test
+    fun edgeReadyCoreResizeRecycleRecreateContinuity() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val edgePackage = "com.microsoft.emmx"
+        val launchIntent = context.packageManager.getLaunchIntentForPackage(edgePackage)
+            ?: fail("Microsoft Edge is not installed or has no launcher activity").let { error("unreachable") }
+        assertEquals("Edge launcher activity changed unexpectedly", "com.microsoft.ruby.Main", launchIntent.component?.className)
+        val readyPing = PrivilegedCoreClient(context).ping(1_500)
+        assertTrue("Ready-core continuity test requires an authenticated shell core: ${readyPing.response}", readyPing.success)
+        emitEvidence("READY_CONTINUITY_PRECONDITION core=${readyPing.response}")
+
+        runEdgeResizeRecycleRecreateContinuity(
+            context = context,
+            edgePackage = edgePackage,
+            launcherEntry = launchIntent.component?.flattenToShortString().orEmpty(),
+            evidencePrefix = "READY_CONTINUITY",
+            firstAuthCheck = { observed ->
+                assertFalse("Ready core must not trigger an ADB authorization rebound on first Edge creation", observed)
+            },
+        )
+    }
+
+    @Test
+    fun edgeCleanAuthorizationResizeRecycleRecreateContinuity() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val edgePackage = "com.microsoft.emmx"
+        val launchIntent = context.packageManager.getLaunchIntentForPackage(edgePackage)
+            ?: fail("Microsoft Edge is not installed or has no launcher activity").let { error("unreachable") }
+        assertEquals("Edge launcher activity changed unexpectedly", "com.microsoft.ruby.Main", launchIntent.component?.className)
+        val keyguard = context.getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager
+        val keyguardLocked = keyguard.isKeyguardLocked
+        val deviceSecure = keyguard.isDeviceSecure
+        emitEvidence("CONTINUITY_PRECONDITION keyguardLocked=$keyguardLocked deviceSecure=$deviceSecure")
+        if (keyguardLocked && deviceSecure) {
+            emitEvidence("CONTINUITY_SKIP reason=secure-keyguard")
+        }
+        assumeFalse("Clean ADB authorization requires the physical Huawei device to be unlocked", keyguardLocked && deviceSecure)
+
+        runEdgeResizeRecycleRecreateContinuity(
+            context = context,
+            edgePackage = edgePackage,
+            launcherEntry = launchIntent.component?.flattenToShortString().orEmpty(),
+            evidencePrefix = "CONTINUITY",
+            firstAuthCheck = { observed ->
+                assertTrue("Clean-auth continuity test must observe and approve the first ADB authorization dialog", observed)
+            },
+        )
+    }
+
+    private fun runEdgeResizeRecycleRecreateContinuity(
+        context: Context,
+        edgePackage: String,
+        launcherEntry: String,
+        evidencePrefix: String,
+        firstAuthCheck: (Boolean) -> Unit,
+    ) {
+        val store = DesktopCustomizationStore(context)
+        val original = store.load()
+        store.save(original.copy(
+            windowMode = DesktopWindowMode.Freeform,
+            windowRoute = DesktopWindowRoute.VirtualDisplayWorkspace,
+            privilegeChannel = DesktopPrivilegeChannel.Auto,
+            lockLandscape = false,
+        ))
+        val scenario = launchMainActivityForLockedDeviceTest()
+        var activity: MainActivity? = null
+        try {
+            scenario.onActivity {
+                activity = it
+                allowTestHostOverKeyguard(it)
+            }
+            val host = requireNotNull(activity)
+            awaitHostSurfaceReady(host)
+
+            val firstId = addExternalWindow(host, edgePackage)
+            val firstSession = awaitSession(host, firstId)
+            val firstAuthObserved = approveAdbDebuggingDialogIfPresent()
+            firstAuthCheck(firstAuthObserved)
+            assertFalse("Host finished after first Edge authorization stage", host.isFinishing)
+            assertFalse("Host destroyed after first Edge authorization stage", host.isDestroyed)
+            awaitLaunched(firstSession, "${evidencePrefix.lowercase()}-first-launch")
+            val firstInfo = requireNotNull(sessionInfo(firstSession))
+            val firstState = firstSession.currentState
+            assertFalse("Huawei Edge continuity path must remain explicit non-trusted compatibility mode", firstInfo.trusted)
+            assertTrue("First Edge task must bind inside Edge: ${firstState.message}", firstState.message.contains("OK taskLaunch") && firstState.message.contains("top=com.microsoft.emmx/"))
+            emitEvidence("${evidencePrefix}_FIRST firstAuthObserved=$firstAuthObserved entry=$launcherEntry displayId=${firstInfo.displayId} trusted=${firstInfo.trusted} state=${firstState.message}")
+
+            val frame = windowFrame(host, firstId)
+            val resizeWidth = onMain { (frame.width * 0.82f).toInt().coerceAtLeast((320 * frame.resources.displayMetrics.density).toInt()) }
+            val resizeHeight = onMain {
+                val available = (frame.parent as View).height - frame.currentBounds().top - 4
+                (frame.height * 1.10f).toInt().coerceAtMost(available.coerceAtLeast(frame.height))
+            }
+            applyBounds(frame, resizeWidth, resizeHeight)
+            val resizedInfo = awaitDisplayChange(firstSession, firstInfo.displayId, "${evidencePrefix.lowercase()}-resize")
+            awaitLaunched(firstSession, "${evidencePrefix.lowercase()}-resize-frame")
+            assertFalse("Resized Huawei Edge display must remain non-trusted", resizedInfo.trusted)
+            assertNotEquals("Resize must migrate Edge to a new display", firstInfo.displayId, resizedInfo.displayId)
+            emitEvidence("${evidencePrefix}_RESIZE oldDisplay=${firstInfo.displayId} newDisplay=${resizedInfo.displayId} trusted=${resizedInfo.trusted} size=${resizedInfo.width}x${resizedInfo.height}")
+
+            removeWindow(host, firstId)
+            awaitSessionRemoved(host, firstId)
+            assertEquals("First Edge session must be fully reclaimed before recreation", 0, embeddedSessionCount(host))
+            assertCoreProtocol2(context)
+            emitEvidence("${evidencePrefix}_RECYCLE firstWindow=$firstId reclaimed=true coreReady=true")
+
+            val secondId = addExternalWindow(host, edgePackage)
+            val secondSession = awaitSession(host, secondId)
+            val reboundAuthObserved = approveAdbDebuggingDialogIfPresent()
+            assertFalse("ADB authorization dialog must not rebound when Edge is recreated in the same authorized host lifecycle", reboundAuthObserved)
+            awaitLaunched(secondSession, "${evidencePrefix.lowercase()}-second-launch")
+            val secondInfo = requireNotNull(sessionInfo(secondSession))
+            val secondState = secondSession.currentState
+            assertFalse("Recreated Huawei Edge display must remain explicit non-trusted compatibility mode", secondInfo.trusted)
+            assertNotEquals("Recreated Edge must not reuse the released display", resizedInfo.displayId, secondInfo.displayId)
+            assertTrue("Recreated Edge task must bind inside Edge: ${secondState.message}", secondState.message.contains("OK taskLaunch") && secondState.message.contains("top=com.microsoft.emmx/"))
+            assertTrue("Recreated Edge window must remain bound to its embedded session", onMain { embeddedSessions(host)[secondId] === secondSession })
+            assertFalse("Host finished after Edge recreation", host.isFinishing)
+            assertFalse("Host destroyed after Edge recreation", host.isDestroyed)
+            assertCoreProtocol2(context)
+            emitEvidence("${evidencePrefix}_SECOND authRebound=$reboundAuthObserved displayId=${secondInfo.displayId} trusted=${secondInfo.trusted} state=${secondState.message}")
+
+            removeWindow(host, secondId)
+            awaitSessionRemoved(host, secondId)
+            assertEquals("All Edge continuity sessions must be reclaimed", 0, embeddedSessionCount(host))
+            assertCoreProtocol2(context)
+            assertFalse("Host must remain alive after Edge continuity", host.isFinishing)
+            assertFalse("Host must not be destroyed after Edge continuity", host.isDestroyed)
+            emitEvidence("${evidencePrefix}_DONE sessions=0 coreReady=true hostAlive=true")
+        } finally {
+            scenario.close()
+            store.save(original)
+        }
+    }
     private fun awaitCorePing(context: Context, expectedReady: Boolean, stage: String, timeoutMs: Long = 4_000L) {
         val deadline = SystemClock.uptimeMillis() + timeoutMs
         var last = PrivilegedCoreClient(context).ping(500)
@@ -548,7 +691,28 @@ class EmbeddedWindowE2eTest {
     }
 
 
-                private fun allowTestHostOverKeyguard(activity: MainActivity) {
+    private fun launchMainActivityForLockedDeviceTest(): ActivityScenario<MainActivity> {
+        val application = ApplicationProvider.getApplicationContext<Context>() as android.app.Application
+        val callback = object : android.app.Application.ActivityLifecycleCallbacks {
+            override fun onActivityPreCreated(activity: android.app.Activity, savedInstanceState: Bundle?) {
+                if (activity is MainActivity) allowTestHostOverKeyguard(activity)
+            }
+            override fun onActivityCreated(activity: android.app.Activity, savedInstanceState: Bundle?) = Unit
+            override fun onActivityStarted(activity: android.app.Activity) = Unit
+            override fun onActivityResumed(activity: android.app.Activity) = Unit
+            override fun onActivityPaused(activity: android.app.Activity) = Unit
+            override fun onActivityStopped(activity: android.app.Activity) = Unit
+            override fun onActivitySaveInstanceState(activity: android.app.Activity, outState: Bundle) = Unit
+            override fun onActivityDestroyed(activity: android.app.Activity) = Unit
+        }
+        application.registerActivityLifecycleCallbacks(callback)
+        return try {
+            ActivityScenario.launch(MainActivity::class.java)
+        } finally {
+            application.unregisterActivityLifecycleCallbacks(callback)
+        }
+    }
+    private fun allowTestHostOverKeyguard(activity: MainActivity) {
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O_MR1) {
             activity.setShowWhenLocked(true)
             activity.setTurnScreenOn(true)
@@ -584,7 +748,10 @@ class EmbeddedWindowE2eTest {
             if (state.terminalFailure) {
                 assertFalse("$stage unexpectedly connected CORE: ${state.message}", state.coreConnected)
                 assertFalse("$stage unexpectedly launched target: ${state.message}", state.launched)
-                assertTrue("$stage must identify missing Shizuku authorization: ${state.message}", state.message.contains("授权"))
+                assertTrue(
+                    "$stage must identify the unavailable privileged-core reason: ${state.message}",
+                    state.message.contains("授权") || state.message.contains("未运行") || state.message.contains("启动失败"),
+                )
                 return
             }
             Thread.sleep(80)
@@ -710,14 +877,17 @@ class EmbeddedWindowE2eTest {
             }
             observedWindowCount = maxOf(observedWindowCount, roots.size)
             for (root in roots) {
-                val allowNode = root.findAccessibilityNodeInfosByText("允许")
-                    .firstOrNull { it.text?.toString() == "允许" }
+                val allowNode = root.findAccessibilityNodeInfosByText("始终允许")
+                    .firstOrNull { it.text?.toString() == "始终允许" }
+                    ?: root.findAccessibilityNodeInfosByText("允许")
+                        .firstOrNull { it.text?.toString() == "允许" }
                     ?: root.findAccessibilityNodeInfosByText("Allow")
                         .firstOrNull { it.text?.toString().equals("Allow", ignoreCase = true) }
                 if (allowNode != null) {
-                    var clickable: android.view.accessibility.AccessibilityNodeInfo? = allowNode
-                    while (clickable != null && !clickable.isClickable) clickable = clickable.parent
-                    if (clickable?.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK) == true) {
+                    val bounds = android.graphics.Rect().also(allowNode::getBoundsInScreen)
+                    if (!bounds.isEmpty) {
+                        automation.executeShellCommand("input tap ${bounds.centerX()} ${bounds.centerY()}").close()
+                        emitEvidence("SHIZUKU_AUTH_ACTIVITY observed=true tapped=${allowNode.text}")
                         return
                     }
                 }

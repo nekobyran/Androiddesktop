@@ -707,7 +707,7 @@ public final class ShellCoreMain {
                 return "ERR task-launch " + errorChain(error);
             }
             if (startResult < 0) return "ERR task-launch result=" + startResult;
-            final ActivityManager.RunningTaskInfo task = awaitTaskOnDisplay(displayId, packageName, 2_000L);
+            final ActivityManager.RunningTaskInfo task = awaitTaskOnDisplay(displayId, packageName, 5_000L);
             if (task == null) {
                 return "ERR task-launch accepted result=" + startResult
                         + " but package=" + packageName + " not present on display=" + displayId;
@@ -729,7 +729,7 @@ public final class ShellCoreMain {
             } catch (Throwable error) {
                 return "ERR task-move " + errorChain(error);
             }
-            final ActivityManager.RunningTaskInfo moved = awaitTaskOnDisplay(targetDisplayId, packageName, 2_000L);
+            final ActivityManager.RunningTaskInfo moved = awaitTaskOnDisplay(targetDisplayId, packageName, 5_000L);
             if (moved == null) {
                 return "ERR task-move package=" + packageName + " not present on target display=" + targetDisplayId;
             }
