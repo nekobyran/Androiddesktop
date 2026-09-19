@@ -19,6 +19,14 @@ import com.google.android.material.color.MaterialColors
  * the same semantic color roles as Material Components instead of maintaining a parallel dark theme.
  */
 object Material3Tokens {
+    const val ElevationLevel0Dp = 0
+    const val ElevationLevel1Dp = 1
+    const val ElevationLevel2Dp = 3
+    const val ElevationLevel3Dp = 6
+    const val ElevationLevel4Dp = 8
+    const val ElevationLevel5Dp = 12
+
+
         @Volatile var Background: Int = 0xFF1C1B1F.toInt()
         private set
     @Volatile var Surface: Int = 0xFF1C1B1F.toInt()
@@ -116,6 +124,7 @@ object Material3Tokens {
 
     fun View.card(radiusDp: Int = 24, color: Int = SurfaceContainer) {
         background = surface(color, radiusDp, ColorUtils.setAlphaComponent(Outline, 48), 1)
-        elevation = 6f
+                elevation = ElevationLevel3Dp.toFloat()
+
     }
 }

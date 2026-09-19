@@ -16,8 +16,8 @@ import android.widget.FrameLayout
 
 import android.widget.LinearLayout
 import android.widget.TextView
-import org.json.JSONArray
-import org.json.JSONObject
+
+
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -60,36 +60,30 @@ class DesktopWidgetHost(
         }
     }
 
-    fun restore() {
+        fun restore() {
         host.removeAllViews()
         views.clear()
-        val raw = prefs.getString(KEY_WIDGETS, "[]").orEmpty()
-        val array = JSONArray(raw)
-        for (index in 0 until array.length()) {
-            val item = array.getJSONObject(index)
-            val record = Record(
-                id = item.getLong("id"),
-                type = DesktopWidgetType.valueOf(item.getString("type")),
-                leftPx = item.getInt("leftPx"),
-                topPx = item.getInt("topPx"),
-            )
-            attach(record)
-        }
+        records(DesktopCoreNative.desktopWidgetsNormalize(rawState())).forEach(::attach)
         startTicker()
     }
 
     fun add(type: DesktopWidgetType) {
-        val offset = dp(18) * views.size
-        val record = Record(
-            id = System.currentTimeMillis(),
-            type = type,
-            leftPx = dp(24) + offset,
-            topPx = dp(48) + offset,
+        val id = System.currentTimeMillis()
+        val next = DesktopCoreNative.desktopWidgetsTransition(
+            stateJson = rawState(),
+            action = ACTION_ADD,
+            id = id,
+            widgetType = type.ordinal,
+            value0 = dp(24),
+            value1 = dp(48),
+            value2 = dp(18),
         )
+        val record = records(next).single { it.id == id }
         attach(record)
-        persist()
+        persistState(next)
         startTicker()
     }
+
 
     fun dispose() {
         disposed = true
@@ -115,7 +109,8 @@ class DesktopWidgetHost(
                 ColorUtils.setAlphaComponent(Material3Tokens.OutlineVariant, 92),
                 1,
             )
-            elevation = dp(10).toFloat()
+                        elevation = dp(Material3Tokens.ElevationLevel4Dp).toFloat()
+
             contentDescription = when (record.type) {
                 DesktopWidgetType.Clock -> "桌面时钟小组件"
                 DesktopWidgetType.Battery -> "桌面电量小组件"
@@ -158,11 +153,21 @@ class DesktopWidgetHost(
         )
     }
 
-    private fun remove(id: Long) {
+        private fun remove(id: Long) {
         val widget = views.remove(id) ?: return
+        val next = DesktopCoreNative.desktopWidgetsTransition(
+            stateJson = rawState(),
+            action = ACTION_REMOVE,
+            id = id,
+            widgetType = widget.record.type.ordinal,
+            value0 = 0,
+            value1 = 0,
+            value2 = 0,
+        )
         host.removeView(widget.root)
-        persist()
+        persistState(next)
     }
+
 
     private fun bindDrag(view: View, record: Record) {
         val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
@@ -228,16 +233,36 @@ class DesktopWidgetHost(
         }
         }
 
-    private fun clampIntoHost(record: Record, view: View, persist: Boolean) {
+        private fun clampIntoHost(record: Record, view: View, persist: Boolean) {
         if (host.width <= 0 || host.height <= 0) return
         val params = view.layoutParams as FrameLayout.LayoutParams
-        params.leftMargin = params.leftMargin.coerceIn(0, (host.width - view.width).coerceAtLeast(0))
-        params.topMargin = params.topMargin.coerceIn(0, (host.height - view.height).coerceAtLeast(0))
+        val position = DesktopCoreNative.desktopWidgetClampPosition(
+            left = params.leftMargin,
+            top = params.topMargin,
+            hostWidth = host.width,
+            hostHeight = host.height,
+            widgetWidth = view.width,
+            widgetHeight = view.height,
+        )
+        params.leftMargin = position[0]
+        params.topMargin = position[1]
         view.layoutParams = params
-        record.leftPx = params.leftMargin
-        record.topPx = params.topMargin
-        if (persist) persist()
+        record.leftPx = position[0]
+        record.topPx = position[1]
+        if (persist) {
+            val next = DesktopCoreNative.desktopWidgetsTransition(
+                stateJson = rawState(),
+                action = ACTION_MOVE,
+                id = record.id,
+                widgetType = record.type.ordinal,
+                value0 = record.leftPx,
+                value1 = record.topPx,
+                value2 = 0,
+            )
+            persistState(next)
+        }
     }
+
 
     private fun refreshValues() {
         val battery = batterySnapshot()
@@ -271,20 +296,31 @@ class DesktopWidgetHost(
         return percent to status
     }
 
-    private fun persist() {
-        val array = JSONArray()
-        views.values.forEach { widget ->
-            array.put(JSONObject().apply {
-                put("id", widget.record.id)
-                put("type", widget.record.type.name)
-                put("leftPx", widget.record.leftPx)
-                put("topPx", widget.record.topPx)
-            })
-                }
-        check(prefs.edit().putString(KEY_WIDGETS, array.toString()).commit()) {
+            private fun records(stateJson: String): List<Record> {
+        val ids = DesktopCoreNative.desktopWidgetIds(stateJson)
+        val data = DesktopCoreNative.desktopWidgetData(stateJson)
+        require(data.size == ids.size * 3) { "Desktop widget state shape mismatch" }
+        return List(ids.size) { index ->
+            val offset = index * 3
+            Record(
+                id = ids[index],
+                type = DesktopWidgetType.entries[data[offset]],
+                leftPx = data[offset + 1],
+                topPx = data[offset + 2],
+            )
+        }
+    }
+
+
+    private fun rawState(): String = prefs.getString(KEY_WIDGETS, "[]").orEmpty()
+
+    private fun persistState(stateJson: String) {
+        check(prefs.edit().putString(KEY_WIDGETS, stateJson).commit()) {
             "Failed to persist desktop widgets"
         }
     }
+
+
 
 
     private fun text(value: String, sizeSp: Float, bold: Boolean, color: Int): TextView = TextView(context).apply {
@@ -297,8 +333,12 @@ class DesktopWidgetHost(
 
     private fun dp(value: Int): Int = (value * context.resources.displayMetrics.density).roundToInt()
 
-    private companion object {
+        private companion object {
+        const val ACTION_ADD = 0
+        const val ACTION_REMOVE = 1
+        const val ACTION_MOVE = 2
         const val PREFS_NAME = "androiddesktop.desktop.widgets.v1"
         const val KEY_WIDGETS = "widgets"
     }
+
 }

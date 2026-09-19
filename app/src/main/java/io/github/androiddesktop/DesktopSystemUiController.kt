@@ -1,17 +1,29 @@
 package io.github.androiddesktop
 
 import android.Manifest
+import android.animation.ValueAnimator
 import android.app.Activity
+import android.app.ActivityManager
+
+import android.app.PendingIntent
 import android.bluetooth.BluetoothAdapter
+import android.content.ComponentName
 import android.content.Context
+
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.Drawable
 
 
 import android.media.AudioManager
+import android.media.MediaMetadata
+import android.media.session.MediaController
+import android.media.session.MediaSessionManager
+import android.media.session.PlaybackState
 
 import android.net.Uri
 import android.net.wifi.WifiManager
@@ -20,6 +32,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -28,6 +41,7 @@ import android.view.ViewGroup
 
 import android.widget.FrameLayout
 import android.widget.GridLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.PopupWindow
 import android.widget.ScrollView
@@ -42,12 +56,20 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 
 import com.google.android.material.button.MaterialButton
+import com.google.android.material.card.MaterialCardView
 
 import com.google.android.material.divider.MaterialDivider
+
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.slider.Slider
+import eightbitlab.com.blurview.BlurTarget
+import eightbitlab.com.blurview.BlurView
+
+import java.io.File
 import java.text.SimpleDateFormat
+
 import java.util.Calendar
+
 import java.util.Date
 import java.util.Locale
 import android.icu.util.ChineseCalendar
@@ -58,24 +80,35 @@ import android.icu.util.ChineseCalendar
  */
 class DesktopSystemUiController(
     private val activity: Activity,
+        private val blurTarget: BlurTarget,
+
     private val callbacks: Callbacks,
 ) {
-    data class WindowEntry(
-        val id: Int,
+
+        data class TopBarApp(
+        val windowId: Int,
         val app: DesktopApp,
-        val minimized: Boolean,
+        val focused: Boolean,
     )
 
     interface Callbacks {
-        fun activeAppTitle(): String
+                fun runningApps(): List<TopBarApp>
+        fun focusWindow(windowId: Int, anchor: View? = null)
+
+
+        fun coreStatusLabel(): String
+        fun coreStatusDescription(): String
         fun customization(): DesktopCustomization
-        fun openWindows(): List<WindowEntry>
-        fun focusWindow(id: Int)
         fun showLauncher(focusSearch: Boolean)
+
         fun showDesktop()
-        fun openSettings()
+                fun openSettings()
+        fun openCoreSetup()
         fun openTools()
-                fun openWorkbench()
+        fun openWorkbench()
+
+        fun openPerformance()
+
                 fun pickWallpaper()
         fun addDesktopWidget(type: DesktopWidgetType)
         fun createDesktopFolder()
@@ -90,14 +123,40 @@ class DesktopSystemUiController(
     }
 
     private val handler = Handler(Looper.getMainLooper())
-    private val audioManager = activity.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        private val audioManager = activity.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    private val mediaSessionManager = activity.getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager
+    private val notificationListenerComponent = ComponentName(activity, DesktopNotificationListenerService::class.java)
     private val wifiManager = activity.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
-    private var titleView: TextView? = null
-    private var batteryView: TextView? = null
-    private var wifiView: TextView? = null
-    private var bluetoothView: TextView? = null
-    private var soundView: TextView? = null
+            private var batteryView: MaterialButton? = null
+    private var wifiView: MaterialButton? = null
+    private var bluetoothView: MaterialButton? = null
+    private var soundView: MaterialButton? = null
+    private var coreView: MaterialButton? = null
         private var clockView: TextView? = null
+    private var runningAppsHost: LinearLayout? = null
+    private var notificationAppsHost: LinearLayout? = null
+    private var memoryView: TextView? = null
+    private var cpuView: TextView? = null
+    private var centerRegion: BlurView? = null
+    private var centerRegionWidthAnimator: ValueAnimator? = null
+    private var lastCpuTotal: Long = 0L
+    private var lastCpuIdle: Long = 0L
+    private var lastTopBarAppsSignature = ""
+    private var lastNotificationAppsSignature = ""
+
+
+    private var messageIslandView: LinearLayout? = null
+    private var islandLeadingIcon: ImageView? = null
+    private var islandTextView: TextView? = null
+    private var islandMediaControls: LinearLayout? = null
+    private var islandMediaPlayButton: MaterialButton? = null
+    private var messageIslandEntry: DesktopNotificationRepository.Entry? = null
+    private var mediaIslandController: MediaController? = null
+    private var lastIslandNotificationRevision = 0L
+
+
+
+    private var islandHideRunnable: Runnable? = null
     private var disposed = false
     private var desktopPointerX = Float.NaN
     private var desktopPointerY = Float.NaN
@@ -111,59 +170,441 @@ class DesktopSystemUiController(
         }
     }
 
-    fun dispose() {
-        disposed = true
+        fun dispose() {
+                disposed = true
         handler.removeCallbacks(ticker)
+        islandHideRunnable?.let(handler::removeCallbacks)
+        islandHideRunnable = null
+        centerRegionWidthAnimator?.cancel()
+        centerRegionWidthAnimator = null
+
     }
 
-    fun buildTopBar(): View {
+                fun buildTopBar(): View {
         disposed = false
-                        val config = callbacks.customization()
-        val bar = LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(10), dp(2), dp(10), dp(2))
+        val config = callbacks.customization()
+        val bar = FrameLayout(activity).apply {
+            setPadding(dp(10), dp(3), dp(10), dp(3))
             setBackgroundColor(Color.TRANSPARENT)
             elevation = 0f
-            contentDescription = "Androiddesktop 桌面顶栏"
+            clipChildren = false
+            clipToPadding = false
+            contentDescription = "桌面顶栏，niri DMS 三段式"
         }
 
-
-        bar.addView(chip("◉", "Androiddesktop 菜单") { callbacks.openTools() })
-                titleView = label("Androiddesktop", 12.5f, true, Material3Tokens.OnSurface).apply {
-            setPadding(dp(7), 0, dp(10), 0)
+                val leftCluster = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            clipChildren = false
+            clipToPadding = false
+            contentDescription = "顶栏左段：启动台工作区卡片与运行应用卡片"
         }
-        bar.addView(titleView, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val launcherWorkspace = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(topBarIconButton(R.drawable.ic_material_apps_24, "应用启动器") { callbacks.showLauncher(false) })
+            addView(topBarIconButton(R.drawable.ic_workspace_24, "Niri 工作区概览") { callbacks.openWorkbench() })
+        }
+        leftCluster.addView(topBarRegion(launcherWorkspace, config))
+        runningAppsHost = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            clipChildren = false
+            clipToPadding = false
+            contentDescription = "运行中的应用，仅图标"
+        }
+        leftCluster.addView(topBarRegion(requireNotNull(runningAppsHost), config), LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT).apply { marginStart = dp(8) })
+        bar.addView(
+            leftCluster,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.START or Gravity.CENTER_VERTICAL),
+        )
 
+        val centerLayer = FrameLayout(activity).apply {
+            clipChildren = false
+            clipToPadding = false
+            contentDescription = "顶栏中段：时间胶囊与灵动岛共用同一位置"
+        }
+        clockView = label("--:--", 15f, true, Material3Tokens.OnSurface).apply {
+            gravity = Gravity.CENTER
+            contentDescription = "居中时间"
+            setPadding(dp(14), dp(6), dp(14), dp(6))
+            background = Material3Tokens.ripple(Color.TRANSPARENT, dp(config.finderCornerRadiusDp))
+            AppMotion.installPressFeedback(this)
+            setOnClickListener { showDateTimePanel(this) }
+        }
+        centerLayer.addView(clockView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(46), Gravity.CENTER))
+        messageIslandView = buildIslandView().also { island ->
+            centerLayer.addView(island, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(46), Gravity.CENTER))
+        }
+        centerRegion = topBarRegion(centerLayer, config, fillWidth = true)
+        bar.addView(
+            requireNotNull(centerRegion),
+            FrameLayout.LayoutParams(dp(190), ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER),
+        )
+
+        val rightCluster = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            clipChildren = false
+            clipToPadding = false
+            contentDescription = "顶栏右段：通知、性能与功能卡片"
+        }
+        notificationAppsHost = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            contentDescription = "通知中心，显示最近有消息的前四个应用"
+            addView(topBarIconButton(R.drawable.ic_notifications_24, "通知中心") { anchor -> showNotificationCenter(anchor) })
+        }
+        rightCluster.addView(topBarRegion(requireNotNull(notificationAppsHost), config))
+
+        val healthModules = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
         if (config.finderShowBattery) {
-            batteryView = chip("▰ --", "电池状态") { anchor -> showBatteryPanel(anchor) }.also(bar::addView)
+            batteryView = topBarStatusButton(R.drawable.ic_battery_24, "--%", "电池状态") { anchor -> showBatteryPanel(anchor) }
+                .also(healthModules::addView)
         } else {
             batteryView = null
         }
-        wifiView = chip("◒", "无线局域网") { anchor -> showWifiPanel(anchor) }.also(bar::addView)
-        bluetoothView = chip("⌁", "蓝牙") { anchor -> showBluetoothPanel(anchor) }.also(bar::addView)
-        soundView = chip("◕", "声音") { anchor -> showSoundPanel(anchor) }.also(bar::addView)
-        if (config.workbenchEnabled) {
-            bar.addView(chip("▦", "领航工作台") { anchor -> showWorkspaceOverview(anchor) })
+        memoryView = compactHealthLabel("RAM --")
+        cpuView = compactHealthLabel("CPU --")
+        healthModules.addView(requireNotNull(memoryView))
+        healthModules.addView(requireNotNull(cpuView))
+        rightCluster.addView(topBarRegion(healthModules, config), LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT).apply { marginStart = dp(8) })
+
+        val controls = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
         }
-        bar.addView(chip("♢", "通知中心") { anchor -> showNotificationCenter(anchor) })
-        bar.addView(chip("☷", "控制中心") { anchor -> showControlCenter(anchor) })
-                clockView = chip("--:--", "日期与时间") { anchor -> showDateTimePanel(anchor) }.apply {
-            setTextColor(Material3Tokens.OnPrimary)
-            setPadding(dp(8), dp(3), dp(8), dp(3))
-            background = Material3Tokens.ripple(Material3Tokens.Primary, dp(8))
-        }.also(bar::addView)
+        if (config.finderShowCoreStatus) {
+            coreView = topBarIconButton(R.drawable.ic_terminal_24, callbacks.coreStatusDescription()) { callbacks.openCoreSetup() }.also(controls::addView)
+        } else {
+            coreView = null
+        }
+        wifiView = topBarIconButton(R.drawable.ic_wifi_24, "无线局域网") { anchor -> showWifiPanel(anchor) }.also(controls::addView)
+        bluetoothView = topBarIconButton(R.drawable.ic_bluetooth_24, "蓝牙") { anchor -> showBluetoothPanel(anchor) }.also(controls::addView)
+        soundView = topBarIconButton(R.drawable.ic_volume_up_24, "声音") { anchor -> showSoundPanel(anchor) }.also(controls::addView)
+        controls.addView(topBarIconButton(R.drawable.ic_speed_24, "系统性能") { callbacks.openPerformance() })
+        controls.addView(topBarIconButton(R.drawable.ic_tune_24, "控制中心") { anchor -> showControlCenter(anchor) })
+        rightCluster.addView(topBarRegion(controls, config), LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT).apply { marginStart = dp(8) })
+        bar.addView(
+            rightCluster,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.END or Gravity.CENTER_VERTICAL),
+        )
 
 
+
+        lastTopBarAppsSignature = ""
+        refreshRunningApps(force = true)
         handler.removeCallbacks(ticker)
         handler.post(ticker)
-        return bar
+                return bar
     }
 
-        fun showWorkbench() = showWorkspaceOverview()
+        private fun topBarRegion(content: View, config: DesktopCustomization, fillWidth: Boolean = false): BlurView {
+
+                val blurEnabled = config.finderSurfaceStyle == DesktopSurfaceStyle.Gaussian || config.finderSurfaceStyle == DesktopSurfaceStyle.Acrylic
+        val blurRadius = when (config.finderSurfaceStyle) {
+            DesktopSurfaceStyle.Acrylic -> config.finderBlurRadiusDp * 1.35f
+            else -> config.finderBlurRadiusDp.toFloat()
+        }
+        val requestedAlpha = (255 * config.finderOpacityPercent / 100).coerceIn(0, 255)
+        val materialColor = when (config.finderSurfaceStyle) {
+            DesktopSurfaceStyle.Gaussian -> ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHigh, (requestedAlpha * 0.52f).toInt().coerceIn(0, 255))
+            DesktopSurfaceStyle.Acrylic -> ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHighest, (requestedAlpha * 0.66f).toInt().coerceIn(0, 255))
+            DesktopSurfaceStyle.Transparent -> Color.TRANSPARENT
+            DesktopSurfaceStyle.Solid -> Material3Tokens.SurfaceContainerHigh
+        }
+        return BlurView(activity).apply {
+            clipToOutline = true
+            background = Material3Tokens.surface(
+                materialColor,
+                dp(config.finderCornerRadiusDp),
+                ColorUtils.setAlphaComponent(Material3Tokens.OutlineVariant, if (config.finderSurfaceStyle == DesktopSurfaceStyle.Solid) 118 else 72),
+                1,
+            )
+            setupWith(blurTarget)
+                .setBlurRadius(if (blurEnabled) blurRadius else 0f)
+                .setOverlayColor(materialColor)
+                .setBlurEnabled(blurEnabled)
+
+                        addView(
+                content,
+                FrameLayout.LayoutParams(
+                    if (fillWidth) ViewGroup.LayoutParams.MATCH_PARENT else ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                ),
+            )
+
+                }
+    }
+
+
+
+    private fun refreshRunningApps(force: Boolean = false) {
+        val apps = callbacks.runningApps()
+        val signature = apps.joinToString("|") { "${it.windowId}:${it.focused}:${it.app.packageName}:${it.app.label}" }
+        if (!force && signature == lastTopBarAppsSignature) return
+        lastTopBarAppsSignature = signature
+
+                val host = runningAppsHost ?: return
+
+        host.removeAllViews()
+        apps.take(MAX_TOP_BAR_RUNNING_APPS).forEach { item ->
+            host.addView(
+                topBarAppIconButton(item),
+                LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginStart = dp(2) },
+            )
+        }
+        if (apps.size > MAX_TOP_BAR_RUNNING_APPS) {
+            host.addView(
+                label("+${apps.size - MAX_TOP_BAR_RUNNING_APPS}", 10.5f, true, Material3Tokens.OnSurfaceVariant).apply {
+                    gravity = Gravity.CENTER
+                    contentDescription = "还有 ${apps.size - MAX_TOP_BAR_RUNNING_APPS} 个运行应用"
+                    background = Material3Tokens.ripple(ColorUtils.setAlphaComponent(Material3Tokens.OnSurface, 12), dp(12))
+                    setOnClickListener { callbacks.openWorkbench() }
+                },
+                LinearLayout.LayoutParams(dp(34), dp(34)).apply { marginStart = dp(2) },
+            )
+        }
+    }
+
+        private fun refreshNotificationAppIcons(entries: List<DesktopNotificationRepository.Entry>) {
+        val host = notificationAppsHost ?: return
+        val latestByPackage = entries.distinctBy { it.packageName }.take(MAX_TOP_BAR_NOTIFICATION_APPS)
+        val signature = latestByPackage.joinToString("|") { "${it.packageName}:${it.revision}" }
+        if (signature == lastNotificationAppsSignature) return
+        lastNotificationAppsSignature = signature
+        while (host.childCount > 1) host.removeViewAt(host.childCount - 1)
+        latestByPackage.forEach { entry ->
+            host.addView(MaterialButton(activity).apply {
+                text = ""
+                icon = runCatching { activity.packageManager.getApplicationIcon(entry.packageName) }.getOrNull()
+                    ?: ContextCompat.getDrawable(activity, R.drawable.ic_notifications_24)
+                iconTint = null
+                iconSize = dp(21)
+                iconPadding = 0
+                insetTop = 0
+                insetBottom = 0
+                minWidth = 0
+                minimumWidth = 0
+                minimumHeight = 0
+                cornerRadius = dp(18)
+                backgroundTintList = ColorStateList.valueOf(ColorUtils.setAlphaComponent(Material3Tokens.OnSurface, 8))
+                contentDescription = "${entry.appLabel} 有通知"
+                AppMotion.installPressFeedback(this)
+                setOnClickListener {
+                    val opened = entry.contentIntent?.let { pending -> runCatching { pending.send() }.isSuccess } == true
+                    if (!opened) showNotificationCenter(this)
+                }
+            }, LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginStart = dp(1) })
+        }
+    }
+
+    private fun memoryPercent(): Int {
+        val manager = activity.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        val info = ActivityManager.MemoryInfo()
+        manager.getMemoryInfo(info)
+        if (info.totalMem <= 0L) return 0
+        return (((info.totalMem - info.availMem).coerceAtLeast(0L) * 100L) / info.totalMem).toInt().coerceIn(0, 100)
+    }
+
+    private fun cpuPercent(): Int {
+        val line = runCatching { File("/proc/stat").useLines { lines -> lines.firstOrNull() } }.getOrNull() ?: return 0
+        val values = line.trim().split(Regex("\\s+")).drop(1).mapNotNull(String::toLongOrNull)
+        if (values.size < 4) return 0
+        val idle = values.getOrElse(3) { 0L } + values.getOrElse(4) { 0L }
+        val total = values.sum()
+        val deltaTotal = total - lastCpuTotal
+        val deltaIdle = idle - lastCpuIdle
+        lastCpuTotal = total
+        lastCpuIdle = idle
+        if (deltaTotal <= 0L) return 0
+        return (((deltaTotal - deltaIdle).coerceAtLeast(0L) * 100L) / deltaTotal).toInt().coerceIn(0, 100)
+    }
+
+    private fun topBarAppIconButton(item: TopBarApp): MaterialButton = MaterialButton(activity).apply {
+
+        text = ""
+        icon = resolveTopBarAppIcon(item.app)
+        iconTint = null
+        iconSize = dp(22)
+        iconPadding = 0
+        insetTop = 0
+        insetBottom = 0
+        minWidth = 0
+        minimumWidth = 0
+        minimumHeight = 0
+        cornerRadius = dp(12)
+        backgroundTintList = ColorStateList.valueOf(
+            if (item.focused) Material3Tokens.SecondaryContainer else ColorUtils.setAlphaComponent(Material3Tokens.OnSurface, 10),
+        )
+        contentDescription = if (item.focused) "${item.app.label}，当前焦点" else "切换到 ${item.app.label}"
+        AppMotion.installPressFeedback(this)
+                setOnClickListener { callbacks.focusWindow(item.windowId, this) }
+
+    }
+
+    private fun resolveTopBarAppIcon(app: DesktopApp): Drawable =
+        if (app.packageName.isNotBlank()) {
+            runCatching { activity.packageManager.getApplicationIcon(app.packageName) }.getOrNull()
+                ?: DefaultAppIconDrawable(app.label, app.glyph, app.packageName)
+        } else {
+            DefaultAppIconDrawable(app.label, app.glyph, app.packageName)
+        }
+
+    private fun topBarIconButton(iconRes: Int, description: String, onClick: (View) -> Unit): MaterialButton =
+        MaterialButton(activity).apply {
+            text = ""
+            icon = ContextCompat.getDrawable(activity, iconRes)
+            iconTint = ColorStateList.valueOf(Material3Tokens.OnSurface)
+            iconSize = dp(21)
+            iconPadding = 0
+            insetTop = 0
+            insetBottom = 0
+            minWidth = 0
+            minimumWidth = 0
+            minimumHeight = 0
+            cornerRadius = dp(14)
+            backgroundTintList = ColorStateList.valueOf(ColorUtils.setAlphaComponent(Material3Tokens.OnSurface, 10))
+            contentDescription = description
+            AppMotion.installPressFeedback(this)
+            setOnClickListener(onClick)
+            layoutParams = LinearLayout.LayoutParams(dp(42), dp(42)).apply { marginStart = dp(2) }
+        }
+
+    private fun topBarStatusButton(iconRes: Int, value: String, description: String, onClick: (View) -> Unit): MaterialButton =
+        MaterialButton(activity).apply {
+            text = value
+            textSize = 11.5f
+            isAllCaps = false
+            icon = ContextCompat.getDrawable(activity, iconRes)
+            iconTint = ColorStateList.valueOf(Material3Tokens.OnSurface)
+            iconSize = dp(19)
+            iconPadding = dp(4)
+            insetTop = 0
+            insetBottom = 0
+            minWidth = 0
+            minimumWidth = 0
+            minimumHeight = 0
+            cornerRadius = dp(14)
+            setTextColor(Material3Tokens.OnSurface)
+            backgroundTintList = ColorStateList.valueOf(ColorUtils.setAlphaComponent(Material3Tokens.OnSurface, 10))
+            contentDescription = description
+            AppMotion.installPressFeedback(this)
+            setOnClickListener(onClick)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(42)).apply { marginStart = dp(2) }
+        }
+
+        private fun compactHealthLabel(initial: String): TextView = label(initial, 10.5f, true, Material3Tokens.OnSurface).apply {
+        gravity = Gravity.CENTER
+        minWidth = dp(62)
+        setPadding(dp(8), 0, dp(8), 0)
+        background = Material3Tokens.ripple(ColorUtils.setAlphaComponent(Material3Tokens.OnSurface, 10), dp(14))
+        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(42)).apply { marginStart = dp(2) }
+    }
+
+    private fun buildIslandView(): LinearLayout {
+
+        val mediaControls = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+        }
+        islandMediaControls = mediaControls
+        mediaControls.addView(islandIconButton(R.drawable.ic_skip_previous_24, "上一曲") {
+            mediaIslandController?.transportControls?.skipToPrevious()
+        })
+        islandMediaPlayButton = islandIconButton(R.drawable.ic_play_arrow_24, "播放或暂停") {
+            mediaIslandController?.let(::toggleMediaPlayback)
+        }.also(mediaControls::addView)
+        mediaControls.addView(islandIconButton(R.drawable.ic_skip_next_24, "下一曲") {
+            mediaIslandController?.transportControls?.skipToNext()
+        })
+
+        return LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+                        minimumHeight = dp(44)
+            setPadding(dp(10), dp(4), dp(8), dp(4))
+            background = Material3Tokens.ripple(
+                Material3Tokens.SurfaceContainerHigh,
+                dp(22),
+            )
+            elevation = dp(Material3Tokens.ElevationLevel3Dp).toFloat()
+            islandLeadingIcon = ImageView(activity).apply {
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }.also { addView(it, LinearLayout.LayoutParams(dp(24), dp(24))) }
+            islandTextView = label("", 12f, true, Material3Tokens.OnSurface).apply {
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            }.also {
+                addView(it, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginStart = dp(8)
+                    marginEnd = dp(4)
+                })
+            }
+            addView(mediaControls, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34)))
+            setOnClickListener {
+                val entry = messageIslandEntry
+                if (entry != null) {
+                    val opened = entry.contentIntent?.let { pending -> runCatching { pending.send() }.isSuccess } == true
+                    if (!opened) showNotificationCenter(this)
+                    hideMessageIsland()
+                } else {
+                    mediaIslandController?.let(::toggleMediaPlayback)
+                }
+            }
+            setOnLongClickListener {
+                val controller = mediaIslandController
+                if (messageIslandEntry == null && controller != null) showMediaIslandPanel(this, controller)
+                else showNotificationCenter(this)
+                true
+            }
+        }
+    }
+
+    private fun islandIconButton(iconRes: Int, description: String, onClick: () -> Unit): MaterialButton = MaterialButton(activity).apply {
+        text = ""
+        icon = ContextCompat.getDrawable(activity, iconRes)
+        iconTint = ColorStateList.valueOf(Material3Tokens.OnSurface)
+        iconSize = dp(18)
+        iconPadding = 0
+        insetTop = 0
+        insetBottom = 0
+        minWidth = 0
+        minimumWidth = 0
+        minimumHeight = 0
+        cornerRadius = dp(10)
+        backgroundTintList = ColorStateList.valueOf(Color.TRANSPARENT)
+        contentDescription = description
+        AppMotion.installPressFeedback(this)
+        setOnClickListener { onClick() }
+        layoutParams = LinearLayout.LayoutParams(dp(30), dp(30))
+    }
+
+    private fun updateIslandLeadingIcon(drawable: Drawable?) {
+        islandLeadingIcon?.setImageDrawable(drawable)
+    }
 
         fun installDesktopContextMenu(target: View) {
+        target.setOnTouchListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN,
+                MotionEvent.ACTION_MOVE,
+                MotionEvent.ACTION_UP,
+                -> {
+                    desktopPointerX = event.x
+                    desktopPointerY = event.y
+                }
+            }
+            false
+        }
         target.setOnGenericMotionListener { _, event ->
+
             when (event.actionMasked) {
                 MotionEvent.ACTION_HOVER_ENTER,
                 MotionEvent.ACTION_HOVER_MOVE,
@@ -175,10 +616,13 @@ class DesktopSystemUiController(
             }
             false
         }
-        target.setOnLongClickListener {
-            showDesktopMenu(target, target.width * 0.5f, target.height * 0.5f)
+                target.setOnLongClickListener {
+            val x = desktopPointerX.takeIf { it.isFinite() } ?: target.width * 0.5f
+            val y = desktopPointerY.takeIf { it.isFinite() } ?: target.height * 0.5f
+            showDesktopMenu(target, x, y)
             true
         }
+
         target.setOnContextClickListener {
             val x = desktopPointerX.takeIf { it.isFinite() } ?: target.width * 0.5f
             val y = desktopPointerY.takeIf { it.isFinite() } ?: target.height * 0.5f
@@ -188,16 +632,243 @@ class DesktopSystemUiController(
     }
 
 
-    private fun refreshTopBarState() {
-        titleView?.text = callbacks.activeAppTitle().ifBlank { "Androiddesktop" }
-                batteryView?.text = "▰ ${batteryPercent().let { if (it >= 0) "$it%" else "--" }}"
-        wifiView?.text = if (wifiManager.isWifiEnabled) "◒" else "○"
-        bluetoothView?.text = if (bluetoothEnabled()) "⌁" else "○"
+            private fun refreshTopBarState() {
+        val battery = batteryPercent()
+        batteryView?.apply {
+            text = if (battery >= 0) "$battery%" else "--%"
+            contentDescription = if (battery >= 0) "电池 $battery%，${batteryStatusText()}" else "电池状态未知"
+        }
+
+        val wifiEnabled = wifiManager.isWifiEnabled
+        wifiView?.apply {
+            text = ""
+            alpha = if (wifiEnabled) 1f else 0.46f
+            contentDescription = if (wifiEnabled) "无线局域网，已开启" else "无线局域网，已关闭"
+        }
+        val btEnabled = bluetoothEnabled()
+        bluetoothView?.apply {
+            text = ""
+            alpha = if (btEnabled) 1f else 0.46f
+            contentDescription = if (btEnabled) "蓝牙，已开启" else "蓝牙，已关闭"
+        }
         val current = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
-        soundView?.text = if (current > 0) "◕" else "○"
-        clockView?.text = buildClockText()
+        soundView?.apply {
+            text = ""
+            icon = ContextCompat.getDrawable(activity, if (current > 0) R.drawable.ic_volume_up_24 else R.drawable.ic_volume_off_24)
+            contentDescription = if (current > 0) "声音，媒体音量已开启" else "声音，静音"
+        }
+        coreView?.apply {
+            text = ""
+            contentDescription = callbacks.coreStatusDescription()
+            alpha = if (callbacks.coreStatusLabel().contains("✓")) 1f else 0.64f
+        }
+                clockView?.text = buildClockText()
+        refreshRunningApps()
+        memoryView?.text = "RAM ${memoryPercent()}%"
+        cpuView?.text = "CPU ${cpuPercent()}%"
+
+        val notifications = DesktopNotificationRepository.snapshot()
+        refreshNotificationAppIcons(notifications)
+        val blockedIslandPackages = callbacks.customization().notificationIslandBlockedPackages.toSet()
+        val latest = notifications.firstOrNull { it.packageName !in blockedIslandPackages }
+        if (
+            latest != null &&
+
+            System.currentTimeMillis() - latest.updatedAtMs in 0L..15_000L &&
+            latest.revision > lastIslandNotificationRevision
+        ) {
+            lastIslandNotificationRevision = latest.revision
+            showMessageIsland(latest)
+        } else if (messageIslandEntry == null && islandHideRunnable == null) {
+            refreshMediaIsland()
+        }
+    }
+
+        private fun animateCenterRegionWidth(expanded: Boolean) {
+        val region = centerRegion ?: return
+        val current = region.layoutParams?.width?.takeIf { it > 0 } ?: dp(CENTER_TIME_WIDTH_DP)
+        val target = if (expanded) {
+            minOf(dp(CENTER_ISLAND_WIDTH_DP), (activity.resources.displayMetrics.widthPixels * 0.42f).toInt()).coerceAtLeast(dp(260))
+        } else {
+            dp(CENTER_TIME_WIDTH_DP)
+        }
+        if (current == target) return
+        centerRegionWidthAnimator?.cancel()
+        if (AppMotion.reducedMotion(activity)) {
+            region.layoutParams = region.layoutParams.apply { width = target }
+            return
+        }
+        centerRegionWidthAnimator = ValueAnimator.ofInt(current, target).apply {
+            duration = MotionTokens.DmsMediumMs
+            interpolator = MotionTokens.DmsEmphasizedDecel
+            addUpdateListener { animator ->
+                region.layoutParams = region.layoutParams.apply { width = animator.animatedValue as Int }
+            }
+            start()
+        }
+    }
+
+    private fun showMessageIsland(entry: DesktopNotificationRepository.Entry) {
+
+        val island = messageIslandView ?: return
+        messageIslandEntry = entry
+        mediaIslandController = null
+        islandHideRunnable?.let(handler::removeCallbacks)
+        val detail = entry.text.trim().takeIf { it.isNotBlank() }
+        islandTextView?.text = buildString {
+            append(entry.appLabel)
+            append(" · ")
+            append(entry.title)
+            if (detail != null && detail != entry.title) {
+                append("  ·  ")
+                append(detail)
+            }
+        }
+        updateIslandLeadingIcon(
+            runCatching { activity.packageManager.getApplicationIcon(entry.packageName) }.getOrNull()
+                ?: ContextCompat.getDrawable(activity, R.drawable.ic_notifications_24),
+        )
+        islandMediaControls?.visibility = View.GONE
+                island.contentDescription = "${entry.appLabel} 通知：${entry.title}。点击打开，长按查看通知中心"
+        animateCenterRegionWidth(expanded = true)
+        AppMotion.showTopBarIsland(clockView, island)
+
+        val hide = Runnable { hideMessageIsland() }
+        islandHideRunnable = hide
+        handler.postDelayed(hide, 5_500L)
+    }
+
+    private fun refreshMediaIsland() {
+        if (messageIslandEntry != null || islandHideRunnable != null) return
+        val controller = activeMediaController()
+        if (controller == null) {
+            mediaIslandController = null
+            hideMediaIsland()
+            return
+        }
+        mediaIslandController = controller
+        val metadata = controller.metadata
+        val title = metadata?.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE)
+            ?.takeIf(String::isNotBlank)
+            ?: metadata?.getString(MediaMetadata.METADATA_KEY_TITLE)?.takeIf(String::isNotBlank)
+            ?: controller.packageName
+        val artist = metadata?.getString(MediaMetadata.METADATA_KEY_ARTIST)?.takeIf(String::isNotBlank)
+        val playing = isPlaying(controller.playbackState)
+        val island = messageIslandView ?: return
+        islandTextView?.text = buildString {
+            append(title)
+            if (artist != null) {
+                append("  ·  ")
+                append(artist)
+            }
+        }
+        updateIslandLeadingIcon(
+            runCatching { activity.packageManager.getApplicationIcon(controller.packageName) }.getOrNull()
+                ?: ContextCompat.getDrawable(activity, R.drawable.ic_music_note_24),
+        )
+        islandMediaControls?.visibility = View.VISIBLE
+        islandMediaPlayButton?.apply {
+            icon = ContextCompat.getDrawable(activity, if (playing) R.drawable.ic_pause_24 else R.drawable.ic_play_arrow_24)
+            contentDescription = if (playing) "暂停" else "播放"
+        }
+                island.contentDescription = "媒体控制：$title。点击播放或暂停，长按打开完整媒体控制"
+        if (island.visibility != View.VISIBLE) {
+            animateCenterRegionWidth(expanded = true)
+            AppMotion.showTopBarIsland(clockView, island)
+        }
 
     }
+
+
+    private fun activeMediaController(): MediaController? {
+        if (activity.packageName !in NotificationManagerCompat.getEnabledListenerPackages(activity)) return null
+        val controllers = runCatching { mediaSessionManager.getActiveSessions(notificationListenerComponent) }
+            .getOrDefault(emptyList())
+        return controllers.firstOrNull { isPlaying(it.playbackState) }
+            ?: controllers.firstOrNull { controller ->
+                val state = controller.playbackState?.state ?: PlaybackState.STATE_NONE
+                controller.metadata != null && state != PlaybackState.STATE_NONE && state != PlaybackState.STATE_STOPPED
+            }
+    }
+
+    private fun isPlaying(state: PlaybackState?): Boolean = when (state?.state) {
+        PlaybackState.STATE_PLAYING,
+        PlaybackState.STATE_BUFFERING,
+        PlaybackState.STATE_CONNECTING -> true
+        else -> false
+    }
+
+    private fun toggleMediaPlayback(controller: MediaController) {
+        val controls = controller.transportControls
+        if (isPlaying(controller.playbackState)) controls.pause() else controls.play()
+        handler.postDelayed({ if (!disposed) refreshMediaIsland() }, 120L)
+    }
+
+    private fun showMediaIslandPanel(anchor: View, controller: MediaController) {
+        val metadata = controller.metadata
+        val title = metadata?.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE)
+            ?.takeIf(String::isNotBlank)
+            ?: metadata?.getString(MediaMetadata.METADATA_KEY_TITLE)?.takeIf(String::isNotBlank)
+            ?: controller.packageName
+        val artist = metadata?.getString(MediaMetadata.METADATA_KEY_ARTIST)?.takeIf(String::isNotBlank) ?: ""
+        showCompactPanel(anchor, "媒体") { body ->
+            body.addView(infoRow("正在播放", title))
+            if (artist.isNotBlank()) body.addView(infoRow("艺术家", artist))
+            body.addView(infoRow("来源", controller.packageName))
+            body.addView(divider())
+            val controls = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER
+            }
+            controls.addView(actionButton("上一曲") { controller.transportControls.skipToPrevious() })
+            controls.addView(actionButton(if (isPlaying(controller.playbackState)) "暂停" else "播放") {
+                toggleMediaPlayback(controller)
+            })
+            controls.addView(actionButton("下一曲") { controller.transportControls.skipToNext() })
+            body.addView(controls)
+            controller.sessionActivity?.let { pending ->
+                body.addView(actionButton("打开播放器") { runCatching { pending.send() } })
+            }
+        }
+    }
+
+        private fun hideMediaIsland() {
+        if (messageIslandEntry != null) return
+        val island = messageIslandView
+        if (island == null || island.visibility != View.VISIBLE) {
+            AppMotion.restoreTopBarClock(clockView)
+            return
+        }
+                AppMotion.hideTopBarIsland(clockView, island) {
+            if (messageIslandEntry == null && mediaIslandController == null) {
+                islandMediaControls?.visibility = View.GONE
+                animateCenterRegionWidth(expanded = false)
+            }
+        }
+
+    }
+
+    private fun hideMessageIsland() {
+        islandHideRunnable?.let(handler::removeCallbacks)
+        islandHideRunnable = null
+        messageIslandEntry = null
+        val island = messageIslandView
+        if (island == null || island.visibility != View.VISIBLE) {
+            refreshMediaIsland()
+            if (mediaIslandController == null) AppMotion.restoreTopBarClock(clockView)
+            return
+        }
+        AppMotion.hideTopBarIsland(clockView, island) {
+            refreshMediaIsland()
+                        if (mediaIslandController == null) {
+                islandMediaControls?.visibility = View.GONE
+                animateCenterRegionWidth(expanded = false)
+                AppMotion.restoreTopBarClock(clockView)
+            }
+
+        }
+    }
+
 
     private fun showWifiPanel(anchor: View? = null) {
         val enabled = wifiManager.isWifiEnabled
@@ -250,12 +921,15 @@ class DesktopSystemUiController(
         }
     }
 
-        private fun showDateTimePanel(anchor: View? = null) {
-                showCompactPanel(anchor, "日期与时间", widthDp = 264) { body ->
+            private fun showDateTimePanel(anchor: View? = null) {
+        showCompactPanel(anchor, "日期与时间", widthDp = 264) { body ->
             val now = Calendar.getInstance()
             body.addView(label(SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date()), 34f, true, Material3Tokens.OnSurface))
-            body.addView(label(SimpleDateFormat("yyyy年M月d日 EEEE", Locale.getDefault()).format(Date()), 13f, false, Material3Tokens.OnSurfaceVariant))
+            if (callbacks.customization().finderShowDate) {
+                body.addView(label(SimpleDateFormat("yyyy年M月d日 EEEE", Locale.getDefault()).format(Date()), 13f, false, Material3Tokens.OnSurfaceVariant))
+            }
             if (callbacks.customization().finderShowLunar) {
+
                 body.addView(label(lunarDateText(now.timeInMillis), 12f, false, Material3Tokens.Primary))
             }
             body.addView(divider())
@@ -296,24 +970,42 @@ class DesktopSystemUiController(
                 body.addView(label("暂无通知", 20f, true, Material3Tokens.OnSurface))
                 body.addView(label("当前没有可显示的系统通知。", 12f, false, Material3Tokens.OnSurfaceVariant), marginTop(8))
             } else {
-                entries.take(12).forEach { entry ->
+                                entries.take(12).forEach { entry ->
                     val card = LinearLayout(activity).apply {
-                        orientation = LinearLayout.VERTICAL
-                        setPadding(dp(14), dp(10), dp(14), dp(10))
-                        background = Material3Tokens.surface(Material3Tokens.SurfaceContainer, dp(14))
-                        addView(label(entry.appLabel, 10.5f, true, Material3Tokens.Primary))
-                        addView(label(entry.title, 13f, true, Material3Tokens.OnSurface), marginTop(3))
-                        if (entry.text.isNotBlank()) addView(label(entry.text, 11.5f, false, Material3Tokens.OnSurfaceVariant), marginTop(3))
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.TOP
+                        setPadding(dp(12), dp(11), dp(14), dp(11))
+                        background = Material3Tokens.surface(Material3Tokens.SurfaceContainer, dp(16))
+                        addView(MaterialCardView(activity).apply {
+                            radius = dp(22).toFloat()
+                            cardElevation = 0f
+                            setCardBackgroundColor(Material3Tokens.SurfaceContainerHigh)
+                            addView(ImageView(activity).apply {
+                                setImageDrawable(
+                                    runCatching { activity.packageManager.getApplicationIcon(entry.packageName) }.getOrNull()
+                                        ?: ContextCompat.getDrawable(activity, R.drawable.ic_notifications_24),
+                                )
+                                scaleType = ImageView.ScaleType.FIT_CENTER
+                                setPadding(dp(8), dp(8), dp(8), dp(8))
+                            }, FrameLayout.LayoutParams(dp(44), dp(44)))
+                        }, LinearLayout.LayoutParams(dp(44), dp(44)))
+                        addView(LinearLayout(activity).apply {
+                            orientation = LinearLayout.VERTICAL
+                            addView(label(entry.appLabel, 10.5f, true, Material3Tokens.Primary))
+                            addView(label(entry.title, 13f, true, Material3Tokens.OnSurface), marginTop(3))
+                            if (entry.text.isNotBlank()) addView(label(entry.text, 11.5f, false, Material3Tokens.OnSurfaceVariant), marginTop(3))
+                        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(12) })
                         if (entry.contentIntent != null) {
                             isClickable = true
                             isFocusable = true
-                            background = Material3Tokens.ripple(Material3Tokens.SurfaceContainer, dp(14))
+                            background = Material3Tokens.ripple(Material3Tokens.SurfaceContainer, dp(16))
                             setOnClickListener {
                                 runCatching { entry.contentIntent.send() }
                                     .onFailure { Toast.makeText(activity, "通知已失效", Toast.LENGTH_SHORT).show() }
                             }
                         }
                     }
+
                     body.addView(card, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                         topMargin = dp(7)
                     })
@@ -322,29 +1014,15 @@ class DesktopSystemUiController(
         }
     }
 
-    private fun showWorkspaceOverview(anchor: View? = null) {
-        val entries = callbacks.openWindows()
-        showLargePanel(anchor, "领航工作台", 640) { body ->
-            body.addView(label("从列表选择 App 进入工作台", 12f, false, Material3Tokens.OnSurfaceVariant))
-            if (entries.isEmpty()) {
-                body.addView(label("当前没有已打开窗口", 17f, true, Material3Tokens.OnSurface), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(28) })
-            } else {
-                entries.forEach { entry ->
-                    body.addView(actionButton("${if (entry.minimized) "▱" else "▣"}  ${entry.app.label}") { callbacks.focusWindow(entry.id) })
-                }
-            }
-            body.addView(actionButton("＋ 打开启动台") { callbacks.showLauncher(false) })
-        }
-    }
-
-        private fun showControlCenter(anchor: View? = null) {
+    private fun showControlCenter(anchor: View? = null) {
         showLargePanel(anchor, "控制中心", 420) { body ->
             body.addView(infoRow(SimpleDateFormat("M月d日 EEEE", Locale.getDefault()).format(Date()), "电量 ${batteryPercent().coerceAtLeast(0)}%"))
             val toggles = GridLayout(activity).apply { columnCount = 2 }
-            toggles.addView(controlTile(if (wifiManager.isWifiEnabled) "无线局域网 · 开" else "无线局域网 · 关") { showWifiPanel() })
-            toggles.addView(controlTile(if (bluetoothEnabled()) "蓝牙 · 开" else "蓝牙 · 关") { showBluetoothPanel() })
-            toggles.addView(controlTile("领航工作台") { callbacks.openWorkbench() })
-            toggles.addView(controlTile("勿扰/通知") { showNotificationCenter() })
+                        toggles.addView(controlTile(if (wifiManager.isWifiEnabled) "无线局域网 · 开" else "无线局域网 · 关", R.drawable.ic_wifi_24) { showWifiPanel() })
+            toggles.addView(controlTile(if (bluetoothEnabled()) "蓝牙 · 开" else "蓝牙 · 关", R.drawable.ic_bluetooth_24) { showBluetoothPanel() })
+            toggles.addView(controlTile("领航工作台", R.drawable.ic_workspace_24) { callbacks.openWorkbench() })
+            toggles.addView(controlTile("通知中心", R.drawable.ic_notifications_24) { showNotificationCenter() })
+
             body.addView(toggles, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
             body.addView(label("亮度", 11f, true, Material3Tokens.OnSurfaceVariant), marginTop(12))
@@ -365,7 +1043,7 @@ class DesktopSystemUiController(
                 "网络" to { openInternetSettings() },
                 "设置" to { callbacks.openSettings() },
                 "工具" to { callbacks.openTools() },
-            ).forEach { (name, action) -> tiles.addView(controlTile(name, action)) }
+                        ).forEach { (name, action) -> tiles.addView(controlTile(name, onClick = action)) }
             body.addView(tiles, marginTop(10))
         }
     }
@@ -464,7 +1142,8 @@ class DesktopSystemUiController(
         }
         build(body)
 
-        lateinit var popup: PopupWindow
+                lateinit var popup: PopupWindow
+        lateinit var container: LinearLayout
         val header = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -473,18 +1152,15 @@ class DesktopSystemUiController(
                 label(title, 14f, true, Material3Tokens.OnSurface),
                 LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
             )
-            addView(
-                label("×", 18f, false, Material3Tokens.OnSurfaceVariant).apply {
-                    gravity = Gravity.CENTER
-                    contentDescription = "关闭$title"
-                    background = Material3Tokens.ripple(Color.TRANSPARENT, dp(12))
-                    setOnClickListener { popup.dismiss() }
+                                    addView(
+                islandIconButton(R.drawable.ic_close_24, "关闭$title") {
+                    AppMotion.hidePopover(container) { popup.dismiss() }
                 },
                 LinearLayout.LayoutParams(dp(32), dp(32)),
             )
         }
 
-        val container = LinearLayout(activity).apply {
+                container = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(8), dp(8), dp(8), dp(8))
             background = Material3Tokens.surface(
@@ -493,7 +1169,7 @@ class DesktopSystemUiController(
                 ColorUtils.setAlphaComponent(Material3Tokens.OutlineVariant, 112),
                 1,
             )
-            elevation = dp(18).toFloat()
+            elevation = dp(Material3Tokens.ElevationLevel5Dp).toFloat()
             addView(header, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             addView(divider(), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)))
             addView(ScrollView(activity).apply {
@@ -503,11 +1179,11 @@ class DesktopSystemUiController(
         }
 
         val width = dp(widthDp).coerceAtMost(activity.resources.displayMetrics.widthPixels - dp(20))
-        popup = PopupWindow(container, width, ViewGroup.LayoutParams.WRAP_CONTENT, true).apply {
+                popup = PopupWindow(container, width, ViewGroup.LayoutParams.WRAP_CONTENT, true).apply {
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
             isOutsideTouchable = true
-            elevation = dp(18).toFloat()
-            animationStyle = android.R.style.Animation_Dialog
+            elevation = dp(Material3Tokens.ElevationLevel5Dp).toFloat()
+            animationStyle = 0
         }
         if (anchor != null) {
             popup.showAsDropDown(anchor, 0, dp(4), Gravity.END)
@@ -517,35 +1193,48 @@ class DesktopSystemUiController(
                 Gravity.TOP or Gravity.END,
                 dp(10),
                                 dp(maxOf(callbacks.customization().finderHeightDp, TOP_BAR_MIN_HEIGHT_DP) + 8),
-            )
+                        )
         }
+        container.post { AppMotion.showPopover(container, fromBottomStart = anchor != null) }
     }
 
 
-                private fun chip(text: String, description: String, onClick: (View) -> Unit): TextView =
-        label(text, 11.5f, true, Material3Tokens.OnSurface).apply {
+
+        private fun controlTile(text: String, iconRes: Int = R.drawable.ic_tune_24, onClick: () -> Unit): View =
+        LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            minHeight = dp(32)
-            contentDescription = description
-            setPadding(dp(8), dp(4), dp(8), dp(4))
-            background = Material3Tokens.ripple(Color.TRANSPARENT, dp(10))
+            isClickable = true
+            isFocusable = true
+            contentDescription = text
             AppMotion.installPressFeedback(this)
-            setOnClickListener(onClick)
+            addView(MaterialCardView(activity).apply {
+                radius = dp(24).toFloat()
+                cardElevation = 0f
+                setCardBackgroundColor(Material3Tokens.SurfaceContainerHigh)
+                strokeWidth = dp(1)
+                strokeColor = ColorUtils.setAlphaComponent(Material3Tokens.OutlineVariant, 96)
+                addView(ImageView(activity).apply {
+                    setImageResource(iconRes)
+                    imageTintList = ColorStateList.valueOf(Material3Tokens.OnSurface)
+                    setPadding(dp(12), dp(12), dp(12), dp(12))
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                }, FrameLayout.LayoutParams(dp(48), dp(48)))
+            }, LinearLayout.LayoutParams(dp(48), dp(48)))
+            addView(label(text, 10f, false, Material3Tokens.OnSurfaceVariant).apply {
+                gravity = Gravity.CENTER
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(4) })
+            setOnClickListener { onClick() }
+            layoutParams = GridLayout.LayoutParams().apply {
+                width = 0
+                height = dp(78)
+                columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f)
+                setMargins(dp(4), dp(4), dp(4), dp(4))
+            }
         }
 
-
-    private fun controlTile(text: String, onClick: () -> Unit): View = MaterialButton(activity).apply {
-        this.text = text
-        isAllCaps = false
-        minHeight = dp(48)
-        setOnClickListener { onClick() }
-        layoutParams = GridLayout.LayoutParams().apply {
-            width = 0
-            height = dp(52)
-            columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f)
-            setMargins(dp(4), dp(4), dp(4), dp(4))
-        }
-    }
 
     private fun actionButton(text: String, onClick: () -> Unit): View = MaterialButton(activity).apply {
         this.text = text
@@ -589,19 +1278,14 @@ class DesktopSystemUiController(
         topMargin = dp(dpValue)
     }
 
-        private fun buildClockText(): String {
+                private fun buildClockText(): String {
         val config = callbacks.customization()
-        val now = Date()
-        val parts = mutableListOf<String>()
-        if (config.finderShowDate) {
-            parts += SimpleDateFormat("M月d日 E", Locale.getDefault()).format(now)
-        }
-        if (config.finderShowLunar) {
-            parts += lunarDateText(now.time).removePrefix("农历 ")
-        }
-        parts += SimpleDateFormat(if (config.finderShowSeconds) "HH:mm:ss" else "HH:mm", Locale.getDefault()).format(now)
-        return parts.joinToString("  ")
+        return SimpleDateFormat(
+            if (config.finderShowSeconds) "HH:mm:ss" else "HH:mm",
+            Locale.getDefault(),
+        ).format(Date())
     }
+
 
 
     private fun lunarDateText(timeMs: Long): String {
@@ -668,10 +1352,15 @@ class DesktopSystemUiController(
         activity.startActivity(Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:${activity.packageName}")))
     }
 
-    private fun dp(value: Int): Int = (value * activity.resources.displayMetrics.density).toInt()
+        private fun dp(value: Int): Int = (value * activity.resources.displayMetrics.density).toInt()
 
         private companion object {
-        const val BLUETOOTH_PERMISSION_REQUEST = 4208
-        const val TOP_BAR_MIN_HEIGHT_DP = 40
+                const val BLUETOOTH_PERMISSION_REQUEST = 4208
+                const val TOP_BAR_MIN_HEIGHT_DP = 56
+        const val MAX_TOP_BAR_RUNNING_APPS = 6
+        const val MAX_TOP_BAR_NOTIFICATION_APPS = 4
+        const val CENTER_TIME_WIDTH_DP = 190
+        const val CENTER_ISLAND_WIDTH_DP = 420
+
     }
 }

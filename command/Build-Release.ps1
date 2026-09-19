@@ -152,9 +152,7 @@ $aligned = Join-Path $releaseDir 'Androiddesktop-release-aligned.apk'
 $signed = Join-Path $releaseDir 'Androiddesktop-release.apk'
 $signatureReport = Join-Path $releaseDir 'Androiddesktop-release-signature.txt'
 $badgingReport = Join-Path $releaseDir 'Androiddesktop-release-badging.txt'
-$hashReport = Join-Path $releaseDir 'Androiddesktop-release.sha256'
-
-foreach ($path in @($aligned, $signed, $signatureReport, $badgingReport, $hashReport)) {
+foreach ($path in @($aligned, $signed, $signatureReport, $badgingReport)) {
     if (Test-Path -Path $path) { Remove-Item -Path $path -Force }
 }
 
@@ -169,22 +167,21 @@ try {
     ) -Label 'apksigner sign' | Out-Null
     Wait-ForReadableFile -path $signed -timeoutSeconds 30
 
-    $verifyResult = Invoke-ExternalProcess -FilePath $apksigner -Arguments @('verify', '--verbose', '--print-certs', $signed) -Label 'apksigner verify'
+        $verifyResult = Invoke-ExternalProcess -FilePath $apksigner -Arguments @('verify', '--verbose', $signed) -Label 'apksigner verify'
+
     $verifyResult.Stdout | Set-Content -Encoding utf8 -Path $signatureReport
 
     $badgingResult = Invoke-ExternalProcess -FilePath $aapt -Arguments @('dump', 'badging', $signed) -Label 'aapt badging'
     $badgingResult.Stdout | Set-Content -Encoding utf8 -Path $badgingReport
 
 
-    $hash = Get-FileHash -Algorithm SHA256 -Path $signed
-    "$($hash.Hash)  Androiddesktop-release.apk" | Set-Content -Encoding ascii -Path $hashReport
+    
 
     Copy-Item -Path $signed -Destination (Join-Path $artifactDir 'Androiddesktop-release.apk') -Force
     Copy-Item -Path $signatureReport -Destination (Join-Path $artifactDir 'Androiddesktop-release-signature.txt') -Force
     Copy-Item -Path $badgingReport -Destination (Join-Path $artifactDir 'Androiddesktop-release-badging.txt') -Force
-    Copy-Item -Path $hashReport -Destination (Join-Path $artifactDir 'Androiddesktop-release.sha256') -Force
 
-    "RELEASE_OK path=$signed sha256=$($hash.Hash) bytes=$((Get-Item -Path $signed).Length) signerSource=$(if($usingEnv){'environment'}else{'app/signing/release.local.properties'}) artifactDir=$artifactDir"
+    "RELEASE_OK path=$signed bytes=$((Get-Item -Path $signed).Length) signerSource=$(if($usingEnv){'environment'}else{'app/signing/release.local.properties'}) artifactDir=$artifactDir"
 } finally {
     if (Test-Path -Path $aligned) { Remove-Item -Path $aligned -Force }
 }

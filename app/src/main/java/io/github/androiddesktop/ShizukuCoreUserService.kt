@@ -59,13 +59,18 @@ class ShizukuCoreUserService() : IShizukuCoreService.Stub() {
             return@synchronized "OK existing $it via=shizuku uid=$currentUid"
         }
 
-        val running = coreThread
+                val running = coreThread
         if (running?.isAlive == true) {
             coreStage = "thread-alive-no-auth-ping"
             return@synchronized "ERR core thread alive but authenticated ping unavailable uid=$currentUid error=${lastCoreError.ifBlank { "none" }}"
         }
 
+        coreStage = "stop-stale-core"
+        execShell(DesktopCoreNative.adbCoreStopCommand(), 1_000)
+        Thread.sleep(80L)
+
         lastCoreError = ""
+
         coreStage = "thread-starting"
         val thread = Thread(
             {
@@ -177,7 +182,8 @@ class ShizukuCoreUserService() : IShizukuCoreService.Stub() {
                 writer.write("|ping\n")
                 writer.flush()
                 val response = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8)).readLine().orEmpty()
-                response.takeIf { it.startsWith("OK") }
+                                response.takeIf(PrivilegedCoreClient::isCurrentProtocolResponse)
+
             }
         }
     }.getOrNull()

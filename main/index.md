@@ -13,7 +13,8 @@ Androiddesktop 是一个 clean-room Android 桌面容器原型。正常 2D 桌�
 
 ## 入口文件
 
-- `app/src/main/java/io/github/androiddesktop/MainActivity.kt`：Material 3 风格正常 2D 桌面容器 UI、默认横屏、默认壁纸、Dock、启动台、无边框自由窗口层、无线导引、内建文件管理器入口、session contract 和核心脚本入口。
+- `app/src/main/java/io/github/androiddesktop/MainActivity.kt`：Material 3 风格正常 2D 桌面容器 UI、默认横屏、默认壁纸、Dock、启动台、无边框自由窗口层、无线导引、内建文件管理器/浏览器入口、session contract 和核心脚本入口。
+- `app/src/main/java/io/github/androiddesktop/browser/AndroidDesktopBrowserPanel.kt`：Androiddesktop 内建浏览器薄显示层；原生 Material 主页、系统 WebView、独立多标签 WebView、标签拖出新窗口及 WebView 历史状态保存/恢复。
 - `app/src/main/java/io/github/androiddesktop/files/FileManagerPanel.kt`：Windows 风格文件管理窗口；左侧常用路径与 Android/data/obb，右侧目录列表，右上搜索，新建/重命名/删除/打开等交互。
 - `app/src/main/java/io/github/androiddesktop/files/AndroidFileManagerController.kt`：共享存储与受限目录访问控制器；普通目录走直接文件 API，Android/data/obb 在 Android 11+ 通过 Shizuku/Sui UserService 访问。
 - `app/src/main/java/io/github/androiddesktop/files/AndroidRestrictedStorageUserService.kt`：只允许 Android/data 与 Android/obb 的 Shizuku/Sui AIDL UserService，包含规范化、越界/符号链接防护、目录搜索和文件操作。
@@ -21,7 +22,8 @@ Androiddesktop 是一个 clean-room Android 桌面容器原型。正常 2D 桌�
 - `app/src/main/java/io/github/androiddesktop/DesktopWallpaperDrawable.kt`：代码绘制默认壁纸。
 - `app/src/main/java/io/github/androiddesktop/DefaultAppIconDrawable.kt`：代码绘制 fallback 默认图标；可解析包名优先读取系统真实应用图标。
 - `app/src/main/java/io/github/androiddesktop/WirelessDebugGuide.kt`：完整无线调试、ADB 配对/连接、授权、shell core 和验证导引。
-- `app/src/main/java/io/github/androiddesktop/EmbeddedAppSurfaceView.kt`：SurfaceView + VirtualDisplay 会话槽，连接 privileged core 后用于目标 App 显示/输入桥接。
+- `app/src/main/java/io/github/androiddesktop/EmbeddedAppSurfaceView.kt`：SurfaceView + VirtualDisplay 会话槽，连接 privileged core 后用于目标 App 显示/输入桥接；允许领航工作台接管会话加载态展示。
+- `app/src/main/java/io/github/androiddesktop/VoyageWorkbenchView.kt`：领航工作台薄显示层；按参考视频还原全屏暗色毛玻璃主卡、右侧应用轨道、添加应用面板、App 标题栏、中央会话加载态及切换动效，白色引导页明确不属于实现范围。
 - `app/src/main/java/io/github/androiddesktop/PrivilegedCoreClient.kt`：LocalSocket core 客户端。
 - `app/src/main/java/io/github/androiddesktop/PrivilegedShellCore.kt`：app_process shell-UID core 原型。
 - `app/src/main/java/io/github/androiddesktop/NiriStyleWindowManager.kt`：保留窗口状态/焦点索引职责，当前记录自由窗口 bounds 并为无边框层提供焦点快照。
@@ -32,6 +34,8 @@ Androiddesktop 是一个 clean-room Android 桌面容器原型。正常 2D 桌�
 - `app/src/main/java/io/github/androiddesktop/DesktopCustomizationStore.kt`：桌面个性化持久化；包含 System / Wallpaper / Custom 三种 Material Monet 颜色源及种子色。
 - `app/src/main/java/io/github/androiddesktop/DesktopWallpaperController.kt`：本地/远程/内置壁纸 IO、渐隐切换，并使用 Material QuantizerCelebi + Score 从当前实际壁纸提取内容动态色种子。
 - `app/src/main/java/io/github/androiddesktop/Material3Tokens.kt`：绑定官方 Material 3 语义角色与完整 SurfaceContainerLowest → Highest 层级，供经典 View 桌面壳统一使用。
+- `app/src/main/java/io/github/androiddesktop/DesktopCoreNative.kt`：Kotlin → Rust JNI 薄桥；浏览器输入解析、搜索引擎契约及其他确定性桌面逻辑由 Rust 核心实现。
+- `project/androiddesktop-rust-core/src/lib.rs`：Androiddesktop Rust 核心；包含领航工作台应用顺序/选择状态机、浏览器地址/搜索判定与搜索 URL 编码、窗口布局/路由、桌面状态等确定性逻辑和 JNI 实现。
 - `app/src/main/java/io/github/androiddesktop/DesktopContainerModels.kt`：桌面 App、窗口、特权核心状态模型。
 - `app/src/main/java/io/github/androiddesktop/CoreSessionContracts.kt`：特权核心会话、显示 Surface、输入桥接和窗口生命周期契约。
 - `app/src/main/java/io/github/androiddesktop/ContainerCorePlanner.kt`：无线调试/特权核心/虚拟显示架构说明、session blueprint 与 bootstrap 脚本规划。

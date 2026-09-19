@@ -19,6 +19,9 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const SERVICE_TYPE: &str = "_androiddesktop._tcp.local.";
+const DEFAULT_CONTROL_PORT: u16 = 38490;
+const INFO_PROTOCOL_PREFIX: &str = "ADINFO/1";
+
 const CONTROL_PROTOCOL_PREFIX: &str = "ADREMOTE/3";
 const PAIRING_PROTOCOL_PREFIX: &str = "ADPAIR/2";
 
@@ -26,6 +29,8 @@ const STREAM_MAGIC: u32 = 0x4144_5631;
 const MAX_STREAM_PACKET_BYTES: usize = 8 * 1024 * 1024;
 const MAX_RESPONSE_BYTES: usize = 16 * 1024;
 const PAIRING_SCHEMA: u32 = 2;
+const DISCOVERY_DEVICE_LEASE: Duration = Duration::from_secs(6);
+const PAIRED_ENDPOINT_PROBE_TIMEOUT: Duration = Duration::from_millis(700);
 
 #[derive(Debug, Clone)]
 struct RemoteDevice {
@@ -34,6 +39,12 @@ struct RemoteDevice {
     host: String,
     port: u16,
     transport: String,
+}
+
+#[derive(Debug, Clone)]
+struct DiscoveredDevice {
+    device: RemoteDevice,
+    last_seen: Instant,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -71,8 +82,15 @@ struct RemoteSession {
 
 #[derive(Default)]
 struct CoreState {
-    devices: HashMap<String, RemoteDevice>,
+    devices: HashMap<String, DiscoveredDevice>,
     sessions: HashMap<String, RemoteSession>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredEndpoint {
+    host: String,
+    port: u16,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -80,6 +98,8 @@ struct CoreState {
 struct PairedDevice {
     access_token: String,
     tls_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    endpoint: Option<StoredEndpoint>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -159,6 +179,9 @@ fn load_pairing_file() -> Result<Mutex<PairingFile>, String> {
             validate_device_id(device_id)?;
             validate_access_token(&paired.access_token)?;
             validate_tls_sha256(&paired.tls_sha256)?;
+            if let Some(endpoint) = &paired.endpoint {
+                validate_stored_endpoint(endpoint)?;
+            }
         }
 
         return Ok(Mutex::new(parsed));
@@ -261,6 +284,17 @@ fn validate_pairing_code(value: &str) -> Result<(), String> {
     }
 }
 
+fn validate_stored_endpoint(endpoint: &StoredEndpoint) -> Result<(), String> {
+    endpoint
+        .host
+        .parse::<IpAddr>()
+        .map_err(|error| format!("invalid paired endpoint address {}: {error}", endpoint.host))?;
+    if endpoint.port == 0 {
+        return Err("invalid paired endpoint port 0".to_owned());
+    }
+    Ok(())
+}
+
 fn paired_device_for(device_id: &str) -> Result<Option<PairedDevice>, String> {
     let guard = pairings()?
         .lock()
@@ -272,22 +306,72 @@ fn token_for(device_id: &str) -> Result<Option<String>, String> {
     Ok(paired_device_for(device_id)?.map(|paired| paired.access_token))
 }
 
-fn save_pairing(device_id: &str, access_token: String, tls_sha256: String) -> Result<(), String> {
-    validate_device_id(device_id)?;
+fn save_pairing(
+    device: &RemoteDevice,
+    access_token: String,
+    tls_sha256: String,
+) -> Result<(), String> {
+    validate_device_id(&device.id)?;
     validate_access_token(&access_token)?;
     validate_tls_sha256(&tls_sha256)?;
+    let endpoint = StoredEndpoint {
+        host: device.host.clone(),
+        port: device.port,
+    };
+    validate_stored_endpoint(&endpoint)?;
     let store = pairings()?;
     let mut guard = store
         .lock()
         .map_err(|_| "pairing store lock poisoned".to_owned())?;
     guard.devices.insert(
-        device_id.to_owned(),
+        device.id.clone(),
         PairedDevice {
             access_token,
             tls_sha256,
+            endpoint: Some(endpoint),
         },
     );
     persist_pairing_file(&guard)
+}
+
+fn update_paired_endpoint(device: &RemoteDevice) -> Result<(), String> {
+    let endpoint = StoredEndpoint {
+        host: device.host.clone(),
+        port: device.port,
+    };
+    validate_stored_endpoint(&endpoint)?;
+    let store = pairings()?;
+    let mut guard = store
+        .lock()
+        .map_err(|_| "pairing store lock poisoned".to_owned())?;
+    let paired = guard
+        .devices
+        .get_mut(&device.id)
+        .ok_or_else(|| format!("pairing required for device {}", device.name))?;
+    if paired.endpoint.as_ref() != Some(&endpoint) {
+        paired.endpoint = Some(endpoint);
+        persist_pairing_file(&guard)?;
+    }
+    Ok(())
+}
+
+fn paired_endpoints() -> Result<Vec<(String, StoredEndpoint, String)>, String> {
+    let guard = pairings()?
+        .lock()
+        .map_err(|_| "pairing store lock poisoned".to_owned())?;
+    Ok(guard
+        .devices
+        .iter()
+        .filter_map(|(device_id, paired)| {
+            paired.endpoint.as_ref().map(|endpoint| {
+                (
+                    device_id.clone(),
+                    endpoint.clone(),
+                    paired.tls_sha256.clone(),
+                )
+            })
+        })
+        .collect())
 }
 
 fn remove_pairing(device_id: &str) -> Result<(), String> {
@@ -362,7 +446,10 @@ fn discover_devices(timeout: Duration) -> Result<Vec<RemoteDevice>, String> {
     let _ = daemon.stop_browse(SERVICE_TYPE);
     let _ = daemon.shutdown();
     let mut output: Vec<_> = devices.into_values().collect();
+    let paired_endpoint_devices = discover_paired_endpoint_devices(&output)?;
+    output.extend(paired_endpoint_devices);
     output.sort_by(|left, right| left.name.cmp(&right.name).then(left.id.cmp(&right.id)));
+
     Ok(output)
 }
 
@@ -380,6 +467,102 @@ fn preferred_address(addresses: &std::collections::HashSet<IpAddr>) -> Option<Ip
         .or_else(|| addresses.iter().copied().next())
 }
 
+fn parse_direct_endpoint(value: &str) -> Result<SocketAddr, String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Err("direct endpoint is empty".to_owned());
+    }
+    if let Ok(address) = trimmed.parse::<SocketAddr>() {
+        if address.port() == 0 {
+            return Err("direct endpoint port must be non-zero".to_owned());
+        }
+        return Ok(address);
+    }
+    let ip = trimmed
+        .parse::<IpAddr>()
+        .map_err(|error| format!("invalid direct endpoint {trimmed}: {error}"))?;
+    Ok(SocketAddr::new(ip, DEFAULT_CONTROL_PORT))
+}
+
+fn probe_device_endpoint(
+    address: SocketAddr,
+    expected_tls_sha256: Option<&str>,
+    connect_timeout: Duration,
+) -> Result<RemoteDevice, String> {
+    let (mut stream, _) = connect_tls_address(address, expected_tls_sha256, connect_timeout)?;
+    stream
+        .write_all(format!("{INFO_PROTOCOL_PREFIX}|hello\n").as_bytes())
+        .map_err(|error| format!("device info write failed: {error}"))?;
+    stream
+        .flush()
+        .map_err(|error| format!("device info flush failed: {error}"))?;
+    let response = read_line_limited(&mut stream, MAX_RESPONSE_BYTES)?;
+    let fields = parse_ok_fields(&response, "OK Androiddesktop ")?;
+    if fields.get("protocol").map(String::as_str) != Some("3")
+        || fields.get("tls").map(String::as_str) != Some("1")
+    {
+        return Err("remote identity protocol mismatch".to_owned());
+    }
+    let device_id = fields
+        .get("deviceId")
+        .ok_or_else(|| "remote identity missing deviceId".to_owned())?
+        .clone();
+    validate_device_id(&device_id)?;
+    let model = fields
+        .get("model")
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| "remote identity missing model".to_owned())?
+        .replace('_', " ");
+    Ok(RemoteDevice {
+        id: device_id,
+        name: format!("Androiddesktop · {model}"),
+        host: address.ip().to_string(),
+        port: address.port(),
+        transport: "Direct / LAN".to_owned(),
+    })
+}
+
+fn discover_paired_endpoint_devices(
+    existing: &[RemoteDevice],
+) -> Result<Vec<RemoteDevice>, String> {
+    let mut output = Vec::new();
+    for (device_id, endpoint, tls_sha256) in paired_endpoints()? {
+        if existing.iter().any(|device| device.id == device_id) {
+            continue;
+        }
+        let address = SocketAddr::new(
+            endpoint.host.parse::<IpAddr>().map_err(|error| {
+                format!("invalid paired endpoint address {}: {error}", endpoint.host)
+            })?,
+            endpoint.port,
+        );
+        match probe_device_endpoint(address, Some(&tls_sha256), PAIRED_ENDPOINT_PROBE_TIMEOUT) {
+            Ok(device) if device.id == device_id => output.push(device),
+            _ => {}
+        }
+    }
+    Ok(output)
+}
+
+fn probe_direct_endpoint(value: &str) -> Result<RemoteDeviceSnapshot, String> {
+    let address = parse_direct_endpoint(value)?;
+    let device = probe_device_endpoint(address, None, Duration::from_secs(3))?;
+    let now = Instant::now();
+    {
+        let mut guard = state()
+            .lock()
+            .map_err(|_| "core state lock poisoned".to_owned())?;
+        guard.devices.insert(
+            device.id.clone(),
+            DiscoveredDevice {
+                device: device.clone(),
+                last_seen: now,
+            },
+        );
+    }
+    snapshot_for(&device)
+}
+
 fn snapshot_for(device: &RemoteDevice) -> Result<RemoteDeviceSnapshot, String> {
     Ok(RemoteDeviceSnapshot {
         id: device.id.clone(),
@@ -391,21 +574,43 @@ fn snapshot_for(device: &RemoteDevice) -> Result<RemoteDeviceSnapshot, String> {
     })
 }
 
+fn merge_discovered_devices(
+    current: &mut HashMap<String, DiscoveredDevice>,
+    discovered: Vec<RemoteDevice>,
+    now: Instant,
+) -> Vec<RemoteDevice> {
+    for device in discovered {
+        current.insert(
+            device.id.clone(),
+            DiscoveredDevice {
+                device,
+                last_seen: now,
+            },
+        );
+    }
+    current.retain(|_, entry| now.duration_since(entry.last_seen) <= DISCOVERY_DEVICE_LEASE);
+
+    let mut retained = current
+        .values()
+        .map(|entry| entry.device.clone())
+        .collect::<Vec<_>>();
+    retained.sort_by(|left, right| left.name.cmp(&right.name).then(left.id.cmp(&right.id)));
+    retained
+}
+
 fn replace_discovered_devices(
     devices: Vec<RemoteDevice>,
 ) -> Result<Vec<RemoteDeviceSnapshot>, String> {
-    let snapshots = devices
+    let retained = {
+        let mut guard = state()
+            .lock()
+            .map_err(|_| "core state lock poisoned".to_owned())?;
+        merge_discovered_devices(&mut guard.devices, devices, Instant::now())
+    };
+    retained
         .iter()
         .map(snapshot_for)
-        .collect::<Result<Vec<_>, _>>()?;
-    let mut guard = state()
-        .lock()
-        .map_err(|_| "core state lock poisoned".to_owned())?;
-    guard.devices = devices
-        .into_iter()
-        .map(|device| (device.id.clone(), device))
-        .collect();
-    Ok(snapshots)
+        .collect::<Result<Vec<_>, _>>()
 }
 
 fn discovered_device(device_id: &str) -> Result<RemoteDevice, String> {
@@ -414,7 +619,7 @@ fn discovered_device(device_id: &str) -> Result<RemoteDevice, String> {
         .map_err(|_| "core state lock poisoned".to_owned())?
         .devices
         .get(device_id)
-        .cloned()
+        .map(|entry| entry.device.clone())
         .ok_or_else(|| format!("device is no longer discovered: {device_id}"))
 }
 
@@ -429,7 +634,7 @@ fn pair_device(device_id: &str, code: &str) -> Result<RemoteDeviceSnapshot, Stri
     let (access_token, tls_sha256) = pairing_request(&device, &client_id, code)?;
     validate_access_token(&access_token)?;
     validate_tls_sha256(&tls_sha256)?;
-    save_pairing(device_id, access_token, tls_sha256)?;
+    save_pairing(&device, access_token, tls_sha256)?;
 
     snapshot_for(&device)
 }
@@ -492,6 +697,7 @@ fn open_session(
     let actual_width = parse_i32_field(&fields, "width")?;
     let actual_height = parse_i32_field(&fields, "height")?;
     let actual_fps = parse_i32_field(&fields, "fps")?;
+    update_paired_endpoint(&device)?;
 
     let listener = TcpListener::bind(("127.0.0.1", 0))
         .map_err(|error| format!("local media relay bind failed: {error}"))?;
@@ -808,9 +1014,21 @@ fn connect_tls_host(
         .host
         .parse::<IpAddr>()
         .map_err(|error| format!("invalid device address {}: {error}", device.host))?;
-    let address = SocketAddr::new(host, port);
-    let tcp = TcpStream::connect_timeout(&address, Duration::from_secs(3))
+    connect_tls_address(
+        SocketAddr::new(host, port),
+        expected_tls_sha256,
+        Duration::from_secs(3),
+    )
+}
+
+fn connect_tls_address(
+    address: SocketAddr,
+    expected_tls_sha256: Option<&str>,
+    connect_timeout: Duration,
+) -> Result<(TlsStream<TcpStream>, String), String> {
+    let tcp = TcpStream::connect_timeout(&address, connect_timeout)
         .map_err(|error| format!("TLS TCP connect failed: {error}"))?;
+
     tcp.set_nodelay(true)
         .map_err(|error| format!("TLS TCP nodelay failed: {error}"))?;
     tcp.set_read_timeout(Some(Duration::from_secs(10)))
@@ -929,6 +1147,13 @@ fn dispatch(input: &str) -> Value {
                 })
                 .map(|devices| json!({"devices": devices}))
         }
+        "probeEndpoint" => request
+            .get("endpoint")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "missing direct endpoint".to_owned())
+            .and_then(probe_direct_endpoint)
+            .and_then(|device| serde_json::to_value(device).map_err(|error| error.to_string()))
+            .map(|device| json!({"device": device})),
         "pair" => {
             let device_id = request
                 .get("deviceId")
@@ -1075,5 +1300,72 @@ mod tests {
         assert!(validate_pairing_code("123456").is_ok());
         assert!(validate_pairing_code("12345").is_err());
         assert!(validate_pairing_code("12345x").is_err());
+    }
+
+    #[test]
+    fn direct_endpoint_parser_uses_control_port_when_port_is_omitted() {
+        let default = parse_direct_endpoint("10.0.2.15").unwrap();
+        assert_eq!(default, "10.0.2.15:38490".parse::<SocketAddr>().unwrap());
+        let explicit = parse_direct_endpoint("10.0.2.15:39000").unwrap();
+        assert_eq!(explicit.port(), 39000);
+    }
+
+    #[test]
+    fn discovery_keeps_device_across_transient_empty_scans() {
+        let now = Instant::now();
+        let mut devices = HashMap::new();
+        let device = RemoteDevice {
+            id: "phone-abcdefghijklmnop".to_owned(),
+            name: "Androiddesktop · Test Phone".to_owned(),
+            host: "192.168.1.20".to_owned(),
+            port: 38490,
+            transport: "LAN / Bluetooth PAN".to_owned(),
+        };
+
+        assert_eq!(
+            merge_discovered_devices(&mut devices, vec![device], now).len(),
+            1
+        );
+        assert_eq!(
+            merge_discovered_devices(
+                &mut devices,
+                Vec::new(),
+                now + DISCOVERY_DEVICE_LEASE - Duration::from_millis(1),
+            )
+            .len(),
+            1
+        );
+        assert!(
+            merge_discovered_devices(
+                &mut devices,
+                Vec::new(),
+                now + DISCOVERY_DEVICE_LEASE + Duration::from_millis(1),
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn discovery_refreshes_cached_endpoint_when_device_is_seen_again() {
+        let now = Instant::now();
+        let mut devices = HashMap::new();
+        let first = RemoteDevice {
+            id: "phone-abcdefghijklmnop".to_owned(),
+            name: "Androiddesktop · Test Phone".to_owned(),
+            host: "192.168.1.20".to_owned(),
+            port: 38490,
+            transport: "LAN / Bluetooth PAN".to_owned(),
+        };
+        let updated = RemoteDevice {
+            host: "192.168.1.21".to_owned(),
+            ..first.clone()
+        };
+
+        merge_discovered_devices(&mut devices, vec![first], now);
+        let snapshots =
+            merge_discovered_devices(&mut devices, vec![updated], now + Duration::from_secs(1));
+
+        assert_eq!(snapshots.len(), 1);
+        assert_eq!(snapshots[0].host, "192.168.1.21");
     }
 }

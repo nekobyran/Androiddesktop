@@ -26,6 +26,10 @@ class _FakeRemoteDesktopApi implements RemoteDesktopApi {
   Stream<List<RemoteDeviceView>> watchDevices() => const Stream.empty();
 
   @override
+  Future<RemoteDeviceView> probeEndpoint(String endpoint) =>
+      throw UnsupportedError('probeEndpoint is not used by this test');
+
+  @override
   Future<RemoteDeviceView> pair(String deviceId, String code) =>
       throw UnsupportedError('pair is not used by this test');
 

@@ -175,7 +175,8 @@ class BorderlessDesktopWindow(
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 val edges = detectResizeEdges(event.x, event.y)
-                if (edges != 0) {
+                                if (edges != 0) {
+                    NiriWindowMotion.cancelBounds(this)
                     resizeEdges = edges
                     resizeDownRawX = event.rawX
                     resizeDownRawY = event.rawY
@@ -217,8 +218,9 @@ class BorderlessDesktopWindow(
 
     private fun handleTouch(view: View, event: MotionEvent): Boolean {
         when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
+                        MotionEvent.ACTION_DOWN -> {
                 dismissActionMenu()
+                NiriWindowMotion.cancelBounds(this)
                 onFocusRequested(windowId)
                 val bounds = currentBounds()
                 handleDownRawX = event.rawX

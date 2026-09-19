@@ -9,12 +9,11 @@ import android.util.Log
 
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
-import java.net.Inet6Address
 import java.net.InetAddress
+
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
-import java.security.MessageDigest
 import java.security.SecureRandom
 
 import java.util.concurrent.ConcurrentHashMap
@@ -25,9 +24,11 @@ object RemoteDesktopGateway {
     private const val TAG = "AndroiddesktopRemote"
     private const val CONTROL_PORT = 38490
 
-    private const val SERVICE_TYPE = "_androiddesktop._tcp."
-            private const val CONTROL_PROTOCOL_PREFIX = "ADREMOTE/3"
+        private const val SERVICE_TYPE = "_androiddesktop._tcp."
+    private const val INFO_PROTOCOL_PREFIX = "ADINFO/1"
+    private const val CONTROL_PROTOCOL_PREFIX = "ADREMOTE/3"
     private const val PAIRING_PROTOCOL_PREFIX = "ADPAIR/2"
+
 
     private const val MAX_LINE_BYTES = 4096
     private const val MAX_PAIR_FAILURES = 5
@@ -66,11 +67,22 @@ object RemoteDesktopGateway {
         pairingStore = RemotePairingStore(appContext)
         tlsIdentity = RemoteTlsIdentity()
         pairingCodeValue = generatePairingCode()
-        val server = tlsIdentity.createServerSocket(CONTROL_PORT)
+                val server = try {
+            tlsIdentity.createServerSocket(CONTROL_PORT)
+        } catch (error: Exception) {
+            started.set(false)
+            Log.w(TAG, "Remote desktop gateway unavailable on port $CONTROL_PORT; continuing without remote listener", error)
+            return
+        }
 
-        controlServer = server
-        registerMdns()
+                controlServer = server
+        try {
+            registerMdns()
+        } catch (error: Exception) {
+            Log.w(TAG, "mDNS registration unavailable; remote listener remains available by direct address", error)
+        }
         workers.execute { acceptControlLoop(server) }
+
     }
 
     fun currentPairingCode(): String = pairingCodeValue
@@ -146,17 +158,29 @@ object RemoteDesktopGateway {
             client.soTimeout = 12_000
             val input = BufferedInputStream(client.getInputStream())
             val output = BufferedOutputStream(client.getOutputStream())
-            val line = readLine(input, MAX_LINE_BYTES)
+                        val line = readLine(input, MAX_LINE_BYTES)
             val parts = line.split('|')
+            if (parts.firstOrNull() == INFO_PROTOCOL_PREFIX) {
+                writeLine(output, handleInfoRequest(parts))
+                return
+            }
             if (parts.firstOrNull() == PAIRING_PROTOCOL_PREFIX) {
                 handlePairingClient(parts, input, output)
                 return
             }
             writeLine(output, handleRequest(parts))
+
         }
     }
 
+        private fun handleInfoRequest(parts: List<String>): String {
+        if (parts.size != 2 || parts[1] != "hello") return "ERR info-usage"
+        return "OK Androiddesktop model=${sanitizeField(Build.MODEL)}" +
+            " deviceId=${pairingStore.deviceId} protocol=3 tls=1"
+    }
+
     private fun handleRequest(parts: List<String>): String {
+
         if (parts.size < 3 || parts[0] != CONTROL_PROTOCOL_PREFIX) return "ERR protocol"
         val accessToken = parts[1]
         val authenticated = pairingStore.authenticate(accessToken) ?: return "ERR auth"
@@ -180,9 +204,9 @@ object RemoteDesktopGateway {
             writeLine(output, "ERR pairing-usage")
             return
         }
-        val clientId = parts[2]
+                val clientId = parts[2]
         val clientMessage = parts[3]
-        if (!CLIENT_ID_PATTERN.matches(clientId) || !PAIR_MESSAGE_PATTERN.matches(clientMessage)) {
+        if (!RemotePairingNative.validClientId(clientId) || !RemotePairingNative.validMessage(clientMessage)) {
             writeLine(output, "ERR pairing-client")
             return
         }
@@ -227,15 +251,7 @@ object RemoteDesktopGateway {
         val expectedClientProof = exchangeParts[3]
         val accessToken = exchangeParts[4]
         val tlsBinding = exchangeParts[5]
-        if (!PAIR_MESSAGE_PATTERN.matches(serverMessage) ||
-            !PAIR_PROOF_PATTERN.matches(serverProof) ||
-            !PAIR_PROOF_PATTERN.matches(expectedClientProof) ||
-            !PAIR_PROOF_PATTERN.matches(accessToken) ||
-            !PAIR_PROOF_PATTERN.matches(tlsBinding)
-        ) {
-            writeLine(output, "ERR pairing-core malformed")
-            return
-        }
+        
 
         writeLine(
             output,
@@ -249,7 +265,7 @@ object RemoteDesktopGateway {
             return
         }
         val suppliedClientProof = finish[3]
-        if (!PAIR_PROOF_PATTERN.matches(suppliedClientProof) || !constantTimeEquals(expectedClientProof, suppliedClientProof)) {
+                if (!RemotePairingNative.verifyProof(expectedClientProof, suppliedClientProof)) {
             writeLine(output, registerPairingFailure("ERR pairing-code"))
             return
         }
@@ -340,21 +356,14 @@ object RemoteDesktopGateway {
         return if (result.success) "OK key" else "ERR core ${sanitizeError(result.response)}"
     }
 
-    private fun isPrivatePeer(address: InetAddress): Boolean {
-        if (address.isLoopbackAddress || address.isLinkLocalAddress || address.isSiteLocalAddress) return true
-        if (address is Inet6Address) {
-            val first = address.address.firstOrNull()?.toInt()?.and(0xff) ?: return false
-            return first and 0xfe == 0xfc
-        }
-        return false
-    }
+            private fun isPrivatePeer(address: InetAddress): Boolean =
+        DesktopCoreNative.remoteIsPrivatePeer(address.hostAddress.orEmpty())
 
-    private fun constantTimeEquals(expected: String, actual: String): Boolean = MessageDigest.isEqual(
-        expected.toByteArray(Charsets.UTF_8),
-        actual.toByteArray(Charsets.UTF_8),
-    )
 
-    private fun sanitizeField(value: String): String = value.trim().replace(Regex("\\s+"), "_").take(80)
+
+    
+
+    private fun sanitizeField(value: String): String = DesktopCoreNative.remoteProtocolSanitizeField(value)
 
         private fun sanitizeError(value: String): String = value.replace('|', '/').replace('\n', ' ').take(500)
 
@@ -444,7 +453,5 @@ object RemoteDesktopGateway {
         }
     }
 
-        private val CLIENT_ID_PATTERN = Regex("[A-Za-z0-9_-]{16,80}")
-    private val PAIR_MESSAGE_PATTERN = Regex("[A-Za-z0-9_-]{44}")
-    private val PAIR_PROOF_PATTERN = Regex("[A-Za-z0-9_-]{43}")
+        
 }

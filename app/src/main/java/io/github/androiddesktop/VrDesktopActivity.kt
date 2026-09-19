@@ -3,6 +3,8 @@ package io.github.androiddesktop
 import android.app.Activity
 import android.content.pm.ActivityInfo
 import android.graphics.Color
+import android.graphics.Rect
+import android.os.Build
 import android.os.Bundle
 import android.view.Gravity
 import android.view.View
@@ -10,8 +12,12 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 
 class VrDesktopActivity : Activity() {
+
     private lateinit var root: FrameLayout
     private lateinit var preview: VrSpatialPreviewView
     private lateinit var console: TextView
@@ -27,13 +33,24 @@ class VrDesktopActivity : Activity() {
     )
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
+                super.onCreate(savedInstanceState)
+                WindowCompat.setDecorFitsSystemWindows(window, false)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes = window.attributes.apply {
+
+                layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                } else {
+                    android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                }
+            }
+        }
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
         corePlanner = ContainerCorePlanner(packageName)
         niriManager = NiriStyleWindowManager(dp(18), dp(340), dp(330))
         setContentView(buildVrShell())
         root.post {
-            apps.take(3).forEach { app -> niriManager.addWindow(nextId++, app) }
+            apps.take(3).forEach { app -> niriManager.addWindow(nextId++, app, Rect(0, 0, dp(340), dp(330)), openFloating = false) }
             preview.setWorkspace(niriManager.snapshot())
             updateConsole(buildVrIntro())
         }
@@ -82,16 +99,40 @@ class VrDesktopActivity : Activity() {
             setPadding(dp(10), dp(10), dp(10), dp(10))
             addView(console)
         }
-        root.addView(consoleBox, FrameLayout.LayoutParams(dp(430), dp(176), Gravity.RIGHT or Gravity.BOTTOM).apply {
+                root.addView(consoleBox, FrameLayout.LayoutParams(dp(430), dp(176), Gravity.RIGHT or Gravity.BOTTOM).apply {
             rightMargin = dp(18)
             bottomMargin = dp(100)
         })
+
+        ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
+            val safe = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            (top.layoutParams as? FrameLayout.LayoutParams)?.let { params ->
+                params.leftMargin = dp(18) + safe.left
+                params.topMargin = dp(18) + safe.top
+                params.rightMargin = dp(18) + safe.right
+                top.layoutParams = params
+            }
+            (dock.layoutParams as? FrameLayout.LayoutParams)?.let { params ->
+                params.bottomMargin = dp(22) + safe.bottom
+                dock.layoutParams = params
+            }
+            (consoleBox.layoutParams as? FrameLayout.LayoutParams)?.let { params ->
+                params.rightMargin = dp(18) + safe.right
+                params.bottomMargin = dp(100) + safe.bottom
+                consoleBox.layoutParams = params
+            }
+            insets
+        }
+        ViewCompat.requestApplyInsets(root)
         return root
+
     }
 
     private fun addVrPanel() {
         val app = apps[(nextId - 1) % apps.size]
-        val state = niriManager.addWindow(nextId++, app)
+        val state = niriManager.addWindow(nextId++, app, Rect(0, 0, dp(340), dp(330)), openFloating = false)
         preview.setWorkspace(state)
         updateConsole("Added VR spatial panel: ${app.label}\n\n${niriManager.describe()}")
     }

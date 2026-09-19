@@ -503,7 +503,7 @@ class WirelessDebugGuidePanel(
         val code = pairingCodeInput.text.toString().trim()
         val portText = pairingPortInput.text.toString().trim()
         val port = portText.takeIf { it.isNotEmpty() }?.toIntOrNull()
-        if (!Regex("\\d{6}").matches(code)) {
+                if (!DesktopCoreNative.adbValidPairingCode(code)) {
             pairingCodeLayout.error = "请输入 6 位配对码"
             return
         }

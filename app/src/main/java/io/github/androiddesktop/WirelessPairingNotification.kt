@@ -191,7 +191,7 @@ class WirelessPairingReplyReceiver : BroadcastReceiver() {
         val host = intent.getStringExtra(WirelessPairingNotification.EXTRA_ENDPOINT_HOST).orEmpty()
         val port = intent.getIntExtra(WirelessPairingNotification.EXTRA_ENDPOINT_PORT, -1)
         val endpoint = AndroidAdbBridge.PairingEndpoint(host, port)
-        if (!PAIRING_CODE.matches(code) || host.isBlank() || port !in 1..65535) {
+                if (!DesktopCoreNative.adbValidPairingCode(code) || host.isBlank() || port !in 1..65535) {
             WirelessPairingNotification.showResult(context, false, "配对码或配对服务已失效，请重新检测。", endpoint.takeIf { port in 1..65535 && host.isNotBlank() })
             return
         }
@@ -241,7 +241,5 @@ class WirelessPairingReplyReceiver : BroadcastReceiver() {
         }
     }
 
-    private companion object {
-        val PAIRING_CODE = Regex("\\d{6}")
-    }
+    
 }

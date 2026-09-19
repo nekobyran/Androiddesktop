@@ -1,7 +1,7 @@
 package io.github.androiddesktop
 
 import android.content.Context
-import android.graphics.Rect
+
 import android.os.Build
 import android.sun.security.x509.AlgorithmId
 import android.sun.security.x509.CertificateAlgorithmId
@@ -23,6 +23,7 @@ import io.github.muntashirakon.adb.AdbStream
 import io.github.muntashirakon.adb.android.AdbMdns
 import io.github.muntashirakon.adb.android.AndroidUtils
 import java.io.ByteArrayOutputStream
+import java.io.Closeable
 import java.io.File
 import java.io.IOException
 import java.net.InetAddress
@@ -71,12 +72,6 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
     data class ShellCommandResult(
         val success: Boolean,
         val output: String
-    )
-
-        data class FreeformLaunchResult(
-        val success: Boolean,
-        val taskId: Int?,
-        val output: String,
     )
 
     data class ShellProbeResult(
@@ -191,7 +186,7 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
             return ShellProbeResult(false, false, null, "无线 ADB transport 未连接；如果此前配对过，请确认系统无线调试当前已开启。配对历史不代表当前 transport 可用")
         }
         val output = runCatching {
-            runExec(DesktopCoreNative.adbShellUidProbeCommand(), timeoutMs.coerceIn(500L, 5_000L))
+                        BootstrapShellSession().use { shell -> shell.runChecked(DesktopCoreNative.adbShellUidProbeCommand(), timeoutMs.coerceIn(500L, 5_000L)).output }
         }.getOrElse { error ->
             return ShellProbeResult(true, false, null, "${error.javaClass.simpleName}: ${error.message}")
         }
@@ -200,7 +195,7 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
             transportConnected = true,
             shellReady = uid == 2000,
             uid = uid,
-            message = output.ifBlank { "ADB exec 未返回可验证 shell uid" },
+            message = output.ifBlank { "ADB shell 未返回可验证 shell uid" },
         )
     }
 
@@ -240,6 +235,8 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
         if (!DesktopCoreNative.adbValidToken(token)) {
             return BootstrapResult(false, false, "core token 无效")
         }
+        val tokenFilePath = CoreAuthTokenStore(appContext).shellTokenFile()?.absolutePath
+            ?: return BootstrapResult(false, false, "无法创建 shell CORE token 文件")
 
         val coreClient = PrivilegedCoreClient(appContext)
         val alreadyRunning = coreClient.ping(350)
@@ -248,20 +245,29 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
         }
         lastCoreBootstrapStage = "probe-shell"
         lastCoreBootstrapDetail = "verifying current Wireless ADB shell uid"
-        val shellProbe = probeShell(4_000L)
-        if (!shellProbe.transportConnected) {
-            return BootstrapResult(false, false, shellProbe.message)
+        if (!connect(4_000L)) {
+            return BootstrapResult(false, false, "无线 ADB transport 未连接；如果此前配对过，请确认系统无线调试当前已开启。配对历史不代表当前 transport 可用")
         }
-        if (!shellProbe.shellReady) {
-            return BootstrapResult(true, false, "ADB transport 已连接，但 shell uid 验证失败：${shellProbe.message}")
+        val shell = runCatching { BootstrapShellSession() }.getOrElse { error ->
+            return BootstrapResult(true, false, "ADB bootstrap shell 建立失败：${error.javaClass.simpleName}: ${error.message}")
+        }
+        try {
+            val uidResult = shell.runChecked(DesktopCoreNative.adbShellUidProbeCommand(), 4_000L)
+            val shellUid = DesktopCoreNative.adbParseShellUid(uidResult.output).takeIf { it >= 0 }
+            if (!uidResult.success || shellUid != 2000) {
+                return BootstrapResult(true, false, "ADB transport 已连接，但 shell uid 验证失败：${uidResult.output}")
+            }
+            val quotedTokenFile = DesktopCoreNative.adbShellQuote(tokenFilePath)
+                if (!shell.runChecked("test -r $quotedTokenFile").success) {
+            return BootstrapResult(true, false, "ADB shell 无法读取 CORE token 文件")
         }
 
         lastCoreBootstrapStage = "runtime-discovery"
-        lastCoreBootstrapDetail = "discovering app_process/dalvikvm and readable classpath"
+        lastCoreBootstrapDetail = "discovering app_process and readable classpath"
         return runCatching {
             val appProcessPaths = linkedSetOf<String>()
             listOf("app_process", "app_process64", "app_process32").forEach { binary ->
-                runCatching { runShell("command -v $binary 2>/dev/null") }
+                                runCatching { shell.runChecked("command -v $binary 2>/dev/null").output }
                     .getOrDefault("")
                     .lineSequence()
                     .map { it.trim() }
@@ -269,32 +275,18 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
                     .forEach { appProcessPaths += it }
             }
             listOf("/system/bin/app_process", "/system/bin/app_process64", "/system/bin/app_process32").forEach { path ->
-                if (runCatching { runShellChecked("test -x ${shellQuote(path)}").success }.getOrDefault(false)) {
+                if (runCatching { shell.runChecked("test -x ${shellQuote(path)}").success }.getOrDefault(false)) {
                     appProcessPaths += path
                 }
             }
-            val dalvikVmPaths = linkedSetOf<String>()
-            listOf("dalvikvm", "dalvikvm64", "dalvikvm32").forEach { binary ->
-                runCatching { runShell("command -v $binary 2>/dev/null") }
-                    .getOrDefault("")
-                    .lineSequence()
-                    .map { it.trim() }
-                    .filter { it.startsWith("/") }
-                    .forEach { dalvikVmPaths += it }
-            }
-            listOf("/system/bin/dalvikvm", "/system/bin/dalvikvm64", "/system/bin/dalvikvm32").forEach { path ->
-                if (runCatching { runShellChecked("test -x ${shellQuote(path)}").success }.getOrDefault(false)) {
-                    dalvikVmPaths += path
-                }
-            }
-            if (appProcessPaths.isEmpty() && dalvikVmPaths.isEmpty()) {
-                return@runCatching BootstrapResult(true, false, "core 预检失败：ROM 未提供 app_process* 或 dalvikvm* Java 启动器")
+            if (appProcessPaths.isEmpty()) {
+                return@runCatching BootstrapResult(true, false, "core 预检失败：ROM 未提供 app_process* Java 启动器")
             }
 
             DesktopCoreNative.adbCoreGrantCommands(safePackage)
                 .lineSequence()
                 .filter(String::isNotBlank)
-                .forEach { command -> runCatching { runShell(command) } }
+                                .forEach { command -> runCatching { shell.runChecked(command) } }
 
             val apkCandidates = linkedSetOf<String>()
             appContext.applicationInfo.sourceDir
@@ -302,7 +294,7 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
                 ?.takeIf { it.startsWith("/") && it.endsWith(".apk") }
                 ?.let { apkCandidates += it }
             DesktopCoreNative.adbCoreApkPathCommands(safePackage).lineSequence().forEach { command ->
-                runCatching { runShell(command) }
+                                runCatching { shell.runChecked(command).output }
                     .getOrDefault("")
                     .lineSequence()
                     .map { it.trim().removePrefix("package:").trim() }
@@ -316,68 +308,64 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
             var coreDexState = if (extractedCoreDex == null) "extract-failed" else "external-ready"
             val shellCoreDexReady = extractedCoreDex?.let { dexFile ->
                 val quotedExternalDex = shellQuote(dexFile.absolutePath)
-                if (!runShellChecked("test -r $quotedExternalDex").success) {
+                if (!shell.runChecked("test -r $quotedExternalDex").success) {
                     coreDexState = "external-unreadable"
                     false
                 } else {
-                    val quotedTmpDex = shellQuote(CORE_DEX_PATH)
-                                                            val copied = runShellChecked("cp $quotedExternalDex $quotedTmpDex 2>/dev/null && chmod 400 $quotedTmpDex").success ||
-                        runShellChecked("cat $quotedExternalDex > $quotedTmpDex && chmod 400 $quotedTmpDex").success
+                                        val quotedTmpDex = shellQuote(CORE_DEX_PATH)
+                    shell.runChecked("rm -f $quotedTmpDex")
+
+                                                            val copied = shell.runChecked("cp $quotedExternalDex $quotedTmpDex 2>/dev/null && chmod 400 $quotedTmpDex").success ||
+                        shell.runChecked("cat $quotedExternalDex > $quotedTmpDex && chmod 400 $quotedTmpDex").success
                     val readonlyReadable = copied &&
-                        runShellChecked("test -r $quotedTmpDex && test ! -w $quotedTmpDex").success
+                        shell.runChecked("test -r $quotedTmpDex && test ! -w $quotedTmpDex").success
                     coreDexState = if (readonlyReadable) "ready-ro" else "copy-or-readonly-failed"
                     readonlyReadable
                 }
             } == true
 
-            val readableApkPath = apkPath?.takeIf { runShellChecked("test -r ${shellQuote(it)}").success }
+            val readableApkPath = apkPath?.takeIf { shell.runChecked("test -r ${shellQuote(it)}").success }
             val coreClasspathPath = when {
-                readableApkPath != null -> readableApkPath
-                shellCoreDexReady -> CORE_DEX_PATH
+                                                shellCoreDexReady -> CORE_DEX_PATH
+                                readableApkPath != null -> readableApkPath
                 else -> return@runCatching BootstrapResult(
                     true,
                     false,
                     "core 预检失败：shell 无法读取 standalone core dex 或宿主 APK · coreDex=$coreDexState"
                 )
             }
-            val coreClasspathMode = if (readableApkPath != null) "base-apk-readonly" else "standalone-dex-readonly"
+                        val coreClasspathMode = if (shellCoreDexReady) "standalone-dex-readonly" else "base-apk-readonly"
 
             fun stopCurrentCore() {
-                runCatching { runShell(DesktopCoreNative.adbCoreStopCommand()) }
+                                runCatching { shell.runChecked(DesktopCoreNative.adbCoreStopCommand()) }
                 Thread.sleep(80L)
             }
 
             fun queryCorePids(): String = runCatching {
-                runShell(DesktopCoreNative.adbCoreQueryPidsCommand()).trim()
+                                shell.runChecked(DesktopCoreNative.adbCoreQueryPidsCommand()).output.trim()
             }.getOrDefault("")
 
             stopCurrentCore()
-            runCatching { runShell("rm -f $CORE_LOG_PATH") }
+            runCatching { shell.runChecked("rm -f $CORE_LOG_PATH") }
 
             val detachModes = DesktopCoreNative.adbCoreDetachModes(
-                hasSetsid = runShellChecked("command -v setsid >/dev/null 2>&1").success,
-                hasNohup = runShellChecked("command -v nohup >/dev/null 2>&1").success,
+                hasSetsid = shell.runChecked("command -v setsid >/dev/null 2>&1").success,
+                hasNohup = shell.runChecked("command -v nohup >/dev/null 2>&1").success,
             ).lineSequence().filter(String::isNotBlank).toList()
-            val shellContext = runCatching { runShell("id -Z 2>/dev/null") }.getOrDefault("").trim().take(160)
-            val selinux = runCatching { runShell("getenforce 2>/dev/null") }.getOrDefault("").trim()
-            val abiList = runCatching { runShell("getprop ro.product.cpu.abilist 2>/dev/null") }.getOrDefault("").trim().take(160)
-            val zygote = runCatching { runShell("getprop ro.zygote 2>/dev/null") }.getOrDefault("").trim().take(80)
+            val shellContext = runCatching { shell.runChecked("id -Z 2>/dev/null").output }.getOrDefault("").trim().take(160)
+            val selinux = runCatching { shell.runChecked("getenforce 2>/dev/null").output }.getOrDefault("").trim()
+            val abiList = runCatching { shell.runChecked("getprop ro.product.cpu.abilist 2>/dev/null").output }.getOrDefault("").trim().take(160)
+            val zygote = runCatching { shell.runChecked("getprop ro.zygote 2>/dev/null").output }.getOrDefault("").trim().take(80)
             val attemptReports = mutableListOf<String>()
             val deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
 
-            data class CoreRuntime(val family: String, val path: String)
             val orderedRuntimes = DesktopCoreNative.adbCoreOrderedRuntimes(
                 appProcessPaths.joinToString("\n"),
-                dalvikVmPaths.joinToString("\n"),
                 abiList,
                 zygote,
             ).lineSequence()
+                .map(String::trim)
                 .filter(String::isNotBlank)
-                .map { row ->
-                    val parts = row.split('\t', limit = 2)
-                    require(parts.size == 2) { "Rust CORE runtime row malformed: $row" }
-                    CoreRuntime(parts[0], parts[1])
-                }
                 .toList()
 
             for (detachMode in detachModes) {
@@ -385,29 +373,27 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
                 for (runtime in orderedRuntimes) {
                     if (System.nanoTime() >= deadlineNanos) break
                     stopCurrentCore()
-                    runCatching { runShell("rm -f $CORE_LOG_PATH") }
+                    runCatching { shell.runChecked("rm -f $CORE_LOG_PATH") }
 
                     val detachedStart = DesktopCoreNative.adbCoreStartCommand(
-                        runtime.family,
-                        runtime.path,
+                        runtime,
                         coreClasspathPath,
                         detachMode,
-                        token,
+                        tokenFilePath,
                     )
-                    val startOutput = runCatching { runShell(detachedStart) }
-                        .getOrDefault("")
-                        .lineSequence()
-                        .flatMap { it.trim().split(Regex("\\s+")).asSequence() }
-                        .firstOrNull { it.toIntOrNull() != null }
-                        .orEmpty()
+                    val startOutput = DesktopCoreNative.adbFirstPid(runCatching { shell.runChecked(detachedStart).output }.getOrDefault(""))
+                        .takeIf { it > 0 }?.toString().orEmpty()
 
-                    var lastPing = coreClient.ping(220)
-                    repeat(4) { attempt ->
-                        if (lastPing.success || System.nanoTime() >= deadlineNanos) return@repeat
-                        if (attempt < 3) Thread.sleep(120L)
-                        lastPing = coreClient.ping(220)
+                    val runtimeReadyDeadlineNanos = minOf(
+                        deadlineNanos,
+                        System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(CORE_RUNTIME_READY_GRACE_MS),
+                    )
+                    var lastPing = coreClient.ping(CORE_RUNTIME_PING_TIMEOUT_MS)
+                    while (!lastPing.success && System.nanoTime() < runtimeReadyDeadlineNanos) {
+                        Thread.sleep(CORE_RUNTIME_POLL_INTERVAL_MS)
+                        lastPing = coreClient.ping(CORE_RUNTIME_PING_TIMEOUT_MS)
                     }
-                    val runtimeName = runtime.path.substringAfterLast('/')
+                    val runtimeName = runtime.substringAfterLast('/')
                     if (lastPing.success) {
                         return@runCatching BootstrapResult(
                             true,
@@ -417,15 +403,15 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
                     }
 
                     val processIds = queryCorePids()
-                    val livePid = processIds.split(Regex("\\s+")).firstOrNull { it.toIntOrNull() != null }
+                    val livePid = DesktopCoreNative.adbFirstPid(processIds).takeIf { it > 0 }?.toString()
                     val processContext = livePid?.let { pid ->
-                        runCatching { runShell("cat /proc/$pid/attr/current 2>/dev/null") }
+                        runCatching { shell.runChecked("cat /proc/$pid/attr/current 2>/dev/null").output }
                             .getOrDefault("")
                             .trim()
                             .take(120)
                     }.orEmpty()
                     val logTail = runCatching {
-                        runShell("tail -n 8 $CORE_LOG_PATH 2>/dev/null")
+                        shell.runChecked("tail -n 8 $CORE_LOG_PATH 2>/dev/null").output
                             .lineSequence()
                             .map { it.trim() }
                             .filter { it.isNotEmpty() }
@@ -451,7 +437,7 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
                     append("core 启动兼容矩阵失败：uid=2000")
                     append(" · classpath=").append(coreClasspathMode)
                     append(" · coreDex=").append(coreDexState)
-                                        append(" · runtimes=").append(orderedRuntimes.joinToString { "${it.family}:${it.path.substringAfterLast('/')}" })
+                                        append(" · runtimes=").append(orderedRuntimes.joinToString { it.substringAfterLast('/') })
 
                     append(" · detach=").append(detachModes.joinToString())
                     if (selinux.isNotBlank()) append(" · SELinux=").append(selinux)
@@ -463,6 +449,9 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
             )
         }.getOrElse { error ->
             BootstrapResult(true, false, "启动 shell core 异常：${error.javaClass.simpleName}${error.message?.let { ": $it" }.orEmpty()}")
+        }
+        } finally {
+            runCatching { shell.close() }
         }
     }
 
@@ -476,74 +465,6 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
         return runShellChecked(DesktopCoreNative.adbLaunchOnDisplayCommand(displayId, component))
     }
 
-    fun launchFreeform(packageName: String, bounds: Rect): FreeformLaunchResult {
-        val safePackage = packageName.trim().takeIf(DesktopCoreNative::adbValidPackage)
-            ?: return FreeformLaunchResult(false, null, "目标包名无效")
-        if (!connect(2_500L)) return FreeformLaunchResult(false, null, "无线 ADB shell 未连接")
-        val component = resolveLauncherComponent(safePackage)
-            ?: return FreeformLaunchResult(false, null, "未解析到 $safePackage 的 LAUNCHER Activity")
-        val safeBounds = DesktopCoreNative.adbNormalizeFreeformBounds(bounds)
-
-        runCatching { runShellChecked("settings put global enable_freeform_support 1") }
-        runCatching { runShellChecked("settings put global force_resizable_activities 1") }
-        if (!connect(2_500L)) return FreeformLaunchResult(false, null, "freeform 预处理后无线 ADB shell 已断开")
-
-        // libadb 3.1.1 can keep a shell stream open after `am start` even after ActivityTaskManager
-        // accepted the launch. Detach the command and treat the system task list as completion.
-        val launchCommand = "${DesktopCoreNative.adbLaunchFreeformCommand(component)} >/dev/null 2>&1 </dev/null &"
-        val launch = runShellChecked(launchCommand, 2_500L)
-        if (!launch.success) return FreeformLaunchResult(false, null, launch.output)
-
-        var taskId: Int? = null
-        val taskDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(4)
-        while (taskId == null && System.nanoTime() < taskDeadline) {
-            taskId = findTopTaskId(safePackage)
-            if (taskId == null) Thread.sleep(80L)
-        }
-        val activeTask = taskId
-            ?: return FreeformLaunchResult(false, null, "freeform 已提交，但 4 秒内未在系统 task 列表发现 $safePackage")
-        val resize = resizeTask(activeTask, safeBounds)
-        if (!resize.success) {
-            return FreeformLaunchResult(false, activeTask, "taskId=$activeTask · task resize 失败：${resize.output}")
-        }
-        return FreeformLaunchResult(
-            true,
-            activeTask,
-            "taskId=$activeTask · bounds=$safeBounds · windowingMode=5 · resize=${resize.output}",
-        )
-    }
-
-    fun resizeTask(taskId: Int, bounds: Rect): ShellCommandResult {
-        if (taskId <= 0) return ShellCommandResult(false, "taskId 无效")
-        if (!connect(1_500L)) return ShellCommandResult(false, "无线 ADB shell 未连接")
-        val safeBounds = DesktopCoreNative.adbNormalizeFreeformBounds(bounds)
-        return runShellChecked(
-            DesktopCoreNative.adbResizeTaskCommand(
-                taskId,
-                safeBounds.left,
-                safeBounds.top,
-                safeBounds.right,
-                safeBounds.bottom,
-            ),
-            4_000L,
-        )
-    }
-
-    fun removeTask(taskId: Int): ShellCommandResult {
-        if (taskId <= 0) return ShellCommandResult(false, "taskId 无效")
-        if (!connect(1_500L)) return ShellCommandResult(false, "无线 ADB shell 未连接")
-        return runShellChecked(DesktopCoreNative.adbRemoveTaskCommand(taskId), 4_000L)
-    }
-
-    private fun findTopTaskId(packageName: String, launchOutput: String = ""): Int? {
-        DesktopCoreNative.adbParseTaskId(packageName, launchOutput, "")
-            .takeIf { it > 0 }
-            ?.let { return it }
-        val dump = runCatching {
-            runShell(DesktopCoreNative.adbTaskDumpCommand(packageName), 4_000L)
-        }.getOrDefault("")
-        return DesktopCoreNative.adbParseTaskId(packageName, launchOutput, dump).takeIf { it > 0 }
-    }
 
     private fun resolveLauncherComponent(packageName: String): String? {
         runCatching {
@@ -562,17 +483,6 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
         return null
     }
 
-    fun tapOnDisplay(displayId: Int, x: Int, y: Int): ShellCommandResult {
-        if (displayId < 0) return ShellCommandResult(false, "displayId 无效")
-        if (!connect(1_500L)) return ShellCommandResult(false, "无线 ADB shell 未连接")
-        return runShellChecked(DesktopCoreNative.adbTapCommand(displayId, x, y))
-    }
-
-    fun keyOnDisplay(displayId: Int, keyCode: Int): ShellCommandResult {
-        if (displayId < 0) return ShellCommandResult(false, "displayId 无效")
-        if (!connect(1_500L)) return ShellCommandResult(false, "无线 ADB shell 未连接")
-        return runShellChecked(DesktopCoreNative.adbKeyCommand(displayId, keyCode))
-    }
         private fun materializeStandaloneCoreDex(): File? = runCatching {
         val sourcePath = appContext.applicationInfo.sourceDir?.takeIf { it.isNotBlank() }
             ?: return@runCatching null
@@ -593,7 +503,7 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
             val entries = zip.entries()
             while (entries.hasMoreElements()) {
                 val entry = entries.nextElement()
-                if (!CLASSES_DEX_ENTRY.matches(entry.name)) continue
+                if (!DesktopCoreNative.adbIsClassesDexEntry(entry.name)) continue
                 val bytes = zip.getInputStream(entry).use { input -> input.readBytes() }
                 if (!containsByteSequence(bytes, marker)) continue
 
@@ -630,10 +540,110 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
     }
     private fun shellQuote(value: String): String = DesktopCoreNative.adbShellQuote(value)
 
+            private inner class BootstrapShellSession : Closeable {
+        private val manager = AndroidAdbConnectionManager.getInstance(appContext)
+        private val stream: AdbStream
+        private val input: java.io.InputStream
+        private val output: java.io.OutputStream
+        private var commandSequence = 0L
+
+        init {
+            check(manager.isConnected) { "ADB is not connected" }
+            stream = manager.openStream(BOOTSTRAP_SHELL_SERVICE)
+            input = stream.openInputStream()
+            output = stream.openOutputStream()
+        }
+
+        fun runChecked(command: String, timeoutMs: Long = SHELL_COMMAND_TIMEOUT_MS): ShellCommandResult {
+            require(command.isNotBlank())
+            check(!stream.isClosed) { "ADB bootstrap shell is closed" }
+                        val sequence = ++commandSequence
+            val startMarker = "__ANDROIDDESKTOP_BOOT_START_${sequence}__"
+            val endMarker = "__ANDROIDDESKTOP_BOOT_RC_${sequence}__"
+                        val payload = "printf '\\n$startMarker\\n'; $command; rc=\$?; printf '\\n$endMarker%s\\n' \"\$rc\"\n"
+            output.write(payload.toByteArray(Charsets.UTF_8))
+            output.flush()
+
+            val boundedTimeoutMs = timeoutMs.coerceIn(MIN_SHELL_COMMAND_TIMEOUT_MS, MAX_SHELL_COMMAND_TIMEOUT_MS)
+            val future = ADB_SHELL_EXECUTOR.submit<String> {
+                val captured = ByteArrayOutputStream()
+                val buffer = ByteArray(8 * 1024)
+                while (true) {
+                    if (Thread.currentThread().isInterrupted) throw InterruptedException("ADB bootstrap shell read interrupted")
+                    val read = input.read(buffer)
+                    if (read < 0) throw IOException("ADB bootstrap shell closed before command completed")
+                    if (read == 0) continue
+                    captured.write(buffer, 0, read)
+                    val current = captured.toString(Charsets.UTF_8.name())
+                    val rc = current.lineSequence()
+                        .map(String::trim)
+                                                .lastOrNull { line -> line.startsWith(endMarker) && line.removePrefix(endMarker).toIntOrNull() != null }
+                    if (rc != null) return@submit current
+                }
+                error("unreachable")
+            }
+
+            val raw = try {
+                future.get(boundedTimeoutMs, TimeUnit.MILLISECONDS)
+            } catch (timeout: TimeoutException) {
+                runCatching { stream.close() }
+                future.cancel(true)
+                throw IOException("ADB bootstrap shell command timeout after ${boundedTimeoutMs}ms")
+            } catch (interrupted: InterruptedException) {
+                Thread.currentThread().interrupt()
+                runCatching { stream.close() }
+                future.cancel(true)
+                throw IOException("ADB bootstrap shell interrupted", interrupted)
+            } catch (execution: ExecutionException) {
+                val cause = execution.cause ?: execution
+                if (cause is IOException) throw cause
+                if (cause is InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    throw IOException("ADB bootstrap shell interrupted", cause)
+                }
+                throw IOException("ADB bootstrap shell failed: ${cause.javaClass.simpleName}: ${cause.message}", cause)
+            }
+
+            val lines = raw.lineSequence().toList()
+            val startIndex = lines.indexOfLast { it.trim() == startMarker }
+            val endIndex = lines.indexOfLast { line ->
+                val trimmed = line.trim()
+                trimmed.startsWith(endMarker) && trimmed.removePrefix(endMarker).toIntOrNull() != null
+            }
+            if (startIndex < 0 || endIndex <= startIndex) {
+                return ShellCommandResult(false, raw.ifBlank { "bootstrap shell 未返回完整命令边界" })
+            }
+            val endLine = lines[endIndex].trim()
+            val rc = endLine.removePrefix(endMarker).toIntOrNull()
+            val body = lines.subList(startIndex + 1, endIndex).joinToString("\n").trim()
+            return ShellCommandResult(rc == 0, body.ifBlank { if (rc == 0) "OK" else "shell exit=${rc ?: "?"}" })
+        }
+
+        override fun close() {
+            stream.close()
+        }
+    }
+
+    private fun submitShellDetached(command: String, dispatchGraceMs: Long = 300L): ShellCommandResult = runCatching {
+        require(command.isNotBlank())
+        val manager = AndroidAdbConnectionManager.getInstance(appContext)
+        check(manager.isConnected) { "ADB is not connected" }
+        val stream = manager.openStream("shell:$command")
+        try {
+            Thread.sleep(dispatchGraceMs.coerceIn(80L, 800L))
+        } finally {
+            runCatching { stream.close() }
+        }
+        ShellCommandResult(true, "ADB shell command submitted; awaiting Task evidence")
+    }.getOrElse { error ->
+        ShellCommandResult(false, "${error.javaClass.simpleName}: ${error.message}")
+    }
+
     private fun runShellChecked(command: String, timeoutMs: Long = SHELL_COMMAND_TIMEOUT_MS): ShellCommandResult {
+
         val marker = "__ANDROIDDESKTOP_RC__"
         return runCatching {
-            val raw = runShell("$command; rc=\$?; printf '\\n$marker%s\\n' \"\$rc\"", timeoutMs)
+            val raw = runAdbCommand("shell:", "$command; rc=\$?; printf '\\n$marker%s\\n' \"\$rc\"", timeoutMs, marker)
             val markerIndex = raw.lastIndexOf(marker)
             if (markerIndex < 0) {
                 ShellCommandResult(false, raw.ifBlank { "shell 未返回退出码" })
@@ -647,13 +657,15 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
         }
     }
 
-    private fun runExec(command: String, timeoutMs: Long = SHELL_COMMAND_TIMEOUT_MS): String =
-        runAdbCommand("exec:", command, timeoutMs)
-
     fun runShell(command: String, timeoutMs: Long = SHELL_COMMAND_TIMEOUT_MS): String =
         runAdbCommand("shell:", command, timeoutMs)
 
-    private fun runAdbCommand(servicePrefix: String, command: String, timeoutMs: Long): String {
+    private fun runAdbCommand(
+        servicePrefix: String,
+        command: String,
+        timeoutMs: Long,
+        completionMarker: String? = null,
+    ): String = synchronized(ADB_COMMAND_LOCK) {
         require(command.isNotBlank())
         val manager = AndroidAdbConnectionManager.getInstance(appContext)
         check(manager.isConnected) { "ADB is not connected" }
@@ -677,12 +689,26 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
                         throw error
                     }
                     if (read < 0) break
-                    if (read > 0) output.write(buffer, 0, read)
+                    if (read > 0) {
+                        output.write(buffer, 0, read)
+                        if (completionMarker != null) {
+                            val current = output.toString(Charsets.UTF_8.name())
+                            val markerIndex = current.lastIndexOf(completionMarker)
+                            if (markerIndex >= 0) {
+                                val rc = current.substring(markerIndex + completionMarker.length)
+                                    .trimStart()
+                                    .lineSequence()
+                                    .firstOrNull()
+                                    ?.toIntOrNull()
+                                if (rc != null) break
+                            }
+                        }
+                    }
                 }
                 output.toString(Charsets.UTF_8.name()).trim()
             }
         }
-        return try {
+        try {
             future.get(boundedTimeoutMs, TimeUnit.MILLISECONDS)
         } catch (timeout: TimeoutException) {
             lastCoreBootstrapStage = "adb-shell-timeout"
@@ -708,10 +734,15 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
     }
 
         companion object {
-        private const val CORE_BOOTSTRAP_TIMEOUT_MS = 15_000L
+        private val ADB_COMMAND_LOCK = Any()
+                private const val CORE_BOOTSTRAP_TIMEOUT_MS = 15_000L
+        private const val CORE_RUNTIME_READY_GRACE_MS = 2_500L
+        private const val CORE_RUNTIME_PING_TIMEOUT_MS = 350
+        private const val CORE_RUNTIME_POLL_INTERVAL_MS = 150L
         private const val SHELL_COMMAND_TIMEOUT_MS = 4_000L
         private const val MIN_SHELL_COMMAND_TIMEOUT_MS = 250L
-        private const val MAX_SHELL_COMMAND_TIMEOUT_MS = 15_000L
+                private const val MAX_SHELL_COMMAND_TIMEOUT_MS = 15_000L
+                private const val BOOTSTRAP_SHELL_SERVICE = "shell:"
         private val ADB_BOOTSTRAP_EXECUTOR = Executors.newCachedThreadPool { runnable ->
             Thread(runnable, "Androiddesktop-adb-bootstrap").apply { isDaemon = true }
         }
@@ -721,7 +752,6 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
         private const val CORE_LOG_PATH = "/data/local/tmp/androiddesktop-core.log"
         private const val CORE_DEX_PATH = "/data/local/tmp/androiddesktop-shell-core.dex"
         private const val CORE_ENTRY_DESCRIPTOR = "Lio/github/androiddesktop/ShellCoreMain;"
-        private val CLASSES_DEX_ENTRY = Regex("classes(?:\\d+)?\\.dex")
 
         @Volatile
         private var instance: AndroidAdbBridge? = null

@@ -184,13 +184,18 @@ class ShizukuCoreBridge private constructor(context: Context) {
         lastDetail = "budgetMs=$budgetMs"
 
         val existing = PrivilegedCoreClient(appContext).ping(350)
-        if (existing.success) {
+                if (existing.success) {
             lastStage = "core-ready-existing"
             lastDetail = existing.response
             return BootstrapResult(true, false, true, status().uid, "检测到已运行 CORE · ${existing.response}")
         }
+        if (existing.response.startsWith("stale core protocol")) {
+            resetUserService("stale-core-protocol")
+            Thread.sleep(180L)
+        }
 
         val state = status()
+
         if (!state.binderAlive) {
             lastStage = "shizuku-unavailable"
             lastDetail = state.message

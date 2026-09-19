@@ -45,10 +45,15 @@ object DesktopCoreNative {
     ): IntArray
 
     @JvmStatic
-    external fun dockFisheyeLayout(
+        external fun dockInteractionLayout(
         count: Int,
         pointerCell: Float,
         cellSizePx: Float,
+        style: Int,
+        maxScalePercent: Int,
+        radiusPercent: Int,
+        liftPercent: Int,
+        glowPercent: Int,
     ): FloatArray
 
     @JvmStatic
@@ -70,7 +75,80 @@ object DesktopCoreNative {
         value2: Int,
         value3: Int,
     ): String
+        @JvmStatic
+        external fun desktopItemIds(stateJson: String): Array<String>
 
+    @JvmStatic
+    external fun desktopItemTitles(stateJson: String): Array<String>
+
+    @JvmStatic
+    external fun desktopItemPackages(stateJson: String): Array<String>
+
+    @JvmStatic
+    external fun desktopItemParents(stateJson: String): Array<String>
+
+    @JvmStatic
+    external fun desktopItemData(stateJson: String): IntArray
+
+    @JvmStatic
+    external fun desktopWidgetsNormalize(stateJson: String): String
+
+
+        @JvmStatic
+    external fun desktopWidgetIds(stateJson: String): LongArray
+
+    @JvmStatic
+    external fun desktopWidgetData(stateJson: String): IntArray
+
+    @JvmStatic
+    external fun desktopWidgetsTransition(
+
+        stateJson: String,
+        action: Int,
+        id: Long,
+        widgetType: Int,
+        value0: Int,
+        value1: Int,
+        value2: Int,
+    ): String
+
+    @JvmStatic
+    external fun desktopWidgetClampPosition(
+        left: Int,
+        top: Int,
+        hostWidth: Int,
+        hostHeight: Int,
+        widgetWidth: Int,
+        widgetHeight: Int,
+    ): IntArray
+
+    @JvmStatic
+    external fun workbenchTransition(stateJson: String, action: Int, packageName: String): String
+
+
+    @JvmStatic
+    external fun workbenchPackagesNative(stateJson: String): String
+
+        @JvmStatic
+    external fun workbenchSelectedPackageNative(stateJson: String): String
+
+    @JvmStatic
+    external fun browserSearchEngineCount(): Int
+
+    @JvmStatic
+    external fun browserSearchEngineTitleNative(engineId: Int): String
+
+    @JvmStatic
+    external fun browserSearchEngineShortLabelNative(engineId: Int): String
+
+    @JvmStatic
+    external fun browserSearchEngineHomeHintNative(engineId: Int): String
+
+    @JvmStatic
+    external fun browserResolveInput(engineId: Int, input: String): String
+
+    @JvmStatic
+    external fun windowRouteStorageV1ToCurrentId(stored: String): Int
 
     @JvmStatic
     private external fun windowRoutePolicyBits(route: Int): Int
@@ -83,6 +161,15 @@ object DesktopCoreNative {
 
     @JvmStatic
     external fun windowRouteSummaryNative(route: Int): String
+
+    @JvmStatic
+    external fun privilegeChannelPlan(channel: Int): IntArray
+
+    @JvmStatic
+    external fun privilegeChannelLabelNative(channel: Int): String
+
+    @JvmStatic
+    external fun privilegeChannelSummaryNative(channel: Int): String
     @JvmStatic
     external fun coreReadinessReadyNative(
         wirelessDebugConnected: Boolean,
@@ -149,7 +236,40 @@ object DesktopCoreNative {
         displayId: Int,
     ): String
     @JvmStatic
-    external fun normalizeCustomizationInt(setting: Int, value: Int): Int
+            external fun wallpaperUrisDecode(encoded: String): Array<String>
+
+    @JvmStatic
+        external fun wallpaperUrisEncode(uris: Array<String>): String
+
+    @JvmStatic
+    external fun adaptiveDesktopMetrics(widthDp: Int, heightDp: Int): IntArray
+
+    @JvmStatic
+
+        external fun normalizeCustomizationInt(setting: Int, value: Int): Int
+
+        @JvmStatic
+    external fun customizationEnumCurrentId(setting: Int, stored: String): Int
+
+    @JvmStatic
+    external fun desktopAppLaunchStrategy(displayMode: Int, androidLaunchStyle: Int, builtIn: Boolean): Int
+
+    @JvmStatic
+    external fun finderSurfaceStyleCurrentId(stored: String): Int
+
+
+    @JvmStatic
+    external fun wallpaperRotationIndex(itemCount: Int, intervalMinutes: Int, epochMinute: Long): Int
+
+    @JvmStatic
+    external fun normalizeUiScalePercent(value: Int): Int
+
+    @JvmStatic
+    external fun uiScaleTargetDensity(sourceDpi: Int, percent: Int): Int
+
+    @JvmStatic
+    external fun uiScaleLogicalDp(value: Int, percent: Int): Int
+
 
     @JvmStatic
     private external fun defaultLandscapeWindowBoundsPacked(
@@ -183,6 +303,9 @@ object DesktopCoreNative {
         threshold: Int,
     ): IntArray
     @JvmStatic
+        external fun desktopSingleInstanceWindowId(targetPackage: String, openWindows: String): Int
+
+    @JvmStatic
     external fun niriTransition(
         state: IntArray,
         action: Int,
@@ -212,7 +335,17 @@ object DesktopCoreNative {
     external fun shortcutIsModifierOnly(keyCode: Int): Boolean
 
     @JvmStatic
-    external fun shortcutConflictIndex(current: LongArray, candidate: Long, exceptIndex: Int): Int
+        external fun shortcutConflictIndex(current: LongArray, candidate: Long, exceptIndex: Int): Int
+
+        @JvmStatic
+    external fun shortcutUnpack(packed: Long): IntArray
+
+    @JvmStatic
+    external fun shortcutEncodeRecord(packed: Long): String
+
+
+    @JvmStatic
+    external fun shortcutDecodeRecord(raw: String): Long
 
     @JvmStatic
     external fun adbValidPairingCode(value: String): Boolean
@@ -232,17 +365,15 @@ object DesktopCoreNative {
     @JvmStatic
     external fun adbParseShellUid(output: String): Int
 
-    @JvmStatic
-    private external fun adbNormalizeFreeformBoundsPacked(left: Int, top: Int, right: Int, bottom: Int): IntArray
-
-    @JvmStatic
-    external fun adbParseTaskId(packageName: String, launchOutput: String, taskDump: String): Int
 
     @JvmStatic
     external fun adbParseLauncherComponent(output: String): String
 
     @JvmStatic
-    external fun adbFreeformPreparationCommands(): String
+    external fun adbFirstPid(output: String): Int
+
+    @JvmStatic
+    external fun adbIsClassesDexEntry(name: String): Boolean
 
     @JvmStatic
     external fun adbShellUidProbeCommand(): String
@@ -250,20 +381,7 @@ object DesktopCoreNative {
     @JvmStatic
     external fun adbLaunchOnDisplayCommand(displayId: Int, component: String): String
 
-    @JvmStatic
-    external fun adbLaunchFreeformCommand(component: String): String
 
-    @JvmStatic
-    external fun adbResizeTaskCommand(taskId: Int, left: Int, top: Int, right: Int, bottom: Int): String
-
-    @JvmStatic
-    external fun adbRemoveTaskCommand(taskId: Int): String
-
-    @JvmStatic
-    external fun adbTapCommand(displayId: Int, x: Int, y: Int): String
-
-    @JvmStatic
-    external fun adbKeyCommand(displayId: Int, keyCode: Int): String
 
     @JvmStatic
     external fun adbCoreGrantCommands(packageName: String): String
@@ -274,7 +392,6 @@ object DesktopCoreNative {
     @JvmStatic
     external fun adbCoreOrderedRuntimes(
         appProcessPaths: String,
-        dalvikVmPaths: String,
         abiList: String,
         zygote: String,
     ): String
@@ -290,20 +407,38 @@ object DesktopCoreNative {
 
     @JvmStatic
     external fun adbCoreStartCommand(
-        family: String,
         runtimePath: String,
         classpath: String,
         detachMode: String,
-        token: String,
+        tokenFile: String,
     ): String
 
-    @JvmStatic
-    external fun adbTaskDumpCommand(packageName: String): String
 
     @JvmStatic
     external fun adbLauncherResolveCommands(packageName: String): String
     @JvmStatic
     external fun monetSeedFromPixels(pixels: IntArray): Int
+
+    @JvmStatic
+    external fun launcherSnapshotNormalize(stateJson: String): String
+
+    @JvmStatic
+    external fun launcherSnapshotAdd(stateJson: String, packageName: String, label: String, sourceModifiedMs: Long): String
+
+    @JvmStatic
+    external fun launcherSnapshotPackages(stateJson: String): Array<String>
+
+    @JvmStatic
+    external fun launcherSnapshotLabels(stateJson: String): Array<String>
+
+    @JvmStatic
+    external fun launcherSnapshotModified(stateJson: String): LongArray
+
+    @JvmStatic
+    external fun remoteProtocolSanitizeField(value: String): String
+
+    @JvmStatic
+        external fun remoteIsPrivatePeer(address: String): Boolean
 
     @JvmStatic
     external fun launcherIconNeedsRefresh(
@@ -359,11 +494,10 @@ object DesktopCoreNative {
         }
     }
 
-    data class WindowRoutePolicy(
+            data class WindowRoutePolicy(
         val usesSystemWindow: Boolean,
         val requiresTrustedCore: Boolean,
-        val tryShizuku: Boolean,
-        val allowAdb: Boolean,
+        val requiresPrivilege: Boolean,
     )
 
     fun windowRoutePolicy(route: Int): WindowRoutePolicy {
@@ -371,16 +505,14 @@ object DesktopCoreNative {
         return WindowRoutePolicy(
             usesSystemWindow = bits and ROUTE_POLICY_SYSTEM_WINDOW != 0,
             requiresTrustedCore = bits and ROUTE_POLICY_REQUIRES_CORE != 0,
-            tryShizuku = bits and ROUTE_POLICY_TRY_SHIZUKU != 0,
-            allowAdb = bits and ROUTE_POLICY_ALLOW_ADB != 0,
+            requiresPrivilege = bits and ROUTE_POLICY_REQUIRES_PRIVILEGE != 0,
         )
     }
     data class WindowSnapTarget(val kind: Int, val bounds: Rect)
 
     private const val ROUTE_POLICY_SYSTEM_WINDOW = 1
     private const val ROUTE_POLICY_REQUIRES_CORE = 1 shl 1
-    private const val ROUTE_POLICY_TRY_SHIZUKU = 1 shl 2
-    private const val ROUTE_POLICY_ALLOW_ADB = 1 shl 3
+        private const val ROUTE_POLICY_REQUIRES_PRIVILEGE = 1 shl 2
     const val WINDOW_SNAP_FULLSCREEN = 1
     const val WINDOW_SNAP_LEFT = 2
     const val WINDOW_SNAP_RIGHT = 3
@@ -444,11 +576,6 @@ object DesktopCoreNative {
         return WindowSnapTarget(packed[0], Rect(packed[1], packed[2], packed[3], packed[4]))
     }
 
-    fun adbNormalizeFreeformBounds(bounds: Rect): Rect = rectFromPacked(
-        adbNormalizeFreeformBoundsPacked(bounds.left, bounds.top, bounds.right, bounds.bottom),
-        "ADB freeform bounds",
-    )
-
     private fun rectFromPacked(packed: IntArray, label: String): Rect {
         require(packed.size == 4) { "Rust $label returned an invalid rectangle payload" }
         return Rect(packed[0], packed[1], packed[2], packed[3])
@@ -460,3 +587,4 @@ object DesktopCoreNative {
         return if (endExclusive <= start) IntRange.EMPTY else start until endExclusive
     }
 }
+

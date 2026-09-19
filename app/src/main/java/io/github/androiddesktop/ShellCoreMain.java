@@ -1,9 +1,14 @@
 package io.github.androiddesktop;
 
+import android.annotation.SuppressLint;
 import android.annotation.TargetApi;
+import android.app.ActivityManager;
+
 import android.content.AttributionSource;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.ContextWrapper;
+import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.hardware.display.DisplayManager;
 import android.hardware.display.VirtualDisplay;
@@ -12,15 +17,24 @@ import android.media.MediaCodecInfo;
 import android.media.MediaFormat;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.IBinder;
+import android.os.Looper;
 import android.os.Process;
+import android.view.InputDevice;
+import android.view.KeyCharacterMap;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.Surface;
+
 
 import java.io.BufferedReader;
 import java.io.DataOutputStream;
+import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
 import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 
 import java.net.InetAddress;
@@ -29,7 +43,7 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
+
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -37,7 +51,7 @@ import java.util.Map;
 import java.util.regex.Pattern;
 
 /**
- * Standalone shell-UID entry point for app_process/dalvikvm.
+ * Standalone shell-UID entry point for app_process.
  *
  * Keep this class independent from Androiddesktop application/Kotlin classes. It owns privileged
  * display creation because an app-owned VirtualDisplay is untrusted and cannot host arbitrary
@@ -53,7 +67,7 @@ public final class ShellCoreMain {
 
     // Hidden DisplayManager flags copied from current AOSP, matching scrcpy's new-display path.
     private static final int VD_FLAG_SUPPORTS_TOUCH = 1 << 6;
-    private static final int VD_FLAG_ROTATES_WITH_CONTENT = 1 << 7;
+    
     private static final int VD_FLAG_DESTROY_CONTENT_ON_REMOVAL = 1 << 8;
     private static final int VD_FLAG_TRUSTED = 1 << 10;
         private static final int VD_FLAG_OWN_DISPLAY_GROUP = 1 << 11;
@@ -65,17 +79,23 @@ public final class ShellCoreMain {
 
     private static final Pattern TOKEN_PATTERN = Pattern.compile("[A-Za-z0-9_-]{40,64}");
     private static final Pattern PACKAGE_PATTERN = Pattern.compile("[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)+");
-    private static final Pattern COMPONENT_PATTERN = Pattern.compile("[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)+/[A-Za-z0-9_.$]+");
     private static final Map<Integer, TrustedDisplaySession> DISPLAY_SESSIONS = new HashMap<>();
 
     private ShellCoreMain() {}
 
     public static void main(String[] args) throws Exception {
-        final String expectedToken = args != null && args.length > 0 ? args[0].trim() : "";
+        if (Looper.myLooper() == null) {
+            if (Looper.getMainLooper() == null) {
+                Looper.prepareMainLooper();
+            } else {
+                Looper.prepare();
+            }
+        }
+        final String expectedToken = resolveExpectedToken(args);
         if (!TOKEN_PATTERN.matcher(expectedToken).matches()) {
             throw new IllegalArgumentException("missing or invalid core auth token");
         }
-
+        ShellContext.INSTANCE.getPackageName();
         Runtime.getRuntime().addShutdownHook(new Thread(ShellCoreMain::releaseAllDisplays, "Androiddesktop-core-shutdown"));
         try (ServerSocket server = new ServerSocket()) {
             server.setReuseAddress(true);
@@ -83,34 +103,61 @@ public final class ShellCoreMain {
             System.out.println("ANDROIDDESKTOP_CORE_READY host=" + HOST + " port=" + PORT + " uid=" + Process.myUid());
             while (true) {
                 final Socket accepted = server.accept();
-                try (Socket client = accepted;
-                     BufferedReader reader = new BufferedReader(new InputStreamReader(client.getInputStream(), StandardCharsets.UTF_8));
-                     OutputStreamWriter writer = new OutputStreamWriter(client.getOutputStream(), StandardCharsets.UTF_8)) {
-                    final String request = safe(reader.readLine());
-                    final int delimiter = request.indexOf('|');
-                    final String suppliedToken = delimiter > 0 ? request.substring(0, delimiter) : "";
-                    final String command = delimiter > 0 ? request.substring(delimiter + 1) : "";
-                    final String response = constantTimeEquals(expectedToken, suppliedToken)
-                            ? handle(command)
-                            : "ERR auth";
-                    writer.write(response.replace('\n', ' '));
-                    writer.write("\n");
-                    writer.flush();
-                } catch (Throwable error) {
-                    System.err.println("core-client-error " + error.getClass().getSimpleName() + ": " + safe(error.getMessage()));
-                }
+                accepted.setTcpNoDelay(true);
+                final Thread handler = new Thread(
+                        () -> handleClient(expectedToken, accepted),
+                        "Androiddesktop-core-client"
+                );
+                handler.setDaemon(true);
+                handler.start();
             }
         } finally {
             releaseAllDisplays();
         }
     }
 
+        private static void handleClient(String expectedToken, Socket accepted) {
+        try (Socket client = accepted;
+             BufferedReader reader = new BufferedReader(new InputStreamReader(client.getInputStream(), StandardCharsets.UTF_8));
+             OutputStreamWriter writer = new OutputStreamWriter(client.getOutputStream(), StandardCharsets.UTF_8)) {
+            boolean inputPriorityApplied = false;
+            String request;
+            while ((request = reader.readLine()) != null) {
+                final int delimiter = request.indexOf('|');
+                final String suppliedToken = delimiter > 0 ? request.substring(0, delimiter) : "";
+                final String command = delimiter > 0 ? request.substring(delimiter + 1) : "";
+                final boolean authenticated = constantTimeEquals(expectedToken, suppliedToken);
+                if (!inputPriorityApplied && authenticated
+                        && (command.startsWith("tap|") || command.startsWith("touch|")
+                        || command.startsWith("key|") || command.startsWith("key-event|"))) {
+                    Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY);
+                    inputPriorityApplied = true;
+                }
+                final String response = authenticated ? handle(command) : "ERR auth";
+                writer.write(response.replace('\n', ' '));
+                writer.write("\n");
+                writer.flush();
+            }
+        } catch (Throwable error) {
+            System.err.println("core-client-error " + error.getClass().getSimpleName() + ": " + safe(error.getMessage()));
+        }
+    }
+    private static String resolveExpectedToken(String[] args) throws IOException {
+        if (args == null || args.length == 0) return "";
+        if ("--token-file".equals(args[0]) && args.length >= 2) {
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(new FileInputStream(args[1]), StandardCharsets.UTF_8))) {
+                return safe(reader.readLine()).trim();
+            }
+        }
+        return safe(args[0]).trim();
+    }
     private static String handle(String command) {
         final String[] parts = command.split("\\|", -1);
         final String operation = parts.length == 0 ? "" : parts[0];
         switch (operation) {
             case "ping":
-                return "OK shellUid=" + Process.myUid() + " pid=" + Process.myPid();
+                                return "OK shellUid=" + Process.myUid() + " pid=" + Process.myPid() + " protocol=4";
+
             case "display-create": {
                 if (parts.length != 5) return "ERR usage display-create|width|height|density|fps";
                 final Integer width = parseInt(parts[1]);
@@ -138,13 +185,59 @@ public final class ShellCoreMain {
                             + " height=" + session.height
                             + " density=" + session.density
                             + " fps=" + session.fps
-                            + " codec=avc trusted=true";
+                            + " codec=avc trusted=" + session.trusted;
                 } catch (Throwable error) {
                     if (session != null) session.close();
                     return "ERR trusted-display-create " + errorChain(error);
                 }
             }
+                        case "display-resize": {
+                if (parts.length != 7) return "ERR usage display-resize|displayId|package|width|height|density|fps";
+                final Integer oldDisplayId = parseInt(parts[1]);
+                final String pkg = validPackage(parts[2]);
+                final Integer width = parseInt(parts[3]);
+                final Integer height = parseInt(parts[4]);
+                final Integer density = parseInt(parts[5]);
+                final Integer fps = parseInt(parts[6]);
+                if (oldDisplayId == null) return "ERR invalid displayId";
+                if (pkg == null) return "ERR invalid package";
+                if (width == null || width < 320 || width > 4096) return "ERR invalid width";
+                if (height == null || height < 320 || height > 4096) return "ERR invalid height";
+                if (density == null || density < 80 || density > 1000) return "ERR invalid density";
+                if (fps == null || fps < 15 || fps > 120) return "ERR invalid fps";
+                final TrustedDisplaySession oldSession;
+                synchronized (DISPLAY_SESSIONS) {
+                    oldSession = DISPLAY_SESSIONS.get(oldDisplayId);
+                }
+                if (oldSession == null) return "ERR display session not found id=" + oldDisplayId;
+                TrustedDisplaySession replacement = null;
+                try {
+                    replacement = TrustedDisplaySession.create(width, height, density, fps);
+                    final String moved = ActivityTaskRouter.moveTaskToDisplay(oldDisplayId, replacement.displayId, pkg);
+                    if (!moved.startsWith("OK")) {
+                        replacement.close();
+                        return "ERR trusted-display-resize " + moved;
+                    }
+                    synchronized (DISPLAY_SESSIONS) {
+                        DISPLAY_SESSIONS.remove(oldDisplayId);
+                        DISPLAY_SESSIONS.put(replacement.displayId, replacement);
+                    }
+                    oldSession.close();
+                    return "OK trustedDisplay displayId=" + replacement.displayId
+                            + " streamPort=" + replacement.streamPort
+                            + " width=" + replacement.width
+                            + " height=" + replacement.height
+                            + " density=" + replacement.density
+                            + " fps=" + replacement.fps
+                                                        + " codec=avc trusted=" + replacement.trusted;
+
+                } catch (Throwable error) {
+                    if (replacement != null) replacement.close();
+                    return "ERR trusted-display-resize " + errorChain(error);
+                }
+            }
             case "display-release": {
+
                 if (parts.length != 2) return "ERR usage display-release|displayId";
                 final Integer displayId = parseInt(parts[1]);
                 if (displayId == null) return "ERR invalid displayId";
@@ -153,8 +246,22 @@ public final class ShellCoreMain {
                     session = DISPLAY_SESSIONS.remove(displayId);
                 }
                 if (session == null) return "ERR display session not found id=" + displayId;
+                final int removedTasks = ActivityTaskRouter.removeTasksOnDisplay(displayId);
                 session.close();
-                return "OK display released id=" + displayId;
+                return "OK display released id=" + displayId + " tasksRemoved=" + removedTasks;
+            }
+            case "display-release-all": {
+                if (parts.length != 1) return "ERR usage display-release-all";
+                final List<TrustedDisplaySession> sessions;
+                synchronized (DISPLAY_SESSIONS) {
+                    sessions = new ArrayList<>(DISPLAY_SESSIONS.values());
+                    DISPLAY_SESSIONS.clear();
+                }
+                for (TrustedDisplaySession session : sessions) {
+            ActivityTaskRouter.removeTasksOnDisplay(session.displayId);
+            session.close();
+        }
+                return "OK display released-all count=" + sessions.size();
             }
             case "launch": {
                 if (parts.length != 3) return "ERR usage launch|displayId|package";
@@ -165,17 +272,15 @@ public final class ShellCoreMain {
                 synchronized (DISPLAY_SESSIONS) {
                     if (!DISPLAY_SESSIONS.containsKey(displayId)) return "ERR trusted display not owned id=" + displayId;
                 }
-                final String component = resolveLauncherComponent(pkg);
-                if (component == null) return "ERR launcher activity not found for " + pkg;
-                return exec(
-                        "/system/bin/am", "start", "-W",
-                        "--user", "current",
-                        "--display", String.valueOf(displayId),
-                        "-f", "0x10000000",
-                        "--activity-multiple-task",
-                        "-n", component
-                );
+
+                                try {
+                    return ActivityTaskRouter.launchOnDisplay(displayId, pkg);
+                } catch (Throwable error) {
+                    return "ERR task-router " + errorChain(error);
+                }
+
             }
+
             case "tap": {
                 if (parts.length != 4) return "ERR usage tap|displayId|x|y";
                 final Integer displayId = parseInt(parts[1]);
@@ -184,7 +289,24 @@ public final class ShellCoreMain {
                 if (displayId == null) return "ERR invalid displayId";
                 if (x == null) return "ERR invalid x";
                 if (y == null) return "ERR invalid y";
-                return exec("/system/bin/input", "-d", String.valueOf(displayId), "tap", String.valueOf(x), String.valueOf(y));
+                final long now = android.os.SystemClock.uptimeMillis();
+                final String down = InputInjector.touch(displayId, MotionEvent.ACTION_DOWN, x, y, now, now);
+                if (!down.startsWith("OK")) return down;
+                return InputInjector.touch(displayId, MotionEvent.ACTION_UP, x, y, now, android.os.SystemClock.uptimeMillis());
+            }
+            case "touch": {
+                if (parts.length != 7) return "ERR usage touch|displayId|action|x|y|downTime|eventTime";
+                final Integer displayId = parseInt(parts[1]);
+                final Integer action = parseInt(parts[2]);
+                final Integer x = parseInt(parts[3]);
+                final Integer y = parseInt(parts[4]);
+                final Long downTime = parseLong(parts[5]);
+                final Long eventTime = parseLong(parts[6]);
+                if (displayId == null) return "ERR invalid displayId";
+                if (action == null || (action != MotionEvent.ACTION_DOWN && action != MotionEvent.ACTION_MOVE && action != MotionEvent.ACTION_UP && action != MotionEvent.ACTION_CANCEL)) return "ERR invalid action";
+                if (x == null || y == null) return "ERR invalid coordinates";
+                if (downTime == null || eventTime == null || downTime < 0L || eventTime < downTime) return "ERR invalid event time";
+                return InputInjector.touch(displayId, action, x, y, downTime, eventTime);
             }
             case "key": {
                 if (parts.length != 3) return "ERR usage key|displayId|keyCode";
@@ -192,7 +314,26 @@ public final class ShellCoreMain {
                 final Integer keyCode = parseInt(parts[2]);
                 if (displayId == null) return "ERR invalid displayId";
                 if (keyCode == null) return "ERR invalid keyCode";
-                return exec("/system/bin/input", "-d", String.valueOf(displayId), "keyevent", String.valueOf(keyCode));
+                final long now = android.os.SystemClock.uptimeMillis();
+                final String down = InputInjector.key(displayId, KeyEvent.ACTION_DOWN, keyCode, now, now, 0, 0);
+                if (!down.startsWith("OK")) return down;
+                return InputInjector.key(displayId, KeyEvent.ACTION_UP, keyCode, now, android.os.SystemClock.uptimeMillis(), 0, 0);
+            }
+            case "key-event": {
+                if (parts.length != 8) return "ERR usage key-event|displayId|action|keyCode|downTime|eventTime|metaState|repeatCount";
+                final Integer displayId = parseInt(parts[1]);
+                final Integer action = parseInt(parts[2]);
+                final Integer keyCode = parseInt(parts[3]);
+                final Long downTime = parseLong(parts[4]);
+                final Long eventTime = parseLong(parts[5]);
+                final Integer metaState = parseInt(parts[6]);
+                final Integer repeatCount = parseInt(parts[7]);
+                if (displayId == null) return "ERR invalid displayId";
+                if (action == null || (action != KeyEvent.ACTION_DOWN && action != KeyEvent.ACTION_UP)) return "ERR invalid key action";
+                if (keyCode == null || keyCode < 0) return "ERR invalid keyCode";
+                if (downTime == null || eventTime == null || downTime < 0L || eventTime < downTime) return "ERR invalid key event time";
+                if (metaState == null || repeatCount == null || repeatCount < 0) return "ERR invalid key state";
+                return InputInjector.key(displayId, action, keyCode, downTime, eventTime, metaState, repeatCount);
             }
             default:
                 return "ERR unknown command";
@@ -205,7 +346,8 @@ public final class ShellCoreMain {
         final int density;
         final int fps;
         final int displayId;
-        final int streamPort;
+                final int streamPort;
+        final boolean trusted;
         final MediaCodec encoder;
         final Surface encoderSurface;
         final VirtualDisplay virtualDisplay;
@@ -222,7 +364,8 @@ public final class ShellCoreMain {
                 int width,
                 int height,
                 int density,
-                int fps,
+                                int fps,
+                boolean trusted,
                 MediaCodec encoder,
                 Surface encoderSurface,
                 VirtualDisplay virtualDisplay,
@@ -232,6 +375,7 @@ public final class ShellCoreMain {
             this.height = height;
             this.density = density;
             this.fps = fps;
+            this.trusted = trusted;
             this.encoder = encoder;
             this.encoderSurface = encoderSurface;
             this.virtualDisplay = virtualDisplay;
@@ -269,22 +413,38 @@ public final class ShellCoreMain {
                 streamServer.setReuseAddress(true);
                 streamServer.bind(new InetSocketAddress(InetAddress.getByName(HOST), 0));
 
-                final int flags = buildTrustedDisplayFlags();
-                final Constructor<DisplayManager> constructor = DisplayManager.class.getDeclaredConstructor(Context.class);
+                                final Constructor<DisplayManager> constructor = DisplayManager.class.getDeclaredConstructor(Context.class);
                 constructor.setAccessible(true);
                 final DisplayManager displayManager = constructor.newInstance(ShellContext.INSTANCE);
-                display = displayManager.createVirtualDisplay(
-                        "Androiddesktop-trusted-" + Process.myPid() + "-" + System.nanoTime(),
-                        width,
-                        height,
-                        density,
-                        inputSurface,
-                        flags
-                );
+                boolean trusted = true;
+                int flags = buildDisplayFlags(true);
+                try {
+                    display = displayManager.createVirtualDisplay(
+                            "Androiddesktop-trusted-" + Process.myPid() + "-" + System.nanoTime(),
+                            width,
+                            height,
+                            density,
+                            inputSurface,
+                            flags
+                    );
+                } catch (SecurityException error) {
+                    final String message = safe(error.getMessage());
+                    if (!message.contains("ADD_TRUSTED_DISPLAY")) throw error;
+                    trusted = false;
+                    flags = buildDisplayFlags(false);
+                    display = displayManager.createVirtualDisplay(
+                            "Androiddesktop-shell-" + Process.myPid() + "-" + System.nanoTime(),
+                            width,
+                            height,
+                            density,
+                            inputSurface,
+                            flags
+                    );
+                }
                 if (display == null) throw new IllegalStateException("DisplayManager.createVirtualDisplay returned null flags=0x" + Integer.toHexString(flags));
 
                 final TrustedDisplaySession session = new TrustedDisplaySession(
-                        width, height, density, fps, encoder, inputSurface, display, streamServer);
+                        width, height, density, fps, trusted, encoder, inputSurface, display, streamServer);
                 session.acceptThread.start();
                 session.encodeThread.start();
                 return session;
@@ -298,18 +458,19 @@ public final class ShellCoreMain {
             }
         }
 
-        private static int buildTrustedDisplayFlags() {
+                                                private static int buildDisplayFlags(boolean trusted) {
+            if (Build.VERSION.SDK_INT < 30) {
+                throw new UnsupportedOperationException("Shell-owned VirtualDisplay requires Android 11+");
+            }
             int flags = DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC
                     | DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
                     | DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION
                     | VD_FLAG_SUPPORTS_TOUCH
-                    | VD_FLAG_ROTATES_WITH_CONTENT
                     | VD_FLAG_DESTROY_CONTENT_ON_REMOVAL;
+            if (!trusted) return flags;
+            flags |= VD_FLAG_TRUSTED;
             if (Build.VERSION.SDK_INT >= 33) {
-                                flags |= VD_FLAG_TRUSTED
-                        | VD_FLAG_OWN_DISPLAY_GROUP
-                        | VD_FLAG_TOUCH_FEEDBACK_DISABLED;
-
+                flags |= VD_FLAG_OWN_DISPLAY_GROUP | VD_FLAG_TOUCH_FEEDBACK_DISABLED;
             }
             if (Build.VERSION.SDK_INT >= 34) {
                 flags |= VD_FLAG_OWN_FOCUS | VD_FLAG_DEVICE_DISPLAY_GROUP;
@@ -458,6 +619,259 @@ public final class ShellCoreMain {
         }
     }
 
+        @SuppressLint({"PrivateApi", "BlockedPrivateApi"})
+    private static final class ActivityTaskRouter {
+        private static final String KEY_LAUNCH_DISPLAY_ID = "android.activity.launchDisplayId";
+        private static final int USER_CURRENT = -2;
+        private static final Object ACTIVITY_TASK_MANAGER;
+                private static final Method START_ACTIVITY_AS_USER;
+                private static final Method GET_TASKS;
+                private static final Field TASK_DISPLAY_ID;
+        private static final Method MOVE_ROOT_TASK_TO_DISPLAY;
+        private static final Method REMOVE_TASK;
+
+
+
+        static {
+            try {
+                final Class<?> activityTaskManagerClass = Class.forName("android.app.ActivityTaskManager");
+                final Method getService = activityTaskManagerClass.getDeclaredMethod("getService");
+                getService.setAccessible(true);
+                ACTIVITY_TASK_MANAGER = getService.invoke(null);
+                if (ACTIVITY_TASK_MANAGER == null) {
+                    throw new IllegalStateException("ActivityTaskManager service unavailable");
+                }
+                final Class<?> applicationThreadClass = Class.forName("android.app.IApplicationThread");
+                final Class<?> profilerInfoClass = Class.forName("android.app.ProfilerInfo");
+                START_ACTIVITY_AS_USER = ACTIVITY_TASK_MANAGER.getClass().getMethod(
+                        "startActivityAsUser",
+                        applicationThreadClass,
+                        String.class,
+                        String.class,
+                        Intent.class,
+                        String.class,
+                        IBinder.class,
+                        String.class,
+                        int.class,
+                        int.class,
+                        profilerInfoClass,
+                        Bundle.class,
+                        int.class
+                );
+                                                                GET_TASKS = resolveGetTasksMethod(ACTIVITY_TASK_MANAGER.getClass());
+                TASK_DISPLAY_ID = Class.forName("android.app.TaskInfo").getDeclaredField("displayId");
+                TASK_DISPLAY_ID.setAccessible(true);
+
+                                MOVE_ROOT_TASK_TO_DISPLAY = ACTIVITY_TASK_MANAGER.getClass().getMethod(
+                        "moveRootTaskToDisplay", int.class, int.class
+                );
+                REMOVE_TASK = ACTIVITY_TASK_MANAGER.getClass().getMethod("removeTask", int.class);
+
+            } catch (Throwable error) {
+                throw new ExceptionInInitializerError(error);
+            }
+        }
+
+        static String launchOnDisplay(int displayId, String packageName) {
+            final Intent launchIntent = resolveLaunchIntent(packageName);
+            if (launchIntent == null) return "ERR launcher activity not found for " + packageName;
+            launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+            final Bundle options = new Bundle();
+            options.putInt(KEY_LAUNCH_DISPLAY_ID, displayId);
+            final int startResult;
+            try {
+                startResult = (Integer) START_ACTIVITY_AS_USER.invoke(
+                        ACTIVITY_TASK_MANAGER,
+                        null,
+                        SHELL_PACKAGE,
+                        null,
+                        launchIntent,
+                        null,
+                        null,
+                        null,
+                        0,
+                        0,
+                        null,
+                        options,
+                        USER_CURRENT
+                );
+            } catch (Throwable error) {
+                return "ERR task-launch " + errorChain(error);
+            }
+            if (startResult < 0) return "ERR task-launch result=" + startResult;
+            final ActivityManager.RunningTaskInfo task = awaitTaskOnDisplay(displayId, packageName, 2_000L);
+            if (task == null) {
+                return "ERR task-launch accepted result=" + startResult
+                        + " but package=" + packageName + " not present on display=" + displayId;
+            }
+            final ComponentName top = task.topActivity;
+            return "OK taskLaunch displayId=" + displayId
+                    + " taskId=" + task.taskId
+                    + " startResult=" + startResult
+                    + " top=" + (top != null ? safe(top.flattenToShortString()) : packageName);
+        }
+
+                static String moveTaskToDisplay(int sourceDisplayId, int targetDisplayId, String packageName) {
+            final ActivityManager.RunningTaskInfo task = findTaskOnDisplay(sourceDisplayId, packageName);
+            if (task == null) {
+                return "ERR task-move source task not found package=" + packageName + " display=" + sourceDisplayId;
+            }
+            try {
+                MOVE_ROOT_TASK_TO_DISPLAY.invoke(ACTIVITY_TASK_MANAGER, task.taskId, targetDisplayId);
+            } catch (Throwable error) {
+                return "ERR task-move " + errorChain(error);
+            }
+            final ActivityManager.RunningTaskInfo moved = awaitTaskOnDisplay(targetDisplayId, packageName, 2_000L);
+            if (moved == null) {
+                return "ERR task-move package=" + packageName + " not present on target display=" + targetDisplayId;
+            }
+            return "OK taskMove taskId=" + moved.taskId + " from=" + sourceDisplayId + " to=" + targetDisplayId;
+        }
+
+                static int removeTasksOnDisplay(int displayId) {
+            try {
+                final Object raw = getTasks(displayId);
+                if (!(raw instanceof List<?>)) return 0;
+                int removed = 0;
+                for (Object item : (List<?>) raw) {
+                    if (!(item instanceof ActivityManager.RunningTaskInfo)) continue;
+                    final ActivityManager.RunningTaskInfo task = (ActivityManager.RunningTaskInfo) item;
+                    if (TASK_DISPLAY_ID.getInt(task) != displayId) continue;
+                    final Object result = REMOVE_TASK.invoke(ACTIVITY_TASK_MANAGER, task.taskId);
+                    if (!(result instanceof Boolean) || (Boolean) result) removed++;
+                }
+                return removed;
+            } catch (Throwable error) {
+                System.err.println("task-cleanup-error display=" + displayId + " " + errorChain(error));
+                return 0;
+            }
+        }
+        private static Intent resolveLaunchIntent(String packageName) {
+
+            final android.content.pm.PackageManager packageManager = ShellContext.INSTANCE.getPackageManager();
+            Intent intent = packageManager.getLaunchIntentForPackage(packageName);
+            if (intent == null) intent = packageManager.getLeanbackLaunchIntentForPackage(packageName);
+            return intent;
+        }
+
+        private static Method resolveGetTasksMethod(Class<?> serviceClass) throws NoSuchMethodException {
+            try {
+                return serviceClass.getMethod("getTasks", int.class, boolean.class, boolean.class, int.class);
+            } catch (NoSuchMethodException fourArgumentSignatureMissing) {
+                return serviceClass.getMethod("getTasks", int.class, boolean.class, boolean.class);
+            }
+        }
+
+        private static Object getTasks(int displayId) throws Exception {
+            if (GET_TASKS.getParameterCount() == 4) {
+                return GET_TASKS.invoke(ACTIVITY_TASK_MANAGER, 64, false, true, displayId);
+            }
+            return GET_TASKS.invoke(ACTIVITY_TASK_MANAGER, 64, false, true);
+        }
+
+        private static ActivityManager.RunningTaskInfo findTaskOnDisplay(int displayId, String packageName) {
+            try {
+                final Object raw = getTasks(displayId);
+
+                if (!(raw instanceof List<?>)) return null;
+                for (Object item : (List<?>) raw) {
+                    if (!(item instanceof ActivityManager.RunningTaskInfo)) continue;
+                                        final ActivityManager.RunningTaskInfo task = (ActivityManager.RunningTaskInfo) item;
+                                        if (TASK_DISPLAY_ID.getInt(task) != displayId) continue;
+                    if (belongsToPackage(task, packageName)) return task;
+
+                }
+            } catch (Throwable error) {
+                System.err.println("task-query-error " + errorChain(error));
+            }
+            return null;
+        }
+
+        private static ActivityManager.RunningTaskInfo awaitTaskOnDisplay(int displayId, String packageName, long timeoutMs) {
+            final long deadline = android.os.SystemClock.uptimeMillis() + timeoutMs;
+            do {
+                final ActivityManager.RunningTaskInfo task = findTaskOnDisplay(displayId, packageName);
+                if (task != null) return task;
+                android.os.SystemClock.sleep(25L);
+            } while (android.os.SystemClock.uptimeMillis() < deadline);
+            return findTaskOnDisplay(displayId, packageName);
+        }
+
+        private static boolean belongsToPackage(ActivityManager.RunningTaskInfo task, String packageName) {
+            if (task.topActivity != null && packageName.equals(task.topActivity.getPackageName())) return true;
+            if (task.baseActivity != null && packageName.equals(task.baseActivity.getPackageName())) return true;
+            final Intent baseIntent = task.baseIntent;
+            final ComponentName component = baseIntent != null ? baseIntent.getComponent() : null;
+            return component != null && packageName.equals(component.getPackageName());
+        }
+    }
+
+    @SuppressLint({"PrivateApi", "BlockedPrivateApi"})
+    private static final class InputInjector {
+        private static final int INJECT_ASYNC = 0;
+        private static final Object INPUT_MANAGER;
+        private static final Method SET_DISPLAY_ID;
+        private static final Method INJECT_INPUT_EVENT;
+
+        static {
+            try {
+                final Class<?> inputManagerClass = Class.forName("android.hardware.input.InputManager");
+                final Method getInstance = inputManagerClass.getDeclaredMethod("getInstance");
+                getInstance.setAccessible(true);
+                INPUT_MANAGER = getInstance.invoke(null);
+                final Class<?> inputEventClass = Class.forName("android.view.InputEvent");
+                SET_DISPLAY_ID = inputEventClass.getDeclaredMethod("setDisplayId", int.class);
+                SET_DISPLAY_ID.setAccessible(true);
+                INJECT_INPUT_EVENT = inputManagerClass.getDeclaredMethod("injectInputEvent", inputEventClass, int.class);
+                INJECT_INPUT_EVENT.setAccessible(true);
+            } catch (Throwable error) {
+                throw new ExceptionInInitializerError(error);
+            }
+        }
+
+                        static String touch(int displayId, int action, int x, int y, long downTime, long eventTime) {
+            final MotionEvent event = MotionEvent.obtain(
+                    downTime,
+                    eventTime,
+                    action,
+                    Math.max(0, x),
+                    Math.max(0, y),
+                    0
+            );
+            try {
+                event.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+                SET_DISPLAY_ID.invoke(event, displayId);
+                final Object injected = INJECT_INPUT_EVENT.invoke(INPUT_MANAGER, event, INJECT_ASYNC);
+                return Boolean.TRUE.equals(injected) ? "OK touch" : "ERR touch injection rejected";
+            } catch (Throwable error) {
+                return "ERR touch injection " + errorChain(error);
+            } finally {
+                event.recycle();
+            }
+        }
+
+        static String key(int displayId, int action, int keyCode, long downTime, long eventTime, int metaState, int repeatCount) {
+            final KeyEvent event = new KeyEvent(
+                    downTime,
+                    eventTime,
+                    action,
+                    keyCode,
+                    repeatCount,
+                    metaState,
+                    KeyCharacterMap.VIRTUAL_KEYBOARD,
+                    0,
+                    KeyEvent.FLAG_FROM_SYSTEM,
+                    InputDevice.SOURCE_KEYBOARD
+            );
+            try {
+                SET_DISPLAY_ID.invoke(event, displayId);
+                final Object injected = INJECT_INPUT_EVENT.invoke(INPUT_MANAGER, event, INJECT_ASYNC);
+                return Boolean.TRUE.equals(injected) ? "OK key" : "ERR key injection rejected";
+            } catch (Throwable error) {
+                return "ERR key injection " + errorChain(error);
+            }
+        }
+    }
     private static final class EncodedPacket {
         final int flags;
         final long ptsUs;
@@ -470,7 +884,10 @@ public final class ShellCoreMain {
         }
     }
 
+
+
     private static final class ShellContext extends ContextWrapper {
+
         static final ShellContext INSTANCE = new ShellContext(resolveBaseContext());
 
         private ShellContext(Context base) {
@@ -554,107 +971,30 @@ public final class ShellCoreMain {
             sessions = new ArrayList<>(DISPLAY_SESSIONS.values());
             DISPLAY_SESSIONS.clear();
         }
-        for (TrustedDisplaySession session : sessions) session.close();
-    }
-
-    private static String resolveLauncherComponent(String pkg) {
-        final String[][] candidates = new String[][] {
-                {"/system/bin/cmd", "package", "resolve-activity", "--brief", "--user", "current", "-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER", "-p", pkg},
-                {"/system/bin/pm", "resolve-activity", "--brief", "-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER", pkg},
-        };
-        for (String[] candidate : candidates) {
-            final String output = execCapture(candidate);
-            if (output == null) continue;
-            for (String line : output.split("\\R")) {
-                final String trimmed = line.trim();
-                if (COMPONENT_PATTERN.matcher(trimmed).matches()) return trimmed;
-            }
-        }
-        return null;
-    }
-
-    private static String execCapture(String... argv) {
-        try {
-            final List<String> command = new ArrayList<>(argv.length);
-            for (String value : argv) command.add(value);
-            final java.lang.Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
-            if (!waitForExit(process, 4_000L)) {
-                process.destroy();
-                return null;
-            }
-            if (process.exitValue() != 0) return null;
-            try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
-                final StringBuilder text = new StringBuilder();
-                String line;
-                while ((line = reader.readLine()) != null && text.length() < 512) {
-                    if (text.length() > 0) text.append('\n');
-                    text.append(line);
-                }
-                return text.toString().trim();
-            }
-        } catch (Throwable ignored) {
-            return null;
-        }
-    }
-
-    private static String exec(String... argv) {
-        try {
-            final List<String> command = new ArrayList<>(argv.length);
-            for (String value : argv) command.add(value);
-            final java.lang.Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
-            if (!waitForExit(process, 8_000L)) {
-                process.destroy();
-                return "ERR timeout " + (argv.length > 0 ? argv[0] : "");
-            }
-            final String output;
-            try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
-                final StringBuilder text = new StringBuilder();
-                String line;
-                while ((line = reader.readLine()) != null && text.length() < 800) {
-                    if (text.length() > 0) text.append(' ');
-                    text.append(line);
-                }
-                output = text.toString().trim();
-            }
-            if (process.exitValue() == 0) return "OK " + limit(output, 700);
-            return "ERR exit=" + process.exitValue() + " " + limit(output, 700);
-        } catch (Throwable error) {
-            return "ERR " + errorChain(error);
-        }
-    }
-
-    private static boolean waitForExit(java.lang.Process process, long timeoutMs) {
-        final long deadline = System.nanoTime() + timeoutMs * 1_000_000L;
-        while (System.nanoTime() < deadline) {
-            try {
-                process.exitValue();
-                return true;
-            } catch (IllegalThreadStateException ignored) {
-                try {
-                    Thread.sleep(25L);
-                } catch (InterruptedException interrupted) {
-                    Thread.currentThread().interrupt();
-                    return false;
-                }
-            }
-        }
-        try {
-            process.exitValue();
-            return true;
-        } catch (IllegalThreadStateException ignored) {
-            return false;
+        for (TrustedDisplaySession session : sessions) {
+            ActivityTaskRouter.removeTasksOnDisplay(session.displayId);
+            session.close();
         }
     }
 
     private static boolean constantTimeEquals(String expected, String actual) {
-        return MessageDigest.isEqual(expected.getBytes(StandardCharsets.UTF_8), actual.getBytes(StandardCharsets.UTF_8));
+        final byte[] left = expected.getBytes(StandardCharsets.UTF_8);
+        final byte[] right = actual.getBytes(StandardCharsets.UTF_8);
+        int diff = left.length ^ right.length;
+        final int count = Math.max(left.length, right.length);
+        for (int i = 0; i < count; i++) {
+            final int a = i < left.length ? left[i] & 0xff : 0;
+            final int b = i < right.length ? right[i] & 0xff : 0;
+            diff |= a ^ b;
+        }
+        return diff == 0;
     }
+
 
     private static String validPackage(String value) {
-        final String trimmed = safe(value).trim();
-        return PACKAGE_PATTERN.matcher(trimmed).matches() ? trimmed : null;
+        final String normalized = safe(value).trim();
+        return PACKAGE_PATTERN.matcher(normalized).matches() ? normalized : null;
     }
-
     private static Integer parseInt(String value) {
         try {
             return Integer.valueOf(value);
@@ -663,6 +1003,13 @@ public final class ShellCoreMain {
         }
     }
 
+    private static Long parseLong(String value) {
+        try {
+            return Long.valueOf(value);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
     private static String errorChain(Throwable error) {
         final StringBuilder text = new StringBuilder();
         Throwable current = error;

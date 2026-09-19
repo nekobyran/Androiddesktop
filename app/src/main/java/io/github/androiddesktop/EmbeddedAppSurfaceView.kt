@@ -10,11 +10,13 @@ import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.PixelCopy
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import android.view.View
 import android.widget.FrameLayout
 import android.widget.TextView
 import kotlin.math.roundToInt
@@ -28,12 +30,14 @@ import kotlin.math.roundToInt
  */
 class EmbeddedAppSurfaceView(
     context: Context,
-    private val targetPackage: String,
-    private val windowRoute: DesktopWindowRoute = DesktopWindowRoute.Auto,
+        private val targetPackage: String,
+        private val windowRoute: DesktopWindowRoute = DesktopWindowRoute.VirtualDisplayWorkspace,
+    private val privilegeChannel: DesktopPrivilegeChannel = DesktopPrivilegeChannel.Auto,
     private val onState: (State) -> Unit,
+
 ) : FrameLayout(context), SurfaceHolder.Callback {
 
-    data class State(
+        data class State(
         val displayId: Int?,
         val coreConnected: Boolean,
         val launched: Boolean,
@@ -43,30 +47,52 @@ class EmbeddedAppSurfaceView(
         val terminalFailure: Boolean = false,
     )
 
+    private data class TouchInput(
+        val displayId: Int,
+        val action: Int,
+        val x: Int,
+        val y: Int,
+        val downTimeMs: Long,
+        val eventTimeMs: Long,
+    )
+
     private val coreClient = PrivilegedCoreClient(context)
+
     private val mainHandler = Handler(Looper.getMainLooper())
     private val sessionDensityDpi = GlobalUiScale.effectiveDensityDpi(context)
     private val surfaceView = SurfaceView(context)
     private val statusView = TextView(context)
 
-    @Volatile private var released = false
+        @Volatile private var released = false
     @Volatile private var startInFlight = false
+    @Volatile private var resizeInFlight = false
+    private var resizeRunnable: Runnable? = null
     private var sessionInfo: PrivilegedCoreClient.TrustedDisplayInfo? = null
+
     private var decoder: TrustedDisplayDecoder? = null
     private var sessionStartNanos = 0L
-    private var lastDisplayCreateMs: Double? = null
+        private var lastDisplayCreateMs: Double? = null
     private var launchAccepted = false
-    private var decodedFrameSeen = false
+        private var decodedFrameSeen = false
     private var lastViewWidth = 0
     private var lastViewHeight = 0
+            private val touchQueueLock = Any()
+    private val touchQueue = ArrayDeque<TouchInput>()
+    private var touchDrainScheduled = false
+
+
+
+
 
     @Volatile
     var currentState: State = State(null, false, false, "等待 Surface")
         private set
 
     init {
-        setBackgroundColor(Color.BLACK)
+                setBackgroundColor(Color.BLACK)
         clipChildren = true
+        isFocusable = true
+        isFocusableInTouchMode = true
         surfaceView.setZOrderOnTop(false)
         surfaceView.holder.setFormat(PixelFormat.RGBA_8888)
         surfaceView.holder.addCallback(this)
@@ -102,24 +128,63 @@ class EmbeddedAppSurfaceView(
         }
     }
 
-    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+        override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
         lastViewWidth = width.coerceAtLeast(1)
         lastViewHeight = height.coerceAtLeast(1)
         if (sessionStartNanos == 0L) sessionStartNanos = SystemClock.elapsedRealtimeNanos()
-        if (sessionInfo == null && !startInFlight) {
-            startTrustedSession(lastViewWidth, lastViewHeight)
+                val existing = sessionInfo
+        when {
+            existing == null && !startInFlight -> startTrustedSession(lastViewWidth, lastViewHeight)
+            existing != null -> {
+                if (decoder == null) startDecoder(existing, "reused trusted display after Surface recreation")
+                if (launchAccepted) scheduleTrustedResize(lastViewWidth, lastViewHeight)
+            }
         }
+
     }
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
-        stopActiveSession(permanent = false)
+        detachDecoderForSurfaceLoss()
     }
 
-    fun releaseSession() {
+
+        fun releaseSession() {
         if (released) return
         released = true
         surfaceView.holder.removeCallback(this)
         stopActiveSession(permanent = true)
+    }
+
+    fun setStatusBadgeVisible(visible: Boolean) {
+        statusView.visibility = if (visible) View.VISIBLE else View.GONE
+    }
+
+    /**
+     * Resume a window that was created before the privileged CORE became available.
+     *
+     * Authorization may complete after this SurfaceView already reported a non-core terminal
+     * state. SurfaceHolder does not necessarily emit another surfaceChanged callback, so the
+     * pending app window needs one explicit retry edge when the CORE becomes ready.
+     */
+    fun retryAfterCoreReady(): Boolean {
+        if (released || startInFlight || sessionInfo != null) return false
+        val state = currentState
+        if (!state.terminalFailure || state.coreConnected) return false
+
+        if (!surfaceView.holder.surface.isValid || lastViewWidth <= 0 || lastViewHeight <= 0) {
+            publish(
+                State(
+                    displayId = null,
+                    coreConnected = true,
+                    launched = false,
+                    message = "特权 CORE 已就绪，等待显示 Surface 恢复后继续启动 $targetPackage…",
+                ),
+            )
+            return false
+        }
+
+        startTrustedSession(lastViewWidth, lastViewHeight)
+        return true
     }
 
     private fun startTrustedSession(viewWidth: Int, viewHeight: Int) {
@@ -192,61 +257,167 @@ class EmbeddedAppSurfaceView(
                 startDecoder(info, coreStatus.detail)
             }
         }
+        }
+
+    private fun scheduleTrustedResize(viewWidth: Int, viewHeight: Int) {
+        val info = sessionInfo ?: return
+        if (released || !launchAccepted) return
+        val requestedWidth = alignEven(viewWidth.coerceIn(MIN_DISPLAY_EDGE, MAX_DISPLAY_EDGE))
+        val requestedHeight = alignEven(viewHeight.coerceIn(MIN_DISPLAY_EDGE, MAX_DISPLAY_EDGE))
+        if (requestedWidth == info.width && requestedHeight == info.height) return
+        resizeRunnable?.let(mainHandler::removeCallbacks)
+        val task = Runnable {
+            resizeRunnable = null
+            resizeTrustedSession(requestedWidth, requestedHeight)
+        }
+        resizeRunnable = task
+        mainHandler.postDelayed(task, DISPLAY_RESIZE_DEBOUNCE_MS)
     }
 
-        private data class CoreStatus(val ready: Boolean, val detail: String)
+    private fun resizeTrustedSession(requestedWidth: Int, requestedHeight: Int) {
+        val previous = sessionInfo ?: return
+        if (released || resizeInFlight || !launchAccepted || !surfaceView.holder.surface.isValid) return
+        if (requestedWidth == previous.width && requestedHeight == previous.height) return
+        resizeInFlight = true
+        val requestedFps = (display?.refreshRate ?: previous.fps.toFloat())
+            .roundToInt()
+            .coerceIn(MIN_FPS, MAX_FPS)
+        val resizeStart = SystemClock.elapsedRealtimeNanos()
+        CoreIoDispatcher.execute {
+            val resized = runCatching {
+                coreClient.resizeTrustedDisplay(
+                    displayId = previous.displayId,
+                    packageName = targetPackage,
+                    width = requestedWidth,
+                    height = requestedHeight,
+                    densityDpi = sessionDensityDpi.coerceIn(80, 1000),
+                    fps = requestedFps,
+                )
+            }.getOrElse { error ->
+                PrivilegedCoreClient.TrustedDisplayCreateResult(
+                    success = false,
+                    info = null,
+                    response = "display resize exception ${error.javaClass.simpleName}: ${error.message.orEmpty()}",
+                )
+            }
+            val elapsedMs = nanosToMs(SystemClock.elapsedRealtimeNanos() - resizeStart)
+            post {
+                resizeInFlight = false
+                val next = resized.info
+                if (released || sessionInfo?.displayId != previous.displayId) {
+                    if (resized.success && next != null) {
+                        CoreIoDispatcher.execute { coreClient.releaseTrustedDisplay(next.displayId) }
+                    }
+                    return@post
+                }
+                if (!resized.success || next == null) {
+                    publish(
+                        currentState.copy(
+                            message = "TRUSTED display=${previous.displayId} 保持运行；尺寸 ${requestedWidth}×${requestedHeight} 更新失败：${resized.response}",
+                            terminalFailure = false,
+                        ),
+                    )
+                                        return@post
 
-    private fun ensureShellCore(): CoreStatus = synchronized(CORE_RECOVERY_LOCK) {
+                }
+
+                resizeRunnable?.let(mainHandler::removeCallbacks)
+                resizeRunnable = null
+                decoder?.stop()
+                decoder = null
+                synchronized(touchQueueLock) { touchQueue.clear() }
+                sessionInfo = next
+                decodedFrameSeen = false
+                lastDisplayCreateMs = elapsedMs
+                publish(
+                    State(
+                        displayId = next.displayId,
+                        coreConnected = true,
+                        launched = false,
+                        message = "TRUSTED display ${previous.displayId} → ${next.displayId} · ${next.width}×${next.height} · Task 已原位迁移，等待新尺寸首帧…",
+                        displayCreateMs = elapsedMs,
+                    ),
+                )
+                startDecoder(next, "resized trusted display with task migration")
+                if (lastViewWidth > 0 && lastViewHeight > 0) {
+                    scheduleTrustedResize(lastViewWidth, lastViewHeight)
+                }
+            }
+        }
+    }
+
+    private data class CoreStatus(val ready: Boolean, val detail: String)
+
+
+        private fun ensureShellCore(): CoreStatus = synchronized(CORE_RECOVERY_LOCK) {
         val initial = coreClient.ping(500)
-        if (initial.success) return@synchronized CoreStatus(true, "CORE=${initial.response} · requestedRoute=$windowRoute")
+        if (initial.success) {
+            return@synchronized CoreStatus(
+                true,
+                "CORE=${initial.response} · route=${DesktopCoreNative.windowRouteLabelNative(windowRoute.ordinal)} · privilege=${DesktopCoreNative.privilegeChannelLabelNative(privilegeChannel.ordinal)}",
+            )
+        }
 
         val token = CoreAuthTokenStore(context).ensureToken()
         val routePolicy = DesktopCoreNative.windowRoutePolicy(windowRoute.ordinal)
         if (!routePolicy.requiresTrustedCore) {
             return@synchronized CoreStatus(false, "路线 $windowRoute 不使用可信显示 CORE")
         }
-        if (!routePolicy.tryShizuku) {
-            return@synchronized recoverCoreViaWirelessAdb(token, initial.response, shizukuDetail = "forced-skip")
-        }
 
-        val shizuku = ShizukuCoreBridge.get(context).bootstrapCore(token, 4_000L)
-        if (shizuku.coreStarted) {
-            val recovered = coreClient.ping(700)
-            return@synchronized CoreStatus(
-                recovered.success,
-                if (recovered.success) {
-                    "CORE recovered via Shizuku · route=$windowRoute · ${shizuku.message}"
-                } else {
-                    "Shizuku reported CORE_READY but authenticated ping failed：${shizuku.message} · ${recovered.response}"
-                },
+        when (privilegeChannel) {
+            DesktopPrivilegeChannel.ShizukuSui -> recoverCoreViaShizuku(token)
+            DesktopPrivilegeChannel.WirelessAdb -> recoverCoreViaWirelessAdb(token, initial.response, shizukuDetail = "channel-skip")
+            DesktopPrivilegeChannel.Stellar -> CoreStatus(
+                false,
+                "Stellar 特权通道尚未接入 Androiddesktop，未启动 VirtualDisplay CORE",
             )
+            DesktopPrivilegeChannel.Auto -> {
+                val shizuku = recoverCoreViaShizuku(token)
+                if (shizuku.ready) {
+                    shizuku
+                } else {
+                    val adb = recoverCoreViaWirelessAdb(token, initial.response, shizuku.detail)
+                    if (adb.ready) adb else CoreStatus(false, "${adb.detail} · Stellar=尚未接入")
+                }
+            }
         }
-        if (!routePolicy.allowAdb) {
-            return@synchronized CoreStatus(false, "强制 Shizuku 路线失败，不执行 ADB fallback：${shizuku.message}")
-        }
-        if (shizuku.permissionRequired) {
-            return@synchronized CoreStatus(false, "Shizuku 正在运行但 Androiddesktop 尚未获得授权：${shizuku.message}")
-        }
-
-        recoverCoreViaWirelessAdb(token, initial.response, shizuku.message)
     }
+
+    private fun recoverCoreViaShizuku(token: String): CoreStatus {
+        val shizuku = ShizukuCoreBridge.get(context).bootstrapCore(token, 4_000L)
+        if (!shizuku.coreStarted) {
+            val reason = if (shizuku.permissionRequired) {
+                "Shizuku/Sui 正在运行但 Androiddesktop 尚未获得授权：${shizuku.message}"
+            } else {
+                "Shizuku/Sui CORE 启动失败：${shizuku.message}"
+            }
+            return CoreStatus(false, reason)
+        }
+        val recovered = coreClient.ping(700)
+        return CoreStatus(
+            recovered.success,
+            if (recovered.success) {
+                "CORE recovered via Shizuku/Sui · route=${DesktopCoreNative.windowRouteLabelNative(windowRoute.ordinal)} · ${shizuku.message}"
+            } else {
+                "Shizuku/Sui reported CORE_READY but authenticated ping failed：${shizuku.message} · ${recovered.response}"
+            },
+        )
+    }
+
 
     private fun recoverCoreViaWirelessAdb(token: String, initialResponse: String, shizukuDetail: String): CoreStatus {
         val bridge = AndroidAdbBridge.get(context)
-        val shellProbe = bridge.probeShell(2_500L)
-        if (!shellProbe.shellReady) {
-            return CoreStatus(
-                false,
-                "Shizuku=$shizukuDetail · CORE=$initialResponse · ADB shellReady=false transport=${shellProbe.transportConnected} uid=${shellProbe.uid ?: "?"} · ${shellProbe.message}",
-            )
-        }
-
         val bootstrap = bridge.bootstrapCore(context.packageName, token)
         val recovered = coreClient.ping(1_000)
         if (!bootstrap.coreStarted || !recovered.success) {
+            val prefix = if (bootstrap.connected) {
+                "ADB shell uid=2000 已验证，但 CORE 恢复失败"
+            } else {
+                "Wireless ADB CORE 恢复失败"
+            }
             return CoreStatus(
                 false,
-                "ADB shell uid=2000 已验证，但 CORE 恢复失败：${bootstrap.message} · ping=${recovered.response} · Shizuku=$shizukuDetail",
+                "$prefix：${bootstrap.message} · ping=${recovered.response} · Shizuku=$shizukuDetail · initialCORE=$initialResponse",
             )
         }
         return CoreStatus(true, "CORE recovered via Wireless ADB · route=$windowRoute · ${bootstrap.message} · ${recovered.response}")
@@ -257,24 +428,41 @@ class EmbeddedAppSurfaceView(
             terminalAndRelease("TRUSTED display=${info.displayId} 已创建，但解码 Surface 无效", true)
             return
         }
-        val activeDecoder = TrustedDisplayDecoder(
+                val activeDecoder = TrustedDisplayDecoder(
             streamPort = info.streamPort,
+            width = info.width,
+            height = info.height,
+            fps = info.fps,
             surface = surface,
-            onConnected = {
+                        onConnected = {
                 post {
                     if (released || sessionInfo?.displayId != info.displayId) return@post
-                    publish(
-                        State(
-                            info.displayId,
-                            true,
-                            false,
-                            "TRUSTED display=${info.displayId} · AVC 已连接，正在启动 $targetPackage…",
-                            lastDisplayCreateMs,
-                        ),
-                    )
-                    launchOnTrustedDisplay(info, coreDetail)
+                    if (launchAccepted) {
+                        publish(
+                            State(
+                                info.displayId,
+                                true,
+                                false,
+                                "TRUSTED display=${info.displayId} · AVC 已重连，复用现有应用会话…",
+                                lastDisplayCreateMs,
+                            ),
+                        )
+                        verifyFirstFrame(info, attempt = 0)
+                    } else {
+                        publish(
+                            State(
+                                info.displayId,
+                                true,
+                                false,
+                                "TRUSTED display=${info.displayId} · AVC 已连接，正在启动 $targetPackage…",
+                                lastDisplayCreateMs,
+                            ),
+                        )
+                        launchOnTrustedDisplay(info, coreDetail)
+                    }
                 }
             },
+
             onFirstFrame = {
                 post {
                     if (released || sessionInfo?.displayId != info.displayId) return@post
@@ -292,14 +480,8 @@ class EmbeddedAppSurfaceView(
                     }
                 }
             },
-            onError = { error ->
-                post {
-                    if (released || sessionInfo?.displayId != info.displayId) return@post
-                    terminalAndRelease(
-                        "TRUSTED display=${info.displayId} 视频流失败：$error",
-                        coreConnected = true,
-                    )
-                }
+                        onError = { error ->
+                handleDecoderFailure(info, error)
             },
         )
         decoder = activeDecoder
@@ -310,6 +492,53 @@ class EmbeddedAppSurfaceView(
                     coreConnected = true,
                 )
             }
+    }
+
+            private fun handleDecoderFailure(info: PrivilegedCoreClient.TrustedDisplayInfo, error: String) {
+        if (resizeInFlight || sessionInfo?.displayId != info.displayId) return
+        CoreIoDispatcher.execute {
+
+            val coreProbe = coreClient.ping(500)
+            post {
+                if (released || sessionInfo?.displayId != info.displayId) return@post
+                if (coreProbe.success) {
+                    terminalAndRelease(
+                        "TRUSTED display=${info.displayId} 视频流失败：$error",
+                        coreConnected = true,
+                    )
+                    return@post
+                }
+                recoverAfterCoreLoss(info, error, coreProbe.response)
+            }
+        }
+    }
+
+    private fun recoverAfterCoreLoss(
+        info: PrivilegedCoreClient.TrustedDisplayInfo,
+        decoderError: String,
+        coreProbe: String,
+    ) {
+        decoder?.stop()
+        decoder = null
+        sessionInfo = null
+        startInFlight = false
+        launchAccepted = false
+        decodedFrameSeen = false
+        synchronized(touchQueueLock) { touchQueue.clear() }
+        sessionStartNanos = SystemClock.elapsedRealtimeNanos()
+        lastDisplayCreateMs = null
+        publish(
+            State(
+                displayId = null,
+                coreConnected = false,
+                launched = false,
+                message = "CORE 中断，正在恢复 $targetPackage · previousDisplay=${info.displayId} · decoder=$decoderError · probe=$coreProbe",
+                terminalFailure = false,
+            ),
+        )
+                if (surfaceView.holder.surface.isValid && lastViewWidth > 0 && lastViewHeight > 0) {
+            startTrustedSession(info.width, info.height)
+        }
     }
 
     private fun launchOnTrustedDisplay(info: PrivilegedCoreClient.TrustedDisplayInfo, coreDetail: String) {
@@ -363,7 +592,7 @@ class EmbeddedAppSurfaceView(
                     bitmap.recycle()
                     if (rendered) {
                         val readyMs = nanosToMs(SystemClock.elapsedRealtimeNanos() - sessionStartNanos)
-                        publish(
+                                                publish(
                             State(
                                 info.displayId,
                                 true,
@@ -373,6 +602,10 @@ class EmbeddedAppSurfaceView(
                                 readyMs,
                             ),
                         )
+                        if (lastViewWidth > 0 && lastViewHeight > 0) {
+                            scheduleTrustedResize(lastViewWidth, lastViewHeight)
+                        }
+
                     } else {
                         retryFirstFrame(info, attempt, "PixelCopy=$result decodedFrame=$decodedFrameSeen")
                     }
@@ -425,32 +658,110 @@ class EmbeddedAppSurfaceView(
         return average >= FRAME_MIN_AVERAGE_LUMA || maxLuma - minLuma >= FRAME_MIN_LUMA_SPREAD
     }
 
-    private fun forwardTouch(event: MotionEvent) {
-        if (event.actionMasked != MotionEvent.ACTION_UP) return
+                private fun forwardTouch(event: MotionEvent) {
         val info = sessionInfo ?: return
+        val action = event.actionMasked
+        if (action !in SUPPORTED_TOUCH_ACTIONS) return
+        if (action == MotionEvent.ACTION_DOWN) requestFocus()
+
         val viewWidth = lastViewWidth.coerceAtLeast(1)
         val viewHeight = lastViewHeight.coerceAtLeast(1)
-        val x = (event.x / viewWidth * info.width)
-            .roundToInt()
-            .coerceIn(0, info.width - 1)
-        val y = (event.y / viewHeight * info.height)
-            .roundToInt()
-            .coerceIn(0, info.height - 1)
-        CoreIoDispatcher.execute {
-            val started = SystemClock.elapsedRealtimeNanos()
-            val result = coreClient.tap(info.displayId, x, y)
-            val elapsedMs = nanosToMs(SystemClock.elapsedRealtimeNanos() - started)
-            if (!result.success) {
-                Log.w("AndroiddesktopEmbed", "tap failed display=${info.displayId}: ${result.response}")
+        enqueueTouch(
+            TouchInput(
+                displayId = info.displayId,
+                action = action,
+                x = (event.x / viewWidth * info.width).roundToInt().coerceIn(0, info.width - 1),
+                y = (event.y / viewHeight * info.height).roundToInt().coerceIn(0, info.height - 1),
+                downTimeMs = event.downTime,
+                eventTimeMs = event.eventTime.coerceAtLeast(event.downTime),
+            ),
+        )
+    }
+
+    private fun enqueueTouch(input: TouchInput) {
+        val scheduleDrain = synchronized(touchQueueLock) {
+            if (input.action == MotionEvent.ACTION_MOVE && touchQueue.lastOrNull()?.action == MotionEvent.ACTION_MOVE) {
+                touchQueue.removeLast()
             }
-            if (elapsedMs >= 16.0) {
-                Log.d(
-                    "AndroiddesktopPerf",
-                    "input display=${info.displayId} target=$targetPackage roundTripMs=${"%.2f".format(elapsedMs)}",
-                )
+            touchQueue.addLast(input)
+            if (touchDrainScheduled) {
+                false
+            } else {
+                touchDrainScheduled = true
+                true
+            }
+        }
+        if (!scheduleDrain) return
+        CoreIoDispatcher.executeInput {
+            while (true) {
+                val next = synchronized(touchQueueLock) {
+                    if (touchQueue.isEmpty()) {
+                        touchDrainScheduled = false
+                        null
+                    } else {
+                        touchQueue.removeFirst()
+                    }
+                } ?: break
+                sendTouch(next)
             }
         }
     }
+
+
+    private fun sendTouch(input: TouchInput) {
+        val started = SystemClock.elapsedRealtimeNanos()
+        val result = coreClient.touch(
+            input.displayId,
+            input.action,
+            input.x,
+            input.y,
+            input.downTimeMs,
+            input.eventTimeMs,
+        )
+        val elapsedMs = nanosToMs(SystemClock.elapsedRealtimeNanos() - started)
+        if (!result.success) {
+            Log.w(
+                "AndroiddesktopEmbed",
+                "touch failed display=${input.displayId} action=${input.action}: ${result.response}",
+            )
+        }
+        if (elapsedMs >= 8.0) {
+            Log.d(
+                "AndroiddesktopPerf",
+                "input display=${input.displayId} target=$targetPackage action=${input.action} roundTripMs=${"%.2f".format(elapsedMs)}",
+            )
+        }
+    }
+
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val info = sessionInfo
+        if (info == null || event.action !in SUPPORTED_KEY_ACTIONS) {
+            return super.dispatchKeyEvent(event)
+        }
+        val action = event.action
+        val keyCode = event.keyCode
+        val downTime = event.downTime
+        val eventTime = event.eventTime.coerceAtLeast(downTime)
+        val metaState = event.metaState
+        val repeatCount = event.repeatCount
+        CoreIoDispatcher.executeInput {
+            val result = coreClient.keyEvent(
+                info.displayId,
+                action,
+                keyCode,
+                downTime,
+                eventTime,
+                metaState,
+                repeatCount,
+            )
+            if (!result.success) {
+                Log.w("AndroiddesktopEmbed", "key failed display=${info.displayId} action=$action keyCode=$keyCode: ${result.response}")
+            }
+        }
+        return true
+    }
+
 
     private fun terminalAndRelease(message: String, coreConnected: Boolean) {
         val displayId = sessionInfo?.displayId
@@ -478,21 +789,47 @@ class EmbeddedAppSurfaceView(
         }
     }
 
-    private fun stopActiveSession(permanent: Boolean) {
+            private fun detachDecoderForSurfaceLoss() {
+        resizeRunnable?.let(mainHandler::removeCallbacks)
+        resizeRunnable = null
+        decoder?.stop()
+
+        decoder = null
+        decodedFrameSeen = false
+        if (sessionInfo != null && !released) {
+            publish(
+                currentState.copy(
+                    launched = launchAccepted,
+                    message = "Surface 暂时不可用；保留 trusted display 会话等待重连",
+                    terminalFailure = false,
+                ),
+            )
+        }
+    }
+
+        private fun stopActiveSession(permanent: Boolean) {
         if (permanent) released = true
+        resizeRunnable?.let(mainHandler::removeCallbacks)
+        resizeRunnable = null
+        resizeInFlight = false
         startInFlight = false
         launchAccepted = false
-        decodedFrameSeen = false
+
+                decodedFrameSeen = false
         decoder?.stop()
         decoder = null
+
+        synchronized(touchQueueLock) { touchQueue.clear() }
         releaseCurrentDisplay()
         lastViewWidth = 0
+
         lastViewHeight = 0
         sessionStartNanos = 0L
         lastDisplayCreateMs = null
     }
 
     private fun releaseCurrentDisplay() {
+
         decoder?.stop()
         decoder = null
         val info = sessionInfo
@@ -536,10 +873,25 @@ class EmbeddedAppSurfaceView(
         const val DEFAULT_FPS = 60
         const val MIN_FPS = 30
         const val MAX_FPS = 60
-        const val FRAME_PROBE_SIZE = 48
+                const val FRAME_PROBE_SIZE = 48
         const val FRAME_PROBE_RETRIES = 16
         const val FRAME_PROBE_DELAY_MS = 220L
+        const val DISPLAY_RESIZE_DEBOUNCE_MS = 160L
+
         const val FRAME_MIN_AVERAGE_LUMA = 5.0
-        const val FRAME_MIN_LUMA_SPREAD = 8
+                const val FRAME_MIN_LUMA_SPREAD = 8
+
+                val SUPPORTED_TOUCH_ACTIONS = intArrayOf(
+
+            MotionEvent.ACTION_DOWN,
+            MotionEvent.ACTION_MOVE,
+            MotionEvent.ACTION_UP,
+            MotionEvent.ACTION_CANCEL,
+        )
+        val SUPPORTED_KEY_ACTIONS = intArrayOf(
+            KeyEvent.ACTION_DOWN,
+            KeyEvent.ACTION_UP,
+        )
+
     }
 }
