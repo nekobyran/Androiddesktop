@@ -296,69 +296,28 @@ class EmbeddedAppSurfaceView(
             )
         }
 
-        val token = CoreAuthTokenStore(context).ensureToken()
         val routePolicy = DesktopCoreNative.windowRoutePolicy(windowRoute.ordinal)
         if (!routePolicy.requiresTrustedCore) {
             return@synchronized CoreStatus(false, "路线 $windowRoute 不使用可信显示 CORE")
         }
 
-        when (privilegeChannel) {
-            DesktopPrivilegeChannel.ShizukuSui -> recoverCoreViaShizuku(token)
-            DesktopPrivilegeChannel.WirelessAdb -> recoverCoreViaWirelessAdb(token, initial.response, shizukuDetail = "channel-skip")
-            DesktopPrivilegeChannel.Stellar -> CoreStatus(
-                false,
-                "Stellar 特权通道尚未接入 Androiddesktop，未启动 VirtualDisplay CORE",
-            )
-            DesktopPrivilegeChannel.Auto -> {
-                val shizuku = recoverCoreViaShizuku(token)
-                if (shizuku.ready) {
-                    shizuku
-                } else {
-                    val adb = recoverCoreViaWirelessAdb(token, initial.response, shizuku.detail)
-                    if (adb.ready) adb else CoreStatus(false, "${adb.detail} · Stellar=尚未接入")
-                }
-            }
+        val recovery = PrivilegedCoreRecovery.recover(
+            context = context,
+            privilegeChannel = privilegeChannel,
+            reason = "window:$targetPackage",
+        )
+        if (!recovery.coreStarted) {
+            return@synchronized CoreStatus(false, recovery.message)
         }
-    }
-
-    private fun recoverCoreViaShizuku(token: String): CoreStatus {
-        val shizuku = ShizukuCoreBridge.get(context).bootstrapCore(token, 4_000L)
-        if (!shizuku.coreStarted) {
-            val reason = if (shizuku.permissionRequired) {
-                "Shizuku/Sui 正在运行但 Androiddesktop 尚未获得授权：${shizuku.message}"
-            } else {
-                "Shizuku/Sui CORE 启动失败：${shizuku.message}"
-            }
-            return CoreStatus(false, reason)
-        }
-        val recovered = coreClient.ping(700)
-        return CoreStatus(
+        val recovered = coreClient.ping(1_000)
+        CoreStatus(
             recovered.success,
             if (recovered.success) {
-                "CORE recovered via Shizuku/Sui · route=${DesktopCoreNative.windowRouteLabelNative(windowRoute.ordinal)} · ${shizuku.message}"
+                "CORE recovered via ${recovery.channel} · route=${DesktopCoreNative.windowRouteLabelNative(windowRoute.ordinal)} · ${recovery.message}"
             } else {
-                "Shizuku/Sui reported CORE_READY but authenticated ping failed：${shizuku.message} · ${recovered.response}"
+                "${recovery.channel} reported CORE_READY but authenticated ping failed：${recovery.message} · ${recovered.response}"
             },
         )
-    }
-
-
-    private fun recoverCoreViaWirelessAdb(token: String, initialResponse: String, shizukuDetail: String): CoreStatus {
-        val bridge = AndroidAdbBridge.get(context)
-        val bootstrap = bridge.bootstrapCore(context.packageName, token)
-        val recovered = coreClient.ping(1_000)
-        if (!bootstrap.coreStarted || !recovered.success) {
-            val prefix = if (bootstrap.connected) {
-                "ADB shell uid=2000 已验证，但 CORE 恢复失败"
-            } else {
-                "Wireless ADB CORE 恢复失败"
-            }
-            return CoreStatus(
-                false,
-                "$prefix：${bootstrap.message} · ping=${recovered.response} · Shizuku=$shizukuDetail · initialCORE=$initialResponse",
-            )
-        }
-        return CoreStatus(true, "CORE recovered via Wireless ADB · route=$windowRoute · ${bootstrap.message} · ${recovered.response}")
     }
     private fun startDecoder(info: PrivilegedCoreClient.TrustedDisplayInfo, coreDetail: String) {
         val surface = surfaceView.holder.surface

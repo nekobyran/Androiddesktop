@@ -3362,63 +3362,23 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
     private fun wirelessPairingCompletedBefore(): Boolean =
         onboardingPrefs.getBoolean("wireless_pairing_complete_v1", false)
 
-    private data class CoreRecoveryResult(
-        val coreStarted: Boolean,
-        val directShellReady: Boolean,
-        val channel: String,
-        val message: String,
-    )
-
-    private fun recoverCorePreferred(): CoreRecoveryResult {
+    private fun recoverCorePreferred(reason: String): PrivilegedCoreRecovery.Result {
         val route = customization.windowRoute
-        val privilege = customization.privilegeChannel
         val routePolicy = DesktopCoreNative.windowRoutePolicy(route.ordinal)
         if (!routePolicy.requiresTrustedCore) {
-            return CoreRecoveryResult(false, false, "ROUTE", "当前窗口技术路线 $route 不需要可信 Display CORE")
-        }
-        val token = runCatching { CoreAuthTokenStore(this).ensureToken() }.getOrElse {
-            return CoreRecoveryResult(false, false, "NONE", "无法创建本机 core token：${it.javaClass.simpleName}: ${it.message}")
-        }
-
-        fun viaShizuku(): CoreRecoveryResult {
-            val shizuku = ShizukuCoreBridge.get(this).bootstrapCore(token, 4_000L)
-            if (shizuku.coreStarted) {
-                return CoreRecoveryResult(true, false, "SHIZUKU", "route=$route · privilege=Shizuku/Sui · ${shizuku.message}")
-            }
-            return CoreRecoveryResult(false, false, "SHIZUKU", shizuku.message)
-        }
-
-        fun viaAdb(shizukuDetail: String = "channel-skip"): CoreRecoveryResult {
-            val adbBridge = AndroidAdbBridge.get(this)
-            val bootstrap = adbBridge.bootstrapCore(packageName, token)
-            if (bootstrap.coreStarted) {
-                return CoreRecoveryResult(true, false, "CORE", "Wireless ADB CORE_READY · route=$route · ${bootstrap.message}")
-            }
-            if (bootstrap.connected) {
-                return CoreRecoveryResult(false, true, "ADB", "ADB shell uid=2000 已验证，但 persistent CORE 启动失败：${bootstrap.message} · Shizuku=$shizukuDetail")
-            }
-            val pairingHistory = if (wirelessPairingCompletedBefore()) "曾完成配对" else "未完成过配对"
-            return CoreRecoveryResult(false, false, "ADB", "Wireless ADB CORE 启动失败（$pairingHistory）：${bootstrap.message} · Shizuku=$shizukuDetail")
-        }
-
-        return when (privilege) {
-            DesktopPrivilegeChannel.ShizukuSui -> viaShizuku()
-            DesktopPrivilegeChannel.WirelessAdb -> viaAdb()
-            DesktopPrivilegeChannel.Stellar -> CoreRecoveryResult(
-                false,
-                false,
-                "STELLAR",
-                "Stellar 特权通道尚未接入 Androiddesktop，未启动 VirtualDisplay CORE",
+            return PrivilegedCoreRecovery.Result(
+                coreStarted = false,
+                directShellReady = false,
+                channel = "ROUTE",
+                permissionRequired = false,
+                message = "当前窗口技术路线 $route 不需要可信 Display CORE",
             )
-            DesktopPrivilegeChannel.Auto -> {
-                val shizuku = viaShizuku()
-                if (shizuku.coreStarted || shizuku.message.contains("尚未获得授权")) shizuku
-                else {
-                    val adb = viaAdb(shizuku.message)
-                    if (adb.coreStarted) adb else adb.copy(message = "${adb.message} · Stellar=尚未接入")
-                }
-            }
         }
+        return PrivilegedCoreRecovery.recover(
+            context = this,
+            privilegeChannel = customization.privilegeChannel,
+            reason = reason,
+        )
     }
     private fun detectCoreOnStartup() {
         val selectedRoute = customization.windowRoute
@@ -3447,7 +3407,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
                 }
             }
 
-            val recovery = recoverCorePreferred()
+            val recovery = recoverCorePreferred("startup")
             runOnUiThread {
                 coreCheckInFlight = false
                 when {
@@ -3458,7 +3418,12 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
                         updateCoreStatusUi(false, recovery.message, recovery.channel)
                         updateConsole("${buildNiriIntro()}\n\n${recovery.message}")
                         autoCopyCoreFailure(recovery.message, force = true)
-                        wirelessGuidePanel?.setRequiredSetup(true)
+                        if (embeddedSessions.isEmpty() && !coreGuideDismissedByUser && !isFinishing && !isDestroyed) {
+                            Log.i("AndroiddesktopCoreRecovery", "reason=startup opening-required-guide zeroAppSessions=true")
+                            showWirelessDebugGuide(required = true, refresh = true)
+                        } else {
+                            wirelessGuidePanel?.setRequiredSetup(true)
+                        }
                     }
                 }
             }
@@ -3479,7 +3444,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
                 return@execute
             }
 
-            val recovery = recoverCorePreferred()
+            val recovery = recoverCorePreferred("probe")
             runOnUiThread {
                 coreCheckInFlight = false
                 when {
@@ -3599,20 +3564,16 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
             if (isFinishing || isDestroyed) return@Runnable
             customization = customizationStore.load()
             val policy = DesktopCoreNative.windowRoutePolicy(customization.windowRoute.ordinal)
+            if (!policy.requiresTrustedCore) return@Runnable
             val channel = customization.privilegeChannel
-            if (!policy.requiresTrustedCore || (channel != DesktopPrivilegeChannel.Auto && channel != DesktopPrivilegeChannel.ShizukuSui)) {
-                return@Runnable
-            }
+            val plan = DesktopCoreNative.privilegeChannelPlan(channel.ordinal).toList()
+            if (PrivilegedCoreRecovery.BACKEND_SHIZUKU_SUI !in plan) return@Runnable
             val shizuku = ShizukuCoreBridge.get(this).status()
             Log.i(
                 "AndroiddesktopShizuku",
-                "lifecycle reason=$reason binder=${shizuku.binderAlive} permission=${shizuku.permissionGranted} uid=${shizuku.uid ?: -1} coreCheckInFlight=$coreCheckInFlight",
+                "lifecycle reason=$reason binder=${shizuku.binderAlive} permission=${shizuku.permissionGranted} uid=${shizuku.uid ?: -1} coreCheckInFlight=$coreCheckInFlight plan=${plan.joinToString()}",
             )
-            if (!shizuku.binderAlive || !shizuku.permissionGranted || !shizuku.privileged) {
-                updateCoreStatusUi(false, shizuku.message, "SHIZUKU")
-                wirelessGuidePanel?.refreshStatus()
-                return@Runnable
-            }
+            wirelessGuidePanel?.refreshStatus()
             if (!coreCheckInFlight) probeCoreOnly(resetGuideDismissal = false)
         }
         shizukuRecoveryRunnable = task
