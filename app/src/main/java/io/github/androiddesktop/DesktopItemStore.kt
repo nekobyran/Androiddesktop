@@ -30,7 +30,7 @@ import com.google.android.material.button.MaterialButton
 import eightbitlab.com.blurview.BlurTarget
 import eightbitlab.com.blurview.BlurView
 
-import org.json.JSONArray
+
 import java.util.UUID
 import kotlin.math.hypot
 import kotlin.math.max
@@ -56,22 +56,29 @@ class DesktopItemStore(context: Context) {
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     fun load(): List<DesktopItemRecord> {
-        val array = JSONArray(rawState())
-        return buildList(array.length()) {
-            for (index in 0 until array.length()) {
-                val item = array.getJSONObject(index)
-                add(
-                    DesktopItemRecord(
-                        id = item.getString("id"),
-                        kind = DesktopItemKind.valueOf(item.getString("kind")),
-                        title = item.getString("title"),
-                        packageName = item.optString("package", ""),
-                        parentFolderId = if (item.isNull("parent")) null else item.getString("parent"),
-                        x = item.optInt("x", 0),
-                        y = item.optInt("y", 0),
-                    )
-                )
-            }
+        val state = rawState()
+        val ids = DesktopCoreNative.desktopItemIds(state)
+        val titles = DesktopCoreNative.desktopItemTitles(state)
+        val packages = DesktopCoreNative.desktopItemPackages(state)
+        val parents = DesktopCoreNative.desktopItemParents(state)
+        val data = DesktopCoreNative.desktopItemData(state)
+        require(
+            titles.size == ids.size &&
+                packages.size == ids.size &&
+                parents.size == ids.size &&
+                data.size == ids.size * 3
+        ) { "Desktop item state shape mismatch" }
+        return List(ids.size) { index ->
+            val offset = index * 3
+            DesktopItemRecord(
+                id = ids[index],
+                kind = DesktopItemKind.entries[data[offset]],
+                title = titles[index],
+                packageName = packages[index],
+                parentFolderId = parents[index].takeIf { it.isNotEmpty() },
+                x = data[offset + 1],
+                y = data[offset + 2],
+            )
         }
     }
 

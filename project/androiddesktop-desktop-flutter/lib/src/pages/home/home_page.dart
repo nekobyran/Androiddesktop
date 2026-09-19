@@ -22,6 +22,7 @@ class _HomePageState extends State<HomePage> {
   final List<RemoteSessionView> _sessions = [];
   final Set<String> _busyDeviceIds = {};
   final Set<String> _manuallyDisconnectedDeviceIds = {};
+  bool _directConnectBusy = false;
   String? _discoveryError;
 
   @override
@@ -63,8 +64,10 @@ class _HomePageState extends State<HomePage> {
                     devices: _devices,
                     sessions: _sessions,
                     busyDeviceIds: _busyDeviceIds,
+                    directConnectBusy: _directConnectBusy,
                     discoveryError: _discoveryError,
                     onConnect: _connectFromUser,
+                    onDirectConnect: _connectDirectEndpoint,
                   ),
                 ),
                 Expanded(
@@ -106,6 +109,81 @@ class _HomePageState extends State<HomePage> {
     setState(() {
       _discoveryError = error.toString();
     });
+  }
+
+  Future<void> _connectDirectEndpoint() async {
+    final endpoint = await _askForDirectEndpoint();
+    if (endpoint == null || !mounted) return;
+    setState(() => _directConnectBusy = true);
+    late final RemoteDeviceView device;
+    try {
+      device = await _api.probeEndpoint(endpoint);
+      if (!mounted) return;
+      setState(() {
+        final existing = _devices.indexWhere((value) => value.id == device.id);
+        if (existing < 0) {
+          _devices = [..._devices, device];
+        } else {
+          _devices = _devices
+              .map((value) => value.id == device.id ? device : value)
+              .toList(growable: false);
+        }
+      });
+    } catch (error) {
+      if (mounted) _showError(error);
+      return;
+    } finally {
+      if (mounted) setState(() => _directConnectBusy = false);
+    }
+    await _connectFromUser(device);
+  }
+
+  Future<String?> _askForDirectEndpoint() async {
+    var endpoint = '';
+    return showDialog<String>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setDialogState) {
+          final valid = endpoint.trim().isNotEmpty;
+          return AlertDialog(
+            title: const Text('直连设备'),
+            content: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 380),
+              child: TextField(
+                autofocus: true,
+                textInputAction: TextInputAction.done,
+                decoration: const InputDecoration(
+                  labelText: 'IP 地址或 IP:端口',
+                  helperText: '适用于 mDNS 无法穿过 NAT 或虚拟网卡的设备。默认端口 38490。',
+                  border: OutlineInputBorder(),
+                ),
+                onChanged: (value) {
+                  endpoint = value;
+                  setDialogState(() {});
+                },
+                onSubmitted: (value) {
+                  if (value.trim().isNotEmpty) {
+                    Navigator.of(dialogContext).pop(value.trim());
+                  }
+                },
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(dialogContext).pop(),
+                child: const Text('取消'),
+              ),
+              FilledButton(
+                onPressed: valid
+                    ? () => Navigator.of(dialogContext).pop(endpoint.trim())
+                    : null,
+                child: const Text('连接'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
   }
 
   Future<void> _connectFromUser(RemoteDeviceView device) async {
@@ -229,8 +307,7 @@ class _HomePageState extends State<HomePage> {
       }
       setState(() => _sessions.add(session));
     } catch (error) {
-      if (mounted) {
-        _manuallyDisconnectedDeviceIds.add(device.id);
+      if (mounted && !automatic) {
         _showError(error);
       }
     } finally {
@@ -269,15 +346,19 @@ class _DevicePane extends StatelessWidget {
     required this.devices,
     required this.sessions,
     required this.busyDeviceIds,
+    required this.directConnectBusy,
     required this.discoveryError,
     required this.onConnect,
+    required this.onDirectConnect,
   });
 
   final List<RemoteDeviceView> devices;
   final List<RemoteSessionView> sessions;
   final Set<String> busyDeviceIds;
+  final bool directConnectBusy;
   final String? discoveryError;
   final ValueChanged<RemoteDeviceView> onConnect;
+  final VoidCallback onDirectConnect;
 
   @override
   Widget build(BuildContext context) {
@@ -295,6 +376,17 @@ class _DevicePane extends StatelessWidget {
                 Icon(Icons.devices_rounded, color: scheme.primary),
                 const SizedBox(width: 10),
                 Expanded(child: Text('设备', style: theme.textTheme.titleLarge)),
+                IconButton(
+                  tooltip: directConnectBusy ? '正在直连' : '直连设备',
+                  onPressed: directConnectBusy ? null : onDirectConnect,
+                  icon: directConnectBusy
+                      ? const SizedBox(
+                          width: 20,
+                          height: 20,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.add_link_rounded),
+                ),
               ],
             ),
           ),
@@ -339,7 +431,8 @@ class _DevicePane extends StatelessWidget {
                     child: Padding(
                       padding: const EdgeInsets.all(24),
                       child: Text(
-                        '正在查找 Androiddesktop…\n手机与电脑需要处于同一局域网，或先建立蓝牙 PAN 网络。',
+                        '正在查找 Androiddesktop…\n同一局域网或蓝牙 PAN 会自动发现；NAT / 虚拟网卡环境可使用上方“直连设备”。',
+
                         textAlign: TextAlign.center,
                         style: theme.textTheme.bodyMedium?.copyWith(
                           color: scheme.onSurfaceVariant,

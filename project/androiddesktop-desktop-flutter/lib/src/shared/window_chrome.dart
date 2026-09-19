@@ -73,18 +73,39 @@ class _WindowChromeState extends State<WindowChrome> {
     if (!_isWindows) return widget.child;
 
     final scheme = Theme.of(context).colorScheme;
+    final mediaQuery = MediaQuery.of(context);
+    final titleBarHeight = AppUiTokens.windowsTitleBarHeight;
+    final contentMediaQuery = mediaQuery.copyWith(
+      padding: EdgeInsets.fromLTRB(
+        mediaQuery.padding.left,
+        mediaQuery.padding.top + titleBarHeight,
+        mediaQuery.padding.right,
+        mediaQuery.padding.bottom,
+      ),
+      viewPadding: EdgeInsets.fromLTRB(
+        mediaQuery.viewPadding.left,
+        mediaQuery.viewPadding.top + titleBarHeight,
+        mediaQuery.viewPadding.right,
+        mediaQuery.viewPadding.bottom,
+      ),
+    );
+
     return ColoredBox(
       color: scheme.surface,
-      child: Column(
+      child: Stack(
+        fit: StackFit.expand,
         children: [
-          _WindowsTitleBar(
-            title: widget.title,
-            titleIcon: widget.titleIcon,
-            hoveredButton: _hoveredButton,
-            pressedButton: _pressedButton,
-            maximized: _maximized,
+          MediaQuery(data: contentMediaQuery, child: widget.child),
+          Align(
+            alignment: Alignment.topCenter,
+            child: _WindowsTitleBar(
+              title: widget.title,
+              titleIcon: widget.titleIcon,
+              hoveredButton: _hoveredButton,
+              pressedButton: _pressedButton,
+              maximized: _maximized,
+            ),
           ),
-          Expanded(child: widget.child),
         ],
       ),
     );
@@ -116,7 +137,7 @@ class _WindowsTitleBar extends StatelessWidget {
         child: Container(
           key: const ValueKey('windows-custom-titlebar'),
           height: AppUiTokens.windowsTitleBarHeight,
-          color: scheme.surface,
+          color: Colors.transparent,
           child: Stack(
             fit: StackFit.expand,
             children: [

@@ -463,16 +463,26 @@ object NiriWindowMotion {
 
     }
 
-    fun smoothScrollTo(scrollView: HorizontalScrollView, targetX: Int) {
+        fun smoothScrollTo(scrollView: HorizontalScrollView, targetX: Int) {
         val boundedTarget = targetX.coerceAtLeast(0)
         if (AppMotion.reducedMotion(scrollView.context)) {
             scrollView.scrollTo(boundedTarget, 0)
             return
         }
-        if (scrollView.scrollX == boundedTarget) return
-        val animator = ObjectAnimator.ofInt(scrollView, "scrollX", scrollView.scrollX, boundedTarget).apply {
-            duration = MotionTokens.ContentSwitchMs
-            interpolator = MotionTokens.EaseInOut
+        val start = scrollView.scrollX
+        if (start == boundedTarget) return
+        val animator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = NiriHorizontalSpring.durationMs
+            interpolator = android.view.animation.LinearInterpolator()
+            addUpdateListener { valueAnimator ->
+                val p = NiriHorizontalSpring.valueAt(valueAnimator.animatedFraction)
+                scrollView.scrollTo((start + (boundedTarget - start) * p).toInt(), 0)
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    scrollView.scrollTo(boundedTarget, 0)
+                }
+            })
         }
         AppMotion.start(scrollView, animator)
     }
@@ -634,7 +644,35 @@ object NiriWindowMotion {
         return next
     }
 
-    private fun currentGeneration(view: View): Int = operationGeneration[view] ?: 0
+        private fun currentGeneration(view: View): Int = operationGeneration[view] ?: 0
+
+    private data class SpringSpec(
+        val dampingRatio: Double,
+        val stiffness: Double,
+        val epsilon: Double,
+    ) {
+        private val omega0 = kotlin.math.sqrt(stiffness.coerceAtLeast(1.0))
+        private val zeta = dampingRatio.coerceAtLeast(0.01)
+        private val omegaD = omega0 * kotlin.math.sqrt((1.0 - zeta * zeta).coerceAtLeast(0.000001))
+        private val durationSeconds = (
+            -kotlin.math.ln(epsilon.coerceIn(0.000001, 0.1)) / (zeta * omega0)
+        ).coerceIn(0.18, 0.90)
+        val durationMs: Long = (durationSeconds * 1000.0).toLong().coerceAtLeast(1L)
+
+        fun valueAt(fraction: Float): Float {
+            if (fraction <= 0f) return 0f
+            if (fraction >= 1f) return 1f
+            val t = durationSeconds * fraction.toDouble()
+            val value = if (zeta >= 1.0) {
+                1.0 - (1.0 + omega0 * t) * kotlin.math.exp(-omega0 * t)
+            } else {
+                val envelope = kotlin.math.exp(-zeta * omega0 * t)
+                val ratio = zeta / kotlin.math.sqrt((1.0 - zeta * zeta).coerceAtLeast(0.000001))
+                1.0 - envelope * (kotlin.math.cos(omegaD * t) + ratio * kotlin.math.sin(omegaD * t))
+            }
+            return value.toFloat()
+        }
+    }
 
     private fun resetTransform(view: View) {
         view.visibility = View.VISIBLE

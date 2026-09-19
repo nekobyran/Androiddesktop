@@ -13,6 +13,7 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.net.Uri
 import android.net.wifi.WifiManager
+
 import android.os.BatteryManager
 import android.os.Build
 import android.provider.Settings
@@ -30,6 +31,7 @@ import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+
 import android.widget.Toast
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.card.MaterialCardView
@@ -39,6 +41,7 @@ import com.google.android.material.color.MaterialColors
 
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.navigation.NavigationView
+
 import com.google.android.material.progressindicator.LinearProgressIndicator
 import com.google.android.material.slider.Slider
 import com.google.android.material.textfield.TextInputEditText
@@ -71,6 +74,7 @@ class DesktopSettingsPanel(
         Remote(4112, "远程配对", "6 位安全配对与永久信任"),
     }
 
+
     private var state = store.load()
         private var selectedCategory = Category.Appearance
     private val contentHost = FrameLayout(context)
@@ -100,6 +104,7 @@ class DesktopSettingsPanel(
         }, LayoutParams(dp(32), dp(32)).apply { marginEnd = dp(10) })
         addView(title("设置"), LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
         addView(MaterialButton(context).apply {
+
             text = "恢复默认"
             isAllCaps = false
             minHeight = dp(48)
@@ -125,14 +130,16 @@ class DesktopSettingsPanel(
         gravity = Gravity.TOP
         setPadding(dp(16), 0, dp(16), dp(16))
 
-        navigation = NavigationView(context).apply {
+                navigation = NavigationView(context).apply {
             id = View.generateViewId()
             setBackgroundColor(Color.TRANSPARENT)
             itemIconTintList = navigationTextColors()
             itemTextColor = navigationTextColors()
-            itemHorizontalPadding = dp(18)
-            itemVerticalPadding = dp(2)
-            setPadding(0, dp(8), 0, dp(8))
+            itemBackground = navigationItemBackground()
+            itemHorizontalPadding = dp(16)
+            itemIconPadding = dp(14)
+            itemVerticalPadding = dp(3)
+            setPadding(dp(4), dp(8), dp(4), dp(8))
             Category.entries.forEachIndexed { order, category ->
                 menu.add(NAV_GROUP, category.menuId, order, category.label).apply {
                     isCheckable = true
@@ -140,6 +147,7 @@ class DesktopSettingsPanel(
                 }
             }
             menu.setGroupCheckable(NAV_GROUP, true, true)
+
             setNavigationItemSelectedListener { item ->
                 val next = Category.entries.firstOrNull { it.menuId == item.itemId }
                     ?: return@setNavigationItemSelectedListener false
@@ -193,9 +201,11 @@ class DesktopSettingsPanel(
                 Category.Shortcuts -> buildShortcutsPage(this)
                 Category.Battery -> buildBatteryPage(this)
                 Category.Gamepad -> buildGamepadPage(this)
-                Category.Wifi -> buildWifiPage(this)
+                                Category.Wifi -> buildWifiPage(this)
                 Category.Bluetooth -> buildBluetoothPage(this)
                 Category.Remote -> buildRemoteSettings(this)
+
+
             }
         }, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
     }
@@ -884,6 +894,58 @@ class DesktopSettingsPanel(
         buildStartMenuSettings(this)
     }
 
+        private fun notificationIslandPermissionPanel(): View = LinearLayout(context).apply {
+        orientation = VERTICAL
+        setPadding(0, dp(12), 0, dp(8))
+        addView(label("允许上岛的应用", 12f, true, onSurfaceVariant()))
+        addView(label("关闭某个应用后，它仍会进入通知中心，但不会替换中央时间胶囊。", 10.5f, false, onSurfaceVariant()), LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = dp(3) })
+        val launchIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val apps = context.packageManager.queryIntentActivities(launchIntent, 0)
+            .mapNotNull { info ->
+                val pkg = info.activityInfo?.packageName?.takeIf(String::isNotBlank) ?: return@mapNotNull null
+                val labelText = info.loadLabel(context.packageManager).toString().ifBlank { pkg.substringAfterLast('.') }
+                Triple(pkg, labelText, runCatching { info.loadIcon(context.packageManager) }.getOrNull())
+            }
+            .distinctBy { it.first }
+            .sortedBy { it.second.lowercase() }
+        apps.forEach { (pkg, appLabel, icon) ->
+            addView(LinearLayout(context).apply {
+                orientation = HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                minimumHeight = dp(56)
+                addView(MaterialCardView(context).apply {
+                    radius = dp(22).toFloat()
+                    cardElevation = 0f
+                    setCardBackgroundColor(themeColor(com.google.android.material.R.attr.colorSurfaceContainer, Material3Tokens.SurfaceContainer))
+                    addView(ImageView(context).apply {
+                        setImageDrawable(icon)
+                        scaleType = ImageView.ScaleType.FIT_CENTER
+                        setPadding(dp(8), dp(8), dp(8), dp(8))
+                    }, FrameLayout.LayoutParams(dp(44), dp(44)))
+                }, LayoutParams(dp(44), dp(44)))
+                addView(LinearLayout(context).apply {
+                    orientation = VERTICAL
+                    addView(label(appLabel, 12f, false, onSurface()))
+                    addView(label(pkg, 9.5f, false, onSurfaceVariant()).apply { maxLines = 1 })
+                }, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(12) })
+                addView(MaterialSwitch(context).apply {
+                    isChecked = pkg !in state.notificationIslandBlockedPackages
+                    contentDescription = "$appLabel 允许上岛"
+                    setOnCheckedChangeListener { _, allowed ->
+                        update { copy(notificationIslandBlockedPackages = notificationIslandBlockedPackages.withMembership(pkg, !allowed)) }
+                    }
+                }, LayoutParams(LayoutParams.WRAP_CONTENT, dp(48)))
+            })
+        }
+    }
+
+    private fun buildBottomBarPage(parent: LinearLayout) = with(parent) {
+
+        buildBottomBarSettings(this)
+        addDivider()
+        buildStartMenuSettings(this)
+    }
+
     private fun buildStartMenuSettings(parent: LinearLayout) = with(parent) {
         addView(choiceRow("样式", DesktopStartMenuStyle.entries, state.startMenuStyle, ::startMenuLabel) { update { copy(startMenuStyle = it) } })
         addView(infoRow("启用状态", if (state.bottomBarEnabled) "底栏已开启，开始菜单可用" else "底栏关闭时开始菜单不占用桌面"))
@@ -1011,7 +1073,7 @@ class DesktopSettingsPanel(
         onCustomizationChanged(state)
     }
 
-    private fun <T> choiceRow(
+        private fun <T> choiceRow(
         name: String,
         values: List<T>,
         selected: T,
@@ -1112,7 +1174,8 @@ class DesktopSettingsPanel(
         LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(6), 0, dp(6))
+            minimumHeight = dp(56)
+            setPadding(0, dp(7), 0, dp(7))
             addView(LinearLayout(context).apply {
                 orientation = VERTICAL
                 addView(label(name, 13f, false, onSurface()))
@@ -1122,11 +1185,12 @@ class DesktopSettingsPanel(
             }, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
             addView(MaterialSwitch(context).apply {
                 isChecked = checked
-                minWidth = dp(52)
-                minimumHeight = dp(48)
-                setOnCheckedChangeListener { _, value -> onChanged(value) }
-            })
+                contentDescription = name
+                setOnCheckedChangeListener { _, enabled -> onChanged(enabled) }
+            }, LayoutParams(LayoutParams.WRAP_CONTENT, dp(48)).apply { marginStart = dp(18) })
         }
+
+
 
     private fun infoRow(name: String, value: String): View = LinearLayout(context).apply {
         orientation = HORIZONTAL
@@ -1163,6 +1227,7 @@ class DesktopSettingsPanel(
         Category.Remote -> android.R.drawable.ic_menu_upload
     }
     private fun navigationTextColors(): ColorStateList {
+
         val checked = themeColor(com.google.android.material.R.attr.colorOnSecondaryContainer, Material3Tokens.OnSurface)
         val normal = onSurfaceVariant()
         return ColorStateList(

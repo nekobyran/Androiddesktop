@@ -19,6 +19,8 @@ if (-not (Test-Path $toolBin)) { throw "Android NDK toolchain missing: $toolBin"
 $env:CARGO_HOME = 'D:\vibecoding\sdk\rust\cargo'
 $env:RUSTUP_HOME = 'D:\vibecoding\sdk\rust\rustup'
 $env:CARGO_TARGET_DIR = $targetDir
+$cargo = Join-Path $env:CARGO_HOME 'bin\cargo.exe'
+if (-not (Test-Path -LiteralPath $cargo -PathType Leaf)) { throw "Cargo executable missing: $cargo" }
 
 $targets = @(
     @{ Rust='aarch64-linux-android'; Abi='arm64-v8a'; Linker='aarch64-linux-android24-clang.cmd' },
@@ -34,7 +36,7 @@ foreach ($target in $targets) {
     Set-Item -Path "Env:$envName" -Value $linker
     $args = @('build', '--manifest-path', (Join-Path $core 'Cargo.toml'), '--target', $target.Rust, '--locked')
     if ($Configuration -eq 'release') { $args += '--release' }
-    & cargo @args
+    & $cargo @args
     if ($LASTEXITCODE -ne 0) { throw "cargo build failed for $($target.Rust)" }
 
     $profile = if ($Configuration -eq 'release') { 'release' } else { 'debug' }

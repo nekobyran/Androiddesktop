@@ -18,6 +18,8 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "hmac",
+ "serde",
+ "serde_json",
  "sha2",
  "spake2",
  "subtle",

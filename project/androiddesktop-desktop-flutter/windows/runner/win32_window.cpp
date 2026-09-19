@@ -13,7 +13,16 @@ namespace {
 #define DWMWA_USE_IMMERSIVE_DARK_MODE 20
 #endif
 
+#ifndef WM_NCUAHDRAWCAPTION
+#define WM_NCUAHDRAWCAPTION 0x00AE
+#endif
+
+#ifndef WM_NCUAHDRAWFRAME
+#define WM_NCUAHDRAWFRAME 0x00AF
+#endif
+
 constexpr const wchar_t kWindowClassName[] = L"FLUTTER_RUNNER_WIN32_WINDOW";
+constexpr DWORD kCustomFrameWindowStyle = WS_OVERLAPPEDWINDOW & ~WS_CAPTION;
 constexpr const wchar_t kChildWindowProperty[] = L"FlutterWin32Window";
 constexpr const wchar_t kGetPreferredBrightnessRegKey[] =
     L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
@@ -188,7 +197,7 @@ bool Win32Window::Create(const std::wstring& title, const Point& origin,
   const double scale_factor = FlutterDesktopGetDpiForMonitor(monitor) / 96.0;
   HWND window = CreateWindow(
       WindowClassRegistrar::GetInstance()->GetWindowClass(), title.c_str(),
-      WS_OVERLAPPEDWINDOW, Scale(origin.x, scale_factor),
+                  kCustomFrameWindowStyle, Scale(origin.x, scale_factor),
       Scale(origin.y, scale_factor), Scale(size.width, scale_factor),
       Scale(size.height, scale_factor), nullptr, nullptr,
       GetModuleHandle(nullptr), this);
@@ -252,6 +261,15 @@ LRESULT Win32Window::ChildMessageHandler(HWND window, UINT const message,
 LRESULT Win32Window::MessageHandler(HWND hwnd, UINT const message,
                                     WPARAM const wparam,
                                     LPARAM const lparam) noexcept {
+  switch (message) {
+    case WM_NCCALCSIZE:
+      return 0;
+    case WM_NCPAINT:
+    case WM_NCUAHDRAWCAPTION:
+            case WM_NCUAHDRAWFRAME:
+      return 0;
+  }
+
   if (message == WM_NCHITTEST) {
     return HitTestWindowFrame(hwnd, lparam);
   }
@@ -291,8 +309,6 @@ LRESULT Win32Window::MessageHandler(HWND hwnd, UINT const message,
   }
 
   switch (message) {
-    case WM_NCCALCSIZE:
-      return 0;
     case WM_ERASEBKGND:
       return 1;
     case WM_GETMINMAXINFO: {

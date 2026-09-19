@@ -121,6 +121,7 @@ data class DesktopCustomization(
     val wallpaperMode: DesktopWallpaperMode = DesktopWallpaperMode.BuiltIn,
     val wallpaperUris: List<String> = emptyList(),
     val wallpaperUrl: String = "",
+
     val wallpaperRefreshMinutes: Int = 15,
     val wallpaperCrossfadeMs: Int = 420,
     val wallpaperActiveUri: String = "",
@@ -134,7 +135,7 @@ data class DesktopCustomization(
     val launcherPresentation: DesktopLauncherPresentation = DesktopLauncherPresentation.Fullscreen,
     val launcherLayoutMode: DesktopLauncherLayoutMode = DesktopLauncherLayoutMode.PagedGrid,
     val launcherColumns: Int = 7,
-    val launcherRows: Int = 5,
+        val launcherRows: Int = 5,
     val launcherBlurRadiusDp: Int = 22,
     val launcherWindowWidthDp: Int = 980,
     val launcherWindowHeightDp: Int = 640,
@@ -176,7 +177,10 @@ data class DesktopCustomization(
     val workbenchEnabled: Boolean = true,
     val autoHideDock: Boolean = false,
     val doubleClickOpen: Boolean = false,
-    val windowSnappingEnabled: Boolean = true,
+        val windowSnappingEnabled: Boolean = true,
+    val windowTransitionStyle: DesktopWindowTransitionStyle = DesktopWindowTransitionStyle.ScaleSettle,
+    val chromeLaunchStyle: DesktopChromeLaunchStyle = DesktopChromeLaunchStyle.Original,
+
     val bottomBarEnabled: Boolean = false,
     val bottomBarDirection: DesktopBarDirection = DesktopBarDirection.Bottom,
     val bottomBarSizePercent: Int = 100,
@@ -208,6 +212,8 @@ class DesktopCustomizationStore(context: Context) {
         wallpaperMode = enumValue(ENUM_WALLPAPER_MODE, PREF_WALLPAPER_MODE, DesktopCustomization.Default.wallpaperMode),
         wallpaperUris = wallpaperUrisValue(),
         wallpaperUrl = prefs.getString(PREF_WALLPAPER_URL, DesktopCustomization.Default.wallpaperUrl).orEmpty(),
+
+
                 wallpaperRefreshMinutes = normalizedInt(PREF_WALLPAPER_REFRESH, DesktopCustomization.Default.wallpaperRefreshMinutes, SETTING_WALLPAPER_REFRESH_MINUTES),
         wallpaperCrossfadeMs = normalizedInt(PREF_WALLPAPER_CROSSFADE, DesktopCustomization.Default.wallpaperCrossfadeMs, SETTING_WALLPAPER_CROSSFADE_MS),
         wallpaperActiveUri = prefs.getString(PREF_WALLPAPER_ACTIVE_URI, DesktopCustomization.Default.wallpaperActiveUri).orEmpty(),
@@ -226,7 +232,7 @@ class DesktopCustomizationStore(context: Context) {
         launcherPresentation = enumValue(ENUM_LAUNCHER_PRESENTATION, PREF_LAUNCHER_PRESENTATION, DesktopCustomization.Default.launcherPresentation),
         launcherLayoutMode = enumValue(ENUM_LAUNCHER_LAYOUT, PREF_LAUNCHER_LAYOUT, DesktopCustomization.Default.launcherLayoutMode),
         launcherColumns = normalizedInt(PREF_LAUNCHER_COLUMNS, DesktopCustomization.Default.launcherColumns, SETTING_LAUNCHER_COLUMNS),
-        launcherRows = normalizedInt(PREF_LAUNCHER_ROWS, DesktopCustomization.Default.launcherRows, SETTING_LAUNCHER_ROWS),
+                launcherRows = normalizedInt(PREF_LAUNCHER_ROWS, DesktopCustomization.Default.launcherRows, SETTING_LAUNCHER_ROWS),
         launcherBlurRadiusDp = normalizedInt(PREF_LAUNCHER_BLUR_RADIUS, DesktopCustomization.Default.launcherBlurRadiusDp, SETTING_LAUNCHER_BLUR_RADIUS_DP),
         launcherWindowWidthDp = normalizedInt(PREF_LAUNCHER_WINDOW_WIDTH, DesktopCustomization.Default.launcherWindowWidthDp, SETTING_LAUNCHER_WINDOW_WIDTH_DP),
         launcherWindowHeightDp = normalizedInt(PREF_LAUNCHER_WINDOW_HEIGHT, DesktopCustomization.Default.launcherWindowHeightDp, SETTING_LAUNCHER_WINDOW_HEIGHT_DP),
@@ -265,7 +271,9 @@ class DesktopCustomizationStore(context: Context) {
         workbenchEnabled = prefs.getBoolean(PREF_WORKBENCH_ENABLED, DesktopCustomization.Default.workbenchEnabled),
         autoHideDock = prefs.getBoolean(PREF_AUTO_HIDE_DOCK, DesktopCustomization.Default.autoHideDock),
         doubleClickOpen = prefs.getBoolean(PREF_DOUBLE_CLICK_OPEN, DesktopCustomization.Default.doubleClickOpen),
-        windowSnappingEnabled = prefs.getBoolean(PREF_WINDOW_SNAPPING, DesktopCustomization.Default.windowSnappingEnabled),
+                windowSnappingEnabled = prefs.getBoolean(PREF_WINDOW_SNAPPING, DesktopCustomization.Default.windowSnappingEnabled),
+        windowTransitionStyle = enumValue(ENUM_WINDOW_TRANSITION_STYLE, PREF_WINDOW_TRANSITION_STYLE, DesktopCustomization.Default.windowTransitionStyle),
+        chromeLaunchStyle = enumValue(ENUM_CHROME_LAUNCH_STYLE, PREF_CHROME_LAUNCH_STYLE, DesktopCustomization.Default.chromeLaunchStyle),
         bottomBarEnabled = prefs.getBoolean(PREF_BOTTOM_ENABLED, DesktopCustomization.Default.bottomBarEnabled),
         bottomBarDirection = enumValue(ENUM_BAR_DIRECTION, PREF_BOTTOM_DIRECTION, DesktopCustomization.Default.bottomBarDirection),
         bottomBarSizePercent = normalizedInt(PREF_BOTTOM_SIZE, DesktopCustomization.Default.bottomBarSizePercent, SETTING_BOTTOM_BAR_SIZE_PERCENT),
@@ -275,6 +283,8 @@ class DesktopCustomizationStore(context: Context) {
 
     fun save(value: DesktopCustomization) {
         prefs.edit()
+            .putString(PREF_DESKTOP_DISPLAY_MODE, value.displayMode.name)
+            .putString(PREF_ANDROID_LAUNCH_STYLE, value.androidLaunchStyle.name)
                                                 .putString(PREF_WINDOW_MODE, value.windowMode.name)
             .putString(PREF_WINDOW_OPEN_ANIMATION, value.windowOpenAnimation.name)
             .putString(PREF_WINDOW_CLOSE_ANIMATION, value.windowCloseAnimation.name)
@@ -290,6 +300,7 @@ class DesktopCustomizationStore(context: Context) {
             .putString(PREF_WALLPAPER_URIS, encodeWallpaperUris(value.wallpaperUris))
             .remove(LEGACY_PREF_WALLPAPER_URI)
             .putString(PREF_WALLPAPER_URL, value.wallpaperUrl)
+
             .putInt(PREF_WALLPAPER_REFRESH, value.wallpaperRefreshMinutes)
             .putInt(PREF_WALLPAPER_CROSSFADE, value.wallpaperCrossfadeMs)
             .putString(PREF_WALLPAPER_ACTIVE_URI, value.wallpaperActiveUri)
@@ -309,11 +320,12 @@ class DesktopCustomizationStore(context: Context) {
             .putString(PREF_LAUNCHER_PRESENTATION, value.launcherPresentation.name)
             .putString(PREF_LAUNCHER_LAYOUT, value.launcherLayoutMode.name)
             .putInt(PREF_LAUNCHER_COLUMNS, value.launcherColumns)
-            .putInt(PREF_LAUNCHER_ROWS, value.launcherRows)
+                        .putInt(PREF_LAUNCHER_ROWS, value.launcherRows)
             .putInt(PREF_LAUNCHER_BLUR_RADIUS, value.launcherBlurRadiusDp)
             .putInt(PREF_LAUNCHER_WINDOW_WIDTH, value.launcherWindowWidthDp)
             .putInt(PREF_LAUNCHER_WINDOW_HEIGHT, value.launcherWindowHeightDp)
             .putString(PREF_DOCK_DIRECTION, value.dockDirection.name)
+
             .putInt(PREF_DOCK_SIZE, value.dockSizePercent)
                         .putInt(PREF_DOCK_OPACITY, value.dockOpacityPercent)
                         .putInt(PREF_DOCK_BLUR_RADIUS, value.dockBlurRadiusDp)
@@ -347,8 +359,11 @@ class DesktopCustomizationStore(context: Context) {
             .putBoolean(PREF_WORKBENCH_ENABLED, value.workbenchEnabled)
             .putBoolean(PREF_AUTO_HIDE_DOCK, value.autoHideDock)
             .putBoolean(PREF_DOUBLE_CLICK_OPEN, value.doubleClickOpen)
-            .putBoolean(PREF_WINDOW_SNAPPING, value.windowSnappingEnabled)
+                        .putBoolean(PREF_WINDOW_SNAPPING, value.windowSnappingEnabled)
+            .putString(PREF_WINDOW_TRANSITION_STYLE, value.windowTransitionStyle.name)
+            .putString(PREF_CHROME_LAUNCH_STYLE, value.chromeLaunchStyle.name)
             .putBoolean(PREF_BOTTOM_ENABLED, value.bottomBarEnabled)
+
             .putString(PREF_BOTTOM_DIRECTION, value.bottomBarDirection.name)
             .putInt(PREF_BOTTOM_SIZE, value.bottomBarSizePercent)
             .putInt(PREF_BOTTOM_OPACITY, value.bottomBarOpacityPercent)
@@ -474,6 +489,8 @@ class DesktopCustomizationStore(context: Context) {
                 const val PREFS_NAME = "androiddesktop.customization.v1"
 
 
+        const val PREF_DESKTOP_DISPLAY_MODE = "desktop_display_mode"
+        const val PREF_ANDROID_LAUNCH_STYLE = "android_launch_style"
                                 const val PREF_WINDOW_MODE = "window_mode"
         const val PREF_WINDOW_OPEN_ANIMATION = "window_open_animation"
         const val PREF_WINDOW_CLOSE_ANIMATION = "window_close_animation"
@@ -508,11 +525,12 @@ class DesktopCustomizationStore(context: Context) {
         const val PREF_LAUNCHER_PRESENTATION = "launcher_presentation"
         const val PREF_LAUNCHER_LAYOUT = "launcher_layout"
         const val PREF_LAUNCHER_COLUMNS = "launcher_columns"
-        const val PREF_LAUNCHER_ROWS = "launcher_rows"
+                const val PREF_LAUNCHER_ROWS = "launcher_rows"
         const val PREF_LAUNCHER_BLUR_RADIUS = "launcher_blur_radius_dp"
         const val PREF_LAUNCHER_WINDOW_WIDTH = "launcher_window_width_dp"
         const val PREF_LAUNCHER_WINDOW_HEIGHT = "launcher_window_height_dp"
         const val PREF_DOCK_DIRECTION = "dock_direction"
+
         const val PREF_DOCK_SIZE = "dock_size_percent"
                 const val PREF_DOCK_OPACITY = "dock_opacity_percent"
                 const val PREF_DOCK_BLUR_RADIUS = "dock_blur_radius_dp"
@@ -547,8 +565,11 @@ class DesktopCustomizationStore(context: Context) {
         const val PREF_WORKBENCH_ENABLED = "workbench_enabled"
         const val PREF_AUTO_HIDE_DOCK = "auto_hide_dock"
         const val PREF_DOUBLE_CLICK_OPEN = "double_click_open"
-        const val PREF_WINDOW_SNAPPING = "window_snapping_enabled"
+                const val PREF_WINDOW_SNAPPING = "window_snapping_enabled"
+        const val PREF_WINDOW_TRANSITION_STYLE = "window_transition_style"
+        const val PREF_CHROME_LAUNCH_STYLE = "chrome_launch_style"
         const val PREF_BOTTOM_ENABLED = "bottom_bar_enabled"
+
         const val PREF_BOTTOM_DIRECTION = "bottom_bar_direction"
         const val PREF_BOTTOM_SIZE = "bottom_bar_size_percent"
         const val PREF_BOTTOM_OPACITY = "bottom_bar_opacity_percent"

@@ -9,3 +9,5 @@ hmac = "0.12"
 sha2 = "0.10"
 spake2 = "0.4"
 subtle = "2.6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

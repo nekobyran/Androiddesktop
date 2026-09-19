@@ -49,6 +49,8 @@ final class RemoteSessionView {
 abstract interface class RemoteDesktopApi {
   Stream<List<RemoteDeviceView>> watchDevices();
 
+  Future<RemoteDeviceView> probeEndpoint(String endpoint);
+
   Future<RemoteDeviceView> pair(String deviceId, String code);
 
   Future<RemoteSessionView> openSession(String deviceId);
@@ -100,6 +102,29 @@ final class RemoteCoreBridge implements RemoteDesktopApi {
           );
         })
         .toList(growable: false);
+  }
+
+  @override
+  Future<RemoteDeviceView> probeEndpoint(String endpoint) async {
+    final response = await _invoke(<String, Object>{
+      'op': 'probeEndpoint',
+      'endpoint': endpoint,
+    });
+    final rawDevice = response['device'];
+    if (rawDevice is! Map) {
+      throw const RemoteCoreException(
+        'Rust core returned an invalid direct device snapshot.',
+      );
+    }
+    final map = Map<String, Object?>.from(rawDevice);
+    return RemoteDeviceView(
+      id: _stringField(map, 'id'),
+      name: _stringField(map, 'name'),
+      host: _stringField(map, 'host'),
+      port: _intField(map, 'port'),
+      transport: _stringField(map, 'transport'),
+      paired: _boolField(map, 'paired'),
+    );
   }
 
   @override
