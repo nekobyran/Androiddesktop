@@ -222,7 +222,7 @@ class AndroidDesktopBrowserPanel(
                 override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                     val uri = request?.url ?: return false
                     val scheme = uri.scheme?.lowercase(Locale.ROOT)
-                                        if (scheme == "http" || scheme == "https") return false
+                    if (scheme == "http" || scheme == "https") return false
                     return try {
                         context.startActivity(Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                         true
@@ -246,7 +246,7 @@ class AndroidDesktopBrowserPanel(
 
                 override fun onPageFinished(view: WebView?, url: String?) {
                     tab.url = url.orEmpty()
-                                        if (activeTab === tab) {
+                    if (activeTab === tab) {
                         addressInput.setText(tab.url)
                         this@AndroidDesktopBrowserPanel.progress.visibility = GONE
                     }
@@ -591,7 +591,7 @@ class AndroidDesktopBrowserPanel(
     private fun refreshSearchEngineUi() {
         engineButton.text = searchEngine.shortLabel
         addressInput.hint = searchEngine.homeHint
-                tabs.forEach { tab ->
+        tabs.forEach { tab ->
             tab.homeView.findViewWithTag<TextView>(HOME_ENGINE_TITLE_TAG)?.text = searchEngine.title
             tab.homeView.findViewWithTag<MaterialButton>(HOME_ENGINE_TAG)?.text = searchEngine.shortLabel
             findEditTexts(tab.homeView).forEach { it.hint = searchEngine.homeHint }

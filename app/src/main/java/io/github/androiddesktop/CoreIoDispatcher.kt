@@ -11,30 +11,41 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 object CoreIoDispatcher {
     private val sequence = AtomicInteger(1)
-        private val executor: ExecutorService = Executors.newFixedThreadPool(
+    private val executor: ExecutorService = Executors.newFixedThreadPool(
         2,
         ThreadFactory { runnable ->
             Thread(runnable, "Androiddesktop-core-io-${sequence.getAndIncrement()}").apply {
                 priority = Thread.NORM_PRIORITY
                 isDaemon = true
             }
-        }
+        },
     )
-            private val inputExecutor: ExecutorService = Executors.newSingleThreadExecutor(
+    private val displayExecutor: ExecutorService = Executors.newSingleThreadExecutor(
+        ThreadFactory { runnable ->
+            Thread(runnable, "Androiddesktop-core-display").apply {
+                priority = Thread.NORM_PRIORITY
+                isDaemon = true
+            }
+        },
+    )
+    private val inputExecutor: ExecutorService = Executors.newSingleThreadExecutor(
         ThreadFactory { runnable ->
             Thread(runnable, "Androiddesktop-core-input").apply {
                 priority = Thread.NORM_PRIORITY + 1
                 isDaemon = true
             }
-        }
+        },
     )
 
     fun execute(block: () -> Unit) {
         executor.execute(block)
     }
 
+    fun executeDisplay(block: () -> Unit) {
+        displayExecutor.execute(block)
+    }
+
     fun executeInput(block: () -> Unit) {
         inputExecutor.execute(block)
     }
-
 }

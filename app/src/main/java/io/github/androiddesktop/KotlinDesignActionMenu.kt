@@ -183,7 +183,7 @@ object KotlinDesignActionMenu {
             removed = true
             animator?.cancel()
             animator = null
-                        if (overlay.parent === root) root.removeView(overlay)
+            if (overlay.parent === root) root.removeView(overlay)
             android.util.Log.i("AndroiddesktopActionMenu", "dismissed")
             if (active === this) active = null
 

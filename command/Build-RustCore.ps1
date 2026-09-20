@@ -16,10 +16,13 @@ $toolBin = Join-Path $ndk 'toolchains\llvm\prebuilt\windows-x86_64\bin'
 if (-not (Test-Path $core)) { throw "Rust core missing: $core" }
 if (-not (Test-Path $toolBin)) { throw "Android NDK toolchain missing: $toolBin" }
 
-$env:CARGO_HOME = 'D:\vibecoding\sdk\rust\cargo'
-$env:RUSTUP_HOME = 'D:\vibecoding\sdk\rust\rustup'
+$env:CARGO_HOME = 'D:/vibecoding/sdk/rust/cargo'
+$env:RUSTUP_HOME = 'D:/vibecoding/sdk/rust/rustup'
 $env:CARGO_TARGET_DIR = $targetDir
-$cargo = Join-Path $env:CARGO_HOME 'bin\cargo.exe'
+$cargo = Join-Path $env:CARGO_HOME 'bin/cargo.exe'
+if (-not (Test-Path -LiteralPath $cargo -PathType Leaf)) {
+    $cargo = Join-Path $env:RUSTUP_HOME 'toolchains/stable-x86_64-pc-windows-msvc/bin/cargo.exe'
+}
 if (-not (Test-Path -LiteralPath $cargo -PathType Leaf)) { throw "Cargo executable missing: $cargo" }
 
 $targets = @(

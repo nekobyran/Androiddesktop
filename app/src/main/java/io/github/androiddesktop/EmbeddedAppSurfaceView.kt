@@ -18,6 +18,7 @@ import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.TextView
 import kotlin.math.roundToInt
 
@@ -61,6 +62,8 @@ class EmbeddedAppSurfaceView(
     private val mainHandler = Handler(Looper.getMainLooper())
     private val sessionDensityDpi = GlobalUiScale.effectiveDensityDpi(context)
     private val surfaceView = SurfaceView(context)
+    private val launchPlaceholder = FrameLayout(context)
+    private val launchIconView = ImageView(context)
     private val statusView = TextView(context)
 
         @Volatile private var released = false
@@ -74,7 +77,10 @@ class EmbeddedAppSurfaceView(
         private var lastDisplayCreateMs: Double? = null
     private var launchAccepted = false
     private var lastLaunchResponse = ""
-        private var decodedFrameSeen = false
+    private var decodedFrameSeen = false
+    private var firstFrameDecoderRecoveryAttempts = 0
+        private var firstFrameRelaunchAttempts = 0
+    private var firstFrameRelaunchEvents = 0
     private var lastViewWidth = 0
     private var lastViewHeight = 0
             private val touchQueueLock = Any()
@@ -102,6 +108,29 @@ class EmbeddedAppSurfaceView(
             true
         }
         addView(surfaceView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+
+        launchPlaceholder.apply {
+            val nightMode = resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK
+            setBackgroundColor(if (nightMode == android.content.res.Configuration.UI_MODE_NIGHT_YES) Color.BLACK else Color.WHITE)
+            alpha = 1f
+            visibility = View.VISIBLE
+            contentDescription = "androiddesktop-startup-placeholder"
+            isClickable = false
+            isFocusable = false
+        }
+        launchIconView.apply {
+            setImageDrawable(
+                runCatching { context.packageManager.getApplicationIcon(targetPackage) }.getOrNull()
+                    ?: context.getDrawable(android.R.drawable.sym_def_app_icon),
+            )
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            contentDescription = "androiddesktop-startup-icon-$targetPackage"
+        }
+        launchPlaceholder.addView(
+            launchIconView,
+            LayoutParams(dp(72), dp(72), Gravity.CENTER),
+        )
+        addView(launchPlaceholder, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
 
         statusView.apply {
             text = "正在建立应用显示会话…"
@@ -133,7 +162,7 @@ class EmbeddedAppSurfaceView(
         lastViewWidth = width.coerceAtLeast(1)
         lastViewHeight = height.coerceAtLeast(1)
         if (sessionStartNanos == 0L) sessionStartNanos = SystemClock.elapsedRealtimeNanos()
-                val existing = sessionInfo
+        val existing = sessionInfo
         when {
             existing == null && !startInFlight -> startTrustedSession(lastViewWidth, lastViewHeight)
             existing != null -> {
@@ -191,9 +220,12 @@ class EmbeddedAppSurfaceView(
     private fun startTrustedSession(viewWidth: Int, viewHeight: Int) {
         if (released || startInFlight || !surfaceView.holder.surface.isValid) return
         startInFlight = true
+        showLaunchPlaceholder()
         launchAccepted = false
         lastLaunchResponse = ""
         decodedFrameSeen = false
+        firstFrameDecoderRecoveryAttempts = 0
+        firstFrameRelaunchAttempts = 0
         if (sessionStartNanos == 0L) sessionStartNanos = SystemClock.elapsedRealtimeNanos()
         publish(State(null, false, false, "正在验证 uid=2000 shell core…"))
 
@@ -203,15 +235,15 @@ class EmbeddedAppSurfaceView(
             .roundToInt()
             .coerceIn(MIN_FPS, MAX_FPS)
 
-        CoreIoDispatcher.execute {
+        CoreIoDispatcher.executeDisplay {
             val coreStatus = ensureShellCore()
             if (!coreStatus.ready) {
                 postTerminal("可信显示无法启动：${coreStatus.detail}", coreConnected = false)
-                return@execute
+                return@executeDisplay
             }
             if (released) {
                 startInFlight = false
-                return@execute
+                return@executeDisplay
             }
 
             val createStart = SystemClock.elapsedRealtimeNanos()
@@ -227,7 +259,7 @@ class EmbeddedAppSurfaceView(
                     "shell core 可信 VirtualDisplay 创建异常：${error.javaClass.simpleName}: ${error.message.orEmpty()} · ${coreStatus.detail}",
                     coreConnected = true,
                 )
-                return@execute
+                return@executeDisplay
             }
             val createMs = nanosToMs(SystemClock.elapsedRealtimeNanos() - createStart)
             val info = created.info
@@ -236,13 +268,13 @@ class EmbeddedAppSurfaceView(
                     "shell core 可信 VirtualDisplay 创建失败：${created.response} · ${coreStatus.detail}",
                     coreConnected = true,
                 )
-                return@execute
+                return@executeDisplay
             }
 
             post {
                 if (released || !surfaceView.holder.surface.isValid) {
                     startInFlight = false
-                    CoreIoDispatcher.execute { coreClient.releaseTrustedDisplay(info.displayId) }
+                    CoreIoDispatcher.executeDisplay { coreClient.releaseTrustedDisplay(info.displayId) }
                     return@post
                 }
                 sessionInfo = info
@@ -281,11 +313,12 @@ class EmbeddedAppSurfaceView(
         if (released || resizeInFlight || !launchAccepted || !surfaceView.holder.surface.isValid) return
         if (requestedWidth == previous.width && requestedHeight == previous.height) return
         resizeInFlight = true
+        showLaunchPlaceholder()
         val requestedFps = (display?.refreshRate ?: previous.fps.toFloat())
             .roundToInt()
             .coerceIn(MIN_FPS, MAX_FPS)
         val resizeStart = SystemClock.elapsedRealtimeNanos()
-        CoreIoDispatcher.execute {
+        CoreIoDispatcher.executeDisplay {
             val resized = runCatching {
                 coreClient.resizeTrustedDisplay(
                     displayId = previous.displayId,
@@ -308,7 +341,7 @@ class EmbeddedAppSurfaceView(
                 val next = resized.info
                 if (released || sessionInfo?.displayId != previous.displayId) {
                     if (resized.success && next != null) {
-                        CoreIoDispatcher.execute { coreClient.releaseTrustedDisplay(next.displayId) }
+                        CoreIoDispatcher.executeDisplay { coreClient.releaseTrustedDisplay(next.displayId) }
                     }
                     return@post
                 }
@@ -330,6 +363,8 @@ class EmbeddedAppSurfaceView(
                 synchronized(touchQueueLock) { touchQueue.clear() }
                 sessionInfo = next
                 decodedFrameSeen = false
+                firstFrameDecoderRecoveryAttempts = 0
+                firstFrameRelaunchAttempts = 0
                 lastDisplayCreateMs = elapsedMs
                 publish(
                     State(
@@ -554,26 +589,25 @@ class EmbeddedAppSurfaceView(
                         bitmap.recycle()
                         return@request
                     }
-                    val rendered = result == PixelCopy.SUCCESS && looksRendered(bitmap)
+                    val copySucceeded = result == PixelCopy.SUCCESS
+                    val rendered = copySucceeded && looksRendered(bitmap)
                     bitmap.recycle()
-                    if (rendered) {
-                        val readyMs = nanosToMs(SystemClock.elapsedRealtimeNanos() - sessionStartNanos)
-                                                publish(
-                            State(
-                                info.displayId,
-                                true,
-                                true,
-                                "CORE ✓ · $targetPackage → ${displayLabel(info)} · 首帧 ✓ · $lastLaunchResponse",
-                                lastDisplayCreateMs,
-                                readyMs,
-                            ),
-                        )
-                        if (lastViewWidth > 0 && lastViewHeight > 0) {
-                            scheduleTrustedResize(lastViewWidth, lastViewHeight)
-                        }
-
-                    } else {
-                        retryFirstFrame(info, attempt, "PixelCopy=$result decodedFrame=$decodedFrameSeen")
+                    when {
+                        rendered ->
+                            confirmFirstFrameTask(
+                                info,
+                                attempt,
+                                "PixelCopy=$result rendered=true decodedFrame=$decodedFrameSeen",
+                                "task-confirmed rendered frame",
+                            )
+                        copySucceeded && decodedFrameSeen && attempt >= UNIFORM_FRAME_TASK_CONFIRM_AFTER_ATTEMPT ->
+                            confirmFirstFrameTask(
+                                info,
+                                attempt,
+                                "PixelCopy=$result rendered=false decodedFrame=$decodedFrameSeen",
+                                "task-confirmed uniform frame",
+                            )
+                        else -> retryFirstFrame(info, attempt, "PixelCopy=$result decodedFrame=$decodedFrameSeen")
                     }
                 },
                 mainHandler,
@@ -585,6 +619,50 @@ class EmbeddedAppSurfaceView(
         }
     }
 
+        private fun completeFirstFrame(info: PrivilegedCoreClient.TrustedDisplayInfo, detail: String? = null) {
+        if (released || sessionInfo?.displayId != info.displayId || !launchAccepted) return
+        firstFrameDecoderRecoveryAttempts = 0
+        firstFrameRelaunchAttempts = 0
+        val readyMs = nanosToMs(SystemClock.elapsedRealtimeNanos() - sessionStartNanos)
+        hideLaunchPlaceholder()
+        val detailSuffix = detail?.let { " · $it" }.orEmpty()
+        publish(
+            State(
+                info.displayId,
+                true,
+                true,
+                "CORE ✓ · $targetPackage → ${displayLabel(info)} · 首帧 ✓ · $lastLaunchResponse$detailSuffix",
+                lastDisplayCreateMs,
+                readyMs,
+            ),
+        )
+        if (lastViewWidth > 0 && lastViewHeight > 0) {
+            scheduleTrustedResize(lastViewWidth, lastViewHeight)
+        }
+    }
+
+    private fun confirmFirstFrameTask(
+        info: PrivilegedCoreClient.TrustedDisplayInfo,
+        attempt: Int,
+        diagnostic: String,
+        completionDetail: String,
+    ) {
+        CoreIoDispatcher.execute {
+            val status = coreClient.taskStatus(info.displayId, targetPackage)
+            post {
+                if (released || sessionInfo?.displayId != info.displayId || !launchAccepted) return@post
+                if (status.success) {
+                    Log.i(
+                        "AndroiddesktopEmbedRecovery",
+                        "target=$targetPackage displayId=${info.displayId} firstFrameTaskConfirmed attempt=$attempt status=${status.response}",
+                    )
+                    completeFirstFrame(info, completionDetail)
+                } else {
+                    retryFirstFrame(info, attempt, "$diagnostic taskStatus=${status.response}")
+                }
+            }
+        }
+    }
     private fun retryFirstFrame(
         info: PrivilegedCoreClient.TrustedDisplayInfo,
         attempt: Int,
@@ -598,10 +676,115 @@ class EmbeddedAppSurfaceView(
             )
             return
         }
-        terminalAndRelease(
-            "启动命令已接受且 AVC=${if (decodedFrameSeen) "有帧" else "无帧"}，但 ${displayLabel(info)} 仍无可见应用首帧（$diagnostic）",
-            coreConnected = true,
-        )
+
+        CoreIoDispatcher.execute {
+            val taskStatus = coreClient.taskStatus(info.displayId, targetPackage)
+            post {
+                if (released || sessionInfo?.displayId != info.displayId) return@post
+                val taskStillPresent = taskStatus.success
+                when {
+                    taskStillPresent &&
+                        firstFrameDecoderRecoveryAttempts < MAX_FIRST_FRAME_DECODER_RECOVERY_ATTEMPTS -> {
+                        firstFrameDecoderRecoveryAttempts += 1
+                        val recoveryAttempt = firstFrameDecoderRecoveryAttempts
+                        startInFlight = false
+                        launchAccepted = true
+                        decodedFrameSeen = false
+                        Log.i(
+                            "AndroiddesktopEmbedRecovery",
+                            "target=$targetPackage displayId=${info.displayId} decoderRecovery=$recoveryAttempt/$MAX_FIRST_FRAME_DECODER_RECOVERY_ATTEMPTS status=${taskStatus.response} diagnostic=$diagnostic",
+                        )
+                        publish(
+                            State(
+                                info.displayId,
+                                true,
+                                false,
+                                "${displayLabel(info)} 应用仍在目标 display，正在重连 AVC（$recoveryAttempt/$MAX_FIRST_FRAME_DECODER_RECOVERY_ATTEMPTS）…",
+                                lastDisplayCreateMs,
+                            ),
+                        )
+                        decoder?.stop()
+                        decoder = null
+                        mainHandler.postDelayed(
+                            {
+                                if (!released && sessionInfo?.displayId == info.displayId) {
+                                    startDecoder(
+                                        info,
+                                        "first-frame decoder recovery after $diagnostic",
+                                    )
+                                }
+                            },
+                            FIRST_FRAME_DECODER_RESTART_DELAY_MS,
+                        )
+                    }
+
+                    firstFrameRelaunchAttempts < MAX_FIRST_FRAME_RELAUNCH_ATTEMPTS -> {
+                        firstFrameRelaunchAttempts += 1
+                        firstFrameRelaunchEvents += 1
+                        val relaunchAttempt = firstFrameRelaunchAttempts
+                        startInFlight = true
+                        launchAccepted = false
+                        decodedFrameSeen = false
+                        Log.i(
+                            "AndroiddesktopEmbedRecovery",
+                            "target=$targetPackage displayId=${info.displayId} relaunch=$relaunchAttempt/$MAX_FIRST_FRAME_RELAUNCH_ATTEMPTS taskStillPresent=$taskStillPresent status=${taskStatus.response} diagnostic=$diagnostic",
+                        )
+                        publish(
+                            State(
+                                info.displayId,
+                                true,
+                                false,
+                                "${displayLabel(info)} 首帧仍未稳定，正在同 display 重启 $targetPackage（$relaunchAttempt/$MAX_FIRST_FRAME_RELAUNCH_ATTEMPTS）…",
+                                lastDisplayCreateMs,
+                            ),
+                        )
+                        CoreIoDispatcher.execute {
+                            val relaunch = coreClient.launch(info.displayId, targetPackage)
+                            post {
+                                if (released || sessionInfo?.displayId != info.displayId) return@post
+                                startInFlight = false
+                                if (!relaunch.success) {
+                                    terminalAndRelease(
+                                        "${displayLabel(info)} 同 display 重启 $targetPackage 失败：${relaunch.response}",
+                                        coreConnected = true,
+                                    )
+                                    return@post
+                                }
+                                lastLaunchResponse = relaunch.response
+                                launchAccepted = true
+                                verifyFirstFrame(info, attempt = 0)
+                            }
+                        }
+                    }
+
+                    else -> terminalAndRelease(
+                        "启动命令已接受且 AVC=${if (decodedFrameSeen) "有帧" else "无帧"}，但 ${displayLabel(info)} 仍无可见应用首帧（$diagnostic）",
+                        coreConnected = true,
+                    )
+                }
+            }
+        }
+    }
+
+    private fun showLaunchPlaceholder() {
+        launchPlaceholder.animate().cancel()
+        launchPlaceholder.alpha = 1f
+        launchPlaceholder.visibility = View.VISIBLE
+    }
+
+    private fun hideLaunchPlaceholder() {
+        launchPlaceholder.animate().cancel()
+        launchPlaceholder.animate()
+            .alpha(0f)
+            .setDuration(180L)
+            .setInterpolator(MotionTokens.EaseOut)
+            .withEndAction {
+                if (!released) {
+                    launchPlaceholder.visibility = View.GONE
+                    launchPlaceholder.alpha = 1f
+                }
+            }
+            .start()
     }
 
     private fun looksRendered(bitmap: Bitmap): Boolean {
@@ -781,6 +964,8 @@ class EmbeddedAppSurfaceView(
         startInFlight = false
         launchAccepted = false
         lastLaunchResponse = ""
+        firstFrameDecoderRecoveryAttempts = 0
+        firstFrameRelaunchAttempts = 0
 
                 decodedFrameSeen = false
         decoder?.stop()
@@ -802,7 +987,7 @@ class EmbeddedAppSurfaceView(
         val info = sessionInfo
         sessionInfo = null
         if (info != null) {
-            CoreIoDispatcher.execute {
+            CoreIoDispatcher.executeDisplay {
                 val release = coreClient.releaseTrustedDisplay(info.displayId)
                 if (!release.success) {
                     Log.w("AndroiddesktopEmbed", "display release failed id=${info.displayId}: ${release.response}")
@@ -842,7 +1027,11 @@ class EmbeddedAppSurfaceView(
         const val MAX_FPS = 60
                 const val FRAME_PROBE_SIZE = 48
         const val FRAME_PROBE_RETRIES = 16
-        const val FRAME_PROBE_DELAY_MS = 220L
+                const val FRAME_PROBE_DELAY_MS = 220L
+        const val UNIFORM_FRAME_TASK_CONFIRM_AFTER_ATTEMPT = 3
+        const val MAX_FIRST_FRAME_DECODER_RECOVERY_ATTEMPTS = 1
+        const val MAX_FIRST_FRAME_RELAUNCH_ATTEMPTS = 1
+        const val FIRST_FRAME_DECODER_RESTART_DELAY_MS = 120L
         const val DISPLAY_RESIZE_DEBOUNCE_MS = 160L
 
         const val FRAME_MIN_AVERAGE_LUMA = 5.0

@@ -269,7 +269,7 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
                 return BootstrapResult(true, false, "ADB transport 已连接，但 shell uid 验证失败：${uidResult.output}")
             }
             val quotedTokenFile = DesktopCoreNative.adbShellQuote(tokenFilePath)
-                if (!shell.runChecked("test -r $quotedTokenFile").success) {
+            if (!shell.runChecked("test -r $quotedTokenFile").success) {
             return BootstrapResult(true, false, "ADB shell 无法读取 CORE token 文件")
         }
 

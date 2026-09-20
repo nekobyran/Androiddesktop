@@ -31,7 +31,8 @@ import kotlin.math.pow
 object NiriWindowMotion {
     private const val NiriOpenMs = 150L
     private const val NiriCloseMs = 150L
-    private const val NiriSpringMs = 420L
+        private const val NiriSpringMs = 420L
+    private val NiriHorizontalSpring = SpringSpec(dampingRatio = 0.85, stiffness = 423.0, epsilon = 0.0001)
         private const val DockGenieOpenMs = 450L
     private const val DockGenieCloseMs = 450L
 
@@ -278,6 +279,55 @@ object NiriWindowMotion {
         )
     }
 
+        fun openFromAnchor(view: View, sourceRect: RectF, root: ViewGroup, onOpened: () -> Unit = {}) {
+        val generation = beginOperation(view)
+        if (AppMotion.reducedMotion(view.context)) {
+            view.visibility = View.VISIBLE
+            resetTransform(view)
+            onOpened()
+            return
+        }
+
+        view.alpha = 1f
+        val snapshot = captureViewSnapshot(view)
+        view.alpha = 0f
+        if (snapshot == null || generation != currentGeneration(view)) {
+            snapshot?.recycle()
+            view.visibility = View.VISIBLE
+            resetTransform(view)
+            onOpened()
+            return
+        }
+
+        val destination = viewRectInRoot(view, root)
+        if (destination == null) {
+            snapshot.recycle()
+            view.visibility = View.VISIBLE
+            resetTransform(view)
+            onOpened()
+            return
+        }
+
+        AppMotion.cancel(view)
+        view.alpha = 0f
+        view.visibility = View.VISIBLE
+        runDockGenie(
+            view = view,
+            root = root,
+            bitmap = snapshot,
+            windowRect = destination,
+            dockRect = sourceRect,
+            fromProgress = 1f,
+            toProgress = 0f,
+            durationMs = DockGenieOpenMs,
+            generation = generation,
+            recycleBitmap = true,
+        ) {
+            resetTransform(view)
+            onOpened()
+        }
+    }
+
     private fun openScaleMoveFromAnchor(
         view: View,
         sourceRect: RectF,
@@ -388,7 +438,7 @@ object NiriWindowMotion {
     ) {
         val snapshot = minimizedSnapshots.remove(view)
         val reduced = AppMotion.reducedMotion(view.context)
-                Log.i("AndroiddesktopMotion", "restore style=${style.name} tag=${view.tag} sourceRect=$sourceRect reduced=$reduced")
+        Log.i("AndroiddesktopMotion", "restore style=${style.name} tag=${view.tag} sourceRect=$sourceRect reduced=$reduced")
         if (reduced) {
             snapshot?.recycle()
             view.visibility = View.VISIBLE

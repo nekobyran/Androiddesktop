@@ -58,7 +58,7 @@ class PrivilegedCoreClient(context: Context) {
             connectTimeoutMs = 2_000,
             readTimeoutMs = 10_000,
         )
-                if (!raw.success) return TrustedDisplayCreateResult(false, null, raw.response)
+        if (!raw.success) return TrustedDisplayCreateResult(false, null, raw.response)
         return parseTrustedDisplay(raw.response)
     }
 
@@ -95,6 +95,13 @@ class PrivilegedCoreClient(context: Context) {
             "launch|$displayId|${sanitizePackage(packageName)}",
             connectTimeoutMs = 1_500,
             readTimeoutMs = 10_000,
+        )
+
+        fun taskStatus(displayId: Int, packageName: String): Result =
+        request(
+            "task-status|$displayId|${sanitizePackage(packageName)}",
+            connectTimeoutMs = 1_000,
+            readTimeoutMs = 2_000,
         )
 
     fun tap(displayId: Int, x: Int, y: Int): Result =

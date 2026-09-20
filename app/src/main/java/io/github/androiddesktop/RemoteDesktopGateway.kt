@@ -26,7 +26,8 @@ object RemoteDesktopGateway {
     private const val TAG = "AndroiddesktopRemote"
     private const val CONTROL_PORT = 38490
 
-        private const val SERVICE_TYPE = "_androiddesktop._tcp."
+    private const val SERVICE_TYPE = "_androiddesktop._tcp."
+
     private const val INFO_PROTOCOL_PREFIX = "ADINFO/1"
     private const val CONTROL_PROTOCOL_PREFIX = "ADREMOTE/3"
     private const val PAIRING_PROTOCOL_PREFIX = "ADPAIR/2"
@@ -262,7 +263,7 @@ object RemoteDesktopGateway {
             return
         }
         val suppliedClientProof = finish[3]
-                if (!RemotePairingNative.verifyProof(expectedClientProof, suppliedClientProof)) {
+        if (!RemotePairingNative.verifyProof(expectedClientProof, suppliedClientProof)) {
             writeLine(output, registerPairingFailure("ERR pairing-code"))
             return
         }

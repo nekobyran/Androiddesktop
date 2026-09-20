@@ -65,7 +65,7 @@ class ShizukuCoreBridge private constructor(context: Context) {
     @Volatile
     private var binding = false
 
-        @Volatile
+    @Volatile
     private var bindLatch: CountDownLatch? = null
 
     @Volatile
@@ -222,7 +222,7 @@ class ShizukuCoreBridge private constructor(context: Context) {
         lastDetail = "budgetMs=$budgetMs"
 
         val existing = PrivilegedCoreClient(appContext).ping(350)
-                if (existing.success) {
+        if (existing.success) {
             lastStage = "core-ready-existing"
             lastDetail = existing.response
             return BootstrapResult(true, false, true, status().uid, "检测到已运行 CORE · ${existing.response}")

@@ -16,7 +16,8 @@ object ShizukuCoreAutostart {
     private const val TAG = "AndroiddesktopCoreAutostart"
 
     private val installed = AtomicBoolean(false)
-    private val scheduled = AtomicBoolean(false)
+        private val scheduled = AtomicBoolean(false)
+    private val rerunPending = AtomicBoolean(false)
     private val executor = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "Androiddesktop-core-autostart").apply { isDaemon = true }
     }
@@ -43,7 +44,11 @@ object ShizukuCoreAutostart {
     }
 
     private fun schedule(reason: String) {
-        if (!::appContext.isInitialized || !scheduled.compareAndSet(false, true)) return
+                        if (!::appContext.isInitialized) return
+        if (!scheduled.compareAndSet(false, true)) {
+            rerunPending.set(true)
+            return
+        }
         executor.execute {
             try {
                 val customization = DesktopCustomizationStore(appContext).load()
@@ -69,7 +74,10 @@ object ShizukuCoreAutostart {
                     "reason=$reason plan=${plan.joinToString()} coreStarted=${result.coreStarted} shellReady=${result.directShellReady} channel=${result.channel} permissionRequired=${result.permissionRequired} detail=${result.message.take(480)}",
                 )
             } finally {
-                scheduled.set(false)
+                                scheduled.set(false)
+                if (rerunPending.getAndSet(false)) {
+                    schedule("coalesced-after-$reason")
+                }
             }
         }
     }

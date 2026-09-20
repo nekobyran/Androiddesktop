@@ -281,6 +281,22 @@ public final class ShellCoreMain {
 
             }
 
+                        case "task-status": {
+                if (parts.length != 3) return "ERR usage task-status|displayId|package";
+                final Integer displayId = parseInt(parts[1]);
+                final String pkg = validPackage(parts[2]);
+                if (displayId == null) return "ERR invalid displayId";
+                if (pkg == null) return "ERR invalid package";
+                synchronized (DISPLAY_SESSIONS) {
+                    if (!DISPLAY_SESSIONS.containsKey(displayId)) return "ERR trusted display not owned id=" + displayId;
+                }
+                try {
+                    return ActivityTaskRouter.taskStatus(displayId, pkg);
+                } catch (Throwable error) {
+                    return "ERR task-router " + errorChain(error);
+                }
+            }
+
             case "tap": {
                 if (parts.length != 4) return "ERR usage tap|displayId|x|y";
                 final Integer displayId = parseInt(parts[1]);
@@ -714,18 +730,33 @@ public final class ShellCoreMain {
             }
             final ComponentName top = task.topActivity;
             return "OK taskLaunch displayId=" + displayId
-                    + " taskId=" + task.taskId
+                    + " taskId=" + taskId(task)
                     + " startResult=" + startResult
                     + " top=" + (top != null ? safe(top.flattenToShortString()) : packageName);
         }
 
-                static String moveTaskToDisplay(int sourceDisplayId, int targetDisplayId, String packageName) {
+                                static String taskStatus(int displayId, String packageName) {
+            final ActivityManager.RunningTaskInfo task = findTaskOnDisplay(displayId, packageName);
+            if (task == null) {
+                return "ERR task-status package=" + packageName + " not present on display=" + displayId;
+            }
+            final ComponentName top = task.topActivity;
+            if (top == null || !packageName.equals(top.getPackageName())) {
+                return "ERR task-status package=" + packageName + " not top on display=" + displayId
+                        + " top=" + (top != null ? safe(top.flattenToShortString()) : "null");
+            }
+            return "OK taskStatus displayId=" + displayId
+                    + " taskId=" + taskId(task)
+                    + " top=" + safe(top.flattenToShortString());
+        }
+
+        static String moveTaskToDisplay(int sourceDisplayId, int targetDisplayId, String packageName) {
             final ActivityManager.RunningTaskInfo task = findTaskOnDisplay(sourceDisplayId, packageName);
             if (task == null) {
                 return "ERR task-move source task not found package=" + packageName + " display=" + sourceDisplayId;
             }
             try {
-                MOVE_ROOT_TASK_TO_DISPLAY.invoke(ACTIVITY_TASK_MANAGER, task.taskId, targetDisplayId);
+                MOVE_ROOT_TASK_TO_DISPLAY.invoke(ACTIVITY_TASK_MANAGER, taskId(task), targetDisplayId);
             } catch (Throwable error) {
                 return "ERR task-move " + errorChain(error);
             }
@@ -733,7 +764,7 @@ public final class ShellCoreMain {
             if (moved == null) {
                 return "ERR task-move package=" + packageName + " not present on target display=" + targetDisplayId;
             }
-            return "OK taskMove taskId=" + moved.taskId + " from=" + sourceDisplayId + " to=" + targetDisplayId;
+            return "OK taskMove taskId=" + taskId(moved) + " from=" + sourceDisplayId + " to=" + targetDisplayId;
         }
 
                 static int removeTasksOnDisplay(int displayId) {
@@ -745,7 +776,7 @@ public final class ShellCoreMain {
                     if (!(item instanceof ActivityManager.RunningTaskInfo)) continue;
                     final ActivityManager.RunningTaskInfo task = (ActivityManager.RunningTaskInfo) item;
                     if (TASK_DISPLAY_ID.getInt(task) != displayId) continue;
-                    final Object result = REMOVE_TASK.invoke(ACTIVITY_TASK_MANAGER, task.taskId);
+                    final Object result = REMOVE_TASK.invoke(ACTIVITY_TASK_MANAGER, taskId(task));
                     if (!(result instanceof Boolean) || (Boolean) result) removed++;
                 }
                 return removed;
@@ -753,6 +784,12 @@ public final class ShellCoreMain {
                 System.err.println("task-cleanup-error display=" + displayId + " " + errorChain(error));
                 return 0;
             }
+        }
+        private static int taskId(ActivityManager.RunningTaskInfo task) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                return task.taskId;
+            }
+            return task.id;
         }
         private static Intent resolveLaunchIntent(String packageName) {
 
@@ -808,7 +845,9 @@ public final class ShellCoreMain {
         private static boolean belongsToPackage(ActivityManager.RunningTaskInfo task, String packageName) {
             if (task.topActivity != null && packageName.equals(task.topActivity.getPackageName())) return true;
             if (task.baseActivity != null && packageName.equals(task.baseActivity.getPackageName())) return true;
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false;
             final Intent baseIntent = task.baseIntent;
+
             final ComponentName component = baseIntent != null ? baseIntent.getComponent() : null;
             return component != null && packageName.equals(component.getPackageName());
         }

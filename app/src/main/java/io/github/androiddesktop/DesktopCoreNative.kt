@@ -251,6 +251,9 @@ object DesktopCoreNative {
     external fun customizationEnumCurrentId(setting: Int, stored: String): Int
 
     @JvmStatic
+    external fun desktopAppLaunchStrategy(displayMode: Int, androidLaunchStyle: Int, builtIn: Boolean): Int
+
+    @JvmStatic
     external fun wallpaperRotationIndex(itemCount: Int, intervalMinutes: Int, epochMinute: Long): Int
 
     @JvmStatic

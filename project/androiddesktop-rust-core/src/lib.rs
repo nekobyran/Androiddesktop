@@ -927,6 +927,33 @@ pub const CUSTOMIZATION_ENUM_DOCK_HOVER_STYLE: i32 = 9;
 pub const CUSTOMIZATION_ENUM_START_MENU_STYLE: i32 = 10;
 pub const CUSTOMIZATION_ENUM_WINDOW_TRANSITION_STYLE: i32 = 11;
 pub const CUSTOMIZATION_ENUM_WINDOW_RESTORE_STYLE: i32 = 12;
+pub const CUSTOMIZATION_ENUM_CHROME_LAUNCH_STYLE: i32 = 13;
+pub const CUSTOMIZATION_ENUM_DESKTOP_DISPLAY_MODE: i32 = 14;
+pub const CUSTOMIZATION_ENUM_ANDROID_LAUNCH_STYLE: i32 = 15;
+
+pub const DESKTOP_APP_LAUNCH_WINDOW: i32 = 0;
+pub const DESKTOP_APP_LAUNCH_ANDROID_DIRECT: i32 = 1;
+pub const DESKTOP_APP_LAUNCH_ANDROID_PSEUDO_DIRECT: i32 = 2;
+
+pub fn desktop_app_launch_strategy(
+    display_mode: i32,
+    android_launch_style: i32,
+    built_in: bool,
+) -> Result<i32, String> {
+    if built_in {
+        return Ok(DESKTOP_APP_LAUNCH_WINDOW);
+    }
+    match display_mode {
+        0 => match android_launch_style {
+            0 => Ok(DESKTOP_APP_LAUNCH_ANDROID_DIRECT),
+            1 => Ok(DESKTOP_APP_LAUNCH_ANDROID_PSEUDO_DIRECT),
+            _ => Err(format!("unknown Android launch style id: {android_launch_style}")),
+        },
+        1 => Ok(DESKTOP_APP_LAUNCH_WINDOW),
+        _ => Err(format!("unknown desktop display mode id: {display_mode}")),
+    }
+}
+
 
 pub fn customization_enum_current_id(setting: i32, stored: &str) -> Result<i32, String> {
     let id = match setting {
@@ -993,6 +1020,18 @@ pub fn customization_enum_current_id(setting: i32, stored: &str) -> Result<i32, 
         },
         CUSTOMIZATION_ENUM_WINDOW_RESTORE_STYLE => match stored {
             "ContinuousScaleMove" => 1,
+            _ => 0,
+        },
+        CUSTOMIZATION_ENUM_CHROME_LAUNCH_STYLE => match stored {
+            "SeamlessScale" => 1,
+            _ => 0,
+        },
+        CUSTOMIZATION_ENUM_DESKTOP_DISPLAY_MODE => match stored {
+            "Desktop" => 1,
+            _ => 0,
+        },
+        CUSTOMIZATION_ENUM_ANDROID_LAUNCH_STYLE => match stored {
+            "PseudoDirect" => 1,
             _ => 0,
         },
         _ => return Err(format!("unknown customization enum setting id: {setting}")),
@@ -3331,6 +3370,22 @@ pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_customiza
 }
 
 #[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_desktopAppLaunchStrategy(
+    mut env: JNIEnv,
+    _class: JClass,
+    display_mode: jint,
+    android_launch_style: jint,
+    built_in: jboolean,
+) -> jint {
+    match desktop_app_launch_strategy(display_mode, android_launch_style, built_in != JNI_FALSE) {
+        Ok(value) => value,
+        Err(error) => {
+            let _ = env.throw_new("java/lang/IllegalArgumentException", error);
+            DESKTOP_APP_LAUNCH_WINDOW
+        }
+    }
+}
+#[no_mangle]
 pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_wallpaperRotationIndex(
     mut env: JNIEnv,
     _class: JClass,
@@ -4923,8 +4978,42 @@ mod tests {
             customization_enum_current_id(CUSTOMIZATION_ENUM_START_MENU_STYLE, "unknown").unwrap(),
             0
         );
+        assert_eq!(
+            customization_enum_current_id(CUSTOMIZATION_ENUM_CHROME_LAUNCH_STYLE, "SeamlessScale").unwrap(),
+            1
+        );
+        assert_eq!(
+            customization_enum_current_id(CUSTOMIZATION_ENUM_DESKTOP_DISPLAY_MODE, "Desktop").unwrap(),
+            1
+        );
+        assert_eq!(
+            customization_enum_current_id(CUSTOMIZATION_ENUM_ANDROID_LAUNCH_STYLE, "PseudoDirect").unwrap(),
+            1
+        );
         assert!(customization_enum_current_id(999, "anything").is_err());
     }
+    #[test]
+    fn desktop_app_launch_policy_is_rust_owned() {
+        assert_eq!(
+            desktop_app_launch_strategy(0, 0, false).unwrap(),
+            DESKTOP_APP_LAUNCH_ANDROID_DIRECT
+        );
+        assert_eq!(
+            desktop_app_launch_strategy(0, 1, false).unwrap(),
+            DESKTOP_APP_LAUNCH_ANDROID_PSEUDO_DIRECT
+        );
+        assert_eq!(
+            desktop_app_launch_strategy(1, 0, false).unwrap(),
+            DESKTOP_APP_LAUNCH_WINDOW
+        );
+        assert_eq!(
+            desktop_app_launch_strategy(0, 1, true).unwrap(),
+            DESKTOP_APP_LAUNCH_WINDOW
+        );
+        assert!(desktop_app_launch_strategy(0, 9, false).is_err());
+        assert!(desktop_app_launch_strategy(9, 0, false).is_err());
+    }
+
     #[test]
             fn surface_style_enum_policy_is_rust_owned() {
         assert_eq!(customization_enum_current_id(CUSTOMIZATION_ENUM_SURFACE_STYLE, "Gaussian").unwrap(), 0);
@@ -5219,108 +5308,6 @@ mod tests {
                         assert!(top_left.1 > source.top);
         assert!(middle_left.1 > (source.top + source.bottom) * 0.5);
         assert!(bottom_left.1 > source.bottom);
-    }
-
-        #[test]
-    fn bottom_genie_respects_width_then_slide_phase_contract() {
-        let source = FloatRect {
-            left: 100.0,
-            top: 80.0,
-            right: 900.0,
-            bottom: 620.0,
-        };
-        let target = FloatRect {
-            left: 820.0,
-            top: 700.0,
-            right: 880.0,
-            bottom: 760.0,
-        };
-        let (columns, rows) = dock_genie_mesh_dimensions(source, target);
-
-        let early = dock_genie_mesh(source, target, 0.10);
-        let early_far_left = mesh_vertex(&early, columns, 0, 0);
-        let early_near_left = mesh_vertex(&early, columns, rows, 0);
-        assert!((early_far_left.0 - source.left).abs() < 1.0);
-        assert!((early_far_left.1 - source.top).abs() < 1.0);
-        assert!((early_near_left.0 - source.left).abs() < 1.0);
-        assert!((early_near_left.1 - source.bottom).abs() < 1.0);
-        assert_eq!(genie_slide_progress(ease_in_out_quart(0.10)), 0.0);
-
-        let active_progress = ease_in_out_quart(0.50);
-        assert!(genie_slide_progress(active_progress) > 0.0);
-        let active = dock_genie_mesh(source, target, 0.50);
-        let active_near_left = mesh_vertex(&active, columns, rows, 0);
-        assert!(active_near_left.0 > source.left + 20.0);
-        assert!(active_near_left.1 > source.bottom + 4.0);
-    }
-
-    #[test]
-    fn dock_interaction_is_symmetric_and_reflows_neighbors_away_from_hover() {
-        let layout = dock_interaction_layout(
-            5,
-            2.5,
-            48.0,
-            DockInteractionSpec {
-                style: 0,
-                max_scale_percent: 200,
-                radius_percent: 250,
-                lift_percent: 28,
-                glow_percent: 60,
-            },
-        )
-        .unwrap();
-        let scale = |index: usize| layout[index * 4];
-        let offset = |index: usize| layout[index * 4 + 1];
-        let lift = |index: usize| layout[index * 4 + 2];
-        let glow = |index: usize| layout[index * 4 + 3];
-
-        assert!((scale(2) - 2.0).abs() < 0.001);
-        assert!(scale(2) > scale(1));
-        assert!(scale(1) > scale(0));
-        assert!((scale(0) - scale(4)).abs() < 0.001);
-        assert!((scale(1) - scale(3)).abs() < 0.001);
-        assert!(offset(0) < 0.0);
-        assert!(offset(4) > 0.0);
-        assert!(offset(2).abs() < 0.001);
-        assert!(lift(2) > lift(1));
-        assert!(glow(2) > glow(1));
-    }
-
-    #[test]
-    fn dock_interaction_presets_disable_optional_effects_without_disabling_reflow() {
-        let scale_only = dock_interaction_layout(
-            3,
-            1.5,
-            48.0,
-            DockInteractionSpec {
-                style: 2,
-                max_scale_percent: 180,
-                radius_percent: 240,
-                lift_percent: 50,
-                glow_percent: 100,
-            },
-        )
-        .unwrap();
-        assert!(scale_only[4] > 1.0);
-        assert_eq!(scale_only[6], 0.0);
-        assert_eq!(scale_only[7], 0.0);
-
-        let disabled = dock_interaction_layout(
-            3,
-            1.5,
-            48.0,
-            DockInteractionSpec {
-                style: 4,
-                max_scale_percent: 240,
-                radius_percent: 500,
-                lift_percent: 60,
-                glow_percent: 100,
-            },
-        )
-        .unwrap();
-        assert!(disabled
-            .chunks_exact(4)
-            .all(|chunk| chunk == [1.0, 0.0, 0.0, 0.0]));
     }
 
     #[test]

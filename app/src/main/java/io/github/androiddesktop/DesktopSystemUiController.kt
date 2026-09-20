@@ -156,6 +156,8 @@ class DesktopSystemUiController(
 
 
     private var islandHideRunnable: Runnable? = null
+    private var activePanelPopup: PopupWindow? = null
+    private var activePanelContainer: LinearLayout? = null
     private var disposed = false
     private var desktopPointerX = Float.NaN
     private var desktopPointerY = Float.NaN
@@ -176,14 +178,19 @@ class DesktopSystemUiController(
         islandHideRunnable = null
         centerRegionWidthAnimator?.cancel()
         centerRegionWidthAnimator = null
+        activePanelPopup?.dismiss()
+        activePanelPopup = null
+        activePanelContainer = null
 
     }
 
                 fun buildTopBar(): View {
         disposed = false
         val config = callbacks.customization()
+        val compactPortrait = activity.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_PORTRAIT
         val bar = FrameLayout(activity).apply {
-            setPadding(dp(10), dp(4), dp(10), dp(4))
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+            minimumHeight = dp(56)
             setBackgroundColor(Color.TRANSPARENT)
             elevation = 0f
             clipChildren = false
@@ -212,7 +219,9 @@ class DesktopSystemUiController(
             clipToPadding = false
             contentDescription = "运行中的应用，仅图标"
         }
-        leftCluster.addView(topBarRegion(requireNotNull(runningAppsHost), config), LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT).apply { marginStart = dp(8) })
+        if (!compactPortrait) {
+            leftCluster.addView(topBarRegion(requireNotNull(runningAppsHost), config), LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT).apply { marginStart = dp(8) })
+        }
         bar.addView(
             leftCluster,
             FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.START or Gravity.CENTER_VERTICAL),
@@ -238,7 +247,7 @@ class DesktopSystemUiController(
         centerRegion = topBarRegion(centerLayer, config, fillWidth = true)
         bar.addView(
             requireNotNull(centerRegion),
-            FrameLayout.LayoutParams(dp(190), ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER),
+            FrameLayout.LayoutParams(dp(if (compactPortrait) 112 else 190), ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER),
         )
 
         val rightCluster = LinearLayout(activity).apply {
@@ -256,6 +265,7 @@ class DesktopSystemUiController(
         }
         rightCluster.addView(topBarRegion(requireNotNull(notificationAppsHost), config))
 
+        if (!compactPortrait) {
         val healthModules = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -271,11 +281,17 @@ class DesktopSystemUiController(
         healthModules.addView(requireNotNull(memoryView))
         healthModules.addView(requireNotNull(cpuView))
         rightCluster.addView(topBarRegion(healthModules, config), LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT).apply { marginStart = dp(8) })
+        } else {
+            batteryView = null
+            memoryView = null
+            cpuView = null
+        }
 
         val controls = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
+        if (!compactPortrait) {
         if (config.finderShowCoreStatus) {
             coreView = topBarIconButton(R.drawable.ic_terminal_24, callbacks.coreStatusDescription()) { callbacks.openCoreSetup() }.also(controls::addView)
         } else {
@@ -285,6 +301,12 @@ class DesktopSystemUiController(
         bluetoothView = topBarIconButton(R.drawable.ic_bluetooth_24, "蓝牙") { anchor -> showBluetoothPanel(anchor) }.also(controls::addView)
         soundView = topBarIconButton(R.drawable.ic_volume_up_24, "声音") { anchor -> showSoundPanel(anchor) }.also(controls::addView)
         controls.addView(topBarIconButton(R.drawable.ic_speed_24, "系统性能") { callbacks.openPerformance() })
+        } else {
+            coreView = null
+            wifiView = null
+            bluetoothView = null
+            soundView = null
+        }
         controls.addView(topBarIconButton(R.drawable.ic_tune_24, "控制中心") { anchor -> showControlCenter(anchor) })
         rightCluster.addView(topBarRegion(controls, config), LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT).apply { marginStart = dp(8) })
         bar.addView(
@@ -301,50 +323,53 @@ class DesktopSystemUiController(
                 return bar
     }
 
-        private fun topBarRegion(content: View, config: DesktopCustomization, fillWidth: Boolean = false): BlurView {
-
-                val blurEnabled = config.finderSurfaceStyle == DesktopSurfaceStyle.Gaussian || config.finderSurfaceStyle == DesktopSurfaceStyle.Acrylic
+    private fun topBarRegion(content: View, config: DesktopCustomization, fillWidth: Boolean = false): BlurView {
+        val blurEnabled = config.finderSurfaceStyle == DesktopSurfaceStyle.Gaussian || config.finderSurfaceStyle == DesktopSurfaceStyle.Acrylic
         val blurRadius = when (config.finderSurfaceStyle) {
-            DesktopSurfaceStyle.Acrylic -> config.finderBlurRadiusDp * 1.35f
+            DesktopSurfaceStyle.Acrylic -> config.finderBlurRadiusDp * 1.25f
             else -> config.finderBlurRadiusDp.toFloat()
         }
-        val requestedAlpha = (255 * config.finderOpacityPercent / 100).coerceIn(0, 255)
+        val shellRadiusDp = config.finderCornerRadiusDp.coerceIn(18, 24)
+        val requestedAlpha = (255 * config.finderOpacityPercent / 100).coerceIn(144, 242)
         val materialColor = when (config.finderSurfaceStyle) {
-            DesktopSurfaceStyle.Gaussian -> ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHigh, (requestedAlpha * 0.52f).toInt().coerceIn(0, 255))
-            DesktopSurfaceStyle.Acrylic -> ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHighest, (requestedAlpha * 0.66f).toInt().coerceIn(0, 255))
+            DesktopSurfaceStyle.Gaussian -> ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHigh, (requestedAlpha * 0.82f).toInt().coerceIn(0, 255))
+            DesktopSurfaceStyle.Acrylic -> ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHighest, (requestedAlpha * 0.88f).toInt().coerceIn(0, 255))
             DesktopSurfaceStyle.Transparent -> Color.TRANSPARENT
             DesktopSurfaceStyle.Solid -> Material3Tokens.SurfaceContainerHigh
         }
         return BlurView(activity).apply {
             clipToOutline = true
-            clipChildren = true
-            clipToPadding = true
+            clipChildren = false
+            clipToPadding = false
+            elevation = dp(Material3Tokens.ElevationLevel2Dp).toFloat()
+            setPadding(dp(2), 0, dp(2), 0)
             outlineProvider = object : ViewOutlineProvider() {
                 override fun getOutline(view: View, outline: Outline) {
-                    val radius = dp(config.finderCornerRadiusDp).toFloat()
-                    outline.setRoundRect(0, 0, view.width.coerceAtLeast(1), view.height.coerceAtLeast(1), radius)
+                    val requestedRadius = dp(shellRadiusDp).toFloat()
+                    val maxRadius = (minOf(view.width, view.height).coerceAtLeast(1) * 0.5f)
+                    outline.setRoundRect(0, 0, view.width.coerceAtLeast(1), view.height.coerceAtLeast(1), minOf(requestedRadius, maxRadius))
                 }
             }
             background = Material3Tokens.surface(
                 materialColor,
-                dp(config.finderCornerRadiusDp),
-                ColorUtils.setAlphaComponent(Material3Tokens.OutlineVariant, if (config.finderSurfaceStyle == DesktopSurfaceStyle.Solid) 118 else 72),
+                dp(shellRadiusDp),
+                ColorUtils.setAlphaComponent(Material3Tokens.OutlineVariant, if (config.finderSurfaceStyle == DesktopSurfaceStyle.Solid) 112 else 72),
                 1,
             )
-            setupWith(blurTarget)
-                .setBlurRadius(if (blurEnabled) blurRadius else 0f)
+            val blurController = setupWith(blurTarget)
                 .setOverlayColor(materialColor)
                 .setBlurEnabled(blurEnabled)
-
-                        addView(
+            if (blurEnabled) {
+                blurController.setBlurRadius(blurRadius)
+            }
+            addView(
                 content,
                 FrameLayout.LayoutParams(
                     if (fillWidth) ViewGroup.LayoutParams.MATCH_PARENT else ViewGroup.LayoutParams.WRAP_CONTENT,
                     ViewGroup.LayoutParams.MATCH_PARENT,
                 ),
             )
-
-                }
+        }
     }
 
 
@@ -1132,12 +1157,12 @@ class DesktopSystemUiController(
 
         showPanel(anchor, title, widthDp, build)
     }
-
     private fun showLargePanel(anchor: View?, title: String, widthDp: Int, build: (LinearLayout) -> Unit) {
-        showPanel(anchor, title, widthDp, build)
+        val topInset = dp(maxOf(callbacks.customization().finderHeightDp, TOP_BAR_MIN_HEIGHT_DP) + 16)
+        val maxHeightPx = (activity.resources.displayMetrics.heightPixels - topInset - dp(8)).coerceAtLeast(dp(320))
+        showPanel(anchor, title, widthDp, build, maxHeightPx)
     }
-
-        private fun showPanel(anchor: View?, title: String, widthDp: Int, build: (LinearLayout) -> Unit) {
+    private fun showPanel(anchor: View?, title: String, widthDp: Int, build: (LinearLayout) -> Unit, maxHeightPx: Int? = null) {
         val body = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(14), dp(8), dp(14), dp(14))
@@ -1174,18 +1199,43 @@ class DesktopSystemUiController(
             elevation = dp(Material3Tokens.ElevationLevel5Dp).toFloat()
             addView(header, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             addView(divider(), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)))
-            addView(ScrollView(activity).apply {
-                isVerticalScrollBarEnabled = false
-                addView(body, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            addView(
+                ScrollView(activity).apply {
+                    isVerticalScrollBarEnabled = false
+                    isFillViewport = false
+                    addView(body, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+                },
+                if (maxHeightPx != null) {
+                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+                } else {
+                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                },
+            )
         }
-
         val width = dp(widthDp).coerceAtMost(activity.resources.displayMetrics.widthPixels - dp(20))
-                popup = PopupWindow(container, width, ViewGroup.LayoutParams.WRAP_CONTENT, true).apply {
+        val popupHeight = if (maxHeightPx != null) {
+            container.measure(
+                View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(maxHeightPx, View.MeasureSpec.AT_MOST),
+            )
+            container.measuredHeight.coerceAtMost(maxHeightPx)
+        } else {
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        }
+        activePanelPopup?.dismiss()
+        activePanelContainer = container
+        popup = PopupWindow(container, width, popupHeight, true).apply {
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
             isOutsideTouchable = true
             elevation = dp(Material3Tokens.ElevationLevel5Dp).toFloat()
             animationStyle = 0
+        }
+        activePanelPopup = popup
+        popup.setOnDismissListener {
+            if (activePanelPopup === popup) {
+                activePanelPopup = null
+                activePanelContainer = null
+            }
         }
         if (anchor != null) {
             popup.showAsDropDown(anchor, 0, dp(4), Gravity.END)
@@ -1208,7 +1258,20 @@ class DesktopSystemUiController(
             gravity = Gravity.CENTER
             isClickable = true
             isFocusable = true
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
             contentDescription = text
+            accessibilityDelegate = object : View.AccessibilityDelegate() {
+                override fun onInitializeAccessibilityNodeInfo(
+                    host: View,
+                    info: android.view.accessibility.AccessibilityNodeInfo,
+                ) {
+                    super.onInitializeAccessibilityNodeInfo(host, info)
+                    info.text = text
+                    info.contentDescription = text
+                    info.className = android.widget.Button::class.java.name
+                    info.isClickable = true
+                }
+            }
             AppMotion.installPressFeedback(this)
             addView(MaterialCardView(activity).apply {
                 radius = dp(24).toFloat()

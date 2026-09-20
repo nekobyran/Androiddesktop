@@ -446,7 +446,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
                 resetDockMagnification()
             } else {
                 val items = currentDockMagnificationItems()
-                                if (items.isNotEmpty()) applyDockMagnification(items, pointerCell, animate = false)
+                if (items.isNotEmpty()) applyDockMagnification(items, pointerCell, animate = false)
             }
         }, 900L)
     }
@@ -1083,7 +1083,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
             if (vertical) minimumMain else thickness,
             dockGravity(customization.dockDirection),
         )
-                applyDockOffset(dockParams, customization.dockDirection, customization.dockOffsetDp)
+        applyDockOffset(dockParams, customization.dockDirection, customization.dockOffsetDp)
         holder.addView(dockGlass, dockParams)
         holder.addView(dockViewport, FrameLayout.LayoutParams(dockParams))
 
@@ -1499,15 +1499,30 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
                         description == "androiddesktop-dock-pinned-$packageName"
                 }
                 ?: return null
-                        return dockMagnificationItems.firstOrNull { it.container === box }?.icon ?: box
+        return dockMagnificationItems.firstOrNull { it.container === box }?.icon ?: box
         }
 
         if (::dockAppsRow.isInitialized) findIn(dockAppsRow)?.let { return it }
         if (::pinnedDockAppsRow.isInitialized) findIn(pinnedDockAppsRow)?.let { return it }
         return null
     }
-    private fun animateWindowOpen(view: View) {
-        NiriWindowMotion.openWindow(view, customization.windowOpenAnimation)
+    private fun animateWindowOpen(view: View, app: DesktopApp, launchOriginRect: RectF?) {
+        val origin = launchOriginRect
+            ?: findDockAnchor(app.packageName)?.let { NiriWindowMotion.anchorRect(it, rootLayer) }
+        if (origin == null) {
+            NiriWindowMotion.openWindow(view, customization.windowOpenAnimation)
+            return
+        }
+
+        AppMotion.cancel(view)
+        view.alpha = 0f
+        rootLayer.postOnAnimation {
+            rootLayer.postOnAnimation {
+                if (view.parent === windowLayer) {
+                    NiriWindowMotion.openFromAnchor(view, origin, rootLayer)
+                }
+            }
+        }
     }
 
 
@@ -1591,9 +1606,9 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
 
 
     private fun resolveDockApp(packageName: String): DesktopApp? {
-                if (packageName == internalSettingsPackage) return settingsApp()
+        if (packageName == internalSettingsPackage) return settingsApp()
         if (packageName == internalFileManagerPackage) return fileManagerApp()
-                launchableAppsCache?.firstOrNull { it.packageName == packageName }?.let { return it }
+        launchableAppsCache?.firstOrNull { it.packageName == packageName }?.let { return it }
         return runCatching {
 
             @Suppress("DEPRECATION")
@@ -1745,12 +1760,16 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
                 DesktopSurfaceStyle.Transparent -> Color.TRANSPARENT
                 DesktopSurfaceStyle.Solid -> Material3Tokens.SurfaceContainerHigh
             }
-            background = Material3Tokens.surface(
-                surfaceColor,
-                if (customization.launcherPresentation == DesktopLauncherPresentation.Fullscreen) 0 else dp(30),
-                if (customization.launcherPresentation == DesktopLauncherPresentation.Fullscreen) null else ColorUtils.setAlphaComponent(Material3Tokens.Outline, 72),
-                1,
-            )
+            background = if (customization.launcherPresentation == DesktopLauncherPresentation.Fullscreen) {
+                null
+            } else {
+                Material3Tokens.surface(
+                    surfaceColor,
+                    dp(30),
+                    ColorUtils.setAlphaComponent(Material3Tokens.Outline, 72),
+                    1,
+                )
+            }
             setPadding(
                 dp(if (layoutMetrics.compactPhone) 28 else 54),
                 dp(if (layoutMetrics.compactPhone) 18 else 30),
@@ -2159,14 +2178,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
                 }
                 lastClickAt = 0L
             }
-            val builtIn = isFileManagerApp(app) || isSettingsApp(app)
-            val mode = if (builtIn) DisplayMode.PlaceholderSurface else DisplayMode.PrivilegedVirtualDisplay
-            val note = when {
-                isSettingsApp(app) -> "Androiddesktop 内建设置。"
-                isFileManagerApp(app) -> "Androiddesktop 内建文件管理器。"
-                else -> "从真实启动台创建 VirtualDisplay 会话。"
-            }
-            addWindow(app, mode, note)
+            openAppFromChrome(app, launchAnchor)
 
         }
         target.setOnLongClickListener {
@@ -2232,7 +2244,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
 
     private fun ensureLauncherPanel() {
         if (::launcherPanel.isInitialized && launcherPanel.parent != null) return
-                launcherPanel = buildLauncherPanel()
+        launcherPanel = buildLauncherPanel()
         rootLayer.addView(launcherPanel)
         applyDesktopSafeInsets()
         launchableAppsCache?.let { renderLauncherApps(it, launcherQuery) }
@@ -2315,7 +2327,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
 
     private fun ensureToolsPanel() {
         if (::toolsPanel.isInitialized) return
-                toolsPanel = buildToolsPanel()
+        toolsPanel = buildToolsPanel()
         rootLayer.addView(toolsPanel)
         applyDesktopSafeInsets()
 
@@ -2430,7 +2442,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
 
     private fun ensureScalePanel() {
         if (::scalePanel.isInitialized) return
-                scalePanel = buildScalePanel()
+        scalePanel = buildScalePanel()
         rootLayer.addView(scalePanel)
         applyDesktopSafeInsets()
 
@@ -2518,7 +2530,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
         val frame = createManagedWindow(id, panel)
         wirelessGuideWindowId = id
         wirelessGuidePanel = panel
-                attachManagedWindow(id, frame, initialBounds)
+        attachManagedWindow(id, frame, initialBounds)
         refreshDockApps()
         applyWorkspaceState(state)
         NiriWindowMotion.openWindow(frame, customization.windowOpenAnimation)
@@ -2558,10 +2570,12 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
             }
         }
     }
-
-        override fun onWindowFocusChanged(hasFocus: Boolean) {
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) applySystemBarVisibility(customization)
+        if (hasFocus) {
+            applySystemBarVisibility(customization)
+            scheduleShizukuCoreRecovery("window-focus-regained")
+        }
     }
 
     private fun onWallpaperMonetSeedChanged(seedArgb: Int) {
@@ -2643,22 +2657,23 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
     private fun pickDesktopWallpaper() {
         wallpaperPicker.launch(arrayOf("image/*"))
     }
-        private fun addWindow(
+    private fun addWindow(
         app: DesktopApp,
         mode: DisplayMode,
         note: String,
-                allowDuplicate: Boolean = false,
+        allowDuplicate: Boolean = false,
         browserInitialTab: BrowserTabSnapshot? = null,
+        launchOriginRect: RectF? = null,
     ) {
 
         if (app.packageName.isBlank()) return
-                val builtInFiles = isFileManagerApp(app)
+        val builtInFiles = isFileManagerApp(app)
         val builtInSettings = isSettingsApp(app)
         val builtInBrowser = isBrowserApp(app)
         val builtIn = builtInFiles || builtInSettings || builtInBrowser
         if (!builtIn) lastTargetPackage = app.packageName
 
-                val existingWindowId = if (allowDuplicate) {
+        val existingWindowId = if (allowDuplicate) {
             null
         } else {
             val openWindows = buildString {
@@ -2698,7 +2713,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
 
         refreshDockApps()
                 applyWorkspaceState(state)
-        animateWindowOpen(view)
+        animateWindowOpen(view, app, launchOriginRect)
 
         updateConsole(
             when {
@@ -2938,30 +2953,6 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
         return ((parentWidth - dp(32)).coerceAtLeast(dp(280)) / 2).coerceAtLeast(dp(280))
     }
 
-    private fun defaultInitialFloatingBounds(app: DesktopApp, index: Int): Rect = when {
-        isSettingsApp(app) -> DesktopCoreNative.defaultCenteredWindowBounds(
-            parentWidth = windowLayer.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels,
-            parentHeight = windowLayer.height.takeIf { it > 0 }
-                ?: (resources.displayMetrics.heightPixels - dp(layoutMetrics.dockHeightDp + 64)).coerceAtLeast(dp(240)),
-            inset = dp(8),
-            preferredWidth = dp(if (layoutMetrics.compactPhone) 760 else 900),
-            preferredHeight = dp(if (layoutMetrics.compactPhone) 440 else 560),
-            cascadeIndex = index,
-            cascadeStep = dp(12),
-        )
-                isFileManagerApp(app) -> defaultFileManagerWindowBounds(index)
-        isBrowserApp(app) -> DesktopCoreNative.defaultCenteredWindowBounds(
-            parentWidth = windowLayer.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels,
-            parentHeight = windowLayer.height.takeIf { it > 0 }
-                ?: (resources.displayMetrics.heightPixels - dp(layoutMetrics.dockHeightDp + 64)).coerceAtLeast(dp(300)),
-            inset = dp(8),
-            preferredWidth = dp(if (layoutMetrics.compactPhone) 860 else 1060),
-            preferredHeight = dp(if (layoutMetrics.compactPhone) 500 else 640),
-            cascadeIndex = index,
-            cascadeStep = dp(12),
-        )
-        else -> defaultLandscapeWindowBounds(index)
-    }
     private fun defaultLandscapeWindowBounds(index: Int): Rect {
         val parentWidth = windowLayer.width.takeIf { it > 0 }
             ?: resources.displayMetrics.widthPixels
@@ -3321,8 +3312,8 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
 
             launcherPanel.postOnAnimation {
                 val elapsedMs = (SystemClock.elapsedRealtimeNanos() - started) / 1_000_000.0
-                                Log.i("AndroiddesktopPerf", "launcherFirstVisibleFrameMs=${"%.2f".format(elapsedMs)} cached=${launchableAppsCache != null}")
-                                launcherPanel.postDelayed({
+                Log.i("AndroiddesktopPerf", "launcherFirstVisibleFrameMs=${"%.2f".format(elapsedMs)} cached=${launchableAppsCache != null}")
+                launcherPanel.postDelayed({
                     if (customization.launcherLayoutMode == DesktopLauncherLayoutMode.AlphabeticalList && ::launcherAlphabetScroll.isInitialized) {
                         val location = IntArray(2)
                         launcherAlphabetScroll.getLocationOnScreen(location)
@@ -3525,14 +3516,6 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
                 permissionRequired = false,
                 message = "当前窗口技术路线 $route 不需要可信 Display CORE",
             )
-            DesktopPrivilegeChannel.Auto -> {
-                val shizuku = viaShizuku()
-                if (shizuku.coreStarted) shizuku
-                else {
-                    val adb = viaAdb(shizuku.message)
-                    if (adb.coreStarted) adb else adb.copy(message = "${adb.message} · Stellar=尚未接入")
-                }
-            }
         }
         return PrivilegedCoreRecovery.recover(
             context = this,
@@ -4055,6 +4038,20 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
             if (customization.dockDirection.vertical) bottomMargin = dp(4) else rightMargin = dp(4)
         }
                 registerDockMagnificationItem(box, icon, glow)
+        box.alpha = 0f
+        box.scaleX = 0.88f
+        box.scaleY = 0.88f
+        box.postOnAnimation {
+            if (box.isAttachedToWindow) {
+                box.animate()
+                    .alpha(1f)
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .setDuration(180L)
+                    .setInterpolator(MotionTokens.EaseOut)
+                    .start()
+            }
+        }
         return box
     }
 

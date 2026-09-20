@@ -16,7 +16,7 @@ object PrivilegedShellCore {
     @JvmStatic
     fun main(args: Array<String>) {
         val expectedToken = args.firstOrNull()?.trim().orEmpty()
-                        require(expectedToken.isNotEmpty()) { "missing core auth token" }
+        require(expectedToken.isNotEmpty()) { "missing core auth token" }
 
         ServerSocket().use { server ->
             server.reuseAddress = true

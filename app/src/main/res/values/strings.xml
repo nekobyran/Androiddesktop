@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="app_name">Androiddesktop</string>
     <string name="desktop_new_folder">新建文件夹</string>
     <string name="desktop_add_app">添加 App 到桌面</string>
     <string name="desktop_arrange_items">整理桌面项目</string>
@@ -56,5 +57,9 @@
     <string name="workbench_loading_core_ready">特权内核已连接</string>
     <string name="workbench_loading_starting">正在启动 %1$s…</string>
     <string name="workbench_loading_failed">工作台启动失败</string>
+    <string name="android_desktop_core_not_required">Android 样式桌面 · 直接启动应用，无需桌面模式授权</string>
+    <string name="desktop_mode_authorization_requested">已切换到桌面模式，请完成 Shizuku / Sui 授权</string>
+    <string name="desktop_mode_authorization_required">桌面模式需要特权授权，已打开授权引导</string>
+    <string name="android_app_launch_failed">无法直接启动 %1$s</string>
 </resources>
 

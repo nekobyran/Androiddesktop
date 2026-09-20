@@ -11,6 +11,8 @@ import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.StateListDrawable
 import android.net.Uri
 import android.net.wifi.WifiManager
 
@@ -889,11 +891,6 @@ class DesktopSettingsPanel(
             )
         )
     }
-    private fun buildBottomBarPage(parent: LinearLayout) = with(parent) {
-        buildBottomBarSettings(this)
-        buildStartMenuSettings(this)
-    }
-
         private fun notificationIslandPermissionPanel(): View = LinearLayout(context).apply {
         orientation = VERTICAL
         setPadding(0, dp(12), 0, dp(8))
@@ -965,6 +962,9 @@ class DesktopSettingsPanel(
         })
         addView(infoRow("材质说明", "底栏材质独立设置，不再跟随 Dock、顶栏或启动台"))
     }
+
+    private fun List<String>.withMembership(value: String, enabled: Boolean): List<String> =
+        if (enabled) (this + value).distinct() else filterNot { it == value }
 
         private fun actionRow(name: String, supportingText: String, onClick: () -> Unit): View = MaterialButton(context).apply {
         text = name
@@ -1200,6 +1200,8 @@ class DesktopSettingsPanel(
         addView(label(value, 12f, false, themeColor(androidx.appcompat.R.attr.colorPrimary, Material3Tokens.Primary)), LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
     }
 
+    private fun LinearLayout.addDivider() = Unit
+
     private fun title(text: String): TextView = label(text, 24f, true, onSurface())
 
     private fun label(text: String, sizeSp: Float, bold: Boolean, color: Int): TextView = TextView(context).apply {
@@ -1226,6 +1228,21 @@ class DesktopSettingsPanel(
         Category.Bluetooth -> android.R.drawable.ic_menu_send
         Category.Remote -> android.R.drawable.ic_menu_upload
     }
+    private fun navigationItemBackground(): StateListDrawable {
+        val checked = GradientDrawable().apply {
+            cornerRadius = dp(18).toFloat()
+            setColor(themeColor(com.google.android.material.R.attr.colorSecondaryContainer, Material3Tokens.SecondaryContainer))
+        }
+        val normal = GradientDrawable().apply {
+            cornerRadius = dp(18).toFloat()
+            setColor(Color.TRANSPARENT)
+        }
+        return StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_checked), checked)
+            addState(intArrayOf(), normal)
+        }
+    }
+
     private fun navigationTextColors(): ColorStateList {
 
         val checked = themeColor(com.google.android.material.R.attr.colorOnSecondaryContainer, Material3Tokens.OnSurface)

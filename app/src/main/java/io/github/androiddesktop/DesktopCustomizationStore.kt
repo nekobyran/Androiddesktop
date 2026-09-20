@@ -33,6 +33,16 @@ enum class DesktopDockHoverStyle {
     Disabled,
 }
 
+enum class DesktopDisplayMode {
+    Android,
+    Desktop,
+}
+
+enum class AndroidAppLaunchStyle {
+    Direct,
+    PseudoDirect,
+}
+
 
 enum class DesktopWindowMode {
     Rules,
@@ -48,6 +58,11 @@ enum class DesktopWindowTransitionStyle {
 enum class DesktopWindowRestoreStyle {
     Genie,
     ContinuousScaleMove,
+}
+
+enum class DesktopChromeLaunchStyle {
+    Original,
+    SeamlessScale,
 }
 
 enum class DesktopWindowRoute {
@@ -107,6 +122,8 @@ enum class DesktopWallpaperMode {
 const val BUILT_IN_WALLPAPER_ID = "androiddesktop://wallpaper/default"
 
 data class DesktopCustomization(
+    val displayMode: DesktopDisplayMode = DesktopDisplayMode.Android,
+    val androidLaunchStyle: AndroidAppLaunchStyle = AndroidAppLaunchStyle.Direct,
         val windowMode: DesktopWindowMode = DesktopWindowMode.Rules,
     val windowOpenAnimation: DesktopWindowTransitionStyle = DesktopWindowTransitionStyle.OvershootScale,
     val windowCloseAnimation: DesktopWindowTransitionStyle = DesktopWindowTransitionStyle.OvershootScale,
@@ -163,6 +180,7 @@ data class DesktopCustomization(
     val finderBlurRadiusDp: Int = 18,
     val finderOpacityPercent: Int = 72,
     val finderSurfaceStyle: DesktopSurfaceStyle = DesktopSurfaceStyle.Gaussian,
+    val notificationIslandBlockedPackages: List<String> = emptyList(),
         val finderShowDate: Boolean = true,
     val finderShowLunar: Boolean = true,
     val finderShowSeconds: Boolean = false,
@@ -178,7 +196,7 @@ data class DesktopCustomization(
     val autoHideDock: Boolean = false,
     val doubleClickOpen: Boolean = false,
         val windowSnappingEnabled: Boolean = true,
-    val windowTransitionStyle: DesktopWindowTransitionStyle = DesktopWindowTransitionStyle.ScaleSettle,
+    val windowTransitionStyle: DesktopWindowTransitionStyle = DesktopWindowTransitionStyle.OvershootScale,
     val chromeLaunchStyle: DesktopChromeLaunchStyle = DesktopChromeLaunchStyle.Original,
 
     val bottomBarEnabled: Boolean = false,
@@ -198,6 +216,8 @@ class DesktopCustomizationStore(context: Context) {
     private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
         fun load(): DesktopCustomization = DesktopCustomization(
+        displayMode = enumValue(ENUM_DESKTOP_DISPLAY_MODE, PREF_DESKTOP_DISPLAY_MODE, DesktopCustomization.Default.displayMode),
+        androidLaunchStyle = enumValue(ENUM_ANDROID_LAUNCH_STYLE, PREF_ANDROID_LAUNCH_STYLE, DesktopCustomization.Default.androidLaunchStyle),
                 windowMode = enumValue(ENUM_WINDOW_MODE, PREF_WINDOW_MODE, DesktopCustomization.Default.windowMode),
         windowOpenAnimation = enumValue(ENUM_WINDOW_TRANSITION_STYLE, PREF_WINDOW_OPEN_ANIMATION, DesktopCustomization.Default.windowOpenAnimation),
         windowCloseAnimation = enumValue(ENUM_WINDOW_TRANSITION_STYLE, PREF_WINDOW_CLOSE_ANIMATION, DesktopCustomization.Default.windowCloseAnimation),
@@ -257,6 +277,7 @@ class DesktopCustomizationStore(context: Context) {
         finderCornerRadiusDp = normalizedInt(PREF_FINDER_CORNER_RADIUS, DesktopCustomization.Default.finderCornerRadiusDp, SETTING_FINDER_CORNER_RADIUS_DP),
         finderBlurRadiusDp = normalizedInt(PREF_FINDER_BLUR_RADIUS, DesktopCustomization.Default.finderBlurRadiusDp, SETTING_FINDER_BLUR_RADIUS_DP),
         finderOpacityPercent = prefs.getInt(PREF_FINDER_OPACITY, DesktopCustomization.Default.finderOpacityPercent).coerceIn(20, 100),
+        notificationIslandBlockedPackages = decodeWallpaperUris(prefs.getString(PREF_NOTIFICATION_ISLAND_BLOCKED, "[]").orEmpty()),
                 finderShowDate = prefs.getBoolean(PREF_FINDER_DATE, DesktopCustomization.Default.finderShowDate),
         finderShowLunar = prefs.getBoolean(PREF_FINDER_LUNAR, DesktopCustomization.Default.finderShowLunar),
         finderShowSeconds = prefs.getBoolean(PREF_FINDER_SECONDS, DesktopCustomization.Default.finderShowSeconds),
@@ -345,6 +366,7 @@ class DesktopCustomizationStore(context: Context) {
             .putInt(PREF_FINDER_HEIGHT, value.finderHeightDp)
             .putInt(PREF_FINDER_BLUR_RADIUS, value.finderBlurRadiusDp)
             .putInt(PREF_FINDER_OPACITY, value.finderOpacityPercent)
+            .putString(PREF_NOTIFICATION_ISLAND_BLOCKED, encodeWallpaperUris(value.notificationIslandBlockedPackages))
                         .putBoolean(PREF_FINDER_DATE, value.finderShowDate)
             .putBoolean(PREF_FINDER_LUNAR, value.finderShowLunar)
             .putBoolean(PREF_FINDER_SECONDS, value.finderShowSeconds)
@@ -455,6 +477,9 @@ class DesktopCustomizationStore(context: Context) {
         const val ENUM_START_MENU_STYLE = 10
         const val ENUM_WINDOW_TRANSITION_STYLE = 11
         const val ENUM_WINDOW_RESTORE_STYLE = 12
+        const val ENUM_CHROME_LAUNCH_STYLE = 13
+        const val ENUM_DESKTOP_DISPLAY_MODE = 14
+        const val ENUM_ANDROID_LAUNCH_STYLE = 15
 
         const val SETTING_WALLPAPER_REFRESH_MINUTES = 0
 
@@ -551,6 +576,7 @@ class DesktopCustomizationStore(context: Context) {
         const val PREF_FINDER_CORNER_RADIUS = "finder_corner_radius_dp"
         const val PREF_FINDER_BLUR_RADIUS = "finder_blur_radius_dp"
         const val PREF_FINDER_OPACITY = "finder_opacity_percent"
+        const val PREF_NOTIFICATION_ISLAND_BLOCKED = "notification_island_blocked_json"
                 const val PREF_FINDER_DATE = "finder_show_date"
         const val PREF_FINDER_LUNAR = "finder_show_lunar"
         const val PREF_FINDER_SECONDS = "finder_show_seconds"

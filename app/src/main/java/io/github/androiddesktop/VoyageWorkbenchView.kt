@@ -77,7 +77,7 @@ class VoyageWorkbenchView(
 
     fun open() {
         if (visibility == View.VISIBLE) return
-                visibility = View.VISIBLE
+        visibility = View.VISIBLE
         onOpenStateChanged(true)
         alpha = 0f
         mainCard.translationY = dp(18).toFloat()

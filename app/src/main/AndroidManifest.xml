@@ -24,7 +24,7 @@
         <application
         android:allowBackup="true"
         android:icon="@drawable/androiddesktop_app_icon"
-        android:label="Androiddesktop"
+        android:label="@string/app_name"
         android:resizeableActivity="true"
         android:roundIcon="@drawable/androiddesktop_app_icon"
         android:supportsRtl="true"
@@ -77,6 +77,7 @@
 
         <activity
             android:name=".MainActivity"
+            android:label="@string/app_name"
             android:configChanges="keyboard|keyboardHidden|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
             android:exported="true"
             android:launchMode="singleTask"

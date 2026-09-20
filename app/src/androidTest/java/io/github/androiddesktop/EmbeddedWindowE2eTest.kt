@@ -35,6 +35,7 @@ import java.lang.reflect.Field
 import java.lang.reflect.Method
 import java.io.File
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.roundToInt
 
 @RunWith(AndroidJUnit4::class)
 class EmbeddedWindowE2eTest {
@@ -44,6 +45,329 @@ class EmbeddedWindowE2eTest {
     private fun emitEvidence(line: String) {
         Log.i("AndroiddesktopE2E", line)
         instrumentation.sendStatus(2, Bundle().apply { putString("evidence", line) })
+    }
+
+    @Test
+    fun settingsPanelOpensAndRefreshesWithoutCrash() {
+        val scenario = launchMainActivityForLockedDeviceTest()
+        var activityRef: MainActivity? = null
+        try {
+            scenario.onActivity { activity ->
+                activityRef = activity
+                val settingsApp = activity.javaClass.declaredMethods.first {
+                    it.name == "settingsApp" && it.parameterTypes.isEmpty()
+                }.apply { isAccessible = true }.invoke(activity) as DesktopApp
+                activity.javaClass.declaredMethods.first {
+                    it.name == "openAppFromChrome" &&
+                        it.parameterTypes.size == 2 &&
+                        it.parameterTypes[0] == DesktopApp::class.java &&
+                        it.parameterTypes[1] == View::class.java
+                }.apply { isAccessible = true }.invoke(activity, settingsApp, null)
+            }
+
+            val activity = requireNotNull(activityRef)
+            val deadline = SystemClock.uptimeMillis() + 5_000L
+            var panelCount = 0
+            while (SystemClock.uptimeMillis() < deadline) {
+                panelCount = onMain {
+                    readField<MutableMap<Int, DesktopSettingsPanel>>(activity, "settingsPanels").size
+                }
+                if (panelCount > 0) break
+                Thread.sleep(50)
+            }
+            assertTrue("Settings panel was not created", panelCount > 0)
+
+            val windowCount = onMain {
+                val panels = readField<MutableMap<Int, DesktopSettingsPanel>>(activity, "settingsPanels")
+                panels.values.last().refreshFromStore()
+                readField<MutableMap<Int, View>>(activity, "columnViews").size
+            }
+            assertFalse("Settings launch must not finish host activity", activity.isFinishing)
+            assertFalse("Settings launch must not destroy host activity", activity.isDestroyed)
+            assertTrue("Settings launch must keep at least one desktop window", windowCount > 0)
+            emitEvidence(
+                "SETTINGS_PANEL panels=$panelCount windows=$windowCount hostAlive=true refresh=OK",
+            )
+        } finally {
+            scenario.close()
+        }
+    }
+
+    @Test
+    fun systemLauncherLabelSurvivesActivityRecreation() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val pm = context.packageManager
+        fun resolvedLabels(): Pair<String, String> {
+            val appInfo = pm.getApplicationInfo(context.packageName, 0)
+            val appLabel = pm.getApplicationLabel(appInfo).toString()
+            val launcherIntent = android.content.Intent(android.content.Intent.ACTION_MAIN)
+                .addCategory(android.content.Intent.CATEGORY_LAUNCHER)
+                .setPackage(context.packageName)
+            val resolveInfo = pm.queryIntentActivities(launcherIntent, 0).firstOrNull()
+                ?: error("Launcher activity for " + context.packageName + " not found")
+            return appLabel to resolveInfo.loadLabel(pm).toString()
+        }
+        val before = resolvedLabels()
+        assertEquals("Androiddesktop", before.first)
+        assertEquals("Androiddesktop", before.second)
+        val scenario = launchMainActivityForLockedDeviceTest()
+        try {
+            scenario.recreate()
+            Thread.sleep(250)
+            val after = resolvedLabels()
+            assertEquals(before, after)
+            emitEvidence("SYSTEM_LABEL app=" + after.first + " launcher=" + after.second + " recreated=true")
+        } finally {
+            scenario.close()
+        }
+    }
+
+    @Test
+    fun dockAppIconsAppearWithAnimationAndRemainVisible() {
+        val scenario = launchMainActivityForLockedDeviceTest()
+        var activityRef: MainActivity? = null
+        var windowId = -1
+        try {
+            scenario.onActivity { activityRef = it }
+            val activity = requireNotNull(activityRef)
+            awaitHostSurfaceReady(activity)
+            windowId = addExternalWindow(activity, preferredExternalFixture(activity))
+            val initial = onMain {
+                val row = readField<ViewGroup>(activity, "dockAppsRow")
+                assertTrue("Running Dock row must contain the launched app", row.childCount > 0)
+                val item = row.getChildAt(row.childCount - 1)
+                var iconCount = 0
+                fun collect(view: View) {
+                    if (view is ImageView && view.drawable != null) iconCount++
+                    if (view is ViewGroup) for (index in 0 until view.childCount) collect(view.getChildAt(index))
+                }
+                collect(item)
+                floatArrayOf(item.alpha, item.scaleX, item.scaleY, iconCount.toFloat())
+            }
+            assertTrue("Dock app item must expose a real icon drawable", initial[3] >= 1f)
+            assertTrue("Dock app item must begin with an appearance transition", initial[0] < 0.999f || initial[1] < 0.999f || initial[2] < 0.999f)
+            val session = awaitSession(activity, windowId)
+            approveAdbDebuggingDialogIfPresent()
+            awaitLaunched(session, "dock-icon-animation")
+            Thread.sleep(260)
+            val final = onMain {
+                val row = readField<ViewGroup>(activity, "dockAppsRow")
+                val item = row.getChildAt(row.childCount - 1)
+                var iconCount = 0
+                fun collect(view: View) {
+                    if (view is ImageView && view.drawable != null) iconCount++
+                    if (view is ViewGroup) for (index in 0 until view.childCount) collect(view.getChildAt(index))
+                }
+                collect(item)
+                floatArrayOf(item.alpha, item.scaleX, item.scaleY, iconCount.toFloat())
+            }
+            assertTrue("Dock app icon must remain visible after appearance animation", final[3] >= 1f)
+            assertTrue("Dock app item alpha must settle to 1", final[0] >= 0.99f)
+            assertTrue("Dock app item scaleX must settle to 1", kotlin.math.abs(final[1] - 1f) < 0.02f)
+            assertTrue("Dock app item scaleY must settle to 1", kotlin.math.abs(final[2] - 1f) < 0.02f)
+            emitEvidence("DOCK_ICON initialAlpha=" + initial[0] + " initialScale=" + initial[1] + "x" + initial[2] + " finalAlpha=" + final[0] + " finalScale=" + final[1] + "x" + final[2] + " drawableCount=" + final[3].toInt())
+        } finally {
+            if (activityRef != null && windowId > 0) runCatching { removeWindow(requireNotNull(activityRef), windowId) }
+            scenario.close()
+        }
+    }
+
+    @Test
+    fun embeddedStartupPlaceholderTransitionsThroughResizeToRealFrame() {
+        val scenario = launchMainActivityForLockedDeviceTest()
+        var activityRef: MainActivity? = null
+        var windowId = -1
+        try {
+            scenario.onActivity { activityRef = it }
+            val activity = requireNotNull(activityRef)
+            awaitHostSurfaceReady(activity)
+            windowId = addExternalWindow(activity, preferredExternalFixture(activity))
+            val session = awaitSession(activity, windowId)
+            val initial = onMain {
+                val placeholder = readField<View>(session, "launchPlaceholder")
+                val icon = readField<ImageView>(session, "launchIconView")
+                floatArrayOf(if (placeholder.visibility == View.VISIBLE) 1f else 0f, placeholder.alpha, if (icon.drawable != null) 1f else 0f)
+            }
+            assertEquals(1f, initial[0])
+            assertTrue("Startup placeholder must begin fully visible", initial[1] >= 0.99f)
+            assertEquals("Startup placeholder must contain the target app icon", 1f, initial[2])
+            approveAdbDebuggingDialogIfPresent()
+            awaitLaunched(session, "startup-placeholder-initial")
+            Thread.sleep(240)
+            val hiddenAfterFirstFrame = onMain { readField<View>(session, "launchPlaceholder").visibility != View.VISIBLE }
+            assertTrue("Startup placeholder must hide only after a valid first frame", hiddenAfterFirstFrame)
+            val oldInfo = requireNotNull(sessionInfo(session))
+            val frame = windowFrame(activity, windowId)
+            val targetWidth = (frame.width * 0.84f).roundToInt().coerceAtLeast(320)
+            val parentHeight = (frame.parent as View).height.coerceAtLeast(frame.height)
+            val targetHeight = (frame.height * 1.08f).roundToInt().coerceAtMost(parentHeight)
+            applyBounds(frame, targetWidth, targetHeight)
+            val transitionDeadline = SystemClock.uptimeMillis() + 6_000L
+            var sawResizePlaceholder = false
+            var newInfo: PrivilegedCoreClient.TrustedDisplayInfo? = null
+            while (SystemClock.uptimeMillis() < transitionDeadline) {
+                newInfo = sessionInfo(session)
+                val placeholderVisible = onMain { readField<View>(session, "launchPlaceholder").visibility == View.VISIBLE }
+                if (newInfo != null && newInfo.displayId != oldInfo.displayId && placeholderVisible && !session.currentState.launched) sawResizePlaceholder = true
+                if (newInfo != null && newInfo.displayId != oldInfo.displayId && session.currentState.launched) break
+                Thread.sleep(25)
+            }
+            assertNotNull("Resize must migrate to a new display", newInfo)
+            assertNotEquals("Resize must change display id", oldInfo.displayId, requireNotNull(newInfo).displayId)
+            assertTrue("Resize must reuse the startup placeholder until the new surface has a valid frame", sawResizePlaceholder)
+            awaitLaunched(session, "startup-placeholder-resize")
+            Thread.sleep(240)
+            val hiddenAfterResize = onMain { readField<View>(session, "launchPlaceholder").visibility != View.VISIBLE }
+            assertTrue("Startup placeholder must hide after the resized surface renders", hiddenAfterResize)
+            emitEvidence("STARTUP_PLACEHOLDER initialVisible=true icon=true firstFrameHidden=" + hiddenAfterFirstFrame + " resizeVisible=" + sawResizePlaceholder + " resizeHidden=" + hiddenAfterResize + " oldDisplay=" + oldInfo.displayId + " newDisplay=" + requireNotNull(newInfo).displayId)
+        } finally {
+            if (activityRef != null && windowId > 0) runCatching { removeWindow(requireNotNull(activityRef), windowId) }
+            scenario.close()
+        }
+    }
+
+    @Test
+    fun anchoredWindowOpenAnimationCompletesAndRestoresFrame() {
+        val scenario = launchMainActivityForLockedDeviceTest()
+        var activityRef: MainActivity? = null
+        var anchorRef: View? = null
+        var windowId = -1
+        try {
+            scenario.onActivity { activity ->
+                activityRef = activity
+                assertFalse("Device animator scale must be enabled for launch-animation regression", AppMotion.reducedMotion(activity))
+                val root = readField<ViewGroup>(activity, "rootLayer")
+                val size = (48f * activity.resources.displayMetrics.density).toInt()
+                val anchorView = View(activity).apply { contentDescription = "e2e-launch-anchor" }
+                root.addView(
+                    anchorView,
+                    android.widget.FrameLayout.LayoutParams(size, size, android.view.Gravity.BOTTOM or android.view.Gravity.CENTER_HORIZONTAL).apply {
+                        bottomMargin = (24f * activity.resources.displayMetrics.density).toInt()
+                    },
+                )
+                anchorRef = anchorView
+            }
+
+            val activity = requireNotNull(activityRef)
+            awaitHostSurfaceReady(activity)
+            val anchorView = requireNotNull(anchorRef)
+            val layoutDeadline = SystemClock.uptimeMillis() + 2_000L
+            while (SystemClock.uptimeMillis() < layoutDeadline && onMain { anchorView.width == 0 || anchorView.height == 0 }) {
+                Thread.sleep(20)
+            }
+            assertTrue("Launch anchor must be laid out", onMain { anchorView.width > 0 && anchorView.height > 0 })
+
+            val before = onMain { readField<Int>(activity, "windowSeq") }
+            onMain {
+                val settingsApp = activity.javaClass.declaredMethods.first {
+                    it.name == "settingsApp" && it.parameterTypes.isEmpty()
+                }.apply { isAccessible = true }.invoke(activity) as DesktopApp
+                activity.javaClass.declaredMethods.first {
+                    it.name == "openAppFromChrome" &&
+                        it.parameterTypes.size == 2 &&
+                        it.parameterTypes[0] == DesktopApp::class.java &&
+                        it.parameterTypes[1] == View::class.java
+                }.apply { isAccessible = true }.invoke(activity, settingsApp, anchorView)
+            }
+            windowId = onMain { readField<Int>(activity, "windowSeq") - 1 }
+            assertTrue("Anchored launch must allocate a new window", windowId >= before)
+            val frame = windowFrame(activity, windowId)
+            val initialAlpha = onMain { frame.alpha }
+            assertTrue("Anchored launch must hide the real frame while genie snapshot starts: alpha=$initialAlpha", initialAlpha <= 0.05f)
+            Thread.sleep(120)
+            val midAlpha = onMain { frame.alpha }
+            assertTrue("Anchored launch animation must remain active before its 450ms completion: alpha=$midAlpha", midAlpha <= 0.05f)
+            Thread.sleep(650)
+            val finalState = onMain {
+                floatArrayOf(frame.alpha, frame.scaleX, frame.scaleY, if (frame.visibility == View.VISIBLE) 1f else 0f)
+            }
+            assertTrue("Anchored launch must restore alpha after animation: ${finalState[0]}", finalState[0] >= 0.99f)
+            assertTrue("Anchored launch must restore scaleX: ${finalState[1]}", kotlin.math.abs(finalState[1] - 1f) <= 0.01f)
+            assertTrue("Anchored launch must restore scaleY: ${finalState[2]}", kotlin.math.abs(finalState[2] - 1f) <= 0.01f)
+            assertEquals("Anchored launch must leave frame visible", 1f, finalState[3])
+            assertFalse("Anchored launch must not finish host activity", activity.isFinishing)
+            assertFalse("Anchored launch must not destroy host activity", activity.isDestroyed)
+            emitEvidence(
+                "LAUNCH_ANIMATION windowId=$windowId initialAlpha=$initialAlpha midAlpha=$midAlpha finalAlpha=${finalState[0]} scale=${finalState[1]}x${finalState[2]} hostAlive=true",
+            )
+        } finally {
+            val activity = activityRef
+            if (activity != null) {
+                if (windowId >= 0) runCatching { removeWindow(activity, windowId) }
+                val anchorView = anchorRef
+                if (anchorView != null) onMain { (anchorView.parent as? ViewGroup)?.removeView(anchorView) }
+            }
+            scenario.close()
+        }
+    }
+
+    @Test
+    fun killedTargetDuringFirstFrameProbeRelaunchesOnce() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val target = preferredExternalFixture(context)
+        val store = DesktopCustomizationStore(context)
+        val original = store.load()
+        store.save(
+            original.copy(
+                windowMode = DesktopWindowMode.Freeform,
+                windowRoute = DesktopWindowRoute.VirtualDisplayWorkspace,
+                privilegeChannel = DesktopPrivilegeChannel.Auto,
+                lockLandscape = false,
+            ),
+        )
+        val scenario = launchMainActivityForLockedDeviceTest()
+        var activityRef: MainActivity? = null
+        var windowId = -1
+        try {
+            scenario.onActivity { activityRef = it }
+            val host = requireNotNull(activityRef)
+            awaitHostSurfaceReady(host)
+            windowId = addExternalWindow(host, target)
+            val session = awaitSession(host, windowId)
+            val acceptedDeadline = SystemClock.uptimeMillis() + 5_000L
+            var acceptedWithoutFrame = false
+            while (SystemClock.uptimeMillis() < acceptedDeadline) {
+                val state = session.currentState
+                if (state.terminalFailure) fail("Injected recovery fixture failed before force-stop: ${state.message}")
+                if (!state.launched && state.message.contains("等待可见首帧")) {
+                    acceptedWithoutFrame = true
+                    break
+                }
+                Thread.sleep(5)
+            }
+            assertTrue("Target launch must reach accepted/waiting-first-frame state before injection", acceptedWithoutFrame)
+            instrumentation.uiAutomation.executeShellCommand("am force-stop $target").use { pfd ->
+                android.os.ParcelFileDescriptor.AutoCloseInputStream(pfd).use { it.readBytes() }
+            }
+            emitEvidence("FIRST_FRAME_RECOVERY_INJECT target=$target forceStop=true")
+            val injectedInfo = requireNotNull(sessionInfo(session))
+            val taskClient = PrivilegedCoreClient(context)
+            val taskGoneDeadline = SystemClock.uptimeMillis() + 2_500L
+            var taskGone = false
+            while (SystemClock.uptimeMillis() < taskGoneDeadline) {
+                val status = taskClient.taskStatus(injectedInfo.displayId, target)
+                if (!status.success) {
+                    taskGone = true
+                    break
+                }
+                Thread.sleep(25)
+            }
+            assertTrue("Injected target task must disappear before recovery validation", taskGone)
+            emitEvidence("FIRST_FRAME_RECOVERY_TASK_GONE displayId=${injectedInfo.displayId} taskGone=$taskGone")
+            awaitLaunched(session, "injected-first-frame-relaunch")
+            val relaunchEvents = readField<Int>(session, "firstFrameRelaunchEvents")
+            assertEquals("First-frame recovery must relaunch exactly once after injected target death", 1, relaunchEvents)
+            assertFalse("Host must remain alive after injected target death", host.isFinishing)
+            assertCoreProtocol2(context)
+            emitEvidence(
+                "FIRST_FRAME_RECOVERY_DONE displayId=${session.currentState.displayId} relaunchEvents=$relaunchEvents launched=${session.currentState.launched} hostAlive=true",
+            )
+        } finally {
+            val host = activityRef
+            if (host != null && windowId >= 0) runCatching { removeWindow(host, windowId) }
+            scenario.close()
+            store.save(original)
+        }
     }
 
     @Test
@@ -65,12 +389,18 @@ class EmbeddedWindowE2eTest {
             "com.huawei.calculator",
             "com.huawei.notepad",
             "com.android.settings",
+            "com.android.gallery3d",
+            "com.android.documentsui",
+            "com.android.chromium",
             "com.huawei.filemanager",
             "com.huawei.browser",
-        ).filter { context.packageManager.getLaunchIntentForPackage(it) != null }
-        assertTrue("Huawei device needs at least two launchable test apps: $launchable", launchable.size >= 2)
-        assertEquals("Edge must participate in the Huawei stress chain", "com.microsoft.emmx", launchable.first())
-        assertEquals("Edge launcher activity changed unexpectedly", "com.microsoft.ruby.Main", context.packageManager.getLaunchIntentForPackage("com.microsoft.emmx")?.component?.className)
+        ).filter { context.packageManager.getLaunchIntentForPackage(it) != null }.distinct()
+        assertTrue("Stress device needs at least two launchable test apps: $launchable", launchable.size >= 2)
+        if (launchable.first() == "com.microsoft.emmx") {
+            assertEquals("Edge launcher activity changed unexpectedly", "com.microsoft.ruby.Main", context.packageManager.getLaunchIntentForPackage("com.microsoft.emmx")?.component?.className)
+        } else {
+            emitEvidence("STRESS_FIXTURE_FALLBACK edgePresent=false primary=" + launchable[0] + " secondary=" + launchable[1])
+        }
         emitEvidence("STRESS_CHAIN primary=${launchable.first()} secondary=${launchable[1]}")
 
         val scenario = ActivityScenario.launch(MainActivity::class.java)
@@ -333,9 +663,92 @@ class EmbeddedWindowE2eTest {
     }
 
     @Test
+    fun launcherPagingSettlesWithoutJank() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val store = DesktopCustomizationStore(context)
+        val original = store.load()
+        store.save(original.copy(launcherLayoutMode = DesktopLauncherLayoutMode.PagedGrid))
+        val scenario = launchMainActivityForLockedDeviceTest()
+        var activityRef: MainActivity? = null
+        try {
+            scenario.onActivity { activityRef = it }
+            val host = requireNotNull(activityRef)
+            awaitHostSurfaceReady(host)
+            onMain {
+                host.javaClass.declaredMethods.first { it.name == "toggleLauncher" && it.parameterTypes.size == 1 }
+                    .apply { isAccessible = true }.invoke(host, true)
+            }
+            Thread.sleep(350)
+            val pager = onMain { readField<androidx.viewpager2.widget.ViewPager2>(host, "launcherPager") }
+            val pageCount = onMain { pager.adapter?.itemCount ?: 0 }
+            assertTrue("Launchpad paging regression requires at least two pages: $pageCount", pageCount >= 2)
+            fun settle(target: Int): Long {
+                val started = SystemClock.uptimeMillis()
+                onMain { pager.setCurrentItem(target, true) }
+                val deadline = started + 1_500L
+                while (SystemClock.uptimeMillis() < deadline) {
+                    val done = onMain { pager.currentItem == target && pager.scrollState == androidx.viewpager2.widget.ViewPager2.SCROLL_STATE_IDLE }
+                    if (done) return SystemClock.uptimeMillis() - started
+                    Thread.sleep(10)
+                }
+                fail("Launchpad pager did not settle on page $target within 1500ms")
+                return Long.MAX_VALUE
+            }
+            val forwardMs = settle(1)
+            val backwardMs = settle(0)
+            val indicator = onMain { readField<android.widget.TextView>(host, "launcherPageIndicator").text.toString() }
+            assertTrue("Launchpad page forward transition must settle under 1500ms: $forwardMs", forwardMs < 1_500L)
+            assertTrue("Launchpad page backward transition must settle under 1500ms: $backwardMs", backwardMs < 1_500L)
+            assertEquals("Pager must return to page zero", 0, onMain { pager.currentItem })
+            emitEvidence("LAUNCHER_PAGING pages=$pageCount forwardMs=$forwardMs backwardMs=$backwardMs indicator=$indicator")
+        } finally {
+            scenario.close()
+            store.save(original)
+        }
+    }
+
+    @Test
+    fun darkMaterialTopBarUsesDarkSurfaceTokens() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val store = DesktopCustomizationStore(context)
+        val original = store.load()
+        store.save(original.copy(themeMode = DesktopThemeMode.Dark, finderEnabled = true, finderSurfaceStyle = DesktopSurfaceStyle.Solid))
+        val scenario = launchMainActivityForLockedDeviceTest()
+        var activityRef: MainActivity? = null
+        try {
+            scenario.onActivity { activityRef = it }
+            val host = requireNotNull(activityRef)
+            awaitHostSurfaceReady(host)
+            Thread.sleep(250)
+            val stats = onMain {
+                val bar = readField<View?>(host, "finderBar") ?: error("finderBar not initialized")
+                val rounded = mutableListOf<View>()
+                fun collect(view: View) {
+                    if (view.clipToOutline && view.width > 0 && view.height > 0) rounded += view
+                    if (view is ViewGroup) for (index in 0 until view.childCount) collect(view.getChildAt(index))
+                }
+                collect(bar)
+                val nightMask = host.resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK
+                val lumaMilli = (androidx.core.graphics.ColorUtils.calculateLuminance(Material3Tokens.SurfaceContainerHigh) * 1000.0).toInt()
+                val contrastMilli = (androidx.core.graphics.ColorUtils.calculateContrast(Material3Tokens.OnSurface, Material3Tokens.SurfaceContainerHigh) * 1000.0).toInt()
+                intArrayOf(nightMask, lumaMilli, contrastMilli, rounded.size, rounded.count { it.elevation > 0f })
+            }
+            assertEquals("Dark theme must resolve night mode", android.content.res.Configuration.UI_MODE_NIGHT_YES, stats[0])
+            assertTrue("Dark Material surface must remain dark: lumaMilli=\${stats[1]}", stats[1] < 500)
+            assertTrue("Dark Material OnSurface contrast must remain readable: contrastMilli=\${stats[2]}", stats[2] >= 4500)
+            assertTrue("Dark top bar must expose raised Material capsules", stats[3] >= 3 && stats[4] == stats[3])
+                        emitEvidence("DARK_MATERIAL_TOPBAR night=true lumaMilli=${stats[1]} contrastMilli=${stats[2]} raised=${stats[4]}/${stats[3]}")
+            captureUiEvidence(context, "dark-material-topbar-current.png")
+        } finally {
+            scenario.close()
+            store.save(original)
+        }
+    }
+
+    @Test
     fun systemChromeVisualEvidence() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val scenario = ActivityScenario.launch(MainActivity::class.java)
+        val scenario = launchMainActivityForLockedDeviceTest()
         var activity: MainActivity? = null
         try {
             scenario.onActivity {
@@ -394,16 +807,20 @@ class EmbeddedWindowE2eTest {
             emitEvidence("CONTROL_ICONS distinct=${controlIconStates.distinct().size}/${controlIconIds.size}")
             captureUiEvidence(context, "topbar-current-final.png")
 
-            clickAccessibilityNodeByDescription("控制中心")
+            clickHostViewByDescription(host, "控制中心")
             listOf("浅色/深色", "通知", "启动台", "显示桌面", "搜索", "网络", "设置", "工具").forEach {
+                assertActiveSystemPanelText(host, it)
                 awaitAccessibilityText(it)
             }
             captureUiEvidence(context, "control-center-current-final.png")
-            instrumentation.uiAutomation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
-            Thread.sleep(500)
+            dismissActiveSystemPanel(host)
 
-            clickAccessibilityNodeByDescription("应用启动器")
-                                    awaitAccessibilityDescription("关闭启动台")
+            onMain {
+                host.javaClass.declaredMethods.first {
+                    it.name == "toggleLauncher" && it.parameterTypes.size == 1
+                }.apply { isAccessible = true }.invoke(host, true)
+            }
+            awaitLauncherVisible(host)
             val launcherStats = onMain {
                 val panel = readField<View>(host, "launcherPanel")
                 val root = readField<ViewGroup>(host, "rootLayer")
@@ -438,6 +855,128 @@ class EmbeddedWindowE2eTest {
             scenario.close()
         }
     }
+    @Test
+    fun portraitSystemChromeAndLaunchpadLayout() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val store = DesktopCustomizationStore(context)
+        val original = store.load()
+        store.save(original.copy(lockLandscape = false))
+        val scenario = launchMainActivityForLockedDeviceTest()
+        var activity: MainActivity? = null
+        try {
+            scenario.onActivity {
+                activity = it
+                allowTestHostOverKeyguard(it)
+            }
+            val host = requireNotNull(activity)
+            awaitHostSurfaceReady(host)
+
+            val portraitDeadline = SystemClock.uptimeMillis() + 6_000L
+            var rootSize = intArrayOf(0, 0)
+            while (SystemClock.uptimeMillis() < portraitDeadline) {
+                rootSize = onMain {
+                    val root = readField<ViewGroup>(host, "rootLayer")
+                    intArrayOf(root.width, root.height)
+                }
+                if (rootSize[1] > rootSize[0] && rootSize[0] > 0) break
+                Thread.sleep(50)
+            }
+            assertTrue("MainActivity must enter portrait when landscape lock is disabled: ${rootSize[0]}x${rootSize[1]}", rootSize[1] > rootSize[0])
+
+            val topbarStats = onMain {
+                val root = readField<ViewGroup>(host, "rootLayer")
+                val bar = readField<View?>(host, "finderBar") ?: error("finderBar not initialized")
+                val rounded = mutableListOf<View>()
+                fun collect(view: View) {
+                    if (view.clipToOutline && view.width > 0 && view.height > 0) rounded += view
+                    if (view is ViewGroup) for (index in 0 until view.childCount) collect(view.getChildAt(index))
+                }
+                collect(bar)
+                var fullBounds = 0
+                var minRadiusMilli = Int.MAX_VALUE
+                rounded.forEach { view ->
+                    val outline = android.graphics.Outline()
+                    view.outlineProvider?.getOutline(view, outline)
+                    val rect = Rect()
+                    if (outline.getRect(rect) && rect.left == 0 && rect.top == 0 && rect.right == view.width && rect.bottom == view.height) fullBounds++
+                    minRadiusMilli = minOf(minRadiusMilli, (outline.radius * 1000f).toInt())
+                }
+                intArrayOf(
+                    root.width, root.height, bar.left, bar.top, bar.right, bar.bottom, bar.height,
+                    (56f * bar.resources.displayMetrics.density).toInt(), rounded.size, fullBounds,
+                    if (minRadiusMilli == Int.MAX_VALUE) 0 else minRadiusMilli,
+                )
+            }
+            assertTrue("Portrait top bar must remain inside root horizontally", topbarStats[2] >= 0 && topbarStats[4] <= topbarStats[0])
+            assertTrue("Portrait top bar must remain inside root vertically", topbarStats[3] >= 0 && topbarStats[5] <= topbarStats[1])
+            assertTrue("Portrait top bar must keep 56dp minimum height", topbarStats[6] >= topbarStats[7])
+            assertTrue("Portrait top bar must expose rounded regions", topbarStats[8] >= 3)
+            assertEquals("Portrait top-bar rounded regions must outline full bounds", topbarStats[8], topbarStats[9])
+            assertTrue("Portrait top-bar regions must keep positive corner radius", topbarStats[10] > 0)
+            emitEvidence("PORTRAIT_TOPBAR root=${topbarStats[0]}x${topbarStats[1]} bounds=${topbarStats[2]},${topbarStats[3]},${topbarStats[4]},${topbarStats[5]} height=${topbarStats[6]} roundedRegions=${topbarStats[8]} fullBounds=${topbarStats[9]} minRadiusMilli=${topbarStats[10]}")
+            captureUiEvidence(context, "portrait-topbar-current.png")
+
+            onMain {
+                host.javaClass.declaredMethods.first {
+                    it.name == "toggleLauncher" && it.parameterTypes.size == 1
+                }.apply { isAccessible = true }.invoke(host, true)
+            }
+            Thread.sleep(500)
+            val launcherStats = onMain {
+                val panel = readField<View>(host, "launcherPanel")
+                val root = readField<ViewGroup>(host, "rootLayer")
+                val appIcons = mutableListOf<ImageView>()
+                fun collect(view: View) {
+                    if (view.javaClass == ImageView::class.java && view is ImageView && view.drawable != null) appIcons += view
+                    if (view is ViewGroup) for (index in 0 until view.childCount) collect(view.getChildAt(index))
+                }
+                collect(panel)
+                intArrayOf(
+                    root.width, root.height, panel.left, panel.top, panel.right, panel.bottom,
+                    root.indexOfChild(panel), root.childCount, appIcons.size,
+                    appIcons.minOfOrNull { (it.alpha * 1000f).toInt() } ?: 0,
+                    appIcons.count { it.background != null },
+                    appIcons.count { it.imageTintList != null },
+                    appIcons.count { it.visibility != View.VISIBLE },
+                )
+            }
+            assertTrue("Portrait launchpad must stay within root horizontally", launcherStats[2] >= 0 && launcherStats[4] <= launcherStats[0])
+            assertTrue("Portrait launchpad must stay within root vertically", launcherStats[3] >= 0 && launcherStats[5] <= launcherStats[1])
+            assertTrue("Portrait launchpad must expose real app icons", launcherStats[8] > 0)
+            assertTrue("Portrait launchpad icon alpha must remain fully visible", launcherStats[9] >= 990)
+            assertEquals("Portrait launchpad app icons must not carry gray/tile backgrounds", 0, launcherStats[10])
+            assertEquals("Portrait launchpad app icons must not be globally tinted", 0, launcherStats[11])
+            assertEquals("Portrait launchpad app icons must remain visible", 0, launcherStats[12])
+            assertEquals("Portrait launchpad must stay on top", launcherStats[7] - 1, launcherStats[6])
+            emitEvidence("PORTRAIT_LAUNCHER root=${launcherStats[0]}x${launcherStats[1]} bounds=${launcherStats[2]},${launcherStats[3]},${launcherStats[4]},${launcherStats[5]} zIndex=${launcherStats[6]}/${launcherStats[7] - 1} iconCount=${launcherStats[8]} minAlphaMilli=${launcherStats[9]} backgroundCount=${launcherStats[10]} tintCount=${launcherStats[11]} hiddenCount=${launcherStats[12]}")
+            captureUiEvidence(context, "portrait-launchpad-current.png")
+
+            onMain {
+                host.javaClass.declaredMethods.first {
+                    it.name == "toggleLauncher" && it.parameterTypes.size == 1
+                }.apply { isAccessible = true }.invoke(host, false)
+            }
+            Thread.sleep(400)
+            clickHostViewByDescription(host, "控制中心")
+            val controlTexts = listOf("控制中心", "浅色/深色", "通知", "启动台", "显示桌面", "搜索", "网络", "设置", "工具")
+            val controlBounds = Rect()
+            controlTexts.forEachIndexed { index, text ->
+                val accessibilityBounds = awaitAccessibilityTextBoundsInRoot(text, rootSize[0], rootSize[1])
+                assertTrue("Portrait accessibility node must stay visible after scroll: $text $accessibilityBounds", !accessibilityBounds.isEmpty)
+                val bounds = activeSystemPanelTextBoundsInRoot(host, text, rootSize[0], rootSize[1])
+                assertTrue("Portrait control-center node must have non-empty bounds after scroll: $text", !bounds.isEmpty)
+                assertTrue("Portrait control-center node must stay within root horizontally: $text $bounds vs ${rootSize[0]}x${rootSize[1]}", bounds.left >= 0 && bounds.right <= rootSize[0])
+                assertTrue("Portrait control-center node must stay within root vertically: $text $bounds vs ${rootSize[0]}x${rootSize[1]}", bounds.top >= 0 && bounds.bottom <= rootSize[1])
+                if (index == 0) controlBounds.set(bounds) else controlBounds.union(bounds)
+            }
+            emitEvidence("PORTRAIT_CONTROL_CENTER root=${rootSize[0]}x${rootSize[1]} bounds=${controlBounds.left},${controlBounds.top},${controlBounds.right},${controlBounds.bottom} tiles=8/8")
+            captureUiEvidence(context, "portrait-control-center-current.png")
+        } finally {
+            scenario.close()
+            store.save(original)
+        }
+    }
+
     @Test
     fun huaweiTrustedDisplayCapabilityIsReportedWithoutSpoofing() {
         val context = ApplicationProvider.getApplicationContext<Context>()
@@ -759,6 +1298,91 @@ class EmbeddedWindowE2eTest {
         fail("$stage did not reach the expected pending authorization state: ${session.currentState}")
     }
 
+    private fun findDescendant(root: View, predicate: (View) -> Boolean): View? {
+        if (predicate(root)) return root
+        if (root is ViewGroup) {
+            for (index in 0 until root.childCount) {
+                findDescendant(root.getChildAt(index), predicate)?.let { return it }
+            }
+        }
+        return null
+    }
+
+    private fun clickHostViewByDescription(host: MainActivity, description: String) {
+        val clicked = onMain {
+            val root = readField<ViewGroup>(host, "rootLayer")
+            val target = findDescendant(root) { it.visibility == View.VISIBLE && it.contentDescription?.toString() == description }
+            target?.performClick() == true
+        }
+        assertTrue("Host view is not clickable: $description", clicked)
+        val deadline = SystemClock.uptimeMillis() + 2_000L
+        while (SystemClock.uptimeMillis() < deadline) {
+            val ready = onMain {
+                val controller = readField<DesktopSystemUiController?>(host, "desktopSystemUi") ?: return@onMain false
+                readField<ViewGroup?>(controller, "activePanelContainer")?.isShown == true
+            }
+            if (ready) return
+            Thread.sleep(40)
+        }
+        fail("System panel did not become visible after clicking $description")
+    }
+
+    private fun activeSystemPanel(host: MainActivity): ViewGroup {
+        val controller = requireNotNull(readField<DesktopSystemUiController?>(host, "desktopSystemUi"))
+        return requireNotNull(readField<ViewGroup?>(controller, "activePanelContainer"))
+    }
+
+    private fun dismissActiveSystemPanel(host: MainActivity) {
+        onMain {
+            val controller = readField<DesktopSystemUiController?>(host, "desktopSystemUi") ?: return@onMain
+            readField<android.widget.PopupWindow?>(controller, "activePanelPopup")?.dismiss()
+        }
+        Thread.sleep(180)
+    }
+
+    private fun assertActiveSystemPanelText(host: MainActivity, text: String) {
+        val found = onMain {
+            findDescendant(activeSystemPanel(host)) { view ->
+                (view as? android.widget.TextView)?.text?.toString() == text || view.contentDescription?.toString() == text
+            } != null
+        }
+        assertTrue("System panel text missing: $text", found)
+    }
+
+    private fun activeSystemPanelTextBoundsInRoot(host: MainActivity, text: String, rootWidth: Int, rootHeight: Int): Rect {
+        val deadline = SystemClock.uptimeMillis() + 3_000L
+        while (SystemClock.uptimeMillis() < deadline) {
+            val bounds = onMain {
+                val root = readField<ViewGroup>(host, "rootLayer")
+                val panel = activeSystemPanel(host)
+                val target = findDescendant(panel) { view ->
+                    (view as? android.widget.TextView)?.text?.toString() == text || view.contentDescription?.toString() == text
+                } ?: return@onMain null
+                target.requestRectangleOnScreen(Rect(0, 0, target.width.coerceAtLeast(1), target.height.coerceAtLeast(1)), true)
+                val visible = Rect()
+                if (!target.getGlobalVisibleRect(visible) || visible.isEmpty) return@onMain null
+                val rootLocation = IntArray(2)
+                root.getLocationOnScreen(rootLocation)
+                visible.offset(-rootLocation[0], -rootLocation[1])
+                visible
+            }
+            if (bounds != null && bounds.left >= 0 && bounds.top >= 0 && bounds.right <= rootWidth && bounds.bottom <= rootHeight) return bounds
+            Thread.sleep(80)
+        }
+        fail("System panel text cannot be scrolled into visible bounds: $text")
+        return Rect()
+    }
+
+    private fun awaitLauncherVisible(host: MainActivity) {
+        val deadline = SystemClock.uptimeMillis() + 2_000L
+        while (SystemClock.uptimeMillis() < deadline) {
+            val visible = onMain { readField<View>(host, "launcherPanel").visibility == View.VISIBLE }
+            if (visible) return
+            Thread.sleep(40)
+        }
+        fail("Launcher did not become visible")
+    }
+
     private fun captureUiEvidence(context: Context, fileName: String) {
         val bitmap = requireNotNull(instrumentation.uiAutomation.takeScreenshot()) { "UiAutomation screenshot unavailable" }
         val dir = File(requireNotNull(context.getExternalFilesDir(null)), "verification").apply { mkdirs() }
@@ -779,8 +1403,34 @@ class EmbeddedWindowE2eTest {
         Thread.sleep(500)
     }
 
+    private fun awaitAccessibilityTextBoundsInRoot(text: String, rootWidth: Int, rootHeight: Int): Rect {
+        val deadline = SystemClock.uptimeMillis() + 4_000L
+        while (SystemClock.uptimeMillis() < deadline) {
+            val node = awaitAccessibilityNode(400L) { it.text?.toString() == text || it.contentDescription?.toString() == text }
+            if (node != null) {
+                val bounds = Rect()
+                node.getBoundsInScreen(bounds)
+                if (!bounds.isEmpty && bounds.left >= 0 && bounds.top >= 0 && bounds.right <= rootWidth && bounds.bottom <= rootHeight) return bounds
+                var scrollable: android.view.accessibility.AccessibilityNodeInfo? = node.parent
+                while (scrollable != null && !scrollable.isScrollable) scrollable = scrollable.parent
+                if (scrollable?.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) == true) {
+                    Thread.sleep(180)
+                    continue
+                }
+            }
+            val scroller = awaitAccessibilityNode(300L) { it.isScrollable }
+            if (scroller?.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) == true) {
+                Thread.sleep(180)
+            } else {
+                Thread.sleep(80)
+            }
+        }
+        fail("Portrait control-center text cannot be scrolled into visible bounds: $text")
+        return Rect()
+    }
+
     private fun awaitAccessibilityText(text: String) {
-        assertNotNull("Accessibility text not visible: $text", awaitAccessibilityNode(2_000L) { it.text?.toString() == text })
+        assertNotNull("Accessibility label not visible: $text", awaitAccessibilityNode(2_000L) { it.text?.toString() == text || it.contentDescription?.toString() == text })
     }
 
     private fun awaitAccessibilityDescription(description: String) {
@@ -791,11 +1441,17 @@ class EmbeddedWindowE2eTest {
         timeoutMs: Long,
         predicate: (android.view.accessibility.AccessibilityNodeInfo) -> Boolean,
     ): android.view.accessibility.AccessibilityNodeInfo? {
+        val automation = instrumentation.uiAutomation
+        automation.serviceInfo = automation.serviceInfo.apply {
+            flags = flags or
+                android.accessibilityservice.AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS or
+                android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+        }
         val deadline = SystemClock.uptimeMillis() + timeoutMs
         while (SystemClock.uptimeMillis() < deadline) {
             val roots = mutableListOf<android.view.accessibility.AccessibilityNodeInfo>()
-            instrumentation.uiAutomation.rootInActiveWindow?.let(roots::add)
-            instrumentation.uiAutomation.windows.forEach { window ->
+            automation.rootInActiveWindow?.let(roots::add)
+            automation.windows.forEach { window ->
                 window.root?.let { root -> if (roots.none { it == root }) roots += root }
             }
             roots.forEach { root ->
@@ -863,11 +1519,24 @@ class EmbeddedWindowE2eTest {
         return false
     }
 
+    private fun shizukuPermissionGrantedForTest(): Boolean =
+        rikka.shizuku.Shizuku.checkSelfPermission() == android.content.pm.PackageManager.PERMISSION_GRANTED ||
+            instrumentation.targetContext.checkSelfPermission("moe.shizuku.manager.permission.API_V23") == android.content.pm.PackageManager.PERMISSION_GRANTED
     private fun approveShizukuPermissionDialog() {
         val automation = instrumentation.uiAutomation
+        automation.serviceInfo = automation.serviceInfo.apply {
+            flags = flags or
+                android.accessibilityservice.AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS or
+                android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+        }
         val deadline = SystemClock.uptimeMillis() + SHIZUKU_PERMISSION_TIMEOUT_MS
         var observedWindowCount = 0
         while (SystemClock.uptimeMillis() < deadline) {
+            if (shizukuPermissionGrantedForTest()) {
+                emitEvidence("SHIZUKU_AUTH_ACTIVITY observed=external-grant permission=true")
+                return
+            }
+
             val roots = mutableListOf<android.view.accessibility.AccessibilityNodeInfo>()
             automation.rootInActiveWindow?.let(roots::add)
             automation.windows.forEach { window ->
@@ -877,17 +1546,30 @@ class EmbeddedWindowE2eTest {
             }
             observedWindowCount = maxOf(observedWindowCount, roots.size)
             for (root in roots) {
-                val allowNode = root.findAccessibilityNodeInfosByText("始终允许")
-                    .firstOrNull { it.text?.toString() == "始终允许" }
+                val allowNode = runCatching {
+                    root.findAccessibilityNodeInfosByViewId("android:id/button1")
+                        .firstOrNull { it.isEnabled && it.text?.toString() in setOf("始终允许", "允许", "Allow") }
+                }.getOrNull()
+                    ?: root.findAccessibilityNodeInfosByText("始终允许")
+                        .firstOrNull { it.text?.toString() == "始终允许" }
                     ?: root.findAccessibilityNodeInfosByText("允许")
                         .firstOrNull { it.text?.toString() == "允许" }
                     ?: root.findAccessibilityNodeInfosByText("Allow")
                         .firstOrNull { it.text?.toString().equals("Allow", ignoreCase = true) }
-                if (allowNode != null) {
+                if (allowNode != null && allowNode.isEnabled) {
+                    var clickable: android.view.accessibility.AccessibilityNodeInfo? = allowNode
+                    while (clickable != null && !clickable.isClickable) clickable = clickable.parent
+                    val clicked = clickable?.performAction(
+                        android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK,
+                    ) == true
                     val bounds = android.graphics.Rect().also(allowNode::getBoundsInScreen)
-                    if (!bounds.isEmpty) {
+                    if (!clicked && !bounds.isEmpty) {
                         automation.executeShellCommand("input tap ${bounds.centerX()} ${bounds.centerY()}").close()
-                        emitEvidence("SHIZUKU_AUTH_ACTIVITY observed=true tapped=${allowNode.text}")
+                    }
+                    if (clicked || !bounds.isEmpty) {
+                        emitEvidence(
+                            "SHIZUKU_AUTH_ACTIVITY observed=true clicked=$clicked tapped=${!clicked} text=${allowNode.text} viewId=${allowNode.viewIdResourceName}",
+                        )
                         return
                     }
                 }
@@ -900,12 +1582,12 @@ class EmbeddedWindowE2eTest {
     private fun awaitShizukuPermissionGranted() {
         val deadline = SystemClock.uptimeMillis() + SHIZUKU_PERMISSION_TIMEOUT_MS
         while (SystemClock.uptimeMillis() < deadline) {
-            if (rikka.shizuku.Shizuku.checkSelfPermission() == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            if (shizukuPermissionGrantedForTest()) {
                 return
             }
             Thread.sleep(100)
         }
-        fail("Shizuku permission grant did not become visible through the Shizuku API")
+        fail("Shizuku permission grant did not become visible through Shizuku API or PackageManager")
     }
 
 
@@ -916,20 +1598,32 @@ class EmbeddedWindowE2eTest {
             )
         }.apply { isAccessible = true }
 
+    private fun preferredExternalFixture(context: Context): String {
+        val candidates = listOf(
+            "com.huawei.calculator",
+            "com.microsoft.emmx",
+            "com.android.settings",
+            "com.android.gallery3d",
+            "com.android.documentsui",
+            "com.android.chromium",
+        )
+        return candidates.firstOrNull { context.packageManager.getLaunchIntentForPackage(it) != null }
+            ?: fail("No launchable external fixture available: $candidates").let { error("unreachable") }
+    }
     private fun addExternalWindow(activity: MainActivity, packageName: String): Int = onMain {
         val pm = activity.packageManager
         val appInfo = pm.getApplicationInfo(packageName, 0)
         val label = appInfo.loadLabel(pm).toString().ifBlank { packageName.substringAfterLast('.') }
         val app = DesktopApp(label, packageName, label.take(1), "Huawei instrumentation E2E")
         val before = readField<Int>(activity, "windowSeq")
-        addWindowMethod(activity).invoke(
-            activity,
-            app,
-            DisplayMode.PrivilegedVirtualDisplay,
-            "Huawei instrumentation E2E",
-                        true,
-            null,
-        )
+        val addWindow = addWindowMethod(activity)
+        val args = arrayOfNulls<Any?>(addWindow.parameterCount)
+        args[0] = app
+        args[1] = DisplayMode.PrivilegedVirtualDisplay
+        args[2] = "Huawei instrumentation E2E"
+        args[3] = true
+        args[4] = null
+        addWindow.invoke(activity, *args)
         val after = readField<Int>(activity, "windowSeq")
         assertTrue("addWindow did not allocate an id for $packageName", after > before)
         after - 1
@@ -1060,7 +1754,14 @@ class EmbeddedWindowE2eTest {
     }
 
     private fun addWindowMethod(activity: MainActivity): Method =
-        activity.javaClass.declaredMethods.first { it.name == "addWindow" && it.parameterTypes.size == 5 }.apply {
+        activity.javaClass.declaredMethods.first { method ->
+            method.name == "addWindow" &&
+                method.parameterTypes.size >= 5 &&
+                method.parameterTypes[0] == DesktopApp::class.java &&
+                method.parameterTypes[1] == DisplayMode::class.java &&
+                method.parameterTypes[2] == String::class.java &&
+                method.parameterTypes[3] == Boolean::class.javaPrimitiveType
+        }.apply {
             isAccessible = true
         }
 

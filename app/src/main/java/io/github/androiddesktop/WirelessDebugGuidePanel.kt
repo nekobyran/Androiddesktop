@@ -63,12 +63,12 @@ class WirelessDebugGuidePanel(
 
     @Volatile
     private var discoveredEndpoint: AndroidAdbBridge.PairingEndpoint? = null
-        private var requiredSetup = false
+    private var requiredSetup = false
     private var setupComplete = false
-        private var statusRefreshInFlight = false
+    private var statusRefreshInFlight = false
     private var statusRefreshPending = false
     private var statusRetryScheduled = false
-        @Volatile private var pairingDiscoveryInFlight = false
+    @Volatile private var pairingDiscoveryInFlight = false
     @Volatile private var shizukuBootstrapInFlight = false
     private var shizukuBootstrapGeneration = 0
     @Volatile private var disposed = false
@@ -510,7 +510,7 @@ class WirelessDebugGuidePanel(
         val code = pairingCodeInput.text.toString().trim()
         val portText = pairingPortInput.text.toString().trim()
         val port = portText.takeIf { it.isNotEmpty() }?.toIntOrNull()
-                if (!DesktopCoreNative.adbValidPairingCode(code)) {
+        if (!DesktopCoreNative.adbValidPairingCode(code)) {
             pairingCodeLayout.error = "请输入 6 位配对码"
             return
         }

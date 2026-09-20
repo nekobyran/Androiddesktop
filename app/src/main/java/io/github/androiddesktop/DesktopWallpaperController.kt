@@ -233,9 +233,9 @@ class DesktopWallpaperController(
     }
 
     private fun scheduleRemoteRefresh() {
-                host.removeCallbacks(remoteRefreshRunnable)
+        host.removeCallbacks(remoteRefreshRunnable)
         if (state.wallpaperMode != DesktopWallpaperMode.Remote || state.wallpaperUrl.isBlank()) return
-                host.postDelayed(remoteRefreshRunnable, state.wallpaperRefreshMinutes.toLong() * MILLIS_PER_MINUTE)
+        host.postDelayed(remoteRefreshRunnable, state.wallpaperRefreshMinutes.toLong() * MILLIS_PER_MINUTE)
     }
 
     private fun download(url: String): ByteArray {
