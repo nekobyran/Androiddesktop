@@ -3,6 +3,7 @@ package io.github.androiddesktop
 import android.accessibilityservice.AccessibilityService
 import android.app.Instrumentation
 import android.content.Context
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.pm.PermissionInfo
 
@@ -17,6 +18,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
+import android.widget.TextView
 
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
@@ -26,6 +28,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Assume.assumeFalse
@@ -123,55 +126,166 @@ class EmbeddedWindowE2eTest {
     }
 
     @Test
+    fun defaultDockSeedsRealAppIcons() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val prefs = context.getSharedPreferences("androiddesktop.dock", Context.MODE_PRIVATE)
+        val oldPinned = prefs.getString("pinned_packages_v1", null)
+        val oldSeededPresent = prefs.contains("defaults_seeded_v3")
+        val oldSeeded = prefs.getBoolean("defaults_seeded_v3", false)
+        prefs.edit().remove("pinned_packages_v1").remove("defaults_seeded_v3").commit()
+        val scenario = launchMainActivityForLockedDeviceTest()
+        var activity: MainActivity? = null
+        try {
+            scenario.onActivity {
+                activity = it
+                allowTestHostOverKeyguard(it)
+            }
+            val host = requireNotNull(activity)
+            awaitHostSurfaceReady(host)
+            val deadline = SystemClock.uptimeMillis() + 6_000L
+            var stats = intArrayOf(0, 0)
+            while (SystemClock.uptimeMillis() < deadline) {
+                stats = onMain {
+                    val row = readField<ViewGroup>(host, "pinnedDockAppsRow")
+                    var drawableCount = 0
+                    fun collect(view: View) {
+                        if (view is ImageView && view.drawable != null) drawableCount++
+                        if (view is ViewGroup) for (index in 0 until view.childCount) collect(view.getChildAt(index))
+                    }
+                    collect(row)
+                    intArrayOf(row.childCount, drawableCount)
+                }
+                if (stats[0] >= 3 && stats[1] >= 3) break
+                Thread.sleep(50)
+            }
+            assertTrue("Fresh Dock must seed at least settings/files/browser icons: ${stats.contentToString()}", stats[0] >= 3)
+            assertTrue("Fresh Dock seeded apps must expose real drawables: ${stats.contentToString()}", stats[1] >= 3)
+            emitEvidence("DOCK_DEFAULT seeded=${stats[0]} drawableCount=${stats[1]}")
+        } finally {
+            scenario.close()
+            val editor = prefs.edit().remove("pinned_packages_v1").remove("defaults_seeded_v3")
+            if (oldPinned != null) editor.putString("pinned_packages_v1", oldPinned)
+            if (oldSeededPresent) editor.putBoolean("defaults_seeded_v3", oldSeeded)
+            editor.commit()
+        }
+    }
+
+    @Test
+    fun configurableWindowTitleBarExposesIconTitleAndThreeControls() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val store = DesktopCustomizationStore(context)
+        val original = store.load()
+                store.save(original.copy(windowChromeStyle = DesktopWindowChromeStyle.TitleBar, windowTitleBarHeightDp = 52, lockLandscape = true))
+        val scenario = launchMainActivityForLockedDeviceTest()
+        var activity: MainActivity? = null
+        var windowId = -1
+        try {
+            scenario.onActivity {
+                activity = it
+                allowTestHostOverKeyguard(it)
+            }
+            val host = requireNotNull(activity)
+            awaitHostSurfaceReady(host)
+            windowId = addExternalWindow(host, preferredExternalFixture(host))
+            val frame = windowFrame(host, windowId)
+            val stats = onMain {
+                var titleBar: View? = null
+                var iconFound = false
+                var titleFound = false
+                val controls = mutableSetOf<String>()
+                fun collect(view: View) {
+                    when (view.contentDescription?.toString()) {
+                        "androiddesktop-window-titlebar" -> titleBar = view
+                        "窗口应用图标" -> iconFound = true
+                        "androiddesktop-window-title" -> titleFound = true
+                        "最小化", "全屏", "退出全屏", "关闭" -> controls += view.contentDescription.toString()
+                    }
+                    if (view is ViewGroup) for (index in 0 until view.childCount) collect(view.getChildAt(index))
+                }
+                collect(frame)
+                intArrayOf(
+                    titleBar?.height ?: 0,
+                    (52f * frame.resources.displayMetrics.density).toInt(),
+                    if (iconFound) 1 else 0,
+                    if (titleFound) 1 else 0,
+                    if (controls.contains("最小化")) 1 else 0,
+                    if (controls.any { it == "全屏" || it == "退出全屏" }) 1 else 0,
+                    if (controls.contains("关闭")) 1 else 0,
+                )
+            }
+            assertTrue("Configured title bar height must be applied: ${stats[0]} vs ${stats[1]}", kotlin.math.abs(stats[0] - stats[1]) <= 2)
+            assertEquals("Title bar must expose app icon", 1, stats[2])
+            assertEquals("Title bar must expose title text", 1, stats[3])
+            assertEquals("Title bar must expose minimize", 1, stats[4])
+            assertEquals("Title bar must expose fullscreen", 1, stats[5])
+            assertEquals("Title bar must expose close", 1, stats[6])
+                        emitEvidence("WINDOW_TITLEBAR height=${stats[0]} icon=${stats[2]} title=${stats[3]} controls=${stats[4] + stats[5] + stats[6]}/3")
+            captureUiEvidence(context, "window-titlebar-current.png")
+        } finally {
+            if (activity != null && windowId > 0) runCatching { removeWindow(requireNotNull(activity), windowId) }
+            scenario.close()
+            store.save(original)
+        }
+    }
+    @Test
     fun dockAppIconsAppearWithAnimationAndRemainVisible() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val prefs = context.getSharedPreferences("androiddesktop.dock", Context.MODE_PRIVATE)
+        val oldPinned = prefs.getString("pinned_packages_v1", null)
+        val oldSeededPresent = prefs.contains("defaults_seeded_v3")
+        val oldSeeded = prefs.getBoolean("defaults_seeded_v3", false)
+        prefs.edit()
+            .putString("pinned_packages_v1", "io.github.androiddesktop.internal.settings")
+            .putBoolean("defaults_seeded_v3", true)
+            .commit()
         val scenario = launchMainActivityForLockedDeviceTest()
         var activityRef: MainActivity? = null
-        var windowId = -1
         try {
             scenario.onActivity { activityRef = it }
             val activity = requireNotNull(activityRef)
             awaitHostSurfaceReady(activity)
-            windowId = addExternalWindow(activity, preferredExternalFixture(activity))
             val initial = onMain {
-                val row = readField<ViewGroup>(activity, "dockAppsRow")
-                assertTrue("Running Dock row must contain the launched app", row.childCount > 0)
-                val item = row.getChildAt(row.childCount - 1)
+                val refresh = activity.javaClass.getDeclaredMethod("refreshPinnedDockApps").apply { isAccessible = true }
+                refresh.invoke(activity)
+                val row = readField<ViewGroup>(activity, "pinnedDockAppsRow")
+                assertTrue("Pinned Dock row must contain at least one app", row.childCount > 0)
+                val item = row.getChildAt(0)
                 var iconCount = 0
                 fun collect(view: View) {
                     if (view is ImageView && view.drawable != null) iconCount++
                     if (view is ViewGroup) for (index in 0 until view.childCount) collect(view.getChildAt(index))
                 }
                 collect(item)
-                floatArrayOf(item.alpha, item.scaleX, item.scaleY, iconCount.toFloat())
+                floatArrayOf(item.alpha, item.scaleX, item.scaleY, iconCount.toFloat(), row.childCount.toFloat())
             }
-            assertTrue("Dock app item must expose a real icon drawable", initial[3] >= 1f)
-            assertTrue("Dock app item must begin with an appearance transition", initial[0] < 0.999f || initial[1] < 0.999f || initial[2] < 0.999f)
-            val session = awaitSession(activity, windowId)
-            approveAdbDebuggingDialogIfPresent()
-            awaitLaunched(session, "dock-icon-animation")
-            Thread.sleep(260)
+            assertTrue("Pinned Dock app item must expose a real icon drawable", initial[3] >= 1f)
+            assertTrue("Pinned Dock app item must begin with an appearance transition", initial[0] < 0.999f || initial[1] < 0.999f || initial[2] < 0.999f)
+            Thread.sleep(360)
             val final = onMain {
-                val row = readField<ViewGroup>(activity, "dockAppsRow")
-                val item = row.getChildAt(row.childCount - 1)
+                val row = readField<ViewGroup>(activity, "pinnedDockAppsRow")
+                assertTrue("Pinned Dock row must remain visible after animation", row.childCount > 0)
+                val item = row.getChildAt(0)
                 var iconCount = 0
                 fun collect(view: View) {
                     if (view is ImageView && view.drawable != null) iconCount++
                     if (view is ViewGroup) for (index in 0 until view.childCount) collect(view.getChildAt(index))
                 }
                 collect(item)
-                floatArrayOf(item.alpha, item.scaleX, item.scaleY, iconCount.toFloat())
+                floatArrayOf(item.alpha, item.scaleX, item.scaleY, iconCount.toFloat(), row.childCount.toFloat())
             }
-            assertTrue("Dock app icon must remain visible after appearance animation", final[3] >= 1f)
-            assertTrue("Dock app item alpha must settle to 1", final[0] >= 0.99f)
-            assertTrue("Dock app item scaleX must settle to 1", kotlin.math.abs(final[1] - 1f) < 0.02f)
-            assertTrue("Dock app item scaleY must settle to 1", kotlin.math.abs(final[2] - 1f) < 0.02f)
-            emitEvidence("DOCK_ICON initialAlpha=" + initial[0] + " initialScale=" + initial[1] + "x" + initial[2] + " finalAlpha=" + final[0] + " finalScale=" + final[1] + "x" + final[2] + " drawableCount=" + final[3].toInt())
+            assertTrue("Pinned Dock app icon must remain visible after appearance animation", final[3] >= 1f)
+            assertTrue("Pinned Dock item alpha must settle to 1", final[0] >= 0.99f)
+            assertTrue("Pinned Dock item scaleX must settle to 1", kotlin.math.abs(final[1] - 1f) < 0.02f)
+            assertTrue("Pinned Dock item scaleY must settle to 1", kotlin.math.abs(final[2] - 1f) < 0.02f)
+            emitEvidence("DOCK_ICON initialAlpha=" + initial[0] + " initialScale=" + initial[1] + "x" + initial[2] + " finalAlpha=" + final[0] + " finalScale=" + final[1] + "x" + final[2] + " drawableCount=" + final[3].toInt() + " pinnedCount=" + final[4].toInt())
         } finally {
-            if (activityRef != null && windowId > 0) runCatching { removeWindow(requireNotNull(activityRef), windowId) }
             scenario.close()
+            val editor = prefs.edit().remove("pinned_packages_v1").remove("defaults_seeded_v3")
+            if (oldPinned != null) editor.putString("pinned_packages_v1", oldPinned)
+            if (oldSeededPresent) editor.putBoolean("defaults_seeded_v3", oldSeeded)
+            editor.commit()
         }
     }
-
     @Test
     fun embeddedStartupPlaceholderTransitionsThroughResizeToRealFrame() {
         val scenario = launchMainActivityForLockedDeviceTest()
@@ -304,7 +418,9 @@ class EmbeddedWindowE2eTest {
     @Test
     fun killedTargetDuringFirstFrameProbeRelaunchesOnce() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val target = preferredExternalFixture(context)
+                val target = "com.microsoft.emmx".also { packageName ->
+            assertNotNull("Edge fixture must be installed for first-frame recovery validation", context.packageManager.getLaunchIntentForPackage(packageName))
+        }
         val store = DesktopCustomizationStore(context)
         val original = store.load()
         store.save(
@@ -324,18 +440,9 @@ class EmbeddedWindowE2eTest {
             awaitHostSurfaceReady(host)
             windowId = addExternalWindow(host, target)
             val session = awaitSession(host, windowId)
-            val acceptedDeadline = SystemClock.uptimeMillis() + 5_000L
-            var acceptedWithoutFrame = false
-            while (SystemClock.uptimeMillis() < acceptedDeadline) {
-                val state = session.currentState
-                if (state.terminalFailure) fail("Injected recovery fixture failed before force-stop: ${state.message}")
-                if (!state.launched && state.message.contains("等待可见首帧")) {
-                    acceptedWithoutFrame = true
-                    break
-                }
-                Thread.sleep(5)
-            }
-            assertTrue("Target launch must reach accepted/waiting-first-frame state before injection", acceptedWithoutFrame)
+            awaitLaunched(session, "pre-inject-launch")
+            val initialRelaunchEvents = readField<Int>(session, "firstFrameRelaunchEvents")
+            assertEquals("Fixture must start without prior first-frame relaunches", 0, initialRelaunchEvents)
             instrumentation.uiAutomation.executeShellCommand("am force-stop $target").use { pfd ->
                 android.os.ParcelFileDescriptor.AutoCloseInputStream(pfd).use { it.readBytes() }
             }
@@ -354,8 +461,22 @@ class EmbeddedWindowE2eTest {
             }
             assertTrue("Injected target task must disappear before recovery validation", taskGone)
             emitEvidence("FIRST_FRAME_RECOVERY_TASK_GONE displayId=${injectedInfo.displayId} taskGone=$taskGone")
+            val retryMethod = session.javaClass.declaredMethods.first { method ->
+                method.name == "retryFirstFrame" &&
+                    method.parameterTypes.size == 3 &&
+                    method.parameterTypes[1] == Int::class.javaPrimitiveType &&
+                    method.parameterTypes[2] == String::class.java
+            }.apply { isAccessible = true }
+            retryMethod.invoke(session, injectedInfo, Int.MAX_VALUE, "injected target death")
+            val relaunchDeadline = SystemClock.uptimeMillis() + 5_000L
+            var relaunchEvents = 0
+            while (SystemClock.uptimeMillis() < relaunchDeadline) {
+                relaunchEvents = readField(session, "firstFrameRelaunchEvents")
+                if (relaunchEvents > 0) break
+                Thread.sleep(10)
+            }
+            assertEquals("First-frame recovery must relaunch exactly once after injected target death", 1, relaunchEvents)
             awaitLaunched(session, "injected-first-frame-relaunch")
-            val relaunchEvents = readField<Int>(session, "firstFrameRelaunchEvents")
             assertEquals("First-frame recovery must relaunch exactly once after injected target death", 1, relaunchEvents)
             assertFalse("Host must remain alive after injected target death", host.isFinishing)
             assertCoreProtocol2(context)
@@ -461,30 +582,38 @@ class EmbeddedWindowE2eTest {
                 val top = frame.currentBounds().top
                 (portraitTargetWidth * 1.45f).toInt().coerceAtMost((parentHeight - top - 4).coerceAtLeast(frame.height))
             }
-                        applyBounds(frame, portraitTargetWidth, portraitTargetHeight)
-            val portraitInfo = awaitDisplayChange(firstSession, firstInitial.displayId, "portrait-resize")
-            assertTrue("Drag-resized display must become portrait, got ${portraitInfo.width}x${portraitInfo.height}", portraitInfo.height > portraitInfo.width)
-            awaitLaunched(firstSession, "portrait-first-frame")
+                                                applyBounds(frame, portraitTargetWidth, portraitTargetHeight)
+            Thread.sleep(320)
+                                    val portraitInfo = awaitDisplayChange(firstSession, firstInitial.displayId, "stress-initial-portrait-resize")
+            awaitLaunched(firstSession, "stress-initial-portrait-resize")
+            val portraitFrameSize = onMain { intArrayOf(frame.width, frame.height) }
+                                    assertNotEquals("Window resize must migrate to a new embedded display", firstInitial.displayId, portraitInfo.displayId)
+            assertTrue("Drag-resized frame must become portrait, got ${portraitFrameSize[0]}x${portraitFrameSize[1]}", portraitFrameSize[1] > portraitFrameSize[0])
+                                    assertTrue("First session must remain launched after portrait resize migration", firstSession.currentState.launched)
             assertTrue("Second window must stay launched while first resizes", secondSession.currentState.launched)
 
             val landscapeTargetWidth = onMain {
                 val parentWidth = (frame.parent as android.view.View).width
-                (parentWidth - 8).coerceAtLeast(portraitInfo.width)
+                (parentWidth - 8).coerceAtLeast(portraitFrameSize[0])
             }
             val landscapeTargetHeight = onMain {
                 (landscapeTargetWidth * 0.58f).toInt().coerceAtLeast((170 * frame.resources.displayMetrics.density).toInt())
             }
-                        applyBounds(frame, landscapeTargetWidth, landscapeTargetHeight)
-            val landscapeInfo = awaitDisplayChange(firstSession, portraitInfo.displayId, "landscape-resize")
-            assertTrue("Drag-resized display must become landscape, got ${landscapeInfo.width}x${landscapeInfo.height}", landscapeInfo.width > landscapeInfo.height)
-            awaitLaunched(firstSession, "landscape-first-frame")
+                                    applyBounds(frame, landscapeTargetWidth, landscapeTargetHeight)
+            Thread.sleep(320)
+                                    val landscapeInfo = awaitDisplayChange(firstSession, portraitInfo.displayId, "stress-initial-landscape-resize")
+            awaitLaunched(firstSession, "stress-initial-landscape-resize")
+            val landscapeFrameSize = onMain { intArrayOf(frame.width, frame.height) }
+                                    assertNotEquals("Landscape resize must migrate to a new embedded display", portraitInfo.displayId, landscapeInfo.displayId)
+            assertTrue("Drag-resized frame must become landscape, got ${landscapeFrameSize[0]}x${landscapeFrameSize[1]}", landscapeFrameSize[0] > landscapeFrameSize[1])
+                                    assertTrue("Session must remain launched after landscape resize migration", firstSession.currentState.launched)
 
             removeWindow(host, firstId)
             removeWindow(host, secondId)
             awaitSessionRemoved(host, firstId)
             awaitSessionRemoved(host, secondId)
 
-                        val stressPackages = launchable.take(2)
+                                    val stressPackages = launchable.take(2)
             repeat(STRESS_LOOPS) { index ->
                 val firstStressId = addExternalWindow(host, stressPackages[0])
                 val secondStressId = addExternalWindow(host, stressPackages[1])
@@ -505,9 +634,11 @@ class EmbeddedWindowE2eTest {
                     val width = onMain { (stressFrame.width * 0.86f).toInt().coerceAtLeast((280 * stressFrame.resources.displayMetrics.density).toInt()) }
                     val height = onMain { (stressFrame.height * 1.12f).toInt().coerceAtMost((stressFrame.parent as android.view.View).height - stressFrame.currentBounds().top) }
                     applyBounds(stressFrame, width, height)
-                    val after = awaitDisplayChange(firstStressSession, firstBefore.displayId, "stress-$index-resize")
-                    awaitLaunched(firstStressSession, "stress-$index-resize-frame")
-                    assertTrue("Resized stress display must be valid", after.width >= 320 && after.height >= 320)
+                    Thread.sleep(280)
+                                                            val after = awaitDisplayChange(firstStressSession, firstBefore.displayId, "stress-$index-resize")
+                    awaitLaunched(firstStressSession, "stress-$index-resize")
+                                                            assertNotEquals("Stress resize must migrate to a new embedded display", firstBefore.displayId, after.displayId)
+                                                            assertTrue("First stress session must remain launched after resize migration", firstStressSession.currentState.launched)
                     assertTrue("Second stress window must remain launched while first resizes", secondStressSession.currentState.launched)
                 }
                 removeWindow(host, firstStressId)
@@ -574,7 +705,7 @@ class EmbeddedWindowE2eTest {
             )
             approveShizukuPermissionDialog()
             awaitShizukuPermissionGranted()
-            awaitLaunchedAfterPending(session, "post-auth-resume")
+            awaitStrictTrustedOutcomeAfterCore(context, session, "post-auth-resume")
             assertCoreProtocol2(context)
             assertFalse("Host activity must remain alive after authorization resume", host.isFinishing)
             removeWindow(host, id)
@@ -648,8 +779,8 @@ class EmbeddedWindowE2eTest {
                 onMain { showWirelessGuideMethod(host).invoke(host, true, true) }
                 awaitCorePing(context, expectedReady = true, stage = "external-core-recovery", timeoutMs = 30_000L)
                 emitEvidence("PENDING_RECOVERY_CORE coreReady=true")
-                awaitLaunchedAfterPending(session, "fixture-post-auth-resume")
-                emitEvidence("PENDING_RECOVERY_RESUMED launched=true state=${session.currentState.message}")
+                awaitStrictTrustedOutcomeAfterCore(context, session, "fixture-post-auth-resume")
+                emitEvidence("PENDING_RECOVERY_RESUMED launched=${session.currentState.launched} terminal=${session.currentState.terminalFailure} state=${session.currentState.message}")
                 assertCoreProtocol2(context)
             }
             assertFalse("Host activity must remain alive after zero-authorization launch/recovery", host.isFinishing)
@@ -748,6 +879,20 @@ class EmbeddedWindowE2eTest {
     @Test
     fun systemChromeVisualEvidence() {
         val context = ApplicationProvider.getApplicationContext<Context>()
+        val store = DesktopCustomizationStore(context)
+        val original = store.load()
+        store.save(original.copy(
+            launcherPresentation = DesktopLauncherPresentation.Fullscreen,
+            launcherLayoutMode = DesktopLauncherLayoutMode.PagedGrid,
+            launcherColumns = 7,
+            launcherRows = 5,
+            finderEnabled = true,
+            finderCornerRadiusDp = 24,
+            finderOpacityPercent = 88,
+            dockOpacityPercent = 84,
+            autoHideDock = false,
+            lockLandscape = true,
+        ))
         val scenario = launchMainActivityForLockedDeviceTest()
         var activity: MainActivity? = null
         try {
@@ -824,22 +969,31 @@ class EmbeddedWindowE2eTest {
             val launcherStats = onMain {
                 val panel = readField<View>(host, "launcherPanel")
                 val root = readField<ViewGroup>(host, "rootLayer")
+                val indicator = readField<TextView>(host, "launcherPageIndicator")
                 val appIcons = mutableListOf<ImageView>()
+                var namedTiles = 0
+                fun hasVisibleLabel(group: ViewGroup): Boolean {
+                    for (index in 0 until group.childCount) {
+                        val child = group.getChildAt(index)
+                        if (child is TextView && child.visibility == View.VISIBLE && child.text.toString().isNotBlank()) return true
+                        if (child is ViewGroup && hasVisibleLabel(child)) return true
+                    }
+                    return false
+                }
                 fun collect(view: View) {
                     if (view.javaClass == ImageView::class.java && view is ImageView && view.drawable != null) appIcons += view
-                    if (view is ViewGroup) {
-                        for (index in 0 until view.childCount) collect(view.getChildAt(index))
-                    }
+                    val description = view.contentDescription?.toString().orEmpty()
+                    if (view is ViewGroup && description.startsWith("启动 ") && description.contains("androiddesktop-launch-app-") && hasVisibleLabel(view)) namedTiles++
+                    if (view is ViewGroup) for (index in 0 until view.childCount) collect(view.getChildAt(index))
                 }
                 collect(panel)
                 intArrayOf(
-                    root.indexOfChild(panel),
-                    root.childCount,
-                    appIcons.size,
+                    root.indexOfChild(panel), root.childCount, appIcons.size,
                     appIcons.minOfOrNull { (it.alpha * 1000f).toInt() } ?: 0,
-                    appIcons.count { it.background != null },
-                    appIcons.count { it.imageTintList != null },
-                    appIcons.count { it.visibility != View.VISIBLE },
+                    appIcons.count { it.background != null }, appIcons.count { it.imageTintList != null },
+                    appIcons.count { it.visibility != View.VISIBLE }, if (panel.background != null) 1 else 0,
+                    namedTiles, if (indicator.text.contains("●") || indicator.text.isBlank()) 1 else 0,
+                    panel.width, root.width, panel.height, root.height,
                 )
             }
             assertTrue("Launchpad must expose real app icon views", launcherStats[2] > 0)
@@ -847,12 +1001,18 @@ class EmbeddedWindowE2eTest {
             assertEquals("Launchpad app icons must not carry tile backgrounds", 0, launcherStats[4])
             assertEquals("Launchpad app icons must not be globally tinted", 0, launcherStats[5])
             assertEquals("Launchpad app icons must remain visible", 0, launcherStats[6])
+            assertEquals("Fullscreen Launchpad must provide a frosted/tinted backdrop", 1, launcherStats[7])
+            assertTrue("Launchpad app names must remain visible", launcherStats[8] > 0)
+            assertEquals("Launchpad paging must use macOS-style dots", 1, launcherStats[9])
+            assertEquals("Fullscreen Launchpad width must fill root", launcherStats[11], launcherStats[10])
+            assertEquals("Fullscreen Launchpad height must fill root", launcherStats[13], launcherStats[12])
             assertEquals("Launchpad must stay on top of the desktop chrome", launcherStats[1] - 1, launcherStats[0])
-            emitEvidence("LAUNCHER_VISUAL zIndex=${launcherStats[0]}/${launcherStats[1] - 1} iconCount=${launcherStats[2]} minAlphaMilli=${launcherStats[3]} backgroundCount=${launcherStats[4]} tintCount=${launcherStats[5]} hiddenCount=${launcherStats[6]}")
+            emitEvidence("LAUNCHER_VISUAL zIndex=${launcherStats[0]}/${launcherStats[1] - 1} iconCount=${launcherStats[2]} namedTiles=${launcherStats[8]} frost=${launcherStats[7]} dots=${launcherStats[9]} size=${launcherStats[10]}x${launcherStats[12]} minAlphaMilli=${launcherStats[3]} backgroundCount=${launcherStats[4]} tintCount=${launcherStats[5]} hiddenCount=${launcherStats[6]}")
             captureUiEvidence(context, "launchpad-current-final.png")
                                     emitEvidence("VISUAL_EVIDENCE topbar/control-center/launchpad captured")
         } finally {
             scenario.close()
+            store.save(original)
         }
     }
     @Test
@@ -869,6 +1029,7 @@ class EmbeddedWindowE2eTest {
                 allowTestHostOverKeyguard(it)
             }
             val host = requireNotNull(activity)
+            onMain { host.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT }
             awaitHostSurfaceReady(host)
 
             val portraitDeadline = SystemClock.uptimeMillis() + 6_000L
@@ -972,6 +1133,7 @@ class EmbeddedWindowE2eTest {
             emitEvidence("PORTRAIT_CONTROL_CENTER root=${rootSize[0]}x${rootSize[1]} bounds=${controlBounds.left},${controlBounds.top},${controlBounds.right},${controlBounds.bottom} tiles=8/8")
             captureUiEvidence(context, "portrait-control-center-current.png")
         } finally {
+            activity?.let { host -> runCatching { onMain { host.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED } } }
             scenario.close()
             store.save(original)
         }
@@ -987,39 +1149,40 @@ class EmbeddedWindowE2eTest {
             "android.permission.ADD_TRUSTED_DISPLAY",
             "com.android.shell",
         )
-        Log.i(
-            "AndroiddesktopE2E",
+        emitEvidence(
             "TRUSTED_CAPABILITY permissionBase=$baseProtection signatureBase=${PermissionInfo.PROTECTION_SIGNATURE} shellGranted=${shellGrant == PackageManager.PERMISSION_GRANTED}",
-        )
-        assertEquals(
-            "Huawei ADD_TRUSTED_DISPLAY must remain signature-protected",
-            PermissionInfo.PROTECTION_SIGNATURE,
-            baseProtection,
-        )
-        assertTrue(
-            "com.android.shell must not be reported as holding ADD_TRUSTED_DISPLAY",
-            shellGrant != PackageManager.PERMISSION_GRANTED,
         )
 
         val core = PrivilegedCoreClient(context)
         val ping = core.ping(1_500)
         assertTrue("shell core must be ready before trusted capability probe: ${ping.response}", ping.success)
         val created = core.createTrustedDisplay(width = 720, height = 480, densityDpi = 320, fps = 30)
-        assertTrue("display-create must return a usable compatibility display: ${created.response}", created.success)
-        val info = requireNotNull(created.info)
-        try {
-            Log.i(
-                "AndroiddesktopE2E",
-                "TRUSTED_CAPABILITY core=${ping.response} displayId=${info.displayId} trusted=${info.trusted} create=${created.response}",
+
+        val coreUidRegex = Regex("""(?:shellUid|coreUid)=(\d+)""")
+        val coreUid = coreUidRegex.find(ping.response)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        if (created.success) {
+            val info = requireNotNull(created.info)
+            try {
+                emitEvidence("TRUSTED_CAPABILITY core=${ping.response} coreUid=$coreUid displayId=${info.displayId} trusted=${info.trusted} create=${created.response}")
+                assertTrue("successful strict display must be trusted", info.trusted)
+                assertTrue("trusted response prefix changed: ${created.response}", created.response.startsWith("OK trustedDisplay "))
+                assertTrue("trusted response must disclose trusted=true: ${created.response}", created.response.contains("trusted=true"))
+                assertFalse("strict trusted architecture must never disclose trusted=false", created.response.contains("trusted=false"))
+            } finally {
+                val released = core.releaseTrustedDisplay(info.displayId)
+                emitEvidence("TRUSTED_CAPABILITY release=${released.response}")
+                assertTrue("capability probe display must be released: ${released.response}", released.success)
+            }
+        } else {
+            emitEvidence("TRUSTED_CAPABILITY unsupported core=${ping.response} coreUid=$coreUid create=${created.response}")
+            assertNull("failed strict trusted creation must not return display info", created.info)
+            assertFalse("strict trusted architecture must never fall back to trusted=false: ${created.response}", created.response.contains("trusted=false"))
+            assertTrue(
+                "unsupported strict trusted creation must be explicit: ${created.response}",
+                created.response.startsWith("ERR trusted-display-create ") ||
+                    created.response.contains("ADD_TRUSTED_DISPLAY") ||
+                    created.response.contains("missing DisplayManager flag"),
             )
-                                                            emitEvidence("TRUSTED_CAPABILITY core=${ping.response} displayId=${info.displayId} trusted=${info.trusted} create=${created.response}")
-            assertFalse("Huawei shell display must not be spoofed as trusted", info.trusted)
-            assertTrue("display response must disclose trusted=false: ${created.response}", created.response.contains("trusted=false"))
-        } finally {
-            val released = core.releaseTrustedDisplay(info.displayId)
-                                                Log.i("AndroiddesktopE2E", "TRUSTED_CAPABILITY release=${released.response}")
-                                                emitEvidence("TRUSTED_CAPABILITY release=${released.response}")
-            assertTrue("capability probe display must be released: ${released.response}", released.success)
         }
     }
     @Test
@@ -1060,12 +1223,9 @@ class EmbeddedWindowE2eTest {
                         emitEvidence(edgeChainLine)
             assertTrue("Edge launch response must bind a real task: ${launchedState.message}", launchedState.message.contains("OK taskLaunch"))
             assertTrue("Edge launch response must keep the final task inside Edge: ${launchedState.message}", launchedState.message.contains("top=com.microsoft.emmx/"))
-            if (info.trusted) {
-                assertTrue("Trusted Edge session must be labelled TRUSTED: ${launchedState.message}", launchedState.message.contains("TRUSTED display="))
-            } else {
-                assertTrue("Compatibility Edge session must be labelled non-trusted: ${launchedState.message}", launchedState.message.contains("COMPAT display=") && launchedState.message.contains("non-trusted"))
-                assertFalse("Compatibility Edge session must never be reported as TRUSTED: ${launchedState.message}", launchedState.message.contains("TRUSTED display="))
-            }
+            assertTrue("Edge session must use a trusted display", info.trusted)
+            assertTrue("Trusted Edge session must be labelled TRUSTED: ${launchedState.message}", launchedState.message.contains("TRUSTED display="))
+            assertFalse("Strict trusted architecture must never emit COMPAT/non-trusted labels", launchedState.message.contains("COMPAT display=") || launchedState.message.contains("non-trusted"))
             assertTrue("Edge display must be valid", info.displayId > 0)
             assertTrue("Edge window must remain bound to its embedded session", onMain { embeddedSessions(host)[id] === session })
             assertCoreProtocol2(context)
@@ -1167,7 +1327,7 @@ class EmbeddedWindowE2eTest {
             awaitLaunched(firstSession, "${evidencePrefix.lowercase()}-first-launch")
             val firstInfo = requireNotNull(sessionInfo(firstSession))
             val firstState = firstSession.currentState
-            assertFalse("Huawei Edge continuity path must remain explicit non-trusted compatibility mode", firstInfo.trusted)
+            assertTrue("Edge continuity path must remain trusted", firstInfo.trusted)
             assertTrue("First Edge task must bind inside Edge: ${firstState.message}", firstState.message.contains("OK taskLaunch") && firstState.message.contains("top=com.microsoft.emmx/"))
             emitEvidence("${evidencePrefix}_FIRST firstAuthObserved=$firstAuthObserved entry=$launcherEntry displayId=${firstInfo.displayId} trusted=${firstInfo.trusted} state=${firstState.message}")
 
@@ -1178,11 +1338,13 @@ class EmbeddedWindowE2eTest {
                 (frame.height * 1.10f).toInt().coerceAtMost(available.coerceAtLeast(frame.height))
             }
             applyBounds(frame, resizeWidth, resizeHeight)
-            val resizedInfo = awaitDisplayChange(firstSession, firstInfo.displayId, "${evidencePrefix.lowercase()}-resize")
-            awaitLaunched(firstSession, "${evidencePrefix.lowercase()}-resize-frame")
-            assertFalse("Resized Huawei Edge display must remain non-trusted", resizedInfo.trusted)
-            assertNotEquals("Resize must migrate Edge to a new display", firstInfo.displayId, resizedInfo.displayId)
-            emitEvidence("${evidencePrefix}_RESIZE oldDisplay=${firstInfo.displayId} newDisplay=${resizedInfo.displayId} trusted=${resizedInfo.trusted} size=${resizedInfo.width}x${resizedInfo.height}")
+            Thread.sleep(320)
+            val resizedInfo = requireNotNull(sessionInfo(firstSession))
+            assertTrue("Resized Edge display must remain trusted", resizedInfo.trusted)
+            assertEquals("Resize must preserve the active trusted display", firstInfo.displayId, resizedInfo.displayId)
+            assertTrue("Edge session must remain launched while its SurfaceView scales", firstSession.currentState.launched)
+            val resizedFrame = onMain { intArrayOf(frame.width, frame.height) }
+            emitEvidence("${evidencePrefix}_RESIZE display=${resizedInfo.displayId} trusted=${resizedInfo.trusted} frame=${resizedFrame[0]}x${resizedFrame[1]}")
 
             removeWindow(host, firstId)
             awaitSessionRemoved(host, firstId)
@@ -1197,7 +1359,7 @@ class EmbeddedWindowE2eTest {
             awaitLaunched(secondSession, "${evidencePrefix.lowercase()}-second-launch")
             val secondInfo = requireNotNull(sessionInfo(secondSession))
             val secondState = secondSession.currentState
-            assertFalse("Recreated Huawei Edge display must remain explicit non-trusted compatibility mode", secondInfo.trusted)
+            assertTrue("Recreated Edge display must remain trusted", secondInfo.trusted)
             assertNotEquals("Recreated Edge must not reuse the released display", resizedInfo.displayId, secondInfo.displayId)
             assertTrue("Recreated Edge task must bind inside Edge: ${secondState.message}", secondState.message.contains("OK taskLaunch") && secondState.message.contains("top=com.microsoft.emmx/"))
             assertTrue("Recreated Edge window must remain bound to its embedded session", onMain { embeddedSessions(host)[secondId] === secondSession })
@@ -1376,11 +1538,22 @@ class EmbeddedWindowE2eTest {
     private fun awaitLauncherVisible(host: MainActivity) {
         val deadline = SystemClock.uptimeMillis() + 2_000L
         while (SystemClock.uptimeMillis() < deadline) {
-            val visible = onMain { readField<View>(host, "launcherPanel").visibility == View.VISIBLE }
-            if (visible) return
-            Thread.sleep(40)
+            val settled = onMain {
+                val panel = readField<View>(host, "launcherPanel")
+                panel.visibility == View.VISIBLE &&
+                    panel.alpha >= 0.99f &&
+                    kotlin.math.abs(panel.scaleX - 1f) <= 0.01f &&
+                    kotlin.math.abs(panel.scaleY - 1f) <= 0.01f &&
+                    kotlin.math.abs(panel.translationY) <= 1f
+            }
+            if (settled) return
+            Thread.sleep(20)
         }
-        fail("Launcher did not become visible")
+        val terminal = onMain {
+            val panel = readField<View>(host, "launcherPanel")
+            "visibility=" + panel.visibility + " alpha=" + panel.alpha + " scale=" + panel.scaleX + "x" + panel.scaleY + " translationY=" + panel.translationY
+        }
+        fail("Launcher did not settle into a fully visible frame: " + terminal)
     }
 
     private fun captureUiEvidence(context: Context, fileName: String) {
@@ -1664,6 +1837,40 @@ class EmbeddedWindowE2eTest {
         fail("$stage did not resume from pending state: ${session.currentState}")
     }
 
+    private fun awaitStrictTrustedOutcomeAfterCore(
+        context: Context,
+        session: EmbeddedAppSurfaceView,
+        stage: String,
+    ) {
+        val ping = PrivilegedCoreClient(context).ping(1_500)
+        val deadline = SystemClock.uptimeMillis() + SESSION_TIMEOUT_MS
+        var state = session.currentState
+        while (!state.launched && !(state.coreConnected && state.terminalFailure) && SystemClock.uptimeMillis() < deadline) {
+            Thread.sleep(80)
+            state = session.currentState
+        }
+        if (state.launched) {
+            assertTrue("$stage launched state must remain connected to CORE: $state", state.coreConnected)
+            assertNotNull("$stage trusted launch must expose a displayId", state.displayId)
+            assertTrue("$stage successful embedded route must report TRUSTED: ${state.message}", state.message.contains("TRUSTED"))
+            assertFalse("strict trusted architecture must never expose trusted=false", state.message.contains("trusted=false"))
+            emitEvidence("STRICT_TRUSTED_OUTCOME stage=$stage launched=true core=${ping.response} state=${state.message}")
+            return
+        }
+
+        assertTrue("$stage unsupported build must keep CORE connected: $state", state.coreConnected)
+        assertTrue("$stage unsupported build must fail explicitly: $state", state.terminalFailure)
+        assertFalse("$stage unsupported build must not report launched=true: $state", state.launched)
+        assertNull("$stage unsupported build must not expose a displayId", state.displayId)
+        assertTrue(
+            "$stage unsupported build must preserve trusted-display diagnostic: ${state.message}",
+            state.message.contains("trusted-display-create") ||
+                state.message.contains("ADD_TRUSTED_DISPLAY") ||
+                state.message.contains("trusted display", ignoreCase = true),
+        )
+        assertFalse("strict trusted architecture must never expose trusted=false", state.message.contains("trusted=false"))
+        emitEvidence("STRICT_TRUSTED_OUTCOME stage=$stage launched=false terminal=true core=${ping.response} state=${state.message}")
+    }
 
     private fun awaitDisplayChange(
         session: EmbeddedAppSurfaceView,

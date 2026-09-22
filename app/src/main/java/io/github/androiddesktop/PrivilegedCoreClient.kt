@@ -1,6 +1,8 @@
 package io.github.androiddesktop
 
 import android.content.Context
+import android.graphics.Rect
+
 
 import java.io.BufferedReader
 import java.io.InputStreamReader
@@ -97,7 +99,17 @@ class PrivilegedCoreClient(context: Context) {
             readTimeoutMs = 10_000,
         )
 
-        fun taskStatus(displayId: Int, packageName: String): Result =
+            fun systemWindowLaunch(packageName: String, bounds: Rect): Result {
+        val safePackage = sanitizePackage(packageName)
+        require(bounds.width() > 0 && bounds.height() > 0) { "invalid bounds=$bounds" }
+        return request(
+            "system-window-launch|$safePackage|${bounds.left.coerceAtLeast(0)}|${bounds.top.coerceAtLeast(0)}|${bounds.right.coerceAtLeast(1)}|${bounds.bottom.coerceAtLeast(1)}",
+            connectTimeoutMs = 1_500,
+            readTimeoutMs = 10_000,
+        )
+    }
+
+    fun taskStatus(displayId: Int, packageName: String): Result =
         request(
             "task-status|$displayId|${sanitizePackage(packageName)}",
             connectTimeoutMs = 1_000,

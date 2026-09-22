@@ -712,7 +712,9 @@ pub const CUSTOMIZATION_LAUNCHER_WINDOW_WIDTH_DP: i32 = 24;
 pub const CUSTOMIZATION_LAUNCHER_WINDOW_HEIGHT_DP: i32 = 25;
 pub const CUSTOMIZATION_WALLPAPER_DAY_START_HOUR: i32 = 26;
 pub const CUSTOMIZATION_WALLPAPER_NIGHT_START_HOUR: i32 = 27;
+pub const CUSTOMIZATION_WINDOW_TITLE_BAR_HEIGHT_DP: i32 = 28;
 
+pub const WINDOW_ROUTE_POLICY_SYSTEM_WINDOW: i32 = 1;
 pub const WINDOW_ROUTE_POLICY_REQUIRES_CORE: i32 = 1 << 1;
 pub const WINDOW_ROUTE_POLICY_REQUIRES_PRIVILEGE: i32 = 1 << 2;
 
@@ -721,24 +723,24 @@ pub const WINDOW_ROUTE_POLICY_REQUIRES_PRIVILEGE: i32 = 1 << 2;
 /// are accepted only so an existing installation can migrate once; runtime routing has one path.
 pub fn window_route_storage_v1_to_current_id(stored: &str) -> Result<i32, String> {
     match stored {
+        "Auto" => Ok(0),
+        "ShellTaskFreeform"
+        | "AdbNativeFreeform"
+        | "NativeFreeformAdb"
+        | "AndroidTilingWmAdb"
+        | "ActivityOptionsCompatibility"
+        | "ActivityOptions" => Ok(1),
+        "SystemServiceWindowControl"
+        | "ShizukuSystemFreeform"
+        | "DroidOsShizuku" => Ok(2),
+        "BinderFreeformControl"
+        | "HybridPrivilegedFreeform"
+        | "FreeformShellHybrid" => Ok(3),
         "VirtualDisplayWorkspace"
         | "VirtualDisplayEmbedded"
         | "TrustedShizuku"
         | "TrustedWirelessAdb"
-        | "DextopVirtualDisplay"
-        | "Auto"
-        | "ShellTaskFreeform"
-        | "AdbNativeFreeform"
-        | "NativeFreeformAdb"
-        | "AndroidTilingWmAdb"
-        | "SystemServiceWindowControl"
-        | "ShizukuSystemFreeform"
-        | "DroidOsShizuku"
-        | "BinderFreeformControl"
-        | "HybridPrivilegedFreeform"
-        | "FreeformShellHybrid"
-        | "ActivityOptionsCompatibility"
-        | "ActivityOptions" => Ok(0),
+        | "DextopVirtualDisplay" => Ok(4),
         _ => Err(format!("unknown persisted window route: {stored}")),
     }
 }
@@ -746,19 +748,27 @@ pub fn window_route_storage_v1_to_current_id(stored: &str) -> Result<i32, String
 pub fn window_route_policy(route: i32) -> Result<i32, String> {
     match route {
         0 => Ok(WINDOW_ROUTE_POLICY_REQUIRES_CORE | WINDOW_ROUTE_POLICY_REQUIRES_PRIVILEGE),
+        1 | 2 | 3 => Ok(WINDOW_ROUTE_POLICY_SYSTEM_WINDOW | WINDOW_ROUTE_POLICY_REQUIRES_PRIVILEGE),
+        4 => Ok(WINDOW_ROUTE_POLICY_REQUIRES_CORE | WINDOW_ROUTE_POLICY_REQUIRES_PRIVILEGE),
         _ => Err(format!("unknown window route id: {route}")),
     }
 }
 
-pub const WINDOW_STRATEGY_VIRTUAL_DISPLAY: i32 = 0;
+pub const WINDOW_STRATEGY_SHELL_TASK_FREEFORM: i32 = 0;
+pub const WINDOW_STRATEGY_SYSTEM_SERVICE_WINDOW_CONTROL: i32 = 1;
+pub const WINDOW_STRATEGY_BINDER_FREEFORM_CONTROL: i32 = 2;
+pub const WINDOW_STRATEGY_VIRTUAL_DISPLAY: i32 = 3;
 
 pub fn window_route_launch_plan(route: i32) -> Result<Vec<i32>, String> {
     match route {
-        0 => Ok(vec![WINDOW_STRATEGY_VIRTUAL_DISPLAY]),
+        0 => Ok(vec![WINDOW_STRATEGY_SYSTEM_SERVICE_WINDOW_CONTROL, WINDOW_STRATEGY_BINDER_FREEFORM_CONTROL, WINDOW_STRATEGY_SHELL_TASK_FREEFORM]),
+        1 => Ok(vec![WINDOW_STRATEGY_SHELL_TASK_FREEFORM]),
+        2 => Ok(vec![WINDOW_STRATEGY_SYSTEM_SERVICE_WINDOW_CONTROL]),
+        3 => Ok(vec![WINDOW_STRATEGY_BINDER_FREEFORM_CONTROL]),
+        4 => Ok(vec![WINDOW_STRATEGY_VIRTUAL_DISPLAY]),
         _ => Err(format!("unknown window route id: {route}")),
     }
 }
-
 pub const PRIVILEGE_BACKEND_SHIZUKU_SUI: i32 = 0;
 pub const PRIVILEGE_BACKEND_WIRELESS_ADB: i32 = 1;
 pub const PRIVILEGE_BACKEND_STELLAR: i32 = 2;
@@ -779,18 +789,25 @@ pub fn privilege_channel_plan(channel: i32) -> Result<Vec<i32>, String> {
 
 pub fn window_route_label(route: i32) -> Result<&'static str, String> {
     match route {
-        0 => Ok("应用内 VirtualDisplay 窗口"),
+        0 => Ok("自动"),
+        1 => Ok("Shell Task Freeform"),
+        2 => Ok("System Service Window Control"),
+        3 => Ok("Binder Freeform Control"),
+        4 => Ok("应用内 VirtualDisplay Workspace"),
         _ => Err(format!("unknown window route id: {route}")),
     }
 }
 
 pub fn window_route_summary(route: i32) -> Result<&'static str, String> {
     match route {
-        0 => Ok("由 shell 权限 CORE 创建 trusted VirtualDisplay 与视频流，Androiddesktop 只在自己的窗口 Surface 中显示第三方应用画面并回传输入；不创建 Android 分屏、系统 Freeform 或外部 Task 窗口。"),
+        0 => Ok("自动按 System Service Window Control → Binder Freeform Control → Shell Task Freeform 顺序尝试；每条路线都必须验证真实 Task windowingMode/bounds，不把未实现或被 OEM 忽略的控制伪装成成功。"),
+        1 => Ok("通过所选特权通道执行 shell task/freeform 控制，目标 Activity 运行在 Android 系统 Task 窗口；这是系统窗口路线，不是应用内嵌入。"),
+        2 => Ok("预留给 system_server/system service 窗口控制引擎；未接入对应受信系统服务时必须明确返回不可用，不回退成 shell 命令。"),
+        3 => Ok("预留给专用 Binder freeform 控制引擎；未获得对应 Binder 能力时必须明确返回不可用，不回退成 shell 命令。"),
+        4 => Ok("由 shell/root CORE 创建 trusted VirtualDisplay 与 AVC 流，Androiddesktop 在自己的窗口 Surface 中显示第三方应用并回传输入；不创建 Android 分屏或外部 Task 窗口。"),
         _ => Err(format!("unknown window route id: {route}")),
     }
 }
-
 pub fn privilege_channel_label(channel: i32) -> Result<&'static str, String> {
     match channel {
         0 => Ok("自动"),
@@ -907,6 +924,7 @@ pub fn normalize_customization_int(setting: i32, value: i32) -> Result<i32, Stri
         CUSTOMIZATION_LAUNCHER_WINDOW_WIDTH_DP => 420..=1600,
         CUSTOMIZATION_LAUNCHER_WINDOW_HEIGHT_DP => 320..=1200,
         CUSTOMIZATION_WALLPAPER_DAY_START_HOUR | CUSTOMIZATION_WALLPAPER_NIGHT_START_HOUR => 0..=23,
+        CUSTOMIZATION_WINDOW_TITLE_BAR_HEIGHT_DP => 32..=72,
 
         _ => return Err(format!("unknown customization setting id: {setting}")),
 
@@ -930,6 +948,7 @@ pub const CUSTOMIZATION_ENUM_WINDOW_RESTORE_STYLE: i32 = 12;
 pub const CUSTOMIZATION_ENUM_CHROME_LAUNCH_STYLE: i32 = 13;
 pub const CUSTOMIZATION_ENUM_DESKTOP_DISPLAY_MODE: i32 = 14;
 pub const CUSTOMIZATION_ENUM_ANDROID_LAUNCH_STYLE: i32 = 15;
+pub const CUSTOMIZATION_ENUM_WINDOW_CHROME_STYLE: i32 = 16;
 
 pub const DESKTOP_APP_LAUNCH_WINDOW: i32 = 0;
 pub const DESKTOP_APP_LAUNCH_ANDROID_DIRECT: i32 = 1;
@@ -1032,6 +1051,10 @@ pub fn customization_enum_current_id(setting: i32, stored: &str) -> Result<i32, 
         },
         CUSTOMIZATION_ENUM_ANDROID_LAUNCH_STYLE => match stored {
             "PseudoDirect" => 1,
+            _ => 0,
+        },
+        CUSTOMIZATION_ENUM_WINDOW_CHROME_STYLE => match stored {
+            "TitleBar" => 1,
             _ => 0,
         },
         _ => return Err(format!("unknown customization enum setting id: {setting}")),
@@ -4821,28 +4844,35 @@ mod tests {
 
     #[test]
     fn window_route_policy_is_rust_owned() {
-        for legacy in [
-            "AdbNativeFreeform",
-            "AndroidTilingWmAdb",
-            "TrustedWirelessAdb",
-            "ActivityOptionsCompatibility",
-            "BinderFreeformControl",
-            "SystemServiceWindowControl",
-            "VirtualDisplayWorkspace",
-        ] {
-            assert_eq!(window_route_storage_v1_to_current_id(legacy).unwrap(), 0);
+        assert_eq!(window_route_storage_v1_to_current_id("Auto").unwrap(), 0);
+        for legacy in ["AdbNativeFreeform", "AndroidTilingWmAdb", "ActivityOptionsCompatibility"] {
+            assert_eq!(window_route_storage_v1_to_current_id(legacy).unwrap(), 1);
+        }
+        assert_eq!(window_route_storage_v1_to_current_id("SystemServiceWindowControl").unwrap(), 2);
+        assert_eq!(window_route_storage_v1_to_current_id("BinderFreeformControl").unwrap(), 3);
+        for legacy in ["TrustedWirelessAdb", "VirtualDisplayWorkspace", "TrustedShizuku"] {
+            assert_eq!(window_route_storage_v1_to_current_id(legacy).unwrap(), 4);
         }
         assert!(window_route_storage_v1_to_current_id("UnknownRoute").is_err());
 
-        let route = window_route_policy(0).unwrap();
-        assert_ne!(route & WINDOW_ROUTE_POLICY_REQUIRES_CORE, 0);
-        assert_ne!(route & WINDOW_ROUTE_POLICY_REQUIRES_PRIVILEGE, 0);
-        assert!(window_route_policy(1).is_err());
+        let auto = window_route_policy(0).unwrap();
+        assert_ne!(auto & WINDOW_ROUTE_POLICY_REQUIRES_CORE, 0);
+        assert_ne!(auto & WINDOW_ROUTE_POLICY_REQUIRES_PRIVILEGE, 0);
+        for route_id in [1, 2, 3] {
+            let policy = window_route_policy(route_id).unwrap();
+            assert_ne!(policy & WINDOW_ROUTE_POLICY_SYSTEM_WINDOW, 0);
+            assert_ne!(policy & WINDOW_ROUTE_POLICY_REQUIRES_PRIVILEGE, 0);
+        }
+        let virtual_display = window_route_policy(4).unwrap();
+        assert_ne!(virtual_display & WINDOW_ROUTE_POLICY_REQUIRES_CORE, 0);
         assert_eq!(
             window_route_launch_plan(0).unwrap(),
-            vec![WINDOW_STRATEGY_VIRTUAL_DISPLAY]
+            vec![WINDOW_STRATEGY_SYSTEM_SERVICE_WINDOW_CONTROL, WINDOW_STRATEGY_BINDER_FREEFORM_CONTROL, WINDOW_STRATEGY_SHELL_TASK_FREEFORM]
         );
-        assert!(window_route_launch_plan(1).is_err());
+        assert_eq!(window_route_launch_plan(1).unwrap(), vec![WINDOW_STRATEGY_SHELL_TASK_FREEFORM]);
+        assert_eq!(window_route_launch_plan(2).unwrap(), vec![WINDOW_STRATEGY_SYSTEM_SERVICE_WINDOW_CONTROL]);
+        assert_eq!(window_route_launch_plan(3).unwrap(), vec![WINDOW_STRATEGY_BINDER_FREEFORM_CONTROL]);
+        assert_eq!(window_route_launch_plan(4).unwrap(), vec![WINDOW_STRATEGY_VIRTUAL_DISPLAY]);
 
         assert_eq!(
             privilege_channel_plan(0).unwrap(),
@@ -4852,28 +4882,17 @@ mod tests {
                 PRIVILEGE_BACKEND_STELLAR
             ]
         );
-        assert_eq!(
-            privilege_channel_plan(1).unwrap(),
-            vec![PRIVILEGE_BACKEND_SHIZUKU_SUI]
-        );
-        assert_eq!(
-            privilege_channel_plan(2).unwrap(),
-            vec![PRIVILEGE_BACKEND_WIRELESS_ADB]
-        );
-        assert_eq!(
-            privilege_channel_plan(3).unwrap(),
-            vec![PRIVILEGE_BACKEND_STELLAR]
-        );
-        assert_eq!(window_route_label(0).unwrap(), "应用内 VirtualDisplay 窗口");
-        assert!(window_route_summary(0)
-            .unwrap()
-            .contains("不创建 Android 分屏"));
+        assert_eq!(privilege_channel_plan(1).unwrap(), vec![PRIVILEGE_BACKEND_SHIZUKU_SUI]);
+        assert_eq!(privilege_channel_plan(2).unwrap(), vec![PRIVILEGE_BACKEND_WIRELESS_ADB]);
+        assert_eq!(privilege_channel_plan(3).unwrap(), vec![PRIVILEGE_BACKEND_STELLAR]);
+        assert_eq!(window_route_label(1).unwrap(), "Shell Task Freeform");
+        assert_eq!(window_route_label(4).unwrap(), "应用内 VirtualDisplay Workspace");
+        assert!(window_route_summary(2).unwrap().contains("明确返回不可用"));
         assert_eq!(privilege_channel_label(2).unwrap(), "无线调试 ADB");
         assert!(window_route_policy(99).is_err());
         assert!(window_route_launch_plan(99).is_err());
         assert!(privilege_channel_plan(99).is_err());
     }
-
     #[test]
     fn customization_int_constraints_are_rust_owned() {
         assert_eq!(

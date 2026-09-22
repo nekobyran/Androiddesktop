@@ -3,6 +3,8 @@ package io.github.androiddesktop
 import android.content.Context
 import androidx.core.graphics.ColorUtils
 import android.graphics.Rect
+import android.graphics.drawable.Drawable
+import android.graphics.Color
 import android.view.Gravity
 import android.util.Log
 import android.view.MotionEvent
@@ -10,6 +12,10 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import android.widget.ImageButton
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.TextView
 
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -26,6 +32,10 @@ class BorderlessDesktopWindow(
     private val onMoveFinished: (Int, Rect) -> Unit,
     private val onResizeFinished: (Int, Rect) -> Unit,
     private val dialogStyle: Boolean = false,
+    private val title: String = "",
+    private val icon: Drawable? = null,
+    private val chromeStyle: DesktopWindowChromeStyle = DesktopWindowChromeStyle.Handle,
+    private val titleBarHeightDp: Int = 44,
 ) : FrameLayout(context) {
     private val density = resources.displayMetrics.density
         private val edgeHitPx = dp(20)
@@ -65,7 +75,12 @@ class BorderlessDesktopWindow(
         }
         clipToOutline = true
 
-        addView(contentHost, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        val chromeHeight = if (chromeStyle == DesktopWindowChromeStyle.TitleBar) dp(titleBarHeightDp.coerceIn(32, 72)) else 0
+        addView(contentHost, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT).apply { topMargin = chromeHeight })
+
+        if (chromeStyle == DesktopWindowChromeStyle.TitleBar) {
+            addView(buildTitleBar(chromeHeight), LayoutParams(LayoutParams.MATCH_PARENT, chromeHeight, Gravity.TOP))
+        }
 
         val pill = View(context).apply {
             background = Material3Tokens.surface(ColorUtils.setAlphaComponent(Material3Tokens.OnSurfaceVariant, 164), dp(4))
@@ -78,14 +93,69 @@ class BorderlessDesktopWindow(
             setOnClickListener { showActionMenu() }
             setOnTouchListener { view, event -> handleTouch(view, event) }
         }
-        addView(
-            handle,
-            LayoutParams(dp(96), dp(24), Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
-                topMargin = dp(4)
-            }
-        )
+        if (chromeStyle == DesktopWindowChromeStyle.Handle) {
+            addView(
+                handle,
+                LayoutParams(dp(96), dp(24), Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
+                    topMargin = dp(4)
+                }
+            )
+        }
     }
 
+    private fun buildTitleBar(heightPx: Int): View = LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(dp(12), 0, dp(8), 0)
+        background = Material3Tokens.surface(
+            Material3Tokens.SurfaceContainerHigh,
+            dp(16),
+            Material3Tokens.OutlineVariant,
+            1,
+        )
+        contentDescription = "androiddesktop-window-titlebar"
+
+        val titleArea = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            isClickable = true
+            isFocusable = true
+            setOnTouchListener { view, event -> handleTouch(view, event) }
+            if (icon != null) {
+                addView(ImageView(context).apply {
+                    setImageDrawable(icon)
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                    contentDescription = "窗口应用图标"
+                }, LinearLayout.LayoutParams(dp(24), dp(24)).apply { marginEnd = dp(9) })
+            }
+            addView(TextView(context).apply {
+                text = this@BorderlessDesktopWindow.title.ifBlank { "Androiddesktop" }
+                textSize = 13f
+                setTextColor(Material3Tokens.OnSurface)
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                contentDescription = "androiddesktop-window-title"
+            }, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        }
+        addView(titleArea, LinearLayout.LayoutParams(0, heightPx, 1f))
+
+        fun action(iconRes: Int, description: String, destructive: Boolean = false, click: () -> Unit): ImageButton =
+            ImageButton(context).apply {
+                setImageResource(iconRes)
+                imageTintList = android.content.res.ColorStateList.valueOf(
+                    if (destructive) Material3Tokens.Error else Material3Tokens.OnSurfaceVariant,
+                )
+                background = Material3Tokens.ripple(Color.TRANSPARENT, dp(14))
+                setPadding(dp(8), dp(8), dp(8), dp(8))
+                contentDescription = description
+                setOnClickListener { click() }
+            }
+        addView(action(R.drawable.ic_minimize_24, "最小化") { onMinimizeRequested(this@BorderlessDesktopWindow.windowId) }, LinearLayout.LayoutParams(dp(36), dp(36)))
+        if (!dialogStyle) {
+            addView(action(R.drawable.ic_fullscreen_24, if (fullscreen) "退出全屏" else "全屏") { onFullscreenRequested(this@BorderlessDesktopWindow.windowId) }, LinearLayout.LayoutParams(dp(36), dp(36)))
+        }
+        addView(action(R.drawable.ic_close_24, "关闭", destructive = true) { onCloseRequested(this@BorderlessDesktopWindow.windowId) }, LinearLayout.LayoutParams(dp(36), dp(36)))
+    }
     fun enforceVisualPolicy() {
         if (!dialogStyle) return
         elevation = 0f
@@ -271,15 +341,15 @@ class BorderlessDesktopWindow(
         val items = buildList {
                         add(KotlinDesignActionMenu.Item(1, "最小化", iconRes = R.drawable.ic_minimize_24) {
                 android.util.Log.i("AndroiddesktopMotion", "action minimize windowId=$windowId")
-                onMinimizeRequested(windowId)
+                onMinimizeRequested(this@BorderlessDesktopWindow.windowId)
             })
 
             if (!dialogStyle) {
-                add(KotlinDesignActionMenu.Item(2, if (fullscreen) "退出全屏" else "全屏", iconRes = R.drawable.ic_fullscreen_24) { onFullscreenRequested(windowId) })
+                add(KotlinDesignActionMenu.Item(2, if (fullscreen) "退出全屏" else "全屏", iconRes = R.drawable.ic_fullscreen_24) { onFullscreenRequested(this@BorderlessDesktopWindow.windowId) })
             }
                         add(KotlinDesignActionMenu.Item(3, "关闭", iconRes = R.drawable.ic_close_24, destructive = true) {
                 android.util.Log.i("AndroiddesktopMotion", "action close windowId=$windowId")
-                onCloseRequested(windowId)
+                onCloseRequested(this@BorderlessDesktopWindow.windowId)
             })
 
         }

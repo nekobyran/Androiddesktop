@@ -501,6 +501,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
     }
 
     private fun debugWindowRouteTarget(): String? = DebugWindowRouteOverride.targetPackage
+    private fun effectiveWindowRoute(): DesktopWindowRoute = DebugWindowRouteOverride.route ?: customization.windowRoute
                 private fun buildDesktopShell(): View {
                 val root = FrameLayout(this).apply {
             ViewCompat.setOnApplyWindowInsetsListener(this) { view, insets ->
@@ -1073,6 +1074,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
         }
         dockGlass = blurView
         dockViewport = viewport
+        dockViewport.elevation = dockGlass.elevation + dp(1)
         installDockMagnificationHover(dockViewport)
 
 
@@ -1401,6 +1403,11 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
     }
 
     private fun openAppInDesktopWindow(app: DesktopApp, launchAnchor: View?, builtIn: Boolean) {
+        val route = effectiveWindowRoute()
+                if (!builtIn && route != DesktopWindowRoute.VirtualDisplayWorkspace) {
+            launchSystemWindowRoute(app)
+            return
+        }
         val origin = launchAnchor?.let { NiriWindowMotion.anchorRect(it, rootLayer) }
             ?: findDockAnchor(app.packageName)?.let { NiriWindowMotion.anchorRect(it, rootLayer) }
         addWindow(
@@ -1411,6 +1418,29 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
         )
     }
 
+    private fun launchSystemWindowRoute(app: DesktopApp) {
+        val route = effectiveWindowRoute()
+        val bounds = defaultInitialFloatingBounds(app, columnViews.size)
+        updateConsole("正在执行 ${DesktopCoreNative.windowRouteLabelNative(route.ordinal)} · ${customization.privilegeChannel}")
+        CoreIoDispatcher.execute {
+            val result = DesktopWindowRouteExecutor.execute(
+                context = this,
+                route = route,
+                privilegeChannel = customization.privilegeChannel,
+                packageName = app.packageName,
+                bounds = bounds,
+            )
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                Log.i("AndroiddesktopRoute", "execute route=$route channel=${result.channel} success=${result.success} target=${app.packageName} detail=${result.message.take(480)}")
+                val prefix = if (result.success) "窗口路线已执行" else "窗口路线不可用"
+                val detail = "$prefix · ${result.channel} · ${result.message}"
+                updateConsole("${buildNiriIntro()}\n\n$detail")
+                Toast.makeText(this, detail, if (result.success) Toast.LENGTH_SHORT else Toast.LENGTH_LONG).show()
+                if (result.success) toggleLauncher(false)
+            }
+        }
+    }
         private fun launchAndroidApp(app: DesktopApp, launchAnchor: View?, pseudoDirect: Boolean) {
         val intent = resolveAndroidLauncherIntent(app.packageName)
         if (intent == null) {
@@ -1578,6 +1608,25 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
             .start()
     }
 
+    private fun ensureDefaultPinnedDockApps(apps: List<DesktopApp>) {
+        if (dockPrefs.getBoolean("defaults_seeded_v3", false)) return
+        if (pinnedDockPackages.isEmpty()) {
+            val defaults = buildList {
+                add(internalSettingsPackage)
+                add(internalFileManagerPackage)
+                add(internalBrowserPackage)
+                apps.asSequence()
+                    .filter { it.packageName.isNotBlank() && it.packageName != packageName }
+                    .map { it.packageName }
+                    .distinct()
+                    .take(5)
+                    .forEach(::add)
+            }.distinct().take(8)
+            pinnedDockPackages.addAll(defaults)
+            persistPinnedDockPackages()
+        }
+        dockPrefs.edit().putBoolean("defaults_seeded_v3", true).apply()
+    }
     private fun refreshPinnedDockApps() {
         if (!::pinnedDockAppsRow.isInitialized) return
         dockMagnificationItems.removeAll { it.container.parent === pinnedDockAppsRow }
@@ -1600,6 +1649,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
                 ),
             )
         }
+        Log.i("AndroiddesktopDock", "pinned row count=${pinnedDockAppsRow.childCount} packages=${pinnedDockPackages.joinToString()}")
         refreshDockLayout()
 
     }
@@ -1761,7 +1811,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
                 DesktopSurfaceStyle.Solid -> Material3Tokens.SurfaceContainerHigh
             }
             background = if (customization.launcherPresentation == DesktopLauncherPresentation.Fullscreen) {
-                null
+                android.graphics.drawable.ColorDrawable(ColorUtils.setAlphaComponent(Material3Tokens.Surface, if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) 54 else 156))
             } else {
                 Material3Tokens.surface(
                     surfaceColor,
@@ -1785,7 +1835,9 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        launcherCountView = text("正在读取应用缓存…", if (layoutMetrics.compactPhone) 10f else 12f, color = Material3Tokens.OnSurfaceVariant)
+        launcherCountView = text("正在读取应用缓存…", if (layoutMetrics.compactPhone) 10f else 12f, color = Material3Tokens.OnSurfaceVariant).apply {
+            visibility = if (customization.launcherPresentation == DesktopLauncherPresentation.Fullscreen) View.GONE else View.VISIBLE
+        }
         header.addView(launcherCountView, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         header.addView(ImageButton(this).apply {
             setImageResource(R.drawable.ic_close_24)
@@ -1803,9 +1855,13 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
         val searchLayout = TextInputLayout(this).apply {
             hint = "搜索应用"
             boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_OUTLINE
+            boxStrokeWidth = 0
+            boxStrokeWidthFocused = 0
+            boxBackgroundColor = ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHighest, 118)
             endIconMode = TextInputLayout.END_ICON_CLEAR_TEXT
             val radius = dp(22).toFloat()
             setBoxCornerRadii(radius, radius, radius, radius)
+            contentDescription = "Launchpad 搜索"
         }
                 launcherSearchInput = TextInputEditText(this).apply {
             setSingleLine(true)
@@ -1827,10 +1883,10 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
             })
         }
         searchLayout.addView(launcherSearchInput, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-        panel.addView(searchLayout, LinearLayout.LayoutParams(dp(if (layoutMetrics.compactPhone) 330 else 430), LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+        panel.addView(searchLayout, LinearLayout.LayoutParams(dp(if (layoutMetrics.compactPhone) 300 else 380), LinearLayout.LayoutParams.WRAP_CONTENT).apply {
             gravity = Gravity.CENTER_HORIZONTAL
-            topMargin = dp(8)
-            bottomMargin = dp(8)
+            topMargin = dp(if (customization.launcherPresentation == DesktopLauncherPresentation.Fullscreen) 4 else 8)
+            bottomMargin = dp(if (customization.launcherPresentation == DesktopLauncherPresentation.Fullscreen) 18 else 8)
         })
 
         launcherContentHost = FrameLayout(this)
@@ -1838,6 +1894,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
             rowsProvider = { customization.launcherRows },
             columnsProvider = { customization.launcherColumns },
             surfaceStyleProvider = { customization.launcherSurfaceStyle },
+            fullscreenProvider = { customization.launcherPresentation == DesktopLauncherPresentation.Fullscreen },
             tileFactory = { app -> LauncherTileView().apply { bind(app) } },
         )
         launcherPager = ViewPager2(this).apply {
@@ -2010,6 +2067,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
         source: String,
     ) {
         launchableAppsCache = apps
+        ensureDefaultPinnedDockApps(apps)
         launcherRecords = records
         launcherDataGeneration++
         launcherRenderedGeneration = -1
@@ -2039,7 +2097,9 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
     private fun updateLauncherPageIndicator(page: Int) {
         if (!::launcherPageIndicator.isInitialized || !::launcherPagedAdapter.isInitialized) return
         val pages = launcherPagedAdapter.itemCount
-        launcherPageIndicator.text = if (pages <= 1) "" else "${page.coerceIn(0, (pages - 1).coerceAtLeast(0)) + 1} / $pages"
+        val selected = page.coerceIn(0, (pages - 1).coerceAtLeast(0))
+        launcherPageIndicator.text = if (pages <= 1) "" else (0 until pages).joinToString("  ") { if (it == selected) "●" else "○" }
+        launcherPageIndicator.contentDescription = if (pages <= 1) "单页启动台" else "启动台第 ${selected + 1} 页，共 $pages 页"
     }
 
     private fun launcherAlphabetKey(app: DesktopApp): Char {
@@ -2787,15 +2847,47 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
                 FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
             )
         } else if (targetPackage.isNotEmpty()) {
-            val route = DesktopWindowRoute.VirtualDisplayWorkspace
+            val route = effectiveWindowRoute().takeIf { it == DesktopWindowRoute.Auto || it == DesktopWindowRoute.VirtualDisplayWorkspace } ?: DesktopWindowRoute.VirtualDisplayWorkspace
             var launchFailurePresented = false
+            var autoFallbackAttempted = false
             val embedded = EmbeddedAppSurfaceView(this, targetPackage, route, customization.privilegeChannel) { state ->
                 Log.i("AndroiddesktopRoute", "embedded windowId=${window.id} target=$targetPackage route=$route displayId=${state.displayId ?: -1} core=${state.coreConnected} launched=${state.launched} terminal=${state.terminalFailure} message=${state.message.take(480)}")
                 if (state.launched && ::launcherPanel.isInitialized && launcherPanel.visibility == View.VISIBLE) {
                     toggleLauncher(false)
                 }
                 if (state.terminalFailure && !launchFailurePresented) {
-                    if (!state.coreConnected) {
+                    autoCopyCoreFailure(state.message, force = true)
+                    if (route == DesktopWindowRoute.Auto && !autoFallbackAttempted) {
+                        autoFallbackAttempted = true
+                        val fallbackBounds = desktopWindows[window.id]?.bounds?.let(::Rect) ?: defaultInitialFloatingBounds(window.app, columnViews.size)
+                        CoreIoDispatcher.execute {
+                            val fallback = DesktopWindowRouteExecutor.execute(
+                                context = this,
+                                route = DesktopWindowRoute.Auto,
+                                privilegeChannel = customization.privilegeChannel,
+                                packageName = targetPackage,
+                                bounds = fallbackBounds,
+                            )
+                            runOnUiThread {
+                                if (isFinishing || isDestroyed || !desktopWindows.containsKey(window.id)) return@runOnUiThread
+                                if (fallback.success) {
+                                    updateConsole("Auto 路线：trusted VirtualDisplay 失败，系统窗口回退已通过 ${fallback.channel} 启动 ${window.app.label}")
+                                    removeColumn(window.id)
+                                } else {
+                                    launchFailurePresented = true
+                                    updateConsole("Auto 路线全部失败：VirtualDisplay=${state.message} · SystemRoutes=${fallback.message}")
+                                    if (!state.coreConnected) {
+                                        toggleWirelessGuide(true)
+                                        wirelessGuidePanel?.setRequiredSetup(true)
+                                        wirelessGuidePanel?.refreshStatus()
+                                    } else {
+                                        removeColumn(window.id)
+                                        showAppLaunchFailureDialog(window.app)
+                                    }
+                                }
+                            }
+                        }
+                    } else if (!state.coreConnected) {
                         windowLayer.post {
                             if (desktopWindows.containsKey(window.id) && !isFinishing && !isDestroyed) {
                                 toggleWirelessGuide(true)
@@ -2876,6 +2968,10 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
             onMoveFinished = { _, _ -> },
             onResizeFinished = { _, _ -> },
             dialogStyle = true,
+            title = app.label,
+            icon = resolveLauncherIconFast(app),
+            chromeStyle = customization.windowChromeStyle,
+            titleBarHeightDp = customization.windowTitleBarHeightDp,
         ).apply {
             tag = id
             setContent(content)
@@ -2907,6 +3003,10 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
                 },
         onMoveFinished = { windowId, bounds -> snapWindowAfterMove(windowId, bounds) },
         onResizeFinished = { windowId, _ -> finishWindowResize(windowId) },
+        title = windowApps[id]?.label.orEmpty(),
+        icon = windowApps[id]?.let(::resolveLauncherIconFast),
+        chromeStyle = customization.windowChromeStyle,
+        titleBarHeightDp = customization.windowTitleBarHeightDp,
     ).apply {
         tag = id
         setContent(content)
@@ -3333,19 +3433,19 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
     }
 
     private fun applyLauncherBlur(enabled: Boolean) {
-        if (!::shellContent.isInitialized) return
+        if (!::desktopBlurTarget.isInitialized) return
 
         launcherBlurAnimator?.cancel()
         launcherBlurAnimator = null
         if (!enabled) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) shellContent.setRenderEffect(null)
-            shellContent.alpha = 1f
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) desktopBlurTarget.setRenderEffect(null)
+            desktopBlurTarget.alpha = 1f
             return
         }
         val launcherStyle = customization.launcherSurfaceStyle
         if (launcherStyle == DesktopSurfaceStyle.Transparent || launcherStyle == DesktopSurfaceStyle.Solid) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) shellContent.setRenderEffect(null)
-            shellContent.alpha = 1f
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) desktopBlurTarget.setRenderEffect(null)
+            desktopBlurTarget.alpha = 1f
             return
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -3356,7 +3456,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
                 interpolator = MotionTokens.EaseOut
                 addUpdateListener { valueAnimator ->
                     val radius = valueAnimator.animatedValue as Float
-                    shellContent.setRenderEffect(
+                    desktopBlurTarget.setRenderEffect(
                         RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP)
                     )
                 }
@@ -3364,10 +3464,9 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
             launcherBlurAnimator = animator
             animator.start()
         } else {
-            shellContent.alpha = 0.90f
+            desktopBlurTarget.alpha = 0.90f
         }
     }
-
     private fun animateLauncherContentIn() {
         if (!::launcherContentHost.isInitialized) return
         val host = launcherContentHost
@@ -3506,7 +3605,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
         onboardingPrefs.getBoolean("wireless_pairing_complete_v1", false)
 
     private fun recoverCorePreferred(reason: String): PrivilegedCoreRecovery.Result {
-        val route = customization.windowRoute
+        val route = effectiveWindowRoute()
         val routePolicy = DesktopCoreNative.windowRoutePolicy(route.ordinal)
         if (!routePolicy.requiresTrustedCore) {
             return PrivilegedCoreRecovery.Result(
@@ -3549,7 +3648,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
             updateCoreStatusUi(true, getString(R.string.android_desktop_core_not_required), "ANDROID")
             return
         }
-        val selectedRoute = customization.windowRoute
+        val selectedRoute = effectiveWindowRoute()
         if (!DesktopCoreNative.windowRoutePolicy(selectedRoute.ordinal).requiresTrustedCore) {
             updateCoreStatusUi(true, "当前使用 $selectedRoute，不要求可信 Display CORE", "ROUTE")
             return
@@ -3731,7 +3830,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
             shizukuRecoveryRunnable = null
             if (isFinishing || isDestroyed) return@Runnable
             customization = customizationStore.load()
-            val policy = DesktopCoreNative.windowRoutePolicy(customization.windowRoute.ordinal)
+            val policy = DesktopCoreNative.windowRoutePolicy(effectiveWindowRoute().ordinal)
             if (!policy.requiresTrustedCore) return@Runnable
             val channel = customization.privilegeChannel
             val plan = DesktopCoreNative.privilegeChannelPlan(channel.ordinal).toList()

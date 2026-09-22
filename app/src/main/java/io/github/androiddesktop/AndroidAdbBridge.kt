@@ -650,7 +650,7 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
         ShellCommandResult(false, "${error.javaClass.simpleName}: ${error.message}")
     }
 
-    private fun runShellChecked(command: String, timeoutMs: Long = SHELL_COMMAND_TIMEOUT_MS): ShellCommandResult {
+    fun runShellChecked(command: String, timeoutMs: Long = SHELL_COMMAND_TIMEOUT_MS): ShellCommandResult {
 
         val marker = "__ANDROIDDESKTOP_RC__"
         return runCatching {

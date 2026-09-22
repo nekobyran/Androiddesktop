@@ -5,6 +5,8 @@ import android.content.Context
 import android.content.ServiceConnection
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.graphics.Rect
+
 import android.os.Build
 import android.os.IBinder
 import rikka.shizuku.Shizuku
@@ -317,7 +319,50 @@ class ShizukuCoreBridge private constructor(context: Context) {
         }
     }
 
-        fun runShellCommand(command: String, timeoutMs: Long = 4_000L): ShellCommandResult {
+            fun runBinderFreeform(
+        packageName: String,
+        bounds: Rect,
+        timeoutMs: Long = 6_000L,
+    ): ShellCommandResult {
+        val state = status()
+        if (!state.binderAlive) return ShellCommandResult(false, null, "", state.message)
+        if (!state.permissionGranted) return ShellCommandResult(false, null, "", state.message)
+        if (!state.privileged) return ShellCommandResult(false, state.uid, "", state.message)
+        if (!DesktopCoreNative.adbValidPackage(packageName) || bounds.width() <= 0 || bounds.height() <= 0) {
+            return ShellCommandResult(false, state.uid, "", "Binder freeform 参数无效")
+        }
+
+        val remote = connectUserService(minOf(2_000L, timeoutMs.coerceAtLeast(250L)))
+            ?: return ShellCommandResult(false, state.uid, "", "Shizuku UserService 连接失败 · ${diagnosticSummary()}")
+        val uidCall = callRemoteBounded("window-binder-uid", 650L) { remote.uid }
+        val remoteUid = uidCall.value ?: state.uid
+        if (uidCall.failure != null || (remoteUid != 0 && remoteUid != android.os.Process.SHELL_UID)) {
+            return ShellCommandResult(false, remoteUid, "", "Shizuku UserService uid=${remoteUid ?: "?"} 无效 · ${uidCall.failure.orEmpty()}")
+        }
+
+        val boundedTimeout = timeoutMs.coerceIn(500L, 15_000L)
+        val call = callRemoteBounded("window-binder-freeform", boundedTimeout + 500L) {
+            remote.controlFreeformTask(
+                packageName,
+                bounds.left.coerceAtLeast(0),
+                bounds.top.coerceAtLeast(0),
+                bounds.right.coerceAtLeast(1),
+                bounds.bottom.coerceAtLeast(1),
+            )
+        }
+        val reply = call.value.orEmpty()
+        if (call.failure != null) {
+            return ShellCommandResult(false, remoteUid, reply, "Shizuku Binder RPC 失败：${call.failure}")
+        }
+        return ShellCommandResult(
+            success = reply.startsWith("OK "),
+            uid = remoteUid,
+            output = reply,
+            message = reply.ifBlank { "Binder freeform 返回空响应" },
+        )
+    }
+
+    fun runShellCommand(command: String, timeoutMs: Long = 4_000L): ShellCommandResult {
         val safeCommand = command.trim()
         if (safeCommand.isEmpty() || safeCommand.length > 4096) {
             return ShellCommandResult(false, null, "", "Shizuku shell 命令为空或过长")
@@ -374,7 +419,7 @@ class ShizukuCoreBridge private constructor(context: Context) {
         ).apply { isDaemon = true }.start()
     }
 
-    private fun connectUserService(timeoutMs: Long): IShizukuCoreService? {
+    private fun connectUserService(timeoutMs: Long, allowRetry: Boolean = true): IShizukuCoreService? {
         service?.takeIf { runCatching { it.asBinder().isBinderAlive }.getOrDefault(false) }?.let {
             lastStage = "user-service-reused"
             return it
@@ -414,6 +459,18 @@ class ShizukuCoreBridge private constructor(context: Context) {
             lastStage = "user-service-bind-timeout"
             lastDetail = "no ServiceConnection callback within ${timeoutMs}ms"
             resetUserService("bind-timeout")
+            if (allowRetry) {
+                try {
+                    Thread.sleep(280L)
+                } catch (interrupted: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    return null
+                }
+                val retryBudget = (timeoutMs / 2L).coerceIn(450L, 1_200L)
+                lastStage = "user-service-rebind"
+                lastDetail = "retryBudgetMs=$retryBudget"
+                return connectUserService(retryBudget, allowRetry = false)
+            }
         }
         return null
     }

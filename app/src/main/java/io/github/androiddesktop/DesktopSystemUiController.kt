@@ -132,7 +132,9 @@ class DesktopSystemUiController(
     private var soundView: MaterialButton? = null
     private var coreView: MaterialButton? = null
         private var clockView: TextView? = null
-    private var runningAppsHost: LinearLayout? = null
+        private var runningAppsHost: LinearLayout? = null
+    private var runningAppsRegion: View? = null
+
     private var notificationAppsHost: LinearLayout? = null
     private var memoryView: TextView? = null
     private var cpuView: TextView? = null
@@ -220,7 +222,8 @@ class DesktopSystemUiController(
             contentDescription = "运行中的应用，仅图标"
         }
         if (!compactPortrait) {
-            leftCluster.addView(topBarRegion(requireNotNull(runningAppsHost), config), LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT).apply { marginStart = dp(8) })
+            runningAppsRegion = topBarRegion(requireNotNull(runningAppsHost), config).apply { visibility = View.GONE }
+            leftCluster.addView(requireNotNull(runningAppsRegion), LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(44)).apply { marginStart = dp(8) })
         }
         bar.addView(
             leftCluster,
@@ -330,10 +333,10 @@ class DesktopSystemUiController(
             else -> config.finderBlurRadiusDp.toFloat()
         }
         val shellRadiusDp = config.finderCornerRadiusDp.coerceIn(18, 24)
-        val requestedAlpha = (255 * config.finderOpacityPercent / 100).coerceIn(144, 242)
+        val requestedAlpha = (255 * config.finderOpacityPercent / 100).coerceIn(235, 252)
         val materialColor = when (config.finderSurfaceStyle) {
-            DesktopSurfaceStyle.Gaussian -> ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHigh, (requestedAlpha * 0.82f).toInt().coerceIn(0, 255))
-            DesktopSurfaceStyle.Acrylic -> ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHighest, (requestedAlpha * 0.88f).toInt().coerceIn(0, 255))
+            DesktopSurfaceStyle.Gaussian -> ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHigh, (requestedAlpha * 0.94f).toInt().coerceIn(0, 255))
+            DesktopSurfaceStyle.Acrylic -> ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHighest, (requestedAlpha * 0.96f).toInt().coerceIn(0, 255))
             DesktopSurfaceStyle.Transparent -> Color.TRANSPARENT
             DesktopSurfaceStyle.Solid -> Material3Tokens.SurfaceContainerHigh
         }
@@ -342,7 +345,7 @@ class DesktopSystemUiController(
             clipChildren = false
             clipToPadding = false
             elevation = dp(Material3Tokens.ElevationLevel2Dp).toFloat()
-            setPadding(dp(2), 0, dp(2), 0)
+            setPadding(dp(3), 0, dp(3), 0)
             outlineProvider = object : ViewOutlineProvider() {
                 override fun getOutline(view: View, outline: Outline) {
                     val requestedRadius = dp(shellRadiusDp).toFloat()
@@ -382,6 +385,7 @@ class DesktopSystemUiController(
         lastTopBarAppsSignature = signature
 
         val host = runningAppsHost ?: return
+        runningAppsRegion?.visibility = if (apps.isEmpty()) View.GONE else View.VISIBLE
 
         host.removeAllViews()
         apps.take(MAX_TOP_BAR_RUNNING_APPS).forEach { item ->
@@ -470,7 +474,7 @@ class DesktopSystemUiController(
         minimumHeight = 0
         cornerRadius = dp(12)
         backgroundTintList = ColorStateList.valueOf(
-            if (focused) Material3Tokens.SecondaryContainer else ColorUtils.setAlphaComponent(Material3Tokens.OnSurface, 10),
+            if (focused) Material3Tokens.SecondaryContainer else ColorUtils.setAlphaComponent(Material3Tokens.OnSurface, 26),
         )
         contentDescription = if (focused) "${app.label}，当前焦点" else "切换到 ${app.label}"
         AppMotion.installPressFeedback(this)
@@ -491,12 +495,12 @@ class DesktopSystemUiController(
             minWidth = 0
             minimumWidth = 0
             minimumHeight = 0
-            cornerRadius = dp(14)
-            backgroundTintList = ColorStateList.valueOf(ColorUtils.setAlphaComponent(Material3Tokens.OnSurface, 10))
+            cornerRadius = dp(18)
+            backgroundTintList = ColorStateList.valueOf(ColorUtils.setAlphaComponent(Material3Tokens.OnSurface, 20))
             contentDescription = description
             AppMotion.installPressFeedback(this)
             setOnClickListener(onClick)
-            layoutParams = LinearLayout.LayoutParams(dp(42), dp(42)).apply { marginStart = dp(2) }
+            layoutParams = LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginStart = dp(2) }
         }
 
     private fun topBarStatusButton(iconRes: Int, value: String, description: String, onClick: (View) -> Unit): MaterialButton =
@@ -513,21 +517,21 @@ class DesktopSystemUiController(
             minWidth = 0
             minimumWidth = 0
             minimumHeight = 0
-            cornerRadius = dp(14)
+            cornerRadius = dp(18)
             setTextColor(Material3Tokens.OnSurface)
-            backgroundTintList = ColorStateList.valueOf(ColorUtils.setAlphaComponent(Material3Tokens.OnSurface, 10))
+            backgroundTintList = ColorStateList.valueOf(ColorUtils.setAlphaComponent(Material3Tokens.OnSurface, 20))
             contentDescription = description
             AppMotion.installPressFeedback(this)
             setOnClickListener(onClick)
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(42)).apply { marginStart = dp(2) }
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)).apply { marginStart = dp(2) }
         }
 
         private fun compactHealthLabel(initial: String): TextView = label(initial, 10.5f, true, Material3Tokens.OnSurface).apply {
         gravity = Gravity.CENTER
         minWidth = dp(62)
         setPadding(dp(8), 0, dp(8), 0)
-        background = Material3Tokens.ripple(ColorUtils.setAlphaComponent(Material3Tokens.OnSurface, 10), dp(14))
-        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(42)).apply { marginStart = dp(2) }
+        background = Material3Tokens.ripple(ColorUtils.setAlphaComponent(Material3Tokens.OnSurface, 18), dp(18))
+        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)).apply { marginStart = dp(2) }
     }
 
     private fun buildIslandView(): LinearLayout {

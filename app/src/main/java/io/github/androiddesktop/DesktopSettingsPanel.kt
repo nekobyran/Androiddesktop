@@ -575,6 +575,12 @@ class DesktopSettingsPanel(
         addView(choiceRow("Dock / 运行栏恢复动画", DesktopWindowRestoreStyle.entries, state.windowRestoreAnimation, ::windowRestoreLabel) {
             update { copy(windowRestoreAnimation = it) }
         })
+        addView(choiceRow("应用窗口顶栏", DesktopWindowChromeStyle.entries, state.windowChromeStyle, ::windowChromeStyleLabel) {
+            update { copy(windowChromeStyle = it) }
+        })
+        addView(sliderRow("标题栏高度", state.windowTitleBarHeightDp, 32, 72, " dp") { update { copy(windowTitleBarHeightDp = it) } }.apply {
+            visibility = if (state.windowChromeStyle == DesktopWindowChromeStyle.TitleBar) View.VISIBLE else View.GONE
+        })
                 addView(choiceRow("窗口技术路线", DesktopWindowRoute.entries, state.windowRoute, ::windowRouteLabel) {
             update { copy(windowRoute = it) }
         })
@@ -1266,6 +1272,11 @@ class DesktopSettingsPanel(
     private fun windowRestoreLabel(value: DesktopWindowRestoreStyle): String = when (value) {
         DesktopWindowRestoreStyle.Genie -> "原先默认"
         DesktopWindowRestoreStyle.ContinuousScaleMove -> "原位无极缩放移动"
+    }
+
+    private fun windowChromeStyleLabel(value: DesktopWindowChromeStyle): String = when (value) {
+        DesktopWindowChromeStyle.Handle -> "轻量横边"
+        DesktopWindowChromeStyle.TitleBar -> "标题栏（图标 + 标题 + 三按钮）"
     }
 
     private fun windowModeLabel(value: DesktopWindowMode): String = when (value) {

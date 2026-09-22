@@ -15,6 +15,7 @@ class LauncherPagedGridAdapter(
     private val rowsProvider: () -> Int,
     private val columnsProvider: () -> Int,
     private val surfaceStyleProvider: () -> DesktopSurfaceStyle,
+    private val fullscreenProvider: () -> Boolean,
     private val tileFactory: (DesktopApp) -> View,
 ) : RecyclerView.Adapter<LauncherPagedGridAdapter.PageHolder>() {
     private var apps: List<DesktopApp> = emptyList()
@@ -66,7 +67,7 @@ class LauncherPagedGridAdapter(
         val columns = columnsProvider().coerceIn(3, 12)
         val range = DesktopCoreNative.pageBounds(apps.size, rows, columns, position)
         val pageApps = if (range.isEmpty()) emptyList() else range.map { apps[it] }
-        holder.bind(pageApps, rows, columns, position, surfaceStyleProvider(), tileFactory)
+        holder.bind(pageApps, rows, columns, position, surfaceStyleProvider(), fullscreenProvider(), tileFactory)
     }
 
     class PageHolder(
@@ -79,21 +80,33 @@ class LauncherPagedGridAdapter(
             columns: Int,
             pageIndex: Int,
             surfaceStyle: DesktopSurfaceStyle,
+            fullscreen: Boolean,
             tileFactory: (DesktopApp) -> View,
         ) {
             card.contentDescription = "启动台第 ${pageIndex + 1} 页"
-            val fill = when (surfaceStyle) {
-                DesktopSurfaceStyle.Gaussian -> ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerLow, 156)
-                DesktopSurfaceStyle.Acrylic -> ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHigh, 174)
-                DesktopSurfaceStyle.Transparent -> Color.TRANSPARENT
-                DesktopSurfaceStyle.Solid -> Material3Tokens.SurfaceContainerLow
+            if (fullscreen) {
+                card.radius = 0f
+                card.strokeWidth = 0
+                card.setContentPadding(0, 0, 0, 0)
+                card.setCardBackgroundColor(Color.TRANSPARENT)
+            } else {
+                val fill = when (surfaceStyle) {
+                    DesktopSurfaceStyle.Gaussian -> ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerLow, 156)
+                    DesktopSurfaceStyle.Acrylic -> ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHigh, 174)
+                    DesktopSurfaceStyle.Transparent -> Color.TRANSPARENT
+                    DesktopSurfaceStyle.Solid -> Material3Tokens.SurfaceContainerLow
+                }
+                val stroke = when (surfaceStyle) {
+                    DesktopSurfaceStyle.Transparent -> ColorUtils.setAlphaComponent(Material3Tokens.OutlineVariant, 104)
+                    else -> ColorUtils.setAlphaComponent(Material3Tokens.OutlineVariant, 62)
+                }
+                card.radius = (28 * card.resources.displayMetrics.density).roundToInt().toFloat()
+                card.strokeWidth = (1 * card.resources.displayMetrics.density).roundToInt()
+                val pad = (8 * card.resources.displayMetrics.density).roundToInt()
+                card.setContentPadding(pad, pad, pad, pad)
+                card.setCardBackgroundColor(fill)
+                card.setStrokeColor(stroke)
             }
-            val stroke = when (surfaceStyle) {
-                DesktopSurfaceStyle.Transparent -> ColorUtils.setAlphaComponent(Material3Tokens.OutlineVariant, 104)
-                else -> ColorUtils.setAlphaComponent(Material3Tokens.OutlineVariant, 62)
-            }
-            card.setCardBackgroundColor(fill)
-            card.setStrokeColor(stroke)
 
             grid.removeAllViews()
             grid.rowCount = rows

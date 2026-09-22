@@ -60,12 +60,21 @@ enum class DesktopWindowRestoreStyle {
     ContinuousScaleMove,
 }
 
+enum class DesktopWindowChromeStyle {
+    Handle,
+    TitleBar,
+}
+
 enum class DesktopChromeLaunchStyle {
     Original,
     SeamlessScale,
 }
 
 enum class DesktopWindowRoute {
+    Auto,
+    ShellTaskFreeform,
+    SystemServiceWindowControl,
+    BinderFreeformControl,
     VirtualDisplayWorkspace,
 }
 
@@ -128,7 +137,9 @@ data class DesktopCustomization(
     val windowOpenAnimation: DesktopWindowTransitionStyle = DesktopWindowTransitionStyle.OvershootScale,
     val windowCloseAnimation: DesktopWindowTransitionStyle = DesktopWindowTransitionStyle.OvershootScale,
     val windowRestoreAnimation: DesktopWindowRestoreStyle = DesktopWindowRestoreStyle.Genie,
-        val windowRoute: DesktopWindowRoute = DesktopWindowRoute.VirtualDisplayWorkspace,
+    val windowChromeStyle: DesktopWindowChromeStyle = DesktopWindowChromeStyle.Handle,
+    val windowTitleBarHeightDp: Int = 44,
+                val windowRoute: DesktopWindowRoute = DesktopWindowRoute.Auto,
     val privilegeChannel: DesktopPrivilegeChannel = DesktopPrivilegeChannel.Auto,
     val themeMode: DesktopThemeMode = DesktopThemeMode.System,
 
@@ -160,7 +171,7 @@ data class DesktopCustomization(
     val dockDirection: DesktopBarDirection = DesktopBarDirection.Bottom,
     val dockSurfaceStyle: DesktopSurfaceStyle = DesktopSurfaceStyle.Gaussian,
     val dockSizePercent: Int = 100,
-        val dockOpacityPercent: Int = 78,
+        val dockOpacityPercent: Int = 84,
         val dockBlurRadiusDp: Int = 18,
     val dockOffsetDp: Int = 10,
     val dockHoverStyle: DesktopDockHoverStyle = DesktopDockHoverStyle.Macos,
@@ -176,9 +187,9 @@ data class DesktopCustomization(
 
         val finderEnabled: Boolean = true,
                 val finderHeightDp: Int = 56,
-    val finderCornerRadiusDp: Int = 22,
+    val finderCornerRadiusDp: Int = 24,
     val finderBlurRadiusDp: Int = 18,
-    val finderOpacityPercent: Int = 72,
+    val finderOpacityPercent: Int = 88,
     val finderSurfaceStyle: DesktopSurfaceStyle = DesktopSurfaceStyle.Gaussian,
     val notificationIslandBlockedPackages: List<String> = emptyList(),
         val finderShowDate: Boolean = true,
@@ -222,6 +233,8 @@ class DesktopCustomizationStore(context: Context) {
         windowOpenAnimation = enumValue(ENUM_WINDOW_TRANSITION_STYLE, PREF_WINDOW_OPEN_ANIMATION, DesktopCustomization.Default.windowOpenAnimation),
         windowCloseAnimation = enumValue(ENUM_WINDOW_TRANSITION_STYLE, PREF_WINDOW_CLOSE_ANIMATION, DesktopCustomization.Default.windowCloseAnimation),
         windowRestoreAnimation = enumValue(ENUM_WINDOW_RESTORE_STYLE, PREF_WINDOW_RESTORE_ANIMATION, DesktopCustomization.Default.windowRestoreAnimation),
+        windowChromeStyle = enumValue(ENUM_WINDOW_CHROME_STYLE, PREF_WINDOW_CHROME_STYLE, DesktopCustomization.Default.windowChromeStyle),
+        windowTitleBarHeightDp = normalizedInt(PREF_WINDOW_TITLE_BAR_HEIGHT, DesktopCustomization.Default.windowTitleBarHeightDp, SETTING_WINDOW_TITLE_BAR_HEIGHT_DP),
                                                                                                                                                                                                                                                                 windowRoute = DebugWindowRouteOverride.route ?: windowRouteValue(),
         privilegeChannel = enumValue(ENUM_PRIVILEGE_CHANNEL, PREF_PRIVILEGE_CHANNEL, DesktopCustomization.Default.privilegeChannel),
         themeMode = enumValue(ENUM_THEME_MODE, PREF_THEME_MODE, DesktopCustomization.Default.themeMode),
@@ -310,6 +323,8 @@ class DesktopCustomizationStore(context: Context) {
             .putString(PREF_WINDOW_OPEN_ANIMATION, value.windowOpenAnimation.name)
             .putString(PREF_WINDOW_CLOSE_ANIMATION, value.windowCloseAnimation.name)
             .putString(PREF_WINDOW_RESTORE_ANIMATION, value.windowRestoreAnimation.name)
+            .putString(PREF_WINDOW_CHROME_STYLE, value.windowChromeStyle.name)
+            .putInt(PREF_WINDOW_TITLE_BAR_HEIGHT, value.windowTitleBarHeightDp)
                         .putString(PREF_WINDOW_ROUTE, value.windowRoute.name)
             .putString(PREF_PRIVILEGE_CHANNEL, value.privilegeChannel.name)
             .putString(PREF_THEME_MODE, value.themeMode.name)
@@ -480,6 +495,7 @@ class DesktopCustomizationStore(context: Context) {
         const val ENUM_CHROME_LAUNCH_STYLE = 13
         const val ENUM_DESKTOP_DISPLAY_MODE = 14
         const val ENUM_ANDROID_LAUNCH_STYLE = 15
+        const val ENUM_WINDOW_CHROME_STYLE = 16
 
         const val SETTING_WALLPAPER_REFRESH_MINUTES = 0
 
@@ -509,6 +525,7 @@ class DesktopCustomizationStore(context: Context) {
         const val SETTING_LAUNCHER_WINDOW_HEIGHT_DP = 25
         const val SETTING_WALLPAPER_DAY_START_HOUR = 26
         const val SETTING_WALLPAPER_NIGHT_START_HOUR = 27
+        const val SETTING_WINDOW_TITLE_BAR_HEIGHT_DP = 28
 
 
                 const val PREFS_NAME = "androiddesktop.customization.v1"
@@ -520,6 +537,8 @@ class DesktopCustomizationStore(context: Context) {
         const val PREF_WINDOW_OPEN_ANIMATION = "window_open_animation"
         const val PREF_WINDOW_CLOSE_ANIMATION = "window_close_animation"
         const val PREF_WINDOW_RESTORE_ANIMATION = "window_restore_animation"
+        const val PREF_WINDOW_CHROME_STYLE = "window_chrome_style"
+        const val PREF_WINDOW_TITLE_BAR_HEIGHT = "window_title_bar_height_dp"
                 const val PREF_WINDOW_ROUTE = "window_route"
         const val PREF_PRIVILEGE_CHANNEL = "privilege_channel"
         const val PREF_THEME_MODE = "theme_mode"

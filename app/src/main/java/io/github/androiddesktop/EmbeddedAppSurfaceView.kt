@@ -25,9 +25,10 @@ import kotlin.math.roundToInt
 /**
  * Hosts an arbitrary third-party app through a shell-owned VirtualDisplay.
  *
- * The uid=2000 shell core owns the display and AVC encoder. It requests trusted mode first;
- * OEM builds that deny signature-only ADD_TRUSTED_DISPLAY can fall back to an explicitly marked
- * non-trusted compatibility display; this view must preserve and report that distinction.
+ * The uid=2000 shell core owns the display and AVC encoder. The architecture is strict-trusted:
+ * if the OEM does not grant the selected privileged identity ADD_TRUSTED_DISPLAY, display creation
+ * fails explicitly with a capability diagnostic. No non-trusted VirtualDisplay is substituted or
+ * reported as success.
  */
 class EmbeddedAppSurfaceView(
     context: Context,
@@ -70,6 +71,7 @@ class EmbeddedAppSurfaceView(
     @Volatile private var startInFlight = false
     @Volatile private var resizeInFlight = false
     private var resizeRunnable: Runnable? = null
+    @Volatile private var coreRecoveryAttempted = false
     private var sessionInfo: PrivilegedCoreClient.TrustedDisplayInfo? = null
 
     private var decoder: TrustedDisplayDecoder? = null
@@ -402,6 +404,14 @@ class EmbeddedAppSurfaceView(
         if (!routePolicy.requiresTrustedCore) {
             return@synchronized CoreStatus(false, "路线 $windowRoute 不使用可信显示 CORE")
         }
+
+        if (coreRecoveryAttempted) {
+            return@synchronized CoreStatus(
+                false,
+                "CORE 仍不可用；本窗口已完成唯一一次 bounded recovery，拒绝重复恢复 · ${initial.response}",
+            )
+        }
+        coreRecoveryAttempted = true
 
         val recovery = PrivilegedCoreRecovery.recover(
             context = context,

@@ -23,12 +23,20 @@ import kotlin.system.exitProcess
 @Keep
 class ShizukuCoreUserService() : IShizukuCoreService.Stub() {
     @Keep
-    constructor(@Suppress("UNUSED_PARAMETER") context: Context) : this()
+    constructor(context: Context) : this() {
+        serviceSourceDir = context.applicationInfo.sourceDir
+    }
 
     private val startLock = Any()
 
     @Volatile
     private var coreThread: Thread? = null
+
+    @Volatile
+    private var coreProcess: java.lang.Process? = null
+
+    @Volatile
+    private var serviceSourceDir: String? = null
 
     @Volatile
     private var lastCoreError: String = ""
@@ -42,6 +50,7 @@ class ShizukuCoreUserService() : IShizukuCoreService.Stub() {
         append("stage=").append(coreStage)
         append(" uid=").append(Process.myUid())
         append(" threadAlive=").append(coreThread?.isAlive == true)
+        append(" processAlive=").append(coreProcess?.isAlive == true)
         append(" error=").append(lastCoreError.ifBlank { "none" })
     }.take(1400)
 
@@ -66,10 +75,14 @@ class ShizukuCoreUserService() : IShizukuCoreService.Stub() {
         }
 
         coreStage = "stop-stale-core"
-        execShell(DesktopCoreNative.adbCoreStopCommand(), 1_000)
-        Thread.sleep(80L)
+        stopStaleCoreOwners()
+        waitForCorePortRelease(900L)
 
         lastCoreError = ""
+
+        if (currentUid == 0) {
+            return@synchronized startRootCoreProcess(token)
+        }
 
         coreStage = "thread-starting"
         val thread = Thread(
@@ -116,6 +129,112 @@ class ShizukuCoreUserService() : IShizukuCoreService.Stub() {
 
 
 
+    private fun startRootCoreProcess(token: String): String {
+        coreStage = "root-core-spawn"
+        val sourceDir = serviceSourceDir?.takeIf { it.isNotBlank() } ?: run {
+            val resolved = execShell("pm path io.github.androiddesktop | head -n 1", 1_000)
+            resolved.lineSequence()
+                .map(String::trim)
+                .firstOrNull { it.startsWith("package:") }
+                ?.removePrefix("package:")
+                ?.takeIf { it.isNotBlank() }
+                ?: return "ERR root core sourceDir unavailable: ${resolved.take(320)}"
+        }
+        val tokenPath = "/data/local/tmp/.androiddesktop-core-${Process.myPid()}.token"
+        val writeToken = execShell(
+            "umask 077; printf '%s' ${shellQuote(token)} > ${shellQuote(tokenPath)}",
+            1_000,
+        )
+        if (!writeToken.startsWith("RC=0")) {
+            return "ERR root core token file: ${writeToken.take(320)}"
+        }
+        val command = "CLASSPATH=${shellQuote(sourceDir)} exec /system/bin/app_process /system/bin " +
+            "--nice-name=io.github.androiddesktop:desktop_core io.github.androiddesktop.ShellCoreMain " +
+            "--token-file ${shellQuote(tokenPath)}"
+        val process = runCatching {
+            ProcessBuilder("/system/bin/sh", "-c", command)
+                .redirectErrorStream(true)
+                .start()
+        }.getOrElse { error ->
+            execShell("rm -f ${shellQuote(tokenPath)}", 500)
+            return "ERR root core spawn ${error.javaClass.simpleName}: ${error.message.orEmpty()}"
+        }
+        coreProcess = process
+        val output = ByteArrayOutputStream()
+        val reader = Thread({
+            runCatching {
+                process.inputStream.use { input ->
+                    val buffer = ByteArray(2048)
+                    while (output.size() < 32 * 1024) {
+                        val read = input.read(buffer)
+                        if (read <= 0) break
+                        output.write(buffer, 0, minOf(read, 32 * 1024 - output.size()))
+                    }
+                }
+            }
+        }, "Androiddesktop-root-core-reader").apply { isDaemon = true }
+        reader.start()
+
+        val deadline = System.nanoTime() + 2_500_000_000L
+        while (System.nanoTime() < deadline) {
+            probeCore(token, 180)?.let { ready ->
+                execShell("rm -f ${shellQuote(tokenPath)}", 500)
+                coreStage = "ready-root-process"
+                return "OK started $ready via=shizuku-root-child uid=0"
+            }
+            if (!process.isAlive) {
+                runCatching { reader.join(250L) }
+                execShell("rm -f ${shellQuote(tokenPath)}", 500)
+                val detail = output.toString(Charsets.UTF_8.name()).trim().take(1200)
+                lastCoreError = detail.ifBlank { "root child exited without diagnostic" }
+                coreStage = "root-process-exited"
+                return "ERR root core exited ${lastCoreError}"
+            }
+            Thread.sleep(60L)
+        }
+        execShell("rm -f ${shellQuote(tokenPath)}", 500)
+        coreStage = "root-process-timeout"
+        return "ERR root core start timeout processAlive=${process.isAlive} output=${output.toString(Charsets.UTF_8.name()).trim().take(800)}"
+    }
+
+    private fun shellQuote(value: String): String = "'" + value.replace("'", "'\\''") + "'"
+    private fun stopStaleCoreOwners() {
+        val selfPid = Process.myPid()
+        val command = "for name in adesktop_core io.github.androiddesktop:desktop_core; do " +
+            "for pid in \$(pidof \"\$name\" 2>/dev/null); do " +
+            "if [ \"\$pid\" != \"$selfPid\" ]; then kill \"\$pid\" 2>/dev/null || true; fi; " +
+            "done; done; true"
+        val result = execShell(command, 1_200)
+        lastCoreError = if (result.startsWith("RC=0")) "" else "stale-core-stop: ${result.take(320)}"
+    }
+
+    private fun waitForCorePortRelease(timeoutMs: Long) {
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
+        while (System.nanoTime() < deadline) {
+            val occupied = runCatching {
+                Socket().use { socket ->
+                    socket.connect(
+                        InetSocketAddress(PrivilegedCoreClient.LOOPBACK_HOST, PrivilegedCoreClient.PORT),
+                        80,
+                    )
+                    true
+                }
+            }.getOrDefault(false)
+            if (!occupied) return
+            Thread.sleep(45L)
+        }
+    }
+    override fun controlFreeformTask(
+        packageName: String,
+        left: Int,
+        top: Int,
+        right: Int,
+        bottom: Int,
+    ): String {
+        val currentUid = Process.myUid()
+        if (currentUid != Process.SHELL_UID && currentUid != 0) return "ERR invalid uid=$currentUid"
+        return ShellCoreMain.controlFreeformTask(packageName, left, top, right, bottom)
+    }
     override fun execShell(command: String, timeoutMs: Int): String {
         val currentUid = Process.myUid()
         if (currentUid != Process.SHELL_UID && currentUid != 0) {
@@ -169,6 +288,7 @@ class ShizukuCoreUserService() : IShizukuCoreService.Stub() {
     }
 
     override fun destroy() {
+        runCatching { coreProcess?.destroy() }
         exitProcess(0)
     }
 
