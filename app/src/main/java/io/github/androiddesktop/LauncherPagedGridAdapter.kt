@@ -123,7 +123,8 @@ class LauncherPagedGridAdapter(
                     ).apply {
                         width = 0
                         height = 0
-                        setMargins(2, 2, 2, 2)
+                        val density = card.resources.displayMetrics.density
+                        setMargins((10 * density).roundToInt(), (8 * density).roundToInt(), (10 * density).roundToInt(), (8 * density).roundToInt())
                     },
                 )
             }

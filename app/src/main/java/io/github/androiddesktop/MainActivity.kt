@@ -1811,7 +1811,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
                 DesktopSurfaceStyle.Solid -> Material3Tokens.SurfaceContainerHigh
             }
             background = if (customization.launcherPresentation == DesktopLauncherPresentation.Fullscreen) {
-                android.graphics.drawable.ColorDrawable(ColorUtils.setAlphaComponent(Material3Tokens.Surface, if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) 54 else 156))
+                android.graphics.drawable.ColorDrawable(ColorUtils.setAlphaComponent(Material3Tokens.Surface, if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) 34 else 118))
             } else {
                 Material3Tokens.surface(
                     surfaceColor,
@@ -1853,18 +1853,23 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
         panel.addView(header)
 
         val searchLayout = TextInputLayout(this).apply {
-            hint = "搜索应用"
-            boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_OUTLINE
+            hint = null
+            boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_FILLED
             boxStrokeWidth = 0
             boxStrokeWidthFocused = 0
-            boxBackgroundColor = ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHighest, 118)
+            boxBackgroundColor = ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHighest, 142)
             endIconMode = TextInputLayout.END_ICON_CLEAR_TEXT
-            val radius = dp(22).toFloat()
+            val radius = dp(23).toFloat()
             setBoxCornerRadii(radius, radius, radius, radius)
             contentDescription = "Launchpad 搜索"
         }
                 launcherSearchInput = TextInputEditText(this).apply {
             setSingleLine(true)
+            background = null
+            hint = "搜索应用"
+            setTextColor(if (customization.launcherPresentation == DesktopLauncherPresentation.Fullscreen) Color.WHITE else Material3Tokens.OnSurface)
+            setHintTextColor(ColorUtils.setAlphaComponent(if (customization.launcherPresentation == DesktopLauncherPresentation.Fullscreen) Color.WHITE else Material3Tokens.OnSurfaceVariant, 190))
+            setPadding(dp(16), 0, dp(10), 0)
             contentDescription = "androiddesktop-launchpad-search"
             if (launcherQuery.isNotEmpty()) {
                 setText(launcherQuery)
@@ -2188,7 +2193,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
 
     private inner class LauncherTileView : LinearLayout(this@MainActivity) {
         private val icon = roundedLauncherIconView(if (layoutMetrics.compactPhone) 48 else 62)
-        private val labelView = text("", if (layoutMetrics.compactPhone) 10f else 11.5f, bold = true, color = Material3Tokens.OnSurface).apply {
+        private val labelView = text("", if (layoutMetrics.compactPhone) 11f else 13f, bold = false, color = Material3Tokens.OnSurface).apply {
             gravity = Gravity.CENTER
             maxLines = 1
         }
@@ -2198,12 +2203,19 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
             setPadding(dp(6), dp(5), dp(6), dp(5))
             background = null
             AppMotion.installPressFeedback(this)
-            addView(icon, LinearLayout.LayoutParams(dp(if (layoutMetrics.compactPhone) 48 else 62), dp(if (layoutMetrics.compactPhone) 48 else 62)).apply { bottomMargin = dp(5) })
+            addView(icon, LinearLayout.LayoutParams(dp(if (layoutMetrics.compactPhone) 50 else 66), dp(if (layoutMetrics.compactPhone) 50 else 66)).apply { bottomMargin = dp(8) })
             addView(labelView)
         }
         fun bind(app: DesktopApp) {
             contentDescription = "启动 ${app.label} · androiddesktop-launch-app-${app.packageName}"
             labelView.text = app.label
+            if (customization.launcherPresentation == DesktopLauncherPresentation.Fullscreen) {
+                labelView.setTextColor(Color.WHITE)
+                labelView.setShadowLayer(dp(1).toFloat(), 0f, dp(1).toFloat(), ColorUtils.setAlphaComponent(Color.BLACK, 180))
+            } else {
+                labelView.setTextColor(Material3Tokens.OnSurface)
+                labelView.setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+            }
             icon.contentDescription = app.label
             icon.apply {
                 alpha = 1f
