@@ -39,10 +39,20 @@ class TrustedDisplayDecoder(
     }
 
     fun stop() {
-        if (!running.getAndSet(false)) return
+        stopAndAwaitRelease()
+    }
+
+    fun stopAndAwaitRelease(timeoutMs: Long = STOP_JOIN_TIMEOUT_MS): Boolean {
+        val decoderWorker = worker
+        running.set(false)
         runCatching { socket?.close() }
-        worker?.interrupt()
-        worker = null
+        decoderWorker?.interrupt()
+        if (decoderWorker != null && decoderWorker !== Thread.currentThread()) {
+            runCatching { decoderWorker.join(timeoutMs.coerceAtLeast(0L)) }
+        }
+        val stopped = decoderWorker == null || !decoderWorker.isAlive
+        if (stopped && worker === decoderWorker) worker = null
+        return stopped
     }
 
     private fun runDecoder() {
@@ -201,6 +211,7 @@ class TrustedDisplayDecoder(
 
         const val STREAM_MAGIC = 0x41445631
         const val CONNECT_TIMEOUT_MS = 3_000
+        const val STOP_JOIN_TIMEOUT_MS = 750L
         const val CODEC_TIMEOUT_US = 10_000L
         const val MAX_PACKET_BYTES = 8 * 1024 * 1024
     }

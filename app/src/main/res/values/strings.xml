@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="app_name">Androiddesktop</string>
     <string name="desktop_new_folder">新建文件夹</string>
     <string name="desktop_add_app">添加 App 到桌面</string>
     <string name="desktop_arrange_items">整理桌面项目</string>
@@ -17,7 +18,8 @@
     <string name="desktop_choose_app">选择应用</string>
     <string name="desktop_choose_folder">选择文件夹</string>
     <string name="desktop_no_available_apps">没有可添加的应用</string>
-    <string name="desktop_no_folders">当前没有文件夹</string>
+        <string name="desktop_no_folders">当前没有文件夹</string>
+    <string name="desktop_no_compatible_folders">没有可接收此应用的文件夹</string>
     <string name="desktop_folder_delete_confirm">删除文件夹会把其中的应用移回桌面。</string>
 
     <string name="settings_shortcuts_title">快捷键</string>
@@ -55,16 +57,6 @@
     <string name="workbench_loading_core_ready">特权内核已连接</string>
     <string name="workbench_loading_starting">正在启动 %1$s…</string>
     <string name="workbench_loading_failed">工作台启动失败</string>
-    <string name="settings_desktop_display_mode">桌面显示模式</string>
-    <string name="settings_desktop_display_mode_android">Android 样式桌面</string>
-    <string name="settings_desktop_display_mode_desktop">桌面模式</string>
-    <string name="settings_desktop_display_mode_android_summary">默认模式。应用按 Android 启动器方式直接打开，不需要桌面窗口授权。</string>
-    <string name="settings_desktop_display_mode_desktop_summary">原有桌面窗口模式。应用在 Androiddesktop 窗口中运行，切换后再进行 Shizuku / Sui 或无线调试授权。</string>
-    <string name="settings_android_launch_style">Android 应用打开方式</string>
-    <string name="settings_android_launch_style_direct">直接打开</string>
-    <string name="settings_android_launch_style_pseudo_direct">伪直接 · 图标无级展开</string>
-    <string name="settings_android_launch_style_direct_summary">点击图标后立即交给 Android 系统启动目标应用。</string>
-    <string name="settings_android_launch_style_pseudo_summary">先沿用桌面模式的图标展开动效，从当前图标连续展开到全屏开屏页，再交给 Android 系统启动目标应用。</string>
     <string name="android_desktop_core_not_required">Android 样式桌面 · 直接启动应用，无需桌面模式授权</string>
     <string name="desktop_mode_authorization_requested">已切换到桌面模式，请完成 Shizuku / Sui 授权</string>
     <string name="desktop_mode_authorization_required">桌面模式需要特权授权，已打开授权引导</string>

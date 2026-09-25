@@ -18,44 +18,63 @@ pub struct WindowRect {
 }
 
 pub fn rule_layout(
-    count: usize,
+    requested_widths: &[i32],
     focus_index: usize,
     workspace_width: i32,
     workspace_height: i32,
     gap: i32,
-    column_width_percent: i32,
 ) -> Vec<WindowRect> {
-    if count == 0 || workspace_width <= 0 || workspace_height <= 0 {
+    if requested_widths.is_empty() || workspace_width <= 0 || workspace_height <= 0 {
         return Vec::new();
     }
     let gap = gap.max(0);
-    let width_percent = column_width_percent.clamp(40, 92);
     let usable_width = (workspace_width - gap * 2).max(1);
-    let column_width = (usable_width * width_percent / 100).max(1);
     let column_height = (workspace_height - gap * 2).max(1);
-    let stride = column_width + gap;
-    let focus = focus_index.min(count - 1) as i32;
+    let preset_width = |requested: i32| {
+        let candidates = [
+            (usable_width / 3).max(1),
+            (usable_width / 2).max(1),
+            (usable_width * 2 / 3).max(1),
+        ];
+        let requested = if requested > 0 {
+            requested.clamp(candidates[0], candidates[2])
+        } else {
+            candidates[1]
+        };
+        candidates
+            .into_iter()
+            .min_by_key(|candidate| (candidate - requested).abs())
+            .unwrap_or(candidates[1])
+    };
+    let widths: Vec<i32> = requested_widths
+        .iter()
+        .map(|requested| preset_width(*requested))
+        .collect();
+    let focus = focus_index.min(widths.len() - 1);
     let content_width = gap
         .saturating_mul(2)
-        .saturating_add(column_width.saturating_mul(count as i32))
-        .saturating_add(gap.saturating_mul(count.saturating_sub(1) as i32));
-    let max_scroll = (content_width - workspace_width).max(0);
+        .saturating_add(widths.iter().copied().sum::<i32>())
+        .saturating_add(gap.saturating_mul(widths.len().saturating_sub(1) as i32));
     let focused_right_world = gap
-        .saturating_add(focus.saturating_mul(stride))
-        .saturating_add(column_width);
+        .saturating_add(widths.iter().take(focus + 1).copied().sum::<i32>())
+        .saturating_add(gap.saturating_mul(focus as i32));
+    let max_scroll = (content_width - workspace_width).max(0);
     let scroll_x = (focused_right_world - (workspace_width - gap))
         .max(0)
         .min(max_scroll);
 
-    (0..count)
-        .map(|index| {
-            let left = gap + index as i32 * stride - scroll_x;
-            WindowRect {
+    let mut left = gap - scroll_x;
+    widths
+        .into_iter()
+        .map(|width| {
+            let rect = WindowRect {
                 left,
                 top: gap,
-                right: left + column_width,
+                right: left + width,
                 bottom: gap + column_height,
-            }
+            };
+            left = left.saturating_add(width).saturating_add(gap);
+            rect
         })
         .collect()
 }
@@ -86,6 +105,7 @@ pub const DESKTOP_ITEM_ACTION_MOVE_TO_FOLDER: i32 = 4;
 pub const DESKTOP_ITEM_ACTION_REMOVE_APP: i32 = 5;
 pub const DESKTOP_ITEM_ACTION_DELETE_FOLDER: i32 = 6;
 pub const DESKTOP_ITEM_ACTION_ARRANGE_ROOT: i32 = 7;
+pub const DESKTOP_ITEM_ACTION_MERGE_APPS: i32 = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 enum DesktopItemKindCore {
@@ -296,6 +316,55 @@ pub fn desktop_items_transition(request: DesktopItemsTransition<'_>) -> Result<S
             {
                 item.parent_folder_id = None;
             }
+        }
+        DESKTOP_ITEM_ACTION_MERGE_APPS => {
+            let source_index = items
+                .iter()
+                .position(|item| item.id == id)
+                .ok_or_else(|| "Dragged desktop app does not exist".to_string())?;
+            let target_id = parent_folder_id;
+            let target_index = items
+                .iter()
+                .position(|item| item.id == target_id)
+                .ok_or_else(|| "Folder merge target does not exist".to_string())?;
+            if source_index == target_index {
+                return Err("Cannot merge a desktop app with itself".to_string());
+            }
+                        if items[source_index].kind != DesktopItemKindCore::App
+                || items[target_index].kind != DesktopItemKindCore::App
+                || items[source_index].parent_folder_id.is_some()
+                || items[target_index].parent_folder_id.is_some()
+            {
+                return Err("Folder merge requires two root desktop apps".to_string());
+            }
+            if items[source_index].package_name == items[target_index].package_name {
+                return Err("Folder cannot contain duplicate app packages".to_string());
+            }
+            let folder_id = package_name.trim();
+            if folder_id.is_empty() || items.iter().any(|item| item.id == folder_id) {
+                return Err("Folder merge requires a unique folder id".to_string());
+            }
+            let folder_title = title.trim();
+            if folder_title.is_empty() {
+                return Err("Folder title cannot be blank".to_string());
+            }
+            let folder_x = items[target_index].x;
+            let folder_y = items[target_index].y;
+            items[source_index].parent_folder_id = Some(folder_id.to_string());
+            items[target_index].parent_folder_id = Some(folder_id.to_string());
+            let insert_index = source_index.min(target_index);
+            items.insert(
+                insert_index,
+                DesktopItemCore {
+                    id: folder_id.to_string(),
+                    kind: DesktopItemKindCore::Folder,
+                    title: folder_title.to_string(),
+                    package_name: String::new(),
+                    parent_folder_id: None,
+                    x: folder_x,
+                    y: folder_y,
+                },
+            );
         }
         DESKTOP_ITEM_ACTION_ARRANGE_ROOT => {
             let columns = value0;
@@ -638,7 +707,14 @@ pub const CUSTOMIZATION_DOCK_SEPARATOR_THICKNESS_DP: i32 = 19;
 pub const CUSTOMIZATION_DOCK_SEPARATOR_LENGTH_PERCENT: i32 = 20;
 pub const CUSTOMIZATION_DOCK_SEPARATOR_OPACITY_PERCENT: i32 = 21;
 pub const CUSTOMIZATION_DOCK_SEPARATOR_MARGIN_DP: i32 = 22;
+pub const CUSTOMIZATION_FINDER_CORNER_RADIUS_DP: i32 = 23;
+pub const CUSTOMIZATION_LAUNCHER_WINDOW_WIDTH_DP: i32 = 24;
+pub const CUSTOMIZATION_LAUNCHER_WINDOW_HEIGHT_DP: i32 = 25;
+pub const CUSTOMIZATION_WALLPAPER_DAY_START_HOUR: i32 = 26;
+pub const CUSTOMIZATION_WALLPAPER_NIGHT_START_HOUR: i32 = 27;
+pub const CUSTOMIZATION_WINDOW_TITLE_BAR_HEIGHT_DP: i32 = 28;
 
+pub const WINDOW_ROUTE_POLICY_SYSTEM_WINDOW: i32 = 1;
 pub const WINDOW_ROUTE_POLICY_REQUIRES_CORE: i32 = 1 << 1;
 pub const WINDOW_ROUTE_POLICY_REQUIRES_PRIVILEGE: i32 = 1 << 2;
 
@@ -647,24 +723,24 @@ pub const WINDOW_ROUTE_POLICY_REQUIRES_PRIVILEGE: i32 = 1 << 2;
 /// are accepted only so an existing installation can migrate once; runtime routing has one path.
 pub fn window_route_storage_v1_to_current_id(stored: &str) -> Result<i32, String> {
     match stored {
+        "Auto" => Ok(0),
+        "ShellTaskFreeform"
+        | "AdbNativeFreeform"
+        | "NativeFreeformAdb"
+        | "AndroidTilingWmAdb"
+        | "ActivityOptionsCompatibility"
+        | "ActivityOptions" => Ok(1),
+        "SystemServiceWindowControl"
+        | "ShizukuSystemFreeform"
+        | "DroidOsShizuku" => Ok(2),
+        "BinderFreeformControl"
+        | "HybridPrivilegedFreeform"
+        | "FreeformShellHybrid" => Ok(3),
         "VirtualDisplayWorkspace"
         | "VirtualDisplayEmbedded"
         | "TrustedShizuku"
         | "TrustedWirelessAdb"
-        | "DextopVirtualDisplay"
-        | "Auto"
-        | "ShellTaskFreeform"
-        | "AdbNativeFreeform"
-        | "NativeFreeformAdb"
-        | "AndroidTilingWmAdb"
-        | "SystemServiceWindowControl"
-        | "ShizukuSystemFreeform"
-        | "DroidOsShizuku"
-        | "BinderFreeformControl"
-        | "HybridPrivilegedFreeform"
-        | "FreeformShellHybrid"
-        | "ActivityOptionsCompatibility"
-        | "ActivityOptions" => Ok(0),
+        | "DextopVirtualDisplay" => Ok(4),
         _ => Err(format!("unknown persisted window route: {stored}")),
     }
 }
@@ -672,19 +748,27 @@ pub fn window_route_storage_v1_to_current_id(stored: &str) -> Result<i32, String
 pub fn window_route_policy(route: i32) -> Result<i32, String> {
     match route {
         0 => Ok(WINDOW_ROUTE_POLICY_REQUIRES_CORE | WINDOW_ROUTE_POLICY_REQUIRES_PRIVILEGE),
+        1 | 2 | 3 => Ok(WINDOW_ROUTE_POLICY_SYSTEM_WINDOW | WINDOW_ROUTE_POLICY_REQUIRES_PRIVILEGE),
+        4 => Ok(WINDOW_ROUTE_POLICY_REQUIRES_CORE | WINDOW_ROUTE_POLICY_REQUIRES_PRIVILEGE),
         _ => Err(format!("unknown window route id: {route}")),
     }
 }
 
-pub const WINDOW_STRATEGY_VIRTUAL_DISPLAY: i32 = 0;
+pub const WINDOW_STRATEGY_SHELL_TASK_FREEFORM: i32 = 0;
+pub const WINDOW_STRATEGY_SYSTEM_SERVICE_WINDOW_CONTROL: i32 = 1;
+pub const WINDOW_STRATEGY_BINDER_FREEFORM_CONTROL: i32 = 2;
+pub const WINDOW_STRATEGY_VIRTUAL_DISPLAY: i32 = 3;
 
 pub fn window_route_launch_plan(route: i32) -> Result<Vec<i32>, String> {
     match route {
-        0 => Ok(vec![WINDOW_STRATEGY_VIRTUAL_DISPLAY]),
+        0 => Ok(vec![WINDOW_STRATEGY_SYSTEM_SERVICE_WINDOW_CONTROL, WINDOW_STRATEGY_BINDER_FREEFORM_CONTROL, WINDOW_STRATEGY_SHELL_TASK_FREEFORM]),
+        1 => Ok(vec![WINDOW_STRATEGY_SHELL_TASK_FREEFORM]),
+        2 => Ok(vec![WINDOW_STRATEGY_SYSTEM_SERVICE_WINDOW_CONTROL]),
+        3 => Ok(vec![WINDOW_STRATEGY_BINDER_FREEFORM_CONTROL]),
+        4 => Ok(vec![WINDOW_STRATEGY_VIRTUAL_DISPLAY]),
         _ => Err(format!("unknown window route id: {route}")),
     }
 }
-
 pub const PRIVILEGE_BACKEND_SHIZUKU_SUI: i32 = 0;
 pub const PRIVILEGE_BACKEND_WIRELESS_ADB: i32 = 1;
 pub const PRIVILEGE_BACKEND_STELLAR: i32 = 2;
@@ -705,18 +789,25 @@ pub fn privilege_channel_plan(channel: i32) -> Result<Vec<i32>, String> {
 
 pub fn window_route_label(route: i32) -> Result<&'static str, String> {
     match route {
-        0 => Ok("应用内 VirtualDisplay 窗口"),
+        0 => Ok("自动"),
+        1 => Ok("Shell Task Freeform"),
+        2 => Ok("System Service Window Control"),
+        3 => Ok("Binder Freeform Control"),
+        4 => Ok("应用内 VirtualDisplay Workspace"),
         _ => Err(format!("unknown window route id: {route}")),
     }
 }
 
 pub fn window_route_summary(route: i32) -> Result<&'static str, String> {
     match route {
-        0 => Ok("由 shell 权限 CORE 创建 trusted VirtualDisplay 与视频流，Androiddesktop 只在自己的窗口 Surface 中显示第三方应用画面并回传输入；不创建 Android 分屏、系统 Freeform 或外部 Task 窗口。"),
+        0 => Ok("自动按 System Service Window Control → Binder Freeform Control → Shell Task Freeform 顺序尝试；每条路线都必须验证真实 Task windowingMode/bounds，不把未实现或被 OEM 忽略的控制伪装成成功。"),
+        1 => Ok("通过所选特权通道执行 shell task/freeform 控制，目标 Activity 运行在 Android 系统 Task 窗口；这是系统窗口路线，不是应用内嵌入。"),
+        2 => Ok("预留给 system_server/system service 窗口控制引擎；未接入对应受信系统服务时必须明确返回不可用，不回退成 shell 命令。"),
+        3 => Ok("预留给专用 Binder freeform 控制引擎；未获得对应 Binder 能力时必须明确返回不可用，不回退成 shell 命令。"),
+        4 => Ok("由 shell/root CORE 创建 trusted VirtualDisplay 与 AVC 流，Androiddesktop 在自己的窗口 Surface 中显示第三方应用并回传输入；不创建 Android 分屏或外部 Task 窗口。"),
         _ => Err(format!("unknown window route id: {route}")),
     }
 }
-
 pub fn privilege_channel_label(channel: i32) -> Result<&'static str, String> {
     match channel {
         0 => Ok("自动"),
@@ -753,6 +844,20 @@ pub fn wallpaper_rotation_index(
         .rem_euclid(i64::from(item_count)) as i32)
 }
 
+pub fn wallpaper_day_period_id(day_start_hour: i32, night_start_hour: i32, current_hour: i32) -> Result<i32, String> {
+    if !(0..=23).contains(&day_start_hour) || !(0..=23).contains(&night_start_hour) || !(0..=23).contains(&current_hour) {
+        return Err("wallpaper day/night hours must be within 0..=23".to_string());
+    }
+    if day_start_hour == night_start_hour {
+        return Ok(0);
+    }
+    let is_day = if day_start_hour < night_start_hour {
+        current_hour >= day_start_hour && current_hour < night_start_hour
+    } else {
+        current_hour >= day_start_hour || current_hour < night_start_hour
+    };
+    Ok(if is_day { 0 } else { 1 })
+}
 pub fn wallpaper_uris_decode(encoded: &str) -> Result<Vec<String>, String> {
     serde_json::from_str::<Vec<String>>(encoded)
         .map_err(|error| format!("wallpaper URI list JSON is invalid: {error}"))
@@ -813,12 +918,13 @@ pub fn normalize_customization_int(setting: i32, value: i32) -> Result<i32, Stri
         CUSTOMIZATION_DOCK_HOVER_ANIMATION_MS => 0..=240,
         CUSTOMIZATION_DOCK_SEPARATOR_THICKNESS_DP => 1..=4,
         CUSTOMIZATION_DOCK_SEPARATOR_LENGTH_PERCENT => 30..=100,
-                CUSTOMIZATION_DOCK_SEPARATOR_OPACITY_PERCENT => 0..=100,
+        CUSTOMIZATION_DOCK_SEPARATOR_OPACITY_PERCENT => 0..=100,
         CUSTOMIZATION_DOCK_SEPARATOR_MARGIN_DP => 0..=24,
-        23 => 12..=100,
-        24 => 8..=36,
-        25 => 12..=100,
-        26 | 27 => 45..=95,
+        CUSTOMIZATION_FINDER_CORNER_RADIUS_DP => 8..=32,
+        CUSTOMIZATION_LAUNCHER_WINDOW_WIDTH_DP => 420..=1600,
+        CUSTOMIZATION_LAUNCHER_WINDOW_HEIGHT_DP => 320..=1200,
+        CUSTOMIZATION_WALLPAPER_DAY_START_HOUR | CUSTOMIZATION_WALLPAPER_NIGHT_START_HOUR => 0..=23,
+        CUSTOMIZATION_WINDOW_TITLE_BAR_HEIGHT_DP => 32..=72,
 
         _ => return Err(format!("unknown customization setting id: {setting}")),
 
@@ -838,9 +944,11 @@ pub const CUSTOMIZATION_ENUM_SURFACE_STYLE: i32 = 8;
 pub const CUSTOMIZATION_ENUM_DOCK_HOVER_STYLE: i32 = 9;
 pub const CUSTOMIZATION_ENUM_START_MENU_STYLE: i32 = 10;
 pub const CUSTOMIZATION_ENUM_WINDOW_TRANSITION_STYLE: i32 = 11;
-pub const CUSTOMIZATION_ENUM_CHROME_LAUNCH_STYLE: i32 = 12;
-pub const CUSTOMIZATION_ENUM_DESKTOP_DISPLAY_MODE: i32 = 13;
-pub const CUSTOMIZATION_ENUM_ANDROID_LAUNCH_STYLE: i32 = 14;
+pub const CUSTOMIZATION_ENUM_WINDOW_RESTORE_STYLE: i32 = 12;
+pub const CUSTOMIZATION_ENUM_CHROME_LAUNCH_STYLE: i32 = 13;
+pub const CUSTOMIZATION_ENUM_DESKTOP_DISPLAY_MODE: i32 = 14;
+pub const CUSTOMIZATION_ENUM_ANDROID_LAUNCH_STYLE: i32 = 15;
+pub const CUSTOMIZATION_ENUM_WINDOW_CHROME_STYLE: i32 = 16;
 
 pub const DESKTOP_APP_LAUNCH_WINDOW: i32 = 0;
 pub const DESKTOP_APP_LAUNCH_ANDROID_DIRECT: i32 = 1;
@@ -864,6 +972,7 @@ pub fn desktop_app_launch_strategy(
         _ => Err(format!("unknown desktop display mode id: {display_mode}")),
     }
 }
+
 
 pub fn customization_enum_current_id(setting: i32, stored: &str) -> Result<i32, String> {
     let id = match setting {
@@ -919,13 +1028,17 @@ pub fn customization_enum_current_id(setting: i32, stored: &str) -> Result<i32, 
             "Disabled" => 4,
             _ => 0,
         },
-                CUSTOMIZATION_ENUM_START_MENU_STYLE => match stored {
+        CUSTOMIZATION_ENUM_START_MENU_STYLE => match stored {
             "Tiles" => 1,
             _ => 0,
         },
         CUSTOMIZATION_ENUM_WINDOW_TRANSITION_STYLE => match stored {
             "CenterReveal" => 1,
             "VerticalReveal" => 2,
+            _ => 0,
+        },
+        CUSTOMIZATION_ENUM_WINDOW_RESTORE_STYLE => match stored {
+            "ContinuousScaleMove" => 1,
             _ => 0,
         },
         CUSTOMIZATION_ENUM_CHROME_LAUNCH_STYLE => match stored {
@@ -940,21 +1053,14 @@ pub fn customization_enum_current_id(setting: i32, stored: &str) -> Result<i32, 
             "PseudoDirect" => 1,
             _ => 0,
         },
+        CUSTOMIZATION_ENUM_WINDOW_CHROME_STYLE => match stored {
+            "TitleBar" => 1,
+            _ => 0,
+        },
         _ => return Err(format!("unknown customization enum setting id: {setting}")),
-
     };
     Ok(id)
 }
-
-pub fn finder_surface_style_current_id(stored: &str) -> i32 {
-    match stored {
-        "Acrylic" => 1,
-        "Transparent" => 2,
-        "Solid" => 3,
-        _ => 0,
-    }
-}
-
 
 pub fn normalize_ui_scale_percent(value: i32) -> i32 {
     let stepped = ((value as f32 / 5.0).round() as i32).saturating_mul(5);
@@ -1868,14 +1974,12 @@ pub fn monet_seed_from_pixels(pixels: &[i32]) -> i32 {
     let blue = (blue_sums[bucket] / count) as u32;
     (0xFF00_0000u32 | (red << 16) | (green << 8) | blue) as i32
 }
-const DOCK_GENIE_GRID_CROSS: usize = 5;
-const DOCK_GENIE_GRID_MAIN: usize = 20;
-const DOCK_GENIE_CURVE_P1_RATIO: f32 = 0.45;
-const DOCK_GENIE_CURVE_P2_RATIO: f32 = 0.65;
-const DOCK_GENIE_WIDTH_END: f32 = 0.40;
-const DOCK_GENIE_SLIDE_START: f32 = 0.15;
-const DOCK_GENIE_SLIDE_BLEND_ZONE: f32 = 0.30;
-const DOCK_GENIE_STRETCH_POWER: f32 = 2.0;
+const DOCK_GENIE_GRID_CROSS: usize = 12;
+const DOCK_GENIE_GRID_MAIN: usize = 48;
+const DOCK_GENIE_STAGGER: f32 = 0.50;
+const DOCK_GENIE_WIDTH_BULGE: f32 = 0.35;
+const DOCK_GENIE_SHAPE_END: f32 = 0.66;
+const DOCK_GENIE_DESCEND_START: f32 = 0.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FloatRect {
@@ -1937,45 +2041,31 @@ pub fn dock_genie_mesh(source: FloatRect, target: FloatRect, raw_progress: f32) 
         return rectangular_mesh(target, columns, rows);
     }
 
-    // GenieWarpMesh drives the deformation with an ease-in-out quart timeline. Width pinching
-    // finishes first, then the window slides toward the Dock while the trailing edge stretches.
-    let progress = ease_in_out_quart(raw_progress.clamp(0.0, 1.0));
-    let width_progress = smoothstep01((progress / DOCK_GENIE_WIDTH_END).clamp(0.0, 1.0));
-    let slide_progress = genie_slide_progress(progress);
-    let vertical = matches!(direction, DockGenieDirection::Bottom | DockGenieDirection::Top);
-
-    let (source_cross_low, source_cross_high, target_cross_low, target_cross_high) = if vertical {
-        (source.left, source.right, target.left, target.right)
+    let progress = raw_progress.clamp(0.0, 1.0);
+    let vertical = matches!(
+        direction,
+        DockGenieDirection::Bottom | DockGenieDirection::Top
+    );
+    let source_cross_center = if vertical {
+        source.center_x()
     } else {
-        (source.top, source.bottom, target.top, target.bottom)
+        source.center_y()
     };
-        let (source_far_main, target_near_main, target_far_main) = match direction {
-        DockGenieDirection::Bottom => (source.top, target.top, target.bottom),
-        DockGenieDirection::Top => (source.bottom, target.bottom, target.top),
-        DockGenieDirection::Right => (source.left, target.left, target.right),
-        DockGenieDirection::Left => (source.right, target.right, target.left),
+    let target_cross_center = if vertical {
+        target.center_x()
+    } else {
+        target.center_y()
     };
-
-        let main_axis_distance = (target_near_main - source_far_main).abs().max(1.0);
-    let source_main_size = if vertical { source.height() } else { source.width() };
-    let target_main_size = if vertical { target.height() } else { target.width() };
-    let win_t = (source_main_size / main_axis_distance).clamp(0.0, 1.0);
-    let t_max = 1.0 + target_main_size / main_axis_distance;
-
-    let low_curve = GenieCurve::new(
-        source_cross_low,
-        target_cross_low,
-        source_far_main,
-        target_near_main,
-        target_far_main,
-    );
-    let high_curve = GenieCurve::new(
-        source_cross_high,
-        target_cross_high,
-        source_far_main,
-        target_near_main,
-        target_far_main,
-    );
+    let source_cross_size = if vertical {
+        source.width()
+    } else {
+        source.height()
+    };
+    let target_cross_size = if vertical {
+        target.width()
+    } else {
+        target.height()
+    };
 
     let mut vertices = Vec::with_capacity((columns + 1) * (rows + 1) * 2);
     for row in 0..=rows {
@@ -1988,115 +2078,48 @@ pub fn dock_genie_mesh(source: FloatRect, target: FloatRect, raw_progress: f32) 
                 DockGenieDirection::Right => (u, v),
                 DockGenieDirection::Left => (1.0 - u, v),
             };
+            let trailing_lag = 1.0 - main_norm;
+            let local_progress = (progress * (1.0 + DOCK_GENIE_STAGGER)
+                - trailing_lag * DOCK_GENIE_STAGGER)
+                .clamp(0.0, 1.0);
+            let shape_progress =
+                smoothstep01((local_progress / DOCK_GENIE_SHAPE_END).clamp(0.0, 1.0));
+            let travel_progress = smoothstep01(
+                ((local_progress - DOCK_GENIE_DESCEND_START) / (1.0 - DOCK_GENIE_DESCEND_START))
+                    .clamp(0.0, 1.0),
+            );
 
-            let stretch_amount = DOCK_GENIE_STRETCH_POWER * width_progress * (1.0 - main_norm);
-            let row_slide = slide_progress.powf(1.0 + stretch_amount);
-            let initial_t = main_norm * win_t;
-            let t_end = lerp_f32(1.0, t_max, main_norm);
-            let curve_t = lerp_f32(initial_t, t_end, row_slide);
+            let base_cross_size = lerp_f32(source_cross_size, target_cross_size, shape_progress);
+            let bulge = DOCK_GENIE_WIDTH_BULGE
+                * source_cross_size
+                * (std::f32::consts::PI * shape_progress).sin();
+            let cross_size = (base_cross_size + bulge).max(target_cross_size);
+            let cross_center = lerp_f32(source_cross_center, target_cross_center, shape_progress);
+            let cross = cross_center + (cross_norm - 0.5) * cross_size;
 
-            let low = low_curve.point(curve_t, t_max);
-            let high = high_curve.point(curve_t, t_max);
-            let warped_cross = lerp_f32(low.cross, high.cross, cross_norm);
-            let warped_main = lerp_f32(low.main, high.main, cross_norm);
-
-            let original_x = lerp_f32(source.left, source.right, u);
-            let original_y = lerp_f32(source.top, source.bottom, v);
-            let (curve_x, curve_y) = if vertical {
-                (warped_cross, warped_main)
+            let (source_main, target_main) = if vertical {
+                (
+                    lerp_f32(source.top, source.bottom, v),
+                    lerp_f32(target.top, target.bottom, v),
+                )
             } else {
-                (warped_main, warped_cross)
+                (
+                    lerp_f32(source.left, source.right, u),
+                    lerp_f32(target.left, target.right, u),
+                )
             };
-            vertices.push(lerp_f32(original_x, curve_x, width_progress));
-            vertices.push(lerp_f32(original_y, curve_y, width_progress));
+            let main = lerp_f32(source_main, target_main, travel_progress);
+
+            if vertical {
+                vertices.push(cross);
+                vertices.push(main);
+            } else {
+                vertices.push(main);
+                vertices.push(cross);
+            }
         }
     }
     vertices
-}
-
-#[derive(Debug, Clone, Copy)]
-struct GeniePoint {
-    cross: f32,
-    main: f32,
-}
-
-#[derive(Debug, Clone, Copy)]
-struct GenieCurve {
-    p0: GeniePoint,
-    p1: GeniePoint,
-    p2: GeniePoint,
-    p3: GeniePoint,
-    target_far_main: f32,
-}
-
-impl GenieCurve {
-    fn new(
-        source_cross: f32,
-        target_cross: f32,
-        source_far_main: f32,
-        target_near_main: f32,
-        target_far_main: f32,
-    ) -> Self {
-        Self {
-            p0: GeniePoint { cross: source_cross, main: source_far_main },
-            p1: GeniePoint {
-                cross: source_cross,
-                main: lerp_f32(source_far_main, target_near_main, DOCK_GENIE_CURVE_P1_RATIO),
-            },
-            p2: GeniePoint {
-                cross: target_cross,
-                main: lerp_f32(source_far_main, target_near_main, DOCK_GENIE_CURVE_P2_RATIO),
-            },
-            p3: GeniePoint { cross: target_cross, main: target_near_main },
-            target_far_main,
-        }
-    }
-
-    fn point(self, t: f32, t_max: f32) -> GeniePoint {
-        if t <= 1.0 {
-            return cubic_genie_point(self.p0, self.p1, self.p2, self.p3, t.clamp(0.0, 1.0));
-        }
-        let extension = ((t - 1.0) / (t_max - 1.0).max(0.0001)).clamp(0.0, 1.0);
-        GeniePoint {
-            cross: self.p3.cross,
-            main: lerp_f32(self.p3.main, self.target_far_main, extension),
-        }
-    }
-}
-
-fn cubic_genie_point(p0: GeniePoint, p1: GeniePoint, p2: GeniePoint, p3: GeniePoint, t: f32) -> GeniePoint {
-    let one_minus = 1.0 - t;
-    let w0 = one_minus * one_minus * one_minus;
-    let w1 = 3.0 * one_minus * one_minus * t;
-    let w2 = 3.0 * one_minus * t * t;
-    let w3 = t * t * t;
-    GeniePoint {
-        cross: p0.cross * w0 + p1.cross * w1 + p2.cross * w2 + p3.cross * w3,
-        main: p0.main * w0 + p1.main * w1 + p2.main * w2 + p3.main * w3,
-    }
-}
-
-fn genie_slide_progress(progress: f32) -> f32 {
-    if progress <= DOCK_GENIE_SLIDE_START {
-        return 0.0;
-    }
-    let normalized = ((progress - DOCK_GENIE_SLIDE_START) / (1.0 - DOCK_GENIE_SLIDE_START)).clamp(0.0, 1.0);
-    let blend = DOCK_GENIE_SLIDE_BLEND_ZONE;
-    let scale = 1.0 / (1.0 - blend * 0.5);
-    if normalized < blend {
-        (normalized * normalized / (2.0 * blend) * scale).clamp(0.0, 1.0)
-    } else {
-        ((normalized - blend * 0.5) * scale).clamp(0.0, 1.0)
-    }
-}
-
-fn ease_in_out_quart(value: f32) -> f32 {
-    let t = value.clamp(0.0, 1.0);
-    if t < 0.5 {
-        8.0 * t.powi(4)
-    } else {
-        1.0 - (-2.0 * t + 2.0).powi(4) * 0.5
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2520,20 +2543,36 @@ pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_dockInter
 pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_ruleLayout(
     mut env: JNIEnv,
     _class: JClass,
-    count: jint,
+    requested_widths: JIntArray,
     focus_index: jint,
     workspace_width: jint,
     workspace_height: jint,
     gap: jint,
-    column_width_percent: jint,
 ) -> jintArray {
+    let len = match env.get_array_length(&requested_widths) {
+        Ok(len) => len.max(0) as usize,
+        Err(error) => {
+            let _ = env.throw_new(
+                "java/lang/IllegalArgumentException",
+                format!("rule layout width array length failed: {error}"),
+            );
+            return std::ptr::null_mut();
+        }
+    };
+    let mut requested = vec![0_i32; len];
+    if let Err(error) = env.get_int_array_region(&requested_widths, 0, &mut requested) {
+        let _ = env.throw_new(
+            "java/lang/IllegalArgumentException",
+            format!("rule layout width array read failed: {error}"),
+        );
+        return std::ptr::null_mut();
+    }
     let rects = rule_layout(
-        count.max(0) as usize,
+        &requested,
         focus_index.max(0) as usize,
         workspace_width,
         workspace_height,
         gap,
-        column_width_percent,
     );
     let mut packed = Vec::<jint>::with_capacity(rects.len() * 4);
     for rect in rects {
@@ -2558,7 +2597,6 @@ pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_ruleLayou
     }
     array.into_raw()
 }
-
 #[no_mangle]
 pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_pageCount(
     _env: JNIEnv,
@@ -3370,22 +3408,6 @@ pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_desktopAp
         }
     }
 }
-
-#[no_mangle]
-pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_finderSurfaceStyleCurrentId(
-    mut env: JNIEnv,
-    _class: JClass,
-    stored: JString,
-) -> jint {
-    match jni_string_arg(&mut env, &stored, "finder surface style") {
-        Ok(stored) => finder_surface_style_current_id(&stored),
-        Err(error) => {
-            let _ = env.throw_new("java/lang/IllegalArgumentException", error);
-            0
-        }
-    }
-}
-
 #[no_mangle]
 pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_wallpaperRotationIndex(
     mut env: JNIEnv,
@@ -3395,6 +3417,23 @@ pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_wallpaper
     epoch_minute: jlong,
 ) -> jint {
     match wallpaper_rotation_index(item_count, interval_minutes, epoch_minute) {
+        Ok(value) => value,
+        Err(error) => {
+            let _ = env.throw_new("java/lang/IllegalArgumentException", error);
+            0
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_wallpaperDayPeriodId(
+    mut env: JNIEnv,
+    _class: JClass,
+    day_start_hour: jint,
+    night_start_hour: jint,
+    current_hour: jint,
+) -> jint {
+    match wallpaper_day_period_id(day_start_hour, night_start_hour, current_hour) {
         Ok(value) => value,
         Err(error) => {
             let _ = env.throw_new("java/lang/IllegalArgumentException", error);
@@ -4438,14 +4477,23 @@ mod tests {
 
     #[test]
     fn focused_rule_column_stays_visible_in_scrolling_layout() {
-        let layout = rule_layout(3, 1, 1200, 700, 20, 82);
+        let layout = rule_layout(&[380, 580, 800], 1, 1200, 700, 20);
         assert_eq!(layout.len(), 3);
         assert!(layout[0].left < layout[1].left);
         assert!(layout[2].left > layout[1].left);
         assert!(layout[1].right <= 1180);
         assert_eq!(layout[1].top, 20);
         assert_eq!(layout[1].bottom, 680);
-        assert!(layout[1].right - layout[1].left > 900);
+        assert_eq!(layout[0].right - layout[0].left, 386);
+        assert_eq!(layout[1].right - layout[1].left, 580);
+        assert_eq!(layout[2].right - layout[2].left, 773);
+    }
+
+    #[test]
+    fn rule_column_widths_snap_to_niri_default_proportions() {
+        let thirds = rule_layout(&[350, 600, 900], 0, 1200, 700, 20);
+        let widths: Vec<i32> = thirds.iter().map(|rect| rect.right - rect.left).collect();
+        assert_eq!(widths, vec![386, 580, 773]);
     }
 
     #[test]
@@ -4705,6 +4753,59 @@ mod tests {
     }
 
     #[test]
+    fn desktop_apps_merge_into_one_root_folder_atomically() {
+        let state = desktop_transition(
+            "[]",
+            DESKTOP_ITEM_ACTION_ADD_APP,
+            "app-a",
+            "Alpha",
+            "com.example.alpha",
+            "",
+            [20, 30, 0, 0],
+        )
+        .unwrap();
+        let state = desktop_transition(
+            &state,
+            DESKTOP_ITEM_ACTION_ADD_APP,
+            "app-b",
+            "Beta",
+            "com.example.beta",
+            "",
+            [140, 30, 0, 0],
+        )
+        .unwrap();
+        let merged = desktop_transition(
+            &state,
+            DESKTOP_ITEM_ACTION_MERGE_APPS,
+            "app-a",
+            "Utilities",
+            "folder-new",
+            "app-b",
+            [0, 0, 0, 0],
+        )
+        .unwrap();
+        let items = desktop_items_decode(&merged).unwrap();
+        let folder = items.iter().find(|item| item.id == "folder-new").unwrap();
+        assert_eq!(folder.kind, DesktopItemKindCore::Folder);
+        assert_eq!(folder.title, "Utilities");
+        assert_eq!((folder.x, folder.y), (140, 30));
+        assert_eq!(items.iter().filter(|item| item.parent_folder_id.is_none()).count(), 1);
+        assert_eq!(
+            items.iter().filter(|item| item.parent_folder_id.as_deref() == Some("folder-new")).count(),
+            2,
+        );
+        assert!(desktop_transition(
+            &merged,
+            DESKTOP_ITEM_ACTION_MERGE_APPS,
+            "app-a",
+            "Again",
+            "folder-again",
+            "app-b",
+            [0, 0, 0, 0],
+        )
+        .is_err());
+    }
+    #[test]
     fn desktop_widget_state_and_geometry_are_rust_owned() {
         let state =
             desktop_widgets_transition("[]", DESKTOP_WIDGET_ACTION_ADD, 1001, 0, 24, 48, 18)
@@ -4743,28 +4844,35 @@ mod tests {
 
     #[test]
     fn window_route_policy_is_rust_owned() {
-        for legacy in [
-            "AdbNativeFreeform",
-            "AndroidTilingWmAdb",
-            "TrustedWirelessAdb",
-            "ActivityOptionsCompatibility",
-            "BinderFreeformControl",
-            "SystemServiceWindowControl",
-            "VirtualDisplayWorkspace",
-        ] {
-            assert_eq!(window_route_storage_v1_to_current_id(legacy).unwrap(), 0);
+        assert_eq!(window_route_storage_v1_to_current_id("Auto").unwrap(), 0);
+        for legacy in ["AdbNativeFreeform", "AndroidTilingWmAdb", "ActivityOptionsCompatibility"] {
+            assert_eq!(window_route_storage_v1_to_current_id(legacy).unwrap(), 1);
+        }
+        assert_eq!(window_route_storage_v1_to_current_id("SystemServiceWindowControl").unwrap(), 2);
+        assert_eq!(window_route_storage_v1_to_current_id("BinderFreeformControl").unwrap(), 3);
+        for legacy in ["TrustedWirelessAdb", "VirtualDisplayWorkspace", "TrustedShizuku"] {
+            assert_eq!(window_route_storage_v1_to_current_id(legacy).unwrap(), 4);
         }
         assert!(window_route_storage_v1_to_current_id("UnknownRoute").is_err());
 
-        let route = window_route_policy(0).unwrap();
-        assert_ne!(route & WINDOW_ROUTE_POLICY_REQUIRES_CORE, 0);
-        assert_ne!(route & WINDOW_ROUTE_POLICY_REQUIRES_PRIVILEGE, 0);
-        assert!(window_route_policy(1).is_err());
+        let auto = window_route_policy(0).unwrap();
+        assert_ne!(auto & WINDOW_ROUTE_POLICY_REQUIRES_CORE, 0);
+        assert_ne!(auto & WINDOW_ROUTE_POLICY_REQUIRES_PRIVILEGE, 0);
+        for route_id in [1, 2, 3] {
+            let policy = window_route_policy(route_id).unwrap();
+            assert_ne!(policy & WINDOW_ROUTE_POLICY_SYSTEM_WINDOW, 0);
+            assert_ne!(policy & WINDOW_ROUTE_POLICY_REQUIRES_PRIVILEGE, 0);
+        }
+        let virtual_display = window_route_policy(4).unwrap();
+        assert_ne!(virtual_display & WINDOW_ROUTE_POLICY_REQUIRES_CORE, 0);
         assert_eq!(
             window_route_launch_plan(0).unwrap(),
-            vec![WINDOW_STRATEGY_VIRTUAL_DISPLAY]
+            vec![WINDOW_STRATEGY_SYSTEM_SERVICE_WINDOW_CONTROL, WINDOW_STRATEGY_BINDER_FREEFORM_CONTROL, WINDOW_STRATEGY_SHELL_TASK_FREEFORM]
         );
-        assert!(window_route_launch_plan(1).is_err());
+        assert_eq!(window_route_launch_plan(1).unwrap(), vec![WINDOW_STRATEGY_SHELL_TASK_FREEFORM]);
+        assert_eq!(window_route_launch_plan(2).unwrap(), vec![WINDOW_STRATEGY_SYSTEM_SERVICE_WINDOW_CONTROL]);
+        assert_eq!(window_route_launch_plan(3).unwrap(), vec![WINDOW_STRATEGY_BINDER_FREEFORM_CONTROL]);
+        assert_eq!(window_route_launch_plan(4).unwrap(), vec![WINDOW_STRATEGY_VIRTUAL_DISPLAY]);
 
         assert_eq!(
             privilege_channel_plan(0).unwrap(),
@@ -4774,28 +4882,17 @@ mod tests {
                 PRIVILEGE_BACKEND_STELLAR
             ]
         );
-        assert_eq!(
-            privilege_channel_plan(1).unwrap(),
-            vec![PRIVILEGE_BACKEND_SHIZUKU_SUI]
-        );
-        assert_eq!(
-            privilege_channel_plan(2).unwrap(),
-            vec![PRIVILEGE_BACKEND_WIRELESS_ADB]
-        );
-        assert_eq!(
-            privilege_channel_plan(3).unwrap(),
-            vec![PRIVILEGE_BACKEND_STELLAR]
-        );
-        assert_eq!(window_route_label(0).unwrap(), "应用内 VirtualDisplay 窗口");
-        assert!(window_route_summary(0)
-            .unwrap()
-            .contains("不创建 Android 分屏"));
+        assert_eq!(privilege_channel_plan(1).unwrap(), vec![PRIVILEGE_BACKEND_SHIZUKU_SUI]);
+        assert_eq!(privilege_channel_plan(2).unwrap(), vec![PRIVILEGE_BACKEND_WIRELESS_ADB]);
+        assert_eq!(privilege_channel_plan(3).unwrap(), vec![PRIVILEGE_BACKEND_STELLAR]);
+        assert_eq!(window_route_label(1).unwrap(), "Shell Task Freeform");
+        assert_eq!(window_route_label(4).unwrap(), "应用内 VirtualDisplay Workspace");
+        assert!(window_route_summary(2).unwrap().contains("明确返回不可用"));
         assert_eq!(privilege_channel_label(2).unwrap(), "无线调试 ADB");
         assert!(window_route_policy(99).is_err());
         assert!(window_route_launch_plan(99).is_err());
         assert!(privilege_channel_plan(99).is_err());
     }
-
     #[test]
     fn customization_int_constraints_are_rust_owned() {
         assert_eq!(
@@ -4810,6 +4907,11 @@ mod tests {
             normalize_customization_int(CUSTOMIZATION_WALLPAPER_REFRESH_MINUTES, 0).unwrap(),
             1
         );
+        assert_eq!(normalize_customization_int(CUSTOMIZATION_FINDER_CORNER_RADIUS_DP, 99).unwrap(), 32);
+        assert_eq!(normalize_customization_int(CUSTOMIZATION_LAUNCHER_WINDOW_WIDTH_DP, 200).unwrap(), 420);
+        assert_eq!(normalize_customization_int(CUSTOMIZATION_LAUNCHER_WINDOW_HEIGHT_DP, 9000).unwrap(), 1200);
+        assert_eq!(normalize_customization_int(CUSTOMIZATION_WALLPAPER_DAY_START_HOUR, -4).unwrap(), 0);
+        assert_eq!(normalize_customization_int(CUSTOMIZATION_WALLPAPER_NIGHT_START_HOUR, 28).unwrap(), 23);
         assert!(normalize_customization_int(999, 10).is_err());
     }
 
@@ -4854,6 +4956,18 @@ mod tests {
     }
 
     #[test]
+    fn wallpaper_day_night_period_is_core_owned() {
+        assert_eq!(wallpaper_day_period_id(7, 19, 7).unwrap(), 0);
+        assert_eq!(wallpaper_day_period_id(7, 19, 18).unwrap(), 0);
+        assert_eq!(wallpaper_day_period_id(7, 19, 19).unwrap(), 1);
+        assert_eq!(wallpaper_day_period_id(20, 6, 23).unwrap(), 0);
+        assert_eq!(wallpaper_day_period_id(20, 6, 3).unwrap(), 0);
+        assert_eq!(wallpaper_day_period_id(20, 6, 12).unwrap(), 1);
+        assert_eq!(wallpaper_day_period_id(8, 8, 3).unwrap(), 0);
+        assert!(wallpaper_day_period_id(-1, 19, 12).is_err());
+    }
+
+    #[test]
     fn customization_enum_schema_is_rust_owned() {
         assert_eq!(
             customization_enum_current_id(CUSTOMIZATION_ENUM_WINDOW_MODE, "Rules").unwrap(),
@@ -4884,12 +4998,12 @@ mod tests {
             0
         );
         assert_eq!(
-            customization_enum_current_id(CUSTOMIZATION_ENUM_DESKTOP_DISPLAY_MODE, "Desktop").unwrap(),
+            customization_enum_current_id(CUSTOMIZATION_ENUM_CHROME_LAUNCH_STYLE, "SeamlessScale").unwrap(),
             1
         );
         assert_eq!(
-            customization_enum_current_id(CUSTOMIZATION_ENUM_DESKTOP_DISPLAY_MODE, "unknown").unwrap(),
-            0
+            customization_enum_current_id(CUSTOMIZATION_ENUM_DESKTOP_DISPLAY_MODE, "Desktop").unwrap(),
+            1
         );
         assert_eq!(
             customization_enum_current_id(CUSTOMIZATION_ENUM_ANDROID_LAUNCH_STYLE, "PseudoDirect").unwrap(),
@@ -4897,7 +5011,6 @@ mod tests {
         );
         assert!(customization_enum_current_id(999, "anything").is_err());
     }
-
     #[test]
     fn desktop_app_launch_policy_is_rust_owned() {
         assert_eq!(
@@ -4921,12 +5034,12 @@ mod tests {
     }
 
     #[test]
-    fn finder_surface_style_policy_is_rust_owned() {
-        assert_eq!(finder_surface_style_current_id("Gaussian"), 0);
-        assert_eq!(finder_surface_style_current_id("Acrylic"), 1);
-                assert_eq!(finder_surface_style_current_id("Transparent"), 2);
-        assert_eq!(finder_surface_style_current_id("Solid"), 3);
-        assert_eq!(finder_surface_style_current_id("unknown"), 0);
+            fn surface_style_enum_policy_is_rust_owned() {
+        assert_eq!(customization_enum_current_id(CUSTOMIZATION_ENUM_SURFACE_STYLE, "Gaussian").unwrap(), 0);
+        assert_eq!(customization_enum_current_id(CUSTOMIZATION_ENUM_SURFACE_STYLE, "Acrylic").unwrap(), 1);
+        assert_eq!(customization_enum_current_id(CUSTOMIZATION_ENUM_SURFACE_STYLE, "Transparent").unwrap(), 2);
+        assert_eq!(customization_enum_current_id(CUSTOMIZATION_ENUM_SURFACE_STYLE, "Solid").unwrap(), 3);
+        assert_eq!(customization_enum_current_id(CUSTOMIZATION_ENUM_SURFACE_STYLE, "unknown").unwrap(), 0);
     }
 
     #[test]
@@ -5216,8 +5329,8 @@ mod tests {
         assert!(bottom_left.1 > source.bottom);
     }
 
-        #[test]
-    fn bottom_genie_respects_width_then_slide_phase_contract() {
+    #[test]
+    fn bottom_genie_starts_at_the_dock_edge_without_global_startup_stall() {
         let source = FloatRect {
             left: 100.0,
             top: 80.0,
@@ -5231,22 +5344,14 @@ mod tests {
             bottom: 760.0,
         };
         let (columns, rows) = dock_genie_mesh_dimensions(source, target);
+        let mesh = dock_genie_mesh(source, target, 0.10);
+        let far_left = mesh_vertex(&mesh, columns, 0, 0);
+        let near_left = mesh_vertex(&mesh, columns, rows, 0);
 
-        let early = dock_genie_mesh(source, target, 0.10);
-        let early_far_left = mesh_vertex(&early, columns, 0, 0);
-        let early_near_left = mesh_vertex(&early, columns, rows, 0);
-        assert!((early_far_left.0 - source.left).abs() < 1.0);
-        assert!((early_far_left.1 - source.top).abs() < 1.0);
-        assert!((early_near_left.0 - source.left).abs() < 1.0);
-        assert!((early_near_left.1 - source.bottom).abs() < 1.0);
-        assert_eq!(genie_slide_progress(ease_in_out_quart(0.10)), 0.0);
-
-        let active_progress = ease_in_out_quart(0.50);
-        assert!(genie_slide_progress(active_progress) > 0.0);
-        let active = dock_genie_mesh(source, target, 0.50);
-        let active_near_left = mesh_vertex(&active, columns, rows, 0);
-        assert!(active_near_left.0 > source.left + 20.0);
-        assert!(active_near_left.1 > source.bottom + 4.0);
+        assert!((far_left.0 - source.left).abs() < 0.01);
+        assert!((far_left.1 - source.top).abs() < 0.01);
+        assert!(near_left.0 > source.left + 20.0);
+        assert!(near_left.1 > source.bottom + 4.0);
     }
 
     #[test]

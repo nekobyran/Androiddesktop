@@ -88,28 +88,30 @@ class DesktopWallpaperController(
     }
 
     private fun builtInWallpaper(): Drawable = requireNotNull(context.getDrawable(R.drawable.default_wallpaper))
-
-                private fun loadLocalSelection(generation: Long) {
-        val uris = state.wallpaperUris
-        if (uris.isEmpty()) {
-            showDrawable(builtInWallpaper(), state.wallpaperCrossfadeMs)
-            return
-        }
-                        val rotationPool = currentRotationPool()
-        val selected = if (state.wallpaperRotationEnabled && rotationPool.size > 1) {
-            val epochMinute = System.currentTimeMillis() / MILLIS_PER_MINUTE
-            val index = DesktopCoreNative.wallpaperRotationIndex(
-                itemCount = rotationPool.size,
+    private fun loadLocalSelection(generation: Long) {
+        val (candidates, period) = currentLocalCandidates()
+        val epochMinute = System.currentTimeMillis() / MILLIS_PER_MINUTE
+        val index = if (state.wallpaperRotationEnabled && candidates.size > 1) {
+            DesktopCoreNative.wallpaperRotationIndex(
+                itemCount = candidates.size,
                 intervalMinutes = state.wallpaperRefreshMinutes,
                 epochMinute = epochMinute,
             )
-            rotationPool[index]
         } else {
-            state.wallpaperSelectedUri.takeIf { it in uris } ?: rotationPool.firstOrNull() ?: uris.first()
+            0
         }
-
-        val uri = Uri.parse(selected)
-
+        val selectedId = candidates[index.coerceIn(0, candidates.lastIndex)]
+        Log.i(
+            TAG,
+            "selection id=$selectedId period=$period candidates=${candidates.size} rotation=${state.wallpaperRotationEnabled}",
+        )
+        if (selectedId == BUILT_IN_WALLPAPER_ID) {
+            if (generation == requestGeneration.get() && state.wallpaperMode == DesktopWallpaperMode.Local) {
+                showDrawable(builtInWallpaper(), state.wallpaperCrossfadeMs)
+            }
+            return
+        }
+        val uri = Uri.parse(selectedId)
         executor.execute {
             val drawable = runCatching { decodeUri(uri) }
                 .onFailure { Log.w(TAG, "Local wallpaper decode failed", it) }
@@ -122,29 +124,68 @@ class DesktopWallpaperController(
         }
     }
 
-            private fun currentRotationPool(): List<String> {
-        val available = state.wallpaperUris.toSet()
-        val common = state.wallpaperRotationUris.filter { it in available }.ifEmpty { state.wallpaperUris }
-        if (!state.wallpaperDayNightEnabled) return common
-        val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
-        val scoped = (if (hour in 6..17) state.wallpaperDayUris else state.wallpaperNightUris)
-            .filter { it in available }
-        return scoped.ifEmpty { common }
+    private fun currentLocalCandidates(): Pair<List<String>, Int> {
+        val all = (listOf(BUILT_IN_WALLPAPER_ID) + state.wallpaperUris).distinct()
+        fun subset(value: List<String>): List<String> = value.filter { it in all }.distinct()
+        val active = state.wallpaperActiveUri.takeIf { it in all }
+            ?: state.wallpaperUris.firstOrNull()
+            ?: BUILT_IN_WALLPAPER_ID
+        val period = if (state.wallpaperDayNightEnabled) {
+            DesktopCoreNative.wallpaperDayPeriodId(
+                state.wallpaperDayStartHour,
+                state.wallpaperNightStartHour,
+                Calendar.getInstance().get(Calendar.HOUR_OF_DAY),
+            )
+        } else {
+            -1
+        }
+        val periodItems = when (period) {
+            0 -> subset(state.wallpaperDayUris)
+            1 -> subset(state.wallpaperNightUris)
+            else -> emptyList()
+        }
+        val rotationItems = subset(state.wallpaperRotationUris)
+        val candidates = when {
+            state.wallpaperDayNightEnabled && periodItems.isNotEmpty() -> periodItems
+            state.wallpaperRotationEnabled && rotationItems.isNotEmpty() -> rotationItems
+            else -> listOf(active)
+        }
+        return candidates.ifEmpty { listOf(BUILT_IN_WALLPAPER_ID) } to period
     }
 
     private fun scheduleLocalRotation() {
-
         host.removeCallbacks(localRotationRunnable)
-        if (state.wallpaperMode != DesktopWallpaperMode.Local || !state.wallpaperRotationEnabled || currentRotationPool().size <= 1) return
-
-        val intervalMs = state.wallpaperRefreshMinutes.toLong() * MILLIS_PER_MINUTE
-
-        val now = System.currentTimeMillis()
-                val delay = intervalMs - (now % intervalMs)
-        host.postDelayed(localRotationRunnable, delay)
+        if (state.wallpaperMode != DesktopWallpaperMode.Local) return
+        val delays = mutableListOf<Long>()
+        val candidates = currentLocalCandidates().first
+        if (state.wallpaperRotationEnabled && candidates.size > 1) {
+            val intervalMs = state.wallpaperRefreshMinutes.toLong() * MILLIS_PER_MINUTE
+            val now = System.currentTimeMillis()
+            delays += intervalMs - (now % intervalMs)
+        }
+        if (state.wallpaperDayNightEnabled) {
+            delays += millisUntilNextDayNightBoundary()
+        }
+        val delay = delays.minOrNull() ?: return
+        host.postDelayed(localRotationRunnable, delay.coerceAtLeast(1_000L))
     }
 
-        private fun loadRemoteCache(generation: Long) {
+    private fun millisUntilNextDayNightBoundary(): Long {
+        val now = Calendar.getInstance()
+        fun untilHour(hour: Int): Long {
+            val target = Calendar.getInstance().apply {
+                set(Calendar.HOUR_OF_DAY, hour.coerceIn(0, 23))
+                set(Calendar.MINUTE, 0)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+                if (!after(now)) add(Calendar.DAY_OF_YEAR, 1)
+            }
+            return (target.timeInMillis - now.timeInMillis).coerceAtLeast(1_000L)
+        }
+        return minOf(untilHour(state.wallpaperDayStartHour), untilHour(state.wallpaperNightStartHour))
+    }
+
+    private fun loadRemoteCache(generation: Long) {
         if (!remoteCache.isFile) return
         executor.execute {
             val bitmap = BitmapFactory.decodeFile(remoteCache.absolutePath)
@@ -192,9 +233,9 @@ class DesktopWallpaperController(
     }
 
     private fun scheduleRemoteRefresh() {
-                host.removeCallbacks(remoteRefreshRunnable)
+        host.removeCallbacks(remoteRefreshRunnable)
         if (state.wallpaperMode != DesktopWallpaperMode.Remote || state.wallpaperUrl.isBlank()) return
-                host.postDelayed(remoteRefreshRunnable, state.wallpaperRefreshMinutes.toLong() * MILLIS_PER_MINUTE)
+        host.postDelayed(remoteRefreshRunnable, state.wallpaperRefreshMinutes.toLong() * MILLIS_PER_MINUTE)
     }
 
     private fun download(url: String): ByteArray {
@@ -228,7 +269,9 @@ class DesktopWallpaperController(
     }
 
     private fun decodeUri(uri: Uri): Drawable? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-        ImageDecoder.decodeDrawable(ImageDecoder.createSource(context.contentResolver, uri))
+        ImageDecoder.decodeDrawable(ImageDecoder.createSource(context.contentResolver, uri)) { decoder, _, _ ->
+            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+        }
     } else {
         context.contentResolver.openInputStream(uri)?.use { stream ->
             BitmapFactory.decodeStream(stream)?.let { BitmapDrawable(context.resources, it) }

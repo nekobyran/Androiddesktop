@@ -36,13 +36,23 @@ class NiriStyleWindowManager(
     ): NiriWorkspaceState {
         appsByWindowId[id] = app
         packedState = nativeTransition(ACTION_ADD, id, requestedWidthPx)
+        val storedBounds = if (openFloating) {
+            initialFloatingBounds
+        } else {
+            Rect(
+                initialFloatingBounds.left,
+                initialFloatingBounds.top,
+                initialFloatingBounds.left + requestedWidthPx.coerceAtLeast(1),
+                initialFloatingBounds.bottom,
+            )
+        }
         packedState = nativeTransition(
             ACTION_UPDATE_BOUNDS,
             id,
-            initialFloatingBounds.left,
-            initialFloatingBounds.top,
-            initialFloatingBounds.right,
-            initialFloatingBounds.bottom,
+            storedBounds.left,
+            storedBounds.top,
+            storedBounds.right,
+            storedBounds.bottom,
         )
         if (openFloating) packedState = nativeTransition(ACTION_TOGGLE_FLOATING, id)
         return snapshot()

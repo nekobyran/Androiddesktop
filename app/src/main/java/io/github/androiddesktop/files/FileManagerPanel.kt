@@ -22,7 +22,7 @@ import android.webkit.MimeTypeMap
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
-import io.github.androiddesktop.Material3ActionMenu
+import io.github.androiddesktop.KotlinDesignActionMenu
 import io.github.androiddesktop.DesktopMaterialDialogAction
 import io.github.androiddesktop.DesktopMaterialDialogHost
 import io.github.androiddesktop.DesktopMaterialDialogSpec
@@ -41,6 +41,8 @@ import com.google.android.material.textfield.TextInputEditText
 import com.google.android.material.textfield.TextInputLayout
 
 import io.github.androiddesktop.Material3Tokens
+import io.github.androiddesktop.R
+
 import java.io.File
 import java.util.ArrayDeque
 import java.util.Date
@@ -555,12 +557,12 @@ class FileManagerPanel(
 
     private fun showEntryMenu(anchor: View, entry: AndroidFileManagerController.FileEntry) {
         val items = buildList {
-            if (!entry.isDirectory) add(Material3ActionMenu.Item(1, "打开") { openFile(entry) })
-            add(Material3ActionMenu.Item(2, "重命名") { showRenameDialog(entry) })
-            add(Material3ActionMenu.Item(3, "复制路径") { copyPath(entry.path) })
-            add(Material3ActionMenu.Item(4, "删除") { confirmDelete(entry) })
+            if (!entry.isDirectory) add(KotlinDesignActionMenu.Item(1, "打开", iconRes = R.drawable.ic_open_24) { openFile(entry) })
+            add(KotlinDesignActionMenu.Item(2, "重命名", iconRes = R.drawable.ic_edit_24) { showRenameDialog(entry) })
+            add(KotlinDesignActionMenu.Item(3, "复制路径", iconRes = R.drawable.ic_copy_24) { copyPath(entry.path) })
+            add(KotlinDesignActionMenu.Item(4, "删除", iconRes = R.drawable.ic_delete_24, destructive = true) { confirmDelete(entry) })
         }
-        Material3ActionMenu.show(anchor, items)
+        KotlinDesignActionMenu.show(anchor, items)
     }
 
     private fun openFile(entry: AndroidFileManagerController.FileEntry) {

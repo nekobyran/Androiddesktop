@@ -162,6 +162,7 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
         val connected = runCatching {
             val manager = AndroidAdbConnectionManager.getInstance(appContext)
             manager.isConnected ||
+                connectLegacyDeviceTcp(manager) ||
                 manager.autoConnect(appContext, timeoutMs) ||
                 connectDebugEmulatorTcp(manager) ||
                 manager.isConnected
@@ -169,6 +170,16 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
         return connected
     }
 
+    private fun connectLegacyDeviceTcp(manager: AndroidAdbConnectionManager): Boolean {
+        val host = runCatching { AndroidUtils.getHostIpAddress(appContext) }
+            .getOrNull()
+            ?.trim()
+            ?.takeIf { it.isNotBlank() && it != "127.0.0.1" }
+            ?: return false
+        lastCoreBootstrapStage = "legacy-tcp-connect"
+        lastCoreBootstrapDetail = "probing local device adbd at $host:5555"
+        return runCatching { manager.connect(host, 5555) }.getOrDefault(false) || manager.isConnected
+    }
     private fun connectDebugEmulatorTcp(manager: AndroidAdbConnectionManager): Boolean {
         val debuggable = appContext.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
         val emulator = Build.FINGERPRINT.startsWith("generic", ignoreCase = true) ||
@@ -258,7 +269,7 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
                 return BootstrapResult(true, false, "ADB transport 已连接，但 shell uid 验证失败：${uidResult.output}")
             }
             val quotedTokenFile = DesktopCoreNative.adbShellQuote(tokenFilePath)
-                if (!shell.runChecked("test -r $quotedTokenFile").success) {
+            if (!shell.runChecked("test -r $quotedTokenFile").success) {
             return BootstrapResult(true, false, "ADB shell 无法读取 CORE token 文件")
         }
 
@@ -639,7 +650,7 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
         ShellCommandResult(false, "${error.javaClass.simpleName}: ${error.message}")
     }
 
-    private fun runShellChecked(command: String, timeoutMs: Long = SHELL_COMMAND_TIMEOUT_MS): ShellCommandResult {
+    fun runShellChecked(command: String, timeoutMs: Long = SHELL_COMMAND_TIMEOUT_MS): ShellCommandResult {
 
         val marker = "__ANDROIDDESKTOP_RC__"
         return runCatching {

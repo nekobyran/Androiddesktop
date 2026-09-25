@@ -169,10 +169,10 @@ try {
 
         $verifyResult = Invoke-ExternalProcess -FilePath $apksigner -Arguments @('verify', '--verbose', $signed) -Label 'apksigner verify'
 
-    $verifyResult.Stdout | Set-Content -Encoding utf8 -Path $signatureReport
+        $verifyResult.Stdout.TrimEnd("`r", "`n") | Set-Content -Encoding utf8 -Path $signatureReport
 
     $badgingResult = Invoke-ExternalProcess -FilePath $aapt -Arguments @('dump', 'badging', $signed) -Label 'aapt badging'
-    $badgingResult.Stdout | Set-Content -Encoding utf8 -Path $badgingReport
+    $badgingResult.Stdout.TrimEnd("`r", "`n") | Set-Content -Encoding utf8 -Path $badgingReport
 
 
     

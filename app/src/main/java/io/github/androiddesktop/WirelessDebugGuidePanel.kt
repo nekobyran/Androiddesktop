@@ -1,6 +1,8 @@
 package io.github.androiddesktop
 
+import android.app.Activity
 import android.content.ClipData
+
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
@@ -61,11 +63,12 @@ class WirelessDebugGuidePanel(
 
     @Volatile
     private var discoveredEndpoint: AndroidAdbBridge.PairingEndpoint? = null
-        private var requiredSetup = false
+    private var requiredSetup = false
     private var setupComplete = false
-        private var statusRefreshInFlight = false
+    private var statusRefreshInFlight = false
     private var statusRefreshPending = false
-        @Volatile private var pairingDiscoveryInFlight = false
+    private var statusRetryScheduled = false
+    @Volatile private var pairingDiscoveryInFlight = false
     @Volatile private var shizukuBootstrapInFlight = false
     private var shizukuBootstrapGeneration = 0
     @Volatile private var disposed = false
@@ -274,6 +277,7 @@ class WirelessDebugGuidePanel(
     fun dispose() {
         disposed = true
         statusRefreshPending = false
+        statusRetryScheduled = false
         runCatching { Shizuku.removeRequestPermissionResultListener(shizukuPermissionListener) }
     }
 
@@ -379,6 +383,12 @@ class WirelessDebugGuidePanel(
                     if (statusRefreshPending) {
                         statusRefreshPending = false
                         post { refreshStatus() }
+                    } else if (!disposed && requiredSetup && !setupComplete && corePing?.success != true && !statusRetryScheduled) {
+                        statusRetryScheduled = true
+                        postDelayed({
+                            statusRetryScheduled = false
+                            if (!disposed && requiredSetup && !setupComplete) refreshStatus()
+                        }, 1_000L)
                     }
                 }
             }
@@ -481,9 +491,7 @@ class WirelessDebugGuidePanel(
     private fun openShizukuApp() {
         val launchIntent = host.packageManager.getLaunchIntentForPackage(ShizukuCoreBridge.SHIZUKU_PACKAGE)
         if (launchIntent != null) {
-            launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            runCatching { host.startActivity(launchIntent) }
-                .onFailure { openWeb(ShizukuCoreBridge.OFFICIAL_DOWNLOAD_URL) }
+            if (!startExternalActivity(launchIntent)) openWeb(ShizukuCoreBridge.OFFICIAL_DOWNLOAD_URL)
         } else {
             openWeb(ShizukuCoreBridge.OFFICIAL_DOWNLOAD_URL)
         }
@@ -495,15 +503,14 @@ class WirelessDebugGuidePanel(
     }
 
     private fun openWeb(url: String) {
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        runCatching { host.startActivity(intent) }
-            .onFailure { onMessage("无法打开链接：$url") }
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+        if (!startExternalActivity(intent)) onMessage("无法打开链接：$url")
     }
     private fun pairAndBootstrap() {
         val code = pairingCodeInput.text.toString().trim()
         val portText = pairingPortInput.text.toString().trim()
         val port = portText.takeIf { it.isNotEmpty() }?.toIntOrNull()
-                if (!DesktopCoreNative.adbValidPairingCode(code)) {
+        if (!DesktopCoreNative.adbValidPairingCode(code)) {
             pairingCodeLayout.error = "请输入 6 位配对码"
             return
         }
@@ -619,7 +626,6 @@ class WirelessDebugGuidePanel(
         requiredSetup = false
         onSetupComplete()
         Toast.makeText(host, "特权 CORE 已就绪，可以进入桌面", Toast.LENGTH_SHORT).show()
-        postDelayed({ onClose() }, 450L)
     }
 
 
@@ -714,11 +720,11 @@ class WirelessDebugGuidePanel(
             // Wireless ADB fallback and is intentionally bounded so Settings navigation stays fast.
             if (!shizukuBridge.status().privileged) discoverPairingService(20_000L)
         }
-        val primary = Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val primary = Intent(action)
 
-        val launched = runCatching { host.startActivity(primary); true }.getOrDefault(false)
+        val launched = startExternalActivity(primary)
         if (!launched) {
-            runCatching { host.startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+            startExternalActivity(Intent(Settings.ACTION_SETTINGS))
         }
         onMessage("已打开系统设置。Shizuku 已运行/授权时无需 Androiddesktop 维持自己的 ADB transport；使用备用直连配对时才需要保持“使用配对码配对设备”弹窗打开。")
     }
@@ -735,6 +741,14 @@ class WirelessDebugGuidePanel(
         Toast.makeText(host, "诊断命令已复制", Toast.LENGTH_SHORT).show()
     }
 
+
+    private fun startExternalActivity(intent: Intent): Boolean {
+        if (host !is Activity) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return runCatching {
+            host.startActivity(intent)
+            true
+        }.getOrDefault(false)
+    }
     private fun readGlobalInt(name: String): Int? = runCatching {
         Settings.Global.getInt(host.contentResolver, name)
     }.getOrNull()

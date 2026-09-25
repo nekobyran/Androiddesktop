@@ -8,6 +8,7 @@ import android.net.Uri
 class RemoteDesktopInitializer : ContentProvider() {
     override fun onCreate(): Boolean {
         val appContext = context?.applicationContext ?: return false
+        ShizukuCoreAutostart.install(appContext)
         RemoteDesktopGateway.start(appContext)
         return true
     }

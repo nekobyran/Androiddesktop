@@ -39,7 +39,7 @@ class VoyageWorkbenchView(
     private val resolveApp: (String) -> DesktopApp?,
     private val resolveIcon: (DesktopApp) -> Drawable,
         private val privilegeChannel: () -> DesktopPrivilegeChannel,
-    private val onSessionState: (EmbeddedAppSurfaceView.State) -> Unit,
+    private val onSessionState: (DesktopApp, EmbeddedAppSurfaceView.State) -> Unit,
     private val onOpenStateChanged: (Boolean) -> Unit,
 ) : FrameLayout(context) {
 
@@ -77,7 +77,7 @@ class VoyageWorkbenchView(
 
     fun open() {
         if (visibility == View.VISIBLE) return
-                visibility = View.VISIBLE
+        visibility = View.VISIBLE
         onOpenStateChanged(true)
         alpha = 0f
         mainCard.translationY = dp(18).toFloat()
@@ -452,81 +452,18 @@ class VoyageWorkbenchView(
         }
         contentHost.addView(header, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(44), Gravity.TOP))
 
-                val loadingPrimary = TextView(context).apply {
-            text = context.getString(R.string.workbench_loading_display)
-            textSize = 13f
-            setTextColor(Material3Tokens.OnSurface)
-            gravity = Gravity.CENTER
-        }
-        val loadingSecondary = TextView(context).apply {
-            text = context.getString(R.string.workbench_loading_core)
-            textSize = 11f
-            setTextColor(ColorUtils.setAlphaComponent(Material3Tokens.OnSurfaceVariant, 190))
-            gravity = Gravity.CENTER
-        }
-        val loadingOverlay = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setBackgroundColor(Color.BLACK)
-            addView(
-                ProgressBar(context).apply {
-                    isIndeterminate = true
-                    indeterminateTintList = android.content.res.ColorStateList.valueOf(Material3Tokens.OnSurfaceVariant)
-                },
-                LinearLayout.LayoutParams(dp(34), dp(34)).apply { bottomMargin = dp(16) },
-            )
-            addView(loadingPrimary, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-            addView(loadingSecondary, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
-        }
-
         val session = EmbeddedAppSurfaceView(
             context = context,
             targetPackage = app.packageName,
             windowRoute = DesktopWindowRoute.VirtualDisplayWorkspace,
             privilegeChannel = privilegeChannel(),
-            onState = { state ->
-                onSessionState(state)
-                when {
-                    state.launched -> {
-                        loadingOverlay.animate().cancel()
-                        loadingOverlay.animate()
-                            .alpha(0f)
-                            .setDuration(120L)
-                            .withEndAction { contentHost.removeView(loadingOverlay) }
-                            .start()
-                    }
-                    state.terminalFailure -> {
-                        loadingPrimary.text = context.getString(R.string.workbench_loading_failed)
-                        loadingSecondary.text = state.message
-                    }
-                    state.displayId != null -> {
-                        loadingPrimary.text = context.getString(R.string.workbench_loading_starting, app.label)
-                        loadingSecondary.text = context.getString(R.string.workbench_loading_core_ready)
-                    }
-                    state.coreConnected -> {
-                        loadingPrimary.text = context.getString(R.string.workbench_loading_display)
-                        loadingSecondary.text = context.getString(R.string.workbench_loading_core_ready)
-                    }
-                }
-            },
-        ).apply {
-            alpha = 0f
-            setStatusBadgeVisible(false)
-        }
+            onState = { state -> onSessionState(app, state) },
+        )
         activeSession = session
         contentHost.addView(
             session,
             LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT).apply { topMargin = dp(44) },
         )
-        contentHost.addView(
-            loadingOverlay,
-            LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT).apply { topMargin = dp(44) },
-        )
-        session.animate()
-            .alpha(1f)
-            .setDuration(165L)
-            .setInterpolator(MotionTokens.EaseOut)
-            .start()
     }
 
     private fun restoreSelection() {

@@ -9,6 +9,8 @@ import android.util.Log
 
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
+import java.net.Inet6Address
+import java.net.BindException
 import java.net.InetAddress
 
 import java.net.InetSocketAddress
@@ -24,7 +26,8 @@ object RemoteDesktopGateway {
     private const val TAG = "AndroiddesktopRemote"
     private const val CONTROL_PORT = 38490
 
-        private const val SERVICE_TYPE = "_androiddesktop._tcp."
+    private const val SERVICE_TYPE = "_androiddesktop._tcp."
+
     private const val INFO_PROTOCOL_PREFIX = "ADINFO/1"
     private const val CONTROL_PROTOCOL_PREFIX = "ADREMOTE/3"
     private const val PAIRING_PROTOCOL_PREFIX = "ADPAIR/2"
@@ -67,20 +70,15 @@ object RemoteDesktopGateway {
         pairingStore = RemotePairingStore(appContext)
         tlsIdentity = RemoteTlsIdentity()
         pairingCodeValue = generatePairingCode()
-                val server = try {
+        val server = try {
             tlsIdentity.createServerSocket(CONTROL_PORT)
-        } catch (error: Exception) {
-            started.set(false)
-            Log.w(TAG, "Remote desktop gateway unavailable on port $CONTROL_PORT; continuing without remote listener", error)
-            return
+        } catch (error: BindException) {
+            Log.w(TAG, "control port $CONTROL_PORT already in use; using an ephemeral mDNS-advertised port", error)
+            tlsIdentity.createServerSocket(0)
         }
 
-                controlServer = server
-        try {
-            registerMdns()
-        } catch (error: Exception) {
-            Log.w(TAG, "mDNS registration unavailable; remote listener remains available by direct address", error)
-        }
+        controlServer = server
+        registerMdns(server.localPort)
         workers.execute { acceptControlLoop(server) }
 
     }
@@ -97,7 +95,7 @@ object RemoteDesktopGateway {
 
 
 
-    private fun registerMdns() {
+    private fun registerMdns(controlPort: Int) {
         val manager = appContext.getSystemService(Context.NSD_SERVICE) as NsdManager
         val model = Build.MODEL.trim().ifEmpty { "Android" }
         val displayName = "Androiddesktop · $model"
@@ -105,7 +103,7 @@ object RemoteDesktopGateway {
         val info = NsdServiceInfo().apply {
             serviceName = "Androiddesktop-${deviceId.take(12)}"
             serviceType = SERVICE_TYPE
-            port = CONTROL_PORT
+            port = controlPort
             setAttribute("name", displayName)
             setAttribute("device", deviceId)
                         setAttribute("protocol", "3")
@@ -265,7 +263,7 @@ object RemoteDesktopGateway {
             return
         }
         val suppliedClientProof = finish[3]
-                if (!RemotePairingNative.verifyProof(expectedClientProof, suppliedClientProof)) {
+        if (!RemotePairingNative.verifyProof(expectedClientProof, suppliedClientProof)) {
             writeLine(output, registerPairingFailure("ERR pairing-code"))
             return
         }

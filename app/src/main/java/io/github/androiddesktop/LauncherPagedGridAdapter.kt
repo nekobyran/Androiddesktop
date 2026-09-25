@@ -1,15 +1,21 @@
 package io.github.androiddesktop
 
+import android.graphics.Color
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.GridLayout
+import androidx.core.graphics.ColorUtils
 import androidx.recyclerview.widget.RecyclerView
+import com.google.android.material.card.MaterialCardView
+import kotlin.math.roundToInt
 
-/** ViewPager2 page adapter: at most the visible/adjacent 35-item pages own child views. */
+/** ViewPager2 page adapter: only the visible/adjacent launcher pages own child views. */
 class LauncherPagedGridAdapter(
     private val rowsProvider: () -> Int,
     private val columnsProvider: () -> Int,
+    private val surfaceStyleProvider: () -> DesktopSurfaceStyle,
+    private val fullscreenProvider: () -> Boolean,
     private val tileFactory: (DesktopApp) -> View,
 ) : RecyclerView.Adapter<LauncherPagedGridAdapter.PageHolder>() {
     private var apps: List<DesktopApp> = emptyList()
@@ -31,13 +37,29 @@ class LauncherPagedGridAdapter(
     }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): PageHolder {
+        val density = parent.resources.displayMetrics.density
+        fun dp(value: Int): Int = (value * density).roundToInt()
+
         val grid = GridLayout(parent.context).apply {
             layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
             alignmentMode = GridLayout.ALIGN_BOUNDS
             useDefaultMargins = false
             clipToPadding = false
         }
-        return PageHolder(grid)
+        val card = MaterialCardView(parent.context).apply {
+            layoutParams = RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            radius = dp(28).toFloat()
+            cardElevation = 0f
+            maxCardElevation = 0f
+            strokeWidth = dp(1)
+            useCompatPadding = false
+            preventCornerOverlap = false
+            clipChildren = true
+            clipToPadding = false
+            setContentPadding(dp(8), dp(8), dp(8), dp(8))
+            addView(grid)
+        }
+        return PageHolder(card, grid)
     }
 
     override fun onBindViewHolder(holder: PageHolder, position: Int) {
@@ -45,11 +67,47 @@ class LauncherPagedGridAdapter(
         val columns = columnsProvider().coerceIn(3, 12)
         val range = DesktopCoreNative.pageBounds(apps.size, rows, columns, position)
         val pageApps = if (range.isEmpty()) emptyList() else range.map { apps[it] }
-        holder.bind(pageApps, rows, columns, tileFactory)
+        holder.bind(pageApps, rows, columns, position, surfaceStyleProvider(), fullscreenProvider(), tileFactory)
     }
 
-    class PageHolder(private val grid: GridLayout) : RecyclerView.ViewHolder(grid) {
-        fun bind(apps: List<DesktopApp>, rows: Int, columns: Int, tileFactory: (DesktopApp) -> View) {
+    class PageHolder(
+        private val card: MaterialCardView,
+        private val grid: GridLayout,
+    ) : RecyclerView.ViewHolder(card) {
+        fun bind(
+            apps: List<DesktopApp>,
+            rows: Int,
+            columns: Int,
+            pageIndex: Int,
+            surfaceStyle: DesktopSurfaceStyle,
+            fullscreen: Boolean,
+            tileFactory: (DesktopApp) -> View,
+        ) {
+            card.contentDescription = "启动台第 ${pageIndex + 1} 页"
+            if (fullscreen) {
+                card.radius = 0f
+                card.strokeWidth = 0
+                card.setContentPadding(0, 0, 0, 0)
+                card.setCardBackgroundColor(Color.TRANSPARENT)
+            } else {
+                val fill = when (surfaceStyle) {
+                    DesktopSurfaceStyle.Gaussian -> ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerLow, 156)
+                    DesktopSurfaceStyle.Acrylic -> ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHigh, 174)
+                    DesktopSurfaceStyle.Transparent -> Color.TRANSPARENT
+                    DesktopSurfaceStyle.Solid -> Material3Tokens.SurfaceContainerLow
+                }
+                val stroke = when (surfaceStyle) {
+                    DesktopSurfaceStyle.Transparent -> ColorUtils.setAlphaComponent(Material3Tokens.OutlineVariant, 104)
+                    else -> ColorUtils.setAlphaComponent(Material3Tokens.OutlineVariant, 62)
+                }
+                card.radius = (28 * card.resources.displayMetrics.density).roundToInt().toFloat()
+                card.strokeWidth = (1 * card.resources.displayMetrics.density).roundToInt()
+                val pad = (8 * card.resources.displayMetrics.density).roundToInt()
+                card.setContentPadding(pad, pad, pad, pad)
+                card.setCardBackgroundColor(fill)
+                card.setStrokeColor(stroke)
+            }
+
             grid.removeAllViews()
             grid.rowCount = rows
             grid.columnCount = columns
@@ -57,14 +115,18 @@ class LauncherPagedGridAdapter(
                 val row = index / columns
                 val column = index % columns
                 val tile = tileFactory(app)
-                grid.addView(tile, GridLayout.LayoutParams(
-                    GridLayout.spec(row, 1, 1f),
-                    GridLayout.spec(column, 1, 1f),
-                ).apply {
-                    width = 0
-                    height = 0
-                    setMargins(2, 2, 2, 2)
-                })
+                grid.addView(
+                    tile,
+                    GridLayout.LayoutParams(
+                        GridLayout.spec(row, 1, 1f),
+                        GridLayout.spec(column, 1, 1f),
+                    ).apply {
+                        width = 0
+                        height = 0
+                        val density = card.resources.displayMetrics.density
+                        setMargins((10 * density).roundToInt(), (8 * density).roundToInt(), (10 * density).roundToInt(), (8 * density).roundToInt())
+                    },
+                )
             }
         }
     }

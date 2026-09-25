@@ -36,8 +36,9 @@ import androidx.core.content.ContextCompat
 import androidx.core.graphics.ColorUtils
 import com.google.android.material.button.MaterialButton
 import io.github.androiddesktop.DesktopCoreNative
-import io.github.androiddesktop.Material3ActionMenu
 import io.github.androiddesktop.Material3Tokens
+import io.github.androiddesktop.KotlinDesignActionMenu
+
 import io.github.androiddesktop.R
 import java.util.Locale
 import kotlin.math.abs
@@ -152,7 +153,7 @@ class AndroidDesktopBrowserPanel(
 
         addressInput.setOnEditorActionListener { _, actionId, event ->
             val go = actionId == EditorInfo.IME_ACTION_GO ||
-                (event?.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_UP)
+                (event?.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN)
             if (go) navigateFromInput(addressInput.text?.toString().orEmpty())
             go
         }
@@ -204,7 +205,7 @@ class AndroidDesktopBrowserPanel(
             settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = true
-                databaseEnabled = true
+                
                 loadsImagesAutomatically = true
                 useWideViewPort = true
                 loadWithOverviewMode = false
@@ -221,7 +222,7 @@ class AndroidDesktopBrowserPanel(
                 override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                     val uri = request?.url ?: return false
                     val scheme = uri.scheme?.lowercase(Locale.ROOT)
-                                        if (scheme == "http" || scheme == "https") return false
+                    if (scheme == "http" || scheme == "https") return false
                     return try {
                         context.startActivity(Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                         true
@@ -245,7 +246,7 @@ class AndroidDesktopBrowserPanel(
 
                 override fun onPageFinished(view: WebView?, url: String?) {
                     tab.url = url.orEmpty()
-                                        if (activeTab === tab) {
+                    if (activeTab === tab) {
                         addressInput.setText(tab.url)
                         this@AndroidDesktopBrowserPanel.progress.visibility = GONE
                     }
@@ -346,14 +347,13 @@ class AndroidDesktopBrowserPanel(
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             background = Material3Tokens.surface(Material3Tokens.SurfaceContainerHigh, dp(28), ColorUtils.setAlphaComponent(Material3Tokens.OutlineVariant, 120))
-                        elevation = dp(Material3Tokens.ElevationLevel2Dp).toFloat()
-
+            elevation = dp(2).toFloat()
             addView(homeEngine, LayoutParams(dp(44), dp(44)))
             addView(search, LayoutParams(0, dp(50), 1f))
         }
         search.setOnEditorActionListener { _, actionId, event ->
             val go = actionId == EditorInfo.IME_ACTION_GO ||
-                (event?.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_UP)
+                (event?.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN)
             if (go) navigateFromInput(search.text?.toString().orEmpty())
             go
         }
@@ -574,14 +574,11 @@ class AndroidDesktopBrowserPanel(
         private fun resolveInput(input: String): String =
         DesktopCoreNative.browserResolveInput(searchEngine.id, input)
 
-        private fun showSearchEngineMenu(anchor: View) {
-        Material3ActionMenu.show(
+    private fun showSearchEngineMenu(anchor: View) {
+        KotlinDesignActionMenu.show(
             anchor = anchor,
             items = searchEngines.mapIndexed { index, engine ->
-                Material3ActionMenu.Item(
-                    id = index + 1,
-                    label = if (engine == searchEngine) "${engine.title} · 当前" else engine.title,
-                ) {
+                KotlinDesignActionMenu.Item(index + 1, engine.title) {
                     searchEngine = engine
                     prefs.edit().putInt("search_engine_id", engine.id).apply()
                     refreshSearchEngineUi()
@@ -594,7 +591,7 @@ class AndroidDesktopBrowserPanel(
     private fun refreshSearchEngineUi() {
         engineButton.text = searchEngine.shortLabel
         addressInput.hint = searchEngine.homeHint
-                tabs.forEach { tab ->
+        tabs.forEach { tab ->
             tab.homeView.findViewWithTag<TextView>(HOME_ENGINE_TITLE_TAG)?.text = searchEngine.title
             tab.homeView.findViewWithTag<MaterialButton>(HOME_ENGINE_TAG)?.text = searchEngine.shortLabel
             findEditTexts(tab.homeView).forEach { it.hint = searchEngine.homeHint }
@@ -609,24 +606,18 @@ class AndroidDesktopBrowserPanel(
         return result
     }
 
-        private fun showBrowserMenu(anchor: View) {
-        Material3ActionMenu.show(
+    private fun showBrowserMenu(anchor: View) {
+        KotlinDesignActionMenu.show(
             anchor = anchor,
             items = listOf(
-                Material3ActionMenu.Item(1, "新建标签页", groupId = 1, iconRes = R.drawable.ic_browser_add_24) {
+                KotlinDesignActionMenu.Item(1, "新建标签页", iconRes = R.drawable.ic_browser_add_24) {
                     val tab = createTab(showHome = true, activate = true)
                     renderTabs()
                     showTab(tab)
                 },
-                Material3ActionMenu.Item(2, "新建窗口", groupId = 1, iconRes = R.drawable.ic_add_24) {
-                    onOpenNewWindow()
-                },
-                Material3ActionMenu.Item(3, "打开主页", groupId = 2, iconRes = R.drawable.ic_browser_home_24) {
-                    activeTab?.let(::showHome)
-                },
-                Material3ActionMenu.Item(4, "关闭当前标签页", groupId = 3, iconRes = R.drawable.ic_browser_close_24) {
-                    activeTab?.let(::closeTab)
-                },
+                KotlinDesignActionMenu.Item(2, "新建窗口", iconRes = R.drawable.ic_open_24) { onOpenNewWindow() },
+                KotlinDesignActionMenu.Item(3, "打开主页", iconRes = R.drawable.ic_browser_home_24) { activeTab?.let(::showHome) },
+                KotlinDesignActionMenu.Item(4, "关闭当前标签页", iconRes = R.drawable.ic_browser_close_24, destructive = true) { activeTab?.let(::closeTab) },
             ),
         )
     }
