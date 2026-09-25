@@ -1,0 +1,28 @@
+name: Publish Androiddesktop v0.3.22
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/publish-v0.3.22.yml"
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Publish formal GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view v0.3.22 >/dev/null 2>&1; then
+            echo "v0.3.22 release already exists"
+            exit 0
+          fi
+          gh release create v0.3.22 artifacts/Androiddesktop-release.apk \
+            --target a878d8f8d699270585659001ab986a041380a324 \
+            --title "Androiddesktop v0.3.22" \
+            --notes-file verification/round42/release-notes-v0.3.22.md
