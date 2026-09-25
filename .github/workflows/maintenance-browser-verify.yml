@@ -1,0 +1,148 @@
+name: Maintenance Browser Verify
+
+on:
+  push:
+    branches:
+      - maintenance/browser-verify-20260904
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rust-core:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Test Rust core
+        run: cargo test --manifest-path project/androiddesktop-rust-core/Cargo.toml --locked
+
+  android-debug-gate:
+    needs: rust-core
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android platform and NDK
+        shell: pwsh
+        run: |
+          $sdkmanager = Join-Path $env:ANDROID_HOME 'cmdline-tools\latest\bin\sdkmanager.bat'
+          & $sdkmanager 'platforms;android-36' 'build-tools;36.0.0' 'platform-tools' 'ndk;29.0.14206865'
+          if ($LASTEXITCODE -ne 0) {
+            throw 'Android SDK/NDK installation failed'
+          }
+
+      - name: Install Rust Android targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
+
+      - name: Mirror project SDK paths in runner
+        shell: pwsh
+        run: |
+          $sdkRoot = 'D:\vibecoding\sdk'
+          $rustRoot = Join-Path $sdkRoot 'rust'
+          $androidNdkRoot = Join-Path $sdkRoot 'android\ndk'
+          New-Item -ItemType Directory -Path $rustRoot -Force | Out-Null
+          New-Item -ItemType Directory -Path $androidNdkRoot -Force | Out-Null
+
+          $cargoHome = $env:CARGO_HOME
+          if ([string]::IsNullOrWhiteSpace($cargoHome)) {
+            $cargoHome = Join-Path $env:USERPROFILE '.cargo'
+          }
+          $rustupHome = (& rustup show home).Trim()
+          if (-not (Test-Path -LiteralPath $cargoHome -PathType Container)) {
+            throw "Cargo home missing: $cargoHome"
+          }
+          if (-not (Test-Path -LiteralPath $rustupHome -PathType Container)) {
+            throw "Rustup home missing: $rustupHome"
+          }
+
+          New-Item -ItemType Junction -Path (Join-Path $rustRoot 'cargo') -Target $cargoHome | Out-Null
+          New-Item -ItemType Junction -Path (Join-Path $rustRoot 'rustup') -Target $rustupHome | Out-Null
+
+          $installedNdk = Join-Path $env:ANDROID_HOME 'ndk\29.0.14206865'
+          if (-not (Test-Path -LiteralPath $installedNdk -PathType Container)) {
+            throw "Installed NDK missing: $installedNdk"
+          }
+          New-Item -ItemType Junction -Path (Join-Path $androidNdkRoot '29.0.14206865') -Target $installedNdk | Out-Null
+
+      - name: Use official Gradle distribution mirror in CI checkout
+        shell: pwsh
+        run: |
+          $path = 'gradle\wrapper\gradle-wrapper.properties'
+          $content = Get-Content -LiteralPath $path -Raw
+          $content = $content.Replace(
+            'https\://mirrors.cloud.tencent.com/gradle/gradle-9.4.1-bin.zip',
+            'https\://services.gradle.org/distributions/gradle-9.4.1-bin.zip'
+          )
+          Set-Content -LiteralPath $path -Value $content -Encoding utf8
+
+      - name: Run Android browser Debug gates
+        shell: pwsh
+        run: |
+          .\gradlew.bat --no-daemon --max-workers=1 :app:testDebugUnitTest :app:lintDebug :app:assembleDebug --stacktrace
+          if ($LASTEXITCODE -ne 0) {
+            throw 'Android browser Debug gates failed'
+          }
+
+      - name: Verify browser version and JNI exports
+        shell: pwsh
+        run: |
+          $apk = Get-ChildItem -LiteralPath 'app\build\outputs\apk\debug' -Filter '*.apk' -File | Select-Object -First 1
+          if ($null -eq $apk) {
+            throw 'Debug APK missing'
+          }
+
+          $aapt2 = Join-Path $env:ANDROID_HOME 'build-tools\36.0.0\aapt2.exe'
+          $badging = (& $aapt2 dump badging $apk.FullName | Out-String)
+          if ($badging -notmatch "package: name='io\.github\.androiddesktop\.dev'") {
+            throw "Unexpected package name in debug APK: $badging"
+          }
+          if ($badging -notmatch "versionCode='20'") {
+            throw "Unexpected versionCode in debug APK: $badging"
+          }
+          if ($badging -notmatch "versionName='0\.3\.17-dev'") {
+            throw "Unexpected versionName in debug APK: $badging"
+          }
+
+          $nm = Join-Path $env:ANDROID_HOME 'ndk\29.0.14206865\toolchains\llvm\prebuilt\windows-x86_64\bin\llvm-nm.exe'
+          if (-not (Test-Path -LiteralPath $nm -PathType Leaf)) {
+            throw "llvm-nm missing: $nm"
+          }
+
+          $abis = @('arm64-v8a', 'armeabi-v7a', 'x86', 'x86_64')
+          $requiredSymbols = @(
+            'Java_io_github_androiddesktop_DesktopCoreNative_browserSearchEngineCount',
+            'Java_io_github_androiddesktop_DesktopCoreNative_browserResolveInput'
+          )
+          foreach ($abi in $abis) {
+            $core = Join-Path 'app\build\generated\rustJniLibs' "$abi\libandroiddesktop_core.so"
+            if (-not (Test-Path -LiteralPath $core -PathType Leaf)) {
+              throw "Main Rust JNI missing for ${abi}: $core"
+            }
+            $symbols = (& $nm -D --defined-only $core | Out-String)
+            foreach ($symbol in $requiredSymbols) {
+              if ($symbols -notmatch [regex]::Escape($symbol)) {
+                throw "Browser JNI symbol $symbol missing for ${abi}"
+              }
+            }
+            Write-Host "PASS browser JNI $abi"
+          }
+
+          Write-Host "PASS browser debug badging: package=io.github.androiddesktop.dev versionCode=20 versionName=0.3.17-dev"
