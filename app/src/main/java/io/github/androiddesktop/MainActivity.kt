@@ -4334,7 +4334,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
         }
     }
 
-    private fun dockPointerCell(    private fun dockPointerCell(
+    private fun dockPointerCell(
         items: List<DockMagnificationItem>,
         rawX: Float,
         rawY: Float,
