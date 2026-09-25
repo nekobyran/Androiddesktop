@@ -1063,16 +1063,37 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
             Material3Tokens.OutlineVariant,
             (requestedAlpha * 0.34f).toInt().coerceIn(18, 112),
         )
-                val blurView = BlurView(this).apply {
+        var effectiveSurfaceColor = surfaceColor
+        val dockSurface: FrameLayout = if (blurEnabled) {
+            try {
+                BlurView(this).apply {
+                    setupWith(desktopBlurTarget)
+                        .setOverlayColor(surfaceColor)
+                        .setBlurEnabled(true)
+                        .setBlurRadius(customization.dockBlurRadiusDp.toFloat())
+                }
+            } catch (error: RuntimeException) {
+                Log.w("AndroiddesktopDock", "BlurView unavailable; using Material Dock fallback", error)
+                effectiveSurfaceColor = ColorUtils.setAlphaComponent(
+                    Material3Tokens.SurfaceContainerHigh,
+                    requestedAlpha,
+                )
+                FrameLayout(this)
+            }
+        } else {
+            FrameLayout(this)
+        }
+        dockSurface.apply {
             clipToOutline = true
             elevation = dp(Material3Tokens.ElevationLevel4Dp).toFloat()
-            background = Material3Tokens.surface(Color.TRANSPARENT, radius, borderColor, 1)
-            val blurController = setupWith(desktopBlurTarget)
-                .setOverlayColor(surfaceColor)
-                .setBlurEnabled(blurEnabled)
-            if (blurEnabled) blurController.setBlurRadius(customization.dockBlurRadiusDp.toFloat())
+            background = Material3Tokens.surface(
+                if (this is BlurView) Color.TRANSPARENT else effectiveSurfaceColor,
+                radius,
+                borderColor,
+                1,
+            )
         }
-        dockGlass = blurView
+        dockGlass = dockSurface
         dockViewport = viewport
         dockViewport.elevation = dockGlass.elevation + dp(1)
         installDockMagnificationHover(dockViewport)
@@ -1094,7 +1115,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
                 refreshPinnedDockApps()
         refreshDockLayout()
         dockGlass.post {
-            dockGlass.post { refreshDockLauncherContentColor(surfaceColor) }
+            dockGlass.post { refreshDockLauncherContentColor(effectiveSurfaceColor) }
         }
         return holder
     }

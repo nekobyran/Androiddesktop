@@ -249,34 +249,21 @@ public final class ShellCoreMain {
                 if (height == null || height < 320 || height > 4096) return "ERR invalid height";
                 if (density == null || density < 80 || density > 1000) return "ERR invalid density";
                 if (fps == null || fps < 15 || fps > 120) return "ERR invalid fps";
-                final TrustedDisplaySession oldSession;
+                final TrustedDisplaySession session;
                 synchronized (DISPLAY_SESSIONS) {
-                    oldSession = DISPLAY_SESSIONS.get(oldDisplayId);
+                    session = DISPLAY_SESSIONS.get(oldDisplayId);
                 }
-                if (oldSession == null) return "ERR display session not found id=" + oldDisplayId;
-                TrustedDisplaySession replacement = null;
+                if (session == null) return "ERR display session not found id=" + oldDisplayId;
                 try {
-                    replacement = TrustedDisplaySession.create(width, height, density, fps);
-                    final String moved = ActivityTaskRouter.moveTaskToDisplay(oldDisplayId, replacement.displayId, pkg);
-                    if (!moved.startsWith("OK")) {
-                        replacement.close();
-                        return "ERR trusted-display-resize " + moved;
-                    }
-                    synchronized (DISPLAY_SESSIONS) {
-                        DISPLAY_SESSIONS.remove(oldDisplayId);
-                        DISPLAY_SESSIONS.put(replacement.displayId, replacement);
-                    }
-                    oldSession.close();
-                    return "OK trustedDisplay displayId=" + replacement.displayId
-                            + " streamPort=" + replacement.streamPort
-                            + " width=" + replacement.width
-                            + " height=" + replacement.height
-                            + " density=" + replacement.density
-                            + " fps=" + replacement.fps
-                                                        + " codec=avc trusted=" + replacement.trusted;
-
+                    session.resize(width, height, density);
+                    return "OK trustedDisplay displayId=" + session.displayId
+                            + " streamPort=" + session.streamPort
+                            + " width=" + session.width
+                            + " height=" + session.height
+                            + " density=" + session.density
+                            + " fps=" + session.fps
+                            + " codec=avc trusted=" + session.trusted;
                 } catch (Throwable error) {
-                    if (replacement != null) replacement.close();
                     return "ERR trusted-display-resize " + errorChain(error);
                 }
             }
@@ -579,6 +566,7 @@ public final class ShellCoreMain {
             this.width = width;
             this.height = height;
             this.density = density;
+            requestSyncFrame();
         }
 
         private void acceptLoop() {

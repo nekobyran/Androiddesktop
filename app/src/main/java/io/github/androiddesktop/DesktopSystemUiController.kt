@@ -138,7 +138,7 @@ class DesktopSystemUiController(
     private var notificationAppsHost: LinearLayout? = null
     private var memoryView: TextView? = null
     private var cpuView: TextView? = null
-    private var centerRegion: BlurView? = null
+        private var centerRegion: FrameLayout? = null
     private var centerRegionWidthAnimator: ValueAnimator? = null
     private var lastCpuTotal: Long = 0L
     private var lastCpuIdle: Long = 0L
@@ -326,21 +326,40 @@ class DesktopSystemUiController(
                 return bar
     }
 
-    private fun topBarRegion(content: View, config: DesktopCustomization, fillWidth: Boolean = false): BlurView {
-        val blurEnabled = config.finderSurfaceStyle == DesktopSurfaceStyle.Gaussian || config.finderSurfaceStyle == DesktopSurfaceStyle.Acrylic
+    private fun topBarRegion(content: View, config: DesktopCustomization, fillWidth: Boolean = false): FrameLayout {
+        val blurEnabled = config.finderSurfaceStyle == DesktopSurfaceStyle.Gaussian ||
+            config.finderSurfaceStyle == DesktopSurfaceStyle.Acrylic
         val blurRadius = when (config.finderSurfaceStyle) {
             DesktopSurfaceStyle.Acrylic -> config.finderBlurRadiusDp * 1.25f
             else -> config.finderBlurRadiusDp.toFloat()
         }
         val shellRadiusDp = config.finderCornerRadiusDp.coerceIn(18, 24)
         val requestedAlpha = (255 * config.finderOpacityPercent / 100).coerceIn(235, 252)
-        val materialColor = when (config.finderSurfaceStyle) {
+        var materialColor = when (config.finderSurfaceStyle) {
             DesktopSurfaceStyle.Gaussian -> ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHigh, (requestedAlpha * 0.94f).toInt().coerceIn(0, 255))
             DesktopSurfaceStyle.Acrylic -> ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHighest, (requestedAlpha * 0.96f).toInt().coerceIn(0, 255))
             DesktopSurfaceStyle.Transparent -> Color.TRANSPARENT
             DesktopSurfaceStyle.Solid -> Material3Tokens.SurfaceContainerHigh
         }
-        return BlurView(activity).apply {
+
+        val region: FrameLayout = if (blurEnabled) {
+            try {
+                BlurView(activity).apply {
+                    setupWith(blurTarget)
+                        .setOverlayColor(materialColor)
+                        .setBlurEnabled(true)
+                        .setBlurRadius(blurRadius)
+                }
+            } catch (error: RuntimeException) {
+                android.util.Log.w("DesktopSystemUi", "BlurView unavailable; using Material top-bar fallback", error)
+                materialColor = ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHigh, requestedAlpha)
+                FrameLayout(activity)
+            }
+        } else {
+            FrameLayout(activity)
+        }
+
+        return region.apply {
             clipToOutline = true
             clipChildren = false
             clipToPadding = false
@@ -359,12 +378,6 @@ class DesktopSystemUiController(
                 ColorUtils.setAlphaComponent(Material3Tokens.OutlineVariant, if (config.finderSurfaceStyle == DesktopSurfaceStyle.Solid) 112 else 72),
                 1,
             )
-            val blurController = setupWith(blurTarget)
-                .setOverlayColor(materialColor)
-                .setBlurEnabled(blurEnabled)
-            if (blurEnabled) {
-                blurController.setBlurRadius(blurRadius)
-            }
             addView(
                 content,
                 FrameLayout.LayoutParams(
@@ -374,9 +387,6 @@ class DesktopSystemUiController(
             )
         }
     }
-
-
-
     private fun refreshRunningApps(force: Boolean = false) {
         val apps = callbacks.runningApps()
         val focusedPackage = callbacks.focusedAppPackage()

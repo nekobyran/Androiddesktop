@@ -315,7 +315,6 @@ class EmbeddedAppSurfaceView(
         if (released || resizeInFlight || !launchAccepted || !surfaceView.holder.surface.isValid) return
         if (requestedWidth == previous.width && requestedHeight == previous.height) return
         resizeInFlight = true
-        showLaunchPlaceholder()
         val requestedFps = (display?.refreshRate ?: previous.fps.toFloat())
             .roundToInt()
             .coerceIn(MIN_FPS, MAX_FPS)
@@ -341,12 +340,7 @@ class EmbeddedAppSurfaceView(
             post {
                 resizeInFlight = false
                 val next = resized.info
-                if (released || sessionInfo?.displayId != previous.displayId) {
-                    if (resized.success && next != null) {
-                        CoreIoDispatcher.executeDisplay { coreClient.releaseTrustedDisplay(next.displayId) }
-                    }
-                    return@post
-                }
+                if (released || sessionInfo?.displayId != previous.displayId) return@post
                 if (!resized.success || next == null) {
                     publish(
                         currentState.copy(
@@ -354,37 +348,31 @@ class EmbeddedAppSurfaceView(
                             terminalFailure = false,
                         ),
                     )
-                                        return@post
-
+                    return@post
                 }
 
-                resizeRunnable?.let(mainHandler::removeCallbacks)
-                resizeRunnable = null
-                decoder?.stop()
-                decoder = null
-                synchronized(touchQueueLock) { touchQueue.clear() }
                 sessionInfo = next
-                decodedFrameSeen = false
-                firstFrameDecoderRecoveryAttempts = 0
-                firstFrameRelaunchAttempts = 0
                 lastDisplayCreateMs = elapsedMs
                 publish(
-                    State(
+                    currentState.copy(
                         displayId = next.displayId,
                         coreConnected = true,
-                        launched = false,
-                        message = "${displayLabel(previous)} → ${displayLabel(next)} · ${next.width}×${next.height} · Task 已原位迁移，等待新尺寸首帧…",
+                        launched = true,
+                        message = "${displayLabel(next)} 原位调整为 ${next.width}×${next.height}@${next.fps} · displayId/AVC 流保持不变",
                         displayCreateMs = elapsedMs,
+                        terminalFailure = false,
                     ),
                 )
-                startDecoder(next, "resized trusted display with task migration")
+                Log.i(
+                    "AndroiddesktopPerf",
+                    "displayResize display=${next.displayId} logical=${next.width}x${next.height} density=${next.densityDpi} roundTripMs=${"%.2f".format(elapsedMs)}",
+                )
                 if (lastViewWidth > 0 && lastViewHeight > 0) {
                     scheduleTrustedResize(lastViewWidth, lastViewHeight)
                 }
             }
         }
     }
-
     private fun displayLabel(info: PrivilegedCoreClient.TrustedDisplayInfo): String =
         if (info.trusted) "TRUSTED display=${info.displayId}" else "COMPAT display=${info.displayId} (non-trusted)"
 
