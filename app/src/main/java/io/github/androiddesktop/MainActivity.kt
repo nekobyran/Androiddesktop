@@ -1011,16 +1011,37 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
             Material3Tokens.OutlineVariant,
             (requestedAlpha * 0.34f).toInt().coerceIn(18, 112),
         )
-                val blurView = BlurView(this).apply {
+        var effectiveSurfaceColor = surfaceColor
+        val dockSurface: FrameLayout = if (blurEnabled) {
+            try {
+                BlurView(this).apply {
+                    setupWith(desktopBlurTarget)
+                        .setBlurRadius(customization.dockBlurRadiusDp.toFloat())
+                        .setOverlayColor(surfaceColor)
+                        .setBlurEnabled(true)
+                }
+            } catch (error: RuntimeException) {
+                Log.w("AndroiddesktopDock", "BlurView unavailable; using Material fallback", error)
+                effectiveSurfaceColor = ColorUtils.setAlphaComponent(
+                    Material3Tokens.SurfaceContainerHigh,
+                    requestedAlpha,
+                )
+                FrameLayout(this)
+            }
+        } else {
+            FrameLayout(this)
+        }
+        dockSurface.apply {
             clipToOutline = true
             elevation = dp(Material3Tokens.ElevationLevel4Dp).toFloat()
-            background = Material3Tokens.surface(Color.TRANSPARENT, radius, borderColor, 1)
-            setupWith(desktopBlurTarget)
-                .setBlurRadius(if (blurEnabled) customization.dockBlurRadiusDp.toFloat() else 0f)
-                .setOverlayColor(surfaceColor)
-                .setBlurEnabled(blurEnabled)
+            background = Material3Tokens.surface(
+                if (this is BlurView) Color.TRANSPARENT else effectiveSurfaceColor,
+                radius,
+                borderColor,
+                1,
+            )
         }
-        dockGlass = blurView
+        dockGlass = dockSurface
         dockViewport = viewport
 
 
@@ -1039,7 +1060,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
                 refreshPinnedDockApps()
         refreshDockLayout()
         dockGlass.post {
-            dockGlass.post { refreshDockLauncherContentColor(surfaceColor) }
+                        dockGlass.post { refreshDockLauncherContentColor(effectiveSurfaceColor) }
         }
         return holder
     }
@@ -1478,10 +1499,10 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
 
         private fun refreshDockApps() {
         if (!::dockAppsRow.isInitialized) return
-        val running = windowApps.entries
+                val running = windowApps.entries
             .asSequence()
             .filter { (id, app) ->
-                app.packageName.isNotBlank() && columnViews.containsKey(id) && id in minimizedWindowIds
+                app.packageName.isNotBlank() && columnViews.containsKey(id)
             }
             .toList()
         val packages = running.map { (id, app) -> "${app.packageName}#$id" }

@@ -205,34 +205,24 @@ public final class ShellCoreMain {
                 if (height == null || height < 320 || height > 4096) return "ERR invalid height";
                 if (density == null || density < 80 || density > 1000) return "ERR invalid density";
                 if (fps == null || fps < 15 || fps > 120) return "ERR invalid fps";
-                final TrustedDisplaySession oldSession;
+                final TrustedDisplaySession session;
                 synchronized (DISPLAY_SESSIONS) {
-                    oldSession = DISPLAY_SESSIONS.get(oldDisplayId);
+                    session = DISPLAY_SESSIONS.get(oldDisplayId);
                 }
-                if (oldSession == null) return "ERR display session not found id=" + oldDisplayId;
-                TrustedDisplaySession replacement = null;
+                if (session == null) return "ERR display session not found id=" + oldDisplayId;
+                if (ActivityTaskRouter.findTaskOnDisplay(oldDisplayId, pkg) == null) {
+                    return "ERR trusted-display-resize target task not found package=" + pkg + " display=" + oldDisplayId;
+                }
                 try {
-                    replacement = TrustedDisplaySession.create(width, height, density, fps);
-                    final String moved = ActivityTaskRouter.moveTaskToDisplay(oldDisplayId, replacement.displayId, pkg);
-                    if (!moved.startsWith("OK")) {
-                        replacement.close();
-                        return "ERR trusted-display-resize " + moved;
-                    }
-                    synchronized (DISPLAY_SESSIONS) {
-                        DISPLAY_SESSIONS.remove(oldDisplayId);
-                        DISPLAY_SESSIONS.put(replacement.displayId, replacement);
-                    }
-                    oldSession.close();
-                    return "OK trustedDisplay displayId=" + replacement.displayId
-                            + " streamPort=" + replacement.streamPort
-                            + " width=" + replacement.width
-                            + " height=" + replacement.height
-                            + " density=" + replacement.density
-                            + " fps=" + replacement.fps
-                                                        + " codec=avc trusted=" + replacement.trusted;
-
+                    session.resizeLogicalDisplay(width, height, density);
+                    return "OK trustedDisplay displayId=" + session.displayId
+                            + " streamPort=" + session.streamPort
+                            + " width=" + session.width
+                            + " height=" + session.height
+                            + " density=" + session.density
+                            + " fps=" + session.fps
+                            + " codec=avc trusted=" + session.trusted;
                 } catch (Throwable error) {
-                    if (replacement != null) replacement.close();
                     return "ERR trusted-display-resize " + errorChain(error);
                 }
             }
@@ -341,9 +331,9 @@ public final class ShellCoreMain {
     }
 
     private static final class TrustedDisplaySession implements AutoCloseable {
-        final int width;
-        final int height;
-        final int density;
+                volatile int width;
+                volatile int height;
+                volatile int density;
         final int fps;
         final int displayId;
                 final int streamPort;
@@ -416,35 +406,19 @@ public final class ShellCoreMain {
                                 final Constructor<DisplayManager> constructor = DisplayManager.class.getDeclaredConstructor(Context.class);
                 constructor.setAccessible(true);
                 final DisplayManager displayManager = constructor.newInstance(ShellContext.INSTANCE);
-                boolean trusted = true;
-                int flags = buildDisplayFlags(true);
-                try {
-                    display = displayManager.createVirtualDisplay(
-                            "Androiddesktop-trusted-" + Process.myPid() + "-" + System.nanoTime(),
-                            width,
-                            height,
-                            density,
-                            inputSurface,
-                            flags
-                    );
-                } catch (SecurityException error) {
-                    final String message = safe(error.getMessage());
-                    if (!message.contains("ADD_TRUSTED_DISPLAY")) throw error;
-                    trusted = false;
-                    flags = buildDisplayFlags(false);
-                    display = displayManager.createVirtualDisplay(
-                            "Androiddesktop-shell-" + Process.myPid() + "-" + System.nanoTime(),
-                            width,
-                            height,
-                            density,
-                            inputSurface,
-                            flags
-                    );
-                }
+                final int flags = buildTrustedDisplayFlags();
+                display = displayManager.createVirtualDisplay(
+                        "Androiddesktop-trusted-" + Process.myPid() + "-" + System.nanoTime(),
+                        width,
+                        height,
+                        density,
+                        inputSurface,
+                        flags
+                );
                 if (display == null) throw new IllegalStateException("DisplayManager.createVirtualDisplay returned null flags=0x" + Integer.toHexString(flags));
 
                 final TrustedDisplaySession session = new TrustedDisplaySession(
-                        width, height, density, fps, trusted, encoder, inputSurface, display, streamServer);
+                        width, height, density, fps, true, encoder, inputSurface, display, streamServer);
                 session.acceptThread.start();
                 session.encodeThread.start();
                 return session;
@@ -458,7 +432,7 @@ public final class ShellCoreMain {
             }
         }
 
-                                                private static int buildDisplayFlags(boolean trusted) {
+                                                private static int buildTrustedDisplayFlags() {
             if (Build.VERSION.SDK_INT < 30) {
                 throw new UnsupportedOperationException("Shell-owned VirtualDisplay requires Android 11+");
             }
@@ -467,7 +441,6 @@ public final class ShellCoreMain {
                     | DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION
                     | VD_FLAG_SUPPORTS_TOUCH
                     | VD_FLAG_DESTROY_CONTENT_ON_REMOVAL;
-            if (!trusted) return flags;
             flags |= VD_FLAG_TRUSTED;
             if (Build.VERSION.SDK_INT >= 33) {
                 flags |= VD_FLAG_OWN_DISPLAY_GROUP | VD_FLAG_TOUCH_FEEDBACK_DISABLED;
@@ -476,6 +449,15 @@ public final class ShellCoreMain {
                 flags |= VD_FLAG_OWN_FOCUS | VD_FLAG_DEVICE_DISPLAY_GROUP;
             }
             return flags;
+        }
+
+                synchronized void resizeLogicalDisplay(int width, int height, int density) {
+            if (closed) throw new IllegalStateException("display session already closed id=" + displayId);
+            virtualDisplay.resize(width, height, density);
+            this.width = width;
+            this.height = height;
+            this.density = density;
+            requestSyncFrame();
         }
 
         private void acceptLoop() {

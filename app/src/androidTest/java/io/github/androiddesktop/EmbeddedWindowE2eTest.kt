@@ -103,7 +103,7 @@ class EmbeddedWindowE2eTest {
                 (portraitTargetWidth * 1.45f).toInt().coerceAtMost((parentHeight - top - 4).coerceAtLeast(frame.height))
             }
                         applyBounds(frame, portraitTargetWidth, portraitTargetHeight)
-            val portraitInfo = awaitDisplayChange(firstSession, firstInitial.displayId, "portrait-resize")
+            val portraitInfo = awaitDisplayResize(firstSession, firstInitial, "portrait-resize")
             assertTrue("Drag-resized display must become portrait, got ${portraitInfo.width}x${portraitInfo.height}", portraitInfo.height > portraitInfo.width)
             awaitLaunched(firstSession, "portrait-first-frame")
             assertTrue("Second window must stay launched while first resizes", secondSession.currentState.launched)
@@ -116,7 +116,7 @@ class EmbeddedWindowE2eTest {
                 (landscapeTargetWidth * 0.58f).toInt().coerceAtLeast((170 * frame.resources.displayMetrics.density).toInt())
             }
                         applyBounds(frame, landscapeTargetWidth, landscapeTargetHeight)
-            val landscapeInfo = awaitDisplayChange(firstSession, portraitInfo.displayId, "landscape-resize")
+            val landscapeInfo = awaitDisplayResize(firstSession, portraitInfo, "landscape-resize")
             assertTrue("Drag-resized display must become landscape, got ${landscapeInfo.width}x${landscapeInfo.height}", landscapeInfo.width > landscapeInfo.height)
             awaitLaunched(firstSession, "landscape-first-frame")
 
@@ -145,7 +145,7 @@ class EmbeddedWindowE2eTest {
                     val width = onMain { (stressFrame.width * 0.86f).toInt().coerceAtLeast((280 * stressFrame.resources.displayMetrics.density).toInt()) }
                     val height = onMain { (stressFrame.height * 1.12f).toInt().coerceAtMost((stressFrame.parent as android.view.View).height - stressFrame.currentBounds().top) }
                     applyBounds(stressFrame, width, height)
-                    val after = awaitDisplayChange(firstStressSession, firstBefore.displayId, "stress-$index-resize")
+                    val after = awaitDisplayResize(firstStressSession, firstBefore, "stress-$index-resize")
                     awaitLaunched(firstStressSession, "stress-$index-resize-frame")
                     assertTrue("Resized stress display must be valid", after.width >= 320 && after.height >= 320)
                     assertTrue("Second stress window must remain launched while first resizes", secondStressSession.currentState.launched)
@@ -439,9 +439,9 @@ class EmbeddedWindowE2eTest {
     }
 
 
-    private fun awaitDisplayChange(
+        private fun awaitDisplayResize(
         session: EmbeddedAppSurfaceView,
-        previousDisplayId: Int,
+        previous: PrivilegedCoreClient.TrustedDisplayInfo,
         stage: String,
     ): PrivilegedCoreClient.TrustedDisplayInfo {
         val deadline = SystemClock.uptimeMillis() + SESSION_TIMEOUT_MS
@@ -449,10 +449,18 @@ class EmbeddedWindowE2eTest {
             val state = session.currentState
             if (state.terminalFailure) fail("$stage terminal failure: ${state.message}")
             val info = sessionInfo(session)
-            if (info != null && info.displayId != previousDisplayId) return info
+            if (
+                info != null &&
+                info.displayId == previous.displayId &&
+                (info.width != previous.width || info.height != previous.height || info.densityDpi != previous.densityDpi)
+            ) {
+                assertEquals("$stage must retain the trusted display id", previous.displayId, info.displayId)
+                assertEquals("$stage must retain the AVC stream port", previous.streamPort, info.streamPort)
+                return info
+            }
             Thread.sleep(80)
         }
-        fail("$stage did not migrate trusted display: ${session.currentState}")
+        fail("$stage did not resize trusted display in place: ${session.currentState}")
         error("unreachable")
     }
 
