@@ -363,7 +363,7 @@ class DesktopSystemUiController(
         return bar
     }
 
-    private fun topBarRegion(    private fun topBarRegion(content: View, config: DesktopCustomization, fillWidth: Boolean = false): FrameLayout {
+    private fun topBarRegion(content: View, config: DesktopCustomization, fillWidth: Boolean = false): FrameLayout {
         val blurEnabled = config.finderSurfaceStyle == DesktopSurfaceStyle.Gaussian ||
             config.finderSurfaceStyle == DesktopSurfaceStyle.Acrylic
         val blurRadius = when (config.finderSurfaceStyle) {
@@ -793,7 +793,7 @@ class DesktopSystemUiController(
         }
     }
 
-    private fun showMessageIsland(    private fun showMessageIsland(entry: DesktopNotificationRepository.Entry) {
+    private fun showMessageIsland(entry: DesktopNotificationRepository.Entry) {
 
         val island = messageIslandView ?: return
         messageIslandEntry = entry
