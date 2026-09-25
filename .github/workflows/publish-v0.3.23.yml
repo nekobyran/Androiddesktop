@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   build-and-publish:
-    runs-on: windows-latest
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
@@ -25,107 +25,121 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
 
-      - name: Install Android SDK and NDK
-        shell: pwsh
+      - name: Install Android SDK packages
+        shell: bash
         run: |
-          $sdkmanager = Join-Path $env:ANDROID_HOME 'cmdline-tools\latest\bin\sdkmanager.bat'
-          & $sdkmanager 'platforms;android-36' 'build-tools;36.1.0' 'platform-tools' 'ndk;29.0.14206865'
-          if ($LASTEXITCODE -ne 0) { throw 'Android SDK/NDK installation failed' }
-
-      - name: Install Rust Android targets
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
-
-      - name: Mirror project SDK paths
-        shell: pwsh
-        run: |
-          $sdkRoot = 'D:\vibecoding\sdk'
-          $rustRoot = Join-Path $sdkRoot 'rust'
-          $androidNdkRoot = Join-Path $sdkRoot 'android\ndk'
-          New-Item -ItemType Directory -Path $rustRoot -Force | Out-Null
-          New-Item -ItemType Directory -Path $androidNdkRoot -Force | Out-Null
-
-          $cargoHome = $env:CARGO_HOME
-          if ([string]::IsNullOrWhiteSpace($cargoHome)) { $cargoHome = Join-Path $env:USERPROFILE '.cargo' }
-          $rustupHome = (& rustup show home).Trim()
-          New-Item -ItemType Junction -Path (Join-Path $rustRoot 'cargo') -Target $cargoHome | Out-Null
-          New-Item -ItemType Junction -Path (Join-Path $rustRoot 'rustup') -Target $rustupHome | Out-Null
-
-          $installedNdk = Join-Path $env:ANDROID_HOME 'ndk\29.0.14206865'
-          New-Item -ItemType Junction -Path (Join-Path $androidNdkRoot '29.0.14206865') -Target $installedNdk | Out-Null
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platforms;android-36" "build-tools;36.1.0" "platform-tools"
 
       - name: Use official Gradle distribution
-        shell: pwsh
+        shell: bash
         run: |
-          $path = 'gradle\wrapper\gradle-wrapper.properties'
-          $content = Get-Content -LiteralPath $path -Raw
-          $content = $content.Replace(
-            'https\://mirrors.cloud.tencent.com/gradle/gradle-9.4.1-bin.zip',
-            'https\://services.gradle.org/distributions/gradle-9.4.1-bin.zip'
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("gradle/wrapper/gradle-wrapper.properties")
+          s = p.read_text(encoding="utf-8")
+          s = s.replace(
+              "https\\://mirrors.cloud.tencent.com/gradle/gradle-9.4.1-bin.zip",
+              "https\\://services.gradle.org/distributions/gradle-9.4.1-bin.zip",
           )
-          Set-Content -LiteralPath $path -Value $content -Encoding utf8
+          p.write_text(s, encoding="utf-8")
+          PY
+          chmod +x gradlew
 
-      - name: Test Rust core
-        shell: pwsh
+      - name: Restore unchanged native libraries from v0.3.22
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          cargo test --manifest-path project/androiddesktop-rust-core/Cargo.toml --locked
-          if ($LASTEXITCODE -ne 0) { throw 'Rust core tests failed' }
+          mkdir -p "$RUNNER_TEMP/androiddesktop-baseline"
+          gh release download v0.3.22 \
+            --repo "$GITHUB_REPOSITORY" \
+            --pattern "Androiddesktop-release.apk" \
+            --dir "$RUNNER_TEMP/androiddesktop-baseline"
+          APK="$RUNNER_TEMP/androiddesktop-baseline/Androiddesktop-release.apk"
+          for ABI in arm64-v8a armeabi-v7a x86 x86_64; do
+            CORE_DIR="app/build/generated/rustJniLibs/$ABI"
+            PAIR_DIR="app/build/generated/remotePairingJniLibs/$ABI"
+            mkdir -p "$CORE_DIR" "$PAIR_DIR"
+            unzip -p "$APK" "lib/$ABI/libandroiddesktop_core.so" > "$CORE_DIR/libandroiddesktop_core.so"
+            unzip -p "$APK" "lib/$ABI/libandroiddesktop_pairing_jni.so" > "$PAIR_DIR/libandroiddesktop_pairing_jni.so"
+            test -s "$CORE_DIR/libandroiddesktop_core.so"
+            test -s "$PAIR_DIR/libandroiddesktop_pairing_jni.so"
+          done
 
-      - name: Build Android release
-        shell: pwsh
+      - name: Verify Rust sources are unchanged from v0.3.22
+        shell: bash
         run: |
-          .\gradlew.bat --no-daemon --max-workers=1 :app:testDebugUnitTest :app:lintDebug :app:assembleRelease --stacktrace
-          if ($LASTEXITCODE -ne 0) { throw 'Android release build failed' }
+          git diff --quiet v0.3.22 -- project/androiddesktop-rust-core project/androiddesktop-pairing-jni-rust-core
+          test "$?" -eq 0
+
+      - name: Build and verify Android release
+        shell: bash
+        run: |
+          ./gradlew --no-daemon --max-workers=1 \
+            :app:testDebugUnitTest \
+            :app:lintDebug \
+            :app:assembleRelease \
+            -x :app:buildRustCoreDebug \
+            -x :app:buildRemotePairingJniDebug \
+            -x :app:buildRustCoreRelease \
+            -x :app:buildRemotePairingJniRelease \
+            --stacktrace
 
       - name: Sign with stable release key
-        shell: pwsh
+        shell: bash
         env:
           KEYSTORE_B64: ${{ secrets.ANDROIDDESKTOP_KEYSTORE_B64 }}
           KEY_ALIAS: ${{ secrets.ANDROIDDESKTOP_KEY_ALIAS }}
           STORE_PASS: ${{ secrets.ANDROIDDESKTOP_KEYSTORE_PASS }}
           KEY_PASS: ${{ secrets.ANDROIDDESKTOP_KEY_PASS }}
         run: |
-          if ([string]::IsNullOrWhiteSpace($env:KEYSTORE_B64)) { throw 'ANDROIDDESKTOP_KEYSTORE_B64 is not configured' }
-          if ([string]::IsNullOrWhiteSpace($env:KEY_ALIAS)) { throw 'ANDROIDDESKTOP_KEY_ALIAS is not configured' }
-          if ([string]::IsNullOrWhiteSpace($env:STORE_PASS)) { throw 'ANDROIDDESKTOP_KEYSTORE_PASS is not configured' }
-          if ([string]::IsNullOrWhiteSpace($env:KEY_PASS)) { $env:KEY_PASS = $env:STORE_PASS }
+          test -n "$KEYSTORE_B64"
+          test -n "$KEY_ALIAS"
+          test -n "$STORE_PASS"
+          if [ -z "$KEY_PASS" ]; then KEY_PASS="$STORE_PASS"; fi
 
-          $keystore = Join-Path $env:RUNNER_TEMP 'androiddesktop-release.jks'
-          [IO.File]::WriteAllBytes($keystore, [Convert]::FromBase64String($env:KEYSTORE_B64))
-          $unsigned = 'app\build\outputs\apk\release\app-release-unsigned.apk'
-          if (-not (Test-Path -LiteralPath $unsigned -PathType Leaf)) { throw 'Unsigned release APK missing' }
+          mkdir -p artifacts
+          KEYSTORE="$RUNNER_TEMP/androiddesktop-release.jks"
+          printf '%s' "$KEYSTORE_B64" | base64 --decode > "$KEYSTORE"
+          UNSIGNED="app/build/outputs/apk/release/app-release-unsigned.apk"
+          test -s "$UNSIGNED"
 
-          $buildTools = Join-Path $env:ANDROID_HOME 'build-tools\36.1.0'
-          $aligned = Join-Path $env:RUNNER_TEMP 'Androiddesktop-release-aligned.apk'
-          $signed = 'artifacts\Androiddesktop-release.apk'
-          New-Item -ItemType Directory -Path 'artifacts' -Force | Out-Null
+          BUILD_TOOLS="$ANDROID_HOME/build-tools/36.1.0"
+          ALIGNED="$RUNNER_TEMP/Androiddesktop-release-aligned.apk"
+          SIGNED="artifacts/Androiddesktop-release.apk"
 
-          & (Join-Path $buildTools 'zipalign.exe') -p -f 4 $unsigned $aligned
-          if ($LASTEXITCODE -ne 0) { throw 'zipalign failed' }
-          & (Join-Path $buildTools 'apksigner.bat') sign --ks $keystore --ks-key-alias $env:KEY_ALIAS --ks-pass "pass:$env:STORE_PASS" --key-pass "pass:$env:KEY_PASS" --out $signed $aligned
-          if ($LASTEXITCODE -ne 0) { throw 'apksigner sign failed' }
-          & (Join-Path $buildTools 'apksigner.bat') verify --verbose $signed
-          if ($LASTEXITCODE -ne 0) { throw 'apksigner verify failed' }
+          "$BUILD_TOOLS/zipalign" -p -f 4 "$UNSIGNED" "$ALIGNED"
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks "$KEYSTORE" \
+            --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass "pass:$STORE_PASS" \
+            --key-pass "pass:$KEY_PASS" \
+            --out "$SIGNED" \
+            "$ALIGNED"
+          "$BUILD_TOOLS/apksigner" verify --verbose "$SIGNED"
+          "$BUILD_TOOLS/aapt" dump badging "$SIGNED" > artifacts/Androiddesktop-release-badging.txt
 
-          $badging = (& (Join-Path $buildTools 'aapt.exe') dump badging $signed | Out-String)
-          if ($badging -notmatch "package: name='io\.github\.androiddesktop'") { throw 'Unexpected release package' }
-          if ($badging -notmatch "versionCode='26'") { throw 'Unexpected versionCode' }
-          if ($badging -notmatch "versionName='0\.3\.23'") { throw 'Unexpected versionName' }
-          $badging | Set-Content -LiteralPath 'artifacts\Androiddesktop-release-badging.txt' -Encoding utf8
+          grep -q "package: name='io.github.androiddesktop'" artifacts/Androiddesktop-release-badging.txt
+          grep -q "versionCode='26'" artifacts/Androiddesktop-release-badging.txt
+          grep -q "versionName='0.3.23'" artifacts/Androiddesktop-release-badging.txt
 
       - name: Publish formal GitHub Release
-        shell: pwsh
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view v0.3.23 *> $null
-          if ($LASTEXITCODE -eq 0) {
-            gh release upload v0.3.23 artifacts\Androiddesktop-release.apk --clobber
-          } else {
-            gh release create v0.3.23 artifacts\Androiddesktop-release.apk --target $env:GITHUB_SHA --title "Androiddesktop v0.3.23" --notes-file verification\round43\release-notes-v0.3.23.md
-          }
-          if ($LASTEXITCODE -ne 0) { throw 'GitHub Release publish failed' }
+          if gh release view v0.3.23 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload v0.3.23 artifacts/Androiddesktop-release.apk \
+              --repo "$GITHUB_REPOSITORY" \
+              --clobber
+          else
+            gh release create v0.3.23 artifacts/Androiddesktop-release.apk \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --title "Androiddesktop v0.3.23" \
+              --notes-file verification/round43/release-notes-v0.3.23.md
+          fi
 
       - name: Upload build evidence
         uses: actions/upload-artifact@v4
