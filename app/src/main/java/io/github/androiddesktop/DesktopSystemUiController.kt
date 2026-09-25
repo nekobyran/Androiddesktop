@@ -77,7 +77,7 @@ import java.util.Locale
 import android.icu.util.ChineseCalendar
 
 /**
- * VoyageOS-inspired desktop system chrome backed by Android's real platform state.
+ * Android / Material 3 desktop system chrome backed by Android's real platform state.
  * This class owns presentation/platform integration only; desktop/window state stays in MainActivity/Rust core.
  */
 class DesktopSystemUiController(
@@ -186,10 +186,14 @@ class DesktopSystemUiController(
 
     }
 
-                fun buildTopBar(): View {
+    fun buildTopBar(): View {
         disposed = false
         val config = callbacks.customization()
-        val compactPortrait = activity.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_PORTRAIT
+        val resourcesConfig = activity.resources.configuration
+        val compactPortrait =
+            resourcesConfig.orientation == android.content.res.Configuration.ORIENTATION_PORTRAIT
+        val compactChrome = compactPortrait || resourcesConfig.screenWidthDp < 900
+
         val bar = FrameLayout(activity).apply {
             setPadding(dp(8), dp(6), dp(8), dp(6))
             minimumHeight = dp(56)
@@ -197,47 +201,69 @@ class DesktopSystemUiController(
             elevation = 0f
             clipChildren = false
             clipToPadding = false
-            contentDescription = "桌面顶栏，niri DMS 三段式"
+            contentDescription = "Android 桌面系统栏"
         }
 
-                val leftCluster = LinearLayout(activity).apply {
+        val systemRow = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            clipChildren = false
-            clipToPadding = false
-            contentDescription = "顶栏左段：启动台工作区卡片与运行应用卡片"
+            clipChildren = true
+            clipToPadding = true
+            contentDescription = "Android Material 3 系统栏"
+        }
+
+        val leftCluster = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            clipChildren = true
+            clipToPadding = true
+            contentDescription = "系统栏左侧：应用与运行任务"
         }
         val launcherWorkspace = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             addView(topBarIconButton(R.drawable.ic_material_apps_24, "应用启动器") { callbacks.showLauncher(false) })
-            addView(topBarIconButton(R.drawable.ic_workspace_24, "Niri 工作区概览") { callbacks.openWorkbench() })
+            if (config.workbenchEnabled && !compactPortrait) {
+                addView(topBarIconButton(R.drawable.ic_workspace_24, "工作区概览") { callbacks.openWorkbench() })
+            }
         }
-        leftCluster.addView(topBarRegion(launcherWorkspace, config))
+        leftCluster.addView(launcherWorkspace, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT))
+
         runningAppsHost = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            clipChildren = false
-            clipToPadding = false
-            contentDescription = "运行中的应用，仅图标"
+            clipChildren = true
+            clipToPadding = true
+            contentDescription = "运行中的应用"
         }
-        if (!compactPortrait) {
-            runningAppsRegion = topBarRegion(requireNotNull(runningAppsHost), config).apply { visibility = View.GONE }
-            leftCluster.addView(requireNotNull(runningAppsRegion), LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(44)).apply { marginStart = dp(8) })
+        if (!compactChrome) {
+            runningAppsRegion = runningAppsHost
+            leftCluster.addView(
+                runningAppsHost,
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT).apply { marginStart = dp(6) },
+            )
+        } else {
+            runningAppsRegion = null
         }
-        bar.addView(
-            leftCluster,
-            FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.START or Gravity.CENTER_VERTICAL),
-        )
+
+        val leftSlot = FrameLayout(activity).apply {
+            clipChildren = true
+            clipToPadding = true
+            addView(
+                leftCluster,
+                FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.START or Gravity.CENTER_VERTICAL),
+            )
+        }
+        systemRow.addView(leftSlot, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
 
         val centerLayer = FrameLayout(activity).apply {
-            clipChildren = false
-            clipToPadding = false
-            contentDescription = "顶栏中段：时间胶囊与灵动岛共用同一位置"
+            clipChildren = true
+            clipToPadding = true
+            contentDescription = "系统栏中央：时间与实时通知"
         }
         clockView = label("--:--", 15f, true, Material3Tokens.OnSurface).apply {
             gravity = Gravity.CENTER
-            contentDescription = "居中时间"
+            contentDescription = "时间"
             setPadding(dp(14), dp(6), dp(14), dp(6))
             background = Material3Tokens.ripple(Color.TRANSPARENT, dp(config.finderCornerRadiusDp))
             AppMotion.installPressFeedback(this)
@@ -247,43 +273,42 @@ class DesktopSystemUiController(
         messageIslandView = buildIslandView().also { island ->
             centerLayer.addView(island, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(46), Gravity.CENTER))
         }
-        centerRegion = topBarRegion(centerLayer, config, fillWidth = true)
-        bar.addView(
-            requireNotNull(centerRegion),
-            FrameLayout.LayoutParams(dp(if (compactPortrait) 112 else 190), ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER),
-        )
+        centerRegion = centerLayer
+        systemRow.addView(centerLayer, LinearLayout.LayoutParams(dp(collapsedCenterWidthDp()), ViewGroup.LayoutParams.MATCH_PARENT))
 
         val rightCluster = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
             clipChildren = false
             clipToPadding = false
-            contentDescription = "顶栏右段：通知、性能与功能卡片"
+            contentDescription = "系统栏右侧：通知与系统状态"
         }
         notificationAppsHost = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            contentDescription = "通知中心，显示最近有消息的前四个应用"
+            contentDescription = "通知中心"
             addView(topBarIconButton(R.drawable.ic_notifications_24, "通知中心") { anchor -> showNotificationCenter(anchor) })
         }
-        rightCluster.addView(topBarRegion(requireNotNull(notificationAppsHost), config))
+        rightCluster.addView(notificationAppsHost, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
-        if (!compactPortrait) {
-        val healthModules = LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        if (config.finderShowBattery) {
-            batteryView = topBarStatusButton(R.drawable.ic_battery_24, "--%", "电池状态") { anchor -> showBatteryPanel(anchor) }
-                .also(healthModules::addView)
-        } else {
-            batteryView = null
-        }
-        memoryView = compactHealthLabel("RAM --")
-        cpuView = compactHealthLabel("CPU --")
-        healthModules.addView(requireNotNull(memoryView))
-        healthModules.addView(requireNotNull(cpuView))
-        rightCluster.addView(topBarRegion(healthModules, config), LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT).apply { marginStart = dp(8) })
+        if (!compactChrome) {
+            val healthModules = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            if (config.finderShowBattery) {
+                batteryView = topBarStatusButton(R.drawable.ic_battery_24, "--%", "电池状态") { anchor -> showBatteryPanel(anchor) }.also(healthModules::addView)
+            } else {
+                batteryView = null
+            }
+            memoryView = compactHealthLabel("RAM --")
+            cpuView = compactHealthLabel("CPU --")
+            healthModules.addView(requireNotNull(memoryView))
+            healthModules.addView(requireNotNull(cpuView))
+            rightCluster.addView(
+                healthModules,
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT).apply { marginStart = dp(4) },
+            )
         } else {
             batteryView = null
             memoryView = null
@@ -294,16 +319,16 @@ class DesktopSystemUiController(
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        if (!compactPortrait) {
-        if (config.finderShowCoreStatus) {
-            coreView = topBarIconButton(R.drawable.ic_terminal_24, callbacks.coreStatusDescription()) { callbacks.openCoreSetup() }.also(controls::addView)
-        } else {
-            coreView = null
-        }
-        wifiView = topBarIconButton(R.drawable.ic_wifi_24, "无线局域网") { anchor -> showWifiPanel(anchor) }.also(controls::addView)
-        bluetoothView = topBarIconButton(R.drawable.ic_bluetooth_24, "蓝牙") { anchor -> showBluetoothPanel(anchor) }.also(controls::addView)
-        soundView = topBarIconButton(R.drawable.ic_volume_up_24, "声音") { anchor -> showSoundPanel(anchor) }.also(controls::addView)
-        controls.addView(topBarIconButton(R.drawable.ic_speed_24, "系统性能") { callbacks.openPerformance() })
+        if (!compactChrome) {
+            if (config.finderShowCoreStatus) {
+                coreView = topBarIconButton(R.drawable.ic_terminal_24, callbacks.coreStatusDescription()) { callbacks.openCoreSetup() }.also(controls::addView)
+            } else {
+                coreView = null
+            }
+            wifiView = topBarIconButton(R.drawable.ic_wifi_24, "无线局域网") { anchor -> showWifiPanel(anchor) }.also(controls::addView)
+            bluetoothView = topBarIconButton(R.drawable.ic_bluetooth_24, "蓝牙") { anchor -> showBluetoothPanel(anchor) }.also(controls::addView)
+            soundView = topBarIconButton(R.drawable.ic_volume_up_24, "声音") { anchor -> showSoundPanel(anchor) }.also(controls::addView)
+            controls.addView(topBarIconButton(R.drawable.ic_speed_24, "系统性能") { callbacks.openPerformance() })
         } else {
             coreView = null
             wifiView = null
@@ -311,22 +336,34 @@ class DesktopSystemUiController(
             soundView = null
         }
         controls.addView(topBarIconButton(R.drawable.ic_tune_24, "控制中心") { anchor -> showControlCenter(anchor) })
-        rightCluster.addView(topBarRegion(controls, config), LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT).apply { marginStart = dp(8) })
-        bar.addView(
-            rightCluster,
-            FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.END or Gravity.CENTER_VERTICAL),
+        rightCluster.addView(
+            controls,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT).apply { marginStart = dp(4) },
         )
 
+        val rightSlot = FrameLayout(activity).apply {
+            clipChildren = true
+            clipToPadding = true
+            addView(
+                rightCluster,
+                FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.END or Gravity.CENTER_VERTICAL),
+            )
+        }
+        systemRow.addView(rightSlot, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
 
+        bar.addView(
+            topBarRegion(systemRow, config, fillWidth = true),
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER),
+        )
 
         lastTopBarAppsSignature = ""
         refreshRunningApps(force = true)
         handler.removeCallbacks(ticker)
         handler.post(ticker)
-                return bar
+        return bar
     }
 
-    private fun topBarRegion(content: View, config: DesktopCustomization, fillWidth: Boolean = false): FrameLayout {
+    private fun topBarRegion(    private fun topBarRegion(content: View, config: DesktopCustomization, fillWidth: Boolean = false): FrameLayout {
         val blurEnabled = config.finderSurfaceStyle == DesktopSurfaceStyle.Gaussian ||
             config.finderSurfaceStyle == DesktopSurfaceStyle.Acrylic
         val blurRadius = when (config.finderSurfaceStyle) {
@@ -725,14 +762,21 @@ class DesktopSystemUiController(
         }
     }
 
-        private fun animateCenterRegionWidth(expanded: Boolean) {
-        val region = centerRegion ?: return
-        val current = region.layoutParams?.width?.takeIf { it > 0 } ?: dp(CENTER_TIME_WIDTH_DP)
-        val target = if (expanded) {
-            minOf(dp(CENTER_ISLAND_WIDTH_DP), (activity.resources.displayMetrics.widthPixels * 0.42f).toInt()).coerceAtLeast(dp(260))
-        } else {
-            dp(CENTER_TIME_WIDTH_DP)
+    private fun collapsedCenterWidthDp(): Int {
+        val config = activity.resources.configuration
+        return when {
+            config.orientation == android.content.res.Configuration.ORIENTATION_PORTRAIT -> 112
+            config.screenWidthDp < 900 -> 136
+            else -> CENTER_TIME_WIDTH_DP
         }
+    }
+
+    private fun animateCenterRegionWidth(expanded: Boolean) {
+        val region = centerRegion ?: return
+        val collapsedWidth = dp(collapsedCenterWidthDp())
+        val current = region.layoutParams?.width?.takeIf { it > 0 } ?: collapsedWidth
+        val widthBudget = (activity.resources.displayMetrics.widthPixels * 0.46f).toInt().coerceAtLeast(collapsedWidth)
+        val target = if (expanded) minOf(dp(CENTER_ISLAND_WIDTH_DP), widthBudget) else collapsedWidth
         if (current == target) return
         centerRegionWidthAnimator?.cancel()
         if (AppMotion.reducedMotion(activity)) {
@@ -749,7 +793,7 @@ class DesktopSystemUiController(
         }
     }
 
-    private fun showMessageIsland(entry: DesktopNotificationRepository.Entry) {
+    private fun showMessageIsland(    private fun showMessageIsland(entry: DesktopNotificationRepository.Entry) {
 
         val island = messageIslandView ?: return
         messageIslandEntry = entry
