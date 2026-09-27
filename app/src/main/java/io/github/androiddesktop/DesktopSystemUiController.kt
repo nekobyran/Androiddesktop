@@ -1099,13 +1099,31 @@ class DesktopSystemUiController(
         }
     }
 
+                private fun handoffFromActivePanel(action: () -> Unit) {
+        val popup = activePanelPopup
+        val container = activePanelContainer
+        if (popup == null) {
+            action()
+            return
+        }
+        if (container == null || !container.isShown) {
+            popup.dismiss()
+            action()
+            return
+        }
+        AppMotion.hidePopover(container) {
+            popup.dismiss()
+            action()
+        }
+    }
+
     private fun showControlCenter(anchor: View? = null) {
         showLargePanel(anchor, "控制中心", 420) { body ->
             body.addView(infoRow(SimpleDateFormat("M月d日 EEEE", Locale.getDefault()).format(Date()), "电量 ${batteryPercent().coerceAtLeast(0)}%"))
             val toggles = GridLayout(activity).apply { columnCount = 2 }
-                        toggles.addView(controlTile(if (wifiManager.isWifiEnabled) "无线局域网 · 开" else "无线局域网 · 关", R.drawable.ic_wifi_24) { showWifiPanel() })
+                                    toggles.addView(controlTile(if (wifiManager.isWifiEnabled) "无线局域网 · 开" else "无线局域网 · 关", R.drawable.ic_wifi_24) { showWifiPanel() })
             toggles.addView(controlTile(if (bluetoothEnabled()) "蓝牙 · 开" else "蓝牙 · 关", R.drawable.ic_bluetooth_24) { showBluetoothPanel() })
-            toggles.addView(controlTile("领航工作台", R.drawable.ic_workspace_24) { callbacks.openWorkbench() })
+            toggles.addView(controlTile("领航工作台", R.drawable.ic_workspace_24) { handoffFromActivePanel { callbacks.openWorkbench() } })
             toggles.addView(controlTile("通知中心", R.drawable.ic_notifications_24) { showNotificationCenter() })
 
             body.addView(toggles, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
@@ -1115,19 +1133,19 @@ class DesktopSystemUiController(
             body.addView(label("音量", 11f, true, Material3Tokens.OnSurfaceVariant), marginTop(4))
             body.addView(volumeSlider(), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)))
             if (!Settings.System.canWrite(activity)) {
-                body.addView(actionButton("允许修改系统设置以控制真实亮度") { requestWriteSettings() })
+                                                                body.addView(actionButton("允许修改系统设置以控制真实亮度") { handoffFromActivePanel { requestWriteSettings() } })
             }
 
             val tiles = GridLayout(activity).apply { columnCount = 2 }
             listOf(
-                Triple("浅色/深色", R.drawable.ic_dark_mode_24, { callbacks.toggleTheme() }),
+                Triple("浅色/深色", R.drawable.ic_dark_mode_24, { handoffFromActivePanel { callbacks.toggleTheme() } }),
                 Triple("通知", R.drawable.ic_notifications_24, { showNotificationCenter() }),
-                Triple("启动台", R.drawable.ic_material_apps_24, { callbacks.showLauncher(false) }),
-                Triple("显示桌面", R.drawable.ic_desktop_24, { callbacks.showDesktop() }),
-                Triple("搜索", R.drawable.ic_search_24, { callbacks.showLauncher(true) }),
-                Triple("网络", R.drawable.ic_language_24, { openInternetSettings() }),
-                Triple("设置", R.drawable.ic_settings_24, { callbacks.openSettings() }),
-                Triple("工具", R.drawable.ic_terminal_24, { callbacks.openTools() }),
+                Triple("启动台", R.drawable.ic_material_apps_24, { handoffFromActivePanel { callbacks.showLauncher(false) } }),
+                Triple("显示桌面", R.drawable.ic_desktop_24, { handoffFromActivePanel { callbacks.showDesktop() } }),
+                Triple("搜索", R.drawable.ic_search_24, { handoffFromActivePanel { callbacks.showLauncher(true) } }),
+                Triple("网络", R.drawable.ic_language_24, { handoffFromActivePanel { openInternetSettings() } }),
+                Triple("设置", R.drawable.ic_settings_24, { handoffFromActivePanel { callbacks.openSettings() } }),
+                Triple("工具", R.drawable.ic_terminal_24, { handoffFromActivePanel { callbacks.openTools() } }),
             ).forEach { (name, iconRes, action) -> tiles.addView(controlTile(name, iconRes, action)) }
             body.addView(tiles, marginTop(10))
         }

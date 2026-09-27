@@ -1106,6 +1106,72 @@ class EmbeddedWindowE2eTest {
         }
     }
     @Test
+    fun controlCenterHandsOffToActivityOwnedSurfacesWithoutStalePopup() {
+        val scenario = launchMainActivityForLockedDeviceTest()
+        var activity: MainActivity? = null
+        try {
+            scenario.onActivity { host ->
+                activity = host
+                allowTestHostOverKeyguard(host)
+            }
+            val host = requireNotNull(activity)
+            awaitHostSurfaceReady(host)
+
+            fun clickPanelAction(description: String) {
+                val clicked = onMain {
+                    val target = findDescendant(activeSystemPanel(host)) {
+                        it.visibility == View.VISIBLE && it.contentDescription?.toString() == description
+                    }
+                    target?.performClick() == true
+                }
+                assertTrue("Control-center action is not clickable: $description", clicked)
+            }
+
+            fun awaitSystemPanelDismissed() {
+                val deadline = SystemClock.uptimeMillis() + 2_000L
+                while (SystemClock.uptimeMillis() < deadline) {
+                    val dismissed = onMain {
+                        val controller = readField<DesktopSystemUiController?>(host, "desktopSystemUi")
+                            ?: return@onMain true
+                        readField<android.widget.PopupWindow?>(controller, "activePanelPopup") == null
+                    }
+                    if (dismissed) return
+                    Thread.sleep(25)
+                }
+                fail("Control-center PopupWindow remained active after handoff")
+            }
+
+            clickHostViewByDescription(host, "控制中心")
+            clickPanelAction("启动台")
+            awaitSystemPanelDismissed()
+            awaitLauncherVisible(host)
+            onMain {
+                host.javaClass.declaredMethods.first {
+                    it.name == "toggleLauncher" && it.parameterTypes.size == 1
+                }.apply { isAccessible = true }.invoke(host, false)
+            }
+
+            clickHostViewByDescription(host, "控制中心")
+            clickPanelAction("工具")
+            awaitSystemPanelDismissed()
+            val toolsDeadline = SystemClock.uptimeMillis() + 2_000L
+            var toolsVisible = false
+            while (SystemClock.uptimeMillis() < toolsDeadline) {
+                toolsVisible = onMain {
+                    (readField<Any?>(host, "toolsPanel") as? View)?.visibility == View.VISIBLE
+                }
+                if (toolsVisible) break
+                Thread.sleep(25)
+            }
+            assertTrue("Tools panel must become visible after control-center handoff", toolsVisible)
+            assertFalse("Control-center handoff must keep the desktop activity alive", host.isFinishing)
+            assertFalse("Control-center handoff must keep the desktop activity alive", host.isDestroyed)
+            emitEvidence("CONTROL_CENTER_HANDOFF launcher=true tools=true stalePopup=false hostAlive=true")
+        } finally {
+            scenario.close()
+        }
+    }
+    @Test
     fun portraitSystemChromeAndLaunchpadLayout() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val store = DesktopCustomizationStore(context)
