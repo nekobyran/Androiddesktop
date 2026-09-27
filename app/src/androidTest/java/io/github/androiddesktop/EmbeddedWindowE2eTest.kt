@@ -1004,6 +1004,39 @@ class EmbeddedWindowE2eTest {
         }
     }
     @Test
+    fun backClosesLaunchpadBeforeLeavingDesktop() {
+        val scenario = launchMainActivityForLockedDeviceTest()
+        var activity: MainActivity? = null
+        try {
+            scenario.onActivity { host ->
+                activity = host
+                allowTestHostOverKeyguard(host)
+                host.javaClass.declaredMethods.first {
+                    it.name == "toggleLauncher" && it.parameterTypes.size == 1
+                }.apply { isAccessible = true }.invoke(host, true)
+            }
+            val host = requireNotNull(activity)
+            awaitLauncherVisible(host)
+            assertEquals(View.VISIBLE, onMain { readField<View>(host, "launcherPanel").visibility })
+
+            onMain { host.onBackPressedDispatcher.onBackPressed() }
+
+            val deadline = SystemClock.uptimeMillis() + 2_000L
+            var visibility = View.VISIBLE
+            while (SystemClock.uptimeMillis() < deadline) {
+                visibility = onMain { readField<View>(host, "launcherPanel").visibility }
+                if (visibility != View.VISIBLE) break
+                Thread.sleep(25)
+            }
+            assertNotEquals("Back must dismiss Launchpad before leaving the desktop", View.VISIBLE, visibility)
+            assertFalse("Back from Launchpad must keep the desktop activity alive", host.isFinishing)
+            assertFalse("Back from Launchpad must keep the desktop activity alive", host.isDestroyed)
+            emitEvidence("BACK_NAV launchpadDismissed=true hostAlive=true")
+        } finally {
+            scenario.close()
+        }
+    }
+    @Test
     fun portraitSystemChromeAndLaunchpadLayout() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val store = DesktopCustomizationStore(context)

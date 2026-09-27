@@ -58,6 +58,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AppCompatDelegate
@@ -388,6 +389,19 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
         registerLauncherPackageReceiver()
         customization = customizationStore.load()
         setContentView(buildDesktopShell())
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                when {
+                    ::launcherPanel.isInitialized && launcherPanel.visibility == View.VISIBLE -> toggleLauncher(false)
+                    voyageWorkbench?.isOpen() == true -> voyageWorkbench?.close()
+                    else -> {
+                        isEnabled = false
+                        this@MainActivity.onBackPressedDispatcher.onBackPressed()
+                        isEnabled = true
+                    }
+                }
+            }
+        })
         registerShizukuCoreAvailabilityListener()
         applyDebugDockHoverOverride()
         updateConsole(buildNiriIntro())
@@ -3358,12 +3372,16 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
         floating.firstOrNull { it.focused }?.let { columnViews[it.windowId]?.bringToFront() }
     }
                 override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (event.action != KeyEvent.ACTION_DOWN) return super.dispatchKeyEvent(event)
-
-        if ((event.keyCode == KeyEvent.KEYCODE_BACK || event.keyCode == KeyEvent.KEYCODE_ESCAPE) && voyageWorkbench?.isOpen() == true) {
-            voyageWorkbench?.close()
+        if (event.keyCode == KeyEvent.KEYCODE_ESCAPE &&
+            (::launcherPanel.isInitialized && launcherPanel.visibility == View.VISIBLE || voyageWorkbench?.isOpen() == true)
+        ) {
+            if (event.action == KeyEvent.ACTION_UP) {
+                if (::launcherPanel.isInitialized && launcherPanel.visibility == View.VISIBLE) toggleLauncher(false)
+                else voyageWorkbench?.close()
+            }
             return true
         }
+        if (event.action != KeyEvent.ACTION_DOWN) return super.dispatchKeyEvent(event)
 
         when {
             shortcutMatches(DesktopShortcutAction.Search, event) -> {
