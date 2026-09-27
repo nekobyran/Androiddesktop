@@ -318,13 +318,37 @@ class DesktopSettingsPanel(
     }
 
     private fun buildDesktopPage(parent: LinearLayout) = with(parent) {
+        addView(choiceRow("桌面显示模式", DesktopDisplayMode.entries, state.displayMode, ::displayModeLabel) { mode ->
+            update { copy(displayMode = mode) }
+            renderCategory(Category.Desktop, animate = false)
+        })
+        addView(infoRow(
+            "模式说明",
+            if (state.displayMode == DesktopDisplayMode.Android) {
+                "Android 样式桌面：普通应用直接由 Android 启动，不依赖特权 CORE；内建设置/文件/浏览器仍在桌面内部打开。"
+            } else {
+                "Desktop 桌面模式：应用进入桌面窗口路线，需要 Shizuku / Sui 或无线调试提供特权能力。"
+            },
+        ))
+        if (state.displayMode == DesktopDisplayMode.Android) {
+            addView(choiceRow("Android 应用启动方式", AndroidAppLaunchStyle.entries, state.androidLaunchStyle, ::androidLaunchStyleLabel) {
+                update { copy(androidLaunchStyle = it) }
+            })
+            addView(infoRow(
+                "启动方式说明",
+                if (state.androidLaunchStyle == AndroidAppLaunchStyle.Direct) {
+                    "Direct：点击图标后直接启动目标 Android Activity。"
+                } else {
+                    "PseudoDirect：从真实图标锚点连续展开，再无缝交给目标 Android Activity。"
+                },
+            ))
+        }
         addView(toggleRow("领航工作台", "顶栏工作台概览与窗口快速切换", state.workbenchEnabled) { update { copy(workbenchEnabled = it) } })
         addView(toggleRow("双击打开", "启动台项目需双击后启动", state.doubleClickOpen) { update { copy(doubleClickOpen = it) } })
         addView(toggleRow("启用窗口吸附", "自由窗口拖到桌面边缘后吸附到半屏/全屏区域", state.windowSnappingEnabled) { update { copy(windowSnappingEnabled = it) } })
         addView(infoRow("独立设置", "Dock、顶栏、底栏、窗口与启动台均为左侧独立设置页"))
         addView(infoRow("快捷键", "请在左侧“快捷键”页面查看和修改全部桌面快捷键"))
     }
-
     private fun buildShortcutsPage(parent: LinearLayout) = with(parent) {
         addView(infoRow("说明", context.getString(R.string.settings_shortcuts_help)))
         val current = shortcutStore.load()
@@ -1279,6 +1303,15 @@ class DesktopSettingsPanel(
         DesktopWindowChromeStyle.TitleBar -> "标题栏（图标 + 标题 + 三按钮）"
     }
 
+    private fun displayModeLabel(value: DesktopDisplayMode): String = when (value) {
+        DesktopDisplayMode.Android -> "Android 样式桌面"
+        DesktopDisplayMode.Desktop -> "Desktop 桌面模式"
+    }
+
+    private fun androidLaunchStyleLabel(value: AndroidAppLaunchStyle): String = when (value) {
+        AndroidAppLaunchStyle.Direct -> "Direct"
+        AndroidAppLaunchStyle.PseudoDirect -> "PseudoDirect"
+    }
     private fun windowModeLabel(value: DesktopWindowMode): String = when (value) {
         DesktopWindowMode.Rules -> "规则"
         DesktopWindowMode.Freeform -> "自由"

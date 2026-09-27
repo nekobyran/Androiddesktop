@@ -126,7 +126,7 @@ class EmbeddedWindowE2eTest {
     }
 
     @Test
-    fun defaultDockSeedsRealAppIcons() {
+    fun freshDockStartsWithoutPinnedApps() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val prefs = context.getSharedPreferences("androiddesktop.dock", Context.MODE_PRIVATE)
         val oldPinned = prefs.getString("pinned_packages_v1", null)
@@ -142,25 +142,14 @@ class EmbeddedWindowE2eTest {
             }
             val host = requireNotNull(activity)
             awaitHostSurfaceReady(host)
-            val deadline = SystemClock.uptimeMillis() + 6_000L
-            var stats = intArrayOf(0, 0)
-            while (SystemClock.uptimeMillis() < deadline) {
-                stats = onMain {
-                    val row = readField<ViewGroup>(host, "pinnedDockAppsRow")
-                    var drawableCount = 0
-                    fun collect(view: View) {
-                        if (view is ImageView && view.drawable != null) drawableCount++
-                        if (view is ViewGroup) for (index in 0 until view.childCount) collect(view.getChildAt(index))
-                    }
-                    collect(row)
-                    intArrayOf(row.childCount, drawableCount)
-                }
-                if (stats[0] >= 3 && stats[1] >= 3) break
-                Thread.sleep(50)
+            Thread.sleep(1_000L)
+            val pinnedCount = onMain {
+                readField<ViewGroup>(host, "pinnedDockAppsRow").childCount
             }
-            assertTrue("Fresh Dock must seed at least settings/files/browser icons: ${stats.contentToString()}", stats[0] >= 3)
-            assertTrue("Fresh Dock seeded apps must expose real drawables: ${stats.contentToString()}", stats[1] >= 3)
-            emitEvidence("DOCK_DEFAULT seeded=${stats[0]} drawableCount=${stats[1]}")
+            assertEquals("Fresh Dock must stay empty until the user pins an app", 0, pinnedCount)
+            assertEquals("", prefs.getString("pinned_packages_v1", "").orEmpty())
+            assertTrue("Fresh Dock initialization marker must be persisted", prefs.getBoolean("defaults_seeded_v3", false))
+            emitEvidence("DOCK_DEFAULT pinned=0 seededMarker=true")
         } finally {
             scenario.close()
             val editor = prefs.edit().remove("pinned_packages_v1").remove("defaults_seeded_v3")
@@ -169,7 +158,6 @@ class EmbeddedWindowE2eTest {
             editor.commit()
         }
     }
-
     @Test
     fun configurableWindowTitleBarExposesIconTitleAndThreeControls() {
         val context = ApplicationProvider.getApplicationContext<Context>()

@@ -1629,21 +1629,11 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
             .start()
     }
 
-    private fun ensureDefaultPinnedDockApps(apps: List<DesktopApp>) {
+    private fun ensureDefaultPinnedDockApps() {
         if (dockPrefs.getBoolean("defaults_seeded_v3", false)) return
+        // Fresh installs intentionally keep the middle Dock section empty.
+        // Pinned apps appear only after an explicit user action; running apps live on the right.
         if (pinnedDockPackages.isEmpty()) {
-            val defaults = buildList {
-                add(internalSettingsPackage)
-                add(internalFileManagerPackage)
-                add(internalBrowserPackage)
-                apps.asSequence()
-                    .filter { it.packageName.isNotBlank() && it.packageName != packageName }
-                    .map { it.packageName }
-                    .distinct()
-                    .take(5)
-                    .forEach(::add)
-            }.distinct().take(8)
-            pinnedDockPackages.addAll(defaults)
             persistPinnedDockPackages()
         }
         dockPrefs.edit().putBoolean("defaults_seeded_v3", true).apply()
@@ -2093,7 +2083,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
         source: String,
     ) {
         launchableAppsCache = apps
-        ensureDefaultPinnedDockApps(apps)
+        ensureDefaultPinnedDockApps()
         launcherRecords = records
         launcherDataGeneration++
         launcherRenderedGeneration = -1
@@ -2687,6 +2677,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
         val colorSchemeChanged = previous.themeMode != updated.themeMode ||
             previous.colorSource != updated.colorSource ||
             (updated.colorSource == DesktopColorSource.Custom && previous.customColorSeedArgb != updated.customColorSeedArgb)
+                        val displayModeChanged = previous.displayMode != updated.displayMode
         val windowModeChanged = previous.windowMode != updated.windowMode
         val wallpaperChanged = previous.wallpaperMode != updated.wallpaperMode ||
             previous.wallpaperUris != updated.wallpaperUris ||
@@ -2705,6 +2696,14 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
         val launcherPageBeforeRebuild = if (launcherChanged && ::launcherPager.isInitialized) launcherPager.currentItem else 0
         val launcherListPositionBeforeRebuild = if (launcherChanged && ::launcherList.isInitialized) launcherList.firstVisiblePosition else 0
         customization = updated
+        if (displayModeChanged) {
+            if (updated.displayMode == DesktopDisplayMode.Desktop) {
+                rootLayer.post { requestDesktopModeAuthorization() }
+            } else {
+                toggleWirelessGuide(false, refresh = false)
+                updateCoreStatusUi(true, getString(R.string.android_desktop_core_not_required), "ANDROID")
+            }
+        }
         if (windowModeChanged) {
             niriManager.setAllFloating(updated.windowMode == DesktopWindowMode.Freeform)
         }
