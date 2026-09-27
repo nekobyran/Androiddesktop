@@ -950,6 +950,11 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
         val holder = FrameLayout(this).apply {
             clipChildren = false
             clipToPadding = false
+            contentDescription = if (customization.displayMode == DesktopDisplayMode.Android) {
+                "Android 桌面任务栏"
+            } else {
+                "桌面 Dock"
+            }
         }
 
                 dockContentBar = LinearLayout(this).apply {
@@ -1058,7 +1063,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
             }
         }
 
-        val radius = scaled(24)
+        val radius = scaled(if (customization.displayMode == DesktopDisplayMode.Android) 28 else 24)
         val borderColor = ColorUtils.setAlphaComponent(
             Material3Tokens.OutlineVariant,
             (requestedAlpha * 0.34f).toInt().coerceIn(18, 112),
@@ -1688,7 +1693,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
         }
         persistPinnedDockPackages()
         refreshPinnedDockApps()
-        Toast.makeText(this, if (pinned) "已固定到 Dock" else "已从 Dock 取消固定", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, if (pinned) "已固定到任务栏" else "已从任务栏取消固定", Toast.LENGTH_SHORT).show()
     }
 
     private fun persistPinnedDockPackages() {
@@ -4149,7 +4154,11 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
             box.addView(
                 View(this).apply {
                     background = Material3Tokens.surface(
-                        ColorUtils.setAlphaComponent(Material3Tokens.OnSurface, 204),
+                        if (customization.displayMode == DesktopDisplayMode.Android) {
+                            Material3Tokens.Primary
+                        } else {
+                            ColorUtils.setAlphaComponent(Material3Tokens.OnSurface, 204)
+                        },
                         indicatorSize / 2,
                     )
                     importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
@@ -4286,6 +4295,13 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
     }
 
     private fun installDockMagnificationHover(surface: View) {
+        if (
+            customization.displayMode == DesktopDisplayMode.Android ||
+            customization.dockHoverStyle == DesktopDockHoverStyle.Disabled
+        ) {
+            surface.setOnHoverListener(null)
+            return
+        }
         surface.setOnHoverListener { _, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_HOVER_ENTER,
@@ -4296,10 +4312,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
                     val pointerCell = dockPointerCell(items, event.rawX, event.rawY)
                     if (pointerCell != null) {
                         if (event.actionMasked == MotionEvent.ACTION_HOVER_ENTER) {
-                            Log.i(
-                                "AndroiddesktopDock",
-                                "hover enter pointerCell=${"%.3f".format(Locale.US, pointerCell)} items=${items.size}",
-                            )
+                            Log.i("AndroiddesktopDock", "hover enter")
                         }
                         applyDockMagnification(
                             items = items,
@@ -4308,10 +4321,9 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
                         )
                     }
                 }
-
                 MotionEvent.ACTION_HOVER_EXIT -> {
                     val generation = ++dockHoverGeneration
-                    Log.i("AndroiddesktopDock", "hover exit generation=$generation")
+                    Log.i("AndroiddesktopDock", "hover exit")
                     surface.postDelayed({
                         if (generation == dockHoverGeneration) resetDockMagnification()
                     }, 70L)

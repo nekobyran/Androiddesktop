@@ -1,0 +1,150 @@
+name: Publish Androiddesktop v0.3.23
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/publish-v0.3.23.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK packages
+        shell: bash
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platforms;android-36" "build-tools;36.1.0" "platform-tools"
+
+      - name: Use official Gradle distribution
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("gradle/wrapper/gradle-wrapper.properties")
+          s = p.read_text(encoding="utf-8")
+          s = s.replace(
+              "https\\://mirrors.cloud.tencent.com/gradle/gradle-9.4.1-bin.zip",
+              "https\\://services.gradle.org/distributions/gradle-9.4.1-bin.zip",
+          )
+          p.write_text(s, encoding="utf-8")
+          PY
+          chmod +x gradlew
+
+      - name: Restore unchanged native libraries from v0.3.22
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/androiddesktop-baseline"
+          gh release download v0.3.22 \
+            --repo "$GITHUB_REPOSITORY" \
+            --pattern "Androiddesktop-release.apk" \
+            --dir "$RUNNER_TEMP/androiddesktop-baseline"
+          APK="$RUNNER_TEMP/androiddesktop-baseline/Androiddesktop-release.apk"
+          for ABI in arm64-v8a armeabi-v7a x86 x86_64; do
+            CORE_DIR="app/build/generated/rustJniLibs/$ABI"
+            PAIR_DIR="app/build/generated/remotePairingJniLibs/$ABI"
+            mkdir -p "$CORE_DIR" "$PAIR_DIR"
+            unzip -p "$APK" "lib/$ABI/libandroiddesktop_core.so" > "$CORE_DIR/libandroiddesktop_core.so"
+            unzip -p "$APK" "lib/$ABI/libandroiddesktop_pairing_jni.so" > "$PAIR_DIR/libandroiddesktop_pairing_jni.so"
+            test -s "$CORE_DIR/libandroiddesktop_core.so"
+            test -s "$PAIR_DIR/libandroiddesktop_pairing_jni.so"
+          done
+
+      - name: Verify Rust sources are unchanged from v0.3.22
+        shell: bash
+        run: |
+          git diff --quiet v0.3.22 -- project/androiddesktop-rust-core project/androiddesktop-pairing-jni-rust-core
+          test "$?" -eq 0
+
+      - name: Build and verify Android release
+        shell: bash
+        run: |
+          ./gradlew --no-daemon --max-workers=1 \
+            :app:testDebugUnitTest \
+            :app:lintDebug \
+            :app:assembleRelease \
+            -x :app:buildRustCoreDebug \
+            -x :app:buildRemotePairingJniDebug \
+            -x :app:buildRustCoreRelease \
+            -x :app:buildRemotePairingJniRelease \
+            --stacktrace
+
+      - name: Sign with stable release key
+        shell: bash
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROIDDESKTOP_KEYSTORE_B64 }}
+          KEY_ALIAS: ${{ secrets.ANDROIDDESKTOP_KEY_ALIAS }}
+          STORE_PASS: ${{ secrets.ANDROIDDESKTOP_KEYSTORE_PASS }}
+          KEY_PASS: ${{ secrets.ANDROIDDESKTOP_KEY_PASS }}
+        run: |
+          test -n "$KEYSTORE_B64"
+          test -n "$KEY_ALIAS"
+          test -n "$STORE_PASS"
+          if [ -z "$KEY_PASS" ]; then KEY_PASS="$STORE_PASS"; fi
+
+          mkdir -p artifacts
+          KEYSTORE="$RUNNER_TEMP/androiddesktop-release.jks"
+          printf '%s' "$KEYSTORE_B64" | base64 --decode > "$KEYSTORE"
+          UNSIGNED="app/build/outputs/apk/release/app-release-unsigned.apk"
+          test -s "$UNSIGNED"
+
+          BUILD_TOOLS="$ANDROID_HOME/build-tools/36.1.0"
+          ALIGNED="$RUNNER_TEMP/Androiddesktop-release-aligned.apk"
+          SIGNED="artifacts/Androiddesktop-release.apk"
+
+          "$BUILD_TOOLS/zipalign" -p -f 4 "$UNSIGNED" "$ALIGNED"
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks "$KEYSTORE" \
+            --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass "pass:$STORE_PASS" \
+            --key-pass "pass:$KEY_PASS" \
+            --out "$SIGNED" \
+            "$ALIGNED"
+          "$BUILD_TOOLS/apksigner" verify --verbose "$SIGNED"
+          "$BUILD_TOOLS/aapt" dump badging "$SIGNED" > artifacts/Androiddesktop-release-badging.txt
+
+          grep -q "package: name='io.github.androiddesktop'" artifacts/Androiddesktop-release-badging.txt
+          grep -q "versionCode='26'" artifacts/Androiddesktop-release-badging.txt
+          grep -q "versionName='0.3.23'" artifacts/Androiddesktop-release-badging.txt
+
+      - name: Publish formal GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view v0.3.23 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload v0.3.23 artifacts/Androiddesktop-release.apk \
+              --repo "$GITHUB_REPOSITORY" \
+              --clobber
+          else
+            gh release create v0.3.23 artifacts/Androiddesktop-release.apk \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --title "Androiddesktop v0.3.23" \
+              --notes-file verification/round43/release-notes-v0.3.23.md
+          fi
+
+      - name: Upload build evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: Androiddesktop-v0.3.23
+          path: |
+            artifacts/Androiddesktop-release.apk
+            artifacts/Androiddesktop-release-badging.txt
