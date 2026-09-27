@@ -1037,6 +1037,75 @@ class EmbeddedWindowE2eTest {
         }
     }
     @Test
+    fun backAndEscapeDismissTransientDesktopChromeBeforeLeavingHost() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val store = DesktopCustomizationStore(context)
+        val original = store.load()
+        store.save(original.copy(bottomBarEnabled = true))
+        val scenario = launchMainActivityForLockedDeviceTest()
+        var activity: MainActivity? = null
+        try {
+            scenario.onActivity { host ->
+                activity = host
+                allowTestHostOverKeyguard(host)
+            }
+            val host = requireNotNull(activity)
+            awaitHostSurfaceReady(host)
+
+            fun invokeSingleArgument(name: String, argument: Any?) = onMain {
+                host.javaClass.declaredMethods.first {
+                    it.name == name && it.parameterTypes.size == 1
+                }.apply { isAccessible = true }.invoke(host, argument)
+            }
+
+            fun awaitPanelVisibility(fieldName: String, expected: Int) {
+                val deadline = SystemClock.uptimeMillis() + 2_000L
+                var actual = View.GONE
+                while (SystemClock.uptimeMillis() < deadline) {
+                    actual = onMain {
+                        (readField<Any?>(host, fieldName) as? View)?.visibility ?: View.GONE
+                    }
+                    if (actual == expected) return
+                    Thread.sleep(25)
+                }
+                assertEquals("$fieldName visibility", expected, actual)
+            }
+
+            invokeSingleArgument("toggleStartMenu", true)
+            awaitPanelVisibility("startMenuPanel", View.VISIBLE)
+            onMain { host.onBackPressedDispatcher.onBackPressed() }
+            awaitPanelVisibility("startMenuPanel", View.GONE)
+
+            invokeSingleArgument("toggleStartMenu", true)
+            awaitPanelVisibility("startMenuPanel", View.VISIBLE)
+            invokeSingleArgument("toggleToolsPanel", true)
+            awaitPanelVisibility("toolsPanel", View.VISIBLE)
+            awaitPanelVisibility("startMenuPanel", View.GONE)
+            onMain { host.onBackPressedDispatcher.onBackPressed() }
+            awaitPanelVisibility("toolsPanel", View.GONE)
+
+            invokeSingleArgument("toggleScalePanel", true)
+            awaitPanelVisibility("scalePanel", View.VISIBLE)
+            onMain { host.onBackPressedDispatcher.onBackPressed() }
+            awaitPanelVisibility("scalePanel", View.GONE)
+
+            invokeSingleArgument("showDiagnosticConsole", null)
+            awaitPanelVisibility("consolePanel", View.VISIBLE)
+            onMain {
+                assertTrue(host.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ESCAPE)))
+                assertTrue(host.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ESCAPE)))
+            }
+            awaitPanelVisibility("consolePanel", View.GONE)
+
+            assertFalse("Transient chrome dismissal must keep the desktop activity alive", host.isFinishing)
+            assertFalse("Transient chrome dismissal must keep the desktop activity alive", host.isDestroyed)
+            emitEvidence("BACK_NAV transientChrome startMenu=true tools=true scale=true consoleEscape=true mutualExclusive=true hostAlive=true")
+        } finally {
+            scenario.close()
+            store.save(original)
+        }
+    }
+    @Test
     fun portraitSystemChromeAndLaunchpadLayout() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val store = DesktopCustomizationStore(context)

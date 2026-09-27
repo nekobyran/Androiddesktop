@@ -391,14 +391,12 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
         setContentView(buildDesktopShell())
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                when {
-                    ::launcherPanel.isInitialized && launcherPanel.visibility == View.VISIBLE -> toggleLauncher(false)
-                    voyageWorkbench?.isOpen() == true -> voyageWorkbench?.close()
-                    else -> {
-                        isEnabled = false
-                        this@MainActivity.onBackPressedDispatcher.onBackPressed()
-                        isEnabled = true
-                    }
+                if (dismissTopmostDesktopOverlay()) return
+                isEnabled = false
+                try {
+                    this@MainActivity.onBackPressedDispatcher.onBackPressed()
+                } finally {
+                    isEnabled = true
                 }
             }
         })
@@ -1413,6 +1411,10 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
         val panel = startMenuPanel ?: return
         val target = show ?: (panel.visibility != View.VISIBLE)
         if (target) {
+            toggleLauncher(false)
+            toggleToolsPanel(false)
+            toggleScalePanel(false)
+            toggleConsolePanel(false)
             panel.visibility = View.VISIBLE
             panel.animate().cancel()
             panel.animate().alpha(1f).setDuration(150L).start()
@@ -2441,6 +2443,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
         if (show) {
             ensureToolsPanel()
             toggleLauncher(false)
+            toggleStartMenu(false)
             toggleScalePanel(false)
             toggleConsolePanel(false)
             toolsPanel.post { AppMotion.showPopover(toolsPanel, fromBottomStart = false) }
@@ -2557,6 +2560,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
             ensureScalePanel()
             scaleValueView.text = GlobalUiScale.summary(this)
             toggleLauncher(false)
+            toggleStartMenu(false)
             toggleToolsPanel(false)
             toggleConsolePanel(false)
             scalePanel.post { AppMotion.showPopover(scalePanel, fromBottomStart = false) }
@@ -3372,13 +3376,8 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
         floating.firstOrNull { it.focused }?.let { columnViews[it.windowId]?.bringToFront() }
     }
                 override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (event.keyCode == KeyEvent.KEYCODE_ESCAPE &&
-            (::launcherPanel.isInitialized && launcherPanel.visibility == View.VISIBLE || voyageWorkbench?.isOpen() == true)
-        ) {
-            if (event.action == KeyEvent.ACTION_UP) {
-                if (::launcherPanel.isInitialized && launcherPanel.visibility == View.VISIBLE) toggleLauncher(false)
-                else voyageWorkbench?.close()
-            }
+        if (event.keyCode == KeyEvent.KEYCODE_ESCAPE && hasDismissibleDesktopOverlay()) {
+            if (event.action == KeyEvent.ACTION_UP) dismissTopmostDesktopOverlay()
             return true
         }
         if (event.action != KeyEvent.ACTION_DOWN) return super.dispatchKeyEvent(event)
@@ -3447,6 +3446,26 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
         }
         applyWorkspaceState(niriManager.toggleFloating(id))
     }
+    private fun hasDismissibleDesktopOverlay(): Boolean =
+        voyageWorkbench?.isOpen() == true ||
+            (::launcherPanel.isInitialized && launcherPanel.visibility == View.VISIBLE) ||
+            (::toolsPanel.isInitialized && toolsPanel.visibility == View.VISIBLE) ||
+            (::scalePanel.isInitialized && scalePanel.visibility == View.VISIBLE) ||
+            (::consolePanel.isInitialized && consolePanel.visibility == View.VISIBLE) ||
+            startMenuPanel?.visibility == View.VISIBLE
+
+    private fun dismissTopmostDesktopOverlay(): Boolean {
+        when {
+            voyageWorkbench?.isOpen() == true -> voyageWorkbench?.close()
+            ::launcherPanel.isInitialized && launcherPanel.visibility == View.VISIBLE -> toggleLauncher(false)
+            ::toolsPanel.isInitialized && toolsPanel.visibility == View.VISIBLE -> toggleToolsPanel(false)
+            ::scalePanel.isInitialized && scalePanel.visibility == View.VISIBLE -> toggleScalePanel(false)
+            ::consolePanel.isInitialized && consolePanel.visibility == View.VISIBLE -> toggleConsolePanel(false)
+            startMenuPanel?.visibility == View.VISIBLE -> toggleStartMenu(false)
+            else -> return false
+        }
+        return true
+    }
     private fun shortcutMatches(action: DesktopShortcutAction, event: KeyEvent): Boolean =
         (shortcuts[action] ?: shortcutStore.defaultFor(action)).matches(event)
         private fun toggleLauncher(forceVisible: Boolean? = null) {
@@ -3457,6 +3476,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
             ensureLauncherPanel()
             launcherPanel.bringToFront()
             Log.i("AndroiddesktopLauncher", "zOrderOnShow index=${rootLayer.indexOfChild(launcherPanel)} childCount=${rootLayer.childCount}")
+            toggleStartMenu(false)
             toggleToolsPanel(false)
             toggleScalePanel(false)
             toggleConsolePanel(false)
@@ -4089,6 +4109,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
         if (console.text.toString() != lastConsoleText) console.text = lastConsoleText
         toggleToolsPanel(false)
         toggleLauncher(false)
+        toggleStartMenu(false)
         if (consolePanel.visibility != View.VISIBLE) {
             consolePanel.post { AppMotion.showPopover(consolePanel, fromBottomStart = false) }
         }
