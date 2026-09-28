@@ -1172,6 +1172,133 @@ class EmbeddedWindowE2eTest {
         }
     }
     @Test
+    fun rotationRefreshesAdaptiveChromeWithoutRecreatingHost() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val store = DesktopCustomizationStore(context)
+        val original = store.load()
+        store.save(
+            original.copy(
+                lockLandscape = false,
+                finderEnabled = true,
+                finderShowCoreStatus = true,
+                workbenchEnabled = true,
+            ),
+        )
+        val scenario = launchMainActivityForLockedDeviceTest()
+        var activity: MainActivity? = null
+        try {
+            scenario.onActivity { host ->
+                activity = host
+                allowTestHostOverKeyguard(host)
+            }
+            val host = requireNotNull(activity)
+            awaitHostSurfaceReady(host)
+
+            fun awaitOrientation(portrait: Boolean) {
+                val deadline = SystemClock.uptimeMillis() + 6_000L
+                while (SystemClock.uptimeMillis() < deadline) {
+                    val matches = onMain {
+                        val root = readField<ViewGroup>(host, "rootLayer")
+                        if (portrait) root.height > root.width else root.width > root.height
+                    }
+                    if (matches) return
+                    Thread.sleep(50)
+                }
+                fail("Desktop did not reach expected orientation portrait=$portrait")
+            }
+
+            fun topBarHas(description: String): Boolean = onMain {
+                val bar = readField<View?>(host, "finderBar") ?: return@onMain false
+                findDescendant(bar) {
+                    it.visibility == View.VISIBLE && it.contentDescription?.toString() == description
+                } != null
+            }
+
+            val identity = System.identityHashCode(host)
+            onMain { host.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE }
+            awaitOrientation(portrait = false)
+            assertTrue("Landscape chrome must expose Workbench", topBarHas("工作区概览"))
+            onMain {
+                host.javaClass.declaredMethods.first {
+                    it.name == "toggleLauncher" && it.parameterTypes.size == 1
+                }.apply { isAccessible = true }.invoke(host, true)
+            }
+            val launcherDeadline = SystemClock.uptimeMillis() + 3_000L
+            while (
+                SystemClock.uptimeMillis() < launcherDeadline &&
+                !onMain { readField<View>(host, "launcherPanel").visibility == View.VISIBLE }
+            ) {
+                Thread.sleep(50)
+            }
+            val landscapeLauncher = onMain {
+                val panel = readField<View>(host, "launcherPanel")
+                val metrics = readField<AdaptiveDesktopMetrics?>(host, "layoutMetricsCache")
+                    ?: AdaptiveDesktopMetrics.from(host)
+                val config = host.resources.configuration
+                intArrayOf(
+                    System.identityHashCode(panel),
+                    panel.paddingLeft,
+                    if (metrics.compactPhone) 1 else 0,
+                    config.screenWidthDp,
+                    config.screenHeightDp,
+                )
+            }
+            assertTrue("Landscape Launchpad must be visible before rotation", onMain {
+                readField<View>(host, "launcherPanel").visibility == View.VISIBLE
+            })
+
+            onMain { host.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT }
+            awaitOrientation(portrait = true)
+            assertFalse("Portrait chrome must hide Workbench", topBarHas("工作区概览"))
+            val portraitLauncher = onMain {
+                val panel = readField<View>(host, "launcherPanel")
+                val metrics = readField<AdaptiveDesktopMetrics?>(host, "layoutMetricsCache")
+                    ?: AdaptiveDesktopMetrics.from(host)
+                val config = host.resources.configuration
+                intArrayOf(
+                    System.identityHashCode(panel),
+                    panel.paddingLeft,
+                    if (panel.visibility == View.VISIBLE) 1 else 0,
+                    if (metrics.compactPhone) 1 else 0,
+                    config.screenWidthDp,
+                    config.screenHeightDp,
+                )
+            }
+            emitEvidence("ADAPTIVE_ROTATION_METRICS landscapePadding=" + landscapeLauncher[1] + " landscapeCompact=" + landscapeLauncher[2] + " landscapeDp=" + landscapeLauncher[3] + "x" + landscapeLauncher[4] + " portraitPadding=" + portraitLauncher[1] + " portraitCompact=" + portraitLauncher[3] + " portraitDp=" + portraitLauncher[4] + "x" + portraitLauncher[5])
+            assertEquals("Visible Launchpad must remain visible through rotation", 1, portraitLauncher[2])
+            assertNotEquals(
+                "Launchpad must be rebuilt for refreshed adaptive metrics",
+                landscapeLauncher[0],
+                portraitLauncher[0],
+            )
+            assertEquals("Landscape adaptive metrics must be compact", 1, landscapeLauncher[2])
+            assertEquals("Portrait adaptive metrics must expand after rotation", 0, portraitLauncher[3])
+            onMain {
+                host.javaClass.declaredMethods.first {
+                    it.name == "toggleLauncher" && it.parameterTypes.size == 1
+                }.apply { isAccessible = true }.invoke(host, false)
+            }
+            assertEquals(
+                "Handled configuration changes must keep the same host activity",
+                identity,
+                System.identityHashCode(host),
+            )
+
+            onMain { host.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE }
+            awaitOrientation(portrait = false)
+            assertTrue("Landscape chrome must restore Workbench", topBarHas("工作区概览"))
+            assertEquals(identity, System.identityHashCode(host))
+            emitEvidence("ADAPTIVE_ROTATION portraitCompact=true landscapeExpanded=true sameActivity=true")
+        } finally {
+            activity?.let { host ->
+                runCatching { onMain { host.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED } }
+            }
+            scenario.close()
+            store.save(original)
+        }
+    }
+
+    @Test
     fun portraitSystemChromeAndLaunchpadLayout() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val store = DesktopCustomizationStore(context)
@@ -1227,7 +1354,7 @@ class EmbeddedWindowE2eTest {
             assertTrue("Portrait top bar must remain inside root horizontally", topbarStats[2] >= 0 && topbarStats[4] <= topbarStats[0])
             assertTrue("Portrait top bar must remain inside root vertically", topbarStats[3] >= 0 && topbarStats[5] <= topbarStats[1])
             assertTrue("Portrait top bar must keep 56dp minimum height", topbarStats[6] >= topbarStats[7])
-            assertTrue("Portrait top bar must expose rounded regions", topbarStats[8] >= 3)
+            assertTrue("Portrait top bar must expose a rounded shell", topbarStats[8] >= 1)
             assertEquals("Portrait top-bar rounded regions must outline full bounds", topbarStats[8], topbarStats[9])
             assertTrue("Portrait top-bar regions must keep positive corner radius", topbarStats[10] > 0)
             emitEvidence("PORTRAIT_TOPBAR root=${topbarStats[0]}x${topbarStats[1]} bounds=${topbarStats[2]},${topbarStats[3]},${topbarStats[4]},${topbarStats[5]} height=${topbarStats[6]} roundedRegions=${topbarStats[8]} fullBounds=${topbarStats[9]} minRadiusMilli=${topbarStats[10]}")

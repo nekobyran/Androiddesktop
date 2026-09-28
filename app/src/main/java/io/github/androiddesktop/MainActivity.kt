@@ -10,6 +10,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 
@@ -193,7 +194,10 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
     }
     private var shizukuAvailabilityListenerRegistered = false
     private var shizukuRecoveryRunnable: Runnable? = null
-        private val layoutMetrics by lazy { AdaptiveDesktopMetrics.from(this) }
+    private var layoutMetricsCache: AdaptiveDesktopMetrics? = null
+    private val layoutMetrics: AdaptiveDesktopMetrics
+        get() = layoutMetricsCache ?: AdaptiveDesktopMetrics.from(this).also { layoutMetricsCache = it }
+
     private val onboardingPrefs by lazy { getSharedPreferences("androiddesktop.onboarding", Context.MODE_PRIVATE) }
         private val dockPrefs by lazy { getSharedPreferences("androiddesktop.dock", Context.MODE_PRIVATE) }
         private val customizationStore by lazy { DesktopCustomizationStore(this) }
@@ -747,6 +751,63 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
     }
 
 
+    private fun restoreTransientSurfaceImmediately(view: View?, visible: Boolean) {
+        view ?: return
+        view.visibility = if (visible) View.VISIBLE else View.GONE
+        view.alpha = if (visible) 1f else 0f
+        view.scaleX = 1f
+        view.scaleY = 1f
+        view.translationY = 0f
+        if (visible) view.bringToFront()
+    }
+
+    private fun rebuildAdaptiveTransientSurfaces() {
+        if (::launcherPanel.isInitialized) {
+            val wasVisible = launcherPanel.visibility == View.VISIBLE
+            val page = if (::launcherPager.isInitialized) launcherPager.currentItem else 0
+            launcherSearchRunnable?.let { runnable ->
+                if (::launcherSearchInput.isInitialized) launcherSearchInput.removeCallbacks(runnable)
+            }
+            launcherSearchRunnable = null
+            (launcherPanel.parent as? ViewGroup)?.removeView(launcherPanel)
+            launcherPanel = buildLauncherPanel()
+            rootLayer.addView(launcherPanel)
+            launcherRenderedGeneration = -1
+            launchableAppsCache?.let { renderLauncherApps(it, launcherQuery) }
+            restoreTransientSurfaceImmediately(launcherPanel, wasVisible)
+            if (
+                wasVisible &&
+                customization.launcherLayoutMode == DesktopLauncherLayoutMode.PagedGrid &&
+                launcherPagedAdapter.itemCount > 0
+            ) {
+                launcherPager.setCurrentItem(page.coerceIn(0, launcherPagedAdapter.itemCount - 1), false)
+            }
+        }
+
+        if (::toolsPanel.isInitialized) {
+            val wasVisible = toolsPanel.visibility == View.VISIBLE
+            (toolsPanel.parent as? ViewGroup)?.removeView(toolsPanel)
+            toolsPanel = buildToolsPanel()
+            rootLayer.addView(toolsPanel)
+            restoreTransientSurfaceImmediately(toolsPanel, wasVisible)
+        }
+
+        if (::scalePanel.isInitialized) {
+            val wasVisible = scalePanel.visibility == View.VISIBLE
+            (scalePanel.parent as? ViewGroup)?.removeView(scalePanel)
+            scalePanel = buildScalePanel()
+            rootLayer.addView(scalePanel)
+            restoreTransientSurfaceImmediately(scalePanel, wasVisible)
+        }
+
+        if (::consolePanel.isInitialized) {
+            val wasVisible = consolePanel.visibility == View.VISIBLE
+            (consolePanel.parent as? ViewGroup)?.removeView(consolePanel)
+            consolePanel = buildConsolePanel()
+            desktopLayer.addView(consolePanel)
+            restoreTransientSurfaceImmediately(consolePanel, wasVisible)
+        }
+    }
     private fun buildTopBar(): View {
         desktopSystemUi?.dispose()
                 val controller = DesktopSystemUiController(
@@ -2676,6 +2737,25 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost {
             }
         }
     }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        layoutMetricsCache = AdaptiveDesktopMetrics.from(this)
+        if (!::rootLayer.isInitialized || isFinishing || isDestroyed) return
+
+        val startMenuWasVisible = startMenuPanel?.visibility == View.VISIBLE
+        rebuildDesktopChrome()
+        restoreTransientSurfaceImmediately(startMenuPanel, startMenuWasVisible)
+        rebuildAdaptiveTransientSurfaces()
+        applyDesktopSafeInsets()
+        ViewCompat.requestApplyInsets(rootLayer)
+        if (::windowLayer.isInitialized) {
+            windowLayer.post {
+                if (!isFinishing && !isDestroyed) applyWindowManagementMode(animated = false)
+            }
+        }
+    }
+
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) {
