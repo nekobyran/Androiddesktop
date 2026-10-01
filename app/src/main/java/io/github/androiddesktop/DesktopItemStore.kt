@@ -280,6 +280,53 @@ class DesktopItemHost(
 
     fun addAppToDesktop() = showAppPicker(parentFolderId = null)
 
+    /**
+     * 首次运行时把可用应用铺到桌面上，让移动模式一进来就是「图标摆在桌面上」的常规形态。
+     * 只铺当前屏幕放得下的数量，之后由用户自行增删或整理。
+     */
+    fun seedIfEmpty(apps: List<DesktopApp>): Boolean {
+        if (store.load().isNotEmpty()) return false
+        val grid = rootGridMetrics()
+        val capacity = (grid.columns * grid.rows).coerceAtLeast(1)
+        val picks = apps
+            .filter { it.packageName.isNotBlank() }
+            .distinctBy { it.packageName }
+            .take(capacity)
+        if (picks.isEmpty()) return false
+        picks.forEachIndexed { index, app ->
+            store.addApp(
+                app = app,
+                parentFolderId = null,
+                x = grid.x(index),
+                y = grid.y(index),
+            )
+        }
+        refresh(animate = false)
+        return true
+    }
+
+    private class RootGridMetrics(
+        val columns: Int,
+        val rows: Int,
+        val itemWidth: Int,
+        val itemHeight: Int,
+        val gap: Int,
+        val padding: Int,
+    ) {
+        fun x(index: Int): Int = padding + (index % columns) * (itemWidth + gap)
+        fun y(index: Int): Int = padding + (index / columns) * (itemHeight + gap)
+    }
+
+    private fun rootGridMetrics(): RootGridMetrics {
+        val width = layer.width.takeIf { it > 0 } ?: dp(900)
+        val height = layer.height.takeIf { it > 0 } ?: dp(600)
+        val step = itemWidth + gridGap
+        val stepY = itemHeight + gridGap
+        val columns = max(1, (width - gridPadding * 2) / step)
+        val rows = max(1, (height - gridPadding * 2) / stepY)
+        return RootGridMetrics(columns, rows, itemWidth, itemHeight, gridGap, gridPadding)
+    }
+
     fun arrange() {
         val columns = max(1, (layer.width - gridPadding * 2) / (itemWidth + gridGap))
         store.arrangeRoot(columns, itemWidth + gridGap, itemHeight + gridGap, gridPadding)

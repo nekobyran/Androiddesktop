@@ -35,6 +35,20 @@ object DesktopCoreNative {
     ): FloatArray
 
     @JvmStatic
+    private external fun dockMinimizeMeshVertices(
+        sourceLeft: Float,
+        sourceTop: Float,
+        sourceRight: Float,
+        sourceBottom: Float,
+        targetLeft: Float,
+        targetTop: Float,
+        targetRight: Float,
+        targetBottom: Float,
+        progress: Float,
+        effect: Int,
+    ): FloatArray
+
+    @JvmStatic
     private external fun ruleLayout(
         requestedWidths: IntArray,
         focusIndex: Int,
@@ -54,6 +68,37 @@ object DesktopCoreNative {
         liftPercent: Int,
         glowPercent: Int,
     ): FloatArray
+
+    @JvmStatic
+    external fun dockMetricLayout(
+        dockHeightDp: Int,
+        iconSizeDp: Int,
+        iconScaledSizeDp: Int,
+        iconSpacingDp: Int,
+        density: Float,
+    ): FloatArray
+
+    @JvmStatic
+    external fun dockReflectionLayout(
+        iconSizePx: Float,
+        strengthPercent: Int,
+        gapPx: Float,
+    ): FloatArray
+
+    @JvmStatic
+    external fun dockPreviewSize(
+        widthDp: Int,
+        heightDp: Int,
+        radiusDp: Int,
+        density: Float,
+    ): FloatArray
+
+    @JvmStatic
+    external fun dockMinimizeProfile(
+        speedPercent: Int,
+        frameWait: Int,
+        shiftHeld: Boolean,
+    ): Long
 
     @JvmStatic
     external fun pageCount(total: Int, rows: Int, columns: Int): Int
@@ -148,12 +193,6 @@ object DesktopCoreNative {
 
     @JvmStatic
     external fun windowRouteStorageV1ToCurrentId(stored: String): Int
-
-    @JvmStatic
-    private external fun windowRoutePolicyBits(route: Int): Int
-
-    @JvmStatic
-    external fun windowRouteLaunchPlan(route: Int): IntArray
 
     @JvmStatic
     external fun windowRouteLabelNative(route: Int): String
@@ -477,6 +516,26 @@ object DesktopCoreNative {
         return DockGenieMesh(columns, rows, vertices)
     }
 
+    /**
+     * Minimize/restore mesh for the configured effect: 0 = 神奇效果, 1 = 缩放效果, 2 = 吮吸效果.
+     * Rust keeps all three exact reverses at progress 0/1 and owns the per-row geometry.
+     */
+    fun dockMinimizeMesh(source: RectF, target: RectF, progress: Float, effect: Int): DockGenieMesh {
+        val packedDimensions = dockGenieMeshDimensions(
+            source.left, source.top, source.right, source.bottom,
+            target.left, target.top, target.right, target.bottom,
+        )
+        val columns = (packedDimensions ushr 32).toInt()
+        val rows = packedDimensions.toInt()
+        val vertices = dockMinimizeMeshVertices(
+            source.left, source.top, source.right, source.bottom,
+            target.left, target.top, target.right, target.bottom, progress, effect,
+        )
+        require(columns > 0 && rows > 0) { "Rust Dock minimize returned invalid mesh dimensions" }
+        require(vertices.size == (columns + 1) * (rows + 1) * 2) { "Rust Dock minimize returned an invalid mesh payload" }
+        return DockGenieMesh(columns, rows, vertices)
+    }
+
     fun ruleRects(
         requestedWidths: IntArray,
         focusIndex: Int,
@@ -491,25 +550,8 @@ object DesktopCoreNative {
         }
     }
 
-            data class WindowRoutePolicy(
-        val usesSystemWindow: Boolean,
-        val requiresTrustedCore: Boolean,
-        val requiresPrivilege: Boolean,
-    )
-
-    fun windowRoutePolicy(route: Int): WindowRoutePolicy {
-        val bits = windowRoutePolicyBits(route)
-        return WindowRoutePolicy(
-            usesSystemWindow = bits and ROUTE_POLICY_SYSTEM_WINDOW != 0,
-            requiresTrustedCore = bits and ROUTE_POLICY_REQUIRES_CORE != 0,
-            requiresPrivilege = bits and ROUTE_POLICY_REQUIRES_PRIVILEGE != 0,
-        )
-    }
     data class WindowSnapTarget(val kind: Int, val bounds: Rect)
 
-    private const val ROUTE_POLICY_SYSTEM_WINDOW = 1
-    private const val ROUTE_POLICY_REQUIRES_CORE = 1 shl 1
-        private const val ROUTE_POLICY_REQUIRES_PRIVILEGE = 1 shl 2
     const val WINDOW_SNAP_FULLSCREEN = 1
     const val WINDOW_SNAP_LEFT = 2
     const val WINDOW_SNAP_RIGHT = 3

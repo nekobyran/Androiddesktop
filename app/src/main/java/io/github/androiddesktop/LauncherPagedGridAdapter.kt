@@ -16,7 +16,7 @@ class LauncherPagedGridAdapter(
     private val columnsProvider: () -> Int,
     private val surfaceStyleProvider: () -> DesktopSurfaceStyle,
     private val fullscreenProvider: () -> Boolean,
-    private val tileFactory: (DesktopApp) -> View,
+    private val tileFactory: (DesktopApp, View?) -> View,
 ) : RecyclerView.Adapter<LauncherPagedGridAdapter.PageHolder>() {
     private var apps: List<DesktopApp> = emptyList()
 
@@ -81,7 +81,7 @@ class LauncherPagedGridAdapter(
             pageIndex: Int,
             surfaceStyle: DesktopSurfaceStyle,
             fullscreen: Boolean,
-            tileFactory: (DesktopApp) -> View,
+            tileFactory: (DesktopApp, View?) -> View,
         ) {
             card.contentDescription = "启动台第 ${pageIndex + 1} 页"
             if (fullscreen) {
@@ -108,25 +108,30 @@ class LauncherPagedGridAdapter(
                 card.setStrokeColor(stroke)
             }
 
-            grid.removeAllViews()
+            val density = card.resources.displayMetrics.density
+            val horizontalMargin = (10 * density).roundToInt()
+            val verticalMargin = (8 * density).roundToInt()
+            while (grid.childCount > apps.size) grid.removeViewAt(grid.childCount - 1)
             grid.rowCount = rows
             grid.columnCount = columns
             apps.forEachIndexed { index, app ->
                 val row = index / columns
                 val column = index % columns
-                val tile = tileFactory(app)
-                grid.addView(
-                    tile,
-                    GridLayout.LayoutParams(
-                        GridLayout.spec(row, 1, 1f),
-                        GridLayout.spec(column, 1, 1f),
-                    ).apply {
-                        width = 0
-                        height = 0
-                        val density = card.resources.displayMetrics.density
-                        setMargins((10 * density).roundToInt(), (8 * density).roundToInt(), (10 * density).roundToInt(), (8 * density).roundToInt())
-                    },
-                )
+                val existing = if (index < grid.childCount) grid.getChildAt(index) else null
+                val tile = tileFactory(app, existing)
+                val params = GridLayout.LayoutParams(
+                    GridLayout.spec(row, 1, 1f),
+                    GridLayout.spec(column, 1, 1f),
+                ).apply {
+                    width = 0
+                    height = 0
+                    setMargins(horizontalMargin, verticalMargin, horizontalMargin, verticalMargin)
+                }
+                if (tile === existing) {
+                    tile.layoutParams = params
+                } else {
+                    grid.addView(tile, params)
+                }
             }
         }
     }

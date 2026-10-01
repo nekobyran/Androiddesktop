@@ -714,61 +714,51 @@ pub const CUSTOMIZATION_WALLPAPER_DAY_START_HOUR: i32 = 26;
 pub const CUSTOMIZATION_WALLPAPER_NIGHT_START_HOUR: i32 = 27;
 pub const CUSTOMIZATION_WINDOW_TITLE_BAR_HEIGHT_DP: i32 = 28;
 
-pub const WINDOW_ROUTE_POLICY_SYSTEM_WINDOW: i32 = 1;
-pub const WINDOW_ROUTE_POLICY_REQUIRES_CORE: i32 = 1 << 1;
-pub const WINDOW_ROUTE_POLICY_REQUIRES_PRIVILEGE: i32 = 1 << 2;
+pub const CUSTOMIZATION_DOCK_ICON_SPACING_DP: i32 = 29;
+pub const CUSTOMIZATION_DOCK_EDGE_MARGIN_DP: i32 = 30;
+pub const CUSTOMIZATION_DOCK_ICON_SIZE_DP: i32 = 31;
+pub const CUSTOMIZATION_DOCK_ICON_SCALED_SIZE_DP: i32 = 32;
+pub const CUSTOMIZATION_DOCK_ICON_GLOW_PERCENT: i32 = 33;
+pub const CUSTOMIZATION_DOCK_ICON_BACKGROUND_GLOW_PERCENT: i32 = 34;
+pub const CUSTOMIZATION_DOCK_REFLECTION_PERCENT: i32 = 35;
+pub const CUSTOMIZATION_DOCK_REFLECTION_GAP_DP: i32 = 36;
+pub const CUSTOMIZATION_DOCK_ICON_BACKGROUND_GLOW_COLOR_RGB: i32 = 37;
+pub const CUSTOMIZATION_DOCK_IDLE_DELAY_MS: i32 = 38;
+pub const CUSTOMIZATION_DOCK_PREVIEW_WIDTH_DP: i32 = 39;
+pub const CUSTOMIZATION_DOCK_PREVIEW_HEIGHT_DP: i32 = 40;
+pub const CUSTOMIZATION_DOCK_PREVIEW_RADIUS_DP: i32 = 41;
+pub const CUSTOMIZATION_DOCK_PREVIEW_ANIMATION_MS: i32 = 42;
+pub const CUSTOMIZATION_DOCK_MINIMIZE_ANIMATION_SPEED_PERCENT: i32 = 43;
+pub const CUSTOMIZATION_DOCK_MINIMIZE_FRAME_WAIT: i32 = 44;
+pub const CUSTOMIZATION_DOCK_MINIMIZE_ICON_OFFSET_DP: i32 = 45;
 
 /// One-time migration boundary for persisted route values created before the desktop was
 /// standardized on the application-owned trusted VirtualDisplay workspace. Historical names
 /// are accepted only so an existing installation can migrate once; runtime routing has one path.
 pub fn window_route_storage_v1_to_current_id(stored: &str) -> Result<i32, String> {
     match stored {
-        "Auto" => Ok(0),
-        "ShellTaskFreeform"
+        "Auto"
+        | "ShellTaskFreeform"
         | "AdbNativeFreeform"
         | "NativeFreeformAdb"
         | "AndroidTilingWmAdb"
         | "ActivityOptionsCompatibility"
-        | "ActivityOptions" => Ok(1),
-        "SystemServiceWindowControl"
+        | "ActivityOptions"
+        | "SystemServiceWindowControl"
         | "ShizukuSystemFreeform"
-        | "DroidOsShizuku" => Ok(2),
-        "BinderFreeformControl"
+        | "DroidOsShizuku"
+        | "BinderFreeformControl"
         | "HybridPrivilegedFreeform"
-        | "FreeformShellHybrid" => Ok(3),
-        "VirtualDisplayWorkspace"
+        | "FreeformShellHybrid"
+        | "VirtualDisplayWorkspace"
         | "VirtualDisplayEmbedded"
         | "TrustedShizuku"
         | "TrustedWirelessAdb"
-        | "DextopVirtualDisplay" => Ok(4),
+        | "DextopVirtualDisplay" => Ok(0),
         _ => Err(format!("unknown persisted window route: {stored}")),
     }
 }
 
-pub fn window_route_policy(route: i32) -> Result<i32, String> {
-    match route {
-        0 => Ok(WINDOW_ROUTE_POLICY_REQUIRES_CORE | WINDOW_ROUTE_POLICY_REQUIRES_PRIVILEGE),
-        1 | 2 | 3 => Ok(WINDOW_ROUTE_POLICY_SYSTEM_WINDOW | WINDOW_ROUTE_POLICY_REQUIRES_PRIVILEGE),
-        4 => Ok(WINDOW_ROUTE_POLICY_REQUIRES_CORE | WINDOW_ROUTE_POLICY_REQUIRES_PRIVILEGE),
-        _ => Err(format!("unknown window route id: {route}")),
-    }
-}
-
-pub const WINDOW_STRATEGY_SHELL_TASK_FREEFORM: i32 = 0;
-pub const WINDOW_STRATEGY_SYSTEM_SERVICE_WINDOW_CONTROL: i32 = 1;
-pub const WINDOW_STRATEGY_BINDER_FREEFORM_CONTROL: i32 = 2;
-pub const WINDOW_STRATEGY_VIRTUAL_DISPLAY: i32 = 3;
-
-pub fn window_route_launch_plan(route: i32) -> Result<Vec<i32>, String> {
-    match route {
-        0 => Ok(vec![WINDOW_STRATEGY_SYSTEM_SERVICE_WINDOW_CONTROL, WINDOW_STRATEGY_BINDER_FREEFORM_CONTROL, WINDOW_STRATEGY_SHELL_TASK_FREEFORM]),
-        1 => Ok(vec![WINDOW_STRATEGY_SHELL_TASK_FREEFORM]),
-        2 => Ok(vec![WINDOW_STRATEGY_SYSTEM_SERVICE_WINDOW_CONTROL]),
-        3 => Ok(vec![WINDOW_STRATEGY_BINDER_FREEFORM_CONTROL]),
-        4 => Ok(vec![WINDOW_STRATEGY_VIRTUAL_DISPLAY]),
-        _ => Err(format!("unknown window route id: {route}")),
-    }
-}
 pub const PRIVILEGE_BACKEND_SHIZUKU_SUI: i32 = 0;
 pub const PRIVILEGE_BACKEND_WIRELESS_ADB: i32 = 1;
 pub const PRIVILEGE_BACKEND_STELLAR: i32 = 2;
@@ -789,22 +779,14 @@ pub fn privilege_channel_plan(channel: i32) -> Result<Vec<i32>, String> {
 
 pub fn window_route_label(route: i32) -> Result<&'static str, String> {
     match route {
-        0 => Ok("自动"),
-        1 => Ok("Shell Task Freeform"),
-        2 => Ok("System Service Window Control"),
-        3 => Ok("Binder Freeform Control"),
-        4 => Ok("应用内 VirtualDisplay Workspace"),
+        0 => Ok("应用内 VirtualDisplay Workspace"),
         _ => Err(format!("unknown window route id: {route}")),
     }
 }
 
 pub fn window_route_summary(route: i32) -> Result<&'static str, String> {
     match route {
-        0 => Ok("自动按 System Service Window Control → Binder Freeform Control → Shell Task Freeform 顺序尝试；每条路线都必须验证真实 Task windowingMode/bounds，不把未实现或被 OEM 忽略的控制伪装成成功。"),
-        1 => Ok("通过所选特权通道执行 shell task/freeform 控制，目标 Activity 运行在 Android 系统 Task 窗口；这是系统窗口路线，不是应用内嵌入。"),
-        2 => Ok("预留给 system_server/system service 窗口控制引擎；未接入对应受信系统服务时必须明确返回不可用，不回退成 shell 命令。"),
-        3 => Ok("预留给专用 Binder freeform 控制引擎；未获得对应 Binder 能力时必须明确返回不可用，不回退成 shell 命令。"),
-        4 => Ok("由 shell/root CORE 创建 trusted VirtualDisplay 与 AVC 流，Androiddesktop 在自己的窗口 Surface 中显示第三方应用并回传输入；不创建 Android 分屏或外部 Task 窗口。"),
+        0 => Ok("由 shell/root CORE 创建 trusted VirtualDisplay 与 AVC 流，Androiddesktop 在自己的窗口 Surface 中显示第三方应用并回传输入；不创建 Android 分屏或外部 Task 窗口。"),
         _ => Err(format!("unknown window route id: {route}")),
     }
 }
@@ -925,6 +907,23 @@ pub fn normalize_customization_int(setting: i32, value: i32) -> Result<i32, Stri
         CUSTOMIZATION_LAUNCHER_WINDOW_HEIGHT_DP => 320..=1200,
         CUSTOMIZATION_WALLPAPER_DAY_START_HOUR | CUSTOMIZATION_WALLPAPER_NIGHT_START_HOUR => 0..=23,
         CUSTOMIZATION_WINDOW_TITLE_BAR_HEIGHT_DP => 32..=72,
+        CUSTOMIZATION_DOCK_ICON_SPACING_DP => 0..=48,
+        CUSTOMIZATION_DOCK_EDGE_MARGIN_DP => 0..=120,
+        CUSTOMIZATION_DOCK_ICON_SIZE_DP => 24..=96,
+        CUSTOMIZATION_DOCK_ICON_SCALED_SIZE_DP => 48..=180,
+        CUSTOMIZATION_DOCK_ICON_GLOW_PERCENT => 0..=100,
+        CUSTOMIZATION_DOCK_ICON_BACKGROUND_GLOW_PERCENT => 0..=100,
+        CUSTOMIZATION_DOCK_REFLECTION_PERCENT => 0..=90,
+        CUSTOMIZATION_DOCK_REFLECTION_GAP_DP => 0..=12,
+        CUSTOMIZATION_DOCK_ICON_BACKGROUND_GLOW_COLOR_RGB => 0..=0x00FF_FFFF,
+        CUSTOMIZATION_DOCK_IDLE_DELAY_MS => 0..=8000,
+        CUSTOMIZATION_DOCK_PREVIEW_WIDTH_DP => 96..=320,
+        CUSTOMIZATION_DOCK_PREVIEW_HEIGHT_DP => 64..=240,
+        CUSTOMIZATION_DOCK_PREVIEW_RADIUS_DP => 0..=28,
+        CUSTOMIZATION_DOCK_PREVIEW_ANIMATION_MS => 0..=480,
+        CUSTOMIZATION_DOCK_MINIMIZE_ANIMATION_SPEED_PERCENT => 25..=300,
+        CUSTOMIZATION_DOCK_MINIMIZE_FRAME_WAIT => 0..=6,
+        CUSTOMIZATION_DOCK_MINIMIZE_ICON_OFFSET_DP => 0..=320,
 
         _ => return Err(format!("unknown customization setting id: {setting}")),
 
@@ -949,6 +948,7 @@ pub const CUSTOMIZATION_ENUM_CHROME_LAUNCH_STYLE: i32 = 13;
 pub const CUSTOMIZATION_ENUM_DESKTOP_DISPLAY_MODE: i32 = 14;
 pub const CUSTOMIZATION_ENUM_ANDROID_LAUNCH_STYLE: i32 = 15;
 pub const CUSTOMIZATION_ENUM_WINDOW_CHROME_STYLE: i32 = 16;
+pub const CUSTOMIZATION_ENUM_DOCK_MINIMIZE_EFFECT: i32 = 17;
 
 pub const DESKTOP_APP_LAUNCH_WINDOW: i32 = 0;
 pub const DESKTOP_APP_LAUNCH_ANDROID_DIRECT: i32 = 1;
@@ -1055,6 +1055,11 @@ pub fn customization_enum_current_id(setting: i32, stored: &str) -> Result<i32, 
         },
         CUSTOMIZATION_ENUM_WINDOW_CHROME_STYLE => match stored {
             "TitleBar" => 1,
+            _ => 0,
+        },
+        CUSTOMIZATION_ENUM_DOCK_MINIMIZE_EFFECT => match stored {
+            "Genie" => 1,
+            "Scale" => 2,
             _ => 0,
         },
         _ => return Err(format!("unknown customization enum setting id: {setting}")),
@@ -1980,6 +1985,7 @@ const DOCK_GENIE_STAGGER: f32 = 0.50;
 const DOCK_GENIE_WIDTH_BULGE: f32 = 0.35;
 const DOCK_GENIE_SHAPE_END: f32 = 0.66;
 const DOCK_GENIE_DESCEND_START: f32 = 0.0;
+const DOCK_MINIMIZE_SUCK_PINCH: f32 = 0.35;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FloatRect {
@@ -2122,6 +2128,143 @@ pub fn dock_genie_mesh(source: FloatRect, target: FloatRect, raw_progress: f32) 
     vertices
 }
 
+/// MyDockFinder 最小化窗口特效：0 = 神奇效果（Genie），1 = 缩放效果，2 = 吮吸效果。
+pub const DOCK_MINIMIZE_EFFECT_GENIE: i32 = 0;
+pub const DOCK_MINIMIZE_EFFECT_SCALE: i32 = 1;
+pub const DOCK_MINIMIZE_EFFECT_SUCK: i32 = 2;
+
+/// Dispatches the minimize/restore mesh for the configured effect.
+///
+/// Every effect returns the same `(columns + 1) * (rows + 1) * 2` vertex layout and is an exact
+/// geometric reverse at `progress = 0` (source rectangle) and `progress = 1` (target rectangle),
+/// which keeps minimize and restore symmetric for all three effects.
+pub fn dock_minimize_mesh(
+    source: FloatRect,
+    target: FloatRect,
+    raw_progress: f32,
+    effect: i32,
+) -> Vec<f32> {
+    let (columns, rows) = dock_genie_mesh_dimensions(source, target);
+    let progress = raw_progress.clamp(0.0, 1.0);
+    if progress <= 0.0 {
+        return rectangular_mesh(source, columns, rows);
+    }
+    if progress >= 1.0 {
+        return rectangular_mesh(target, columns, rows);
+    }
+    match effect {
+        DOCK_MINIMIZE_EFFECT_SCALE => dock_minimize_scale_mesh(source, target, columns, rows, progress),
+        DOCK_MINIMIZE_EFFECT_SUCK => dock_minimize_suck_mesh(source, target, columns, rows, progress),
+        _ => dock_genie_mesh(source, target, progress),
+    }
+}
+
+/// 缩放效果：整块窗口作为刚体均匀缩放到目标矩形，没有逐行滞后，也没有宽度鼓包。
+fn dock_minimize_scale_mesh(
+    source: FloatRect,
+    target: FloatRect,
+    columns: usize,
+    rows: usize,
+    progress: f32,
+) -> Vec<f32> {
+    let p = smoothstep01(progress);
+    let mut vertices = Vec::with_capacity((columns + 1) * (rows + 1) * 2);
+    for row in 0..=rows {
+        let v = row as f32 / rows as f32;
+        for column in 0..=columns {
+            let u = column as f32 / columns as f32;
+            let source_x = lerp_f32(source.left, source.right, u);
+            let source_y = lerp_f32(source.top, source.bottom, v);
+            let target_x = lerp_f32(target.left, target.right, u);
+            let target_y = lerp_f32(target.top, target.bottom, v);
+            vertices.push(lerp_f32(source_x, target_x, p));
+            vertices.push(lerp_f32(source_y, target_y, p));
+        }
+    }
+    vertices
+}
+
+/// 吮吸效果：面向 Dock 的边先被吸走，远端滞后，横轴在中途收缩到目标宽度的 65% 再回弹。
+fn dock_minimize_suck_mesh(
+    source: FloatRect,
+    target: FloatRect,
+    columns: usize,
+    rows: usize,
+    progress: f32,
+) -> Vec<f32> {
+    let direction = dock_genie_direction(source, target);
+    let vertical = matches!(
+        direction,
+        DockGenieDirection::Bottom | DockGenieDirection::Top
+    );
+    let source_cross_center = if vertical {
+        source.center_x()
+    } else {
+        source.center_y()
+    };
+    let target_cross_center = if vertical {
+        target.center_x()
+    } else {
+        target.center_y()
+    };
+    let source_cross_size = if vertical {
+        source.width()
+    } else {
+        source.height()
+    };
+    let target_cross_size = if vertical {
+        target.width()
+    } else {
+        target.height()
+    };
+
+    let mut vertices = Vec::with_capacity((columns + 1) * (rows + 1) * 2);
+    for row in 0..=rows {
+        let v = row as f32 / rows as f32;
+        for column in 0..=columns {
+            let u = column as f32 / columns as f32;
+            let (main_norm, cross_norm) = match direction {
+                DockGenieDirection::Bottom => (v, u),
+                DockGenieDirection::Top => (1.0 - v, u),
+                DockGenieDirection::Right => (u, v),
+                DockGenieDirection::Left => (1.0 - u, v),
+            };
+            let trailing_lag = 1.0 - main_norm;
+            let local = (progress * (1.0 + DOCK_GENIE_STAGGER)
+                - trailing_lag * DOCK_GENIE_STAGGER)
+                .clamp(0.0, 1.0);
+            let travel = local * local;
+            let pinch = 1.0 - DOCK_MINIMIZE_SUCK_PINCH * (std::f32::consts::PI * local).sin();
+            let cross_size =
+                (lerp_f32(source_cross_size, target_cross_size, travel) * pinch).max(0.0);
+            let cross_center = lerp_f32(source_cross_center, target_cross_center, travel);
+            let cross = cross_center + (cross_norm - 0.5) * cross_size;
+
+            let (source_main, target_main) = if vertical {
+                (
+                    lerp_f32(source.top, source.bottom, v),
+                    lerp_f32(target.top, target.bottom, v),
+                )
+            } else {
+                (
+                    lerp_f32(source.left, source.right, u),
+                    lerp_f32(target.left, target.right, u),
+                )
+            };
+            let main = lerp_f32(source_main, target_main, travel);
+
+            if vertical {
+                vertices.push(cross);
+                vertices.push(main);
+            } else {
+                vertices.push(main);
+                vertices.push(cross);
+            }
+        }
+    }
+    vertices
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DockInteractionSpec {
     pub style: i32,
@@ -2201,6 +2344,76 @@ pub fn dock_interaction_layout(
     Ok(result)
 }
 
+/// Returns [item_size_px, icon_size_px, icon_scaled_size_px, icon_spacing_px] for one Dock item.
+///
+/// `dock_height_dp` is the adaptive metrics value; the stored icon size acts as an upper bound so a
+/// user-picked value never overflows the Dock surface and defaults keep the historical 0.78 ratio.
+pub fn dock_metric_layout(
+    dock_height_dp: i32,
+    icon_size_dp: i32,
+    icon_scaled_size_dp: i32,
+    icon_spacing_dp: i32,
+    density: f32,
+) -> Result<[f32; 4], String> {
+    if !density.is_finite() || density <= 0.0 {
+        return Err("dock metric density must be finite and positive".to_string());
+    }
+    let dock_height_dp = dock_height_dp.clamp(36, 120);
+    let icon_size_dp = icon_size_dp.clamp(24, 96).min(dock_height_dp - 4).max(24);
+    let icon_scaled_size_dp = icon_scaled_size_dp.clamp(48, 180).max(icon_size_dp);
+    let icon_spacing_dp = icon_spacing_dp.clamp(0, 48);
+    Ok([
+        (dock_height_dp + icon_spacing_dp) as f32 * density,
+        icon_size_dp as f32 * density,
+        icon_scaled_size_dp as f32 * density,
+        icon_spacing_dp as f32 * density,
+    ])
+}
+
+/// Returns [reflection_height_px, reflection_alpha] for the mirrored icon image below a Dock item.
+///
+/// A strength of zero removes the reflection entirely, so Android can skip the extra draw pass.
+pub fn dock_reflection_layout(icon_size_px: f32, strength_percent: i32, gap_px: f32) -> [f32; 2] {
+    let strength = strength_percent.clamp(0, 90) as f32 / 100.0;
+    if strength <= 0.0 || !icon_size_px.is_finite() || icon_size_px <= 0.0 {
+        return [0.0, 0.0];
+    }
+    let gap = if gap_px.is_finite() { gap_px.max(0.0) } else { 0.0 };
+    [icon_size_px * strength + gap, (strength * 0.92).clamp(0.0, 1.0)]
+}
+
+/// Returns [width_px, height_px, corner_radius_px] for one window preview card.
+pub fn dock_preview_size(
+    width_dp: i32,
+    height_dp: i32,
+    radius_dp: i32,
+    density: f32,
+) -> Result<[f32; 3], String> {
+    if !density.is_finite() || density <= 0.0 {
+        return Err("dock preview density must be finite and positive".to_string());
+    }
+    let width_dp = width_dp.clamp(96, 320);
+    let height_dp = height_dp.clamp(64, 240);
+    let radius_dp = radius_dp.clamp(0, 28).min(height_dp / 2);
+    Ok([
+        width_dp as f32 * density,
+        height_dp as f32 * density,
+        radius_dp as f32 * density,
+    ])
+}
+
+/// Returns a packed fraction pair for the minimized-window motion.
+///
+/// The low word holds `speed_percent` (25..=300) and the high word holds `frame_wait` (0..=6).
+pub fn dock_minimize_profile(speed_percent: i32, frame_wait: i32, shift_held: bool) -> i64 {
+    let mut speed = speed_percent.clamp(25, 300);
+    if shift_held {
+        speed = (speed / 3).max(10);
+    }
+    let frame_wait = frame_wait.clamp(0, 6);
+    i64::from(speed) | (i64::from(frame_wait) << 32)
+}
+
 fn rectangular_mesh(rect: FloatRect, columns: usize, rows: usize) -> Vec<f32> {
     let mut vertices = Vec::with_capacity((columns + 1) * (rows + 1) * 2);
     for row in 0..=rows {
@@ -2250,6 +2463,27 @@ fn smoothstep01(value: f32) -> f32 {
 
 fn lerp_f32(start: f32, end: f32, fraction: f32) -> f32 {
     start + (end - start) * fraction
+}
+
+fn jni_float_array(env: &mut JNIEnv, values: &[f32], label: &str) -> jfloatArray {
+    let array: JFloatArray = match env.new_float_array(values.len() as i32) {
+        Ok(array) => array,
+        Err(error) => {
+            let _ = env.throw_new(
+                "java/lang/IllegalStateException",
+                format!("{label} result allocation failed: {error}"),
+            );
+            return std::ptr::null_mut();
+        }
+    };
+    if let Err(error) = env.set_float_array_region(&array, 0, values) {
+        let _ = env.throw_new(
+            "java/lang/IllegalStateException",
+            format!("{label} result write failed: {error}"),
+        );
+        return std::ptr::null_mut();
+    }
+    array.into_raw()
 }
 
 fn jni_int_array(env: &mut JNIEnv, values: &[jint], label: &str) -> jintArray {
@@ -2468,24 +2702,109 @@ pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_dockGenie
         },
         progress,
     );
-    let array: JFloatArray = match env.new_float_array(vertices.len() as i32) {
-        Ok(array) => array,
+    jni_float_array(&mut env, &vertices, "dock genie")
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_dockMinimizeMeshVertices(
+    mut env: JNIEnv,
+    _class: JClass,
+    source_left: jfloat,
+    source_top: jfloat,
+    source_right: jfloat,
+    source_bottom: jfloat,
+    target_left: jfloat,
+    target_top: jfloat,
+    target_right: jfloat,
+    target_bottom: jfloat,
+    progress: jfloat,
+    effect: jint,
+) -> jfloatArray {
+    let vertices = dock_minimize_mesh(
+        FloatRect {
+            left: source_left,
+            top: source_top,
+            right: source_right,
+            bottom: source_bottom,
+        },
+        FloatRect {
+            left: target_left,
+            top: target_top,
+            right: target_right,
+            bottom: target_bottom,
+        },
+        progress,
+        effect,
+    );
+    jni_float_array(&mut env, &vertices, "dock minimize")
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_dockMetricLayout(
+    mut env: JNIEnv,
+    _class: JClass,
+    dock_height_dp: jint,
+    icon_size_dp: jint,
+    icon_scaled_size_dp: jint,
+    icon_spacing_dp: jint,
+    density: jfloat,
+) -> jfloatArray {
+    let values = match dock_metric_layout(
+        dock_height_dp,
+        icon_size_dp,
+        icon_scaled_size_dp,
+        icon_spacing_dp,
+        density,
+    ) {
+        Ok(values) => values,
         Err(error) => {
-            let _ = env.throw_new(
-                "java/lang/IllegalStateException",
-                format!("dock genie result allocation failed: {error}"),
-            );
+            let _ = env.throw_new("java/lang/IllegalArgumentException", error);
             return std::ptr::null_mut();
         }
     };
-    if let Err(error) = env.set_float_array_region(&array, 0, &vertices) {
-        let _ = env.throw_new(
-            "java/lang/IllegalStateException",
-            format!("dock genie result write failed: {error}"),
-        );
-        return std::ptr::null_mut();
-    }
-    array.into_raw()
+    jni_float_array(&mut env, &values, "dock metric")
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_dockReflectionLayout(
+    mut env: JNIEnv,
+    _class: JClass,
+    icon_size_px: jfloat,
+    strength_percent: jint,
+    gap_px: jfloat,
+) -> jfloatArray {
+    let values = dock_reflection_layout(icon_size_px, strength_percent, gap_px);
+    jni_float_array(&mut env, &values, "dock reflection")
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_dockPreviewSize(
+    mut env: JNIEnv,
+    _class: JClass,
+    width_dp: jint,
+    height_dp: jint,
+    radius_dp: jint,
+    density: jfloat,
+) -> jfloatArray {
+    let values = match dock_preview_size(width_dp, height_dp, radius_dp, density) {
+        Ok(values) => values,
+        Err(error) => {
+            let _ = env.throw_new("java/lang/IllegalArgumentException", error);
+            return std::ptr::null_mut();
+        }
+    };
+    jni_float_array(&mut env, &values, "dock preview")
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_dockMinimizeProfile(
+    _env: JNIEnv,
+    _class: JClass,
+    speed_percent: jint,
+    frame_wait: jint,
+    shift_held: jboolean,
+) -> jlong {
+    dock_minimize_profile(speed_percent, frame_wait, shift_held != 0)
 }
 
 #[no_mangle]
@@ -2519,24 +2838,7 @@ pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_dockInter
             return std::ptr::null_mut();
         }
     };
-    let array: JFloatArray = match env.new_float_array(values.len() as i32) {
-        Ok(array) => array,
-        Err(error) => {
-            let _ = env.throw_new(
-                "java/lang/IllegalStateException",
-                format!("dock interaction result allocation failed: {error}"),
-            );
-            return std::ptr::null_mut();
-        }
-    };
-    if let Err(error) = env.set_float_array_region(&array, 0, &values) {
-        let _ = env.throw_new(
-            "java/lang/IllegalStateException",
-            format!("dock interaction result write failed: {error}"),
-        );
-        return std::ptr::null_mut();
-    }
-    array.into_raw()
+    jni_float_array(&mut env, &values, "dock interaction")
 }
 
 #[no_mangle]
@@ -2980,36 +3282,6 @@ pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_windowRou
         Err(error) => {
             let _ = env.throw_new("java/lang/IllegalArgumentException", error);
             -1
-        }
-    }
-}
-
-#[no_mangle]
-pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_windowRoutePolicyBits(
-    mut env: JNIEnv,
-    _class: JClass,
-    route: jint,
-) -> jint {
-    match window_route_policy(route) {
-        Ok(policy) => policy,
-        Err(error) => {
-            let _ = env.throw_new("java/lang/IllegalArgumentException", error);
-            0
-        }
-    }
-}
-
-#[no_mangle]
-pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_windowRouteLaunchPlan(
-    mut env: JNIEnv,
-    _class: JClass,
-    route: jint,
-) -> jintArray {
-    match window_route_launch_plan(route) {
-        Ok(plan) => jni_int_array(&mut env, &plan, "window route launch plan"),
-        Err(error) => {
-            let _ = env.throw_new("java/lang/IllegalArgumentException", error);
-            std::ptr::null_mut()
         }
     }
 }
@@ -4424,6 +4696,114 @@ pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_remotePai
 mod tests {
     use super::*;
 
+    #[test]
+    fn dock_minimize_effects_share_endpoints_and_stay_distinct() {
+        let source = FloatRect {
+            left: 40.0,
+            top: 240.0,
+            right: 1040.0,
+            bottom: 1560.0,
+        };
+        let target = FloatRect {
+            left: 460.0,
+            top: 2020.0,
+            right: 540.0,
+            bottom: 2100.0,
+        };
+        let (columns, rows) = dock_genie_mesh_dimensions(source, target);
+        let expected = (columns + 1) * (rows + 1) * 2;
+
+        for effect in [
+            DOCK_MINIMIZE_EFFECT_GENIE,
+            DOCK_MINIMIZE_EFFECT_SCALE,
+            DOCK_MINIMIZE_EFFECT_SUCK,
+        ] {
+            let start = dock_minimize_mesh(source, target, 0.0, effect);
+            let end = dock_minimize_mesh(source, target, 1.0, effect);
+            assert_eq!(start.len(), expected, "effect {effect} vertex count");
+            assert_eq!(end.len(), expected, "effect {effect} vertex count");
+            assert_eq!(start, rectangular_mesh(source, columns, rows));
+            assert_eq!(end, rectangular_mesh(target, columns, rows));
+        }
+
+        let genie = dock_minimize_mesh(source, target, 0.5, DOCK_MINIMIZE_EFFECT_GENIE);
+        let scale = dock_minimize_mesh(source, target, 0.5, DOCK_MINIMIZE_EFFECT_SCALE);
+        let suck = dock_minimize_mesh(source, target, 0.5, DOCK_MINIMIZE_EFFECT_SUCK);
+        assert_ne!(genie, scale);
+        assert_ne!(genie, suck);
+        assert_ne!(scale, suck);
+    }
+
+    #[test]
+    fn dock_minimize_suck_pinches_cross_axis_below_the_target_width() {
+        let source = FloatRect {
+            left: 40.0,
+            top: 240.0,
+            right: 1040.0,
+            bottom: 1560.0,
+        };
+        let target = FloatRect {
+            left: 460.0,
+            top: 2020.0,
+            right: 540.0,
+            bottom: 2100.0,
+        };
+        // Dock is below the window, so the mesh runs Bottom: main axis is Y and the cross axis is X.
+        assert_eq!(dock_genie_direction(source, target), DockGenieDirection::Bottom);
+        let (columns, rows) = dock_genie_mesh_dimensions(source, target);
+        let mesh = dock_minimize_mesh(source, target, 0.5, DOCK_MINIMIZE_EFFECT_SUCK);
+        let stride = (columns + 1) * 2;
+
+        // Row 0 lags (local 0.25) and the last row leads; the middle row sits exactly at local 0.5,
+        // where travel = 0.25 and the pinch narrows the row to 65% of the un-pinched interpolation.
+        let row_width = |row: usize| -> f32 {
+            let start = row * stride;
+            let mut min_x = f32::MAX;
+            let mut max_x = f32::MIN;
+            for pair in mesh[start..start + stride].chunks_exact(2) {
+                min_x = min_x.min(pair[0]);
+                max_x = max_x.max(pair[0]);
+            }
+            max_x - min_x
+        };
+        let unpinched = 1000.0 + (80.0 - 1000.0) * 0.25;
+        let middle = row_width(rows / 2);
+        assert!(
+            (middle - unpinched * (1.0 - DOCK_MINIMIZE_SUCK_PINCH)).abs() < 0.5,
+            "middle row width {middle} should be the pinched {:.1}",
+            unpinched * (1.0 - DOCK_MINIMIZE_SUCK_PINCH)
+        );
+        assert!(middle < unpinched, "suck must pinch below the un-pinched width");
+        assert!(row_width(0) > row_width(rows), "the Dock-facing edge must lead");
+    }
+
+    #[test]
+    fn dock_minimize_scale_mesh_has_no_row_stagger() {
+        let source = FloatRect {
+            left: 0.0,
+            top: 0.0,
+            right: 800.0,
+            bottom: 1200.0,
+        };
+        let target = FloatRect {
+            left: 300.0,
+            top: 900.0,
+            right: 500.0,
+            bottom: 1100.0,
+        };
+        let mesh = dock_minimize_mesh(source, target, 0.5, DOCK_MINIMIZE_EFFECT_SCALE);
+        let (columns, _rows) = dock_genie_mesh_dimensions(source, target);
+        let stride = (columns + 1) * 2;
+        // Every row must be the same uniform scale of the source row, so the row-to-row spacing
+        // stays proportional to the source rectangle rather than lagging like the Genie mesh.
+        let first_top = mesh[1];
+        let second_top = mesh[stride + 1];
+        let last_top = mesh[mesh.len() - stride + 1];
+        let step_one = second_top - first_top;
+        let step_last = last_top - mesh[mesh.len() - 2 * stride + 1];
+        assert!((step_one - step_last).abs() < 0.001);
+    }
+
     fn desktop_transition<'a>(
         state_json: &'a str,
         action: i32,
@@ -4844,35 +5224,33 @@ mod tests {
 
     #[test]
     fn window_route_policy_is_rust_owned() {
-        assert_eq!(window_route_storage_v1_to_current_id("Auto").unwrap(), 0);
-        for legacy in ["AdbNativeFreeform", "AndroidTilingWmAdb", "ActivityOptionsCompatibility"] {
-            assert_eq!(window_route_storage_v1_to_current_id(legacy).unwrap(), 1);
-        }
-        assert_eq!(window_route_storage_v1_to_current_id("SystemServiceWindowControl").unwrap(), 2);
-        assert_eq!(window_route_storage_v1_to_current_id("BinderFreeformControl").unwrap(), 3);
-        for legacy in ["TrustedWirelessAdb", "VirtualDisplayWorkspace", "TrustedShizuku"] {
-            assert_eq!(window_route_storage_v1_to_current_id(legacy).unwrap(), 4);
+        for legacy in [
+            "Auto",
+            "ShellTaskFreeform",
+            "AdbNativeFreeform",
+            "NativeFreeformAdb",
+            "AndroidTilingWmAdb",
+            "ActivityOptionsCompatibility",
+            "ActivityOptions",
+            "SystemServiceWindowControl",
+            "ShizukuSystemFreeform",
+            "DroidOsShizuku",
+            "BinderFreeformControl",
+            "HybridPrivilegedFreeform",
+            "FreeformShellHybrid",
+            "VirtualDisplayWorkspace",
+            "VirtualDisplayEmbedded",
+            "TrustedShizuku",
+            "TrustedWirelessAdb",
+            "DextopVirtualDisplay",
+        ] {
+            assert_eq!(
+                window_route_storage_v1_to_current_id(legacy).unwrap(),
+                0,
+                "persisted route {legacy} must migrate onto the single current route"
+            );
         }
         assert!(window_route_storage_v1_to_current_id("UnknownRoute").is_err());
-
-        let auto = window_route_policy(0).unwrap();
-        assert_ne!(auto & WINDOW_ROUTE_POLICY_REQUIRES_CORE, 0);
-        assert_ne!(auto & WINDOW_ROUTE_POLICY_REQUIRES_PRIVILEGE, 0);
-        for route_id in [1, 2, 3] {
-            let policy = window_route_policy(route_id).unwrap();
-            assert_ne!(policy & WINDOW_ROUTE_POLICY_SYSTEM_WINDOW, 0);
-            assert_ne!(policy & WINDOW_ROUTE_POLICY_REQUIRES_PRIVILEGE, 0);
-        }
-        let virtual_display = window_route_policy(4).unwrap();
-        assert_ne!(virtual_display & WINDOW_ROUTE_POLICY_REQUIRES_CORE, 0);
-        assert_eq!(
-            window_route_launch_plan(0).unwrap(),
-            vec![WINDOW_STRATEGY_SYSTEM_SERVICE_WINDOW_CONTROL, WINDOW_STRATEGY_BINDER_FREEFORM_CONTROL, WINDOW_STRATEGY_SHELL_TASK_FREEFORM]
-        );
-        assert_eq!(window_route_launch_plan(1).unwrap(), vec![WINDOW_STRATEGY_SHELL_TASK_FREEFORM]);
-        assert_eq!(window_route_launch_plan(2).unwrap(), vec![WINDOW_STRATEGY_SYSTEM_SERVICE_WINDOW_CONTROL]);
-        assert_eq!(window_route_launch_plan(3).unwrap(), vec![WINDOW_STRATEGY_BINDER_FREEFORM_CONTROL]);
-        assert_eq!(window_route_launch_plan(4).unwrap(), vec![WINDOW_STRATEGY_VIRTUAL_DISPLAY]);
 
         assert_eq!(
             privilege_channel_plan(0).unwrap(),
@@ -4885,12 +5263,12 @@ mod tests {
         assert_eq!(privilege_channel_plan(1).unwrap(), vec![PRIVILEGE_BACKEND_SHIZUKU_SUI]);
         assert_eq!(privilege_channel_plan(2).unwrap(), vec![PRIVILEGE_BACKEND_WIRELESS_ADB]);
         assert_eq!(privilege_channel_plan(3).unwrap(), vec![PRIVILEGE_BACKEND_STELLAR]);
-        assert_eq!(window_route_label(1).unwrap(), "Shell Task Freeform");
-        assert_eq!(window_route_label(4).unwrap(), "应用内 VirtualDisplay Workspace");
-        assert!(window_route_summary(2).unwrap().contains("明确返回不可用"));
+        assert_eq!(window_route_label(0).unwrap(), "应用内 VirtualDisplay Workspace");
+        assert!(window_route_label(1).is_err());
+        assert!(window_route_label(4).is_err());
+        assert!(window_route_summary(0).unwrap().contains("trusted VirtualDisplay"));
+        assert!(window_route_summary(2).is_err());
         assert_eq!(privilege_channel_label(2).unwrap(), "无线调试 ADB");
-        assert!(window_route_policy(99).is_err());
-        assert!(window_route_launch_plan(99).is_err());
         assert!(privilege_channel_plan(99).is_err());
     }
     #[test]
@@ -4912,6 +5290,22 @@ mod tests {
         assert_eq!(normalize_customization_int(CUSTOMIZATION_LAUNCHER_WINDOW_HEIGHT_DP, 9000).unwrap(), 1200);
         assert_eq!(normalize_customization_int(CUSTOMIZATION_WALLPAPER_DAY_START_HOUR, -4).unwrap(), 0);
         assert_eq!(normalize_customization_int(CUSTOMIZATION_WALLPAPER_NIGHT_START_HOUR, 28).unwrap(), 23);
+        assert_eq!(normalize_customization_int(CUSTOMIZATION_DOCK_ICON_SPACING_DP, 99).unwrap(), 48);
+        assert_eq!(normalize_customization_int(CUSTOMIZATION_DOCK_EDGE_MARGIN_DP, -8).unwrap(), 0);
+        assert_eq!(normalize_customization_int(CUSTOMIZATION_DOCK_ICON_SIZE_DP, 4).unwrap(), 24);
+        assert_eq!(normalize_customization_int(CUSTOMIZATION_DOCK_ICON_SCALED_SIZE_DP, 900).unwrap(), 180);
+        assert_eq!(normalize_customization_int(CUSTOMIZATION_DOCK_ICON_GLOW_PERCENT, 260).unwrap(), 100);
+        assert_eq!(normalize_customization_int(CUSTOMIZATION_DOCK_REFLECTION_PERCENT, 130).unwrap(), 90);
+        assert_eq!(normalize_customization_int(CUSTOMIZATION_DOCK_REFLECTION_GAP_DP, 40).unwrap(), 12);
+        assert_eq!(normalize_customization_int(CUSTOMIZATION_DOCK_ICON_BACKGROUND_GLOW_COLOR_RGB, 0x1FF0000).unwrap(), 0xFFFFFF);
+        assert_eq!(normalize_customization_int(CUSTOMIZATION_DOCK_IDLE_DELAY_MS, 90000).unwrap(), 8000);
+        assert_eq!(normalize_customization_int(CUSTOMIZATION_DOCK_PREVIEW_WIDTH_DP, 10).unwrap(), 96);
+        assert_eq!(normalize_customization_int(CUSTOMIZATION_DOCK_PREVIEW_HEIGHT_DP, 1000).unwrap(), 240);
+        assert_eq!(normalize_customization_int(CUSTOMIZATION_DOCK_PREVIEW_RADIUS_DP, 99).unwrap(), 28);
+        assert_eq!(normalize_customization_int(CUSTOMIZATION_DOCK_PREVIEW_ANIMATION_MS, 900).unwrap(), 480);
+        assert_eq!(normalize_customization_int(CUSTOMIZATION_DOCK_MINIMIZE_ANIMATION_SPEED_PERCENT, 5).unwrap(), 25);
+        assert_eq!(normalize_customization_int(CUSTOMIZATION_DOCK_MINIMIZE_FRAME_WAIT, 20).unwrap(), 6);
+        assert_eq!(normalize_customization_int(CUSTOMIZATION_DOCK_MINIMIZE_ICON_OFFSET_DP, 9000).unwrap(), 320);
         assert!(normalize_customization_int(999, 10).is_err());
     }
 
@@ -5493,6 +5887,66 @@ mod tests {
         let right_bottom = mesh_vertex(&mesh, columns, rows, columns);
         assert!(left_bottom.1 - left_top.1 > right_bottom.1 - right_top.1);
     }
+    #[test]
+    fn dock_metric_layout_keeps_the_icon_inside_the_adaptive_dock_height() {
+        let defaults = dock_metric_layout(68, 53, 100, 6, 3.0).unwrap();
+        assert_eq!(defaults[0], 222.0);
+        assert_eq!(defaults[1], 159.0);
+        assert_eq!(defaults[2], 300.0);
+        assert_eq!(defaults[3], 18.0);
+        let clamped = dock_metric_layout(68, 96, 40, 99, 2.0).unwrap();
+        assert_eq!(clamped[1], 128.0);
+        assert_eq!(clamped[2], 128.0);
+        assert_eq!(clamped[3], 96.0);
+        assert!(dock_metric_layout(68, 53, 100, 6, 0.0).is_err());
+    }
+
+    #[test]
+    fn dock_reflection_scales_with_strength_and_disables_at_zero() {
+        assert_eq!(dock_reflection_layout(159.0, 0, 4.0), [0.0, 0.0]);
+        let soft = dock_reflection_layout(159.0, 40, 4.0);
+        let strong = dock_reflection_layout(159.0, 80, 4.0);
+        assert!(strong[0] > soft[0]);
+        assert!((soft[0] - 67.6).abs() < 0.01);
+        assert!((strong[0] - 131.2).abs() < 0.01);
+        assert!(strong[1] > soft[1] && strong[1] <= 1.0);
+    }
+
+    #[test]
+    fn dock_preview_size_keeps_the_radius_within_half_the_height() {
+        let standard = dock_preview_size(184, 116, 14, 3.0).unwrap();
+        assert_eq!(standard, [552.0, 348.0, 42.0]);
+        assert_eq!(dock_preview_size(184, 116, 28, 2.0).unwrap()[2], 56.0);
+        assert!(dock_preview_size(184, 116, 14, -1.0).is_err());
+    }
+
+    #[test]
+    fn dock_minimize_profile_packs_speed_and_frame_wait() {
+        assert_eq!(dock_minimize_profile(100, 2, false), (2i64 << 32) | 100);
+        assert_eq!(dock_minimize_profile(300, 9, false), (6i64 << 32) | 300);
+        assert_eq!(dock_minimize_profile(100, 0, true), 33);
+        assert_eq!(dock_minimize_profile(25, 0, true), 10);
+    }
+
+    #[test]
+    fn dock_minimize_effect_ids_round_trip_through_the_enum_table() {
+        assert_eq!(
+            customization_enum_current_id(CUSTOMIZATION_ENUM_DOCK_MINIMIZE_EFFECT, "Genie").unwrap(),
+            1
+        );
+        assert_eq!(
+            customization_enum_current_id(CUSTOMIZATION_ENUM_DOCK_MINIMIZE_EFFECT, "Scale").unwrap(),
+            2
+        );
+        assert_eq!(
+            customization_enum_current_id(CUSTOMIZATION_ENUM_DOCK_MINIMIZE_EFFECT, "Suck").unwrap(),
+            0
+        );
+        assert!(
+            customization_enum_current_id(CUSTOMIZATION_ENUM_DOCK_MINIMIZE_EFFECT, "Nope").is_ok()
+        );
+    }
+
     #[test]
     fn workbench_state_preserves_order_and_selection() {
         let empty = r#"{"apps":[],"selected":null}"#;

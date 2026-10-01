@@ -474,32 +474,17 @@ public final class ShellCoreMain {
                 final Constructor<DisplayManager> constructor = DisplayManager.class.getDeclaredConstructor(Context.class);
                 constructor.setAccessible(true);
                 final DisplayManager displayManager = constructor.newInstance(ShellContext.INSTANCE);
-                boolean trusted = true;
-                int flags = buildDisplayFlags(true);
-                try {
-                    display = displayManager.createVirtualDisplay(
-                            "Androiddesktop-trusted-" + Process.myPid() + "-" + System.nanoTime(),
-                            width,
-                            height,
-                            density,
-                            inputSurface,
-                            flags
-                    );
-                } catch (SecurityException error) {
-                    final String message = safe(error.getMessage());
-                    if (!message.contains("ADD_TRUSTED_DISPLAY")) throw error;
-                    trusted = false;
-                    flags = buildDisplayFlags(false);
-                    display = displayManager.createVirtualDisplay(
-                            "Androiddesktop-shell-" + Process.myPid() + "-" + System.nanoTime(),
-                            width,
-                            height,
-                            density,
-                            inputSurface,
-                            flags
-                    );
-                }
-                if (display == null) {
+                final boolean trusted = true;
+                final int flags = buildDisplayFlags();
+                display = displayManager.createVirtualDisplay(
+                        "Androiddesktop-trusted-" + Process.myPid() + "-" + System.nanoTime(),
+                        width,
+                        height,
+                        density,
+                        inputSurface,
+                        flags
+                );
+                                if (display == null) {
                     throw new IllegalStateException("DisplayManager.createVirtualDisplay returned null flags=0x" + Integer.toHexString(flags));
                 }
 
@@ -518,16 +503,16 @@ public final class ShellCoreMain {
             }
         }
 
-        private static int buildDisplayFlags(boolean trusted) {
+        private static int buildDisplayFlags() {
             if (Build.VERSION.SDK_INT < 30) {
-                throw new UnsupportedOperationException("Shell-owned VirtualDisplay requires Android 11+");
+                throw new UnsupportedOperationException("Shell-owned trusted VirtualDisplay requires Android 11+");
             }
             int flags = DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC
                     | DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
                     | DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION
                     | requiredDisplayFlag("VIRTUAL_DISPLAY_FLAG_SUPPORTS_TOUCH")
                     | requiredDisplayFlag("VIRTUAL_DISPLAY_FLAG_DESTROY_CONTENT_ON_REMOVAL");
-            if (!trusted) return flags;
+
             flags |= requiredDisplayFlag("VIRTUAL_DISPLAY_FLAG_TRUSTED");
             if (Build.VERSION.SDK_INT >= 33) {
                 flags |= requiredDisplayFlag("VIRTUAL_DISPLAY_FLAG_OWN_DISPLAY_GROUP")

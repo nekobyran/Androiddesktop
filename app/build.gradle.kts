@@ -30,6 +30,16 @@ android {
         }
     }
 
+    // The host blocks JVM processes from writing under C:\Users\Administrator, so AGP cannot
+    // create its default debug keystore there (dir.canWrite() reports false). Repoint the
+    // built-in debug signing config at a keystore that already exists outside the repository.
+    signingConfigs.getByName("debug") {
+        storeFile = file("D:/vibecoding/cache/android-home/androiddesktop-debug.keystore")
+        storePassword = "android"
+        keyAlias = "AndroidDebugKey"
+        keyPassword = "android"
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

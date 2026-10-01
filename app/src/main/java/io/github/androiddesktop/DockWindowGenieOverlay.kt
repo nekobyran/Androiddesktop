@@ -16,6 +16,7 @@ internal class DockWindowGenieOverlay(context: Context) : View(context) {
     private var columns = 0
     private var rows = 0
     private var vertices = FloatArray(0)
+    private var effect = 0
 
     init {
         isClickable = false
@@ -24,14 +25,15 @@ internal class DockWindowGenieOverlay(context: Context) : View(context) {
         setLayerType(LAYER_TYPE_HARDWARE, null)
     }
 
-    fun configure(bitmap: Bitmap, sourceRect: RectF, targetRect: RectF) {
+    fun configure(bitmap: Bitmap, sourceRect: RectF, targetRect: RectF, effect: Int = 0) {
         snapshot = bitmap
         source.set(sourceRect)
         target.set(targetRect)
+        this.effect = effect
     }
 
     fun setProgress(value: Float) {
-        val mesh = DesktopCoreNative.dockGenieMesh(source, target, value.coerceIn(0f, 1f))
+        val mesh = DesktopCoreNative.dockMinimizeMesh(source, target, value.coerceIn(0f, 1f), effect)
         columns = mesh.columns
         rows = mesh.rows
         vertices = mesh.vertices

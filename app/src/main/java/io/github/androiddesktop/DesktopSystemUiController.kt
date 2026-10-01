@@ -126,16 +126,32 @@ class DesktopSystemUiController(
     private val mediaSessionManager = activity.getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager
     private val notificationListenerComponent = ComponentName(activity, DesktopNotificationListenerService::class.java)
     private val wifiManager = activity.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
-            private var batteryView: MaterialButton? = null
-    private var wifiView: MaterialButton? = null
-    private var bluetoothView: MaterialButton? = null
-    private var soundView: MaterialButton? = null
-    private var coreView: MaterialButton? = null
+    private var batteryView: View? = null
+    private var wifiView: View? = null
+    private var bluetoothView: View? = null
+    private var soundView: View? = null
+    private var coreView: View? = null
         private var clockView: TextView? = null
         private var runningAppsHost: LinearLayout? = null
     private var runningAppsRegion: View? = null
 
     private var notificationAppsHost: LinearLayout? = null
+
+    /** 左侧应用胶囊的承载容器（可见性跟随其内容）。 */
+    private var leftClusterHost: FrameLayout? = null
+
+    /** 中央时钟胶囊的承载容器。 */
+    private var centerSlotHost: FrameLayout? = null
+
+    /** 顶栏各胶囊之间的弹性空隙（权重 1，透明，直接透出桌面）。 */
+    private fun flexibleSpacer(): View = View(activity).apply { setBackgroundColor(Color.TRANSPARENT) }
+
+    /** 顶栏各胶囊之间的固定空隙（透明，直接透出桌面）。 */
+    private fun fixedSpacer(widthDp: Int): View = View(activity).apply {
+        setBackgroundColor(Color.TRANSPARENT)
+        minimumWidth = dp(widthDp)
+    }
+
     private var memoryView: TextView? = null
     private var cpuView: TextView? = null
         private var centerRegion: FrameLayout? = null
@@ -195,7 +211,7 @@ class DesktopSystemUiController(
         val compactChrome = compactPortrait || resourcesConfig.screenWidthDp < 900
 
         val bar = FrameLayout(activity).apply {
-            setPadding(dp(8), dp(6), dp(8), dp(6))
+            setPadding(dp(8), dp(4), dp(8), dp(4))
             minimumHeight = dp(56)
             setBackgroundColor(Color.TRANSPARENT)
             elevation = 0f
@@ -222,7 +238,7 @@ class DesktopSystemUiController(
         val launcherWorkspace = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            addView(topBarIconButton(R.drawable.ic_material_apps_24, "应用启动器") { callbacks.showLauncher(false) })
+            addView(topBarIconButton(R.drawable.ic_launchpad_rocket_24, "应用启动器") { callbacks.showLauncher(false) })
             if (config.workbenchEnabled && !compactPortrait) {
                 addView(topBarIconButton(R.drawable.ic_workspace_24, "工作区概览") { callbacks.openWorkbench() })
             }
@@ -246,7 +262,10 @@ class DesktopSystemUiController(
             runningAppsRegion = null
         }
 
-        val leftSlot = FrameLayout(activity).apply {
+        // 顶栏采用“多段独立胶囊”：左侧应用胶囊、中央时钟胶囊、右侧状态/操作胶囊各自独立成面，
+        // 胶囊之间的空隙直接透出桌面（壁纸或启动台背景）。这里用「弹性空隙 + 固定空隙」的线性行排布，
+        // 不再把整行塞进同一个填充宽度的表面里（那会退化成一条通栏任务栏）。
+        val leftSlotHost = FrameLayout(activity).apply {
             clipChildren = true
             clipToPadding = true
             addView(
@@ -254,7 +273,7 @@ class DesktopSystemUiController(
                 FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.START or Gravity.CENTER_VERTICAL),
             )
         }
-        systemRow.addView(leftSlot, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
+        leftClusterHost = leftSlotHost
 
         val centerLayer = FrameLayout(activity).apply {
             clipChildren = true
@@ -269,12 +288,40 @@ class DesktopSystemUiController(
             AppMotion.installPressFeedback(this)
             setOnClickListener { showDateTimePanel(this) }
         }
-        centerLayer.addView(clockView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(46), Gravity.CENTER))
+        // 中央时钟的宽度必须给足：WRAP_CONTENT 会按占位串 "--:--" 测量，随后 setText 换成
+        // 真实时间时文字比内容区更宽而溢出，表现为"时钟偏右"。这里用固定宽度 + 居中，
+        // 让任意时间格式（HH:mm / HH:mm:ss）都稳定居中。
+        centerLayer.addView(clockView, FrameLayout.LayoutParams(dp(CENTER_TIME_WIDTH_DP), dp(46), Gravity.CENTER))
+        androidx.core.view.ViewCompat.postOnAnimationDelayed(centerLayer, {
+            val cv = clockView
+            if (cv != null) {
+                val loc = IntArray(2)
+                cv.getLocationOnScreen(loc)
+                val lay = cv.layout
+                val tm = cv.paint.measureText(cv.text.toString())
+                android.util.Log.i(
+                    "AdTopBarGeom",
+                    "CLOCK text='${cv.text}' pw=${cv.paint.measureText("15:08")} tw=$tm viewL=${loc[0]} viewR=${loc[0] + cv.width} viewCx=${loc[0] + cv.width / 2} " +
+                        "padL=${cv.paddingLeft} padR=${cv.paddingRight} gravity=${cv.gravity} textCxFromLayout=${lay?.let { loc[0] + (it.getLineLeft(0) + (cv.width - it.width) / 2 + (cv.width - it.width - cv.paddingLeft - cv.paddingRight) / 2) }} screenCx=${cv.rootView.width / 2}",
+                )
+            }
+        }, 1500L)
         messageIslandView = buildIslandView().also { island ->
-            centerLayer.addView(island, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(46), Gravity.CENTER))
+            centerLayer.addView(island, FrameLayout.LayoutParams(dp(CENTER_ISLAND_WIDTH_DP), dp(46), Gravity.CENTER))
         }
         centerRegion = centerLayer
-        systemRow.addView(centerLayer, LinearLayout.LayoutParams(dp(collapsedCenterWidthDp()), ViewGroup.LayoutParams.MATCH_PARENT))
+
+        // 左端：应用胶囊（启动台 / 工作区 / 运行中的应用）。
+        val capsuleHeight = capsuleHeightPx()
+        val capsuleLp = { width: Int ->
+            LinearLayout.LayoutParams(width, capsuleHeight).apply { gravity = Gravity.CENTER_VERTICAL }
+        }
+        systemRow.addView(
+            topBarRegion(leftSlotHost, config, Material3Tokens.PrimaryContainer),
+            capsuleLp(ViewGroup.LayoutParams.WRAP_CONTENT),
+        )
+        // 左端胶囊之后放一个弹性空隙，把右侧整组胶囊推到最右。
+        systemRow.addView(flexibleSpacer(), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
 
         val rightCluster = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -290,30 +337,6 @@ class DesktopSystemUiController(
             addView(topBarIconButton(R.drawable.ic_notifications_24, "通知中心") { anchor -> showNotificationCenter(anchor) })
         }
         rightCluster.addView(notificationAppsHost, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT))
-
-        if (!compactChrome) {
-            val healthModules = LinearLayout(activity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-            }
-            if (config.finderShowBattery) {
-                batteryView = topBarStatusButton(R.drawable.ic_battery_24, "--%", "电池状态") { anchor -> showBatteryPanel(anchor) }.also(healthModules::addView)
-            } else {
-                batteryView = null
-            }
-            memoryView = compactHealthLabel("RAM --")
-            cpuView = compactHealthLabel("CPU --")
-            healthModules.addView(requireNotNull(memoryView))
-            healthModules.addView(requireNotNull(cpuView))
-            rightCluster.addView(
-                healthModules,
-                LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT).apply { marginStart = dp(4) },
-            )
-        } else {
-            batteryView = null
-            memoryView = null
-            cpuView = null
-        }
 
         val controls = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -336,25 +359,34 @@ class DesktopSystemUiController(
             soundView = null
         }
         controls.addView(topBarIconButton(R.drawable.ic_tune_24, "控制中心") { anchor -> showControlCenter(anchor) })
-        rightCluster.addView(
-            controls,
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT).apply { marginStart = dp(4) },
-        )
+        // 操作按钮单独成一枚胶囊，与右侧通知胶囊之间留出可见空隙。
+        systemRow.addView(fixedSpacer(TOP_BAR_CAPSULE_GAP_DP), LinearLayout.LayoutParams(dp(TOP_BAR_CAPSULE_GAP_DP), ViewGroup.LayoutParams.MATCH_PARENT))
+        systemRow.addView(topBarRegion(controls, config, Material3Tokens.SecondaryContainer), capsuleLp(ViewGroup.LayoutParams.WRAP_CONTENT))
 
-        val rightSlot = FrameLayout(activity).apply {
-            clipChildren = true
-            clipToPadding = true
-            addView(
-                rightCluster,
-                FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.END or Gravity.CENTER_VERTICAL),
-            )
-        }
-        systemRow.addView(rightSlot, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
+        // 右端最外侧：通知 / 托盘区。对照参考，它是与操作区分开的一枚独立胶囊。
+        systemRow.addView(fixedSpacer(TOP_BAR_CAPSULE_GAP_DP), LinearLayout.LayoutParams(dp(TOP_BAR_CAPSULE_GAP_DP), ViewGroup.LayoutParams.MATCH_PARENT))
+        systemRow.addView(topBarRegion(rightCluster, config, Material3Tokens.TertiaryContainer), capsuleLp(ViewGroup.LayoutParams.WRAP_CONTENT))
 
         bar.addView(
-            topBarRegion(systemRow, config, fillWidth = true),
-            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER),
+            systemRow,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER).apply {
+                marginStart = dp(TOP_BAR_EDGE_INSET_DP)
+                marginEnd = dp(TOP_BAR_EDGE_INSET_DP)
+            },
         )
+
+        // 中央时钟：对照 niri 参考，时钟是直接落在壁纸上的裸文字，不套胶囊背景。
+        // 它被放在 bar 的独立居中覆盖层里，而不是 systemRow 里——因为 systemRow 用
+        // 等权重弹性空隙时，中央块的"居中"只在左右两侧总宽相等时才成立；实测左右
+        // 胶囊宽度差别很大，时钟会明显偏左/偏右。这里用 FrameLayout 的 Gravity.CENTER
+        // 保证无论两端胶囊多宽，时钟都精确居中。
+        bar.addView(
+            centerLayer,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, capsuleHeight, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
+                topMargin = dp(4) + (dp(TOP_BAR_MIN_HEIGHT_DP) - dp(4) * 2 - capsuleHeight).coerceAtLeast(0) / 2
+            },
+        )
+        centerSlotHost = centerLayer
 
         lastTopBarAppsSignature = ""
         refreshRunningApps(force = true)
@@ -363,20 +395,38 @@ class DesktopSystemUiController(
         return bar
     }
 
-    private fun topBarRegion(content: View, config: DesktopCustomization, fillWidth: Boolean = false): FrameLayout {
+    /**
+     * 生成一枚顶栏胶囊。高度由 [capsuleHeightPx] 决定（对照参考的细条比例），
+     * 圆角取"全圆角 pill"＝高度的一半，配合参考里"大圆角"的观感。
+     */
+    private fun topBarRegion(
+        content: View,
+        config: DesktopCustomization,
+        accent: Int? = null,
+    ): FrameLayout {
         val blurEnabled = config.finderSurfaceStyle == DesktopSurfaceStyle.Gaussian ||
             config.finderSurfaceStyle == DesktopSurfaceStyle.Acrylic
         val blurRadius = when (config.finderSurfaceStyle) {
             DesktopSurfaceStyle.Acrylic -> config.finderBlurRadiusDp * 1.25f
             else -> config.finderBlurRadiusDp.toFloat()
         }
-        val shellRadiusDp = config.finderCornerRadiusDp.coerceIn(18, 24)
+        val heightPx = capsuleHeightPx()
+        val heightDp = (heightPx / activity.resources.displayMetrics.density).toInt()
+        // 参考条是全圆角 pill；这里取高度一半，夹住用户自定义圆角的合理区间。
+        val shellRadiusDp = minOf(heightDp / 2, config.finderCornerRadiusDp.coerceIn(12, 24))
         val requestedAlpha = (255 * config.finderOpacityPercent / 100).coerceIn(235, 252)
         var materialColor = when (config.finderSurfaceStyle) {
             DesktopSurfaceStyle.Gaussian -> ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHigh, (requestedAlpha * 0.94f).toInt().coerceIn(0, 255))
             DesktopSurfaceStyle.Acrylic -> ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHighest, (requestedAlpha * 0.96f).toInt().coerceIn(0, 255))
             DesktopSurfaceStyle.Transparent -> Color.TRANSPARENT
             DesktopSurfaceStyle.Solid -> Material3Tokens.SurfaceContainerHigh
+        }
+        // 对照参考：每枚胶囊带自己的容器色（左侧偏紫、状态偏绿、文字药丸偏红等），
+        // 而不是整条统一底色。accent 由 Material3Tokens 的 *Container 令牌提供，
+        // 保持与主题一致；透明度随用户设置的不透明度百分比缩放。
+        if (accent != null) {
+            val accentAlpha = (requestedAlpha * 0.92f).toInt().coerceIn(0, 255)
+            materialColor = ColorUtils.setAlphaComponent(accent, accentAlpha)
         }
 
         val region: FrameLayout = if (blurEnabled) {
@@ -401,7 +451,7 @@ class DesktopSystemUiController(
             clipChildren = false
             clipToPadding = false
             elevation = dp(Material3Tokens.ElevationLevel2Dp).toFloat()
-            setPadding(dp(3), 0, dp(3), 0)
+            setPadding(dp(6), 0, dp(6), 0)
             outlineProvider = object : ViewOutlineProvider() {
                 override fun getOutline(view: View, outline: Outline) {
                     val requestedRadius = dp(shellRadiusDp).toFloat()
@@ -418,7 +468,7 @@ class DesktopSystemUiController(
             addView(
                 content,
                 FrameLayout.LayoutParams(
-                    if (fillWidth) ViewGroup.LayoutParams.MATCH_PARENT else ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
                     ViewGroup.LayoutParams.MATCH_PARENT,
                 ),
             )
@@ -530,55 +580,144 @@ class DesktopSystemUiController(
     }
 
 
-    private fun topBarIconButton(iconRes: Int, description: String, onClick: (View) -> Unit): MaterialButton =
-        MaterialButton(activity).apply {
-            text = ""
-            icon = ContextCompat.getDrawable(activity, iconRes)
-            iconTint = ColorStateList.valueOf(Material3Tokens.OnSurface)
-            iconSize = dp(21)
-            iconPadding = 0
-            insetTop = 0
-            insetBottom = 0
-            minWidth = 0
-            minimumWidth = 0
-            minimumHeight = 0
-            cornerRadius = dp(18)
-            backgroundTintList = ColorStateList.valueOf(ColorUtils.setAlphaComponent(Material3Tokens.OnSurface, 20))
+    /**
+     * 启动台火箭图标自带浅灰圆角底色，单色 tint 会把底色和火箭压成一整块，
+     * 因此这些入口对它跳过 tint（返回 null 即不染色），其余图标保持原样。
+     */
+    private fun entryIconTint(iconRes: Int, tint: Int): ColorStateList? =
+        if (iconRes == R.drawable.ic_launchpad_rocket_24) null else ColorStateList.valueOf(tint)
+
+    /**
+     * 顶栏图标按钮。
+     *
+     * 用 FrameLayout + ImageView 手工组装，而不是 MaterialButton：MaterialButton 的
+     * inset / iconGravity / minWidth 会在细条胶囊（约 24~30dp 高）里把图标挤出圆角背景、
+     * 造成"图标被遮挡/切一半"。这里显式把图标居中在圆角矩形里，几何完全可控。
+     *
+     * 可见表面＝胶囊高度减去 2×[_TOP_BAR_BUTTON_VERTICAL_TRIM_DP]，做成参考里的"小按钮"；
+     * 点击区用 [expandTouchTargetToMinimum] 扩到 48dp，满足 Material 3 最小触达尺寸。
+     */
+    private fun topBarIconButton(iconRes: Int, description: String, onClick: (View) -> Unit): FrameLayout {
+        val heightPx = capsuleHeightPx()
+        val iconPx = (heightPx * 0.60f).toInt()
+        val surfaceRadius = heightPx / 3
+        val button = FrameLayout(activity).apply {
+            background = Material3Tokens.surface(
+                ColorUtils.setAlphaComponent(Material3Tokens.OnSurface, 24),
+                surfaceRadius,
+            )
+            clipChildren = false
+            clipToPadding = false
             contentDescription = description
+            isClickable = true
+            isFocusable = true
             AppMotion.installPressFeedback(this)
             setOnClickListener(onClick)
-            layoutParams = LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginStart = dp(2) }
+            layoutParams = LinearLayout.LayoutParams((heightPx * TOP_BAR_BUTTON_WIDTH_RATIO).toInt(), heightPx).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                marginStart = dp(TOP_BAR_BUTTON_SPACING_DP)
+            }
+            addView(
+                ImageView(activity).apply {
+                    setImageResource(iconRes)
+                    entryIconTint(iconRes, Material3Tokens.OnSurface)?.let { imageTintList = it }
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                },
+                FrameLayout.LayoutParams(iconPx, iconPx, Gravity.CENTER),
+            )
+            expandTouchTargetToMinimum(TOP_BAR_BUTTON_HIT_DP)
+            if (DEBUG_TOPBAR_GEOMETRY) {
+                addOnLayoutChangeListener { v, l, t, r, b, _, _, _, _ ->
+                    android.util.Log.i(
+                        "AdTopBarGeom",
+                        "iconBtn desc=$description l=$l t=$t r=$r b=$b w=${r - l} h=${b - t} iconPx=$iconPx btnW=${dp(TOP_BAR_BUTTON_WIDTH_DP)} capsuleH=$heightPx",
+                    )
+                }
+            }
         }
+        return button
+    }
 
-    private fun topBarStatusButton(iconRes: Int, value: String, description: String, onClick: (View) -> Unit): MaterialButton =
-        MaterialButton(activity).apply {
-            text = value
-            textSize = 11.5f
-            isAllCaps = false
-            icon = ContextCompat.getDrawable(activity, iconRes)
-            iconTint = ColorStateList.valueOf(Material3Tokens.OnSurface)
-            iconSize = dp(19)
-            iconPadding = dp(4)
-            insetTop = 0
-            insetBottom = 0
-            minWidth = 0
-            minimumWidth = 0
-            minimumHeight = 0
-            cornerRadius = dp(18)
-            setTextColor(Material3Tokens.OnSurface)
-            backgroundTintList = ColorStateList.valueOf(ColorUtils.setAlphaComponent(Material3Tokens.OnSurface, 20))
+    /**
+     * 图标＋数值的状态按钮（例如参考里的 `☀ 28°`）：图标与文字同一行、整体居中，
+     * 背景同样是高度约 1/3 的圆角矩形。
+     */
+    private fun topBarStatusButton(iconRes: Int, value: String, description: String, onClick: (View) -> Unit): FrameLayout {
+        val heightPx = capsuleHeightPx()
+        val iconPx = (heightPx * 0.52f).toInt()
+        val surfaceRadius = heightPx / 3
+        return FrameLayout(activity).apply {
+            background = Material3Tokens.surface(
+                ColorUtils.setAlphaComponent(Material3Tokens.OnSurface, 24),
+                surfaceRadius,
+            )
+            clipChildren = false
+            clipToPadding = false
             contentDescription = description
+            isClickable = true
+            isFocusable = true
             AppMotion.installPressFeedback(this)
             setOnClickListener(onClick)
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)).apply { marginStart = dp(2) }
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, heightPx).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                marginStart = dp(TOP_BAR_BUTTON_SPACING_DP)
+            }
+            val row = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER
+                setPadding(dp(8), 0, dp(8), 0)
+                addView(
+                    ImageView(activity).apply {
+                        setImageResource(iconRes)
+                        imageTintList = ColorStateList.valueOf(Material3Tokens.OnSurface)
+                        scaleType = ImageView.ScaleType.FIT_CENTER
+                    },
+                    LinearLayout.LayoutParams(iconPx, iconPx).apply { gravity = Gravity.CENTER_VERTICAL },
+                )
+                addView(
+                    label(value, 10.5f, true, Material3Tokens.OnSurface).apply { setPadding(dp(4), 0, 0, 0) },
+                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        gravity = Gravity.CENTER_VERTICAL
+                    },
+                )
+            }
+            addView(row, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER))
+            expandTouchTargetToMinimum(TOP_BAR_BUTTON_HIT_DP)
         }
+    }
 
-        private fun compactHealthLabel(initial: String): TextView = label(initial, 10.5f, true, Material3Tokens.OnSurface).apply {
+        private fun compactHealthLabel(initial: String): TextView = label(initial, 10f, true, Material3Tokens.OnSurface).apply {
         gravity = Gravity.CENTER
-        minWidth = dp(62)
+        minWidth = dp(56)
         setPadding(dp(8), 0, dp(8), 0)
-        background = Material3Tokens.ripple(ColorUtils.setAlphaComponent(Material3Tokens.OnSurface, 18), dp(18))
-        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)).apply { marginStart = dp(2) }
+        background = Material3Tokens.ripple(ColorUtils.setAlphaComponent(Material3Tokens.OnSurface, 18), dp(TOP_BAR_BUTTON_CORNER_DP))
+        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT).apply { marginStart = dp(2) }
+    }
+
+    /**
+     * 把视图的实际触达范围向外扩到至少 [minimumDp]（两个方向）。
+     *
+     * 顶栏胶囊对照参考做成细条后，单个按钮的可视高度只有 ~24–34dp，低于 Material 3
+     * 建议的 48dp。这里保持视觉不变，只在测量后把命中矩形撑开，避免"看得见点不准"。
+     */
+    private fun View.expandTouchTargetToMinimum(minimumDp: Int) {
+        val minimumPx = dp(minimumDp)
+        addOnLayoutChangeListener { view, _, top, _, bottom, _, _, _, _ ->
+            val height = bottom - top
+            val width = view.width
+            if (height <= 0 || width <= 0) return@addOnLayoutChangeListener
+            val verticalSlack = ((minimumPx - height) / 2).coerceAtLeast(0)
+            val horizontalSlack = ((minimumPx - width) / 2).coerceAtLeast(0)
+            // 通过父级设置 TouchDelegate，把上下左右的缺口补进命中区。
+            val parentView = view.parent as? View ?: return@addOnLayoutChangeListener
+            val bounds = android.graphics.Rect(
+                view.left - horizontalSlack,
+                view.top - verticalSlack,
+                view.right + horizontalSlack,
+                view.bottom + verticalSlack,
+            )
+            parentView.touchDelegate = android.view.TouchDelegate(bounds, view)
+        }
     }
 
     private fun buildIslandView(): LinearLayout {
@@ -708,40 +847,34 @@ class DesktopSystemUiController(
     }
 
 
-            private fun refreshTopBarState() {
-        val battery = batteryPercent()
-        batteryView?.apply {
-            text = if (battery >= 0) "$battery%" else "--%"
-            contentDescription = if (battery >= 0) "电池 $battery%，${batteryStatusText()}" else "电池状态未知"
-        }
+    private fun refreshTopBarState() {
+        // 电量 / CPU / 内存读数已按用户要求从顶栏移除，这里不再刷新对应视图。
 
         val wifiEnabled = wifiManager.isWifiEnabled
         wifiView?.apply {
-            text = ""
             alpha = if (wifiEnabled) 1f else 0.46f
             contentDescription = if (wifiEnabled) "无线局域网，已开启" else "无线局域网，已关闭"
         }
         val btEnabled = bluetoothEnabled()
         bluetoothView?.apply {
-            text = ""
             alpha = if (btEnabled) 1f else 0.46f
             contentDescription = if (btEnabled) "蓝牙，已开启" else "蓝牙，已关闭"
         }
         val current = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
         soundView?.apply {
-            text = ""
-            icon = ContextCompat.getDrawable(activity, if (current > 0) R.drawable.ic_volume_up_24 else R.drawable.ic_volume_off_24)
+            (this as? FrameLayout)?.getChildAt(0)?.let { iconHost ->
+                (iconHost as? ImageView)?.setImageResource(
+                    if (current > 0) R.drawable.ic_volume_up_24 else R.drawable.ic_volume_off_24,
+                )
+            }
             contentDescription = if (current > 0) "声音，媒体音量已开启" else "声音，静音"
         }
         coreView?.apply {
-            text = ""
             contentDescription = callbacks.coreStatusDescription()
             alpha = if (callbacks.coreStatusLabel().contains("✓")) 1f else 0.64f
         }
-                clockView?.text = buildClockText()
+        clockView?.text = buildClockText()
         refreshRunningApps()
-        memoryView?.text = "RAM ${memoryPercent()}%"
-        cpuView?.text = "CPU ${cpuPercent()}%"
 
         val notifications = DesktopNotificationRepository.snapshot()
         refreshNotificationAppIcons(notifications)
@@ -1140,7 +1273,7 @@ class DesktopSystemUiController(
             listOf(
                 Triple("浅色/深色", R.drawable.ic_dark_mode_24, { handoffFromActivePanel { callbacks.toggleTheme() } }),
                 Triple("通知", R.drawable.ic_notifications_24, { showNotificationCenter() }),
-                Triple("启动台", R.drawable.ic_material_apps_24, { handoffFromActivePanel { callbacks.showLauncher(false) } }),
+                Triple("启动台", R.drawable.ic_launchpad_rocket_24, { handoffFromActivePanel { callbacks.showLauncher(false) } }),
                 Triple("显示桌面", R.drawable.ic_desktop_24, { handoffFromActivePanel { callbacks.showDesktop() } }),
                 Triple("搜索", R.drawable.ic_search_24, { handoffFromActivePanel { callbacks.showLauncher(true) } }),
                 Triple("网络", R.drawable.ic_language_24, { handoffFromActivePanel { openInternetSettings() } }),
@@ -1357,7 +1490,7 @@ class DesktopSystemUiController(
                 strokeColor = ColorUtils.setAlphaComponent(Material3Tokens.OutlineVariant, 96)
                 addView(ImageView(activity).apply {
                     setImageResource(iconRes)
-                    imageTintList = ColorStateList.valueOf(Material3Tokens.OnSurface)
+                    imageTintList = entryIconTint(iconRes, Material3Tokens.OnSurface)
                     setPadding(dp(12), dp(12), dp(12), dp(12))
                     scaleType = ImageView.ScaleType.FIT_CENTER
                 }, FrameLayout.LayoutParams(dp(48), dp(48)))
@@ -1495,9 +1628,60 @@ class DesktopSystemUiController(
 
         private fun dp(value: Int): Int = (value * activity.resources.displayMetrics.density).toInt()
 
+        /**
+         * 胶囊高度（px）：按屏幕短边的固定比例取，再夹到合理区间。
+         * 用短边而非高度，保证横竖屏切换时顶栏粗细一致。
+         */
+        private fun capsuleHeightPx(): Int {
+            val metrics = activity.resources.displayMetrics
+            val shortSide = minOf(metrics.widthPixels, metrics.heightPixels).toFloat()
+            val targetDp = (shortSide * TOP_BAR_CAPSULE_HEIGHT_RATIO / metrics.density)
+                .toInt()
+                .coerceIn(TOP_BAR_CAPSULE_HEIGHT_MIN_DP, TOP_BAR_CAPSULE_HEIGHT_MAX_DP)
+            return dp(targetDp)
+        }
+
         private companion object {
                 const val BLUETOOTH_PERMISSION_REQUEST = 4208
                 const val TOP_BAR_MIN_HEIGHT_DP = 56
+
+        /** 顶栏各独立胶囊之间的可见空隙（dp）。 */
+        const val TOP_BAR_CAPSULE_GAP_DP = 10
+
+        /** 顶栏整行相对屏幕两端的留白（dp），保证两端胶囊不贴边。 */
+        const val TOP_BAR_EDGE_INSET_DP = 14
+
+        /**
+         * 顶栏胶囊高度占屏幕短边的比例。对照 niri/quickshell 参考条测得：
+         * 参考条内容高 ≈ 48px / 屏高 1093px ≈ 4.4%。取 4.4% 让观感对齐参考的"细条"。
+         */
+        const val TOP_BAR_CAPSULE_HEIGHT_RATIO = 0.044f
+
+        /** 胶囊高度的下限 / 上限（dp），兜住极端分辨率，并保住内部图标的可读性。 */
+        const val TOP_BAR_CAPSULE_HEIGHT_MIN_DP = 24
+        const val TOP_BAR_CAPSULE_HEIGHT_MAX_DP = 34
+
+        /** 胶囊内部按钮的点击区高度（dp）：满足 Material 3 最小 48dp 触达尺寸。 */
+        const val TOP_BAR_BUTTON_HIT_DP = 48
+
+        /** 单个图标按钮的可见宽度（dp）。高度由胶囊高度决定，形成参考里的"小按钮"。 */
+        const val TOP_BAR_BUTTON_WIDTH_DP = 30
+
+        /**
+         * 图标按钮的宽度相对胶囊高度的比例（对照参考）：
+         * 参考里胶囊内的小按钮接近正方形（宽略大于高），而不是横向拉长的方块。
+         * 宽度取 `胶囊高度 × 1.15`，配合大圆角形成"近圆形小按钮"的观感。
+         */
+        const val TOP_BAR_BUTTON_WIDTH_RATIO = 1.15f
+
+        /** 胶囊内部按钮的圆角（dp）：大圆角矩形，刻意区别于纯圆形图标按钮。 */
+        const val TOP_BAR_BUTTON_CORNER_DP = 12
+
+        /** 胶囊内部相邻小按钮之间的间距（dp）：留出可见缝隙，避免按钮连成一整块。 */
+        const val TOP_BAR_BUTTON_SPACING_DP = 6
+
+        /** 临时几何排查开关：true 时打印顶栏按钮实测尺寸到 logcat（tag AdTopBarGeom）。 */
+        const val DEBUG_TOPBAR_GEOMETRY = true
         const val MAX_TOP_BAR_RUNNING_APPS = 6
         const val MAX_TOP_BAR_NOTIFICATION_APPS = 4
         const val CENTER_TIME_WIDTH_DP = 190

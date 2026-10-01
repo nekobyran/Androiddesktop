@@ -48,6 +48,7 @@ import com.google.android.material.progressindicator.LinearProgressIndicator
 import com.google.android.material.slider.Slider
 import com.google.android.material.textfield.TextInputEditText
 import com.google.android.material.textfield.TextInputLayout
+import java.util.Locale
 
 class DesktopSettingsPanel(
     context: Context,
@@ -605,9 +606,7 @@ class DesktopSettingsPanel(
         addView(sliderRow("标题栏高度", state.windowTitleBarHeightDp, 32, 72, " dp") { update { copy(windowTitleBarHeightDp = it) } }.apply {
             visibility = if (state.windowChromeStyle == DesktopWindowChromeStyle.TitleBar) View.VISIBLE else View.GONE
         })
-                addView(choiceRow("窗口技术路线", DesktopWindowRoute.entries, state.windowRoute, ::windowRouteLabel) {
-            update { copy(windowRoute = it) }
-        })
+        addView(infoRow("窗口技术路线", windowRouteLabel(state.windowRoute)))
         addView(infoRow("技术原理", windowRouteSummary(state.windowRoute)))
         addView(choiceRow("特权通道", DesktopPrivilegeChannel.entries, state.privilegeChannel, ::privilegeChannelLabel) {
             update { copy(privilegeChannel = it) }
@@ -809,6 +808,50 @@ class DesktopSettingsPanel(
         addView(sliderRow("分割线间距", state.dockSeparatorMarginDp, 0, 24, " dp") { update { copy(dockSeparatorMarginDp = it) } })
         addView(infoRow("排列规则", "固定应用、运行区与最小化窗口按组排列；鼠标聚焦时由 Rust 累计让位，图标不会互相覆盖"))
         addView(infoRow("运行区规则", "所有运行中的应用都会显示；已固定应用只在固定区显示一次"))
+
+        addView(sectionHeader("图标"))
+        addView(sliderRow("图标默认大小", state.dockIconSizeDp, 24, 96, " dp") { update { copy(dockIconSizeDp = it) } })
+        addView(choiceRow("图标效果（放大和光效）", DesktopDockHoverStyle.entries, state.dockHoverStyle, ::dockHoverStyleLabel) { update { copy(dockHoverStyle = it) } })
+        addView(sliderRow("图标缩放后大小", state.dockIconScaledSizeDp, 48, 180, " dp") { update { copy(dockIconScaledSizeDp = it) } })
+        addView(sliderRow("图标光照强度", state.dockIconGlowPercent, 0, 100, "%") { update { copy(dockIconGlowPercent = it) } })
+        addView(sliderRow("图标背景光照强度", state.dockIconBackgroundGlowPercent, 0, 100, "%") { update { copy(dockIconBackgroundGlowPercent = it) } })
+        addView(sliderRow("图标背景光照颜色 R", (state.dockIconBackgroundGlowColorRgb shr 16) and 0xFF, 0, 255, "") { update { copy(dockIconBackgroundGlowColorRgb = (state.dockIconBackgroundGlowColorRgb and 0x00FFFF) or (it shl 16)) } })
+        addView(sliderRow("图标背景光照颜色 G", (state.dockIconBackgroundGlowColorRgb shr 8) and 0xFF, 0, 255, "") { update { copy(dockIconBackgroundGlowColorRgb = (state.dockIconBackgroundGlowColorRgb and 0xFF00FF) or (it shl 8)) } })
+        addView(sliderRow("图标背景光照颜色 B", state.dockIconBackgroundGlowColorRgb and 0xFF, 0, 255, "") { update { copy(dockIconBackgroundGlowColorRgb = (state.dockIconBackgroundGlowColorRgb and 0xFFFF00) or it) } })
+        addView(infoRow("当前光照颜色", "#%06X".format(Locale.US, state.dockIconBackgroundGlowColorRgb and 0xFFFFFF)))
+        addView(sliderRow("图标之间距离大小", state.dockIconSpacingDp, 0, 48, " dp") { update { copy(dockIconSpacingDp = it) } })
+        addView(sliderRow("图标倒影强度", state.dockReflectionPercent, 0, 90, "%") { update { copy(dockReflectionPercent = it) } })
+        addView(sliderRow("图标倒影间距", state.dockReflectionGapDp, 0, 12, " dp") { update { copy(dockReflectionGapDp = it) } })
+
+        addView(sectionHeader("Dock 位置与沉浸"))
+        addView(sliderRow("Dock 距离屏幕边缘大小", state.dockEdgeMarginDp, 0, 120, " dp") { update { copy(dockEdgeMarginDp = it) } })
+        addView(toggleRow("Dock 空闲时使用沉浸模式", "空闲时淡出 Dock，鼠标移回边缘恢复", state.autoHideDock) { update { copy(autoHideDock = it) } })
+        addView(sliderRow("沉浸模式延迟显示时间", state.dockIdleDelayMs, 0, 8000, " ms") { update { copy(dockIdleDelayMs = it) } })
+        addView(infoRow("Dock 所在屏幕位置", directionLabel(state.dockDirection) + "（由上方「方向」设置控制）"))
+
+        addView(sectionHeader("最小化窗口"))
+        addView(toggleRow("开启最小化窗口到 Dock", "最小化后收进 Dock，黑线右侧显示窗口预览", state.dockMinimizeToDock) { update { copy(dockMinimizeToDock = it) } })
+        addView(toggleRow("关闭窗口最小化动画", "开启后直接隐藏，不播放收拢动画", !state.dockMinimizeAnimationEnabled) { update { copy(dockMinimizeAnimationEnabled = !it) } })
+        addView(toggleRow("按住 Shift 键减慢最小化动画", "按住 Shift 时动画时长放慢到三分之一", state.dockMinimizeShiftSlow) { update { copy(dockMinimizeShiftSlow = it) } })
+        addView(toggleRow("将窗口最小化至应用程序图标", "开启后最小化目标对齐应用图标而不是预览条", state.dockMinimizeToAppIcon) { update { copy(dockMinimizeToAppIcon = it) } })
+        addView(toggleRow("最小化时动态刷新窗口内容", "动画期间持续刷新窗口画面", state.dockMinimizeLiveRefresh) { update { copy(dockMinimizeLiveRefresh = it) } })
+        addView(infoRow("最小化动画截图方式", "UWP"))
+        addView(sliderRow("最小化窗口图标位置（右侧偏移）", state.dockMinimizeIconOffsetDp, 0, 320, " dp") { update { copy(dockMinimizeIconOffsetDp = it) } })
+        addView(choiceRow("最小化窗口使用特效", DesktopDockMinimizeEffect.entries, state.dockMinimizeEffect, ::dockMinimizeEffectLabel) { update { copy(dockMinimizeEffect = it) } })
+        addView(sliderRow("最小化窗口动画速度", state.dockMinimizeAnimationSpeedPercent, 25, 300, "%") { update { copy(dockMinimizeAnimationSpeedPercent = it) } })
+        addView(sliderRow("等待最小化窗口动画渲染帧数", state.dockMinimizeFrameWait, 0, 6, " 帧") { update { copy(dockMinimizeFrameWait = it) } })
+        addView(infoRow("最小化窗口图标位置", "右侧图标旁（黑线右方预览条）"))
+        addView(sectionHeader("窗口预览"))
+        addView(sliderRow("预览宽度", state.dockPreviewWidthDp, 96, 320, " dp") { update { copy(dockPreviewWidthDp = it) } })
+        addView(sliderRow("预览高度", state.dockPreviewHeightDp, 64, 240, " dp") { update { copy(dockPreviewHeightDp = it) } })
+        addView(sliderRow("预览圆角", state.dockPreviewRadiusDp, 0, 28, " dp") { update { copy(dockPreviewRadiusDp = it) } })
+        addView(sliderRow("预览弹出动画", state.dockPreviewAnimationMs, 0, 480, " ms") { update { copy(dockPreviewAnimationMs = it) } })
+    }
+
+    private fun dockMinimizeEffectLabel(effect: DesktopDockMinimizeEffect): String = when (effect) {
+        DesktopDockMinimizeEffect.Suck -> "吮吸效果"
+        DesktopDockMinimizeEffect.Genie -> "神奇效果"
+        DesktopDockMinimizeEffect.Scale -> "缩放效果"
     }
 
     private fun buildFinderSettings(parent: LinearLayout) = with(parent) {
@@ -1222,15 +1265,25 @@ class DesktopSettingsPanel(
 
 
 
+    /**
+     * 名称与取值上下排列。早期版本用横向布局配固定 140dp 名称宽度，在窄面板里会把
+     * 取值挤成逐字换行的竖排，行高暴涨到数千像素并顶飞后续所有设置分组。
+     */
     private fun infoRow(name: String, value: String): View = LinearLayout(context).apply {
-        orientation = HORIZONTAL
-        gravity = Gravity.CENTER_VERTICAL
+        orientation = VERTICAL
         setPadding(0, dp(14), 0, dp(14))
-        addView(label(name, 12f, true, onSurfaceVariant()), LayoutParams(dp(140), LayoutParams.WRAP_CONTENT))
-        addView(label(value, 12f, false, themeColor(androidx.appcompat.R.attr.colorPrimary, Material3Tokens.Primary)), LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        addView(label(name, 12f, true, onSurfaceVariant()), LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        addView(
+            label(value, 12f, false, themeColor(androidx.appcompat.R.attr.colorPrimary, Material3Tokens.Primary)),
+            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = dp(2) },
+        )
     }
 
     private fun LinearLayout.addDivider() = Unit
+
+    private fun sectionHeader(text: String): TextView = label(text, 15f, true, onSurface()).apply {
+        setPadding(0, dp(18), 0, dp(6))
+    }
 
     private fun title(text: String): TextView = label(text, 24f, true, onSurface())
 

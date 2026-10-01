@@ -173,7 +173,7 @@ object AppMotion {
             .start()
     }
 
-    fun showPopover(view: View, fromBottomStart: Boolean = true) {
+    fun showPopover(view: View, fromBottomStart: Boolean = true, durationMs: Int = MotionTokens.PopoverMs.toInt()) {
         cancel(view)
         if (reducedMotion(view.context)) {
             view.visibility = View.VISIBLE
@@ -199,7 +199,7 @@ object AppMotion {
                 ObjectAnimator.ofFloat(view, View.SCALE_Y, MotionTokens.PopoverEnterScale, 1f),
                 ObjectAnimator.ofFloat(view, View.TRANSLATION_Y, view.translationY, 0f)
             )
-            duration = MotionTokens.PopoverMs
+            duration = durationMs.toLong()
             interpolator = MotionTokens.EaseOut
         }
         start(view, set)

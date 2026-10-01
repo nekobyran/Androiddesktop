@@ -16,6 +16,12 @@ $toolBin = Join-Path $ndk 'toolchains\llvm\prebuilt\windows-x86_64\bin'
 if (-not (Test-Path $core)) { throw "Rust core missing: $core" }
 if (-not (Test-Path $toolBin)) { throw "Android NDK toolchain missing: $toolBin" }
 
+# The user's %TEMP% is not writable for spawned toolchains on this host; rustc needs a
+# writable temp directory for its scratch files.
+$env:TEMP = 'D:\vibecoding\tmp\gradle-tmp'
+$env:TMP = $env:TEMP
+New-Item -ItemType Directory -Force -Path $env:TEMP | Out-Null
+
 $env:CARGO_HOME = 'D:/vibecoding/sdk/rust/cargo'
 $env:RUSTUP_HOME = 'D:/vibecoding/sdk/rust/rustup'
 $env:CARGO_TARGET_DIR = $targetDir

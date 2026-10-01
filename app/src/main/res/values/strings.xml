@@ -61,5 +61,36 @@
     <string name="desktop_mode_authorization_requested">已切换到桌面模式，请完成 Shizuku / Sui 授权</string>
     <string name="desktop_mode_authorization_required">桌面模式需要特权授权，已打开授权引导</string>
     <string name="android_app_launch_failed">无法直接启动 %1$s</string>
+
+    <string name="onboarding_step_counter">第 %1$d / %2$d 步</string>
+    <string name="onboarding_title_welcome">欢迎使用 Androiddesktop</string>
+    <string name="onboarding_title_components">基本组件</string>
+    <string name="onboarding_title_ready">准备完成</string>
+    <string name="onboarding_action_next">继续</string>
+    <string name="onboarding_action_back">上一步</string>
+    <string name="onboarding_action_start">开始使用</string>
+    <string name="onboarding_mode_intro">先选一个默认模式。随时可以在「设置 · 桌面」里切换。</string>
+    <string name="onboarding_mode_mobile_title">移动模式</string>
+    <string name="onboarding_mode_mobile_detail">桌面就是普通启动器：图标直接摆在桌面上，点一下立刻用系统的方式打开应用。</string>
+    <string name="onboarding_mode_desktop_title">桌面模式</string>
+    <string name="onboarding_mode_desktop_detail">应用在应用内的多窗口工作区里运行：可平铺、可拖动、可最小化到 Dock。</string>
+    <string name="onboarding_mode_hint">桌面模式的窗口能力需要 shell core 授权（Shizuku / Sui 或无线调试），结束引导后会带你走一遍。</string>
+    <string name="onboarding_components_intro">桌面模式下这些组件都在，先认一下它们的位置和名字。</string>
+    <string name="onboarding_component_top_bar">顶栏</string>
+    <string name="onboarding_component_top_bar_detail">时钟、状态与快捷入口组成的顶部胶囊，全屏启动台打开时会一起虚化。</string>
+    <string name="onboarding_component_bottom_bar">底栏</string>
+    <string name="onboarding_component_bottom_bar_detail">类似任务栏：固定应用、运行中的应用，以及开始菜单入口。</string>
+    <string name="onboarding_component_launchpad">启动台</string>
+    <string name="onboarding_component_launchpad_detail">一键全屏打开的应用检索面板，支持分页、列表与搜索。</string>
+    <string name="onboarding_component_workbench">领航工作台</string>
+    <string name="onboarding_component_workbench_detail">航线式的工作面板，用来总览和调度当前的工作区。</string>
+    <string name="onboarding_component_window">应用窗口</string>
+    <string name="onboarding_component_window_detail">无边框桌面窗口，每个窗口都是独立的应用会话，可拖动、缩放、最小化。</string>
+    <string name="onboarding_components_hint">底栏上的火箭图标就是启动台入口；窗口最小化会收进 Dock。</string>
+    <string name="onboarding_ready_desktop">默认模式已经设为桌面模式。</string>
+    <string name="onboarding_ready_mobile">默认模式已经设为移动模式。</string>
+    <string name="onboarding_ready_desktop_hint">进入桌面后会检测特权 CORE；没有授权时按提示完成 Shizuku / Sui 或无线调试授权，窗口能力才会生效。</string>
+    <string name="onboarding_ready_mobile_hint">不依赖特权 CORE：桌面上的图标直接用系统方式打开应用。</string>
+    <string name="onboarding_ready_settings_hint">「设置 · 桌面」里可以随时改模式、顶栏、底栏、启动台与壁纸。</string>
 </resources>
 

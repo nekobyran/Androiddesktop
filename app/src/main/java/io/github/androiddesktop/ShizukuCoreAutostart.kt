@@ -52,8 +52,6 @@ object ShizukuCoreAutostart {
         executor.execute {
             try {
                 val customization = DesktopCustomizationStore(appContext).load()
-                val routePolicy = DesktopCoreNative.windowRoutePolicy(customization.windowRoute.ordinal)
-                if (!routePolicy.requiresTrustedCore) return@execute
                 val plan = DesktopCoreNative.privilegeChannelPlan(customization.privilegeChannel.ordinal).toList()
                 if (
                     PrivilegedCoreRecovery.BACKEND_SHIZUKU_SUI !in plan &&

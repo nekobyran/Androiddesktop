@@ -388,11 +388,6 @@ class EmbeddedAppSurfaceView(
             )
         }
 
-        val routePolicy = DesktopCoreNative.windowRoutePolicy(windowRoute.ordinal)
-        if (!routePolicy.requiresTrustedCore) {
-            return@synchronized CoreStatus(false, "路线 $windowRoute 不使用可信显示 CORE")
-        }
-
         if (coreRecoveryAttempted) {
             return@synchronized CoreStatus(
                 false,

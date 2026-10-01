@@ -36,11 +36,17 @@ object NiriWindowMotion {
         private const val DockGenieOpenMs = 450L
     private const val DockGenieCloseMs = 450L
 
+    /** Baseline Dock minimize duration before the user-configured speed multiplier. */
+    const val DOCK_GENIE_CLOSE_MS = DockGenieCloseMs
+
     private val mainHandler = Handler(Looper.getMainLooper())
     private val operationGeneration = WeakHashMap<View, Int>()
     private val activeMorphs = WeakHashMap<View, ValueAnimator>()
     private val activeBounds = WeakHashMap<View, ValueAnimator>()
     private val minimizedSnapshots = WeakHashMap<View, Bitmap>()
+
+    /** The minimize effect each window used, so restore replays the exact same mesh. */
+    private val minimizedEffects = WeakHashMap<View, Int>()
     fun openWindow(
         view: View,
         style: DesktopWindowTransitionStyle,
@@ -384,7 +390,15 @@ object NiriWindowMotion {
         AppMotion.start(view, animator)
     }
     /** Captures the current live window and collapses it into its real Dock icon. */
-    fun minimizeToDock(view: View, dockAnchor: View?, root: ViewGroup, onMinimized: () -> Unit) {
+    fun minimizeToDock(
+        view: View,
+        dockAnchor: View?,
+        root: ViewGroup,
+        durationMs: Long = DockGenieCloseMs,
+        effect: Int = 0,
+        anchorOffsetPx: Int = 0,
+        onMinimized: () -> Unit,
+    ) {
         val generation = beginOperation(view)
         if (AppMotion.reducedMotion(view.context)) {
             view.visibility = View.INVISIBLE
@@ -392,7 +406,7 @@ object NiriWindowMotion {
             return
         }
         val windowRect = viewRectInRoot(view, root)
-        val dockRect = dockRect(dockAnchor, root)
+        val dockRect = dockRect(dockAnchor, root, anchorOffsetPx)
         if (windowRect == null) {
             view.visibility = View.INVISIBLE
             onMinimized()
@@ -410,6 +424,7 @@ object NiriWindowMotion {
             }
             minimizedSnapshots.remove(view)?.recycle()
             minimizedSnapshots[view] = snapshot
+            minimizedEffects[view] = effect
             AppMotion.cancel(view)
             view.visibility = View.INVISIBLE
             runDockGenie(
@@ -420,12 +435,34 @@ object NiriWindowMotion {
                 dockRect = dockRect,
                 fromProgress = 0f,
                 toProgress = 1f,
-                durationMs = DockGenieCloseMs,
+                durationMs = durationMs,
                 generation = generation,
                 recycleBitmap = false,
+                effect = effect,
                 onEnd = onMinimized,
             )
         }
+    }
+
+    /**
+     * The pre-minimize frame cached while a window sits in the Dock, or null when the window is
+     * not minimized. The Dock uses it to draw the minimized-window preview without re-capturing.
+     */
+    fun minimizedSnapshot(view: View): Bitmap? = minimizedSnapshots[view]
+
+    /** Live frame of a visible window, used by the Dock hover preview. */
+    fun captureThumbnail(view: View, callback: (Bitmap?) -> Unit) = captureLiveSnapshot(view, callback)
+
+    /**
+     * 最小化时动态刷新窗口内容：窗口此时是 INVISIBLE，PixelCopy 抓不到它的画面，所以这里直接
+     * 用 View 软件绘制重新渲染一帧，替换 Dock 里缓存的那张缩略图。返回新的位图供 Dock 立即换图。
+     */
+    fun refreshMinimizedSnapshot(view: View): Bitmap? {
+        if (!minimizedSnapshots.containsKey(view)) return null
+        val fresh = captureViewSnapshot(view) ?: return null
+        val previous = minimizedSnapshots.put(view, fresh)
+        if (previous != null && previous !== fresh && !previous.isRecycled) previous.recycle()
+        return fresh
     }
 
     /** Restores the cached pre-minimize frame from the Dock while the live Surface restarts behind it. */
@@ -437,6 +474,7 @@ object NiriWindowMotion {
         onRestored: () -> Unit = {},
     ) {
         val snapshot = minimizedSnapshots.remove(view)
+        val restoreEffect = minimizedEffects.remove(view) ?: 0
         val reduced = AppMotion.reducedMotion(view.context)
         Log.i("AndroiddesktopMotion", "restore style=${style.name} tag=${view.tag} sourceRect=$sourceRect reduced=$reduced")
         if (reduced) {
@@ -477,6 +515,7 @@ object NiriWindowMotion {
                     durationMs = DockGenieOpenMs,
                     generation = generation,
                     recycleBitmap = true,
+                    effect = restoreEffect,
                 ) {
                     resetTransform(view)
                     onRestored()
@@ -494,6 +533,7 @@ object NiriWindowMotion {
 
     fun discardSnapshot(view: View) {
         beginOperation(view)
+        minimizedEffects.remove(view)
         minimizedSnapshots.remove(view)?.recycle()
     }
 
@@ -550,6 +590,7 @@ object NiriWindowMotion {
         durationMs: Long,
         generation: Int,
         recycleBitmap: Boolean,
+        effect: Int = 0,
         onEnd: () -> Unit,
     ) {
         if (generation != currentGeneration(view)) {
@@ -562,7 +603,7 @@ object NiriWindowMotion {
             "dock-genie start window=${view.tag ?: "?"} from=$fromProgress to=$toProgress durationMs=$durationMs windowRect=$windowRect targetRect=$dockRect",
         )
                 val overlay = DockWindowGenieOverlay(root.context).apply {
-            configure(bitmap, windowRect, dockRect)
+            configure(bitmap, windowRect, dockRect, effect)
             setProgress(fromProgress)
         }
 
@@ -674,11 +715,14 @@ object NiriWindowMotion {
         )
     }
 
-    private fun dockRect(dockAnchor: View?, root: View): RectF {
+    private fun dockRect(dockAnchor: View?, root: View, offsetPx: Int = 0): RectF {
         val exact = dockAnchor?.let { anchorRect(it, root) }
-        if (exact != null) return exact
+        if (exact != null) {
+            if (offsetPx != 0) exact.offset(offsetPx.toFloat(), 0f)
+            return exact
+        }
         val size = dp(root, 48).toFloat()
-        val centerX = root.width / 2f
+        val centerX = root.width / 2f + offsetPx
         return RectF(
             centerX - size / 2f,
             root.height - size,

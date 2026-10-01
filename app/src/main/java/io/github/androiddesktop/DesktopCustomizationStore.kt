@@ -33,6 +33,12 @@ enum class DesktopDockHoverStyle {
     Disabled,
 }
 
+enum class DesktopDockMinimizeEffect {
+    Suck,
+    Genie,
+    Scale,
+}
+
 enum class DesktopDisplayMode {
     Android,
     Desktop,
@@ -70,11 +76,9 @@ enum class DesktopChromeLaunchStyle {
     SeamlessScale,
 }
 
+/// 桌面只有一条窗口技术路线：应用自有的 trusted VirtualDisplay 工作区。
+/// 历史路线名只作为「已持久化值的一次性迁移」保留在 Rust 核心里，既不显示也不可执行。
 enum class DesktopWindowRoute {
-    Auto,
-    ShellTaskFreeform,
-    SystemServiceWindowControl,
-    BinderFreeformControl,
     VirtualDisplayWorkspace,
 }
 
@@ -139,7 +143,7 @@ data class DesktopCustomization(
     val windowRestoreAnimation: DesktopWindowRestoreStyle = DesktopWindowRestoreStyle.Genie,
     val windowChromeStyle: DesktopWindowChromeStyle = DesktopWindowChromeStyle.Handle,
     val windowTitleBarHeightDp: Int = 44,
-                val windowRoute: DesktopWindowRoute = DesktopWindowRoute.Auto,
+                val windowRoute: DesktopWindowRoute = DesktopWindowRoute.VirtualDisplayWorkspace,
     val privilegeChannel: DesktopPrivilegeChannel = DesktopPrivilegeChannel.Auto,
     val themeMode: DesktopThemeMode = DesktopThemeMode.System,
 
@@ -163,7 +167,7 @@ data class DesktopCustomization(
     val launcherPresentation: DesktopLauncherPresentation = DesktopLauncherPresentation.Fullscreen,
     val launcherLayoutMode: DesktopLauncherLayoutMode = DesktopLauncherLayoutMode.PagedGrid,
     val launcherColumns: Int = 7,
-        val launcherRows: Int = 5,
+        val launcherRows: Int = 4,
     val launcherBlurRadiusDp: Int = 22,
     val launcherWindowWidthDp: Int = 980,
     val launcherWindowHeightDp: Int = 640,
@@ -174,7 +178,7 @@ data class DesktopCustomization(
         val dockOpacityPercent: Int = 84,
         val dockBlurRadiusDp: Int = 18,
     val dockOffsetDp: Int = 10,
-    val dockHoverStyle: DesktopDockHoverStyle = DesktopDockHoverStyle.Disabled,
+    val dockHoverStyle: DesktopDockHoverStyle = DesktopDockHoverStyle.GlowScale,
     val dockHoverScalePercent: Int = 200,
     val dockHoverRadiusPercent: Int = 325,
     val dockHoverLiftPercent: Int = 20,
@@ -184,6 +188,29 @@ data class DesktopCustomization(
     val dockSeparatorLengthPercent: Int = 56,
     val dockSeparatorOpacityPercent: Int = 36,
     val dockSeparatorMarginDp: Int = 5,
+    val dockIconSpacingDp: Int = 6,
+    val dockEdgeMarginDp: Int = 10,
+    val dockIconSizeDp: Int = 53,
+    val dockIconScaledSizeDp: Int = 100,
+    val dockIconGlowPercent: Int = 58,
+    val dockIconBackgroundGlowPercent: Int = 34,
+    val dockIconBackgroundGlowColorRgb: Int = 0x9FD8FF,
+    val dockReflectionPercent: Int = 42,
+    val dockReflectionGapDp: Int = 2,
+    val dockIdleDelayMs: Int = 600,
+    val dockPreviewWidthDp: Int = 184,
+    val dockPreviewHeightDp: Int = 116,
+    val dockPreviewRadiusDp: Int = 14,
+    val dockPreviewAnimationMs: Int = 180,
+    val dockMinimizeToDock: Boolean = true,
+    val dockMinimizeAnimationEnabled: Boolean = true,
+    val dockMinimizeShiftSlow: Boolean = true,
+    val dockMinimizeToAppIcon: Boolean = false,
+    val dockMinimizeLiveRefresh: Boolean = true,
+    val dockMinimizeEffect: DesktopDockMinimizeEffect = DesktopDockMinimizeEffect.Genie,
+    val dockMinimizeAnimationSpeedPercent: Int = 100,
+    val dockMinimizeFrameWait: Int = 2,
+    val dockMinimizeIconOffsetDp: Int = 12,
 
         val finderEnabled: Boolean = true,
                 val finderHeightDp: Int = 56,
@@ -284,6 +311,29 @@ class DesktopCustomizationStore(context: Context) {
         dockSeparatorLengthPercent = normalizedInt(PREF_DOCK_SEPARATOR_LENGTH, DesktopCustomization.Default.dockSeparatorLengthPercent, SETTING_DOCK_SEPARATOR_LENGTH_PERCENT),
         dockSeparatorOpacityPercent = normalizedInt(PREF_DOCK_SEPARATOR_OPACITY, DesktopCustomization.Default.dockSeparatorOpacityPercent, SETTING_DOCK_SEPARATOR_OPACITY_PERCENT),
         dockSeparatorMarginDp = normalizedInt(PREF_DOCK_SEPARATOR_MARGIN, DesktopCustomization.Default.dockSeparatorMarginDp, SETTING_DOCK_SEPARATOR_MARGIN_DP),
+        dockIconSpacingDp = normalizedInt(PREF_DOCK_ICON_SPACING, DesktopCustomization.Default.dockIconSpacingDp, SETTING_DOCK_ICON_SPACING_DP),
+        dockEdgeMarginDp = normalizedInt(PREF_DOCK_EDGE_MARGIN, DesktopCustomization.Default.dockEdgeMarginDp, SETTING_DOCK_EDGE_MARGIN_DP),
+        dockIconSizeDp = normalizedInt(PREF_DOCK_ICON_SIZE, DesktopCustomization.Default.dockIconSizeDp, SETTING_DOCK_ICON_SIZE_DP),
+        dockIconScaledSizeDp = normalizedInt(PREF_DOCK_ICON_SCALED_SIZE, DesktopCustomization.Default.dockIconScaledSizeDp, SETTING_DOCK_ICON_SCALED_SIZE_DP),
+        dockIconGlowPercent = normalizedInt(PREF_DOCK_ICON_GLOW, DesktopCustomization.Default.dockIconGlowPercent, SETTING_DOCK_ICON_GLOW_PERCENT),
+        dockIconBackgroundGlowPercent = normalizedInt(PREF_DOCK_ICON_BACKGROUND_GLOW, DesktopCustomization.Default.dockIconBackgroundGlowPercent, SETTING_DOCK_ICON_BACKGROUND_GLOW_PERCENT),
+        dockIconBackgroundGlowColorRgb = normalizedInt(PREF_DOCK_ICON_BACKGROUND_GLOW_COLOR, DesktopCustomization.Default.dockIconBackgroundGlowColorRgb, SETTING_DOCK_ICON_BACKGROUND_GLOW_COLOR_RGB),
+        dockReflectionPercent = normalizedInt(PREF_DOCK_REFLECTION, DesktopCustomization.Default.dockReflectionPercent, SETTING_DOCK_REFLECTION_PERCENT),
+        dockReflectionGapDp = normalizedInt(PREF_DOCK_REFLECTION_GAP, DesktopCustomization.Default.dockReflectionGapDp, SETTING_DOCK_REFLECTION_GAP_DP),
+        dockIdleDelayMs = normalizedInt(PREF_DOCK_IDLE_DELAY, DesktopCustomization.Default.dockIdleDelayMs, SETTING_DOCK_IDLE_DELAY_MS),
+        dockPreviewWidthDp = normalizedInt(PREF_DOCK_PREVIEW_WIDTH, DesktopCustomization.Default.dockPreviewWidthDp, SETTING_DOCK_PREVIEW_WIDTH_DP),
+        dockPreviewHeightDp = normalizedInt(PREF_DOCK_PREVIEW_HEIGHT, DesktopCustomization.Default.dockPreviewHeightDp, SETTING_DOCK_PREVIEW_HEIGHT_DP),
+        dockPreviewRadiusDp = normalizedInt(PREF_DOCK_PREVIEW_RADIUS, DesktopCustomization.Default.dockPreviewRadiusDp, SETTING_DOCK_PREVIEW_RADIUS_DP),
+        dockPreviewAnimationMs = normalizedInt(PREF_DOCK_PREVIEW_ANIMATION, DesktopCustomization.Default.dockPreviewAnimationMs, SETTING_DOCK_PREVIEW_ANIMATION_MS),
+        dockMinimizeToDock = prefs.getBoolean(PREF_DOCK_MINIMIZE_TO_DOCK, DesktopCustomization.Default.dockMinimizeToDock),
+        dockMinimizeAnimationEnabled = prefs.getBoolean(PREF_DOCK_MINIMIZE_ANIMATION, DesktopCustomization.Default.dockMinimizeAnimationEnabled),
+        dockMinimizeShiftSlow = prefs.getBoolean(PREF_DOCK_MINIMIZE_SHIFT_SLOW, DesktopCustomization.Default.dockMinimizeShiftSlow),
+        dockMinimizeToAppIcon = prefs.getBoolean(PREF_DOCK_MINIMIZE_TO_APP_ICON, DesktopCustomization.Default.dockMinimizeToAppIcon),
+        dockMinimizeLiveRefresh = prefs.getBoolean(PREF_DOCK_MINIMIZE_LIVE_REFRESH, DesktopCustomization.Default.dockMinimizeLiveRefresh),
+        dockMinimizeEffect = enumValue(ENUM_DOCK_MINIMIZE_EFFECT, PREF_DOCK_MINIMIZE_EFFECT, DesktopCustomization.Default.dockMinimizeEffect),
+        dockMinimizeAnimationSpeedPercent = normalizedInt(PREF_DOCK_MINIMIZE_SPEED, DesktopCustomization.Default.dockMinimizeAnimationSpeedPercent, SETTING_DOCK_MINIMIZE_ANIMATION_SPEED_PERCENT),
+        dockMinimizeFrameWait = normalizedInt(PREF_DOCK_MINIMIZE_FRAME_WAIT, DesktopCustomization.Default.dockMinimizeFrameWait, SETTING_DOCK_MINIMIZE_FRAME_WAIT),
+        dockMinimizeIconOffsetDp = normalizedInt(PREF_DOCK_MINIMIZE_ICON_OFFSET, DesktopCustomization.Default.dockMinimizeIconOffsetDp, SETTING_DOCK_MINIMIZE_ICON_OFFSET_DP),
 
                 finderEnabled = prefs.getBoolean(PREF_FINDER_ENABLED, DesktopCustomization.Default.finderEnabled),
                         finderHeightDp = normalizedInt(PREF_FINDER_HEIGHT, DesktopCustomization.Default.finderHeightDp, SETTING_FINDER_HEIGHT_DP),
@@ -376,6 +426,29 @@ class DesktopCustomizationStore(context: Context) {
             .putInt(PREF_DOCK_SEPARATOR_LENGTH, value.dockSeparatorLengthPercent)
             .putInt(PREF_DOCK_SEPARATOR_OPACITY, value.dockSeparatorOpacityPercent)
             .putInt(PREF_DOCK_SEPARATOR_MARGIN, value.dockSeparatorMarginDp)
+            .putInt(PREF_DOCK_ICON_SPACING, value.dockIconSpacingDp)
+            .putInt(PREF_DOCK_EDGE_MARGIN, value.dockEdgeMarginDp)
+            .putInt(PREF_DOCK_ICON_SIZE, value.dockIconSizeDp)
+            .putInt(PREF_DOCK_ICON_SCALED_SIZE, value.dockIconScaledSizeDp)
+            .putInt(PREF_DOCK_ICON_GLOW, value.dockIconGlowPercent)
+            .putInt(PREF_DOCK_ICON_BACKGROUND_GLOW, value.dockIconBackgroundGlowPercent)
+            .putInt(PREF_DOCK_ICON_BACKGROUND_GLOW_COLOR, value.dockIconBackgroundGlowColorRgb)
+            .putInt(PREF_DOCK_REFLECTION, value.dockReflectionPercent)
+            .putInt(PREF_DOCK_REFLECTION_GAP, value.dockReflectionGapDp)
+            .putInt(PREF_DOCK_IDLE_DELAY, value.dockIdleDelayMs)
+            .putInt(PREF_DOCK_PREVIEW_WIDTH, value.dockPreviewWidthDp)
+            .putInt(PREF_DOCK_PREVIEW_HEIGHT, value.dockPreviewHeightDp)
+            .putInt(PREF_DOCK_PREVIEW_RADIUS, value.dockPreviewRadiusDp)
+            .putInt(PREF_DOCK_PREVIEW_ANIMATION, value.dockPreviewAnimationMs)
+            .putBoolean(PREF_DOCK_MINIMIZE_TO_DOCK, value.dockMinimizeToDock)
+            .putBoolean(PREF_DOCK_MINIMIZE_ANIMATION, value.dockMinimizeAnimationEnabled)
+            .putBoolean(PREF_DOCK_MINIMIZE_SHIFT_SLOW, value.dockMinimizeShiftSlow)
+            .putBoolean(PREF_DOCK_MINIMIZE_TO_APP_ICON, value.dockMinimizeToAppIcon)
+            .putBoolean(PREF_DOCK_MINIMIZE_LIVE_REFRESH, value.dockMinimizeLiveRefresh)
+            .putString(PREF_DOCK_MINIMIZE_EFFECT, value.dockMinimizeEffect.name)
+            .putInt(PREF_DOCK_MINIMIZE_SPEED, value.dockMinimizeAnimationSpeedPercent)
+            .putInt(PREF_DOCK_MINIMIZE_FRAME_WAIT, value.dockMinimizeFrameWait)
+            .putInt(PREF_DOCK_MINIMIZE_ICON_OFFSET, value.dockMinimizeIconOffsetDp)
 
                         .putBoolean(PREF_FINDER_ENABLED, value.finderEnabled)
             .putInt(PREF_FINDER_HEIGHT, value.finderHeightDp)
@@ -496,6 +569,7 @@ class DesktopCustomizationStore(context: Context) {
         const val ENUM_DESKTOP_DISPLAY_MODE = 14
         const val ENUM_ANDROID_LAUNCH_STYLE = 15
         const val ENUM_WINDOW_CHROME_STYLE = 16
+        const val ENUM_DOCK_MINIMIZE_EFFECT = 17
 
         const val SETTING_WALLPAPER_REFRESH_MINUTES = 0
 
@@ -526,6 +600,23 @@ class DesktopCustomizationStore(context: Context) {
         const val SETTING_WALLPAPER_DAY_START_HOUR = 26
         const val SETTING_WALLPAPER_NIGHT_START_HOUR = 27
         const val SETTING_WINDOW_TITLE_BAR_HEIGHT_DP = 28
+        const val SETTING_DOCK_ICON_SPACING_DP = 29
+        const val SETTING_DOCK_EDGE_MARGIN_DP = 30
+        const val SETTING_DOCK_ICON_SIZE_DP = 31
+        const val SETTING_DOCK_ICON_SCALED_SIZE_DP = 32
+        const val SETTING_DOCK_ICON_GLOW_PERCENT = 33
+        const val SETTING_DOCK_ICON_BACKGROUND_GLOW_PERCENT = 34
+        const val SETTING_DOCK_REFLECTION_PERCENT = 35
+        const val SETTING_DOCK_REFLECTION_GAP_DP = 36
+        const val SETTING_DOCK_ICON_BACKGROUND_GLOW_COLOR_RGB = 37
+        const val SETTING_DOCK_IDLE_DELAY_MS = 38
+        const val SETTING_DOCK_PREVIEW_WIDTH_DP = 39
+        const val SETTING_DOCK_PREVIEW_HEIGHT_DP = 40
+        const val SETTING_DOCK_PREVIEW_RADIUS_DP = 41
+        const val SETTING_DOCK_PREVIEW_ANIMATION_MS = 42
+        const val SETTING_DOCK_MINIMIZE_ANIMATION_SPEED_PERCENT = 43
+        const val SETTING_DOCK_MINIMIZE_FRAME_WAIT = 44
+        const val SETTING_DOCK_MINIMIZE_ICON_OFFSET_DP = 45
 
 
                 const val PREFS_NAME = "androiddesktop.customization.v1"
@@ -589,6 +680,29 @@ class DesktopCustomizationStore(context: Context) {
         const val PREF_DOCK_SEPARATOR_LENGTH = "dock_separator_length_percent"
         const val PREF_DOCK_SEPARATOR_OPACITY = "dock_separator_opacity_percent"
         const val PREF_DOCK_SEPARATOR_MARGIN = "dock_separator_margin_dp"
+        const val PREF_DOCK_ICON_SPACING = "dock_icon_spacing_dp"
+        const val PREF_DOCK_EDGE_MARGIN = "dock_edge_margin_dp"
+        const val PREF_DOCK_ICON_SIZE = "dock_icon_size_dp"
+        const val PREF_DOCK_ICON_SCALED_SIZE = "dock_icon_scaled_size_dp"
+        const val PREF_DOCK_ICON_GLOW = "dock_icon_glow_percent"
+        const val PREF_DOCK_ICON_BACKGROUND_GLOW = "dock_icon_background_glow_percent"
+        const val PREF_DOCK_ICON_BACKGROUND_GLOW_COLOR = "dock_icon_background_glow_color_rgb"
+        const val PREF_DOCK_REFLECTION = "dock_reflection_percent"
+        const val PREF_DOCK_REFLECTION_GAP = "dock_reflection_gap_dp"
+        const val PREF_DOCK_IDLE_DELAY = "dock_idle_delay_ms"
+        const val PREF_DOCK_PREVIEW_WIDTH = "dock_preview_width_dp"
+        const val PREF_DOCK_PREVIEW_HEIGHT = "dock_preview_height_dp"
+        const val PREF_DOCK_PREVIEW_RADIUS = "dock_preview_radius_dp"
+        const val PREF_DOCK_PREVIEW_ANIMATION = "dock_preview_animation_ms"
+        const val PREF_DOCK_MINIMIZE_TO_DOCK = "dock_minimize_to_dock"
+        const val PREF_DOCK_MINIMIZE_ANIMATION = "dock_minimize_animation_enabled"
+        const val PREF_DOCK_MINIMIZE_SHIFT_SLOW = "dock_minimize_shift_slow"
+        const val PREF_DOCK_MINIMIZE_TO_APP_ICON = "dock_minimize_to_app_icon"
+        const val PREF_DOCK_MINIMIZE_LIVE_REFRESH = "dock_minimize_live_refresh"
+        const val PREF_DOCK_MINIMIZE_EFFECT = "dock_minimize_effect"
+        const val PREF_DOCK_MINIMIZE_SPEED = "dock_minimize_speed_percent"
+        const val PREF_DOCK_MINIMIZE_FRAME_WAIT = "dock_minimize_frame_wait"
+        const val PREF_DOCK_MINIMIZE_ICON_OFFSET = "dock_minimize_icon_offset_dp"
 
                 const val PREF_FINDER_ENABLED = "finder_enabled"
         const val PREF_FINDER_HEIGHT = "finder_height_dp"

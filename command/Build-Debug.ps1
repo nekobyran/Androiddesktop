@@ -10,6 +10,20 @@ $env:ANDROID_SDK_ROOT = $env:ANDROID_HOME
 $env:GRADLE_USER_HOME = 'D:\vibecoding\sdk\cache\gradle'
 $env:Path = "$env:JAVA_HOME\bin;$env:ANDROID_HOME\platform-tools;$env:ANDROID_HOME\build-tools\36.1.0;$env:Path"
 
+# The user's %TEMP% is not writable for JVM processes on this host; Gradle and AGP
+# both call File.createTempFile, so point TEMP/TMP and java.io.tmpdir at a writable dir.
+$env:TEMP = 'D:\vibecoding\tmp\gradle-tmp'
+$env:TMP = $env:TEMP
+New-Item -ItemType Directory -Force -Path $env:TEMP | Out-Null
+$tmpArg = "-Djava.io.tmpdir=$($env:TEMP)"
+$env:GRADLE_OPTS = (($env:GRADLE_OPTS, $tmpArg) | Where-Object { $_ }) -join ' '
+
+# JVM processes cannot write under C:\Users\Administrator, where AGP keeps the debug
+# keystore and Kotlin keeps its daemon marker files. Relocate both onto D:.
+$env:ANDROID_USER_HOME = 'D:\vibecoding\cache\android-home'
+New-Item -ItemType Directory -Force -Path (Join-Path $env:ANDROID_USER_HOME '.android') | Out-Null
+$env:KOTLIN_COMPILER_EXECUTION_STRATEGY = 'in-process'
+
 $logDir = Join-Path $root 'resource\analysis'
 New-Item -ItemType Directory -Force -Path $logDir | Out-Null
 
