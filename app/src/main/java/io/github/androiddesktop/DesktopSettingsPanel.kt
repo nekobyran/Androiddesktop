@@ -23,6 +23,7 @@ import android.view.Gravity
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.View
+import android.view.ViewGroup
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.ColorUtils
 
@@ -210,7 +211,7 @@ class DesktopSettingsPanel(
 
 
             }
-        }, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
+        }, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
     }
     private fun buildAppearancePage(parent: LinearLayout) = with(parent) {
         addView(actionRow(
@@ -345,6 +346,7 @@ class DesktopSettingsPanel(
             ))
         }
         addView(toggleRow("领航工作台", "顶栏工作台概览与窗口快速切换", state.workbenchEnabled) { update { copy(workbenchEnabled = it) } })
+        buildDesktopGridSettings(this)
         addView(toggleRow("双击打开", "启动台项目需双击后启动", state.doubleClickOpen) { update { copy(doubleClickOpen = it) } })
         addView(toggleRow("启用窗口吸附", "自由窗口拖到桌面边缘后吸附到半屏/全屏区域", state.windowSnappingEnabled) { update { copy(windowSnappingEnabled = it) } })
         addView(infoRow("独立设置", "Dock、顶栏、底栏、窗口与启动台均为左侧独立设置页"))
@@ -637,7 +639,14 @@ class DesktopSettingsPanel(
         addView(blurRadiusRow)
         addView(sliderRow("每行图标", state.launcherColumns, 3, 12, "") { update { copy(launcherColumns = it) } })
         addView(sliderRow("每页行数", state.launcherRows, 2, 8, "") { update { copy(launcherRows = it) } })
-        addView(infoRow("默认分页", "7 × 5 = 35 个应用/页；左右滑动换页"))
+        addView(infoRow("默认分页", "${state.launcherColumns} × ${state.launcherRows} = ${state.launcherColumns * state.launcherRows} 个应用/页；左右滑动换页"))
+    }
+
+    /** 移动模式桌面网格：与启动台网格互相独立，改动后桌面图标立即重新排布。 */
+    private fun buildDesktopGridSettings(parent: LinearLayout) = with(parent) {
+        addView(sliderRow("桌面每行图标", state.desktopColumns, 3, 12, " 个") { update { copy(desktopColumns = it) } })
+        addView(sliderRow("桌面每屏行数", state.desktopRows, 3, 12, " 行") { update { copy(desktopRows = it) } })
+        addView(infoRow("桌面网格", "${state.desktopColumns} × ${state.desktopRows} = ${state.desktopColumns * state.desktopRows} 个图标/屏；改动后自动重排"))
     }
         private fun customMonetPalette(): View = LinearLayout(context).apply {
         orientation = VERTICAL

@@ -731,6 +731,9 @@ pub const CUSTOMIZATION_DOCK_PREVIEW_ANIMATION_MS: i32 = 42;
 pub const CUSTOMIZATION_DOCK_MINIMIZE_ANIMATION_SPEED_PERCENT: i32 = 43;
 pub const CUSTOMIZATION_DOCK_MINIMIZE_FRAME_WAIT: i32 = 44;
 pub const CUSTOMIZATION_DOCK_MINIMIZE_ICON_OFFSET_DP: i32 = 45;
+/// 移动模式桌面图标网格：列数与行数，与启动台网格互相独立。
+pub const CUSTOMIZATION_DESKTOP_COLUMNS: i32 = 46;
+pub const CUSTOMIZATION_DESKTOP_ROWS: i32 = 47;
 
 /// One-time migration boundary for persisted route values created before the desktop was
 /// standardized on the application-owned trusted VirtualDisplay workspace. Historical names
@@ -924,6 +927,7 @@ pub fn normalize_customization_int(setting: i32, value: i32) -> Result<i32, Stri
         CUSTOMIZATION_DOCK_MINIMIZE_ANIMATION_SPEED_PERCENT => 25..=300,
         CUSTOMIZATION_DOCK_MINIMIZE_FRAME_WAIT => 0..=6,
         CUSTOMIZATION_DOCK_MINIMIZE_ICON_OFFSET_DP => 0..=320,
+        CUSTOMIZATION_DESKTOP_COLUMNS | CUSTOMIZATION_DESKTOP_ROWS => 3..=12,
 
         _ => return Err(format!("unknown customization setting id: {setting}")),
 
@@ -5306,6 +5310,10 @@ mod tests {
         assert_eq!(normalize_customization_int(CUSTOMIZATION_DOCK_MINIMIZE_ANIMATION_SPEED_PERCENT, 5).unwrap(), 25);
         assert_eq!(normalize_customization_int(CUSTOMIZATION_DOCK_MINIMIZE_FRAME_WAIT, 20).unwrap(), 6);
         assert_eq!(normalize_customization_int(CUSTOMIZATION_DOCK_MINIMIZE_ICON_OFFSET_DP, 9000).unwrap(), 320);
+        assert_eq!(normalize_customization_int(CUSTOMIZATION_DESKTOP_COLUMNS, 6).unwrap(), 6);
+        assert_eq!(normalize_customization_int(CUSTOMIZATION_DESKTOP_ROWS, 6).unwrap(), 6);
+        assert_eq!(normalize_customization_int(CUSTOMIZATION_DESKTOP_COLUMNS, 99).unwrap(), 12);
+        assert_eq!(normalize_customization_int(CUSTOMIZATION_DESKTOP_ROWS, 1).unwrap(), 3);
         assert!(normalize_customization_int(999, 10).is_err());
     }
 

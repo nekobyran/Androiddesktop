@@ -168,6 +168,9 @@ data class DesktopCustomization(
     val launcherLayoutMode: DesktopLauncherLayoutMode = DesktopLauncherLayoutMode.PagedGrid,
     val launcherColumns: Int = 7,
         val launcherRows: Int = 4,
+    /** 移动模式桌面图标网格的列数与行数（用户可改，默认 6 × 6）。 */
+    val desktopColumns: Int = 6,
+    val desktopRows: Int = 6,
     val launcherBlurRadiusDp: Int = 22,
     val launcherWindowWidthDp: Int = 980,
     val launcherWindowHeightDp: Int = 640,
@@ -293,6 +296,8 @@ class DesktopCustomizationStore(context: Context) {
         launcherLayoutMode = enumValue(ENUM_LAUNCHER_LAYOUT, PREF_LAUNCHER_LAYOUT, DesktopCustomization.Default.launcherLayoutMode),
         launcherColumns = normalizedInt(PREF_LAUNCHER_COLUMNS, DesktopCustomization.Default.launcherColumns, SETTING_LAUNCHER_COLUMNS),
                 launcherRows = normalizedInt(PREF_LAUNCHER_ROWS, DesktopCustomization.Default.launcherRows, SETTING_LAUNCHER_ROWS),
+        desktopColumns = normalizedInt(PREF_DESKTOP_COLUMNS, DesktopCustomization.Default.desktopColumns, SETTING_DESKTOP_COLUMNS),
+        desktopRows = normalizedInt(PREF_DESKTOP_ROWS, DesktopCustomization.Default.desktopRows, SETTING_DESKTOP_ROWS),
         launcherBlurRadiusDp = normalizedInt(PREF_LAUNCHER_BLUR_RADIUS, DesktopCustomization.Default.launcherBlurRadiusDp, SETTING_LAUNCHER_BLUR_RADIUS_DP),
         launcherWindowWidthDp = normalizedInt(PREF_LAUNCHER_WINDOW_WIDTH, DesktopCustomization.Default.launcherWindowWidthDp, SETTING_LAUNCHER_WINDOW_WIDTH_DP),
         launcherWindowHeightDp = normalizedInt(PREF_LAUNCHER_WINDOW_HEIGHT, DesktopCustomization.Default.launcherWindowHeightDp, SETTING_LAUNCHER_WINDOW_HEIGHT_DP),
@@ -407,6 +412,8 @@ class DesktopCustomizationStore(context: Context) {
             .putString(PREF_LAUNCHER_LAYOUT, value.launcherLayoutMode.name)
             .putInt(PREF_LAUNCHER_COLUMNS, value.launcherColumns)
                         .putInt(PREF_LAUNCHER_ROWS, value.launcherRows)
+            .putInt(PREF_DESKTOP_COLUMNS, value.desktopColumns)
+            .putInt(PREF_DESKTOP_ROWS, value.desktopRows)
             .putInt(PREF_LAUNCHER_BLUR_RADIUS, value.launcherBlurRadiusDp)
             .putInt(PREF_LAUNCHER_WINDOW_WIDTH, value.launcherWindowWidthDp)
             .putInt(PREF_LAUNCHER_WINDOW_HEIGHT, value.launcherWindowHeightDp)
@@ -617,6 +624,8 @@ class DesktopCustomizationStore(context: Context) {
         const val SETTING_DOCK_MINIMIZE_ANIMATION_SPEED_PERCENT = 43
         const val SETTING_DOCK_MINIMIZE_FRAME_WAIT = 44
         const val SETTING_DOCK_MINIMIZE_ICON_OFFSET_DP = 45
+        const val SETTING_DESKTOP_COLUMNS = 46
+        const val SETTING_DESKTOP_ROWS = 47
 
 
                 const val PREFS_NAME = "androiddesktop.customization.v1"
@@ -661,6 +670,8 @@ class DesktopCustomizationStore(context: Context) {
         const val PREF_LAUNCHER_LAYOUT = "launcher_layout"
         const val PREF_LAUNCHER_COLUMNS = "launcher_columns"
                 const val PREF_LAUNCHER_ROWS = "launcher_rows"
+        const val PREF_DESKTOP_COLUMNS = "desktop_columns"
+        const val PREF_DESKTOP_ROWS = "desktop_rows"
         const val PREF_LAUNCHER_BLUR_RADIUS = "launcher_blur_radius_dp"
         const val PREF_LAUNCHER_WINDOW_WIDTH = "launcher_window_width_dp"
         const val PREF_LAUNCHER_WINDOW_HEIGHT = "launcher_window_height_dp"

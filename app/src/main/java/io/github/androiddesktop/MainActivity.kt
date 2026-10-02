@@ -659,6 +659,11 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
                                 desktopItemLayer = FrameLayout(this).apply {
             clipChildren = false
             clipToPadding = false
+            addOnLayoutChangeListener { _, left, top, right, bottom, _, _, _, _ ->
+                if (::desktopItemHost.isInitialized) {
+                    desktopItemHost.onLayerSizeChanged(right - left, bottom - top)
+                }
+            }
         }
         desktopLayer.addView(
             desktopItemLayer,
@@ -675,6 +680,8 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
             resolveIcon = ::resolveLauncherIconFast,
             launchApp = { app, anchor -> openAppFromChrome(app, anchor) },
             dialogHost = this,
+            gridColumns = { customization.desktopColumns },
+            gridRows = { customization.desktopRows },
         ).also { it.refresh() }
 
                         desktopWidgetLayer = FrameLayout(this).apply {
@@ -3311,6 +3318,8 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         val launcherWasVisible = launcherChanged && ::launcherPanel.isInitialized && launcherPanel.visibility == View.VISIBLE
         val launcherPageBeforeRebuild = if (launcherChanged && ::launcherPager.isInitialized) launcherPager.currentItem else 0
         val launcherListPositionBeforeRebuild = if (launcherChanged && ::launcherList.isInitialized) launcherList.firstVisiblePosition else 0
+        val desktopGridChanged = previous.desktopColumns != updated.desktopColumns ||
+            previous.desktopRows != updated.desktopRows
         customization = updated
         if (displayModeChanged) {
             if (updated.displayMode == DesktopDisplayMode.Desktop) {
@@ -3335,6 +3344,9 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         rootLayer.post {
             rebuildDesktopChrome()
             applyWindowManagementMode(animated = true)
+            if (desktopGridChanged && ::desktopItemHost.isInitialized) {
+                desktopItemHost.applyGrid()
+            }
                         if (launcherChanged) {
                 launcherRenderedGeneration = -1
                 launcherRenderedQuery = ""
@@ -5437,6 +5449,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
                 if (::launcherListAdapter.isInitialized) launcherListAdapter.notifyDataSetChanged()
                 refreshPinnedDockApps()
                 voyageWorkbench?.refreshIcons()
+                if (::desktopItemHost.isInitialized) desktopItemHost.refreshIcons()
             }
         }
     }

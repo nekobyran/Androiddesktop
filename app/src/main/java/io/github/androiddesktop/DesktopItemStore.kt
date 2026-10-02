@@ -189,11 +189,70 @@ class DesktopItemHost(
     private val resolveIcon: (DesktopApp) -> Drawable,
     private val launchApp: (DesktopApp, View) -> Unit,
     private val dialogHost: DesktopMaterialDialogHost,
+    /**
+     * 移动模式桌面网格的列数与行数。默认 6 × 6，可在设置面板里改。
+     * 只影响桌面图标层的排布，与启动台（Launchpad）的网格互相独立。
+     */
+    private val gridColumns: () -> Int = { DEFAULT_GRID_COLUMNS },
+    private val gridRows: () -> Int = { DEFAULT_GRID_ROWS },
 ) {
-    private val itemWidth = dp(92)
-    private val itemHeight = dp(96)
-    private val gridGap = dp(8)
+    private val preferredItemWidth = dp(92)
+    private val preferredItemHeight = dp(96)
+    private val preferredGap = dp(8)
     private val gridPadding = dp(12)
+
+    /** 按用户配置的行列数复算格子尺寸，保证整屏放得下且图标不被裁切。 */
+    private fun currentMetrics(): RootGridMetrics {
+        val width = layer.width.takeIf { it > 0 } ?: dp(900)
+        val height = layer.height.takeIf { it > 0 } ?: dp(600)
+        val columns = gridColumns().coerceIn(MIN_GRID_SIDE, MAX_GRID_SIDE)
+        val rows = gridRows().coerceIn(MIN_GRID_SIDE, MAX_GRID_SIDE)
+        val usableWidth = (width - gridPadding * 2).coerceAtLeast(columns)
+        val usableHeight = (height - gridPadding * 2).coerceAtLeast(rows)
+        // 单元格 = 图标本体 + 间距；先按列宽算，再按行高收口，取两者较小值。
+        val maxCellWidth = usableWidth / columns
+        val maxCellHeight = usableHeight / rows
+        val gap = min(preferredGap, min(maxCellWidth, maxCellHeight) / 4)
+        val itemWidth = min(preferredItemWidth, (maxCellWidth - gap).coerceAtLeast(1))
+        val itemHeight = min(preferredItemHeight, (maxCellHeight - gap).coerceAtLeast(1))
+        return RootGridMetrics(columns, rows, itemWidth, itemHeight, gap, gridPadding)
+    }
+
+    /** 按配置的行列数把桌面图标重新吸附到网格。 */
+    fun applyGrid() {
+        val metrics = currentMetrics()
+        store.arrangeRoot(metrics.columns, metrics.itemWidth + metrics.gap, metrics.itemHeight + metrics.gap, metrics.padding)
+        refresh(animate = true)
+    }
+
+    /**
+     * 尺寸确定后再吸附一次。层在 onSizeChanged 之前宽高为 0，
+     * 那时算出的格子步长与最终布局不一致，会让图标之间留下错位的空洞；
+     * 首次拿到真实宽高时重排一次即可，之后不再打扰用户的手动摆放。
+     */
+    private var gridAppliedAtSize = false
+
+    internal fun onLayerSizeChanged(width: Int, height: Int) {
+        if (gridAppliedAtSize || width <= 0 || height <= 0) return
+        gridAppliedAtSize = true
+        applyGrid()
+    }
+
+    /**
+     * 图标是异步解码的：第一帧只能拿到字母占位图，真实图标随后才进缓存。
+     * 缓存更新后只替换桌面图标的图片本身，不动位置、尺寸与文件夹预览。
+     */
+    fun refreshIcons() {
+        store.load().forEach { record ->
+            if (record.kind != DesktopItemKind.App) return@forEach
+            val view = itemViews[record.id] ?: return@forEach
+            val image = (view as? ViewGroup)?.getChildAt(0) as? ImageView ?: return@forEach
+            val app = resolveApp(record.packageName) ?: return@forEach
+            val drawable = resolveIcon(app)
+            if (image.drawable !== drawable) image.setImageDrawable(drawable)
+        }
+    }
+
     private val itemViews = linkedMapOf<String, View>()
 
     private var activeFolderOverlay: FrameLayout? = null
@@ -204,6 +263,7 @@ class DesktopItemHost(
     fun refresh(animate: Boolean = true, popId: String? = null) {
         val records = store.load()
         val roots = records.filter { it.parentFolderId == null }
+        val metrics = currentMetrics()
         val oldPositions = itemViews.mapValues { (_, view) -> view.x to view.y }
         val rootIds = roots.mapTo(linkedSetOf()) { it.id }
 
@@ -220,7 +280,7 @@ class DesktopItemHost(
                     itemViews[record.id] = created
                     layer.addView(
                         created,
-                        FrameLayout.LayoutParams(itemWidth, itemHeight).apply {
+                        FrameLayout.LayoutParams(metrics.itemWidth, metrics.itemHeight).apply {
                             leftMargin = record.x
                             topMargin = record.y
                         },
@@ -231,6 +291,8 @@ class DesktopItemHost(
             }
 
             val params = view.layoutParams as FrameLayout.LayoutParams
+            params.width = metrics.itemWidth
+            params.height = metrics.itemHeight
             params.leftMargin = record.x
             params.topMargin = record.y
             view.layoutParams = params
@@ -286,7 +348,7 @@ class DesktopItemHost(
      */
     fun seedIfEmpty(apps: List<DesktopApp>): Boolean {
         if (store.load().isNotEmpty()) return false
-        val grid = rootGridMetrics()
+        val grid = currentMetrics()
         val capacity = (grid.columns * grid.rows).coerceAtLeast(1)
         val picks = apps
             .filter { it.packageName.isNotBlank() }
@@ -317,21 +379,9 @@ class DesktopItemHost(
         fun y(index: Int): Int = padding + (index / columns) * (itemHeight + gap)
     }
 
-    private fun rootGridMetrics(): RootGridMetrics {
-        val width = layer.width.takeIf { it > 0 } ?: dp(900)
-        val height = layer.height.takeIf { it > 0 } ?: dp(600)
-        val step = itemWidth + gridGap
-        val stepY = itemHeight + gridGap
-        val columns = max(1, (width - gridPadding * 2) / step)
-        val rows = max(1, (height - gridPadding * 2) / stepY)
-        return RootGridMetrics(columns, rows, itemWidth, itemHeight, gridGap, gridPadding)
-    }
+    private fun rootGridMetrics(): RootGridMetrics = currentMetrics()
 
-    fun arrange() {
-        val columns = max(1, (layer.width - gridPadding * 2) / (itemWidth + gridGap))
-        store.arrangeRoot(columns, itemWidth + gridGap, itemHeight + gridGap, gridPadding)
-        refresh(animate = true)
-    }
+    fun arrange() = applyGrid()
 
     private fun buildRootItem(record: DesktopItemRecord): View {
         val container = LinearLayout(context).apply {
@@ -356,7 +406,7 @@ class DesktopItemHost(
                 setImageDrawable(app?.let(resolveIcon) ?: DefaultAppIconDrawable(record.title, record.title.take(1), record.packageName))
             }
         }
-        container.addView(iconView, LinearLayout.LayoutParams(dp(56), dp(56)))
+        container.addView(iconView, iconLayoutParams())
         container.addView(TextView(context).apply {
             text = record.title
             textSize = 11f
@@ -373,6 +423,18 @@ class DesktopItemHost(
             true
         }
         return container
+    }
+
+    /**
+     * 图标框跟随格子尺寸：格子越窄，图标越小，但至少保留一个可点的触控目标。
+     * 预留一行标签高度，避免图标把文字挤掉。
+     */
+    private fun iconLayoutParams(): LinearLayout.LayoutParams {
+        val metrics = currentMetrics()
+        val labelBudget = dp(18)
+        val side = minOf(metrics.itemWidth - dp(12), metrics.itemHeight - dp(12) - labelBudget)
+            .coerceAtLeast(dp(36))
+        return LinearLayout.LayoutParams(side, side)
     }
 
     private fun buildFolderPreview(folder: DesktopItemRecord): View {
@@ -574,6 +636,7 @@ class DesktopItemHost(
     }
 
     private fun finishDrag(source: DesktopItemRecord, sourceView: View, target: DesktopItemRecord?) {
+        val metrics = currentMetrics()
         when {
                         target == null -> {
                 val x = sourceView.x.roundToInt().coerceAtLeast(0)
@@ -581,8 +644,8 @@ class DesktopItemHost(
                 val blocked = store.load().any { item ->
                     item.id != source.id &&
                         item.parentFolderId == null &&
-                        x < item.x + itemWidth && x + itemWidth > item.x &&
-                        y < item.y + itemHeight && y + itemHeight > item.y
+                        x < item.x + metrics.itemWidth && x + metrics.itemWidth > item.x &&
+                        y < item.y + metrics.itemHeight && y + metrics.itemHeight > item.y
                 }
                 sourceView.elevation = 0f
                 if (blocked) {
@@ -1047,14 +1110,14 @@ class DesktopItemHost(
 
         private fun nextRootPosition(): Pair<Int, Int> {
         val roots = store.load().filter { it.parentFolderId == null }
-        val columns = max(1, ((layer.width.takeIf { it > 0 } ?: dp(900)) - gridPadding * 2) / (itemWidth + gridGap))
+        val metrics = currentMetrics()
         var index = 0
         while (true) {
-            val x = gridPadding + (index % columns) * (itemWidth + gridGap)
-            val y = gridPadding + (index / columns) * (itemHeight + gridGap)
+            val x = metrics.x(index)
+            val y = metrics.y(index)
             val overlaps = roots.any { item ->
-                x < item.x + itemWidth && x + itemWidth > item.x &&
-                    y < item.y + itemHeight && y + itemHeight > item.y
+                x < item.x + metrics.itemWidth && x + metrics.itemWidth > item.x &&
+                    y < item.y + metrics.itemHeight && y + metrics.itemHeight > item.y
             }
             if (!overlaps) return x to y
             index += 1
@@ -1062,4 +1125,13 @@ class DesktopItemHost(
     }
 
     private fun dp(value: Int): Int = (value * context.resources.displayMetrics.density).roundToInt()
+
+    companion object {
+        const val DEFAULT_GRID_COLUMNS = 6
+        const val DEFAULT_GRID_ROWS = 6
+
+        /** 与设置面板滑块范围保持一致，避免用户配置越界后网格算出 0 尺寸。 */
+        const val MIN_GRID_SIDE = 3
+        const val MAX_GRID_SIDE = 12
+    }
 }
