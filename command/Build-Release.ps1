@@ -1,7 +1,7 @@
 $ErrorActionPreference = 'Stop'
 
 $root = (Resolve-Path -Path (Join-Path $PSScriptRoot '..')).Path
-$env:JAVA_HOME = 'D:\vibecoding\sdk\jdk'
+$env:JAVA_HOME = 'D:\vibecoding\sdk\jdk-temurin21'
 $env:ANDROID_HOME = 'D:\vibecoding\sdk\android'
 $env:ANDROID_SDK_ROOT = $env:ANDROID_HOME
 $env:GRADLE_USER_HOME = 'D:\vibecoding\sdk\cache\gradle'
@@ -21,6 +21,12 @@ $env:ANDROID_USER_HOME = 'D:\vibecoding\cache\android-home'
 New-Item -ItemType Directory -Force -Path (Join-Path $env:ANDROID_USER_HOME '.android') | Out-Null
 $env:KOTLIN_COMPILER_EXECUTION_STRATEGY = 'in-process'
 
+# Rust builds its host-side build scripts and proc macros with the MSVC toolchain,
+# so cargo needs link.exe from the Visual Studio Build Tools on PATH.
+$vcvars = 'D:\vibecoding\sdk\visual-studio-build-tools-vs2022\VC\Auxiliary\Build\vcvars64.bat'
+cmd.exe /c "`"$vcvars`" >nul 2>&1 && set" | ForEach-Object {
+    if ($_ -match '^([^=]+)=(.*)$') { [Environment]::SetEnvironmentVariable($Matches[1], $Matches[2]) }
+}
 
 $releaseDir = 'D:\vibecoding\release\Androiddesktop\release'
 $artifactDir = Join-Path $root 'artifacts'
