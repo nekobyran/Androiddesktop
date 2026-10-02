@@ -112,6 +112,13 @@ try {
     if (-not (Test-Path -LiteralPath $cargo -PathType Leaf)) { throw "Cargo executable missing: $cargo" }
     $env:CARGO_HOME = $cargoHome
     $env:RUSTUP_HOME = 'D:\vibecoding\sdk\rust\rustup'
+    # Rust 用 MSVC 工具链编译 proc-macro 与 build script，需要 link.exe；
+    # 和 Build-Release.ps1 一样先把 vcvars64 的环境变量导入当前进程。
+    $vcvars = 'D:\vibecoding\sdk\visual-studio-build-tools-vs2022\VC\Auxiliary\Build\vcvars64.bat'
+    if (-not (Test-Path -LiteralPath $vcvars -PathType Leaf)) { throw "MSVC vcvars64 missing: $vcvars" }
+    cmd.exe /c "`"$vcvars`" >nul 2>&1 && set" | ForEach-Object {
+        if ($_ -match '^([^=]+)=(.*)$') { [Environment]::SetEnvironmentVariable($Matches[1], $Matches[2]) }
+    }
     Invoke-CheckedNative -FilePath $cargo -Arguments @('test', '--manifest-path', $rustManifest, '--locked') -Label 'Rust locked tests'
 
     Invoke-Gradle -Arguments @('--offline', ':app:lintRelease', '--no-daemon', '--max-workers=1')

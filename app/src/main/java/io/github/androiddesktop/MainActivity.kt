@@ -682,7 +682,11 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
             dialogHost = this,
             gridColumns = { customization.desktopColumns },
             gridRows = { customization.desktopRows },
-        ).also { it.refresh() }
+        ).also {
+            // 移动模式与桌面模式的桌面分开存储：先切到当前模式对应的那档，再渲染。
+            it.switchProfile(desktopItemProfile(customization.displayMode))
+            it.refresh()
+        }
 
                         desktopWidgetLayer = FrameLayout(this).apply {
             clipChildren = false
@@ -763,6 +767,41 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
                 params.bottomMargin = dp(if (layoutMetrics.compactPhone) 52 else 64) + desktopSafeInsets.bottom
                 scalePanel.layoutParams = params
             }
+        }
+        applyDesktopItemChromeInsets()
+    }
+
+    /**
+     * 桌面图标网格避让顶部系统栏和底部 Dock。
+     * desktopItemLayer 之前是零内边距，实测第一行图标被顶栏压住约 100px、最后一行被 Dock 压住，
+     * 而 applyWindowWorkspaceTopBarInset() 只让位给 windowLayer，网格没份。
+     * 这里按两者的实际屏幕位置算出内边距，网格度量会自动按可用高度重新分格。
+     */
+    private fun applyDesktopItemChromeInsets() {
+        if (!::desktopItemLayer.isInitialized) return
+        val layer = desktopItemLayer
+        layer.post {
+            if (layer.height == 0) return@post
+            val layerLoc = IntArray(2).also { layer.getLocationOnScreen(it) }
+            val layerTop = layerLoc[1]
+            val layerBottom = layerTop + layer.height
+            val bar = finderBar
+            val barBottom = if (bar != null && bar.parent != null && bar.isShown) {
+                IntArray(2).also { bar.getLocationOnScreen(it) }[1] + bar.height
+            } else {
+                layerTop
+            }
+            val dockTop = if (::dockContentBar.isInitialized && dockContentBar.parent != null && dockContentBar.isShown) {
+                IntArray(2).also { dockContentBar.getLocationOnScreen(it) }[1]
+            } else {
+                layerBottom
+            }
+            val top = (barBottom - layerTop).coerceAtLeast(0)
+            val bottom = (layerBottom - dockTop).coerceAtLeast(0)
+            if (layer.paddingTop == top && layer.paddingBottom == bottom) return@post
+            layer.setPadding(0, top, 0, bottom)
+            if (::desktopItemHost.isInitialized) desktopItemHost.onLayerSizeChanged(layer.width, layer.height)
+            Log.i("AndroiddesktopDesktopItems", "itemInsets top=$top bottom=$bottom")
         }
     }
 
@@ -1478,7 +1517,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     }
 
     /**
-     * 启动台火箭图标自带浅灰圆角底色，单色 tint 会把底色和火箭压成一整块，
+     * 启动台火箭图标自带浅灰圆形底色，单色 tint 会把底色和火箭压成一整块，
      * 因此这几个入口对它跳过 tint，其余图标保持原来的内容色。
      */
     private fun applyEntryIconTint(image: ImageView, iconRes: Int, tint: Int) {
@@ -2157,6 +2196,9 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     private fun seedDesktopItemsOnce(apps: List<DesktopApp>, fullSnapshot: Boolean) {
         if (onboardingPrefs.getBoolean(KEY_DESKTOP_SEEDED, false)) return
         if (!fullSnapshot) return
+        // 桌面模式默认不显示图标：它的桌面与移动模式分开，进来就是干净的空桌面，
+        // 只有移动模式才做首次铺排。
+        if (customization.displayMode == DesktopDisplayMode.Desktop) return
         val seeded = runCatching { desktopItemHost.seedIfEmpty(apps) }
             .onFailure { Log.e("AndroiddesktopDesktop", "desktop item seeding failed", it) }
             .getOrDefault(false)
@@ -2165,6 +2207,14 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
             Log.i("AndroiddesktopDesktop", "desktop items seeded of ${apps.size} available apps")
         }
     }
+
+    /** 桌面显示模式对应的桌面存储档：移动模式与桌面模式各一份，互不影响。 */
+    private fun desktopItemProfile(mode: DesktopDisplayMode): String =
+        if (mode == DesktopDisplayMode.Desktop) {
+            DesktopItemStore.PROFILE_DESKTOP
+        } else {
+            DesktopItemStore.PROFILE_MOBILE
+        }
 
     private fun refreshPinnedDockApps() {
         if (!::pinnedDockAppsRow.isInitialized) return
@@ -3322,6 +3372,9 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
             previous.desktopRows != updated.desktopRows
         customization = updated
         if (displayModeChanged) {
+            if (::desktopItemHost.isInitialized) {
+                desktopItemHost.switchProfile(desktopItemProfile(updated.displayMode))
+            }
             if (updated.displayMode == DesktopDisplayMode.Desktop) {
                 rootLayer.post { requestDesktopModeAuthorization() }
             } else {

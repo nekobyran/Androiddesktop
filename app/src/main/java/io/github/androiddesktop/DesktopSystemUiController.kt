@@ -295,14 +295,19 @@ class DesktopSystemUiController(
         androidx.core.view.ViewCompat.postOnAnimationDelayed(centerLayer, {
             val cv = clockView
             if (cv != null) {
-                val loc = IntArray(2)
-                cv.getLocationOnScreen(loc)
+                val locCv = IntArray(2).also { cv.getLocationOnScreen(it) }
+                val locLayer = IntArray(2).also { centerLayer.getLocationOnScreen(it) }
+                val locBar = IntArray(2).also { bar.getLocationOnScreen(it) }
+                val locRow = IntArray(2).also { systemRow.getLocationOnScreen(it) }
                 val lay = cv.layout
-                val tm = cv.paint.measureText(cv.text.toString())
+                val glyphW = lay?.getLineWidth(0) ?: -1f
                 android.util.Log.i(
                     "AdTopBarGeom",
-                    "CLOCK text='${cv.text}' pw=${cv.paint.measureText("15:08")} tw=$tm viewL=${loc[0]} viewR=${loc[0] + cv.width} viewCx=${loc[0] + cv.width / 2} " +
-                        "padL=${cv.paddingLeft} padR=${cv.paddingRight} gravity=${cv.gravity} textCxFromLayout=${lay?.let { loc[0] + (it.getLineLeft(0) + (cv.width - it.width) / 2 + (cv.width - it.width - cv.paddingLeft - cv.paddingRight) / 2) }} screenCx=${cv.rootView.width / 2}",
+                    "CLOCK text='${cv.text}' cvW=${cv.width} cvScreenL=${locCv[0]} cvLeftInLayer=${cv.left} " +
+                        "| layerW=${centerLayer.width} layerScreenL=${locLayer[0]} layerScreenCx=${locLayer[0] + centerLayer.width / 2} layerPadL=${centerLayer.paddingLeft} " +
+                        "| barW=${bar.width} barScreenL=${locBar[0]} barPadL=${bar.paddingLeft} barPadR=${bar.paddingRight} " +
+                        "| rowW=${systemRow.width} rowScreenL=${locRow[0]} rowLeftInBar=${systemRow.left} " +
+                        "| glyphW=$glyphW gravity=${cv.gravity} align=${lay?.alignment}",
                 )
             }
         }, 1500L)
@@ -380,12 +385,27 @@ class DesktopSystemUiController(
         // 等权重弹性空隙时，中央块的"居中"只在左右两侧总宽相等时才成立；实测左右
         // 胶囊宽度差别很大，时钟会明显偏左/偏右。这里用 FrameLayout 的 Gravity.CENTER
         // 保证无论两端胶囊多宽，时钟都精确居中。
-        bar.addView(
-            centerLayer,
-            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, capsuleHeight, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
-                topMargin = dp(4) + (dp(TOP_BAR_MIN_HEIGHT_DP) - dp(4) * 2 - capsuleHeight).coerceAtLeast(0) / 2
-            },
-        )
+        //
+        // 注意：bar 自身的左右 padding 由 MainActivity.applyDesktopSafeInsets() 覆写成
+        // desktopSafeInsets.left/right。FrameLayout 的子节点用 MATCH_PARENT 时宽度取的是
+        // 父的「内容区」（已扣 padding），Gravity.CENTER 也按内容区居中，于是时钟会跟着
+        // 安全区一起偏移——实测右侧 padding 为 0 而左侧为 127px 时，时钟整整偏右 64px。
+        // 参考里的时钟是相对整屏居中的，不该被安全区推开，所以这里用负 margin 把 bar 的
+        // 左右 padding 抵消掉，让覆盖层始终铺满 bar 的完整宽度。
+        val centerLp = FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            capsuleHeight,
+            Gravity.TOP or Gravity.CENTER_HORIZONTAL,
+        ).apply {
+            topMargin = dp(4) + (dp(TOP_BAR_MIN_HEIGHT_DP) - dp(4) * 2 - capsuleHeight).coerceAtLeast(0) / 2
+        }
+        syncCenterLayerInsets(bar, centerLayer, centerLp)
+        bar.addView(centerLayer, centerLp)
+        // bar 的 padding 是构建之后才被覆写的，这里在每次布局变化后重新同步一次负 margin，
+        // 保证时钟在任何 inset 组合下都相对整屏居中。
+        bar.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            syncCenterLayerInsets(bar, centerLayer, centerLayer.layoutParams as? FrameLayout.LayoutParams)
+        }
         centerSlotHost = centerLayer
 
         lastTopBarAppsSignature = ""
@@ -393,6 +413,29 @@ class DesktopSystemUiController(
         handler.removeCallbacks(ticker)
         handler.post(ticker)
         return bar
+    }
+
+    /**
+     * 把 [centerLayer] 的左右外边距设为父容器 padding 的负值，抵消父容器的左右内缩。
+     *
+     * FrameLayout 给 MATCH_PARENT 子节点分配的宽度是父的「内容区」（已经扣掉 padding），
+     * 并且 Gravity.CENTER_HORIZONTAL 也是相对内容区居中。顶栏的左右 padding 会被
+     * MainActivity 覆写成 desktopSafeInsets.left/right（实测一侧 127px、另一侧 0），
+     * 于是时钟会整体偏右 64px。这里用负 margin 把覆盖层撑回父容器的完整宽度，
+     * 让它始终相对整屏居中。
+     */
+    private fun syncCenterLayerInsets(
+        parent: View,
+        layer: View,
+        lp: FrameLayout.LayoutParams?,
+    ) {
+        lp ?: return
+        val targetLeft = -parent.paddingLeft
+        val targetRight = -parent.paddingRight
+        if (lp.leftMargin == targetLeft && lp.rightMargin == targetRight) return
+        lp.leftMargin = targetLeft
+        lp.rightMargin = targetRight
+        layer.layoutParams = lp
     }
 
     /**
@@ -581,7 +624,7 @@ class DesktopSystemUiController(
 
 
     /**
-     * 启动台火箭图标自带浅灰圆角底色，单色 tint 会把底色和火箭压成一整块，
+     * 启动台火箭图标自带浅灰圆形底色，单色 tint 会把底色和火箭压成一整块，
      * 因此这些入口对它跳过 tint（返回 null 即不染色），其余图标保持原样。
      */
     private fun entryIconTint(iconRes: Int, tint: Int): ColorStateList? =
@@ -591,16 +634,17 @@ class DesktopSystemUiController(
      * 顶栏图标按钮。
      *
      * 用 FrameLayout + ImageView 手工组装，而不是 MaterialButton：MaterialButton 的
-     * inset / iconGravity / minWidth 会在细条胶囊（约 24~30dp 高）里把图标挤出圆角背景、
-     * 造成"图标被遮挡/切一半"。这里显式把图标居中在圆角矩形里，几何完全可控。
+     * inset / iconGravity / minWidth 会在细条胶囊（约 24~30dp 高）里把图标挤出背景、
+     * 造成"图标被遮挡/切一半"。这里显式把图标居中在圆形底上，几何完全可控。
      *
-     * 可见表面＝胶囊高度减去 2×[_TOP_BAR_BUTTON_VERTICAL_TRIM_DP]，做成参考里的"小按钮"；
+     * 底为**正圆**：按钮宽度＝胶囊高度（[TOP_BAR_BUTTON_WIDTH_RATIO] = 1.0），
+     * 圆角取高度的一半（半径＝高度/2），任意胶囊高度下都恰好是内切圆而非圆角矩形。
      * 点击区用 [expandTouchTargetToMinimum] 扩到 48dp，满足 Material 3 最小触达尺寸。
      */
     private fun topBarIconButton(iconRes: Int, description: String, onClick: (View) -> Unit): FrameLayout {
         val heightPx = capsuleHeightPx()
         val iconPx = (heightPx * 0.60f).toInt()
-        val surfaceRadius = heightPx / 3
+        val surfaceRadius = heightPx / 2
         val button = FrameLayout(activity).apply {
             background = Material3Tokens.surface(
                 ColorUtils.setAlphaComponent(Material3Tokens.OnSurface, 24),
@@ -630,7 +674,7 @@ class DesktopSystemUiController(
                 addOnLayoutChangeListener { v, l, t, r, b, _, _, _, _ ->
                     android.util.Log.i(
                         "AdTopBarGeom",
-                        "iconBtn desc=$description l=$l t=$t r=$r b=$b w=${r - l} h=${b - t} iconPx=$iconPx btnW=${dp(TOP_BAR_BUTTON_WIDTH_DP)} capsuleH=$heightPx",
+                        "iconBtn desc=$description l=$l t=$t r=$r b=$b w=${r - l} h=${b - t} iconPx=$iconPx capsuleH=$heightPx",
                     )
                 }
             }
@@ -640,12 +684,12 @@ class DesktopSystemUiController(
 
     /**
      * 图标＋数值的状态按钮（例如参考里的 `☀ 28°`）：图标与文字同一行、整体居中，
-     * 背景同样是高度约 1/3 的圆角矩形。
+     * 背景与图标按钮保持一致，取高度一半做全圆角药丸。
      */
     private fun topBarStatusButton(iconRes: Int, value: String, description: String, onClick: (View) -> Unit): FrameLayout {
         val heightPx = capsuleHeightPx()
         val iconPx = (heightPx * 0.52f).toInt()
-        val surfaceRadius = heightPx / 3
+        val surfaceRadius = heightPx / 2
         return FrameLayout(activity).apply {
             background = Material3Tokens.surface(
                 ColorUtils.setAlphaComponent(Material3Tokens.OnSurface, 24),
@@ -1664,17 +1708,17 @@ class DesktopSystemUiController(
         /** 胶囊内部按钮的点击区高度（dp）：满足 Material 3 最小 48dp 触达尺寸。 */
         const val TOP_BAR_BUTTON_HIT_DP = 48
 
-        /** 单个图标按钮的可见宽度（dp）。高度由胶囊高度决定，形成参考里的"小按钮"。 */
+        /** 单个图标按钮的可见宽度（dp）。实际宽度由胶囊高度 × [TOP_BAR_BUTTON_WIDTH_RATIO] 决定。 */
         const val TOP_BAR_BUTTON_WIDTH_DP = 30
 
         /**
-         * 图标按钮的宽度相对胶囊高度的比例（对照参考）：
-         * 参考里胶囊内的小按钮接近正方形（宽略大于高），而不是横向拉长的方块。
-         * 宽度取 `胶囊高度 × 1.15`，配合大圆角形成"近圆形小按钮"的观感。
+         * 图标按钮的宽度相对胶囊高度的比例。
+         * 取 1.0 让按钮**宽＝高**，配合 `圆角＝高度/2` 得到真正的圆形底，
+         * 而不是参考里那种宽略大于高的圆角矩形。
          */
-        const val TOP_BAR_BUTTON_WIDTH_RATIO = 1.15f
+        const val TOP_BAR_BUTTON_WIDTH_RATIO = 1.0f
 
-        /** 胶囊内部按钮的圆角（dp）：大圆角矩形，刻意区别于纯圆形图标按钮。 */
+        /** 胶囊内部按钮的圆角（dp）：保持 12dp 的圆角量级，仅用于非圆形入口的提示文案。 */
         const val TOP_BAR_BUTTON_CORNER_DP = 12
 
         /** 胶囊内部相邻小按钮之间的间距（dp）：留出可见缝隙，避免按钮连成一整块。 */

@@ -5,8 +5,9 @@
     android:viewportWidth="24"
     android:viewportHeight="24">
 
-    <!-- 浅灰紫色圆角底：自带底色，任何单色 tint 都会把它和火箭压成一块，调用处必须跳过 tint。 -->
-    <path android:pathData="M5.9,1.2 L18.1,1.2 A4.7,4.7 0 0 1 22.8,5.9 L22.8,18.1 A4.7,4.7 0 0 1 18.1,22.8 L5.9,22.8 A4.7,4.7 0 0 1 1.2,18.1 L1.2,5.9 A4.7,4.7 0 0 1 5.9,1.2 Z">
+    <!-- 浅灰紫圆形底：自带底色，任何单色 tint 都会把它和火箭压成一块，调用处必须跳过 tint。
+         形状为正圆（圆心 12,12，半径 10.8），与顶栏/Dock 的圆形图标底一致。 -->
+    <path android:pathData="M1.2,12 A10.8,10.8 0 0 1 12,1.2 A10.8,10.8 0 0 1 22.8,12 A10.8,10.8 0 0 1 12,22.8 A10.8,10.8 0 0 1 1.2,12 Z">
         <aapt:attr name="android:fillColor">
             <gradient
                 android:type="linear"
