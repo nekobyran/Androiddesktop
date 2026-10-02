@@ -1,0 +1,118 @@
+# Starts the Androiddesktop privileged shell core on a connected device over plain ADB.
+#
+# Why this exists: PrivilegedCoreRecovery.recover() can only bootstrap the core through Shizuku
+# (BACKEND_SHIZUKU_SUI) or wireless ADB pairing (BACKEND_WIRELESS_ADB). When neither channel is
+# authenticated, the app never obtains a uid=2000 core and "cannot create windows". This script
+# bootstraps the same core from the PC side, where adb already runs as uid=2000, so the app's
+# existing-core path (ShizukuCoreBridge.kt:226 "core-ready-existing") picks it up immediately.
+#
+# The token file MUST come from the package that is actually running. Every package has its own
+# token (io.github.androiddesktop and io.github.androiddesktop.dev differ), and a token mismatch
+# makes the core answer "ERR auth", which the app reports as "Shizuku/Sui 未运行".
+param(
+    [string]$Serial = '',
+    [string]$HostPackage = 'io.github.androiddesktop',
+    [string]$OutputDir = 'verification\shell-core'
+)
+
+$ErrorActionPreference = 'Stop'
+$root = (Resolve-Path -Path (Join-Path $PSScriptRoot '..')).Path
+$adb = 'D:\vibecoding\sdk\android\platform-tools\adb.exe'
+if (!(Test-Path $adb)) { throw "adb missing: $adb" }
+if (![System.IO.Path]::IsPathRooted($OutputDir)) { $OutputDir = Join-Path $root $OutputDir }
+New-Item -ItemType Directory -Force -Path $OutputDir | Out-Null
+
+function Invoke-Adb {
+    $argumentList = @($args)
+    if ($Serial) { $argumentList = @('-s', $Serial) + $argumentList }
+    $result = & $adb @argumentList
+    if ($LASTEXITCODE -ne 0) { throw "adb failed ($LASTEXITCODE): adb $($argumentList -join ' ')`n$result" }
+    return $result
+}
+
+function Send-CoreCommand([string]$Token, [string]$Command, [int]$WaitMs = 1200) {
+    $client = New-Object System.Net.Sockets.TcpClient
+    try {
+        $client.Connect('127.0.0.1', 38388)
+        $stream = $client.GetStream()
+        $writer = New-Object System.IO.StreamWriter($stream)
+        $writer.AutoFlush = $true
+        $writer.WriteLine("$Token|$Command")
+        Start-Sleep -Milliseconds $WaitMs
+        $reader = New-Object System.IO.StreamReader($stream)
+        return $reader.ReadLine()
+    } finally {
+        $client.Close()
+    }
+}
+
+if (!$Serial) {
+    $devices = @(Invoke-Adb devices -l | Where-Object { $_ -match '\sdevice\s' })
+    if ($devices.Count -lt 1) { throw 'No authorized Android device attached.' }
+    $Serial = ($devices[0] -split '\s+')[0]
+    Write-Host "Using device $Serial"
+}
+
+$tokenPath = "/sdcard/Android/data/$HostPackage/files/androiddesktop-core.token"
+$innerFilesToken = "/data/data/$HostPackage/files/androiddesktop-core.token"
+
+# Cold-start the app once so CoreAuthTokenStore provisions this install's token.
+Invoke-Adb shell am force-stop $HostPackage | Out-Null
+Invoke-Adb shell am start -n "$HostPackage/io.github.androiddesktop.MainActivity" | Out-Null
+Start-Sleep -Seconds 3
+
+$token = ((Invoke-Adb shell cat $tokenPath) -join '').Trim()
+if ($token -notmatch '^[A-Za-z0-9_-]{40,64}$') {
+    # Production builds are not debuggable, so run-as cannot reach the internal token; the
+    # app-scoped external token is the same value that CoreAuthTokenStore writes on every launch.
+    throw "Could not read a valid core token for $HostPackage from $tokenPath (got '$token')."
+}
+$token | Set-Content (Join-Path $OutputDir '01-token.txt') -Encoding utf8
+
+$apkPath = ((Invoke-Adb shell "pm path $HostPackage") -join '').Trim() -replace '^package:', '' -replace "`r", ''
+if (!$apkPath) { throw "Could not resolve APK path for $HostPackage." }
+$apkPath | Set-Content (Join-Path $OutputDir '02-apk.txt') -Encoding utf8
+
+$dexPath = '/data/local/tmp/androiddesktop-shell-core.dex'
+$dexStat = Invoke-Adb shell "ls -l $dexPath"
+$dexStat | Set-Content (Join-Path $OutputDir '03-dex.txt') -Encoding utf8
+
+Invoke-Adb shell "pkill -f io.github.androiddesktop:desktop_core" 2>$null | Out-Null
+Start-Sleep -Milliseconds 700
+
+# setsid detaches the core from the adb shell session so it survives the adb client exiting.
+$startCommand = "setsid sh -c 'CLASSPATH=$dexPath /system/bin/app_process /system/bin --nice-name=io.github.androiddesktop:desktop_core io.github.androiddesktop.ShellCoreMain --token-file $tokenPath' > /data/local/tmp/androiddesktop-core.log 2>&1 < /dev/null &"
+Invoke-Adb shell $startCommand | Out-Null
+Start-Sleep -Seconds 4
+
+$coreLog = @(Invoke-Adb shell cat /data/local/tmp/androiddesktop-core.log)
+$coreLog | Set-Content (Join-Path $OutputDir '04-core-log.txt') -Encoding utf8
+if (($coreLog -join "`n") -notmatch 'ANDROIDDESKTOP_CORE_READY host=127\.0\.0\.1 port=38388') {
+    throw "Privileged shell core did not reach READY state. Log:`n$($coreLog -join "`n")"
+}
+
+Invoke-Adb forward tcp:38388 tcp:38388 | Out-Null
+$ping = Send-CoreCommand -Token $token -Command 'ping' -WaitMs 1200
+$ping | Set-Content (Join-Path $OutputDir '05-ping.txt') -Encoding utf8
+if ($ping -notmatch '^OK .*protocol=4') {
+    throw "Core rejected the authenticated ping for $HostPackage : $ping"
+}
+
+$pidLine = @(Invoke-Adb shell "ps -A -o PID,USER,NAME | grep desktop_core | grep -v grep")
+$pidLine | Set-Content (Join-Path $OutputDir '06-pid.txt') -Encoding utf8
+
+Invoke-Adb logcat -c | Out-Null
+Invoke-Adb shell am force-stop $HostPackage | Out-Null
+Invoke-Adb shell am start -n "$HostPackage/io.github.androiddesktop.MainActivity" | Out-Null
+Start-Sleep -Seconds 6
+$recovery = @(Invoke-Adb logcat -d -v brief | Select-String -Pattern 'AndroiddesktopCoreRecovery' | Select-Object -Last 4)
+$recovery | Set-Content (Join-Path $OutputDir '07-recovery.txt') -Encoding utf8
+
+Write-Host "token=$token"
+Write-Host "ping=$ping"
+Write-Host "core=$($pidLine -join ' | ')"
+Write-Host ($recovery -join "`n")
+if (($recovery -join "`n") -notmatch 'coreStarted=true') {
+    throw "App did not adopt the running core; see $OutputDir\07-recovery.txt"
+}
+Write-Host 'SHELL CORE READY and adopted by the app.'
