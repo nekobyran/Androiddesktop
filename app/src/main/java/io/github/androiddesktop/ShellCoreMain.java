@@ -10,6 +10,7 @@ import android.content.Context;
 import android.content.ContextWrapper;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageManager;
 import android.graphics.Rect;
 import android.hardware.display.DisplayManager;
 import android.hardware.display.VirtualDisplay;
@@ -72,6 +73,8 @@ public final class ShellCoreMain {
 
     private static final Pattern TOKEN_PATTERN = Pattern.compile("[A-Za-z0-9_-]{40,64}");
     private static final Pattern PACKAGE_PATTERN = Pattern.compile("[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)+");
+    private static final String ADD_TRUSTED_DISPLAY_PERMISSION = "android.permission.ADD_TRUSTED_DISPLAY";
+
     private static final Map<Integer, TrustedDisplaySession> DISPLAY_SESSIONS = new HashMap<>();
 
     private ShellCoreMain() {}
@@ -474,10 +477,13 @@ public final class ShellCoreMain {
                 final Constructor<DisplayManager> constructor = DisplayManager.class.getDeclaredConstructor(Context.class);
                 constructor.setAccessible(true);
                 final DisplayManager displayManager = constructor.newInstance(ShellContext.INSTANCE);
-                final boolean trusted = true;
-                final int flags = buildDisplayFlags();
+                final boolean trusted = ShellContext.INSTANCE.checkPermission(
+                        ADD_TRUSTED_DISPLAY_PERMISSION, Process.myPid(), ownerUid)
+                        == PackageManager.PERMISSION_GRANTED;
+                final int flags = buildDisplayFlags(trusted);
                 display = displayManager.createVirtualDisplay(
-                        "Androiddesktop-trusted-" + Process.myPid() + "-" + System.nanoTime(),
+                        (trusted ? "Androiddesktop-trusted-" : "Androiddesktop-shell-")
+                                + Process.myPid() + "-" + System.nanoTime(),
                         width,
                         height,
                         density,
@@ -503,7 +509,7 @@ public final class ShellCoreMain {
             }
         }
 
-        private static int buildDisplayFlags() {
+        private static int buildDisplayFlags(boolean trusted) {
             if (Build.VERSION.SDK_INT < 30) {
                 throw new UnsupportedOperationException("Shell-owned trusted VirtualDisplay requires Android 11+");
             }
@@ -513,7 +519,9 @@ public final class ShellCoreMain {
                     | requiredDisplayFlag("VIRTUAL_DISPLAY_FLAG_SUPPORTS_TOUCH")
                     | requiredDisplayFlag("VIRTUAL_DISPLAY_FLAG_DESTROY_CONTENT_ON_REMOVAL");
 
-            flags |= requiredDisplayFlag("VIRTUAL_DISPLAY_FLAG_TRUSTED");
+            if (trusted) {
+                flags |= requiredDisplayFlag("VIRTUAL_DISPLAY_FLAG_TRUSTED");
+            }
             if (Build.VERSION.SDK_INT >= 33) {
                 flags |= requiredDisplayFlag("VIRTUAL_DISPLAY_FLAG_OWN_DISPLAY_GROUP")
                         | requiredDisplayFlag("VIRTUAL_DISPLAY_FLAG_ALWAYS_UNLOCKED");

@@ -106,6 +106,8 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         private lateinit var rootLayer: FrameLayout
     private val desktopSafeInsets = Rect()
     private lateinit var desktopBlurTarget: BlurTarget
+    /** 只包住壁纸的模糊目标。拖动图标时模糊它，图标层不在其中，因此被拖动的那一枚仍然清晰。 */
+    private lateinit var wallpaperBlurTarget: BlurTarget
 
         private lateinit var shellContent: LinearLayout
     private val desktopLayerVerticalMarginDp = 3
@@ -607,16 +609,6 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
 
 
         rootLayer = root
-        root.addView(
-            ImageView(this).apply {
-                setImageResource(R.drawable.default_wallpaper)
-                scaleType = ImageView.ScaleType.CENTER_CROP
-                isClickable = false
-                isFocusable = false
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            },
-            FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
-        )
         desktopBlurTarget = BlurTarget(this).apply {
             clipChildren = false
             clipToPadding = false
@@ -625,14 +617,28 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
             desktopBlurTarget,
             FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
         )
-        wallpaperHost = FrameLayout(this)
+        // 壁纸单独占一个 BlurTarget：拖动图标时只模糊壁纸这一层，图标层在它之外，被拖动的那一枚因此保持清晰。
+        // 任何 BlurView 都不能落在它自己模糊的 BlurTarget 里 —— BlurTarget 会把自己的整棵子树录进
+        // renderNode，自引用会让 HWUI 的 prepareTreeImpl 无限递归，RenderThread 直接栈溢出 SIGSEGV。
+        wallpaperBlurTarget = BlurTarget(this).apply {
+            clipChildren = false
+            clipToPadding = false
+        }
         desktopBlurTarget.addView(
+            wallpaperBlurTarget,
+            FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
+        )
+        // 壁纸只能有一份：DesktopWallpaperController 自己就会把 default_wallpaper 画进 wallpaperHost。
+        // 这里以前还额外挂了一张 default_wallpaper 的 ImageView，等于同一张壁纸叠了两层，
+        // 换成自定义壁纸时下面那张内置壁纸会透出来。
+        wallpaperHost = FrameLayout(this)
+        wallpaperBlurTarget.addView(
             wallpaperHost,
             FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
         )
-                wallpaperController = DesktopWallpaperController(this, wallpaperHost, ::onWallpaperMonetSeedChanged)
+        wallpaperController = DesktopWallpaperController(this, wallpaperHost, ::onWallpaperMonetSeedChanged)
         wallpaperController.apply(customization)
-                val main = LinearLayout(this).apply {
+        val main = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(
                 dp(layoutMetrics.outerHorizontalDp),
@@ -674,6 +680,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
             layer = desktopItemLayer,
             overlayLayer = rootLayer,
             blurTarget = desktopBlurTarget,
+            wallpaperBlurTarget = wallpaperBlurTarget,
             store = desktopItemStore,
             availableApps = { launchableAppsCache ?: listOf(settingsApp(), fileManagerApp()) },
                         resolveApp = ::resolveDockApp,
@@ -800,7 +807,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
             val bottom = (layerBottom - dockTop).coerceAtLeast(0)
             if (layer.paddingTop == top && layer.paddingBottom == bottom) return@post
             layer.setPadding(0, top, 0, bottom)
-            if (::desktopItemHost.isInitialized) desktopItemHost.onLayerSizeChanged(layer.width, layer.height)
+            if (::desktopItemHost.isInitialized) desktopItemHost.onChromeInsetsChanged()
             Log.i("AndroiddesktopDesktopItems", "itemInsets top=$top bottom=$bottom")
         }
     }
