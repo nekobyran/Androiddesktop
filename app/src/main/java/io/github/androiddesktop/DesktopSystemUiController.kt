@@ -238,9 +238,9 @@ class DesktopSystemUiController(
         val launcherWorkspace = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            addView(topBarIconButton(R.drawable.ic_launchpad_rocket_24, "应用启动器") { callbacks.showLauncher(false) })
+            addView(topBarIconButton(R.drawable.ic_launchpad_rocket_24, "应用启动器", leftCapsuleOnColor) { callbacks.showLauncher(false) })
             if (config.workbenchEnabled && !compactPortrait) {
-                addView(topBarIconButton(R.drawable.ic_workspace_24, "工作区概览") { callbacks.openWorkbench() })
+                addView(topBarIconButton(R.drawable.ic_workspace_24, "工作区概览", leftCapsuleOnColor) { callbacks.openWorkbench() })
             }
         }
         leftCluster.addView(launcherWorkspace, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT))
@@ -339,7 +339,7 @@ class DesktopSystemUiController(
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             contentDescription = "通知中心"
-            addView(topBarIconButton(R.drawable.ic_notifications_24, "通知中心") { anchor -> showNotificationCenter(anchor) })
+            addView(topBarIconButton(R.drawable.ic_notifications_24, "通知中心", rightCapsuleOnColor) { anchor -> showNotificationCenter(anchor) })
         }
         rightCluster.addView(notificationAppsHost, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
@@ -349,21 +349,21 @@ class DesktopSystemUiController(
         }
         if (!compactChrome) {
             if (config.finderShowCoreStatus) {
-                coreView = topBarIconButton(R.drawable.ic_terminal_24, callbacks.coreStatusDescription()) { callbacks.openCoreSetup() }.also(controls::addView)
+                coreView = topBarIconButton(R.drawable.ic_terminal_24, callbacks.coreStatusDescription(), controlsCapsuleOnColor) { callbacks.openCoreSetup() }.also(controls::addView)
             } else {
                 coreView = null
             }
-            wifiView = topBarIconButton(R.drawable.ic_wifi_24, "无线局域网") { anchor -> showWifiPanel(anchor) }.also(controls::addView)
-            bluetoothView = topBarIconButton(R.drawable.ic_bluetooth_24, "蓝牙") { anchor -> showBluetoothPanel(anchor) }.also(controls::addView)
-            soundView = topBarIconButton(R.drawable.ic_volume_up_24, "声音") { anchor -> showSoundPanel(anchor) }.also(controls::addView)
-            controls.addView(topBarIconButton(R.drawable.ic_speed_24, "系统性能") { callbacks.openPerformance() })
+            wifiView = topBarIconButton(R.drawable.ic_wifi_24, "无线局域网", controlsCapsuleOnColor) { anchor -> showWifiPanel(anchor) }.also(controls::addView)
+            bluetoothView = topBarIconButton(R.drawable.ic_bluetooth_24, "蓝牙", controlsCapsuleOnColor) { anchor -> showBluetoothPanel(anchor) }.also(controls::addView)
+            soundView = topBarIconButton(R.drawable.ic_volume_up_24, "声音", controlsCapsuleOnColor) { anchor -> showSoundPanel(anchor) }.also(controls::addView)
+            controls.addView(topBarIconButton(R.drawable.ic_speed_24, "系统性能", controlsCapsuleOnColor) { callbacks.openPerformance() })
         } else {
             coreView = null
             wifiView = null
             bluetoothView = null
             soundView = null
         }
-        controls.addView(topBarIconButton(R.drawable.ic_tune_24, "控制中心") { anchor -> showControlCenter(anchor) })
+        controls.addView(topBarIconButton(R.drawable.ic_tune_24, "控制中心", controlsCapsuleOnColor) { anchor -> showControlCenter(anchor) })
         // 操作按钮单独成一枚胶囊，与右侧通知胶囊之间留出可见空隙。
         systemRow.addView(fixedSpacer(TOP_BAR_CAPSULE_GAP_DP), LinearLayout.LayoutParams(dp(TOP_BAR_CAPSULE_GAP_DP), ViewGroup.LayoutParams.MATCH_PARENT))
         systemRow.addView(topBarRegion(controls, config, Material3Tokens.SecondaryContainer), capsuleLp(ViewGroup.LayoutParams.WRAP_CONTENT))
@@ -536,10 +536,10 @@ class DesktopSystemUiController(
         }
         if (apps.size > MAX_TOP_BAR_RUNNING_APPS) {
             host.addView(
-                label("+${apps.size - MAX_TOP_BAR_RUNNING_APPS}", 10.5f, true, Material3Tokens.OnSurfaceVariant).apply {
+                label("+${apps.size - MAX_TOP_BAR_RUNNING_APPS}", 10.5f, true, leftCapsuleOnColor).apply {
                     gravity = Gravity.CENTER
                     contentDescription = "还有 ${apps.size - MAX_TOP_BAR_RUNNING_APPS} 个运行应用"
-                    background = Material3Tokens.ripple(ColorUtils.setAlphaComponent(Material3Tokens.OnSurface, 12), dp(12))
+                    background = Material3Tokens.ripple(ColorUtils.setAlphaComponent(leftCapsuleOnColor, 16), dp(12))
                     setOnClickListener { callbacks.openWorkbench() }
                 },
                 LinearLayout.LayoutParams(dp(34), dp(34)).apply { marginStart = dp(2) },
@@ -557,8 +557,12 @@ class DesktopSystemUiController(
         latestByPackage.forEach { entry ->
             host.addView(MaterialButton(activity).apply {
                 text = ""
-                icon = runCatching { activity.packageManager.getApplicationIcon(entry.packageName) }.getOrNull()
-                    ?: ContextCompat.getDrawable(activity, R.drawable.ic_notifications_24)
+                icon = MonochromeIconTint.of(
+                    "pkg:${entry.packageName}",
+                    runCatching { activity.packageManager.getApplicationIcon(entry.packageName) }.getOrNull()
+                        ?: ContextCompat.getDrawable(activity, R.drawable.ic_notifications_24),
+                    rightCapsuleOnColor,
+                )
                 iconTint = null
                 iconSize = dp(21)
                 iconPadding = 0
@@ -568,7 +572,7 @@ class DesktopSystemUiController(
                 minimumWidth = 0
                 minimumHeight = 0
                 cornerRadius = dp(18)
-                backgroundTintList = ColorStateList.valueOf(ColorUtils.setAlphaComponent(Material3Tokens.OnSurface, 8))
+                backgroundTintList = ColorStateList.valueOf(ColorUtils.setAlphaComponent(rightCapsuleOnColor, 16))
                 contentDescription = "${entry.appLabel} 有通知"
                 AppMotion.installPressFeedback(this)
                 setOnClickListener {
@@ -604,7 +608,9 @@ class DesktopSystemUiController(
     private fun topBarAppIconButton(app: DesktopApp, focused: Boolean): MaterialButton = MaterialButton(activity).apply {
         text = ""
         icon = callbacks.resolveAppIcon(app)
-        iconTint = null
+        // 纯色模式下图标已经是单色字形，这里按左胶囊（PrimaryContainer）的内容色再染一次；
+        // 非纯色模式保留应用原图标（iconTint = null）。
+        iconTint = if (MonochromeIconTint.isEnabled()) ColorStateList.valueOf(leftCapsuleOnColor) else null
         iconSize = dp(22)
         iconPadding = 0
         insetTop = 0
@@ -613,8 +619,9 @@ class DesktopSystemUiController(
         minimumWidth = 0
         minimumHeight = 0
         cornerRadius = dp(12)
+        // 胶囊内部只用本层级的内容色做深浅变化：选中＝更实、未选中＝更淡。
         backgroundTintList = ColorStateList.valueOf(
-            if (focused) Material3Tokens.SecondaryContainer else ColorUtils.setAlphaComponent(Material3Tokens.OnSurface, 26),
+            ColorUtils.setAlphaComponent(leftCapsuleOnColor, if (focused) 40 else 16),
         )
         contentDescription = if (focused) "${app.label}，当前焦点" else "切换到 ${app.label}"
         AppMotion.installPressFeedback(this)
@@ -622,6 +629,16 @@ class DesktopSystemUiController(
 
     }
 
+
+    /**
+     * 三枚胶囊的内容色。顶栏是「左=PrimaryContainer / 中=SurfaceContainerHigh（时钟与通知岛）/
+     * 操作=SecondaryContainer / 右=TertiaryContainer」的多层级面，按 Material 3 的配对规则，
+     * 每个容器里的图标、文字、底衬都必须取配对的内容色，否则三个胶囊的图标会全挤在同一个
+     * `OnSurface` 上，看起来只有底色在分层、内容没分层。
+     */
+    private val leftCapsuleOnColor: Int get() = Material3Tokens.OnPrimaryContainer
+    private val controlsCapsuleOnColor: Int get() = Material3Tokens.OnSecondaryContainer
+    private val rightCapsuleOnColor: Int get() = Material3Tokens.OnTertiaryContainer
 
     /**
      * 启动台火箭图标自带浅灰圆形底色，单色 tint 会把底色和火箭压成一整块，
@@ -640,14 +657,23 @@ class DesktopSystemUiController(
      * 底为**正圆**：按钮宽度＝胶囊高度（[TOP_BAR_BUTTON_WIDTH_RATIO] = 1.0），
      * 圆角取高度的一半（半径＝高度/2），任意胶囊高度下都恰好是内切圆而非圆角矩形。
      * 点击区用 [expandTouchTargetToMinimum] 扩到 48dp，满足 Material 3 最小触达尺寸。
+     *
+     * [contentColor] 是**所在容器的内容色**：按 Material 3 规则，容器 `X Container` 里的图标
+     * 必须用 `On X Container`，图标底衬取同一内容色的低透明度（同一层级内的深浅变化），
+     * 这样左/中/右三个胶囊各自的图标才是各自的层级色，而不是全顶栏一个 `OnSurface`。
      */
-    private fun topBarIconButton(iconRes: Int, description: String, onClick: (View) -> Unit): FrameLayout {
+    private fun topBarIconButton(
+        iconRes: Int,
+        description: String,
+        contentColor: Int = Material3Tokens.OnSurface,
+        onClick: (View) -> Unit,
+    ): FrameLayout {
         val heightPx = capsuleHeightPx()
         val iconPx = (heightPx * 0.60f).toInt()
         val surfaceRadius = heightPx / 2
         val button = FrameLayout(activity).apply {
             background = Material3Tokens.surface(
-                ColorUtils.setAlphaComponent(Material3Tokens.OnSurface, 24),
+                ColorUtils.setAlphaComponent(contentColor, 24),
                 surfaceRadius,
             )
             clipChildren = false
@@ -664,7 +690,7 @@ class DesktopSystemUiController(
             addView(
                 ImageView(activity).apply {
                     setImageResource(iconRes)
-                    entryIconTint(iconRes, Material3Tokens.OnSurface)?.let { imageTintList = it }
+                    entryIconTint(iconRes, contentColor)?.let { imageTintList = it }
                     scaleType = ImageView.ScaleType.FIT_CENTER
                 },
                 FrameLayout.LayoutParams(iconPx, iconPx, Gravity.CENTER),
@@ -686,13 +712,19 @@ class DesktopSystemUiController(
      * 图标＋数值的状态按钮（例如参考里的 `☀ 28°`）：图标与文字同一行、整体居中，
      * 背景与图标按钮保持一致，取高度一半做全圆角药丸。
      */
-    private fun topBarStatusButton(iconRes: Int, value: String, description: String, onClick: (View) -> Unit): FrameLayout {
+    private fun topBarStatusButton(
+        iconRes: Int,
+        value: String,
+        description: String,
+        contentColor: Int = Material3Tokens.OnSurface,
+        onClick: (View) -> Unit,
+    ): FrameLayout {
         val heightPx = capsuleHeightPx()
         val iconPx = (heightPx * 0.52f).toInt()
         val surfaceRadius = heightPx / 2
         return FrameLayout(activity).apply {
             background = Material3Tokens.surface(
-                ColorUtils.setAlphaComponent(Material3Tokens.OnSurface, 24),
+                ColorUtils.setAlphaComponent(contentColor, 24),
                 surfaceRadius,
             )
             clipChildren = false
@@ -713,13 +745,14 @@ class DesktopSystemUiController(
                 addView(
                     ImageView(activity).apply {
                         setImageResource(iconRes)
-                        imageTintList = ColorStateList.valueOf(Material3Tokens.OnSurface)
+                        imageTintList = entryIconTint(iconRes, contentColor)
+                            ?: ColorStateList.valueOf(contentColor)
                         scaleType = ImageView.ScaleType.FIT_CENTER
                     },
                     LinearLayout.LayoutParams(iconPx, iconPx).apply { gravity = Gravity.CENTER_VERTICAL },
                 )
                 addView(
-                    label(value, 10.5f, true, Material3Tokens.OnSurface).apply { setPadding(dp(4), 0, 0, 0) },
+                    label(value, 10.5f, true, contentColor).apply { setPadding(dp(4), 0, 0, 0) },
                     LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                         gravity = Gravity.CENTER_VERTICAL
                     },
@@ -987,8 +1020,12 @@ class DesktopSystemUiController(
             }
         }
         updateIslandLeadingIcon(
-            runCatching { activity.packageManager.getApplicationIcon(entry.packageName) }.getOrNull()
-                ?: ContextCompat.getDrawable(activity, R.drawable.ic_notifications_24),
+            MonochromeIconTint.of(
+                "pkg:${entry.packageName}",
+                runCatching { activity.packageManager.getApplicationIcon(entry.packageName) }.getOrNull()
+                    ?: ContextCompat.getDrawable(activity, R.drawable.ic_notifications_24),
+                Material3Tokens.OnSurface,
+            ),
         )
         islandMediaControls?.visibility = View.GONE
                 island.contentDescription = "${entry.appLabel} 通知：${entry.title}。点击打开，长按查看通知中心"
@@ -1025,8 +1062,12 @@ class DesktopSystemUiController(
             }
         }
         updateIslandLeadingIcon(
-            runCatching { activity.packageManager.getApplicationIcon(controller.packageName) }.getOrNull()
-                ?: ContextCompat.getDrawable(activity, R.drawable.ic_music_note_24),
+            MonochromeIconTint.of(
+                "pkg:${controller.packageName}",
+                runCatching { activity.packageManager.getApplicationIcon(controller.packageName) }.getOrNull()
+                    ?: ContextCompat.getDrawable(activity, R.drawable.ic_music_note_24),
+                Material3Tokens.OnSurface,
+            ),
         )
         islandMediaControls?.visibility = View.VISIBLE
         islandMediaPlayButton?.apply {
@@ -1244,8 +1285,12 @@ class DesktopSystemUiController(
                             setCardBackgroundColor(Material3Tokens.SurfaceContainerHigh)
                             addView(ImageView(activity).apply {
                                 setImageDrawable(
-                                    runCatching { activity.packageManager.getApplicationIcon(entry.packageName) }.getOrNull()
-                                        ?: ContextCompat.getDrawable(activity, R.drawable.ic_notifications_24),
+                                    MonochromeIconTint.of(
+                                        "pkg:${entry.packageName}",
+                                        runCatching { activity.packageManager.getApplicationIcon(entry.packageName) }.getOrNull()
+                                            ?: ContextCompat.getDrawable(activity, R.drawable.ic_notifications_24),
+                                        Material3Tokens.OnSurface,
+                                    ),
                                 )
                                 scaleType = ImageView.ScaleType.FIT_CENTER
                                 setPadding(dp(8), dp(8), dp(8), dp(8))

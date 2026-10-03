@@ -234,6 +234,8 @@ data class DesktopCustomization(
     val lockLandscape: Boolean = true,
     val highRefreshRate: Boolean = false,
     val workbenchEnabled: Boolean = true,
+    /** 全图标纯色模式：所有应用图标改画成 Material 层级色的单色字形。 */
+    val monochromeIcons: Boolean = false,
     val autoHideDock: Boolean = false,
     val doubleClickOpen: Boolean = false,
         val windowSnappingEnabled: Boolean = true,
@@ -358,6 +360,7 @@ class DesktopCustomizationStore(context: Context) {
         lockLandscape = prefs.getBoolean(PREF_LOCK_LANDSCAPE, DesktopCustomization.Default.lockLandscape),
         highRefreshRate = prefs.getBoolean(PREF_HIGH_REFRESH_RATE, DesktopCustomization.Default.highRefreshRate),
         workbenchEnabled = prefs.getBoolean(PREF_WORKBENCH_ENABLED, DesktopCustomization.Default.workbenchEnabled),
+        monochromeIcons = prefs.getBoolean(PREF_MONOCHROME_ICONS, DesktopCustomization.Default.monochromeIcons),
         autoHideDock = prefs.getBoolean(PREF_AUTO_HIDE_DOCK, DesktopCustomization.Default.autoHideDock),
         doubleClickOpen = prefs.getBoolean(PREF_DOUBLE_CLICK_OPEN, DesktopCustomization.Default.doubleClickOpen),
                 windowSnappingEnabled = prefs.getBoolean(PREF_WINDOW_SNAPPING, DesktopCustomization.Default.windowSnappingEnabled),
@@ -474,6 +477,7 @@ class DesktopCustomizationStore(context: Context) {
             .putBoolean(PREF_LOCK_LANDSCAPE, value.lockLandscape)
             .putBoolean(PREF_HIGH_REFRESH_RATE, value.highRefreshRate)
             .putBoolean(PREF_WORKBENCH_ENABLED, value.workbenchEnabled)
+            .putBoolean(PREF_MONOCHROME_ICONS, value.monochromeIcons)
             .putBoolean(PREF_AUTO_HIDE_DOCK, value.autoHideDock)
             .putBoolean(PREF_DOUBLE_CLICK_OPEN, value.doubleClickOpen)
                         .putBoolean(PREF_WINDOW_SNAPPING, value.windowSnappingEnabled)
@@ -733,6 +737,7 @@ class DesktopCustomizationStore(context: Context) {
         const val PREF_LOCK_LANDSCAPE = "lock_landscape"
         const val PREF_HIGH_REFRESH_RATE = "high_refresh_rate"
         const val PREF_WORKBENCH_ENABLED = "workbench_enabled"
+        const val PREF_MONOCHROME_ICONS = "monochrome_icons"
         const val PREF_AUTO_HIDE_DOCK = "auto_hide_dock"
         const val PREF_DOUBLE_CLICK_OPEN = "double_click_open"
                 const val PREF_WINDOW_SNAPPING = "window_snapping_enabled"

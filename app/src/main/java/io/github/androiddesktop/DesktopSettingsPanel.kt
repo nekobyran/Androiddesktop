@@ -303,6 +303,15 @@ class DesktopSettingsPanel(
         })
         addView(infoRow("当前颜色源", colorSourceSummary()))
         if (state.colorSource == DesktopColorSource.Custom) addView(customMonetPalette())
+        addView(toggleRow(
+            "全图标纯色模式",
+            "所有应用图标改画成 Material 层级色的单色字形：桌面、Dock、启动台取 Primary，" +
+                "顶栏三枚胶囊各取自己的 On…Container，通知中心与设置页取 OnSurface / OnSurfaceVariant",
+            state.monochromeIcons,
+        ) { enabled ->
+            update { copy(monochromeIcons = enabled) }
+            renderCategory(Category.Appearance, animate = false)
+        })
         addView(materialColorHierarchyPreview())
     }
 
@@ -940,7 +949,7 @@ class DesktopSettingsPanel(
                     isFocusable = true
                     background = Material3Tokens.ripple(Color.TRANSPARENT, dp(14))
                     addView(ImageView(context).apply {
-                        setImageDrawable(appInfo.second)
+                        setImageDrawable(MonochromeIconTint.of("pkg:$packageName", appInfo.second, onSurfaceVariant()))
                         scaleType = ImageView.ScaleType.CENTER_INSIDE
                         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
                     }, LayoutParams(dp(36), dp(36)).apply { marginEnd = dp(10) })
@@ -997,7 +1006,7 @@ class DesktopSettingsPanel(
                     cardElevation = 0f
                     setCardBackgroundColor(themeColor(com.google.android.material.R.attr.colorSurfaceContainer, Material3Tokens.SurfaceContainer))
                     addView(ImageView(context).apply {
-                        setImageDrawable(icon)
+                        setImageDrawable(MonochromeIconTint.of("pkg:$pkg", icon, onSurfaceVariant()))
                         scaleType = ImageView.ScaleType.FIT_CENTER
                         setPadding(dp(8), dp(8), dp(8), dp(8))
                     }, FrameLayout.LayoutParams(dp(44), dp(44)))

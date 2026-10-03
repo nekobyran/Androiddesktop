@@ -651,6 +651,8 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
 
         desktopBlurTarget.addView(main, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         customization = customizationStore.load()
+        // 纯色模式必须在解析任何图标之前生效，否则首帧还是彩色图标。
+        MonochromeIconTint.setEnabled(customization.monochromeIcons)
 
         desktopLayer = FrameLayout(this).apply {
             // The desktop is the wallpaper/workspace itself, not a giant card.
@@ -3377,6 +3379,9 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         val launcherListPositionBeforeRebuild = if (launcherChanged && ::launcherList.isInitialized) launcherList.firstVisiblePosition else 0
         val desktopGridChanged = previous.desktopColumns != updated.desktopColumns ||
             previous.desktopRows != updated.desktopRows
+        // 全图标纯色模式：所有图标解析器读同一个全局开关，切换后由下方 post 重刷一遍图标。
+        val iconStyleChanged = MonochromeIconTint.setEnabled(updated.monochromeIcons) ||
+            previous.monochromeIcons != updated.monochromeIcons
         customization = updated
         if (displayModeChanged) {
             if (::desktopItemHost.isInitialized) {
@@ -3404,6 +3409,9 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         rootLayer.post {
             rebuildDesktopChrome()
             applyWindowManagementMode(animated = true)
+            if (iconStyleChanged) {
+                scheduleLauncherIconRefresh()
+            }
             if (desktopGridChanged && ::desktopItemHost.isInitialized) {
                 desktopItemHost.applyGrid()
             }
@@ -5514,27 +5522,33 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         }
     }
 
+    /** 全图标纯色模式的统一出口：开关关闭时直通，开启时换成该图标的 Material 层级色字形。 */
+    private fun monochromeIcon(key: String, source: Drawable): Drawable =
+        MonochromeIconTint.of(key, source) ?: source
+
     private fun resolveLauncherIconFast(app: DesktopApp): Drawable {
         val key = app.packageName.ifEmpty { "fallback:${app.label}:${app.glyph}" }
-        iconCache[key]?.let { return it }
+        iconCache[key]?.let { return monochromeIcon(key, it) }
         val fallback = DefaultAppIconDrawable(app.label, app.glyph, app.packageName)
-        if (app.packageName.isEmpty() || isFileManagerApp(app) || isSettingsApp(app)) return fallback
+        if (app.packageName.isEmpty() || isFileManagerApp(app) || isSettingsApp(app)) {
+            return monochromeIcon(key, fallback)
+        }
         launcherExecutor.execute {
             if (loadLauncherIconBlocking(app) != null) scheduleLauncherIconRefresh()
         }
-        return fallback
+        return monochromeIcon(key, fallback)
     }
     private fun resolveAppIcon(app: DesktopApp): Drawable {
 
         val key = app.packageName.ifEmpty { "fallback:${app.label}:${app.glyph}" }
-        iconCache[key]?.let { return it }
+        iconCache[key]?.let { return monochromeIcon(key, it) }
         val resolved = if (app.packageName.isNotEmpty()) {
             runCatching { packageManager.getApplicationIcon(app.packageName) }.getOrNull()
         } else null
         val drawable = resolved ?: DefaultAppIconDrawable(app.label, app.glyph, app.packageName)
         if (iconCache.size >= 24) iconCache.remove(iconCache.keys.firstOrNull())
         iconCache[key] = drawable
-        return drawable
+        return monochromeIcon(key, drawable)
     }
 
 
