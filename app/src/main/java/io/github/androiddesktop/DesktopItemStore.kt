@@ -8,8 +8,11 @@ import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Color
 import android.graphics.RectF
+import android.graphics.RenderEffect
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
+import android.os.Build
 import android.view.GestureDetector
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
@@ -29,7 +32,6 @@ import androidx.appcompat.content.res.AppCompatResources
 import androidx.core.graphics.ColorUtils
 import com.google.android.material.button.MaterialButton
 import eightbitlab.com.blurview.BlurTarget
-import eightbitlab.com.blurview.BlurView
 
 
 import java.util.UUID
@@ -393,12 +395,15 @@ class DesktopItemHost(
     private val itemViews = linkedMapOf<String, View>()
 
     private var activeFolderOverlay: FrameLayout? = null
-    private var activeFolderBlur: BlurView? = null
+    private var activeFolderScrim: View? = null
     private var activeFolderPanel: View? = null
     private var activeFolderId: String? = null
 
+    /** 文件夹面板打开时的背景高斯模糊半径（px）；RenderEffect 直接挂在桌面内容树上，一层 GPU 高斯。 */
+    private val DesktopBlurRadius = 56f
+
     /** 拖动期间的背景高斯模糊层；挂在 BlurTarget 内、图标层之前，图标因此始终绘制在模糊之上。 */
-    private var dragBlur: BlurView? = null
+    private var dragBlur = false
     private val dragBlurRadius = 16f
     /** 被拖起的那一枚放大到的倍数；边界钳制要按放大后的可视范围算。 */
     private val dragLiftScale = 1.08f
@@ -769,7 +774,7 @@ class DesktopItemHost(
                             .setDuration(AppMotion.duration(context, MotionTokens.PressMs))
                             .setInterpolator(MotionTokens.EaseOut).start()
                     }
-                    if (dragged || dragBlur != null) {
+                    if (dragged || dragBlur) {
                         restoreItems(view)
                         detachDragBlur()
                     }
@@ -781,7 +786,7 @@ class DesktopItemHost(
                             .setDuration(AppMotion.duration(context, MotionTokens.StateMs))
                             .setInterpolator(MotionTokens.EaseOut).start()
                     }
-                    if (dragged || dragBlur != null) {
+                    if (dragged || dragBlur) {
                         restoreItems(view)
                         detachDragBlur()
                     }
@@ -807,43 +812,30 @@ class DesktopItemHost(
     }
 
     /**
-     * 拖动时的背景高斯模糊。模糊目标是「只包住壁纸」的 wallpaperBlurTarget，
-     * BlurView 挂在它外面（desktopBlurTarget 的索引 1：壁纸之上、图标层之下），
-     * 于是整屏铺满、图标保持清晰，也不会出现 BlurView 落进自己模糊目标的自引用。
-     * 模糊只淡入一次、不做逐帧透明度动画，避免整屏重绘带来的掉帧。
+     * 拖动时的背景高斯模糊。只糊壁纸：wallpaperBlurTarget 里只有壁纸，图标层在它外面，
+     * 所以图标保持清晰、只有背景退到后面去。
+     * 走框架的 RenderEffect，不用 BlurView —— 离屏 capture 在这台机器上只画得出遮罩色，背景其实没糊。
+     * 不做半径渐入：一次到位，省掉整屏逐帧重绘。
      */
     private fun attachDragBlur() {
-        if (dragBlur != null || AppMotion.reducedMotion(context)) return
-        val target = blurTarget as? ViewGroup ?: return
-        val blur = BlurView(context).apply {
-            alpha = 0f
-            setBackgroundColor(Color.TRANSPARENT)
-            setupWith(wallpaperBlurTarget)
-                .setBlurRadius(dragBlurRadius)
-                .setOverlayColor(ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerLowest, 64))
-                .setBlurEnabled(true)
-            isClickable = false
-            isFocusable = false
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        }
-        val index = if (target.childCount > 1) 1 else 0
-        target.addView(blur, index, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        blur.animate().alpha(1f)
-            .setDuration(AppMotion.duration(context, MotionTokens.ContentSwitchMs))
-            .setInterpolator(MotionTokens.EaseOut).start()
-        dragBlur = blur
-        android.util.Log.i("AndroiddesktopDesktopItems", "dragBlur on index=$index")
+        if (dragBlur || AppMotion.reducedMotion(context)) return
+        dragBlur = true
+        setWallpaperBlur(dragBlurRadius)
+        android.util.Log.i("AndroiddesktopDesktopItems", "dragBlur on radius=$dragBlurRadius")
     }
 
     private fun detachDragBlur() {
-        val blur = dragBlur ?: return
-        dragBlur = null
-        blur.animate().alpha(0f)
-            .setDuration(AppMotion.duration(context, MotionTokens.ContentSwitchMs))
-            .setInterpolator(MotionTokens.EaseOut)
-            .withEndAction { (blur.parent as? ViewGroup)?.removeView(blur) }
-            .start()
+        if (!dragBlur) return
+        dragBlur = false
+        setWallpaperBlur(0f)
         android.util.Log.i("AndroiddesktopDesktopItems", "dragBlur off")
+    }
+
+    private fun setWallpaperBlur(radius: Float) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        wallpaperBlurTarget.setRenderEffect(
+            if (radius <= 0f) null else RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP),
+        )
     }
 
     /** 其余图标「缩小远离」：焦点只留在被拖动的那一枚上。 */
@@ -1132,25 +1124,28 @@ class DesktopItemHost(
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
             contentDescription = currentFolder.title
         }
-        val blur = BlurView(context).apply {
+        // 背景不再交给 BlurView：它的离屏 capture 在这台机器上只画出了遮罩色，背景其实一点没糊。
+        // 真正的高斯模糊由 setDesktopBlur() 用框架的 RenderEffect 糊整棵桌面内容，这里只剩一层压暗遮罩。
+        val scrim = View(context).apply {
+            setBackgroundColor(ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerLowest, 96))
             alpha = if (AppMotion.reducedMotion(context)) 1f else 0f
-            setBackgroundColor(Color.TRANSPARENT)
-            setupWith(blurTarget)
-                .setBlurRadius(16f)
-                .setOverlayColor(ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerLowest, 92))
-                .setBlurEnabled(true)
+            isClickable = true
             setOnClickListener { closeFolderOverlay() }
         }
-        container.addView(blur, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        container.addView(scrim, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
         // 面板尺寸先算出来：文件夹网格的列数由它决定，写死列数会把最后一列挤出面板（图标显示不全）。
         val panelWidth = min(dp(520), (context.resources.displayMetrics.widthPixels - dp(48)).coerceAtLeast(dp(320)))
-        val panelHeight = min(
-            dp(if (children.size > 8) 390 else 330),
-            (context.resources.displayMetrics.heightPixels - dp(72)).coerceAtLeast(dp(260)),
-        )
         val tileSide = dp(96)
         val tileGap = dp(6)
+        // 高度按内容算：3 个图标的文件夹不该顶着一个 390dp 的空壳，中间空一大片很难看。
+        val contentWidth = (panelWidth - dp(24) * 2 - dp(8) * 2).coerceAtLeast(tileSide)
+        val columns = ((contentWidth + tileGap) / (tileSide + tileGap)).coerceIn(2, 6)
+        val gridRows = if (children.isEmpty()) 1 else (children.size + columns - 1) / columns
+        val panelHeight = min(
+            dp(162 + gridRows * 102),
+            (context.resources.displayMetrics.heightPixels - dp(72)).coerceAtLeast(dp(260)),
+        )
 
         val panel = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -1200,8 +1195,6 @@ class DesktopItemHost(
             // 原来的 GridLayout(ALIGN_BOUNDS) 会把所有格子撑到最大子视图的尺寸，
             // 子视图自己的 104×92 被忽略、margin 变成格内偏移，于是间距忽宽忽窄、最后一列还会被裁掉
             // （表现就是「动画卡顿 + 图标显示不全」）。这里改成按面板宽度算列数的定宽行布局。
-            val contentWidth = (panelWidth - dp(24) * 2 - dp(8) * 2).coerceAtLeast(tileSide)
-            val columns = ((contentWidth + tileGap) / (tileSide + tileGap)).coerceIn(2, 6)
             val rows = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(dp(8), dp(8), dp(8), dp(8))
@@ -1249,42 +1242,90 @@ class DesktopItemHost(
 
         container.addView(panel, FrameLayout.LayoutParams(panelWidth, panelHeight, Gravity.CENTER))
         // 起始变换必须在首帧绘制之前设好：否则第一帧先按 1.0 画一遍再跳到起始缩放，看起来就是「卡一下」。
+        // 起始缩放不再写死 0.92，而是按文件夹图标自己的尺寸算，面板正好从图标那一格「长」出来，中间没有跳变。
+        val startScale = folderStartScale(anchor, panelWidth, panelHeight)
+        // 面板挂上去之前先把桌面糊掉，第一帧就是「图标长出来、背景已经退后」的样子，不会有清晰帧闪一下。
+        setDesktopBlur(DesktopBlurRadius)
         if (!AppMotion.reducedMotion(context)) {
-            panel.alpha = 0f
-            panel.scaleX = 0.92f
-            panel.scaleY = 0.92f
+            panel.alpha = 1f
+            panel.scaleX = startScale
+            panel.scaleY = startScale
+            folderPanelContent(panel).forEach { it.alpha = 0f }
         }
         overlayLayer.addView(container, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         activeFolderOverlay = container
-        activeFolderBlur = blur
+        activeFolderScrim = scrim
         activeFolderPanel = panel
         activeFolderId = currentFolder.id
-        animateFolderOpen(panel, blur, anchor)
-        android.util.Log.i("AndroiddesktopDesktopItems", "folderOpen id=${currentFolder.id} children=${children.size}")
+        animateFolderOpen(panel, scrim, anchor, startScale)
+        val anchorAt = IntArray(2).also { anchor?.getLocationOnScreen(it) }
+        android.util.Log.i(
+            "AndroiddesktopDesktopItems",
+            "folderOpen id=${currentFolder.id} children=${children.size} startScale=$startScale panel=${panelWidth}x$panelHeight " +
+                "anchor=${anchor?.let { "child#${(layer as? ViewGroup)?.indexOfChild(it)} ${it.width}x${it.height}@${anchorAt[0]},${anchorAt[1]}" } ?: "null"} " +
+                "record=${currentFolder.x},${currentFolder.y}",
+        )
     }
 
-    private fun animateFolderOpen(panel: View, blur: BlurView, anchor: View?) {
+    /**
+     * 打开文件夹时把桌面内容整体糊掉。RenderEffect 是框架自带的 GPU 高斯，直接挂在桌面这棵子树上，
+     * 一步到位，没有离屏 capture 那一串坑；API 31 以下系统没这个能力，就只留压暗遮罩。
+     */
+    private fun setDesktopBlur(radius: Float) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        blurTarget.setRenderEffect(
+            if (radius <= 0f) null else RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP)
+        )
+    }
+
+    private fun animateFolderOpen(panel: View, scrim: View, anchor: View?, startScale: Float) {
+        val content = folderPanelContent(panel)
         if (AppMotion.reducedMotion(context)) {
-            blur.alpha = 1f
+            scrim.alpha = 1f
             panel.alpha = 1f
             panel.scaleX = 1f
             panel.scaleY = 1f
             panel.translationX = 0f
             panel.translationY = 0f
+            content.forEach { it.alpha = 1f }
             return
         }
-        // 面板尺寸要等一次布局才有，所以锚点位移放在 post 里补；缩放/透明度已经在挂载前设好，
-        // 这里不再重设，避免首帧跳变。缩放只用 0.92→1 的小幅变化，不做从 0 放大的弹簧过冲。
+        // 面板尺寸要等一次布局才有，所以锚点位移放在 post 里补；缩放/内容透明度已经在挂载前设好，
+        // 这里不再重设，避免首帧跳变。位移和缩放一起走 300ms 的强调减速曲线，就是「图标长大成面板」；
+        // 背景模糊 160ms 先走完，面板 300ms 落地时背景已经退到后面去了；内容晚 160ms 再淡进来，
+        // 免得小尺寸那几帧里的字被压成一团。
         panel.post {
-            if (panel.parent == null) return@post
-            val delta = anchorDelta(anchor, panel)
+            if (panel.parent == null) {
+                content.forEach { it.alpha = 1f }
+                return@post
+            }
+            val delta = anchorDelta(anchor)
             panel.translationX = delta.first
             panel.translationY = delta.second
-            blur.animate().alpha(1f).setDuration(MotionTokens.ContentSwitchMs).setInterpolator(MotionTokens.EaseOut).start()
-            panel.animate().alpha(1f).scaleX(1f).scaleY(1f).translationX(0f).translationY(0f)
-                .setDuration(MotionTokens.ContentSwitchMs)
-                .setInterpolator(MotionTokens.EaseOut).start()
+            scrim.animate().alpha(1f).setDuration(MotionTokens.StateMs).setInterpolator(MotionTokens.EaseOut).start()
+            panel.animate().scaleX(1f).scaleY(1f).translationX(0f).translationY(0f)
+                .setDuration(MotionTokens.DmsMediumMs)
+                .setInterpolator(MotionTokens.DmsEmphasizedDecel).start()
+            content.forEach {
+                it.animate().alpha(1f)
+                    .setStartDelay(MotionTokens.StateMs)
+                    .setDuration(MotionTokens.DmsMediumMs - MotionTokens.StateMs)
+                    .setInterpolator(MotionTokens.EaseOut).start()
+            }
         }
+    }
+
+    /** 面板要淡入淡出的内容：标题行、图标区、底部按钮。容器本身先「长大」，内容再出现。 */
+    private fun folderPanelContent(panel: View): List<View> {
+        val group = panel as ViewGroup
+        return (0 until group.childCount).map(group::getChildAt)
+    }
+
+    /** 面板从文件夹图标长出来的起始缩放：取两个方向里较大的比例，面板起始时正好盖住图标那一格。 */
+    private fun folderStartScale(anchor: View?, panelWidth: Int, panelHeight: Int): Float {
+        if (anchor == null || !anchor.isAttachedToWindow || anchor.width <= 0 || anchor.height <= 0) return 0.92f
+        val ratio = maxOf(anchor.width / panelWidth.toFloat(), anchor.height / panelHeight.toFloat())
+        return ratio.coerceIn(0.10f, 0.50f)
     }
 
     private fun closeFolderOverlay(after: () -> Unit = {}) = closeFolderOverlay(immediate = false, after = after)
@@ -1295,39 +1336,54 @@ class DesktopItemHost(
             return
         }
         val panel = activeFolderPanel
-        val blur = activeFolderBlur
+        val scrim = activeFolderScrim
         val folderId = activeFolderId
         val anchor = folderId?.let(itemViews::get)
         activeFolderOverlay = null
         activeFolderPanel = null
-        activeFolderBlur = null
+        activeFolderScrim = null
         activeFolderId = null
         val remove = {
             if (container.parent === overlayLayer) overlayLayer.removeView(container)
             folderIconViews.clear()
+            // 背景等到面板落回图标那一格才恢复清晰，收尾和打开时是同一条路径。
+            setDesktopBlur(0f)
             android.util.Log.i("AndroiddesktopDesktopItems", "folderClose id=${folderId ?: "none"}")
             after()
         }
-        if (immediate || AppMotion.reducedMotion(context) || panel == null || blur == null) {
+        if (immediate || AppMotion.reducedMotion(context) || panel == null || scrim == null) {
             remove()
             return
         }
-        val delta = anchorDelta(anchor, panel)
-        blur.animate().alpha(0f).setDuration(MotionTokens.ExitMs).setInterpolator(MotionTokens.EaseOut).start()
-        panel.animate().alpha(0f).scaleX(0.92f).scaleY(0.92f)
+        val delta = anchorDelta(anchor)
+        // 反向走同一条路径：内容先淡掉，面板再缩回文件夹图标那一格，落点就是图标本身，收得干净。
+        val endScale = folderStartScale(anchor, panel.width, panel.height)
+        folderPanelContent(panel).forEach {
+            it.animate().alpha(0f).setDuration(MotionTokens.DmsShorterMs).setInterpolator(MotionTokens.EaseInOut).start()
+        }
+        scrim.animate().alpha(0f).setDuration(MotionTokens.ExitMs).setInterpolator(MotionTokens.EaseOut).start()
+        panel.animate().scaleX(endScale).scaleY(endScale)
             .translationX(delta.first).translationY(delta.second)
-            .setDuration(MotionTokens.ExitMs).setInterpolator(MotionTokens.EaseInOut)
+            .setDuration(MotionTokens.ExitMs).setInterpolator(MotionTokens.DmsEmphasizedAccel)
             .withEndAction(remove).start()
     }
 
-    private fun anchorDelta(anchor: View?, panel: View): Pair<Float, Float> {
+    private fun anchorDelta(anchor: View?): Pair<Float, Float> {
         if (anchor == null || !anchor.isAttachedToWindow) return 0f to 0f
         val anchorLocation = IntArray(2).also(anchor::getLocationOnScreen)
-        val panelLocation = IntArray(2).also(panel::getLocationOnScreen)
+        val overlayLocation = IntArray(2).also(overlayLayer::getLocationOnScreen)
         val anchorCenterX = anchorLocation[0] + anchor.width / 2f
         val anchorCenterY = anchorLocation[1] + anchor.height / 2f
-        val panelCenterX = panelLocation[0] + panel.width / 2f
-        val panelCenterY = panelLocation[1] + panel.height / 2f
+        // 面板静止时按 Gravity.CENTER 正好压在 overlay 中心，所以面板中心就是 overlay 中心。
+        // 不读 panel.getLocationOnScreen()：容器刚 addView，第一遍布局的中间态会报出 1144,520（真实静止是 662,275），
+        // 位移算错一格子多，面板就从别的图标那儿长出来。
+        val panelCenterX = overlayLocation[0] + overlayLayer.width / 2f
+        val panelCenterY = overlayLocation[1] + overlayLayer.height / 2f
+        android.util.Log.i(
+            "AndroiddesktopDesktopItems",
+            "anchorDelta anchor=${anchorLocation[0]},${anchorLocation[1]} ${anchor.width}x${anchor.height} " +
+                "panelCenter=${panelCenterX},${panelCenterY} delta=${anchorCenterX - panelCenterX},${anchorCenterY - panelCenterY}",
+        )
         return (anchorCenterX - panelCenterX) to (anchorCenterY - panelCenterY)
     }
 
