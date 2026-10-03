@@ -47,7 +47,9 @@ function Invoke-CheckedNative {
 
 function Invoke-Gradle {
     param([string[]]$Arguments)
-    $env:JAVA_HOME = 'D:\vibecoding\sdk\jdk'
+    # D:\vibecoding\sdk\jdk 是 JetBrains Runtime，它报 File.canWrite()=false（任何路径），
+    # Gradle 的 DefaultSettingsLoader.validate 会据此判定工程目录不可写而直接失败，改用 Temurin。
+    $env:JAVA_HOME = 'D:\vibecoding\sdk\jdk-temurin21'
     $env:ANDROID_HOME = 'D:\vibecoding\sdk\android'
     $env:ANDROID_SDK_ROOT = $env:ANDROID_HOME
     $env:GRADLE_USER_HOME = 'D:\vibecoding\sdk\cache\gradle'
