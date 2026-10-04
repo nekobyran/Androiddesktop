@@ -986,7 +986,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
                         focusColumn(id, restoreOrigin = origin)
                     }
                 }
-                override fun resolveAppIcon(app: DesktopApp): Drawable = resolveLauncherIconFast(app)
+                override fun resolveAppIcon(app: DesktopApp, tint: Int): Drawable = resolveLauncherIconFast(app, tint)
                 override fun coreStatusLabel(): String = topBarCoreStatusLabel
                 override fun coreStatusDescription(): String = topBarCoreStatusDescription
                 override fun customization(): DesktopCustomization = customization
@@ -2847,9 +2847,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     }
 
     private inner class LauncherTileView : LinearLayout(this@MainActivity) {
-        private val defaultIconBoxDp = if (layoutMetrics.compactPhone) 50 else 92
-        private val icon = roundedLauncherIconView(defaultIconBoxDp)
-        private var iconBoxPx = dp(defaultIconBoxDp)
+        private val icon = LauncherTileIconView()
         private val labelView = text("", if (layoutMetrics.compactPhone) 11f else 11.5f, bold = false, color = Material3Tokens.OnSurface).apply {
             gravity = Gravity.CENTER
             maxLines = 1
@@ -2862,24 +2860,22 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
             setPadding(dp(6), dp(5), dp(6), dp(5))
             background = null
             AppMotion.installPressFeedback(this)
-            addView(icon, LinearLayout.LayoutParams(iconBoxPx, iconBoxPx).apply { bottomMargin = dp(12) })
+            val gap = if (customization.launcherShowLabels) dp(12) else 0
+            labelView.visibility = if (customization.launcherShowLabels) View.VISIBLE else View.GONE
+            addView(icon, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f).apply { bottomMargin = gap })
             addView(labelView)
-        }
-        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
-            super.onSizeChanged(w, h, oldw, oldh)
-            if (w <= 0 || h <= 0) return
-            val gap = dp(12)
-            val labelHeight = labelView.measuredHeight.takeIf { it > 0 } ?: dp(if (layoutMetrics.compactPhone) 14 else 16)
-            val byHeight = h - paddingTop - paddingBottom - gap - labelHeight
-            // 对照 macOS 启动台参考：图标方块铺满单元格可用宽度（参考实测图标约占屏宽 4.8%）。
-            val byWidth = w - paddingLeft - paddingRight
-            val target = minOf(byWidth, byHeight).coerceIn(dp(if (layoutMetrics.compactPhone) 44 else 52), dp(124))
-            if (target == iconBoxPx) return
-            iconBoxPx = target
-            icon.layoutParams = LinearLayout.LayoutParams(target, target).apply { bottomMargin = gap }
         }
         fun bind(app: DesktopApp) {
             contentDescription = "启动 ${app.label} · androiddesktop-launch-app-${app.packageName}"
+            val showLabels = customization.launcherShowLabels
+            labelView.visibility = if (showLabels) View.VISIBLE else View.GONE
+            (icon.layoutParams as? LinearLayout.LayoutParams)?.let { params ->
+                val gap = if (showLabels) dp(12) else 0
+                if (params.bottomMargin != gap) {
+                    params.bottomMargin = gap
+                    icon.requestLayout()
+                }
+            }
             labelView.text = app.label
             if (customization.launcherPresentation == DesktopLauncherPresentation.Fullscreen) {
                 labelView.setTextColor(Color.WHITE)
@@ -2897,7 +2893,26 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
                 clearColorFilter()
                 setImageDrawable(resolveLauncherIconFast(app))
             }
-                        bindLauncherActions(this, app, icon)
+            bindLauncherActions(this, app, icon)
+        }
+    }
+
+    private inner class LauncherTileIconView : ImageView(this@MainActivity) {
+        init {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            adjustViewBounds = false
+            clipToOutline = false
+            background = null
+            imageTintList = null
+            alpha = 1f
+            setPadding(dp(2), dp(2), dp(2), dp(2))
+        }
+
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+            val requested = dp(customization.launcherIconSizeDp)
+            val side = minOf(measuredWidth, measuredHeight, requested).coerceAtLeast(1)
+            setMeasuredDimension(side, side)
         }
     }
 
@@ -3370,6 +3385,8 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
             previous.launcherLayoutMode != updated.launcherLayoutMode ||
             previous.launcherColumns != updated.launcherColumns ||
             previous.launcherRows != updated.launcherRows ||
+            previous.launcherIconSizeDp != updated.launcherIconSizeDp ||
+            previous.launcherShowLabels != updated.launcherShowLabels ||
             previous.launcherSurfaceStyle != updated.launcherSurfaceStyle ||
             previous.launcherBlurRadiusDp != updated.launcherBlurRadiusDp ||
             previous.launcherWindowWidthDp != updated.launcherWindowWidthDp ||
@@ -3410,6 +3427,8 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
             rebuildDesktopChrome()
             applyWindowManagementMode(animated = true)
             if (iconStyleChanged) {
+                iconCache.clear()
+                launcherIconLoadsInFlight.clear()
                 scheduleLauncherIconRefresh()
             }
             if (desktopGridChanged && ::desktopItemHost.isInitialized) {
@@ -5523,32 +5542,32 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     }
 
     /** 全图标纯色模式的统一出口：开关关闭时直通，开启时换成该图标的 Material 层级色字形。 */
-    private fun monochromeIcon(key: String, source: Drawable): Drawable =
-        MonochromeIconTint.of(key, source) ?: source
+    private fun monochromeIcon(key: String, source: Drawable, tint: Int = Material3Tokens.Primary): Drawable =
+        MonochromeIconTint.of(key, source, tint) ?: source
 
-    private fun resolveLauncherIconFast(app: DesktopApp): Drawable {
+    private fun resolveLauncherIconFast(app: DesktopApp, tint: Int = Material3Tokens.Primary): Drawable {
         val key = app.packageName.ifEmpty { "fallback:${app.label}:${app.glyph}" }
-        iconCache[key]?.let { return monochromeIcon(key, it) }
+        iconCache[key]?.let { return monochromeIcon(key, it, tint) }
         val fallback = DefaultAppIconDrawable(app.label, app.glyph, app.packageName)
         if (app.packageName.isEmpty() || isFileManagerApp(app) || isSettingsApp(app)) {
-            return monochromeIcon(key, fallback)
+            return monochromeIcon(key, fallback, tint)
         }
         launcherExecutor.execute {
             if (loadLauncherIconBlocking(app) != null) scheduleLauncherIconRefresh()
         }
-        return monochromeIcon(key, fallback)
+        return monochromeIcon(key, fallback, tint)
     }
-    private fun resolveAppIcon(app: DesktopApp): Drawable {
+    private fun resolveAppIcon(app: DesktopApp, tint: Int = Material3Tokens.Primary): Drawable {
 
         val key = app.packageName.ifEmpty { "fallback:${app.label}:${app.glyph}" }
-        iconCache[key]?.let { return monochromeIcon(key, it) }
+        iconCache[key]?.let { return monochromeIcon(key, it, tint) }
         val resolved = if (app.packageName.isNotEmpty()) {
             runCatching { packageManager.getApplicationIcon(app.packageName) }.getOrNull()
         } else null
         val drawable = resolved ?: DefaultAppIconDrawable(app.label, app.glyph, app.packageName)
         if (iconCache.size >= 24) iconCache.remove(iconCache.keys.firstOrNull())
         iconCache[key] = drawable
-        return monochromeIcon(key, drawable)
+        return monochromeIcon(key, drawable, tint)
     }
 
 

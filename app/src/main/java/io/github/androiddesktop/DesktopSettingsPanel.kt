@@ -648,6 +648,8 @@ class DesktopSettingsPanel(
         addView(blurRadiusRow)
         addView(sliderRow("每行图标", state.launcherColumns, 3, 12, "") { update { copy(launcherColumns = it) } })
         addView(sliderRow("每页行数", state.launcherRows, 2, 8, "") { update { copy(launcherRows = it) } })
+        addView(sliderRow("图标大小", state.launcherIconSizeDp, 40, 124, " dp") { update { copy(launcherIconSizeDp = it) } })
+        addView(toggleRow("显示名称", "关闭后启动台只显示应用图标", state.launcherShowLabels) { update { copy(launcherShowLabels = it) } })
         addView(infoRow("默认分页", "${state.launcherColumns} × ${state.launcherRows} = ${state.launcherColumns * state.launcherRows} 个应用/页；左右滑动换页"))
     }
 

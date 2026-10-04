@@ -1,5 +1,6 @@
 package io.github.androiddesktop
 
+import android.content.Context
 import android.graphics.Color
 import android.view.View
 import android.view.ViewGroup
@@ -9,6 +10,33 @@ import androidx.core.graphics.ColorUtils
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.card.MaterialCardView
 import kotlin.math.roundToInt
+
+internal class LauncherCellGridLayout(context: Context) : GridLayout(context) {
+    var cellRows: Int = 1
+    var cellColumns: Int = 1
+    var horizontalMargin: Int = 0
+    var verticalMargin: Int = 0
+
+    override fun onMeasure(widthSpec: Int, heightSpec: Int) {
+        val widthSize = MeasureSpec.getSize(widthSpec)
+        val heightSize = MeasureSpec.getSize(heightSpec)
+        val usableWidth = widthSize - paddingLeft - paddingRight
+        val usableHeight = heightSize - paddingTop - paddingBottom
+        val columns = cellColumns.coerceAtLeast(1)
+        val rows = cellRows.coerceAtLeast(1)
+        val tileWidth = (usableWidth / columns - 2 * horizontalMargin).coerceAtLeast(0)
+        val tileHeight = (usableHeight / rows - 2 * verticalMargin).coerceAtLeast(0)
+        for (i in 0 until childCount) {
+            val child = getChildAt(i)
+            val lp = child.layoutParams as? LayoutParams
+            if (lp != null && (lp.width != tileWidth || lp.height != tileHeight)) {
+                lp.width = tileWidth
+                lp.height = tileHeight
+            }
+        }
+        super.onMeasure(widthSpec, heightSpec)
+    }
+}
 
 /** ViewPager2 page adapter: only the visible/adjacent launcher pages own child views. */
 class LauncherPagedGridAdapter(
@@ -40,7 +68,7 @@ class LauncherPagedGridAdapter(
         val density = parent.resources.displayMetrics.density
         fun dp(value: Int): Int = (value * density).roundToInt()
 
-        val grid = GridLayout(parent.context).apply {
+        val grid = LauncherCellGridLayout(parent.context).apply {
             layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
             alignmentMode = GridLayout.ALIGN_BOUNDS
             useDefaultMargins = false
@@ -70,9 +98,9 @@ class LauncherPagedGridAdapter(
         holder.bind(pageApps, rows, columns, position, surfaceStyleProvider(), fullscreenProvider(), tileFactory)
     }
 
-    class PageHolder(
+    class PageHolder internal constructor(
         private val card: MaterialCardView,
-        private val grid: GridLayout,
+        private val grid: LauncherCellGridLayout,
     ) : RecyclerView.ViewHolder(card) {
         fun bind(
             apps: List<DesktopApp>,
@@ -111,6 +139,10 @@ class LauncherPagedGridAdapter(
             val density = card.resources.displayMetrics.density
             val horizontalMargin = (10 * density).roundToInt()
             val verticalMargin = (8 * density).roundToInt()
+            grid.cellRows = rows
+            grid.cellColumns = columns
+            grid.horizontalMargin = horizontalMargin
+            grid.verticalMargin = verticalMargin
             while (grid.childCount > apps.size) grid.removeViewAt(grid.childCount - 1)
             grid.rowCount = rows
             grid.columnCount = columns
@@ -120,8 +152,8 @@ class LauncherPagedGridAdapter(
                 val existing = if (index < grid.childCount) grid.getChildAt(index) else null
                 val tile = tileFactory(app, existing)
                 val params = GridLayout.LayoutParams(
-                    GridLayout.spec(row, 1, 1f),
-                    GridLayout.spec(column, 1, 1f),
+                    GridLayout.spec(row, 1),
+                    GridLayout.spec(column, 1),
                 ).apply {
                     width = 0
                     height = 0

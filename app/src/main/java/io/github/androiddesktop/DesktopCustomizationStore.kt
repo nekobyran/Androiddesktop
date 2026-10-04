@@ -168,6 +168,8 @@ data class DesktopCustomization(
     val launcherLayoutMode: DesktopLauncherLayoutMode = DesktopLauncherLayoutMode.PagedGrid,
     val launcherColumns: Int = 7,
         val launcherRows: Int = 4,
+    val launcherIconSizeDp: Int = 124,
+    val launcherShowLabels: Boolean = true,
     /** 移动模式桌面图标网格的列数与行数（用户可改，默认 6 × 6）。 */
     val desktopColumns: Int = 6,
     val desktopRows: Int = 6,
@@ -298,6 +300,8 @@ class DesktopCustomizationStore(context: Context) {
         launcherLayoutMode = enumValue(ENUM_LAUNCHER_LAYOUT, PREF_LAUNCHER_LAYOUT, DesktopCustomization.Default.launcherLayoutMode),
         launcherColumns = normalizedInt(PREF_LAUNCHER_COLUMNS, DesktopCustomization.Default.launcherColumns, SETTING_LAUNCHER_COLUMNS),
                 launcherRows = normalizedInt(PREF_LAUNCHER_ROWS, DesktopCustomization.Default.launcherRows, SETTING_LAUNCHER_ROWS),
+        launcherIconSizeDp = normalizedInt(PREF_LAUNCHER_ICON_SIZE, DesktopCustomization.Default.launcherIconSizeDp, SETTING_LAUNCHER_ICON_SIZE_DP),
+        launcherShowLabels = prefs.getBoolean(PREF_LAUNCHER_SHOW_LABELS, DesktopCustomization.Default.launcherShowLabels),
         desktopColumns = normalizedInt(PREF_DESKTOP_COLUMNS, DesktopCustomization.Default.desktopColumns, SETTING_DESKTOP_COLUMNS),
         desktopRows = normalizedInt(PREF_DESKTOP_ROWS, DesktopCustomization.Default.desktopRows, SETTING_DESKTOP_ROWS),
         launcherBlurRadiusDp = normalizedInt(PREF_LAUNCHER_BLUR_RADIUS, DesktopCustomization.Default.launcherBlurRadiusDp, SETTING_LAUNCHER_BLUR_RADIUS_DP),
@@ -415,6 +419,8 @@ class DesktopCustomizationStore(context: Context) {
             .putString(PREF_LAUNCHER_LAYOUT, value.launcherLayoutMode.name)
             .putInt(PREF_LAUNCHER_COLUMNS, value.launcherColumns)
                         .putInt(PREF_LAUNCHER_ROWS, value.launcherRows)
+            .putInt(PREF_LAUNCHER_ICON_SIZE, value.launcherIconSizeDp)
+            .putBoolean(PREF_LAUNCHER_SHOW_LABELS, value.launcherShowLabels)
             .putInt(PREF_DESKTOP_COLUMNS, value.desktopColumns)
             .putInt(PREF_DESKTOP_ROWS, value.desktopRows)
             .putInt(PREF_LAUNCHER_BLUR_RADIUS, value.launcherBlurRadiusDp)
@@ -462,6 +468,7 @@ class DesktopCustomizationStore(context: Context) {
 
                         .putBoolean(PREF_FINDER_ENABLED, value.finderEnabled)
             .putInt(PREF_FINDER_HEIGHT, value.finderHeightDp)
+            .putInt(PREF_FINDER_CORNER_RADIUS, value.finderCornerRadiusDp)
             .putInt(PREF_FINDER_BLUR_RADIUS, value.finderBlurRadiusDp)
             .putInt(PREF_FINDER_OPACITY, value.finderOpacityPercent)
             .putString(PREF_NOTIFICATION_ISLAND_BLOCKED, encodeWallpaperUris(value.notificationIslandBlockedPackages))
@@ -630,6 +637,7 @@ class DesktopCustomizationStore(context: Context) {
         const val SETTING_DOCK_MINIMIZE_ICON_OFFSET_DP = 45
         const val SETTING_DESKTOP_COLUMNS = 46
         const val SETTING_DESKTOP_ROWS = 47
+        const val SETTING_LAUNCHER_ICON_SIZE_DP = 48
 
 
                 const val PREFS_NAME = "androiddesktop.customization.v1"
@@ -674,6 +682,8 @@ class DesktopCustomizationStore(context: Context) {
         const val PREF_LAUNCHER_LAYOUT = "launcher_layout"
         const val PREF_LAUNCHER_COLUMNS = "launcher_columns"
                 const val PREF_LAUNCHER_ROWS = "launcher_rows"
+        const val PREF_LAUNCHER_ICON_SIZE = "launcher_icon_size_dp"
+        const val PREF_LAUNCHER_SHOW_LABELS = "launcher_show_labels"
         const val PREF_DESKTOP_COLUMNS = "desktop_columns"
         const val PREF_DESKTOP_ROWS = "desktop_rows"
         const val PREF_LAUNCHER_BLUR_RADIUS = "launcher_blur_radius_dp"

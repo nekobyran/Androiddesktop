@@ -93,7 +93,7 @@ class DesktopSystemUiController(
         fun runningApps(): List<DesktopApp>
         fun focusedAppPackage(): String?
         fun focusRunningApp(packageName: String, anchor: View)
-        fun resolveAppIcon(app: DesktopApp): Drawable
+        fun resolveAppIcon(app: DesktopApp, tint: Int = Material3Tokens.Primary): Drawable
 
         fun coreStatusLabel(): String
         fun coreStatusDescription(): String
@@ -607,10 +607,9 @@ class DesktopSystemUiController(
 
     private fun topBarAppIconButton(app: DesktopApp, focused: Boolean): MaterialButton = MaterialButton(activity).apply {
         text = ""
-        icon = callbacks.resolveAppIcon(app)
-        // 纯色模式下图标已经是单色字形，这里按左胶囊（PrimaryContainer）的内容色再染一次；
-        // 非纯色模式保留应用原图标（iconTint = null）。
-        iconTint = if (MonochromeIconTint.isEnabled()) ColorStateList.valueOf(leftCapsuleOnColor) else null
+        // 纯色模式直接用左胶囊（PrimaryContainer）的内容色渲染渐变，避免 iconTint 把渐变重新压成单色。
+        icon = callbacks.resolveAppIcon(app, leftCapsuleOnColor)
+        iconTint = null
         iconSize = dp(22)
         iconPadding = 0
         insetTop = 0

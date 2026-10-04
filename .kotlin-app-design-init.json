@@ -14,7 +14,7 @@
     "java": "17",
     "kotlin": "2.1.21",
     "agp": "8.13.2",
-    "gradle": "9.4.1"
+    "gradle": "8.14.3"
   },
   "ui": {
     "material3": true,
@@ -25,12 +25,13 @@
     "debugFallbackForbidden": true
   },
   "verified": [
-    "cargo test --manifest-path project/androiddesktop-rust-core/Cargo.toml --locked: 7 passed",
-    "gradlew --offline :app:testDebugUnitTest :app:lintDebug :app:assembleDebug: BUILD SUCCESSFUL",
-    "command/Build-Release.ps1: stable release signing, zipalign, apksigner verify, aapt badging and APK artifact all succeeded",
-    "emulator-5560: signed release APK installed successfully and io.github.androiddesktop/.MainActivity launched with Status=ok",
+    "gradlew --offline :app:compileReleaseKotlin :app:assembleReleaseAndroidTest: BUILD SUCCESSFUL with Gradle 8.14.3",
+    "gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug: BUILD SUCCESSFUL; unit-test source set is empty",
+    "command/Build-Release.ps1: signed Androiddesktop 0.3.32 versionCode 35 APK produced at 30889048 bytes; zipalign, apksigner verify and aapt badging succeeded",
+    "JXB0221819006346: signed release APK installed, io.github.androiddesktop/.MainActivity launched with Status=ok and process 8481",
+    "JXB0221819006346: MonochromeIconTintTest, DesktopCustomizationStoreTest and LauncherIconAppearanceTest passed 13/13; generated monochrome-sheet.png visual evidence",
     "AppTheme inherits Theme.Material3.DayNight.NoActionBar and MainActivity enables WindowCompat edge-to-edge with explicit insets handling",
-    "DesktopCustomizationStore is reloaded before content creation so persisted UI state survives process/activity recreation",
-    "app/signing/release.local.properties is Git-ignored and no app/signing credential files are tracked"
+    "DesktopCustomizationStore launcher icon size, labels and finder corner radius survive save and reload",
+    "app/signing/release.local.properties and app/signing/*.jks are Git-ignored and no app/signing credential files are tracked"
   ]
 }

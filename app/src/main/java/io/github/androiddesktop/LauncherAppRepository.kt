@@ -111,16 +111,12 @@ class LauncherAppRepository(private val context: Context) {
         val liveIcon = runCatching { pm.getApplicationIcon(packageName) }.getOrNull()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && liveIcon is AdaptiveIconDrawable) {
             iconFile(packageName).delete()
-            return monochrome(packageName, liveIcon)
+            return liveIcon
         }
         val file = iconFile(packageName)
         val bitmap = if (file.isFile) BitmapFactory.decodeFile(file.absolutePath) else null
-        return bitmap?.let { monochrome(packageName, BitmapDrawable(context.resources, it)) }
+        return bitmap?.let { BitmapDrawable(context.resources, it) }
     }
-
-    /** 磁盘缓存里始终是原始彩色图标，纯色模式只在读取出口上换算，避免污染非纯色模式。 */
-    private fun monochrome(packageName: String, icon: Drawable): Drawable =
-        MonochromeIconTint.of("pkg:$packageName", icon) ?: icon
 
     fun refreshSystemIcon(packageName: String): Drawable? {
         val overrideUri = iconOverride(packageName)
@@ -131,7 +127,7 @@ class LauncherAppRepository(private val context: Context) {
         } else {
             persistDrawable(icon, iconFile(packageName))
         }
-        return monochrome(packageName, icon)
+        return icon
     }
 
     fun setLabelOverride(packageName: String, label: String) {

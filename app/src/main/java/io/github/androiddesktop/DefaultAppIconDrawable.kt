@@ -31,13 +31,21 @@ class DefaultAppIconDrawable(
         val size = min(width, height)
         val mark = glyph.ifEmpty { label.take(1).uppercase() }
         if (MonochromeIconTint.isEnabled()) {
-            // 纯色模式：占位图标只留字形。底色一起压成单色的话，桌面上会出现一排彼此无法区分的纯色砖。
+            // 纯色模式：占位图标只留字形，并跟真实图标用同一条 Material 渐变。
+            // 底色一起压成单色的话，桌面上会出现一排彼此无法区分的纯色砖。
             textPaint.color = Material3Tokens.Primary
+            textPaint.shader = LinearGradient(
+                b.left.toFloat(), b.top.toFloat(), b.right.toFloat(), b.bottom.toFloat(),
+                MonochromeIconTint.gradientStart(Material3Tokens.Primary),
+                MonochromeIconTint.gradientEnd(Material3Tokens.Primary),
+                Shader.TileMode.CLAMP,
+            )
             textPaint.textSize = size * if (mark.length > 1) 0.40f else 0.52f
             val monoBaseline = b.centerY().toFloat() - (textPaint.descent() + textPaint.ascent()) / 2f
             canvas.drawText(mark.take(2), b.centerX().toFloat(), monoBaseline, textPaint)
             return
         }
+        textPaint.shader = null
         val hue = (packageName.ifEmpty { label }.hashCode().absoluteValue % 360).toFloat()
         val colorA = Color.HSVToColor(floatArrayOf(hue, 0.46f, 0.92f))
         val colorB = Color.HSVToColor(floatArrayOf((hue + 42f) % 360f, 0.72f, 0.54f))
