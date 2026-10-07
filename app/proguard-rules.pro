@@ -1,0 +1,17 @@
+# JNI symbols are derived from these class and method names, so R8 must not rename them.
+-keep class io.github.androiddesktop.DesktopCoreNative { *; }
+-keep class io.github.androiddesktop.RemotePairingNative { *; }
+
+# Launched by name through app_process.
+-keep class io.github.androiddesktop.ShellCoreMain {
+    public static void main(java.lang.String[]);
+}
+
+# Shizuku is bound through the manifest provider and reflection.
+-keep class rikka.shizuku.ShizukuProvider { *; }
+-keep class rikka.shizuku.Shizuku { *; }
+
+# Conscrypt keeps optional platform adapters for older/other Android runtimes that are
+# not part of the compile classpath; they are never loaded on a device we ship to.
+-dontwarn com.android.org.conscrypt.SSLParametersImpl
+-dontwarn org.apache.harmony.xnet.provider.jsse.SSLParametersImpl

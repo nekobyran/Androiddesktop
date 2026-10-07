@@ -72,7 +72,7 @@ void main() {
     await tester.pump();
     expect(find.text('直连设备'), findsOneWidget);
 
-        await tester.enterText(find.byType(TextField), '10.0.2.15');
+    await tester.enterText(find.byType(TextField), '10.0.2.15');
     await tester.pump();
     await tester.tap(find.text('连接'));
 

@@ -55,11 +55,20 @@ class PrivilegedCoreClient(context: Context) {
         if (!reclaim.success) {
             return TrustedDisplayCreateResult(false, null, "trusted display orphan reclaim failed: ${reclaim.response}")
         }
-        val raw = request(
-            "display-create|$width|$height|$densityDpi|$fps",
+        val command = "display-create|$width|$height|$densityDpi|$fps"
+        var raw = request(
+            command,
             connectTimeoutMs = 2_000,
             readTimeoutMs = 10_000,
         )
+        if (!raw.success && raw.response.contains("session limit")) {
+            request("display-release-all", readTimeoutMs = 10_000)
+            raw = request(
+                command,
+                connectTimeoutMs = 2_000,
+                readTimeoutMs = 10_000,
+            )
+        }
         if (!raw.success) return TrustedDisplayCreateResult(false, null, raw.response)
         return parseTrustedDisplay(raw.response)
     }
@@ -89,7 +98,10 @@ class PrivilegedCoreClient(context: Context) {
     fun releaseTrustedDisplay(displayId: Int): Result {
 
         require(displayId >= 0) { "invalid displayId=$displayId" }
-        return request("display-release|$displayId", readTimeoutMs = 5_000)
+        // The shell core now waits for the display's tasks to drain before releasing the
+        // VirtualDisplay so the framework does not keep a stale InputMethodManager client bound to
+        // the recycled display id. The read window therefore has to cover the core's teardown wait.
+        return request("display-release|$displayId", readTimeoutMs = 8_000)
     }
 
     fun launch(displayId: Int, packageName: String): Result =

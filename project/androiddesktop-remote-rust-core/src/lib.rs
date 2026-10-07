@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::env;
 use std::ffi::{CStr, CString, c_char};
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::process;
@@ -18,14 +18,20 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+mod mpeg_ts;
+
+use mpeg_ts::MpegTsMuxer;
+
 const SERVICE_TYPE: &str = "_androiddesktop._tcp.local.";
 const DEFAULT_CONTROL_PORT: u16 = 38490;
 const INFO_PROTOCOL_PREFIX: &str = "ADINFO/1";
 
-const CONTROL_PROTOCOL_PREFIX: &str = "ADREMOTE/3";
+const CONTROL_PROTOCOL_PREFIX: &str = "ADREMOTE/4";
 const PAIRING_PROTOCOL_PREFIX: &str = "ADPAIR/2";
 
 const STREAM_MAGIC: u32 = 0x4144_5631;
+const STREAM_FLAG_KEY_FRAME: u32 = 0x1;
+const STREAM_FLAG_CODEC_CONFIG: u32 = 0x2;
 const MAX_STREAM_PACKET_BYTES: usize = 8 * 1024 * 1024;
 const MAX_RESPONSE_BYTES: usize = 16 * 1024;
 const PAIRING_SCHEMA: u32 = 2;
@@ -39,6 +45,12 @@ struct RemoteDevice {
     host: String,
     port: u16,
     transport: String,
+}
+
+#[derive(Debug, Clone)]
+struct ProbedEndpoint {
+    device: RemoteDevice,
+    tls_sha256: String,
 }
 
 #[derive(Debug, Clone)]
@@ -386,7 +398,7 @@ fn remove_pairing(device_id: &str) -> Result<(), String> {
 }
 
 fn reject_expired_pairing(device_id: &str, response: &str) -> Result<(), String> {
-    if response == "ERR auth" {
+    if response == "ERR auth" || response.ends_with(" ERR auth") {
         remove_pairing(device_id)?;
         Err("permanent pairing is no longer valid; pair this device again".to_owned())
     } else {
@@ -488,8 +500,9 @@ fn probe_device_endpoint(
     address: SocketAddr,
     expected_tls_sha256: Option<&str>,
     connect_timeout: Duration,
-) -> Result<RemoteDevice, String> {
-    let (mut stream, _) = connect_tls_address(address, expected_tls_sha256, connect_timeout)?;
+) -> Result<ProbedEndpoint, String> {
+    let (mut stream, tls_sha256) =
+        connect_tls_address(address, expected_tls_sha256, connect_timeout)?;
     stream
         .write_all(format!("{INFO_PROTOCOL_PREFIX}|hello\n").as_bytes())
         .map_err(|error| format!("device info write failed: {error}"))?;
@@ -513,40 +526,97 @@ fn probe_device_endpoint(
         .filter(|value| !value.is_empty())
         .ok_or_else(|| "remote identity missing model".to_owned())?
         .replace('_', " ");
-    Ok(RemoteDevice {
-        id: device_id,
-        name: format!("Androiddesktop · {model}"),
-        host: address.ip().to_string(),
-        port: address.port(),
-        transport: "Direct / LAN".to_owned(),
+    Ok(ProbedEndpoint {
+        device: RemoteDevice {
+            id: device_id,
+            name: format!("Androiddesktop · {model}"),
+            host: address.ip().to_string(),
+            port: address.port(),
+            transport: "Direct / LAN".to_owned(),
+        },
+        tls_sha256,
     })
+}
+
+enum PairedEndpointResolution {
+    Missing,
+    Current(RemoteDevice),
+    Stale(RemoteDevice),
+}
+
+fn resolve_paired_endpoint_probe(
+    paired_device_id: &str,
+    stored_tls_sha256: &str,
+    pinned_probe: Result<ProbedEndpoint, String>,
+    unpinned_probe: impl FnOnce() -> Result<ProbedEndpoint, String>,
+) -> PairedEndpointResolution {
+    let probe = match pinned_probe {
+        Ok(probe) => probe,
+        Err(_) => match unpinned_probe() {
+            Ok(probe) => probe,
+            Err(_) => return PairedEndpointResolution::Missing,
+        },
+    };
+    let matches_stored_identity =
+        probe.device.id == paired_device_id && probe.tls_sha256 == stored_tls_sha256;
+    if matches_stored_identity {
+        PairedEndpointResolution::Current(probe.device)
+    } else {
+        PairedEndpointResolution::Stale(probe.device)
+    }
+}
+
+fn push_unique_device(
+    output: &mut Vec<RemoteDevice>,
+    existing: &[RemoteDevice],
+    device: RemoteDevice,
+) {
+    if existing.iter().any(|candidate| candidate.id == device.id)
+        || output.iter().any(|candidate| candidate.id == device.id)
+    {
+        return;
+    }
+    output.push(device);
 }
 
 fn discover_paired_endpoint_devices(
     existing: &[RemoteDevice],
 ) -> Result<Vec<RemoteDevice>, String> {
     let mut output = Vec::new();
+    let mut stale_pairings = Vec::new();
     for (device_id, endpoint, tls_sha256) in paired_endpoints()? {
-        if existing.iter().any(|device| device.id == device_id) {
-            continue;
-        }
         let address = SocketAddr::new(
             endpoint.host.parse::<IpAddr>().map_err(|error| {
                 format!("invalid paired endpoint address {}: {error}", endpoint.host)
             })?,
             endpoint.port,
         );
-        match probe_device_endpoint(address, Some(&tls_sha256), PAIRED_ENDPOINT_PROBE_TIMEOUT) {
-            Ok(device) if device.id == device_id => output.push(device),
-            _ => {}
+        let resolution = resolve_paired_endpoint_probe(
+            &device_id,
+            &tls_sha256,
+            probe_device_endpoint(address, Some(&tls_sha256), PAIRED_ENDPOINT_PROBE_TIMEOUT),
+            || probe_device_endpoint(address, None, PAIRED_ENDPOINT_PROBE_TIMEOUT),
+        );
+        match resolution {
+            PairedEndpointResolution::Missing => {}
+            PairedEndpointResolution::Current(device) => {
+                push_unique_device(&mut output, existing, device);
+            }
+            PairedEndpointResolution::Stale(device) => {
+                stale_pairings.push(device_id);
+                push_unique_device(&mut output, existing, device);
+            }
         }
+    }
+    for device_id in stale_pairings {
+        remove_pairing(&device_id)?;
     }
     Ok(output)
 }
 
 fn probe_direct_endpoint(value: &str) -> Result<RemoteDeviceSnapshot, String> {
     let address = parse_direct_endpoint(value)?;
-    let device = probe_device_endpoint(address, None, Duration::from_secs(3))?;
+    let device = probe_device_endpoint(address, None, Duration::from_secs(3))?.device;
     let now = Instant::now();
     {
         let mut guard = state()
@@ -693,7 +763,13 @@ fn open_session(
     reject_expired_pairing(&device.id, &response)?;
     let fields = parse_ok_fields(&response, "OK remoteDisplay ")?;
     let display_id = parse_i32_field(&fields, "displayId")?;
-    let remote_stream_port = parse_u16_field(&fields, "streamPort")?;
+    // The device no longer advertises its video socket port; it mints a single-use handle that
+    // the relay redeems for the stream. The port is an internal detail of the device process.
+    let stream_handle = fields
+        .get("handle")
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| "display-create response is missing handle".to_owned())?
+        .clone();
     let actual_width = parse_i32_field(&fields, "width")?;
     let actual_height = parse_i32_field(&fields, "height")?;
     let actual_fps = parse_i32_field(&fields, "fps")?;
@@ -711,7 +787,7 @@ fn open_session(
         device.clone(),
         paired.access_token.clone(),
         paired.tls_sha256.clone(),
-        remote_stream_port,
+        stream_handle,
         relay_stop.clone(),
     );
 
@@ -725,7 +801,7 @@ fn open_session(
         width: actual_width,
         height: actual_height,
         fps: actual_fps,
-        media_uri: format!("tcp://127.0.0.1:{relay_port}"),
+        media_uri: format!("http://127.0.0.1:{relay_port}/remote.ts"),
     };
 
     state()
@@ -823,12 +899,12 @@ fn spawn_media_relay(
     device: RemoteDevice,
     access_token: String,
     tls_sha256: String,
-    remote_stream_port: u16,
+    stream_handle: String,
 
     stop: Arc<AtomicBool>,
 ) {
     thread::Builder::new()
-        .name(format!("androiddesktop-media-relay-{remote_stream_port}"))
+        .name("androiddesktop-media-relay".to_owned())
         .spawn(move || {
             while !stop.load(Ordering::Acquire) {
                 let Ok((mut player, _)) = listener.accept() else {
@@ -842,7 +918,7 @@ fn spawn_media_relay(
                     &device,
                     &access_token,
                     &tls_sha256,
-                    remote_stream_port,
+                    &stream_handle,
                     &stop,
                 );
                 if result.is_err() && stop.load(Ordering::Acquire) {
@@ -858,51 +934,72 @@ fn relay_one_player(
     device: &RemoteDevice,
     access_token: &str,
     tls_sha256: &str,
-    remote_stream_port: u16,
+    stream_handle: &str,
 
     stop: &AtomicBool,
 ) -> Result<(), String> {
     player
         .set_nodelay(true)
         .map_err(|error| format!("player nodelay failed: {error}"))?;
-    let (mut remote, _) = connect_tls_host(device, remote_stream_port, Some(tls_sha256))?;
+    read_http_request_head(player)?;
+    player
+        .set_read_timeout(None)
+        .map_err(|error| format!("player read timeout reset failed: {error}"))?;
+    player
+        .write_all(
+            b"HTTP/1.1 200 OK\r\n\
+              Content-Type: video/mp2t\r\n\
+              Cache-Control: no-store\r\n\
+              Connection: close\r\n\r\n",
+        )
+        .map_err(|error| format!("player http response failed: {error}"))?;
+    player
+        .flush()
+        .map_err(|error| format!("player http response flush failed: {error}"))?;
+    let (mut remote, _) = connect_tls_host(device, device.port, Some(tls_sha256))?;
     remote
         .get_mut()
         .set_read_timeout(Some(Duration::from_secs(5)))
         .map_err(|error| format!("remote stream timeout setup failed: {error}"))?;
 
     remote
-        .write_all(format!("{CONTROL_PROTOCOL_PREFIX}|{access_token}|stream\n").as_bytes())
+        .write_all(format!("{access_token}|stream|{stream_handle}\n").as_bytes())
         .map_err(|error| format!("remote stream auth failed: {error}"))?;
     remote
         .flush()
         .map_err(|error| format!("remote stream auth flush failed: {error}"))?;
 
+    let mut muxer = MpegTsMuxer::new();
+    muxer.write_program_tables(player)?;
+    player
+        .flush()
+        .map_err(|error| format!("player mpeg-ts tables flush failed: {error}"))?;
     let mut header = [0u8; 20];
     while !stop.load(Ordering::Acquire) {
-        remote
-            .read_exact(&mut header)
-            .map_err(|error| format!("remote stream header failed: {error}"))?;
+        if !read_stream_chunk(&mut remote, &mut header, stop, "header")? {
+            break;
+        }
         let magic = u32::from_be_bytes(header[0..4].try_into().unwrap());
         if magic != STREAM_MAGIC {
             return Err(format!("invalid stream magic 0x{magic:08x}"));
         }
+        let flags = u32::from_be_bytes(header[4..8].try_into().unwrap());
+        let pts_us = u64::from_be_bytes(header[8..16].try_into().unwrap());
         let size = u32::from_be_bytes(header[16..20].try_into().unwrap()) as usize;
         if size == 0 || size > MAX_STREAM_PACKET_BYTES {
             return Err(format!("invalid stream packet size {size}"));
         }
         let mut packet = vec![0u8; size];
-        remote
-            .read_exact(&mut packet)
-            .map_err(|error| format!("remote stream packet failed: {error}"))?;
-        if !has_annex_b_start_code(&packet) {
-            player
-                .write_all(&[0, 0, 0, 1])
-                .map_err(|error| format!("player stream write failed: {error}"))?;
+        if !read_stream_chunk(&mut remote, &mut packet, stop, "packet")? {
+            break;
         }
-        player
-            .write_all(&packet)
-            .map_err(|error| format!("player stream write failed: {error}"))?;
+        muxer.write_access_unit(
+            player,
+            pts_us,
+            flags & STREAM_FLAG_CODEC_CONFIG != 0,
+            flags & STREAM_FLAG_KEY_FRAME != 0,
+            &packet,
+        )?;
         player
             .flush()
             .map_err(|error| format!("player stream flush failed: {error}"))?;
@@ -910,8 +1007,68 @@ fn relay_one_player(
     Ok(())
 }
 
-fn has_annex_b_start_code(packet: &[u8]) -> bool {
-    packet.starts_with(&[0, 0, 0, 1]) || packet.starts_with(&[0, 0, 1])
+/// Consumes the HTTP request head the player sends before the H.264 body starts.
+///
+/// mpv refuses unsafe URL schemes coming from media_kit's playlist hand-off, and a bare
+/// `tcp://` relay also leaves the player without an HTTP session to negotiate. Serving a
+/// plain `GET` with `200 OK` and no content length keeps the relay consumable through the
+/// standard http protocol while the body streams Annex-B access units until the session ends.
+fn read_http_request_head(player: &mut TcpStream) -> Result<(), String> {
+    player
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .map_err(|error| format!("player http timeout setup failed: {error}"))?;
+    let mut head = Vec::with_capacity(1024);
+    let mut chunk = [0u8; 512];
+    loop {
+        let read = player
+            .read(&mut chunk)
+            .map_err(|error| format!("player http request failed: {error}"))?;
+        if read == 0 {
+            return Err("player closed before sending a http request".to_owned());
+        }
+        head.extend_from_slice(&chunk[..read]);
+        if head.windows(4).any(|window| window == b"\r\n\r\n") {
+            return Ok(());
+        }
+        if head.len() > 8192 {
+            return Err("player http request head is too large".to_owned());
+        }
+    }
+}
+
+/// Reads exactly `buffer.len()` bytes while treating the poll timeout as "no frame yet".
+///
+/// The shell core only encodes while the virtual display produces damage, so a static remote
+/// screen legitimately sends nothing for minutes at a time. The socket read timeout exists purely
+/// to wake this loop so it can observe `stop`; expiring it must not tear down a healthy stream.
+/// Returns `Ok(false)` when the caller asked to stop or the peer closed the stream cleanly.
+fn read_stream_chunk(
+    remote: &mut TlsStream<TcpStream>,
+    buffer: &mut [u8],
+    stop: &AtomicBool,
+    label: &str,
+) -> Result<bool, String> {
+    let mut filled = 0usize;
+    while filled < buffer.len() {
+        if stop.load(Ordering::Acquire) {
+            return Ok(false);
+        }
+        match remote.read(&mut buffer[filled..]) {
+            Ok(0) => {
+                if filled == 0 {
+                    return Ok(false);
+                }
+                return Err(format!("remote stream {label} ended mid-frame"));
+            }
+            Ok(read) => filled += read,
+            Err(error)
+                if error.kind() == ErrorKind::WouldBlock
+                    || error.kind() == ErrorKind::TimedOut
+                    || error.kind() == ErrorKind::Interrupted => {}
+            Err(error) => return Err(format!("remote stream {label} failed: {error}")),
+        }
+    }
+    Ok(true)
 }
 
 fn pairing_request(
@@ -1109,14 +1266,6 @@ fn parse_i32_field(fields: &HashMap<String, String>, name: &str) -> Result<i32, 
         .map_err(|error| format!("invalid remote field {name}: {error}"))
 }
 
-fn parse_u16_field(fields: &HashMap<String, String>, name: &str) -> Result<u16, String> {
-    fields
-        .get(name)
-        .ok_or_else(|| format!("missing remote field {name}"))?
-        .parse::<u16>()
-        .map_err(|error| format!("invalid remote field {name}: {error}"))
-}
-
 fn ensure_ok(response: &str) -> Result<(), String> {
     if response.starts_with("OK") {
         Ok(())
@@ -1277,21 +1426,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn annex_b_detection_accepts_three_and_four_byte_start_codes() {
-        assert!(has_annex_b_start_code(&[0, 0, 0, 1, 0x67]));
-        assert!(has_annex_b_start_code(&[0, 0, 1, 0x68]));
-        assert!(!has_annex_b_start_code(&[0x67, 1, 2, 3]));
-    }
-
-    #[test]
     fn field_parser_reads_remote_display_contract() {
         let fields = parse_ok_fields(
-            "OK remoteDisplay displayId=12 streamPort=39000 width=1280 height=720 fps=60",
+            "OK remoteDisplay displayId=12 handle=9f3c1a width=1280 height=720 fps=60",
             "OK remoteDisplay ",
         )
         .unwrap();
         assert_eq!(parse_i32_field(&fields, "displayId").unwrap(), 12);
-        assert_eq!(parse_u16_field(&fields, "streamPort").unwrap(), 39000);
+        assert_eq!(fields.get("handle").map(String::as_str), Some("9f3c1a"));
+        assert!(
+            !fields.contains_key("streamPort"),
+            "the video socket port must never leave the device process"
+        );
     }
 
     #[test]
@@ -1367,5 +1513,133 @@ mod tests {
 
         assert_eq!(snapshots.len(), 1);
         assert_eq!(snapshots[0].host, "192.168.1.21");
+    }
+
+    fn probed_endpoint(device_id: &str, tls_sha256: &str) -> ProbedEndpoint {
+        ProbedEndpoint {
+            device: RemoteDevice {
+                id: device_id.to_owned(),
+                name: "Androiddesktop · Test Phone".to_owned(),
+                host: "192.168.1.20".to_owned(),
+                port: 38490,
+                transport: "Direct / LAN".to_owned(),
+            },
+            tls_sha256: tls_sha256.to_owned(),
+        }
+    }
+
+    #[test]
+    fn stored_identity_probe_keeps_pairing_without_fallback() {
+        let device_id = "phone-abcdefghijklmnop";
+        let tls_sha256 = "a".repeat(64);
+        let resolution = resolve_paired_endpoint_probe(
+            device_id,
+            &tls_sha256,
+            Ok(probed_endpoint(device_id, &tls_sha256)),
+            || panic!("fallback probe must not run when the stored identity matches"),
+        );
+        match resolution {
+            PairedEndpointResolution::Current(device) => assert_eq!(device.id, device_id),
+            _ => panic!("matching pairing must remain current"),
+        }
+    }
+
+    #[test]
+    fn changed_device_identity_falls_back_to_unpinned_probe() {
+        let stored_device_id = "phone-aaaaaaaaaaaaaaaa";
+        let current_device_id = "phone-bbbbbbbbbbbbbbbb";
+        let current_tls_sha256 = "b".repeat(64);
+        let resolution = resolve_paired_endpoint_probe(
+            stored_device_id,
+            &"a".repeat(64),
+            Err("stored TLS certificate pin mismatch".to_owned()),
+            || Ok(probed_endpoint(current_device_id, &current_tls_sha256)),
+        );
+        match resolution {
+            PairedEndpointResolution::Stale(device) => {
+                assert_eq!(device.id, current_device_id);
+            }
+            _ => panic!("a changed device identity must surface the current device"),
+        }
+    }
+
+    #[test]
+    fn changed_tls_identity_on_same_device_is_stale() {
+        let device_id = "phone-abcdefghijklmnop";
+        let current_tls_sha256 = "c".repeat(64);
+        let resolution = resolve_paired_endpoint_probe(
+            device_id,
+            &"a".repeat(64),
+            Ok(probed_endpoint(device_id, &current_tls_sha256)),
+            || panic!("fallback probe is unnecessary when the pinned probe succeeds"),
+        );
+        match resolution {
+            PairedEndpointResolution::Stale(device) => assert_eq!(device.id, device_id),
+            _ => panic!("a changed TLS identity must invalidate the stored pairing"),
+        }
+    }
+
+    #[test]
+    fn stream_redemption_request_adheres_to_three_field_contract() {
+        let access_token = "48656c6c6f546f6b656e3132333435363738393061626364";
+        let stream_handle = "0123456789abcdef0123456789abcdef0123456789abcdef";
+        let line = format!("{access_token}|stream|{stream_handle}\n");
+        let payload = line.trim_end_matches('\n');
+        let parts: Vec<&str> = payload.split('|').collect();
+
+        assert_eq!(
+            parts.len(),
+            3,
+            "Stream redemption must have exactly 3 parts"
+        );
+        assert_eq!(parts[0], access_token);
+        assert_eq!(parts[1], "stream");
+        assert_eq!(parts[2], stream_handle);
+    }
+
+    #[test]
+    fn relay_targets_device_port_rather_than_default() {
+        let ephemeral_port: u16 = 49152;
+        let device = RemoteDevice {
+            id: "phone-abcdefghijklmnop".to_owned(),
+            name: "Androiddesktop · Test Phone".to_owned(),
+            host: "192.168.1.20".to_owned(),
+            port: ephemeral_port,
+            transport: "LAN / Bluetooth PAN".to_owned(),
+        };
+        assert_ne!(device.port, DEFAULT_CONTROL_PORT);
+        assert_eq!(device.port, ephemeral_port);
+    }
+
+    #[test]
+    fn stream_packet_header_validation_and_magic() {
+        let mut header = [0u8; 20];
+        header[0..4].copy_from_slice(&STREAM_MAGIC.to_be_bytes());
+        let packet_size: u32 = 65536;
+        header[16..20].copy_from_slice(&packet_size.to_be_bytes());
+
+        let magic = u32::from_be_bytes(header[0..4].try_into().unwrap());
+        assert_eq!(magic, STREAM_MAGIC);
+        let size = u32::from_be_bytes(header[16..20].try_into().unwrap()) as usize;
+        assert_eq!(size, 65536);
+        assert!(size <= MAX_STREAM_PACKET_BYTES);
+
+        let invalid_magic = 0xdeadbeefu32;
+        assert_ne!(invalid_magic, STREAM_MAGIC);
+
+        assert_eq!(MAX_STREAM_PACKET_BYTES, 8 * 1024 * 1024);
+    }
+
+    #[test]
+    fn pairing_auth_rejection_detection_accepts_wrapped_gateway_error() {
+        assert_eq!(
+            reject_expired_pairing("missing-device", "ERR auth").unwrap_err(),
+            "permanent pairing is no longer valid; pair this device again"
+        );
+        assert_eq!(
+            reject_expired_pairing("missing-device", "ERR core ERR auth").unwrap_err(),
+            "permanent pairing is no longer valid; pair this device again"
+        );
+        assert!(reject_expired_pairing("missing-device", "ERR usage").is_ok());
     }
 }

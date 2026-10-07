@@ -1,5 +1,6 @@
 param(
-    [switch]$WindowsBuild
+    [switch]$WindowsBuild,
+    [string]$SdkRoot = 'D:\vibecoding\sdk'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -10,9 +11,42 @@ $flutterRoot = Join-Path $workspaceRoot 'project\androiddesktop-desktop-flutter'
 $remoteCoreRoot = Join-Path $workspaceRoot 'project\androiddesktop-remote-rust-core'
 $pairingCoreRoot = Join-Path $workspaceRoot 'project\androiddesktop-pairing-core'
 $targetBase = if (Test-Path -LiteralPath 'H:\vibecoding\sdk') { 'H:\vibecoding\sdk\cargo-target' } else { 'D:\vibecoding\sdk\cargo-target' }
+$flutterBin = Join-Path $SdkRoot 'flutter\bin'
+$flutter = Join-Path $flutterBin 'flutter.bat'
+$dart = Join-Path $flutterBin 'dart.bat'
+
+if (-not (Test-Path -LiteralPath $flutter -PathType Leaf)) {
+    throw "Flutter was not found under the configured SDK root: $flutterBin"
+}
+if (-not (Test-Path -LiteralPath $dart -PathType Leaf)) {
+    throw "Dart was not found under the configured SDK root: $flutterBin"
+}
+$env:PATH = @($flutterBin, $env:PATH) -join ';'
+
+function Initialize-MsvcEnvironment {
+    param([string]$Root)
+
+    if (Get-Command link.exe -ErrorAction SilentlyContinue) { return }
+
+    $vcvars = Join-Path $Root 'visual-studio-build-tools-vs2022\VC\Auxiliary\Build\vcvars64.bat'
+    if (-not (Test-Path -LiteralPath $vcvars -PathType Leaf)) {
+        throw "MSVC linker is unavailable and vcvars64.bat was not found: $vcvars"
+    }
+
+    $environment = & cmd.exe /d /s /c "call `"$vcvars`" >nul && set"
+    if ($LASTEXITCODE -ne 0) { throw "vcvars64.bat failed: $vcvars" }
+    foreach ($entry in $environment) {
+        if ($entry -match '^(?<name>[^=]+)=(?<value>.*)$') {
+            Set-Item -Path "Env:$($Matches.name)" -Value $Matches.value
+        }
+    }
+    if (-not (Get-Command link.exe -ErrorAction SilentlyContinue)) {
+        throw 'vcvars64.bat completed without exposing link.exe.'
+    }
+}
 
 function Test-DartFormatting {
-    & dart format --output=none --set-exit-if-changed lib test
+    & $dart format --output=none --set-exit-if-changed lib test
     if ($LASTEXITCODE -eq 0) { return }
 
     # On Windows with core.autocrlf=true Dart may report CRLF-only changes. Verify a
@@ -25,7 +59,7 @@ function Test-DartFormatting {
         Copy-Item -LiteralPath (Join-Path $flutterRoot 'test') -Destination $tempRoot -Recurse
         Push-Location $tempRoot
         try {
-            & dart format lib test | Out-Host
+            & $dart format lib test | Out-Host
             if ($LASTEXITCODE -ne 0) { throw 'dart format fallback failed.' }
         } finally {
             Pop-Location
@@ -48,16 +82,18 @@ function Test-DartFormatting {
     }
 }
 
+Initialize-MsvcEnvironment -Root $SdkRoot
+
 Push-Location $flutterRoot
 try {
-    & flutter pub get
+    & $flutter pub get
     if ($LASTEXITCODE -ne 0) { throw 'flutter pub get failed.' }
     Test-DartFormatting
-    & flutter analyze
+    & $flutter analyze
 
 
     if ($LASTEXITCODE -ne 0) { throw 'flutter analyze failed.' }
-    & flutter test --concurrency=1
+    & $flutter test --concurrency=1
     if ($LASTEXITCODE -ne 0) { throw 'flutter test failed.' }
 } finally {
     Pop-Location

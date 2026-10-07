@@ -2,14 +2,16 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_design/flutter_design.dart';
 
 import '../../shared/platform/remote_core_bridge.dart';
 import 'remote_session_pane.dart';
 
 class HomePage extends StatefulWidget {
-  const HomePage({super.key, this.remoteApi});
+  const HomePage({super.key, this.remoteApi, this.toastController});
 
   final RemoteDesktopApi? remoteApi;
+  final AppToastController? toastController;
 
   @override
   State<HomePage> createState() => _HomePageState();
@@ -17,6 +19,9 @@ class HomePage extends StatefulWidget {
 
 class _HomePageState extends State<HomePage> {
   late final RemoteDesktopApi _api;
+  late final AppToastController _toastController;
+  bool _ownsToastController = false;
+
   StreamSubscription<List<RemoteDeviceView>>? _discoverySubscription;
   List<RemoteDeviceView> _devices = const [];
   final List<RemoteSessionView> _sessions = [];
@@ -28,6 +33,13 @@ class _HomePageState extends State<HomePage> {
   @override
   void initState() {
     super.initState();
+    if (widget.toastController != null) {
+      _toastController = widget.toastController!;
+    } else {
+      _toastController = AppToastController();
+      _ownsToastController = true;
+    }
+
     _api = widget.remoteApi ?? const RemoteCoreBridge();
     _discoverySubscription = _api.watchDevices().listen(
       _handleDevices,
@@ -41,46 +53,42 @@ class _HomePageState extends State<HomePage> {
     for (final session in _sessions) {
       unawaited(_api.closeSession(session.id));
     }
+    if (_ownsToastController) {
+      _toastController.dispose();
+    }
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
     return Scaffold(
-      backgroundColor: scheme.surface,
-      body: SafeArea(
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            final devicePaneWidth = (constraints.maxWidth * 0.28).clamp(
-              248.0,
-              328.0,
-            );
-            return Row(
-              children: [
-                SizedBox(
-                  width: devicePaneWidth,
-                  child: _DevicePane(
-                    devices: _devices,
-                    sessions: _sessions,
-                    busyDeviceIds: _busyDeviceIds,
-                    directConnectBusy: _directConnectBusy,
-                    discoveryError: _discoveryError,
-                    onConnect: _connectFromUser,
-                    onDirectConnect: _connectDirectEndpoint,
-                  ),
-                ),
-                Expanded(
-                  child: _SessionWorkspace(
-                    sessions: _sessions,
-                    api: _api,
-                    onClose: _closeSession,
-                    onError: _showError,
-                  ),
-                ),
-              ],
-            );
-          },
+      backgroundColor: Colors.transparent,
+      body: AppToastHost(
+        controller: _toastController,
+        child: AppAdaptiveMasterDetailLayout(
+          masterMinWidth: 260,
+          masterMaxWidth: 380,
+          masterColor:
+              Theme.of(
+                context,
+              ).extension<AppSurfaceHierarchy>()?.navigationSurface ??
+              Theme.of(context).colorScheme.surfaceContainerLow,
+          detailColor: Colors.transparent,
+          master: _DevicePane(
+            devices: _devices,
+            sessions: _sessions,
+            busyDeviceIds: _busyDeviceIds,
+            directConnectBusy: _directConnectBusy,
+            discoveryError: _discoveryError,
+            onConnect: _connectFromUser,
+            onDirectConnect: _connectDirectEndpoint,
+          ),
+          detail: _SessionWorkspace(
+            sessions: _sessions,
+            api: _api,
+            onClose: _closeSession,
+            onError: _showError,
+          ),
         ),
       ),
     );
@@ -140,8 +148,8 @@ class _HomePageState extends State<HomePage> {
 
   Future<String?> _askForDirectEndpoint() async {
     var endpoint = '';
-    return showDialog<String>(
-      context: context,
+    return showAppMaterialDialog<String>(
+      context,
       builder: (dialogContext) => StatefulBuilder(
         builder: (context, setDialogState) {
           final valid = endpoint.trim().isNotEmpty;
@@ -226,8 +234,8 @@ class _HomePageState extends State<HomePage> {
 
   Future<String?> _askForPairingCode(RemoteDeviceView device) async {
     var pairingCode = '';
-    return showDialog<String>(
-      context: context,
+    return showAppMaterialDialog<String>(
+      context,
       builder: (dialogContext) => StatefulBuilder(
         builder: (context, setDialogState) {
           final valid = pairingCode.length == 6;
@@ -331,11 +339,7 @@ class _HomePageState extends State<HomePage> {
   }
 
   void _showMessage(String message) {
-    final messenger = ScaffoldMessenger.of(context);
-    messenger.hideCurrentSnackBar();
-    messenger.showSnackBar(
-      SnackBar(content: Text(message), behavior: SnackBarBehavior.floating),
-    );
+    _toastController.show(message: message);
   }
 
   void _showError(Object error) => _showMessage(error.toString());
@@ -364,151 +368,140 @@ class _DevicePane extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    return ColoredBox(
-      color: scheme.surfaceContainerLow,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(24, 24, 18, 12),
-            child: Row(
-              children: [
-                Icon(Icons.devices_rounded, color: scheme.primary),
-                const SizedBox(width: 10),
-                Expanded(child: Text('设备', style: theme.textTheme.titleLarge)),
-                IconButton(
-                  tooltip: directConnectBusy ? '正在直连' : '直连设备',
-                  onPressed: directConnectBusy ? null : onDirectConnect,
-                  icon: directConnectBusy
-                      ? const SizedBox(
-                          width: 20,
-                          height: 20,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Icon(Icons.add_link_rounded),
-                ),
-              ],
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        AppMasterDetailPaneHeader(
+          title: '设备',
+          subtitle: '局域网与蓝牙 PAN 自动发现',
+          leading: Icon(Icons.devices_rounded, color: scheme.primary),
+          actions: [
+            IconButton(
+              tooltip: directConnectBusy ? '正在直连' : '直连设备',
+              onPressed: directConnectBusy ? null : onDirectConnect,
+              icon: directConnectBusy
+                  ? const SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.add_link_rounded),
             ),
-          ),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 24),
-            child: Row(
-              children: [
-                SizedBox(
-                  width: 14,
-                  height: 14,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 2,
-                    color: scheme.primary,
-                  ),
+          ],
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: Row(
+            children: [
+              SizedBox(
+                width: 14,
+                height: 14,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  color: scheme.primary,
                 ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    '自动搜索局域网与蓝牙 PAN',
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: scheme.onSurfaceVariant,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          if (discoveryError != null)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(24, 12, 18, 0),
-              child: Text(
-                discoveryError!,
-                maxLines: 4,
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.bodySmall?.copyWith(color: scheme.error),
               ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  '自动搜索局域网与蓝牙 PAN',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        if (discoveryError != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+            child: Text(
+              discoveryError!,
+              maxLines: 4,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.bodySmall?.copyWith(color: scheme.error),
             ),
-          const SizedBox(height: 12),
-          Expanded(
-            child: devices.isEmpty
-                ? Center(
-                    child: Padding(
-                      padding: const EdgeInsets.all(24),
-                      child: Text(
-                        '正在查找 Androiddesktop…\n同一局域网或蓝牙 PAN 会自动发现；NAT / 虚拟网卡环境可使用上方“直连设备”。',
-
-                        textAlign: TextAlign.center,
-                        style: theme.textTheme.bodyMedium?.copyWith(
-                          color: scheme.onSurfaceVariant,
-                        ),
+          ),
+        const SizedBox(height: 12),
+        Expanded(
+          child: devices.isEmpty
+              ? Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Text(
+                      '正在查找 Androiddesktop…\n同一局域网或蓝牙 PAN 会自动发现；NAT / 虚拟网卡环境可使用上方“直连设备”。',
+                      textAlign: TextAlign.center,
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        color: scheme.onSurfaceVariant,
                       ),
                     ),
-                  )
-                : ListView.builder(
-                    padding: const EdgeInsets.only(bottom: 16),
-                    itemCount: devices.length,
-                    itemBuilder: (context, index) {
-                      final device = devices[index];
-                      final connected = sessions.any(
-                        (session) => session.deviceId == device.id,
-                      );
-                      final busy = busyDeviceIds.contains(device.id);
-                      final pairingState = device.paired
-                          ? '已永久配对'
-                          : '等待 6 位配对码';
-                      return ListTile(
-                        contentPadding: const EdgeInsets.only(
-                          left: 24,
-                          right: 10,
-                        ),
-                        leading: Icon(
-                          connected
-                              ? Icons.desktop_windows_rounded
-                              : device.paired
-                              ? Icons.verified_user_rounded
-                              : Icons.smartphone_rounded,
-                          color: connected || device.paired
-                              ? scheme.primary
-                              : scheme.onSurfaceVariant,
-                        ),
-                        title: Text(
-                          device.name,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        subtitle: Text(
-                          '${device.host}:${device.port}\n$pairingState · ${device.transport}',
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        isThreeLine: true,
-                        trailing: busy
-                            ? const SizedBox(
-                                width: 24,
-                                height: 24,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                ),
-                              )
-                            : IconButton(
-                                tooltip: connected
-                                    ? '已连接'
-                                    : device.paired
-                                    ? '连接'
-                                    : '输入 6 位码永久配对',
-                                onPressed: connected
-                                    ? null
-                                    : () => onConnect(device),
-                                icon: Icon(
-                                  connected
-                                      ? Icons.check_circle_rounded
-                                      : device.paired
-                                      ? Icons.link_rounded
-                                      : Icons.pin_rounded,
-                                ),
-                              ),
-                      );
-                    },
                   ),
-          ),
-        ],
-      ),
+                )
+              : ListView.builder(
+                  padding: const EdgeInsets.only(bottom: 16),
+                  itemCount: devices.length,
+                  itemBuilder: (context, index) {
+                    final device = devices[index];
+                    final connected = sessions.any(
+                      (session) => session.deviceId == device.id,
+                    );
+                    final busy = busyDeviceIds.contains(device.id);
+                    final pairingState = device.paired ? '已永久配对' : '等待 6 位配对码';
+                    return ListTile(
+                      contentPadding: const EdgeInsets.only(
+                        left: 24,
+                        right: 10,
+                      ),
+                      leading: Icon(
+                        connected
+                            ? Icons.desktop_windows_rounded
+                            : device.paired
+                            ? Icons.verified_user_rounded
+                            : Icons.smartphone_rounded,
+                        color: connected || device.paired
+                            ? scheme.primary
+                            : scheme.onSurfaceVariant,
+                      ),
+                      title: Text(
+                        device.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      subtitle: Text(
+                        '${device.host}:${device.port}\n$pairingState · ${device.transport}',
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      isThreeLine: true,
+                      trailing: busy
+                          ? const SizedBox(
+                              width: 24,
+                              height: 24,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : IconButton(
+                              tooltip: connected
+                                  ? '已连接'
+                                  : device.paired
+                                  ? '连接'
+                                  : '输入 6 位码永久配对',
+                              onPressed: connected
+                                  ? null
+                                  : () => onConnect(device),
+                              icon: Icon(
+                                connected
+                                    ? Icons.check_circle_rounded
+                                    : device.paired
+                                    ? Icons.link_rounded
+                                    : Icons.pin_rounded,
+                              ),
+                            ),
+                    );
+                  },
+                ),
+        ),
+      ],
     );
   }
 }
@@ -530,64 +523,80 @@ class _SessionWorkspace extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    if (sessions.isEmpty) {
-      return Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 460),
-          child: Padding(
-            padding: const EdgeInsets.all(32),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(
-                  Icons.cast_connected_rounded,
-                  size: 52,
-                  color: scheme.primary,
-                ),
-                const SizedBox(height: 20),
-                Text('等待 Androiddesktop', style: theme.textTheme.headlineSmall),
-                const SizedBox(height: 10),
-                Text(
-                  '已永久配对的设备发现后会自动连接。首次设备只需从左侧输入 Androiddesktop 显示的 6 位配对码。',
-                  textAlign: TextAlign.center,
-                  style: theme.textTheme.bodyLarge?.copyWith(
-                    color: scheme.onSurfaceVariant,
-                  ),
-                ),
-              ],
-            ),
-          ),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        AppMasterDetailPaneHeader(
+          title: '工作区',
+          subtitle: sessions.isEmpty ? '等待设备连接' : '共 ${sessions.length} 个活跃会话',
+          leading: Icon(Icons.desktop_windows_rounded, color: scheme.primary),
         ),
-      );
-    }
-
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final columns = constraints.maxWidth >= 1180 ? 2 : 1;
-        final availableWidth = constraints.maxWidth - 48 - ((columns - 1) * 16);
-        final cellWidth = availableWidth / columns;
-        final cellHeight = (cellWidth * 0.66).clamp(360.0, 620.0);
-        return GridView.builder(
-          padding: const EdgeInsets.all(24),
-          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-            crossAxisCount: columns,
-            crossAxisSpacing: 16,
-            mainAxisSpacing: 16,
-            mainAxisExtent: cellHeight,
-          ),
-          itemCount: sessions.length,
-          itemBuilder: (context, index) {
-            final session = sessions[index];
-            return RemoteSessionPane(
-              key: ValueKey(session.id),
-              session: session,
-              api: api,
-              onClose: () => onClose(session),
-              onError: onError,
-            );
-          },
-        );
-      },
+        Expanded(
+          child: sessions.isEmpty
+              ? Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 460),
+                    child: Padding(
+                      padding: const EdgeInsets.all(32),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.cast_connected_rounded,
+                            size: 52,
+                            color: scheme.primary,
+                          ),
+                          const SizedBox(height: 20),
+                          Text(
+                            '等待 Androiddesktop',
+                            style: theme.textTheme.headlineSmall,
+                          ),
+                          const SizedBox(height: 10),
+                          Text(
+                            '已永久配对的设备发现后会自动连接。首次设备只需从左侧输入 Androiddesktop 显示的 6 位配对码。',
+                            textAlign: TextAlign.center,
+                            style: theme.textTheme.bodyLarge?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                )
+              : LayoutBuilder(
+                  builder: (context, constraints) {
+                    final columns = constraints.maxWidth >= 1180 ? 2 : 1;
+                    final availableWidth =
+                        constraints.maxWidth - 48 - ((columns - 1) * 16);
+                    final cellWidth = availableWidth / columns;
+                    final cellHeight = (cellWidth * 9 / 16 + 220)
+                        .clamp(420.0, 900.0)
+                        .toDouble();
+                    return GridView.builder(
+                      padding: const EdgeInsets.all(24),
+                      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                        crossAxisCount: columns,
+                        crossAxisSpacing: 16,
+                        mainAxisSpacing: 16,
+                        mainAxisExtent: cellHeight,
+                      ),
+                      itemCount: sessions.length,
+                      itemBuilder: (context, index) {
+                        final session = sessions[index];
+                        return RemoteSessionPane(
+                          key: ValueKey(session.id),
+                          session: session,
+                          api: api,
+                          onClose: () => onClose(session),
+                          onError: onError,
+                        );
+                      },
+                    );
+                  },
+                ),
+        ),
+      ],
     );
   }
 }

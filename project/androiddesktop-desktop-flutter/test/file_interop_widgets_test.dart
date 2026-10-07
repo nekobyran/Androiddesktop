@@ -1,19 +1,29 @@
-import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_design/flutter_design.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:androiddesktop_remote/src/shared/platform/app_file_picker_platform.dart';
-import 'package:androiddesktop_remote/src/shared/platform/app_open_with_platform.dart';
-import 'package:androiddesktop_remote/src/shared/widgets/app_file_picker.dart';
-import 'package:androiddesktop_remote/src/shared/widgets/app_open_with.dart';
 
-class _FakeFilePickerPlatform implements AppFilePickerPlatform {
-  _FakeFilePickerPlatform(this.selected);
+class _FakeFileBrowserPlatform implements AppFileBrowserPlatform {
+  const _FakeFileBrowserPlatform();
 
-  final XFile? selected;
+  static const root = r'C:\tmp';
+  static const file = AppFileEntry(
+    path: r'C:\tmp\example.txt',
+    name: 'example.txt',
+    isDirectory: false,
+    size: 3,
+  );
 
   @override
-  Future<XFile?> pickFile(List<XTypeGroup> acceptedTypeGroups) async =>
-      selected;
+  Future<String> initialDirectory() async => root;
+
+  @override
+  Future<List<String>> rootDirectories() async => const [root];
+
+  @override
+  Future<List<AppFileEntry>> listDirectory(String path) async => const [file];
+
+  @override
+  String? parentDirectory(String path) => null;
 }
 
 class _FakeOpenWithPlatform implements AppOpenWithPlatform {
@@ -36,16 +46,17 @@ class _FakeOpenWithPlatform implements AppOpenWithPlatform {
 }
 
 void main() {
-  testWidgets('AppFilePickerButton returns the selected XFile', (tester) async {
-    final selected = XFile('C:/tmp/example.txt');
-    XFile? received;
+  testWidgets('flutter_design AppFilePickerButton returns the selected file', (
+    tester,
+  ) async {
+    AppFileEntry? received;
 
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
           body: AppFilePickerButton(
             onChanged: (value) => received = value,
-            platform: _FakeFilePickerPlatform(selected),
+            browser: const _FakeFileBrowserPlatform(),
           ),
         ),
       ),
@@ -53,11 +64,15 @@ void main() {
 
     await tester.tap(find.text('选择文件'));
     await tester.pumpAndSettle();
+    await tester.tap(find.text('example.txt'));
+    await tester.pump();
+    await tester.tap(find.text('选择'));
+    await tester.pumpAndSettle();
 
-    expect(received?.path, selected.path);
+    expect(received?.path, _FakeFileBrowserPlatform.file.path);
   });
 
-  testWidgets('AppMoreWaysToOpenButton lists and invokes system handlers', (
+  testWidgets('flutter_design AppMoreWaysToOpenButton invokes handlers', (
     tester,
   ) async {
     final platform = _FakeOpenWithPlatform();

@@ -2,17 +2,31 @@
 #include <flutter/flutter_view_controller.h>
 #include <windows.h>
 
+#include <cstdio>
+#include <utility>
+#include <vector>
+
 #include "flutter_window.h"
 #include "utils.h"
 
+namespace {
+
+// This process is a pure GUI binary: the runner never allocates or attaches a
+// console, so launching the app can no longer flash a black terminal window.
+// Diagnostics go to a message box instead, which is also the only way to make a
+// failed start visible at all.
+int ReportStartupFailure(const wchar_t* stage, unsigned long error_code) {
+  wchar_t message[512] = {};
+  swprintf_s(message, L"%s\n\nWindows error code: %lu", stage, error_code);
+  ::MessageBoxW(nullptr, message, L"Androiddesktop Remote",
+                MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
+  return EXIT_FAILURE;
+}
+
+}  // namespace
+
 int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                       _In_ wchar_t *command_line, _In_ int show_command) {
-  // Attach to console when present (e.g., 'flutter run') or create a
-  // new console when running with a debugger.
-  if (!::AttachConsole(ATTACH_PARENT_PROCESS) && ::IsDebuggerPresent()) {
-    CreateAndAttachConsole();
-  }
-
   // Initialize COM, so that it is available for use in the library and/or
   // plugins.
   ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
@@ -49,13 +63,21 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                                               : available_height;
 
   FlutterWindow window(project);
-  // Keep aligned with AppUiTokens and Animeko's clamped, centered 1301x855dp
-  // desktop default.
+  // Keep aligned with AppUiTokens and the clamped, centered 1301x855dp desktop
+  // default.
   Win32Window::Point origin((available_width - width) / 2,
                             (available_height - height) / 2);
   Win32Window::Size size(width, height);
   if (!window.Create(L"Androiddesktop Remote", origin, size)) {
-    return EXIT_FAILURE;
+    const unsigned long error = window.GetLastCreateError();
+    if (error == ERROR_NOT_READY) {
+      return ReportStartupFailure(
+          L"The window was created but the Flutter engine or view could not be "
+          L"initialised.",
+          error);
+    }
+    return ReportStartupFailure(L"The application window could not be created.",
+                                error);
   }
   window.SetQuitOnClose(true);
 

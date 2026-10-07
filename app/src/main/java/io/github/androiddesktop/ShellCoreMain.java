@@ -66,6 +66,15 @@ public final class ShellCoreMain {
     private static final String HOST = "127.0.0.1";
     private static final int PORT = 38388;
     private static final int MAX_DISPLAY_SESSIONS = 6;
+    /**
+     * A released virtual display keeps its framework display id reserved by the input and window
+     * services until every window hosted on it is gone. Releasing the display while its tasks are
+     * still being torn down leaves a stale InputMethodManager client bound to that id, and the
+     * next display that reuses the id makes system_server throw a fatal
+     * "uid=... displayId=... is already registered" SecurityException. Teardown therefore waits
+     * for the display's tasks to disappear before the VirtualDisplay is released.
+     */
+    private static final long DISPLAY_TEARDOWN_WAIT_MS = 2_000L;
     private static final int STREAM_MAGIC = 0x41445631; // "ADV1"
     private static final int MAX_STREAM_PACKET_BYTES = 8 * 1024 * 1024;
     private static final String SHELL_PACKAGE = "com.android.shell";
@@ -281,8 +290,11 @@ public final class ShellCoreMain {
                 }
                 if (session == null) return "ERR display session not found id=" + displayId;
                 final int removedTasks = ActivityTaskRouter.removeTasksOnDisplay(displayId);
+                final boolean cleared = ActivityTaskRouter.awaitDisplayCleared(displayId, DISPLAY_TEARDOWN_WAIT_MS);
                 session.close();
-                return "OK display released id=" + displayId + " tasksRemoved=" + removedTasks;
+                return "OK display released id=" + displayId
+                        + " tasksRemoved=" + removedTasks
+                        + " cleared=" + cleared;
             }
             case "display-release-all": {
                 if (parts.length != 1) return "ERR usage display-release-all";
@@ -293,6 +305,7 @@ public final class ShellCoreMain {
                 }
                 for (TrustedDisplaySession session : sessions) {
             ActivityTaskRouter.removeTasksOnDisplay(session.displayId);
+            ActivityTaskRouter.awaitDisplayCleared(session.displayId, DISPLAY_TEARDOWN_WAIT_MS);
             session.close();
         }
                 return "OK display released-all count=" + sessions.size();
@@ -960,6 +973,37 @@ public final class ShellCoreMain {
                 return 0;
             }
         }
+
+        /**
+         * Waits until no task is hosted on {@code displayId}. The window manager and input method
+         * service drop a virtual display's windows asynchronously, so the caller must observe the
+         * display draining before releasing the VirtualDisplay that owns the id.
+         */
+        static boolean awaitDisplayCleared(int displayId, long timeoutMs) {
+            final long deadline = android.os.SystemClock.uptimeMillis() + timeoutMs;
+            while (true) {
+                if (countTasksOnDisplay(displayId) == 0) return true;
+                if (android.os.SystemClock.uptimeMillis() >= deadline) return false;
+                android.os.SystemClock.sleep(40L);
+            }
+        }
+
+        private static int countTasksOnDisplay(int displayId) {
+            try {
+                final Object raw = getTasks(displayId);
+                if (!(raw instanceof List<?>)) return 0;
+                int count = 0;
+                for (Object item : (List<?>) raw) {
+                    if (!(item instanceof ActivityManager.RunningTaskInfo)) continue;
+                    if (TASK_DISPLAY_ID.getInt((ActivityManager.RunningTaskInfo) item) != displayId) continue;
+                    count++;
+                }
+                return count;
+            } catch (Throwable error) {
+                return 0;
+            }
+        }
+
         private static int taskId(ActivityManager.RunningTaskInfo task) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 return task.taskId;

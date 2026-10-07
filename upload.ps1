@@ -129,21 +129,27 @@ try {
     if (-not $?) { throw 'Build-Release.ps1 failed. Existing working files and build outputs are preserved.' }
 
     $releaseDir = 'D:\vibecoding\release\Androiddesktop\release'
-    $apk = Join-Path $releaseDir 'Androiddesktop-release.apk'
-    $signatureReport = Join-Path $releaseDir 'Androiddesktop-release-signature.txt'
-    $badgingReport = Join-Path $releaseDir 'Androiddesktop-release-badging.txt'
-    foreach ($artifact in @($apk, $signatureReport, $badgingReport)) {
-        if (-not (Test-Path -LiteralPath $artifact -PathType Leaf) -or (Get-Item -LiteralPath $artifact).Length -eq 0) {
-            throw "Expected non-empty Release output is missing: $artifact"
+    # ABI splits: every supported ABI ships its own signed APK plus its reports.
+    $abis = @('arm64-v8a', 'armeabi-v7a', 'x86_64', 'x86')
+    $releasedApks = @()
+    foreach ($abi in $abis) {
+        $apk = Join-Path $releaseDir "Androiddesktop-release-$abi.apk"
+        $signatureReport = Join-Path $releaseDir "Androiddesktop-release-$abi-signature.txt"
+        $badgingReport = Join-Path $releaseDir "Androiddesktop-release-$abi-badging.txt"
+        foreach ($artifact in @($apk, $signatureReport, $badgingReport)) {
+            if (-not (Test-Path -LiteralPath $artifact -PathType Leaf) -or (Get-Item -LiteralPath $artifact).Length -eq 0) {
+                throw "Expected non-empty Release output is missing: $artifact"
+            }
         }
-    }
-    $signatureText = Get-Content -LiteralPath $signatureReport -Raw
-    if ($signatureText -notmatch '(?im)v2 scheme.*true' -or $signatureText -notmatch '(?im)v3 scheme.*true') {
-        throw "Release signature report does not confirm APK v2 and v3: $signatureReport"
+        $signatureText = Get-Content -LiteralPath $signatureReport -Raw
+        if ($signatureText -notmatch '(?im)v2 scheme.*true' -or $signatureText -notmatch '(?im)v3 scheme.*true') {
+            throw "Release signature report does not confirm APK v2 and v3: $signatureReport"
+        }
+        $releasedApks += $apk
     }
 
     if ($BuildOnly) {
-        Write-Host "UPLOAD_BUILD_OK branch=$branch apk=$apk signature=$signatureReport badging=$badgingReport"
+        Write-Host "UPLOAD_BUILD_OK branch=$branch apks=$($releasedApks -join ',')"
         exit 0
     }
 
@@ -194,8 +200,8 @@ try {
         exit 1
     }
 
-        $fileList = $Files -join ','
-    Write-Host ("UPLOAD_OK branch={0} files={1} apk={2}" -f $branch, $fileList, $apk)
+    $fileList = $Files -join ','
+    Write-Host ("UPLOAD_OK branch={0} files={1} apks={2}" -f $branch, $fileList, ($releasedApks -join ','))
 } catch {
     [Console]::Error.WriteLine("UPLOAD_FAILED: $($_.Exception.Message)")
     exit 1

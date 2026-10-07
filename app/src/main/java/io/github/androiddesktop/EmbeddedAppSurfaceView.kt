@@ -19,7 +19,6 @@ import android.view.SurfaceView
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.ImageView
-import android.widget.TextView
 import kotlin.math.roundToInt
 
 /**
@@ -61,11 +60,18 @@ class EmbeddedAppSurfaceView(
     private val coreClient = PrivilegedCoreClient(context)
 
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val sessionDensityDpi = GlobalUiScale.effectiveDensityDpi(context)
+    /**
+     * 内嵌窗口的虚拟显示器密度，也就是窗口里的「内容 DPI」。
+     *
+     * 这里刻意不跟随本机密度，也不跟随 App 自身的 UI 缩放：手机密度普遍 400~600dpi，
+     * 同样的像素在 416dpi 下只有 468×383dp，App 会按小屏手机排版，字和控件都巨大。
+     * 桌面窗口要模仿电脑显示器——160dpi 下 1dp = 1px，1218×996 的窗口就是
+     * 1218×996dp 的逻辑桌面，App 走大屏/平板排版，内容比例和 PC 一致。
+     */
+    private val sessionDensityDpi = DESKTOP_CONTENT_DENSITY_DPI
     private val surfaceView = SurfaceView(context)
     private val launchPlaceholder = FrameLayout(context)
     private val launchIconView = ImageView(context)
-    private val statusView = TextView(context)
 
         @Volatile private var released = false
     @Volatile private var startInFlight = false
@@ -134,20 +140,6 @@ class EmbeddedAppSurfaceView(
         )
         addView(launchPlaceholder, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
 
-        statusView.apply {
-            text = "正在建立应用显示会话…"
-            textSize = 10f
-            setTextColor(Color.WHITE)
-            setBackgroundColor(Color.argb(176, 8, 16, 28))
-            setPadding(dp(8), dp(5), dp(8), dp(5))
-        }
-        addView(
-            statusView,
-            LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.START).apply {
-                leftMargin = dp(8)
-                topMargin = dp(8)
-            },
-        )
     }
 
     override fun surfaceCreated(holder: SurfaceHolder) {
@@ -185,10 +177,6 @@ class EmbeddedAppSurfaceView(
         released = true
         surfaceView.holder.removeCallback(this)
         stopActiveSession(permanent = true)
-    }
-
-    fun setStatusBadgeVisible(visible: Boolean) {
-        statusView.visibility = if (visible) View.VISIBLE else View.GONE
     }
 
     /**
@@ -997,8 +985,6 @@ class EmbeddedAppSurfaceView(
                 "terminal=${state.terminalFailure} displayCreateMs=${state.displayCreateMs?.let { "%.2f".format(it) }} " +
                 "sessionReadyMs=${state.sessionReadyMs?.let { "%.2f".format(it) }} message=${state.message}",
         )
-        statusView.text = state.message
-        statusView.visibility = if (state.launched) GONE else VISIBLE
         onState(state)
     }
 
@@ -1026,6 +1012,12 @@ class EmbeddedAppSurfaceView(
         const val MAX_FIRST_FRAME_RELAUNCH_ATTEMPTS = 1
         const val FIRST_FRAME_DECODER_RESTART_DELAY_MS = 120L
         const val DISPLAY_RESIZE_DEBOUNCE_MS = 160L
+
+        /**
+         * 窗口内容密度：160dpi = Android 基准 mdpi，1dp 恰好等于 1px，
+         * 也就是「电脑显示器 100% 缩放」的比例，App 在窗口里按大屏排版。
+         */
+        const val DESKTOP_CONTENT_DENSITY_DPI = 160
 
         const val FRAME_MIN_AVERAGE_LUMA = 5.0
                 const val FRAME_MIN_LUMA_SPREAD = 8

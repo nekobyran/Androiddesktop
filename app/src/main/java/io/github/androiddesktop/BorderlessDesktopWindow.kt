@@ -2,9 +2,13 @@ package io.github.androiddesktop
 
 import android.content.Context
 import androidx.core.graphics.ColorUtils
+import androidx.core.content.ContextCompat
+import android.graphics.RenderEffect
 import android.graphics.Rect
+import android.graphics.Shader
 import android.graphics.drawable.Drawable
 import android.graphics.Color
+import android.os.Build
 import android.view.Gravity
 import android.util.Log
 import android.view.MotionEvent
@@ -54,6 +58,10 @@ class BorderlessDesktopWindow(
     private var resizeDownRawX = 0f
     private var resizeDownRawY = 0f
     private var resizeStartBounds = Rect()
+    private val resizeHud = FrameLayout(context)
+    private val resizeHudIcon = ImageView(context)
+    private val resizeHudSize = TextView(context)
+    private var resizeHudVisible = false
 
         var fullscreen: Boolean = false
         private set
@@ -101,6 +109,116 @@ class BorderlessDesktopWindow(
                 }
             )
         }
+        buildResizeHud()
+    }
+
+    /**
+     * 拖边缘缩放时的窗口浮层：画面先盖一层毛玻璃质感，中心是应用图标，右下角是当前像素尺寸。
+     *
+     * 内嵌窗口的内容是 SurfaceView，SurfaceView 的画面由 SurfaceFlinger 合成在窗口下面，
+     * 挂在父视图上的 RenderEffect 糊不到它，所以这里用一层近乎不透明的 scrim 盖住中间排版过程；
+     * 普通 View 内容（设置、文件管理、浏览器）则同时吃到 RenderEffect 的真模糊。
+     */
+    private fun buildResizeHud() {
+        resizeHud.apply {
+            visibility = View.GONE
+            alpha = 0f
+            isClickable = false
+            isFocusable = false
+            background = Material3Tokens.surface(
+                ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHighest, ResizeHudScrimAlpha),
+                dp(18),
+            )
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        resizeHudIcon.apply {
+            setImageDrawable(icon ?: ContextCompat.getDrawable(context, R.drawable.ic_material_apps_24))
+            if (icon == null) {
+                imageTintList = android.content.res.ColorStateList.valueOf(Material3Tokens.Primary)
+            }
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        resizeHud.addView(resizeHudIcon, LayoutParams(dp(72), dp(72), Gravity.CENTER))
+        resizeHudSize.apply {
+            setTextColor(Material3Tokens.OnSurface)
+            textSize = 12f
+            includeFontPadding = false
+            setPadding(dp(10), dp(5), dp(10), dp(5))
+            background = Material3Tokens.surface(
+                ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerLow, ResizeHudBadgeAlpha),
+                dp(9),
+            )
+        }
+        resizeHud.addView(
+            resizeHudSize,
+            LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.END).apply {
+                rightMargin = dp(12)
+                bottomMargin = dp(12)
+            },
+        )
+        addView(resizeHud, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+    }
+
+    private fun showResizeHud() {
+        if (resizeHudVisible) {
+            updateResizeHud()
+            return
+        }
+        resizeHudVisible = true
+        updateResizeHud()
+        applyContentBlur(dp(ResizeBlurRadiusDp).toFloat())
+        resizeHud.apply {
+            visibility = View.VISIBLE
+            animate().cancel()
+            animate()
+                .alpha(1f)
+                .setDuration(AppMotion.duration(context, ResizeHudFadeInMs))
+                .setInterpolator(MotionTokens.EaseOut)
+                .start()
+        }
+        resizeHudIcon.apply {
+            animate().cancel()
+            scaleX = ResizeIconStartScale
+            scaleY = ResizeIconStartScale
+            animate()
+                .scaleX(1f)
+                .scaleY(1f)
+                .setDuration(AppMotion.duration(context, ResizeIconScaleMs))
+                .setInterpolator(MotionTokens.DmsEmphasizedDecel)
+                .start()
+        }
+    }
+
+    private fun updateResizeHud() {
+        val bounds = currentBounds()
+        resizeHudSize.text = "${bounds.width()} × ${bounds.height()}"
+        resizeHudSize.contentDescription = "窗口尺寸 ${bounds.width()} × ${bounds.height()} 像素"
+    }
+
+    private fun hideResizeHud() {
+        if (!resizeHudVisible) return
+        resizeHudVisible = false
+        applyContentBlur(0f)
+        resizeHud.animate().cancel()
+        resizeHud.animate()
+            .alpha(0f)
+            .setDuration(AppMotion.duration(context, ResizeHudFadeOutMs))
+            .setInterpolator(MotionTokens.EaseOut)
+            .withEndAction { if (!resizeHudVisible) resizeHud.visibility = View.GONE }
+            .start()
+    }
+
+    /** 真模糊只对普通 View 内容有效；SurfaceView 由上面那层 scrim 负责挡住中间排版帧。 */
+    private fun applyContentBlur(radiusPx: Float) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        contentHost.setRenderEffect(
+            if (radiusPx <= 0f) {
+                null
+            } else {
+                RenderEffect.createBlurEffect(radiusPx, radiusPx, Shader.TileMode.CLAMP)
+            },
+        )
     }
 
     private fun buildTitleBar(heightPx: Int): View = LinearLayout(context).apply {
@@ -253,12 +371,16 @@ class BorderlessDesktopWindow(
                     resizeDownRawX = event.rawX
                     resizeDownRawY = event.rawY
                     resizeStartBounds = currentBounds()
+                    showResizeHud()
                     dismissActionMenu()
                     parent?.requestDisallowInterceptTouchEvent(true)
                     return true
                 }
             }
-            MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_UP -> resizeEdges = 0
+            MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_UP -> {
+                resizeEdges = 0
+                hideResizeHud()
+            }
         }
         return super.onInterceptTouchEvent(event)
     }
@@ -269,6 +391,7 @@ class BorderlessDesktopWindow(
         when (event.actionMasked) {
             MotionEvent.ACTION_MOVE -> {
                 resizeFromPointer(event.rawX, event.rawY)
+                updateResizeHud()
                 return true
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
@@ -276,6 +399,7 @@ class BorderlessDesktopWindow(
                 resizeEdges = 0
                 parent?.requestDisallowInterceptTouchEvent(false)
                 notifyBoundsChanged()
+                hideResizeHud()
                 Log.i("AndroiddesktopWindow", "resizeFinish id=$windowId bounds=${currentBounds().flattenToString()} freeform=$freeformEnabled")
                 onResizeFinished(windowId, currentBounds())
                 return true
@@ -286,6 +410,9 @@ class BorderlessDesktopWindow(
 
     override fun onDetachedFromWindow() {
         dismissActionMenu()
+        resizeHud.animate().cancel()
+        resizeHudIcon.animate().cancel()
+        applyContentBlur(0f)
         super.onDetachedFromWindow()
     }
 
@@ -413,5 +540,17 @@ class BorderlessDesktopWindow(
         const val EDGE_TOP = 1 shl 1
         const val EDGE_RIGHT = 1 shl 2
         const val EDGE_BOTTOM = 1 shl 3
+
+        /** 缩放浮层的毛玻璃 scrim 与尺寸读数底色透明度（0-255）。 */
+        const val ResizeHudScrimAlpha = 226
+        const val ResizeHudBadgeAlpha = 236
+
+        /** 普通 View 内容在缩放期间吃到的高斯半径（dp）。 */
+        const val ResizeBlurRadiusDp = 12
+
+        const val ResizeHudFadeInMs = 110L
+        const val ResizeHudFadeOutMs = 170L
+        const val ResizeIconScaleMs = 240L
+        const val ResizeIconStartScale = 0.82f
     }
 }

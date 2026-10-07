@@ -34,6 +34,11 @@ class Win32Window {
   void SetQuitOnClose(bool quit_on_close);
   RECT GetClientArea();
 
+  // Win32 error code captured when Create() failed, so the host can report the
+  // real reason instead of dying silently. ERROR_NOT_READY means the top level
+  // window existed but the Flutter engine or view could not be initialised.
+  unsigned long GetLastCreateError() const { return last_create_error_; }
+
  protected:
   virtual LRESULT MessageHandler(HWND window, UINT const message,
                                  WPARAM const wparam,
@@ -42,6 +47,11 @@ class Win32Window {
   virtual void OnDestroy();
   virtual void OnCaptionButtonVisualState(int hovered_button,
                                           int pressed_button);
+
+  // Called when the user starts or ends an interactive window resize.
+  // Subclasses forward this to Flutter so the content can be blurred while the
+  // intermediate re-layout frames are in flight.
+  virtual void OnResizeSessionChanged(bool active);
 
  private:
   friend class WindowClassRegistrar;
@@ -63,9 +73,12 @@ class Win32Window {
   void NotifyDestroyedOnce();
   void SetCaptionButtonVisualState(int hovered_button, int pressed_button,
                                    bool force = false);
+  void SyncChildToClientArea();
 
   bool quit_on_close_ = false;
   bool destroy_notified_ = true;
+  bool resize_session_ = false;
+  unsigned long last_create_error_ = 0;
   int caption_hovered_button_ = 0;
   int caption_pressed_button_ = 0;
   HWND window_handle_ = nullptr;

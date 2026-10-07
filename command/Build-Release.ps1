@@ -97,8 +97,14 @@ try {
     $gradleResult.Stdout | Set-Content -Encoding utf8 -Path (Join-Path $root 'resource\analysis\gradle-release.stdout.log')
     $gradleResult.Stderr | Set-Content -Encoding utf8 -Path (Join-Path $root 'resource\analysis\gradle-release.stderr.log')
 
-$unsigned = Join-Path $root 'app\build\outputs\apk\release\app-release-unsigned.apk'
-if (!(Test-Path -Path $unsigned)) { throw "Unsigned release APK missing: $unsigned" }
+# ABI splits: AGP emits one unsigned APK per ABI (app-<abi>-release-unsigned.apk).
+$unsignedDir = Join-Path $root 'app\build\outputs\apk\release'
+$unsignedSplits = @(Get-ChildItem -Path $unsignedDir -Filter 'app-*-release-unsigned.apk' -File -ErrorAction SilentlyContinue | Sort-Object -Property Name)
+if ($unsignedSplits.Count -eq 0) {
+    $universalUnsigned = Join-Path $unsignedDir 'app-release-unsigned.apk'
+    if (!(Test-Path -Path $universalUnsigned)) { throw "Unsigned release APK missing under: $unsignedDir" }
+    $unsignedSplits = @(Get-Item -Path $universalUnsigned)
+}
 
 $zipalign = Join-Path $env:ANDROID_HOME 'build-tools\36.1.0\zipalign.exe'
 $apksigner = Join-Path $env:ANDROID_HOME 'build-tools\36.1.0\apksigner.bat'
@@ -168,52 +174,68 @@ if ($usingEnv) {
 
 if (!(Test-Path -Path $ks)) { throw "Release keystore missing: $ks. Refusing to generate a replacement key." }
 
-$aligned = Join-Path $releaseDir 'Androiddesktop-release-candidate-aligned.apk'
-$candidateSigned = Join-Path $releaseDir 'Androiddesktop-release-candidate.apk'
-$candidateSignatureReport = Join-Path $releaseDir 'Androiddesktop-release-candidate-signature.txt'
-$candidateBadgingReport = Join-Path $releaseDir 'Androiddesktop-release-candidate-badging.txt'
-$signed = Join-Path $releaseDir 'Androiddesktop-release.apk'
-$signatureReport = Join-Path $releaseDir 'Androiddesktop-release-signature.txt'
-$badgingReport = Join-Path $releaseDir 'Androiddesktop-release-badging.txt'
-foreach ($path in @($aligned, $candidateSigned, $candidateSignatureReport, $candidateBadgingReport)) {
-    if (Test-Path -Path $path) { Remove-Item -Path $path -Force }
+$candidates = @()
+foreach ($split in $unsignedSplits) {
+    $abi = 'universal'
+    $match = [regex]::Match($split.BaseName, '^app-(.+)-release-unsigned$')
+    if ($match.Success) { $abi = $match.Groups[1].Value }
+    $candidates += [pscustomobject]@{
+        Abi       = $abi
+        Unsigned  = $split.FullName
+        Aligned   = Join-Path $releaseDir "Androiddesktop-release-$abi-candidate-aligned.apk"
+        Signed    = Join-Path $releaseDir "Androiddesktop-release-$abi-candidate.apk"
+        Signature = Join-Path $releaseDir "Androiddesktop-release-$abi-candidate-signature.txt"
+        Badging   = Join-Path $releaseDir "Androiddesktop-release-$abi-candidate-badging.txt"
+    }
+}
+foreach ($candidate in $candidates) {
+    foreach ($path in @($candidate.Aligned, $candidate.Signed, $candidate.Signature, $candidate.Badging)) {
+        if (Test-Path -Path $path) { Remove-Item -Path $path -Force }
+    }
 }
 
 
 try {
-    Invoke-ExternalProcess -FilePath $zipalign -Arguments @('-p', '-f', '4', $unsigned, $aligned) -Label 'zipalign' | Out-Null
+    foreach ($candidate in $candidates) {
+        Invoke-ExternalProcess -FilePath $zipalign -Arguments @('-p', '-f', '4', $candidate.Unsigned, $candidate.Aligned) -Label "zipalign $($candidate.Abi)" | Out-Null
 
-    Invoke-ExternalProcess -FilePath $apksigner -Arguments @(
-        'sign', '--ks', $ks, '--ks-key-alias', $ksAlias,
-        '--ks-pass', "pass:$ksPass", '--key-pass', "pass:$keyPass",
-                '--out', $candidateSigned, $aligned
-    ) -Label 'apksigner sign' | Out-Null
-        Wait-ForReadableFile -path $candidateSigned -timeoutSeconds 30
+        Invoke-ExternalProcess -FilePath $apksigner -Arguments @(
+            'sign', '--ks', $ks, '--ks-key-alias', $ksAlias,
+            '--ks-pass', "pass:$ksPass", '--key-pass', "pass:$keyPass",
+            '--out', $candidate.Signed, $candidate.Aligned
+        ) -Label "apksigner sign $($candidate.Abi)" | Out-Null
+        Wait-ForReadableFile -path $candidate.Signed -timeoutSeconds 30
 
-                $verifyResult = Invoke-ExternalProcess -FilePath $apksigner -Arguments @('verify', '--verbose', $candidateSigned) -Label 'apksigner verify'
+        $verifyResult = Invoke-ExternalProcess -FilePath $apksigner -Arguments @('verify', '--verbose', $candidate.Signed) -Label "apksigner verify $($candidate.Abi)"
+        $verifyResult.Stdout.TrimEnd("`r", "`n") | Set-Content -Encoding utf8 -Path $candidate.Signature
 
-                $verifyResult.Stdout.TrimEnd("`r", "`n") | Set-Content -Encoding utf8 -Path $candidateSignatureReport
+        $badgingResult = Invoke-ExternalProcess -FilePath $aapt -Arguments @('dump', 'badging', $candidate.Signed) -Label "aapt badging $($candidate.Abi)"
+        $badgingResult.Stdout.TrimEnd("`r", "`n") | Set-Content -Encoding utf8 -Path $candidate.Badging
+    }
 
-        $badgingResult = Invoke-ExternalProcess -FilePath $aapt -Arguments @('dump', 'badging', $candidateSigned) -Label 'aapt badging'
-        $badgingResult.Stdout.TrimEnd("`r", "`n") | Set-Content -Encoding utf8 -Path $candidateBadgingReport
-
-
-    
-
-        # Publish only after the candidate is fully signed, verified, and inspected.
+    # Publish only after every split is signed, verified and inspected.
     # Until this point the previously stable release files remain untouched.
-    Copy-Item -Path $candidateSigned -Destination $signed -Force
-    Copy-Item -Path $candidateSignatureReport -Destination $signatureReport -Force
-    Copy-Item -Path $candidateBadgingReport -Destination $badgingReport -Force
+    $published = @()
+    foreach ($candidate in $candidates) {
+        $finalApk = Join-Path $releaseDir "Androiddesktop-release-$($candidate.Abi).apk"
+        $finalSignature = Join-Path $releaseDir "Androiddesktop-release-$($candidate.Abi)-signature.txt"
+        $finalBadging = Join-Path $releaseDir "Androiddesktop-release-$($candidate.Abi)-badging.txt"
+        Copy-Item -Path $candidate.Signed -Destination $finalApk -Force
+        Copy-Item -Path $candidate.Signature -Destination $finalSignature -Force
+        Copy-Item -Path $candidate.Badging -Destination $finalBadging -Force
 
-    Copy-Item -Path $signed -Destination (Join-Path $artifactDir 'Androiddesktop-release.apk') -Force
-    Copy-Item -Path $signatureReport -Destination (Join-Path $artifactDir 'Androiddesktop-release-signature.txt') -Force
-    Copy-Item -Path $badgingReport -Destination (Join-Path $artifactDir 'Androiddesktop-release-badging.txt') -Force
+        Copy-Item -Path $finalApk -Destination (Join-Path $artifactDir "Androiddesktop-release-$($candidate.Abi).apk") -Force
+        Copy-Item -Path $finalSignature -Destination (Join-Path $artifactDir "Androiddesktop-release-$($candidate.Abi)-signature.txt") -Force
+        Copy-Item -Path $finalBadging -Destination (Join-Path $artifactDir "Androiddesktop-release-$($candidate.Abi)-badging.txt") -Force
+        $published += "$($candidate.Abi)=$((Get-Item -Path $finalApk).Length)"
+    }
 
-    "RELEASE_OK path=$signed bytes=$((Get-Item -Path $signed).Length) signerSource=$(if($usingEnv){'environment'}else{'app/signing/release.local.properties'}) artifactDir=$artifactDir"
+    "RELEASE_OK splits=$($candidates.Count) [$(($published -join ' '))] signerSource=$(if($usingEnv){'environment'}else{'app/signing/release.local.properties'}) artifactDir=$artifactDir"
 } finally {
-        foreach ($path in @($aligned, $candidateSigned, $candidateSignatureReport, $candidateBadgingReport)) {
-        if (Test-Path -Path $path) { Remove-Item -Path $path -Force }
+    foreach ($candidate in $candidates) {
+        foreach ($path in @($candidate.Aligned, $candidate.Signed, $candidate.Signature, $candidate.Badging)) {
+            if (Test-Path -Path $path) { Remove-Item -Path $path -Force }
+        }
     }
 }
 } finally {

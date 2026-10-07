@@ -16,6 +16,7 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.security.SecureRandom
 
 import java.util.concurrent.ConcurrentHashMap
@@ -29,13 +30,30 @@ object RemoteDesktopGateway {
     private const val SERVICE_TYPE = "_androiddesktop._tcp."
 
     private const val INFO_PROTOCOL_PREFIX = "ADINFO/1"
-    private const val CONTROL_PROTOCOL_PREFIX = "ADREMOTE/3"
+    private const val CONTROL_PROTOCOL_PREFIX = "ADREMOTE/4"
     private const val PAIRING_PROTOCOL_PREFIX = "ADPAIR/2"
 
 
     private const val MAX_LINE_BYTES = 4096
     private const val MAX_PAIR_FAILURES = 5
     private const val PAIR_LOCK_MS = 60_000L
+
+    /**
+     * A stream handle is a single-use bearer ticket minted by display-create. It replaces the
+     * former practice of echoing the video socket's port number to the client: the port is an
+     * internal implementation detail, and publishing it handed every paired client the exact
+     * coordinates of the loopback video channel. Clients now redeem the handle for their stream.
+     */
+    private const val STREAM_HANDLE_BYTES = 24
+
+    private const val STREAM_CONNECT_TIMEOUT_MS = 3_000
+
+    /**
+     * The shell core only emits encoded frames while the virtual display produces damage, so a
+     * static screen can stay silent for minutes. The core read therefore polls on this interval
+     * instead of treating silence as a dead stream.
+     */
+    private const val STREAM_READ_POLL_MS = 1_000
 
     private val started = AtomicBoolean(false)
     private val workers = Executors.newCachedThreadPool { runnable ->
@@ -166,8 +184,30 @@ object RemoteDesktopGateway {
                 handlePairingClient(parts, input, output)
                 return
             }
-            writeLine(output, handleRequest(parts))
-
+            if (parts.size == 3 && parts[1] == "stream") {
+                val token = parts[0]
+                val handle = parts[2]
+                val authenticated = pairingStore.authenticate(token) ?: return
+                val proxy = streamProxies.values.firstOrNull { candidate ->
+                    !candidate.isClosed &&
+                        candidate.ownerClientId == authenticated.clientId &&
+                        candidate.ownsHandle(handle)
+                } ?: return
+            proxy.pipeTo(client, output)
+                return
+            }
+            // Every control command must answer. A handler that dies mid-flight used to close the
+            // socket silently, and the desktop client then reported an empty error instead of the
+            // real failure - the pairing client saw "connection reset" style failures with no
+            // reason attached. Turning the throw into a protocol line keeps the client diagnosable.
+            writeLine(
+                output,
+                runCatching { handleRequest(parts) }.getOrElse { error ->
+                    "ERR core " + sanitizeError(
+                        error.message?.takeIf { it.isNotBlank() } ?: error.javaClass.simpleName,
+                    )
+                },
+            )
         }
     }
 
@@ -307,14 +347,14 @@ object RemoteDesktopGateway {
         }
 
         val proxy = try {
-            StreamProxy(info.streamPort, ownerClientId, accessToken).also { it.start() }
+            StreamProxy(info.streamPort, ownerClientId)
         } catch (error: Exception) {
             core.releaseTrustedDisplay(info.displayId)
             return "ERR stream-proxy ${sanitizeError(error.message.orEmpty())}"
         }
         streamProxies[info.displayId] = proxy
         return "OK remoteDisplay displayId=${info.displayId}" +
-            " streamPort=${proxy.port}" +
+            " handle=${proxy.handle}" +
             " width=${info.width}" +
             " height=${info.height}" +
             " density=${info.densityDpi}" +
@@ -384,70 +424,105 @@ object RemoteDesktopGateway {
     }
 
     private class StreamProxy(
-        private val coreStreamPort: Int,
+        val coreStreamPort: Int,
         val ownerClientId: String,
-        private val accessToken: String,
     ) {
         private val closed = AtomicBoolean(false)
-                private val server = tlsIdentity.createServerSocket(0)
+        val isClosed: Boolean
+            get() = closed.get()
 
+        private val lock = Any()
+        private var activeCoreStream: Socket? = null
+        private var activeClient: Socket? = null
 
-        val port: Int = server.localPort
+        /**
+         * Session ticket minted by display-create. The loopback video port never leaves this
+         * process: the client learns only this opaque handle. It stays valid for the whole display
+         * session so the relay can reconnect after a transient drop, and it is bound to the paired
+         * owner that created the display.
+         */
+        val handle: String = newHandle()
 
-        fun start() {
-            workers.execute {
-                while (!closed.get()) {
-                    val client = try {
-                        server.accept()
-                    } catch (_: java.net.SocketException) {
-                        return@execute
-                    }
-                    if (!isPrivatePeer(client.inetAddress)) {
-                        client.close()
+        fun ownsHandle(candidate: String): Boolean = !closed.get() && handle == candidate
+
+        /**
+         * Forwards the loopback AVC stream for this display to [client]. A newer redemption takes
+         * over from an older pipe: the relay reconnects after a transient drop, and one display
+         * never produces two independent streams.
+         */
+        fun pipeTo(client: Socket, output: BufferedOutputStream) {
+            if (closed.get()) return
+            val coreStream = Socket()
+            val previous: Socket?
+            synchronized(lock) {
+                if (closed.get()) {
+                    runCatching { coreStream.close() }
+                    return
+                }
+                previous = activeCoreStream
+                activeCoreStream = coreStream
+                activeClient = client
+            }
+            runCatching { previous?.close() }
+            try {
+                coreStream.connect(
+                    InetSocketAddress(PrivilegedCoreClient.LOOPBACK_HOST, coreStreamPort),
+                    STREAM_CONNECT_TIMEOUT_MS,
+                )
+                coreStream.tcpNoDelay = true
+                coreStream.soTimeout = STREAM_READ_POLL_MS
+                client.soTimeout = 0
+                val coreInput = BufferedInputStream(coreStream.getInputStream())
+                val buffer = ByteArray(64 * 1024)
+                while (!closed.get() && isActive(client)) {
+                    val count = try {
+                        coreInput.read(buffer)
+                    } catch (_: SocketTimeoutException) {
                         continue
                     }
-                                        try {
-                        handleStreamClient(client)
-                    } catch (error: Exception) {
-                        Log.w(TAG, "Remote stream client failed", error)
-                        try {
-                            client.close()
-                        } catch (_: Exception) {
-                            // The connection is already unusable; there is no recovery action.
-                        }
-                    }
-
+                    if (count < 0) break
+                    output.write(buffer, 0, count)
+                    output.flush()
                 }
+            } catch (_: Exception) {
+                // Client disconnected, proxy closed, or core stream ended.
+            } finally {
+                synchronized(lock) {
+                    if (activeCoreStream === coreStream) {
+                        activeCoreStream = null
+                    }
+                    if (activeClient === client) {
+                        activeClient = null
+                    }
+                }
+                runCatching { coreStream.close() }
             }
         }
 
-        private fun handleStreamClient(client: Socket) {
-            client.use { remoteClient ->
-                remoteClient.tcpNoDelay = true
-                remoteClient.soTimeout = 8_000
-                val remoteInput = BufferedInputStream(remoteClient.getInputStream())
-                val authLine = readLine(remoteInput, MAX_LINE_BYTES)
-                if (authLine != "$CONTROL_PROTOCOL_PREFIX|$accessToken|stream") return
-
-                Socket().use { coreStream ->
-                    coreStream.connect(InetSocketAddress(PrivilegedCoreClient.LOOPBACK_HOST, coreStreamPort), 3_000)
-                    coreStream.tcpNoDelay = true
-                    val coreInput = BufferedInputStream(coreStream.getInputStream())
-                    val remoteOutput = BufferedOutputStream(remoteClient.getOutputStream())
-                    val buffer = ByteArray(64 * 1024)
-                    while (!closed.get()) {
-                        val count = coreInput.read(buffer)
-                        if (count < 0) break
-                        remoteOutput.write(buffer, 0, count)
-                        remoteOutput.flush()
-                    }
-                }
-            }
+        private fun isActive(candidate: Socket): Boolean = synchronized(lock) {
+            activeClient === candidate
         }
 
         fun close() {
             if (!closed.compareAndSet(false, true)) return
-            server.close()
+            val coreStream: Socket?
+            val client: Socket?
+            synchronized(lock) {
+                coreStream = activeCoreStream
+                client = activeClient
+                activeCoreStream = null
+                activeClient = null
+            }
+            runCatching { coreStream?.close() }
+            runCatching { client?.close() }
+        }
+
+        private companion object {
+            fun newHandle(): String {
+                val bytes = ByteArray(STREAM_HANDLE_BYTES)
+                SecureRandom().nextBytes(bytes)
+                return bytes.joinToString("") { "%02x".format(it) }
+            }
         }
     }
 

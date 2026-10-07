@@ -39,19 +39,40 @@ bool FlutterWindow::OnCreate() {
           flutter_controller_->engine()->messenger(),
           windows_shell::kCaptionVisualChannel,
           &flutter::StandardMethodCodec::GetInstance());
+  resize_state_channel_ =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          flutter_controller_->engine()->messenger(),
+          windows_shell::kResizeStateChannel,
+          &flutter::StandardMethodCodec::GetInstance());
 
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
-  flutter_controller_->engine()->SetNextFrameCallback([this]() { Show(); });
+  // Reveal on the first rendered frame so the window never flashes empty, with a
+  // timer as the hard guarantee that it becomes visible either way.
+  flutter_controller_->engine()->SetNextFrameCallback([this]() {
+    RevealWindow();
+  });
+  SetTimer(GetHandle(), kShowFallbackTimerId, kShowFallbackTimeoutMs, nullptr);
   flutter_controller_->ForceRedraw();
   return true;
 }
 
 void FlutterWindow::OnDestroy() {
+  if (GetHandle()) {
+    KillTimer(GetHandle(), kShowFallbackTimerId);
+  }
   caption_visual_channel_ = nullptr;
+  resize_state_channel_ = nullptr;
   open_with_bridge_ = nullptr;
   flutter_controller_ = nullptr;
 
   Win32Window::OnDestroy();
+}
+
+void FlutterWindow::RevealWindow() {
+  const HWND window = GetHandle();
+  if (!window) return;
+  KillTimer(window, kShowFallbackTimerId);
+  Show();
 }
 
 void FlutterWindow::OnCaptionButtonVisualState(int hovered_button,
@@ -69,9 +90,22 @@ void FlutterWindow::OnCaptionButtonVisualState(int hovered_button,
   caption_visual_channel_->InvokeMethod("update", std::move(state));
 }
 
+void FlutterWindow::OnResizeSessionChanged(bool active) {
+  if (!resize_state_channel_) return;
+  auto state = std::make_unique<flutter::EncodableValue>(flutter::EncodableMap{
+      {flutter::EncodableValue("active"), flutter::EncodableValue(active)},
+  });
+  resize_state_channel_->InvokeMethod("resize", std::move(state));
+}
+
 LRESULT FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                                       WPARAM const wparam,
                                       LPARAM const lparam) noexcept {
+  if (message == WM_TIMER && wparam == kShowFallbackTimerId) {
+    RevealWindow();
+    return 0;
+  }
+
   switch (message) {
     case WM_NCCALCSIZE:
     case WM_NCACTIVATE:
@@ -87,7 +121,12 @@ LRESULT FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     case WM_NCMOUSEMOVE:
     case WM_NCMOUSELEAVE:
     case WM_NCMOUSEHOVER:
+    case WM_SIZING:
       return Win32Window::MessageHandler(hwnd, message, wparam, lparam);
+  }
+
+  if (message == WM_EXITSIZEMOVE) {
+    return Win32Window::MessageHandler(hwnd, message, wparam, lparam);
   }
 
   if (flutter_controller_) {

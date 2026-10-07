@@ -21,6 +21,7 @@ version = "0.1.0"
 dependencies = [
  "androiddesktop-pairing-core",
  "mdns-sd",
+ "mpeg2ts",
  "native-tls",
  "serde",
  "serde_json",
@@ -326,6 +327,12 @@ dependencies = [
  "wasi",
  "windows-sys 0.61.2",
 ]
+
+[[package]]
+name = "mpeg2ts"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "83c1d679004305ea6e44eb53526da5816934a05b4b5b3b9a470e708a41d70a18"
 
 [[package]]
 name = "native-tls"

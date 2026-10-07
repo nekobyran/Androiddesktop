@@ -1,5 +1,8 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_design/flutter_design.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
@@ -44,21 +47,60 @@ class _RemoteSessionPaneState extends State<RemoteSessionPane> {
   late final Player _player;
   late final VideoController _videoController;
   final FocusNode _focusNode = FocusNode(debugLabel: 'remote-session');
+  final List<StreamSubscription<dynamic>> _playerSubscriptions = [];
+  final ValueNotifier<AppVideoPlayerState> _playerState =
+      ValueNotifier<AppVideoPlayerState>(
+        const AppVideoPlayerState(
+          position: Duration.zero,
+          duration: Duration.zero,
+        ),
+      );
+  double _audibleVolume = 1;
 
   @override
   void initState() {
     super.initState();
-    _player = Player();
+    _player = Player(
+      configuration: const PlayerConfiguration(logLevel: MPVLogLevel.info),
+    );
     _videoController = VideoController(_player);
-    _player.open(Media(widget.session.mediaUri), play: true).catchError((
-      Object error,
-    ) {
-      widget.onError(error);
-    });
+    _playerSubscriptions.addAll([
+      _player.stream.error.listen(widget.onError),
+      _player.stream.position.listen(
+        (position) =>
+            _updatePlayerState((state) => state.copyWith(position: position)),
+      ),
+      _player.stream.duration.listen(
+        (duration) =>
+            _updatePlayerState((state) => state.copyWith(duration: duration)),
+      ),
+      _player.stream.playing.listen(
+        (playing) =>
+            _updatePlayerState((state) => state.copyWith(playing: playing)),
+      ),
+      _player.stream.volume.listen((volume) {
+        if (volume > 0) _audibleVolume = volume;
+        _updatePlayerState((state) => state.copyWith(volume: volume));
+      }),
+    ]);
+    unawaited(
+      _openRemoteStream().catchError((Object error) {
+        widget.onError(error);
+      }),
+    );
+  }
+
+  /// Opens the MPEG-TS relay that the core already published for this session.
+  Future<void> _openRemoteStream() async {
+    await _player.open(Media(widget.session.mediaUri), play: true);
   }
 
   @override
   void dispose() {
+    for (final subscription in _playerSubscriptions) {
+      unawaited(subscription.cancel());
+    }
+    _playerState.dispose();
     _focusNode.dispose();
     _player.dispose();
     super.dispose();
@@ -67,84 +109,111 @@ class _RemoteSessionPaneState extends State<RemoteSessionPane> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
     final session = widget.session;
-    return Card(
-      clipBehavior: Clip.antiAlias,
-      margin: EdgeInsets.zero,
-      child: Column(
+    return ValueListenableBuilder<AppVideoPlayerState>(
+      valueListenable: _playerState,
+      builder: (context, playerState, _) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          SizedBox(
-            height: 52,
-            child: Padding(
-              padding: const EdgeInsets.only(left: 16, right: 6),
-              child: Row(
-                children: [
-                  Icon(
-                    Icons.smartphone_rounded,
-                    color: theme.colorScheme.primary,
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          session.deviceName,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.titleSmall,
-                        ),
-                        Text(
-                          '${session.width}×${session.height} · ${session.fps} FPS',
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: theme.colorScheme.onSurfaceVariant,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: '断开连接',
-                    onPressed: () => widget.onClose(),
-                    icon: const Icon(Icons.close_rounded),
-                  ),
-                ],
+          AppMasterDetailPaneHeader(
+            title: session.deviceName,
+            subtitle: '${session.width}×${session.height} · ${session.fps} FPS',
+            leading: Icon(Icons.smartphone_rounded, color: scheme.primary),
+            actions: [
+              IconButton(
+                tooltip: '断开连接',
+                onPressed: () => widget.onClose(),
+                icon: const Icon(Icons.close_rounded),
               ),
-            ),
+            ],
           ),
           Expanded(
             child: Focus(
               focusNode: _focusNode,
               onKeyEvent: _handleKeyEvent,
-              child: LayoutBuilder(
-                builder: (context, constraints) {
-                  final viewport = Size(
-                    constraints.maxWidth,
-                    constraints.maxHeight,
-                  );
-                  return GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTapDown: (_) => _focusNode.requestFocus(),
-                    onTapUp: (details) =>
-                        _handleTap(viewport, details.localPosition),
-                    child: ColoredBox(
-                      color: Colors.black,
-                      child: Video(
-                        controller: _videoController,
-                        fit: BoxFit.contain,
-                        controls: null,
-                        wakelock: false,
-                      ),
-                    ),
-                  );
-                },
-              ),
+              child: SingleChildScrollView(child: _buildPlayer(playerState)),
             ),
           ),
         ],
       ),
     );
+  }
+
+  Widget _buildPlayer(
+    AppVideoPlayerState playerState, {
+    VoidCallback? onFullscreen,
+  }) {
+    return AppVideoPlayer(
+      state: playerState,
+      preview: _RemoteVideoPreview(
+        controller: _videoController,
+        onFocusRequested: _focusNode.requestFocus,
+        onTap: _handleTap,
+      ),
+      onPlayPause: _togglePlayback,
+      onSeek: (position) => unawaited(_player.seek(position)),
+      onVolumeChanged: _setVolume,
+      onMuteChanged: _setMuted,
+      onPlaybackSpeedChanged: (speed) {
+        unawaited(_player.setRate(speed));
+        _updatePlayerState((state) => state.copyWith(playbackSpeed: speed));
+      },
+      onBrightnessChanged: (brightness) =>
+          _updatePlayerState((state) => state.copyWith(brightness: brightness)),
+      onContrastChanged: (contrast) =>
+          _updatePlayerState((state) => state.copyWith(contrast: contrast)),
+      onSaturationChanged: (saturation) =>
+          _updatePlayerState((state) => state.copyWith(saturation: saturation)),
+      onFullscreen: onFullscreen ?? () => _openFullscreen(context),
+      showAdjustments: false,
+    );
+  }
+
+  void _openFullscreen(BuildContext context) {
+    Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (routeContext) => Scaffold(
+          backgroundColor: Colors.black,
+          body: SafeArea(
+            child: Center(
+              child: ValueListenableBuilder<AppVideoPlayerState>(
+                valueListenable: _playerState,
+                builder: (context, playerState, _) => _buildPlayer(
+                  playerState,
+                  onFullscreen: () => Navigator.of(routeContext).pop(),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _updatePlayerState(
+    AppVideoPlayerState Function(AppVideoPlayerState state) update,
+  ) {
+    if (!mounted) return;
+    _playerState.value = update(_playerState.value);
+  }
+
+  void _togglePlayback() {
+    unawaited(_player.playOrPause());
+  }
+
+  void _setVolume(double volume) {
+    if (volume > 0) _audibleVolume = volume;
+    _updatePlayerState(
+      (state) => state.copyWith(volume: volume, muted: volume == 0),
+    );
+    unawaited(_player.setVolume(volume));
+  }
+
+  void _setMuted(bool muted) {
+    final volume = muted ? 0.0 : _audibleVolume;
+    _updatePlayerState((state) => state.copyWith(volume: volume, muted: muted));
+    unawaited(_player.setVolume(volume));
   }
 
   void _handleTap(Size viewport, Offset localPosition) {
@@ -170,6 +239,38 @@ class _RemoteSessionPaneState extends State<RemoteSessionPane> {
         .key(widget.session.id, androidKeyCode)
         .catchError(widget.onError);
     return KeyEventResult.handled;
+  }
+}
+
+class _RemoteVideoPreview extends StatelessWidget {
+  const _RemoteVideoPreview({
+    required this.controller,
+    required this.onFocusRequested,
+    required this.onTap,
+  });
+
+  final VideoController controller;
+  final VoidCallback onFocusRequested;
+  final void Function(Size viewport, Offset localPosition) onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final viewport = Size(constraints.maxWidth, constraints.maxHeight);
+        return GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTapDown: (_) => onFocusRequested(),
+          onTapUp: (details) => onTap(viewport, details.localPosition),
+          child: Video(
+            controller: controller,
+            fit: BoxFit.contain,
+            controls: null,
+            wakelock: false,
+          ),
+        );
+      },
+    );
   }
 }
 

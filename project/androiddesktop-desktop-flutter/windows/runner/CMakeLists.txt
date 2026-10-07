@@ -37,5 +37,11 @@ target_link_libraries(${BINARY_NAME} PRIVATE flutter flutter_wrapper_app)
 target_link_libraries(${BINARY_NAME} PRIVATE "dwmapi.lib" "shell32.lib" "ole32.lib")
 target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
 
+# The runner is a pure GUI process. WIN32 on add_executable already implies the
+# GUI subsystem; pinning it here keeps the guarantee even if the target
+# definition above is ever changed, which is what would otherwise make Windows
+# attach a black console window to the app on startup.
+target_link_options(${BINARY_NAME} PRIVATE "/SUBSYSTEM:WINDOWS")
+
 # Run the Flutter tool portions of the build. This must not be removed.
 add_dependencies(${BINARY_NAME} flutter_assemble)

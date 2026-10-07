@@ -22,7 +22,12 @@ namespace {
 #endif
 
 constexpr const wchar_t kWindowClassName[] = L"FLUTTER_RUNNER_WIN32_WINDOW";
-constexpr DWORD kCustomFrameWindowStyle = WS_OVERLAPPEDWINDOW & ~WS_CAPTION;
+// WS_CAPTION is dropped because the Flutter layer paints the title bar, but
+// WS_CLIPCHILDREN stays on so the host never repaints behind the Flutter child
+// while it resizes. The native shadow and border come back through
+// windows_shell::ExtendGlassAcrossWindow.
+constexpr DWORD kCustomFrameWindowStyle =
+    (WS_OVERLAPPEDWINDOW & ~WS_CAPTION) | WS_CLIPCHILDREN;
 constexpr const wchar_t kChildWindowProperty[] = L"FlutterWin32Window";
 constexpr const wchar_t kGetPreferredBrightnessRegKey[] =
     L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
@@ -109,9 +114,7 @@ LRESULT HitTestWindowFrame(HWND hwnd, LPARAM lparam) {
 }
 
 void ExtendTitleBarIntoClientArea(HWND hwnd) {
-  const double scale_factor = FlutterDesktopGetDpiForHWND(hwnd) / 96.0;
-  MARGINS margins = {0, 0, Scale(windows_shell::kTitleBarLogicalHeight, scale_factor), 0};
-  DwmExtendFrameIntoClientArea(hwnd, &margins);
+  windows_shell::ExtendGlassAcrossWindow(hwnd);
   SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
                SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOMOVE | SWP_NOSIZE |
                    SWP_FRAMECHANGED);
@@ -160,7 +163,12 @@ class WindowClassRegistrar {
           LoadIcon(window_class.hInstance, MAKEINTRESOURCE(IDI_APP_ICON));
       window_class.hbrBackground = nullptr;
       window_class.lpfnWndProc = Win32Window::WndProc;
-      RegisterClass(&window_class);
+      // A failing RegisterClass previously left class_registered_ set anyway,
+      // which turned a class registration problem into a silent no window.
+      if (!RegisterClass(&window_class) &&
+          GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
+        return nullptr;
+      }
       class_registered_ = true;
     }
     return kWindowClassName;
@@ -190,18 +198,28 @@ bool Win32Window::Create(const std::wstring& title, const Point& origin,
                          const Size& size) {
   Destroy();
   destroy_notified_ = false;
+  last_create_error_ = 0;
+
+  const wchar_t* window_class =
+      WindowClassRegistrar::GetInstance()->GetWindowClass();
+  if (!window_class) {
+    last_create_error_ = GetLastError();
+    Destroy();
+    return false;
+  }
 
   const POINT target_point = {static_cast<LONG>(origin.x),
                               static_cast<LONG>(origin.y)};
   HMONITOR monitor = MonitorFromPoint(target_point, MONITOR_DEFAULTTONEAREST);
   const double scale_factor = FlutterDesktopGetDpiForMonitor(monitor) / 96.0;
   HWND window = CreateWindow(
-      WindowClassRegistrar::GetInstance()->GetWindowClass(), title.c_str(),
+      window_class, title.c_str(),
                   kCustomFrameWindowStyle, Scale(origin.x, scale_factor),
       Scale(origin.y, scale_factor), Scale(size.width, scale_factor),
       Scale(size.height, scale_factor), nullptr, nullptr,
       GetModuleHandle(nullptr), this);
   if (!window) {
+    last_create_error_ = GetLastError();
     Destroy();
     return false;
   }
@@ -209,6 +227,7 @@ bool Win32Window::Create(const std::wstring& title, const Point& origin,
   UpdateTheme(window);
   ExtendTitleBarIntoClientArea(window);
   if (!OnCreate()) {
+    last_create_error_ = ERROR_NOT_READY;
     Destroy();
     return false;
   }
@@ -263,6 +282,9 @@ LRESULT Win32Window::MessageHandler(HWND hwnd, UINT const message,
                                     LPARAM const lparam) noexcept {
   switch (message) {
     case WM_NCCALCSIZE:
+      // The Flutter layer owns the whole client area; returning 0 tells Windows
+      // the window rect is the client rect. Maximized and snapped geometry is
+      // kept inside the work area by the WM_GETMINMAXINFO branch below.
       return 0;
     case WM_NCPAINT:
     case WM_NCUAHDRAWCAPTION:
@@ -301,6 +323,23 @@ LRESULT Win32Window::MessageHandler(HWND hwnd, UINT const message,
         return 0;
       }
       break;
+  }
+
+  if (message == WM_SIZING) {
+    // WM_SIZING is only sent while the user drags a window border, so it
+    // distinguishes a resize loop from a plain caption drag (WM_MOVING).
+    if (!resize_session_) {
+      resize_session_ = true;
+      OnResizeSessionChanged(true);
+    }
+    return DefWindowProc(hwnd, message, wparam, lparam);
+  }
+
+  if (message == WM_EXITSIZEMOVE && resize_session_) {
+    resize_session_ = false;
+    windows_shell::UpdateRoundedCornerPreference(hwnd);
+    OnResizeSessionChanged(false);
+    return 0;
   }
 
   LRESULT dwm_result = 0;
@@ -344,11 +383,10 @@ LRESULT Win32Window::MessageHandler(HWND hwnd, UINT const message,
       return 0;
     }
     case WM_SIZE: {
-      const RECT rect = GetClientArea();
-      if (child_content_) {
-        MoveWindow(child_content_, rect.left, rect.top, rect.right - rect.left,
-                   rect.bottom - rect.top, TRUE);
-      }
+      // The Flutter view derives its viewport metrics from this child window's
+      // real WM_SIZE. Keep that path intact during interactive resizes; the
+      // Flutter resize overlay hides the intermediate re-layout until release.
+      SyncChildToClientArea();
       windows_shell::UpdateRoundedCornerPreference(hwnd);
       SetCaptionButtonVisualState(caption_hovered_button_,
                                   caption_pressed_button_, true);
@@ -409,10 +447,15 @@ void Win32Window::SetChildContent(HWND content) {
   original_child_wndproc_ = reinterpret_cast<WNDPROC>(
       SetWindowLongPtr(content, GWLP_WNDPROC,
                        reinterpret_cast<LONG_PTR>(Win32Window::ChildWndProc)));
-  const RECT frame = GetClientArea();
-  MoveWindow(content, frame.left, frame.top, frame.right - frame.left,
-             frame.bottom - frame.top, TRUE);
+  SyncChildToClientArea();
   SetFocus(child_content_);
+}
+
+void Win32Window::SyncChildToClientArea() {
+  if (!child_content_) return;
+  const RECT frame = GetClientArea();
+  MoveWindow(child_content_, frame.left, frame.top, frame.right - frame.left,
+             frame.bottom - frame.top, TRUE);
 }
 
 RECT Win32Window::GetClientArea() {
@@ -434,6 +477,8 @@ void Win32Window::OnDestroy() {}
 void Win32Window::OnCaptionButtonVisualState(int hovered_button,
                                              int pressed_button) {}
 
+void Win32Window::OnResizeSessionChanged(bool active) {}
+
 void Win32Window::SetCaptionButtonVisualState(int hovered_button,
                                               int pressed_button, bool force) {
   if (!force && caption_hovered_button_ == hovered_button &&
@@ -449,11 +494,14 @@ void Win32Window::UpdateTheme(HWND const window) {
   windows_shell::UpdateRoundedCornerPreference(window);
   DWORD light_mode = 1;
   DWORD light_mode_size = sizeof(light_mode);
+  bool dark_mode = false;
   if (RegGetValue(HKEY_CURRENT_USER, kGetPreferredBrightnessRegKey,
                   kGetPreferredBrightnessRegValue, RRF_RT_REG_DWORD, nullptr,
                   &light_mode, &light_mode_size) == ERROR_SUCCESS) {
-    BOOL enable_dark_mode = light_mode == 0;
+    dark_mode = light_mode == 0;
+    BOOL enable_dark_mode = dark_mode ? TRUE : FALSE;
     DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE,
                           &enable_dark_mode, sizeof(enable_dark_mode));
   }
+  windows_shell::ApplyWindowBackdrop(window, dark_mode);
 }

@@ -734,6 +734,7 @@ pub const CUSTOMIZATION_DOCK_MINIMIZE_ICON_OFFSET_DP: i32 = 45;
 /// 移动模式桌面图标网格：列数与行数，与启动台网格互相独立。
 pub const CUSTOMIZATION_DESKTOP_COLUMNS: i32 = 46;
 pub const CUSTOMIZATION_DESKTOP_ROWS: i32 = 47;
+pub const CUSTOMIZATION_LAUNCHER_ICON_SIZE_DP: i32 = 48;
 
 /// One-time migration boundary for persisted route values created before the desktop was
 /// standardized on the application-owned trusted VirtualDisplay workspace. Historical names
@@ -928,6 +929,7 @@ pub fn normalize_customization_int(setting: i32, value: i32) -> Result<i32, Stri
         CUSTOMIZATION_DOCK_MINIMIZE_FRAME_WAIT => 0..=6,
         CUSTOMIZATION_DOCK_MINIMIZE_ICON_OFFSET_DP => 0..=320,
         CUSTOMIZATION_DESKTOP_COLUMNS | CUSTOMIZATION_DESKTOP_ROWS => 3..=12,
+        CUSTOMIZATION_LAUNCHER_ICON_SIZE_DP => 40..=124,
 
         _ => return Err(format!("unknown customization setting id: {setting}")),
 
@@ -5314,6 +5316,8 @@ mod tests {
         assert_eq!(normalize_customization_int(CUSTOMIZATION_DESKTOP_ROWS, 6).unwrap(), 6);
         assert_eq!(normalize_customization_int(CUSTOMIZATION_DESKTOP_COLUMNS, 99).unwrap(), 12);
         assert_eq!(normalize_customization_int(CUSTOMIZATION_DESKTOP_ROWS, 1).unwrap(), 3);
+        assert_eq!(normalize_customization_int(CUSTOMIZATION_LAUNCHER_ICON_SIZE_DP, 999).unwrap(), 124);
+        assert_eq!(normalize_customization_int(CUSTOMIZATION_LAUNCHER_ICON_SIZE_DP, 20).unwrap(), 40);
         assert!(normalize_customization_int(999, 10).is_err());
     }
 
