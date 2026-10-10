@@ -45,8 +45,6 @@ class Win32Window {
                                  LPARAM const lparam) noexcept;
   virtual bool OnCreate();
   virtual void OnDestroy();
-  virtual void OnCaptionButtonVisualState(int hovered_button,
-                                          int pressed_button);
 
   // Called when the user starts or ends an interactive window resize.
   // Subclasses forward this to Flutter so the content can be blurred while the
@@ -59,31 +57,18 @@ class Win32Window {
   static LRESULT CALLBACK WndProc(HWND const window, UINT const message,
                                   WPARAM const wparam,
                                   LPARAM const lparam) noexcept;
-  static LRESULT CALLBACK ChildWndProc(HWND const window, UINT const message,
-                                       WPARAM const wparam,
-                                       LPARAM const lparam) noexcept;
-  LRESULT ChildMessageHandler(HWND window, UINT const message,
-                              WPARAM const wparam,
-                              LPARAM const lparam) noexcept;
 
   static Win32Window* GetThisFromHandle(HWND const window) noexcept;
-  static void UpdateTheme(HWND const window);
 
-  void DetachChildContent();
   void NotifyDestroyedOnce();
-  void SetCaptionButtonVisualState(int hovered_button, int pressed_button,
-                                   bool force = false);
   void SyncChildToClientArea();
 
   bool quit_on_close_ = false;
   bool destroy_notified_ = true;
   bool resize_session_ = false;
   unsigned long last_create_error_ = 0;
-  int caption_hovered_button_ = 0;
-  int caption_pressed_button_ = 0;
   HWND window_handle_ = nullptr;
   HWND child_content_ = nullptr;
-  WNDPROC original_child_wndproc_ = nullptr;
 };
 
 #endif  // RUNNER_WIN32_WINDOW_H_

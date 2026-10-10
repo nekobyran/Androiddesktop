@@ -41,6 +41,10 @@ void main() {
     await tester.pump(const Duration(milliseconds: 20));
 
     expect(api.openedDeviceIds, ['phone-abcdefghijklmnop']);
+    expect(
+      find.textContaining('test stops before media playback'),
+      findsOneWidget,
+    );
   });
 
   testWidgets('transient auto-connect failure does not disable later retry', (

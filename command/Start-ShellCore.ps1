@@ -65,7 +65,7 @@ $token = ((Invoke-Adb shell cat $tokenPath) -join '').Trim()
 if ($token -notmatch '^[A-Za-z0-9_-]{40,64}$') {
     # Production builds are not debuggable, so run-as cannot reach the internal token; the
     # app-scoped external token is the same value that CoreAuthTokenStore writes on every launch.
-    throw "Could not read a valid core token for $HostPackage from $tokenPath (got '$token')."
+    throw "Could not read a valid core token for $HostPackage from $tokenPath."
 }
 $token | Set-Content (Join-Path $OutputDir '01-token.txt') -Encoding utf8
 
@@ -74,11 +74,42 @@ if (!$apkPath) { throw "Could not resolve APK path for $HostPackage." }
 $apkPath | Set-Content (Join-Path $OutputDir '02-apk.txt') -Encoding utf8
 
 $dexPath = '/data/local/tmp/androiddesktop-shell-core.dex'
-$dexStat = Invoke-Adb shell "ls -l $dexPath"
-$dexStat | Set-Content (Join-Path $OutputDir '03-dex.txt') -Encoding utf8
+$localApk = Join-Path $OutputDir 'installed-core.apk'
+Invoke-Adb pull $apkPath $localApk | Out-Null
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$archive = [IO.Compression.ZipFile]::OpenRead($localApk)
+try {
+    $coreDex = $null
+    foreach ($entry in $archive.Entries | Where-Object FullName -Match '^classes[0-9]*\.dex$') {
+        $inputStream = $entry.Open()
+        $buffer = [IO.MemoryStream]::new()
+        try {
+            $inputStream.CopyTo($buffer)
+            $bytes = $buffer.ToArray()
+            if ([Text.Encoding]::ASCII.GetString($bytes).Contains('Lio/github/androiddesktop/ShellCoreMain;')) {
+                $coreDex = $bytes
+                break
+            }
+        } finally {
+            $inputStream.Dispose()
+            $buffer.Dispose()
+        }
+    }
+    if ($null -eq $coreDex) { throw 'Installed APK does not contain ShellCoreMain.' }
+    $localDex = Join-Path $OutputDir 'installed-core.dex'
+    [IO.File]::WriteAllBytes($localDex, $coreDex)
+} finally {
+    $archive.Dispose()
+}
 
-Invoke-Adb shell "pkill -f io.github.androiddesktop:desktop_core" 2>$null | Out-Null
+$corePids = ((Invoke-Adb shell "pidof io.github.androiddesktop:desktop_core; exit 0") -join ' ').Trim()
+if ($corePids) {
+    Invoke-Adb shell "kill $corePids" | Out-Null
+}
 Start-Sleep -Milliseconds 700
+Invoke-Adb shell "if [ -f $dexPath ]; then chmod 644 $dexPath; fi" | Out-Null
+Invoke-Adb push $localDex $dexPath | Out-Null
+Invoke-Adb shell "chmod 444 $dexPath" | Out-Null
 
 # setsid detaches the core from the adb shell session so it survives the adb client exiting.
 $startCommand = "setsid sh -c 'CLASSPATH=$dexPath /system/bin/app_process /system/bin --nice-name=io.github.androiddesktop:desktop_core io.github.androiddesktop.ShellCoreMain --token-file $tokenPath' > /data/local/tmp/androiddesktop-core.log 2>&1 < /dev/null &"
@@ -108,7 +139,6 @@ Start-Sleep -Seconds 6
 $recovery = @(Invoke-Adb logcat -d -v brief | Select-String -Pattern 'AndroiddesktopCoreRecovery' | Select-Object -Last 4)
 $recovery | Set-Content (Join-Path $OutputDir '07-recovery.txt') -Encoding utf8
 
-Write-Host "token=$token"
 Write-Host "ping=$ping"
 Write-Host "core=$($pidLine -join ' | ')"
 Write-Host ($recovery -join "`n")

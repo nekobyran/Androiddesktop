@@ -111,6 +111,12 @@ class PrivilegedCoreClient(context: Context) {
             readTimeoutMs = 10_000,
         )
 
+    fun restoreTaskToMainDisplay(displayId: Int, packageName: String): Result =
+        request(
+            "task-move|$displayId|0|${sanitizePackage(packageName)}",
+            readTimeoutMs = 10_000,
+        )
+
             fun systemWindowLaunch(packageName: String, bounds: Rect): Result {
         val safePackage = sanitizePackage(packageName)
         require(bounds.width() > 0 && bounds.height() > 0) { "invalid bounds=$bounds" }

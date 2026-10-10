@@ -79,8 +79,11 @@ class _RemoteSessionPaneState extends State<RemoteSessionPane> {
             _updatePlayerState((state) => state.copyWith(playing: playing)),
       ),
       _player.stream.volume.listen((volume) {
-        if (volume > 0) _audibleVolume = volume;
-        _updatePlayerState((state) => state.copyWith(volume: volume));
+        final normalized = volume / 100;
+        if (normalized > 0) _audibleVolume = normalized;
+        _updatePlayerState(
+          (state) => state.copyWith(volume: normalized, muted: volume == 0),
+        );
       }),
     ]);
     unawaited(
@@ -92,7 +95,11 @@ class _RemoteSessionPaneState extends State<RemoteSessionPane> {
 
   /// Opens the MPEG-TS relay that the core already published for this session.
   Future<void> _openRemoteStream() async {
-    await _player.open(Media(widget.session.mediaUri), play: true);
+    // A fresh live player needs no stop/loadlist cycle. Select the appended
+    // stream explicitly so mpv starts reading its relay immediately.
+    await _player.add(Media(widget.session.mediaUri));
+    await _player.jump(0);
+    await _player.play();
   }
 
   @override
@@ -117,6 +124,7 @@ class _RemoteSessionPaneState extends State<RemoteSessionPane> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           AppMasterDetailPaneHeader(
+            safeAreaTop: false,
             title: session.deviceName,
             subtitle: '${session.width}×${session.height} · ${session.fps} FPS',
             leading: Icon(Icons.smartphone_rounded, color: scheme.primary),
@@ -207,13 +215,13 @@ class _RemoteSessionPaneState extends State<RemoteSessionPane> {
     _updatePlayerState(
       (state) => state.copyWith(volume: volume, muted: volume == 0),
     );
-    unawaited(_player.setVolume(volume));
+    unawaited(_player.setVolume(volume * 100));
   }
 
   void _setMuted(bool muted) {
     final volume = muted ? 0.0 : _audibleVolume;
     _updatePlayerState((state) => state.copyWith(volume: volume, muted: muted));
-    unawaited(_player.setVolume(volume));
+    unawaited(_player.setVolume(volume * 100));
   }
 
   void _handleTap(Size viewport, Offset localPosition) {

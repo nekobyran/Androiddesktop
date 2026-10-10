@@ -7,7 +7,6 @@
 
 #include <memory>
 
-#include "open_with_bridge.h"
 #include "win32_window.h"
 
 
@@ -19,8 +18,6 @@ class FlutterWindow : public Win32Window {
  protected:
   bool OnCreate() override;
   void OnDestroy() override;
-  void OnCaptionButtonVisualState(int hovered_button,
-                                  int pressed_button) override;
   void OnResizeSessionChanged(bool active) override;
   LRESULT MessageHandler(HWND window, UINT const message, WPARAM const wparam,
                          LPARAM const lparam) noexcept override;
@@ -35,9 +32,6 @@ class FlutterWindow : public Win32Window {
 
   flutter::DartProject project_;
   std::unique_ptr<flutter::FlutterViewController> flutter_controller_;
-  std::unique_ptr<OpenWithBridge> open_with_bridge_;
-  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
-      caption_visual_channel_;
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
       resize_state_channel_;
 

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_design/flutter_design.dart' as design;
@@ -16,16 +18,44 @@ class App extends StatefulWidget {
   State<App> createState() => _AppState();
 }
 
-class _AppState extends State<App> {
+class _AppState extends State<App> with SingleTickerProviderStateMixin {
   static const _title = 'Androiddesktop Remote';
   static const _seedColor = Color(0xFF6750A4);
   final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
+  late final design.MethodChannelAppWindowsBackdropPlatform _backdropPlatform;
+  late final design.AppWindowsBackdropController _backdrop;
+
+  @override
+  void initState() {
+    super.initState();
+    _backdropPlatform = design.MethodChannelAppWindowsBackdropPlatform();
+    _backdrop = design.AppWindowsBackdropController(
+      vsync: this,
+      platform: _backdropPlatform,
+    );
+    unawaited(_backdrop.initialize());
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    unawaited(
+      _backdrop.setDark(
+        MediaQuery.platformBrightnessOf(context) == Brightness.dark,
+      ),
+    );
+    _backdrop.setReducedMotion(MediaQuery.disableAnimationsOf(context));
+  }
+
+  @override
+  void dispose() {
+    _backdrop.dispose();
+    unawaited(_backdropPlatform.dispose());
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
-    // The Windows runner composites the window over the DWM Acrylic backdrop,
-    // so the window scrim is translucent there. Every other platform keeps the
-    // opaque surface hierarchy.
     final translucentWindow =
         !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
     return MaterialApp(
@@ -51,12 +81,16 @@ class _AppState extends State<App> {
         title: _title,
         icon: Icons.apps_rounded,
         child: WindowResizeBlurHost(
-          child: design.AppWindowsShell(
-            navigatorKey: _navigatorKey,
-            title: _title,
-            closeTopTransientLayer: () => false,
-            nativeMaterialVisible: translucentWindow,
-            child: child ?? const SizedBox.shrink(),
+          child: ListenableBuilder(
+            listenable: _backdrop,
+            builder: (context, _) => design.AppWindowsShell(
+              navigatorKey: _navigatorKey,
+              title: _title,
+              closeTopTransientLayer: () => false,
+              nativeMaterialVisible: _backdrop.nativeActive,
+              materialAnimation: _backdrop.progress,
+              child: child ?? const SizedBox.shrink(),
+            ),
           ),
         ),
       ),

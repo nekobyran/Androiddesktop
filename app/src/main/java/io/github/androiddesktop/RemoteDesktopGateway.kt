@@ -337,6 +337,16 @@ object RemoteDesktopGateway {
         val density = parts[3].toIntOrNull() ?: return "ERR invalid density"
         val fps = parts[4].toIntOrNull() ?: return "ERR invalid fps"
         val core = PrivilegedCoreClient(appContext)
+        if (!core.ping(350).success) {
+            val recovery = PrivilegedCoreRecovery.recover(
+                context = appContext,
+                privilegeChannel = DesktopCustomizationStore(appContext).load().privilegeChannel,
+                reason = "remote-display-create",
+            )
+            if (!recovery.coreStarted) {
+                return "ERR core ${sanitizeError(recovery.message)}"
+            }
+        }
         val result = core.createTrustedDisplay(width, height, density, fps)
         val info = result.info ?: return "ERR core ${sanitizeError(result.response)}"
 
@@ -367,9 +377,14 @@ object RemoteDesktopGateway {
         val displayId = parts[1].toIntOrNull() ?: return "ERR invalid displayId"
         val proxy = streamProxies[displayId] ?: return "ERR display session not found"
         if (proxy.ownerClientId != ownerClientId) return "ERR display owner"
+        val core = PrivilegedCoreClient(appContext)
+        // MainActivity is singleTask. Restore its task before removing remote tasks,
+        // otherwise Android also kills the process that must send this reply.
+        val restored = core.restoreTaskToMainDisplay(displayId, appContext.packageName)
+        if (!restored.success) return "ERR restore ${sanitizeError(restored.response)}"
         streamProxies.remove(displayId, proxy)
         proxy.close()
-        val result = PrivilegedCoreClient(appContext).releaseTrustedDisplay(displayId)
+        val result = core.releaseTrustedDisplay(displayId)
         return if (result.success) "OK display released id=$displayId" else "ERR core ${sanitizeError(result.response)}"
     }
 

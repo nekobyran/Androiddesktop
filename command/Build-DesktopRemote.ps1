@@ -126,9 +126,6 @@ if ($Package) {
     $zipName = "AndroiddesktopRemote-$version-windows-x64.zip"
     $zipPath = Join-Path $releaseRoot $zipName
     Compress-Archive -Path (Join-Path $bundleRoot '*') -DestinationPath $zipPath -CompressionLevel Optimal -Force
-    $hash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
-    $shaPath = "$zipPath.sha256"
-    Set-Content -LiteralPath $shaPath -Value "$hash  $zipName" -Encoding utf8NoBOM
     Write-Output "Release package: $zipPath"
-    Write-Output "SHA256: $hash"
+    Write-Output "Package bytes: $((Get-Item -LiteralPath $zipPath).Length)"
 }

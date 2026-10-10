@@ -26,6 +26,7 @@ class _HomePageState extends State<HomePage> {
   List<RemoteDeviceView> _devices = const [];
   final List<RemoteSessionView> _sessions = [];
   final Set<String> _busyDeviceIds = {};
+  final Map<String, String> _connectionErrors = {};
   final Set<String> _manuallyDisconnectedDeviceIds = {};
   bool _directConnectBusy = false;
   String? _discoveryError;
@@ -78,6 +79,7 @@ class _HomePageState extends State<HomePage> {
             devices: _devices,
             sessions: _sessions,
             busyDeviceIds: _busyDeviceIds,
+            connectionErrors: _connectionErrors,
             directConnectBusy: _directConnectBusy,
             discoveryError: _discoveryError,
             onConnect: _connectFromUser,
@@ -313,10 +315,18 @@ class _HomePageState extends State<HomePage> {
         await _api.closeSession(session.id);
         return;
       }
-      setState(() => _sessions.add(session));
+      setState(() {
+        _connectionErrors.remove(device.id);
+        _sessions.add(session);
+      });
     } catch (error) {
-      if (mounted && !automatic) {
-        _showError(error);
+      if (mounted) {
+        setState(() {
+          _connectionErrors[device.id] = error is RemoteCoreException
+              ? error.message
+              : '设备连接失败，请重试';
+        });
+        if (!automatic) _showError(error);
       }
     } finally {
       if (mounted) {
@@ -350,6 +360,7 @@ class _DevicePane extends StatelessWidget {
     required this.devices,
     required this.sessions,
     required this.busyDeviceIds,
+    required this.connectionErrors,
     required this.directConnectBusy,
     required this.discoveryError,
     required this.onConnect,
@@ -359,6 +370,7 @@ class _DevicePane extends StatelessWidget {
   final List<RemoteDeviceView> devices;
   final List<RemoteSessionView> sessions;
   final Set<String> busyDeviceIds;
+  final Map<String, String> connectionErrors;
   final bool directConnectBusy;
   final String? discoveryError;
   final ValueChanged<RemoteDeviceView> onConnect;
@@ -448,6 +460,7 @@ class _DevicePane extends StatelessWidget {
                     );
                     final busy = busyDeviceIds.contains(device.id);
                     final pairingState = device.paired ? '已永久配对' : '等待 6 位配对码';
+                    final connectionError = connectionErrors[device.id];
                     return ListTile(
                       contentPadding: const EdgeInsets.only(
                         left: 24,
@@ -469,8 +482,9 @@ class _DevicePane extends StatelessWidget {
                         overflow: TextOverflow.ellipsis,
                       ),
                       subtitle: Text(
-                        '${device.host}:${device.port}\n$pairingState · ${device.transport}',
-                        maxLines: 2,
+                        '${device.host}:${device.port}\n$pairingState · ${device.transport}'
+                        '${connectionError == null ? '' : '\n$connectionError'}',
+                        maxLines: connectionError == null ? 2 : 5,
                         overflow: TextOverflow.ellipsis,
                       ),
                       isThreeLine: true,

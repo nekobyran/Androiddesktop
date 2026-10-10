@@ -328,6 +328,19 @@ public final class ShellCoreMain {
 
             }
 
+            case "task-move": {
+                if (parts.length != 4) return "ERR usage task-move|source|target|package";
+                final Integer source = parseInt(parts[1]);
+                final Integer target = parseInt(parts[2]);
+                final String pkg = validPackage(parts[3]);
+                if (source == null || target == null || pkg == null) return "ERR invalid task-move arguments";
+                synchronized (DISPLAY_SESSIONS) {
+                    if (!DISPLAY_SESSIONS.containsKey(source)) return "ERR trusted display not owned id=" + source;
+                    if (target != 0 && !DISPLAY_SESSIONS.containsKey(target)) return "ERR trusted display not owned id=" + target;
+                }
+                return ActivityTaskRouter.moveTaskToDisplay(source, target, pkg);
+            }
+
                         case "task-status": {
                 if (parts.length != 3) return "ERR usage task-status|displayId|package";
                 final Integer displayId = parseInt(parts[1]);

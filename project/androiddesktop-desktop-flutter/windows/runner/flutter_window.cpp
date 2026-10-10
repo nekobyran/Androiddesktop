@@ -5,15 +5,6 @@
 #include <optional>
 
 #include "flutter/generated_plugin_registrant.h"
-#include "windows_shell_contract.h"
-
-#ifndef WM_NCUAHDRAWCAPTION
-#define WM_NCUAHDRAWCAPTION 0x00AE
-#endif
-
-#ifndef WM_NCUAHDRAWFRAME
-#define WM_NCUAHDRAWFRAME 0x00AF
-#endif
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
     : project_(project) {}
@@ -30,19 +21,11 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
 
-    RegisterPlugins(flutter_controller_->engine());
-  open_with_bridge_ = std::make_unique<OpenWithBridge>(
-      flutter_controller_->engine()->messenger());
-  caption_visual_channel_ =
-
-      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
-          flutter_controller_->engine()->messenger(),
-          windows_shell::kCaptionVisualChannel,
-          &flutter::StandardMethodCodec::GetInstance());
+  RegisterPlugins(flutter_controller_->engine());
   resize_state_channel_ =
       std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
           flutter_controller_->engine()->messenger(),
-          windows_shell::kResizeStateChannel,
+          "app/windows_resize_state",
           &flutter::StandardMethodCodec::GetInstance());
 
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
@@ -60,9 +43,7 @@ void FlutterWindow::OnDestroy() {
   if (GetHandle()) {
     KillTimer(GetHandle(), kShowFallbackTimerId);
   }
-  caption_visual_channel_ = nullptr;
   resize_state_channel_ = nullptr;
-  open_with_bridge_ = nullptr;
   flutter_controller_ = nullptr;
 
   Win32Window::OnDestroy();
@@ -73,21 +54,6 @@ void FlutterWindow::RevealWindow() {
   if (!window) return;
   KillTimer(window, kShowFallbackTimerId);
   Show();
-}
-
-void FlutterWindow::OnCaptionButtonVisualState(int hovered_button,
-                                               int pressed_button) {
-  if (!caption_visual_channel_) return;
-  auto state = std::make_unique<flutter::EncodableValue>(
-      flutter::EncodableMap{
-          {flutter::EncodableValue("hovered"),
-           flutter::EncodableValue(hovered_button)},
-          {flutter::EncodableValue("pressed"),
-           flutter::EncodableValue(pressed_button)},
-          {flutter::EncodableValue("maximized"),
-           flutter::EncodableValue(IsZoomed(GetHandle()) != FALSE)},
-      });
-  caption_visual_channel_->InvokeMethod("update", std::move(state));
 }
 
 void FlutterWindow::OnResizeSessionChanged(bool active) {
@@ -106,26 +72,7 @@ LRESULT FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     return 0;
   }
 
-  switch (message) {
-    case WM_NCCALCSIZE:
-    case WM_NCACTIVATE:
-    case WM_NCPAINT:
-    case WM_NCUAHDRAWCAPTION:
-    case WM_NCUAHDRAWFRAME:
-    case WM_GETMINMAXINFO:
-    case WM_NCHITTEST:
-    case WM_NCLBUTTONDOWN:
-    case WM_NCLBUTTONUP:
-    case WM_NCLBUTTONDBLCLK:
-    case WM_NCRBUTTONUP:
-    case WM_NCMOUSEMOVE:
-    case WM_NCMOUSELEAVE:
-    case WM_NCMOUSEHOVER:
-    case WM_SIZING:
-      return Win32Window::MessageHandler(hwnd, message, wparam, lparam);
-  }
-
-  if (message == WM_EXITSIZEMOVE) {
+  if (message == WM_SIZING || message == WM_EXITSIZEMOVE) {
     return Win32Window::MessageHandler(hwnd, message, wparam, lparam);
   }
 

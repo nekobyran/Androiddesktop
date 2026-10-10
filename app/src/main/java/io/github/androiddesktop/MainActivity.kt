@@ -5532,6 +5532,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
             launcherIconRefreshPosted = true
             rootLayer.postOnAnimation {
                 launcherIconRefreshPosted = false
+                if (isFinishing || isDestroyed) return@postOnAnimation
                 if (::launcherPagedAdapter.isInitialized) launcherPagedAdapter.notifyDataSetChanged()
                 if (::launcherListAdapter.isInitialized) launcherListAdapter.notifyDataSetChanged()
                 refreshPinnedDockApps()
@@ -5552,6 +5553,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         if (app.packageName.isEmpty() || isFileManagerApp(app) || isSettingsApp(app)) {
             return monochromeIcon(key, fallback, tint)
         }
+        if (isFinishing || isDestroyed) return monochromeIcon(key, fallback, tint)
         launcherExecutor.execute {
             if (loadLauncherIconBlocking(app) != null) scheduleLauncherIconRefresh()
         }
