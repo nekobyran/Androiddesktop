@@ -330,7 +330,7 @@ pub fn desktop_items_transition(request: DesktopItemsTransition<'_>) -> Result<S
             if source_index == target_index {
                 return Err("Cannot merge a desktop app with itself".to_string());
             }
-                        if items[source_index].kind != DesktopItemKindCore::App
+            if items[source_index].kind != DesktopItemKindCore::App
                 || items[target_index].kind != DesktopItemKindCore::App
                 || items[source_index].parent_folder_id.is_some()
                 || items[target_index].parent_folder_id.is_some()
@@ -766,10 +766,12 @@ pub fn window_route_storage_v1_to_current_id(stored: &str) -> Result<i32, String
 pub const PRIVILEGE_BACKEND_SHIZUKU_SUI: i32 = 0;
 pub const PRIVILEGE_BACKEND_WIRELESS_ADB: i32 = 1;
 pub const PRIVILEGE_BACKEND_STELLAR: i32 = 2;
+pub const PRIVILEGE_BACKEND_ROOT: i32 = 3;
 
 pub fn privilege_channel_plan(channel: i32) -> Result<Vec<i32>, String> {
     match channel {
         0 => Ok(vec![
+            PRIVILEGE_BACKEND_ROOT,
             PRIVILEGE_BACKEND_SHIZUKU_SUI,
             PRIVILEGE_BACKEND_WIRELESS_ADB,
             PRIVILEGE_BACKEND_STELLAR,
@@ -777,6 +779,7 @@ pub fn privilege_channel_plan(channel: i32) -> Result<Vec<i32>, String> {
         1 => Ok(vec![PRIVILEGE_BACKEND_SHIZUKU_SUI]),
         2 => Ok(vec![PRIVILEGE_BACKEND_WIRELESS_ADB]),
         3 => Ok(vec![PRIVILEGE_BACKEND_STELLAR]),
+        4 => Ok(vec![PRIVILEGE_BACKEND_ROOT]),
         _ => Err(format!("unknown privilege channel id: {channel}")),
     }
 }
@@ -800,16 +803,18 @@ pub fn privilege_channel_label(channel: i32) -> Result<&'static str, String> {
         1 => Ok("Shizuku / Sui"),
         2 => Ok("无线调试 ADB"),
         3 => Ok("Stellar"),
+        4 => Ok("Root"),
         _ => Err(format!("unknown privilege channel id: {channel}")),
     }
 }
 
 pub fn privilege_channel_summary(channel: i32) -> Result<&'static str, String> {
     match channel {
-        0 => Ok("自动选择当前可用的特权通道；技术路线本身不随权限来源改变。"),
+        0 => Ok("优先使用已经明确授权的 Root，然后选择其他可用特权通道。"),
         1 => Ok("通过 Shizuku/Sui UserService 或 Binder 权限执行所选技术路线。"),
         2 => Ok("通过设备本机无线调试 ADB shell/app_process 权限执行所选技术路线。"),
         3 => Ok("通过 Stellar 特权服务执行所选技术路线；当前 Androiddesktop 尚未接入 Stellar SDK 时必须明确报告不可用。"),
+        4 => Ok("先在设置中明确授予 Root；授权后可恢复系统身份的窗口核心。撤销授权后停止自动尝试。"),
         _ => Err(format!("unknown privilege channel id: {channel}")),
     }
 }
@@ -830,8 +835,15 @@ pub fn wallpaper_rotation_index(
         .rem_euclid(i64::from(item_count)) as i32)
 }
 
-pub fn wallpaper_day_period_id(day_start_hour: i32, night_start_hour: i32, current_hour: i32) -> Result<i32, String> {
-    if !(0..=23).contains(&day_start_hour) || !(0..=23).contains(&night_start_hour) || !(0..=23).contains(&current_hour) {
+pub fn wallpaper_day_period_id(
+    day_start_hour: i32,
+    night_start_hour: i32,
+    current_hour: i32,
+) -> Result<i32, String> {
+    if !(0..=23).contains(&day_start_hour)
+        || !(0..=23).contains(&night_start_hour)
+        || !(0..=23).contains(&current_hour)
+    {
         return Err("wallpaper day/night hours must be within 0..=23".to_string());
     }
     if day_start_hour == night_start_hour {
@@ -932,7 +944,6 @@ pub fn normalize_customization_int(setting: i32, value: i32) -> Result<i32, Stri
         CUSTOMIZATION_LAUNCHER_ICON_SIZE_DP => 40..=124,
 
         _ => return Err(format!("unknown customization setting id: {setting}")),
-
     };
     Ok(value.clamp(*range.start(), *range.end()))
 }
@@ -972,13 +983,14 @@ pub fn desktop_app_launch_strategy(
         0 => match android_launch_style {
             0 => Ok(DESKTOP_APP_LAUNCH_ANDROID_DIRECT),
             1 => Ok(DESKTOP_APP_LAUNCH_ANDROID_PSEUDO_DIRECT),
-            _ => Err(format!("unknown Android launch style id: {android_launch_style}")),
+            _ => Err(format!(
+                "unknown Android launch style id: {android_launch_style}"
+            )),
         },
         1 => Ok(DESKTOP_APP_LAUNCH_WINDOW),
         _ => Err(format!("unknown desktop display mode id: {display_mode}")),
     }
 }
-
 
 pub fn customization_enum_current_id(setting: i32, stored: &str) -> Result<i32, String> {
     let id = match setting {
@@ -990,6 +1002,7 @@ pub fn customization_enum_current_id(setting: i32, stored: &str) -> Result<i32, 
             "ShizukuSui" => 1,
             "WirelessAdb" => 2,
             "Stellar" => 3,
+            "Root" => 4,
             _ => 0,
         },
         CUSTOMIZATION_ENUM_THEME_MODE => match stored {
@@ -1181,6 +1194,73 @@ impl NiriStateCore {
         }
         packed
     }
+}
+
+pub fn desktop_app_identity(package_name: &str, user_id: i32) -> Result<String, String> {
+    if package_name.is_empty() || user_id < 0 {
+        return Err(
+            "application identity requires a package and a non-negative Android user".into(),
+        );
+    }
+    Ok(format!("{package_name}@{user_id}"))
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LauncherCloneRecordCore {
+    package_name: String,
+    user_id: i32,
+    label: String,
+}
+
+fn launcher_clone_records(state: &str) -> Result<Vec<LauncherCloneRecordCore>, String> {
+    serde_json::from_str(state).map_err(|error| format!("clone catalog: {error}"))
+}
+
+pub fn launcher_clone_add(
+    state: &str,
+    package_name: &str,
+    user_id: i32,
+    label: &str,
+) -> Result<String, String> {
+    if user_id <= 0 || package_name.is_empty() || label.trim().is_empty() {
+        return Err("clone catalog requires an isolated user, package, and label".into());
+    }
+    let mut records = launcher_clone_records(state)?;
+    if let Some(record) = records
+        .iter_mut()
+        .find(|record| record.package_name == package_name && record.user_id == user_id)
+    {
+        record.label = label.trim().to_owned();
+    } else {
+        records.push(LauncherCloneRecordCore {
+            package_name: package_name.to_owned(),
+            user_id,
+            label: label.trim().to_owned(),
+        });
+    }
+    serde_json::to_string(&records).map_err(|error| format!("clone catalog write: {error}"))
+}
+
+pub fn launcher_clone_packages(state: &str) -> Result<Vec<String>, String> {
+    Ok(launcher_clone_records(state)?
+        .into_iter()
+        .map(|record| record.package_name)
+        .collect())
+}
+
+pub fn launcher_clone_labels(state: &str) -> Result<Vec<String>, String> {
+    Ok(launcher_clone_records(state)?
+        .into_iter()
+        .map(|record| record.label)
+        .collect())
+}
+
+pub fn launcher_clone_user_ids(state: &str) -> Result<Vec<i32>, String> {
+    Ok(launcher_clone_records(state)?
+        .into_iter()
+        .map(|record| record.user_id)
+        .collect())
 }
 
 pub fn desktop_single_instance_window_id(
@@ -2159,8 +2239,12 @@ pub fn dock_minimize_mesh(
         return rectangular_mesh(target, columns, rows);
     }
     match effect {
-        DOCK_MINIMIZE_EFFECT_SCALE => dock_minimize_scale_mesh(source, target, columns, rows, progress),
-        DOCK_MINIMIZE_EFFECT_SUCK => dock_minimize_suck_mesh(source, target, columns, rows, progress),
+        DOCK_MINIMIZE_EFFECT_SCALE => {
+            dock_minimize_scale_mesh(source, target, columns, rows, progress)
+        }
+        DOCK_MINIMIZE_EFFECT_SUCK => {
+            dock_minimize_suck_mesh(source, target, columns, rows, progress)
+        }
         _ => dock_genie_mesh(source, target, progress),
     }
 }
@@ -2236,8 +2320,7 @@ fn dock_minimize_suck_mesh(
                 DockGenieDirection::Left => (1.0 - u, v),
             };
             let trailing_lag = 1.0 - main_norm;
-            let local = (progress * (1.0 + DOCK_GENIE_STAGGER)
-                - trailing_lag * DOCK_GENIE_STAGGER)
+            let local = (progress * (1.0 + DOCK_GENIE_STAGGER) - trailing_lag * DOCK_GENIE_STAGGER)
                 .clamp(0.0, 1.0);
             let travel = local * local;
             let pinch = 1.0 - DOCK_MINIMIZE_SUCK_PINCH * (std::f32::consts::PI * local).sin();
@@ -2384,8 +2467,15 @@ pub fn dock_reflection_layout(icon_size_px: f32, strength_percent: i32, gap_px: 
     if strength <= 0.0 || !icon_size_px.is_finite() || icon_size_px <= 0.0 {
         return [0.0, 0.0];
     }
-    let gap = if gap_px.is_finite() { gap_px.max(0.0) } else { 0.0 };
-    [icon_size_px * strength + gap, (strength * 0.92).clamp(0.0, 1.0)]
+    let gap = if gap_px.is_finite() {
+        gap_px.max(0.0)
+    } else {
+        0.0
+    };
+    [
+        icon_size_px * strength + gap,
+        (strength * 0.92).clamp(0.0, 1.0),
+    ]
 }
 
 /// Returns [width_px, height_px, corner_radius_px] for one window preview card.
@@ -3879,6 +3969,75 @@ pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_desktopSi
 }
 
 #[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_desktopAppIdentity(
+    mut env: JNIEnv,
+    _class: JClass,
+    package_name: JString,
+    user_id: jint,
+) -> jstring {
+    let result = jni_string_arg(&mut env, &package_name, "application package")
+        .and_then(|package_name| desktop_app_identity(&package_name, user_id));
+    jni_command_result(&mut env, result, "application identity")
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_launcherCloneAdd(
+    mut env: JNIEnv,
+    _class: JClass,
+    state: JString,
+    package_name: JString,
+    user_id: jint,
+    label: JString,
+) -> jstring {
+    let result = (|| {
+        let state = jni_string_arg(&mut env, &state, "clone catalog")?;
+        let package_name = jni_string_arg(&mut env, &package_name, "clone package")?;
+        let label = jni_string_arg(&mut env, &label, "clone label")?;
+        launcher_clone_add(&state, &package_name, user_id, &label)
+    })();
+    jni_command_result(&mut env, result, "clone catalog")
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_launcherClonePackages(
+    mut env: JNIEnv,
+    _class: JClass,
+    state: JString,
+) -> jobjectArray {
+    let result = jni_string_arg(&mut env, &state, "clone catalog")
+        .and_then(|state| launcher_clone_packages(&state));
+    jni_string_array_result(&mut env, result, "clone packages")
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_launcherCloneLabels(
+    mut env: JNIEnv,
+    _class: JClass,
+    state: JString,
+) -> jobjectArray {
+    let result = jni_string_arg(&mut env, &state, "clone catalog")
+        .and_then(|state| launcher_clone_labels(&state));
+    jni_string_array_result(&mut env, result, "clone labels")
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_launcherCloneUserIds(
+    mut env: JNIEnv,
+    _class: JClass,
+    state: JString,
+) -> jintArray {
+    let result = jni_string_arg(&mut env, &state, "clone catalog")
+        .and_then(|state| launcher_clone_user_ids(&state));
+    match result {
+        Ok(users) => jni_int_array(&mut env, &users, "clone users"),
+        Err(error) => {
+            let _ = env.throw_new("java/lang/IllegalArgumentException", error);
+            std::ptr::null_mut()
+        }
+    }
+}
+
+#[no_mangle]
 pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_niriTransition(
     mut env: JNIEnv,
     _class: JClass,
@@ -4703,6 +4862,45 @@ mod tests {
     use super::*;
 
     #[test]
+    fn clone_identity_keeps_each_android_user_in_a_separate_window() {
+        let original = desktop_app_identity("com.example.app", 0).unwrap();
+        let first_clone = desktop_app_identity("com.example.app", 10).unwrap();
+        let second_clone = desktop_app_identity("com.example.app", 11).unwrap();
+        let open = format!("1\t{original}\n2\t{first_clone}\n3\t{second_clone}\n4\t{first_clone}");
+        assert_eq!(
+            desktop_single_instance_window_id(&original, &open).unwrap(),
+            1
+        );
+        assert_eq!(
+            desktop_single_instance_window_id(&first_clone, &open).unwrap(),
+            4
+        );
+        assert_eq!(
+            desktop_single_instance_window_id(&second_clone, &open).unwrap(),
+            3
+        );
+        assert!(desktop_app_identity("com.example.app", -1).is_err());
+    }
+
+    #[test]
+    fn clone_catalog_preserves_independent_users_and_renames_one_identity() {
+        let first = launcher_clone_add("[]", "com.example.app", 10, "工作账户").unwrap();
+        let both = launcher_clone_add(&first, "com.example.app", 11, "个人账户").unwrap();
+        let renamed = launcher_clone_add(&both, "com.example.app", 10, "工作 | 账户").unwrap();
+        assert_eq!(
+            launcher_clone_packages(&renamed).unwrap(),
+            vec!["com.example.app", "com.example.app"]
+        );
+        assert_eq!(launcher_clone_user_ids(&renamed).unwrap(), vec![10, 11]);
+        assert_eq!(
+            launcher_clone_labels(&renamed).unwrap(),
+            vec!["工作 | 账户", "个人账户"]
+        );
+        assert!(launcher_clone_add("[]", "com.example.app", 0, "original").is_err());
+        assert!(launcher_clone_user_ids("invalid json").is_err());
+    }
+
+    #[test]
     fn dock_minimize_effects_share_endpoints_and_stay_distinct() {
         let source = FloatRect {
             left: 40.0,
@@ -4755,7 +4953,10 @@ mod tests {
             bottom: 2100.0,
         };
         // Dock is below the window, so the mesh runs Bottom: main axis is Y and the cross axis is X.
-        assert_eq!(dock_genie_direction(source, target), DockGenieDirection::Bottom);
+        assert_eq!(
+            dock_genie_direction(source, target),
+            DockGenieDirection::Bottom
+        );
         let (columns, rows) = dock_genie_mesh_dimensions(source, target);
         let mesh = dock_minimize_mesh(source, target, 0.5, DOCK_MINIMIZE_EFFECT_SUCK);
         let stride = (columns + 1) * 2;
@@ -4779,8 +4980,14 @@ mod tests {
             "middle row width {middle} should be the pinched {:.1}",
             unpinched * (1.0 - DOCK_MINIMIZE_SUCK_PINCH)
         );
-        assert!(middle < unpinched, "suck must pinch below the un-pinched width");
-        assert!(row_width(0) > row_width(rows), "the Dock-facing edge must lead");
+        assert!(
+            middle < unpinched,
+            "suck must pinch below the un-pinched width"
+        );
+        assert!(
+            row_width(0) > row_width(rows),
+            "the Dock-facing edge must lead"
+        );
     }
 
     #[test]
@@ -5175,9 +5382,18 @@ mod tests {
         assert_eq!(folder.kind, DesktopItemKindCore::Folder);
         assert_eq!(folder.title, "Utilities");
         assert_eq!((folder.x, folder.y), (140, 30));
-        assert_eq!(items.iter().filter(|item| item.parent_folder_id.is_none()).count(), 1);
         assert_eq!(
-            items.iter().filter(|item| item.parent_folder_id.as_deref() == Some("folder-new")).count(),
+            items
+                .iter()
+                .filter(|item| item.parent_folder_id.is_none())
+                .count(),
+            1
+        );
+        assert_eq!(
+            items
+                .iter()
+                .filter(|item| item.parent_folder_id.as_deref() == Some("folder-new"))
+                .count(),
             2,
         );
         assert!(desktop_transition(
@@ -5261,22 +5477,49 @@ mod tests {
         assert_eq!(
             privilege_channel_plan(0).unwrap(),
             vec![
+                PRIVILEGE_BACKEND_ROOT,
                 PRIVILEGE_BACKEND_SHIZUKU_SUI,
                 PRIVILEGE_BACKEND_WIRELESS_ADB,
                 PRIVILEGE_BACKEND_STELLAR
             ]
         );
-        assert_eq!(privilege_channel_plan(1).unwrap(), vec![PRIVILEGE_BACKEND_SHIZUKU_SUI]);
-        assert_eq!(privilege_channel_plan(2).unwrap(), vec![PRIVILEGE_BACKEND_WIRELESS_ADB]);
-        assert_eq!(privilege_channel_plan(3).unwrap(), vec![PRIVILEGE_BACKEND_STELLAR]);
-        assert_eq!(window_route_label(0).unwrap(), "应用内 VirtualDisplay Workspace");
+        assert_eq!(
+            privilege_channel_plan(1).unwrap(),
+            vec![PRIVILEGE_BACKEND_SHIZUKU_SUI]
+        );
+        assert_eq!(
+            privilege_channel_plan(2).unwrap(),
+            vec![PRIVILEGE_BACKEND_WIRELESS_ADB]
+        );
+        assert_eq!(
+            privilege_channel_plan(3).unwrap(),
+            vec![PRIVILEGE_BACKEND_STELLAR]
+        );
+        assert_eq!(
+            window_route_label(0).unwrap(),
+            "应用内 VirtualDisplay Workspace"
+        );
         assert!(window_route_label(1).is_err());
         assert!(window_route_label(4).is_err());
-        assert!(window_route_summary(0).unwrap().contains("trusted VirtualDisplay"));
+        assert!(window_route_summary(0)
+            .unwrap()
+            .contains("trusted VirtualDisplay"));
         assert!(window_route_summary(2).is_err());
         assert_eq!(privilege_channel_label(2).unwrap(), "无线调试 ADB");
         assert!(privilege_channel_plan(99).is_err());
     }
+    #[test]
+    fn root_authorization_is_a_distinct_persistent_privilege_channel() {
+        assert_eq!(privilege_channel_plan(4).unwrap(), vec![3]);
+        assert!(privilege_channel_plan(0).unwrap().contains(&3));
+        assert_eq!(privilege_channel_label(4).unwrap(), "Root");
+        assert!(privilege_channel_summary(4).unwrap().contains("授权"));
+        assert_eq!(
+            customization_enum_current_id(CUSTOMIZATION_ENUM_PRIVILEGE_CHANNEL, "Root").unwrap(),
+            4
+        );
+    }
+
     #[test]
     fn customization_int_constraints_are_rust_owned() {
         assert_eq!(
@@ -5291,33 +5534,119 @@ mod tests {
             normalize_customization_int(CUSTOMIZATION_WALLPAPER_REFRESH_MINUTES, 0).unwrap(),
             1
         );
-        assert_eq!(normalize_customization_int(CUSTOMIZATION_FINDER_CORNER_RADIUS_DP, 99).unwrap(), 32);
-        assert_eq!(normalize_customization_int(CUSTOMIZATION_LAUNCHER_WINDOW_WIDTH_DP, 200).unwrap(), 420);
-        assert_eq!(normalize_customization_int(CUSTOMIZATION_LAUNCHER_WINDOW_HEIGHT_DP, 9000).unwrap(), 1200);
-        assert_eq!(normalize_customization_int(CUSTOMIZATION_WALLPAPER_DAY_START_HOUR, -4).unwrap(), 0);
-        assert_eq!(normalize_customization_int(CUSTOMIZATION_WALLPAPER_NIGHT_START_HOUR, 28).unwrap(), 23);
-        assert_eq!(normalize_customization_int(CUSTOMIZATION_DOCK_ICON_SPACING_DP, 99).unwrap(), 48);
-        assert_eq!(normalize_customization_int(CUSTOMIZATION_DOCK_EDGE_MARGIN_DP, -8).unwrap(), 0);
-        assert_eq!(normalize_customization_int(CUSTOMIZATION_DOCK_ICON_SIZE_DP, 4).unwrap(), 24);
-        assert_eq!(normalize_customization_int(CUSTOMIZATION_DOCK_ICON_SCALED_SIZE_DP, 900).unwrap(), 180);
-        assert_eq!(normalize_customization_int(CUSTOMIZATION_DOCK_ICON_GLOW_PERCENT, 260).unwrap(), 100);
-        assert_eq!(normalize_customization_int(CUSTOMIZATION_DOCK_REFLECTION_PERCENT, 130).unwrap(), 90);
-        assert_eq!(normalize_customization_int(CUSTOMIZATION_DOCK_REFLECTION_GAP_DP, 40).unwrap(), 12);
-        assert_eq!(normalize_customization_int(CUSTOMIZATION_DOCK_ICON_BACKGROUND_GLOW_COLOR_RGB, 0x1FF0000).unwrap(), 0xFFFFFF);
-        assert_eq!(normalize_customization_int(CUSTOMIZATION_DOCK_IDLE_DELAY_MS, 90000).unwrap(), 8000);
-        assert_eq!(normalize_customization_int(CUSTOMIZATION_DOCK_PREVIEW_WIDTH_DP, 10).unwrap(), 96);
-        assert_eq!(normalize_customization_int(CUSTOMIZATION_DOCK_PREVIEW_HEIGHT_DP, 1000).unwrap(), 240);
-        assert_eq!(normalize_customization_int(CUSTOMIZATION_DOCK_PREVIEW_RADIUS_DP, 99).unwrap(), 28);
-        assert_eq!(normalize_customization_int(CUSTOMIZATION_DOCK_PREVIEW_ANIMATION_MS, 900).unwrap(), 480);
-        assert_eq!(normalize_customization_int(CUSTOMIZATION_DOCK_MINIMIZE_ANIMATION_SPEED_PERCENT, 5).unwrap(), 25);
-        assert_eq!(normalize_customization_int(CUSTOMIZATION_DOCK_MINIMIZE_FRAME_WAIT, 20).unwrap(), 6);
-        assert_eq!(normalize_customization_int(CUSTOMIZATION_DOCK_MINIMIZE_ICON_OFFSET_DP, 9000).unwrap(), 320);
-        assert_eq!(normalize_customization_int(CUSTOMIZATION_DESKTOP_COLUMNS, 6).unwrap(), 6);
-        assert_eq!(normalize_customization_int(CUSTOMIZATION_DESKTOP_ROWS, 6).unwrap(), 6);
-        assert_eq!(normalize_customization_int(CUSTOMIZATION_DESKTOP_COLUMNS, 99).unwrap(), 12);
-        assert_eq!(normalize_customization_int(CUSTOMIZATION_DESKTOP_ROWS, 1).unwrap(), 3);
-        assert_eq!(normalize_customization_int(CUSTOMIZATION_LAUNCHER_ICON_SIZE_DP, 999).unwrap(), 124);
-        assert_eq!(normalize_customization_int(CUSTOMIZATION_LAUNCHER_ICON_SIZE_DP, 20).unwrap(), 40);
+        assert_eq!(
+            normalize_customization_int(CUSTOMIZATION_FINDER_CORNER_RADIUS_DP, 99).unwrap(),
+            32
+        );
+        assert_eq!(
+            normalize_customization_int(CUSTOMIZATION_LAUNCHER_WINDOW_WIDTH_DP, 200).unwrap(),
+            420
+        );
+        assert_eq!(
+            normalize_customization_int(CUSTOMIZATION_LAUNCHER_WINDOW_HEIGHT_DP, 9000).unwrap(),
+            1200
+        );
+        assert_eq!(
+            normalize_customization_int(CUSTOMIZATION_WALLPAPER_DAY_START_HOUR, -4).unwrap(),
+            0
+        );
+        assert_eq!(
+            normalize_customization_int(CUSTOMIZATION_WALLPAPER_NIGHT_START_HOUR, 28).unwrap(),
+            23
+        );
+        assert_eq!(
+            normalize_customization_int(CUSTOMIZATION_DOCK_ICON_SPACING_DP, 99).unwrap(),
+            48
+        );
+        assert_eq!(
+            normalize_customization_int(CUSTOMIZATION_DOCK_EDGE_MARGIN_DP, -8).unwrap(),
+            0
+        );
+        assert_eq!(
+            normalize_customization_int(CUSTOMIZATION_DOCK_ICON_SIZE_DP, 4).unwrap(),
+            24
+        );
+        assert_eq!(
+            normalize_customization_int(CUSTOMIZATION_DOCK_ICON_SCALED_SIZE_DP, 900).unwrap(),
+            180
+        );
+        assert_eq!(
+            normalize_customization_int(CUSTOMIZATION_DOCK_ICON_GLOW_PERCENT, 260).unwrap(),
+            100
+        );
+        assert_eq!(
+            normalize_customization_int(CUSTOMIZATION_DOCK_REFLECTION_PERCENT, 130).unwrap(),
+            90
+        );
+        assert_eq!(
+            normalize_customization_int(CUSTOMIZATION_DOCK_REFLECTION_GAP_DP, 40).unwrap(),
+            12
+        );
+        assert_eq!(
+            normalize_customization_int(
+                CUSTOMIZATION_DOCK_ICON_BACKGROUND_GLOW_COLOR_RGB,
+                0x1FF0000
+            )
+            .unwrap(),
+            0xFFFFFF
+        );
+        assert_eq!(
+            normalize_customization_int(CUSTOMIZATION_DOCK_IDLE_DELAY_MS, 90000).unwrap(),
+            8000
+        );
+        assert_eq!(
+            normalize_customization_int(CUSTOMIZATION_DOCK_PREVIEW_WIDTH_DP, 10).unwrap(),
+            96
+        );
+        assert_eq!(
+            normalize_customization_int(CUSTOMIZATION_DOCK_PREVIEW_HEIGHT_DP, 1000).unwrap(),
+            240
+        );
+        assert_eq!(
+            normalize_customization_int(CUSTOMIZATION_DOCK_PREVIEW_RADIUS_DP, 99).unwrap(),
+            28
+        );
+        assert_eq!(
+            normalize_customization_int(CUSTOMIZATION_DOCK_PREVIEW_ANIMATION_MS, 900).unwrap(),
+            480
+        );
+        assert_eq!(
+            normalize_customization_int(CUSTOMIZATION_DOCK_MINIMIZE_ANIMATION_SPEED_PERCENT, 5)
+                .unwrap(),
+            25
+        );
+        assert_eq!(
+            normalize_customization_int(CUSTOMIZATION_DOCK_MINIMIZE_FRAME_WAIT, 20).unwrap(),
+            6
+        );
+        assert_eq!(
+            normalize_customization_int(CUSTOMIZATION_DOCK_MINIMIZE_ICON_OFFSET_DP, 9000).unwrap(),
+            320
+        );
+        assert_eq!(
+            normalize_customization_int(CUSTOMIZATION_DESKTOP_COLUMNS, 6).unwrap(),
+            6
+        );
+        assert_eq!(
+            normalize_customization_int(CUSTOMIZATION_DESKTOP_ROWS, 6).unwrap(),
+            6
+        );
+        assert_eq!(
+            normalize_customization_int(CUSTOMIZATION_DESKTOP_COLUMNS, 99).unwrap(),
+            12
+        );
+        assert_eq!(
+            normalize_customization_int(CUSTOMIZATION_DESKTOP_ROWS, 1).unwrap(),
+            3
+        );
+        assert_eq!(
+            normalize_customization_int(CUSTOMIZATION_LAUNCHER_ICON_SIZE_DP, 999).unwrap(),
+            124
+        );
+        assert_eq!(
+            normalize_customization_int(CUSTOMIZATION_LAUNCHER_ICON_SIZE_DP, 20).unwrap(),
+            40
+        );
         assert!(normalize_customization_int(999, 10).is_err());
     }
 
@@ -5404,15 +5733,18 @@ mod tests {
             0
         );
         assert_eq!(
-            customization_enum_current_id(CUSTOMIZATION_ENUM_CHROME_LAUNCH_STYLE, "SeamlessScale").unwrap(),
+            customization_enum_current_id(CUSTOMIZATION_ENUM_CHROME_LAUNCH_STYLE, "SeamlessScale")
+                .unwrap(),
             1
         );
         assert_eq!(
-            customization_enum_current_id(CUSTOMIZATION_ENUM_DESKTOP_DISPLAY_MODE, "Desktop").unwrap(),
+            customization_enum_current_id(CUSTOMIZATION_ENUM_DESKTOP_DISPLAY_MODE, "Desktop")
+                .unwrap(),
             1
         );
         assert_eq!(
-            customization_enum_current_id(CUSTOMIZATION_ENUM_ANDROID_LAUNCH_STYLE, "PseudoDirect").unwrap(),
+            customization_enum_current_id(CUSTOMIZATION_ENUM_ANDROID_LAUNCH_STYLE, "PseudoDirect")
+                .unwrap(),
             1
         );
         assert!(customization_enum_current_id(999, "anything").is_err());
@@ -5440,12 +5772,27 @@ mod tests {
     }
 
     #[test]
-            fn surface_style_enum_policy_is_rust_owned() {
-        assert_eq!(customization_enum_current_id(CUSTOMIZATION_ENUM_SURFACE_STYLE, "Gaussian").unwrap(), 0);
-        assert_eq!(customization_enum_current_id(CUSTOMIZATION_ENUM_SURFACE_STYLE, "Acrylic").unwrap(), 1);
-        assert_eq!(customization_enum_current_id(CUSTOMIZATION_ENUM_SURFACE_STYLE, "Transparent").unwrap(), 2);
-        assert_eq!(customization_enum_current_id(CUSTOMIZATION_ENUM_SURFACE_STYLE, "Solid").unwrap(), 3);
-        assert_eq!(customization_enum_current_id(CUSTOMIZATION_ENUM_SURFACE_STYLE, "unknown").unwrap(), 0);
+    fn surface_style_enum_policy_is_rust_owned() {
+        assert_eq!(
+            customization_enum_current_id(CUSTOMIZATION_ENUM_SURFACE_STYLE, "Gaussian").unwrap(),
+            0
+        );
+        assert_eq!(
+            customization_enum_current_id(CUSTOMIZATION_ENUM_SURFACE_STYLE, "Acrylic").unwrap(),
+            1
+        );
+        assert_eq!(
+            customization_enum_current_id(CUSTOMIZATION_ENUM_SURFACE_STYLE, "Transparent").unwrap(),
+            2
+        );
+        assert_eq!(
+            customization_enum_current_id(CUSTOMIZATION_ENUM_SURFACE_STYLE, "Solid").unwrap(),
+            3
+        );
+        assert_eq!(
+            customization_enum_current_id(CUSTOMIZATION_ENUM_SURFACE_STYLE, "unknown").unwrap(),
+            0
+        );
     }
 
     #[test]
@@ -5730,7 +6077,7 @@ mod tests {
         assert!(top_width > source.width() * 0.70);
         assert!(bottom_width < source.width() * 0.35);
 
-                        assert!(top_left.1 > source.top);
+        assert!(top_left.1 > source.top);
         assert!(middle_left.1 > (source.top + source.bottom) * 0.5);
         assert!(bottom_left.1 > source.bottom);
     }
@@ -5943,11 +6290,13 @@ mod tests {
     #[test]
     fn dock_minimize_effect_ids_round_trip_through_the_enum_table() {
         assert_eq!(
-            customization_enum_current_id(CUSTOMIZATION_ENUM_DOCK_MINIMIZE_EFFECT, "Genie").unwrap(),
+            customization_enum_current_id(CUSTOMIZATION_ENUM_DOCK_MINIMIZE_EFFECT, "Genie")
+                .unwrap(),
             1
         );
         assert_eq!(
-            customization_enum_current_id(CUSTOMIZATION_ENUM_DOCK_MINIMIZE_EFFECT, "Scale").unwrap(),
+            customization_enum_current_id(CUSTOMIZATION_ENUM_DOCK_MINIMIZE_EFFECT, "Scale")
+                .unwrap(),
             2
         );
         assert_eq!(

@@ -14,6 +14,7 @@ object PrivilegedCoreRecovery {
         const val BACKEND_SHIZUKU_SUI = 0
     const val BACKEND_WIRELESS_ADB = 1
     const val BACKEND_STELLAR = 2
+    const val BACKEND_ROOT = 3
 
 
     data class Result(
@@ -54,12 +55,14 @@ object PrivilegedCoreRecovery {
         val attempts = mutableListOf<String>()
         var degradedAdb: Result? = null
         var permissionRequired = false
+        var requiredChannel = "NONE"
 
         plan.forEach { backend ->
             when (backend) {
                 BACKEND_SHIZUKU_SUI -> {
                     val shizuku = ShizukuCoreBridge.get(appContext).bootstrapCore(token, shizukuTimeoutMs)
                     permissionRequired = permissionRequired || shizuku.permissionRequired
+                    if (shizuku.permissionRequired) requiredChannel = "SHIZUKU"
                     val result = Result(
                         coreStarted = shizuku.coreStarted,
                         directShellReady = false,
@@ -87,6 +90,17 @@ object PrivilegedCoreRecovery {
                     attempts += "WirelessADB=${adb.message}"
                 }
 
+                BACKEND_ROOT -> {
+                    val root = RootCoreBridge.bootstrapAuthorized(appContext)
+                    val requiresRoot = privilegeChannel == DesktopPrivilegeChannel.Root && !root.authorized
+                    val result = Result(root.coreStarted, false, "ROOT", requiresRoot, root.message)
+                    permissionRequired = permissionRequired || result.permissionRequired
+                    if (result.permissionRequired) requiredChannel = "ROOT"
+                    logOutcome(reason, "root", result)
+                    if (result.coreStarted) return result
+                    attempts += "Root=${root.message}"
+                }
+
                 BACKEND_STELLAR -> {
                     attempts += "Stellar=尚未接入"
                     Log.i(TAG, "reason=$reason backend=stellar available=false")
@@ -106,7 +120,7 @@ object PrivilegedCoreRecovery {
         ) ?: Result(
             coreStarted = false,
             directShellReady = false,
-            channel = if (permissionRequired) "SHIZUKU" else "NONE",
+            channel = requiredChannel,
             permissionRequired = permissionRequired,
             message = detail,
         ).also { logOutcome(reason, "exhausted", it) }

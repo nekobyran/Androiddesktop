@@ -22,6 +22,8 @@ $env:TEMP = 'D:\vibecoding\tmp\gradle-tmp'
 $env:TMP = $env:TEMP
 New-Item -ItemType Directory -Force -Path $env:TEMP | Out-Null
 
+. (Join-Path $PSScriptRoot 'Initialize-MsvcHost.ps1')
+
 $env:CARGO_HOME = 'D:/vibecoding/sdk/rust/cargo'
 $env:RUSTUP_HOME = 'D:/vibecoding/sdk/rust/rustup'
 $env:CARGO_TARGET_DIR = $targetDir

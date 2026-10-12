@@ -7,15 +7,14 @@ import android.graphics.Rect
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
-import java.net.InetSocketAddress
-import java.net.Socket
+import android.net.LocalSocket
 
 class PrivilegedCoreClient(context: Context) {
     data class Result(val success: Boolean, val response: String)
 
     data class TrustedDisplayInfo(
         val displayId: Int,
-        val streamPort: Int,
+        val streamName: String,
         val width: Int,
         val height: Int,
         val densityDpi: Int,
@@ -35,7 +34,6 @@ class PrivilegedCoreClient(context: Context) {
         fun ping(timeoutMs: Int = 1_500): Result {
         val raw = request(
             "ping",
-            connectTimeoutMs = timeoutMs.coerceIn(100, 3_500),
             readTimeoutMs = timeoutMs.coerceIn(250, 3_500),
         )
         return if (raw.success && !isCurrentProtocolResponse(raw.response)) {
@@ -56,19 +54,10 @@ class PrivilegedCoreClient(context: Context) {
             return TrustedDisplayCreateResult(false, null, "trusted display orphan reclaim failed: ${reclaim.response}")
         }
         val command = "display-create|$width|$height|$densityDpi|$fps"
-        var raw = request(
+        val raw = request(
             command,
-            connectTimeoutMs = 2_000,
             readTimeoutMs = 10_000,
         )
-        if (!raw.success && raw.response.contains("session limit")) {
-            request("display-release-all", readTimeoutMs = 10_000)
-            raw = request(
-                command,
-                connectTimeoutMs = 2_000,
-                readTimeoutMs = 10_000,
-            )
-        }
         if (!raw.success) return TrustedDisplayCreateResult(false, null, raw.response)
         return parseTrustedDisplay(raw.response)
     }
@@ -88,12 +77,17 @@ class PrivilegedCoreClient(context: Context) {
         require(fps in 15..120) { "invalid trusted display fps=$fps" }
         val raw = request(
             "display-resize|$displayId|${sanitizePackage(packageName)}|$width|$height|$densityDpi|$fps",
-            connectTimeoutMs = 2_000,
             readTimeoutMs = 12_000,
         )
         if (!raw.success) return TrustedDisplayCreateResult(false, null, raw.response)
         return parseTrustedDisplay(raw.response)
     }
+
+    fun openDisplayStream(streamName: String, readTimeoutMs: Int): LocalSocket =
+        CoreLocalTransport.connectStream(streamName, authToken, readTimeoutMs)
+
+    fun setDisplayVisible(displayId: Int, visible: Boolean): Result =
+        request("display-visibility|$displayId|$visible", readTimeoutMs = 8_000)
 
     fun releaseTrustedDisplay(displayId: Int): Result {
 
@@ -104,16 +98,36 @@ class PrivilegedCoreClient(context: Context) {
         return request("display-release|$displayId", readTimeoutMs = 8_000)
     }
 
-    fun launch(displayId: Int, packageName: String): Result =
+    fun launch(displayId: Int, packageName: String, userId: Int = android.os.Process.myUid() / 100_000): Result =
         request(
-            "launch|$displayId|${sanitizePackage(packageName)}",
-            connectTimeoutMs = 1_500,
+            "launch|$displayId|${sanitizePackage(packageName)}|$userId",
             readTimeoutMs = 10_000,
         )
 
-    fun restoreTaskToMainDisplay(displayId: Int, packageName: String): Result =
+    data class CloneCreateResult(val userId: Int?, val response: String)
+
+    fun createClone(packageName: String, label: String): CloneCreateResult {
+        val encoded = encodeCloneLabel(label)
+        val parent = android.os.Process.myUid() / 100_000
+        val raw = request("clone-create|${sanitizePackage(packageName)}|$encoded|$parent", readTimeoutMs = 190_000)
+        val userId = if (raw.success) raw.response.substringAfter("userId=", "").substringBefore(' ').toIntOrNull() else null
+        return CloneCreateResult(userId, raw.response)
+    }
+
+    fun cloneCatalog(): Result = request("clone-list|${android.os.Process.myUid() / 100_000}", readTimeoutMs = 8_000)
+
+    fun renameClone(packageName: String, userId: Int, label: String): Result = request(
+        "clone-rename|${android.os.Process.myUid() / 100_000}|$userId|${sanitizePackage(packageName)}|${encodeCloneLabel(label)}",
+        readTimeoutMs = 8_000,
+    )
+
+    private fun encodeCloneLabel(label: String): String = android.util.Base64.encodeToString(
+        label.toByteArray(Charsets.UTF_8), android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP,
+    )
+
+    fun restoreTaskToMainDisplay(displayId: Int, packageName: String, userId: Int = android.os.Process.myUid() / 100_000): Result =
         request(
-            "task-move|$displayId|0|${sanitizePackage(packageName)}",
+            "task-move|$displayId|0|${sanitizePackage(packageName)}|$userId",
             readTimeoutMs = 10_000,
         )
 
@@ -122,15 +136,13 @@ class PrivilegedCoreClient(context: Context) {
         require(bounds.width() > 0 && bounds.height() > 0) { "invalid bounds=$bounds" }
         return request(
             "system-window-launch|$safePackage|${bounds.left.coerceAtLeast(0)}|${bounds.top.coerceAtLeast(0)}|${bounds.right.coerceAtLeast(1)}|${bounds.bottom.coerceAtLeast(1)}",
-            connectTimeoutMs = 1_500,
             readTimeoutMs = 10_000,
         )
     }
 
-    fun taskStatus(displayId: Int, packageName: String): Result =
+    fun taskStatus(displayId: Int, packageName: String, userId: Int = android.os.Process.myUid() / 100_000): Result =
         request(
-            "task-status|$displayId|${sanitizePackage(packageName)}",
-            connectTimeoutMs = 1_000,
+            "task-status|$displayId|${sanitizePackage(packageName)}|$userId",
             readTimeoutMs = 2_000,
         )
 
@@ -146,7 +158,6 @@ class PrivilegedCoreClient(context: Context) {
         eventTimeMs: Long,
     ): Result = requestInput(
         "touch|$displayId|$action|${x.coerceAtLeast(0)}|${y.coerceAtLeast(0)}|${downTimeMs.coerceAtLeast(0L)}|${eventTimeMs.coerceAtLeast(downTimeMs)}",
-        connectTimeoutMs = 600,
         readTimeoutMs = 1_200,
     )
 
@@ -163,7 +174,6 @@ class PrivilegedCoreClient(context: Context) {
         repeatCount: Int,
     ): Result = requestInput(
         "key-event|$displayId|$action|${keyCode.coerceAtLeast(0)}|${downTimeMs.coerceAtLeast(0L)}|${eventTimeMs.coerceAtLeast(downTimeMs)}|$metaState|${repeatCount.coerceAtLeast(0)}",
-        connectTimeoutMs = 600,
         readTimeoutMs = 1_200,
     )
     private fun reclaimOrphanSessionsOnce(): Result = synchronized(PROCESS_SESSION_LOCK) {
@@ -198,7 +208,7 @@ class PrivilegedCoreClient(context: Context) {
             check(codec == "avc") { "unsupported codec=$codec" }
             val info = TrustedDisplayInfo(
                 displayId = fields.getValue("displayId").toInt(),
-                streamPort = fields.getValue("streamPort").toInt(),
+                streamName = fields.getValue("streamName"),
                 width = fields.getValue("width").toInt(),
                 height = fields.getValue("height").toInt(),
                 densityDpi = fields.getValue("density").toInt(),
@@ -207,7 +217,7 @@ class PrivilegedCoreClient(context: Context) {
                 trusted = trusted,
             )
             check(info.displayId >= 0) { "displayId=${info.displayId}" }
-            check(info.streamPort in 1..65535) { "streamPort=${info.streamPort}" }
+            check(info.streamName.startsWith("adesktop_stream_")) { "invalid stream socket name" }
             check(info.width in 320..4096 && info.height in 320..4096) { "size=${info.width}x${info.height}" }
             check(info.densityDpi in 80..1000) { "density=${info.densityDpi}" }
             check(info.fps in 15..120) { "fps=${info.fps}" }
@@ -222,21 +232,17 @@ class PrivilegedCoreClient(context: Context) {
     }
 
     private data class InputChannel(
-        val socket: Socket,
+        val socket: LocalSocket,
         val reader: BufferedReader,
         val writer: OutputStreamWriter,
     )
 
     private fun requestInput(
         command: String,
-        connectTimeoutMs: Int = 600,
         readTimeoutMs: Int = 1_200,
     ): Result = synchronized(PROCESS_INPUT_LOCK) {
         try {
-            val channel = processInputChannel ?: Socket().let { socket ->
-                socket.connect(InetSocketAddress(LOOPBACK_HOST, PORT), connectTimeoutMs)
-                socket.tcpNoDelay = true
-                socket.soTimeout = readTimeoutMs
+            val channel = processInputChannel ?: CoreLocalTransport.connectTrusted(CoreLocalTransport.CONTROL_SOCKET, readTimeoutMs).let { socket ->
                 InputChannel(
                     socket = socket,
                     reader = BufferedReader(InputStreamReader(socket.inputStream, Charsets.UTF_8)),
@@ -270,13 +276,9 @@ class PrivilegedCoreClient(context: Context) {
 
             private fun request(
         command: String,
-        connectTimeoutMs: Int = 1_500,
         readTimeoutMs: Int = 3_500,
     ): Result = runCatching {
-        Socket().use { socket ->
-            socket.connect(InetSocketAddress(LOOPBACK_HOST, PORT), connectTimeoutMs)
-            socket.tcpNoDelay = true
-            socket.soTimeout = readTimeoutMs
+        CoreLocalTransport.connectTrusted(CoreLocalTransport.CONTROL_SOCKET, readTimeoutMs).use { socket ->
             val writer = OutputStreamWriter(socket.outputStream, Charsets.UTF_8)
             writer.write(authToken)
             writer.write('|'.code)
@@ -299,12 +301,10 @@ class PrivilegedCoreClient(context: Context) {
         @Volatile private var orphanSessionsReclaimed = false
         private var processInputChannel: InputChannel? = null
 
-                        const val CORE_PROTOCOL_VERSION = 4
-        const val LOOPBACK_HOST = "127.0.0.1"
-        const val PORT = 38388
+        const val CORE_PROTOCOL_VERSION = 8
 
         fun isCurrentProtocolResponse(value: String): Boolean =
-            value.startsWith("OK") && value.contains("protocol=$CORE_PROTOCOL_VERSION")
+            value.startsWith("OK") && value.split(' ').contains("protocol=$CORE_PROTOCOL_VERSION")
 
     }
 

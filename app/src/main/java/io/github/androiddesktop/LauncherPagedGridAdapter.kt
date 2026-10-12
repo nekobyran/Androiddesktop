@@ -60,8 +60,7 @@ class LauncherPagedGridAdapter(
     override fun getItemCount(): Int = DesktopCoreNative.pageCount(apps.size, rowsProvider(), columnsProvider())
 
     override fun getItemId(position: Int): Long {
-        val range = DesktopCoreNative.pageBounds(apps.size, rowsProvider(), columnsProvider(), position)
-        return range.firstOrNull()?.let { apps[it].packageName.hashCode().toLong() } ?: position.toLong()
+        return position.toLong()
     }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): PageHolder {

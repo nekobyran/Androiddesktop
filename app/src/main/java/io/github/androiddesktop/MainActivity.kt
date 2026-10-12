@@ -84,9 +84,10 @@ import eightbitlab.com.blurview.BlurView
 
 
 import io.github.androiddesktop.browser.AndroidDesktopBrowserPanel
-import io.github.androiddesktop.browser.BrowserTabSnapshot
+import io.github.androiddesktop.browser.BrowserTabTransfer
 import io.github.androiddesktop.files.AndroidFileManagerController
-import io.github.androiddesktop.files.FileManagerPanel
+import io.github.androiddesktop.files.TabbedFileManagerPanel
+import io.github.androiddesktop.files.FileTabTransfer
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -267,10 +268,11 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     private val desktopDialogDismissCallbacks = linkedMapOf<Int, () -> Unit>()
                 private val embeddedSessions = linkedMapOf<Int, EmbeddedAppSurfaceView>()
 
-        private val fileManagerPanels = linkedMapOf<Int, FileManagerPanel>()
+        private val fileManagerPanels = linkedMapOf<Int, TabbedFileManagerPanel>()
+    private val pendingFileTabs = linkedMapOf<Int, FileTabTransfer>()
     private val settingsPanels = linkedMapOf<Int, DesktopSettingsPanel>()
     private val browserPanels = linkedMapOf<Int, AndroidDesktopBrowserPanel>()
-    private val pendingBrowserTabs = linkedMapOf<Int, BrowserTabSnapshot>()
+    private val pendingBrowserTabs = linkedMapOf<Int, BrowserTabTransfer>()
     private val fileManagerControllerDelegate = lazy { AndroidFileManagerController(this) }
     private val fileManagerController by fileManagerControllerDelegate
         private val internalFileManagerPackage = "io.github.androiddesktop.internal.files"
@@ -279,6 +281,8 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     private val internalWirelessPackage = "io.github.androiddesktop.internal.wireless"
     private val internalDialogPackagePrefix = "io.github.androiddesktop.internal.dialog"
     private val launcherRepository by lazy { LauncherAppRepository(this) }
+    private val appCloneController by lazy { AppCloneController(applicationContext, launcherRepository) }
+    private var cloneCatalogLoaded = false
     private val iconCache = ConcurrentHashMap<String, Drawable>()
     private var launcherRecords: Map<String, LauncherAppRepository.Record> = emptyMap()
     private var launcherPackageReceiverRegistered = false
@@ -1699,6 +1703,11 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     }
 
     private fun openAppFromChrome(app: DesktopApp, launchAnchor: View? = null) {
+        if (app.userId != android.os.Process.myUid() / 100_000) {
+            openAppInDesktopWindow(app, launchAnchor, builtIn = false)
+            toggleStartMenu(false)
+            return
+        }
         val builtIn = isFileManagerApp(app) || isSettingsApp(app) || isBrowserApp(app)
         val displayMode = if (desktopWindowModeActive()) DesktopDisplayMode.Desktop else customization.displayMode
                 val strategy = DesktopCoreNative.desktopAppLaunchStrategy(
@@ -2678,7 +2687,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     private fun isBrowserApp(app: DesktopApp): Boolean = app.packageName == internalBrowserPackage
 
     private fun withInternalLauncherApps(systemApps: List<DesktopApp>): List<DesktopApp> =
-                listOf(settingsApp(), fileManagerApp(), browserApp()) + systemApps
+        listOf(settingsApp(), fileManagerApp(), browserApp()) + systemApps + launcherRepository.cloneApps()
 
     private fun refreshLauncherApps(query: String = "") {
         launcherQuery = query
@@ -2897,7 +2906,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         }
     }
 
-    private inner class LauncherTileIconView : ImageView(this@MainActivity) {
+    private inner class LauncherTileIconView : androidx.appcompat.widget.AppCompatImageView(this@MainActivity) {
         init {
             scaleType = ImageView.ScaleType.FIT_CENTER
             adjustViewBounds = false
@@ -2947,15 +2956,50 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     }
 
     private fun showLauncherItemMenu(app: DesktopApp, anchor: View) {
-        val builtIn = isFileManagerApp(app) || isSettingsApp(app)
+        val builtIn = app.packageName.startsWith("io.github.androiddesktop.internal.")
+        val clone = app.userId != android.os.Process.myUid() / 100_000
         val items = mutableListOf<KotlinDesignActionMenu.Item>()
         items += KotlinDesignActionMenu.Item(1, if (app.packageName in pinnedDockPackages) "从 Dock 移除" else "添加到 Dock", iconRes = R.drawable.ic_pin_24) { togglePinnedDockApp(app) }
         if (!builtIn) {
+            items += KotlinDesignActionMenu.Item(5, getString(R.string.clone_create), iconRes = R.drawable.ic_copy_24) { createAppClone(app) }
             items += KotlinDesignActionMenu.Item(2, "重命名", iconRes = R.drawable.ic_edit_24) { renameLauncherApp(app) }
-            items += KotlinDesignActionMenu.Item(3, "更换图标", iconRes = R.drawable.ic_wallpaper_24) { pickLauncherIcon(app) }
-            items += KotlinDesignActionMenu.Item(4, "卸载", iconRes = R.drawable.ic_delete_24, destructive = true) { uninstallLauncherApp(app) }
+            if (!clone) {
+                items += KotlinDesignActionMenu.Item(3, "更换图标", iconRes = R.drawable.ic_wallpaper_24) { pickLauncherIcon(app) }
+                items += KotlinDesignActionMenu.Item(4, "卸载", iconRes = R.drawable.ic_delete_24, destructive = true) { uninstallLauncherApp(app) }
+            }
         }
         KotlinDesignActionMenu.show(anchor, items, Gravity.CENTER)
+    }
+
+    private fun createAppClone(app: DesktopApp) {
+        val count = launcherRepository.cloneApps().count { it.packageName == app.packageName }
+        val defaultLabel = getString(R.string.clone_default_name, launcherRecords[app.packageName]?.label ?: app.label, count + 1)
+        val field = createDesktopMaterialTextField(this, getString(R.string.clone_name), defaultLabel)
+        showDesktopMaterialDialog(DesktopMaterialDialogSpec(
+            title = getString(R.string.clone_create_title, app.label),
+            message = getString(R.string.clone_create_message), content = field.layout,
+            negativeAction = DesktopMaterialDialogAction("cancel", "取消"),
+            positiveAction = DesktopMaterialDialogAction("create", "创建", dismissAfterClick = false) { handle ->
+                val label = field.input.text?.toString()?.trim().orEmpty().ifEmpty { defaultLabel }
+                handle.setActionEnabled("create", false); handle.setActionEnabled("cancel", false)
+                field.input.isEnabled = false
+                Toast.makeText(this, R.string.clone_creating, Toast.LENGTH_SHORT).show()
+                appCloneController.create(app, label) { result ->
+                        if (isFinishing || isDestroyed) return@create
+                        handle.dismiss()
+                        result.fold(onSuccess = { cloned ->
+                            val originals = launchableAppsCache.orEmpty().filter { it.userId == android.os.Process.myUid() / 100_000 && !it.packageName.startsWith("io.github.androiddesktop.internal.") }
+                            publishLauncherSnapshot(withInternalLauncherApps(originals), launcherRecords, "clone-created")
+                            openAppInDesktopWindow(cloned, null, builtIn = false)
+                        }, onFailure = { error ->
+                            showDesktopMaterialDialog(DesktopMaterialDialogSpec(
+                                title = getString(R.string.clone_create_failed), message = error.message,
+                                positiveAction = DesktopMaterialDialogAction("close", "关闭"), preferredHeightDp = 320,
+                            ))
+                        })
+                }
+            }, preferredWidthDp = 460, preferredHeightDp = 380,
+        ))
     }
 
     private fun showAppLaunchFailureDialog(app: DesktopApp) {
@@ -2978,6 +3022,17 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
                 content = field.layout,
                 negativeAction = DesktopMaterialDialogAction("cancel", "取消"),
                 positiveAction = DesktopMaterialDialogAction("save", "保存") {
+                    if (app.userId != android.os.Process.myUid() / 100_000) {
+                        val name = field.input.text?.toString()?.trim().orEmpty().ifEmpty { app.label }
+                        appCloneController.rename(app, name) { renamed ->
+                                if (isFinishing || isDestroyed) return@rename
+                                if (renamed.isSuccess) {
+                                    val originals = launchableAppsCache.orEmpty().filter { it.userId == android.os.Process.myUid() / 100_000 && !it.packageName.startsWith("io.github.androiddesktop.internal.") }
+                                    publishLauncherSnapshot(withInternalLauncherApps(originals), launcherRecords, "clone-renamed")
+                                } else Toast.makeText(this, renamed.exceptionOrNull()?.message, Toast.LENGTH_LONG).show()
+                        }
+                        return@DesktopMaterialDialogAction
+                    }
                     launcherRepository.setLabelOverride(app.packageName, field.input.text?.toString().orEmpty())
                     val record = launcherRecords[app.packageName]
                     if (record != null) publishLauncherSnapshot(
@@ -3469,8 +3524,9 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         mode: DisplayMode,
         note: String,
         allowDuplicate: Boolean = false,
-        browserInitialTab: BrowserTabSnapshot? = null,
+        browserInitialTab: BrowserTabTransfer? = null,
         launchOriginRect: RectF? = null,
+        fileInitialTab: FileTabTransfer? = null,
     ) {
 
         if (app.packageName.isBlank()) return
@@ -3486,11 +3542,11 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
             val openWindows = buildString {
                 windowApps.forEach { (id, existingApp) ->
                     if (columnViews.containsKey(id) && id !in closingWindowIds) {
-                        append(id).append('\t').append(existingApp.packageName).append('\n')
+                        append(id).append('\t').append(existingApp.instanceKey).append('\n')
                     }
                 }
             }
-            DesktopCoreNative.desktopSingleInstanceWindowId(app.packageName, openWindows).takeIf { it > 0 }
+            DesktopCoreNative.desktopSingleInstanceWindowId(app.instanceKey, openWindows).takeIf { it > 0 }
         }
         if (existingWindowId != null) {
             focusColumn(existingWindowId)
@@ -3515,6 +3571,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
                 desktopWindows[id] = window
         windowApps[id] = app
         if (builtInBrowser && browserInitialTab != null) pendingBrowserTabs[id] = browserInitialTab
+        if (builtInFiles && fileInitialTab != null) pendingFileTabs[id] = fileInitialTab
         val view = buildColumnView(window)
         attachManagedWindow(id, view, initialBounds)
 
@@ -3558,7 +3615,18 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
                 FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
             )
         } else if (isFileManagerApp(window.app)) {
-            val panel = FileManagerPanel(this, fileManagerController, this) { message -> updateConsole(message) }
+            val panel = TabbedFileManagerPanel(
+                activity = this,
+                controller = fileManagerController,
+                dialogHost = this,
+                initialTab = pendingFileTabs.remove(window.id),
+                onDetachTab = { transfer ->
+                    addWindow(app = fileManagerApp(), mode = DisplayMode.PlaceholderSurface,
+                        note = "文件标签拖出窗口", allowDuplicate = true, fileInitialTab = transfer)
+                },
+                onCloseWindow = { removeColumn(window.id) },
+                onMessage = { message -> updateConsole(message) },
+            )
             fileManagerPanels[window.id] = panel
             surface.addView(
                 panel,
@@ -3596,7 +3664,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         } else if (targetPackage.isNotEmpty()) {
             val route = effectiveWindowRoute()
             var launchFailurePresented = false
-            val embedded = EmbeddedAppSurfaceView(this, targetPackage, route, customization.privilegeChannel) { state ->
+            val embedded = EmbeddedAppSurfaceView(this, targetPackage, route, customization.privilegeChannel, window.app.userId) { state ->
                 Log.i("AndroiddesktopRoute", "embedded windowId=${window.id} target=$targetPackage route=$route displayId=${state.displayId ?: -1} core=${state.coreConnected} launched=${state.launched} terminal=${state.terminalFailure} message=${state.message.take(480)}")
                 if (state.launched && ::launcherPanel.isInitialized && launcherPanel.visibility == View.VISIBLE) {
                     toggleLauncher(false)
@@ -3721,7 +3789,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         onResizeFinished = { windowId, _ -> finishWindowResize(windowId) },
         title = windowApps[id]?.label.orEmpty(),
         icon = windowApps[id]?.let(::resolveLauncherIconFast),
-        chromeStyle = customization.windowChromeStyle,
+        chromeStyle = if (desktopWindowModeActive()) DesktopWindowChromeStyle.TitleBar else customization.windowChromeStyle,
         titleBarHeightDp = customization.windowTitleBarHeightDp,
     ).apply {
         tag = id
@@ -3835,6 +3903,8 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     }
 
     private fun minimizeWindow(id: Int) {
+        embeddedSessions[id]?.setForeground(false)
+        browserPanels[id]?.setForeground(false)
         val frame = columnViews[id] as? BorderlessDesktopWindow ?: return
         if (!minimizedWindowIds.add(id)) return
         frame.dismissActionMenu()
@@ -4016,6 +4086,8 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     private fun applyWorkspaceState(state: NiriWorkspaceState) {
         applyWindowManagementMode(animated = true)
         state.columns.forEach { column ->
+            embeddedSessions[column.windowId]?.setForeground(column.focused && column.windowId !in minimizedWindowIds)
+            browserPanels[column.windowId]?.setForeground(column.focused && column.windowId !in minimizedWindowIds)
             if (column.windowId in closingWindowIds) return@forEach
             val view = columnViews[column.windowId] ?: return@forEach
             if (view.visibility == View.VISIBLE) {
@@ -4345,7 +4417,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         val sessionCount = embeddedSessions.size
         val sessions = embeddedSessions.entries.joinToString("\n") { (id, session) ->
             val state = session.currentState
-            "window=$id display=${state.displayId ?: "-"} launched=${state.launched} createMs=${state.displayCreateMs?.let { "%.2f".format(it) } ?: "-"} readyMs=${state.sessionReadyMs?.let { "%.2f".format(it) } ?: "-"}"
+            "window=$id display=${state.displayId ?: "-"} launched=${state.launched} createMs=${state.displayCreateMs?.let { "%.2f".format(it) } ?: "-"} initialReadyMs=${state.sessionReadyMs?.let { "%.2f".format(it) } ?: "-"} resumeMs=${state.foregroundResumeMs?.let { "%.2f".format(it) } ?: "-"}"
         }
         showDiagnosticConsole("正在后台采样 PSS / heap / refresh rate…")
         CoreIoDispatcher.execute {
@@ -4460,7 +4532,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         if (!desktopWindowModeActive()) return
         val bridge = ShizukuCoreBridge.get(this)
         val status = bridge.status()
-        val wantsShizuku = customization.privilegeChannel == DesktopPrivilegeChannel.Auto ||
+        val wantsShizuku = (customization.privilegeChannel == DesktopPrivilegeChannel.Auto && !RootCoreBridge.isAuthorized(this)) ||
             customization.privilegeChannel == DesktopPrivilegeChannel.ShizukuSui
         if (wantsShizuku && status.binderAlive && !status.permissionGranted && !status.permissionDeniedPermanently) {
             toggleWirelessGuide(true)
@@ -4470,7 +4542,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
                 return
             }
         }
-        if (!status.permissionGranted || !status.privileged) {
+        if (wantsShizuku && (!status.permissionGranted || !status.privileged)) {
             toggleWirelessGuide(true)
             Toast.makeText(this, R.string.desktop_mode_authorization_required, Toast.LENGTH_SHORT).show()
         }
@@ -4499,7 +4571,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
             runOnUiThread {
                 if (!isFinishing && !isDestroyed) {
                     onboardingPrefs.edit().putBoolean("core_setup_complete_v2", false).apply()
-                    updateCoreStatusUi(null, "CORE 未运行，优先恢复 Shizuku/Sui")
+                    updateCoreStatusUi(null, "CORE 未运行，正在恢复已授权的特权通道")
                 }
             }
 
@@ -4568,6 +4640,22 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         updateCoreStatusUi(true, message, channel)
         WirelessPairingNotification.cancel(this)
         updateConsole("${buildNiriIntro()}\n\n$message")
+        if (!cloneCatalogLoaded) {
+            cloneCatalogLoaded = true
+            appCloneController.refresh { refreshed ->
+                if (!isFinishing && !isDestroyed) {
+                    refreshed.onSuccess {
+                        val originals = launchableAppsCache.orEmpty().filter {
+                            it.userId == android.os.Process.myUid() / 100_000 && !it.packageName.startsWith("io.github.androiddesktop.internal.")
+                        }
+                        publishLauncherSnapshot(withInternalLauncherApps(originals), launcherRecords, "clone-catalog-restored")
+                    }.onFailure { error ->
+                        cloneCatalogLoaded = false
+                        Log.w("AndroiddesktopClones", "catalog refresh failed: ${error.message}")
+                    }
+                }
+            }
+        }
         embeddedSessions.values.toList().forEach { it.retryAfterCoreReady() }
         wirelessGuidePanel?.refreshStatus()
     }
@@ -5653,6 +5741,13 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         val returnedFromWirelessDebugSettings = pendingWirelessDebugSettingsReturn
         pendingWirelessDebugSettingsReturn = false
         probeCoreOnly(resetGuideDismissal = returnedFromWirelessDebugSettings)
+        applyWorkspaceState(niriManager.snapshot())
+    }
+
+    override fun onPause() {
+        embeddedSessions.values.forEach { it.setForeground(false) }
+        browserPanels.values.forEach { it.setForeground(false) }
+        super.onPause()
     }
 
     override fun onDestroy() {
@@ -5683,6 +5778,10 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         wirelessGuidePanel?.dispose()
         fileManagerPanels.values.toList().forEach { it.dispose() }
         fileManagerPanels.clear()
+        pendingFileTabs.clear()
+        browserPanels.values.toList().forEach { it.dispose() }
+        browserPanels.clear()
+        pendingBrowserTabs.clear()
         settingsPanels.clear()
         if (fileManagerControllerDelegate.isInitialized()) fileManagerController.dispose()
         embeddedSessions.values.toList().forEach { it.releaseSession() }
@@ -5697,6 +5796,17 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
             launcherPackageReceiverRegistered = false
         }
         super.onDestroy()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        when (level) {
+            android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL,
+            android.content.ComponentCallbacks2.TRIM_MEMORY_COMPLETE -> WindowFrameCache.clear()
+            android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW,
+            android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND,
+            android.content.ComponentCallbacks2.TRIM_MEMORY_MODERATE -> WindowFrameCache.trim()
+        }
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()

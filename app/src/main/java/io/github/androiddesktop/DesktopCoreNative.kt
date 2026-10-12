@@ -10,6 +10,18 @@ object DesktopCoreNative {
     }
 
     @JvmStatic
+    external fun desktopAppIdentity(packageName: String, userId: Int): String
+
+    @JvmStatic
+    external fun launcherCloneAdd(state: String, packageName: String, userId: Int, label: String): String
+    @JvmStatic
+    external fun launcherClonePackages(state: String): Array<String>
+    @JvmStatic
+    external fun launcherCloneLabels(state: String): Array<String>
+    @JvmStatic
+    external fun launcherCloneUserIds(state: String): IntArray
+
+    @JvmStatic
                 private external fun dockGenieMeshDimensions(
         sourceLeft: Float,
         sourceTop: Float,

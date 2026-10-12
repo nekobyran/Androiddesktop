@@ -2168,11 +2168,11 @@ class EmbeddedWindowE2eTest {
             if (
                 info != null &&
                 info.displayId == previous.displayId &&
-                info.streamPort == previous.streamPort &&
+                info.streamName == previous.streamName &&
                 (info.width != previous.width || info.height != previous.height || info.densityDpi != previous.densityDpi)
             ) {
                 assertEquals("$stage must retain the embedded display id", previous.displayId, info.displayId)
-                assertEquals("$stage must retain the AVC stream port", previous.streamPort, info.streamPort)
+                assertEquals("$stage must retain the AVC stream socket", previous.streamName, info.streamName)
                 return info
             }
             Thread.sleep(80)

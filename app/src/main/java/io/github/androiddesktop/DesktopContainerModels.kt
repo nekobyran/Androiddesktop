@@ -6,8 +6,11 @@ data class DesktopApp(
     val label: String,
     val packageName: String,
     val glyph: String,
-    val description: String
-)
+    val description: String,
+    val userId: Int = android.os.Process.myUid() / 100_000,
+) {
+    val instanceKey: String = DesktopCoreNative.desktopAppIdentity(packageName, userId)
+}
 
 data class DesktopWindow(
     val id: Int,

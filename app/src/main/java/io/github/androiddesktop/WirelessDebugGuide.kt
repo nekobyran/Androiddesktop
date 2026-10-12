@@ -22,7 +22,7 @@ object WirelessDebugGuide {
         appendLine("阶段 3 · 启动认证 shell core")
         appendLine("1. 已连接的本机 ADB shell 为 $hostPackage 设置所需调试权限与自由窗实验开关。")
         appendLine("2. shell 使用宿主 APK 的 CLASSPATH 启动 io.github.androiddesktop.ShellCoreMain。")
-        appendLine("3. core 只监听 127.0.0.1:${PrivilegedCoreClient.PORT}，每条命令都要求本机随机 token。")
+        appendLine("3. 核心通过本机 Unix socket 通信，验证进程身份；命令与画面连接均验证本机随机令牌。")
         appendLine("4. 看到 CORE_READY 后首次引导才视为完成。")
         appendLine()
         appendLine("阶段 4 · 真实应用窗口")

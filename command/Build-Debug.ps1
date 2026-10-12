@@ -1,5 +1,8 @@
 param(
-    [switch]$NoOffline
+    [switch]$NoOffline,
+    [switch]$AndroidTests,
+    [string]$OutputDirectory = 'D:\vibecoding\release\Androiddesktop\debug\desktop-upgrade',
+    [string]$LogDirectory = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -26,22 +29,13 @@ $env:ANDROID_USER_HOME = 'D:\vibecoding\cache\android-home'
 New-Item -ItemType Directory -Force -Path (Join-Path $env:ANDROID_USER_HOME '.android') | Out-Null
 $env:KOTLIN_COMPILER_EXECUTION_STRATEGY = 'in-process'
 
-$logDir = Join-Path $root 'resource\analysis'
+$logDir = if ($LogDirectory) { $LogDirectory } else { Join-Path $root 'verification\desktop-upgrade\build' }
 New-Item -ItemType Directory -Force -Path $logDir | Out-Null
 
 function Resolve-GradleCommand {
-    $cmd = Get-Command gradle -ErrorAction SilentlyContinue
-    if ($cmd) { return [string]$cmd.Source }
-
-    $candidates = @(
-        (Join-Path $root 'gradlew.bat'),
-        'D:\vibecoding\project\flhanime1\gradlew.bat',
-        'D:\vibecoding\project\flhanime1_v116_compare\gradlew.bat'
-    )
-    foreach ($candidate in $candidates) {
-        if (Test-Path -Path $candidate) { return [string]$candidate }
-    }
-    throw 'No gradle command or reusable gradlew.bat found under D:\vibecoding\project.'
+    $wrapper = Join-Path $root 'gradlew.bat'
+    if (Test-Path -LiteralPath $wrapper) { return $wrapper }
+    throw 'Current project Gradle wrapper is missing.'
 }
 
 function Invoke-GradleBuild {
@@ -88,11 +82,19 @@ function Invoke-GradleBuild {
 
 $gradle = Resolve-GradleCommand
 "GRADLE_COMMAND=$gradle"
-$baseArgs = @('-p', $root, ':app:assembleDebug', '--stacktrace')
+$baseArgs = @('-p', $root, '--max-workers=2', '-Pkotlin.compiler.execution.strategy=in-process', ':app:assembleDebug', '--stacktrace')
+if ($AndroidTests) {
+    $baseArgs += @('-PandroiddesktopTestBuildType=debug', ':app:assembleDebugAndroidTest', ':app:testDebugUnitTest', ':app:lintDebug')
+}
 $exitCode = 1
 if (!$NoOffline) {
-    $exitCode = Invoke-GradleBuild -GradleCommand $gradle -Arguments (@('-p', $root, '--offline', ':app:assembleDebug', '--stacktrace')) -LogName 'gradle-debug-offline'
+    $exitCode = Invoke-GradleBuild -GradleCommand $gradle -Arguments (@('--offline') + $baseArgs) -LogName 'gradle-debug-offline'
     if ($exitCode -ne 0) {
+        $offlineOutput = (Get-Content -LiteralPath (Join-Path $logDir 'gradle-debug-offline.stdout.log') -Raw) +
+            (Get-Content -LiteralPath (Join-Path $logDir 'gradle-debug-offline.stderr.log') -Raw)
+        if ($offlineOutput -notmatch 'No cached version.*offline mode|not available for offline mode') {
+            throw "Gradle source/build verification failed with exit code $exitCode; see $logDir"
+        }
         Write-Warning 'Offline Gradle build failed; retrying without --offline.'
         $exitCode = Invoke-GradleBuild -GradleCommand $gradle -Arguments $baseArgs -LogName 'gradle-debug-online'
     }
@@ -101,11 +103,21 @@ if (!$NoOffline) {
 }
 if ($exitCode -ne 0) { throw "Gradle build failed with exit code $exitCode" }
 
-$apk = Join-Path $root 'app\build\outputs\apk\debug\app-debug.apk'
-if (!(Test-Path -Path $apk)) { throw "Debug APK missing: $apk" }
-$releaseDir = 'D:\vibecoding\release\Androiddesktop\debug'
-New-Item -ItemType Directory -Force -Path $releaseDir | Out-Null
-$dest = Join-Path $releaseDir 'Androiddesktop-debug.apk'
-Copy-Item -Path $apk -Destination $dest -Force
-$hash = Get-FileHash -Algorithm SHA256 -Path $dest
-"BUILD_OK path=$dest sha256=$($hash.Hash) bytes=$((Get-Item -Path $dest).Length)"
+$metadataPath = Join-Path $root 'app\build\outputs\apk\debug\output-metadata.json'
+$metadata = Get-Content -LiteralPath $metadataPath -Raw | ConvertFrom-Json
+New-Item -ItemType Directory -Force -Path $OutputDirectory | Out-Null
+foreach ($abi in @('arm64-v8a', 'armeabi-v7a', 'x86_64', 'x86')) {
+    $element = $metadata.elements | Where-Object { $_.filters.value -contains $abi } | Select-Object -First 1
+    if (!$element) { throw "Debug APK metadata missing ABI: $abi" }
+    $apk = Join-Path (Split-Path -Parent $metadataPath) $element.outputFile
+    if (!(Test-Path -LiteralPath $apk)) { throw "Debug APK missing: $apk" }
+    $dest = Join-Path $OutputDirectory "Androiddesktop-debug-$abi.apk"
+    Copy-Item -LiteralPath $apk -Destination $dest -Force
+    "BUILD_OK abi=$abi version=$($element.versionName) path=$dest bytes=$((Get-Item -LiteralPath $dest).Length)"
+}
+if ($AndroidTests) {
+    $testApk = Join-Path $root 'app\build\outputs\apk\androidTest\debug\app-debug-androidTest.apk'
+    $testDest = Join-Path $OutputDirectory 'Androiddesktop-debug-androidTest.apk'
+    Copy-Item -LiteralPath $testApk -Destination $testDest -Force
+    "TEST_BUILD_OK target=debug path=$testDest bytes=$((Get-Item -LiteralPath $testDest).Length)"
+}

@@ -21,7 +21,7 @@ android {
     }
 
 
-        testBuildType = "release"
+        testBuildType = providers.gradleProperty("androiddesktopTestBuildType").orElse("release").get()
 
     buildTypes {
         debug {

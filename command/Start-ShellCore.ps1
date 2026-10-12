@@ -12,7 +12,9 @@
 param(
     [string]$Serial = '',
     [string]$HostPackage = 'io.github.androiddesktop',
-    [string]$OutputDir = 'verification\shell-core'
+    [string]$OutputDir = 'verification\shell-core',
+    [int]$LocalPort = 38388,
+    [switch]$Restart
 )
 
 $ErrorActionPreference = 'Stop'
@@ -33,7 +35,8 @@ function Invoke-Adb {
 function Send-CoreCommand([string]$Token, [string]$Command, [int]$WaitMs = 1200) {
     $client = New-Object System.Net.Sockets.TcpClient
     try {
-        $client.Connect('127.0.0.1', 38388)
+        $client.Connect('127.0.0.1', $LocalPort)
+        $client.ReceiveTimeout = 3000
         $stream = $client.GetStream()
         $writer = New-Object System.IO.StreamWriter($stream)
         $writer.AutoFlush = $true
@@ -67,7 +70,23 @@ if ($token -notmatch '^[A-Za-z0-9_-]{40,64}$') {
     # app-scoped external token is the same value that CoreAuthTokenStore writes on every launch.
     throw "Could not read a valid core token for $HostPackage from $tokenPath."
 }
-$token | Set-Content (Join-Path $OutputDir '01-token.txt') -Encoding utf8
+
+Invoke-Adb forward "tcp:$LocalPort" localabstract:adesktop_core_control | Out-Null
+$existingPing = $null
+try { $existingPing = Send-CoreCommand -Token $token -Command 'ping' -WaitMs 0 }
+catch [System.Net.Sockets.SocketException] { }
+catch [System.IO.IOException] { }
+if (!$Restart -and $existingPing -match '^OK .*protocol=8') {
+    $existingPing | Set-Content (Join-Path $OutputDir '05-ping.txt') -Encoding utf8
+    Write-Host "CORE_REUSED serial=$Serial $existingPing"
+    return
+}
+if ($existingPing -eq 'ERR auth') {
+    throw 'A core owned by another installation already occupies the control port.'
+}
+if ($existingPing -match '^OK .*pid=(\d+)') {
+    Invoke-Adb shell kill $Matches[1] | Out-Null
+}
 
 $apkPath = ((Invoke-Adb shell "pm path $HostPackage") -join '').Trim() -replace '^package:', '' -replace "`r", ''
 if (!$apkPath) { throw "Could not resolve APK path for $HostPackage." }
@@ -102,30 +121,26 @@ try {
     $archive.Dispose()
 }
 
-$corePids = ((Invoke-Adb shell "pidof io.github.androiddesktop:desktop_core; exit 0") -join ' ').Trim()
-if ($corePids) {
-    Invoke-Adb shell "kill $corePids" | Out-Null
-}
 Start-Sleep -Milliseconds 700
 Invoke-Adb shell "if [ -f $dexPath ]; then chmod 644 $dexPath; fi" | Out-Null
 Invoke-Adb push $localDex $dexPath | Out-Null
 Invoke-Adb shell "chmod 444 $dexPath" | Out-Null
 
 # setsid detaches the core from the adb shell session so it survives the adb client exiting.
-$startCommand = "setsid sh -c 'CLASSPATH=$dexPath /system/bin/app_process /system/bin --nice-name=io.github.androiddesktop:desktop_core io.github.androiddesktop.ShellCoreMain --token-file $tokenPath' > /data/local/tmp/androiddesktop-core.log 2>&1 < /dev/null &"
+$startCommand = "setsid sh -c 'CLASSPATH=$dexPath /system/bin/app_process /system/bin --nice-name=adesktop_core io.github.androiddesktop.ShellCoreMain --token-file $tokenPath' > /data/local/tmp/androiddesktop-core.log 2>&1 < /dev/null &"
 Invoke-Adb shell $startCommand | Out-Null
 Start-Sleep -Seconds 4
 
 $coreLog = @(Invoke-Adb shell cat /data/local/tmp/androiddesktop-core.log)
 $coreLog | Set-Content (Join-Path $OutputDir '04-core-log.txt') -Encoding utf8
-if (($coreLog -join "`n") -notmatch 'ANDROIDDESKTOP_CORE_READY host=127\.0\.0\.1 port=38388') {
+if (($coreLog -join "`n") -notmatch 'ANDROIDDESKTOP_CORE_READY socket=adesktop_core_control') {
     throw "Privileged shell core did not reach READY state. Log:`n$($coreLog -join "`n")"
 }
 
-Invoke-Adb forward tcp:38388 tcp:38388 | Out-Null
+Invoke-Adb forward "tcp:$LocalPort" localabstract:adesktop_core_control | Out-Null
 $ping = Send-CoreCommand -Token $token -Command 'ping' -WaitMs 1200
 $ping | Set-Content (Join-Path $OutputDir '05-ping.txt') -Encoding utf8
-if ($ping -notmatch '^OK .*protocol=4') {
+if ($ping -notmatch '^OK .*protocol=8') {
     throw "Core rejected the authenticated ping for $HostPackage : $ping"
 }
 

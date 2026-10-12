@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="clone_app_description">应用分身 · 独立 Android 配置档、账户与文件数据</string>
+    <string name="clone_create">创建应用分身</string>
+    <string name="clone_create_title">创建 %1$s 的分身</string>
+    <string name="clone_name">分身名称</string>
+    <string name="clone_default_name">%1$s · 分身 %2$d</string>
+    <string name="clone_create_message">使用 Android 原生配置档隔离账户、文件和数据库，共享应用安装文件。分身组可承载多个不同应用，减少资源占用。需要可用的特权核心；可创建数量由设备的配置档能力决定。</string>
+    <string name="clone_creating">正在创建独立用户并配置应用…</string>
+    <string name="clone_created">应用分身已创建</string>
+    <string name="clone_create_failed">分身创建未完成</string>
+    <string name="clone_rename">重命名分身</string>
+</resources>

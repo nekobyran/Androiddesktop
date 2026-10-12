@@ -9,13 +9,13 @@ import android.graphics.Bitmap
 import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
-import android.os.Bundle
 import android.os.Message
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewConfiguration
 import android.view.inputmethod.EditorInfo
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -36,24 +36,27 @@ import androidx.core.content.ContextCompat
 import androidx.core.graphics.ColorUtils
 import com.google.android.material.button.MaterialButton
 import io.github.androiddesktop.DesktopCoreNative
+import io.github.androiddesktop.AppMotion
+import io.github.androiddesktop.MotionTokens
 import io.github.androiddesktop.Material3Tokens
 import io.github.androiddesktop.KotlinDesignActionMenu
 
 import io.github.androiddesktop.R
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /**
  * Androiddesktop's native browser surface.
  *
  * Each [BrowserTab] owns exactly one Android system WebView. The new-tab page is a native Material
- * view and is never loaded through WebView. Detaching a tab serializes that tab's WebView history
- * and restores it into a WebView owned by the newly-created desktop window.
+ * view and is never loaded through WebView. A detached tab transfers its live WebView to another
+ * panel in the same Activity. The receiving panel owns its callbacks and eventual destruction.
  */
 class AndroidDesktopBrowserPanel(
     context: Context,
-    initialTab: BrowserTabSnapshot? = null,
-    private val onDetachTab: (BrowserTabSnapshot) -> Unit,
+    initialTab: BrowserTabTransfer? = null,
+    private val onDetachTab: (BrowserTabTransfer) -> Unit,
     private val onOpenNewWindow: () -> Unit,
     private val onCloseWindow: () -> Unit,
     private val onStatus: (String) -> Unit = {},
@@ -92,6 +95,15 @@ class AndroidDesktopBrowserPanel(
     private var tabSequence = 1L
     private val tabs = mutableListOf<BrowserTab>()
     private var activeTab: BrowserTab? = null
+    private var windowForeground = true
+    private data class TabChip(val view: View, val title: TextView, val icon: ImageView, var selected: Boolean? = null)
+    private val tabChips = linkedMapOf<Long, TabChip>()
+    private val addTabButton by lazy {
+        compactIconButton(R.drawable.ic_browser_add_24, 48, context.getString(R.string.browser_add_tab)).apply {
+            iconSize = dp(18)
+            setOnClickListener { openTab() }
+        }
+    }
 
     private val tabRow = LinearLayout(context).apply {
         orientation = HORIZONTAL
@@ -161,8 +173,7 @@ class AndroidDesktopBrowserPanel(
             if (focused) addressInput.post { addressInput.selectAll() }
         }
 
-        val tab = createTab(showHome = initialTab?.isHome ?: true, activate = true)
-        if (initialTab != null) restoreSnapshot(tab, initialTab)
+        val tab = createTab(showHome = initialTab?.isHome ?: true, activate = true, transfer = initialTab)
         renderTabs()
         showTab(tab)
     }
@@ -198,9 +209,8 @@ class AndroidDesktopBrowserPanel(
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    private fun createTab(showHome: Boolean, activate: Boolean): BrowserTab {
-        lateinit var tab: BrowserTab
-        val webView = WebView(context).apply {
+    private fun createTab(showHome: Boolean, activate: Boolean, transfer: BrowserTabTransfer? = null): BrowserTab {
+        val webView = transfer?.webView ?: WebView(context).apply {
             setBackgroundColor(Material3Tokens.SurfaceContainerLowest)
             settings.apply {
                 javaScriptEnabled = true
@@ -218,6 +228,24 @@ class AndroidDesktopBrowserPanel(
                 mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) safeBrowsingEnabled = true
             }
+        }
+        val tab = BrowserTab(
+            id = tabSequence++,
+            webView = webView,
+            homeView = createNativeHomeView(),
+            title = transfer?.title ?: context.getString(R.string.browser_new_tab),
+            url = transfer?.url.orEmpty(),
+            isHome = showHome,
+            favicon = transfer?.favicon,
+        )
+        tabs += tab
+        bindTab(tab)
+        if (activate) activeTab = tab
+        return tab
+    }
+
+    private fun bindTab(tab: BrowserTab) {
+        tab.webView.apply {
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                     val uri = request?.url ?: return false
@@ -292,16 +320,6 @@ class AndroidDesktopBrowserPanel(
                 }
             }
         }
-        val homeView = createNativeHomeView()
-        tab = BrowserTab(
-            id = tabSequence++,
-            webView = webView,
-            homeView = homeView,
-            isHome = showHome,
-        )
-        tabs += tab
-        if (activate) activeTab = tab
-        return tab
     }
 
     private fun createNativeHomeView(): View {
@@ -398,20 +416,40 @@ class AndroidDesktopBrowserPanel(
 
     private fun renderTabs() {
         val current = activeTab
-        tabRow.removeAllViews()
-        tabs.forEach { tab ->
+        val remaining = tabs.map { it.id }.toSet()
+        tabChips.keys.filter { it !in remaining }.forEach { id ->
+            tabChips.remove(id)?.let { tabRow.removeView(it.view) }
+        }
+        tabs.forEachIndexed { index, tab ->
             val active = tab === current
+            val entry = tabChips.getOrPut(tab.id) { createTabChip(tab) }
+            if (entry.selected != active) {
+                entry.selected = active
+                entry.view.isSelected = active
+                entry.view.background = Material3Tokens.surface(
+                    if (active) Material3Tokens.SurfaceContainerHigh else Material3Tokens.SurfaceContainerLow,
+                    dp(12),
+                )
+                entry.title.setTextColor(if (active) Material3Tokens.OnSurface else Material3Tokens.OnSurfaceVariant)
+            }
+            entry.title.text = tab.title.ifBlank { context.getString(R.string.browser_new_tab) }
+            entry.view.contentDescription = context.getString(R.string.browser_tab_title, tab.title)
+            if (tab.favicon != null) entry.icon.setImageBitmap(tab.favicon) else entry.icon.setImageDrawable(null)
+            if (tabRow.indexOfChild(entry.view) != index) {
+                tabRow.removeView(entry.view)
+                tabRow.addView(entry.view, index, LayoutParams(dp(210), dp(48)).apply { marginEnd = dp(5) })
+            }
+        }
+        if (addTabButton.parent == null) tabRow.addView(addTabButton, LayoutParams(dp(48), dp(48)))
+    }
+
+    private fun createTabChip(tab: BrowserTab): TabChip {
             val chip = LinearLayout(context).apply {
                 orientation = HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 setPadding(dp(8), 0, dp(4), 0)
-                background = Material3Tokens.surface(
-                    if (active) Material3Tokens.SurfaceContainerHigh else Material3Tokens.SurfaceContainerLow,
-                    dp(12),
-                )
                 isClickable = true
                 isFocusable = true
-                contentDescription = "标签页 ${tab.title}"
                 setOnClickListener {
                     activeTab = tab
                     showTab(tab)
@@ -421,56 +459,54 @@ class AndroidDesktopBrowserPanel(
             }
             val icon = ImageView(context).apply {
                 scaleType = ImageView.ScaleType.CENTER_CROP
-                if (tab.favicon != null) setImageBitmap(tab.favicon) else setImageDrawable(null)
             }
             val title = TextView(context).apply {
-                text = tab.title.ifBlank { "新标签页" }
                 textSize = 11.5f
-                setTextColor(if (active) Material3Tokens.OnSurface else Material3Tokens.OnSurfaceVariant)
                 maxLines = 1
                 ellipsize = android.text.TextUtils.TruncateAt.END
                 gravity = Gravity.CENTER_VERTICAL
             }
-                        val close = compactIconButton(R.drawable.ic_browser_close_24, 48, "关闭标签页").apply {
+                        val close = compactIconButton(R.drawable.ic_browser_close_24, 48, context.getString(R.string.browser_close_tab)).apply {
                 iconSize = dp(16)
                 setOnClickListener { closeTab(tab) }
             }
             chip.addView(icon, LayoutParams(dp(18), dp(18)).apply { marginEnd = dp(6) })
             chip.addView(title, LayoutParams(0, dp(48), 1f))
             chip.addView(close, LayoutParams(dp(48), dp(48)))
-            tabRow.addView(chip, LayoutParams(dp(210), dp(48)).apply { marginEnd = dp(5) })
-        }
-                val add = compactIconButton(R.drawable.ic_browser_add_24, 48, "新建标签页").apply {
-            iconSize = dp(18)
-            setOnClickListener {
-                val tab = createTab(showHome = true, activate = true)
-                renderTabs()
-                showTab(tab)
-                tabScroll.post { tabScroll.fullScroll(HorizontalScrollView.FOCUS_RIGHT) }
-            }
-        }
-        tabRow.addView(add, LayoutParams(dp(48), dp(48)))
+            return TabChip(chip, title, icon)
+    }
+
+    private fun openTab() {
+        val tab = createTab(showHome = true, activate = true)
+        renderTabs()
+        showTab(tab)
+        tabScroll.post { tabScroll.fullScroll(HorizontalScrollView.FOCUS_RIGHT) }
     }
 
     private fun installDetachGesture(view: View, tab: BrowserTab) {
         var downRawX = 0f
         var downRawY = 0f
         var detachArmed = false
+        var dragging = false
+        val slop = ViewConfiguration.get(context).scaledTouchSlop
         view.setOnTouchListener { target, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     downRawX = event.rawX
                     downRawY = event.rawY
                     detachArmed = false
+                    dragging = false
+                    target.animate().cancel()
                     target.parent?.requestDisallowInterceptTouchEvent(true)
                     false
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val dx = event.rawX - downRawX
                     val dy = event.rawY - downRawY
-                    if (abs(dx) > dp(5) || abs(dy) > dp(5)) {
-                        target.translationX = dx.coerceIn(-dp(72).toFloat(), dp(72).toFloat())
-                        target.translationY = dy.coerceIn(-dp(18).toFloat(), dp(86).toFloat())
+                    if (dragging || abs(dx) > slop || abs(dy) > slop) {
+                        dragging = true
+                        target.translationX = dx
+                        target.translationY = dy
                         detachArmed = abs(dy) > dp(52) && abs(dy) > abs(dx) * 0.65f
                         target.alpha = if (detachArmed) 0.58f else 0.82f
                         true
@@ -478,15 +514,22 @@ class AndroidDesktopBrowserPanel(
                 }
                 MotionEvent.ACTION_UP -> {
                     target.parent?.requestDisallowInterceptTouchEvent(false)
-                    target.animate().translationX(0f).translationY(0f).alpha(1f).setDuration(120L).start()
+                    target.animate().translationX(0f).translationY(0f).alpha(1f)
+                        .setDuration(AppMotion.duration(context, 120L)).setInterpolator(MotionTokens.EaseOut).start()
                     if (detachArmed) {
                         detachTab(tab)
+                        true
+                    } else if (dragging) {
+                        val from = tabs.indexOf(tab)
+                        val to = (from + ((event.rawX - downRawX) / dp(215)).roundToInt()).coerceIn(0, tabs.lastIndex)
+                        if (from != to) { tabs.removeAt(from); tabs.add(to, tab); renderTabs() }
                         true
                     } else false
                 }
                 MotionEvent.ACTION_CANCEL -> {
                     target.parent?.requestDisallowInterceptTouchEvent(false)
-                    target.animate().translationX(0f).translationY(0f).alpha(1f).setDuration(120L).start()
+                    target.animate().translationX(0f).translationY(0f).alpha(1f)
+                        .setDuration(AppMotion.duration(context, 120L)).setInterpolator(MotionTokens.EaseOut).start()
                     false
                 }
                 else -> false
@@ -495,15 +538,16 @@ class AndroidDesktopBrowserPanel(
     }
 
     private fun detachTab(tab: BrowserTab) {
-        val snapshot = snapshot(tab)
         val last = tabs.size == 1
-        onDetachTab(snapshot)
+        val transfer = BrowserTabTransfer(tab.webView, tab.title, tab.url, tab.isHome, tab.favicon)
+        (tab.webView.parent as? ViewGroup)?.removeView(tab.webView)
+        removeTab(tab, destroyWebView = false)
+        onDetachTab(transfer)
         onStatus("标签已拖出为新窗口 · ${tab.title}")
         if (last) {
             onCloseWindow()
             return
         }
-        removeTab(tab, destroyWebView = true)
     }
 
         private fun closeTab(tab: BrowserTab) {
@@ -528,15 +572,47 @@ class AndroidDesktopBrowserPanel(
 
     private fun showTab(tab: BrowserTab) {
         tabs.forEach { other ->
-            if (other === tab) other.webView.onResume() else other.webView.onPause()
+            if (other === tab && !tab.isHome && windowForeground) other.webView.onResume() else other.webView.onPause()
         }
-        webHost.removeAllViews()
         val content = if (tab.isHome) tab.homeView else tab.webView
-        (content.parent as? ViewGroup)?.removeView(content)
-        webHost.addView(content, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        if (content.parent !== webHost) {
+            webHost.removeAllViews()
+            (content.parent as? ViewGroup)?.removeView(content)
+            webHost.addView(content, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        }
         addressInput.setText(if (tab.isHome) "" else tab.url)
         addressInput.hint = searchEngine.homeHint
-        progress.visibility = GONE
+        progress.progress = tab.webView.progress
+        progress.visibility = if (!tab.isHome && tab.webView.progress in 0..99) VISIBLE else GONE
+    }
+
+    fun setForeground(foreground: Boolean) {
+        windowForeground = foreground
+        tabs.forEach { tab ->
+            if (foreground && tab === activeTab && !tab.isHome) tab.webView.onResume() else tab.webView.onPause()
+        }
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            when {
+                event.isCtrlPressed && event.keyCode == KeyEvent.KEYCODE_T -> { openTab(); return true }
+                event.isCtrlPressed && event.keyCode == KeyEvent.KEYCODE_W -> { activeTab?.let(::closeTab); return true }
+                event.isCtrlPressed && event.keyCode == KeyEvent.KEYCODE_N -> { onOpenNewWindow(); return true }
+                event.isCtrlPressed && event.keyCode == KeyEvent.KEYCODE_L -> { addressInput.requestFocus(); addressInput.selectAll(); return true }
+                event.isCtrlPressed && event.keyCode == KeyEvent.KEYCODE_TAB -> {
+                    val index = tabs.indexOf(activeTab)
+                    val next = Math.floorMod(index + if (event.isShiftPressed) -1 else 1, tabs.size)
+                    activeTab = tabs[next]; showTab(tabs[next]); renderTabs(); return true
+                }
+                event.keyCode == KeyEvent.KEYCODE_F5 -> { activeTab?.webView?.reload(); return true }
+                event.isAltPressed && event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT -> { goBack(); return true }
+                event.isAltPressed && event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                    activeTab?.webView?.takeIf { it.canGoForward() }?.goForward(); return true
+                }
+            }
+        }
+        return super.dispatchKeyEvent(event)
     }
 
     private fun showHome(tab: BrowserTab) {
@@ -622,33 +698,11 @@ class AndroidDesktopBrowserPanel(
         )
     }
 
-    private fun snapshot(tab: BrowserTab): BrowserTabSnapshot {
-        val state = Bundle()
-        if (!tab.isHome) tab.webView.saveState(state)
-        return BrowserTabSnapshot(
-            title = tab.title,
-            url = tab.url,
-            isHome = tab.isHome,
-            webViewState = state.takeIf { !tab.isHome },
-        )
-    }
-
-    private fun restoreSnapshot(tab: BrowserTab, snapshot: BrowserTabSnapshot) {
-        tab.title = snapshot.title.ifBlank { "新标签页" }
-        tab.url = snapshot.url
-        tab.isHome = snapshot.isHome
-        if (!snapshot.isHome) {
-            val restored = snapshot.webViewState?.let { tab.webView.restoreState(it) } != null
-            if (!restored && snapshot.url.isNotBlank()) tab.webView.loadUrl(snapshot.url)
-        }
-        activeTab = tab
-        renderTabs()
-        showTab(tab)
-    }
-
     fun dispose() {
         tabs.toList().forEach { destroyWebView(it.webView) }
         tabs.clear()
+        tabChips.clear()
+        tabRow.removeAllViews()
         activeTab = null
         webHost.removeAllViews()
     }
@@ -694,11 +748,13 @@ class AndroidDesktopBrowserPanel(
     }
 }
 
-data class BrowserTabSnapshot(
-    val title: String,
-    val url: String,
-    val isHome: Boolean,
-    val webViewState: Bundle?,
+/** An ephemeral UI handoff within the host Activity; never persisted in saved state. */
+class BrowserTabTransfer internal constructor(
+    internal val webView: WebView,
+    internal val title: String,
+    internal val url: String,
+    internal val isHome: Boolean,
+    internal val favicon: Bitmap?,
 )
 
 

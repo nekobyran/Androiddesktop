@@ -36,10 +36,9 @@ import android.widget.ScrollView
 import android.widget.TextView
 
 import android.widget.Toast
+import android.widget.ArrayAdapter
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.card.MaterialCardView
-import com.google.android.material.chip.Chip
-import com.google.android.material.chip.ChipGroup
 import com.google.android.material.color.MaterialColors
 
 import com.google.android.material.materialswitch.MaterialSwitch
@@ -49,6 +48,7 @@ import com.google.android.material.progressindicator.LinearProgressIndicator
 import com.google.android.material.slider.Slider
 import com.google.android.material.textfield.TextInputEditText
 import com.google.android.material.textfield.TextInputLayout
+import com.google.android.material.textfield.MaterialAutoCompleteTextView
 import java.util.Locale
 
 class DesktopSettingsPanel(
@@ -611,11 +611,15 @@ class DesktopSettingsPanel(
         addView(choiceRow("Dock / 运行栏恢复动画", DesktopWindowRestoreStyle.entries, state.windowRestoreAnimation, ::windowRestoreLabel) {
             update { copy(windowRestoreAnimation = it) }
         })
-        addView(choiceRow("应用窗口顶栏", DesktopWindowChromeStyle.entries, state.windowChromeStyle, ::windowChromeStyleLabel) {
-            update { copy(windowChromeStyle = it) }
-        })
+        if (state.displayMode == DesktopDisplayMode.Desktop) {
+            addView(infoRow("应用窗口顶栏", "桌面模式使用标准标题栏，提供最小化、最大化和关闭按钮"))
+        } else {
+            addView(choiceRow("应用窗口顶栏", DesktopWindowChromeStyle.entries, state.windowChromeStyle, ::windowChromeStyleLabel) {
+                update { copy(windowChromeStyle = it) }
+            })
+        }
         addView(sliderRow("标题栏高度", state.windowTitleBarHeightDp, 32, 72, " dp") { update { copy(windowTitleBarHeightDp = it) } }.apply {
-            visibility = if (state.windowChromeStyle == DesktopWindowChromeStyle.TitleBar) View.VISIBLE else View.GONE
+            visibility = if (state.displayMode == DesktopDisplayMode.Desktop || state.windowChromeStyle == DesktopWindowChromeStyle.TitleBar) View.VISIBLE else View.GONE
         })
         addView(infoRow("窗口技术路线", windowRouteLabel(state.windowRoute)))
         addView(infoRow("技术原理", windowRouteSummary(state.windowRoute)))
@@ -623,6 +627,21 @@ class DesktopSettingsPanel(
             update { copy(privilegeChannel = it) }
         })
         addView(infoRow("通道说明", privilegeChannelSummary(state.privilegeChannel)))
+        addView(actionRow("授予 Root 并连接核心", "在设备的 Root 管理器中授权后，应用可自动恢复窗口核心") {
+            RootCoreBridge.requestAuthorization(context) { result ->
+                if (!isAttachedToWindow) return@requestAuthorization
+                Toast.makeText(context, result.message, Toast.LENGTH_LONG).show()
+                if (result.coreStarted) update { copy(privilegeChannel = DesktopPrivilegeChannel.Root) }
+                renderCategory(Category.Window, animate = false)
+            }
+        })
+        if (RootCoreBridge.isAuthorized(context)) {
+            addView(actionRow("停止自动使用 Root", "下次需要 Root 时必须重新点击授权") {
+                RootCoreBridge.revokeAuthorization(context)
+                if (state.privilegeChannel == DesktopPrivilegeChannel.Root) update { copy(privilegeChannel = DesktopPrivilegeChannel.Auto) }
+                renderCategory(Category.Window, animate = false)
+            })
+        }
                 addView(infoRow(
             "Niri 快捷键",
             "Meta+←/→ 聚焦 · Meta+Ctrl+←/→ 重排 · Meta+V 浮动切换 · Meta+Shift+V 平铺/浮动焦点切换 · Meta+Shift+F 全屏 · Meta+Q 关闭",
@@ -1175,31 +1194,23 @@ class DesktopSettingsPanel(
     ): View = LinearLayout(context).apply {
         orientation = VERTICAL
         setPadding(0, dp(8), 0, dp(14))
-        addView(label(name, 12f, true, onSurfaceVariant()))
-        val group = ChipGroup(context).apply {
-            isSingleSelection = true
-            isSelectionRequired = true
-            chipSpacingHorizontal = dp(8)
-            chipSpacingVertical = dp(8)
+        val input = MaterialAutoCompleteTextView(context).apply {
+            keyListener = null
+            inputType = android.text.InputType.TYPE_NULL
+            minHeight = dp(56)
+            setTextColor(onSurface())
+            setAdapter(ArrayAdapter(context, android.R.layout.simple_list_item_1, values.map(labeler)))
+            setText(labeler(selected), false)
+            contentDescription = name
+            setOnItemClickListener { _, _, position, _ -> onSelected(values[position]) }
         }
-        val ids = linkedMapOf<Int, T>()
-        values.forEach { value ->
-            val id = View.generateViewId()
-            ids[id] = value
-            group.addView(Chip(context).apply {
-                this.id = id
-                text = labeler(value)
-                isCheckable = true
-                setEnsureMinTouchTargetSize(true)
-                setCheckedIconVisible(false)
-                minHeight = dp(48)
-                isChecked = value == selected
-            })
+        val field = TextInputLayout(context, null, com.google.android.material.R.attr.textInputOutlinedExposedDropdownMenuStyle).apply {
+            hint = name
+            boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_OUTLINE
+            endIconMode = TextInputLayout.END_ICON_DROPDOWN_MENU
+            addView(input, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         }
-        group.setOnCheckedStateChangeListener { _, checkedIds ->
-            checkedIds.firstOrNull()?.let(ids::get)?.let(onSelected)
-        }
-        addView(group, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) })
+        addView(field, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
     }
     private fun sliderRow(
         name: String,

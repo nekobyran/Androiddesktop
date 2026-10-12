@@ -5,79 +5,75 @@ import android.media.MediaCodecInfo
 import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import android.view.Surface
 
 import java.io.DataInputStream
 import java.io.EOFException
-import java.net.InetSocketAddress
-import java.net.Socket
-import java.nio.ByteBuffer
+import android.net.LocalSocket
 import java.util.concurrent.atomic.AtomicBoolean
 
-/** Decodes the shell core's loopback AVC stream directly into the managed window Surface. */
+/** Decodes the authenticated local AVC stream directly into the managed window Surface. */
 class TrustedDisplayDecoder(
-    private val streamPort: Int,
+    private val streamName: String,
+    private val connectStream: () -> LocalSocket,
     private val width: Int,
     private val height: Int,
     private val fps: Int,
     private val surface: Surface,
+    private val codecOwnership: Any,
     private val onConnected: () -> Unit,
-    private val onFirstFrame: () -> Unit,
+    private val onOutputAvailable: () -> Unit,
+    private val onFrameRendered: () -> Unit,
     private val onError: (String) -> Unit,
 ) {
     private val running = AtomicBoolean(false)
-    @Volatile private var socket: Socket? = null
+    @Volatile private var socket: LocalSocket? = null
     @Volatile private var worker: Thread? = null
 
     fun start() {
         check(running.compareAndSet(false, true)) { "TrustedDisplayDecoder already started" }
-        worker = Thread({ runDecoder() }, "Androiddesktop-trusted-display-decoder-$streamPort").apply {
+        worker = Thread({ runDecoder() }, "Androiddesktop-trusted-display-decoder-$streamName").apply {
             isDaemon = true
             start()
         }
     }
 
     fun stop() {
-        stopAndAwaitRelease()
-    }
-
-    fun stopAndAwaitRelease(timeoutMs: Long = STOP_JOIN_TIMEOUT_MS): Boolean {
-        val decoderWorker = worker
         running.set(false)
         runCatching { socket?.close() }
-        decoderWorker?.interrupt()
-        if (decoderWorker != null && decoderWorker !== Thread.currentThread()) {
-            runCatching { decoderWorker.join(timeoutMs.coerceAtLeast(0L)) }
-        }
-        val stopped = decoderWorker == null || !decoderWorker.isAlive
-        if (stopped && worker === decoderWorker) worker = null
-        return stopped
+        worker?.interrupt()
     }
 
-    private fun runDecoder() {
+    private fun runDecoder() = synchronized(codecOwnership) {
         var decoder: MediaCodec? = null
         try {
-                        check(streamPort in 1..65535) { "invalid trusted display stream port=$streamPort" }
+            if (!running.get()) return@synchronized
             check(width in 320..4096 && height in 320..4096) { "invalid trusted display size=${width}x$height" }
             check(fps in 15..120) { "invalid trusted display fps=$fps" }
             check(surface.isValid) { "decoder target Surface is invalid" }
 
-            val connection = Socket()
+            val connection = connectStream()
             socket = connection
-            connection.tcpNoDelay = true
-            connection.connect(InetSocketAddress(LOOPBACK_HOST, streamPort), CONNECT_TIMEOUT_MS)
+            if (!running.get()) return@synchronized
 
-                                    val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
+            val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
                 setInteger(MediaFormat.KEY_FRAME_RATE, fps)
             }
             decoder = createStartedDecoder(format)
-            onConnected()
+            val firstFrameReported = AtomicBoolean(false)
+            decoder.setOnFrameRenderedListener({ _, _, _ ->
+                if (running.get() && firstFrameReported.compareAndSet(false, true)) onFrameRendered()
+            }, Handler(Looper.getMainLooper()))
+            if (running.get()) onConnected()
 
 
             val input = DataInputStream(connection.getInputStream())
             val outputInfo = MediaCodec.BufferInfo()
-            var firstFrameReported = false
+            var payload = ByteArray(0)
+            var firstOutputReported = false
             while (running.get()) {
                 val magic = try {
                     input.readInt()
@@ -89,18 +85,17 @@ class TrustedDisplayDecoder(
                 val ptsUs = input.readLong()
                 val size = input.readInt()
                 check(size in 1..MAX_PACKET_BYTES) { "invalid trusted display packet size=$size" }
-                val payload = ByteArray(size)
-                input.readFully(payload)
-
-                queueInput(decoder, payload, ptsUs, flags, outputInfo) { rendered ->
-                    if (rendered && !firstFrameReported) {
-                        firstFrameReported = true
-                        onFirstFrame()
-                    }
+                if (payload.size < size) payload = ByteArray(size)
+                input.readFully(payload, 0, size)
+                val outputAvailable = queueInput(decoder, payload, size, ptsUs, flags, outputInfo)
+                if (outputAvailable && !firstOutputReported) {
+                    firstOutputReported = true
+                    onOutputAvailable()
                 }
             }
         } catch (error: Throwable) {
             if (running.get()) {
+                Log.e(TAG, "Trusted display decoder failed", error)
                 onError("trusted display decoder ${error.javaClass.simpleName}: ${error.message.orEmpty()}")
             }
         } finally {
@@ -111,6 +106,7 @@ class TrustedDisplayDecoder(
                 runCatching { codec.stop() }
                 runCatching { codec.release() }
             }
+            worker = null
         }
     }
 
@@ -161,57 +157,56 @@ class TrustedDisplayDecoder(
         decoder: MediaCodec,
 
         payload: ByteArray,
+        payloadSize: Int,
         ptsUs: Long,
         sourceFlags: Int,
         outputInfo: MediaCodec.BufferInfo,
-        onOutput: (Boolean) -> Unit,
-    ) {
+    ): Boolean {
+        var outputAvailable = false
         var queued = false
         while (running.get() && !queued) {
-            drainOutput(decoder, outputInfo, onOutput)
+            outputAvailable = drainOutput(decoder, outputInfo) || outputAvailable
             val index = decoder.dequeueInputBuffer(CODEC_TIMEOUT_US)
             if (index < 0) continue
             val buffer = decoder.getInputBuffer(index)
                 ?: error("decoder input buffer unavailable index=$index")
-            check(payload.size <= buffer.capacity()) {
-                "decoder input capacity=${buffer.capacity()} packet=${payload.size}"
+            check(payloadSize <= buffer.capacity()) {
+                "decoder input capacity=${buffer.capacity()} packet=$payloadSize"
             }
             buffer.clear()
-            buffer.put(payload)
+            buffer.put(payload, 0, payloadSize)
             val inputFlags = sourceFlags and (MediaCodec.BUFFER_FLAG_CODEC_CONFIG or MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-            decoder.queueInputBuffer(index, 0, payload.size, ptsUs, inputFlags)
+            decoder.queueInputBuffer(index, 0, payloadSize, ptsUs, inputFlags)
             queued = true
         }
-        drainOutput(decoder, outputInfo, onOutput)
+        return drainOutput(decoder, outputInfo) || outputAvailable
     }
 
     private fun drainOutput(
         decoder: MediaCodec,
         outputInfo: MediaCodec.BufferInfo,
-        onOutput: (Boolean) -> Unit,
-    ) {
+    ): Boolean {
+        var outputAvailable = false
         while (running.get()) {
             val index = decoder.dequeueOutputBuffer(outputInfo, 0L)
             when {
                 index >= 0 -> {
-                    val rendered = outputInfo.size > 0 &&
+                    val rendered = running.get() && outputInfo.size > 0 &&
                         (outputInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0
                     decoder.releaseOutputBuffer(index, rendered)
-                    onOutput(rendered)
+                    outputAvailable = outputAvailable || rendered
                 }
                 index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> Unit
-                else -> return
+                else -> return outputAvailable
             }
         }
+        return outputAvailable
     }
 
         private companion object {
         const val TAG = "AndroiddesktopDecoder"
-        const val LOOPBACK_HOST = "127.0.0.1"
 
         const val STREAM_MAGIC = 0x41445631
-        const val CONNECT_TIMEOUT_MS = 3_000
-        const val STOP_JOIN_TIMEOUT_MS = 750L
         const val CODEC_TIMEOUT_US = 10_000L
         const val MAX_PACKET_BYTES = 8 * 1024 * 1024
     }

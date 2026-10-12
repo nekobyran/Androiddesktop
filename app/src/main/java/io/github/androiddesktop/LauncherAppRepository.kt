@@ -33,6 +33,35 @@ class LauncherAppRepository(private val context: Context) {
     private val snapshotFile = File(context.filesDir, "launcher/apps-v2.json")
     private val iconDir = File(context.filesDir, "launcher/icons-v2")
     private val overrides = context.getSharedPreferences("androiddesktop.launcher.overrides.v1", Context.MODE_PRIVATE)
+    @Volatile private var cloneAppsCache: List<DesktopApp>? = null
+
+    fun cloneApps(): List<DesktopApp> {
+        cloneAppsCache?.let { return it }
+        val state = overrides.getString("clone_catalog_v1", "[]").orEmpty()
+        val packages = DesktopCoreNative.launcherClonePackages(state)
+        val labels = DesktopCoreNative.launcherCloneLabels(state)
+        val users = DesktopCoreNative.launcherCloneUserIds(state)
+        return packages.indices.map { index ->
+            DesktopApp(labels[index], packages[index], labels[index].take(1), context.getString(R.string.clone_app_description), users[index])
+        }.also { cloneAppsCache = it }
+    }
+
+    @Synchronized
+    fun saveClone(packageName: String, userId: Int, label: String): DesktopApp {
+        val state = overrides.getString("clone_catalog_v1", "[]").orEmpty()
+        val updated = DesktopCoreNative.launcherCloneAdd(state, packageName, userId, label)
+        if (!overrides.edit().putString("clone_catalog_v1", updated).commit()) throw java.io.IOException("could not save clone catalog")
+        cloneAppsCache = null
+        return cloneApps().first { it.packageName == packageName && it.userId == userId }
+    }
+
+    @Synchronized
+    fun reconcileCloneCatalog(state: String) {
+        DesktopCoreNative.launcherCloneUserIds(state)
+        if (!overrides.edit().putString("clone_catalog_v1", state).commit()) throw java.io.IOException("could not save clone catalog")
+        cloneAppsCache = null
+        cloneApps()
+    }
 
         fun loadCached(): Snapshot {
         if (!snapshotFile.isFile) return Snapshot(emptyList(), emptyMap())

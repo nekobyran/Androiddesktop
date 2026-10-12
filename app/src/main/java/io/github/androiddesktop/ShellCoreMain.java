@@ -22,6 +22,7 @@ import android.os.Bundle;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.Process;
+import android.os.UserHandle;
 import android.system.Os;
 import android.view.InputDevice;
 import android.view.KeyCharacterMap;
@@ -40,12 +41,9 @@ import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 
-import java.net.BindException;
-import java.net.InetAddress;
-
-import java.net.InetSocketAddress;
-import java.net.ServerSocket;
-import java.net.Socket;
+import android.net.LocalServerSocket;
+import android.net.LocalSocket;
+import java.io.DataInputStream;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 
@@ -54,6 +52,10 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.regex.Pattern;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 
 /**
  * Standalone shell-UID entry point for app_process.
@@ -63,8 +65,7 @@ import java.util.regex.Pattern;
  * third-party activities on current Android releases.
  */
 public final class ShellCoreMain {
-    private static final String HOST = "127.0.0.1";
-    private static final int PORT = 38388;
+    private static String coreAuthToken;
     private static final int MAX_DISPLAY_SESSIONS = 6;
     /**
      * A released virtual display keeps its framework display id reserved by the input and window
@@ -85,8 +86,179 @@ public final class ShellCoreMain {
     private static final String ADD_TRUSTED_DISPLAY_PERMISSION = "android.permission.ADD_TRUSTED_DISPLAY";
 
     private static final Map<Integer, TrustedDisplaySession> DISPLAY_SESSIONS = new HashMap<>();
+    private static final ScheduledExecutorService IDLE_ENCODER_REAPER = Executors.newSingleThreadScheduledExecutor(runnable -> {
+        Thread thread = new Thread(runnable, "Androiddesktop-idle-encoder-reaper");
+        thread.setDaemon(true);
+        return thread;
+    });
+
+    /** Android users share the APK while Android owns their separate UID, files, and databases. */
+    private static final class CloneProvisioner {
+        private static final Object LOCK = new Object();
+        private static final Pattern CREATED_USER = Pattern.compile("created user id (\\d+)");
+        private static final String OWNER_KEY = "androiddesktop_clone_owner_v1";
+        private static final String CATALOG_KEY = "androiddesktop_clone_catalog_v1";
+        private static final String OWNER = "io.github.androiddesktop";
+
+        static String create(String packageName, String encodedLabel, int parentUserId) {
+            synchronized (LOCK) {
+                int userId = -1;
+                boolean createdHere = false;
+                try {
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                        return "ERR isolated display clones require Android 10 or newer";
+                    }
+                    final String label = new String(android.util.Base64.decode(
+                            encodedLabel, android.util.Base64.URL_SAFE | android.util.Base64.NO_WRAP
+                    ), StandardCharsets.UTF_8);
+                    for (int candidate : ownedProfiles(parentUserId)) {
+                        if (!catalog(candidate).has(packageName)) { userId = candidate; break; }
+                    }
+                    if (userId < 0) {
+                        final String[] types = {
+                                "android.os.usertype.profile.CLONE",
+                                "android.os.usertype.profile.MANAGED",
+                                "android.os.usertype.profile.PRIVATE"
+                        };
+                        String lastFailure = "no remaining profile capacity";
+                        for (String type : types) {
+                            final CommandResult created = run("/system/bin/pm", "create-user", "--profileOf", String.valueOf(parentUserId),
+                                    "--user-type", type, "Androiddesktop " + type.substring(type.lastIndexOf('.') + 1));
+                            final java.util.regex.Matcher match = CREATED_USER.matcher(created.output);
+                            if (created.exitCode == 0 && match.find()) {
+                                userId = Integer.parseInt(match.group(1)); createdHere = true; break;
+                            }
+                            lastFailure = safe(created.output);
+                        }
+                        if (userId < 0) return "ERR clone profile capacity or permission: " + lastFailure;
+                        writeSetting(userId, OWNER_KEY, OWNER);
+                        writeSetting(userId, "user_setup_complete", "1");
+                    }
+                    final CommandResult installed = run("/system/bin/pm", "install-existing", "--user", String.valueOf(userId), packageName);
+                    if (installed.exitCode != 0) throw new IOException("package installation failed: " + safe(installed.output));
+                    final CommandResult started = run("/system/bin/am", "start-user", "-w", String.valueOf(userId));
+                    if (started.exitCode != 0) throw new IOException("user start failed: " + safe(started.output));
+                    final org.json.JSONObject catalog = catalog(userId);
+                    catalog.put(packageName, label);
+                    writeSetting(userId, CATALOG_KEY, catalog.toString());
+                    return "OK clone userId=" + userId + " package=" + packageName;
+                } catch (Exception error) {
+                    // Only this transaction's newly created, unpublished user can be rolled back.
+                    if (createdHere && userId > 0) {
+                        try { run("/system/bin/pm", "remove-user", String.valueOf(userId)); }
+                        catch (Exception cleanupError) { error.addSuppressed(cleanupError); }
+                    }
+                    return "ERR clone-provision " + errorChain(error);
+                }
+            }
+        }
+
+        static String list(int parentUserId) {
+            try {
+                final org.json.JSONArray records = new org.json.JSONArray();
+                for (int userId : ownedProfiles(parentUserId)) {
+                    final org.json.JSONObject catalog = catalog(userId);
+                    final java.util.Iterator<String> packages = catalog.keys();
+                    while (packages.hasNext()) {
+                        final String pkg = packages.next();
+                        records.put(new org.json.JSONObject().put("packageName", pkg).put("userId", userId).put("label", catalog.getString(pkg)));
+                    }
+                }
+                return "OK clones " + records;
+            } catch (Exception error) { return "ERR clone-list " + errorChain(error); }
+        }
+
+        static String rename(int parentUserId, int userId, String packageName, String encodedLabel) {
+            synchronized (LOCK) {
+                try {
+                    if (!ownedProfiles(parentUserId).contains(userId)) return "ERR clone profile is not owned by this desktop";
+                    final org.json.JSONObject catalog = catalog(userId);
+                    if (!catalog.has(packageName)) return "ERR clone package not registered";
+                    final String label = new String(android.util.Base64.decode(encodedLabel, android.util.Base64.URL_SAFE | android.util.Base64.NO_WRAP), StandardCharsets.UTF_8);
+                    catalog.put(packageName, label);
+                    writeSetting(userId, CATALOG_KEY, catalog.toString());
+                    return "OK clone renamed userId=" + userId;
+                } catch (Exception error) { return "ERR clone-rename " + errorChain(error); }
+            }
+        }
+
+        static void ensureStartedForLaunch(int userId, String packageName) throws Exception {
+            if (userId == 0) return;
+            if (!OWNER.equals(readSetting(userId, OWNER_KEY))) return;
+            if (!catalog(userId).has(packageName)) throw new SecurityException("clone package is not registered");
+            final CommandResult started = run("/system/bin/am", "start-user", "-w", String.valueOf(userId));
+            if (started.exitCode != 0 || !started.output.contains("Success: user started")) {
+                throw new IOException("clone profile start failed: " + safe(started.output));
+            }
+        }
+
+        private static List<Integer> ownedProfiles(int parentUserId) throws Exception {
+            final Object manager = ShellContext.INSTANCE.getSystemService(Context.USER_SERVICE);
+            final List<?> users = (List<?>) manager.getClass().getMethod("getUsers").invoke(manager);
+            final List<Integer> owned = new ArrayList<>();
+            for (Object user : users) {
+                final int id = user.getClass().getField("id").getInt(user);
+                final int parent = user.getClass().getField("profileGroupId").getInt(user);
+                if (id != parentUserId && parent == parentUserId && OWNER.equals(readSetting(id, OWNER_KEY))) owned.add(id);
+            }
+            java.util.Collections.sort(owned);
+            return owned;
+        }
+
+        private static org.json.JSONObject catalog(int userId) throws Exception {
+            final String value = readSetting(userId, CATALOG_KEY);
+            return new org.json.JSONObject(value == null ? "{}" : value);
+        }
+
+        private static String readSetting(int userId, String key) throws Exception {
+            final CommandResult result = run("/system/bin/settings", "--user", String.valueOf(userId), "get", "secure", key);
+            if (result.exitCode != 0) throw new IOException("could not read clone profile metadata: " + safe(result.output));
+            final String value = result.output.trim();
+            return "null".equals(value) ? null : value;
+        }
+
+        private static void writeSetting(int userId, String key, String value) throws Exception {
+            final CommandResult result = run("/system/bin/settings", "--user", String.valueOf(userId), "put", "secure", key, value);
+            if (result.exitCode != 0) throw new IOException("could not persist clone profile metadata: " + safe(result.output));
+        }
+
+        private static CommandResult run(String... command) throws Exception {
+            final java.lang.Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
+            final StringBuilder output = new StringBuilder();
+            final Thread reader = new Thread(() -> {
+                try (BufferedReader stream = new BufferedReader(new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
+                    String line;
+                    while ((line = stream.readLine()) != null) {
+                        if (output.length() < 16_384) output.append(line).append('\n');
+                    }
+                } catch (IOException ignored) {
+                    // The process exit/timeout is the authoritative provisioning result.
+                }
+            }, "Androiddesktop-clone-command");
+            reader.setDaemon(true);
+            reader.start();
+            if (!CoreProcessLifecycle.waitForExit(process, 45, TimeUnit.SECONDS)) {
+                process.destroy();
+                throw new IOException("Android user command timed out");
+            }
+            reader.join(1_000L);
+            return new CommandResult(process.exitValue(), output.toString());
+        }
+
+        private static final class CommandResult {
+            final int exitCode;
+            final String output;
+            CommandResult(int exitCode, String output) { this.exitCode = exitCode; this.output = output; }
+        }
+    }
 
     private ShellCoreMain() {}
+
+    private static Context contextForUser(int userId) throws ReflectiveOperationException {
+        final UserHandle user = (UserHandle) UserHandle.class.getConstructor(int.class).newInstance(userId);
+        return (Context) Context.class.getMethod("createPackageContextAsUser", String.class, int.class, UserHandle.class)
+                .invoke(ShellContext.INSTANCE, processPackageName(), Context.CONTEXT_IGNORE_SECURITY, user);
+    }
 
     public static void main(String[] args) throws Exception {
         if (Looper.myLooper() == null) {
@@ -97,17 +269,17 @@ public final class ShellCoreMain {
             }
         }
         final String expectedToken = resolveExpectedToken(args);
+        coreAuthToken = expectedToken;
         normalizePrivilegedUid();
         if (!TOKEN_PATTERN.matcher(expectedToken).matches()) {
             throw new IllegalArgumentException("missing or invalid core auth token");
         }
         ShellContext.INSTANCE.getPackageName();
         Runtime.getRuntime().addShutdownHook(new Thread(ShellCoreMain::releaseAllDisplays, "Androiddesktop-core-shutdown"));
-        try (ServerSocket server = bindControlServer()) {
-            System.out.println("ANDROIDDESKTOP_CORE_READY host=" + HOST + " port=" + PORT + " uid=" + Process.myUid());
+        try (LocalServerSocket server = bindControlServer()) {
+            System.out.println("ANDROIDDESKTOP_CORE_READY socket=" + CoreLocalTransport.CONTROL_SOCKET + " uid=" + Process.myUid());
             while (true) {
-                final Socket accepted = server.accept();
-                accepted.setTcpNoDelay(true);
+                final LocalSocket accepted = server.accept();
                 final Thread handler = new Thread(
                         () -> handleClient(expectedToken, accepted),
                         "Androiddesktop-core-client"
@@ -136,30 +308,15 @@ public final class ShellCoreMain {
 
     private static String processPackageName() {
         return Process.myUid() == Process.SYSTEM_UID ? SYSTEM_PACKAGE : SHELL_PACKAGE;
-    }    private static ServerSocket bindControlServer() throws IOException {
-        IOException lastError = null;
-        for (int attempt = 0; attempt < 12; attempt++) {
-            final ServerSocket server = new ServerSocket();
-            server.setReuseAddress(true);
-            try {
-                server.bind(new InetSocketAddress(InetAddress.getByName(HOST), PORT));
-                return server;
-            } catch (BindException error) {
-                lastError = error;
-                runQuietly(server::close);
-                if (attempt == 11) break;
-                try {
-                    Thread.sleep(55L + attempt * 15L);
-                } catch (InterruptedException interrupted) {
-                    Thread.currentThread().interrupt();
-                    throw new IOException("interrupted while waiting for stale core port release", interrupted);
-                }
-            } catch (IOException error) {
-                runQuietly(server::close);
-                throw error;
-            }
-        }
-        throw lastError != null ? lastError : new BindException("core control port unavailable");
+    }
+
+    private static boolean canCreateTrustedDisplay() {
+        return Build.VERSION.SDK_INT >= 30 && ShellContext.INSTANCE.checkPermission(
+                ADD_TRUSTED_DISPLAY_PERMISSION, Process.myPid(), Process.myUid()) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private static LocalServerSocket bindControlServer() throws IOException {
+        return new LocalServerSocket(CoreLocalTransport.CONTROL_SOCKET);
     }
 
         public static String controlFreeformTask(String packageName, int left, int top, int right, int bottom) {
@@ -172,8 +329,8 @@ public final class ShellCoreMain {
             return "ERR system-window-control " + errorChain(error);
         }
     }
-    private static void handleClient(String expectedToken, Socket accepted) {
-        try (Socket client = accepted;
+    private static void handleClient(String expectedToken, LocalSocket accepted) {
+        try (LocalSocket client = accepted;
              BufferedReader reader = new BufferedReader(new InputStreamReader(client.getInputStream(), StandardCharsets.UTF_8));
              OutputStreamWriter writer = new OutputStreamWriter(client.getOutputStream(), StandardCharsets.UTF_8)) {
             boolean inputPriorityApplied = false;
@@ -212,7 +369,8 @@ public final class ShellCoreMain {
         final String operation = parts.length == 0 ? "" : parts[0];
         switch (operation) {
             case "ping":
-                                return "OK shellUid=" + Process.myUid() + " pid=" + Process.myPid() + " protocol=4";
+                return "OK shellUid=" + Process.myUid() + " pid=" + Process.myPid() + " protocol=8"
+                        + " trustedDisplayAllowed=" + canCreateTrustedDisplay();
 
             case "display-create": {
                 if (parts.length != 5) return "ERR usage display-create|width|height|density|fps";
@@ -236,7 +394,7 @@ public final class ShellCoreMain {
                         DISPLAY_SESSIONS.put(session.displayId, session);
                     }
                     return "OK trustedDisplay displayId=" + session.displayId
-                            + " streamPort=" + session.streamPort
+                            + " streamName=" + session.streamName
                             + " width=" + session.width
                             + " height=" + session.height
                             + " density=" + session.density
@@ -269,7 +427,7 @@ public final class ShellCoreMain {
                 try {
                     session.resize(width, height, density);
                     return "OK trustedDisplay displayId=" + session.displayId
-                            + " streamPort=" + session.streamPort
+                            + " streamName=" + session.streamName
                             + " width=" + session.width
                             + " height=" + session.height
                             + " density=" + session.density
@@ -278,6 +436,25 @@ public final class ShellCoreMain {
                 } catch (Throwable error) {
                     return "ERR trusted-display-resize " + errorChain(error);
                 }
+            }
+            case "display-visibility": {
+                if (parts.length != 3) return "ERR usage display-visibility|displayId|visible";
+                final Integer id = parseInt(parts[1]);
+                if (id == null || !("true".equals(parts[2]) || "false".equals(parts[2]))) return "ERR invalid display visibility";
+                final TrustedDisplaySession session;
+                synchronized (DISPLAY_SESSIONS) { session = DISPLAY_SESSIONS.get(id); }
+                if (session == null) return "ERR display session not found";
+                try {
+                    session.setVisible(Boolean.parseBoolean(parts[2]));
+                    return session.stats();
+                } catch (Exception error) { return "ERR display-visibility " + errorChain(error); }
+            }
+            case "display-stats": {
+                if (parts.length != 2) return "ERR usage display-stats|displayId";
+                final Integer id = parseInt(parts[1]);
+                final TrustedDisplaySession session;
+                synchronized (DISPLAY_SESSIONS) { session = id == null ? null : DISPLAY_SESSIONS.get(id); }
+                return session == null ? "ERR display session not found" : session.stats();
             }
             case "display-release": {
 
@@ -310,18 +487,42 @@ public final class ShellCoreMain {
         }
                 return "OK display released-all count=" + sessions.size();
             }
+            case "clone-create": {
+                if (parts.length != 4) return "ERR usage clone-create|package|label|parentUserId";
+                final String pkg = validPackage(parts[1]);
+                final Integer parent = parseInt(parts[3]);
+                if (pkg == null) return "ERR invalid package";
+                if (parent == null || parent < 0) return "ERR invalid parentUserId";
+                return CloneProvisioner.create(pkg, parts[2], parent);
+            }
+            case "clone-list": {
+                if (parts.length != 2) return "ERR usage clone-list|parentUserId";
+                final Integer parent = parseInt(parts[1]);
+                if (parent == null || parent < 0) return "ERR invalid parentUserId";
+                return CloneProvisioner.list(parent);
+            }
+            case "clone-rename": {
+                if (parts.length != 5) return "ERR usage clone-rename|parentUserId|userId|package|label";
+                final Integer parent = parseInt(parts[1]);
+                final Integer user = parseInt(parts[2]);
+                final String pkg = validPackage(parts[3]);
+                if (parent == null || parent < 0 || user == null || user <= 0 || pkg == null) return "ERR invalid clone rename";
+                return CloneProvisioner.rename(parent, user, pkg, parts[4]);
+            }
             case "launch": {
-                if (parts.length != 3) return "ERR usage launch|displayId|package";
+                if (parts.length != 4) return "ERR usage launch|displayId|package|userId";
                 final Integer displayId = parseInt(parts[1]);
                 final String pkg = validPackage(parts[2]);
+                final Integer userId = parseInt(parts[3]);
                 if (displayId == null) return "ERR invalid displayId";
                 if (pkg == null) return "ERR invalid package";
+                if (userId == null || userId < 0) return "ERR invalid userId";
                 synchronized (DISPLAY_SESSIONS) {
                     if (!DISPLAY_SESSIONS.containsKey(displayId)) return "ERR trusted display not owned id=" + displayId;
                 }
 
                                 try {
-                    return ActivityTaskRouter.launchOnDisplay(displayId, pkg);
+                    return ActivityTaskRouter.launchOnDisplay(displayId, pkg, userId);
                 } catch (Throwable error) {
                     return "ERR task-router " + errorChain(error);
                 }
@@ -329,29 +530,33 @@ public final class ShellCoreMain {
             }
 
             case "task-move": {
-                if (parts.length != 4) return "ERR usage task-move|source|target|package";
+                if (parts.length != 5) return "ERR usage task-move|source|target|package|userId";
                 final Integer source = parseInt(parts[1]);
                 final Integer target = parseInt(parts[2]);
                 final String pkg = validPackage(parts[3]);
+                final Integer userId = parseInt(parts[4]);
                 if (source == null || target == null || pkg == null) return "ERR invalid task-move arguments";
+                if (userId == null || userId < 0) return "ERR invalid userId";
                 synchronized (DISPLAY_SESSIONS) {
                     if (!DISPLAY_SESSIONS.containsKey(source)) return "ERR trusted display not owned id=" + source;
                     if (target != 0 && !DISPLAY_SESSIONS.containsKey(target)) return "ERR trusted display not owned id=" + target;
                 }
-                return ActivityTaskRouter.moveTaskToDisplay(source, target, pkg);
+                return ActivityTaskRouter.moveTaskToDisplay(source, target, pkg, userId);
             }
 
                         case "task-status": {
-                if (parts.length != 3) return "ERR usage task-status|displayId|package";
+                if (parts.length != 4) return "ERR usage task-status|displayId|package|userId";
                 final Integer displayId = parseInt(parts[1]);
                 final String pkg = validPackage(parts[2]);
+                final Integer userId = parseInt(parts[3]);
                 if (displayId == null) return "ERR invalid displayId";
                 if (pkg == null) return "ERR invalid package";
+                if (userId == null || userId < 0) return "ERR invalid userId";
                 synchronized (DISPLAY_SESSIONS) {
                     if (!DISPLAY_SESSIONS.containsKey(displayId)) return "ERR trusted display not owned id=" + displayId;
                 }
                 try {
-                    return ActivityTaskRouter.taskStatus(displayId, pkg);
+                    return ActivityTaskRouter.taskStatus(displayId, pkg, userId);
                 } catch (Throwable error) {
                     return "ERR task-router " + errorChain(error);
                 }
@@ -431,19 +636,26 @@ public final class ShellCoreMain {
         volatile int width;
         volatile int height;
         volatile int density;
+        volatile int codedWidth;
+        volatile int codedHeight;
         final int fps;
         final int displayId;
-                final int streamPort;
+        final String streamName;
         final boolean trusted;
-        final MediaCodec encoder;
-        final Surface encoderSurface;
+        volatile MediaCodec encoder;
+        volatile Surface encoderSurface;
         final VirtualDisplay virtualDisplay;
-        final ServerSocket streamServer;
+        final LocalServerSocket streamServer;
         final Thread acceptThread;
-        final Thread encodeThread;
+        volatile Thread encodeThread;
+        volatile int encodeGeneration;
+        volatile boolean visible = true;
+        volatile long encodedFrames;
+        final Object renderLock = new Object();
+        ScheduledFuture<?> idleRelease;
         final Object clientLock = new Object();
         final List<EncodedPacket> codecConfig = new ArrayList<>();
-        volatile Socket streamClient;
+        volatile LocalSocket streamClient;
         volatile DataOutputStream streamOutput;
         volatile boolean closed;
 
@@ -456,10 +668,12 @@ public final class ShellCoreMain {
                 MediaCodec encoder,
                 Surface encoderSurface,
                 VirtualDisplay virtualDisplay,
-                ServerSocket streamServer
+                LocalServerSocket streamServer
         ) {
             this.width = width;
             this.height = height;
+            this.codedWidth = width;
+            this.codedHeight = height;
             this.density = density;
             this.fps = fps;
             this.trusted = trusted;
@@ -468,11 +682,9 @@ public final class ShellCoreMain {
             this.virtualDisplay = virtualDisplay;
             this.displayId = virtualDisplay.getDisplay().getDisplayId();
             this.streamServer = streamServer;
-            this.streamPort = streamServer.getLocalPort();
+            this.streamName = streamServer.getLocalSocketAddress().getName();
             this.acceptThread = new Thread(this::acceptLoop, "Androiddesktop-display-accept-" + displayId);
             this.acceptThread.setDaemon(true);
-            this.encodeThread = new Thread(this::encodeLoop, "Androiddesktop-display-encode-" + displayId);
-            this.encodeThread.setDaemon(true);
         }
 
         static TrustedDisplaySession create(int width, int height, int density, int fps) throws Exception {
@@ -480,10 +692,13 @@ public final class ShellCoreMain {
             if (ownerUid != Process.SHELL_UID && ownerUid != Process.SYSTEM_UID && ownerUid != 0) {
                 throw new SecurityException("embedded display owner uid=" + ownerUid + " expectedShellSystemOrRoot");
             }
+            if (!canCreateTrustedDisplay()) {
+                throw new SecurityException("current core identity lacks ADD_TRUSTED_DISPLAY; authorize a capable Shizuku/Sui or Root core");
+            }
             final MediaCodec encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
             Surface inputSurface = null;
             VirtualDisplay display = null;
-            ServerSocket streamServer = null;
+            LocalServerSocket streamServer = null;
             try {
                 final MediaFormat format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height);
                 final long pixelsPerSecond = (long) width * height * fps;
@@ -495,10 +710,6 @@ public final class ShellCoreMain {
                 encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
                 inputSurface = encoder.createInputSurface();
                 encoder.start();
-
-                streamServer = new ServerSocket();
-                streamServer.setReuseAddress(true);
-                streamServer.bind(new InetSocketAddress(InetAddress.getByName(HOST), 0));
 
                 final Constructor<DisplayManager> constructor = DisplayManager.class.getDeclaredConstructor(Context.class);
                 constructor.setAccessible(true);
@@ -520,10 +731,11 @@ public final class ShellCoreMain {
                     throw new IllegalStateException("DisplayManager.createVirtualDisplay returned null flags=0x" + Integer.toHexString(flags));
                 }
 
+                streamServer = new LocalServerSocket("adesktop_stream_" + Process.myPid() + "_" + display.getDisplay().getDisplayId());
                 final TrustedDisplaySession session = new TrustedDisplaySession(
                         width, height, density, fps, trusted, encoder, inputSurface, display, streamServer);
                 session.acceptThread.start();
-                session.encodeThread.start();
+                session.startEncoding();
                 return session;
             } catch (Throwable error) {
                 if (display != null) runQuietly(display::release);
@@ -591,8 +803,13 @@ public final class ShellCoreMain {
         private void acceptLoop() {
             while (!closed) {
                 try {
-                    final Socket client = streamServer.accept();
-                    client.setTcpNoDelay(true);
+                    final LocalSocket client = streamServer.accept();
+                    client.setSoTimeout(1_500);
+                    try {
+                        String supplied = new DataInputStream(client.getInputStream()).readUTF();
+                        if (!constantTimeEquals(coreAuthToken, supplied)) { client.close(); continue; }
+                    } catch (IOException error) { client.close(); continue; }
+                    client.setSoTimeout(0);
                     final DataOutputStream output = new DataOutputStream(client.getOutputStream());
                     synchronized (clientLock) {
                         closeClientLocked();
@@ -611,15 +828,88 @@ public final class ShellCoreMain {
             }
         }
 
-        private void encodeLoop() {
+        private void startEncoding() {
+            final MediaCodec codec = encoder;
+            final int generation = ++encodeGeneration;
+            encodeThread = new Thread(() -> encodeLoop(codec, generation), "Androiddesktop-display-encode-" + displayId);
+            encodeThread.setDaemon(true);
+            encodeThread.start();
+        }
+
+        synchronized void setVisible(boolean requested) throws Exception {
+            if (closed) throw new IllegalStateException("display session closed");
+            if (idleRelease != null) { idleRelease.cancel(false); idleRelease = null; }
+            if (!requested) {
+                visible = false;
+                virtualDisplay.setSurface(null);
+                synchronized (clientLock) { closeClientLocked(); }
+                idleRelease = IDLE_ENCODER_REAPER.schedule(this::releaseIdleEncoder, 8, TimeUnit.SECONDS);
+                return;
+            }
+            if (!visible && encoder != null && (codedWidth != width || codedHeight != height)) releaseIdleEncoder();
+            if (encoder == null) {
+                MediaCodec next = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
+                Surface nextSurface = null;
+                try {
+                    MediaFormat format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height);
+                    format.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
+                    format.setInteger(MediaFormat.KEY_BIT_RATE, (int) Math.max(1_500_000L, Math.min(16_000_000L, (long) width * height * fps / 5)));
+                    format.setInteger(MediaFormat.KEY_FRAME_RATE, fps);
+                    format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
+                    next.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+                    nextSurface = next.createInputSurface();
+                    next.start();
+                    encoder = next;
+                    encoderSurface = nextSurface;
+                    codedWidth = width;
+                    codedHeight = height;
+                    startEncoding();
+                } catch (Exception error) {
+                    if (nextSurface != null) nextSurface.release();
+                    runQuietly(next::release);
+                    throw error;
+                }
+            }
+            visible = true;
+            virtualDisplay.setSurface(encoderSurface);
+            synchronized (renderLock) { renderLock.notifyAll(); }
+            requestSyncFrame();
+        }
+
+        private synchronized void releaseIdleEncoder() {
+            if (visible || closed || encoder == null) return;
+            encodeGeneration++;
+            synchronized (renderLock) { renderLock.notifyAll(); }
+            encodeThread.interrupt();
+            MediaCodec previous = encoder;
+            Surface previousSurface = encoderSurface;
+            encoder = null;
+            encoderSurface = null;
+            runQuietly(previous::stop);
+            runQuietly(previous::release);
+            runQuietly(previousSurface::release);
+            synchronized (clientLock) { codecConfig.clear(); }
+            System.out.println("display-idle-reclaimed displayId=" + displayId + " taskRetained=true");
+        }
+
+        String stats() {
+            return "OK displayStats displayId=" + displayId + " visible=" + visible + " encoderLive=" + (encoder != null)
+                    + " encodedFrames=" + encodedFrames + " streamName=" + streamName;
+        }
+
+        private void encodeLoop(MediaCodec codec, int generation) {
             final MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
             try {
-                while (!closed) {
-                    final int index = encoder.dequeueOutputBuffer(info, 10_000L);
+                while (!closed && generation == encodeGeneration) {
+                    synchronized (renderLock) {
+                        while (!closed && generation == encodeGeneration && !visible) renderLock.wait();
+                    }
+                    if (closed || generation != encodeGeneration) break;
+                    final int index = codec.dequeueOutputBuffer(info, 10_000L);
                     if (index >= 0) {
                         try {
                             if (info.size > 0) {
-                                final ByteBuffer buffer = encoder.getOutputBuffer(index);
+                                final ByteBuffer buffer = codec.getOutputBuffer(index);
                                 if (buffer == null) throw new IllegalStateException("encoder output buffer null index=" + index);
                                 buffer.position(info.offset);
                                 buffer.limit(info.offset + info.size);
@@ -629,16 +919,17 @@ public final class ShellCoreMain {
                                     cacheCodecConfig(new EncodedPacket(info.flags, info.presentationTimeUs, data));
                                 }
                                 sendPacket(info.flags, info.presentationTimeUs, data);
+                                if ((info.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) encodedFrames++;
                             }
                         } finally {
-                            encoder.releaseOutputBuffer(index, false);
+                            codec.releaseOutputBuffer(index, false);
                         }
                     } else if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                        cacheCodecConfigFromFormat(encoder.getOutputFormat());
+                        cacheCodecConfigFromFormat(codec.getOutputFormat());
                     }
                 }
             } catch (Throwable error) {
-                if (!closed) System.err.println("trusted-display-encoder display=" + displayId + " " + errorChain(error));
+                if (!closed && generation == encodeGeneration) System.err.println("trusted-display-encoder display=" + displayId + " " + errorChain(error));
             }
         }
 
@@ -676,9 +967,11 @@ public final class ShellCoreMain {
         }
 
         private void requestSyncFrame() {
+            final MediaCodec codec = encoder;
+            if (codec == null || !visible) return;
             final Bundle parameters = new Bundle();
             parameters.putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0);
-            encoder.setParameters(parameters);
+            codec.setParameters(parameters);
         }
 
         private void sendPacket(int flags, long ptsUs, byte[] data) {
@@ -704,9 +997,12 @@ public final class ShellCoreMain {
         }
 
         @Override
-        public void close() {
+        public synchronized void close() {
             if (closed) return;
             closed = true;
+            if (idleRelease != null) idleRelease.cancel(false);
+            encodeGeneration++;
+            synchronized (renderLock) { renderLock.notifyAll(); }
             closeQuietly(streamServer);
             synchronized (clientLock) {
                 closeClientLocked();
@@ -714,16 +1010,15 @@ public final class ShellCoreMain {
             acceptThread.interrupt();
             encodeThread.interrupt();
             runQuietly(virtualDisplay::release);
-            runQuietly(encoder::stop);
-            runQuietly(encoder::release);
-            runQuietly(encoderSurface::release);
+            if (encoder != null) { runQuietly(encoder::stop); runQuietly(encoder::release); }
+            if (encoderSurface != null) runQuietly(encoderSurface::release);
         }
 
         private void closeClientLocked() {
             final DataOutputStream output = streamOutput;
             streamOutput = null;
             if (output != null) runQuietly(output::close);
-            final Socket client = streamClient;
+            final LocalSocket client = streamClient;
             streamClient = null;
             if (client != null) closeQuietly(client);
         }
@@ -737,6 +1032,7 @@ public final class ShellCoreMain {
                 private static final Method START_ACTIVITY_AS_USER;
                 private static final Method GET_TASKS;
                 private static final Field TASK_DISPLAY_ID;
+        private static final Field TASK_USER_ID;
         private static final Method MOVE_ROOT_TASK_TO_DISPLAY;
         private static final Method REMOVE_TASK;
         private static final Method SET_TASK_WINDOWING_MODE;
@@ -774,6 +1070,12 @@ public final class ShellCoreMain {
                                                                 GET_TASKS = resolveGetTasksMethod(ACTIVITY_TASK_MANAGER.getClass());
                 TASK_DISPLAY_ID = Class.forName("android.app.TaskInfo").getDeclaredField("displayId");
                 TASK_DISPLAY_ID.setAccessible(true);
+                // This router runs only in the authenticated system/shell core, where hidden task
+                // metadata is available. Android 15 profile 12/13 task and frame tests cover it.
+                @SuppressLint("SoonBlockedPrivateApi")
+                final Field taskUserId = Class.forName("android.app.TaskInfo").getDeclaredField("userId");
+                TASK_USER_ID = taskUserId;
+                TASK_USER_ID.setAccessible(true);
 
                                 MOVE_ROOT_TASK_TO_DISPLAY = ACTIVITY_TASK_MANAGER.getClass().getMethod(
                         "moveRootTaskToDisplay", int.class, int.class
@@ -799,8 +1101,10 @@ public final class ShellCoreMain {
             }
         }
 
-        static String launchOnDisplay(int displayId, String packageName) {
-            final Intent launchIntent = resolveLaunchIntent(packageName);
+        static String launchOnDisplay(int displayId, String packageName, int userId) {
+            try { CloneProvisioner.ensureStartedForLaunch(userId, packageName); }
+            catch (Exception error) { return "ERR clone-profile-start " + errorChain(error); }
+            final Intent launchIntent = resolveLaunchIntent(packageName, userId);
             if (launchIntent == null) return "ERR launcher activity not found for " + packageName;
             launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
             final Bundle options = new Bundle();
@@ -810,7 +1114,7 @@ public final class ShellCoreMain {
                 startResult = (Integer) START_ACTIVITY_AS_USER.invoke(
                         ACTIVITY_TASK_MANAGER,
                         null,
-                        SHELL_PACKAGE,
+                        processPackageName(),
                         null,
                         launchIntent,
                         null,
@@ -820,13 +1124,13 @@ public final class ShellCoreMain {
                         0,
                         null,
                         options,
-                        USER_CURRENT
+                        userId
                 );
             } catch (Throwable error) {
                 return "ERR task-launch " + errorChain(error);
             }
             if (startResult < 0) return "ERR task-launch result=" + startResult;
-            final ActivityManager.RunningTaskInfo task = awaitTaskOnDisplay(displayId, packageName, 5_000L);
+            final ActivityManager.RunningTaskInfo task = awaitTaskOnDisplay(displayId, packageName, userId, 5_000L);
             if (task == null) {
                 return "ERR task-launch accepted result=" + startResult
                         + " but package=" + packageName + " not present on display=" + displayId;
@@ -834,12 +1138,13 @@ public final class ShellCoreMain {
             final ComponentName top = task.topActivity;
             return "OK taskLaunch displayId=" + displayId
                     + " taskId=" + taskId(task)
+                    + " userId=" + userId
                     + " startResult=" + startResult
                     + " top=" + (top != null ? safe(top.flattenToShortString()) : packageName);
         }
 
-                                static String taskStatus(int displayId, String packageName) {
-            final ActivityManager.RunningTaskInfo task = findTaskOnDisplay(displayId, packageName);
+        static String taskStatus(int displayId, String packageName, int userId) {
+            final ActivityManager.RunningTaskInfo task = findTaskOnDisplay(displayId, packageName, userId);
             if (task == null) {
                 return "ERR task-status package=" + packageName + " not present on display=" + displayId;
             }
@@ -853,8 +1158,8 @@ public final class ShellCoreMain {
                     + " top=" + safe(top.flattenToShortString());
         }
 
-        static String moveTaskToDisplay(int sourceDisplayId, int targetDisplayId, String packageName) {
-            final ActivityManager.RunningTaskInfo task = findTaskOnDisplay(sourceDisplayId, packageName);
+        static String moveTaskToDisplay(int sourceDisplayId, int targetDisplayId, String packageName, int userId) {
+            final ActivityManager.RunningTaskInfo task = findTaskOnDisplay(sourceDisplayId, packageName, userId);
             if (task == null) {
                 return "ERR task-move source task not found package=" + packageName + " display=" + sourceDisplayId;
             }
@@ -863,7 +1168,7 @@ public final class ShellCoreMain {
             } catch (Throwable error) {
                 return "ERR task-move " + errorChain(error);
             }
-            final ActivityManager.RunningTaskInfo moved = awaitTaskOnDisplay(targetDisplayId, packageName, 5_000L);
+            final ActivityManager.RunningTaskInfo moved = awaitTaskOnDisplay(targetDisplayId, packageName, userId, 5_000L);
             if (moved == null) {
                 return "ERR task-move package=" + packageName + " not present on target display=" + targetDisplayId;
             }
@@ -871,7 +1176,7 @@ public final class ShellCoreMain {
         }
 
                 static String launchFreeform(String packageName, Rect requestedBounds) {
-            final Intent launchIntent = resolveLaunchIntent(packageName);
+            final Intent launchIntent = resolveLaunchIntent(packageName, 0);
             if (launchIntent == null) return "ERR launcher activity not found for " + packageName;
             launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
             final int startResult;
@@ -879,7 +1184,7 @@ public final class ShellCoreMain {
                 startResult = (Integer) START_ACTIVITY_AS_USER.invoke(
                         ACTIVITY_TASK_MANAGER,
                         null,
-                        SHELL_PACKAGE,
+                        processPackageName(),
                         null,
                         launchIntent,
                         null,
@@ -895,7 +1200,7 @@ public final class ShellCoreMain {
                 return "ERR system-start " + errorChain(error);
             }
             if (startResult < 0) return "ERR system-start result=" + startResult;
-            final ActivityManager.RunningTaskInfo task = awaitTaskOnDisplay(0, packageName, 4_000L);
+            final ActivityManager.RunningTaskInfo task = awaitTaskOnDisplay(0, packageName, 0, 4_000L);
             if (task == null) return "ERR system-start task unavailable package=" + packageName;
             final int taskId = taskId(task);
             if (SET_TASK_WINDOWING_MODE == null || RESIZE_TASK == null) {
@@ -914,7 +1219,7 @@ public final class ShellCoreMain {
             Rect bounds = taskBounds(observed);
             while (android.os.SystemClock.uptimeMillis() < deadline && mode != 5) {
                 android.os.SystemClock.sleep(40L);
-                final ActivityManager.RunningTaskInfo current = findTaskOnDisplay(0, packageName);
+                final ActivityManager.RunningTaskInfo current = findTaskOnDisplay(0, packageName, 0);
                 if (current != null) observed = current;
                 mode = taskWindowingMode(observed);
                 bounds = taskBounds(observed);
@@ -1023,12 +1328,16 @@ public final class ShellCoreMain {
             }
             return task.id;
         }
-        private static Intent resolveLaunchIntent(String packageName) {
-
-            final android.content.pm.PackageManager packageManager = ShellContext.INSTANCE.getPackageManager();
-            Intent intent = packageManager.getLaunchIntentForPackage(packageName);
-            if (intent == null) intent = packageManager.getLeanbackLaunchIntentForPackage(packageName);
-            return intent;
+        private static Intent resolveLaunchIntent(String packageName, int userId) {
+            try {
+                final Context userContext = contextForUser(userId);
+                final PackageManager packageManager = userContext.getPackageManager();
+                Intent intent = packageManager.getLaunchIntentForPackage(packageName);
+                if (intent == null) intent = packageManager.getLeanbackLaunchIntentForPackage(packageName);
+                return intent;
+            } catch (ReflectiveOperationException error) {
+                throw new IllegalStateException("cannot resolve launcher for user=" + userId, error);
+            }
         }
 
         private static Method resolveSetTaskWindowingModeMethod(Class<?> serviceClass) throws NoSuchMethodException {
@@ -1064,7 +1373,7 @@ public final class ShellCoreMain {
             return GET_TASKS.invoke(ACTIVITY_TASK_MANAGER, 64, false, true);
         }
 
-        private static ActivityManager.RunningTaskInfo findTaskOnDisplay(int displayId, String packageName) {
+        private static ActivityManager.RunningTaskInfo findTaskOnDisplay(int displayId, String packageName, int userId) {
             try {
                 final Object raw = getTasks(displayId);
 
@@ -1073,6 +1382,7 @@ public final class ShellCoreMain {
                     if (!(item instanceof ActivityManager.RunningTaskInfo)) continue;
                                         final ActivityManager.RunningTaskInfo task = (ActivityManager.RunningTaskInfo) item;
                                         if (TASK_DISPLAY_ID.getInt(task) != displayId) continue;
+                    if (TASK_USER_ID.getInt(task) != userId) continue;
                     if (belongsToPackage(task, packageName)) return task;
 
                 }
@@ -1082,14 +1392,14 @@ public final class ShellCoreMain {
             return null;
         }
 
-        private static ActivityManager.RunningTaskInfo awaitTaskOnDisplay(int displayId, String packageName, long timeoutMs) {
+        private static ActivityManager.RunningTaskInfo awaitTaskOnDisplay(int displayId, String packageName, int userId, long timeoutMs) {
             final long deadline = android.os.SystemClock.uptimeMillis() + timeoutMs;
             do {
-                final ActivityManager.RunningTaskInfo task = findTaskOnDisplay(displayId, packageName);
+                final ActivityManager.RunningTaskInfo task = findTaskOnDisplay(displayId, packageName, userId);
                 if (task != null) return task;
                 android.os.SystemClock.sleep(25L);
             } while (android.os.SystemClock.uptimeMillis() < deadline);
-            return findTaskOnDisplay(displayId, packageName);
+            return findTaskOnDisplay(displayId, packageName, userId);
         }
 
         private static boolean belongsToPackage(ActivityManager.RunningTaskInfo task, String packageName) {
@@ -1330,7 +1640,7 @@ public final class ShellCoreMain {
         return value.length() <= max ? value : value.substring(0, max);
     }
 
-    private static void closeQuietly(ServerSocket socket) {
+    private static void closeQuietly(LocalServerSocket socket) {
         try {
             socket.close();
         } catch (Throwable ignored) {
@@ -1338,7 +1648,7 @@ public final class ShellCoreMain {
         }
     }
 
-    private static void closeQuietly(Socket socket) {
+    private static void closeQuietly(LocalSocket socket) {
         try {
             socket.close();
         } catch (Throwable ignored) {

@@ -4,7 +4,7 @@ param(
     [int[]]$VmIndex = @(0, 1),
     [ValidateRange(3, 20)]
         [int]$Runs = 7,
-    [string]$ApkPath = 'D:\vibecoding\release\Androiddesktop\debug\Androiddesktop-debug.apk',
+    [string]$ApkPath = 'D:\vibecoding\release\Androiddesktop\debug\desktop-upgrade\Androiddesktop-debug-x86_64.apk',
     [string]$PackageName = 'io.github.androiddesktop.dev',
     [string]$OutputRoot = ''
 )
@@ -131,7 +131,9 @@ function Get-Percentile {
     return [double]$sorted[$index]
 }
 
-$apkHash = (Get-FileHash -Algorithm SHA256 -Path $ApkPath).Hash
+$apkArtifact = Get-Item -LiteralPath $ApkPath
+$apkBytes = $apkArtifact.Length
+$apkModifiedUtc = $apkArtifact.LastWriteTimeUtc.ToString('o')
 $allSummaries = @()
 
 foreach ($index in $VmIndex) {
@@ -152,7 +154,8 @@ foreach ($index in $VmIndex) {
         "manufacturer=$manufacturer",
         "product=$product",
         "hardware=$hardware",
-        "apkSha256=$apkHash"
+        "apkBytes=$apkBytes",
+        "apkModifiedUtc=$apkModifiedUtc"
     ) | Set-Content -Encoding utf8 -Path (Join-Path $deviceDir 'device.txt')
 
     $install = Invoke-Adb -Serial $serial -Arguments @('install', '-r', '-t', $ApkPath)
@@ -270,7 +273,8 @@ foreach ($index in $VmIndex) {
         Model = $model
         Manufacturer = $manufacturer
         Product = $product
-        ApkSha256 = $apkHash
+        ApkBytes = $apkBytes
+        ApkModifiedUtc = $apkModifiedUtc
         StartupRuns = $Runs
         StartupAvgMs = $avg
         StartupP95Ms = $p95
@@ -292,7 +296,8 @@ foreach ($index in $VmIndex) {
 $aggregate = [ordered]@{
     Phase = $Phase
     ApkPath = $ApkPath
-    ApkSha256 = $apkHash
+    ApkBytes = $apkBytes
+    ApkModifiedUtc = $apkModifiedUtc
     PhysicalDeviceCommandsIssued = $false
     MuMuVmIndexes = @($VmIndex)
     DeviceCount = $allSummaries.Count

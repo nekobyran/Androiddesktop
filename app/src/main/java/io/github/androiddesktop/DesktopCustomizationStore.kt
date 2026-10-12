@@ -87,6 +87,7 @@ enum class DesktopPrivilegeChannel {
     ShizukuSui,
     WirelessAdb,
     Stellar,
+    Root,
 }
 
 

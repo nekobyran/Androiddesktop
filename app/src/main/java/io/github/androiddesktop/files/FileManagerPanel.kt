@@ -33,6 +33,10 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.core.content.FileProvider
 import androidx.core.graphics.ColorUtils
+import androidx.recyclerview.widget.DiffUtil
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.ListAdapter
+import androidx.recyclerview.widget.RecyclerView
 
 import com.google.android.material.button.MaterialButton
 
@@ -54,6 +58,7 @@ class FileManagerPanel(
     private val controller: AndroidFileManagerController,
     private val dialogHost: DesktopMaterialDialogHost,
     private val onMessage: (String) -> Unit,
+    initialPath: String = controller.sharedRoot.absolutePath,
 ) : LinearLayout(activity) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val history = ArrayDeque<String>()
@@ -63,11 +68,16 @@ class FileManagerPanel(
     private lateinit var accessBar: LinearLayout
     private lateinit var accessText: TextView
         private lateinit var accessButton: MaterialButton
-    private lateinit var listHost: LinearLayout
+    private lateinit var listHost: FrameLayout
+    private lateinit var listView: RecyclerView
+    private lateinit var listMessageHost: FrameLayout
+    private val directoryAdapter = FileListAdapter()
     private lateinit var statusView: TextView
         private lateinit var upButton: MaterialButton
         private lateinit var backButton: MaterialButton
-    private var currentPath = controller.sharedRoot.absolutePath
+    private var currentPath = initialPath
+    val locationPath: String get() = currentPath
+    var onLocationChanged: ((String) -> Unit)? = null
     private var currentParentPath: String? = null
     private var generation = 0
     private var disposed = false
@@ -84,7 +94,7 @@ class FileManagerPanel(
         controller.addAccessListener(accessListener)
                 addView(buildToolbar(), LayoutParams(LayoutParams.MATCH_PARENT, dp(64)))
         addView(buildBody(), LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f).apply { topMargin = dp(5) })
-        navigate(controller.sharedRoot.absolutePath, addHistory = false)
+        navigate(initialPath, addHistory = false)
     }
 
     fun onHostResume() {
@@ -94,11 +104,14 @@ class FileManagerPanel(
         controller.refreshAccessState()
     }
 
+    fun openLocation(path: String) = navigate(path)
+
     fun dispose() {
         if (disposed) return
         disposed = true
         searchRunnable?.let(mainHandler::removeCallbacks)
         controller.removeAccessListener(accessListener)
+        onLocationChanged = null
     }
 
     private fun buildToolbar(): View {
@@ -187,16 +200,19 @@ class FileManagerPanel(
         right.addView(accessBar, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         right.addView(buildColumnHeader(), LayoutParams(LayoutParams.MATCH_PARENT, dp(30)).apply { topMargin = dp(4) })
 
-        listHost = LinearLayout(activity).apply {
-            orientation = VERTICAL
+        listHost = FrameLayout(activity).apply {
             contentDescription = "androiddesktop-files-directory-list"
         }
-        val vertical = ScrollView(activity).apply {
-            isFillViewport = true
+        listView = RecyclerView(activity).apply {
+            layoutManager = LinearLayoutManager(activity)
+            adapter = directoryAdapter
+            itemAnimator = null
             overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
-            addView(listHost, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
-        right.addView(vertical, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+        listMessageHost = FrameLayout(activity)
+        listHost.addView(listView, FrameLayout.LayoutParams(-1, -1))
+        listHost.addView(listMessageHost, FrameLayout.LayoutParams(-1, -1))
+        right.addView(listHost, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
 
         statusView = TextView(activity).apply {
             setTextColor(Material3Tokens.OnSurfaceVariant)
@@ -277,8 +293,12 @@ class FileManagerPanel(
         if (disposed) return
         if (addHistory && path != currentPath) history.addLast(currentPath)
         currentPath = path
+        onLocationChanged?.invoke(path)
+        listView.scrollToPosition(0)
         currentParentPath = null
         if (searchInputOrNull()?.text?.isNotEmpty() == true) searchInput.setText("")
+        searchRunnable?.let(mainHandler::removeCallbacks)
+        searchRunnable = null
         pathView.text = compactPath(path)
         updateSelection()
         updateAccessBar()
@@ -289,8 +309,12 @@ class FileManagerPanel(
         if (history.isEmpty()) return
         val target = history.removeLast()
         currentPath = target
+        onLocationChanged?.invoke(target)
+        listView.scrollToPosition(0)
         currentParentPath = null
         if (searchInput.text?.isNotEmpty() == true) searchInput.setText("")
+        searchRunnable?.let(mainHandler::removeCallbacks)
+        searchRunnable = null
         pathView.text = compactPath(target)
         updateSelection()
         updateAccessBar()
@@ -328,11 +352,10 @@ class FileManagerPanel(
     }
 
     private fun renderListing(listing: AndroidFileManagerController.DirectoryListing, query: String) {
-        listHost.removeAllViews()
+        directoryAdapter.submitList(listing.entries)
+        listMessageHost.removeAllViews()
         if (listing.entries.isEmpty()) {
-            listHost.addView(emptyState(if (query.isEmpty()) "此文件夹为空" else "没有匹配“$query”的项目"))
-        } else {
-            listing.entries.forEach { entry -> listHost.addView(fileRow(entry), LayoutParams(LayoutParams.MATCH_PARENT, dp(44))) }
+            listMessageHost.addView(emptyState(if (query.isEmpty()) "此文件夹为空" else "没有匹配“$query”的项目"))
         }
         val dirs = listing.entries.count { it.isDirectory }
         val files = listing.entries.size - dirs
@@ -343,13 +366,30 @@ class FileManagerPanel(
         }
     }
 
-    private fun fileRow(entry: AndroidFileManagerController.FileEntry): View {
-        val row = LinearLayout(activity).apply {
+    private inner class FileListAdapter : ListAdapter<AndroidFileManagerController.FileEntry, FileRowHolder>(
+        object : DiffUtil.ItemCallback<AndroidFileManagerController.FileEntry>() {
+            override fun areItemsTheSame(old: AndroidFileManagerController.FileEntry, new: AndroidFileManagerController.FileEntry) = old.path == new.path
+            override fun areContentsTheSame(old: AndroidFileManagerController.FileEntry, new: AndroidFileManagerController.FileEntry) = old == new
+        },
+    ) {
+        override fun onCreateViewHolder(parent: ViewGroup, type: Int) = FileRowHolder(LinearLayout(activity))
+        override fun onBindViewHolder(holder: FileRowHolder, position: Int) = holder.bind(getItem(position))
+    }
+
+    private inner class FileRowHolder(private val row: LinearLayout) : RecyclerView.ViewHolder(row) {
+        private lateinit var entry: AndroidFileManagerController.FileEntry
+        private val glyph = valueCell("").apply { textSize = 15f; gravity = Gravity.CENTER }
+        private val name = valueCell("").apply { textSize = 10.5f; setTextColor(Material3Tokens.OnSurface) }
+        private val date = valueCell("")
+        private val type = valueCell("")
+        private val size = valueCell("")
+        init {
+            row.apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(7), dp(2), dp(7), dp(2))
             background = Material3Tokens.ripple(Color.TRANSPARENT, dp(8))
-            contentDescription = "${if (entry.isDirectory) "文件夹" else "文件"} ${entry.name}"
+            layoutParams = RecyclerView.LayoutParams(-1, dp(48))
             setOnClickListener {
                 if (entry.isDirectory) navigate(entry.path) else openFile(entry)
             }
@@ -362,25 +402,24 @@ class FileManagerPanel(
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        nameCell.addView(TextView(activity).apply {
-            text = if (entry.isDirectory) "▰" else fileGlyph(entry.name)
-            textSize = 15f
-            setTextColor(if (entry.isDirectory) Material3Tokens.Primary else Material3Tokens.OnSurfaceVariant)
-            gravity = Gravity.CENTER
-        }, LayoutParams(dp(28), LayoutParams.MATCH_PARENT))
-        nameCell.addView(TextView(activity).apply {
-            text = entry.name
-            textSize = 10.5f
-            setTextColor(Material3Tokens.OnSurface)
-            maxLines = 1
-            gravity = Gravity.CENTER_VERTICAL
-            if (entry.hidden) alpha = 0.64f
-        }, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
+        nameCell.addView(glyph, LayoutParams(dp(28), LayoutParams.MATCH_PARENT))
+        nameCell.addView(name, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
         row.addView(nameCell, LayoutParams(0, LayoutParams.MATCH_PARENT, 2.3f))
-        row.addView(valueCell(formatDate(entry.modifiedAt)), LayoutParams(0, LayoutParams.MATCH_PARENT, 1.35f))
-        row.addView(valueCell(if (entry.isDirectory) "文件夹" else fileType(entry.name)), LayoutParams(0, LayoutParams.MATCH_PARENT, 0.85f))
-        row.addView(valueCell(if (entry.isDirectory) "" else formatBytes(entry.size ?: 0L)), LayoutParams(0, LayoutParams.MATCH_PARENT, 0.8f))
-        return row
+        row.addView(date, LayoutParams(0, LayoutParams.MATCH_PARENT, 1.35f))
+        row.addView(type, LayoutParams(0, LayoutParams.MATCH_PARENT, 0.85f))
+        row.addView(size, LayoutParams(0, LayoutParams.MATCH_PARENT, 0.8f))
+        }
+        fun bind(value: AndroidFileManagerController.FileEntry) {
+            entry = value
+            row.contentDescription = "${if (entry.isDirectory) "文件夹" else "文件"} ${entry.name}"
+            glyph.text = if (entry.isDirectory) "▰" else fileGlyph(entry.name)
+            glyph.setTextColor(if (entry.isDirectory) Material3Tokens.Primary else Material3Tokens.OnSurfaceVariant)
+            name.text = entry.name
+            name.alpha = if (entry.hidden) 0.64f else 1f
+            date.text = formatDate(entry.modifiedAt)
+            type.text = if (entry.isDirectory) "文件夹" else fileType(entry.name)
+            size.text = if (entry.isDirectory) "" else formatBytes(entry.size ?: 0L)
+        }
     }
 
     private fun valueCell(value: String): TextView = TextView(activity).apply {
@@ -392,13 +431,16 @@ class FileManagerPanel(
     }
 
     private fun showLoading(message: String) {
-        listHost.removeAllViews()
-        listHost.addView(emptyState(message))
+        if (directoryAdapter.itemCount == 0) {
+            listMessageHost.removeAllViews()
+            listMessageHost.addView(emptyState(message))
+        }
         statusView.text = message
     }
 
     private fun renderError(message: String) {
-        listHost.removeAllViews()
+        directoryAdapter.submitList(emptyList())
+        listMessageHost.removeAllViews()
         val box = LinearLayout(activity).apply {
             orientation = VERTICAL
             gravity = Gravity.CENTER
@@ -428,7 +470,7 @@ class FileManagerPanel(
             setTextColor(Material3Tokens.OnSurface)
             setOnClickListener { if (restricted) requestRestrictedAccess() else controller.requestBroadStorageAccess() }
         }, LayoutParams(LayoutParams.WRAP_CONTENT, dp(48)))
-        listHost.addView(box, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        listMessageHost.addView(box, FrameLayout.LayoutParams(-1, -2))
         statusView.text = message
         onMessage("文件管理器：$message")
     }

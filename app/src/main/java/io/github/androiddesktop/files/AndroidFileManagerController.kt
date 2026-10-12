@@ -22,7 +22,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
-import java.security.MessageDigest
+import java.util.UUID
 import java.text.Collator
 import java.util.ArrayDeque
 import java.util.concurrent.CopyOnWriteArrayList
@@ -453,8 +453,10 @@ class AndroidFileManagerController(private val activity: Activity) {
         val cacheDirectory = File(activity.cacheDir, "file_manager_open")
         if (!cacheDirectory.isDirectory && !cacheDirectory.mkdirs()) throw IOException("无法创建文件预览缓存")
         val cleanName = entry.name.replace(Regex("[^A-Za-z0-9._ -]"), "_").take(80).ifBlank { "file" }
-        val target = File(cacheDirectory, "${sha256(entry.path).take(16)}-$cleanName")
-        val temporary = File(cacheDirectory, ".${target.name}.part")
+        val staging = File(cacheDirectory, UUID.randomUUID().toString())
+        if (!staging.mkdir()) throw IOException("无法创建文件预览目录")
+        val target = File(staging, cleanName)
+        val temporary = File(staging, ".${target.name}.part")
         if (temporary.exists()) temporary.delete()
         service.openRead(entry.path).use { descriptor ->
             ParcelFileDescriptor.AutoCloseInputStream(descriptor).use { rawInput ->
@@ -606,10 +608,6 @@ class AndroidFileManagerController(private val activity: Activity) {
 
     @Suppress("DEPRECATION")
     private fun publicDirectory(type: String): String = Environment.getExternalStoragePublicDirectory(type).absolutePath
-
-    private fun sha256(value: String): String = MessageDigest.getInstance("SHA-256")
-        .digest(value.toByteArray(Charsets.UTF_8))
-        .joinToString("") { byte -> "%02x".format(byte) }
 
     private val entryComparator: Comparator<FileEntry> by lazy {
         val collator = Collator.getInstance()

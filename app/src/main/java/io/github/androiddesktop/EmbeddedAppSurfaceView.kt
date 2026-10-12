@@ -34,6 +34,7 @@ class EmbeddedAppSurfaceView(
         private val targetPackage: String,
         private val windowRoute: DesktopWindowRoute = DesktopWindowRoute.VirtualDisplayWorkspace,
     private val privilegeChannel: DesktopPrivilegeChannel = DesktopPrivilegeChannel.Auto,
+    private val targetUserId: Int = android.os.Process.myUid() / 100_000,
     private val onState: (State) -> Unit,
 
 ) : FrameLayout(context), SurfaceHolder.Callback {
@@ -46,6 +47,7 @@ class EmbeddedAppSurfaceView(
         val displayCreateMs: Double? = null,
         val sessionReadyMs: Double? = null,
         val terminalFailure: Boolean = false,
+        val foregroundResumeMs: Double? = null,
     )
 
     private data class TouchInput(
@@ -72,6 +74,11 @@ class EmbeddedAppSurfaceView(
     private val surfaceView = SurfaceView(context)
     private val launchPlaceholder = FrameLayout(context)
     private val launchIconView = ImageView(context)
+    private val snapshotView = ImageView(context)
+    private val frameIdentity = DesktopCoreNative.desktopAppIdentity(targetPackage, targetUserId)
+    @Volatile private var foregroundRequested = true
+    @Volatile private var renderingGeneration = 0L
+    private var renderingSuspended = false
 
         @Volatile private var released = false
     @Volatile private var startInFlight = false
@@ -81,7 +88,14 @@ class EmbeddedAppSurfaceView(
     private var sessionInfo: PrivilegedCoreClient.TrustedDisplayInfo? = null
 
     private var decoder: TrustedDisplayDecoder? = null
+    private var decoderGeneration = 0L
+    private val codecOwnership = Any()
+    private var confirmedDecoderGeneration = -1L
+    private var confirmedRenderingGeneration = -1L
     private var sessionStartNanos = 0L
+    private var initialReadyMs: Double? = null
+    private var foregroundResumeStartNanos = 0L
+    private var lastForegroundResumeMs: Double? = null
         private var lastDisplayCreateMs: Double? = null
     private var launchAccepted = false
     private var lastLaunchResponse = ""
@@ -138,12 +152,14 @@ class EmbeddedAppSurfaceView(
             launchIconView,
             LayoutParams(dp(72), dp(72), Gravity.CENTER),
         )
+        snapshotView.scaleType = ImageView.ScaleType.FIT_CENTER
+        launchPlaceholder.addView(snapshotView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         addView(launchPlaceholder, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
 
     }
 
     override fun surfaceCreated(holder: SurfaceHolder) {
-        sessionStartNanos = SystemClock.elapsedRealtimeNanos()
+        if (sessionInfo == null) sessionStartNanos = SystemClock.elapsedRealtimeNanos()
         if (Build.VERSION.SDK_INT >= 30) {
             val hostRefreshRate = display?.refreshRate ?: 0f
             if (hostRefreshRate > 0f) {
@@ -152,7 +168,7 @@ class EmbeddedAppSurfaceView(
         }
     }
 
-        override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
         lastViewWidth = width.coerceAtLeast(1)
         lastViewHeight = height.coerceAtLeast(1)
         if (sessionStartNanos == 0L) sessionStartNanos = SystemClock.elapsedRealtimeNanos()
@@ -160,7 +176,7 @@ class EmbeddedAppSurfaceView(
         when {
             existing == null && !startInFlight -> startTrustedSession(lastViewWidth, lastViewHeight)
             existing != null -> {
-                if (decoder == null) startDecoder(existing, "reused display after Surface recreation")
+                if (decoder == null && !renderingSuspended && (foregroundRequested || !launchAccepted)) startDecoder(existing, "reused display after Surface recreation")
                 if (launchAccepted) scheduleTrustedResize(lastViewWidth, lastViewHeight)
             }
         }
@@ -172,7 +188,7 @@ class EmbeddedAppSurfaceView(
     }
 
 
-        fun releaseSession() {
+    fun releaseSession() {
         if (released) return
         released = true
         surfaceView.holder.removeCallback(this)
@@ -216,7 +232,10 @@ class EmbeddedAppSurfaceView(
         decodedFrameSeen = false
         firstFrameDecoderRecoveryAttempts = 0
         firstFrameRelaunchAttempts = 0
-        if (sessionStartNanos == 0L) sessionStartNanos = SystemClock.elapsedRealtimeNanos()
+        sessionStartNanos = SystemClock.elapsedRealtimeNanos()
+        initialReadyMs = null
+        foregroundResumeStartNanos = 0L
+        lastForegroundResumeMs = null
         publish(State(null, false, false, "正在验证 uid=2000 shell core…"))
 
         val requestedWidth = alignEven(viewWidth.coerceIn(MIN_DISPLAY_EDGE, MAX_DISPLAY_EDGE))
@@ -284,6 +303,7 @@ class EmbeddedAppSurfaceView(
         }
 
     private fun scheduleTrustedResize(viewWidth: Int, viewHeight: Int) {
+        if (renderingSuspended) return
         val info = sessionInfo ?: return
         if (released || !launchAccepted) return
         val requestedWidth = alignEven(viewWidth.coerceIn(MIN_DISPLAY_EDGE, MAX_DISPLAY_EDGE))
@@ -367,7 +387,7 @@ class EmbeddedAppSurfaceView(
     private data class CoreStatus(val ready: Boolean, val detail: String)
 
 
-        private fun ensureShellCore(): CoreStatus = synchronized(CORE_RECOVERY_LOCK) {
+    private fun ensureShellCore(): CoreStatus = synchronized(CORE_RECOVERY_LOCK) {
         val initial = coreClient.ping(500)
         if (initial.success) {
             return@synchronized CoreStatus(
@@ -403,19 +423,25 @@ class EmbeddedAppSurfaceView(
         )
     }
     private fun startDecoder(info: PrivilegedCoreClient.TrustedDisplayInfo, coreDetail: String) {
+        if (!foregroundRequested && launchAccepted) return
+        val decoderEpoch = ++decoderGeneration
+        decodedFrameSeen = false
         val surface = surfaceView.holder.surface
         if (!surface.isValid) {
             terminalAndRelease("${displayLabel(info)} 已创建，但解码 Surface 无效", true)
             return
         }
                 val activeDecoder = TrustedDisplayDecoder(
-            streamPort = info.streamPort,
+            streamName = info.streamName,
+            connectStream = { coreClient.openDisplayStream(info.streamName, 0) },
             width = info.width,
             height = info.height,
             fps = info.fps,
             surface = surface,
+            codecOwnership = codecOwnership,
                         onConnected = {
                 post {
+                    if (decoderEpoch != decoderGeneration) return@post
                     if (released || sessionInfo?.displayId != info.displayId) return@post
                     if (launchAccepted) {
                         publish(
@@ -443,8 +469,9 @@ class EmbeddedAppSurfaceView(
                 }
             },
 
-            onFirstFrame = {
+            onOutputAvailable = {
                 post {
+                    if (decoderEpoch != decoderGeneration) return@post
                     if (released || sessionInfo?.displayId != info.displayId) return@post
                     decodedFrameSeen = true
                     if (!launchAccepted) {
@@ -457,11 +484,18 @@ class EmbeddedAppSurfaceView(
                                 lastDisplayCreateMs,
                             ),
                         )
+                    } else {
+                        verifyFirstFrame(info, 0)
                     }
                 }
             },
+            onFrameRendered = {
+                post {
+                    if (!released && decoderEpoch == decoderGeneration && launchAccepted) verifyFirstFrame(info, 0)
+                }
+            },
                         onError = { error ->
-                handleDecoderFailure(info, error)
+                post { if (decoderEpoch == decoderGeneration) handleDecoderFailure(info, error) }
             },
         )
         decoder = activeDecoder
@@ -474,7 +508,8 @@ class EmbeddedAppSurfaceView(
             }
     }
 
-            private fun handleDecoderFailure(info: PrivilegedCoreClient.TrustedDisplayInfo, error: String) {
+    private fun handleDecoderFailure(info: PrivilegedCoreClient.TrustedDisplayInfo, error: String) {
+        if (!foregroundRequested || renderingSuspended) return
         if (resizeInFlight || sessionInfo?.displayId != info.displayId) return
         CoreIoDispatcher.execute {
 
@@ -525,7 +560,7 @@ class EmbeddedAppSurfaceView(
     private fun launchOnTrustedDisplay(info: PrivilegedCoreClient.TrustedDisplayInfo, coreDetail: String) {
         CoreIoDispatcher.execute {
             val launchStarted = SystemClock.elapsedRealtimeNanos()
-            val launch = coreClient.launch(info.displayId, targetPackage)
+            val launch = coreClient.launch(info.displayId, targetPackage, targetUserId)
             val launchMs = nanosToMs(SystemClock.elapsedRealtimeNanos() - launchStarted)
             post {
                 if (released || sessionInfo?.displayId != info.displayId) return@post
@@ -554,7 +589,10 @@ class EmbeddedAppSurfaceView(
     }
 
     private fun verifyFirstFrame(info: PrivilegedCoreClient.TrustedDisplayInfo, attempt: Int) {
+        if (renderingSuspended || decoder == null) return
         if (released || sessionInfo?.displayId != info.displayId || !launchAccepted) return
+        val probeEpoch = decoderGeneration
+        val renderEpoch = renderingGeneration
         val surface = surfaceView.holder.surface
         if (!surface.isValid) {
             retryFirstFrame(info, attempt, "Surface 无效")
@@ -566,7 +604,7 @@ class EmbeddedAppSurfaceView(
                 surface,
                 bitmap,
                 { result ->
-                    if (released || sessionInfo?.displayId != info.displayId) {
+                    if (released || probeEpoch != decoderGeneration || renderEpoch != renderingGeneration || sessionInfo?.displayId != info.displayId) {
                         bitmap.recycle()
                         return@request
                     }
@@ -574,7 +612,7 @@ class EmbeddedAppSurfaceView(
                     val rendered = copySucceeded && looksRendered(bitmap)
                     bitmap.recycle()
                     when {
-                        rendered ->
+                        rendered && decodedFrameSeen ->
                             confirmFirstFrameTask(
                                 info,
                                 attempt,
@@ -600,11 +638,20 @@ class EmbeddedAppSurfaceView(
         }
     }
 
-        private fun completeFirstFrame(info: PrivilegedCoreClient.TrustedDisplayInfo, detail: String? = null) {
+    private fun completeFirstFrame(info: PrivilegedCoreClient.TrustedDisplayInfo, detail: String? = null) {
+        if (renderingSuspended || decoder == null) return
         if (released || sessionInfo?.displayId != info.displayId || !launchAccepted) return
+        if (confirmedDecoderGeneration == decoderGeneration && confirmedRenderingGeneration == renderingGeneration) return
+        confirmedDecoderGeneration = decoderGeneration
+        confirmedRenderingGeneration = renderingGeneration
         firstFrameDecoderRecoveryAttempts = 0
         firstFrameRelaunchAttempts = 0
-        val readyMs = nanosToMs(SystemClock.elapsedRealtimeNanos() - sessionStartNanos)
+        val now = SystemClock.elapsedRealtimeNanos()
+        if (initialReadyMs == null) initialReadyMs = nanosToMs(now - sessionStartNanos)
+        if (foregroundResumeStartNanos != 0L) {
+            lastForegroundResumeMs = nanosToMs(now - foregroundResumeStartNanos)
+            foregroundResumeStartNanos = 0L
+        }
         hideLaunchPlaceholder()
         val detailSuffix = detail?.let { " · $it" }.orEmpty()
         publish(
@@ -614,12 +661,14 @@ class EmbeddedAppSurfaceView(
                 true,
                 "CORE ✓ · $targetPackage → ${displayLabel(info)} · 首帧 ✓ · $lastLaunchResponse$detailSuffix",
                 lastDisplayCreateMs,
-                readyMs,
+                initialReadyMs,
+                foregroundResumeMs = lastForegroundResumeMs,
             ),
         )
         if (lastViewWidth > 0 && lastViewHeight > 0) {
             scheduleTrustedResize(lastViewWidth, lastViewHeight)
         }
+        if (!foregroundRequested) applyRenderingPolicy()
     }
 
     private fun confirmFirstFrameTask(
@@ -628,10 +677,13 @@ class EmbeddedAppSurfaceView(
         diagnostic: String,
         completionDetail: String,
     ) {
+        if (renderingSuspended || decoder == null) return
+        val probeEpoch = decoderGeneration
+        val renderEpoch = renderingGeneration
         CoreIoDispatcher.execute {
-            val status = coreClient.taskStatus(info.displayId, targetPackage)
+            val status = coreClient.taskStatus(info.displayId, targetPackage, targetUserId)
             post {
-                if (released || sessionInfo?.displayId != info.displayId || !launchAccepted) return@post
+                if (released || probeEpoch != decoderGeneration || renderEpoch != renderingGeneration || sessionInfo?.displayId != info.displayId || !launchAccepted) return@post
                 if (status.success) {
                     Log.i(
                         "AndroiddesktopEmbedRecovery",
@@ -649,20 +701,24 @@ class EmbeddedAppSurfaceView(
         attempt: Int,
         diagnostic: String,
     ) {
+        if (renderingSuspended || decoder == null) return
         if (released || sessionInfo?.displayId != info.displayId) return
         if (attempt < FRAME_PROBE_RETRIES) {
+            val probeEpoch = decoderGeneration
+            val renderEpoch = renderingGeneration
             mainHandler.postDelayed(
-                { verifyFirstFrame(info, attempt + 1) },
+                { if (probeEpoch == decoderGeneration && renderEpoch == renderingGeneration) verifyFirstFrame(info, attempt + 1) },
                 FRAME_PROBE_DELAY_MS,
             )
             return
         }
 
         CoreIoDispatcher.execute {
-            val taskStatus = coreClient.taskStatus(info.displayId, targetPackage)
+            val taskStatus = coreClient.taskStatus(info.displayId, targetPackage, targetUserId)
             post {
                 if (released || sessionInfo?.displayId != info.displayId) return@post
                 val taskStillPresent = taskStatus.success
+                if (renderingSuspended || decoder == null) return@post
                 when {
                     taskStillPresent &&
                         firstFrameDecoderRecoveryAttempts < MAX_FIRST_FRAME_DECODER_RECOVERY_ATTEMPTS -> {
@@ -720,7 +776,7 @@ class EmbeddedAppSurfaceView(
                             ),
                         )
                         CoreIoDispatcher.execute {
-                            val relaunch = coreClient.launch(info.displayId, targetPackage)
+                            val relaunch = coreClient.launch(info.displayId, targetPackage, targetUserId)
                             post {
                                 if (released || sessionInfo?.displayId != info.displayId) return@post
                                 startInFlight = false
@@ -748,6 +804,10 @@ class EmbeddedAppSurfaceView(
     }
 
     private fun showLaunchPlaceholder() {
+        val cached = WindowFrameCache.get(frameIdentity)
+        snapshotView.setImageBitmap(cached)
+        snapshotView.visibility = if (cached == null) View.GONE else View.VISIBLE
+        launchIconView.visibility = if (cached == null) View.VISIBLE else View.GONE
         launchPlaceholder.animate().cancel()
         launchPlaceholder.alpha = 1f
         launchPlaceholder.visibility = View.VISIBLE
@@ -766,6 +826,85 @@ class EmbeddedAppSurfaceView(
                 }
             }
             .start()
+    }
+
+    fun setForeground(foreground: Boolean) {
+        if (foregroundRequested == foreground) return
+        foregroundRequested = foreground
+        renderingGeneration++
+        foregroundResumeStartNanos = if (foreground && launchAccepted) SystemClock.elapsedRealtimeNanos() else 0L
+        applyRenderingPolicy()
+    }
+
+    private fun applyRenderingPolicy() {
+        val info = sessionInfo ?: return
+        if (released || !launchAccepted) return
+        val generation = renderingGeneration
+        if (foregroundRequested) {
+            CoreIoDispatcher.executeDisplay {
+                val resized = if (lastViewWidth > 0 && lastViewHeight > 0 &&
+                    (lastViewWidth != info.width || lastViewHeight != info.height)) {
+                    coreClient.resizeTrustedDisplay(info.displayId, targetPackage,
+                        alignEven(lastViewWidth.coerceIn(MIN_DISPLAY_EDGE, MAX_DISPLAY_EDGE)),
+                        alignEven(lastViewHeight.coerceIn(MIN_DISPLAY_EDGE, MAX_DISPLAY_EDGE)), sessionDensityDpi, info.fps).info
+                } else info
+                val result = coreClient.setDisplayVisible(info.displayId, true)
+                post {
+                    if (released || generation != renderingGeneration || sessionInfo?.displayId != info.displayId) return@post
+                    if (!result.success) { Log.w("AndroiddesktopRender", result.response); return@post }
+                    renderingSuspended = false
+                    val resumedInfo = resized ?: info
+                    sessionInfo = resumedInfo
+                    showLaunchPlaceholder()
+                    if (decoder == null && surfaceView.holder.surface.isValid) startDecoder(resumedInfo, "foreground restore")
+                    else if (decoder != null) verifyFirstFrame(resumedInfo, 0)
+                    scheduleTrustedResize(lastViewWidth, lastViewHeight)
+                }
+            }
+            return
+        }
+        if (renderingSuspended) return
+        if (!currentState.launched) {
+            if (decodedFrameSeen && decoder != null) verifyFirstFrame(info, 0)
+            return
+        }
+        if (!surfaceView.holder.surface.isValid) {
+            suspendBackgroundRendering(info, generation)
+            return
+        }
+        val longest = maxOf(lastViewWidth, lastViewHeight).coerceAtLeast(1)
+        val ratio = minOf(1f, 640f / longest)
+        val bitmap = Bitmap.createBitmap((lastViewWidth * ratio).roundToInt().coerceAtLeast(1), (lastViewHeight * ratio).roundToInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+        PixelCopy.request(surfaceView.holder.surface, bitmap, { result ->
+            if (result == PixelCopy.SUCCESS && !released) WindowFrameCache.put(frameIdentity, bitmap)
+            else bitmap.recycle()
+            if (foregroundRequested || generation != renderingGeneration) return@request
+            suspendBackgroundRendering(info, generation)
+        }, mainHandler)
+    }
+
+    private fun suspendBackgroundRendering(info: PrivilegedCoreClient.TrustedDisplayInfo, generation: Long) {
+            if (released || foregroundRequested || generation != renderingGeneration) return
+            showLaunchPlaceholder()
+            decoderGeneration++
+            decoder?.stop()
+            decoder = null
+            renderingSuspended = true
+            CoreIoDispatcher.executeDisplay {
+                if (generation != renderingGeneration || foregroundRequested) return@executeDisplay
+                val paused = coreClient.setDisplayVisible(info.displayId, false)
+                post {
+                    if (released || generation != renderingGeneration || sessionInfo?.displayId != info.displayId) return@post
+                    if (paused.success) {
+                        renderingSuspended = true
+                        val snapshot = WindowFrameCache.get(frameIdentity)
+                        Log.i("AndroiddesktopRender", "background snapshot=${snapshot?.width}x${snapshot?.height} display=${info.displayId}")
+                    } else {
+                        renderingSuspended = false
+                        Log.w("AndroiddesktopRender", paused.response)
+                    }
+                }
+            }
     }
 
     private fun looksRendered(bitmap: Bitmap): Boolean {
@@ -788,7 +927,7 @@ class EmbeddedAppSurfaceView(
         return average >= FRAME_MIN_AVERAGE_LUMA || maxLuma - minLuma >= FRAME_MIN_LUMA_SPREAD
     }
 
-                private fun forwardTouch(event: MotionEvent) {
+    private fun forwardTouch(event: MotionEvent) {
         val info = sessionInfo ?: return
         val action = event.actionMasked
         if (action !in SUPPORTED_TOUCH_ACTIONS) return
@@ -919,7 +1058,7 @@ class EmbeddedAppSurfaceView(
         }
     }
 
-            private fun detachDecoderForSurfaceLoss() {
+    private fun detachDecoderForSurfaceLoss() {
         resizeRunnable?.let(mainHandler::removeCallbacks)
         resizeRunnable = null
         decoder?.stop()
@@ -937,7 +1076,7 @@ class EmbeddedAppSurfaceView(
         }
     }
 
-        private fun stopActiveSession(permanent: Boolean) {
+    private fun stopActiveSession(permanent: Boolean) {
         if (permanent) released = true
         resizeRunnable?.let(mainHandler::removeCallbacks)
         resizeRunnable = null
@@ -958,6 +1097,9 @@ class EmbeddedAppSurfaceView(
 
         lastViewHeight = 0
         sessionStartNanos = 0L
+        initialReadyMs = null
+        foregroundResumeStartNanos = 0L
+        lastForegroundResumeMs = null
         lastDisplayCreateMs = null
     }
 
@@ -983,7 +1125,8 @@ class EmbeddedAppSurfaceView(
             "AndroiddesktopEmbed",
             "target=$targetPackage displayId=${state.displayId} densityDpi=$sessionDensityDpi core=${state.coreConnected} launched=${state.launched} " +
                 "terminal=${state.terminalFailure} displayCreateMs=${state.displayCreateMs?.let { "%.2f".format(it) }} " +
-                "sessionReadyMs=${state.sessionReadyMs?.let { "%.2f".format(it) }} message=${state.message}",
+                "sessionReadyMs=${state.sessionReadyMs?.let { "%.2f".format(it) }} " +
+                "foregroundResumeMs=${state.foregroundResumeMs?.let { "%.2f".format(it) }} message=${state.message}",
         )
         onState(state)
     }
@@ -1003,7 +1146,7 @@ class EmbeddedAppSurfaceView(
         const val MAX_DISPLAY_EDGE = 4096
         const val DEFAULT_FPS = 60
         const val MIN_FPS = 30
-        const val MAX_FPS = 60
+        const val MAX_FPS = 120
                 const val FRAME_PROBE_SIZE = 48
         const val FRAME_PROBE_RETRIES = 16
                 const val FRAME_PROBE_DELAY_MS = 220L

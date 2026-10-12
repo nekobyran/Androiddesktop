@@ -13,7 +13,6 @@ import java.net.Inet6Address
 import java.net.BindException
 import java.net.InetAddress
 
-import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketTimeoutException
@@ -46,7 +45,6 @@ object RemoteDesktopGateway {
      */
     private const val STREAM_HANDLE_BYTES = 24
 
-    private const val STREAM_CONNECT_TIMEOUT_MS = 3_000
 
     /**
      * The shell core only emits encoded frames while the virtual display produces damage, so a
@@ -357,7 +355,7 @@ object RemoteDesktopGateway {
         }
 
         val proxy = try {
-            StreamProxy(info.streamPort, ownerClientId)
+            StreamProxy(info.streamName, ownerClientId, core)
         } catch (error: Exception) {
             core.releaseTrustedDisplay(info.displayId)
             return "ERR stream-proxy ${sanitizeError(error.message.orEmpty())}"
@@ -439,15 +437,16 @@ object RemoteDesktopGateway {
     }
 
     private class StreamProxy(
-        val coreStreamPort: Int,
+        val coreStreamName: String,
         val ownerClientId: String,
+        private val core: PrivilegedCoreClient,
     ) {
         private val closed = AtomicBoolean(false)
         val isClosed: Boolean
             get() = closed.get()
 
         private val lock = Any()
-        private var activeCoreStream: Socket? = null
+        private var activeCoreStream: android.net.LocalSocket? = null
         private var activeClient: Socket? = null
 
         /**
@@ -467,8 +466,8 @@ object RemoteDesktopGateway {
          */
         fun pipeTo(client: Socket, output: BufferedOutputStream) {
             if (closed.get()) return
-            val coreStream = Socket()
-            val previous: Socket?
+            val coreStream = core.openDisplayStream(coreStreamName, STREAM_READ_POLL_MS)
+            val previous: android.net.LocalSocket?
             synchronized(lock) {
                 if (closed.get()) {
                     runCatching { coreStream.close() }
@@ -480,12 +479,6 @@ object RemoteDesktopGateway {
             }
             runCatching { previous?.close() }
             try {
-                coreStream.connect(
-                    InetSocketAddress(PrivilegedCoreClient.LOOPBACK_HOST, coreStreamPort),
-                    STREAM_CONNECT_TIMEOUT_MS,
-                )
-                coreStream.tcpNoDelay = true
-                coreStream.soTimeout = STREAM_READ_POLL_MS
                 client.soTimeout = 0
                 val coreInput = BufferedInputStream(coreStream.getInputStream())
                 val buffer = ByteArray(64 * 1024)
@@ -520,7 +513,7 @@ object RemoteDesktopGateway {
 
         fun close() {
             if (!closed.compareAndSet(false, true)) return
-            val coreStream: Socket?
+            val coreStream: android.net.LocalSocket?
             val client: Socket?
             synchronized(lock) {
                 coreStream = activeCoreStream

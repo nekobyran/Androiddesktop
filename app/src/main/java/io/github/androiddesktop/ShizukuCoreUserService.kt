@@ -8,8 +8,6 @@ import java.io.BufferedReader
 import java.io.ByteArrayOutputStream
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
-import java.net.InetSocketAddress
-import java.net.Socket
 import java.util.concurrent.TimeUnit
 import kotlin.system.exitProcess
 
@@ -50,7 +48,7 @@ class ShizukuCoreUserService() : IShizukuCoreService.Stub() {
         append("stage=").append(coreStage)
         append(" uid=").append(Process.myUid())
         append(" threadAlive=").append(coreThread?.isAlive == true)
-        append(" processAlive=").append(coreProcess?.isAlive == true)
+        append(" processAlive=").append(coreProcess?.let { CoreProcessLifecycle.isRunning(it) } == true)
         append(" error=").append(lastCoreError.ifBlank { "none" })
     }.take(1400)
 
@@ -76,7 +74,7 @@ class ShizukuCoreUserService() : IShizukuCoreService.Stub() {
 
         coreStage = "stop-stale-core"
         stopStaleCoreOwners()
-        waitForCorePortRelease(900L)
+        waitForCoreSocketRelease(900L)
 
         lastCoreError = ""
 
@@ -182,7 +180,7 @@ class ShizukuCoreUserService() : IShizukuCoreService.Stub() {
                 coreStage = "ready-root-process"
                 return "OK started $ready via=shizuku-root-child uid=0"
             }
-            if (!process.isAlive) {
+            if (!CoreProcessLifecycle.isRunning(process)) {
                 runCatching { reader.join(250L) }
                 execShell("rm -f ${shellQuote(tokenPath)}", 500)
                 val detail = output.toString(Charsets.UTF_8.name()).trim().take(1200)
@@ -194,7 +192,7 @@ class ShizukuCoreUserService() : IShizukuCoreService.Stub() {
         }
         execShell("rm -f ${shellQuote(tokenPath)}", 500)
         coreStage = "root-process-timeout"
-        return "ERR root core start timeout processAlive=${process.isAlive} output=${output.toString(Charsets.UTF_8.name()).trim().take(800)}"
+        return "ERR root core start timeout processAlive=${CoreProcessLifecycle.isRunning(process)} output=${output.toString(Charsets.UTF_8.name()).trim().take(800)}"
     }
 
     private fun shellQuote(value: String): String = "'" + value.replace("'", "'\\''") + "'"
@@ -208,15 +206,11 @@ class ShizukuCoreUserService() : IShizukuCoreService.Stub() {
         lastCoreError = if (result.startsWith("RC=0")) "" else "stale-core-stop: ${result.take(320)}"
     }
 
-    private fun waitForCorePortRelease(timeoutMs: Long) {
+    private fun waitForCoreSocketRelease(timeoutMs: Long) {
         val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
         while (System.nanoTime() < deadline) {
             val occupied = runCatching {
-                Socket().use { socket ->
-                    socket.connect(
-                        InetSocketAddress(PrivilegedCoreClient.LOOPBACK_HOST, PrivilegedCoreClient.PORT),
-                        80,
-                    )
+                CoreLocalTransport.connectTrusted(CoreLocalTransport.CONTROL_SOCKET, 80).use { socket ->
                     true
                 }
             }.getOrDefault(false)
@@ -294,9 +288,7 @@ class ShizukuCoreUserService() : IShizukuCoreService.Stub() {
 
 
     private fun probeCore(token: String, timeoutMs: Int): String? = runCatching {
-        Socket().use { socket ->
-            socket.connect(InetSocketAddress(PrivilegedCoreClient.LOOPBACK_HOST, PrivilegedCoreClient.PORT), timeoutMs)
-            socket.soTimeout = timeoutMs
+        CoreLocalTransport.connectTrusted(CoreLocalTransport.CONTROL_SOCKET, timeoutMs).use { socket ->
             OutputStreamWriter(socket.getOutputStream(), Charsets.UTF_8).use { writer ->
                 writer.write(token)
                 writer.write("|ping\n")
