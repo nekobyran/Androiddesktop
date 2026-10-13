@@ -76,7 +76,7 @@ $existingPing = $null
 try { $existingPing = Send-CoreCommand -Token $token -Command 'ping' -WaitMs 0 }
 catch [System.Net.Sockets.SocketException] { }
 catch [System.IO.IOException] { }
-if (!$Restart -and $existingPing -match '^OK .*protocol=8') {
+if (!$Restart -and $existingPing -match '^OK .*protocol=9') {
     $existingPing | Set-Content (Join-Path $OutputDir '05-ping.txt') -Encoding utf8
     Write-Host "CORE_REUSED serial=$Serial $existingPing"
     return
@@ -120,6 +120,7 @@ try {
 } finally {
     $archive.Dispose()
 }
+Remove-Item -LiteralPath $localApk
 
 Start-Sleep -Milliseconds 700
 Invoke-Adb shell "if [ -f $dexPath ]; then chmod 644 $dexPath; fi" | Out-Null
@@ -140,7 +141,7 @@ if (($coreLog -join "`n") -notmatch 'ANDROIDDESKTOP_CORE_READY socket=adesktop_c
 Invoke-Adb forward "tcp:$LocalPort" localabstract:adesktop_core_control | Out-Null
 $ping = Send-CoreCommand -Token $token -Command 'ping' -WaitMs 1200
 $ping | Set-Content (Join-Path $OutputDir '05-ping.txt') -Encoding utf8
-if ($ping -notmatch '^OK .*protocol=8') {
+if ($ping -notmatch '^OK .*protocol=9') {
     throw "Core rejected the authenticated ping for $HostPackage : $ping"
 }
 

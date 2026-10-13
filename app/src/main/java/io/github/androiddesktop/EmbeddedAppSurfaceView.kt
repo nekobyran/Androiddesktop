@@ -35,6 +35,8 @@ class EmbeddedAppSurfaceView(
         private val windowRoute: DesktopWindowRoute = DesktopWindowRoute.VirtualDisplayWorkspace,
     private val privilegeChannel: DesktopPrivilegeChannel = DesktopPrivilegeChannel.Auto,
     private val targetUserId: Int = android.os.Process.myUid() / 100_000,
+    initialDensityDpi: Int = DESKTOP_CONTENT_DENSITY_DPI,
+    initialFontScale: Float = 1f,
     private val onState: (State) -> Unit,
 
 ) : FrameLayout(context), SurfaceHolder.Callback {
@@ -70,7 +72,8 @@ class EmbeddedAppSurfaceView(
      * 桌面窗口要模仿电脑显示器——160dpi 下 1dp = 1px，1218×996 的窗口就是
      * 1218×996dp 的逻辑桌面，App 走大屏/平板排版，内容比例和 PC 一致。
      */
-    private val sessionDensityDpi = DESKTOP_CONTENT_DENSITY_DPI
+    private var sessionDensityDpi = initialDensityDpi
+    private var sessionFontScale = initialFontScale
     private val surfaceView = SurfaceView(context)
     private val launchPlaceholder = FrameLayout(context)
     private val launchIconView = ImageView(context)
@@ -277,6 +280,13 @@ class EmbeddedAppSurfaceView(
                     "shell core 可信 VirtualDisplay 创建失败：${created.response} · ${coreStatus.detail}",
                     coreConnected = true,
                 )
+                return@executeDisplay
+            }
+
+            val profile = coreClient.setDisplayProfile(info.displayId, sessionDensityDpi, sessionFontScale)
+            if (!profile.success) {
+                coreClient.releaseTrustedDisplay(info.displayId)
+                postTerminal("显示 DPI/文字配置失败：${profile.response}", coreConnected = true)
                 return@executeDisplay
             }
 
@@ -834,6 +844,23 @@ class EmbeddedAppSurfaceView(
         renderingGeneration++
         foregroundResumeStartNanos = if (foreground && launchAccepted) SystemClock.elapsedRealtimeNanos() else 0L
         applyRenderingPolicy()
+    }
+
+    fun updateDisplayProfile(densityDpi: Int, fontScale: Float) {
+        if (sessionDensityDpi == densityDpi && sessionFontScale == fontScale) return
+        sessionDensityDpi = densityDpi
+        sessionFontScale = fontScale
+        val info = sessionInfo ?: return
+        CoreIoDispatcher.executeDisplay {
+            val result = coreClient.setDisplayProfile(info.displayId, densityDpi, fontScale)
+            post {
+                if (released || sessionInfo?.displayId != info.displayId) return@post
+                if (result.success) {
+                    sessionInfo = info.copy(densityDpi = densityDpi)
+                    Log.i("AndroiddesktopScale", "displayProfile display=${info.displayId} density=$densityDpi fontScale=$fontScale taskRetained=true")
+                } else publish(currentState.copy(message = "显示配置更新失败：${result.response}"))
+            }
+        }
     }
 
     private fun applyRenderingPolicy() {

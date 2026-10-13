@@ -8,6 +8,72 @@ use jni::sys::{
 use jni::JNIEnv;
 use serde::{Deserialize, Serialize};
 use std::net::IpAddr;
+mod display_profiles;
+mod office_tiles;
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_officeVisibleTiles(
+    mut env: JNIEnv,
+    _class: JClass,
+    doc_width: jfloat,
+    doc_height: jfloat,
+    zoom: jfloat,
+    dpr: jfloat,
+    left: jfloat,
+    top: jfloat,
+    width: jfloat,
+    height: jfloat,
+) -> jfloatArray {
+    let values = office_tiles::visible_tiles(
+        [doc_width, doc_height],
+        [zoom, dpr],
+        [left, top, width, height],
+    );
+    jni_float_array(&mut env, &values, "office tiles")
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_displayScaleProfile(
+    mut env: JNIEnv,
+    _class: JClass,
+    desktop: jboolean,
+    source_dpi: jint,
+    system_font_permille: jint,
+    scale: jint,
+    font: jint,
+    width_dp: jint,
+    height_dp: jint,
+) -> jintArray {
+    let values = display_profiles::resolve(
+        desktop == JNI_TRUE,
+        source_dpi,
+        system_font_permille,
+        scale,
+        font,
+        width_dp,
+        height_dp,
+    );
+    jni_int_array(&mut env, &values, "display profile")
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_normalizeDisplayScale(
+    _env: JNIEnv,
+    _class: JClass,
+    desktop: jboolean,
+    value: jint,
+) -> jint {
+    display_profiles::normalize_scale(desktop == JNI_TRUE, value)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_normalizeDisplayFont(
+    _env: JNIEnv,
+    _class: JClass,
+    value: jint,
+) -> jint {
+    display_profiles::normalize_font(value)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WindowRect {
@@ -1084,27 +1150,6 @@ pub fn customization_enum_current_id(setting: i32, stored: &str) -> Result<i32, 
         _ => return Err(format!("unknown customization enum setting id: {setting}")),
     };
     Ok(id)
-}
-
-pub fn normalize_ui_scale_percent(value: i32) -> i32 {
-    let stepped = ((value as f32 / 5.0).round() as i32).saturating_mul(5);
-    stepped.clamp(50, 125)
-}
-
-pub fn ui_scale_target_density(source_dpi: i32, percent: i32) -> Result<i32, String> {
-    if source_dpi <= 0 {
-        return Err("source density must be positive".to_string());
-    }
-    let percent = normalize_ui_scale_percent(percent);
-    Ok(((source_dpi as f32 * percent as f32 / 100.0).round() as i32).clamp(120, 640))
-}
-
-pub fn ui_scale_logical_dp(value: i32, percent: i32) -> Result<i32, String> {
-    if value <= 0 {
-        return Err("logical dp source value must be positive".to_string());
-    }
-    let percent = normalize_ui_scale_percent(percent);
-    Ok(((value as f32 * 100.0 / percent as f32).round() as i32).max(1))
 }
 
 const NIRI_STATE_HEADER_WIDTH: usize = 2;
@@ -3811,47 +3856,6 @@ pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_wallpaper
 }
 
 #[no_mangle]
-pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_normalizeUiScalePercent(
-    _env: JNIEnv,
-    _class: JClass,
-    value: jint,
-) -> jint {
-    normalize_ui_scale_percent(value)
-}
-
-#[no_mangle]
-pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_uiScaleTargetDensity(
-    mut env: JNIEnv,
-    _class: JClass,
-    source_dpi: jint,
-    percent: jint,
-) -> jint {
-    match ui_scale_target_density(source_dpi, percent) {
-        Ok(value) => value,
-        Err(error) => {
-            let _ = env.throw_new("java/lang/IllegalArgumentException", error);
-            0
-        }
-    }
-}
-
-#[no_mangle]
-pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_uiScaleLogicalDp(
-    mut env: JNIEnv,
-    _class: JClass,
-    value: jint,
-    percent: jint,
-) -> jint {
-    match ui_scale_logical_dp(value, percent) {
-        Ok(value) => value,
-        Err(error) => {
-            let _ = env.throw_new("java/lang/IllegalArgumentException", error);
-            0
-        }
-    }
-}
-
-#[no_mangle]
 pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_defaultLandscapeWindowBoundsPacked(
     mut env: JNIEnv,
     _class: JClass,
@@ -5793,19 +5797,6 @@ mod tests {
             customization_enum_current_id(CUSTOMIZATION_ENUM_SURFACE_STYLE, "unknown").unwrap(),
             0
         );
-    }
-
-    #[test]
-    fn global_ui_scale_policy_is_rust_owned() {
-        assert_eq!(normalize_ui_scale_percent(52), 50);
-        assert_eq!(normalize_ui_scale_percent(53), 55);
-        assert_eq!(normalize_ui_scale_percent(10), 50);
-        assert_eq!(normalize_ui_scale_percent(200), 125);
-        assert_eq!(ui_scale_target_density(320, 80).unwrap(), 256);
-        assert_eq!(ui_scale_target_density(1000, 125).unwrap(), 640);
-        assert_eq!(ui_scale_logical_dp(800, 80).unwrap(), 1000);
-        assert!(ui_scale_target_density(0, 80).is_err());
-        assert!(ui_scale_logical_dp(0, 80).is_err());
     }
 
     #[test]

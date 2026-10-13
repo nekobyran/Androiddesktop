@@ -261,6 +261,8 @@ class DesktopCustomizationStore(context: Context) {
     private val appContext = context.applicationContext
     private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
+    fun displayMode(): DesktopDisplayMode = enumValue(ENUM_DESKTOP_DISPLAY_MODE, PREF_DESKTOP_DISPLAY_MODE, DesktopCustomization.Default.displayMode)
+
         fun load(): DesktopCustomization = DesktopCustomization(
         displayMode = enumValue(ENUM_DESKTOP_DISPLAY_MODE, PREF_DESKTOP_DISPLAY_MODE, DesktopCustomization.Default.displayMode),
         androidLaunchStyle = enumValue(ENUM_ANDROID_LAUNCH_STYLE, PREF_ANDROID_LAUNCH_STYLE, DesktopCustomization.Default.androidLaunchStyle),

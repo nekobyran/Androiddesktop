@@ -116,15 +116,10 @@ class DesktopSettingsPanel(
             backgroundTintList = ColorStateList.valueOf(themeColor(com.google.android.material.R.attr.colorSecondaryContainer, Material3Tokens.SecondaryContainer))
             setTextColor(themeColor(com.google.android.material.R.attr.colorOnSecondaryContainer, Material3Tokens.OnSurface))
                         setOnClickListener {
-                val scaleChanged = GlobalUiScale.percent(context) != GlobalUiScale.DefaultPercent
-                GlobalUiScale.setPercent(context, GlobalUiScale.DefaultPercent)
+                GlobalUiScale.reset(context)
                 state = store.reset()
                 onCustomizationChanged(state)
-                if (scaleChanged) {
-                    (context as? Activity)?.recreate()
-                } else {
-                    renderCategory(selectedCategory, animate = true)
-                }
+                renderCategory(selectedCategory, animate = true)
             }
         }, LayoutParams(LayoutParams.WRAP_CONTENT, dp(48)))
     }
@@ -320,11 +315,19 @@ class DesktopSettingsPanel(
         addView(toggleRow("自动隐藏系统顶栏", "隐藏 Android 状态栏；从屏幕边缘滑动可临时呼出", state.hideSystemStatusBar) { update { copy(hideSystemStatusBar = it) } })
         addView(toggleRow("锁定横屏", "关闭后允许跟随设备方向", state.lockLandscape) { update { copy(lockLandscape = it) } })
         addView(toggleRow("高帧率（90 / 120 Hz）", "优先选择设备支持的最高刷新率", state.highRefreshRate) { update { copy(highRefreshRate = it) } })
-        val currentScale = GlobalUiScale.percent(context)
-        addView(choiceRow("界面大小", listOf(55, 65, 80, 100), nearestScalePreset(currentScale), ::scalePresetLabel) { value ->
-            GlobalUiScale.setPercent(context, value)
-            (context as? Activity)?.recreate()
-        })
+        addView(infoRow("独立显示参数", context.getString(R.string.display_profiles_help)))
+        listOf(DesktopDisplayMode.Desktop, DesktopDisplayMode.Android).forEach { mode ->
+            val name = if (mode == DesktopDisplayMode.Desktop) "Windows 桌面" else "移动模式"
+            val values = if (mode == DesktopDisplayMode.Desktop) (75..250 step 5).toList() else (50..125 step 5).toList()
+            addView(choiceRow("$name DPI 缩放", values, GlobalUiScale.scale(context, mode), { "$it%" }) { value ->
+                GlobalUiScale.setScale(context, mode, value)
+                onCustomizationChanged(state)
+            })
+            addView(choiceRow("$name 文字大小", (80..200 step 5).toList(), GlobalUiScale.font(context, mode), { "$it%" }) { value ->
+                GlobalUiScale.setFont(context, mode, value)
+                onCustomizationChanged(state)
+            })
+        }
         addView(infoRow("当前逻辑缩放", GlobalUiScale.summary(context)))
     }
 
@@ -1086,7 +1089,6 @@ class DesktopSettingsPanel(
         setOnClickListener { onClick() }
     }
 
-    private fun nearestScalePreset(value: Int): Int = listOf(55, 65, 80, 100).minByOrNull { kotlin.math.abs(it - value) } ?: GlobalUiScale.DefaultPercent
 
     private fun scalePresetLabel(value: Int): String = when (value) {
         55 -> "小"

@@ -45,7 +45,7 @@ foreach ($target in $targets) {
     if (-not (Test-Path $linker)) { throw "NDK linker missing: $linker" }
     $envName = 'CARGO_TARGET_' + ($target.Rust.ToUpperInvariant().Replace('-', '_')) + '_LINKER'
     Set-Item -Path "Env:$envName" -Value $linker
-    $args = @('build', '--manifest-path', (Join-Path $core 'Cargo.toml'), '--target', $target.Rust, '--locked')
+    $args = @('build', '--manifest-path', (Join-Path $core 'Cargo.toml'), '--target', $target.Rust, '--locked', '--jobs', '2')
     if ($Configuration -eq 'release') { $args += '--release' }
     & $cargo @args
     if ($LASTEXITCODE -ne 0) { throw "cargo build failed for $($target.Rust)" }

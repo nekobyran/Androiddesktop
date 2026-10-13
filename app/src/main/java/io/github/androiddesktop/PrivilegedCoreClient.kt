@@ -89,6 +89,12 @@ class PrivilegedCoreClient(context: Context) {
     fun setDisplayVisible(displayId: Int, visible: Boolean): Result =
         request("display-visibility|$displayId|$visible", readTimeoutMs = 8_000)
 
+    fun setDisplayProfile(displayId: Int, densityDpi: Int, fontScale: Float): Result =
+        request("display-profile|$displayId|$densityDpi|$fontScale", readTimeoutMs = 8_000)
+
+    fun taskConfiguration(displayId: Int, packageName: String, userId: Int): Result =
+        request("task-configuration|$displayId|${sanitizePackage(packageName)}|$userId", readTimeoutMs = 3_000)
+
     fun releaseTrustedDisplay(displayId: Int): Result {
 
         require(displayId >= 0) { "invalid displayId=$displayId" }
@@ -301,7 +307,7 @@ class PrivilegedCoreClient(context: Context) {
         @Volatile private var orphanSessionsReclaimed = false
         private var processInputChannel: InputChannel? = null
 
-        const val CORE_PROTOCOL_VERSION = 8
+        const val CORE_PROTOCOL_VERSION = 9
 
         fun isCurrentProtocolResponse(value: String): Boolean =
             value.startsWith("OK") && value.split(' ').contains("protocol=$CORE_PROTOCOL_VERSION")

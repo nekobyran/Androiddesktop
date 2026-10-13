@@ -232,6 +232,8 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     private var shizukuAvailabilityListenerRegistered = false
     private var shizukuRecoveryRunnable: Runnable? = null
     private var layoutMetricsCache: AdaptiveDesktopMetrics? = null
+    private val appliedUiMetrics = android.util.DisplayMetrics()
+    private var appliedUiFontScale = 1f
     private val layoutMetrics: AdaptiveDesktopMetrics
         get() = layoutMetricsCache ?: AdaptiveDesktopMetrics.from(this).also { layoutMetricsCache = it }
 
@@ -366,7 +368,11 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
 
 
 
-            override fun attachBaseContext(newBase: Context) {
+    private lateinit var platformContext: Context
+    private val displayModeTransition by lazy { DesktopModeTransition(window, rootLayer) }
+
+    override fun attachBaseContext(newBase: Context) {
+        platformContext = newBase
         val wrapped = GlobalUiScale.wrap(newBase)
         Log.i(
             "AndroiddesktopScale",
@@ -613,6 +619,8 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
 
 
         rootLayer = root
+        appliedUiMetrics.setTo(resources.displayMetrics)
+        appliedUiFontScale = resources.configuration.fontScale
         desktopBlurTarget = BlurTarget(this).apply {
             clipChildren = false
             clipToPadding = false
@@ -3190,7 +3198,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
             gravity = Gravity.CENTER_VERTICAL
         }
         header.addView(
-            text("全局缩放", if (layoutMetrics.compactPhone) 16f else 18f, bold = true, color = Material3Tokens.OnSurface),
+            text("当前模式缩放", if (layoutMetrics.compactPhone) 16f else 18f, bold = true, color = Material3Tokens.OnSurface),
             LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         )
         header.addView(smallButton("关闭") { toggleScalePanel(false) })
@@ -3207,7 +3215,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         panel.addView(scaleValueView)
         panel.addView(
             text(
-                "改变的是 Androiddesktop 的逻辑 DPI，不修改系统 DPI；桌面壳和 VirtualDisplay 会统一缩放。",
+                "桌面与移动模式分别保存 DPI 和字号；Windows 桌面以 100% 逻辑像素为基准。",
                 if (layoutMetrics.compactPhone) 9.5f else 10.5f,
                 color = Material3Tokens.OnSurfaceVariant
             )
@@ -3215,8 +3223,8 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
 
         val current = GlobalUiScale.percent(this)
         val slider = Slider(this).apply {
-            valueFrom = GlobalUiScale.MinPercent.toFloat()
-            valueTo = GlobalUiScale.MaxPercent.toFloat()
+            valueFrom = GlobalUiScale.range(this@MainActivity).first.toFloat()
+            valueTo = GlobalUiScale.range(this@MainActivity).last.toFloat()
             stepSize = GlobalUiScale.StepPercent.toFloat()
             value = current.toFloat()
             contentDescription = "androiddesktop-global-scale-slider"
@@ -3240,8 +3248,8 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         presets.addView(smallButton("−5%") {
             applyGlobalScale(GlobalUiScale.percent(this) - GlobalUiScale.StepPercent)
         }.apply { contentDescription = "androiddesktop-scale-minus" })
-        presets.addView(smallButton("桌面 60%") {
-            applyGlobalScale(GlobalUiScale.DesktopPresetPercent)
+        presets.addView(smallButton("模式默认") {
+            applyGlobalScale(GlobalUiScale.defaultPercent(this))
         }.apply { contentDescription = "androiddesktop-scale-desktop" })
         presets.addView(smallButton("系统 100%") {
             applyGlobalScale(GlobalUiScale.SystemPercent)
@@ -3286,8 +3294,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
             if (::scaleValueView.isInitialized) scaleValueView.text = GlobalUiScale.summary(this)
             return
         }
-        Toast.makeText(this, "全局缩放 $target% · 正在按新 DPI 重建桌面", Toast.LENGTH_SHORT).show()
-        recreate()
+        applyDesktopCustomization(customization)
     }
 
         private fun buildWirelessGuidePanel(): WirelessDebugGuidePanel = WirelessDebugGuidePanel(
@@ -3353,6 +3360,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     }
 
     private fun applyRuntimeCustomization(value: DesktopCustomization) {
+        applyUiDisplayProfile(GlobalUiScale.profile(platformContext, value.displayMode))
         requestedOrientation = if (value.lockLandscape) {
             ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
         } else {
@@ -3375,6 +3383,25 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         }
     }
 
+    @Suppress("DEPRECATION")
+    private fun applyUiDisplayProfile(profile: GlobalUiScale.Profile) {
+        val config = resources.configuration
+        val before = android.util.DisplayMetrics().apply { setTo(appliedUiMetrics) }
+        if (config.densityDpi != profile.densityDpi || config.fontScale != profile.fontScale) {
+            resources.updateConfiguration(GlobalUiScale.configuration(platformContext, profile), resources.displayMetrics)
+        }
+        if (::rootLayer.isInitialized && (before.densityDpi != profile.densityDpi || appliedUiFontScale != profile.fontScale)) {
+            UiDpiUpdater.update(rootLayer, before, resources.displayMetrics, listOf(windowLayer))
+            browserPanels.values.forEach { it.updateInactiveDisplayMetrics(before, resources.displayMetrics) }
+            fileManagerPanels.values.forEach { it.updateInactiveDisplayMetrics(before, resources.displayMetrics) }
+        }
+        appliedUiMetrics.setTo(resources.displayMetrics)
+        appliedUiFontScale = profile.fontScale
+        layoutMetricsCache = AdaptiveDesktopMetrics.from(this)
+        embeddedSessions.values.forEach { it.updateDisplayProfile(profile.densityDpi, profile.fontScale) }
+        Log.i("AndroiddesktopScale", "profile=${profile.mode} density=${profile.densityDpi} fontScale=${profile.fontScale} activityRetained=true")
+    }
+
     private fun applySystemBarVisibility(value: DesktopCustomization) {
         WindowCompat.getInsetsController(window, window.decorView).apply {
             systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
@@ -3389,6 +3416,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        applyUiDisplayProfile(GlobalUiScale.profile(platformContext, customization.displayMode))
         layoutMetricsCache = AdaptiveDesktopMetrics.from(this)
         if (!::rootLayer.isInitialized || isFinishing || isDestroyed) return
 
@@ -3424,7 +3452,14 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         }
     }
 
-            private fun applyDesktopCustomization(updated: DesktopCustomization) {
+    private fun applyDesktopCustomization(updated: DesktopCustomization) {
+        val profile = GlobalUiScale.profile(platformContext, updated.displayMode)
+        if (::rootLayer.isInitialized && (appliedUiMetrics.densityDpi != profile.densityDpi || appliedUiFontScale != profile.fontScale)) {
+            displayModeTransition.change { applyUiDisplayProfile(profile); applyDesktopCustomizationNow(updated) }
+        } else applyDesktopCustomizationNow(updated)
+    }
+
+    private fun applyDesktopCustomizationNow(updated: DesktopCustomization) {
         val previous = customization
         val colorSchemeChanged = previous.themeMode != updated.themeMode ||
             previous.colorSource != updated.colorSource ||
@@ -3664,7 +3699,9 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         } else if (targetPackage.isNotEmpty()) {
             val route = effectiveWindowRoute()
             var launchFailurePresented = false
-            val embedded = EmbeddedAppSurfaceView(this, targetPackage, route, customization.privilegeChannel, window.app.userId) { state ->
+            val displayProfile = GlobalUiScale.profile(platformContext, customization.displayMode)
+            val embedded = EmbeddedAppSurfaceView(this, targetPackage, route, customization.privilegeChannel, window.app.userId,
+                initialDensityDpi = displayProfile.densityDpi, initialFontScale = displayProfile.fontScale) { state ->
                 Log.i("AndroiddesktopRoute", "embedded windowId=${window.id} target=$targetPackage route=$route displayId=${state.displayId ?: -1} core=${state.coreConnected} launched=${state.launched} terminal=${state.terminalFailure} message=${state.message.take(480)}")
                 if (state.launched && ::launcherPanel.isInitialized && launcherPanel.visibility == View.VISIBLE) {
                     toggleLauncher(false)
@@ -5751,6 +5788,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     }
 
     override fun onDestroy() {
+        if (::rootLayer.isInitialized) displayModeTransition.dispose()
         launcherSearchRunnable?.let { task ->
             if (::launcherSearchInput.isInitialized) launcherSearchInput.removeCallbacks(task)
         }

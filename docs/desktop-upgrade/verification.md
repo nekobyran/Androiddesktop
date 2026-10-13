@@ -32,7 +32,7 @@
 ## 发现并前向修复的问题
 
 - 启动脚本检查旧核心协议、重复绑定控制端口：改为认证后复用及明确重启，令牌仅保留在内存中。
-- shell UID 的系统 Context 使用 android 包身份读写设置失败：配置档元数据改由原生 `settings --user` 命令管理。
+- Android 15 的 `settings` 命令在 UID 1000 下缺少调用包身份，读写元数据失败：改为带正确 AttributionSource 的外部 SettingsProvider Binder 调用，配置档和字号复用该路径。
 - 配置档在模拟器重启后停止：仅任务记录不能证明有画面；移除错误的运行状态反射判断，启动前由原生 `am start-user -w` 激活已登记配置档。用户 13 从停止状态自动恢复后的认证画面流已通过。
 - 本机 AVC 端口允许匿名连接：迁移控制、输入、视频及远程 TLS 转发调用至当前 Unix socket 路径；删除旧本机 TCP 入口。
 - 编译错误触发无意义的离线/在线重试：仅缓存依赖缺失才切换在线构建，源代码失败直接保留诊断。
@@ -47,7 +47,17 @@ pwsh -NoProfile -File command/Build-Debug.ps1 -AndroidTests
 pwsh -NoProfile -File command/Verify-DesktopTabs.ps1 -SkipBuild
 ```
 
-当前通过的日志与图片位于 `verification/desktop-upgrade/runtime/mumu-1/decoder-ownership/`。浏览器截图已等待真实 WebView 视觉状态和绘制帧，截图可见移交后的未保存表单；文件截图可见接收窗口的目录与标签。
+最近的 4 项标签/生命周期回归位于 `verification/desktop-upgrade/runtime/mumu-1/font-provider-final-tabs/`，全部通过，协议 9。浏览器保持 DOM、表单、滚动和 popup 回调；文件目录 420 项但挂载行数小于 50。两原生显示器与用户 12/13、12 次快速焦点边沿通过。六次恢复 189–472 ms，PSS 为 active 281 MiB / background 278 MiB / final 251 MiB；仅 debug 模拟器样本，尚不构成整体高性能验收。
+
+## 独立显示配置与 Office 基础能力
+
+- 桌面以 Android 160 dpi 对应 Windows 100% 逻辑像素比例，字体独立于手机。移动以设备 DPI 和真实手机字号为基准。四项 Material 下拉保存两套缩放/字号；旧单缩放入口删除。
+- 模式与字号变化保留 Activity、窗口、WebView 和未保存 DOM，场景由 PixelCopy 捕获并淡出。系统字号变化曾使地址栏从应有 32.676 px 被错误放大到 37.968 px；已按控件上次真实显示参数计算比例，新增测试由失败转为通过。
+- 三项 `DisplayProfileTest` 连续两轮通过：桌面/移动/返回、真实任务 160→240 dpi 与 1.25→1.4 字号、移动读取 1.6 手机偏好且桌面保持 1.25。证据 `runtime/mumu-1/display-controlled-phone/` 和 `display-consistency-repeat/`。UI 绕过 Settings NameValueCache 的延迟代次，读取当前值和租约；测试显式设置并还原手机字号基准。
+- 模式中间帧已实拍，旧/新场景均显示 `profile unsaved` 表单，动画插值进度 0.823。截图在 `display-controlled-phone/display-profile-verification/mode-mobile-mid.png`，测试等待 WebView 视觉回调和真实绘制帧。快速采样适配模拟器 0.5 的动画倍率。
+- 第三方原生应用字号由当前桌面会话共享，退出最后前台会话后还原手机值。原生任务字号不支持逐窗口独立值。字体租约强制终止后的恢复及保留手动 1.8 字号均通过，证据 `runtime/mumu-1/font-lease-recovery/`。
+- LibreOffice 26.2.6.3 四 ABI 原生引擎已打包，真实 DOCX 中文/Ω/Emoji 编辑、表格/页眉保存重开、两页 PDF 导出及页面渲染通过。修复上游 JNI 输入截断和 PDF 位图 Emoji 不可见问题，详见 `libreoffice-engine.md`。
+- Rust fmt、严格 Clippy 及 54 项测试通过；最新 Android debug 构建与 Lint 通过。原生引擎首次打开文档才初始化，UI 没有同步等待文件 IO 或瓦片编码。
 
 已核对的开源逻辑参考：Lightning Browser 的 MPL-2.0 `TabPager.kt`（保留与重挂 WebView），Apache-2.0 Material Components `TabLayout`（文件标签），Apache-2.0 AndroidX Media `MediaCodecVideoRenderer`（渲染事件）。本项目使用自身的状态与生命周期实现。
 
@@ -57,14 +67,14 @@ pwsh -NoProfile -File command/Verify-DesktopTabs.ps1 -SkipBuild
 | --- | --- |
 | 分身 | 自动激活后的双画面、GUI 创建/重命名、目录重启恢复、容量错误不影响现有实例 |
 | 多窗口 | 更多窗口与真实桌面最小化压力、初始化期间最小化/焦点变化、不同尺寸与 DPI、60/高刷新帧时间、编码/解码开销与整体内存预算；缓存预算还需覆盖 View 持有的位图 |
-| 桌面与移动 | 独立 DPI/字号、Windows 风格标题栏、模式切换连续动画、移动图标大小与 dock/widgets |
+| 桌面与移动 | 模式中间帧/中断与 reduced motion 验证、Windows 风格标题栏、移动图标大小与 dock/widgets |
 | 动画与 Dock | 最小化正确目标、仅后台运行图标、固定黑点、内置程序缩略图、悬停预览、神奇效果、缩放与中断连续性 |
 | 启动台 | 图标缓存与后台对比、跳过自定义图标比较、保留自定义图标、可测的启动开销 |
 | 设置 | 下拉选值与保存、集中透明度/背景/圆角、窄窗口与键盘可达性 |
 | 浏览器 | 拖动可视中间帧、原生主页未提交输入的移交、窄窗口适配、收藏/历史/下载等完整功能、真实网站与多标签性能 |
 | 文件应用 | 拖动可视中间帧与窄窗口适配、内部存储拖到桌面、后缀处理与默认应用 |
 | 内置程序 | 可用的图片、TXT、MP3、MP4、PDF 与 Office 程序 |
-| Office | 完整原生生产引擎和应用入口；复杂 Word/PDF 编辑、保存、重开与导出实证。现有 HTML 和 UI fixture 不构成 WPS 级完成证据 |
+| Office | 原生窗口与 HTML 桥接入口、全部工具操作、复杂文件与 PDF 编辑、保存错误处理、多文档与长期性能。现有原生基础检查不构成 WPS 级完整生产验收 |
 | 远程 | 流畅真实画面和输入、Alt+Shift 释放聚焦、权限保持/恢复、无障碍与无线调试设置 |
 | 交付 | 完整代码审查、稳定签名构建、GitHub 推送与正式 Release |
 

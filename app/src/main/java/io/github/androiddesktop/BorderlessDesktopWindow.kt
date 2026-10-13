@@ -41,10 +41,10 @@ class BorderlessDesktopWindow(
     private val chromeStyle: DesktopWindowChromeStyle = DesktopWindowChromeStyle.Handle,
     private val titleBarHeightDp: Int = 44,
 ) : FrameLayout(context) {
-    private val density = resources.displayMetrics.density
-        private val edgeHitPx = dp(20)
-    private val minWidthPx = dp(280)
-    private val minHeightPx = dp(170)
+    private val density get() = resources.displayMetrics.density
+    private val edgeHitPx get() = dp(20)
+    private val minWidthPx get() = dp(280)
+    private val minHeightPx get() = dp(170)
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
     private val contentHost = FrameLayout(context)
     private val handle = FrameLayout(context)

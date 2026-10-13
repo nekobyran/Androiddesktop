@@ -38,6 +38,7 @@ import com.google.android.material.button.MaterialButton
 import io.github.androiddesktop.DesktopCoreNative
 import io.github.androiddesktop.AppMotion
 import io.github.androiddesktop.MotionTokens
+import io.github.androiddesktop.UiDpiUpdater
 import io.github.androiddesktop.Material3Tokens
 import io.github.androiddesktop.KotlinDesignActionMenu
 
@@ -590,6 +591,13 @@ class AndroidDesktopBrowserPanel(
         windowForeground = foreground
         tabs.forEach { tab ->
             if (foreground && tab === activeTab && !tab.isHome) tab.webView.onResume() else tab.webView.onPause()
+        }
+    }
+
+    fun updateInactiveDisplayMetrics(previous: android.util.DisplayMetrics, current: android.util.DisplayMetrics) {
+        tabs.forEach { tab ->
+            if (tab.homeView.parent == null) UiDpiUpdater.update(tab.homeView, previous, current)
+            if (tab.webView.parent == null) tab.webView.dispatchConfigurationChanged(resources.configuration)
         }
     }
 

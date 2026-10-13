@@ -211,15 +211,11 @@ public final class ShellCoreMain {
         }
 
         private static String readSetting(int userId, String key) throws Exception {
-            final CommandResult result = run("/system/bin/settings", "--user", String.valueOf(userId), "get", "secure", key);
-            if (result.exitCode != 0) throw new IOException("could not read clone profile metadata: " + safe(result.output));
-            final String value = result.output.trim();
-            return "null".equals(value) ? null : value;
+            return CoreSettings.read(userId, "secure", key);
         }
 
         private static void writeSetting(int userId, String key, String value) throws Exception {
-            final CommandResult result = run("/system/bin/settings", "--user", String.valueOf(userId), "put", "secure", key, value);
-            if (result.exitCode != 0) throw new IOException("could not persist clone profile metadata: " + safe(result.output));
+            CoreSettings.write(userId, "secure", key, value);
         }
 
         private static CommandResult run(String... command) throws Exception {
@@ -260,6 +256,49 @@ public final class ShellCoreMain {
                 .invoke(ShellContext.INSTANCE, processPackageName(), Context.CONTEXT_IGNORE_SECURITY, user);
     }
 
+    /** app_process has no AMS ProcessRecord: external acquisition supplies a real attribution. */
+    private static final class CoreSettings {
+        static String read(int userId, String table, String key) throws Exception {
+            return call(userId, "GET_" + table, key, null).getString("value");
+        }
+        static void write(int userId, String table, String key, String value) throws Exception {
+            call(userId, "PUT_" + table, key, value);
+        }
+        static void delete(int userId, String table, String key) throws Exception {
+            call(userId, "DELETE_" + table, key, null);
+        }
+        private static Bundle call(int userId, String method, String key, String value) throws Exception {
+            final Object manager = ActivityManager.class.getMethod("getService").invoke(null);
+            final IBinder token = new android.os.Binder();
+            final Object holder = manager.getClass().getMethod("getContentProviderExternal", String.class, int.class, IBinder.class, String.class)
+                    .invoke(manager, "settings", userId, token, processPackageName());
+            if (holder == null) throw new IOException("settings provider unavailable for user " + userId);
+            try {
+                final Object provider = holder.getClass().getField("provider").get(holder);
+                final Bundle extras = new Bundle();
+                extras.putInt("_user", userId);
+                if (value != null) extras.putString("value", value);
+                if (Build.VERSION.SDK_INT >= 31) {
+                    return (Bundle) provider.getClass().getMethod("call", AttributionSource.class, String.class, String.class, String.class, Bundle.class)
+                            .invoke(provider, ShellContext.INSTANCE.getAttributionSource(), "settings", method, key, extras);
+                }
+                if (Build.VERSION.SDK_INT >= 30) {
+                    return (Bundle) provider.getClass().getMethod("call", String.class, String.class, String.class, String.class, String.class, Bundle.class)
+                            .invoke(provider, processPackageName(), null, "settings", method, key, extras);
+                }
+                if (Build.VERSION.SDK_INT >= 29) {
+                    return (Bundle) provider.getClass().getMethod("call", String.class, String.class, String.class, String.class, Bundle.class)
+                            .invoke(provider, processPackageName(), "settings", method, key, extras);
+                }
+                return (Bundle) provider.getClass().getMethod("call", String.class, String.class, String.class, Bundle.class)
+                        .invoke(provider, processPackageName(), method, key, extras);
+            } finally {
+                manager.getClass().getMethod("removeContentProviderExternalAsUser", String.class, IBinder.class, int.class)
+                        .invoke(manager, "settings", token, userId);
+            }
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         if (Looper.myLooper() == null) {
             if (Looper.getMainLooper() == null) {
@@ -275,6 +314,7 @@ public final class ShellCoreMain {
             throw new IllegalArgumentException("missing or invalid core auth token");
         }
         ShellContext.INSTANCE.getPackageName();
+        ActivityTaskRouter.restoreSystemFontScale();
         Runtime.getRuntime().addShutdownHook(new Thread(ShellCoreMain::releaseAllDisplays, "Androiddesktop-core-shutdown"));
         try (LocalServerSocket server = bindControlServer()) {
             System.out.println("ANDROIDDESKTOP_CORE_READY socket=" + CoreLocalTransport.CONTROL_SOCKET + " uid=" + Process.myUid());
@@ -369,7 +409,7 @@ public final class ShellCoreMain {
         final String operation = parts.length == 0 ? "" : parts[0];
         switch (operation) {
             case "ping":
-                return "OK shellUid=" + Process.myUid() + " pid=" + Process.myPid() + " protocol=8"
+                return "OK shellUid=" + Process.myUid() + " pid=" + Process.myPid() + " protocol=9"
                         + " trustedDisplayAllowed=" + canCreateTrustedDisplay();
 
             case "display-create": {
@@ -405,7 +445,31 @@ public final class ShellCoreMain {
                     return "ERR trusted-display-create " + errorChain(error);
                 }
             }
-                        case "display-resize": {
+            case "task-configuration": {
+                if (parts.length != 4) return "ERR usage task-configuration|displayId|package|userId";
+                final Integer displayId = parseInt(parts[1]);
+                final String pkg = validPackage(parts[2]);
+                final Integer userId = parseInt(parts[3]);
+                if (displayId == null || pkg == null || userId == null) return "ERR invalid task configuration request";
+                try { return ActivityTaskRouter.taskConfiguration(displayId, pkg, userId); }
+                catch (Throwable error) { return "ERR task-configuration " + errorChain(error); }
+            }
+            case "display-profile": {
+                if (parts.length != 4) return "ERR usage display-profile|displayId|density|fontScale";
+                final Integer displayId = parseInt(parts[1]);
+                final Integer density = parseInt(parts[2]);
+                final float fontScale;
+                try { fontScale = Float.parseFloat(parts[3]); } catch (NumberFormatException error) { return "ERR invalid fontScale"; }
+                if (displayId == null || density == null || density < 80 || density > 1000 || !Float.isFinite(fontScale) || fontScale < 0.5f || fontScale > 6f) return "ERR invalid display profile";
+                final TrustedDisplaySession session;
+                synchronized (DISPLAY_SESSIONS) { session = DISPLAY_SESSIONS.get(displayId); }
+                if (session == null) return "ERR display session not found";
+                try {
+                    session.setProfile(density, fontScale);
+                    return "OK displayProfile displayId=" + displayId + " density=" + density + " fontScale=" + fontScale;
+                } catch (Throwable error) { return "ERR display-profile " + errorChain(error); }
+            }
+            case "display-resize": {
                 if (parts.length != 7) return "ERR usage display-resize|displayId|package|width|height|density|fps";
                 final Integer oldDisplayId = parseInt(parts[1]);
                 final String pkg = validPackage(parts[2]);
@@ -446,6 +510,13 @@ public final class ShellCoreMain {
                 if (session == null) return "ERR display session not found";
                 try {
                     session.setVisible(Boolean.parseBoolean(parts[2]));
+                    if (!session.visible) {
+                        synchronized (DISPLAY_SESSIONS) {
+                            boolean anyVisible = false;
+                            for (TrustedDisplaySession active : DISPLAY_SESSIONS.values()) if (active.visible) anyVisible = true;
+                            if (!anyVisible) ActivityTaskRouter.restoreSystemFontScale();
+                        }
+                    }
                     return session.stats();
                 } catch (Exception error) { return "ERR display-visibility " + errorChain(error); }
             }
@@ -469,6 +540,12 @@ public final class ShellCoreMain {
                 final int removedTasks = ActivityTaskRouter.removeTasksOnDisplay(displayId);
                 final boolean cleared = ActivityTaskRouter.awaitDisplayCleared(displayId, DISPLAY_TEARDOWN_WAIT_MS);
                 session.close();
+                synchronized (DISPLAY_SESSIONS) {
+                    if (DISPLAY_SESSIONS.isEmpty()) {
+                        try { ActivityTaskRouter.restoreSystemFontScale(); }
+                        catch (Exception error) { return "ERR restore-font " + errorChain(error); }
+                    }
+                }
                 return "OK display released id=" + displayId
                         + " tasksRemoved=" + removedTasks
                         + " cleared=" + cleared;
@@ -485,6 +562,12 @@ public final class ShellCoreMain {
             ActivityTaskRouter.awaitDisplayCleared(session.displayId, DISPLAY_TEARDOWN_WAIT_MS);
             session.close();
         }
+                synchronized (DISPLAY_SESSIONS) {
+                    if (DISPLAY_SESSIONS.isEmpty()) {
+                        try { ActivityTaskRouter.restoreSystemFontScale(); }
+                        catch (Exception error) { return "ERR restore-font " + errorChain(error); }
+                    }
+                }
                 return "OK display released-all count=" + sessions.size();
             }
             case "clone-create": {
@@ -522,7 +605,16 @@ public final class ShellCoreMain {
                 }
 
                                 try {
-                    return ActivityTaskRouter.launchOnDisplay(displayId, pkg, userId);
+                    final String result = ActivityTaskRouter.launchOnDisplay(displayId, pkg, userId);
+                    if (result.startsWith("OK")) {
+                        final TrustedDisplaySession session;
+                        synchronized (DISPLAY_SESSIONS) { session = DISPLAY_SESSIONS.get(displayId); }
+                        if (session != null) {
+                            ActivityTaskRouter.applyDisplayConfiguration(displayId, session.density, session.fontScale);
+                            ActivityTaskRouter.applyRuntimeFontScale(session.fontScale);
+                        }
+                    }
+                    return result;
                 } catch (Throwable error) {
                     return "ERR task-router " + errorChain(error);
                 }
@@ -623,8 +715,12 @@ public final class ShellCoreMain {
                 if (displayId == null) return "ERR invalid displayId";
                 if (action == null || (action != KeyEvent.ACTION_DOWN && action != KeyEvent.ACTION_UP)) return "ERR invalid key action";
                 if (keyCode == null || keyCode < 0) return "ERR invalid keyCode";
-                if (downTime == null || eventTime == null || downTime < 0L || eventTime < downTime) return "ERR invalid key event time";
-                if (metaState == null || repeatCount == null || repeatCount < 0) return "ERR invalid key state";
+                if (downTime == null || eventTime == null || downTime < 0L || eventTime < downTime) {
+                    return "ERR invalid key event time";
+                }
+                if (metaState == null || repeatCount == null || repeatCount < 0) {
+                    return "ERR invalid key state";
+                }
                 return InputInjector.key(displayId, action, keyCode, downTime, eventTime, metaState, repeatCount);
             }
             default:
@@ -791,12 +887,22 @@ public final class ShellCoreMain {
                 return 0;
             }
         }
-        synchronized void resize(int width, int height, int density) {
+        synchronized void resize(int width, int height, int density) throws Exception {
             if (closed) throw new IllegalStateException("display session already closed id=" + displayId);
             virtualDisplay.resize(width, height, density);
             this.width = width;
             this.height = height;
             this.density = density;
+            ActivityTaskRouter.applyDisplayConfiguration(displayId, density, fontScale);
+            requestSyncFrame();
+        }
+
+        private float fontScale = 1f;
+        synchronized void setProfile(int density, float fontScale) throws Exception {
+            ActivityTaskRouter.applyDisplayConfiguration(displayId, density, fontScale);
+            virtualDisplay.resize(width, height, density);
+            this.density = density;
+            this.fontScale = fontScale;
             requestSyncFrame();
         }
 
@@ -846,6 +952,7 @@ public final class ShellCoreMain {
                 idleRelease = IDLE_ENCODER_REAPER.schedule(this::releaseIdleEncoder, 8, TimeUnit.SECONDS);
                 return;
             }
+            ActivityTaskRouter.applyDisplayConfiguration(displayId, density, fontScale);
             if (!visible && encoder != null && (codedWidth != width || codedHeight != height)) releaseIdleEncoder();
             if (encoder == null) {
                 MediaCodec next = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
@@ -1026,6 +1133,84 @@ public final class ShellCoreMain {
 
         @SuppressLint({"PrivateApi", "BlockedPrivateApi"})
     private static final class ActivityTaskRouter {
+        static String taskConfiguration(int displayId, String pkg, int userId) throws Exception {
+            final ActivityManager.RunningTaskInfo task = findTaskOnDisplay(displayId, pkg, userId);
+            if (task == null) return "ERR task missing";
+            final android.content.res.Configuration config = (android.content.res.Configuration) task.getClass().getField("configuration").get(task);
+            return "OK taskConfiguration displayId=" + displayId + " taskId=" + taskId(task) + " userId=" + userId
+                    + " density=" + config.densityDpi + " fontScale=" + config.fontScale + " widthDp=" + config.screenWidthDp + " heightDp=" + config.screenHeightDp;
+        }
+        static void applyDisplayConfiguration(int displayId, int density, float fontScale) throws Exception {
+            applyWorkspaceFontScale(fontScale);
+            final Class<?> transactionType = Class.forName("android.window.WindowContainerTransaction");
+            final Class<?> tokenType = Class.forName("android.window.WindowContainerToken");
+            final Object transaction = transactionType.getConstructor().newInstance();
+            final Object raw = getTasks(displayId);
+            if (!(raw instanceof List<?>)) throw new IllegalStateException("task list unavailable");
+            int count = 0;
+            for (Object item : (List<?>) raw) {
+                if (!(item instanceof ActivityManager.RunningTaskInfo)) continue;
+                if (TASK_DISPLAY_ID.getInt(item) != displayId) continue;
+                final Object token = item.getClass().getField("token").get(item);
+                transactionType.getMethod("setDensityDpi", tokenType, int.class).invoke(transaction, token, density);
+                count++;
+            }
+            if (count > 0) {
+                final Object organizer = ACTIVITY_TASK_MANAGER.getClass().getMethod("getWindowOrganizerController").invoke(ACTIVITY_TASK_MANAGER);
+                organizer.getClass().getMethod("applyTransaction", transactionType).invoke(organizer, transaction);
+            }
+        }
+
+        private static Float savedSystemFontScale;
+        private static Float workspaceFontScale;
+        private static float persistentPhoneFontScale() throws Exception {
+            final String value = CoreSettings.read(0, "system", "font_scale");
+            return value == null ? 1f : Float.parseFloat(value);
+        }
+        static synchronized void applyWorkspaceFontScale(float fontScale) throws Exception {
+            // Resizing every frame must not rewrite Settings or reconfigure every Android task.
+            if (workspaceFontScale != null && Float.compare(workspaceFontScale, fontScale) == 0) return;
+            final float current = persistentPhoneFontScale();
+            if (savedSystemFontScale != null && workspaceFontScale != null && Float.compare(current, workspaceFontScale) != 0) {
+                savedSystemFontScale = current;
+            }
+            if (savedSystemFontScale == null) {
+                final String lease = CloneProvisioner.readSetting(0, "androiddesktop_font_lease_v1");
+                if (lease != null) {
+                    final String[] values = lease.split("\\|");
+                    savedSystemFontScale = Float.parseFloat(values[0]);
+                    workspaceFontScale = Float.parseFloat(values[1]);
+                } else savedSystemFontScale = current;
+            }
+            CloneProvisioner.writeSetting(0, "androiddesktop_font_lease_v1", savedSystemFontScale + "|" + fontScale);
+            CoreSettings.write(0, "system", "font_scale", Float.toString(fontScale));
+            workspaceFontScale = fontScale;
+            applyRuntimeFontScale(fontScale);
+        }
+        static void applyRuntimeFontScale(float fontScale) throws Exception {
+            final android.content.res.Configuration config = new android.content.res.Configuration();
+            config.fontScale = fontScale;
+            ACTIVITY_TASK_MANAGER.getClass().getMethod("updateConfiguration", android.content.res.Configuration.class).invoke(ACTIVITY_TASK_MANAGER, config);
+        }
+        static synchronized void restoreSystemFontScale() throws Exception {
+            if (savedSystemFontScale == null) {
+                final String lease = CloneProvisioner.readSetting(0, "androiddesktop_font_lease_v1");
+                if (lease == null) return;
+                final String[] values = lease.split("\\|");
+                savedSystemFontScale = Float.parseFloat(values[0]);
+                workspaceFontScale = Float.parseFloat(values[1]);
+            }
+            final float current = persistentPhoneFontScale();
+            if (workspaceFontScale != null && Float.compare(current, workspaceFontScale) == 0) {
+                CoreSettings.write(0, "system", "font_scale", Float.toString(savedSystemFontScale));
+            }
+            final android.content.res.Configuration config = new android.content.res.Configuration();
+            config.fontScale = persistentPhoneFontScale();
+            ACTIVITY_TASK_MANAGER.getClass().getMethod("updateConfiguration", android.content.res.Configuration.class).invoke(ACTIVITY_TASK_MANAGER, config);
+            savedSystemFontScale = null;
+            workspaceFontScale = null;
+            CoreSettings.delete(0, "secure", "androiddesktop_font_lease_v1");
+        }
         private static final String KEY_LAUNCH_DISPLAY_ID = "android.activity.launchDisplayId";
         private static final int USER_CURRENT = -2;
         private static final Object ACTIVITY_TASK_MANAGER;
@@ -1301,7 +1486,9 @@ public final class ShellCoreMain {
             final long deadline = android.os.SystemClock.uptimeMillis() + timeoutMs;
             while (true) {
                 if (countTasksOnDisplay(displayId) == 0) return true;
-                if (android.os.SystemClock.uptimeMillis() >= deadline) return false;
+                if (android.os.SystemClock.uptimeMillis() >= deadline) {
+                    return false;
+                }
                 android.os.SystemClock.sleep(40L);
             }
         }
@@ -1582,6 +1769,8 @@ public final class ShellCoreMain {
             ActivityTaskRouter.removeTasksOnDisplay(session.displayId);
             session.close();
         }
+        try { ActivityTaskRouter.restoreSystemFontScale(); }
+        catch (Exception error) { System.err.println("phone-font-restore " + errorChain(error)); }
     }
 
     private static boolean constantTimeEquals(String expected, String actual) {
@@ -1625,7 +1814,9 @@ public final class ShellCoreMain {
             if (depth > 0) text.append(" <- ");
             text.append(current.getClass().getSimpleName());
             final String message = safe(current.getMessage()).trim();
-            if (!message.isEmpty()) text.append(": ").append(message);
+            if (!message.isEmpty()) {
+                text.append(": ").append(message);
+            }
             current = current.getCause();
             depth++;
         }

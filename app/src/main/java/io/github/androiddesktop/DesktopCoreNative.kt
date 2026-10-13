@@ -9,6 +9,14 @@ object DesktopCoreNative {
         System.loadLibrary("androiddesktop_core")
     }
 
+    @JvmStatic external fun officeVisibleTiles(docWidth: Float, docHeight: Float, zoom: Float, dpr: Float,
+        left: Float, top: Float, width: Float, height: Float): FloatArray
+
+    @JvmStatic external fun displayScaleProfile(desktop: Boolean, sourceDpi: Int, systemFontPermille: Int,
+        scale: Int, font: Int, widthDp: Int, heightDp: Int): IntArray
+    @JvmStatic external fun normalizeDisplayScale(desktop: Boolean, value: Int): Int
+    @JvmStatic external fun normalizeDisplayFont(value: Int): Int
+
     @JvmStatic
     external fun desktopAppIdentity(packageName: String, userId: Int): String
 
@@ -309,15 +317,6 @@ object DesktopCoreNative {
 
     @JvmStatic
     external fun wallpaperDayPeriodId(dayStartHour: Int, nightStartHour: Int, currentHour: Int): Int
-
-    @JvmStatic
-    external fun normalizeUiScalePercent(value: Int): Int
-
-    @JvmStatic
-    external fun uiScaleTargetDensity(sourceDpi: Int, percent: Int): Int
-
-    @JvmStatic
-    external fun uiScaleLogicalDp(value: Int, percent: Int): Int
 
 
     @JvmStatic

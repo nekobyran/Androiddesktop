@@ -3,6 +3,23 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+val prepareLibreOfficeEngine = tasks.register<Exec>("prepareLibreOfficeEngine") {
+    workingDir(rootDir)
+    inputs.file(rootProject.file("command/Prepare-LibreOffice.ps1"))
+    inputs.property("libreOfficeVersion", "26.2.6.3")
+    outputs.dir(layout.buildDirectory.dir("generated/libreOfficeAssets"))
+    outputs.dir(layout.buildDirectory.dir("generated/libreOfficeJniLibs"))
+    commandLine("pwsh", "-NoProfile", "-File", rootProject.file("command/Prepare-LibreOffice.ps1").absolutePath, "-Download")
+}
+
+val buildOfficeInterop = tasks.register<Exec>("buildOfficeInterop") {
+    workingDir(rootDir)
+    inputs.file(rootProject.file("command/Build-OfficeInterop.ps1"))
+    inputs.dir(file("src/main/cpp"))
+    outputs.dir(layout.buildDirectory.dir("generated/officeInteropJniLibs"))
+    commandLine("pwsh", "-NoProfile", "-File", rootProject.file("command/Build-OfficeInterop.ps1").absolutePath)
+}
+
 android {
     namespace = "io.github.androiddesktop"
     compileSdk = 36
@@ -100,6 +117,9 @@ android {
 
         sourceSets.getByName("main").jniLibs.srcDir(layout.buildDirectory.dir("generated/rustJniLibs"))
     sourceSets.getByName("main").jniLibs.srcDir(layout.buildDirectory.dir("generated/remotePairingJniLibs"))
+    sourceSets.getByName("main").jniLibs.srcDir(prepareLibreOfficeEngine.map { layout.buildDirectory.dir("generated/libreOfficeJniLibs").get().asFile })
+    sourceSets.getByName("main").assets.srcDir(prepareLibreOfficeEngine.map { layout.buildDirectory.dir("generated/libreOfficeAssets").get().asFile })
+    sourceSets.getByName("main").jniLibs.srcDir(buildOfficeInterop.map { layout.buildDirectory.dir("generated/officeInteropJniLibs").get().asFile })
 
 }
 

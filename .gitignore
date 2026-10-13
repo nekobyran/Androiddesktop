@@ -6,6 +6,7 @@ local.properties
 
 # Local APK inputs and generated release artifacts
 resource/apk/*.apk
+resource/upstream/libreoffice-android/
 D:/vibecoding/release/
 release/
 

@@ -177,6 +177,9 @@ class TabbedFileManagerPanel(
     }
 
     fun onHostResume() { slots.getOrNull(strip.selectedTabPosition)?.panel?.onHostResume() }
+    fun updateInactiveDisplayMetrics(previous: android.util.DisplayMetrics, current: android.util.DisplayMetrics) {
+        slots.filter { it.panel.parent == null }.forEach { io.github.androiddesktop.UiDpiUpdater.update(it.panel, previous, current) }
+    }
     fun dispose() {
         slots.forEach { it.panel.dispose() }
         slots.clear(); host.removeAllViews(); strip.removeAllTabs()

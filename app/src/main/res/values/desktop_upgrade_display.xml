@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="display_profiles_help">桌面以 Windows 100% 逻辑像素与文字大小为基准；移动模式保留设备 DPI 和系统无障碍字号。两套参数分别保存，切换时保留当前窗口和页面。原生应用会话使用当前模式的系统字号，会话离开前台或关闭后恢复手机字号。</string>
+</resources>
