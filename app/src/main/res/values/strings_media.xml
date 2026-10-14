@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="media_pick_video_clip">添加视频片段</string>
+    <string name="media_save_file_copy">保存文件副本</string>
     <string name="media_loading">正在加载…</string>
     <string name="media_retry">重试</string>
     <string name="media_play">播放</string>

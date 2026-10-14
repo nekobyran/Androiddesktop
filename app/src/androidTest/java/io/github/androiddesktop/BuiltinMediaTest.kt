@@ -252,6 +252,9 @@ class BuiltinMediaTest {
                 }
             }
             onMainAction { requestWindowClose(opened.activity, opened.windowId) }
+            onMainAction {
+                clickButton(managedWindows(opened.activity).values.last(), opened.activity.getString(R.string.image_editor_discard))
+            }
             await("image window disposed") {
                 onMain { !mediaPanels(opened.activity).containsKey(opened.windowId) }
             }
@@ -448,7 +451,7 @@ class BuiltinMediaTest {
     }
 
     private fun findButton(root: View, label: String): MaterialButton? {
-        if (root is MaterialButton && root.text.toString() == label) return root
+        if (root is MaterialButton && (root.text.toString() == label || root.contentDescription?.toString() == label)) return root
         if (root is ViewGroup) {
             for (index in 0 until root.childCount) {
                 findButton(root.getChildAt(index), label)?.let { return it }

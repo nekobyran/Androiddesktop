@@ -80,9 +80,15 @@ pwsh -NoProfile -File command/Verify-DesktopTabs.ps1 -SkipBuild
 
 ## 新增图片编辑与视频剪辑要求
 
-2026-10-15 用户明确要求图片程序可以编辑、视频程序具有基本剪辑。该要求已加入完整任务流；只读查看或播放不满足此项。图片将覆盖实际裁剪、旋转/翻转、亮度和对比度、撤销及保存副本；视频覆盖片段区间、预览、分段和合并、真实 MP4 导出与取消。实现与输出验证正在推进，当前媒体五项测试仅证明原有查看/播放/文本边界。
+2026-10-15 用户明确要求图片程序可以编辑、视频程序具有基本剪辑。已实现图片实际裁剪、旋转/翻转、亮度和对比度、撤销/重做及全分辨率 PNG/JPEG 副本导出；视频提供入出点、分割、顺序/合并、速度/旋转、真实 Composition 预览、MP4 导出与取消。实现及来源见 [内置媒体编辑器](media-editors.md)。
 
-复现入口：`command/Verify-BuiltinMedia.ps1`、`command/Verify-FileApplications.ps1`、`command/Verify-OfficeWindow.ps1`。本轮四 ABI debug、instrumentation 与 Lint 已通过；当前仍是开发版本，正式签名交付与完整目标验收继续推进。
+新增完整九项实测全部通过（18.641 秒），证据 `runtime/mumu-1/media-editors-full-regression/`。覆盖八种 Exif 的实际像素和方向、原图区域分辨率、FileProvider 与文件路径的同文件保护、真实 Material 比例下拉及小裁剪/多指手势；真实 AVC/AAC 拼接顺序和声音样本、速度/旋转、混合源尺寸与明确 720p 输出、排队及运行中的取消、TextureView 实际颜色、最小化释放和恢复、导出时继续编辑及撤销回已导出状态。对应严格四 ABI debug、测试 APK 与 Lint 成功，日志 `media-editors-export-diagnostic-build/`。
+
+原有媒体、图片查看和文本功能再次完整回归通过（5 项 / 7.363 秒），证据 `runtime/mumu-1/media-editors-builtin-regression/`。最新 Lint 报告为 0 Error / 234 Warning；两张完整设备编辑器窗口图片已人工查看。该轮不进行 Windows 宿主截屏，不以设备截图代替宿主视觉验收。整机资源样本 CPU 47%，空闲 RAM 14.1 GiB；该样本仅说明本轮测试符合宿主资源约束，不作为应用性能提升结论。
+
+两位 66 叶子代理完成实际源码只读审查，提出的来源别名、裁剪、画布、输出校验和脏状态问题均已前向修复。最初视频生成器因零超时排空编码器停滞，改用 Grafika 模式的 10 ms 排空；单次 MP4 尺寸检查曾未计轨道方向矩阵，已修正并用解码后的图片尺寸确认。首轮九项曾有两项失败：下拉测试未开启交互窗口检索，另一个窗口导出失败未记录具体错误；补足取证后针对性两项及完整九项通过，尚未将该次窗口导出失败精确归因于环境。全部失败记录保留，不计作通过。
+
+复现入口：`command/Verify-MediaEditors.ps1`、`command/Verify-BuiltinMedia.ps1`、`command/Verify-FileApplications.ps1`、`command/Verify-OfficeWindow.ps1`。本轮四 ABI debug、instrumentation 与 Lint 已通过；当前仍是开发版本，正式签名交付与完整目标验收继续推进。
 
 ## 后续必须完成的验收
 
@@ -96,7 +102,7 @@ pwsh -NoProfile -File command/Verify-DesktopTabs.ps1 -SkipBuild
 | 设置 | 下拉选值与保存、集中透明度/背景/圆角、窄窗口与键盘可达性 |
 | 浏览器 | 拖动可视中间帧、原生主页未提交输入的移交、窄窗口适配、收藏/历史/下载等完整功能、真实网站与多标签性能 |
 | 文件应用 | 拖动可视中间帧与窄窗口适配、内部存储拖到桌面；更多后缀及外部应用 URI 边界 |
-| 内置程序 | 图片编辑的全尺寸真实输出；视频分段、合并、导出与取消；尺寸/DPI、更多媒体轨道和大文件性能、PDF 全工具与生产流程。现有五项测试覆盖查看/播放/文本 |
+| 内置程序 | 图片与基础视频编辑的九项实测已通过；继续验证尺寸/DPI、更多格式/媒体轨道、大文件与多窗口性能、PDF 全工具与生产流程 |
 | Office | 全部工具操作、复杂文件与 PDF 编辑、多文档和长期性能、保存期间继续编辑及关闭路径；窗口与七项生产边界检查不构成 WPS 级完整生产验收 |
 | 远程 | 流畅真实画面和输入、Alt+Shift 释放聚焦、权限保持/恢复、无障碍与无线调试设置 |
 | 交付 | 完整代码审查、稳定签名构建、GitHub 推送与正式 Release |

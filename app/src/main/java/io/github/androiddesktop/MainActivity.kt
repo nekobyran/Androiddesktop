@@ -3775,7 +3775,20 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
             val panel = if (source == null) MediaStartPanel(this, kind) {
                 officeFilePicker.open("打开${mediaApp(kind).label}", kind.extensions) { selected -> openBuiltinMedia(kind, selected.uri, selected.title) }
             } else BuiltinMediaPanels.create(this, this, source.first, source.second, kind,
-                onSaveAs = { editor, name -> officeFilePicker.save(name, cancelled={}) { target -> editor.completeSaveAs(target) } })
+                onSaveAs = { editor, name -> officeFilePicker.save(name, cancelled={}) { target -> editor.completeSaveAs(target) } },
+                onSaveImageCopy = { editor, name ->
+                    officeFilePicker.save(name, cancelled={ editor.cancelSaveCopySelection() }) { target -> editor.completeSaveCopy(target) }
+                },
+                onPickVideoClip = { selected ->
+                    officeFilePicker.open(getString(R.string.media_pick_video_clip), BuiltinMediaKind.Video.extensions) { clip ->
+                        selected(clip.uri, clip.title)
+                    }
+                },
+                onPickVideoExportTarget = { name, selected ->
+                    officeFilePicker.save(name, cancelled={
+                        (mediaPanels[window.id] as? io.github.androiddesktop.media.NativeMediaPlayerPanel)?.cancelExportSelection()
+                    }, selected=selected)
+                })
             if (panel is NativeTextEditorPanel) panel.onSourceChanged = { title -> updateBuiltinWindowTitle(window.id, title) }
             mediaPanels[window.id] = panel
             surface.addView(panel, FrameLayout.LayoutParams(-1, -1))

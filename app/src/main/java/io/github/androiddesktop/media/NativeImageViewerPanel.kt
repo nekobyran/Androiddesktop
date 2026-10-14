@@ -1,171 +1,268 @@
 package io.github.androiddesktop.media
 
 import android.app.Activity
-import android.content.Context
-import android.graphics.Bitmap
+import android.animation.ValueAnimator
 import android.graphics.BitmapFactory
-import android.graphics.Canvas
-import android.graphics.Matrix
-import android.graphics.Paint
-import android.graphics.RectF
 import android.net.Uri
-import android.view.GestureDetector
-import android.view.MotionEvent
-import android.view.ScaleGestureDetector
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.transition.AutoTransition
+import android.transition.TransitionManager
 import android.view.View
+import android.widget.ArrayAdapter
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
-import android.widget.TextView
-import androidx.exifinterface.media.ExifInterface
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.slider.Slider
+import com.google.android.material.textfield.MaterialAutoCompleteTextView
+import com.google.android.material.textfield.TextInputLayout
+import io.github.androiddesktop.DesktopMaterialDialogAction
 import io.github.androiddesktop.DesktopMaterialDialogHost
+import io.github.androiddesktop.DesktopMaterialDialogSpec
 import io.github.androiddesktop.Material3Tokens
 import io.github.androiddesktop.R
 import java.io.FileNotFoundException
 import java.util.Locale
+import java.util.concurrent.CancellationException
 import java.util.concurrent.Executors
 import kotlin.math.max
-import kotlin.math.min
 
-/**
- * Native image viewer. AndroidX ExifInterface (Apache-2.0) supplies orientation metadata:
- * https://android.googlesource.com/platform/frameworks/support/+/androidx-main/exifinterface/
- */
+/** Android owns codecs and pixel transforms; this panel owns the hosted editor interaction. */
 class NativeImageViewerPanel(
     private val activity: Activity,
-    @Suppress("unused") private val dialogs: DesktopMaterialDialogHost,
+    private val dialogs: DesktopMaterialDialogHost,
     private val source: Uri,
-    title: String,
+    private val title: String,
+    private val onSaveCopy: ((NativeImageViewerPanel, String) -> Unit)? = null,
 ) : BuiltinMediaPanel(activity) {
-    private val backgroundWorker = Executors.newSingleThreadExecutor { action ->
-        Thread(action, "androiddesktop-image-decode").apply { isDaemon = true }
+    private val backgroundWorker = Executors.newSingleThreadExecutor { task ->
+        Thread(task, "androiddesktop-image-editor").apply { isDaemon = true }
     }
-    private val canvasView = PanZoomImageSurface(activity).apply { contentDescription = title }
+    private val main = Handler(Looper.getMainLooper())
+    private val history = ImageEditHistory()
+    private var liveState = history.state
+    private var savedState = liveState
+    private val canvasView = ImageEditorSurface(activity).apply { contentDescription = title }
     private val status = statusLabel(activity)
     private val retry = materialAction(activity, activity.getString(R.string.media_retry)) { loadImage() }
+    private val layout = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+    private lateinit var saveButton: MaterialButton
+    private lateinit var undoButton: MaterialButton
+    private lateinit var redoButton: MaterialButton
+    private lateinit var cropButton: MaterialButton
+    private lateinit var brightness: Slider
+    private lateinit var contrast: Slider
+    private lateinit var aspectInput: MaterialAutoCompleteTextView
+    private var syncingControls = false
     private var generation = 0
     private var disposed = false
     private var foreground = true
     private var decodedForWidth = 0
     private var decodedForHeight = 0
-            private val requestedReload = Runnable {
-        if (foreground && !disposed) loadImage()
-    }
+    private var exporting = false
+    private var exportCancellation = MediaExportCancellation()
+    private var pendingAfterSave: (() -> Unit)? = null
+    private var exportExtension = "png"
+    private val requestedReload = Runnable { if (foreground && !disposed) loadImage() }
+    val editState get() = liveState
+    val isExporting get() = exporting
+    override val hasUnsavedChanges get() = !liveState.samePixels(savedState)
 
     init {
         setBackgroundColor(Material3Tokens.Surface)
-        val layout = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         addView(layout, LayoutParams(-1, -1))
-        val heading = TextView(activity).apply {
-            text = title
-            textSize = 17f
-            setTextColor(Material3Tokens.OnSurface)
-            setSingleLine(true)
-            ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
-            setPadding(mediaDp(16), mediaDp(10), mediaDp(16), mediaDp(6))
-        }
-        layout.addView(heading, LinearLayout.LayoutParams(-1, mediaDp(46)))
-
         val toolbar = toolStrip(activity)
-        toolbar.addView(materialAction(activity, activity.getString(R.string.media_image_rotate_left), android.R.drawable.ic_menu_rotate) {
-            canvasView.rotate(-1)
-        })
-        toolbar.addView(materialAction(activity, activity.getString(R.string.media_image_rotate_right), android.R.drawable.ic_menu_rotate) {
-            canvasView.rotate(1)
-        })
-        toolbar.addView(materialAction(activity, activity.getString(R.string.media_image_zoom_in), android.R.drawable.ic_menu_zoom) {
-            canvasView.zoomBy(1.35f)
-        })
-        toolbar.addView(materialAction(activity, activity.getString(R.string.media_image_zoom_out), android.R.drawable.ic_menu_zoom) {
-            canvasView.zoomBy(1f / 1.35f)
-        })
-        toolbar.addView(materialAction(activity, activity.getString(R.string.media_image_reset), android.R.drawable.ic_menu_revert) {
-            canvasView.resetTransform()
-        })
-        val scroll = HorizontalScrollView(activity).apply {
-            isHorizontalScrollBarEnabled = false
-            addView(toolbar, LayoutParams(LayoutParams.WRAP_CONTENT, mediaDp(58)))
+        saveButton = materialAction(activity, activity.getString(R.string.image_editor_save_copy),
+            android.R.drawable.ic_menu_save) { if (exporting) cancelExport() else requestSaveCopy() }
+        toolbar.addView(saveButton)
+        cropButton = icon(toolbar, R.string.image_editor_crop, R.drawable.ic_crop_24) {
+            canvasView.cropMode = !canvasView.cropMode
+            cropButton.isChecked = canvasView.cropMode
+            cropButton.contentDescription = activity.getString(
+                if (canvasView.cropMode) R.string.image_editor_crop_done else R.string.image_editor_crop)
+            refreshStatus()
+        }.apply { isCheckable = true }
+        icon(toolbar, R.string.media_image_rotate_left, android.R.drawable.ic_menu_rotate) { rotate(-1) }
+        icon(toolbar, R.string.media_image_rotate_right, android.R.drawable.ic_menu_rotate) { rotate(1) }
+        icon(toolbar, R.string.image_editor_flip_horizontal, R.drawable.ic_flip_24) {
+            commitEdit(liveState.mirrorHorizontal())
         }
-        layout.addView(scroll, LinearLayout.LayoutParams(-1, mediaDp(58)))
+        icon(toolbar, R.string.image_editor_flip_vertical, R.drawable.ic_flip_24) {
+            commitEdit(liveState.mirrorVertical())
+        }.rotation = 90f
+        undoButton = icon(toolbar, R.string.image_editor_undo, R.drawable.ic_undo_24) { undo() }
+        redoButton = icon(toolbar, R.string.image_editor_redo, R.drawable.ic_redo_24) { redo() }
+        icon(toolbar, R.string.image_editor_reset, R.drawable.ic_refresh_24) { commitEdit(ImageEditState()) }
+        icon(toolbar, R.string.media_image_zoom_in, android.R.drawable.ic_menu_zoom) { canvasView.zoomBy(1.35f) }
+        icon(toolbar, R.string.media_image_zoom_out, android.R.drawable.ic_menu_zoom) { canvasView.zoomBy(1f / 1.35f) }
+        icon(toolbar, R.string.image_editor_fit, R.drawable.ic_fullscreen_24) { canvasView.resetView() }
+
+        val adjustments = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
+        icon(toolbar, R.string.image_editor_brightness, R.drawable.ic_tune_24) {
+            if (Build.VERSION.SDK_INT < 26 || ValueAnimator.areAnimatorsEnabled()) {
+                TransitionManager.beginDelayedTransition(layout, AutoTransition().apply { duration = 180 })
+            }
+            adjustments.visibility = if (adjustments.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+        }
+        layout.addView(HorizontalScrollView(activity).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(toolbar)
+        }, LinearLayout.LayoutParams(-1, mediaDp(56)))
+
+        val options = toolStrip(activity)
+        aspectInput = choice(options, activity.getString(R.string.image_editor_aspect),
+            listOf(activity.getString(R.string.image_editor_free), "1:1", "4:3", "16:9")) { index ->
+            val ratio = listOf(null, 1f, 4f / 3f, 16f / 9f)[index]
+            if (ratio != null && canvasView.image != null) {
+                val info = requireNotNull(canvasView.sourceInfo)
+                try {
+                    val crop = liveState.crop.fitAspect(canvasView.imageAspect, ratio,
+                        1f / info.editedWidth(liveState), 1f / info.editedHeight(liveState))
+                    commitEdit(liveState.copy(crop = crop, cropAspect = ratio)); canvasView.cropMode = true; cropButton.isChecked = true
+                } catch (failure: IllegalArgumentException) {
+                    aspectInput.setText(activity.getString(R.string.image_editor_free), false)
+                    commitEdit(liveState.copy(cropAspect = null)); status.text = failure.localizedMessage
+                }
+            } else commitEdit(liveState.copy(cropAspect = ratio))
+        }
+        choice(options, activity.getString(R.string.image_editor_format), listOf("PNG", "JPEG")) {
+            exportExtension = if (it == 0) "png" else "jpg"
+        }
+        layout.addView(HorizontalScrollView(activity).apply {
+            isHorizontalScrollBarEnabled = false; addView(options, LayoutParams(-2, -2))
+        }, LinearLayout.LayoutParams(-1, -2))
+        brightness = adjustment(adjustments, R.string.image_editor_brightness, -1f, 1f, 0f) {
+            liveEdit(liveState.copy(brightness = it))
+        }
+        contrast = adjustment(adjustments, R.string.image_editor_contrast, 0f, 2f, 1f) {
+            liveEdit(liveState.copy(contrast = it))
+        }
+        layout.addView(adjustments)
         layout.addView(canvasView, LinearLayout.LayoutParams(-1, 0, 1f))
-        layout.addView(status, LinearLayout.LayoutParams(-1, mediaDp(34)))
-        layout.addView(retry, LinearLayout.LayoutParams(-1, mediaDp(50)))
+        layout.addView(status, LinearLayout.LayoutParams(-1, -2))
+        layout.addView(retry, LinearLayout.LayoutParams(-1, mediaDp(48)))
         retry.visibility = View.GONE
         canvasView.onTransformChanged = { refreshStatus() }
-        canvasView.addOnLayoutChangeListener { _, left, top, right, bottom, _, _, _, _ ->
-            val width = right - left
-            val height = bottom - top
-            if (width > 0 && height > 0 && foreground &&
-                (decodedForWidth == 0 || width > decodedForWidth * 1.7f || height > decodedForHeight * 1.7f)
-            ) {
-                scheduleLoad()
+        canvasView.onEditChanged = { state, finished ->
+            if (finished) commitEdit(state) else liveEdit(state)
+        }
+        canvasView.addOnLayoutChangeListener { _, l, t, r, b, _, _, _, _ ->
+            val width = r - l; val height = b - t
+            if (width > 0 && height > 0 && foreground && !disposed &&
+                (decodedForWidth == 0 || width > decodedForWidth * 1.7f || height > decodedForHeight * 1.7f)) {
+                removeCallbacks(requestedReload); postDelayed(requestedReload, 300)
             }
         }
-        status.text = activity.getString(R.string.media_image_loading)
+        updateControls()
+        refreshStatus()
     }
 
-    private fun scheduleLoad() {
-                removeCallbacks(requestedReload)
-        postDelayed(requestedReload, 300L)
+    private fun icon(toolbar: LinearLayout, label: Int, drawable: Int, click: () -> Unit) =
+        materialIconAction(activity, activity.getString(label), drawable, click).also { toolbar.addView(it) }
+
+    private fun choice(parent: LinearLayout, label: String, values: List<String>, selected: (Int) -> Unit):
+        MaterialAutoCompleteTextView {
+        val input = MaterialAutoCompleteTextView(activity).apply {
+            inputType = 0; contentDescription = label
+            setAdapter(ArrayAdapter(activity, android.R.layout.simple_dropdown_item_1line, values))
+            setText(values.first(), false)
+            setOnItemClickListener { _, _, index, _ -> selected(index) }
+        }
+        parent.addView(TextInputLayout(activity).apply {
+            hint = label; endIconMode = TextInputLayout.END_ICON_DROPDOWN_MENU; addView(input)
+        }, LinearLayout.LayoutParams(mediaDp(145), -2).apply { marginEnd = mediaDp(8) })
+        return input
+    }
+
+    private fun adjustment(parent: LinearLayout, label: Int, from: Float, to: Float, initial: Float,
+        changed: (Float) -> Unit): Slider {
+        parent.addView(statusLabel(activity).apply { text = activity.getString(label) })
+        var trackingTouch = false
+        return Slider(activity).apply {
+            valueFrom = from; valueTo = to; value = initial
+            contentDescription = activity.getString(label)
+            addOnChangeListener { _, value, user -> if (user && !syncingControls) {
+                changed(value)
+                if (!trackingTouch) commitEdit(liveState)
+            } }
+            addOnSliderTouchListener(object : Slider.OnSliderTouchListener {
+                override fun onStartTrackingTouch(slider: Slider) { trackingTouch = true }
+                override fun onStopTrackingTouch(slider: Slider) { trackingTouch = false; commitEdit(liveState) }
+            })
+            parent.addView(this, LinearLayout.LayoutParams(-1, mediaDp(40)))
+        }
+    }
+
+    fun rotate(turns: Int) {
+        commitEdit(liveState.rotate(turns))
+    }
+
+    fun applyCrop(crop: ImageCrop) = commitEdit(liveState.copy(crop = crop, cropAspect = null))
+    fun adjustColors(brightness: Float, contrast: Float) =
+        commitEdit(liveState.copy(brightness = brightness, contrast = contrast))
+    fun undo() { liveState = history.undo(); showState() }
+    fun redo() { liveState = history.redo(); showState() }
+
+    private fun commitEdit(state: ImageEditState) {
+        history.commit(state); liveState = history.state; showState()
+    }
+
+    private fun liveEdit(state: ImageEditState) {
+        liveState = state
+        canvasView.setEditState(state)
+        refreshStatus()
+    }
+
+    private fun showState() {
+        canvasView.setEditState(liveState)
+        syncingControls = true
+        brightness.value = liveState.brightness; contrast.value = liveState.contrast
+        aspectInput.setText(when (liveState.cropAspect) {
+            1f -> "1:1"
+            4f / 3f -> "4:3"
+            16f / 9f -> "16:9"
+            else -> activity.getString(R.string.image_editor_free)
+        }, false)
+        syncingControls = false
+        updateControls(); refreshStatus()
+    }
+
+    private fun updateControls() {
+        undoButton.isEnabled = history.canUndo
+        redoButton.isEnabled = history.canRedo
+        saveButton.isEnabled = exporting || (canvasView.image != null && onSaveCopy != null)
+        saveButton.text = activity.getString(if (exporting) R.string.image_editor_cancel_export else R.string.image_editor_save_copy)
     }
 
     private fun loadImage() {
         if (disposed) return
         val epoch = ++generation
-        val targetWidth = max(canvasView.width, activity.resources.displayMetrics.widthPixels)
-            .coerceIn(512, 4096)
-        val targetHeight = max(canvasView.height, activity.resources.displayMetrics.heightPixels)
-            .coerceIn(512, 4096)
-        decodedForWidth = canvasView.width
-        decodedForHeight = canvasView.height
-        status.text = activity.getString(R.string.media_image_loading)
+        val targetWidth = max(canvasView.width, 512).coerceAtMost(4096)
+        val targetHeight = max(canvasView.height, 512).coerceAtMost(4096)
+        decodedForWidth = canvasView.width; decodedForHeight = canvasView.height
         retry.visibility = View.GONE
+        status.text = activity.getString(R.string.media_image_loading)
+        val context = activity.applicationContext
         backgroundWorker.execute {
             val result = runCatching {
-                                val resolver = activity.contentResolver
-                val orientation = runCatching {
-                    resolver.openInputStream(source).use { stream ->
-                        ExifInterface(stream ?: throw FileNotFoundException(source.toString()))
-                    }
-                }.getOrNull()
-                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                resolver.openInputStream(source).use { stream ->
-                    BitmapFactory.decodeStream(
-                        stream ?: throw FileNotFoundException(source.toString()), null, bounds
-                    )
-                }
-                require(bounds.outWidth > 0 && bounds.outHeight > 0) { "不支持的图片格式" }
-                var sampleSize = 1
-                // Downsample near the displayed size and cap decoded pixels to about six million.
-                while (bounds.outWidth / sampleSize > targetWidth * 2 ||
-                    bounds.outHeight / sampleSize > targetHeight * 2 ||
-                    bounds.outWidth.toLong() * bounds.outHeight.toLong() / sampleSize / sampleSize > 6_000_000L
-                ) {
-                    sampleSize *= 2
-                }
-                val options = BitmapFactory.Options().apply {
-                    inSampleSize = sampleSize
-                    inPreferredConfig = Bitmap.Config.ARGB_8888
-                }
-                val decoded = resolver.openInputStream(source).use { stream ->
-                    BitmapFactory.decodeStream(
-                        stream ?: throw FileNotFoundException(source.toString()), null, options
-                    )
-                                } ?: throw IllegalArgumentException("无法解码图片")
-                DecodedImage(decoded, orientation?.rotationDegrees ?: 0, orientation?.isFlipped ?: false)
+                val info = ImageEditEngine.readInfo(context, source)
+                var sample = 1
+                while (info.width / sample > targetWidth * 2 || info.height / sample > targetHeight * 2 ||
+                    info.width.toLong() * info.height / sample / sample > 6_000_000) sample *= 2
+                val bitmap = context.contentResolver.openInputStream(source).use { stream ->
+                    BitmapFactory.decodeStream(stream ?: throw FileNotFoundException(source.toString()), null,
+                        BitmapFactory.Options().apply { inSampleSize = sample; inPreferredConfig = android.graphics.Bitmap.Config.ARGB_8888 })
+                } ?: throw IllegalArgumentException("无法解码图片")
+                bitmap to info
             }
-            post {
-                val image = result.getOrNull()
-                if (disposed || epoch != generation) {
-                    image?.bitmap?.recycle()
-                    return@post
-                }
-                result.onSuccess {
-                    canvasView.setImage(it)
-                    retry.visibility = View.GONE
-                    refreshStatus()
+            main.post {
+                if (disposed || epoch != generation) { result.getOrNull()?.first?.recycle(); return@post }
+                result.onSuccess { (bitmap, info) ->
+                    canvasView.setImage(bitmap, info)
+                    retry.visibility = View.GONE; updateControls(); refreshStatus()
                 }.onFailure {
-                    status.text = activity.getString(R.string.media_image_error) + "：" +
-                        (it.localizedMessage ?: it.javaClass.simpleName)
+                    status.text = activity.getString(R.string.media_image_error) + "：" + it.localizedMessage
                     retry.visibility = View.VISIBLE
                 }
             }
@@ -173,169 +270,83 @@ class NativeImageViewerPanel(
     }
 
     private fun refreshStatus() {
-        val bitmap = canvasView.image
-        status.text = if (bitmap != null) {
-            bitmap.width.toString() + " × " + bitmap.height + "  ·  " +
-                String.format(Locale.ROOT, "%.1f×", canvasView.zoom) +
-                "  ·  " + activity.getString(R.string.media_image_gesture)
-        } else {
-            activity.getString(R.string.media_image_loading)
+        val info = canvasView.sourceInfo
+        if (exporting) { status.text = activity.getString(R.string.image_editor_exporting); return }
+        status.text = if (info != null) {
+            val width = (info.editedWidth(liveState) * liveState.crop.width).toInt()
+            val height = (info.editedHeight(liveState) * liveState.crop.height).toInt()
+            "$width × $height  ·  " + String.format(Locale.ROOT, "%.1f×", canvasView.zoom) + "  ·  " +
+                activity.getString(if (canvasView.cropMode) R.string.image_editor_crop_hint
+                    else if (hasUnsavedChanges) R.string.image_editor_edited else R.string.media_image_gesture)
+        } else activity.getString(R.string.media_image_loading)
+    }
+
+    private fun requestSaveCopy(after: (() -> Unit)? = null) {
+        if (disposed || exporting || canvasView.image == null) return
+        commitEdit(liveState)
+        pendingAfterSave = after
+        onSaveCopy?.invoke(this, title.substringBeforeLast('.', title) + "-edited." + exportExtension)
+    }
+
+    fun cancelSaveCopySelection() { pendingAfterSave = null }
+
+    fun completeSaveCopy(target: Uri, after: () -> Unit = {}) {
+        if (disposed || exporting) return
+        commitEdit(liveState)
+        val snapshot = liveState
+        val closeAfter = pendingAfterSave
+        pendingAfterSave = null
+        val cancellation = MediaExportCancellation()
+        exportCancellation = cancellation; exporting = true; updateControls(); refreshStatus()
+        val context = activity.applicationContext
+        backgroundWorker.execute {
+            val result = runCatching { ImageEditEngine.export(context, source, snapshot, target, cancellation) }
+            main.post {
+                if (disposed) return@post
+                exporting = false; updateControls()
+                result.onSuccess {
+                    savedState = snapshot
+                    status.text = activity.getString(R.string.image_editor_exported, it.width, it.height)
+                    if (!hasUnsavedChanges) { after(); closeAfter?.invoke() }
+                }.onFailure {
+                    status.text = if (it is CancellationException) activity.getString(R.string.image_editor_export_cancelled)
+                        else activity.getString(R.string.image_editor_export_failed, it.localizedMessage ?: it.javaClass.simpleName)
+                }
+            }
         }
+    }
+
+    fun cancelExport() { exportCancellation.cancel() }
+
+    override fun confirmClose(close: () -> Unit) {
+        if (exporting) {
+            dialogs.showDesktopMaterialDialog(DesktopMaterialDialogSpec(
+                title = activity.getString(R.string.image_editor_export_busy),
+                negativeAction = DesktopMaterialDialogAction("continue", activity.getString(R.string.image_editor_continue_export)),
+                positiveAction = DesktopMaterialDialogAction("cancel-close", activity.getString(R.string.image_editor_cancel_close)) {
+                    cancelExport(); close()
+                }))
+        } else if (!hasUnsavedChanges) close()
+        else dialogs.showDesktopMaterialDialog(DesktopMaterialDialogSpec(
+            title = activity.getString(R.string.image_editor_close_title),
+            negativeAction = DesktopMaterialDialogAction("cancel", activity.getString(R.string.media_text_close_cancel)),
+            neutralAction = DesktopMaterialDialogAction("discard", activity.getString(R.string.image_editor_discard)) { close() },
+            positiveAction = DesktopMaterialDialogAction("save", activity.getString(R.string.image_editor_save_close)) {
+                requestSaveCopy(close)
+            }))
     }
 
     override fun setForeground(value: Boolean) {
         if (disposed || foreground == value) return
         foreground = value
-        if (!value) {
-            removeCallbacks(requestedReload)
-            generation++
-        } else if (canvasView.image == null) {
-            scheduleLoad()
-        }
+        if (!value) { removeCallbacks(requestedReload); generation++ }
+        else if (canvasView.image == null) { removeCallbacks(requestedReload); postDelayed(requestedReload, 100) }
     }
 
     override fun dispose() {
         if (disposed) return
-        disposed = true
-        generation++
-        removeCallbacks(requestedReload)
-        backgroundWorker.shutdownNow()
-        canvasView.release()
-        removeAllViews()
-    }
-}
-
-private data class DecodedImage(val bitmap: Bitmap, val exifRotation: Int, val exifFlipped: Boolean)
-
-/** Custom View is required for a continuous bitmap-space pinch, pan, and EXIF matrix. */
-private class PanZoomImageSurface(context: Context) : View(context) {
-    var image: Bitmap? = null
-        private set
-    var zoom: Float = 1f
-        private set
-    var onTransformChanged: (() -> Unit)? = null
-    private val drawPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-    private val bitmapToView = Matrix()
-    private val bounds = RectF()
-    private val mappedBounds = RectF()
-    private var rotationExif = 0
-    private var flippedExif = false
-    private var rotationUser = 0
-    private var panX = 0f
-    private var panY = 0f
-    private val scaleDetector = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
-        override fun onScale(detector: ScaleGestureDetector): Boolean {
-            zoomAt((zoom * detector.scaleFactor).coerceIn(1f, 6f), detector.focusX, detector.focusY)
-            return true
-        }
-    })
-    private val gestures = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
-        override fun onDown(e: MotionEvent): Boolean = true
-        override fun onScroll(
-            e1: MotionEvent?, e2: MotionEvent,
-            distanceX: Float, distanceY: Float
-        ): Boolean {
-            if (scaleDetector.isInProgress) return false
-            panX -= distanceX
-            panY -= distanceY
-            invalidate()
-            onTransformChanged?.invoke()
-            return true
-        }
-        override fun onDoubleTap(e: MotionEvent): Boolean {
-            zoomAt(if (zoom > 1.5f) 1f else 2.5f, e.x, e.y)
-            return true
-        }
-    })
-
-    init {
-        setBackgroundColor(Material3Tokens.SurfaceContainerLowest)
-        isClickable = true
-        isFocusable = true
-        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
-    }
-
-    fun setImage(decoded: DecodedImage) {
-        image?.recycle()
-        image = decoded.bitmap
-        rotationExif = decoded.exifRotation
-        flippedExif = decoded.exifFlipped
-        resetTransform()
-    }
-
-    fun rotate(turns: Int) {
-        rotationUser = (rotationUser + turns + 4) % 4
-        panX = 0f
-        panY = 0f
-        invalidate()
-        onTransformChanged?.invoke()
-    }
-
-    fun zoomBy(factor: Float) {
-        zoomAt((zoom * factor).coerceIn(1f, 6f), width / 2f, height / 2f)
-    }
-
-    private fun zoomAt(newZoom: Float, focusX: Float, focusY: Float) {
-        if (newZoom == zoom) return
-        val ratio = newZoom / zoom
-        panX = (panX + width / 2f - focusX) * ratio + focusX - width / 2f
-        panY = (panY + height / 2f - focusY) * ratio + focusY - height / 2f
-        zoom = newZoom
-        invalidate()
-        onTransformChanged?.invoke()
-    }
-
-    fun resetTransform() {
-        rotationUser = 0
-        zoom = 1f
-        panX = 0f
-        panY = 0f
-        invalidate()
-        onTransformChanged?.invoke()
-    }
-
-    fun release() {
-        image?.recycle()
-        image = null
-        onTransformChanged = null
-    }
-
-    override fun onDraw(canvas: Canvas) {
-        super.onDraw(canvas)
-        val bitmap = image ?: return
-        if (width == 0 || height == 0) return
-        bitmapToView.reset()
-        if (flippedExif) bitmapToView.postScale(-1f, 1f)
-        bitmapToView.postRotate((rotationExif + rotationUser * 90).toFloat())
-        bounds.set(0f, 0f, bitmap.width.toFloat(), bitmap.height.toFloat())
-        bitmapToView.mapRect(mappedBounds, bounds)
-        bitmapToView.postTranslate(-mappedBounds.left, -mappedBounds.top)
-
-        val baseWidth = mappedBounds.width()
-        val baseHeight = mappedBounds.height()
-        val fitScale = min(width / baseWidth, height / baseHeight)
-        val scaledWidth = baseWidth * fitScale * zoom
-        val scaledHeight = baseHeight * fitScale * zoom
-        panX = panX.coerceIn(-max(0f, (scaledWidth - width) / 2f), max(0f, (scaledWidth - width) / 2f))
-        panY = panY.coerceIn(-max(0f, (scaledHeight - height) / 2f), max(0f, (scaledHeight - height) / 2f))
-        bitmapToView.postScale(fitScale * zoom, fitScale * zoom)
-        bitmapToView.postTranslate(
-            (width - scaledWidth) / 2f + panX,
-            (height - scaledHeight) / 2f + panY
-        )
-        canvas.drawBitmap(bitmap, bitmapToView, drawPaint)
-    }
-
-    override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (image == null) return false
-        val scaled = scaleDetector.onTouchEvent(event)
-        val tapped = if (!scaleDetector.isInProgress) gestures.onTouchEvent(event) else false
-        if (event.actionMasked == MotionEvent.ACTION_UP && !scaled && !tapped) performClick()
-        return scaled || tapped || event.actionMasked == MotionEvent.ACTION_DOWN
-    }
-
-    override fun performClick(): Boolean {
-        super.performClick()
-        return true
+        disposed = true; generation++; exportCancellation.cancel()
+        pendingAfterSave = null; removeCallbacks(requestedReload)
+        backgroundWorker.shutdownNow(); canvasView.release(); removeAllViews()
     }
 }

@@ -21,6 +21,7 @@ import io.github.androiddesktop.DesktopMaterialDialogHandle
 import io.github.androiddesktop.DesktopMaterialDialogHost
 import io.github.androiddesktop.DesktopMaterialDialogSpec
 import io.github.androiddesktop.files.AndroidFileManagerController
+import io.github.androiddesktop.R
 import java.io.File
 
 /** Application-owned chooser; the existing file controller owns enumeration and permission IO. */
@@ -30,7 +31,7 @@ class OfficeFilePicker(private val activity: Activity, private val dialogs: Desk
         show(title, extensions, null, {}, selected)
 
     fun save(name: String, cancelled: () -> Unit, selected: (Uri) -> Unit) =
-        show("保存文档副本", emptySet(), name, cancelled) { selected(it.uri) }
+        show(activity.getString(R.string.media_save_file_copy), emptySet(), name, cancelled) { selected(it.uri) }
 
     private fun show(title: String, extensions: Set<String>, saveName: String?, cancelled: () -> Unit,
         selected: (OfficeSource) -> Unit) {

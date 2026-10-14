@@ -55,10 +55,14 @@ object BuiltinMediaPanels {
         title: String,
         kind: BuiltinMediaKind,
         onSaveAs: ((NativeTextEditorPanel, String) -> Unit)? = null,
+        onSaveImageCopy: ((NativeImageViewerPanel, String) -> Unit)? = null,
+        onPickVideoClip: (((Uri, String) -> Unit) -> Unit)? = null,
+        onPickVideoExportTarget: ((String, (Uri) -> Unit) -> Unit)? = null,
     ): BuiltinMediaPanel = when (kind) {
         BuiltinMediaKind.Audio -> NativeMediaPlayerPanel(activity, dialogs, uri, title, audioOnly = true)
-        BuiltinMediaKind.Video -> NativeMediaPlayerPanel(activity, dialogs, uri, title, audioOnly = false)
-        BuiltinMediaKind.Image -> NativeImageViewerPanel(activity, dialogs, uri, title)
+        BuiltinMediaKind.Video -> NativeMediaPlayerPanel(activity, dialogs, uri, title, audioOnly = false,
+            onPickClip = onPickVideoClip, onPickExportTarget = onPickVideoExportTarget)
+        BuiltinMediaKind.Image -> NativeImageViewerPanel(activity, dialogs, uri, title, onSaveCopy = onSaveImageCopy)
         BuiltinMediaKind.Text -> NativeTextEditorPanel(activity, dialogs, uri, title, onSaveAs)
     }
 }
@@ -82,6 +86,21 @@ internal fun materialAction(
     setOnClickListener { onClick() }
     contentDescription = label
 }
+
+internal fun materialIconAction(activity: Activity, label: String, icon: Int, onClick: () -> Unit): MaterialButton =
+    materialAction(activity, label, icon, onClick).apply {
+        text = ""
+        iconTint = android.content.res.ColorStateList.valueOf(Material3Tokens.OnSurfaceVariant)
+        iconSize = mediaDp(22)
+        iconPadding = 0
+        insetTop = 0; insetBottom = 0
+        setPadding(mediaDp(12), 0, mediaDp(12), 0)
+        cornerRadius = mediaDp(24)
+        backgroundTintList = android.content.res.ColorStateList.valueOf(Material3Tokens.SurfaceContainer)
+        contentDescription = label
+        if (android.os.Build.VERSION.SDK_INT >= 26) tooltipText = label
+        layoutParams = LinearLayout.LayoutParams(mediaDp(48), mediaDp(48)).apply { marginEnd = mediaDp(4) }
+    }
 
 internal fun statusLabel(activity: Activity): TextView = TextView(activity).apply {
     gravity = Gravity.CENTER_VERTICAL

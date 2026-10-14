@@ -45,9 +45,15 @@ class NativeMediaPlayerPanel(
     private val activity: Activity,
     private val dialogs: DesktopMaterialDialogHost,
     private val source: Uri,
-    title: String,
+    private val title: String,
     private val audioOnly: Boolean,
+    private val onPickClip: (((Uri, String) -> Unit) -> Unit)? = null,
+    private val onPickExportTarget: ((String, (Uri) -> Unit) -> Unit)? = null,
 ) : BuiltinMediaPanel(activity) {
+    private lateinit var playbackColumn: LinearLayout
+    private var videoEditor: NativeVideoEditorPanel? = null
+    private var playbackPositionBeforeEdit = 0L
+    override val hasUnsavedChanges get() = videoEditor?.hasUnsavedChanges == true
             private val playerView = (LayoutInflater.from(activity)
         .inflate(R.layout.androiddesktop_media_player_view, null, false) as PlayerView).apply {
         useController = false
@@ -98,6 +104,7 @@ class NativeMediaPlayerPanel(
     init {
         setBackgroundColor(Material3Tokens.Surface)
         val column = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        playbackColumn = column
         addView(column, LayoutParams(-1, -1))
 
         val heading = TextView(activity).apply {
@@ -188,6 +195,9 @@ class NativeMediaPlayerPanel(
             showTracks()
         }
         controls.addView(tracksButton)
+        if (!audioOnly) controls.addView(materialAction(activity, activity.getString(R.string.video_editor_edit), R.drawable.ic_edit_24) {
+            beginEditing()
+        })
 
         val scroll = HorizontalScrollView(activity).apply {
             isHorizontalScrollBarEnabled = false
@@ -256,8 +266,31 @@ class NativeMediaPlayerPanel(
 
     private fun startTicker() {
         removeCallbacks(ticker)
-        if (!disposed && foreground) post(ticker)
+        if (!disposed && foreground && videoEditor == null) post(ticker)
     }
+
+    fun beginEditing() {
+        if (audioOnly || disposed || videoEditor != null) return
+        playbackPositionBeforeEdit = player.currentPosition
+        player.pause(); player.stop(); playerView.player = null
+        removeCallbacks(ticker)
+        playbackColumn.visibility = View.GONE
+        val editor = NativeVideoEditorPanel(activity, dialogs, source, title, onPickClip, onPickExportTarget) {
+            videoEditor?.dispose(); videoEditor?.let { removeView(it) }; videoEditor = null
+            playbackColumn.visibility = View.VISIBLE
+            playerView.player = player
+            player.setMediaItem(MediaItem.fromUri(source)); player.prepare(); player.seekTo(playbackPositionBeforeEdit)
+            player.playWhenReady = foreground && userWantsPlayback
+            startTicker()
+        }
+        videoEditor = editor
+        addView(editor, LayoutParams(-1, -1))
+        editor.setForeground(foreground)
+    }
+
+    fun cancelExportSelection() { videoEditor?.cancelExportSelection() }
+
+    override fun confirmClose(close: () -> Unit) { videoEditor?.confirmClose(close) ?: close() }
 
     private fun updateProgress() {
         val maxMs = player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
@@ -348,6 +381,10 @@ class NativeMediaPlayerPanel(
     override fun setForeground(value: Boolean) {
         if (disposed || foreground == value) return
         foreground = value
+        videoEditor?.let {
+            it.setForeground(value)
+            return
+        }
         if (value) {
             playerView.onResume()
             if (userWantsPlayback && player.playbackState != Player.STATE_ENDED) player.play()
@@ -364,6 +401,7 @@ class NativeMediaPlayerPanel(
     override fun dispose() {
         if (disposed) return
         disposed = true
+        videoEditor?.dispose(); videoEditor = null
         removeCallbacks(ticker)
         playerView.keepScreenOn = false
         playerView.player = null
