@@ -32,6 +32,17 @@ import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.net.Uri
+import io.github.androiddesktop.office.OfficeWindowPanel
+import io.github.androiddesktop.office.OfficeSource
+import io.github.androiddesktop.office.OfficePdfPrintAdapter
+import io.github.androiddesktop.office.OfficeFilePicker
+import io.github.androiddesktop.files.FileApplicationRouter
+import io.github.androiddesktop.files.BuiltinFileApplication
+import io.github.androiddesktop.media.BuiltinMediaKind
+import io.github.androiddesktop.media.BuiltinMediaPanel
+import io.github.androiddesktop.media.BuiltinMediaPanels
+import io.github.androiddesktop.media.MediaStartPanel
+import io.github.androiddesktop.media.NativeTextEditorPanel
 
 import android.text.Editable
 import android.text.TextWatcher
@@ -274,12 +285,25 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     private val pendingFileTabs = linkedMapOf<Int, FileTabTransfer>()
     private val settingsPanels = linkedMapOf<Int, DesktopSettingsPanel>()
     private val browserPanels = linkedMapOf<Int, AndroidDesktopBrowserPanel>()
+    private val officePanels = linkedMapOf<Int, OfficeWindowPanel>()
+    private val mediaPanels = linkedMapOf<Int, BuiltinMediaPanel>()
+    private val pendingMediaSources = linkedMapOf<Int, Pair<Uri, String>>()
+    private val pendingOfficeSources = linkedMapOf<Int, OfficeSource>()
+    private val officeFilePicker by lazy { OfficeFilePicker(this, this, fileManagerController) }
     private val pendingBrowserTabs = linkedMapOf<Int, BrowserTabTransfer>()
     private val fileManagerControllerDelegate = lazy { AndroidFileManagerController(this) }
     private val fileManagerController by fileManagerControllerDelegate
+    private val fileApplicationRouterDelegate = lazy {
+        FileApplicationRouter(this, this) { application, uri, title ->
+            if (application == BuiltinFileApplication.Office) openOfficeDocument(uri, title)
+            else openBuiltinMedia(BuiltinMediaKind.valueOf(application.name), uri, title)
+        }
+    }
+    private val fileApplicationRouter by fileApplicationRouterDelegate
         private val internalFileManagerPackage = "io.github.androiddesktop.internal.files"
                 private val internalSettingsPackage = "io.github.androiddesktop.internal.settings"
     private val internalBrowserPackage = "io.github.androiddesktop.internal.browser"
+    private val internalOfficePackage = "io.github.androiddesktop.internal.office"
     private val internalWirelessPackage = "io.github.androiddesktop.internal.wireless"
     private val internalDialogPackagePrefix = "io.github.androiddesktop.internal.dialog"
     private val launcherRepository by lazy { LauncherAppRepository(this) }
@@ -2274,6 +2298,8 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     private fun resolveDockApp(packageName: String): DesktopApp? {
         if (packageName == internalSettingsPackage) return settingsApp()
         if (packageName == internalFileManagerPackage) return fileManagerApp()
+        if (packageName == internalOfficePackage) return officeApp()
+        BuiltinMediaKind.entries.firstOrNull { mediaApp(it).packageName == packageName }?.let { return mediaApp(it) }
         launchableAppsCache?.firstOrNull { it.packageName == packageName }?.let { return it }
         return runCatching {
 
@@ -2693,9 +2719,33 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     )
 
     private fun isBrowserApp(app: DesktopApp): Boolean = app.packageName == internalBrowserPackage
+    private fun officeApp(): DesktopApp = DesktopApp("文档", internalOfficePackage, "▤", "本地 Word / PDF / OpenDocument 编辑与导出")
+    private fun isOfficeApp(app: DesktopApp): Boolean = app.packageName == internalOfficePackage
+    fun openOfficeDocument(uri: Uri, title: String) {
+        addWindow(officeApp().copy(label=title), DisplayMode.PlaceholderSurface, title, allowDuplicate=true, officeInitial=OfficeSource(uri, title))
+    }
+    private fun mediaApp(kind: BuiltinMediaKind): DesktopApp = DesktopApp(
+        label = when (kind) { BuiltinMediaKind.Audio -> "音乐"; BuiltinMediaKind.Video -> "视频"; BuiltinMediaKind.Image -> "图片"; BuiltinMediaKind.Text -> "文本" },
+        packageName = "io.github.androiddesktop.internal.media.${kind.name.lowercase()}",
+        glyph = when (kind) { BuiltinMediaKind.Audio -> "♫"; BuiltinMediaKind.Video -> "▶"; BuiltinMediaKind.Image -> "▧"; BuiltinMediaKind.Text -> "≡" },
+        description = "Androiddesktop 内置程序",
+    )
+    private fun mediaKind(app: DesktopApp) = BuiltinMediaKind.entries.firstOrNull { mediaApp(it).packageName == app.packageName }
+    fun openBuiltinMedia(kind: BuiltinMediaKind, source: Uri, title: String) {
+        addWindow(mediaApp(kind).copy(label=title), DisplayMode.PlaceholderSurface, title, allowDuplicate=true,
+            mediaInitial=source to title)
+    }
+    fun openFileDocument(file: java.io.File, title: String = file.name, choose: Boolean = false) = fileApplicationRouter.open(file, title, choose)
+    private fun updateBuiltinWindowTitle(id: Int, title: String) {
+        val app = windowApps[id]?.copy(label=title) ?: return
+        windowApps[id] = app
+        desktopWindows[id]?.let { desktopWindows[id] = it.copy(app=app) }
+        (columnViews[id] as? BorderlessDesktopWindow)?.updateTitle(title)
+        refreshDockApps()
+    }
 
     private fun withInternalLauncherApps(systemApps: List<DesktopApp>): List<DesktopApp> =
-        listOf(settingsApp(), fileManagerApp(), browserApp()) + systemApps + launcherRepository.cloneApps()
+        listOf(settingsApp(), fileManagerApp(), browserApp(), officeApp()) + BuiltinMediaKind.entries.map(::mediaApp) + systemApps + launcherRepository.cloneApps()
 
     private fun refreshLauncherApps(query: String = "") {
         launcherQuery = query
@@ -3399,6 +3449,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         appliedUiFontScale = profile.fontScale
         layoutMetricsCache = AdaptiveDesktopMetrics.from(this)
         embeddedSessions.values.forEach { it.updateDisplayProfile(profile.densityDpi, profile.fontScale) }
+        officePanels.values.forEach { it.refreshDisplayProfile() }
         Log.i("AndroiddesktopScale", "profile=${profile.mode} density=${profile.densityDpi} fontScale=${profile.fontScale} activityRetained=true")
     }
 
@@ -3562,13 +3613,17 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         browserInitialTab: BrowserTabTransfer? = null,
         launchOriginRect: RectF? = null,
         fileInitialTab: FileTabTransfer? = null,
+        officeInitial: OfficeSource? = null,
+        mediaInitial: Pair<Uri, String>? = null,
     ) {
 
         if (app.packageName.isBlank()) return
         val builtInFiles = isFileManagerApp(app)
         val builtInSettings = isSettingsApp(app)
         val builtInBrowser = isBrowserApp(app)
-        val builtIn = builtInFiles || builtInSettings || builtInBrowser
+        val builtInOffice = isOfficeApp(app)
+        val builtInMedia = mediaKind(app) != null
+        val builtIn = builtInFiles || builtInSettings || builtInBrowser || builtInOffice || builtInMedia
         if (!builtIn) lastTargetPackage = app.packageName
 
         val existingWindowId = if (allowDuplicate) {
@@ -3607,6 +3662,8 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         windowApps[id] = app
         if (builtInBrowser && browserInitialTab != null) pendingBrowserTabs[id] = browserInitialTab
         if (builtInFiles && fileInitialTab != null) pendingFileTabs[id] = fileInitialTab
+        if (builtInOffice && officeInitial != null) pendingOfficeSources[id] = officeInitial
+        if (builtInMedia && mediaInitial != null) pendingMediaSources[id] = mediaInitial
         val view = buildColumnView(window)
         attachManagedWindow(id, view, initialBounds)
 
@@ -3643,6 +3700,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
                     rebuildDesktopChrome()
                 },
                 dialogHost = this,
+                onManageFileApplications = { fileApplicationRouter.showSettings() },
             )
             settingsPanels[window.id] = panel
             surface.addView(
@@ -3661,6 +3719,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
                 },
                 onCloseWindow = { removeColumn(window.id) },
                 onMessage = { message -> updateConsole(message) },
+                onOpenFile = ::openFileDocument,
             )
             fileManagerPanels[window.id] = panel
             surface.addView(
@@ -3696,6 +3755,30 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
                 panel,
                 FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
             )
+        } else if (isOfficeApp(window.app)) {
+            val panel = OfficeWindowPanel(this, this, pendingOfficeSources.remove(window.id),
+                onOpen = { officeFilePicker.open("打开文档", setOf("doc", "docx", "docm", "odt", "rtf", "pdf", "xls", "xlsx", "ods", "ppt", "pptx", "odp")) { source -> openOfficeDocument(source.uri, source.title) } },
+                onSaveAs = { editor, file, title ->
+                    officeFilePicker.save(title, cancelled={ editor.cancelExport(file) }) { target -> editor.completeExport(file, target) }
+                },
+                onInsertImage = { editor -> officeFilePicker.open("插入图片", setOf("png", "jpg", "jpeg", "webp", "gif", "bmp", "svg")) { source -> editor.insertImage(source.uri) } },
+                onPrint = { document -> OfficePdfPrintAdapter.print(this, document) { cause ->
+                    showDesktopMaterialDialog(DesktopMaterialDialogSpec(title="打印失败", message=cause.message,
+                        positiveAction=DesktopMaterialDialogAction("close", "关闭")))
+                } },
+                onSourceChanged = { source -> updateBuiltinWindowTitle(window.id, source.title) })
+            officePanels[window.id] = panel
+            surface.addView(panel, FrameLayout.LayoutParams(-1, -1))
+        } else if (mediaKind(window.app) != null) {
+            val kind = requireNotNull(mediaKind(window.app))
+            val source = pendingMediaSources.remove(window.id)
+            val panel = if (source == null) MediaStartPanel(this, kind) {
+                officeFilePicker.open("打开${mediaApp(kind).label}", kind.extensions) { selected -> openBuiltinMedia(kind, selected.uri, selected.title) }
+            } else BuiltinMediaPanels.create(this, this, source.first, source.second, kind,
+                onSaveAs = { editor, name -> officeFilePicker.save(name, cancelled={}) { target -> editor.completeSaveAs(target) } })
+            if (panel is NativeTextEditorPanel) panel.onSourceChanged = { title -> updateBuiltinWindowTitle(window.id, title) }
+            mediaPanels[window.id] = panel
+            surface.addView(panel, FrameLayout.LayoutParams(-1, -1))
         } else if (targetPackage.isNotEmpty()) {
             val route = effectiveWindowRoute()
             var launchFailurePresented = false
@@ -3867,6 +3950,20 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
             cascadeIndex = index,
             cascadeStep = dp(12),
         )
+        isOfficeApp(app) -> DesktopCoreNative.defaultCenteredWindowBounds(
+            parentWidth = windowLayer.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels,
+            parentHeight = windowLayer.height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels,
+            inset = dp(12),
+            preferredWidth = dp(1120),
+            preferredHeight = dp(760),
+            cascadeIndex = index,
+            cascadeStep = dp(12),
+        )
+        mediaKind(app) != null -> DesktopCoreNative.defaultCenteredWindowBounds(
+            parentWidth = windowLayer.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels,
+            parentHeight = windowLayer.height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels,
+            inset = dp(12), preferredWidth = dp(960), preferredHeight = dp(660), cascadeIndex = index, cascadeStep = dp(12),
+        )
         else -> defaultLandscapeWindowBounds(index)
     }
     private fun defaultRuleColumnWidthPx(): Int {
@@ -3942,6 +4039,8 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     private fun minimizeWindow(id: Int) {
         embeddedSessions[id]?.setForeground(false)
         browserPanels[id]?.setForeground(false)
+        officePanels[id]?.setForeground(false)
+        mediaPanels[id]?.setForeground(false)
         val frame = columnViews[id] as? BorderlessDesktopWindow ?: return
         if (!minimizedWindowIds.add(id)) return
         frame.dismissActionMenu()
@@ -4053,6 +4152,12 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     }
 
     private fun removeColumn(id: Int) {
+        officePanels[id]?.let { panel -> if(panel.hasUnsavedChanges) { panel.confirmClose { closeColumnConfirmed(id) }; return } }
+        mediaPanels[id]?.let { panel -> if(panel.hasUnsavedChanges) { panel.confirmClose { closeColumnConfirmed(id) }; return } }
+        closeColumnConfirmed(id)
+    }
+
+    private fun closeColumnConfirmed(id: Int) {
         if (!closingWindowIds.add(id)) return
         val frame = columnViews[id] as? BorderlessDesktopWindow
         if (frame == null) {
@@ -4075,6 +4180,10 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
                 fileManagerPanels.remove(id)?.dispose()
         settingsPanels.remove(id)
         browserPanels.remove(id)?.dispose()
+        officePanels.remove(id)?.dispose()
+        mediaPanels.remove(id)?.dispose()
+        pendingMediaSources.remove(id)
+        pendingOfficeSources.remove(id)
         pendingBrowserTabs.remove(id)
         embeddedSessions.remove(id)?.releaseSession()
 
@@ -4125,6 +4234,8 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         state.columns.forEach { column ->
             embeddedSessions[column.windowId]?.setForeground(column.focused && column.windowId !in minimizedWindowIds)
             browserPanels[column.windowId]?.setForeground(column.focused && column.windowId !in minimizedWindowIds)
+            officePanels[column.windowId]?.setForeground(column.focused && column.windowId !in minimizedWindowIds)
+            mediaPanels[column.windowId]?.setForeground(column.focused && column.windowId !in minimizedWindowIds)
             if (column.windowId in closingWindowIds) return@forEach
             val view = columnViews[column.windowId] ?: return@forEach
             if (view.visibility == View.VISIBLE) {
@@ -5784,6 +5895,8 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     override fun onPause() {
         embeddedSessions.values.forEach { it.setForeground(false) }
         browserPanels.values.forEach { it.setForeground(false) }
+        officePanels.values.forEach { it.setForeground(false) }
+        mediaPanels.values.forEach { it.setForeground(false) }
         super.onPause()
     }
 
@@ -5818,10 +5931,17 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         fileManagerPanels.clear()
         pendingFileTabs.clear()
         browserPanels.values.toList().forEach { it.dispose() }
+        officePanels.values.toList().forEach { it.dispose() }
+        mediaPanels.values.toList().forEach { it.dispose() }
+        mediaPanels.clear()
+        pendingMediaSources.clear()
+        officePanels.clear()
+        pendingOfficeSources.clear()
         browserPanels.clear()
         pendingBrowserTabs.clear()
         settingsPanels.clear()
         if (fileManagerControllerDelegate.isInitialized()) fileManagerController.dispose()
+        if (fileApplicationRouterDelegate.isInitialized()) fileApplicationRouter.dispose()
         embeddedSessions.values.toList().forEach { it.releaseSession() }
         embeddedSessions.clear()
 

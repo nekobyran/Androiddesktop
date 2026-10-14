@@ -17,7 +17,11 @@ Rust 计算当前可见区域及一圈瓦片。固定瓦片为 384 个物理像�
 
 上游 String paste JNI 错将 UTF-16 字符数当作 UTF-8 字节数，实际截断中文输入。`office_jni.c` 通过匹配版本的官方 C ABI 传输字节数组，选择文字也以 UTF-8 字节返回并释放原生返回内存。四 ABI 均以 `-Wall -Wextra -Werror` 编译。新增 Google Fonts 的 Noto Emoji 轮廓字体及 OFL 许可证，仅用于引擎自己的字体目录；PDF 的单色 Emoji 字形已实际渲染验证。
 
-本地原文件保存先在同目录生成新文档，再使用原子 rename。SAF 文档使用已授权的 URI 写入；成功必须有真实引擎输出和写入结果。
+每个 Session 保留自己的原生 viewId，操作前激活对应视图，初始化期间转到后台仍能接收完成结果。只读文件以原生只读视图打开；密码缺失或错误会返回明确的密码请求，密码不进入最近记录或持久设置。
+
+保存原文件先用 LibreOffice `TakeOwnership` 在当前 Session 目录建立原生检查点，再把检查点复制到目标同目录的临时文件并原子 rename。目标写入失败会保留原文件和编辑脏状态。UI 用编辑版本与已保存版本判断保存期间的新修改；另存为成功后更新文档身份、窗口标题和最近记录。已有获授权 content URI 的写入由 Android 文件边界处理；应用内选择文件使用自己的文件浏览器。
+
+新建 DOCX、XLSX、PPTX 保存在 `files/documents`，最近记录由 AtomicFile 索引保存。打印创建独立 PDF 快照；原编辑窗口关闭后，打印仍可输出选定页，取消及废弃导出会清理对应临时文件。
 
 ## 验证要求
 
@@ -26,3 +30,20 @@ Rust 计算当前可见区域及一圈瓦片。固定瓦片为 384 个物理像�
 2026-10-13：四 ABI debug 与 instrumentation 构建成功，MuMu 1 Android 15 原生测试通过。文档保存后 7,093 bytes，PDF 31,447 bytes / 2 页，中文、Ω、猫咪字符、表格与页眉保留。PDFium 页面渲染已人工检查，末尾字形可见。证据为 `verification/desktop-upgrade/runtime/mumu-1/office-outline-emoji/`，复现入口为 `command/Verify-OfficeEngine.ps1`。
 
 当前文档仅说明已接入的路径，不表示已经完成 WPS 级生产验收。完整 Office 窗口入口、工具栏各功能、复杂版式、字体、PDF 编辑、保存错误、多窗口及长期性能仍按总体验收矩阵推进。
+
+## 2026-10-14 原生窗口及生产路径实测
+
+`command/Verify-OfficeWindow.ps1 -SkipBuild` 在唯一任务设备 MuMu 1（Android 15，`127.0.0.1:16416`）完成 7 项测试，33.515 秒全部通过。证据位于 `verification/desktop-upgrade/runtime/mumu-1/office-checkpoint-full-suite/`：
+
+- 真实 managed 窗口绘制 384 px 原生瓦片，编辑并保存中文、Ω、Emoji。
+- 两文档交错编辑互不串写，独立打印快照在编辑器关闭后仍能输出选定页和取消。
+- 后台初始化完成后恢复前台；持久新建三种格式并进入最近文档。
+- 原生只读保护、原文件保存失败后字节不变、脏状态保留及恢复写入。
+- 密码缺失与错误被拒绝，正确密码可以打开。
+- 工具栏真实写入 DOCX：加粗、18 pt 和 A5 横向，页面为 11906 × 8391 twips。
+
+字体和页面命令使用匹配上游的 UNO 属性：`FontHeight.Height`、`CharFontName.FamilyName`、`Color.Color`、`AttributePageSize.Width/Height`。旧的字号参数会打开当前引擎未携带的原生属性对话框并中止进程；修正后上述完整序列通过。
+
+该轮宿主截图曾被 Windows `git-remote-https.exe` 错误弹窗遮挡，因此只把 instrumentation 和设备图片作为该轮运行证据；宿主无遮挡视觉验收单独推进。此前完整序列曾出现保存状态等待失败，随后针对性两项和完整七项通过，尚未将历史失败精确归因于环境。
+
+2026-10-15 的最新完整回归位于 `runtime/mumu-1/office-host-final/`，7 项 / 33.348 秒通过。该轮宿主图片仍被其他 Codex 窗口及 Git 错误弹窗覆盖，不能计作宿主视觉通过；验证脚本已增加实际前台检查。设备原生窗口图片与运行证据分别保留。

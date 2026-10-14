@@ -57,6 +57,7 @@ class FileTabTransferTest {
                             onDetachTab = { receiver = create(it) },
                             onCloseWindow = { closed++; panel.dispose(); host.removeView(panel) },
                             onMessage = {},
+                            onOpenFile = { _, _, _ -> },
                         )
                         panels += panel
                         host.addView(panel, FrameLayout.LayoutParams(-1, -1))

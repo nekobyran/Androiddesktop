@@ -60,6 +60,7 @@ class DesktopSettingsPanel(
     private val shortcutStore: DesktopShortcutStore,
         private val onShortcutsChanged: () -> Unit,
     private val dialogHost: DesktopMaterialDialogHost,
+    private val onManageFileApplications: () -> Unit,
 ) : LinearLayout(context) {
     private enum class Category(val menuId: Int, val label: String, val subtitle: String) {
         Appearance(4100, "外观", "主题、壁纸与桌面视觉"),
@@ -70,6 +71,7 @@ class DesktopSettingsPanel(
         BottomBar(4116, "底栏", "Windows 风格任务栏与开始菜单"),
         Window(4117, "窗口", "规则 / 自由模式、技术路线与特权通道"),
         Launcher(4118, "启动台", "显示方式、排列、行列与模糊"),
+        FileApplications(4119, "默认应用", "文件后缀与默认打开应用"),
         Shortcuts(4113, "快捷键", "查看、修改和恢复桌面功能快捷键"),
         Battery(4103, "电池", "设备电量与配件状态"),
         Gamepad(4104, "手柄", "Android 输入设备与按键测试"),
@@ -197,6 +199,7 @@ class DesktopSettingsPanel(
                 Category.BottomBar -> buildBottomBarPage(this)
                 Category.Window -> buildWindowSettings(this)
                 Category.Launcher -> buildLauncherSettings(this)
+                Category.FileApplications -> addView(actionRow("文件打开方式", "按后缀选择内置程序或已安装应用") { onManageFileApplications() })
                 Category.Shortcuts -> buildShortcutsPage(this)
                 Category.Battery -> buildBatteryPage(this)
                 Category.Gamepad -> buildGamepadPage(this)
@@ -1337,6 +1340,7 @@ class DesktopSettingsPanel(
         Category.BottomBar -> android.R.drawable.ic_menu_more
         Category.Window -> android.R.drawable.ic_menu_crop
         Category.Launcher -> android.R.drawable.ic_menu_agenda
+        Category.FileApplications -> android.R.drawable.ic_menu_set_as
         Category.Shortcuts -> android.R.drawable.ic_menu_preferences
         Category.Battery -> android.R.drawable.ic_menu_recent_history
         Category.Gamepad -> android.R.drawable.ic_menu_compass

@@ -26,35 +26,92 @@ object NativeOfficeEngine {
     private var office: Office? = null
     private var pixels: ByteBuffer? = null
     private var bitmap: Bitmap? = null
+    private var activeDocuments = 0
+    private var loadPassword: String? = null
+    private var passwordRequested = false
+
+    class PasswordRequiredException : IOException("此文档需要打开密码，或输入的密码不正确")
 
     class Session internal constructor(
         internal val context: Context,
-        val source: Uri,
-        val title: String,
+        source: Uri,
+        title: String,
         internal val directory: File,
         internal val document: Document,
+        internal val viewId: Int,
+        readOnly: Boolean,
     ) {
+        var source = source
+            internal set
+        var title = title
+            internal set
+        var readOnly = readOnly
+            internal set
         @Volatile var closed = false
             internal set
         @Volatile var onSignal: ((Int, String) -> Unit)? = null
+        internal var tileTwipWidth = 0
+        internal var tileTwipHeight = 0
     }
 
-    fun open(activity: Activity, source: Uri, title: String): CompletableFuture<Session> = submit {
+    fun open(activity: Activity, source: Uri, title: String, password: String? = null): CompletableFuture<Session> = submit {
         val context = activity.applicationContext
         initialize(activity)
         val directory = File(context.cacheDir, "office/documents/${UUID.randomUUID()}").apply { mkdirs() }
         val input = File(directory, title.substringAfterLast('/'))
-        context.contentResolver.openInputStream(source).use { stream ->
-            requireNotNull(stream) { "无法读取文档" }.use { inputStream -> input.outputStream().use(inputStream::copyTo) }
+        try {
+            context.contentResolver.openInputStream(source).use { stream ->
+                requireNotNull(stream) { "无法读取文档" }.use { inputStream -> input.outputStream().use(inputStream::copyTo) }
+            }
+            loadPassword = password
+            passwordRequested = false
+            val session = loadSession(context, source, title, directory, input, !isWritable(context, source))
+            try { OfficeDocuments.remember(context, OfficeSource(source, title)) }
+            catch (error: Exception) { session.document.destroy(); activeDocuments--; throw error }
+            session
+        } catch (error: Exception) {
+            directory.deleteRecursively()
+            throw error
+        } finally {
+            loadPassword = null
+            passwordRequested = false
         }
+    }
+
+    fun create(activity: Activity, kind: OfficeDocumentKind): CompletableFuture<OfficeSource> = submit {
+        initialize(activity)
+        val context = activity.applicationContext
+        val file = OfficeDocuments.newFile(context, kind)
+        val document = office!!.documentLoad("private:factory/${kind.factory}")
+            ?: throw IOException("无法新建${kind.label}：${office!!.error}")
+        try { writeNative(document, file, kind.extension) }
+        catch (error: Exception) { file.delete(); throw error }
+        finally { document.destroy() }
+        val source = OfficeSource(Uri.fromFile(file), file.name)
+        OfficeDocuments.remember(context, source)
+        source
+    }
+
+    fun recentDocuments(context: Context): CompletableFuture<List<OfficeSource>> = submit { OfficeDocuments.recent(context.applicationContext) }
+
+    private fun isWritable(context: Context, source: Uri): Boolean {
+        if (source.scheme == "file") return File(requireNotNull(source.path)).canWrite()
+        return try { context.contentResolver.openFileDescriptor(source, "rw")?.use { true } ?: false }
+        catch (_: IOException) { false }
+        catch (_: SecurityException) { false }
+    }
+
+    private fun loadSession(context: Context, source: Uri, title: String, directory: File, input: File, readOnly: Boolean = false): Session {
         val document = office!!.documentLoad(input.toURI().toASCIIString())
-            ?: throw IOException("LibreOffice 无法打开文档：${office!!.error}")
-        val session = Session(context, source, title, directory, document)
+            ?: throw if (passwordRequested) PasswordRequiredException() else IOException("LibreOffice 无法打开文档：${office!!.error}")
+        val session = Session(context, source, title, directory, document, NativeOfficeInterop.viewId(document), readOnly)
         document.setMessageCallback { number, payload ->
             if (!session.closed) session.onSignal?.invoke(number, payload)
         }
         document.initializeForRendering()
-        session
+        NativeOfficeInterop.setReadOnly(document, session.viewId, readOnly)
+        activeDocuments++
+        return session
     }
 
     private fun initialize(activity: Activity) {
@@ -77,6 +134,13 @@ object NativeOfficeEngine {
         LibreOfficeKit.putenv("SAL_LOK_OPTIONS=compact_fonts")
         LibreOfficeKit.init(activity)
         office = Office(requireNotNull(LibreOfficeKit.getLibreOfficeKitHandle()) { "LibreOffice 初始化失败" })
+        office!!.setMessageCallback { number, url ->
+            if (number == Document.CALLBACK_DOCUMENT_PASSWORD) {
+                val password = if (passwordRequested) null else loadPassword
+                passwordRequested = true
+                NativeOfficeInterop.password(office!!, url.toByteArray(Charsets.UTF_8), password?.toByteArray(Charsets.UTF_8))
+            }
+        }
         office!!.setOptionalFeatures(Document.LOK_FEATURE_DOCUMENT_PASSWORD)
     }
 
@@ -93,15 +157,48 @@ object NativeOfficeEngine {
 
     fun <T> withDocument(session: Session, action: (Document) -> T): CompletableFuture<T> = submit {
         check(!session.closed) { "文档窗口已关闭" }
+        NativeOfficeInterop.activate(session.document, session.viewId)
         action(session.document)
     }
 
     fun insertText(session: Session, text: String): CompletableFuture<Boolean> = withDocument(session) {
+        check(!session.readOnly) { "文档为只读，请先另存为副本" }
         NativeOfficeInterop.paste(it, "text/plain;charset=utf-8", text.toByteArray(Charsets.UTF_8))
     }
 
     fun selectedText(session: Session): CompletableFuture<String> = withDocument(session) {
-        String(NativeOfficeInterop.selection(it), Charsets.UTF_8)
+        String(NativeOfficeInterop.selection(it, "text/plain;charset=utf-8"), Charsets.UTF_8)
+    }
+
+    fun selectedHtml(session: Session): CompletableFuture<String> = withDocument(session) {
+        String(NativeOfficeInterop.selection(it, "text/html"), Charsets.UTF_8)
+    }
+
+    fun command(session: Session, name: String, arguments: String): CompletableFuture<Unit> = withDocument(session) {
+        NativeOfficeInterop.command(it, name, arguments.toByteArray(Charsets.UTF_8))
+    }
+
+    fun paste(session: Session, mimeType: String, bytes: ByteArray): CompletableFuture<Boolean> = withDocument(session) {
+        check(!session.readOnly) { "文档为只读，请先另存为副本" }
+        NativeOfficeInterop.paste(it, mimeType, bytes)
+    }
+
+    fun copyExport(context: Context, file: File, target: Uri): CompletableFuture<Unit> = submit {
+        copyToTarget(context, file, target)
+        file.delete()
+    }
+
+    private fun copyToTarget(context: Context, file: File, target: Uri) {
+        if (target.scheme == "file") {
+            val original = File(requireNotNull(target.path))
+            val pending = File(original.parentFile, ".androiddesktop-${UUID.randomUUID()}.${original.extension}")
+            try { file.copyTo(pending); Os.rename(pending.path, original.path) }
+            finally { pending.delete() }
+        } else {
+            requireNotNull(context.contentResolver.openOutputStream(target, "wt")) { "无法写入所选文件" }.use { output ->
+                file.inputStream().use { it.copyTo(output) }
+            }
+        }
     }
 
     /** Native processing owns document layout and pixels; the display layer requests one tile. */
@@ -115,44 +212,74 @@ object NativeOfficeEngine {
         ByteArrayOutputStream().use { output -> image.compress(Bitmap.CompressFormat.PNG, 100, output); output.toByteArray() }
     }
 
-    fun export(session: Session, format: String): CompletableFuture<File> = withDocument(session) { document ->
-        val target = File(session.directory, "export-${UUID.randomUUID()}.$format")
-        writeNative(document, target, format)
+    fun export(session: Session, format: String, options: String = "", retain: Boolean = false): CompletableFuture<File> = withDocument(session) { document ->
+        val directory = if (retain) File(session.context.cacheDir, "office/exports").apply { mkdirs() } else session.directory
+        val target = File(directory, "export-${UUID.randomUUID()}.$format")
+        writeNative(document, target, format, options)
         target
     }
 
-    fun saveOriginal(session: Session): CompletableFuture<Unit> = withDocument(session) { document ->
-        val format = session.title.substringAfterLast('.', "docx").lowercase()
-        if (session.source.scheme == "file") {
-            val original = File(requireNotNull(session.source.path))
-            val pending = File(original.parentFile, ".androiddesktop-${UUID.randomUUID()}.$format")
-            writeNative(document, pending, format)
-            Os.rename(pending.path, original.path)
-        } else {
-            val pending = File(session.directory, "save-${UUID.randomUUID()}.$format")
-            writeNative(document, pending, format)
-            session.context.contentResolver.openOutputStream(session.source, "wt").use { output ->
-                requireNotNull(output) { "文档未授予写入权限" }.use { stream -> pending.inputStream().use { it.copyTo(stream) } }
-            }
-            pending.delete()
+    fun discardExport(file: File): CompletableFuture<Unit> = submit { file.delete(); Unit }
+
+    /** An immutable native snapshot keeps printing valid after its editor window closes. */
+    fun printSnapshot(session: Session): CompletableFuture<Session> = withDocument(session) { document ->
+        val directory = File(session.context.cacheDir, "office/print/${UUID.randomUUID()}").apply { mkdirs() }
+        val format = when (document.documentType) {
+            Document.DOCTYPE_SPREADSHEET -> "ods"
+            Document.DOCTYPE_PRESENTATION -> "odp"
+            Document.DOCTYPE_DRAWING -> "odg"
+            else -> "odt"
+        }
+        val input = File(directory, "snapshot.$format")
+        try {
+            writeNative(document, input, format)
+            loadSession(session.context, Uri.fromFile(input), session.title, directory, input)
+        } catch (error: Exception) {
+            directory.deleteRecursively()
+            throw error
         }
     }
 
-    private fun writeNative(document: Document, target: File, format: String) {
-        document.saveAs(target.toURI().toASCIIString(), format, "")
-        if (!target.isFile || target.length() == 0L) throw IOException("文档保存失败：${office!!.error}")
+    fun saveOriginal(session: Session): CompletableFuture<Unit> = withDocument(session) { document ->
+        check(!session.readOnly) { "文档为只读，请另存为副本" }
+        val format = session.title.substringAfterLast('.', "docx").lowercase()
+        val checkpoint = File(session.directory, "document.$format")
+        // A real native save resets LOK's modified baseline; a copy export deliberately preserves it.
+        writeNative(document, checkpoint, format, "TakeOwnership")
+        copyToTarget(session.context, checkpoint, session.source)
+    }
+
+    fun adoptSavedCopy(session: Session, target: Uri, title: String, clearModified: Boolean): CompletableFuture<Unit> = withDocument(session) { document ->
+        session.source = target
+        session.title = title
+        session.readOnly = !isWritable(session.context, target)
+        NativeOfficeInterop.setReadOnly(document, session.viewId, session.readOnly)
+        if (clearModified) {
+            val format = title.substringAfterLast('.').lowercase()
+            writeNative(document, File(session.directory, "document.$format"), format, "TakeOwnership")
+        }
+        OfficeDocuments.remember(session.context, OfficeSource(target, title))
+    }
+
+    private fun writeNative(document: Document, target: File, format: String, options: String = "") {
+        val saved = NativeOfficeInterop.saveAs(document, target.toURI().toASCIIString(), format, options.toByteArray(Charsets.UTF_8))
+        if (!saved || !target.isFile || target.length() == 0L) throw IOException("文档保存失败：${office!!.error}")
     }
 
     fun close(session: Session): CompletableFuture<Unit> = submit {
         if (session.closed) return@submit
         session.closed = true
         session.onSignal = null
+        NativeOfficeInterop.activate(session.document, session.viewId)
         session.document.setMessageCallback(null)
         session.document.destroy()
         session.directory.deleteRecursively()
-        pixels = null
-        bitmap?.recycle()
-        bitmap = null
+        activeDocuments--
+        if (activeDocuments == 0) {
+            pixels = null
+            bitmap?.recycle()
+            bitmap = null
+        }
     }
 
     private fun <T> submit(action: () -> T): CompletableFuture<T> {

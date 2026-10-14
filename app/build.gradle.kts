@@ -20,6 +20,12 @@ val buildOfficeInterop = tasks.register<Exec>("buildOfficeInterop") {
     commandLine("pwsh", "-NoProfile", "-File", rootProject.file("command/Build-OfficeInterop.ps1").absolutePath)
 }
 
+// AGP resolves jniLibs source directories before it infers provider dependencies.
+// Every variant must produce these libraries before native merging and packaging.
+tasks.named("preBuild").configure {
+    dependsOn(prepareLibreOfficeEngine, buildOfficeInterop)
+}
+
 android {
     namespace = "io.github.androiddesktop"
     compileSdk = 36
@@ -112,7 +118,7 @@ android {
 
     lint {
         checkReleaseBuilds = false
-        abortOnError = false
+        abortOnError = true
     }
 
         sourceSets.getByName("main").jniLibs.srcDir(layout.buildDirectory.dir("generated/rustJniLibs"))
@@ -124,6 +130,10 @@ android {
 }
 
 dependencies {
+    val media3Version = "1.9.1"
+    implementation("androidx.media3:media3-exoplayer:$media3Version")
+    implementation("androidx.media3:media3-ui:$media3Version")
+    implementation("androidx.exifinterface:exifinterface:1.4.2")
     val shizukuVersion = "13.1.5"
     implementation("dev.rikka.shizuku:api:$shizukuVersion")
     implementation("dev.rikka.shizuku:provider:$shizukuVersion")

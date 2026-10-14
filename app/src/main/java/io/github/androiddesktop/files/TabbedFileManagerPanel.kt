@@ -29,6 +29,7 @@ class TabbedFileManagerPanel(
     private val onDetachTab: (FileTabTransfer) -> Unit,
     private val onCloseWindow: () -> Unit,
     private val onMessage: (String) -> Unit,
+    private val onOpenFile: (File, String, Boolean) -> Unit,
 ) : LinearLayout(activity) {
     private data class Slot(val panel: FileManagerPanel, var tab: TabLayout.Tab, val label: TextView)
     private val slots = mutableListOf<Slot>()
@@ -57,7 +58,7 @@ class TabbedFileManagerPanel(
     }
 
     private fun addTab(transferred: FileManagerPanel? = null) {
-        val panel = transferred ?: FileManagerPanel(activity, controller, dialogHost, onMessage,
+        val panel = transferred ?: FileManagerPanel(activity, controller, dialogHost, onMessage, onOpenFile,
             initialPath = slots.getOrNull(strip.selectedTabPosition)?.panel?.locationPath ?: controller.sharedRoot.absolutePath)
         val tab = strip.newTab()
         val label = TextView(activity).apply {

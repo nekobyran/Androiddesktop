@@ -5,7 +5,6 @@ import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
 import android.os.Handler
@@ -16,7 +15,6 @@ import android.text.format.DateFormat
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
-import android.webkit.MimeTypeMap
 
 
 import android.widget.FrameLayout
@@ -31,7 +29,6 @@ import io.github.androiddesktop.DesktopMaterialDialogSpec
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
-import androidx.core.content.FileProvider
 import androidx.core.graphics.ColorUtils
 import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -58,6 +55,7 @@ class FileManagerPanel(
     private val controller: AndroidFileManagerController,
     private val dialogHost: DesktopMaterialDialogHost,
     private val onMessage: (String) -> Unit,
+    private val onOpenFile: (File, String, Boolean) -> Unit,
     initialPath: String = controller.sharedRoot.absolutePath,
 ) : LinearLayout(activity) {
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -79,6 +77,7 @@ class FileManagerPanel(
     val locationPath: String get() = currentPath
     var onLocationChanged: ((String) -> Unit)? = null
     private var currentParentPath: String? = null
+    private var applicationDocumentsLocation = false
     private var generation = 0
     private var disposed = false
     private var searchRunnable: Runnable? = null
@@ -293,6 +292,7 @@ class FileManagerPanel(
         if (disposed) return
         if (addHistory && path != currentPath) history.addLast(currentPath)
         currentPath = path
+        applicationDocumentsLocation = false
         onLocationChanged?.invoke(path)
         listView.scrollToPosition(0)
         currentParentPath = null
@@ -309,6 +309,7 @@ class FileManagerPanel(
         if (history.isEmpty()) return
         val target = history.removeLast()
         currentPath = target
+        applicationDocumentsLocation = false
         onLocationChanged?.invoke(target)
         listView.scrollToPosition(0)
         currentParentPath = null
@@ -334,6 +335,8 @@ class FileManagerPanel(
             if (disposed || requestGeneration != generation) return@callback
             result.onSuccess { listing ->
                 currentParentPath = listing.parentPath
+                applicationDocumentsLocation = listing.applicationDocuments
+                updateAccessBar()
                 pathView.text = compactPath(currentPath)
                 renderListing(listing, query)
                 updateNavigationButtons()
@@ -485,7 +488,12 @@ class FileManagerPanel(
 
     private fun updateAccessBar() {
         if (!::accessBar.isInitialized) return
-        if (isRestrictedPath(currentPath)) {
+        val documentsPath = controller.documentsRoot.absolutePath
+        if (applicationDocumentsLocation || currentPath == documentsPath || currentPath.startsWith(documentsPath + File.separator)) {
+            accessText.text = "应用文档：可直接读取和保存，无需共享存储授权"
+            accessButton.visibility = View.GONE
+            accessBar.background = Material3Tokens.surface(Material3Tokens.SecondaryContainer, dp(10))
+        } else if (isRestrictedPath(currentPath)) {
             val state = controller.restrictedAccessState()
             accessText.text = when {
                 state.granted -> "Android/data：${state.message}"
@@ -599,7 +607,10 @@ class FileManagerPanel(
 
     private fun showEntryMenu(anchor: View, entry: AndroidFileManagerController.FileEntry) {
         val items = buildList {
-            if (!entry.isDirectory) add(KotlinDesignActionMenu.Item(1, "打开", iconRes = R.drawable.ic_open_24) { openFile(entry) })
+            if (!entry.isDirectory) {
+                add(KotlinDesignActionMenu.Item(1, "打开", iconRes = R.drawable.ic_open_24) { openFile(entry) })
+                add(KotlinDesignActionMenu.Item(5, "打开方式", iconRes = R.drawable.ic_open_24) { openFile(entry, choose=true) })
+            }
             add(KotlinDesignActionMenu.Item(2, "重命名", iconRes = R.drawable.ic_edit_24) { showRenameDialog(entry) })
             add(KotlinDesignActionMenu.Item(3, "复制路径", iconRes = R.drawable.ic_copy_24) { copyPath(entry.path) })
             add(KotlinDesignActionMenu.Item(4, "删除", iconRes = R.drawable.ic_delete_24, destructive = true) { confirmDelete(entry) })
@@ -607,26 +618,11 @@ class FileManagerPanel(
         KotlinDesignActionMenu.show(anchor, items)
     }
 
-    private fun openFile(entry: AndroidFileManagerController.FileEntry) {
+    private fun openFile(entry: AndroidFileManagerController.FileEntry, choose: Boolean = false) {
         statusView.text = "正在准备打开 ${entry.name}…"
         controller.prepareForOpen(entry) { result ->
             result.onSuccess { file ->
-                val uri = runCatching {
-                    FileProvider.getUriForFile(activity, "${activity.packageName}.fileprovider", file)
-                }.getOrElse {
-                    showOperationError("无法创建文件访问 URI", it)
-                    return@onSuccess
-                }
-                val mime = mimeType(entry.name)
-                val intent = Intent(Intent.ACTION_VIEW).apply {
-                    setDataAndType(uri, mime)
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_DOCUMENT)
-                }
-                val launched = runCatching { activity.startActivity(intent); true }.getOrDefault(false)
-                if (!launched) {
-                    Toast.makeText(activity, "没有可打开此文件类型的应用", Toast.LENGTH_SHORT).show()
-                    showFileDetails(entry)
-                }
+                onOpenFile(file, entry.name, choose)
                 statusView.text = entry.name
             }.onFailure { showOperationError("打开失败", it) }
         }
@@ -731,11 +727,6 @@ class FileManagerPanel(
         "文本" -> "≡"
         "PDF" -> "▤"
         else -> "□"
-    }
-
-    private fun mimeType(name: String): String {
-        val extension = name.substringAfterLast('.', "").lowercase()
-        return MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension) ?: "application/octet-stream"
     }
 
     private fun formatDate(value: Long?): String = value?.let {

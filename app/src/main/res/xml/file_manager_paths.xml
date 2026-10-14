@@ -2,4 +2,5 @@
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
     <external-path name="shared_storage" path="." />
     <cache-path name="file_manager_cache" path="file_manager_open/" />
+    <files-path name="documents" path="documents/" />
 </paths>

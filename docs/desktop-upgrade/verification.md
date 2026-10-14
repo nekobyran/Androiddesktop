@@ -61,6 +61,29 @@ pwsh -NoProfile -File command/Verify-DesktopTabs.ps1 -SkipBuild
 
 已核对的开源逻辑参考：Lightning Browser 的 MPL-2.0 `TabPager.kt`（保留与重挂 WebView），Apache-2.0 Material Components `TabLayout`（文件标签），Apache-2.0 AndroidX Media `MediaCodecVideoRenderer`（渲染事件）。本项目使用自身的状态与生命周期实现。
 
+## 内置媒体、文件打开与 Office 窗口进展
+
+- Office 最新完整 7 项实测全部通过（33.515 秒），覆盖 Unicode 编辑保存、交错文档隔离、编辑器关闭后的打印快照、后台初始化、三格式持久新建、只读/密码及保存失败恢复、真实工具栏格式与页面尺寸。详见 `libreoffice-engine.md`。不据此宣称复杂 Word/PDF 全部工具或 WPS 级生产能力已经完成。
+- 官方内置音乐/视频使用 Media3 1.9.1，TextureView 遵循 managed 窗口层级；后台暂停、恢复和关闭释放已实测。图片使用异步采样和 Exif 1.4.2，支持缩放、拖动、旋转，关闭回收位图。
+- 文本编辑支持 UTF-8/Unicode、编码选择、查找替换、保存快照、另存身份和脏关闭确认。首次五项媒体实测发现“放弃”会再次触发关闭确认，已把确认后的关闭动画从询问路径拆开。修复后的完整五项全部通过，32.122 秒，证据 `runtime/mumu-1/builtin-media-fixed/`。
+- 媒体测试使用本地生成的真实 WAV、MP3 和 MediaCodec/EGL/MediaMuxer 编码的 AVC MP4，验证播放时钟、真实 TextureView 像素与释放。3200 × 2200 JPEG 覆盖 Exif 旋转、采样和手势。设备视频窗口图片已人工查看；首次宿主视频截图有 Windows 错误弹窗遮挡，不作为宿主视觉通过证据。
+- `FileApplicationRouter` 统一应用内打开方式、显式外部 ComponentName、FileProvider 只读授予和后缀默认索引。默认应用界面用 Material 后缀与应用下拉；输入新后缀立即使旧列表失效。设置页 TextInputLayout 布局参数错误已修复；两项完整运行验证通过，覆盖 TXT/DOCX 真实窗口、菜单实际点击、每次询问、持久内置默认值、Activity 重启读取及显式“打开方式”。
+
+### 2026-10-15 最新回归及视觉修复
+
+- 功能测试通过后仍检查设备像素：发现 `enforceVisualPolicy()` 把 focused 弹窗的 elevation 归零，导致文本窗口盖住设置和打开方式。现保留窗口管理器的 focus elevation，用平台 Outline 的零 shadow alpha 保持圆角和无阴影外观。实测原生按钮坐标点击、弹窗层级及稳定画面全部通过；三张设备图片已人工查看。
+- 最新默认应用测试 `runtime/mumu-1/file-applications-stacking-fixed/`：2 项，7.551 秒。媒体回归 `runtime/mumu-1/builtin-media-stacking-final/`：5 项，7.349 秒。Office 回归 `runtime/mumu-1/office-host-final/`：7 项，33.348 秒。各轮测试记录和对应生成文件独立保留。
+- 最新四 ABI debug、debug instrumentation 和严格 Lint 构建位于 `media-office-lint-final-build/`。修复三个 SuspiciousIndentation 错误，并把 Gradle `abortOnError` 恢复为 true；当前 Lint 0 Error / 218 Warning。此前仅“Lint 任务执行成功”不能代表没有错误，已以实际 XML 报告补正证据。
+- Windows 宿主取证仍受其他 Codex 窗口及 Git 错误弹窗遮挡，`office-host-final/host-office.png` 不作为视觉通过证据。宿主验证脚本现在检查实际前台状态，并在错误路径等待自身 instrumentation 完成，避免遗留并发测试。Android 设备图片和运行证据通过；无遮挡宿主取证仍待完成。
+- 应用文档位置此前指向整个私有根目录，而且旧文件控制器只允许共享存储，导致新建 Word 无法从自己的文件选择器选取。控制器现在线程内建立 documents 目录，直接操作范围统一为共享存储和应用文档两个根；应用文档无需共享存储授权，父目录保持在对应根内。文件应用与媒体/Office 选择器复用同一位置列表，目录所属范围由 IO 结果提供，兼顾 Android 路径别名。三项完整实测通过（9.351 秒）：真实新建 Word、下拉进入应用文档、滚动并选中该文件、打开原生编辑器，以及此前全部默认应用检查。证据 `runtime/mumu-1/file-applications-documents-scope-fixed/`。
+- 00:53 最新源码基线复验 `runtime/mumu-1/file-applications-baseline-final/` 三项全部通过，覆盖应用文档、默认应用重启持久化和原生窗口路由。对应四 ABI debug、instrumentation 与严格 Lint 构建 `managed-apps-document-scope-final-build/` 成功；阶段 APK 元数据记录于 `managed-apps-stage-artifacts.json`。此基线用于继续图片编辑及视频剪辑实现。
+
+## 新增图片编辑与视频剪辑要求
+
+2026-10-15 用户明确要求图片程序可以编辑、视频程序具有基本剪辑。该要求已加入完整任务流；只读查看或播放不满足此项。图片将覆盖实际裁剪、旋转/翻转、亮度和对比度、撤销及保存副本；视频覆盖片段区间、预览、分段和合并、真实 MP4 导出与取消。实现与输出验证正在推进，当前媒体五项测试仅证明原有查看/播放/文本边界。
+
+复现入口：`command/Verify-BuiltinMedia.ps1`、`command/Verify-FileApplications.ps1`、`command/Verify-OfficeWindow.ps1`。本轮四 ABI debug、instrumentation 与 Lint 已通过；当前仍是开发版本，正式签名交付与完整目标验收继续推进。
+
 ## 后续必须完成的验收
 
 | 范围 | 剩余工作 |
@@ -72,9 +95,9 @@ pwsh -NoProfile -File command/Verify-DesktopTabs.ps1 -SkipBuild
 | 启动台 | 图标缓存与后台对比、跳过自定义图标比较、保留自定义图标、可测的启动开销 |
 | 设置 | 下拉选值与保存、集中透明度/背景/圆角、窄窗口与键盘可达性 |
 | 浏览器 | 拖动可视中间帧、原生主页未提交输入的移交、窄窗口适配、收藏/历史/下载等完整功能、真实网站与多标签性能 |
-| 文件应用 | 拖动可视中间帧与窄窗口适配、内部存储拖到桌面、后缀处理与默认应用 |
-| 内置程序 | 可用的图片、TXT、MP3、MP4、PDF 与 Office 程序 |
-| Office | 原生窗口与 HTML 桥接入口、全部工具操作、复杂文件与 PDF 编辑、保存错误处理、多文档与长期性能。现有原生基础检查不构成 WPS 级完整生产验收 |
+| 文件应用 | 拖动可视中间帧与窄窗口适配、内部存储拖到桌面；更多后缀及外部应用 URI 边界 |
+| 内置程序 | 图片编辑的全尺寸真实输出；视频分段、合并、导出与取消；尺寸/DPI、更多媒体轨道和大文件性能、PDF 全工具与生产流程。现有五项测试覆盖查看/播放/文本 |
+| Office | 全部工具操作、复杂文件与 PDF 编辑、多文档和长期性能、保存期间继续编辑及关闭路径；窗口与七项生产边界检查不构成 WPS 级完整生产验收 |
 | 远程 | 流畅真实画面和输入、Alt+Shift 释放聚焦、权限保持/恢复、无障碍与无线调试设置 |
 | 交付 | 完整代码审查、稳定签名构建、GitHub 推送与正式 Release |
 

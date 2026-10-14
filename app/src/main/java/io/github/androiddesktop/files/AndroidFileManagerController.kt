@@ -53,6 +53,7 @@ class AndroidFileManagerController(private val activity: Activity) {
         val parentPath: String?,
         val entries: List<FileEntry>,
         val searchedNodes: Int? = null,
+        val applicationDocuments: Boolean = false,
     )
 
     data class AccessState(
@@ -77,12 +78,18 @@ class AndroidFileManagerController(private val activity: Activity) {
 
     @Suppress("DEPRECATION")
     val sharedRoot: File by lazy { Environment.getExternalStorageDirectory() }
+    val documentsRoot = File(activity.filesDir, "documents")
+
+    init {
+        ioExecutor.execute { documentsRoot.mkdirs() }
+    }
 
     val locations: List<Location>
         get() = listOf(
             Location("此电脑", "▣", sharedRoot.absolutePath),
             Location("下载", "↓", publicDirectory(Environment.DIRECTORY_DOWNLOADS)),
             Location("文档", "▤", publicDirectory(Environment.DIRECTORY_DOCUMENTS)),
+            Location("应用文档", "▤", documentsRoot.absolutePath),
             Location("图片", "▧", publicDirectory(Environment.DIRECTORY_PICTURES)),
             Location("视频", "▶", publicDirectory(Environment.DIRECTORY_MOVIES)),
             Location("音乐", "♫", publicDirectory(Environment.DIRECTORY_MUSIC)),
@@ -375,23 +382,23 @@ class AndroidFileManagerController(private val activity: Activity) {
     }
 
     private fun listDirect(path: String): DirectoryListing {
-        if (!hasBroadStorageAccess() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+        val directory = safeDirectFile(path)
+        if (isInsideSharedRoot(directory) && !hasBroadStorageAccess() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             throw SecurityException("需要授予全部文件访问权限后才能读取共享存储")
         }
-        val directory = safeDirectFile(path)
         if (!directory.isDirectory) throw IOException("目录不存在: ${directory.path}")
         val entries = directory.listFiles()?.map(::directEntry)
             ?.sortedWith(entryComparator)
             ?: throw SecurityException("无法读取目录: ${directory.path}")
-        val parent = directory.parentFile?.canonicalFile?.takeIf { isInsideSharedRoot(it) }?.absolutePath
-        return DirectoryListing(directory.absolutePath, parent, entries)
+        val parent = directory.parentFile?.canonicalFile?.takeIf { isInsideDirectRoot(it) }?.absolutePath
+        return DirectoryListing(directory.absolutePath, parent, entries, applicationDocuments = !isInsideSharedRoot(directory))
     }
 
     private fun searchDirect(path: String, query: String): DirectoryListing {
-        if (!hasBroadStorageAccess() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+        val root = safeDirectFile(path)
+        if (isInsideSharedRoot(root) && !hasBroadStorageAccess() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             throw SecurityException("需要授予全部文件访问权限后才能搜索共享存储")
         }
-        val root = safeDirectFile(path)
         if (!root.isDirectory) throw IOException("目录不存在: ${root.path}")
         val needle = query.lowercase()
         val queue = ArrayDeque<File>()
@@ -404,13 +411,15 @@ class AndroidFileManagerController(private val activity: Activity) {
             for (child in children) {
                 if (++scanned > MAX_SEARCH_NODES) break
                 val safe = runCatching { child.canonicalFile }.getOrNull() ?: continue
-                if (!isInsideSharedRoot(safe)) continue
+                if (!isInsideDirectRoot(safe)) continue
                 if (child.name.lowercase().contains(needle)) results += directEntry(child)
                 if (child.isDirectory && queue.size < MAX_SEARCH_QUEUE) queue.addLast(child)
                 if (results.size >= MAX_SEARCH_RESULTS) break
             }
         }
-        return DirectoryListing(root.absolutePath, root.parentFile?.absolutePath, results.sortedWith(entryComparator), scanned)
+        val parent = root.parentFile?.canonicalFile?.takeIf { isInsideDirectRoot(it) }?.absolutePath
+        return DirectoryListing(root.absolutePath, parent, results.sortedWith(entryComparator), scanned,
+            applicationDocuments = !isInsideSharedRoot(root))
     }
 
     private fun directEntry(file: File): FileEntry = FileEntry(
@@ -556,7 +565,7 @@ class AndroidFileManagerController(private val activity: Activity) {
     private fun safeDirectFile(path: String): File {
         if (path.isBlank() || path.indexOf('\u0000') >= 0) throw IllegalArgumentException("文件路径无效")
         val file = File(path).canonicalFile
-        if (!isInsideSharedRoot(file)) throw SecurityException("拒绝访问共享存储范围外的路径")
+        if (!isInsideDirectRoot(file)) throw SecurityException("拒绝访问共享存储和应用文档范围外的路径")
         return file
     }
 
@@ -565,13 +574,21 @@ class AndroidFileManagerController(private val activity: Activity) {
         return file == root || file.path.startsWith(root.path + File.separator)
     }
 
+    private val directRoots by lazy {
+        listOf(sharedRoot.canonicalPath, documentsRoot.canonicalPath).map { it to (it + File.separator) }
+    }
+
+    private fun isInsideDirectRoot(file: File): Boolean = directRoots.any { (path, prefix) ->
+        file.path == path || file.path.startsWith(prefix)
+    }
+
     private fun deleteDirect(file: File) {
         if (!file.exists()) throw IOException("文件不存在")
         if (file.isDirectory) {
             val children = file.listFiles() ?: throw IOException("无法读取目录")
             children.forEach { child ->
                 val safeChild = child.canonicalFile
-                if (!isInsideSharedRoot(safeChild)) throw SecurityException("拒绝越出共享存储")
+                if (!isInsideDirectRoot(safeChild)) throw SecurityException("拒绝越出共享存储或应用文档")
                 deleteDirect(safeChild)
             }
         }

@@ -2,11 +2,11 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' https://androiddesktop.office data: file:; font-src 'self'; connect-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' https://androiddesktop.office data:; font-src 'self'; connect-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'">
   <title>Androiddesktop 文档</title>
   <style>
-    /* A quiet Material workspace keeps the document, rather than the chrome, prominent. */
+    /* Material surfaces surround the native document canvas. */
     :root { color-scheme: light dark; --primary:#276b42; --on-primary:#fff; --primary-container:#a9f2bb; --on-primary-container:#06391c; --surface:#f7faf5; --surface-low:#eef3eb; --surface-high:#e5ebe2; --on-surface:#19201b; --on-surface-variant:#46534a; --outline:#718074; --outline-variant:#c5d0c7; --error:#ba1a1a; --paper:#fff; --paper-ink:#1f2521; --radius:12px; --zoom:1; --document-width:794px; --document-height:1123px; --document-padding:24px; --font-family:'Segoe UI Variable','Segoe UI','Noto Sans SC',sans-serif; }
     @media(prefers-color-scheme:dark) { :root { --primary:#8ed6a2; --on-primary:#003916; --primary-container:#0d5129; --on-primary-container:#a9f2bb; --surface:#101611; --surface-low:#19201b; --surface-high:#2b322d; --on-surface:#dfe6dd; --on-surface-variant:#bdc9bf; --outline:#87958a; --outline-variant:#3d4a40; --error:#ffb4ab; } }
     * { box-sizing:border-box; }
@@ -88,9 +88,30 @@
     .error-panel.visible { display:block; }
     #error-detail { color:var(--on-surface-variant); overflow-wrap:anywhere; }
     .loading.failed .progress,.loading.failed #loading-label { display:none; }
+    .start-panel { display:none; width:min(640px,100%); padding:28px; overflow:auto; }
+    .loading.home { align-items:stretch; justify-content:flex-start; overflow:auto; }
+    .loading.home .progress,.loading.home #loading-label { display:none; }
+    .loading.home .start-panel { display:block; margin:auto; }
+    .start-panel h1 { margin:0 0 8px; font-size:26px; font-weight:600; }
+    .start-panel p { color:var(--on-surface-variant); line-height:1.7; margin:0 0 20px; }
+    .create-actions { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:24px; }
+    .create-actions button { padding:12px 16px; min-height:48px; background:var(--surface); border:1px solid var(--outline-variant); }
+    .recent-heading { margin:8px 0; font-size:12px; color:var(--on-surface-variant); }
+    .recent-list { display:flex; flex-direction:column; gap:4px; }
+    .recent-list button { justify-content:flex-start; text-align:left; overflow:hidden; text-overflow:ellipsis; }
+    #recent-menu { max-height:calc(100% - 100px); max-width:calc(100% - 16px); overflow:auto; }
     .help { margin:0; color:var(--on-surface-variant); }
     @media(max-width:640px) { :root { --document-padding:12px; } .app { grid-template-rows:52px 40px auto minmax(0,1fr) 36px; } button,.icon-button { min-height:40px; } .header { padding:4px 8px; gap:7px; } .save-state { display:none; } .header .primary { font-size:12px; padding:6px 12px; } .tabs { padding:0 6px; } .tabs button { padding:4px 13px; } .ribbon { padding:6px; } .ribbon .icon-button { width:40px; } .group { padding:0 5px; } .workspace.show-parts { grid-template-columns:120px minmax(0,1fr); } #zoom-range { width:62px; } .statusbar { gap:7px; padding:2px 7px; } #word-count { display:none; } }
     @media(pointer:coarse) { button,.icon-button { min-width:48px; min-height:48px; } .tabs button { min-height:48px; } .menu button { min-height:48px; } }
+    .desktop-ui button { min-width:0; min-height:36px; }
+    .desktop-ui .icon-button { min-width:36px; min-height:36px; }
+    .desktop-ui .tabs button { min-height:35px; }
+    .desktop-ui .statusbar button { min-height:24px; }
+    @media(max-height:340px) {
+      .app { grid-template-rows:48px 36px minmax(0,1fr) 30px; }
+      .ribbon { position:absolute; top:84px; left:0; right:0; z-index:6; display:block; opacity:0; visibility:hidden; pointer-events:none; transform:translateY(-4px); box-shadow:0 8px 16px #0002; transition:opacity 140ms,transform 140ms,visibility 140ms; }
+      .ribbon.peek { opacity:1; visibility:visible; pointer-events:auto; transform:none; }
+    }
     @media(prefers-reduced-motion:reduce) { *,*::before,*::after { animation:none!important; transition:none!important; } .cursor { opacity:1; } }
   </style>
 </head>
@@ -135,6 +156,8 @@
       <span class="document-name" id="document-name">正在打开文档</span>
       <span class="save-state" id="save-state" role="status">离线编辑</span>
       <span class="spacer"></span>
+      <button id="new-document" aria-label="新建文档">新建</button>
+      <button data-host="open" title="打开文档">打开</button>
       <button class="icon-button" id="find-open" aria-label="查找文档内容" title="查找 Ctrl+F"><svg><use href="#i-search"/></svg></button>
       <button class="primary" id="save" title="保存 Ctrl+S"><svg><use href="#i-save"/></svg>保存</button>
       <button class="icon-button" id="more" aria-label="更多文档操作"><svg><use href="#i-more"/></svg></button>
@@ -177,11 +200,13 @@
         <div class="paper-wrap"><div class="paper" id="paper"><div class="tile-layer" id="tiles"></div><div class="selection-layer" id="selection"></div><div class="sr-only" id="accessible-document" role="document" aria-label="当前文档内容"></div><div id="cursor" class="cursor" hidden></div><textarea id="ime" aria-label="文档文字输入" autocapitalize="off" autocomplete="off" spellcheck="false"></textarea></div></div>
       </div>
       <div class="find" id="find" role="search"><label class="sr-only" for="find-query">查找内容</label><input id="find-query" placeholder="在文档中查找"><button class="icon-button" id="find-previous" aria-label="上一个结果"><svg><use href="#i-up"/></svg></button><button class="icon-button" id="find-next" aria-label="下一个结果"><svg><use href="#i-down"/></svg></button><button class="icon-button" id="find-close" aria-label="关闭查找"><svg><use href="#i-close"/></svg></button></div>
-      <div class="loading" id="loading" role="status"><div class="progress"></div><span id="loading-label">正在加载排版引擎…</span><div class="error-panel" id="error-panel"><h2>文档尚未打开</h2><p id="error-detail"></p><button class="primary" data-host="retry">重新打开</button></div></div>
+      <div class="loading" id="loading" role="status"><div class="progress"></div><span id="loading-label">正在加载排版引擎…</span><div class="start-panel"><h1>开始一个文档</h1><p>创建、编辑和保存文档，或从最近使用的文件继续。</p><div class="create-actions"><button data-create="Word"><svg><use href="#i-document"/></svg>Word 文档</button><button data-create="Spreadsheet"><svg><use href="#i-table"/></svg>电子表格</button><button data-create="Presentation"><svg><use href="#i-page"/></svg>演示文稿</button></div><div class="recent-heading">最近使用</div><div class="recent-list" id="recent-list"></div><button class="primary" data-host="open">打开其他文档</button></div><div class="error-panel" id="error-panel"><h2>文档尚未打开</h2><p id="error-detail"></p><button class="primary" data-host="open">选择文档</button><button data-host="retry">重新打开</button></div></div>
     </section>
     <footer class="statusbar"><span id="page-status">准备就绪</span><span id="word-count"></span><span id="engine-status" class="save-state">本地文档</span><span class="spacer"></span><div class="zoom-controls"><button id="zoom-minus" aria-label="缩小">−</button><label class="sr-only" for="zoom-range">文档缩放百分比</label><input id="zoom-range" type="range" min="25" max="300" value="100" step="5"><button id="zoom-plus" aria-label="放大">＋</button><button id="zoom-label" title="恢复到 100%">100%</button></div></footer>
   </main>
-  <div class="menu" id="file-menu" role="menu" aria-label="文档操作"><button role="menuitem" data-export="docx">另存为 Word</button><button role="menuitem" data-export="odt">另存为 OpenDocument</button><button role="menuitem" data-export="pdf">导出 PDF</button><button role="menuitem" data-host="print">打印文档</button><button role="menuitem" data-host="properties">文档属性</button><button role="menuitem" data-host="about">引擎与许可证</button></div>
+  <div class="menu" id="create-menu" role="menu" aria-label="新建文档"><button role="menuitem" data-create="Word">Word 文档</button><button role="menuitem" data-create="Spreadsheet">电子表格</button><button role="menuitem" data-create="Presentation">演示文稿</button></div>
+  <div class="menu" id="recent-menu" role="menu" aria-label="最近使用的文档"></div>
+  <div class="menu" id="file-menu" role="menu" aria-label="文档操作"><button role="menuitem" data-host="recent">最近使用</button><button role="menuitem" data-export="docx">另存为 Word</button><button role="menuitem" data-export="odt">另存为 OpenDocument</button><button role="menuitem" data-export="pdf">导出 PDF</button><button role="menuitem" data-host="print">打印文档</button><button role="menuitem" data-host="properties">文档属性</button><button role="menuitem" data-host="about">引擎与许可证</button></div>
   <div class="menu" id="context-menu" role="menu" aria-label="编辑操作"><button role="menuitem" data-action="cut"><svg><use href="#i-cut"/></svg>剪切<span class="shortcut">Ctrl+X</span></button><button role="menuitem" data-action="copy"><svg><use href="#i-copy"/></svg>复制<span class="shortcut">Ctrl+C</span></button><button role="menuitem" data-action="paste"><svg><use href="#i-paste"/></svg>粘贴<span class="shortcut">Ctrl+V</span></button><button role="menuitem" data-uno="SelectAll">全选<span class="shortcut">Ctrl+A</span></button><button role="menuitem" data-uno="InsertAnnotation">添加批注</button></div>
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
   <script>
@@ -190,7 +215,7 @@
       const $ = id => document.getElementById(id);
       const view = $('view'), paper = $('paper'), layer = $('tiles'), ime = $('ime');
       let zoomPreview = null;
-      const state = { zoom:1, widthTwips:11910, heightTwips:16838, generation:0, ready:false, dirty:false, part:0, tiles:new Map(), viewportFrame:0, toastTimer:0, pointer:null, touchTap:null, composing:false };
+      const state = { zoom:1, widthTwips:11910, heightTwips:16838, generation:0, requestId:0, completeRequest:0, ready:false, dirty:false, readOnly:false, part:0, tiles:new Map(), viewportFrame:0, toastTimer:0, pointer:null, touchTap:null, composing:false };
       const twipScale = () => (96 / 1440) * state.zoom;
       function send(message) {
         if (window.OfficeHost && typeof window.OfficeHost.postMessage === 'function') window.OfficeHost.postMessage(JSON.stringify(message));
@@ -201,8 +226,10 @@
         state.ready=!busy;
         $('loading').classList.toggle('hidden',!busy);
         document.querySelectorAll('[data-uno],[data-action],[data-export],#save,#insert-table,#insert-link,[data-host="insert-image"],[data-host="print"],#font-family,#font-size,#font-color,#page-size,#orientation').forEach(control=>control.disabled=busy);
+        if(state.readOnly) document.querySelectorAll('[data-uno]:not([data-uno="SelectAll"]),[data-action="cut"],[data-action="paste"],#save,#insert-table,#insert-link,[data-host="insert-image"],#font-family,#font-size,#font-color,#page-size,#orientation').forEach(control=>control.disabled=true);
+        ime.readOnly=state.readOnly;
       }
-      function focusDocument() { if (state.ready) ime.focus({ preventScroll:true }); }
+      function focusDocument() { document.querySelector('.ribbon').classList.remove('peek'); if (state.ready) ime.focus({ preventScroll:true }); }
       function toast(text, error=false) {
         const node = $('toast'); node.textContent = text; node.classList.add('open'); node.setAttribute('role', error ? 'alert' : 'status');
         clearTimeout(state.toastTimer); state.toastTimer = setTimeout(() => node.classList.remove('open'), error ? 6500 : 3500);
@@ -214,9 +241,10 @@
         menu.style.top = Math.max(8, Math.min(y, innerHeight - menu.offsetHeight - 8)) + 'px';
         menu.querySelector('button')?.focus({ preventScroll:true });
       }
-      function selectPanel(name) {
+      function selectPanel(name, opened=false) {
         document.querySelectorAll('[data-panel]').forEach(button => { const selected = button.dataset.panel === name; button.setAttribute('aria-selected', String(selected)); button.tabIndex = selected ? 0 : -1; });
         document.querySelectorAll('.ribbon-panel').forEach(panel => { const selected = panel.id === 'panel-' + name; panel.classList.toggle('active', selected); panel.inert = !selected; });
+        document.querySelector('.ribbon').classList.toggle('peek',opened);
         scheduleViewport();
       }
       function updateGeometry() {
@@ -227,12 +255,13 @@
         if (state.viewportFrame || !state.ready) return;
         state.viewportFrame = requestAnimationFrame(() => {
           state.viewportFrame = 0;
+          view.setAttribute('aria-busy','true');
           const paperRect = paper.getBoundingClientRect(), viewRect = view.getBoundingClientRect();
           const left = Math.max(0, viewRect.left - paperRect.left), top = Math.max(0, viewRect.top - paperRect.top);
-          send({ type:'viewport', width:view.clientWidth, height:view.clientHeight, zoom:state.zoom, scrollX:left, scrollY:top, dpr:devicePixelRatio || 1, generation:state.generation });
+          send({ type:'viewport', width:view.clientWidth, height:view.clientHeight, zoom:state.zoom, scrollX:left, scrollY:top, dpr:(devicePixelRatio || 1)*(visualViewport?.scale || 1), generation:state.generation, requestId:++state.requestId });
           // Keep only a viewport halo. Native rendering owns tile size and generation.
           for (const [key,tile] of state.tiles) {
-            if (tile.x + tile.width < left - view.clientWidth || tile.x > left + view.clientWidth*2 || tile.y + tile.height < top - view.clientHeight || tile.y > top + view.clientHeight*2) { tile.node.remove(); state.tiles.delete(key); }
+            if (tile.x + tile.width < left - view.clientWidth || tile.x > left + view.clientWidth*2 || tile.y + tile.height < top - view.clientHeight || tile.y > top + view.clientHeight*2) { tile.node?.remove(); state.tiles.delete(key); }
           }
         });
       }
@@ -241,15 +270,14 @@
         if (Math.abs(zoom-state.zoom) < .001) return;
         const ratio = zoom / state.zoom, previousX = view.scrollLeft, previousY = view.scrollTop;
         const oldZoom = state.zoom;
-        if (layer.childElementCount) {
-          zoomPreview?.remove();
+        if (!zoomPreview && layer.childElementCount) {
           zoomPreview = document.createElement('div'); zoomPreview.className='tile-layer';
-          zoomPreview.style.transformOrigin='0 0'; zoomPreview.style.transform='scale('+ratio+')';
+          zoomPreview.style.transformOrigin='0 0'; zoomPreview.dataset.zoom=String(oldZoom);
           zoomPreview.style.width=state.widthTwips*96/1440*oldZoom+'px'; zoomPreview.style.height=state.heightTwips*96/1440*oldZoom+'px';
           while(layer.firstChild) zoomPreview.append(layer.firstChild);
           paper.insertBefore(zoomPreview,layer);
-        } else if (zoomPreview) zoomPreview.style.transform='scale('+zoom/(Number(zoomPreview.dataset.zoom)||oldZoom)+')';
-        if (zoomPreview && !zoomPreview.dataset.zoom) zoomPreview.dataset.zoom=String(oldZoom);
+        } else layer.replaceChildren();
+        if (zoomPreview) zoomPreview.style.transform='scale('+zoom/Number(zoomPreview.dataset.zoom)+')';
         state.zoom = zoom; state.generation++; state.tiles.clear(); updateGeometry();
         view.scrollLeft = (previousX+anchorX)*ratio-anchorX; view.scrollTop = (previousY+anchorY)*ratio-anchorY;
         $('zoom-range').value = String(Math.round(zoom*100)); $('zoom-label').textContent = Math.round(zoom*100) + '%'; scheduleViewport();
@@ -257,38 +285,70 @@
       function fitWidth() { setZoom((view.clientWidth-48) / (state.widthTwips*96/1440)); }
       function renderParts(parts) {
         const fragment = document.createDocumentFragment();
-        parts.forEach((part,index) => { const button = document.createElement('button'); button.textContent = typeof part === 'string' ? part : part.name || '第 ' + (index+1) + ' 页'; button.dataset.index = String(index); button.setAttribute('aria-pressed', String(index === state.part)); button.onclick = () => send({type:'part',index}); fragment.append(button); });
+        parts.forEach((part,index) => { const button = document.createElement('button'); button.textContent = typeof part === 'string' ? part : part.name || '第 ' + (index+1) + ' 页'; button.dataset.index = String(index); button.setAttribute('aria-pressed', String(index === state.part)); button.onclick = () => { if(typeof part==='object' && part.y!==undefined) view.scrollTop=part.y*twipScale(); else send({type:'part',index}); }; fragment.append(button); });
         $('parts-list').replaceChildren(fragment);
       }
       function receive(message) {
         const data = typeof message === 'string' ? JSON.parse(message) : message;
         switch (data.type) {
+          case 'ui-scale': {
+            const scale=data.density/(devicePixelRatio || 1);
+            document.querySelector('meta[name="viewport"]').content='width='+data.width+',initial-scale='+scale+',minimum-scale='+scale+',maximum-scale='+scale;
+            document.body.classList.toggle('desktop-ui',data.desktop); scheduleViewport(); break;
+          }
+          case 'empty': setBusy(true); $('loading').classList.add('home'); $('document-name').textContent='文档'; break;
+          case 'recent': {
+            for(const id of ['recent-list','recent-menu']) {
+              const container=$(id), fragment=document.createDocumentFragment();
+              for(const entry of data.documents) {
+                const button=document.createElement('button'); button.textContent=entry.title;
+                button.onclick=()=>{send({type:'open-recent',uri:entry.uri,title:entry.title});closeMenus();};
+                if(id==='recent-menu') button.setAttribute('role','menuitem'); fragment.append(button);
+              }
+              if(!data.documents.length) { const empty=document.createElement('span'); empty.className='help'; empty.textContent='还没有最近使用的文档'; fragment.append(empty); }
+              container.replaceChildren(fragment);
+            }
+            if(state.ready) { const rect=$('more').getBoundingClientRect();openMenu($('recent-menu'),rect.right-260,rect.bottom+4); }
+            break;
+          }
+          case 'loading': state.readOnly=false; setBusy(true); state.generation++; state.tiles.clear(); layer.replaceChildren(); zoomPreview?.remove(); zoomPreview=null; $('selection').replaceChildren(); $('cursor').hidden=true; $('loading').classList.remove('failed','home'); $('error-panel').classList.remove('visible'); $('loading-label').textContent=data.message; break;
           case 'state': {
+            const geometryChanged=(data.widthTwips!==undefined && data.widthTwips!==state.widthTwips)||(data.heightTwips!==undefined && data.heightTwips!==state.heightTwips)||(data.activePart!==undefined && data.activePart!==state.part);
             if (data.title !== undefined) { $('document-name').textContent = data.title; document.title = data.title + ' · Androiddesktop 文档'; }
             if (data.widthTwips !== undefined) state.widthTwips = data.widthTwips;
             if (data.heightTwips !== undefined) state.heightTwips = data.heightTwips;
             if (data.dirty !== undefined) state.dirty = data.dirty;
-            if (data.activePart !== undefined) state.part = data.activePart;
+            if (data.readOnly !== undefined) state.readOnly = data.readOnly;
+            if (data.activePart !== undefined && state.part !== data.activePart) { state.part=data.activePart; state.generation++; state.tiles.clear(); layer.replaceChildren(); view.scrollTo(0,0); }
             if (data.parts) renderParts(data.parts);
             if (data.wordCount !== undefined) $('word-count').textContent = data.wordCount + ' 字';
-            $('save-state').textContent = state.dirty ? '有未保存的修改' : '所有更改已保存';
+            $('save-state').textContent = state.readOnly ? '只读 · 可另存副本' : state.dirty ? '有未保存的修改' : '所有更改已保存';
             if (data.status) $('page-status').textContent = data.status;
             if (data.commands) for (const [name,value] of Object.entries(data.commands)) document.querySelectorAll('[data-uno]').forEach(button => { if (button.dataset.uno === name || '.uno:' + button.dataset.uno === name) { if (button.hasAttribute('aria-pressed')) button.setAttribute('aria-pressed', String(value === true || value === 'true')); if (value && typeof value === 'object' && 'enabled' in value) button.disabled = !value.enabled; } });
             if (data.fontName) { const select = $('font-family'); if (![...select.options].some(option => option.value === data.fontName)) select.add(new Option(data.fontName,data.fontName)); select.value = data.fontName; }
             if (data.fontSize) $('font-size').value = data.fontSize;
             if (data.busy !== undefined) setBusy(data.busy);
-            updateGeometry(); scheduleViewport(); break;
+            if(geometryChanged) { updateGeometry(); scheduleViewport(); } break;
           }
           case 'tile': {
             if (data.generation !== undefined && data.generation !== state.generation) return;
-            const key = data.id || data.x + ':' + data.y;
+            if (data.requestId !== undefined && data.requestId !== state.requestId) return;
+            // Coordinate slots retain their painted image while the next revision decodes.
+            const key = data.x + ':' + data.y + ':' + data.width + ':' + data.height;
             let tile = state.tiles.get(key);
-            if (!tile) { const node = new Image(); node.alt=''; node.draggable=false; node.decoding='async'; tile={node}; layer.append(node); state.tiles.set(key,tile); }
+            if (!tile) { tile={node:null}; state.tiles.set(key,tile); }
             Object.assign(tile,{x:data.x,y:data.y,width:data.width,height:data.height});
-            Object.assign(tile.node.style,{left:data.x+'px',top:data.y+'px',width:data.width+'px',height:data.height+'px'});
-            tile.node.onload=()=>{ if(zoomPreview && data.lastVisibleTile === true){zoomPreview.remove();zoomPreview=null;} };
-            tile.node.src=data.url;
-            while (state.tiles.size > 64) { const first = state.tiles.keys().next().value; state.tiles.get(first).node.remove(); state.tiles.delete(first); }
+            if (tile.url === data.url) break;
+            const node=new Image(); node.alt=''; node.draggable=false; node.decoding='async'; tile.pending=node; tile.url=data.url;
+            Object.assign(node.style,{left:data.x+'px',top:data.y+'px',width:data.width+'px',height:data.height+'px'});
+            node.onload=()=>{
+              if(state.tiles.get(key)!==tile || tile.pending!==node) return;
+              if(tile.node) tile.node.replaceWith(node); else layer.append(node);
+              tile.node=node; tile.pending=null; finishFrame();
+            };
+            node.onerror=()=>{ if(tile.pending===node) { tile.pending=null; tile.url=null; $('page-status').textContent='画面读取失败，请重试'; } };
+            node.src=data.url;
+            while (state.tiles.size > 64) { const first = state.tiles.keys().next().value; state.tiles.get(first).node?.remove(); state.tiles.delete(first); }
             break;
           }
           case 'invalidate': {
@@ -302,30 +362,45 @@
             $('selection').replaceChildren(fragment);
             if (data.cursor) { const rect=data.cursor; $('cursor').hidden=data.visible === false; Object.assign($('cursor').style,{left:rect.x*scale+'px',top:rect.y*scale+'px',height:rect.height*scale+'px'}); Object.assign(ime.style,{left:rect.x*scale+'px',top:rect.y*scale+'px'}); }
             else if (data.visible === false) $('cursor').hidden=true;
+            if(data.cursor && data.visible!==false && state.ready) {
+              const cursor=$('cursor').getBoundingClientRect(), bounds=view.getBoundingClientRect(), margin=20;
+              if(cursor.bottom>bounds.bottom-margin) view.scrollTop+=cursor.bottom-bounds.bottom+margin;
+              else if(cursor.top<bounds.top+margin) view.scrollTop+=cursor.top-bounds.top-margin;
+              if(cursor.right>bounds.right-margin) view.scrollLeft+=cursor.right-bounds.right+margin;
+              else if(cursor.left<bounds.left+margin) view.scrollLeft+=cursor.left-bounds.left-margin;
+            }
             break;
           }
-          case 'saved': state.dirty=false; $('save-state').textContent='所有更改已保存'; $('save').disabled=false; toast(data.message || '文档已保存'); break;
-          case 'error': $('save').disabled=false; if (!state.ready) { $('loading').classList.add('failed'); $('error-panel').classList.add('visible'); $('error-detail').textContent=data.message; } else toast(data.message,true); break;
+          case 'saved': state.dirty=Boolean(data.dirty); $('save-state').textContent=state.dirty?'有未保存的修改':'所有更改已保存'; $('save').disabled=state.readOnly; toast(data.message || (state.dirty?'先前更改已保存，请保存新的修改':'文档已保存')); break;
+          case 'error': $('save').disabled=state.readOnly; if (!state.ready) { $('loading').classList.add('failed'); $('loading').classList.remove('home'); $('error-panel').classList.add('visible'); $('error-detail').textContent=data.message; } else toast(data.message,true); break;
           case 'status': $('page-status').textContent=data.message; break;
           case 'accessibility': $('accessible-document').textContent=data.text; break;
           case 'theme': for (const [name,value] of Object.entries(data.colors || {})) document.documentElement.style.setProperty('--'+name,value); if(data.fontFamily) document.documentElement.style.setProperty('--font-family',data.fontFamily); break;
           case 'ready': setBusy(false); $('loading').classList.remove('failed'); updateGeometry(); scheduleViewport(); break;
-          case 'frame-complete': zoomPreview?.remove(); zoomPreview=null; break;
+          case 'request-viewport': scheduleViewport(); break;
+          case 'frame-complete': if(data.requestId===undefined || data.requestId===state.requestId) { state.completeRequest=state.requestId; finishFrame(); } break;
         }
       }
-      document.querySelectorAll('[data-panel]').forEach(button => button.onclick=()=>selectPanel(button.dataset.panel));
+      function finishFrame() {
+        if(state.completeRequest!==state.requestId || [...state.tiles.values()].some(tile=>tile.pending)) return;
+        view.setAttribute('aria-busy','false');
+        if(zoomPreview && [...state.tiles.values()].some(tile=>tile.node)) { zoomPreview.remove(); zoomPreview=null; }
+      }
+      document.querySelectorAll('[data-panel]').forEach(button => button.onclick=()=>selectPanel(button.dataset.panel,true));
       document.querySelector('.tabs').addEventListener('keydown',event => { const buttons=[...document.querySelectorAll('[data-panel]')],index=buttons.indexOf(event.target); let next=index; if(event.key==='ArrowRight')next=(index+1)%buttons.length; else if(event.key==='ArrowLeft')next=(index+buttons.length-1)%buttons.length; else if(event.key==='Home')next=0; else if(event.key==='End')next=buttons.length-1; else return; event.preventDefault(); selectPanel(buttons[next].dataset.panel); buttons[next].focus(); });
       document.querySelectorAll('[data-uno]').forEach(button=>button.onclick=()=>{command(button.dataset.uno);closeMenus();focusDocument();});
       document.querySelectorAll('[data-action]').forEach(button=>button.onclick=()=>{send({type:'selection',action:button.dataset.action});closeMenus();focusDocument();});
       document.querySelectorAll('[data-host]').forEach(button=>button.onclick=()=>{send({type:button.dataset.host});closeMenus();});
+      document.querySelectorAll('[data-create]').forEach(button=>button.onclick=()=>{send({type:'create',kind:button.dataset.create});closeMenus();});
       document.querySelectorAll('[data-export]').forEach(button=>button.onclick=()=>{send({type:'save',format:button.dataset.export,name:$('document-name').textContent});closeMenus();});
       $('save').onclick=()=>{send({type:'save',format:'original',name:$('document-name').textContent});$('save').disabled=true;};
       $('more').onclick=()=>{const rect=$('more').getBoundingClientRect();openMenu($('file-menu'),rect.right-188,rect.bottom+4);};
-      document.addEventListener('pointerdown',event=>{if(!event.target.closest('.menu')&&!event.target.closest('#more'))closeMenus();});
+      $('new-document').onclick=()=>{const rect=$('new-document').getBoundingClientRect();openMenu($('create-menu'),rect.left,rect.bottom+4);};
+      document.addEventListener('pointerdown',event=>{if(!event.target.closest('.menu')&&!event.target.closest('#more')&&!event.target.closest('#new-document'))closeMenus();if(!event.target.closest('.ribbon')&&!event.target.closest('.tabs'))document.querySelector('.ribbon').classList.remove('peek');});
       document.querySelectorAll('.menu').forEach(menu=>menu.addEventListener('keydown',event=>{const items=[...menu.querySelectorAll('button')],index=items.indexOf(event.target); if(event.key==='ArrowDown'||event.key==='ArrowUp'){event.preventDefault();items[(index+(event.key==='ArrowDown'?1:items.length-1))%items.length].focus();}else if(event.key==='Escape'){closeMenus();focusDocument();}}));
-      $('font-family').onchange=()=>{command('CharFontName',{CharFontName:{type:'string',value:$('font-family').value}});focusDocument();};
-      $('font-size').onchange=()=>{command('FontHeight',{FontHeight:{type:'float',value:Number($('font-size').value)}});focusDocument();};
-      $('font-color').onchange=()=>{command('Color',{Color:{type:'long',value:parseInt($('font-color').value.slice(1),16)}});focusDocument();};
+      $('font-family').onchange=()=>{command('CharFontName',{'CharFontName.FamilyName':{type:'string',value:$('font-family').value}});focusDocument();};
+      $('font-size').onchange=()=>{command('FontHeight',{'FontHeight.Height':{type:'float',value:Number($('font-size').value)}});focusDocument();};
+      $('font-color').onchange=()=>{command('Color',{'Color.Color':{type:'long',value:parseInt($('font-color').value.slice(1),16)}});focusDocument();};
       $('page-size').onchange=()=>send({type:'page-layout',size:$('page-size').value,orientation:$('orientation').value});
       $('orientation').onchange=$('page-size').onchange;
       $('insert-table').onclick=()=>send({type:'insert-table'});

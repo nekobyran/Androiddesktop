@@ -36,7 +36,7 @@ class BorderlessDesktopWindow(
     private val onMoveFinished: (Int, Rect) -> Unit,
     private val onResizeFinished: (Int, Rect) -> Unit,
     private val dialogStyle: Boolean = false,
-    private val title: String = "",
+    private var title: String = "",
     private val icon: Drawable? = null,
     private val chromeStyle: DesktopWindowChromeStyle = DesktopWindowChromeStyle.Handle,
     private val titleBarHeightDp: Int = 44,
@@ -48,6 +48,7 @@ class BorderlessDesktopWindow(
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
     private val contentHost = FrameLayout(context)
     private val handle = FrameLayout(context)
+    private var titleLabel: TextView? = null
         private var actionMenu: KotlinDesignActionMenu.Handle? = null
     private var handleDownRawX = 0f
     private var handleDownRawY = 0f
@@ -75,7 +76,15 @@ class BorderlessDesktopWindow(
         isFocusable = true
                 elevation = if (dialogStyle) 0f else dp(12).toFloat()
         translationZ = 0f
-        if (dialogStyle) stateListAnimator = null
+        if (dialogStyle) {
+            stateListAnimator = null
+            outlineProvider = object : android.view.ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: android.graphics.Outline) {
+                    view.background?.getOutline(outline)
+                    outline.alpha = 0f
+                }
+            }
+        }
         background = if (dialogStyle) {
             Material3Tokens.surface(Material3Tokens.SurfaceContainerHigh, dp(28))
         } else {
@@ -247,6 +256,7 @@ class BorderlessDesktopWindow(
                 }, LinearLayout.LayoutParams(dp(24), dp(24)).apply { marginEnd = dp(9) })
             }
             addView(TextView(context).apply {
+                titleLabel = this
                 text = this@BorderlessDesktopWindow.title.ifBlank { "Androiddesktop" }
                 textSize = 13f
                 setTextColor(Material3Tokens.OnSurface)
@@ -276,7 +286,6 @@ class BorderlessDesktopWindow(
     }
     fun enforceVisualPolicy() {
         if (!dialogStyle) return
-        elevation = 0f
         translationZ = 0f
         stateListAnimator = null
     }
@@ -284,6 +293,11 @@ class BorderlessDesktopWindow(
         (content.parent as? ViewGroup)?.removeView(content)
         contentHost.removeAllViews()
         contentHost.addView(content, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+    }
+
+    fun updateTitle(value: String) {
+        title = value
+        titleLabel?.text = value.ifBlank { "Androiddesktop" }
     }
 
     fun applyWindowBounds(bounds: Rect, notify: Boolean = true) {
