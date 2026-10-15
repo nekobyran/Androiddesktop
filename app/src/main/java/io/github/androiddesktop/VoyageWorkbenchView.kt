@@ -44,7 +44,7 @@ class VoyageWorkbenchView(
 ) : FrameLayout(context) {
 
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-    private var stateJson: String = prefs.getString(PREF_STATE, null) ?: EMPTY_STATE
+    private var stateJson: String = loadState()
 
     private val mainCard: BlurView
     private val contentHost: FrameLayout
@@ -52,7 +52,7 @@ class VoyageWorkbenchView(
     private val railCard: BlurView
     private var picker: View? = null
     private var activeSession: EmbeddedAppSurfaceView? = null
-    private var activePackage: String = ""
+    private var activeIdentity: String = ""
 
     init {
         isClickable = true
@@ -219,11 +219,11 @@ class VoyageWorkbenchView(
 
     private fun renderRail() {
         synchronizeMissingPackages()
-        val selected = selectedPackage()
+        val selected = selectedIdentity()
         railApps.removeAllViews()
-        packages().forEach { packageName ->
-            val app = resolveApp(packageName) ?: return@forEach
-            val selectedNow = packageName == selected
+        identities().forEach { identity ->
+            val app = resolveApp(identity) ?: return@forEach
+            val selectedNow = identity == selected
             val slot = FrameLayout(context).apply {
                 isClickable = true
                 isFocusable = true
@@ -234,7 +234,7 @@ class VoyageWorkbenchView(
                 )
                 setOnClickListener { selectApp(app) }
                 setOnLongClickListener {
-                    removeApp(packageName)
+                    removeApp(identity)
                     true
                 }
             }
@@ -335,6 +335,7 @@ class VoyageWorkbenchView(
         val apps = availableApps()
             .asSequence()
             .filter { it.packageName.isNotBlank() && !it.packageName.startsWith(INTERNAL_PACKAGE_PREFIX) }
+            .distinctBy { it.instanceKey }
             .sortedWith(compareBy<DesktopApp> { it.label.lowercase(Locale.ROOT) })
             .toList()
         val grouped = apps.groupBy(::sectionFor)
@@ -393,7 +394,7 @@ class VoyageWorkbenchView(
             },
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(28)).apply { topMargin = dp(4) },
         )
-        setOnClickListener { addApp(app.packageName) }
+        setOnClickListener { addApp(app.instanceKey) }
     }
 
     private fun dismissPicker() {
@@ -411,7 +412,7 @@ class VoyageWorkbenchView(
     }
 
     private fun selectApp(app: DesktopApp) {
-        stateJson = DesktopCoreNative.workbenchTransition(stateJson, ACTION_SELECT, app.packageName)
+        stateJson = DesktopCoreNative.workbenchTransition(stateJson, ACTION_SELECT, app.instanceKey)
         persistState()
         renderRail()
         showSelectedApp(app)
@@ -420,7 +421,7 @@ class VoyageWorkbenchView(
     private fun showSelectedApp(app: DesktopApp) {
         dismissPicker()
         releaseActiveSession()
-        activePackage = app.packageName
+        activeIdentity = app.instanceKey
         contentHost.removeAllViews()
 
         val header = LinearLayout(context).apply {
@@ -455,6 +456,7 @@ class VoyageWorkbenchView(
         val session = EmbeddedAppSurfaceView(
             context = context,
             targetPackage = app.packageName,
+            targetUserId = app.userId,
             windowRoute = DesktopWindowRoute.VirtualDisplayWorkspace,
             privilegeChannel = privilegeChannel(),
             onState = { state -> onSessionState(app, state) },
@@ -467,7 +469,7 @@ class VoyageWorkbenchView(
     }
 
     private fun restoreSelection() {
-        val selected = selectedPackage()
+        val selected = selectedIdentity()
         if (selected.isBlank()) {
             showEmptyState(contentHost)
             return
@@ -508,16 +510,16 @@ class VoyageWorkbenchView(
         host.addView(empty, LayoutParams(LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
     }
 
-    private fun addApp(packageName: String) {
-        stateJson = DesktopCoreNative.workbenchTransition(stateJson, ACTION_ADD, packageName)
+    private fun addApp(identity: String) {
+        stateJson = DesktopCoreNative.workbenchTransition(stateJson, ACTION_ADD, identity)
         persistState()
         renderRail()
     }
 
-    private fun removeApp(packageName: String) {
-        stateJson = DesktopCoreNative.workbenchTransition(stateJson, ACTION_REMOVE, packageName)
+    private fun removeApp(identity: String) {
+        stateJson = DesktopCoreNative.workbenchTransition(stateJson, ACTION_REMOVE, identity)
         persistState()
-        if (activePackage == packageName) {
+        if (activeIdentity == identity) {
             releaseActiveSession()
             showEmptyState(contentHost)
         }
@@ -527,7 +529,7 @@ class VoyageWorkbenchView(
     private fun clearSelection() {
         stateJson = DesktopCoreNative.workbenchTransition(stateJson, ACTION_CLEAR_SELECTION, "")
         persistState()
-        activePackage = ""
+        activeIdentity = ""
         renderRail()
         showEmptyState(contentHost)
     }
@@ -535,41 +537,60 @@ class VoyageWorkbenchView(
     private fun releaseActiveSession() {
         activeSession?.releaseSession()
         activeSession = null
-        activePackage = ""
+        activeIdentity = ""
     }
 
     private fun synchronizeMissingPackages() {
-        val stale = packages().filter { resolveApp(it) == null }
+        val stale = identities().filter { resolveApp(it) == null }
         if (stale.isEmpty()) return
-        stale.forEach { packageName ->
-            stateJson = DesktopCoreNative.workbenchTransition(stateJson, ACTION_REMOVE, packageName)
+        stale.forEach { identity ->
+            stateJson = DesktopCoreNative.workbenchTransition(stateJson, ACTION_REMOVE, identity)
         }
         persistState()
     }
 
     private fun seedRailIfEmpty() {
-        if (packages().isNotEmpty()) return
+        if (identities().isNotEmpty()) return
         availableApps()
             .asSequence()
             .filter { it.packageName.isNotBlank() && !it.packageName.startsWith(INTERNAL_PACKAGE_PREFIX) }
-            .distinctBy { it.packageName }
+            .distinctBy { it.instanceKey }
             .take(2)
             .forEach { app ->
-                stateJson = DesktopCoreNative.workbenchTransition(stateJson, ACTION_ADD, app.packageName)
+                stateJson = DesktopCoreNative.workbenchTransition(stateJson, ACTION_ADD, app.instanceKey)
             }
         persistState()
     }
 
-    private fun packages(): List<String> = DesktopCoreNative.workbenchPackagesNative(stateJson)
+    private fun identities(): List<String> = DesktopCoreNative.workbenchIdentitiesNative(stateJson)
         .lineSequence()
         .map(String::trim)
         .filter(String::isNotEmpty)
         .toList()
 
-    private fun selectedPackage(): String = DesktopCoreNative.workbenchSelectedPackageNative(stateJson).trim()
+    private fun selectedIdentity(): String = DesktopCoreNative.workbenchSelectedIdentityNative(stateJson).trim()
 
     private fun persistState() {
-        prefs.edit().putString(PREF_STATE, stateJson).apply()
+        prefs.edit().putString(PREF_STATE_V2, stateJson).apply()
+    }
+
+    /**
+     * Reads the v2 identity state. A pre-upgrade "state" value holds bare package names, so it is
+     * migrated once through the Rust core (which joins each package with the current user). The
+     * migrated value and removal of the old key are committed together; if that commit fails the
+     * exception propagates so no empty v2 value can shadow the surviving legacy data.
+     */
+    private fun loadState(): String {
+        prefs.getString(PREF_STATE_V2, null)?.let { current ->
+            if (prefs.contains(PREF_STATE_V1)) prefs.edit().remove(PREF_STATE_V1).apply()
+            return current
+        }
+        val legacy = prefs.getString(PREF_STATE_V1, null) ?: return EMPTY_STATE
+        val migrated = DesktopCoreNative.workbenchMigrateV1(legacy, android.os.Process.myUid() / 100_000)
+        check(prefs.edit().putString(PREF_STATE_V2, migrated).remove(PREF_STATE_V1).commit()) {
+            "Unable to persist migrated workbench state"
+        }
+        return migrated
     }
 
     private fun sectionFor(app: DesktopApp): String {
@@ -631,7 +652,8 @@ class VoyageWorkbenchView(
 
     companion object {
         private const val PREFS_NAME = "androiddesktop.workbench.v1"
-        private const val PREF_STATE = "state"
+        private const val PREF_STATE_V2 = "state_v2"
+        private const val PREF_STATE_V1 = "state"
         private const val EMPTY_STATE = "{\"apps\":[],\"selected\":null}"
         private const val INTERNAL_PACKAGE_PREFIX = "io.github.androiddesktop.internal."
         private const val RAIL_WIDTH_DP = 78

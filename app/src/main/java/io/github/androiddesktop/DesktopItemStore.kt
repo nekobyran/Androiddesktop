@@ -27,7 +27,6 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
-import android.widget.Toast
 import androidx.appcompat.content.res.AppCompatResources
 import androidx.core.graphics.ColorUtils
 import androidx.core.view.doOnPreDraw
@@ -56,6 +55,8 @@ data class DesktopItemRecord(
     val parentFolderId: String? = null,
     val x: Int = 0,
     val y: Int = 0,
+    /** 条目所属的 Android 用户；应用分身靠它与包名一起构成联合身份。 */
+    val userId: Int,
 )
 
 class DesktopItemStore(context: Context, profile: String = PROFILE_MOBILE) {
@@ -72,6 +73,29 @@ class DesktopItemStore(context: Context, profile: String = PROFILE_MOBILE) {
     private var prefs = appContext.getSharedPreferences(prefsNameFor(profile), Context.MODE_PRIVATE)
     private var cachedState: String? = null
     private var cachedRecords: List<DesktopItemRecord> = emptyList()
+    private val currentUserId = android.os.Process.myUid() / 100_000
+
+    init {
+        migrateLegacyItems()
+    }
+
+    /**
+     * 旧键 `items` 里没有 userId，属于当前用户这一档的历史内容。新键 `items_v2` 一旦存在
+     * 就是「已迁移」的边界：此时旧键只做清理，绝不覆盖当前桌面。仅当新键缺失时才用 native
+     * 迁移函数补上显式 userId，单次 commit 写成新键并删除旧键；之后只读新键，不双读、不猜包名。
+     */
+    private fun migrateLegacyItems() {
+        val legacy = prefs.getString(KEY_LEGACY_ITEMS, null)
+        if (prefs.contains(KEY_ITEMS)) {
+            if (legacy != null) prefs.edit().remove(KEY_LEGACY_ITEMS).commit()
+            return
+        }
+        if (legacy == null) return
+        val migrated = DesktopCoreNative.desktopItemsMigrateV1(legacy, currentUserId)
+        check(
+            prefs.edit().putString(KEY_ITEMS, migrated).remove(KEY_LEGACY_ITEMS).commit()
+        ) { "Failed to migrate desktop items" }
+    }
 
     /** 切换桌面配置档；返回 true 表示确实换了档，调用方需要重新加载并刷新视图。 */
     fun useProfile(next: String): Boolean {
@@ -79,6 +103,7 @@ class DesktopItemStore(context: Context, profile: String = PROFILE_MOBILE) {
         profile = next
         prefs = appContext.getSharedPreferences(prefsNameFor(next), Context.MODE_PRIVATE)
         cachedState = null
+        migrateLegacyItems()
         return true
     }
 
@@ -124,10 +149,10 @@ class DesktopItemStore(context: Context, profile: String = PROFILE_MOBILE) {
                 packages.size == ids.size &&
                 filePaths.size == ids.size &&
                 parents.size == ids.size &&
-                data.size == ids.size * 3
+                data.size == ids.size * 4
         ) { "Desktop item state shape mismatch" }
         return List(ids.size) { index ->
-            val offset = index * 3
+            val offset = index * 4
             DesktopItemRecord(
                 id = ids[index],
                 kind = DesktopItemKind.entries[data[offset]],
@@ -137,6 +162,7 @@ class DesktopItemStore(context: Context, profile: String = PROFILE_MOBILE) {
                 parentFolderId = parents[index].takeIf { it.isNotEmpty() },
                 x = data[offset + 1],
                 y = data[offset + 2],
+                userId = data[offset + 3],
             )
         }.also { records -> cachedState = state; cachedRecords = records }
     }
@@ -147,6 +173,7 @@ class DesktopItemStore(context: Context, profile: String = PROFILE_MOBILE) {
             action = ACTION_ADD_FOLDER,
             id = folderId,
             title = title,
+            userId = SHARED_STORAGE_USER,
             value0 = x,
             value1 = y,
         )
@@ -159,6 +186,7 @@ class DesktopItemStore(context: Context, profile: String = PROFILE_MOBILE) {
             id = UUID.randomUUID().toString(),
             title = app.label,
             packageName = app.packageName,
+            userId = app.userId,
             parentFolderId = parentFolderId.orEmpty(),
             value0 = x,
             value1 = y,
@@ -173,6 +201,7 @@ class DesktopItemStore(context: Context, profile: String = PROFILE_MOBILE) {
             id = id,
             title = title.ifBlank { java.io.File(path).name.ifBlank { path } },
             filePath = path,
+            userId = SHARED_STORAGE_USER,
             parentFolderId = parentFolderId.orEmpty(),
             value0 = x,
             value1 = y,
@@ -215,6 +244,7 @@ class DesktopItemStore(context: Context, profile: String = PROFILE_MOBILE) {
         id: String = "",
         title: String = "",
         packageName: String = "",
+        userId: Int = currentUserId,
         filePath: String = "",
         parentFolderId: String = "",
         value0: Int = 0,
@@ -228,6 +258,7 @@ class DesktopItemStore(context: Context, profile: String = PROFILE_MOBILE) {
             id,
             title,
             packageName,
+            userId,
             filePath,
             parentFolderId,
             value0,
@@ -242,7 +273,14 @@ class DesktopItemStore(context: Context, profile: String = PROFILE_MOBILE) {
 
     companion object {
         const val PREFS_NAME = "androiddesktop.desktop-items.v1"
-        const val KEY_ITEMS = "items"
+        /** 当前桌面条目键；每条记录都带显式 userId。 */
+        const val KEY_ITEMS = "items_v2"
+
+        /** 旧条目键（无 userId）；只在 Store 初始化与 useProfile 换档时迁移一次。 */
+        const val KEY_LEGACY_ITEMS = "items"
+
+        /** 文件夹与文件存在共享存储里，身份一律记在 user 0；只有应用条目跟随安装用户。 */
+        const val SHARED_STORAGE_USER = 0
 
         /** 该档是否已经做过一次「从别的档搬过来」的初始化，避免用户清空桌面后被再次填满。 */
         const val KEY_ADOPTED = "profile_adopted"
@@ -281,6 +319,7 @@ class DesktopItemHost(
     private val wallpaperBlurTarget: BlurTarget,
     private val store: DesktopItemStore,
     private val availableApps: () -> List<DesktopApp>,
+    /** 按联合身份 instanceKey（`package@userId`）解析应用。 */
     private val resolveApp: (String) -> DesktopApp?,
     private val resolveIcon: (DesktopApp) -> Drawable,
     private val launchApp: (DesktopApp, View) -> Unit,
@@ -401,12 +440,16 @@ class DesktopItemHost(
             if (record.kind != DesktopItemKind.App) return@forEach
             val view = itemViews[record.id] ?: return@forEach
             val image = (view as? ViewGroup)?.getChildAt(0) as? ImageView ?: return@forEach
-            val drawable = iconFor(record.packageName, record.title) ?: return@forEach
+            val drawable = iconFor(record) ?: return@forEach
             if (image.drawable !== drawable) image.setImageDrawable(drawable)
         }
         // 打开中的文件夹面板同样要换成真实图标，否则里面会一直停在字母占位图。
-        folderIconViews.entries.toList().forEach { (image, packageName) ->
-            val drawable = iconFor(packageName, image.contentDescription?.toString().orEmpty()) ?: return@forEach
+        folderIconViews.entries.toList().forEach { (image, instanceKey) ->
+            val drawable = iconFor(
+                packageNameOf(instanceKey),
+                userIdOf(instanceKey),
+                image.contentDescription?.toString().orEmpty(),
+            ) ?: return@forEach
             if (image.drawable !== drawable) image.setImageDrawable(drawable)
         }
     }
@@ -415,9 +458,13 @@ class DesktopItemHost(
      * 图标解析：查得到应用就用真实图标；查不到时用包名合成一个 DesktopApp 再解析，
      * 让异步图标加载照常被触发（占位图随后会被真实图标替换），而不是永久停在字母占位图上。
      */
-    private fun iconFor(packageName: String, label: String): Drawable? {
+    private fun iconFor(record: DesktopItemRecord): Drawable? =
+        iconFor(record.packageName, record.userId, record.title)
+
+    private fun iconFor(packageName: String, userId: Int, label: String): Drawable? {
         if (packageName.isBlank()) return null
-        val app = resolveApp(packageName) ?: DesktopApp(label, packageName, label.take(1), "")
+        val app = resolveApp(instanceKeyFor(packageName, userId))
+            ?: DesktopApp(label, packageName, label.take(1), "", userId)
         return resolveIcon(app)
     }
 
@@ -427,7 +474,7 @@ class DesktopItemHost(
         contentDescription = null
         when (record.kind) {
             DesktopItemKind.App -> setImageDrawable(
-                iconFor(record.packageName, record.title)
+                iconFor(record)
                     ?: DefaultAppIconDrawable(record.title, record.title.take(1), record.packageName),
             )
             DesktopItemKind.File -> {
@@ -456,7 +503,7 @@ class DesktopItemHost(
     private val dragRecedeScale = 0.86f
     private val dragRecedeAlpha = 0.55f
 
-    /** 文件夹面板里的图标：图标是异步解码的，面板建好后需要能按包名重新绑定真实图标。 */
+    /** 文件夹面板里的图标：图标是异步解码的，面板建好后需要能按联合身份重新绑定真实图标。 */
     private val folderIconViews = linkedMapOf<ImageView, String>()
     private var lastLayoutSignature = 0
     private var refreshGeneration = 0
@@ -598,14 +645,14 @@ class DesktopItemHost(
         }
         if (parent != null) {
             if (existing != null) {
-                Toast.makeText(context, R.string.desktop_file_reference_duplicate, Toast.LENGTH_SHORT).show()
+                DesktopFeedback.show(overlayLayer, R.string.desktop_file_reference_duplicate)
                 return
             }
             store.addFile(path, title, parent, 0, 0)
             refresh(popId = parent)
         } else if (target != null) {
             if (target.id == existing?.id) {
-                Toast.makeText(context, R.string.desktop_file_reference_duplicate, Toast.LENGTH_SHORT).show()
+                DesktopFeedback.show(overlayLayer, R.string.desktop_file_reference_duplicate)
                 return
             }
             val sourceId = existing?.id ?: store.addFile(path, title, null, target.x, target.y)
@@ -618,14 +665,14 @@ class DesktopItemHost(
                 layerY - layer.paddingTop - metrics.itemHeight / 2f,
             )
             val position = freeRootPosition(metrics, preferred, existing?.id) ?: run {
-                Toast.makeText(context, R.string.desktop_grid_full, Toast.LENGTH_LONG).show()
+                DesktopFeedback.show(overlayLayer, R.string.desktop_grid_full, longDuration = true)
                 return
             }
             val id = if (existing == null) store.addFile(path, title, null, position.first, position.second)
                 else existing.id.also { store.move(it, position.first, position.second) }
             refresh(popId = id)
         }
-        Toast.makeText(context, R.string.desktop_file_reference_added, Toast.LENGTH_SHORT).show()
+        DesktopFeedback.show(overlayLayer, R.string.desktop_file_reference_added)
     }
 
     /**
@@ -638,7 +685,7 @@ class DesktopItemHost(
         val capacity = (grid.columns * grid.rows).coerceAtLeast(1)
         val picks = apps
             .filter { it.packageName.isNotBlank() }
-            .distinctBy { it.packageName }
+            .distinctBy { it.instanceKey }
             .take(capacity)
         if (picks.isEmpty()) return false
         picks.forEachIndexed { index, app ->
@@ -778,7 +825,7 @@ class DesktopItemHost(
             val start = (side - total) / 2
             children.forEachIndexed { index, child ->
                 val image = buildLeafIcon(child).apply { contentDescription = child.title }
-                if (child.kind == DesktopItemKind.App) folderIconViews[image] = child.packageName
+                if (child.kind == DesktopItemKind.App) folderIconViews[image] = instanceKeyFor(child.packageName, child.userId)
                 preview.addView(
                     image,
                     FrameLayout.LayoutParams(size, size).apply {
@@ -978,11 +1025,20 @@ class DesktopItemHost(
     private fun sameLeafIdentity(first: DesktopItemRecord, second: DesktopItemRecord): Boolean =
         when (first.kind) {
             DesktopItemKind.App ->
-                second.kind == DesktopItemKind.App && first.packageName == second.packageName
+                second.kind == DesktopItemKind.App && first.packageName == second.packageName && first.userId == second.userId
             DesktopItemKind.File ->
                 second.kind == DesktopItemKind.File && first.filePath == second.filePath
             DesktopItemKind.Folder -> false
         }
+
+    private fun instanceKeyFor(packageName: String, userId: Int): String =
+        DesktopCoreNative.desktopAppIdentity(packageName, userId)
+
+    /** instanceKey (`package@userId`) 的包名部分。 */
+    private fun packageNameOf(instanceKey: String): String = instanceKey.substringBeforeLast('@')
+
+    /** instanceKey (`package@userId`) 的 userId 部分；键一律由 desktopAppIdentity 生成。 */
+    private fun userIdOf(instanceKey: String): Int = instanceKey.substringAfterLast('@').toInt()
 
     private fun findDropTarget(sourceId: String, centerX: Float, centerY: Float): DesktopItemRecord? {
         val source = currentRecord(sourceId) ?: return null
@@ -1172,7 +1228,7 @@ class DesktopItemHost(
     private fun openRecord(record: DesktopItemRecord, anchor: View) {
         when (record.kind) {
             DesktopItemKind.Folder -> showFolder(record, anchor)
-            DesktopItemKind.App -> resolveApp(record.packageName)?.let { launchApp(it, anchor) }
+            DesktopItemKind.App -> resolveApp(instanceKeyFor(record.packageName, record.userId))?.let { launchApp(it, anchor) }
             DesktopItemKind.File -> launchFile(requireNotNull(record.filePath), record.title, false)
         }
     }
@@ -1223,7 +1279,7 @@ class DesktopItemHost(
      */
     private fun buildFolderChildTile(child: DesktopItemRecord, folderId: String): View {
         val image = buildLeafIcon(child).apply { contentDescription = child.title }
-        if (child.kind == DesktopItemKind.App) folderIconViews[image] = child.packageName
+        if (child.kind == DesktopItemKind.App) folderIconViews[image] = instanceKeyFor(child.packageName, child.userId)
         val tile = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
@@ -1527,10 +1583,10 @@ class DesktopItemHost(
         val current = store.load()
         val apps = availableApps()
             .filter { app -> app.packageName.isNotBlank() }
-            .filter { app -> current.none { it.kind == DesktopItemKind.App && it.packageName == app.packageName && it.parentFolderId == parentFolderId } }
+            .filter { app -> current.none { it.kind == DesktopItemKind.App && it.packageName == app.packageName && it.userId == app.userId && it.parentFolderId == parentFolderId } }
             .sortedBy { it.label.lowercase() }
         if (apps.isEmpty()) {
-            Toast.makeText(context, R.string.desktop_no_available_apps, Toast.LENGTH_SHORT).show()
+            DesktopFeedback.show(overlayLayer, R.string.desktop_no_available_apps)
             return
         }
         dialogHost.showDesktopMaterialDialog(
@@ -1564,7 +1620,7 @@ class DesktopItemHost(
                 }
         }
         if (folders.isEmpty()) {
-            Toast.makeText(context, R.string.desktop_no_compatible_folders, Toast.LENGTH_SHORT).show()
+            DesktopFeedback.show(overlayLayer, R.string.desktop_no_compatible_folders)
             return
         }
         dialogHost.showDesktopMaterialDialog(
@@ -1589,7 +1645,7 @@ class DesktopItemHost(
     private fun chooseChildToMoveOut(folder: DesktopItemRecord) {
         val children = store.load().filter { it.parentFolderId == folder.id && it.kind != DesktopItemKind.Folder }
         if (children.isEmpty()) {
-            Toast.makeText(context, R.string.desktop_folder_empty, Toast.LENGTH_SHORT).show()
+            DesktopFeedback.show(overlayLayer, R.string.desktop_folder_empty)
             return
         }
         dialogHost.showDesktopMaterialDialog(
@@ -1643,7 +1699,7 @@ class DesktopItemHost(
                     val released = records.filter { child -> child.parentFolderId == folder.id && roots.none { root -> sameLeafIdentity(root, child) } }
                     val metrics = currentMetrics()
                     if (roots.size + released.size > metrics.columns * metrics.rows) {
-                        Toast.makeText(context, R.string.desktop_grid_full, Toast.LENGTH_LONG).show()
+                        DesktopFeedback.show(overlayLayer, R.string.desktop_grid_full, longDuration = true)
                         return@DesktopMaterialDialogAction
                     }
                     store.deleteFolder(folder.id)
@@ -1658,7 +1714,7 @@ class DesktopItemHost(
 
     private fun moveChildToDesktop(child: DesktopItemRecord) {
         if (store.load().any { it.parentFolderId == null && sameLeafIdentity(it, child) }) {
-            Toast.makeText(context, R.string.desktop_file_reference_duplicate, Toast.LENGTH_SHORT).show()
+            DesktopFeedback.show(overlayLayer, R.string.desktop_file_reference_duplicate)
             return
         }
         val position = nextRootPosition() ?: return
@@ -1673,7 +1729,7 @@ class DesktopItemHost(
     }
 
     private fun nextRootPosition(): Pair<Int, Int>? = freeRootPosition(currentMetrics(), GridCell(0, 0)).also {
-        if (it == null) Toast.makeText(context, R.string.desktop_grid_full, Toast.LENGTH_LONG).show()
+        if (it == null) DesktopFeedback.show(overlayLayer, R.string.desktop_grid_full, longDuration = true)
     }
 
     private fun freeRootPosition(metrics: RootGridMetrics, preferred: GridCell, excludeId: String? = null): Pair<Int, Int>? {

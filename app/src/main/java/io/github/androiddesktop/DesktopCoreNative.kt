@@ -133,6 +133,7 @@ object DesktopCoreNative {
         id: String,
         title: String,
         packageName: String,
+        userId: Int,
         filePath: String,
         parentFolderId: String,
         value0: Int,
@@ -191,14 +192,20 @@ object DesktopCoreNative {
     ): IntArray
 
     @JvmStatic
-    external fun workbenchTransition(stateJson: String, action: Int, packageName: String): String
+    external fun workbenchTransition(stateJson: String, action: Int, identity: String): String
 
 
     @JvmStatic
-    external fun workbenchPackagesNative(stateJson: String): String
+    external fun workbenchIdentitiesNative(stateJson: String): String
 
         @JvmStatic
-    external fun workbenchSelectedPackageNative(stateJson: String): String
+    external fun workbenchSelectedIdentityNative(stateJson: String): String
+
+    @JvmStatic
+    external fun desktopItemsMigrateV1(oldJson: String, currentUserId: Int): String
+
+    @JvmStatic
+    external fun workbenchMigrateV1(oldJson: String, currentUserId: Int): String
 
     @JvmStatic
     external fun browserSearchEngineCount(): Int

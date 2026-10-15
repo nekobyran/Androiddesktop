@@ -11,12 +11,16 @@ import java.util.concurrent.atomic.AtomicBoolean
  * Shizuku binder lifecycle events are one recovery signal, while a process start also gives a
  * previously paired Wireless ADB transport a chance to restore CORE. Backend ordering remains
  * Rust-owned through DesktopCoreNative.privilegeChannelPlan().
+ *
+ * Root is also an already-authorized recovery source: a granted su channel restarts CORE through
+ * RootCoreBridge.bootstrapAuthorized without a first-time prompt, so it takes part in the same
+ * process-start recovery gate as Shizuku/Sui and Wireless ADB.
  */
 object ShizukuCoreAutostart {
     private const val TAG = "AndroiddesktopCoreAutostart"
 
     private val installed = AtomicBoolean(false)
-        private val scheduled = AtomicBoolean(false)
+    private val scheduled = AtomicBoolean(false)
     private val rerunPending = AtomicBoolean(false)
     private val executor = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "Androiddesktop-core-autostart").apply { isDaemon = true }
@@ -44,7 +48,7 @@ object ShizukuCoreAutostart {
     }
 
     private fun schedule(reason: String) {
-                        if (!::appContext.isInitialized) return
+        if (!::appContext.isInitialized) return
         if (!scheduled.compareAndSet(false, true)) {
             rerunPending.set(true)
             return
@@ -55,7 +59,8 @@ object ShizukuCoreAutostart {
                 val plan = DesktopCoreNative.privilegeChannelPlan(customization.privilegeChannel.ordinal).toList()
                 if (
                     PrivilegedCoreRecovery.BACKEND_SHIZUKU_SUI !in plan &&
-                    PrivilegedCoreRecovery.BACKEND_WIRELESS_ADB !in plan
+                    PrivilegedCoreRecovery.BACKEND_WIRELESS_ADB !in plan &&
+                    PrivilegedCoreRecovery.BACKEND_ROOT !in plan
                 ) {
                     Log.i(TAG, "reason=$reason skipped plan=${plan.joinToString()}")
                     return@execute
@@ -72,7 +77,7 @@ object ShizukuCoreAutostart {
                     "reason=$reason plan=${plan.joinToString()} coreStarted=${result.coreStarted} shellReady=${result.directShellReady} channel=${result.channel} permissionRequired=${result.permissionRequired} detail=${result.message.take(480)}",
                 )
             } finally {
-                                scheduled.set(false)
+                scheduled.set(false)
                 if (rerunPending.getAndSet(false)) {
                     schedule("coalesced-after-$reason")
                 }

@@ -82,7 +82,7 @@ class DesktopFileItemsTest {
                     overlay.addView(desktop, FrameLayout.LayoutParams(-1, -1))
                     it.setContentView(overlay)
                     host = DesktopItemHost(it, layer, overlay, desktop, wallpaper, store, { listOf(app) },
-                        { key -> app.takeIf { it.packageName == key } }, { DefaultAppIconDrawable(it.label, "T", it.packageName) },
+                        { key -> app.takeIf { it.instanceKey == key } }, { DefaultAppIconDrawable(it.label, "T", it.packageName) },
                         { _, _ -> }, { path, title, choose -> opened += Triple(path, title, choose) }, it,
                         gridColumns = { 3 }, gridRows = { 3 })
                 }

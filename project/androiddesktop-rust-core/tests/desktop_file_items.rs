@@ -22,6 +22,7 @@ fn transition(
         id,
         title,
         package_name,
+        user_id: 0,
         file_path,
         parent_folder_id,
         values: [24, 48, 0, 0],
@@ -90,7 +91,7 @@ fn test_desktop_file_add_persists_reference_and_kind_without_changing_other_kind
     );
     assert_eq!(
         desktop_item_data(&state).unwrap(),
-        [0, 24, 48, 1, 24, 48, 2, 24, 48]
+        [0, 24, 48, 0, 1, 24, 48, 0, 2, 24, 48, 0]
     );
 }
 
@@ -256,7 +257,7 @@ fn test_desktop_merge_items_and_remove_item_support_file_and_app() {
         "",
     )
     .unwrap();
-    assert_eq!(desktop_item_data(&without_app).unwrap().len(), 3);
+    assert_eq!(desktop_item_data(&without_app).unwrap().len(), 4);
     assert!(transition(
         &without_app,
         DESKTOP_ITEM_ACTION_REMOVE_ITEM,
@@ -283,7 +284,7 @@ fn test_desktop_merge_two_files_preserves_source_paths() {
         "file-2",
     )
     .unwrap();
-    assert_eq!(desktop_item_data(&merged).unwrap().len(), 9);
+    assert_eq!(desktop_item_data(&merged).unwrap().len(), 12);
     assert!(desktop_item_file_paths(&merged)
         .unwrap()
         .contains(&"/storage/emulated/0/a.txt".to_string()));

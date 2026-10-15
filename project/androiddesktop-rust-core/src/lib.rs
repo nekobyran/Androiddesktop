@@ -9,7 +9,9 @@ use jni::JNIEnv;
 use serde::{Deserialize, Serialize};
 use std::net::IpAddr;
 mod browser_library;
+mod desktop_identity_migration;
 mod dock_windows;
+pub use desktop_identity_migration::{desktop_items_migrate_v1, workbench_migrate_v1};
 pub use dock_windows::dock_window_plan;
 mod display_profiles;
 mod office_tiles;
@@ -201,6 +203,8 @@ struct DesktopItemCore {
     title: String,
     #[serde(rename = "package", default)]
     package_name: String,
+    #[serde(rename = "userId")]
+    user_id: i32,
     #[serde(rename = "filePath", skip_serializing_if = "Option::is_none")]
     file_path: Option<String>,
     #[serde(rename = "parent", default)]
@@ -257,14 +261,14 @@ pub fn desktop_item_parents(state_json: &str) -> Result<Vec<String>, String> {
 
 pub fn desktop_item_data(state_json: &str) -> Result<Vec<i32>, String> {
     let items = desktop_items_decode(state_json)?;
-    let mut packed = Vec::with_capacity(items.len() * 3);
+    let mut packed = Vec::with_capacity(items.len() * 4);
     for item in items {
         let kind = match item.kind {
             DesktopItemKindCore::App => 0,
             DesktopItemKindCore::Folder => 1,
             DesktopItemKindCore::File => 2,
         };
-        packed.extend_from_slice(&[kind, item.x, item.y]);
+        packed.extend_from_slice(&[kind, item.x, item.y, item.user_id]);
     }
     Ok(packed)
 }
@@ -275,6 +279,7 @@ pub struct DesktopItemsTransition<'a> {
     pub id: &'a str,
     pub title: &'a str,
     pub package_name: &'a str,
+    pub user_id: i32,
     pub file_path: &'a str,
     pub parent_folder_id: &'a str,
     pub values: [i32; 4],
@@ -287,6 +292,7 @@ pub fn desktop_items_transition(request: DesktopItemsTransition<'_>) -> Result<S
         id,
         title,
         package_name,
+        user_id,
         file_path,
         parent_folder_id,
         values: [value0, value1, value2, value3],
@@ -309,6 +315,7 @@ pub fn desktop_items_transition(request: DesktopItemsTransition<'_>) -> Result<S
                 kind: DesktopItemKindCore::Folder,
                 title: normalized.to_string(),
                 package_name: String::new(),
+                user_id: 0,
                 file_path: None,
                 parent_folder_id: None,
                 x: value0,
@@ -330,7 +337,9 @@ pub fn desktop_items_transition(request: DesktopItemsTransition<'_>) -> Result<S
             if items.iter().any(|item| {
                 item.kind == kind
                     && match kind {
-                        DesktopItemKindCore::App => item.package_name == package_name,
+                        DesktopItemKindCore::App => {
+                            item.package_name == package_name && item.user_id == user_id
+                        }
                         DesktopItemKindCore::File => item.file_path.as_deref() == Some(file_path),
                         DesktopItemKindCore::Folder => unreachable!(),
                     }
@@ -354,6 +363,11 @@ pub fn desktop_items_transition(request: DesktopItemsTransition<'_>) -> Result<S
                     package_name.to_string()
                 } else {
                     String::new()
+                },
+                user_id: if kind == DesktopItemKindCore::App {
+                    user_id
+                } else {
+                    0
                 },
                 file_path: (kind == DesktopItemKindCore::File).then(|| file_path.to_string()),
                 parent_folder_id: parent,
@@ -480,6 +494,7 @@ pub fn desktop_items_transition(request: DesktopItemsTransition<'_>) -> Result<S
                     kind: DesktopItemKindCore::Folder,
                     title: folder_title.to_string(),
                     package_name: String::new(),
+                    user_id: 0,
                     file_path: None,
                     parent_folder_id: None,
                     x: folder_x,
@@ -511,7 +526,9 @@ pub fn desktop_items_transition(request: DesktopItemsTransition<'_>) -> Result<S
 fn desktop_items_same_source(left: &DesktopItemCore, right: &DesktopItemCore) -> bool {
     left.kind == right.kind
         && match left.kind {
-            DesktopItemKindCore::App => left.package_name == right.package_name,
+            DesktopItemKindCore::App => {
+                left.package_name == right.package_name && left.user_id == right.user_id
+            }
             DesktopItemKindCore::File => left.file_path == right.file_path,
             DesktopItemKindCore::Folder => false,
         }
@@ -668,13 +685,23 @@ struct WorkbenchStateCore {
     selected: Option<String>,
 }
 
-fn normalize_workbench_package(package_name: &str) -> Result<&str, String> {
-    let normalized = package_name.trim();
+/// Workbench identities address an installed package for one Android user: `package@user`.
+fn normalize_workbench_identity(identity: &str) -> Result<&str, String> {
+    let normalized = identity.trim();
     if normalized.is_empty() {
-        return Err("Workbench package cannot be blank".to_string());
+        return Err("Workbench identity cannot be blank".to_string());
     }
-    if !adb_valid_package(normalized) {
-        return Err(format!("Invalid workbench package: {normalized}"));
+    let (package, user) = normalized
+        .rsplit_once('@')
+        .ok_or_else(|| format!("Invalid workbench identity: {normalized}"))?;
+    if !adb_valid_package(package) {
+        return Err(format!("Invalid workbench identity: {normalized}"));
+    }
+    let user = user
+        .parse::<i32>()
+        .map_err(|_| format!("Invalid workbench identity: {normalized}"))?;
+    if user < 0 {
+        return Err(format!("Invalid workbench identity: {normalized}"));
     }
     Ok(normalized)
 }
@@ -690,32 +717,32 @@ fn workbench_encode(state: &WorkbenchStateCore) -> Result<String, String> {
 pub fn workbench_transition(
     state_json: &str,
     action: i32,
-    package_name: &str,
+    identity: &str,
 ) -> Result<String, String> {
     let mut state = workbench_decode(state_json)?;
     match action {
         WORKBENCH_ACTION_ADD => {
-            let package = normalize_workbench_package(package_name)?;
-            if !state.apps.iter().any(|existing| existing == package) {
-                state.apps.push(package.to_string());
+            let identity = normalize_workbench_identity(identity)?;
+            if !state.apps.iter().any(|existing| existing == identity) {
+                state.apps.push(identity.to_string());
             }
         }
         WORKBENCH_ACTION_REMOVE => {
-            let package = normalize_workbench_package(package_name)?;
-            if !state.apps.iter().any(|existing| existing == package) {
+            let identity = normalize_workbench_identity(identity)?;
+            if !state.apps.iter().any(|existing| existing == identity) {
                 return Err("Workbench app is not present".to_string());
             }
-            state.apps.retain(|existing| existing != package);
-            if state.selected.as_deref() == Some(package) {
+            state.apps.retain(|existing| existing != identity);
+            if state.selected.as_deref() == Some(identity) {
                 state.selected = None;
             }
         }
         WORKBENCH_ACTION_SELECT => {
-            let package = normalize_workbench_package(package_name)?;
-            if !state.apps.iter().any(|existing| existing == package) {
+            let identity = normalize_workbench_identity(identity)?;
+            if !state.apps.iter().any(|existing| existing == identity) {
                 return Err("Workbench app must be added before selection".to_string());
             }
-            state.selected = Some(package.to_string());
+            state.selected = Some(identity.to_string());
         }
         WORKBENCH_ACTION_CLEAR_SELECTION => {
             state.selected = None;
@@ -725,11 +752,11 @@ pub fn workbench_transition(
     workbench_encode(&state)
 }
 
-pub fn workbench_packages(state_json: &str) -> Result<String, String> {
+pub fn workbench_identities(state_json: &str) -> Result<String, String> {
     Ok(workbench_decode(state_json)?.apps.join("\n"))
 }
 
-pub fn workbench_selected_package(state_json: &str) -> Result<String, String> {
+pub fn workbench_selected_identity(state_json: &str) -> Result<String, String> {
     Ok(workbench_decode(state_json)?.selected.unwrap_or_default())
 }
 
@@ -3146,6 +3173,7 @@ pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_desktopIt
     id: JString,
     title: JString,
     package_name: JString,
+    user_id: jint,
     file_path: JString,
     parent_folder_id: JString,
     value0: jint,
@@ -3166,6 +3194,7 @@ pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_desktopIt
             id: &id,
             title: &title,
             package_name: &package_name,
+            user_id,
             file_path: &file_path,
             parent_folder_id: &parent_folder_id,
             values: [value0, value1, value2, value3],
@@ -3397,36 +3426,60 @@ pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_workbench
     _class: JClass,
     state_json: JString,
     action: jint,
-    package_name: JString,
+    identity: JString,
 ) -> jstring {
     let result = (|| -> Result<String, String> {
         let state_json = jni_string_arg(&mut env, &state_json, "workbench state")?;
-        let package_name = jni_string_arg(&mut env, &package_name, "workbench package")?;
-        workbench_transition(&state_json, action, &package_name)
+        let identity = jni_string_arg(&mut env, &identity, "workbench identity")?;
+        workbench_transition(&state_json, action, &identity)
     })();
     jni_command_result(&mut env, result, "workbench transition")
 }
 
 #[no_mangle]
-pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_workbenchPackagesNative(
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_workbenchIdentitiesNative(
     mut env: JNIEnv,
     _class: JClass,
     state_json: JString,
 ) -> jstring {
     let result = jni_string_arg(&mut env, &state_json, "workbench state")
-        .and_then(|state| workbench_packages(&state));
-    jni_command_result(&mut env, result, "workbench packages")
+        .and_then(|state| workbench_identities(&state));
+    jni_command_result(&mut env, result, "workbench identities")
 }
 
 #[no_mangle]
-pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_workbenchSelectedPackageNative(
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_workbenchSelectedIdentityNative(
     mut env: JNIEnv,
     _class: JClass,
     state_json: JString,
 ) -> jstring {
     let result = jni_string_arg(&mut env, &state_json, "workbench state")
-        .and_then(|state| workbench_selected_package(&state));
-    jni_command_result(&mut env, result, "workbench selected package")
+        .and_then(|state| workbench_selected_identity(&state));
+    jni_command_result(&mut env, result, "workbench selected identity")
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_desktopItemsMigrateV1(
+    mut env: JNIEnv,
+    _class: JClass,
+    old_json: JString,
+    current_user_id: jint,
+) -> jstring {
+    let result = jni_string_arg(&mut env, &old_json, "desktop items migration")
+        .and_then(|old_json| desktop_items_migrate_v1(&old_json, current_user_id));
+    jni_command_result(&mut env, result, "desktop items migration")
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_workbenchMigrateV1(
+    mut env: JNIEnv,
+    _class: JClass,
+    old_json: JString,
+    current_user_id: jint,
+) -> jstring {
+    let result = jni_string_arg(&mut env, &old_json, "workbench migration")
+        .and_then(|old_json| workbench_migrate_v1(&old_json, current_user_id));
+    jni_command_result(&mut env, result, "workbench migration")
 }
 
 #[no_mangle]
@@ -5236,6 +5289,7 @@ mod tests {
             id,
             title,
             package_name,
+            user_id: 0,
             file_path: "",
             parent_folder_id,
             values,
@@ -5472,6 +5526,66 @@ mod tests {
         assert!(start.contains("--token-file"));
         assert!(start.contains("androiddesktop-core.token"));
         assert!(start.contains("setsid"));
+    }
+
+    #[test]
+    fn clone_identity_desktop_packing_keeps_each_android_user() {
+        let state = r#"[
+            {"id":"owner","kind":"App","title":"原应用","package":"com.example.shared","userId":0,"x":1,"y":2},
+            {"id":"work","kind":"App","title":"工作分身Ω","package":"com.example.shared","userId":12,"x":3,"y":4},
+            {"id":"personal","kind":"App","title":"个人分身🐱","package":"com.example.shared","userId":13,"x":5,"y":6},
+            {"id":"report","kind":"File","title":"生产报告","filePath":"/storage/emulated/0/Download/报告Ω.txt","userId":0,"x":7,"y":8}
+        ]"#;
+        assert_eq!(
+            desktop_item_data(state).unwrap(),
+            [0, 1, 2, 0, 0, 3, 4, 12, 0, 5, 6, 13, 2, 7, 8, 0]
+        );
+        let renamed = desktop_transition(
+            state,
+            DESKTOP_ITEM_ACTION_RENAME,
+            "work",
+            "新的工作分身",
+            "",
+            "",
+            [0; 4],
+        )
+        .unwrap();
+        let records: serde_json::Value = serde_json::from_str(&renamed).unwrap();
+        assert_eq!(records[1]["userId"], 12);
+        assert_eq!(
+            records[3]["filePath"],
+            "/storage/emulated/0/Download/报告Ω.txt"
+        );
+    }
+
+    #[test]
+    fn clone_identity_workbench_selects_and_removes_only_the_requested_user() {
+        let mut state = r#"{"apps":[],"selected":null}"#.to_string();
+        for user in [0, 12, 13] {
+            let identity = desktop_app_identity("com.example.shared", user).unwrap();
+            state = workbench_transition(&state, WORKBENCH_ACTION_ADD, &identity).unwrap();
+        }
+        let selected =
+            workbench_transition(&state, WORKBENCH_ACTION_SELECT, "com.example.shared@12").unwrap();
+        let removed =
+            workbench_transition(&selected, WORKBENCH_ACTION_REMOVE, "com.example.shared@13")
+                .unwrap();
+        let value: serde_json::Value = serde_json::from_str(&removed).unwrap();
+        assert_eq!(
+            value["apps"],
+            serde_json::json!(["com.example.shared@0", "com.example.shared@12"])
+        );
+        assert_eq!(value["selected"], "com.example.shared@12");
+        assert!(
+            workbench_transition(&removed, WORKBENCH_ACTION_ADD, "com.example.shared").is_err()
+        );
+        assert!(
+            workbench_transition(&removed, WORKBENCH_ACTION_ADD, "com.example.shared@-1").is_err()
+        );
+        assert!(
+            workbench_transition(&removed, WORKBENCH_ACTION_ADD, "com.example.shared@no-user")
+                .is_err()
+        );
     }
 
     #[test]
@@ -6503,29 +6617,66 @@ mod tests {
     #[test]
     fn workbench_state_preserves_order_and_selection() {
         let empty = r#"{"apps":[],"selected":null}"#;
-        let one = workbench_transition(empty, WORKBENCH_ACTION_ADD, "com.example.one").unwrap();
-        let two = workbench_transition(&one, WORKBENCH_ACTION_ADD, "com.example.two").unwrap();
+        let one = workbench_transition(empty, WORKBENCH_ACTION_ADD, "com.example.one@0").unwrap();
+        let two = workbench_transition(&one, WORKBENCH_ACTION_ADD, "com.example.two@0").unwrap();
         assert_eq!(
-            workbench_packages(&two).unwrap(),
-            "com.example.one\ncom.example.two"
+            workbench_identities(&two).unwrap(),
+            "com.example.one@0\ncom.example.two@0"
         );
         let selected =
-            workbench_transition(&two, WORKBENCH_ACTION_SELECT, "com.example.two").unwrap();
+            workbench_transition(&two, WORKBENCH_ACTION_SELECT, "com.example.two@0").unwrap();
         assert_eq!(
-            workbench_selected_package(&selected).unwrap(),
-            "com.example.two"
+            workbench_selected_identity(&selected).unwrap(),
+            "com.example.two@0"
         );
         let removed =
-            workbench_transition(&selected, WORKBENCH_ACTION_REMOVE, "com.example.two").unwrap();
-        assert_eq!(workbench_packages(&removed).unwrap(), "com.example.one");
-        assert_eq!(workbench_selected_package(&removed).unwrap(), "");
+            workbench_transition(&selected, WORKBENCH_ACTION_REMOVE, "com.example.two@0").unwrap();
+        assert_eq!(workbench_identities(&removed).unwrap(), "com.example.one@0");
+        assert_eq!(workbench_selected_identity(&removed).unwrap(), "");
     }
 
     #[test]
     fn workbench_requires_added_apps_before_selection() {
         let empty = r#"{"apps":[],"selected":null}"#;
-        let error = workbench_transition(empty, WORKBENCH_ACTION_SELECT, "com.example.missing")
+        let error = workbench_transition(empty, WORKBENCH_ACTION_SELECT, "com.example.missing@0")
             .unwrap_err();
         assert!(error.contains("must be added"));
+    }
+
+    #[test]
+    fn workbench_rejects_identities_without_a_valid_user() {
+        let empty = r#"{"apps":[],"selected":null}"#;
+        for invalid in [
+            "com.example.one",
+            "com.example.one@",
+            "com.example.one@-1",
+            "com.example.one@no-user",
+            "@0",
+            "com.example.one@0@1",
+        ] {
+            assert!(
+                workbench_transition(empty, WORKBENCH_ACTION_ADD, invalid).is_err(),
+                "identity should be rejected: {invalid}"
+            );
+        }
+    }
+
+    #[test]
+    fn workbench_keeps_same_package_across_users_separate() {
+        let empty = r#"{"apps":[],"selected":null}"#;
+        let state =
+            workbench_transition(empty, WORKBENCH_ACTION_ADD, "com.example.shared@0").unwrap();
+        let state =
+            workbench_transition(&state, WORKBENCH_ACTION_ADD, "com.example.shared@12").unwrap();
+        assert_eq!(
+            workbench_identities(&state).unwrap(),
+            "com.example.shared@0\ncom.example.shared@12"
+        );
+        let removed =
+            workbench_transition(&state, WORKBENCH_ACTION_REMOVE, "com.example.shared@0").unwrap();
+        assert_eq!(
+            workbench_identities(&removed).unwrap(),
+            "com.example.shared@12"
+        );
     }
 }

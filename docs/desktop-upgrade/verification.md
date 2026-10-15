@@ -148,3 +148,32 @@ Rust 78 项通过（54 unit + 10 browser library + 6 desktop files + 8 Dock）�
 双 VD 样本：display 6/7，初始可见约 1072.6/1570.7ms，六次恢复约 284.3–730.5ms，宿主 App PSS 活跃/后台/最终为 302742/293465/247574KB。它是 debug/MuMu 单轮样本，不包含核心与被嵌入应用，不据此宣称全应用性能提升。
 
 下一阶段重点：DesktopItemRecord 与工作台保留分身 userId；移动组件与全局视觉反馈；完整多窗口 release 性能、真实网站负载、复杂 Office/PDF、远控和 Root su 正向授权，以及最终签名及正式 Release。
+
+## 2026-10-16 分身联合身份与 Material 反馈
+
+桌面记录、文件夹中的应用、工作台和顶栏现在统一使用 `package@userId`。桌面 `items` 与工作台 `state` 在存储边界各迁移一次，成功写入新版本才删除旧键；损坏的旧记录保留原值并暴露错误。分身重命名后，运行窗口与入口按身份更新标题，冷启动读取持久化分身目录。
+
+应用内的 32 处系统 Toast 已换为 Material Snackbar。相同宿主连续反馈更新当前提示和显示期限；宿主销毁或异步回调的 anchor 已分离时，不再挂载提示。反馈由当前窗口的密度与文字配置布局。
+
+| 检查 | 结果 | 证据 |
+| --- | --- | --- |
+| Rust 联合身份、迁移及原有核心 | 90 项通过；fmt、严格 Clippy 通过 | `clone-identity-test-final.log`、`clone-identity-fmt-final.log`、`clone-identity-clippy-final.log` |
+| 四 ABI debug APK | 构建成功，4 分 1 秒 | `clone-feedback-four-abi-build/` |
+| AndroidTest、单元任务及 Lint | 构建成功，2 分 42 秒；单元源集为空；Lint 0 Error / 242 Warning | `clone-feedback-tests-build/` |
+| 桌面分身持久化 6、反馈 5、真实双分身窗口入口 1 | 12 项 / 11.479 秒通过 | `runtime/mumu-1/clone-feedback-first/` |
+| 桌面文件拖放及记录回归 | 5 项 / 7.877 秒通过 | `runtime/mumu-1/clone-feedback-desktop-files/` |
+| 工作台迁移、损坏状态保护、双分身选择及重建 | 3 项 / 4.153 秒通过 | `runtime/mumu-1/clone-workbench-theme-fixed/` |
+| 最终 APK 分身持久化、反馈、双分身窗口与工作台 | 15 项 / 14.077 秒通过 | `runtime/mumu-1/clone-feedback-serialized-final/` |
+| 最终 APK 应用内 Root 授权、新启动及免首次授权恢复 | 1 项 / 1.253 秒通过 | `runtime/mumu-1/root-authorization-serialized-final/` |
+| Root 单通道进程冷启动及并发启动合并 | 16 次采样，核心峰值 1，自动恢复成功 | `runtime/mumu-1/root-only-serialized-final/` |
+| 设置页授权后滚动位置、分类切换位置 | 同分类保留位置；切换分类从顶部开始 | `runtime/mumu-1/root-settings-scroll-final/` |
+
+最终四 ABI debug、测试 APK、单元任务及严格 Lint 构建 `clone-feedback-root-serialized-settings-final-build/` 成功，Lint 为 0 Error / 244 Warning；单元源集为空。该构建包含 Root 并发串行修复与设置滚动修复，产物元数据见 `clone-feedback-stage-artifacts.json`。构建在单核、Idle 优先级下执行，避免与其他工程争用宿主资源。
+
+已人工查看 `clone-entrypoints.png`：用户 12/13 的 Settings 各有真实窗口和独立顶栏按钮，点击按身份切换，并且重新打开同一身份复用已有会话。`native-file-drop.png` 中的 Material 提示在桌面窗口内完整显示，原文件拖放流程仍通过。Workbench 的实际显示器为 13/14，释放再重建后显示器 15 仍启动所选用户 13。当前版本仍为 `0.3.34-dev`。
+
+Root 前置授权通过 MuMu 1 的正规 KernelSU 3.2.5 管理器开启，仅授予当前开发应用 UID 10052。最终 APK 由应用自己的 `RootCoreBridge` 调用标准 `su` 得到 UID 0，先启动核心 PID 42150，再停止并免首次授权恢复为 PID 42169，两次均通过协议 9 和受信显示器检查。保留 Root 单通道设置并强制停止应用及该核心后，冷启动自动恢复为 PID 42350，16 次进程采样的核心峰值严格为 1；并行的 probe 复用已有核心。
+
+该轮发现 `app_process --nice-name` 的内核 `comm` 仍为 `main`，旧停止检查会拒绝真正的核心；当前改为通过 `ps -p PID -o NAME` 严格检查 `adesktop_core`。Root 已加入进程启动恢复门禁，后台启动入口串行执行并再次探测，修复 autostart 与 probe 同时拉起两个核心的问题。KernelSU 的 `su_compat` 按获准 UID 提供标准 `su`；ADB 或其他 UID 找不到实体 `su` 文件，不能替代对获准应用的实际授权验证。
+
+设置页在同分类刷新时于 pre-draw 恢复旧滚动位置。实际点击 Root 授权前后，按钮边界均为 `[314,438][808,494]`；切到显示后再返回窗口分类，两页标题均从 y=198 开始。设备截图 `root-settings-scroll-final/root-settings-scroll.png` 已人工查看。完整目标继续推进，真实第三方 AppWidget、Office/PDF 生产流程、远控、release 性能及正式交付仍有待完成。

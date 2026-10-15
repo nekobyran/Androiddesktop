@@ -32,7 +32,6 @@ import io.github.androiddesktop.DesktopMaterialDialogSpec
 
 import android.widget.ScrollView
 import android.widget.TextView
-import android.widget.Toast
 import androidx.core.graphics.ColorUtils
 import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -48,6 +47,7 @@ import com.google.android.material.textfield.MaterialAutoCompleteTextView
 
 import io.github.androiddesktop.Material3Tokens
 import io.github.androiddesktop.DesktopFileIcons
+import io.github.androiddesktop.DesktopFeedback
 import io.github.androiddesktop.R
 
 import java.io.File
@@ -648,7 +648,7 @@ class FileManagerPanel(
     private fun requestRestrictedAccess() {
         controller.requestRestrictedAccess { state ->
             updateAccessBar()
-            Toast.makeText(activity, state.message, Toast.LENGTH_SHORT).show()
+            DesktopFeedback.show(this, state.message)
             onMessage("文件管理器 Android/data 权限：${state.message}")
             if (state.granted) refresh()
         }
@@ -678,7 +678,7 @@ class FileManagerPanel(
                 positiveAction = DesktopMaterialDialogAction("create", "创建") {
                     controller.createFolder(currentPath, input.text?.toString().orEmpty()) { result ->
                         result.onSuccess {
-                            Toast.makeText(activity, "文件夹已创建", Toast.LENGTH_SHORT).show()
+                            DesktopFeedback.show(this, "文件夹已创建")
                             refresh()
                         }.onFailure { showOperationError("创建失败", it) }
                     }
@@ -716,7 +716,7 @@ class FileManagerPanel(
                 positiveAction = DesktopMaterialDialogAction("delete", "删除") {
                     controller.delete(entry) { result ->
                         result.onSuccess {
-                            Toast.makeText(activity, "已删除", Toast.LENGTH_SHORT).show()
+                            DesktopFeedback.show(this, "已删除")
                             refresh()
                         }.onFailure { showOperationError("删除失败", it) }
                     }
@@ -767,12 +767,12 @@ class FileManagerPanel(
     private fun copyPath(path: String) {
         val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         clipboard.setPrimaryClip(ClipData.newPlainText("文件路径", path))
-        Toast.makeText(activity, "路径已复制", Toast.LENGTH_SHORT).show()
+        DesktopFeedback.show(this, "路径已复制")
     }
 
     private fun showOperationError(prefix: String, error: Throwable) {
         val message = "$prefix：${error.message ?: error.javaClass.simpleName}"
-        Toast.makeText(activity, message, Toast.LENGTH_LONG).show()
+        DesktopFeedback.show(this, message, longDuration = true)
         statusView.text = message
         onMessage("文件管理器：$message")
     }

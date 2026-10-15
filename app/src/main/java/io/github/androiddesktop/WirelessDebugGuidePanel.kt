@@ -18,7 +18,6 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
-import android.widget.Toast
 import androidx.core.graphics.ColorUtils
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.color.MaterialColors
@@ -72,6 +71,12 @@ class WirelessDebugGuidePanel(
     @Volatile private var shizukuBootstrapInFlight = false
     private var shizukuBootstrapGeneration = 0
     @Volatile private var disposed = false
+
+    /**
+     * 反馈锚点取自宿主窗口而不是面板自身：completeSetupIfNeeded 会先 onSetupComplete()，
+     * 那一步可能把面板整个摘掉，锚到面板就会把反馈带进已分离的视图里。
+     */
+    private fun feedbackAnchor(): View = (host as Activity).window.decorView
 
     private val shizukuPermissionListener = Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
         if (requestCode != ShizukuCoreBridge.REQUEST_PERMISSION_CODE) return@OnRequestPermissionResultListener
@@ -625,7 +630,7 @@ class WirelessDebugGuidePanel(
         setupComplete = true
         requiredSetup = false
         onSetupComplete()
-        Toast.makeText(host, "特权 CORE 已就绪，可以进入桌面", Toast.LENGTH_SHORT).show()
+        DesktopFeedback.show(feedbackAnchor(), "特权 CORE 已就绪，可以进入桌面")
     }
 
 
@@ -738,7 +743,7 @@ class WirelessDebugGuidePanel(
         }
         val clipboard = host.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         clipboard.setPrimaryClip(ClipData.newPlainText("Androiddesktop verification", text))
-        Toast.makeText(host, "诊断命令已复制", Toast.LENGTH_SHORT).show()
+        DesktopFeedback.show(feedbackAnchor(), "诊断命令已复制")
     }
 
 

@@ -26,6 +26,7 @@ import android.view.View
 import android.view.ViewGroup
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.ColorUtils
+import androidx.core.view.doOnPreDraw
 
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -35,7 +36,6 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 
-import android.widget.Toast
 import android.widget.ArrayAdapter
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.card.MaterialCardView
@@ -83,6 +83,10 @@ class DesktopSettingsPanel(
 
     private var state = store.load()
         private var selectedCategory = Category.Appearance
+    // The category actually on screen and its page. `selectedCategory` is written by the nav
+    // listener before rendering, so it cannot describe the page that is still visible.
+    private var renderedCategory = Category.Appearance
+    private var renderedPage: ScrollView? = null
     private val contentHost = FrameLayout(context)
     private lateinit var navigation: NavigationView
 
@@ -170,16 +174,24 @@ class DesktopSettingsPanel(
     }
 
     private fun renderCategory(category: Category, animate: Boolean, direction: Int = 1) {
+        // Re-rendering the same category (for example after the Root grant) must not jump the page
+        // back to the top: keep the scroll offset of the page that is currently visible.
+        val restoreY = if (category == renderedCategory) renderedPage?.scrollY ?: 0 else 0
         val content = page(category)
+        renderedCategory = category
+        renderedPage = content
         if (animate && contentHost.childCount > 0) {
             AppMotion.swapContent(contentHost, content, direction)
         } else {
             contentHost.removeAllViews()
             contentHost.addView(content, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         }
+        if (restoreY > 0) {
+            content.doOnPreDraw { content.scrollTo(0, restoreY) }
+        }
     }
 
-    private fun page(category: Category): View = ScrollView(context).apply {
+    private fun page(category: Category): ScrollView = ScrollView(context).apply {
         isFillViewport = true
         isVerticalScrollBarEnabled = false
         addView(LinearLayout(context).apply {
@@ -380,7 +392,7 @@ class DesktopSettingsPanel(
             setOnClickListener {
                 shortcutStore.resetAll()
                 onShortcutsChanged()
-                Toast.makeText(context, R.string.settings_shortcut_saved, Toast.LENGTH_SHORT).show()
+                DesktopFeedback.show(this@DesktopSettingsPanel, R.string.settings_shortcut_saved)
                 renderCategory(Category.Shortcuts, animate = false)
             }
         }, LayoutParams(LayoutParams.WRAP_CONTENT, dp(48)).apply { topMargin = dp(16) })
@@ -431,7 +443,7 @@ class DesktopSettingsPanel(
                     val selected = candidate ?: return@DesktopMaterialDialogAction
                     shortcutStore.save(action, selected)
                     onShortcutsChanged()
-                    Toast.makeText(context, R.string.settings_shortcut_saved, Toast.LENGTH_SHORT).show()
+                    DesktopFeedback.show(this@DesktopSettingsPanel, R.string.settings_shortcut_saved)
                     handle.dismiss()
                     renderCategory(Category.Shortcuts, animate = false)
                 },
@@ -636,7 +648,7 @@ class DesktopSettingsPanel(
         addView(actionRow("授予 Root 并连接核心", "在设备的 Root 管理器中授权后，应用可自动恢复窗口核心") {
             RootCoreBridge.requestAuthorization(context) { result ->
                 if (!isAttachedToWindow) return@requestAuthorization
-                Toast.makeText(context, result.message, Toast.LENGTH_LONG).show()
+                DesktopFeedback.show(this@DesktopSettingsPanel, result.message, longDuration = true)
                 if (result.coreStarted) update { copy(privilegeChannel = DesktopPrivilegeChannel.Root) }
                 renderCategory(Category.Window, animate = false)
             }

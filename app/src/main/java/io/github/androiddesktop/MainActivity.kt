@@ -70,7 +70,6 @@ import android.widget.ListView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
-import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -727,7 +726,9 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
             wallpaperBlurTarget = wallpaperBlurTarget,
             store = desktopItemStore,
             availableApps = { launchableAppsCache ?: listOf(settingsApp(), fileManagerApp()) },
-                        resolveApp = { packageName -> resolveAppIdentity(DesktopCoreNative.desktopAppIdentity(packageName, android.os.Process.myUid() / 100_000)) },
+            // The host passes the joined identity straight through, so a desktop entry keeps the
+            // exact package@userId it was created for instead of collapsing to the current user.
+            resolveApp = ::resolveAppIdentity,
             resolveIcon = ::resolveLauncherIconFast,
             launchApp = { app, anchor -> openAppFromChrome(app, anchor) },
             launchFile = { path, _, choose ->
@@ -1103,10 +1104,10 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
                                 override fun runningAppCount(): Int = niriManager.snapshot().columns.size
                 override fun runningApps(): List<DesktopApp> = windowApps.values
                     .filter { it.packageName.isNotBlank() }
-                    .distinctBy { it.packageName }
-                override fun focusedAppPackage(): String? = niriManager.snapshot().focusedColumn?.windowId?.let { windowApps[it]?.packageName }
-                override fun focusRunningApp(packageName: String, anchor: View) {
-                    val id = windowApps.entries.lastOrNull { it.value.packageName == packageName }?.key ?: return
+                    .distinctBy { it.instanceKey }
+                override fun focusedAppIdentity(): String? = niriManager.snapshot().focusedColumn?.windowId?.let { windowApps[it]?.instanceKey }
+                override fun focusRunningApp(identity: String, anchor: View) {
+                    val id = windowApps.entries.lastOrNull { it.value.instanceKey == identity }?.key ?: return
                     if (columnViews.containsKey(id)) {
                         val origin = NiriWindowMotion.anchorRect(anchor, rootLayer)
                         focusColumn(id, restoreOrigin = origin)
@@ -1171,7 +1172,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     }
     private fun toggleWorkbench(forceVisible: Boolean? = null) {
         if (!customization.workbenchEnabled) {
-            Toast.makeText(this, "领航工作台已在设置中关闭", Toast.LENGTH_SHORT).show()
+            DesktopFeedback.show(rootLayer, "领航工作台已在设置中关闭")
             return
         }
         val workbench = voyageWorkbench ?: VoyageWorkbenchView(
@@ -1182,7 +1183,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
                     app.packageName.isNotBlank() && !app.packageName.startsWith("io.github.androiddesktop.internal.")
                 }
             },
-            resolveApp = { packageName -> resolveAppIdentity(DesktopCoreNative.desktopAppIdentity(packageName, android.os.Process.myUid() / 100_000)) },
+            resolveApp = ::resolveAppIdentity,
             resolveIcon = ::resolveLauncherIconFast,
             privilegeChannel = { customization.privilegeChannel },
             onSessionState = { app, state ->
@@ -1872,8 +1873,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     private fun launchAndroidApp(app: DesktopApp, launchAnchor: View?, pseudoDirect: Boolean) {
         val intent = resolveAndroidLauncherIntent(app.packageName)
         if (intent == null) {
-
-            Toast.makeText(this, getString(R.string.android_app_launch_failed, app.label), Toast.LENGTH_SHORT).show()
+            DesktopFeedback.show(rootLayer, getString(R.string.android_app_launch_failed, app.label))
             return
         }
         if (!pseudoDirect || AppMotion.reducedMotion(this)) {
@@ -1984,20 +1984,20 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     }
 
     /**
-     * A detached tab reports its chip rectangle in screen coordinates. The managed window animation
-     * works in root coordinates, so the root's screen position is subtracted here. A transfer that
-     * carries no rectangle stays null, and [animateWindowOpen] then uses its dock-anchor fallback
-     * rather than a start point this method would have invented.
+     * A detached tab reports the chip rectangle it was dragged from in screen coordinates. The
+     * managed window animation works in root coordinates, so the root layer's screen origin is
+     * subtracted here. A transfer that carries no rectangle stays null, and [animateWindowOpen]
+     * then falls back to its dock anchor.
      */
     private fun launchOriginInRoot(origin: RectF?): RectF? {
-        val source = origin ?: return null
+        if (origin == null || origin.width() <= 0f || origin.height() <= 0f) return null
         if (!::rootLayer.isInitialized || rootLayer.width <= 0 || rootLayer.height <= 0) return null
         val rootLocation = IntArray(2).also(rootLayer::getLocationOnScreen)
         return RectF(
-            source.left - rootLocation[0],
-            source.top - rootLocation[1],
-            source.right - rootLocation[0],
-            source.bottom - rootLocation[1],
+            origin.left - rootLocation[0],
+            origin.top - rootLocation[1],
+            origin.right - rootLocation[0],
+            origin.bottom - rootLocation[1],
         )
     }
 
@@ -2426,6 +2426,9 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     private fun resolveAppIdentity(identity: String): DesktopApp? {
         windowApps.values.firstOrNull { it.instanceKey == identity }?.let { return it }
         launchableAppsCache?.firstOrNull { it.instanceKey == identity }?.let { return it }
+        // Clone entries carry their own durable label in the launcher catalog, so resolve them
+        // before the PackageManager fallback (which only knows the current user's app name).
+        launcherRepository.cloneApps().firstOrNull { it.instanceKey == identity }?.let { return it }
         val packageName = identity.substringBeforeLast('@')
         val userId = identity.substringAfterLast('@').toInt()
         val builtin = listOf(settingsApp(), fileManagerApp(), browserApp(), officeApp()) + BuiltinMediaKind.entries.map(::mediaApp)
@@ -2447,7 +2450,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         }
         persistPinnedDockIdentities()
         refreshDockApps()
-        Toast.makeText(this, if (pinned) "已固定到任务栏" else "已从任务栏取消固定", Toast.LENGTH_SHORT).show()
+        DesktopFeedback.show(rootLayer, if (pinned) "已固定到任务栏" else "已从任务栏取消固定")
     }
 
     private fun persistPinnedDockIdentities() {
@@ -2882,6 +2885,21 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         refreshDockApps()
     }
 
+    /**
+     * A launcher snapshot can carry a new label for a package that is already open (a renamed
+     * clone, for example). Non-built-in windows take that label so the top bar, Dock and window
+     * chrome stop showing the previous name; built-in windows keep their file/document title.
+     */
+    private fun syncRunningAppLabels(apps: List<DesktopApp>) {
+        val byIdentity = apps.associateBy { it.instanceKey }
+        windowApps.entries.toList().forEach { (id, running) ->
+            if (isHostedToolApp(running)) return@forEach
+            val current = byIdentity[running.instanceKey] ?: return@forEach
+            if (current.label == running.label) return@forEach
+            updateBuiltinWindowTitle(id, current.label)
+        }
+    }
+
     private fun withInternalLauncherApps(systemApps: List<DesktopApp>): List<DesktopApp> =
         listOf(settingsApp(), fileManagerApp(), browserApp(), officeApp()) + BuiltinMediaKind.entries.map(::mediaApp) + systemApps + launcherRepository.cloneApps()
 
@@ -2928,6 +2946,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         source: String,
     ) {
         launchableAppsCache = apps
+        syncRunningAppLabels(apps)
         ensureDefaultPinnedDockApps()
         launcherRecords = records
         launcherDataGeneration++
@@ -3179,7 +3198,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
                 val label = field.input.text?.toString()?.trim().orEmpty().ifEmpty { defaultLabel }
                 handle.setActionEnabled("create", false); handle.setActionEnabled("cancel", false)
                 field.input.isEnabled = false
-                Toast.makeText(this, R.string.clone_creating, Toast.LENGTH_SHORT).show()
+                DesktopFeedback.show(rootLayer, getString(R.string.clone_creating))
                 appCloneController.create(app, label) { result ->
                         if (isFinishing || isDestroyed) return@create
                         handle.dismiss()
@@ -3225,7 +3244,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
                                 if (renamed.isSuccess) {
                                     val originals = launchableAppsCache.orEmpty().filter { it.userId == android.os.Process.myUid() / 100_000 && !it.packageName.startsWith("io.github.androiddesktop.internal.") }
                                     publishLauncherSnapshot(withInternalLauncherApps(originals), launcherRecords, "clone-renamed")
-                                } else Toast.makeText(this, renamed.exceptionOrNull()?.message, Toast.LENGTH_LONG).show()
+                                } else DesktopFeedback.show(rootLayer, renamed.exceptionOrNull()?.message ?: "重命名失败", longDuration = true)
                         }
                         return@DesktopMaterialDialogAction
                     }
@@ -3882,8 +3901,6 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
                         note = "浏览器标签拖出窗口",
                         allowDuplicate = true,
                         browserInitialTab = snapshot,
-                        // The detached chip reports where the tab came from; without it the window
-                        // would open from the dock anchor instead of the drag source.
                         launchOriginRect = launchOriginInRoot(snapshot.launchOriginRect),
                     )
                 },
@@ -4753,7 +4770,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
             runCatching { startActivity(Intent(android.provider.Settings.ACTION_HOME_SETTINGS)) }
         }
         updateConsole(HomeRoleController.userGuide(this))
-        Toast.makeText(this, "请在 Android 系统界面中选择主屏幕应用", Toast.LENGTH_SHORT).show()
+        DesktopFeedback.show(rootLayer, "请在 Android 系统界面中选择主屏幕应用")
     }
 
     private fun refreshHomeRoleStatus() {
@@ -4786,7 +4803,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         val commands = corePlanner.coreLaunchScript(targetPackage, Rect(dp(80), dp(80), dp(920), dp(720)))
         copyText("Androiddesktop privileged core bootstrap", commands)
         updateConsole(commands)
-        Toast.makeText(this, "无线调试/核心脚本已复制", Toast.LENGTH_SHORT).show()
+        DesktopFeedback.show(rootLayer, "无线调试/核心脚本已复制")
     }
 
                 private fun showWirelessDebugGuide(required: Boolean = false, refresh: Boolean = true) {
@@ -4841,14 +4858,14 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         if (wantsShizuku && status.binderAlive && !status.permissionGranted && !status.permissionDeniedPermanently) {
             toggleWirelessGuide(true)
             if (bridge.requestPermission()) {
-                Toast.makeText(this, R.string.desktop_mode_authorization_requested, Toast.LENGTH_SHORT).show()
+                DesktopFeedback.show(rootLayer, getString(R.string.desktop_mode_authorization_requested))
                 updateCoreStatusUi(false, getString(R.string.desktop_mode_authorization_requested), "SHIZUKU")
                 return
             }
         }
         if (wantsShizuku && (!status.permissionGranted || !status.privileged)) {
             toggleWirelessGuide(true)
-            Toast.makeText(this, R.string.desktop_mode_authorization_required, Toast.LENGTH_SHORT).show()
+            DesktopFeedback.show(rootLayer, getString(R.string.desktop_mode_authorization_required))
         }
         probeCoreOnly(resetGuideDismissal = true)
     }
@@ -5008,7 +5025,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         if (copied) {
             lastCopiedCoreFailure = detail
             lastCopiedCoreFailureAtMs = now
-            Toast.makeText(this, "Core 错误已自动复制", Toast.LENGTH_SHORT).show()
+            DesktopFeedback.show(rootLayer, "Core 错误已自动复制")
         }
 
     }
@@ -5173,7 +5190,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
                 }
             } else {
                 pendingPairingEndpoint = null
-                Toast.makeText(this, "未授权通知：仍可在无线调试窗口输入配对码", Toast.LENGTH_SHORT).show()
+                DesktopFeedback.show(rootLayer, "未授权通知：仍可在无线调试窗口输入配对码")
             }
         }
         if (requestCode == AndroidFileManagerController.REQUEST_SHARED_STORAGE_PERMISSION) {

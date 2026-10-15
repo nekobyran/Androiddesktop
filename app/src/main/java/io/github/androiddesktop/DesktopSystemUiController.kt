@@ -48,7 +48,6 @@ import android.widget.LinearLayout
 import android.widget.PopupWindow
 import android.widget.ScrollView
 import android.widget.TextView
-import android.widget.Toast
 
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
@@ -91,8 +90,8 @@ class DesktopSystemUiController(
         fun activeAppTitle(): String
         fun runningAppCount(): Int
         fun runningApps(): List<DesktopApp>
-        fun focusedAppPackage(): String?
-        fun focusRunningApp(packageName: String, anchor: View)
+        fun focusedAppIdentity(): String?
+        fun focusRunningApp(identity: String, anchor: View)
         fun resolveAppIcon(app: DesktopApp, tint: Int = Material3Tokens.Primary): Drawable
 
         fun coreStatusLabel(): String
@@ -519,8 +518,8 @@ class DesktopSystemUiController(
     }
     private fun refreshRunningApps(force: Boolean = false) {
         val apps = callbacks.runningApps()
-        val focusedPackage = callbacks.focusedAppPackage()
-        val signature = apps.joinToString("|") { "${it.packageName}:${it.label}:${it.packageName == focusedPackage}" }
+        val focusedIdentity = callbacks.focusedAppIdentity()
+        val signature = apps.joinToString("|") { "${it.instanceKey}:${it.label}:${it.instanceKey == focusedIdentity}" }
         if (!force && signature == lastTopBarAppsSignature) return
         lastTopBarAppsSignature = signature
 
@@ -530,7 +529,7 @@ class DesktopSystemUiController(
         host.removeAllViews()
         apps.take(MAX_TOP_BAR_RUNNING_APPS).forEach { item ->
             host.addView(
-                topBarAppIconButton(item, item.packageName == focusedPackage),
+                topBarAppIconButton(item, item.instanceKey == focusedIdentity),
                 LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginStart = dp(2) },
             )
         }
@@ -623,8 +622,9 @@ class DesktopSystemUiController(
             ColorUtils.setAlphaComponent(leftCapsuleOnColor, if (focused) 40 else 16),
         )
         contentDescription = if (focused) "${app.label}，当前焦点" else "切换到 ${app.label}"
+        tag = "topbar-running-${app.instanceKey}"
         AppMotion.installPressFeedback(this)
-                setOnClickListener { callbacks.focusRunningApp(app.packageName, this) }
+                setOnClickListener { callbacks.focusRunningApp(app.instanceKey, this) }
 
     }
 
@@ -1307,7 +1307,7 @@ class DesktopSystemUiController(
                             background = Material3Tokens.ripple(Material3Tokens.SurfaceContainer, dp(16))
                             setOnClickListener {
                                 runCatching { entry.contentIntent.send() }
-                                    .onFailure { Toast.makeText(activity, "通知已失效", Toast.LENGTH_SHORT).show() }
+                                    .onFailure { DesktopFeedback.show(activity.window.decorView, "通知已失效") }
                             }
                         }
                     }

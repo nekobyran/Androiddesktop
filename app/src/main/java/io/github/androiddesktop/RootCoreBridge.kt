@@ -7,7 +7,14 @@ import android.os.SystemClock
 import java.io.File
 import java.util.concurrent.TimeUnit
 
-/** Explicit Android root authorization and the already-authorized recovery transport. */
+/**
+ * Explicit Android root authorization and the already-authorized recovery transport.
+ *
+ * Core startup can be requested concurrently: [requestAuthorization] and
+ * [bootstrapAuthorized] both run [startAuthorizedCore] on core IO workers, and a process-start
+ * probe can race the authorized bootstrap. [startAuthorizedCore] is serialized on this object so
+ * the second caller re-checks the control port and reuses the core the first caller started.
+ */
 object RootCoreBridge {
     data class Result(val authorized: Boolean, val coreStarted: Boolean, val message: String)
     private const val PREFERENCES = "androiddesktop.root"
@@ -50,6 +57,7 @@ object RootCoreBridge {
         }
     }
 
+    @Synchronized
     private fun startAuthorizedCore(context: Context): Result {
         val tokenStore = CoreAuthTokenStore(context)
         tokenStore.ensureToken()
@@ -62,8 +70,9 @@ object RootCoreBridge {
             return Result(true, false, "控制端口属于另一安装实例，无法替换其核心")
         }
         val existingPid = Regex("pid=(\\d+)").find(existing.response)?.groupValues?.get(1)?.toInt()
+        // app_process --nice-name 只改 argv/cmdline，内核 comm 仍是 main，所以身份检查用 ps 的 NAME。
         val stop = existingPid?.let {
-            "case \"\$(cat /proc/$it/comm)\" in $CORE_PROCESS_NAME) kill $it ;; *) exit 73 ;; esac; "
+            "case \"\$(ps -p $it -o NAME | tail -n 1)\" in $CORE_PROCESS_NAME) kill $it ;; *) exit 73 ;; esac; "
         }.orEmpty()
         val apk = DesktopCoreNative.adbShellQuote(context.applicationInfo.sourceDir)
         val tokenFile = DesktopCoreNative.adbShellQuote(tokenStore.tokenFile().absolutePath)
