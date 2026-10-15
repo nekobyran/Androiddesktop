@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="browser_library_title_bookmarks">收藏</string>
+    <string name="browser_library_title_history">历史</string>
+    <string name="browser_library_search_hint">搜索标题或网址</string>
+    <string name="browser_library_close">关闭</string>
+    <string name="browser_library_clear">清空</string>
+    <string name="browser_library_more">更多操作</string>
+    <string name="browser_library_loading">正在读取…</string>
+    <string name="browser_library_empty">还没有内容</string>
+    <string name="browser_library_no_match">没有匹配的条目</string>
+    <string name="browser_library_total">共 %1$d 条</string>
+    <string name="browser_library_load_more">加载更多（剩余 %1$d 条）</string>
+    <string name="browser_library_retry">重试</string>
+    <string name="browser_library_error_load">读取失败</string>
+    <string name="browser_library_open">打开</string>
+    <string name="browser_library_open_new_tab">在新标签页打开</string>
+    <string name="browser_library_edit">编辑收藏</string>
+    <string name="browser_library_delete">删除收藏</string>
+    <string name="browser_library_delete_history">删除记录</string>
+    <string name="browser_library_clear_bookmarks_title">清空收藏</string>
+    <string name="browser_library_clear_bookmarks_message">将删除全部收藏，此操作不能撤销。</string>
+    <string name="browser_library_clear_history_title">清空历史</string>
+    <string name="browser_library_clear_history_message">将删除全部历史记录，此操作不能撤销。</string>
+    <string name="browser_library_edit_title">编辑收藏</string>
+    <string name="browser_library_edit_title_label">标题</string>
+    <string name="browser_library_edit_url_label">网址</string>
+    <string name="browser_library_edit_url_hint">只支持 http 或 https 网页地址</string>
+    <string name="browser_library_save">保存</string>
+    <string name="browser_library_cancel">取消</string>
+    <string name="browser_library_untitled">未命名</string>
+</resources>

@@ -5,26 +5,25 @@ import android.animation.AnimatorListenerAdapter
 import android.animation.AnimatorSet
 import android.animation.ObjectAnimator
 import android.animation.ValueAnimator
-import android.app.Activity
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
 import android.graphics.Rect
 import android.graphics.RectF
-import android.os.Build
-import android.os.Handler
-import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
-import android.view.PixelCopy
-
 import android.view.View
 import android.view.ViewGroup
+import android.view.TextureView
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
+import android.widget.ImageView
 import java.util.WeakHashMap
+import java.lang.ref.WeakReference
 import kotlin.math.pow
 
 /** Window motion for the desktop shell. */
@@ -39,11 +38,31 @@ object NiriWindowMotion {
     /** Baseline Dock minimize duration before the user-configured speed multiplier. */
     const val DOCK_GENIE_CLOSE_MS = DockGenieCloseMs
 
-    private val mainHandler = Handler(Looper.getMainLooper())
     private val operationGeneration = WeakHashMap<View, Int>()
     private val activeMorphs = WeakHashMap<View, ValueAnimator>()
     private val activeBounds = WeakHashMap<View, ValueAnimator>()
-    private val minimizedSnapshots = WeakHashMap<View, Bitmap>()
+    /** Per-window minimized frames are owned by [previewStore] under a stable identity string. */
+    private val minimizedSnapshots = WeakHashMap<View, String>()
+
+    /**
+     * Budgeted frames owned by this module for Dock previews: the minimized-window frame and the live
+     * hover frame. Charging both to one budget keeps a window from holding an unlimited number of
+     * full-window ARGB frames. This is a second, independent 8 MiB budget; WindowFrameCache keeps its
+     * own 8 MiB budget for embedded-launch placeholders, so the whole app is not a single 8 MiB pool.
+     */
+    private const val PREVIEW_BUDGET_BYTES = 8 * 1024 * 1024
+    private const val MINIMIZED_SNAPSHOT_IDENTITY_PREFIX = "niri-minimized:"
+    private const val HOVER_PREVIEW_IDENTITY_PREFIX = "niri-hover:"
+    private const val HOVER_PREVIEW_IDENTITY = HOVER_PREVIEW_IDENTITY_PREFIX + "current"
+    private val previewStore = WindowFrameStore(PREVIEW_BUDGET_BYTES)
+    private var hoverSource: WeakReference<View>? = null
+
+    /**
+     * Temporary frames currently owned by a running Dock-genie morph. They are recorded apart from
+     * the store budget and released exactly when the morph ends, so an in-flight animation is never
+     * counted as reclaimed while the overlay still draws it.
+     */
+    private val morphFrames = HashMap<ValueAnimator, Bitmap>()
 
     /** The minimize effect each window used, so restore replays the exact same mesh. */
     private val minimizedEffects = WeakHashMap<View, Int>()
@@ -298,7 +317,6 @@ object NiriWindowMotion {
         val snapshot = captureViewSnapshot(view)
         view.alpha = 0f
         if (snapshot == null || generation != currentGeneration(view)) {
-            snapshot?.recycle()
             view.visibility = View.VISIBLE
             resetTransform(view)
             onOpened()
@@ -338,9 +356,9 @@ object NiriWindowMotion {
         view: View,
         sourceRect: RectF,
         root: ViewGroup,
+        generation: Int,
         onOpened: () -> Unit,
     ) {
-        val generation = beginOperation(view)
         if (AppMotion.reducedMotion(view.context)) {
             view.visibility = View.VISIBLE
             resetTransform(view)
@@ -422,8 +440,9 @@ object NiriWindowMotion {
                 onMinimized()
                 return@captureLiveSnapshot
             }
-            minimizedSnapshots.remove(view)?.recycle()
-            minimizedSnapshots[view] = snapshot
+            val identity = minimizedIdentity(view)
+            previewStore.put(identity, snapshot)
+            minimizedSnapshots[view] = identity
             minimizedEffects[view] = effect
             AppMotion.cancel(view)
             view.visibility = View.INVISIBLE
@@ -445,24 +464,46 @@ object NiriWindowMotion {
     }
 
     /**
-     * The pre-minimize frame cached while a window sits in the Dock, or null when the window is
-     * not minimized. The Dock uses it to draw the minimized-window preview without re-capturing.
+     * Binds a Dock minimized-window ImageView to the window's cached preview frame. The store keeps
+     * the View weakly and repoints or clears it on replacement, eviction and clear, so the View never
+     * pins a frame the store no longer owns. Returns true when a minimized frame exists.
      */
-    fun minimizedSnapshot(view: View): Bitmap? = minimizedSnapshots[view]
-
-    /** Live frame of a visible window, used by the Dock hover preview. */
-    fun captureThumbnail(view: View, callback: (Bitmap?) -> Unit) = captureLiveSnapshot(view, callback)
+    fun bindMinimizedPreview(view: View, target: ImageView): Boolean {
+        val identity = minimizedSnapshots[view] ?: run {
+            previewStore.dropBinding(target)
+            return false
+        }
+        if (previewStore.get(identity) == null) {
+            minimizedSnapshots.remove(view)
+            minimizedEffects.remove(view)
+            previewStore.dropBinding(target)
+            return false
+        }
+        previewStore.bind(identity, target)
+        return true
+    }
 
     /**
-     * 最小化时动态刷新窗口内容：窗口此时是 INVISIBLE，PixelCopy 抓不到它的画面，所以这里直接
-     * 用 View 软件绘制重新渲染一帧，替换 Dock 里缓存的那张缩略图。返回新的位图供 Dock 立即换图。
+     * Captures the live frame of a visible window into the preview budget and binds [target] to it.
+     * [isCurrent] guards against a hover that moved to another window while the capture was pending;
+     * [onUnavailable] lets the caller show its app-icon fallback.
      */
-    fun refreshMinimizedSnapshot(view: View): Bitmap? {
-        if (!minimizedSnapshots.containsKey(view)) return null
-        val fresh = captureViewSnapshot(view) ?: return null
-        val previous = minimizedSnapshots.put(view, fresh)
-        if (previous != null && previous !== fresh && !previous.isRecycled) previous.recycle()
-        return fresh
+    fun captureHoverPreview(
+        view: View,
+        target: ImageView,
+        isCurrent: () -> Boolean,
+        onUnavailable: () -> Unit,
+    ) {
+        captureLiveSnapshot(view) { frame ->
+            if (frame == null || !isCurrent()) {
+                frame?.recycle()
+                if (isCurrent()) onUnavailable()
+                return@captureLiveSnapshot
+            }
+            hoverSource = WeakReference(view)
+            previewStore.put(HOVER_PREVIEW_IDENTITY, frame)
+            previewStore.bind(HOVER_PREVIEW_IDENTITY, target)
+        }
     }
 
     /** Restores the cached pre-minimize frame from the Dock while the live Surface restarts behind it. */
@@ -473,12 +514,14 @@ object NiriWindowMotion {
         style: DesktopWindowRestoreStyle,
         onRestored: () -> Unit = {},
     ) {
-        val snapshot = minimizedSnapshots.remove(view)
+        // A pending PixelCopy from minimize must never hide a window after it is restored.
+        val generation = beginOperation(view)
+        val identity = minimizedSnapshots.remove(view)
+        val snapshot = identity?.let { previewStore.remove(it) }
         val restoreEffect = minimizedEffects.remove(view) ?: 0
         val reduced = AppMotion.reducedMotion(view.context)
         Log.i("AndroiddesktopMotion", "restore style=${style.name} tag=${view.tag} sourceRect=$sourceRect reduced=$reduced")
         if (reduced) {
-            snapshot?.recycle()
             view.visibility = View.VISIBLE
             resetTransform(view)
             onRestored()
@@ -487,18 +530,12 @@ object NiriWindowMotion {
         when (style) {
             DesktopWindowRestoreStyle.Genie -> {
                 if (snapshot == null) {
-                    view.visibility = View.VISIBLE
-                    resetTransform(view)
-                    onRestored()
+                    openScaleMoveFromAnchor(view, sourceRect ?: dockRect(null, root), root, generation, onRestored)
                     return
                 }
-                val generation = beginOperation(view)
                 val windowRect = viewRectInRoot(view, root)
                 if (windowRect == null) {
-                    snapshot.recycle()
-                    view.visibility = View.VISIBLE
-                    resetTransform(view)
-                    onRestored()
+                    openScaleMoveFromAnchor(view, sourceRect ?: dockRect(null, root), root, generation, onRestored)
                     return
                 }
                 AppMotion.cancel(view)
@@ -514,7 +551,7 @@ object NiriWindowMotion {
                     toProgress = 0f,
                     durationMs = DockGenieOpenMs,
                     generation = generation,
-                    recycleBitmap = true,
+                    recycleBitmap = false,
                     effect = restoreEffect,
                 ) {
                     resetTransform(view)
@@ -522,11 +559,10 @@ object NiriWindowMotion {
                 }
             }
             DesktopWindowRestoreStyle.ContinuousScaleMove -> {
-                snapshot?.recycle()
                 val source = sourceRect ?: dockRect(null, root)
                 view.visibility = View.VISIBLE
                 view.alpha = 1f
-                openScaleMoveFromAnchor(view, source, root, onRestored)
+                openScaleMoveFromAnchor(view, source, root, generation, onRestored)
             }
         }
     }
@@ -534,7 +570,44 @@ object NiriWindowMotion {
     fun discardSnapshot(view: View) {
         beginOperation(view)
         minimizedEffects.remove(view)
-        minimizedSnapshots.remove(view)?.recycle()
+        minimizedSnapshots.remove(view)?.let { previewStore.remove(it) }
+        if (hoverSource?.get() === view) {
+            previewStore.remove(HOVER_PREVIEW_IDENTITY)
+            hoverSource = null
+        }
+    }
+
+    /** Software draw keeps background builtin previews free of overlapping foreground windows. */
+    fun bindWindowPreview(view: View, target: ImageView): Boolean {
+        val identity = minimizedSnapshots[view] ?: minimizedIdentity(view)
+        if (view.visibility == View.VISIBLE) {
+            val frame = captureViewSnapshot(view) ?: return false
+            previewStore.put(identity, frame)
+            minimizedSnapshots[view] = identity
+        }
+        if (previewStore.get(identity) == null) return false
+        previewStore.bind(identity, target)
+        return true
+    }
+
+    fun unbindPreview(target: ImageView) { previewStore.dropBinding(target) }
+    fun trimPreviews() { previewStore.trim() }
+    fun clearPreviews(cancelAnimations: Boolean = false) {
+        if (cancelAnimations) operationGeneration.keys.toList().forEach { beginOperation(it) }
+        previewStore.clear()
+        hoverSource = null
+        minimizedSnapshots.clear()
+        minimizedEffects.clear()
+    }
+
+    private var minimizedIdentityCounter = 0
+    private val minimizedIdentitySeq = WeakHashMap<View, Int>()
+
+    private fun minimizedIdentity(view: View): String {
+        val tag = view.tag
+        if (tag is Int) return "$MINIMIZED_SNAPSHOT_IDENTITY_PREFIX$tag"
+        val seq = minimizedIdentitySeq.getOrPut(view) { ++minimizedIdentityCounter }
+        return "$MINIMIZED_SNAPSHOT_IDENTITY_PREFIX$seq"
     }
 
         fun focusColumn(view: View, focused: Boolean) {
@@ -632,7 +705,8 @@ object NiriWindowMotion {
                 override fun onAnimationEnd(animation: Animator) {
                                         if (overlay.parent === root) root.removeView(overlay)
                     activeMorphs.remove(view)
-                    if (recycleBitmap && !bitmap.isRecycled) bitmap.recycle()
+                    morphFrames.remove(animation as ValueAnimator)
+                    // Published overlay frames are reclaimed by GC after display-list references clear.
                     Log.d(
                         "AndroiddesktopMotion",
                         "dock-genie end window=${view.tag ?: "?"} cancelled=$cancelled elapsedMs=${SystemClock.elapsedRealtime() - startedAt}",
@@ -643,7 +717,24 @@ object NiriWindowMotion {
             })
         }
         activeMorphs[view] = animator
+        morphFrames[animator] = bitmap
         animator.start()
+    }
+
+    /** All frames stay within 640px; an embedded Surface is copied without Activity-window overlap. */
+    private const val SNAPSHOT_MAX_EDGE_PX = 640
+    private const val SNAPSHOT_CORNER_RADIUS_DP = 18f
+
+    private fun snapshotScale(view: View): Float {
+        val longest = maxOf(view.width, view.height).coerceAtLeast(1)
+        return minOf(1f, SNAPSHOT_MAX_EDGE_PX.toFloat() / longest)
+    }
+
+    private fun snapshotSize(view: View): Pair<Int, Int> {
+        val scale = snapshotScale(view)
+        val width = (view.width * scale).toInt().coerceAtLeast(1)
+        val height = (view.height * scale).toInt().coerceAtLeast(1)
+        return width to height
     }
 
     private fun captureLiveSnapshot(view: View, callback: (Bitmap?) -> Unit) {
@@ -651,54 +742,116 @@ object NiriWindowMotion {
             callback(null)
             return
         }
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+        val embedded = findEmbeddedSurface(view)
+        if (embedded == null) {
             callback(captureViewSnapshot(view))
             return
         }
-        val activity = view.context as? Activity
-        if (activity == null) {
-            callback(null)
-            return
+        val scale = snapshotScale(view)
+        val windowWidth = view.width
+        val windowHeight = view.height
+        val contentWidth = embedded.width
+        val contentHeight = embedded.height
+        val density = view.resources.displayMetrics.density
+        val windowLocation = IntArray(2).also(view::getLocationInWindow)
+        val contentLocation = IntArray(2).also(embedded::getLocationInWindow)
+        val left = contentLocation[0] - windowLocation[0]
+        val top = contentLocation[1] - windowLocation[1]
+        val contentBounds = Rect(left, top, left + contentWidth, top + contentHeight)
+        val appWidth = (contentWidth * scale).toInt().coerceAtLeast(1)
+        val appHeight = (contentHeight * scale).toInt().coerceAtLeast(1)
+        embedded.capturePreviewPixels(appWidth, appHeight) { pixels ->
+            if (pixels == null) {
+                callback(null)
+                return@capturePreviewPixels
+            }
+            val currentWindowLocation = IntArray(2).also(view::getLocationInWindow)
+            val currentContentLocation = IntArray(2).also(embedded::getLocationInWindow)
+            if (view.width != windowWidth || view.height != windowHeight ||
+                embedded.width != contentWidth || embedded.height != contentHeight ||
+                !windowLocation.contentEquals(currentWindowLocation) ||
+                !contentLocation.contentEquals(currentContentLocation) ||
+                view.resources.displayMetrics.density != density
+            ) {
+                if (pixels.callerOwned) pixels.bitmap.recycle()
+                callback(null)
+                return@capturePreviewPixels
+            }
+            val bitmap = requireNotNull(captureViewSnapshot(view))
+            val canvas = Canvas(bitmap)
+            canvas.scale(scale, scale)
+            canvas.drawBitmap(
+                pixels.bitmap,
+                null,
+                contentBounds,
+                Paint(Paint.FILTER_BITMAP_FLAG),
+            )
+            maskRoundedCornersInPlace(bitmap, scale, density)
+            if (pixels.callerOwned) pixels.bitmap.recycle()
+            callback(bitmap)
         }
-        val location = IntArray(2)
-        view.getLocationInWindow(location)
-        val source = Rect(location[0], location[1], location[0] + view.width, location[1] + view.height)
-        val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
-        PixelCopy.request(
-            activity.window,
-            source,
-            bitmap,
-            { result ->
-                if (result == PixelCopy.SUCCESS) {
-                    callback(maskRoundedCorners(bitmap, view.resources.displayMetrics.density * 18f))
-                } else {
-                    bitmap.recycle()
-                    Log.w("AndroiddesktopMotion", "PixelCopy failed result=$result tag=${view.tag}; using View snapshot")
-                    callback(captureViewSnapshot(view))
-                }
-            },
-            mainHandler,
-        )
+    }
+
+    private fun findEmbeddedSurface(view: View): EmbeddedAppSurfaceView? {
+        if (view is EmbeddedAppSurfaceView) return view
+        if (view is ViewGroup) {
+            for (index in 0 until view.childCount) {
+                findEmbeddedSurface(view.getChildAt(index))?.let { return it }
+            }
+        }
+        return null
     }
 
     private fun captureViewSnapshot(view: View): Bitmap? {
         if (view.width <= 0 || view.height <= 0) return null
-        val raw = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(raw)
+        val (width, height) = snapshotSize(view)
+        val scale = snapshotScale(view)
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        canvas.scale(scale, scale)
         view.draw(canvas)
-        return maskRoundedCorners(raw, view.resources.displayMetrics.density * 18f)
+        // TextureView deliberately omits its GPU layer from a software Canvas. Our media controls
+        // are outside the video area, so compose each bounded texture into that same local area.
+        drawTextureSnapshots(view, view, canvas, scale)
+        maskRoundedCornersInPlace(bitmap, scale, view.resources.displayMetrics.density)
+        return bitmap
     }
 
-    private fun maskRoundedCorners(source: Bitmap, radiusPx: Float): Bitmap {
-        val output = Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(output)
-        val path = Path().apply {
-            addRoundRect(RectF(0f, 0f, source.width.toFloat(), source.height.toFloat()), radiusPx, radiusPx, Path.Direction.CW)
+    private fun drawTextureSnapshots(root: View, view: View, canvas: Canvas, scale: Float) {
+        if (view.visibility != View.VISIBLE) return
+        if (view is TextureView && view.isAvailable && view.width > 0 && view.height > 0) {
+            val width = (view.width * scale).toInt().coerceIn(1, SNAPSHOT_MAX_EDGE_PX)
+            val height = (view.height * scale).toInt().coerceIn(1, SNAPSHOT_MAX_EDGE_PX)
+            val pixels = view.getBitmap(width, height) ?: return
+            try {
+                val rootAt = IntArray(2).also(root::getLocationInWindow)
+                val textureAt = IntArray(2).also(view::getLocationInWindow)
+                val left = textureAt[0] - rootAt[0]
+                val top = textureAt[1] - rootAt[1]
+                canvas.drawBitmap(pixels, null, Rect(left, top, left + view.width, top + view.height), Paint(Paint.FILTER_BITMAP_FLAG))
+            } finally {
+                pixels.recycle()
+            }
+        } else if (view is ViewGroup) {
+            for (index in 0 until view.childCount) drawTextureSnapshots(root, view.getChildAt(index), canvas, scale)
         }
-        canvas.clipPath(path)
-        canvas.drawBitmap(source, 0f, 0f, Paint(Paint.ANTI_ALIAS_FLAG))
-        source.recycle()
-        return output
+    }
+
+    /**
+     * Clears the pixels outside the rounded rectangle in place. The path uses an inverse fill so a
+     * CLEAR paint removes the four corners the round rect does not cover; the radius follows the
+     * capture scale so curvature matches the on-screen 18dp corner.
+     */
+    private fun maskRoundedCornersInPlace(source: Bitmap, scale: Float, density: Float) {
+        val radius = SNAPSHOT_CORNER_RADIUS_DP * density * scale
+        val path = Path().apply {
+            fillType = Path.FillType.INVERSE_WINDING
+            addRoundRect(RectF(0f, 0f, source.width.toFloat(), source.height.toFloat()), radius, radius, Path.Direction.CW)
+        }
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            xfermode = PorterDuffXfermode(PorterDuff.Mode.CLEAR)
+        }
+        Canvas(source).drawPath(path, paint)
     }
 
     private fun viewRectInRoot(view: View, root: View): RectF? {

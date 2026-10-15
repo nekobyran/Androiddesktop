@@ -133,6 +133,7 @@ object DesktopCoreNative {
         id: String,
         title: String,
         packageName: String,
+        filePath: String,
         parentFolderId: String,
         value0: Int,
         value1: Int,
@@ -147,6 +148,9 @@ object DesktopCoreNative {
 
     @JvmStatic
     external fun desktopItemPackages(stateJson: String): Array<String>
+
+    @JvmStatic
+    external fun desktopItemFilePaths(stateJson: String): Array<String>
 
     @JvmStatic
     external fun desktopItemParents(stateJson: String): Array<String>
@@ -210,6 +214,38 @@ object DesktopCoreNative {
 
     @JvmStatic
     external fun browserResolveInput(engineId: Int, input: String): String
+
+    @JvmStatic
+    external fun browserLibraryTransition(
+        stateJson: String,
+        action: Int,
+        url: String,
+        title: String,
+        timestamp: Long,
+        oldUrl: String,
+    ): String
+
+    @JvmStatic
+    external fun browserLibraryEntries(stateJson: String, collection: Int): String
+
+    @JvmStatic
+    external fun browserLibraryQuery(
+        stateJson: String,
+        collection: Int,
+        query: String,
+        offset: Int,
+        limit: Int,
+    ): String
+
+    @JvmStatic
+    external fun browserLibraryNormalizeUrl(url: String): String
+
+    @JvmStatic
+    external fun dockWindowPlan(windowIds: IntArray, identities: Array<String>, flags: IntArray,
+        focusedWindowId: Int, pinnedIdentities: Array<String>, minimizeToAppIcon: Boolean): IntArray
+
+    @JvmStatic
+    external fun browserLibraryEmptyState(): String
 
     @JvmStatic
     external fun windowRouteStorageV1ToCurrentId(stored: String): Int

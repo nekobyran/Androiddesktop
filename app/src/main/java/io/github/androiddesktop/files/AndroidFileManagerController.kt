@@ -364,6 +364,18 @@ class AndroidFileManagerController(private val activity: Activity) {
         runRestricted(callback) { service -> stageRestrictedFile(service, entry) }
     }
 
+    /** Desktop references require a durable, directly readable source; cache staging cannot qualify. */
+    fun resolveDesktopReference(path: String, callback: (Result<File>) -> Unit) {
+        ioExecutor.execute {
+            val result = runCatching {
+                val file = safeDirectFile(path)
+                if (!file.isFile || !file.canRead()) throw IOException("文件已移动或不可访问，无法建立或打开桌面引用")
+                file
+            }
+            mainHandler.post { if (!disposed) callback(result) }
+        }
+    }
+
     fun refreshAccessState() {
         notifyAccess(restrictedAccessState())
     }

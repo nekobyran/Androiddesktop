@@ -4,6 +4,7 @@ param(
     [switch]$SkipHostCapture,
     [string]$TestClass='io.github.androiddesktop.OfficeWindowTest,io.github.androiddesktop.OfficeProductionTest,io.github.androiddesktop.OfficeToolsTest',
     [int]$ExpectedTests=7,
+    [switch]$FindReplaceExport,
     [string]$OutputDirectory='verification/desktop-upgrade/runtime/mumu-1/office-production'
 )
 $ErrorActionPreference='Stop'
@@ -59,9 +60,12 @@ $process=Start-Process -FilePath $adb -ArgumentList @('-s',$Serial,'shell','am',
     }
     $process.WaitForExit()
     $result=Get-Content -LiteralPath $stdout -Raw -Encoding utf8
-    $log=Device @('logcat','-d','-v','threadtime','-s','AndroiddesktopOfficeWindowTest:I','AndroiddesktopOfficeProductionTest:I','AndroiddesktopOfficeToolsTest:I','AndroidRuntime:E','*:S')
+    $tags=@('AndroiddesktopOfficeWindowTest:I','AndroiddesktopOfficeProductionTest:I','AndroiddesktopOfficeToolsTest:I')
+    if($FindReplaceExport){$tags+='AndroiddesktopOfficeFindReplaceTest:I'}
+    $log=Device (@('logcat','-d','-v','threadtime','-s')+$tags+@('AndroidRuntime:E','*:S'))
     $log | Set-Content -LiteralPath (Join-Path $output 'runtime.log') -Encoding utf8
-    foreach($name in @('office-window-verification','office-production-verification','office-tools-verification')) {
+    $archives=if($FindReplaceExport){@('office-find-replace-verification')}else{@('office-window-verification','office-production-verification','office-tools-verification')}
+    foreach($name in $archives) {
         $archive=Join-Path $output "$name.tar"
         & $adb -s $Serial exec-out run-as io.github.androiddesktop.dev tar -C files -cf - $name > $archive
         if($LASTEXITCODE -ne 0){throw "Could not export $name"}
@@ -70,7 +74,9 @@ $process=Start-Process -FilePath $adb -ArgumentList @('-s',$Serial,'shell','am',
     }
     if($result -notmatch "OK \($ExpectedTests tests\)") { $result; throw 'Office window/production checks failed.' }
     if(!$SkipHostCapture -and !$hostCaptured){throw 'Required visible emulator window evidence missing.'}
-    $log | Select-String 'OFFICE_VIEWPORT|OFFICE_WINDOW_OK|OFFICE_PRODUCTION_OK|OFFICE_BACKGROUND_OPEN_OK|OFFICE_NEW_OK|OFFICE_SAVE_FAILURE_OK|OFFICE_TOOLS_OK|OFFICE_PASSWORD_OK' | ForEach-Object {$_.Line}
+    $markers='OFFICE_VIEWPORT|OFFICE_WINDOW_OK|OFFICE_PRODUCTION_OK|OFFICE_BACKGROUND_OPEN_OK|OFFICE_NEW_OK|OFFICE_SAVE_FAILURE_OK|OFFICE_TOOLS_OK|OFFICE_PASSWORD_OK'
+    if($FindReplaceExport){$markers+='|OFFICE_FIND_REPLACE_OK|OFFICE_FIND_READONLY_OK'}
+    $log | Select-String $markers | ForEach-Object {$_.Line}
     "OFFICE_WINDOW_PRODUCTION_OK serial=$Serial tests=$ExpectedTests visibleWindow=$hostCaptured evidence=$output"
 } finally {
     if($process -and !$process.HasExited){$process.WaitForExit()}

@@ -55,9 +55,14 @@ class FileApplicationRouter(
             "xls", "xlsx", "xlsm", "ods", "ots", "fods", "ppt", "pptx", "pptm", "odp", "otp", "fodp", "odg")
         fun extension(title: String) = title.substringAfterLast('.', "").lowercase(Locale.ROOT)
         fun mimeType(title: String): String = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension(title)) ?: "application/octet-stream"
-        fun builtin(title: String): BuiltinFileApplication? {
+        fun builtin(title: String, mimeType: String? = null): BuiltinFileApplication? {
             if (extension(title) in officeExtensions) return BuiltinFileApplication.Office
-            return BuiltinMediaKind.detect(title, mimeType(title))?.let { BuiltinFileApplication.valueOf(it.name) }
+            BuiltinMediaKind.detect(title, mimeType)?.let { return BuiltinFileApplication.valueOf(it.name) }
+            // No usable suffix (for example an extension-less download): let the platform map the
+            // provided MIME to an extension so Office documents such as PDF still resolve.
+            val fromMime = mimeType?.let { MimeTypeMap.getSingleton().getExtensionFromMimeType(it) }.orEmpty()
+            if (fromMime in officeExtensions) return BuiltinFileApplication.Office
+            return null
         }
     }
 
@@ -72,9 +77,9 @@ class FileApplicationRouter(
         catch (error: Exception) { defaultsFile.failWrite(output); throw error }
     }
 
-    private fun choices(title: String): List<FileApplicationChoice> {
-        val native = builtin(title)?.let { listOf(FileApplicationChoice(it.id, "Androiddesktop ${it.label}", it)) }.orEmpty()
-        val intent = Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse("content://${activity.packageName}.fileprovider/selection"), mimeType(title))
+    private fun choices(title: String, mimeType: String): List<FileApplicationChoice> {
+        val native = builtin(title, mimeType)?.let { listOf(FileApplicationChoice(it.id, "Androiddesktop ${it.label}", it)) }.orEmpty()
+        val intent = Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse("content://${activity.packageName}.fileprovider/selection"), mimeType)
         val external = activity.packageManager.queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY).map {
             FileApplicationChoice(ComponentName(it.activityInfo.packageName, it.activityInfo.name).flattenToString(), it.loadLabel(activity.packageManager).toString())
         }.distinctBy { it.id }.sortedBy { it.label }
@@ -89,33 +94,52 @@ class FileApplicationRouter(
     }
 
     fun open(file: File, title: String = file.name, choose: Boolean = false) {
+        openSource(file = file, uri = Uri.fromFile(file), title = title, mimeType = mimeType(title), choose = choose)
+    }
+
+    /**
+     * Open a system-managed source such as a DownloadManager content URI. The URI and MIME are used
+     * as the platform supplied them: no path guessing, no cache copy standing in for the source.
+     */
+    fun open(uri: Uri, title: String, mimeType: String? = null, choose: Boolean = false) {
+        val resolved = mimeType?.takeIf { it.isNotBlank() } ?: FileApplicationRouter.mimeType(title)
+        openSource(file = null, uri = uri, title = title, mimeType = resolved, choose = choose)
+    }
+
+    private fun openSource(file: File?, uri: Uri, title: String, mimeType: String, choose: Boolean) {
         load({
-            val available = choices(title)
+            val available = choices(title, mimeType)
             val saved = defaults().optString(extension(title))
             val selected = if (saved.isEmpty()) available.firstOrNull { it.builtin != null } else available.find { it.id == saved }
             Triple(available, selected, saved)
         }) { (available, selected, saved) ->
-            if (!choose && selected != null && saved != "ask") launch(selected, file, title)
-            else showChoices(available, file, title)
+            if (!choose && selected != null && saved != "ask") launch(selected, file, uri, title, mimeType)
+            else showChoices(available, file, uri, title, mimeType)
         }
     }
 
-    private fun showChoices(choices: List<FileApplicationChoice>, file: File, title: String) {
+    private fun showChoices(choices: List<FileApplicationChoice>, file: File?, uri: Uri, title: String, mimeType: String) {
         if (choices.isEmpty()) { showError(IllegalStateException("没有可打开 ${extension(title)} 文件的应用")); return }
         val always = MaterialCheckBox(activity).apply { text = "以后始终用此应用打开 .${extension(title)} 文件" }
         dialogs.showDesktopMaterialDialog(DesktopMaterialDialogSpec(title = "打开方式 · $title", content = always,
             items = choices.map { choice -> DesktopMaterialDialogItem(choice.label, onClick = {
-                if (always.isChecked) load({ saveDefault(extension(title), choice.id) }) { launch(choice, file, title) }
-                else launch(choice, file, title)
+                if (always.isChecked) load({ saveDefault(extension(title), choice.id) }) { launch(choice, file, uri, title, mimeType) }
+                else launch(choice, file, uri, title, mimeType)
             }) }, negativeAction = DesktopMaterialDialogAction("cancel", "取消")))
     }
 
-    private fun launch(choice: FileApplicationChoice, file: File, title: String) {
-        if (choice.builtin != null) { openBuiltin(choice.builtin, Uri.fromFile(file), title); return }
+    private fun launch(choice: FileApplicationChoice, file: File?, uri: Uri, title: String, mimeType: String) {
+        if (choice.builtin != null) {
+            // A File source keeps its file:// URI; a system URI is passed through unchanged.
+            openBuiltin(choice.builtin, if (file != null) Uri.fromFile(file) else uri, title)
+            return
+        }
         try {
-            val uri = FileProvider.getUriForFile(activity, "${activity.packageName}.fileprovider", file)
+            // External apps need a grantable URI: our FileProvider for a local File, the system's own
+            // content URI (already grantable) for a managed source.
+            val target = if (file != null) FileProvider.getUriForFile(activity, "${activity.packageName}.fileprovider", file) else uri
             activity.startActivity(Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, mimeType(title)); component = ComponentName.unflattenFromString(choice.id)
+                setDataAndType(target, mimeType); component = ComponentName.unflattenFromString(choice.id)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_DOCUMENT)
             })
         } catch (error: Exception) { showError(error) }
@@ -155,7 +179,9 @@ class FileApplicationRouter(
             suffixField.error = null; suffix.setText(current, false)
             val version = ++generation
             application.isEnabled = false; status.text = "正在读取可用应用…"
-            load({ choices("file.$current") to defaults().optString(current) }) { (handlers, id) ->
+            // The settings list queries installed handlers for the chosen suffix, so it needs the
+            // same MIME the open path would use for a file carrying that suffix.
+            load({ choices("file.$current", mimeType("file.$current")) to defaults().optString(current) }) { (handlers, id) ->
                 if (version == generation) {
                     loadedSuffix = current
                     available = listOf(FileApplicationChoice("ask", "每次询问")) + handlers

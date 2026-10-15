@@ -98,6 +98,7 @@ import io.github.androiddesktop.browser.AndroidDesktopBrowserPanel
 import io.github.androiddesktop.browser.BrowserTabTransfer
 import io.github.androiddesktop.files.AndroidFileManagerController
 import io.github.androiddesktop.files.TabbedFileManagerPanel
+import io.github.androiddesktop.files.DesktopFileDrag
 import io.github.androiddesktop.files.FileTabTransfer
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -178,8 +179,9 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     private var finderClockView: TextView? = null
     /** 首次启动引导：选择默认模式 + 介绍基本组件，只出现一次。 */
     private val onboardingOverlay by lazy { DesktopOnboardingOverlay(this) }
-    private var lastRunningDockPackages: List<String> = emptyList()
-    private var lastMinimizedDockIds = ""
+    private val runningDockViews = linkedMapOf<String, View>()
+    private val pinnedDockViews = linkedMapOf<String, View>()
+    private val previewDockViews = linkedMapOf<Int, View>()
     private val dockMinimizedThumbs = HashMap<Int, ImageView>()
     private val DOCK_LIVE_REFRESH_MS = 700L
     private var dockShiftSlowMinimize = false
@@ -188,8 +190,8 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         val container: View,
         val icon: View,
         val glow: View,
-        val windowId: Int,
-        val label: String,
+        var windowId: Int,
+        var label: String,
     )
 
     private val dockMagnificationItems = mutableListOf<DockMagnificationItem>()
@@ -199,6 +201,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     private var dockPreviewTitle: TextView? = null
     private var dockPreviewWindowId = -1
     private var dockPreviewGeneration = 0
+    private var dockPreviewDismissing = false
 
     private lateinit var toolsPanel: View
         private lateinit var scalePanel: View
@@ -256,14 +259,15 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     private var shortcuts: Map<DesktopShortcutAction, DesktopShortcut> = emptyMap()
         private var customization = DesktopCustomization.Default
     private var wallpaperThemeRecreatePosted = false
-    private val pinnedDockPackages: LinkedHashSet<String> by lazy {
-        LinkedHashSet<String>().apply {
-            dockPrefs.getString("pinned_packages_v1", "").orEmpty()
-                .lineSequence()
-                .map { it.trim() }
-                .filter { it.isNotEmpty() }
-                .forEach { add(it) }
+    private val pinnedDockIdentities: LinkedHashSet<String> by lazy {
+        if (!dockPrefs.contains("pinned_identities_v2")) {
+            val migrated = dockPrefs.getString("pinned_packages_v1", "").orEmpty().lineSequence()
+                .filter { it.isNotBlank() }.map { DesktopCoreNative.desktopAppIdentity(it.trim(), android.os.Process.myUid() / 100_000) }
+                .toList()
+            check(dockPrefs.edit().putString("pinned_identities_v2", migrated.joinToString("\n"))
+                .remove("pinned_packages_v1").commit())
         }
+        LinkedHashSet(dockPrefs.getString("pinned_identities_v2", "").orEmpty().lineSequence().filter { it.isNotBlank() }.toList())
     }
     private var lastConsoleText = ""
     private var lastTargetPackage = "com.android.settings"
@@ -306,6 +310,8 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     private val internalOfficePackage = "io.github.androiddesktop.internal.office"
     private val internalWirelessPackage = "io.github.androiddesktop.internal.wireless"
     private val internalDialogPackagePrefix = "io.github.androiddesktop.internal.dialog"
+    /** Shared prefix for every hosted panel, including the media editors built as `internal.media.*`. */
+    private val internalToolPackagePrefix = "io.github.androiddesktop.internal."
     private val launcherRepository by lazy { LauncherAppRepository(this) }
     private val appCloneController by lazy { AppCloneController(applicationContext, launcherRepository) }
     private var cloneCatalogLoaded = false
@@ -486,7 +492,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         debugRouteTarget?.let { targetPackage ->
             desktopLayer.postDelayed({
                 if (!isFinishing && !isDestroyed) {
-                    resolveDockApp(targetPackage)?.let { app ->
+                    resolveAppIdentity(DesktopCoreNative.desktopAppIdentity(targetPackage, android.os.Process.myUid() / 100_000))?.let { app ->
                         openAppFromChrome(app)
                         scheduleDebugWindowResizeOverride()
                     } ?: updateConsole("debug route target not launchable: $targetPackage")
@@ -519,7 +525,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         if (!::rootLayer.isInitialized) return
         rootLayer.post {
             if (!isFinishing && !isDestroyed) {
-                resolveDockApp(targetPackage)?.let { app ->
+                resolveAppIdentity(DesktopCoreNative.desktopAppIdentity(targetPackage, android.os.Process.myUid() / 100_000))?.let { app ->
                     openAppFromChrome(app)
                     scheduleDebugWindowResizeOverride()
                 } ?: updateConsole("debug route target not launchable: $targetPackage")
@@ -721,9 +727,15 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
             wallpaperBlurTarget = wallpaperBlurTarget,
             store = desktopItemStore,
             availableApps = { launchableAppsCache ?: listOf(settingsApp(), fileManagerApp()) },
-                        resolveApp = ::resolveDockApp,
+                        resolveApp = { packageName -> resolveAppIdentity(DesktopCoreNative.desktopAppIdentity(packageName, android.os.Process.myUid() / 100_000)) },
             resolveIcon = ::resolveLauncherIconFast,
             launchApp = { app, anchor -> openAppFromChrome(app, anchor) },
+            launchFile = { path, _, choose ->
+                fileManagerController.resolveDesktopReference(path) { result ->
+                    result.onSuccess { openFileDocument(it, it.name, choose) }
+                        .onFailure { showDesktopFileError(it) }
+                }
+            },
             dialogHost = this,
             gridColumns = { customization.desktopColumns },
             gridRows = { customization.desktopRows },
@@ -732,6 +744,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
             it.switchProfile(desktopItemProfile(customization.displayMode))
             it.refresh()
         }
+        installDesktopFileDrop()
 
                         desktopWidgetLayer = FrameLayout(this).apply {
             clipChildren = false
@@ -752,6 +765,83 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         // focused on the visible desktop and measurably reduces the initial
         // view tree / package-icon work.
                                 return root
+    }
+
+    private fun installDesktopFileDrop() {
+        val desktopOrigin = IntArray(2)
+        val dragOrigin = IntArray(2)
+        val coveredBounds = Rect()
+        var revealedSource: View? = null
+        // A top-level drag target keeps editable fields in a covering file window from taking the
+        // native drag before it reaches the desktop. It has no touch or accessibility actions.
+        val dragTarget = View(this).apply { importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }
+        rootLayer.addView(dragTarget, FrameLayout.LayoutParams(-1, -1))
+        dragTarget.setOnDragListener { target, event ->
+            val source = event.localState as? DesktopFileDrag ?: return@setOnDragListener false
+            when (event.action) {
+                android.view.DragEvent.ACTION_DRAG_STARTED -> {
+                    if (event.clipDescription?.hasMimeType(DesktopFileDrag.MIME_TYPE) != true) return@setOnDragListener false
+                    val frame = source.sourceWindowId?.let(columnViews::get)
+                    if (frame != null && frame.width >= target.width * 0.8f && frame.height >= target.height * 0.75f) {
+                        revealedSource = frame
+                        frame.animate().alpha(0.08f).setDuration(AppMotion.duration(this, 120))
+                            .setInterpolator(MotionTokens.EaseOut).start()
+                    }
+                    target.post { target.bringToFront() }
+                    Log.i("AndroiddesktopDesktopFiles", "dragStart sourceWindow=${source.sourceWindowId} revealed=${revealedSource != null}")
+                    true
+                }
+                android.view.DragEvent.ACTION_DROP -> {
+                    desktopItemLayer.getLocationOnScreen(desktopOrigin)
+                    target.getLocationOnScreen(dragOrigin)
+                    val x = event.x + dragOrigin[0] - desktopOrigin[0]
+                    val y = event.y + dragOrigin[1] - desktopOrigin[1]
+                    val screenX = (dragOrigin[0] + event.x).roundToInt()
+                    val screenY = (dragOrigin[1] + event.y).roundToInt()
+                    val covered = columnViews.values.any { frame ->
+                        frame !== revealedSource && frame.isShown && frame.getGlobalVisibleRect(coveredBounds) && coveredBounds.contains(screenX, screenY)
+                    } || (0 until desktopWidgetLayer.childCount).any { index ->
+                        val widget = desktopWidgetLayer.getChildAt(index)
+                        widget.isShown && widget.getGlobalVisibleRect(coveredBounds) && coveredBounds.contains(screenX, screenY)
+                    }
+                    val inside = x >= desktopItemLayer.paddingLeft && x < desktopItemLayer.width - desktopItemLayer.paddingRight &&
+                        y >= desktopItemLayer.paddingTop && y < desktopItemLayer.height - desktopItemLayer.paddingBottom
+                    Log.i("AndroiddesktopDesktopFiles", "drop inside=$inside covered=$covered")
+                    if (covered || !inside) return@setOnDragListener false
+                    val profile = desktopItemStore.profile
+                    fileManagerController.resolveDesktopReference(source.path) { result ->
+                        result.onSuccess { file ->
+                            if (desktopItemStore.profile != profile) {
+                                showDesktopFileError(IllegalStateException("桌面模式已切换，请重新拖放文件"))
+                            } else {
+                                desktopItemHost.acceptFileDrop(file.absolutePath, source.title, x, y)
+                            }
+                        }.onFailure { showDesktopFileError(it) }
+                    }
+                    true
+                }
+                android.view.DragEvent.ACTION_DRAG_ENDED -> {
+                    Log.i("AndroiddesktopDesktopFiles", "dragEnd accepted=${event.result}")
+                    revealedSource?.let { frame ->
+                        frame.animate().alpha(1f).setDuration(AppMotion.duration(this, 160))
+                            .setInterpolator(MotionTokens.EaseOut).start()
+                    }
+                    revealedSource = null
+                    true
+                }
+                else -> true
+            }
+        }
+    }
+
+    private fun showDesktopFileError(error: Throwable) {
+        showDesktopMaterialDialog(DesktopMaterialDialogSpec(
+            title = "桌面文件引用不可用",
+            message = error.message ?: "文件已移动或不可访问",
+            negativeAction = DesktopMaterialDialogAction("close", "关闭"),
+            preferredWidthDp = 440,
+            preferredHeightDp = 250,
+        ))
     }
 
     private fun applyDesktopSafeInsets() {
@@ -1092,7 +1182,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
                     app.packageName.isNotBlank() && !app.packageName.startsWith("io.github.androiddesktop.internal.")
                 }
             },
-            resolveApp = ::resolveDockApp,
+            resolveApp = { packageName -> resolveAppIdentity(DesktopCoreNative.desktopAppIdentity(packageName, android.os.Process.myUid() / 100_000)) },
             resolveIcon = ::resolveLauncherIconFast,
             privilegeChannel = { customization.privilegeChannel },
             onSessionState = { app, state ->
@@ -1212,7 +1302,11 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
 
     private fun buildDock(): View {
         dockMagnificationItems.clear()
-        lastRunningDockPackages = emptyList()
+        runningDockViews.clear()
+        pinnedDockViews.clear()
+        previewDockViews.clear()
+        dockMinimizedThumbs.values.forEach(NiriWindowMotion::unbindPreview)
+        dockMinimizedThumbs.clear()
         dockLauncherIcon = null
         dockLauncherIconSelfColored = false
         val vertical = customization.dockDirection.vertical
@@ -1599,22 +1693,24 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
 
     private fun refreshBottomBarApps() {
         val row = bottomBarAppsRow ?: return
+        val apps = windowApps.values.filter { it.packageName.isNotBlank() && !it.packageName.startsWith(internalDialogPackagePrefix) }
+            .distinctBy { it.instanceKey }.take(8)
+        val signature = apps.map { "${it.instanceKey}:${it.label}" }
+        if (signature == bottomBarIdentitySignature && row.childCount == apps.size) return
+        bottomBarIdentitySignature = signature
         row.removeAllViews()
         val vertical = customization.bottomBarDirection.vertical
         val scale = customization.bottomBarSizePercent / 100f
-        windowApps.values
-            .filter { it.packageName.isNotBlank() }
-            .distinctBy { it.packageName }
-            .take(8)
+        apps
             .forEach { app ->
                 row.addView(LinearLayout(this).apply {
                     orientation = LinearLayout.VERTICAL
                     gravity = Gravity.CENTER
-                    contentDescription = "androiddesktop-taskbar-running-${app.packageName}"
+                    contentDescription = "androiddesktop-taskbar-running-${app.instanceKey}"
                     background = Material3Tokens.ripple(ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHighest, 96), dp(10))
                     AppMotion.installPressFeedback(this)
                     setOnClickListener {
-                        val id = windowApps.entries.lastOrNull { it.value.packageName == app.packageName }?.key
+                        val id = windowApps.entries.lastOrNull { it.value.instanceKey == app.instanceKey }?.key
                         if (id != null && columnViews.containsKey(id)) focusColumn(id)
                     }
                     addView(iconView(app, ((22 * scale).toInt()).coerceIn(18, 32)))
@@ -1740,7 +1836,10 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
             toggleStartMenu(false)
             return
         }
-        val builtIn = isFileManagerApp(app) || isSettingsApp(app) || isBrowserApp(app)
+        // A hosted tool owns its own panel inside this window; only a real Android app goes through
+        // the external launch strategies. Listing three tools here made Office and the media editors
+        // fall through to the external path, where no such package exists to start.
+        val builtIn = isHostedToolApp(app)
         val displayMode = if (desktopWindowModeActive()) DesktopDisplayMode.Desktop else customization.displayMode
                 val strategy = DesktopCoreNative.desktopAppLaunchStrategy(
             displayMode.ordinal,
@@ -1761,7 +1860,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
 
     private fun openAppInDesktopWindow(app: DesktopApp, launchAnchor: View?, builtIn: Boolean) {
         val origin = launchAnchor?.let { NiriWindowMotion.anchorRect(it, rootLayer) }
-            ?: findDockAnchor(app.packageName)?.let { NiriWindowMotion.anchorRect(it, rootLayer) }
+            ?: findDockAnchor(app.instanceKey)?.let { NiriWindowMotion.anchorRect(it, rootLayer) }
         addWindow(
             app,
             if (builtIn) DisplayMode.PlaceholderSurface else DisplayMode.PrivilegedVirtualDisplay,
@@ -1784,7 +1883,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         }
 
         val origin = launchAnchor?.let { NiriWindowMotion.anchorRect(it, rootLayer) }
-            ?: findDockAnchor(app.packageName)?.let { NiriWindowMotion.anchorRect(it, rootLayer) }
+            ?: findDockAnchor(app.instanceKey)?.let { NiriWindowMotion.anchorRect(it, rootLayer) }
         if (origin == null) {
             toggleLauncher(false)
             startActivity(intent)
@@ -1847,15 +1946,15 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         customization.displayMode == DesktopDisplayMode.Desktop || DebugWindowRouteOverride.route != null
 
 
-    private fun findDockAnchor(packageName: String): View? {
+    private fun findDockAnchor(identity: String): View? {
         fun findIn(row: LinearLayout): View? {
             val box = (0 until row.childCount)
                 .asSequence()
                 .map { row.getChildAt(it) }
                 .firstOrNull { child ->
                     val description = child.contentDescription?.toString().orEmpty()
-                    description == "androiddesktop-dock-running-$packageName" ||
-                        description == "androiddesktop-dock-pinned-$packageName"
+                    description == "androiddesktop-dock-running-$identity" ||
+                        description == "androiddesktop-dock-pinned-$identity"
                 }
                 ?: return null
         return dockMagnificationItems.firstOrNull { it.container === box }?.icon ?: box
@@ -1867,7 +1966,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     }
     private fun animateWindowOpen(view: View, app: DesktopApp, launchOriginRect: RectF?) {
         val origin = launchOriginRect
-            ?: findDockAnchor(app.packageName)?.let { NiriWindowMotion.anchorRect(it, rootLayer) }
+            ?: findDockAnchor(app.instanceKey)?.let { NiriWindowMotion.anchorRect(it, rootLayer) }
         if (origin == null) {
             NiriWindowMotion.openWindow(view, customization.windowOpenAnimation)
             return
@@ -1884,69 +1983,103 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         }
     }
 
+    /**
+     * A detached tab reports its chip rectangle in screen coordinates. The managed window animation
+     * works in root coordinates, so the root's screen position is subtracted here. A transfer that
+     * carries no rectangle stays null, and [animateWindowOpen] then uses its dock-anchor fallback
+     * rather than a start point this method would have invented.
+     */
+    private fun launchOriginInRoot(origin: RectF?): RectF? {
+        val source = origin ?: return null
+        if (!::rootLayer.isInitialized || rootLayer.width <= 0 || rootLayer.height <= 0) return null
+        val rootLocation = IntArray(2).also(rootLayer::getLocationOnScreen)
+        return RectF(
+            source.left - rootLocation[0],
+            source.top - rootLocation[1],
+            source.right - rootLocation[0],
+            source.bottom - rootLocation[1],
+        )
+    }
 
-        private fun refreshDockApps() {
+
+    private fun dockWindowPlan(): DesktopDockModel {
+        val windows = windowApps.entries.filter { (id, app) -> columnViews.containsKey(id) &&
+            id !in closingWindowIds && !app.packageName.startsWith(internalDialogPackagePrefix) }
+        return DesktopDockModel.decode(DesktopCoreNative.dockWindowPlan(
+            windows.map { it.key }.toIntArray(), windows.map { it.value.instanceKey }.toTypedArray(),
+            windows.map { (id, app) -> (if (isHostedToolApp(app)) 1 else 0) or (if (id in minimizedWindowIds) 2 else 0) }.toIntArray(),
+            niriManager.snapshot().focusedColumn?.windowId ?: -1, pinnedDockIdentities.toTypedArray(), customization.dockMinimizeToAppIcon))
+    }
+
+    /** Keep existing item Views while native policy changes their target or position. */
+    private fun reconcileDockRow(row: LinearLayout, desired: List<View>) {
+        if (row.layoutTransition == null && !AppMotion.reducedMotion(this)) {
+            row.layoutTransition = android.animation.LayoutTransition().apply {
+                setDuration(180L)
+                enableTransitionType(android.animation.LayoutTransition.CHANGING)
+            }
+        }
+        (0 until row.childCount).map(row::getChildAt).filter { it !in desired }.forEach { child ->
+            dockMagnificationItems.removeAll { it.container === child }
+            row.removeView(child)
+        }
+        desired.forEachIndexed { index, child ->
+            if (row.indexOfChild(child) != index) {
+                (child.parent as? ViewGroup)?.removeView(child)
+                row.addView(child, index)
+            }
+        }
+    }
+
+    private fun updateDockTarget(view: View, id: Int, label: String) {
+        dockMagnificationItems.firstOrNull { it.container === view }?.let { item ->
+            item.windowId = id
+            item.label = label
+        }
+        ViewCompat.setTooltipText(view, label)
+        view.findViewWithTag<View>("dock-app-icon")?.contentDescription = label
+        view.findViewWithTag<View>("dock-running-indicator")?.visibility = if (id >= 0) View.VISIBLE else View.INVISIBLE
+    }
+
+    private fun refreshDockApps() {
         if (!::dockAppsRow.isInitialized) return
-        val running = windowApps.entries
-            .asSequence()
-            .filter { (id, app) ->
-                app.packageName.isNotBlank() && columnViews.containsKey(id) && app.packageName !in pinnedDockPackages
+        val plan = dockWindowPlan()
+        val identities = plan.running.mapNotNull { windowApps[it]?.instanceKey }.toSet()
+        runningDockViews.keys.retainAll(identities)
+        val views = plan.running.mapNotNull { id ->
+            val app = windowApps[id] ?: return@mapNotNull null
+            val view = runningDockViews.getOrPut(app.instanceKey) {
+                appDockButton(app, "running", id, onClick = {
+                    dockWindowIdFor(app.instanceKey).takeIf { it >= 0 }?.let { focusColumn(it) }
+                }, onLongClick = { togglePinnedDockApp(app) })
             }
-            .distinctBy { (_, app) -> app.packageName }
-            .toList()
-        val packages = running.map { (id, app) -> "${app.packageName}#$id" }
-        refreshDockMinimizedPreviews()
-        if (packages == lastRunningDockPackages) {
-            refreshBottomBarApps()
-            updateDockAutoVisibility()
-            return
+            updateDockTarget(view, id, app.label)
+            view
         }
-        lastRunningDockPackages = packages
-
-        dockMagnificationItems.removeAll { it.container.parent === dockAppsRow }
-        dockAppsRow.removeAllViews()
-        Log.i("AndroiddesktopDock", "running row count=${running.size} packages=${running.joinToString { (_, app) -> app.packageName }} minimized=${running.count { (id, _) -> id in minimizedWindowIds }}")
-        running.forEach { (id, app) ->
-            // 同一应用可能有多个窗口；「最小化至应用程序图标」开启时点击图标应优先还原已最小化的那个。
-            val clickTarget = if (customization.dockMinimizeToAppIcon) {
-                dockWindowIdFor(app.packageName).takeIf { it >= 0 } ?: id
-            } else {
-                id
-            }
-            dockAppsRow.addView(
-                appDockButton(
-                    app = app,
-                    automationGroup = "running",
-                    windowId = id,
-                    onClick = {
-                        if (columnViews.containsKey(clickTarget)) focusColumn(clickTarget)
-                    },
-                ),
-            )
-        }
+        reconcileDockRow(dockAppsRow, views)
+        refreshPinnedDockApps(plan)
+        refreshDockMinimizedPreviews(plan = plan)
         refreshDockLayout()
         refreshBottomBarApps()
         updateDockAutoVisibility()
     }
 
-    /**
-     * 最小化窗口预览：位于运行区分割线（黑线）右方，每格显示窗口最小化前保留的一帧。
-     * 快照由 NiriWindowMotion 在最小化动画期间缓存，动画结束后需要 [force] 重建一次。
-     */
-    private fun refreshDockMinimizedPreviews(force: Boolean = false) {
+    private fun refreshDockMinimizedPreviews(force: Boolean = false, plan: DesktopDockModel = dockWindowPlan()) {
         if (!::dockMinimizedRow.isInitialized) return
-        val visible = minimizedWindowIds
-            .filter { columnViews.containsKey(it) }
-            .filter { !customization.dockMinimizeToAppIcon || findDockAnchorForWindow(it) == null }
-        val signature = visible.joinToString(",")
-        if (!force && signature == lastMinimizedDockIds && dockMinimizedRow.childCount == visible.size) return
-        lastMinimizedDockIds = signature
-        dockMagnificationItems.removeAll { it.container.parent === dockMinimizedRow }
-        dockMinimizedThumbs.clear()
-        dockMinimizedRow.removeAllViews()
-        visible.forEach { id ->
-            val app = windowApps[id] ?: return@forEach
-            dockMinimizedRow.addView(dockMinimizedPreview(id, app))
+        val visible = plan.previews
+        previewDockViews.keys.filter { it !in visible }.toList().forEach { id ->
+            previewDockViews.remove(id)
+            dockMinimizedThumbs.remove(id)?.let(NiriWindowMotion::unbindPreview)
+        }
+        val views = visible.mapNotNull { id ->
+            val app = windowApps[id] ?: return@mapNotNull null
+            previewDockViews.getOrPut(id) { dockMinimizedPreview(id, app) }.also { view ->
+                ViewCompat.setTooltipText(view, app.label)
+            }
+        }
+        reconcileDockRow(dockMinimizedRow, views)
+        if (force) visible.forEach { id ->
+            columnViews[id]?.let { view -> dockMinimizedThumbs[id]?.let { NiriWindowMotion.bindWindowPreview(view, it) } }
         }
         refreshDockLayout()
         scheduleDockLiveRefresh(visible.isNotEmpty())
@@ -1954,13 +2087,19 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
 
     /** 最小化窗口所属应用当前是否还挂在 Dock 上（用于「将窗口最小化至应用程序图标」）。 */
     private fun findDockAnchorForWindow(id: Int): View? =
-        windowApps[id]?.packageName?.takeIf { it.isNotBlank() }?.let { findDockAnchor(it) }
+        windowApps[id]?.instanceKey?.let { findDockAnchor(it) }
 
     /** 最小化窗口缩略图落点：优先用黑线右方的第一个预览格，其次用整条预览区。 */
-    private fun minimizedDockAnchor(): View? {
+    private fun minimizedDockAnchor(id: Int): View? {
         if (!::dockMinimizedRow.isInitialized) return null
-        if (dockMinimizedRow.childCount > 0) return dockMinimizedRow.getChildAt(0)
+        previewDockViews[id]?.let { return it }
         return dockMinimizedRow.takeIf { it.isAttachedToWindow }
+    }
+
+    private fun dockTransitionAnchor(id: Int): View? {
+        val appAnchor = findDockAnchorForWindow(id)
+        val previewAnchor = minimizedDockAnchor(id)
+        return if (customization.dockMinimizeToAppIcon) appAnchor ?: previewAnchor else previewAnchor ?: appAnchor
     }
 
     /**
@@ -1970,19 +2109,23 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     private fun scheduleDockLiveRefresh(active: Boolean) {
         if (!::dockMinimizedRow.isInitialized) return
         dockMinimizedRow.removeCallbacks(dockLiveRefreshRunnable)
-        if (!active || !customization.dockMinimizeLiveRefresh) return
+        if (!active || !customization.dockMinimizeLiveRefresh || !hasWindowFocus()) return
         dockMinimizedRow.postDelayed(dockLiveRefreshRunnable, DOCK_LIVE_REFRESH_MS)
     }
 
+    private var dockPreviewRefreshIndex = 0
+    private var bottomBarIdentitySignature: List<String> = emptyList()
     private val dockLiveRefreshRunnable = object : Runnable {
         override fun run() {
             if (!customization.dockMinimizeLiveRefresh || dockMinimizedThumbs.isEmpty()) return
             if (!::dockMinimizedRow.isInitialized || !dockMinimizedRow.isAttachedToWindow) return
-            dockMinimizedThumbs.forEach { (id, thumb) ->
-                val view = columnViews[id] ?: return@forEach
-                val snapshot = NiriWindowMotion.refreshMinimizedSnapshot(view) ?: return@forEach
-                thumb.scaleType = ImageView.ScaleType.CENTER_CROP
-                thumb.setImageBitmap(snapshot)
+            if (!hasWindowFocus()) return
+            val candidates = dockMinimizedThumbs.keys.filter { it !in minimizedWindowIds }
+            if (candidates.isNotEmpty()) {
+                val id = candidates[dockPreviewRefreshIndex++ % candidates.size]
+                val view = columnViews[id]
+                val thumb = dockMinimizedThumbs[id]
+                if (view != null && thumb != null) NiriWindowMotion.bindWindowPreview(view, thumb)
             }
             dockMinimizedRow.postDelayed(this, DOCK_LIVE_REFRESH_MS)
         }
@@ -1996,8 +2139,8 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         val holder = FrameLayout(this).apply {
             clipChildren = false
             clipToPadding = false
-            contentDescription = automationId("dock-minimized-${app.packageName}") ?: "最小化窗口 ${app.label}"
-            ViewCompat.setTooltipText(this, "${app.label}（已最小化）")
+            contentDescription = "androiddesktop-dock-preview-${app.instanceKey}-$id"
+            ViewCompat.setTooltipText(this, app.label)
             AppMotion.installPressFeedback(this)
             setOnClickListener { focusColumn(id) }
         }
@@ -2009,10 +2152,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
                 setStroke(dp(1), ColorUtils.setAlphaComponent(Material3Tokens.OutlineVariant, 120))
             }
             clipToOutline = true
-            val snapshot = columnViews[id]?.let { NiriWindowMotion.minimizedSnapshot(it) }
-            if (snapshot != null && !snapshot.isRecycled) {
-                setImageBitmap(snapshot)
-            } else {
+            if (columnViews[id]?.let { NiriWindowMotion.bindWindowPreview(it, this) } != true) {
                 scaleType = ImageView.ScaleType.CENTER_INSIDE
                 setImageDrawable(resolveAppIcon(app))
             }
@@ -2087,7 +2227,8 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
             }
         }
         positionDockPreviewPopup(popup, item, width)
-        if (popup.visibility != View.VISIBLE) {
+        if (popup.visibility != View.VISIBLE || dockPreviewDismissing) {
+            dockPreviewDismissing = false
             AppMotion.showPopover(
                 popup,
                 fromBottomStart = false,
@@ -2096,21 +2237,15 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         }
         if (!changed) return
         dockPreviewTitle?.text = item.label
-        val cached = if (windowId in minimizedWindowIds) NiriWindowMotion.minimizedSnapshot(window) else null
-        if (cached != null && !cached.isRecycled) {
-            dockPreviewThumb?.setImageBitmap(cached)
-            return
-        }
-        windowApps[windowId]?.let { app -> dockPreviewThumb?.setImageDrawable(resolveAppIcon(app)) }
+        val thumb = dockPreviewThumb ?: return
+        NiriWindowMotion.unbindPreview(thumb)
+        if (windowId in minimizedWindowIds && NiriWindowMotion.bindMinimizedPreview(window, thumb)) return
+        windowApps[windowId]?.let { app -> thumb.setImageDrawable(resolveAppIcon(app)) }
         if (windowId in minimizedWindowIds) return
         val generation = ++dockPreviewGeneration
-        NiriWindowMotion.captureThumbnail(window) { bitmap ->
-            if (generation != dockPreviewGeneration || dockPreviewWindowId != windowId) {
-                bitmap?.recycle()
-                return@captureThumbnail
-            }
-            if (bitmap != null) dockPreviewThumb?.setImageBitmap(bitmap)
-        }
+        NiriWindowMotion.captureHoverPreview(window, thumb,
+            isCurrent = { generation == dockPreviewGeneration && dockPreviewWindowId == windowId },
+            onUnavailable = { windowApps[windowId]?.let { thumb.setImageDrawable(resolveAppIcon(it)) } })
     }
 
     private fun hideDockWindowPreview() {
@@ -2118,7 +2253,11 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         dockPreviewWindowId = -1
         val popup = dockPreviewPopup ?: return
         if (popup.visibility != View.VISIBLE) return
-        AppMotion.hidePopover(popup) { }
+        dockPreviewDismissing = true
+        AppMotion.hidePopover(popup) {
+            dockPreviewDismissing = false
+            dockPreviewThumb?.let(NiriWindowMotion::unbindPreview)
+        }
     }
 
     private fun ensureDockPreviewPopup(): FrameLayout? {
@@ -2231,8 +2370,8 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         if (dockPrefs.getBoolean("defaults_seeded_v3", false)) return
         // Fresh installs intentionally keep the middle Dock section empty.
         // Pinned apps appear only after an explicit user action; running apps live on the right.
-        if (pinnedDockPackages.isEmpty()) {
-            persistPinnedDockPackages()
+        if (pinnedDockIdentities.isEmpty()) {
+            persistPinnedDockIdentities()
         }
         dockPrefs.edit().putBoolean("defaults_seeded_v3", true).apply()
     }
@@ -2266,64 +2405,53 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
             DesktopItemStore.PROFILE_MOBILE
         }
 
-    private fun refreshPinnedDockApps() {
+    private fun refreshPinnedDockApps(plan: DesktopDockModel = dockWindowPlan()) {
         if (!::pinnedDockAppsRow.isInitialized) return
-        dockMagnificationItems.removeAll { it.container.parent === pinnedDockAppsRow }
-                pinnedDockAppsRow.removeAllViews()
-        pinnedDockPackages.forEach { packageName ->
-            val app = resolveDockApp(packageName) ?: return@forEach
-            pinnedDockAppsRow.addView(
-                appDockButton(
-                    app = app,
-                    automationGroup = "pinned",
-                    windowId = dockWindowIdFor(app.packageName),
-                    onClick = {
-                        val id = dockWindowIdFor(app.packageName).takeIf { it >= 0 }
-                        if (id != null && columnViews.containsKey(id)) {
-                            focusColumn(id)
-                        } else {
-                            openAppFromChrome(app, findDockAnchor(app.packageName))
-                        }
-                    },
-                    onLongClick = { togglePinnedDockApp(app) },
-                ),
-            )
+        pinnedDockViews.keys.retainAll(pinnedDockIdentities)
+        val views = pinnedDockIdentities.mapIndexedNotNull { index, identity ->
+            val app = resolveAppIdentity(identity) ?: return@mapIndexedNotNull null
+            val view = pinnedDockViews.getOrPut(identity) {
+                appDockButton(app, "pinned", plan.pinnedTargets[index], onClick = {
+                    val id = dockWindowIdFor(identity)
+                    if (id >= 0) focusColumn(id) else openAppFromChrome(app, findDockAnchor(identity))
+                }, onLongClick = { togglePinnedDockApp(app) })
+            }
+            updateDockTarget(view, plan.pinnedTargets[index], app.label)
+            view
         }
-        Log.i("AndroiddesktopDock", "pinned row count=${pinnedDockAppsRow.childCount} packages=${pinnedDockPackages.joinToString()}")
+        reconcileDockRow(pinnedDockAppsRow, views)
         refreshDockLayout()
-
     }
 
-
-    private fun resolveDockApp(packageName: String): DesktopApp? {
-        if (packageName == internalSettingsPackage) return settingsApp()
-        if (packageName == internalFileManagerPackage) return fileManagerApp()
-        if (packageName == internalOfficePackage) return officeApp()
-        BuiltinMediaKind.entries.firstOrNull { mediaApp(it).packageName == packageName }?.let { return mediaApp(it) }
-        launchableAppsCache?.firstOrNull { it.packageName == packageName }?.let { return it }
+    private fun resolveAppIdentity(identity: String): DesktopApp? {
+        windowApps.values.firstOrNull { it.instanceKey == identity }?.let { return it }
+        launchableAppsCache?.firstOrNull { it.instanceKey == identity }?.let { return it }
+        val packageName = identity.substringBeforeLast('@')
+        val userId = identity.substringAfterLast('@').toInt()
+        val builtin = listOf(settingsApp(), fileManagerApp(), browserApp(), officeApp()) + BuiltinMediaKind.entries.map(::mediaApp)
+        builtin.firstOrNull { it.instanceKey == identity }?.let { return it }
         return runCatching {
-
             @Suppress("DEPRECATION")
             val info = packageManager.getApplicationInfo(packageName, 0)
-            val label = info.loadLabel(packageManager).toString().trim().ifBlank { packageName.substringAfterLast('.') }
-            DesktopApp(label, packageName, label.firstOrNull()?.toString() ?: "●", packageName)
+            val label = info.loadLabel(packageManager).toString()
+            DesktopApp(label, packageName, label.firstOrNull()?.toString().orEmpty(), packageName, userId)
         }.getOrNull()
     }
 
     private fun togglePinnedDockApp(app: DesktopApp) {
-        val pinned = if (pinnedDockPackages.remove(app.packageName)) {
+        val pinned = if (pinnedDockIdentities.remove(app.instanceKey)) {
             false
         } else {
-            pinnedDockPackages.add(app.packageName)
+            pinnedDockIdentities.add(app.instanceKey)
             true
         }
-        persistPinnedDockPackages()
-        refreshPinnedDockApps()
+        persistPinnedDockIdentities()
+        refreshDockApps()
         Toast.makeText(this, if (pinned) "已固定到任务栏" else "已从任务栏取消固定", Toast.LENGTH_SHORT).show()
     }
 
-    private fun persistPinnedDockPackages() {
-        dockPrefs.edit().putString("pinned_packages_v1", pinnedDockPackages.joinToString("\n")).apply()
+    private fun persistPinnedDockIdentities() {
+        dockPrefs.edit().putString("pinned_identities_v2", pinnedDockIdentities.joinToString("\n")).apply()
     }
 
     private inner class ResizableLauncherLayout(context: Context) : LinearLayout(context) {
@@ -2721,6 +2849,15 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     private fun isBrowserApp(app: DesktopApp): Boolean = app.packageName == internalBrowserPackage
     private fun officeApp(): DesktopApp = DesktopApp("文档", internalOfficePackage, "▤", "本地 Word / PDF / OpenDocument 编辑与导出")
     private fun isOfficeApp(app: DesktopApp): Boolean = app.packageName == internalOfficePackage
+
+    /**
+     * Every hosted tool lives in one package namespace: settings, files, browser, documents, the four
+     * builtin media editors, the wireless guide and the Material dialogs. One prefix test decides
+     * whether a launch is a hosted panel or a real Android app, so a new tool cannot silently fall
+     * through to the external-app path the way Office and the media editors previously did.
+     */
+    private fun isHostedToolApp(app: DesktopApp): Boolean =
+        app.packageName.startsWith(internalToolPackagePrefix)
     fun openOfficeDocument(uri: Uri, title: String) {
         addWindow(officeApp().copy(label=title), DisplayMode.PlaceholderSurface, title, allowDuplicate=true, officeInitial=OfficeSource(uri, title))
     }
@@ -2741,6 +2878,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         windowApps[id] = app
         desktopWindows[id]?.let { desktopWindows[id] = it.copy(app=app) }
         (columnViews[id] as? BorderlessDesktopWindow)?.updateTitle(title)
+        if (dockPreviewWindowId == id) dockPreviewTitle?.text = title
         refreshDockApps()
     }
 
@@ -3014,10 +3152,10 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     }
 
     private fun showLauncherItemMenu(app: DesktopApp, anchor: View) {
-        val builtIn = app.packageName.startsWith("io.github.androiddesktop.internal.")
+        val builtIn = isHostedToolApp(app)
         val clone = app.userId != android.os.Process.myUid() / 100_000
         val items = mutableListOf<KotlinDesignActionMenu.Item>()
-        items += KotlinDesignActionMenu.Item(1, if (app.packageName in pinnedDockPackages) "从 Dock 移除" else "添加到 Dock", iconRes = R.drawable.ic_pin_24) { togglePinnedDockApp(app) }
+        items += KotlinDesignActionMenu.Item(1, if (app.instanceKey in pinnedDockIdentities) "从 Dock 移除" else "添加到 Dock", iconRes = R.drawable.ic_pin_24) { togglePinnedDockApp(app) }
         if (!builtIn) {
             items += KotlinDesignActionMenu.Item(5, getString(R.string.clone_create), iconRes = R.drawable.ic_copy_24) { createAppClone(app) }
             items += KotlinDesignActionMenu.Item(2, "重命名", iconRes = R.drawable.ic_edit_24) { renameLauncherApp(app) }
@@ -3489,6 +3627,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         if (hasFocus) {
             applySystemBarVisibility(customization)
             scheduleShizukuCoreRecovery("window-focus-regained")
+            scheduleDockLiveRefresh(dockMinimizedThumbs.isNotEmpty())
         }
     }
 
@@ -3623,7 +3762,10 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         val builtInBrowser = isBrowserApp(app)
         val builtInOffice = isOfficeApp(app)
         val builtInMedia = mediaKind(app) != null
-        val builtIn = builtInFiles || builtInSettings || builtInBrowser || builtInOffice || builtInMedia
+        // The per-tool flags above select the panel; this one decides hosted-window versus external
+        // app. Keeping them separate means a tool added later is hosted by prefix without also
+        // needing a line in a hand-written list.
+        val builtIn = isHostedToolApp(app)
         if (!builtIn) lastTargetPackage = app.packageName
 
         val existingWindowId = if (allowDuplicate) {
@@ -3715,7 +3857,8 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
                 initialTab = pendingFileTabs.remove(window.id),
                 onDetachTab = { transfer ->
                     addWindow(app = fileManagerApp(), mode = DisplayMode.PlaceholderSurface,
-                        note = "文件标签拖出窗口", allowDuplicate = true, fileInitialTab = transfer)
+                        note = "文件标签拖出窗口", allowDuplicate = true, fileInitialTab = transfer,
+                        launchOriginRect = launchOriginInRoot(transfer.launchOriginRect))
                 },
                 onCloseWindow = { removeColumn(window.id) },
                 onMessage = { message -> updateConsole(message) },
@@ -3729,6 +3872,8 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
                 } else if (isBrowserApp(window.app)) {
             val panel = AndroidDesktopBrowserPanel(
                 context = this,
+                dialogHost = this,
+                onOpenDownloadedFile = { file -> fileApplicationRouter.open(file.uri, file.fileName, file.mimeType) },
                 initialTab = pendingBrowserTabs.remove(window.id),
                 onDetachTab = { snapshot ->
                     addWindow(
@@ -3737,6 +3882,9 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
                         note = "浏览器标签拖出窗口",
                         allowDuplicate = true,
                         browserInitialTab = snapshot,
+                        // The detached chip reports where the tab came from; without it the window
+                        // would open from the dock anchor instead of the drag source.
+                        launchOriginRect = launchOriginInRoot(snapshot.launchOriginRect),
                     )
                 },
                 onOpenNewWindow = {
@@ -4074,16 +4222,9 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         val frameWait = ((profile ushr 32) and 0xFFFFFFFFL).toInt()
         val start = Runnable {
             if (id !in minimizedWindowIds || frame.parent !== windowLayer) return@Runnable
-            val packageName = windowApps[id]?.packageName?.takeIf { it.isNotBlank() }
-            val appAnchor = packageName?.let { findDockAnchor(it) }
-            val anchor = if (customization.dockMinimizeToAppIcon) {
-                appAnchor ?: minimizedDockAnchor()
-            } else {
-                minimizedDockAnchor() ?: appAnchor
-            }
             NiriWindowMotion.minimizeToDock(
                 view = frame,
-                dockAnchor = anchor,
+                dockAnchor = dockTransitionAnchor(id),
                 root = rootLayer,
                 durationMs = durationMs,
                 effect = dockMinimizeMeshEffect(customization.dockMinimizeEffect),
@@ -4133,10 +4274,11 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         val view = columnViews[id] ?: return
         val restoring = id in minimizedWindowIds
         val restoreRect = if (restoring) {
-            restoreOrigin ?: windowApps[id]?.packageName
-                ?.takeIf { it.isNotBlank() }
-                ?.let { findDockAnchor(it) }
-                ?.let { NiriWindowMotion.anchorRect(it, rootLayer) }
+            restoreOrigin ?: dockTransitionAnchor(id)?.let { anchor ->
+                NiriWindowMotion.anchorRect(anchor, rootLayer)?.apply {
+                    offset(dp(customization.dockMinimizeIconOffsetDp).toFloat(), 0f)
+                }
+            }
         } else {
             null
         }
@@ -4256,6 +4398,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
                 (view as? BorderlessDesktopWindow)?.enforceVisualPolicy()
             }
         }
+        refreshDockApps()
     }
 
     private fun applyWindowManagementMode(animated: Boolean = false) {
@@ -5263,12 +5406,12 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         val density = resources.displayMetrics.density
         val itemSize = geometry.itemSizePx
         val iconSizeDp = (geometry.iconSizePx / density).roundToInt().coerceAtLeast(1)
-        val isRunning = windowApps.values.any { it.packageName == app.packageName }
+        val isRunning = windowApps.values.any { it.instanceKey == app.instanceKey }
                 val box = FrameLayout(this).apply {
             background = Material3Tokens.ripple(Color.TRANSPARENT, dp(14))
             clipChildren = false
             clipToPadding = false
-            contentDescription = "androiddesktop-dock-$automationGroup-${app.packageName}"
+            contentDescription = "androiddesktop-dock-$automationGroup-${app.instanceKey}"
 
             ViewCompat.setTooltipText(this, app.label)
             AppMotion.installPressFeedback(this)
@@ -5288,7 +5431,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
                 dockItemInset(this, geometry.iconInsetPx - (glowSizePx - geometry.iconSizePx) / 2)
             },
         )
-        val icon = iconView(app, iconSizeDp)
+        val icon = iconView(app, iconSizeDp).apply { tag = "dock-app-icon" }
         val iconArtwork = icon.drawable
         box.addView(
             icon,
@@ -5297,7 +5440,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
             },
         )
         addDockReflection(box, geometry, iconArtwork)
-        if (isRunning) {
+        run {
             val indicatorSize = dp(4)
             val indicatorGravity = when (customization.dockDirection) {
                 DesktopBarDirection.Bottom -> Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
@@ -5307,12 +5450,10 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
             }
             box.addView(
                 View(this).apply {
+                    tag = "dock-running-indicator"
+                    visibility = if (isRunning) View.VISIBLE else View.INVISIBLE
                     background = Material3Tokens.surface(
-                        if (customization.displayMode == DesktopDisplayMode.Android) {
-                            Material3Tokens.Primary
-                        } else {
-                            ColorUtils.setAlphaComponent(Material3Tokens.OnSurface, 204)
-                        },
+                        Color.BLACK,
                         indicatorSize / 2,
                     )
                     importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
@@ -5401,15 +5542,14 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
             val gap = geometry.iconSpacingPx.coerceAtLeast(dp(2))
             if (customization.dockDirection.vertical) bottomMargin = gap else rightMargin = gap
         }
-                registerDockMagnificationItem(box, icon, glow, dockWindowIdFor(packageName), label)
+                registerDockMagnificationItem(box, icon, glow, if (packageName.isEmpty()) -1 else dockWindowIdFor(DesktopCoreNative.desktopAppIdentity(packageName, android.os.Process.myUid() / 100_000)), label)
         return box
     }
 
     /** 该包名当前打开的窗口 id，用于 Dock 悬停预览与点击还原；优先返回已最小化的窗口。 */
-    private fun dockWindowIdFor(packageName: String): Int {
-        if (packageName.isEmpty()) return -1
-        val ids = windowApps.entries.filter { it.value.packageName == packageName }.map { it.key }
-        return ids.lastOrNull { it in minimizedWindowIds } ?: ids.lastOrNull() ?: -1
+    private fun dockWindowIdFor(identity: String): Int {
+        val ids = windowApps.entries.filter { it.value.instanceKey == identity && it.key !in closingWindowIds }.map { it.key }
+        return (if (customization.dockMinimizeToAppIcon) ids.lastOrNull { it in minimizedWindowIds } else null) ?: ids.lastOrNull() ?: -1
     }
 
     private fun refreshDockLauncherContentColor(surfaceColor: Int) {
@@ -5784,7 +5924,9 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
                 if (isFinishing || isDestroyed) return@postOnAnimation
                 if (::launcherPagedAdapter.isInitialized) launcherPagedAdapter.notifyDataSetChanged()
                 if (::launcherListAdapter.isInitialized) launcherListAdapter.notifyDataSetChanged()
-                refreshPinnedDockApps()
+                pinnedDockViews.forEach { (identity, view) ->
+                    resolveAppIdentity(identity)?.let { app -> view.findViewWithTag<ImageView>("dock-app-icon")?.setImageDrawable(resolveAppIcon(app)) }
+                }
                 voyageWorkbench?.refreshIcons()
                 if (::desktopItemHost.isInitialized) desktopItemHost.refreshIcons()
             }
@@ -5910,10 +6052,17 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         browserPanels.values.forEach { it.setForeground(false) }
         officePanels.values.forEach { it.setForeground(false) }
         mediaPanels.values.forEach { it.setForeground(false) }
+        if (::dockMinimizedRow.isInitialized) dockMinimizedRow.removeCallbacks(dockLiveRefreshRunnable)
         super.onPause()
     }
 
     override fun onDestroy() {
+        ++dockPreviewGeneration
+        dockPreviewWindowId = -1
+        dockMinimizedThumbs.values.forEach(NiriWindowMotion::unbindPreview)
+        dockPreviewThumb?.let(NiriWindowMotion::unbindPreview)
+        NiriWindowMotion.clearPreviews(cancelAnimations = true)
+        if (::dockMinimizedRow.isInitialized) dockMinimizedRow.removeCallbacks(dockLiveRefreshRunnable)
         if (::rootLayer.isInitialized) displayModeTransition.dispose()
         launcherSearchRunnable?.let { task ->
             if (::launcherSearchInput.isInitialized) launcherSearchInput.removeCallbacks(task)
@@ -5973,10 +6122,10 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         super.onTrimMemory(level)
         when (level) {
             android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL,
-            android.content.ComponentCallbacks2.TRIM_MEMORY_COMPLETE -> WindowFrameCache.clear()
+            android.content.ComponentCallbacks2.TRIM_MEMORY_COMPLETE -> { WindowFrameCache.clear(); NiriWindowMotion.clearPreviews() }
             android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW,
             android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND,
-            android.content.ComponentCallbacks2.TRIM_MEMORY_MODERATE -> WindowFrameCache.trim()
+            android.content.ComponentCallbacks2.TRIM_MEMORY_MODERATE -> { WindowFrameCache.trim(); NiriWindowMotion.trimPreviews() }
         }
     }
 

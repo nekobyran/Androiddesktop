@@ -294,11 +294,17 @@ class OfficeWindowPanel(
     }
     private fun markDirty() { dirty = editVersion != savedEditVersion; emit(message("state", "dirty" to dirty)); revision++; emit(message("invalidate")) }
     private fun command(name: String, args: JSONObject) {
-        val edits = name !in listOf(".uno:SelectAll", ".uno:ExecuteSearch", ".uno:GoToEndOfDoc", ".uno:GoToStartOfDoc", ".uno:ShowTrackedChanges")
+        val edits = if (name == ".uno:ExecuteSearch") replacesDocument(args)
+            else name !in listOf(".uno:SelectAll", ".uno:GoToEndOfDoc", ".uno:GoToStartOfDoc", ".uno:ShowTrackedChanges")
         if (edits && !beginEdit()) return
         session?.let { current -> receive(NativeOfficeEngine.command(current, name, args.toString())) {
             if (edits) markDirty()
         } }
+    }
+    /** ExecuteSearch is a query unless SearchItem.Command explicitly requests a replace (FIND=0/FIND_ALL=1/REPLACE=2/REPLACE_ALL=3). */
+    private fun replacesDocument(args: JSONObject): Boolean {
+        val command = args.getJSONObject("SearchItem.Command").getLong("value")
+        return command == 2L || command == 3L
     }
     private fun selection(action: String) {
         val current = session ?: return

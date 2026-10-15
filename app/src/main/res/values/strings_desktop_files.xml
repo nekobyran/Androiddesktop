@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="desktop_file_reference_added">已添加桌面引用，原文件仍在原位置</string>
+    <string name="desktop_file_reference_open">打开文件</string>
+    <string name="desktop_file_reference_open_with">打开方式</string>
+    <string name="desktop_file_reference_rename">重命名桌面引用</string>
+    <string name="desktop_file_reference_remove">移除桌面引用</string>
+    <string name="desktop_file_reference_unavailable">文件已移动或不可访问</string>
+    <string name="desktop_file_reference_hint">这里只保存桌面引用；管理或移动真实文件请使用文件管理器</string>
+    <string name="desktop_file_reference_duplicate">此位置已存在相同项目的桌面引用</string>
+    <string name="desktop_grid_full">桌面网格已满，请拖到已有图标或文件夹，或在设置中增加网格容量</string>
+</resources>

@@ -183,20 +183,23 @@ object AppMotion {
             view.translationY = 0f
             return
         }
+        val entering = view.visibility != View.VISIBLE
         view.visibility = View.VISIBLE
         if (fromBottomStart) {
             view.pivotX = 0f
             view.pivotY = view.height.toFloat().coerceAtLeast(1f)
         }
-        view.alpha = 0f
-        view.scaleX = MotionTokens.PopoverEnterScale
-        view.scaleY = MotionTokens.PopoverEnterScale
-        view.translationY = dp(view, 8).toFloat()
+        if (entering) {
+            view.alpha = 0f
+            view.scaleX = MotionTokens.PopoverEnterScale
+            view.scaleY = MotionTokens.PopoverEnterScale
+            view.translationY = dp(view, 8).toFloat()
+        }
         val set = AnimatorSet().apply {
             playTogether(
-                ObjectAnimator.ofFloat(view, View.ALPHA, 0f, 1f),
-                ObjectAnimator.ofFloat(view, View.SCALE_X, MotionTokens.PopoverEnterScale, 1f),
-                ObjectAnimator.ofFloat(view, View.SCALE_Y, MotionTokens.PopoverEnterScale, 1f),
+                ObjectAnimator.ofFloat(view, View.ALPHA, view.alpha, 1f),
+                ObjectAnimator.ofFloat(view, View.SCALE_X, view.scaleX, 1f),
+                ObjectAnimator.ofFloat(view, View.SCALE_Y, view.scaleY, 1f),
                 ObjectAnimator.ofFloat(view, View.TRANSLATION_Y, view.translationY, 0f)
             )
             duration = durationMs.toLong()
@@ -223,7 +226,10 @@ object AppMotion {
             duration = MotionTokens.ExitMs
             interpolator = MotionTokens.EaseOut
             addListener(object : AnimatorListenerAdapter() {
+                private var cancelled = false
+                override fun onAnimationCancel(animation: Animator) { cancelled = true }
                 override fun onAnimationEnd(animation: Animator) {
+                    if (cancelled) return
                     view.visibility = View.GONE
                     onHidden()
                 }
@@ -242,16 +248,19 @@ object AppMotion {
             view.translationY = 0f
             return
         }
-                        view.visibility = View.VISIBLE
-        view.alpha = 0f
-        view.scaleX = 1.035f
-        view.scaleY = 1.035f
-        view.translationY = dp(view, 10).toFloat()
+        val entering = view.visibility != View.VISIBLE
+        view.visibility = View.VISIBLE
+        if (entering) {
+            view.alpha = 0f
+            view.scaleX = 1.035f
+            view.scaleY = 1.035f
+            view.translationY = dp(view, 10).toFloat()
+        }
         val set = AnimatorSet().apply {
             playTogether(
-                ObjectAnimator.ofFloat(view, View.ALPHA, 0f, 1f),
-                ObjectAnimator.ofFloat(view, View.SCALE_X, 1.035f, 1f),
-                ObjectAnimator.ofFloat(view, View.SCALE_Y, 1.035f, 1f),
+                ObjectAnimator.ofFloat(view, View.ALPHA, view.alpha, 1f),
+                ObjectAnimator.ofFloat(view, View.SCALE_X, view.scaleX, 1f),
+                ObjectAnimator.ofFloat(view, View.SCALE_Y, view.scaleY, 1f),
                 ObjectAnimator.ofFloat(view, View.TRANSLATION_Y, view.translationY, 0f)
             )
             duration = MotionTokens.LaunchpadEnterMs
@@ -268,7 +277,7 @@ object AppMotion {
             onHidden()
             return
         }
-                val set = AnimatorSet().apply {
+        val set = AnimatorSet().apply {
             playTogether(
                 ObjectAnimator.ofFloat(view, View.ALPHA, view.alpha, 0f),
                 ObjectAnimator.ofFloat(view, View.SCALE_X, view.scaleX, 1.025f),
@@ -278,7 +287,10 @@ object AppMotion {
             duration = MotionTokens.LaunchpadExitMs
             interpolator = MotionTokens.DmsEmphasizedAccel
             addListener(object : AnimatorListenerAdapter() {
+                private var cancelled = false
+                override fun onAnimationCancel(animation: Animator) { cancelled = true }
                 override fun onAnimationEnd(animation: Animator) {
+                    if (cancelled) return
                     view.visibility = View.GONE
                     onHidden()
                 }
@@ -296,17 +308,20 @@ object AppMotion {
             view.scaleY = 1f
             return
         }
+        val entering = view.visibility != View.VISIBLE
         view.visibility = View.VISIBLE
         view.pivotX = view.width / 2f
         view.pivotY = view.height / 2f
-        view.alpha = 0f
-        view.scaleX = MotionTokens.SurfaceEnterScale
-        view.scaleY = MotionTokens.SurfaceEnterScale
+        if (entering) {
+            view.alpha = 0f
+            view.scaleX = MotionTokens.SurfaceEnterScale
+            view.scaleY = MotionTokens.SurfaceEnterScale
+        }
         val set = AnimatorSet().apply {
             playTogether(
-                ObjectAnimator.ofFloat(view, View.ALPHA, 0f, 1f),
-                ObjectAnimator.ofFloat(view, View.SCALE_X, MotionTokens.SurfaceEnterScale, 1f),
-                ObjectAnimator.ofFloat(view, View.SCALE_Y, MotionTokens.SurfaceEnterScale, 1f)
+                ObjectAnimator.ofFloat(view, View.ALPHA, view.alpha, 1f),
+                ObjectAnimator.ofFloat(view, View.SCALE_X, view.scaleX, 1f),
+                ObjectAnimator.ofFloat(view, View.SCALE_Y, view.scaleY, 1f)
             )
             duration = MotionTokens.ModalMs
             interpolator = MotionTokens.EaseOut
@@ -331,7 +346,10 @@ object AppMotion {
             duration = MotionTokens.ExitMs
             interpolator = MotionTokens.EaseOut
             addListener(object : AnimatorListenerAdapter() {
+                private var cancelled = false
+                override fun onAnimationCancel(animation: Animator) { cancelled = true }
                 override fun onAnimationEnd(animation: Animator) {
+                    if (cancelled) return
                     view.visibility = View.GONE
                     onHidden()
                 }
@@ -342,6 +360,7 @@ object AppMotion {
 
     fun swapContent(container: ViewGroup, newView: View, direction: Int = 1) {
         cancel(container)
+        if (container.childCount == 1 && container.getChildAt(0) === newView) return
         (newView.parent as? ViewGroup)?.removeView(newView)
         while (container.childCount > 1) container.removeViewAt(0)
         val oldView = container.getChildAt(0)

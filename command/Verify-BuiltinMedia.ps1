@@ -60,7 +60,12 @@ try {
             $process.Refresh()
         }
     }
-    $process.WaitForExit()
+    if (!$process.WaitForExit(300000)) {
+        Device @('shell','am','force-stop','io.github.androiddesktop.dev') | Out-Null
+        $process.WaitForExit()
+        'Instrumentation exceeded five minutes; stopped the owned test app.' |
+            Set-Content -LiteralPath (Join-Path $output 'timeout.txt') -Encoding utf8
+    }
     $result=Get-Content -LiteralPath $stdout -Raw -Encoding utf8
     $log=Device @('logcat','-d','-v','threadtime','-s','AndroiddesktopBuiltinMediaTest:I','AndroidRuntime:E','*:S')
     $log | Set-Content -LiteralPath (Join-Path $output 'runtime.log') -Encoding utf8

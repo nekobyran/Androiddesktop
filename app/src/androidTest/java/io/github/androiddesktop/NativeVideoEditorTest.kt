@@ -2,12 +2,14 @@ package io.github.androiddesktop
 
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.drawable.BitmapDrawable
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.SystemClock
 import android.view.TextureView
 import android.view.View
 import android.view.ViewGroup
+import android.widget.ImageView
 import androidx.annotation.OptIn
 import androidx.media3.common.Player
 import androidx.media3.common.util.ExperimentalApi
@@ -125,6 +127,10 @@ class NativeVideoEditorTest {
             lateinit var activity: MainActivity; lateinit var parent: NativeMediaPlayerPanel; var windowId = 0
             scenario.onActivity {
                 activity = it
+                val config = it.javaClass.getDeclaredField("customization").apply { isAccessible = true }
+                config.set(it, (config.get(it) as DesktopCustomization).copy(
+                    dockMinimizeToDock = true, dockMinimizeAnimationEnabled = true, dockMinimizeFrameWait = 0,
+                ))
                 it.openBuiltinMedia(BuiltinMediaKind.Video, Uri.fromFile(source), "剪辑视频.mp4")
                 val opened = panels(it).entries.last(); windowId = opened.key; parent = opened.value as NativeMediaPlayerPanel
                 parent.beginEditing()
@@ -144,8 +150,26 @@ class NativeVideoEditorTest {
                 editor.undo(); editor.redo(); assertEquals(snapshot, editor.project.clips)
             }
             await("updated edit preview ready") { main { field<CompositionPlayer?>(editor, "previewPlayer")?.playbackState == Player.STATE_READY } }
+            onMain { requireNotNull(field<CompositionPlayer?>(editor, "previewPlayer")).seekTo(100) }
+            await("edited timeline begins with its real green frame") { main { textureColor(texture, Color.GREEN) } }
             onMain { invoke(activity, "minimizeWindow", windowId) }
             await("background editor releases decoder") { main { field<CompositionPlayer?>(editor, "previewPlayer") == null } }
+            await("video window finishes minimizing") { main { field<Map<Int, View>>(activity, "columnViews").getValue(windowId).visibility == View.GONE } }
+            onMain {
+                if (!AppMotion.reducedMotion(activity)) {
+                    val frame = field<Map<Int, View>>(activity, "columnViews").getValue(windowId)
+                    val preview = ImageView(activity)
+                    assertTrue("Minimized video must publish its real frame", NiriWindowMotion.bindMinimizedPreview(frame, preview))
+                    val bitmap = (preview.drawable as BitmapDrawable).bitmap
+                    assertTrue("Video preview exceeds its bounded capture size", maxOf(bitmap.width, bitmap.height) <= 640)
+                    val windowAt = IntArray(2).also(frame::getLocationInWindow)
+                    val textureAt = IntArray(2).also(texture::getLocationInWindow)
+                    val x = ((textureAt[0] - windowAt[0] + texture.width / 2f) * bitmap.width / frame.width).toInt()
+                    val y = ((textureAt[1] - windowAt[1] + texture.height / 2f) * bitmap.height / frame.height).toInt()
+                    assertTrue("Minimized video lost its green TextureView pixels", closeColor(Color.GREEN, bitmap.getPixel(x, y)))
+                    NiriWindowMotion.unbindPreview(preview)
+                }
+            }
             onMain {
                 activity.javaClass.getDeclaredMethod("focusColumn", Int::class.javaPrimitiveType!!, android.graphics.RectF::class.java)
                     .apply { isAccessible = true }.invoke(activity, windowId, null)

@@ -30,6 +30,7 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.content.res.AppCompatResources
 import androidx.core.graphics.ColorUtils
+import androidx.core.view.doOnPreDraw
 import com.google.android.material.button.MaterialButton
 import eightbitlab.com.blurview.BlurTarget
 
@@ -43,6 +44,7 @@ import kotlin.math.roundToInt
 enum class DesktopItemKind {
     App,
     Folder,
+    File,
 }
 
 data class DesktopItemRecord(
@@ -50,6 +52,7 @@ data class DesktopItemRecord(
     val kind: DesktopItemKind,
     val title: String,
     val packageName: String = "",
+    val filePath: String? = null,
     val parentFolderId: String? = null,
     val x: Int = 0,
     val y: Int = 0,
@@ -67,12 +70,15 @@ class DesktopItemStore(context: Context, profile: String = PROFILE_MOBILE) {
         private set
 
     private var prefs = appContext.getSharedPreferences(prefsNameFor(profile), Context.MODE_PRIVATE)
+    private var cachedState: String? = null
+    private var cachedRecords: List<DesktopItemRecord> = emptyList()
 
     /** 切换桌面配置档；返回 true 表示确实换了档，调用方需要重新加载并刷新视图。 */
     fun useProfile(next: String): Boolean {
         if (next == profile) return false
         profile = next
         prefs = appContext.getSharedPreferences(prefsNameFor(next), Context.MODE_PRIVATE)
+        cachedState = null
         return true
     }
 
@@ -106,14 +112,17 @@ class DesktopItemStore(context: Context, profile: String = PROFILE_MOBILE) {
 
     fun load(): List<DesktopItemRecord> {
         val state = rawState()
+        if (state == cachedState) return cachedRecords
         val ids = DesktopCoreNative.desktopItemIds(state)
         val titles = DesktopCoreNative.desktopItemTitles(state)
         val packages = DesktopCoreNative.desktopItemPackages(state)
+        val filePaths = DesktopCoreNative.desktopItemFilePaths(state)
         val parents = DesktopCoreNative.desktopItemParents(state)
         val data = DesktopCoreNative.desktopItemData(state)
         require(
             titles.size == ids.size &&
                 packages.size == ids.size &&
+                filePaths.size == ids.size &&
                 parents.size == ids.size &&
                 data.size == ids.size * 3
         ) { "Desktop item state shape mismatch" }
@@ -124,11 +133,12 @@ class DesktopItemStore(context: Context, profile: String = PROFILE_MOBILE) {
                 kind = DesktopItemKind.entries[data[offset]],
                 title = titles[index],
                 packageName = packages[index],
+                filePath = filePaths[index].takeIf { it.isNotEmpty() },
                 parentFolderId = parents[index].takeIf { it.isNotEmpty() },
                 x = data[offset + 1],
                 y = data[offset + 2],
             )
-        }
+        }.also { records -> cachedState = state; cachedRecords = records }
     }
 
     fun addFolder(title: String, x: Int, y: Int): String {
@@ -155,6 +165,21 @@ class DesktopItemStore(context: Context, profile: String = PROFILE_MOBILE) {
         )
     }
 
+    fun addFile(path: String, title: String, parentFolderId: String?, x: Int, y: Int): String {
+        require(path.isNotBlank()) { "Desktop file path is required" }
+        val id = UUID.randomUUID().toString()
+        transition(
+            action = ACTION_ADD_FILE,
+            id = id,
+            title = title.ifBlank { java.io.File(path).name.ifBlank { path } },
+            filePath = path,
+            parentFolderId = parentFolderId.orEmpty(),
+            value0 = x,
+            value1 = y,
+        )
+        return id
+    }
+
     fun rename(id: String, title: String) = transition(ACTION_RENAME, id = id, title = title)
 
     fun move(id: String, x: Int, y: Int) = transition(ACTION_MOVE, id = id, value0 = x, value1 = y)
@@ -162,10 +187,10 @@ class DesktopItemStore(context: Context, profile: String = PROFILE_MOBILE) {
     fun moveToFolder(id: String, folderId: String?) =
         transition(ACTION_MOVE_TO_FOLDER, id = id, parentFolderId = folderId.orEmpty())
 
-    fun mergeApps(sourceId: String, targetId: String, folderTitle: String): String {
+    fun mergeItems(sourceId: String, targetId: String, folderTitle: String): String {
         val folderId = UUID.randomUUID().toString()
         transition(
-            action = ACTION_MERGE_APPS,
+            action = ACTION_MERGE_ITEMS,
             id = sourceId,
             title = folderTitle,
             packageName = folderId,
@@ -173,7 +198,7 @@ class DesktopItemStore(context: Context, profile: String = PROFILE_MOBILE) {
         )
         return folderId
     }
-    fun removeApp(id: String) = transition(ACTION_REMOVE_APP, id = id)
+    fun removeItem(id: String) = transition(ACTION_REMOVE_ITEM, id = id)
 
     fun deleteFolder(id: String) = transition(ACTION_DELETE_FOLDER, id = id)
 
@@ -190,6 +215,7 @@ class DesktopItemStore(context: Context, profile: String = PROFILE_MOBILE) {
         id: String = "",
         title: String = "",
         packageName: String = "",
+        filePath: String = "",
         parentFolderId: String = "",
         value0: Int = 0,
         value1: Int = 0,
@@ -202,6 +228,7 @@ class DesktopItemStore(context: Context, profile: String = PROFILE_MOBILE) {
             id,
             title,
             packageName,
+            filePath,
             parentFolderId,
             value0,
             value1,
@@ -234,10 +261,11 @@ class DesktopItemStore(context: Context, profile: String = PROFILE_MOBILE) {
         const val ACTION_RENAME = 2
         const val ACTION_MOVE = 3
         const val ACTION_MOVE_TO_FOLDER = 4
-        const val ACTION_REMOVE_APP = 5
+        const val ACTION_REMOVE_ITEM = 5
         const val ACTION_DELETE_FOLDER = 6
         const val ACTION_ARRANGE_ROOT = 7
-        const val ACTION_MERGE_APPS = 8
+        const val ACTION_MERGE_ITEMS = 8
+        const val ACTION_ADD_FILE = 9
     }
 }
 class DesktopItemHost(
@@ -256,6 +284,7 @@ class DesktopItemHost(
     private val resolveApp: (String) -> DesktopApp?,
     private val resolveIcon: (DesktopApp) -> Drawable,
     private val launchApp: (DesktopApp, View) -> Unit,
+    private val launchFile: (String, String, Boolean) -> Unit,
     private val dialogHost: DesktopMaterialDialogHost,
     /**
      * 移动模式桌面网格的列数与行数。默认 6 × 6，可在设置面板里改。
@@ -392,6 +421,23 @@ class DesktopItemHost(
         return resolveIcon(app)
     }
 
+    /** File items use bundled Material symbols; no thumbnail bitmap is held by desktop views. */
+    private fun buildLeafIcon(record: DesktopItemRecord): ImageView = ImageView(context).apply {
+        scaleType = ImageView.ScaleType.FIT_CENTER
+        contentDescription = null
+        when (record.kind) {
+            DesktopItemKind.App -> setImageDrawable(
+                iconFor(record.packageName, record.title)
+                    ?: DefaultAppIconDrawable(record.title, record.title.take(1), record.packageName),
+            )
+            DesktopItemKind.File -> {
+                setImageResource(DesktopFileIcons.iconRes(record.filePath.orEmpty()))
+                imageTintList = android.content.res.ColorStateList.valueOf(Material3Tokens.OnSurfaceVariant)
+            }
+            DesktopItemKind.Folder -> error("Folder uses its preview")
+        }
+    }
+
     private val itemViews = linkedMapOf<String, View>()
 
     private var activeFolderOverlay: FrameLayout? = null
@@ -413,8 +459,11 @@ class DesktopItemHost(
     /** 文件夹面板里的图标：图标是异步解码的，面板建好后需要能按包名重新绑定真实图标。 */
     private val folderIconViews = linkedMapOf<ImageView, String>()
     private var lastLayoutSignature = 0
+    private var refreshGeneration = 0
+    private val reflowAnimations = mutableMapOf<View, Animator>()
 
     fun refresh(animate: Boolean = true, popId: String? = null) {
+        val generation = ++refreshGeneration
         val records = store.load()
         val roots = records.filter { it.parentFolderId == null }
         val metrics = currentMetrics()
@@ -423,18 +472,27 @@ class DesktopItemHost(
         val layoutSignature = metrics.itemWidth * 1000 + metrics.itemHeight + iconSidePx(metrics, labelLineCount(metrics)) * 1000000
         val rebuildAll = layoutSignature != lastLayoutSignature
         lastLayoutSignature = layoutSignature
-        val oldPositions = itemViews.mapValues { (_, view) -> view.x to view.y }
+        val oldPositions = itemViews.mapValues { (_, view) ->
+            reflowAnimations.remove(view)?.cancel()
+            view.x to view.y
+        }
         val rootIds = roots.mapTo(linkedSetOf()) { it.id }
 
         itemViews.keys.toList().filterNot(rootIds::contains).forEach { id ->
-            itemViews.remove(id)?.let(layer::removeView)
+            itemViews.remove(id)?.let { removed ->
+                unregisterFolderIcons(removed)
+                layer.removeView(removed)
+            }
         }
 
         roots.forEach { record ->
             val prior = itemViews[record.id]
             val needsFreshFolderPreview = record.kind == DesktopItemKind.Folder || rebuildAll
             val view = if (prior == null || needsFreshFolderPreview) {
-                if (prior != null) layer.removeView(prior)
+                if (prior != null) {
+                    unregisterFolderIcons(prior)
+                    layer.removeView(prior)
+                }
                 buildRootItem(record).also { created ->
                     itemViews[record.id] = created
                     layer.addView(
@@ -446,7 +504,10 @@ class DesktopItemHost(
                     )
                 }
             } else {
-                prior
+                prior.apply {
+                    contentDescription = record.title
+                    ((this as ViewGroup).getChildAt(1) as TextView).text = record.title
+                }
             }
 
             val params = view.layoutParams as FrameLayout.LayoutParams
@@ -456,18 +517,37 @@ class DesktopItemHost(
             params.topMargin = record.y
             view.layoutParams = params
             val old = oldPositions[record.id]
-            if (animate && old != null && (old.first.roundToInt() != record.x || old.second.roundToInt() != record.y)) {
-                // view.x 是「父容器内绝对坐标」，而 record.x 是内容区（层 padding 之内）的边距，
-                // 两者相差 layer.paddingLeft/Top，换算漏掉就会让重排动画整体偏一段。
-                view.translationX = old.first - layer.paddingLeft - record.x
-                view.translationY = old.second - layer.paddingTop - record.y
-                view.animate()
-                    .translationX(0f)
-                    .translationY(0f)
-                    .setDuration(AppMotion.duration(context, MotionTokens.ContentSwitchMs))
-                    .setInterpolator(MotionTokens.EaseInOut)
-                    .start()
-                android.util.Log.i("AndroiddesktopDesktopItems", "reflow id=${record.id} from=${old.first.roundToInt()},${old.second.roundToInt()} to=${record.x},${record.y}")
+            if (animate && old != null && !AppMotion.reducedMotion(context)) {
+                // Apply FLIP only after layout has committed the new margins. Several refreshes in
+                // one frame must share the last drawn position, never accumulate unlaid-out deltas.
+                view.doOnPreDraw {
+                    if (generation != refreshGeneration || itemViews[record.id] !== view) return@doOnPreDraw
+                    val dx = old.first - view.left
+                    val dy = old.second - view.top
+                    view.translationX = dx
+                    view.translationY = dy
+                    if (kotlin.math.abs(dx) < 0.5f && kotlin.math.abs(dy) < 0.5f) {
+                        view.translationX = 0f
+                        view.translationY = 0f
+                        return@doOnPreDraw
+                    }
+                    val animation = AnimatorSet().apply {
+                        playTogether(ObjectAnimator.ofFloat(view, View.TRANSLATION_X, dx, 0f),
+                            ObjectAnimator.ofFloat(view, View.TRANSLATION_Y, dy, 0f))
+                        duration = MotionTokens.ContentSwitchMs
+                        interpolator = MotionTokens.EaseInOut
+                        addListener(object : AnimatorListenerAdapter() {
+                            override fun onAnimationEnd(animation: Animator) {
+                                if (reflowAnimations[view] === animation) reflowAnimations.remove(view)
+                            }
+                        })
+                    }
+                    reflowAnimations[view] = animation
+                    animation.start()
+                }
+            } else {
+                view.translationX = 0f
+                view.translationY = 0f
             }
             if (popId == record.id) popItem(view)
         }
@@ -491,7 +571,7 @@ class DesktopItemHost(
                         return@DesktopMaterialDialogAction
                     }
                     field.layout.error = null
-                    val position = nextRootPosition()
+                    val position = nextRootPosition() ?: return@DesktopMaterialDialogAction
                     val folderId = store.addFolder(title, position.first, position.second)
                     refresh(popId = folderId)
                     handle.dismiss()
@@ -502,6 +582,51 @@ class DesktopItemHost(
     }
 
     fun addAppToDesktop() = showAppPicker(parentFolderId = null)
+
+    /** Native file drags carry layer coordinates, while persisted positions are inside its padding. */
+    fun acceptFileDrop(path: String, title: String, layerX: Float, layerY: Float) {
+        val records = store.load()
+        val target = records.asSequence().filter { it.parentFolderId == null }
+            .mapNotNull { record -> itemViews[record.id]?.takeIf { it.width > 0 && it.height > 0 }?.let { view ->
+                val distance = hypot(layerX - view.x - view.width / 2f, layerY - view.y - view.height / 2f)
+                val radius = max(dp(54).toFloat(), min(view.width, view.height) * 0.7f)
+                if (distance <= radius) record to distance else null
+            } }.minByOrNull { it.second }?.first
+        val parent = target?.takeIf { it.kind == DesktopItemKind.Folder }?.id
+        val existing = records.firstOrNull {
+            it.kind == DesktopItemKind.File && it.filePath == path && it.parentFolderId == parent
+        }
+        if (parent != null) {
+            if (existing != null) {
+                Toast.makeText(context, R.string.desktop_file_reference_duplicate, Toast.LENGTH_SHORT).show()
+                return
+            }
+            store.addFile(path, title, parent, 0, 0)
+            refresh(popId = parent)
+        } else if (target != null) {
+            if (target.id == existing?.id) {
+                Toast.makeText(context, R.string.desktop_file_reference_duplicate, Toast.LENGTH_SHORT).show()
+                return
+            }
+            val sourceId = existing?.id ?: store.addFile(path, title, null, target.x, target.y)
+            val folderId = store.mergeItems(sourceId, target.id, context.getString(R.string.desktop_folder_default_name))
+            refresh(popId = folderId)
+        } else {
+            val metrics = currentMetrics()
+            val preferred = metrics.cellAt(
+                layerX - layer.paddingLeft - metrics.itemWidth / 2f,
+                layerY - layer.paddingTop - metrics.itemHeight / 2f,
+            )
+            val position = freeRootPosition(metrics, preferred, existing?.id) ?: run {
+                Toast.makeText(context, R.string.desktop_grid_full, Toast.LENGTH_LONG).show()
+                return
+            }
+            val id = if (existing == null) store.addFile(path, title, null, position.first, position.second)
+                else existing.id.also { store.move(it, position.first, position.second) }
+            refresh(popId = id)
+        }
+        Toast.makeText(context, R.string.desktop_file_reference_added, Toast.LENGTH_SHORT).show()
+    }
 
     /**
      * 首次运行时把可用应用铺到桌面上，让移动模式一进来就是「图标摆在桌面上」的常规形态。
@@ -580,12 +705,7 @@ class DesktopItemHost(
         val iconView = if (record.kind == DesktopItemKind.Folder) {
             buildFolderPreview(record, iconSide)
         } else {
-            val app = resolveApp(record.packageName)
-            ImageView(context).apply {
-                scaleType = ImageView.ScaleType.FIT_CENTER
-                contentDescription = null
-                setImageDrawable(app?.let(resolveIcon) ?: DefaultAppIconDrawable(record.title, record.title.take(1), record.packageName))
-            }
+            buildLeafIcon(record)
         }
         container.addView(iconView, LinearLayout.LayoutParams(iconSide, iconSide))
         container.addView(TextView(context).apply {
@@ -640,7 +760,9 @@ class DesktopItemHost(
             )
             clipToOutline = true
         }
-        val children = store.load().filter { it.parentFolderId == folder.id && it.kind == DesktopItemKind.App }.take(4)
+        val children = store.load().filter {
+            it.parentFolderId == folder.id && it.kind != DesktopItemKind.Folder
+        }.take(4)
         if (children.isEmpty()) {
             val glyph = (side * 34 / 56).coerceAtLeast(dp(12))
             preview.addView(ImageView(context).apply {
@@ -655,15 +777,8 @@ class DesktopItemHost(
             val total = size * 2 + gap
             val start = (side - total) / 2
             children.forEachIndexed { index, child ->
-                val image = ImageView(context).apply {
-                    scaleType = ImageView.ScaleType.FIT_CENTER
-                    contentDescription = child.title
-                    setImageDrawable(
-                        iconFor(child.packageName, child.title)
-                            ?: DefaultAppIconDrawable(child.title, child.title.take(1), child.packageName),
-                    )
-                }
-                folderIconViews[image] = child.packageName
+                val image = buildLeafIcon(child).apply { contentDescription = child.title }
+                if (child.kind == DesktopItemKind.App) folderIconViews[image] = child.packageName
                 preview.addView(
                     image,
                     FrameLayout.LayoutParams(size, size).apply {
@@ -713,6 +828,7 @@ class DesktopItemHost(
         view.setOnTouchListener { _, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    reflowAnimations.remove(view)?.cancel()
                     dragged = false
                     longPressed = false
                     hoverTargetId = null
@@ -859,28 +975,35 @@ class DesktopItemHost(
         }
     }
 
+    private fun sameLeafIdentity(first: DesktopItemRecord, second: DesktopItemRecord): Boolean =
+        when (first.kind) {
+            DesktopItemKind.App ->
+                second.kind == DesktopItemKind.App && first.packageName == second.packageName
+            DesktopItemKind.File ->
+                second.kind == DesktopItemKind.File && first.filePath == second.filePath
+            DesktopItemKind.Folder -> false
+        }
+
     private fun findDropTarget(sourceId: String, centerX: Float, centerY: Float): DesktopItemRecord? {
         val source = currentRecord(sourceId) ?: return null
-        if (source.kind != DesktopItemKind.App || source.parentFolderId != null) return null
+        if (source.kind == DesktopItemKind.Folder || source.parentFolderId != null) return null
         var best: DesktopItemRecord? = null
         var bestDistance = Float.MAX_VALUE
-                val records = store.load()
+        val records = store.load()
         records.asSequence()
             .filter { it.id != sourceId && it.parentFolderId == null }
             .filter { candidate ->
                 when (candidate.kind) {
                     DesktopItemKind.Folder -> records.none { child ->
-                        child.parentFolderId == candidate.id &&
-                            child.kind == DesktopItemKind.App &&
-                            child.packageName == source.packageName
+                        child.parentFolderId == candidate.id && sameLeafIdentity(child, source)
                     }
-                    DesktopItemKind.App -> candidate.packageName != source.packageName
+                    DesktopItemKind.App, DesktopItemKind.File -> !sameLeafIdentity(candidate, source)
                 }
             }
             .forEach { candidate ->
                 val target = itemViews[candidate.id] ?: return@forEach
-                val targetX = target.x + target.translationX + target.width / 2f
-                val targetY = target.y + target.translationY + target.height / 2f
+                val targetX = target.x + target.width / 2f
+                val targetY = target.y + target.height / 2f
                 val distance = hypot(centerX - targetX, centerY - targetY)
                 val radius = max(dp(54).toFloat(), min(target.width, target.height) * 0.7f)
                 if (distance <= radius && distance < bestDistance) {
@@ -966,7 +1089,7 @@ class DesktopItemHost(
             target.kind == DesktopItemKind.Folder -> {
                 animateIntoTarget(source, sourceView, target, merge = false)
             }
-            target.kind == DesktopItemKind.App -> {
+            target.kind == DesktopItemKind.App || target.kind == DesktopItemKind.File -> {
                 animateIntoTarget(source, sourceView, target, merge = true)
             }
         }
@@ -982,7 +1105,7 @@ class DesktopItemHost(
     private fun animateIntoTarget(source: DesktopItemRecord, sourceView: View, target: DesktopItemRecord, merge: Boolean) {
         val targetView = itemViews[target.id] ?: run {
             if (merge) {
-                val folderId = store.mergeApps(source.id, target.id, context.getString(R.string.desktop_folder_default_name))
+                val folderId = store.mergeItems(source.id, target.id, context.getString(R.string.desktop_folder_default_name))
                 refresh(popId = folderId)
             } else {
                 store.moveToFolder(source.id, target.id)
@@ -994,9 +1117,9 @@ class DesktopItemHost(
         val endY = targetView.y + targetView.height / 2f - sourceView.height / 2f
         val commit: () -> Unit = {
             if (merge) {
-                val folderId = store.mergeApps(source.id, target.id, context.getString(R.string.desktop_folder_default_name))
+                val folderId = store.mergeItems(source.id, target.id, context.getString(R.string.desktop_folder_default_name))
                 refresh(popId = folderId)
-                android.util.Log.i("AndroiddesktopDesktopItems", "mergeApps source=${source.id} target=${target.id} folder=$folderId")
+                android.util.Log.i("AndroiddesktopDesktopItems", "mergeItems source=${source.id} target=${target.id} folder=$folderId")
             } else {
                 store.moveToFolder(source.id, target.id)
                 refresh(popId = target.id)
@@ -1050,6 +1173,7 @@ class DesktopItemHost(
         when (record.kind) {
             DesktopItemKind.Folder -> showFolder(record, anchor)
             DesktopItemKind.App -> resolveApp(record.packageName)?.let { launchApp(it, anchor) }
+            DesktopItemKind.File -> launchFile(requireNotNull(record.filePath), record.title, false)
         }
     }
 
@@ -1061,12 +1185,32 @@ class DesktopItemHost(
                 KotlinDesignActionMenu.Item(3, context.getString(R.string.desktop_item_rename), iconRes = R.drawable.ic_edit_24) { renameItem(record) },
                 KotlinDesignActionMenu.Item(4, context.getString(R.string.desktop_item_delete_folder), iconRes = R.drawable.ic_delete_24, destructive = true) { confirmDeleteFolder(record) },
             )
-            DesktopItemKind.App -> buildList {
-                add(KotlinDesignActionMenu.Item(1, context.getString(R.string.desktop_item_open), iconRes = R.drawable.ic_open_24) { openRecord(record, anchor) })
-                add(KotlinDesignActionMenu.Item(2, context.getString(R.string.desktop_item_move_to_folder), iconRes = R.drawable.ic_folder_24) { chooseFolderFor(record) })
-                add(KotlinDesignActionMenu.Item(3, context.getString(R.string.desktop_item_remove), iconRes = R.drawable.ic_delete_24, destructive = true) {
-                    store.removeApp(record.id)
-                    refresh(animate = true)
+            DesktopItemKind.App, DesktopItemKind.File -> buildList {
+                val isFile = record.kind == DesktopItemKind.File
+                add(KotlinDesignActionMenu.Item(1, context.getString(if (isFile) R.string.desktop_file_reference_open else R.string.desktop_item_open), iconRes = R.drawable.ic_open_24) {
+                    closeFolderOverlay { openRecord(record, record.parentFolderId?.let(itemViews::get) ?: anchor) }
+                })
+                if (isFile) {
+                    add(KotlinDesignActionMenu.Item(5, context.getString(R.string.desktop_file_reference_open_with), iconRes = R.drawable.ic_open_24) {
+                        closeFolderOverlay { launchFile(requireNotNull(record.filePath), record.title, true) }
+                    })
+                    add(KotlinDesignActionMenu.Item(6, context.getString(R.string.desktop_file_reference_rename), iconRes = R.drawable.ic_edit_24) {
+                        closeFolderOverlay { renameItem(record) }
+                    })
+                }
+                add(KotlinDesignActionMenu.Item(2, context.getString(R.string.desktop_item_move_to_folder), iconRes = R.drawable.ic_folder_24) {
+                    closeFolderOverlay { chooseFolderFor(record) }
+                })
+                if (record.parentFolderId != null) {
+                    add(KotlinDesignActionMenu.Item(7, context.getString(R.string.desktop_item_move_to_desktop), iconRes = R.drawable.ic_open_24) {
+                        closeFolderOverlay { moveChildToDesktop(record) }
+                    })
+                }
+                add(KotlinDesignActionMenu.Item(3, context.getString(if (isFile) R.string.desktop_file_reference_remove else R.string.desktop_item_remove), iconRes = R.drawable.ic_delete_24, destructive = true) {
+                    closeFolderOverlay {
+                        store.removeItem(record.id)
+                        refresh(animate = true)
+                    }
                 })
             }
         }
@@ -1078,23 +1222,15 @@ class DesktopItemHost(
      * 真实图标进缓存后由 refreshIcons() 按包名回填，不会像以前那样查不到应用就永远停在字母占位图。
      */
     private fun buildFolderChildTile(child: DesktopItemRecord, folderId: String): View {
-        val app = resolveApp(child.packageName)
-        val image = ImageView(context).apply {
-            scaleType = ImageView.ScaleType.FIT_CENTER
-            contentDescription = child.title
-            setImageDrawable(
-                iconFor(child.packageName, child.title)
-                    ?: DefaultAppIconDrawable(child.title, child.title.take(1), child.packageName),
-            )
-        }
-        folderIconViews[image] = child.packageName
+        val image = buildLeafIcon(child).apply { contentDescription = child.title }
+        if (child.kind == DesktopItemKind.App) folderIconViews[image] = child.packageName
         val tile = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             setPadding(dp(8), dp(8), dp(8), dp(6))
             background = Material3Tokens.ripple(Color.TRANSPARENT, dp(16))
-            isClickable = app != null
-            isFocusable = app != null
+            isClickable = true
+            isFocusable = true
             contentDescription = child.title
             addView(image, LinearLayout.LayoutParams(dp(48), dp(48)))
             addView(TextView(context).apply {
@@ -1106,18 +1242,18 @@ class DesktopItemHost(
                 setTextColor(Material3Tokens.OnSurface)
             }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         }
-        if (app != null) {
-            tile.setOnClickListener {
-                closeFolderOverlay { launchApp(app, itemViews[folderId] ?: layer) }
-            }
+        tile.setOnClickListener {
+            currentRecord(child.id)?.let { record -> closeFolderOverlay { openRecord(record, itemViews[folderId] ?: layer) } }
         }
+        tile.setOnContextClickListener { showItemMenu(child, tile); true }
+        tile.setOnLongClickListener { showItemMenu(child, tile); true }
         return tile
     }
 
     private fun showFolder(folder: DesktopItemRecord, anchor: View? = itemViews[folder.id]) {
         closeFolderOverlay(immediate = true)
         val currentFolder = currentRecord(folder.id)?.takeIf { it.kind == DesktopItemKind.Folder } ?: return
-        val children = store.load().filter { it.parentFolderId == currentFolder.id && it.kind == DesktopItemKind.App }
+        val children = store.load().filter { it.parentFolderId == currentFolder.id && it.kind != DesktopItemKind.Folder }
         val container = FrameLayout(context).apply {
             isClickable = true
             isFocusable = true
@@ -1344,8 +1480,8 @@ class DesktopItemHost(
         activeFolderScrim = null
         activeFolderId = null
         val remove = {
+            unregisterFolderIcons(container)
             if (container.parent === overlayLayer) overlayLayer.removeView(container)
-            folderIconViews.clear()
             // 背景等到面板落回图标那一格才恢复清晰，收尾和打开时是同一条路径。
             setDesktopBlur(0f)
             android.util.Log.i("AndroiddesktopDesktopItems", "folderClose id=${folderId ?: "none"}")
@@ -1401,8 +1537,8 @@ class DesktopItemHost(
             DesktopMaterialDialogSpec(
                 title = context.getString(R.string.desktop_choose_app),
                 items = apps.map { app ->
-                    DesktopMaterialDialogItem(app.label, onClick = { _ ->
-                        val position = if (parentFolderId == null) nextRootPosition() else 0 to 0
+                    DesktopMaterialDialogItem(app.label, onClick = pick@{ _ ->
+                        val position = (if (parentFolderId == null) nextRootPosition() else 0 to 0) ?: return@pick
                         store.addApp(app, parentFolderId, position.first, position.second)
                         refresh(animate = true, popId = parentFolderId)
                         if (parentFolderId != null) {
@@ -1424,9 +1560,7 @@ class DesktopItemHost(
             folder.kind == DesktopItemKind.Folder &&
                 folder.parentFolderId == null &&
                 records.none { child ->
-                    child.parentFolderId == folder.id &&
-                        child.kind == DesktopItemKind.App &&
-                        child.packageName == appItem.packageName
+                    child.parentFolderId == folder.id && sameLeafIdentity(child, appItem)
                 }
         }
         if (folders.isEmpty()) {
@@ -1453,7 +1587,7 @@ class DesktopItemHost(
     }
 
     private fun chooseChildToMoveOut(folder: DesktopItemRecord) {
-        val children = store.load().filter { it.parentFolderId == folder.id && it.kind == DesktopItemKind.App }
+        val children = store.load().filter { it.parentFolderId == folder.id && it.kind != DesktopItemKind.Folder }
         if (children.isEmpty()) {
             Toast.makeText(context, R.string.desktop_folder_empty, Toast.LENGTH_SHORT).show()
             return
@@ -1463,10 +1597,7 @@ class DesktopItemHost(
                 title = context.getString(R.string.desktop_item_move_to_desktop),
                 items = children.map { child ->
                     DesktopMaterialDialogItem(child.title, onClick = { _ ->
-                        val position = nextRootPosition()
-                        store.moveToFolder(child.id, null)
-                        store.move(child.id, position.first, position.second)
-                        refresh(animate = true, popId = child.id)
+                        moveChildToDesktop(child)
                     })
                 },
                 negativeAction = DesktopMaterialDialogAction("cancel", context.getString(android.R.string.cancel)),
@@ -1476,10 +1607,12 @@ class DesktopItemHost(
     }
 
     private fun renameItem(record: DesktopItemRecord) {
-        val field = createDesktopMaterialTextField(context, context.getString(R.string.desktop_item_rename), record.title)
+        val titleResource = if (record.kind == DesktopItemKind.File) R.string.desktop_file_reference_rename else R.string.desktop_item_rename
+        val field = createDesktopMaterialTextField(context, context.getString(titleResource), record.title)
         dialogHost.showDesktopMaterialDialog(
             DesktopMaterialDialogSpec(
-                title = context.getString(R.string.desktop_item_rename),
+                title = context.getString(titleResource),
+                message = if (record.kind == DesktopItemKind.File) context.getString(R.string.desktop_file_reference_hint) else null,
                 content = field.layout,
                 negativeAction = DesktopMaterialDialogAction("cancel", context.getString(android.R.string.cancel)),
                 positiveAction = DesktopMaterialDialogAction("save", context.getString(android.R.string.ok), dismissAfterClick = false) { handle ->
@@ -1505,6 +1638,14 @@ class DesktopItemHost(
                 message = context.getString(R.string.desktop_folder_delete_confirm),
                 negativeAction = DesktopMaterialDialogAction("cancel", context.getString(android.R.string.cancel)),
                 positiveAction = DesktopMaterialDialogAction("delete", context.getString(R.string.desktop_item_delete_folder)) {
+                    val records = store.load()
+                    val roots = records.filter { it.parentFolderId == null && it.id != folder.id }
+                    val released = records.filter { child -> child.parentFolderId == folder.id && roots.none { root -> sameLeafIdentity(root, child) } }
+                    val metrics = currentMetrics()
+                    if (roots.size + released.size > metrics.columns * metrics.rows) {
+                        Toast.makeText(context, R.string.desktop_grid_full, Toast.LENGTH_LONG).show()
+                        return@DesktopMaterialDialogAction
+                    }
                     store.deleteFolder(folder.id)
                     arrange()
                 },
@@ -1515,20 +1656,37 @@ class DesktopItemHost(
 
     private fun currentRecord(id: String): DesktopItemRecord? = store.load().firstOrNull { it.id == id }
 
-        private fun nextRootPosition(): Pair<Int, Int> {
-        val roots = store.load().filter { it.parentFolderId == null }
-        val metrics = currentMetrics()
-        var index = 0
-        while (true) {
-            val x = metrics.x(index)
-            val y = metrics.y(index)
-            val overlaps = roots.any { item ->
-                x < item.x + metrics.itemWidth && x + metrics.itemWidth > item.x &&
-                    y < item.y + metrics.itemHeight && y + metrics.itemHeight > item.y
-            }
-            if (!overlaps) return x to y
-            index += 1
+    private fun moveChildToDesktop(child: DesktopItemRecord) {
+        if (store.load().any { it.parentFolderId == null && sameLeafIdentity(it, child) }) {
+            Toast.makeText(context, R.string.desktop_file_reference_duplicate, Toast.LENGTH_SHORT).show()
+            return
         }
+        val position = nextRootPosition() ?: return
+        store.moveToFolder(child.id, null)
+        store.move(child.id, position.first, position.second)
+        refresh(animate = true, popId = child.id)
+    }
+
+    private fun unregisterFolderIcons(view: View) {
+        if (view is ImageView) folderIconViews.remove(view)
+        if (view is ViewGroup) for (index in 0 until view.childCount) unregisterFolderIcons(view.getChildAt(index))
+    }
+
+    private fun nextRootPosition(): Pair<Int, Int>? = freeRootPosition(currentMetrics(), GridCell(0, 0)).also {
+        if (it == null) Toast.makeText(context, R.string.desktop_grid_full, Toast.LENGTH_LONG).show()
+    }
+
+    private fun freeRootPosition(metrics: RootGridMetrics, preferred: GridCell, excludeId: String? = null): Pair<Int, Int>? {
+        val occupied = store.load().filter { it.parentFolderId == null && it.id != excludeId }
+            .map { metrics.cellAt(it.x.toFloat(), it.y.toFloat()) }.toSet()
+        var closest: GridCell? = null
+        var distance = Int.MAX_VALUE
+        for (row in 0 until metrics.rows) for (col in 0 until metrics.columns) {
+            val cell = GridCell(col, row)
+            val candidateDistance = kotlin.math.abs(col - preferred.col) + kotlin.math.abs(row - preferred.row)
+            if (cell !in occupied && candidateDistance < distance) { closest = cell; distance = candidateDistance }
+        }
+        return closest?.let { metrics.colX(it.col) to metrics.rowY(it.row) }
     }
 
     private fun dp(value: Int): Int = (value * context.resources.displayMetrics.density).roundToInt()

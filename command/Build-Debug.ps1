@@ -1,6 +1,7 @@
 param(
     [switch]$NoOffline,
     [switch]$AndroidTests,
+    [switch]$CompileOnly,
     [string]$OutputDirectory = 'D:\vibecoding\release\Androiddesktop\debug\desktop-upgrade',
     [string]$LogDirectory = ''
 )
@@ -54,7 +55,7 @@ function Invoke-GradleBuild {
     $psi = [System.Diagnostics.ProcessStartInfo]::new()
     if ($GradleCommand.EndsWith('.bat', [System.StringComparison]::OrdinalIgnoreCase) -or $GradleCommand.EndsWith('.cmd', [System.StringComparison]::OrdinalIgnoreCase)) {
         $psi.FileName = 'cmd.exe'
-        $psi.Arguments = "/d /c `"$GradleCommand`" $joinedArgs"
+        $psi.Arguments = '/d /s /c ""' + $GradleCommand + '" ' + $joinedArgs + '"'
     } else {
         $psi.FileName = $GradleCommand
         $psi.Arguments = $joinedArgs
@@ -68,7 +69,14 @@ function Invoke-GradleBuild {
     $psi.Environment['ANDROID_SDK_ROOT'] = $env:ANDROID_SDK_ROOT
     $psi.Environment['Path'] = $env:Path
 
-        $process = [System.Diagnostics.Process]::Start($psi)
+    $availableCores = (Get-Counter -Counter '\Processor(*)\% Processor Time' -MaxSamples 1).CounterSamples |
+        Where-Object InstanceName -ne '_total' | Sort-Object CookedValue | Select-Object -First 2
+    $processorMask = [long]0
+    foreach ($core in $availableCores) { $processorMask = $processorMask -bor ([long]1 -shl [int]$core.InstanceName) }
+    $hostProcess = [System.Diagnostics.Process]::GetCurrentProcess()
+    $hostProcess.PriorityClass = [System.Diagnostics.ProcessPriorityClass]::BelowNormal
+    $hostProcess.ProcessorAffinity = [IntPtr]$processorMask
+    $process = [System.Diagnostics.Process]::Start($psi)
     $stdoutTask = $process.StandardOutput.ReadToEndAsync()
     $stderrTask = $process.StandardError.ReadToEndAsync()
     $process.WaitForExit()
@@ -82,9 +90,13 @@ function Invoke-GradleBuild {
 
 $gradle = Resolve-GradleCommand
 "GRADLE_COMMAND=$gradle"
-$baseArgs = @('-p', $root, '--max-workers=2', '-Pkotlin.compiler.execution.strategy=in-process', ':app:assembleDebug', '--stacktrace')
+$baseArgs = @('-p', $root, '--max-workers=1', '-Dorg.gradle.jvmargs=-Xmx3072m -XX:ActiveProcessorCount=2 -Dfile.encoding=UTF-8 -Djava.io.tmpdir=D:/vibecoding/tmp/gradle-tmp', '-Pkotlin.compiler.execution.strategy=in-process', '--stacktrace')
+if ($CompileOnly) { $baseArgs += ':app:compileDebugKotlin' }
+else { $baseArgs += ':app:assembleDebug' }
 if ($AndroidTests) {
-    $baseArgs += @('-PandroiddesktopTestBuildType=debug', ':app:assembleDebugAndroidTest', ':app:testDebugUnitTest', ':app:lintDebug')
+    $baseArgs += '-PandroiddesktopTestBuildType=debug'
+    if ($CompileOnly) { $baseArgs += ':app:compileDebugAndroidTestKotlin' }
+    else { $baseArgs += @(':app:assembleDebugAndroidTest', ':app:testDebugUnitTest', ':app:lintDebug') }
 }
 $exitCode = 1
 if (!$NoOffline) {
@@ -102,6 +114,10 @@ if (!$NoOffline) {
     $exitCode = Invoke-GradleBuild -GradleCommand $gradle -Arguments $baseArgs -LogName 'gradle-debug-online'
 }
 if ($exitCode -ne 0) { throw "Gradle build failed with exit code $exitCode" }
+if ($CompileOnly) {
+    "COMPILE_DEBUG_OK androidTests=$($AndroidTests.IsPresent) logs=$logDir"
+    exit 0
+}
 
 $metadataPath = Join-Path $root 'app\build\outputs\apk\debug\output-metadata.json'
 $metadata = Get-Content -LiteralPath $metadataPath -Raw | ConvertFrom-Json

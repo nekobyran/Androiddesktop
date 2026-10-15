@@ -69,9 +69,18 @@
     .statusbar button { min-height:24px; padding:2px 7px; font-size:11px; }
     .zoom-controls { display:flex; align-items:center; gap:4px; }
     #zoom-range { width:96px; accent-color:var(--primary); }
-    .find { position:absolute; top:12px; right:20px; width:min(360px,calc(100% - 32px)); padding:10px; display:none; align-items:center; gap:4px; border:1px solid var(--outline-variant); border-radius:14px; background:var(--surface); box-shadow:0 6px 24px #0002; z-index:8; animation:popover 160ms ease-out; }
-    .find.open { display:flex; }
+    .find { position:absolute; top:12px; right:12px; width:min(440px,calc(100% - 24px)); max-height:calc(100% - 24px); overflow:auto; padding:10px; display:flex; flex-direction:column; border:1px solid var(--outline-variant); border-radius:14px; background:var(--surface); box-shadow:0 6px 24px #0002; z-index:8; opacity:0; visibility:hidden; pointer-events:none; transform:translateY(-6px); transition:opacity 160ms ease-out,transform 160ms ease-out,visibility 0s linear 160ms; }
+    .find.open { opacity:1; visibility:visible; pointer-events:auto; transform:none; transition-delay:0s; }
+    .find-row { display:flex; align-items:center; gap:4px; min-width:0; }
     .find input { min-width:0; flex:1; padding:8px; border:0; color:inherit; background:var(--surface-low); border-radius:7px; }
+    .find-toggle svg { transition:transform 140ms ease-out; }
+    .find-toggle[aria-expanded="true"] svg { transform:rotate(180deg); }
+    .replace-section { display:grid; grid-template-rows:0fr; visibility:hidden; opacity:0; transition:grid-template-rows 160ms ease-out,opacity 140ms ease-out,visibility 160ms; }
+    .find.replacing .replace-section { grid-template-rows:1fr; visibility:visible; opacity:1; }
+    .replace-inner { min-height:0; overflow:hidden; }
+    .replace-row { padding-top:6px; flex-wrap:wrap; }
+    .replace-row input { flex-basis:120px; }
+    .find-note { margin:6px 2px 0; color:var(--on-surface-variant); font-size:11px; }
     .menu { position:absolute; display:none; padding:6px; min-width:188px; border:1px solid var(--outline-variant); border-radius:12px; background:var(--surface); box-shadow:0 6px 24px #0003; z-index:10; animation:popover 150ms ease-out; }
     .menu.open { display:flex; flex-direction:column; }
     .menu button { justify-content:flex-start; min-height:40px; padding:8px 12px; }
@@ -174,7 +183,7 @@
         <div class="group"><div class="group-body"><button class="icon-button" data-action="paste" aria-label="粘贴" title="粘贴 Ctrl+V"><svg><use href="#i-paste"/></svg></button><button class="icon-button" data-action="cut" aria-label="剪切" title="剪切 Ctrl+X"><svg><use href="#i-cut"/></svg></button><button class="icon-button" data-action="copy" aria-label="复制" title="复制 Ctrl+C"><svg><use href="#i-copy"/></svg></button></div><span class="group-label">剪贴板</span></div>
         <div class="group"><div class="font-group"><div class="font-line"><label class="sr-only" for="font-family">字体</label><select id="font-family"><option value="Noto Sans CJK SC">思源黑体</option><option value="Noto Serif CJK SC">思源宋体</option><option value="Liberation Sans">Liberation Sans</option><option value="Liberation Serif">Liberation Serif</option><option value="Carlito">Carlito</option><option value="Arial">Arial</option><option value="Times New Roman">Times New Roman</option></select><label class="sr-only" for="font-size">字号</label><input id="font-size" type="number" value="12" min="1" max="200" step="1"></div><div class="font-line"><button class="icon-button" data-uno="Bold" aria-label="加粗" aria-pressed="false" title="加粗 Ctrl+B"><svg><use href="#i-bold"/></svg></button><button class="icon-button" data-uno="Italic" aria-label="斜体" aria-pressed="false" title="斜体 Ctrl+I"><svg><use href="#i-italic"/></svg></button><button class="icon-button" data-uno="Underline" aria-label="下划线" aria-pressed="false" title="下划线 Ctrl+U"><svg><use href="#i-underline"/></svg></button><button class="icon-button" data-uno="Strikeout" aria-label="删除线" aria-pressed="false"><svg><use href="#i-strike"/></svg></button><label title="文字颜色"><input id="font-color" type="color" value="#222222" aria-label="文字颜色" style="width:32px;height:28px;border:0;padding:3px;background:transparent"></label></div></div><span class="group-label">字体</span></div>
         <div class="group"><div class="group-body stacked"><button class="icon-button" data-uno="LeftPara" aria-label="左对齐" aria-pressed="false"><svg><use href="#i-left"/></svg></button><button class="icon-button" data-uno="CenterPara" aria-label="居中" aria-pressed="false"><svg><use href="#i-center"/></svg></button><button class="icon-button" data-uno="RightPara" aria-label="右对齐" aria-pressed="false"><svg><use href="#i-right"/></svg></button><button class="icon-button" data-uno="JustifyPara" aria-label="两端对齐" aria-pressed="false"><svg><use href="#i-justify"/></svg></button><button class="icon-button" data-uno="DefaultBullet" aria-label="项目符号" aria-pressed="false"><svg><use href="#i-list"/></svg></button><button class="icon-button" data-uno="DefaultNumbering" aria-label="编号列表" aria-pressed="false"><svg><use href="#i-numbered"/></svg></button><button class="icon-button" data-uno="DecrementIndent" aria-label="减少缩进" title="减少缩进"><svg><use href="#i-indent-less"/></svg></button><button class="icon-button" data-uno="IncrementIndent" aria-label="增加缩进" title="增加缩进"><svg><use href="#i-indent-more"/></svg></button></div><span class="group-label">段落</span></div>
-        <div class="group"><div class="group-body"><button class="icon-button" data-uno="Undo" aria-label="撤销" title="撤销 Ctrl+Z"><svg><use href="#i-undo"/></svg></button><button class="icon-button" data-uno="Redo" aria-label="重做" title="重做 Ctrl+Y"><svg><use href="#i-redo"/></svg></button></div><span class="group-label">编辑</span></div>
+        <div class="group"><div class="group-body"><button class="icon-button" data-uno="Undo" aria-label="撤销" title="撤销 Ctrl+Z"><svg><use href="#i-undo"/></svg></button><button class="icon-button" data-uno="Redo" aria-label="重做" title="重做 Ctrl+Y"><svg><use href="#i-redo"/></svg></button><button id="replace-open" title="查找与替换 Ctrl+H"><svg><use href="#i-search"/></svg>替换</button></div><span class="group-label">编辑</span></div>
       </div>
       <div class="ribbon-panel" id="panel-insert" role="tabpanel" aria-labelledby="tab-insert">
         <div class="group"><div class="group-body"><button data-uno="InsertPagebreak"><svg><use href="#i-page"/></svg>分页</button><button data-uno="InsertPageNumberField">页码</button></div><span class="group-label">页面</span></div>
@@ -199,7 +208,11 @@
       <div class="view" id="view" tabindex="0" aria-label="文档画布，可使用键盘编辑">
         <div class="paper-wrap"><div class="paper" id="paper"><div class="tile-layer" id="tiles"></div><div class="selection-layer" id="selection"></div><div class="sr-only" id="accessible-document" role="document" aria-label="当前文档内容"></div><div id="cursor" class="cursor" hidden></div><textarea id="ime" aria-label="文档文字输入" autocapitalize="off" autocomplete="off" spellcheck="false"></textarea></div></div>
       </div>
-      <div class="find" id="find" role="search"><label class="sr-only" for="find-query">查找内容</label><input id="find-query" placeholder="在文档中查找"><button class="icon-button" id="find-previous" aria-label="上一个结果"><svg><use href="#i-up"/></svg></button><button class="icon-button" id="find-next" aria-label="下一个结果"><svg><use href="#i-down"/></svg></button><button class="icon-button" id="find-close" aria-label="关闭查找"><svg><use href="#i-close"/></svg></button></div>
+      <div class="find" id="find" role="search" aria-label="查找与替换" aria-hidden="true" inert>
+        <div class="find-row"><button class="icon-button find-toggle" id="find-toggle-replace" aria-label="展开替换" aria-expanded="false" aria-controls="replace-controls" title="展开替换"><svg><use href="#i-down"/></svg></button><label class="sr-only" for="find-query">查找内容</label><input id="find-query" placeholder="在文档中查找" autocomplete="off"><button class="icon-button" id="find-previous" aria-label="上一个结果"><svg><use href="#i-up"/></svg></button><button class="icon-button" id="find-next" aria-label="下一个结果"><svg><use href="#i-down"/></svg></button><button class="icon-button" id="find-close" aria-label="关闭查找与替换"><svg><use href="#i-close"/></svg></button></div>
+        <div class="replace-section" id="replace-controls"><div class="replace-inner"><div class="find-row replace-row"><label class="sr-only" for="replace-query">替换为</label><input id="replace-query" placeholder="替换为（留空则删除匹配内容）" autocomplete="off"><button id="replace-one" title="替换当前结果">替换</button><button id="replace-all">全部替换</button></div></div></div>
+        <p class="find-note" id="find-readonly" hidden>只读文档 · 另存为后可替换</p>
+      </div>
       <div class="loading" id="loading" role="status"><div class="progress"></div><span id="loading-label">正在加载排版引擎…</span><div class="start-panel"><h1>开始一个文档</h1><p>创建、编辑和保存文档，或从最近使用的文件继续。</p><div class="create-actions"><button data-create="Word"><svg><use href="#i-document"/></svg>Word 文档</button><button data-create="Spreadsheet"><svg><use href="#i-table"/></svg>电子表格</button><button data-create="Presentation"><svg><use href="#i-page"/></svg>演示文稿</button></div><div class="recent-heading">最近使用</div><div class="recent-list" id="recent-list"></div><button class="primary" data-host="open">打开其他文档</button></div><div class="error-panel" id="error-panel"><h2>文档尚未打开</h2><p id="error-detail"></p><button class="primary" data-host="open">选择文档</button><button data-host="retry">重新打开</button></div></div>
     </section>
     <footer class="statusbar"><span id="page-status">准备就绪</span><span id="word-count"></span><span id="engine-status" class="save-state">本地文档</span><span class="spacer"></span><div class="zoom-controls"><button id="zoom-minus" aria-label="缩小">−</button><label class="sr-only" for="zoom-range">文档缩放百分比</label><input id="zoom-range" type="range" min="25" max="300" value="100" step="5"><button id="zoom-plus" aria-label="放大">＋</button><button id="zoom-label" title="恢复到 100%">100%</button></div></footer>
@@ -228,6 +241,7 @@
         document.querySelectorAll('[data-uno],[data-action],[data-export],#save,#insert-table,#insert-link,[data-host="insert-image"],[data-host="print"],#font-family,#font-size,#font-color,#page-size,#orientation').forEach(control=>control.disabled=busy);
         if(state.readOnly) document.querySelectorAll('[data-uno]:not([data-uno="SelectAll"]),[data-action="cut"],[data-action="paste"],#save,#insert-table,#insert-link,[data-host="insert-image"],#font-family,#font-size,#font-color,#page-size,#orientation').forEach(control=>control.disabled=true);
         ime.readOnly=state.readOnly;
+        updateFindActions();
       }
       function focusDocument() { document.querySelector('.ribbon').classList.remove('peek'); if (state.ready) ime.focus({ preventScroll:true }); }
       function toast(text, error=false) {
@@ -328,6 +342,7 @@
             if (data.fontName) { const select = $('font-family'); if (![...select.options].some(option => option.value === data.fontName)) select.add(new Option(data.fontName,data.fontName)); select.value = data.fontName; }
             if (data.fontSize) $('font-size').value = data.fontSize;
             if (data.busy !== undefined) setBusy(data.busy);
+            updateFindActions();
             if(geometryChanged) { updateGeometry(); scheduleViewport(); } break;
           }
           case 'tile': {
@@ -405,9 +420,43 @@
       $('orientation').onchange=$('page-size').onchange;
       $('insert-table').onclick=()=>send({type:'insert-table'});
       $('insert-link').onclick=()=>send({type:'insert-link'});
-      function showFind(){ $('find').classList.add('open');$('find-query').focus();$('find-query').select(); }
+      function updateFindActions() {
+        const searchable=state.ready && $('find-query').value.length>0;
+        $('find-open').disabled=!state.ready;
+        $('replace-open').disabled=!state.ready;
+        $('find-next').disabled=!searchable;
+        $('find-previous').disabled=!searchable;
+        $('replace-one').disabled=!searchable || state.readOnly;
+        $('replace-all').disabled=!searchable || state.readOnly;
+        $('replace-query').readOnly=state.readOnly;
+        $('find-readonly').hidden=!state.readOnly;
+      }
+      function showReplace(expanded) {
+        $('find').classList.toggle('replacing',expanded);
+        const button=$('find-toggle-replace'), label=expanded?'收起替换':'展开替换';
+        button.setAttribute('aria-expanded',String(expanded));
+        button.setAttribute('aria-label',label);button.title=label;
+      }
+      function showFind(replacing=false){ if(!state.ready)return;const panel=$('find');panel.inert=false;panel.setAttribute('aria-hidden','false');panel.classList.add('open');showReplace(replacing);updateFindActions();$('find-query').focus();$('find-query').select(); }
+      function closeFind(){ const panel=$('find');panel.classList.remove('open');panel.inert=true;panel.setAttribute('aria-hidden','true');focusDocument(); }
       function search(backwards=false){const query=$('find-query').value;if(query)send({type:'search',query,backwards});}
-      $('find-open').onclick=showFind; $('find-close').onclick=()=>{$('find').classList.remove('open');focusDocument();}; $('find-next').onclick=()=>search(false); $('find-previous').onclick=()=>search(true); $('find-query').onkeydown=event=>{if(event.key==='Enter'){event.preventDefault();search(event.shiftKey);}else if(event.key==='Escape')$('find-close').click();};
+      function replace(all) {
+        const query=$('find-query').value;
+        if(!state.ready || state.readOnly || !query) return;
+        command('ExecuteSearch',{
+          'SearchItem.SearchString':{type:'string',value:query},
+          'SearchItem.ReplaceString':{type:'string',value:$('replace-query').value},
+          'SearchItem.Command':{type:'long',value:all?3:2},
+          'SearchItem.Backward':{type:'boolean',value:false},
+        });
+      }
+      $('find-open').onclick=()=>showFind(false);$('replace-open').onclick=()=>showFind(true);
+      $('find-toggle-replace').onclick=()=>showReplace(!$('find').classList.contains('replacing'));
+      $('find-close').onclick=closeFind;$('find-next').onclick=()=>search(false);$('find-previous').onclick=()=>search(true);
+      $('find-query').oninput=updateFindActions;
+      $('replace-one').onclick=()=>replace(false);$('replace-all').onclick=()=>replace(true);
+      $('find-query').onkeydown=event=>{if(event.key==='Enter'){event.preventDefault();search(event.shiftKey);}else if(event.key==='Escape'){event.preventDefault();closeFind();}};
+      $('replace-query').onkeydown=event=>{if(event.key==='Enter'){event.preventDefault();replace(event.ctrlKey||event.metaKey);}else if(event.key==='Escape'){event.preventDefault();closeFind();}};
       $('show-parts').onclick=()=>{const visible=$('workspace').classList.toggle('show-parts');$('show-parts').setAttribute('aria-pressed',String(visible));scheduleViewport();};
       $('fit-width').onclick=fitWidth; $('zoom-reset').onclick=()=>setZoom(1); $('zoom-label').onclick=()=>setZoom(1); $('zoom-plus').onclick=()=>setZoom(state.zoom+.1); $('zoom-minus').onclick=()=>setZoom(state.zoom-.1); $('zoom-range').oninput=()=>setZoom(Number($('zoom-range').value)/100);
       view.addEventListener('scroll',scheduleViewport,{passive:true}); new ResizeObserver(scheduleViewport).observe(view);
@@ -426,8 +475,9 @@
       ime.addEventListener('input',event=>{if(state.composing||event.isComposing)return;if(ime.value)send({type:'input',text:ime.value});ime.value='';});
       document.addEventListener('keydown',event=>{
         if(event.isComposing)return;const editable=event.target instanceof HTMLInputElement||event.target instanceof HTMLSelectElement;
-        if(event.key==='Escape'){closeMenus();$('find').classList.remove('open');return;}
-        if((event.ctrlKey||event.metaKey)&&!editable){const key=event.key.toLowerCase();const commands={b:'Bold',i:'Italic',u:'Underline',z:event.shiftKey?'Redo':'Undo',y:'Redo',a:'SelectAll'};if(commands[key]){event.preventDefault();command(commands[key]);return;}if(key==='s'){event.preventDefault();$('save').click();return;}if(key==='f'){event.preventDefault();showFind();return;}if(['c','x','v'].includes(key)){event.preventDefault();send({type:'selection',action:{c:'copy',x:'cut',v:'paste'}[key]});return;}}
+        if((event.ctrlKey||event.metaKey)&&['f','h'].includes(event.key.toLowerCase())){event.preventDefault();showFind(event.key.toLowerCase()==='h');return;}
+        if(event.key==='Escape'){closeMenus();closeFind();return;}
+        if((event.ctrlKey||event.metaKey)&&!editable){const key=event.key.toLowerCase();const commands={b:'Bold',i:'Italic',u:'Underline',z:event.shiftKey?'Redo':'Undo',y:'Redo',a:'SelectAll'};if(commands[key]){event.preventDefault();command(commands[key]);return;}if(key==='s'){event.preventDefault();$('save').click();return;}if(['c','x','v'].includes(key)){event.preventDefault();send({type:'selection',action:{c:'copy',x:'cut',v:'paste'}[key]});return;}}
         if(event.target===ime||event.target===view){if(['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home','End','PageUp','PageDown','Tab','Escape'].includes(event.key)){event.preventDefault();send({type:'key',key:event.key,code:event.code,phase:'press',modifiers:modifiers(event)});}}
       });
       window.OfficeUi=Object.freeze({receive});setBusy(true);selectPanel('home');updateGeometry();send({type:'ready'});

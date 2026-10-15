@@ -5,6 +5,8 @@ import android.os.Environment
 import android.os.SystemClock
 import android.util.Log
 import android.view.KeyEvent
+import android.view.InputDevice
+import android.view.ViewConfiguration
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -64,7 +66,7 @@ class FileTabTransferTest {
                         return panel
                     }
                     source = create()
-                    original = descendants(source).filterIsInstance<FileManagerPanel>().single()
+                    original = descendants(source).filterIsInstance<FileManagerPanel>().last()
                     original.openLocation(alpha.absolutePath)
                 }
                 await(scenario, "large directory") { recycler(source).adapter!!.itemCount == 420 }
@@ -82,14 +84,14 @@ class FileTabTransferTest {
                 }
                 scenario.onActivity {
                     ctrl(source, KeyEvent.KEYCODE_T)
-                    val second = descendants(source).filterIsInstance<FileManagerPanel>().single()
+                    val second = descendants(source).filterIsInstance<FileManagerPanel>().last()
                     assertNotSame(original, second)
                     second.openLocation(beta.absolutePath)
                 }
                 await(scenario, "second directory") { recycler(source).adapter!!.itemCount == 10 }
                 scenario.onActivity {
                     ctrl(source, KeyEvent.KEYCODE_TAB, shift = true)
-                    assertSame(original, descendants(source).filterIsInstance<FileManagerPanel>().single())
+                    assertSame(original, descendants(source).filterIsInstance<FileManagerPanel>().last())
                     assertEquals("file-03", descendants(original).filterIsInstance<TextInputEditText>().single().text.toString())
                 }
                 await(scenario, "return scroll") { (recycler(source).layoutManager as LinearLayoutManager).findFirstVisibleItemPosition() == scrollBefore }
@@ -100,7 +102,7 @@ class FileTabTransferTest {
                     assertEquals(1, strip.selectedTabPosition)
                     val activeChip = requireNotNull(strip.getTabAt(1)?.customView)
                     drag(activeChip, 0f, 90f * chip.resources.displayMetrics.density)
-                    assertSame(original, descendants(receiver).filterIsInstance<FileManagerPanel>().single())
+                    assertSame(original, descendants(receiver).filterIsInstance<FileManagerPanel>().last())
                     assertEquals(1, strip.tabCount)
                     source.dispose(); host.removeView(source)
                 }
@@ -114,7 +116,7 @@ class FileTabTransferTest {
                 scenario.onActivity {
                     val strip = descendants(receiver).filterIsInstance<TabLayout>().single()
                     drag(requireNotNull(strip.getTabAt(0)?.customView), 0f, 90f * receiver.resources.displayMetrics.density)
-                    assertSame(original, descendants(receiver).filterIsInstance<FileManagerPanel>().single())
+                    assertSame(original, descendants(receiver).filterIsInstance<FileManagerPanel>().last())
                     assertEquals(1, closed)
                 }
                 val screenshot = instrumentation.uiAutomation.takeScreenshot()
@@ -128,7 +130,72 @@ class FileTabTransferTest {
             base.deleteRecursively() // Only this test's UUID directory under Download is owned here.
         }
     }
-    private fun recycler(view: View) = descendants(view).filterIsInstance<RecyclerView>().single()
+    @Test
+    fun nativeLeftwardDragKeepsTouchOwnershipAndCancellationKeepsOrder() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var panel: TabbedFileManagerPanel
+            lateinit var controller: AndroidFileManagerController
+            lateinit var strip: TabLayout
+            lateinit var original: List<View>
+            var x = 0f; var y = 0f; var dx = 0f
+            scenario.onActivity { activity ->
+                controller = AndroidFileManagerController(activity)
+                panel = TabbedFileManagerPanel(activity, controller, activity, onDetachTab = {}, onCloseWindow = {}, onMessage = {}, onOpenFile = { _, _, _ -> })
+                activity.setContentView(panel)
+                repeat(2) { ctrl(panel, KeyEvent.KEYCODE_T) }
+            }
+            instrumentation.waitForIdleSync()
+            scenario.onActivity {
+                strip = descendants(panel).filterIsInstance<TabLayout>().single()
+                original = (0 until strip.tabCount).map { requireNotNull(strip.getTabAt(it)?.customView) }
+                assertTrue(original[0].performClick())
+                assertEquals(0, strip.selectedTabPosition)
+                val chip = original[1]
+                val origin = IntArray(2).also(chip::getLocationOnScreen)
+                x = origin[0] + chip.width / 3f; y = origin[1] + chip.height / 2f
+                dx = -(chip.parent as View).width.toFloat()
+            }
+            var down = SystemClock.uptimeMillis()
+            fun inject(action: Int, offset: Float) {
+                if (action == MotionEvent.ACTION_DOWN) down = SystemClock.uptimeMillis()
+                val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x + offset, y, 0)
+                event.source = InputDevice.SOURCE_TOUCHSCREEN
+                instrumentation.sendPointerSync(event); event.recycle()
+            }
+            inject(MotionEvent.ACTION_DOWN, 0f)
+            SystemClock.sleep(ViewConfiguration.getLongPressTimeout().toLong() + 60)
+            inject(MotionEvent.ACTION_MOVE, dx * 0.6f)
+            instrumentation.waitForIdleSync()
+            scenario.onActivity {
+                assertEquals(dx * 0.6f, original[1].translationX, 2f)
+                assertSame(original[1], strip.getTabAt(1)?.customView)
+            }
+            val shot = instrumentation.uiAutomation.takeScreenshot()
+            File(instrumentation.targetContext.getExternalFilesDir(null), "file-tab-drag-middle.png").outputStream().use {
+                shot.compress(Bitmap.CompressFormat.PNG, 100, it)
+            }
+            shot.recycle()
+            inject(MotionEvent.ACTION_CANCEL, dx * 0.6f)
+            await(scenario, "cancel visual reset") { original.all { kotlin.math.abs(it.translationX) < 0.5f } }
+            scenario.onActivity { original.forEachIndexed { i, chip -> assertSame(chip, strip.getTabAt(i)?.customView) } }
+            inject(MotionEvent.ACTION_DOWN, 0f)
+            SystemClock.sleep(ViewConfiguration.getLongPressTimeout().toLong() + 60)
+            inject(MotionEvent.ACTION_MOVE, dx)
+            inject(MotionEvent.ACTION_UP, dx)
+            instrumentation.waitForIdleSync()
+            scenario.onActivity {
+                assertSame(original[1], strip.getTabAt(0)?.customView)
+                assertSame(original[0], strip.getTabAt(1)?.customView)
+                panel.dispose(); controller.dispose()
+            }
+        }
+    }
+
+    private fun recycler(view: View): RecyclerView {
+        val content = if (view is TabbedFileManagerPanel) descendants(view).filterIsInstance<FileManagerPanel>().last() else view
+        return descendants(content).filterIsInstance<RecyclerView>().single()
+    }
     private fun descendants(view: View): Sequence<View> = sequence {
         yield(view)
         if (view is ViewGroup) for (index in 0 until view.childCount) yieldAll(descendants(view.getChildAt(index)))
@@ -140,6 +207,7 @@ class FileTabTransferTest {
         val start = SystemClock.uptimeMillis()
         for ((index, action) in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP).withIndex()) {
             val event = MotionEvent.obtain(start, start + index * 24, action, 24f + if (index == 0) 0f else dx, 24f + if (index == 0) 0f else dy, 0)
+            event.source = InputDevice.SOURCE_MOUSE
             view.dispatchTouchEvent(event); event.recycle()
         }
     }

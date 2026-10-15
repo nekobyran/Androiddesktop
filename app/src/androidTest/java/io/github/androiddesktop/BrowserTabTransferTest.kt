@@ -3,6 +3,7 @@ package io.github.androiddesktop
 import android.graphics.Bitmap
 import android.os.SystemClock
 import android.view.KeyEvent
+import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -10,6 +11,7 @@ import android.view.inputmethod.EditorInfo
 import android.webkit.WebView
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.TextView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -23,6 +25,7 @@ import org.junit.runner.RunWith
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlin.math.abs
 
 /** Exercises a live renderer, UI drag, ownership transfer and receiver callbacks together. */
 @RunWith(AndroidJUnit4::class)
@@ -44,7 +47,7 @@ class BrowserTabTransferTest {
                 fun create(transfer: BrowserTabTransfer? = null): AndroidDesktopBrowserPanel {
                     lateinit var panel: AndroidDesktopBrowserPanel
                     panel = AndroidDesktopBrowserPanel(
-                        activity, initialTab = transfer,
+                        activity, dialogHost = activity, onOpenDownloadedFile = {}, initialTab = transfer,
                         onDetachTab = { receiver = create(it) },
                         onOpenNewWindow = { create() },
                         onCloseWindow = { closed++; panel.dispose(); host.removeView(panel) },
@@ -58,7 +61,7 @@ class BrowserTabTransferTest {
                 val address = descendants(source).filterIsInstance<EditText>().first()
                 address.setText("https://fixture.androiddesktop.invalid/")
                 address.onEditorAction(EditorInfo.IME_ACTION_GO)
-                page = descendants(source).filterIsInstance<WebView>().single()
+                page = descendants(source).filterIsInstance<WebView>().last()
                 page.loadDataWithBaseURL("https://fixture.androiddesktop.invalid/", FIXTURE, "text/html", "UTF-8", null)
             }
             await("fixture page") { js(page, "document.title") == "\"Transfer fixture\"" }
@@ -71,7 +74,7 @@ class BrowserTabTransferTest {
                 val description = activity.getString(R.string.browser_tab_title, "Transfer fixture")
                 val chip = descendants(source).single { it.contentDescription == description }
                 dragOut(chip)
-                assertSame(page, descendants(receiver).filterIsInstance<WebView>().single())
+                assertSame(page, descendants(receiver).filterIsInstance<WebView>().last())
                 assertEquals(1, tabCount(source))
                 assertEquals(1, tabCount(receiver))
                 source.dispose()
@@ -94,7 +97,7 @@ class BrowserTabTransferTest {
                 count == 2
             }
             lateinit var popup: WebView
-            scenario.onActivity { popup = descendants(receiver).filterIsInstance<WebView>().single() }
+            scenario.onActivity { popup = descendants(receiver).filterIsInstance<WebView>().last() }
             js(popup, "window.close()")
             await("receiver popup close") {
                 var count = 0
@@ -105,7 +108,7 @@ class BrowserTabTransferTest {
             scenario.onActivity { activity ->
                 val chip = descendants(receiver).single { it.contentDescription == activity.getString(R.string.browser_tab_title, "Moved fixture") }
                 dragOut(chip)
-                assertSame(page, descendants(receiver).filterIsInstance<WebView>().single())
+                assertSame(page, descendants(receiver).filterIsInstance<WebView>().last())
                 assertEquals(1, closed)
             }
             assertEquals(before.toString(), readState(page).toString())
@@ -130,12 +133,142 @@ class BrowserTabTransferTest {
     }
 
     @Test
+    fun homeDraftTransfersAndReceiverAnswersSearch() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var source: AndroidDesktopBrowserPanel
+            lateinit var receiver: AndroidDesktopBrowserPanel
+            val panels = mutableListOf<AndroidDesktopBrowserPanel>()
+            scenario.onActivity { activity ->
+                val host = FrameLayout(activity)
+                activity.setContentView(host)
+                fun create(transfer: BrowserTabTransfer? = null): AndroidDesktopBrowserPanel {
+                    lateinit var panel: AndroidDesktopBrowserPanel
+                    panel = AndroidDesktopBrowserPanel(
+                        activity, dialogHost = activity, onOpenDownloadedFile = {}, initialTab = transfer,
+                        onDetachTab = { receiver = create(it) },
+                        onOpenNewWindow = { create() },
+                        onCloseWindow = { panel.dispose(); host.removeView(panel) },
+                    )
+                    panels += panel
+                    host.addView(panel, FrameLayout.LayoutParams(-1, -1))
+                    return panel
+                }
+                source = create()
+            }
+            lateinit var draft: EditText
+            scenario.onActivity { activity ->
+                draft = findByTag(source, "androiddesktop.browser.home.search") as EditText
+                draft.setText("draft query")
+                draft.setSelection(3, 8)
+            }
+            scenario.onActivity { activity ->
+                val chip = descendants(source).single {
+                    it.contentDescription == activity.getString(R.string.browser_tab_title, activity.getString(R.string.browser_new_tab))
+                }
+                dragOut(chip)
+            }
+            scenario.onActivity { activity ->
+                val transferred = findByTag(receiver, "androiddesktop.browser.home.search") as EditText
+                assertSame(draft, transferred)
+                assertEquals("draft query", transferred.text.toString())
+                assertEquals(3, transferred.selectionStart)
+                assertEquals(8, transferred.selectionEnd)
+                source.dispose()
+            }
+            // The receiving panel must own the search action: submitting it navigates in this window.
+            scenario.onActivity { activity ->
+                val transferred = findByTag(receiver, "androiddesktop.browser.home.search") as EditText
+                transferred.onEditorAction(EditorInfo.IME_ACTION_GO)
+                val address = descendants(receiver).filterIsInstance<EditText>().first { it !== transferred }
+                assertTrue("Receiver address bar did not receive the search result", address.text.toString().contains("draft"))
+            }
+            scenario.onActivity { panels.forEach { it.dispose() } }
+        }
+    }
+
+    @Test
+    fun narrowAndShortWindowsKeepEveryActionReachable() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity ->
+                val panel = AndroidDesktopBrowserPanel(activity, dialogHost = activity, onOpenDownloadedFile = {}, onDetachTab = {}, onOpenNewWindow = {}, onCloseWindow = {})
+                val host = FrameLayout(activity)
+                activity.setContentView(host)
+                host.addView(panel, FrameLayout.LayoutParams(-1, -1))
+
+                host.measure(
+                    View.MeasureSpec.makeMeasureSpec(1200, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(700, View.MeasureSpec.EXACTLY),
+                )
+                host.layout(0, 0, 1200, 700)
+                assertEquals(4, toolbarActionCount(panel))
+
+                host.measure(
+                    View.MeasureSpec.makeMeasureSpec(360, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(640, View.MeasureSpec.EXACTLY),
+                )
+                host.layout(0, 0, 360, 640)
+                assertEquals(0, toolbarActionCount(panel))
+
+                host.measure(
+                    View.MeasureSpec.makeMeasureSpec(1100, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(205, View.MeasureSpec.EXACTLY),
+                )
+                host.layout(0, 0, 1100, 205)
+                assertEquals(0, toolbarActionCount(panel))
+
+                // The home search field never exceeds the window and never loses its instance.
+                host.measure(
+                    View.MeasureSpec.makeMeasureSpec(360, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(640, View.MeasureSpec.EXACTLY),
+                )
+                host.layout(0, 0, 360, 640)
+                val search = findByTag(panel, "androiddesktop.browser.home.search")
+                assertTrue("Home search field overflows a narrow window", search.width <= 360)
+                panel.dispose()
+            }
+        }
+    }
+
+    @Test
+    fun reorderFollowsPointerAndCancelRetainsOriginalOrder() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var panel: AndroidDesktopBrowserPanel
+            lateinit var dragged: View
+            lateinit var original: List<View>
+            scenario.onActivity { activity ->
+                panel = AndroidDesktopBrowserPanel(activity, activity, {}, onDetachTab = {}, onOpenNewWindow = {}, onCloseWindow = {})
+                activity.setContentView(panel)
+                repeat(2) { ctrl(panel, KeyEvent.KEYCODE_T) }
+            }
+            instrumentation.waitForIdleSync()
+            scenario.onActivity {
+                original = chipViews(panel)
+                dragged = original.last()
+                val delta = -230f * panel.resources.displayMetrics.density
+                send(dragged, MotionEvent.ACTION_DOWN, 24f, 24f)
+                send(dragged, MotionEvent.ACTION_MOVE, 24f + delta, 24f)
+                assertEquals(delta, dragged.translationX, 1.5f)
+                assertEquals(original, chipViews(panel))
+                send(dragged, MotionEvent.ACTION_CANCEL, 24f + delta, 24f)
+            }
+            await("cancel restores translations") {
+                var settled = false
+                scenario.onActivity { settled = original.all { abs(it.translationX) < 0.5f && abs(it.translationY) < 0.5f } }
+                settled
+            }
+            scenario.onActivity { assertEquals(original, chipViews(panel)); panel.dispose() }
+        }
+    }
+
+    @Test
     fun keyboardSelectionAndDragReorderKeepStableChips() {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             scenario.onActivity { activity ->
-                val panel = AndroidDesktopBrowserPanel(activity, onDetachTab = {}, onOpenNewWindow = {}, onCloseWindow = {})
+                val panel = AndroidDesktopBrowserPanel(activity, dialogHost = activity, onOpenDownloadedFile = {}, onDetachTab = {}, onOpenNewWindow = {}, onCloseWindow = {})
                 activity.setContentView(panel)
                 repeat(2) { panel.dispatchKeyEvent(KeyEvent(0, 0, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_T, 0, KeyEvent.META_CTRL_ON)) }
+                panel.measure(View.MeasureSpec.makeMeasureSpec(1200, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(700, View.MeasureSpec.EXACTLY))
+                panel.layout(0, 0, 1200, 700)
                 val chips = descendants(panel).filter { it.contentDescription?.startsWith("标签页 ") == true }.toList()
                 assertEquals(3, chips.size)
                 panel.dispatchKeyEvent(KeyEvent(0, 0, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_TAB, 0, KeyEvent.META_CTRL_ON))
@@ -147,6 +280,40 @@ class BrowserTabTransferTest {
                 assertEquals(chips.toSet(), reordered.toSet())
                 panel.dispatchKeyEvent(KeyEvent(0, 0, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_W, 0, KeyEvent.META_CTRL_ON))
                 assertEquals(2, tabCount(panel))
+                panel.dispose()
+            }
+        }
+    }
+
+    @Test
+    fun touchSwipeScrollsOverflowingTabsWithoutReorderingThem() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var panel: AndroidDesktopBrowserPanel
+            scenario.onActivity { activity ->
+                panel = AndroidDesktopBrowserPanel(activity, activity, {}, onDetachTab = {}, onOpenNewWindow = {}, onCloseWindow = {})
+                activity.setContentView(FrameLayout(activity).apply { addView(panel, FrameLayout.LayoutParams(360, 600)) })
+                repeat(6) { ctrl(panel, KeyEvent.KEYCODE_T) }
+            }
+            instrumentation.waitForIdleSync()
+            scenario.onActivity {
+                val scroll = panel.javaClass.getDeclaredField("tabScroll").apply { isAccessible = true }.get(panel) as android.widget.HorizontalScrollView
+                scroll.scrollTo(Int.MAX_VALUE, 0)
+                val before = scroll.scrollX
+                assertTrue(before > 0)
+                val order = chipViews(panel)
+                val title = descendants(order.last()).filterIsInstance<TextView>().first { it !is com.google.android.material.button.MaterialButton }
+                val titleLocation = IntArray(2).also(title::getLocationOnScreen)
+                val scrollLocation = IntArray(2).also(scroll::getLocationOnScreen)
+                val x = titleLocation[0] - scrollLocation[0] + title.width / 2f
+                val y = titleLocation[1] - scrollLocation[1] + title.height / 2f
+                val start = SystemClock.uptimeMillis()
+                listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE, MotionEvent.ACTION_MOVE, MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP).forEachIndexed { i, action ->
+                    val event = MotionEvent.obtain(start, start + i * 24L, action, x + i * (scroll.width - 12f - x) / 4, y, 0)
+                    event.source = InputDevice.SOURCE_TOUCHSCREEN
+                    scroll.dispatchTouchEvent(event); event.recycle()
+                }
+                assertTrue("Touch swipe was intercepted by tab reorder", scroll.scrollX < before)
+                assertEquals(order, chipViews(panel))
                 panel.dispose()
             }
         }
@@ -168,12 +335,29 @@ class BrowserTabTransferTest {
         val deadline = SystemClock.uptimeMillis() + 8_000
         while (SystemClock.uptimeMillis() < deadline) {
             if (condition()) return
+            instrumentation.waitForIdleSync()
             SystemClock.sleep(40)
         }
         fail("Timed out: $stage")
     }
 
     private fun tabCount(panel: AndroidDesktopBrowserPanel): Int = descendants(panel).count { it.contentDescription?.startsWith("标签页 ") == true }
+    private fun ctrl(panel: View, key: Int) {
+        panel.dispatchKeyEvent(KeyEvent(0, 0, KeyEvent.ACTION_DOWN, key, 0, KeyEvent.META_CTRL_ON))
+    }
+    private fun chipViews(panel: AndroidDesktopBrowserPanel): List<View> =
+        descendants(panel).filter { it.contentDescription?.startsWith("标签页 ") == true }.toList()
+    private fun toolbarActionCount(panel: AndroidDesktopBrowserPanel): Int =
+        descendants(panel).count { it.contentDescription in setOf("后退", "前进", "刷新", "主页") }
+    private fun findByTag(panel: AndroidDesktopBrowserPanel, tag: String): View =
+        descendants(panel).first { it.tag == tag }
+    private fun send(view: View, action: Int, x: Float, y: Float) {
+        val start = SystemClock.uptimeMillis()
+        val event = MotionEvent.obtain(start, start, action, x, y, 0)
+        event.source = InputDevice.SOURCE_MOUSE
+        view.dispatchTouchEvent(event)
+        event.recycle()
+    }
     private fun descendants(view: View): Sequence<View> = sequence {
         yield(view)
         if (view is ViewGroup) for (index in 0 until view.childCount) yieldAll(descendants(view.getChildAt(index)))
@@ -183,6 +367,7 @@ class BrowserTabTransferTest {
         val start = SystemClock.uptimeMillis()
         for ((index, action) in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP).withIndex()) {
             val event = MotionEvent.obtain(start, start + index * 24, action, 24f + if (index == 0) 0f else dx, 24f + if (index == 0) 0f else dy, 0)
+            event.source = InputDevice.SOURCE_MOUSE
             view.dispatchTouchEvent(event)
             event.recycle()
         }

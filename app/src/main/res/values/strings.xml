@@ -19,8 +19,8 @@
     <string name="desktop_choose_folder">选择文件夹</string>
     <string name="desktop_no_available_apps">没有可添加的应用</string>
         <string name="desktop_no_folders">当前没有文件夹</string>
-    <string name="desktop_no_compatible_folders">没有可接收此应用的文件夹</string>
-    <string name="desktop_folder_delete_confirm">删除文件夹会把其中的应用移回桌面。</string>
+    <string name="desktop_no_compatible_folders">没有可接收此项目的文件夹</string>
+    <string name="desktop_folder_delete_confirm">删除虚拟文件夹会把其中的项目移回桌面，已有相同来源的引用会合并。原文件保留在原位置。</string>
 
     <string name="settings_shortcuts_title">快捷键</string>
     <string name="settings_shortcuts_subtitle">查看、修改和恢复桌面功能快捷键</string>

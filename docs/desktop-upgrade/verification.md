@@ -112,3 +112,39 @@ pwsh -NoProfile -File command/Verify-DesktopTabs.ps1 -SkipBuild
 测试仅操作任务创建的 MuMu 1，Root ADB 由该模拟器开启。原有 MuMu 0 与 USB 真机未被用于此次运行检查。快速子代理此前重试及备用路径未取得源码执行证据，本轮短探测也未产出代码，由主代理按已授权的接管规则推进。所有原有非本任务改动和历史验证文件保留。
 
 最终验收须使用对应影响的实际运行证据；任务记录、源代码检查、debug 编译与 UI fixture 不能替代生产功能和性能验证。
+
+## 2026-10-16 浏览器、Dock 与截图集成
+
+本节新增功能已经完成下列分组设备检查，整体验收及正式签名交付继续推进。
+
+- 浏览器收藏/历史由 Rust 处理 URL 身份、排序、独立集合、Unicode 搜索和分页，Android 单 IO writer 使用 AtomicFile；下载由系统 DownloadManager 保存进度和完成文件 URI。收藏、历史、下载和页内查找已接入浏览器，工具页使用整个内容高度，后台下载面板停止轮询。
+- 浏览器与文件标签 MOVE 仅预排并平移邻居，UP 一次提交并在 pre-draw 中执行 FLIP；取消保留顺序，标签拖出传递实际屏幕坐标和原来的 WebView/目录 View。
+- Dock 用 `package@userId` 区分分身，由 Rust 计算固定目标、后台应用和内置窗口预览。Android 按身份复用 item View；固定运行项使用黑点。旧固定包名列表一次迁移为当前用户身份列表，成功后移除旧键。
+- `WindowFrameCache` 和 Niri 预览各有独立 8 MiB 预算；不能把全应用描述成仅 8 MiB。捕获最长边 640px，PixelCopy 直接缩放；每个身份可弱绑定多个 ImageView，淘汰与清空同步移除画面引用。已发布帧交由 GC 回收，动画临时持图单独跟踪。
+- 构建使用项目脚本、单 worker 和低优先级。主机 `Win32_Processor.LoadPercentage` 与真实性能计数器不符；资源门禁改以 `Processor(_Total) / % Processor Time` 实测值判断。测试目标仍仅为任务拥有的 MuMu 1（127.0.0.1:16416）。
+
+Rust 78 项通过（54 unit + 10 browser library + 6 desktop files + 8 Dock）；严格 Clippy 首次发现 JNI 条目放在 test module 之后，移动后 `clippy --all-targets -- -D warnings`、Dock 8 项复验和 fmt check 均通过。日志：`browser-dock-rust-tests.log`、`browser-dock-clippy-fixed.log`、`browser-dock-native-final.log`、`browser-dock-fmt.log`。
+
+| Android 检查 | 结果 | 证据目录（`runtime/mumu-1/` 下） |
+| --- | --- | --- |
+| 浏览器 6、文件标签 2、真实双 VD 1、收藏历史 1、下载 6、缓存 4、工具页 1、Dock 2、中断动画 3、截图 5 | 31 项 / 45.196 秒 | `browser-dock-snapshot-direct/` |
+| 根拖放目标层及图标按钮修复后的浏览器/文件标签/Dock | 10 项 / 14.396 秒 | `tabs-native-drag-target/` |
+| 文件引用、真实触摸及鼠标、重建后打开、满网格实际位置、340/900px 切换 | 5 项 / 8.186 秒 | `desktop-files-reflow-final/` |
+| Office 原生查找替换及只读保护 | 2 项 / 4.918 秒 | `office-find-replace-focus-final/` |
+| 视频编辑及导出，释放解码器后的真实绿色缩略图像素和 640px 上限 | 4 项 / 16.747 秒 | `video-snapshot-browser-dock-final/` |
+| 原有图片/文本/MP3/WAV/AVC 窗口 | 5 项 / 8.317 秒 | `builtin-media-drain-final/` |
+| Office 生产边界、保存、密码、页面及工具栏 | 7 项 / 34.233 秒 | `office-browser-dock-host-final/` |
+
+最新四 ABI debug、instrumentation、单元任务及严格 Lint 构建为 `file-office-reflow-final-build/`（4 分 4 秒，0 Error / 237 Warning）。产物为 `0.3.34-dev`，不能将旧的正式 v0.3.34 Release 当成本目标交付。各组日志对应其构建阶段；后续仅按实际修改影响复验，没有把重复执行数当成新增用例。
+
+截图路径已改为本窗口的软件绘制、局部 Surface PixelCopy 及缩放后的 TextureView 像素组合。异步回调冻结几何，尺寸或位置变化时丢弃结果；不会截入覆盖窗口。五项截图检查覆盖真实红色 Surface 的同回合最小化/恢复、被绿色窗口覆盖后的独立图像、TextureView 和窗口 chrome、预算淘汰，以及关闭系统动画。启动台、对话框和预览反转也会取消旧隐藏回调，从当前属性继续。
+
+失败与修复记录均保留：早期身份调用方仍传包名导致启动崩溃；下载夹具被 MuMu 1 继承的失效全局代理转发至 127.0.0.1:17888；原生拖放被前面的输入控件截获；旧桌面重排在 layout 前累加位移；查找面板初始不可聚焦。下载检查现在仅在本任务设备上临时采用直连，并在 finally 恢复三个原设置，已核对恢复成功。
+
+基础 AVC 夹具曾以零超时排空导致背压停滞，整组未通过。仅停止本任务测试包后，按已验证的 Grafika 排空方式改为 10ms，再次完整五项通过；验证脚本也加入五分钟门禁。没有以旧文件覆盖代码或把中止的执行记为通过。
+
+已人工查看浏览器移交、文件拖动、Dock 恢复及窄文件菜单画面；Office 的 Windows 宿主窗口已完成无遮挡取证。部分设备图被连续反馈排队的系统 Toast 覆盖，不构成完整视觉通过。桌面下系统 Toast 字号和队列需改为应用内 Material 反馈。
+
+双 VD 样本：display 6/7，初始可见约 1072.6/1570.7ms，六次恢复约 284.3–730.5ms，宿主 App PSS 活跃/后台/最终为 302742/293465/247574KB。它是 debug/MuMu 单轮样本，不包含核心与被嵌入应用，不据此宣称全应用性能提升。
+
+下一阶段重点：DesktopItemRecord 与工作台保留分身 userId；移动组件与全局视觉反馈；完整多窗口 release 性能、真实网站负载、复杂 Office/PDF、远控和 Root su 正向授权，以及最终签名及正式 Release。

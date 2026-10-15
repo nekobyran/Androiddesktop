@@ -1,14 +1,14 @@
 # Androiddesktop
 
-Androiddesktop 是一个 Apache-2.0 许可的 clean-room Kotlin Android 桌面容器原型。当前版本默认横屏启动，正常 2D 桌面采用无边框自由窗口：所有 App 与工具窗口移除标题栏和常驻关闭按钮，仅在顶部中央保留半透明拖拽横条；点击横条弹出“最小化 / 全屏 / 关闭”，拖动横条移动窗口，拖动窗口边缘或角落连续缩放。新窗口默认以横向比例居中并轻微错位叠放。普通手机/平板只显示正常 2D 桌面；检测到 VR/XR 设备特征时才切换到专用 VR 空间桌面 Activity。界面内置默认壁纸、默认/真实应用图标和完整无线调试导引。
+Androiddesktop 是开发中的 Android 桌面工作区。Kotlin 处理 Android 界面与生命周期，Rust 负责窗口、桌面项目、配置及协议等核心规则。桌面模式使用独立 DPI、字号和标准窗口标题栏；移动模式保留独立缩放与图标网格。内置文件、浏览器、文档、图片、音乐、视频和文本应用由同一窗口系统管理。图片支持实际编辑与原图副本导出，视频支持基础剪辑与 MP4 导出。完整升级仍在推进，实际完成范围及运行证据以[验收记录](docs/desktop-upgrade/verification.md)为准。
 
-> 重要边界：普通 Android 三方 App 自身不能任意托管其他应用的 Activity。本项目通过用户显式开启无线调试后启动的 shell-UID `app_process` core，把目标 App 启动到宿主创建的 `VirtualDisplay`，由 `SurfaceView` 显示内容并通过 display-aware input 转发点击；不启用特权 core 时仍受普通 App 的跨 display 启动权限限制。
+> 普通 Android 三方应用的跨显示器启动受系统权限限制。本项目使用用户授权的特权核心创建受信 `VirtualDisplay`，向对应显示器转发输入和真实画面。当前控制与本机画面通道通过已认证的 Unix socket 连接。配置档数量、Root、无线调试和系统权限能力取决于设备实际授权。
 
 ## 当前结论
 
 - 已授权 APK 保存于 `resource/apk/VoyageOS_demo.apk`，静态分析脚本输出到 `resource/analysis/`。
 - 静态与华为真机界面证据显示原软件更接近“桌面容器 + 特权核心 + 虚拟显示”模型，而不只是普通 `ActivityOptions.launchBounds` 多窗口启动器。
-- 当前 2D 桌面使用无边框自由窗口：新窗口默认横向，窗口之间可重叠，移动/缩放不会强制重排其他窗口。
+- 当前 2D 桌面提供自由窗口与规则布局；桌面和移动模式分别保存显示与桌面项目配置。
 - 华为 BRQ-AN00 真机已验证：Androiddesktop 同时创建两个 `1053×469` VirtualDisplay，系统设置运行在独立 display，华为文件管理器运行在另一独立 display；对应 display 截图均出现真实 App 内容。
 
 ## 实现模块
@@ -21,7 +21,7 @@ Androiddesktop 是一个 Apache-2.0 许可的 clean-room Kotlin Android 桌面�
 | `DefaultAppIconDrawable.kt` | 代码绘制 fallback 默认图标；可解析包名优先使用系统真实应用图标。 |
 | `WirelessDebugGuide.kt` | 完整无线调试、ADB pairing/connect、授权、shell core 和验证命令导引。 |
 | `EmbeddedAppSurfaceView.kt` | SurfaceView + VirtualDisplay 会话槽，尝试通过 privileged core 启动目标 App 并转发点击。 |
-| `PrivilegedCoreClient.kt` | 与无线 ADB shell core 通信的 127.0.0.1 客户端，每条命令携带安装级随机令牌。 |
+| `PrivilegedCoreClient.kt` | 认证的本机 Unix socket 客户端，连接特权核心并操作受信显示器、任务和输入。 |
 | `CoreAuthTokenStore.kt` | 为特权核心生成并持久化 256-bit 随机认证令牌。 |
 | `PrivilegedShellCore.kt` | 可由 app_process 启动的 shell-UID core，认证后提供 launch/tap/key 命令。 |
 | `NiriStyleWindowManager.kt` | 保留窗口状态、焦点索引和实时 bounds 快照，供无边框自由窗口层使用。 |
@@ -41,7 +41,7 @@ Androiddesktop 是一个 Apache-2.0 许可的 clean-room Kotlin Android 桌面�
 
 ```text
 1. Dock 或启动台打开 App 时，新窗口以横向比例居中创建，并做轻微级联错位。
-2. 所有受管窗口移除标题栏、标题文字和常驻关闭按钮，仅在顶部中央保留半透明操作横条。
+2. 桌面模式使用带标题和最小化 / 最大化 / 关闭按钮的标准标题栏；移动模式可使用半透明操作横条。
 3. 点击操作横条弹出“最小化 / 全屏 / 关闭”；点击菜单之外区域自动收起。
 4. 拖动操作横条按指针 1:1 移动窗口，不再依赖横向滚动列。
 5. 拖动窗口四边或四角可连续缩放；嵌入 App 的 VirtualDisplay Surface 会随窗口尺寸变化同步调整。
@@ -82,11 +82,35 @@ D:\vibecoding\release\Androiddesktop\release\Androiddesktop-release.apk
 
 1. 打开 App 后默认横屏进入 Material 3 风格正常 2D 桌面容器。
 2. 点击 Dock 或启动台选择目标应用；目标会以横向无边框自由窗口打开。
-3. 拖动窗口顶部中央半透明横条移动窗口；点击横条打开“最小化 / 全屏 / 关闭”菜单。
+3. 拖动标题栏或操作横条移动窗口；标题栏按钮或横条菜单提供最小化 / 全屏 / 关闭。
 4. 拖动窗口边缘或角落连续调整尺寸；最小化后可从 Dock 点击对应应用恢复。
 5. 点击“无线导引”查看并复制完整无线调试、shell core 和验证命令。
 
 
+## 开源来源与复用
+
+实现前先核对 GitHub 上的现有方案；下表记录实际引入的依赖，以及借鉴其流程后在本工程实现的逻辑。具体第三方文件继续遵循各自的许可和版权声明。
+
+| 来源 | 复用或借鉴范围 | 许可 |
+| --- | --- | --- |
+| [Taskbar](https://github.com/farmerbb/Taskbar) | Android 桌面入口与窗口能力组织方式的参考 | Apache-2.0 |
+| [AOSP Launcher3 / Lawnchair DragController](https://github.com/Goooler/LawnchairRelease/blob/trunk/src/com/android/launcher3/dragndrop/DragController.java) | 拖动来源、目标命中及结束时提交的流程参考；文件跨窗口拖放使用 Android `startDragAndDrop`、`DragEvent` 和原生拖动阴影 | 所参考文件标注 Apache-2.0 |
+| [AOSP ViewGroup](https://github.com/aosp-mirror/platform_frameworks_base/blob/main/core/java/android/view/ViewGroup.java) | 核对原生拖放按最上层可接收子树分发的规则；桌面文件使用独立的透明拖放目标层，避开文件窗口输入框截获 | Apache-2.0 |
+| Lawnchair [TaskbarModelCallbacks](https://github.com/LawnchairLauncher/lawnchair/blob/16-dev/quickstep/src/com/android/launcher3/taskbar/TaskbarModelCallbacks.java) / [TaskbarView](https://github.com/LawnchairLauncher/lawnchair/blob/16-dev/quickstep/src/com/android/launcher3/taskbar/TaskbarView.java) | 包与 Android 用户联合身份、固定与运行项分组、按身份复用 Dock 视图的流程参考；本工程分组规则由 Rust 执行 | 所参考文件标注 Apache-2.0 |
+| [Lightning Browser TabPager](https://github.com/anthonycr/Lightning-Browser/blob/main/app/src/main/java/acr/browser/lightning/browser/tab/TabPager.kt) | 保留并重新挂载同一个 WebView 的标签移交流程参考；项目自行管理标签与窗口状态 | MPL-2.0 |
+| Lightning Browser [BookmarkRepository](https://github.com/anthonycr/Lightning-Browser/blob/main/app/src/main/java/acr/browser/lightning/database/bookmark/BookmarkRepository.kt) / [HistoryRepository](https://github.com/anthonycr/Lightning-Browser/blob/main/app/src/main/java/acr/browser/lightning/database/history/HistoryRepository.kt) | 按 URL 更新收藏、记录重复访问、按标题和地址搜索的职责参考；本工程由 Rust 处理集合规则，Android 单线程持有 AtomicFile | MPL-2.0 |
+| [Lightning Browser 下载流程](https://github.com/anthonycr/Lightning-Browser/blob/main/app/src/main/java/acr/browser/lightning/download/DefaultFileDownloader.kt) | Cookie / User-Agent 传递、文件名推断和 Android DownloadManager 的用法参考；下载状态由系统保存 | MPL-2.0 |
+| [Material Components Android](https://github.com/material-components/material-components-android) | Material 控件、下拉栏及文件标签 `TabLayout`；参考 `ExtendedFloatingActionButton` 的取消标记，避免反转动画执行过期的隐藏回调 | Apache-2.0 |
+| [AndroidX Media3 1.9.1](https://github.com/androidx/media/tree/1.9.1) | 播放器、同一 `Composition` 的视频剪辑预览和导出、编码与效果接口 | Apache-2.0 |
+| [AOSP TextureView](https://github.com/aosp-mirror/platform_frameworks_base/blob/main/core/java/android/view/TextureView.java) | 按平台 `getBitmap(width, height)` 契约获取缩放后的视频层，再组合本窗口内容，避免软件 Canvas 黑帧或截入其他窗口 | Apache-2.0 |
+| [uCrop](https://github.com/Yalantis/uCrop) | 图片变换与裁剪坐标逻辑参考；本工程用 Android Matrix、原图区域解码及 AndroidX ExifInterface 实现编辑与输出 | Apache-2.0 |
+| [Grafika EncodeAndMux](https://github.com/google/grafika/blob/master/app/src/main/java/com/android/grafika/EncodeAndMuxActivity.java) | 真实 AVC/EGL 测试视频的编码器排空与 MP4 封装流程 | Apache-2.0 |
+| [Material Design Icons](https://github.com/google/material-design-icons) | 编辑动作与桌面文件类别的标准矢量图标 | Apache-2.0 |
+| [LibreOffice 26.2.6.3](https://github.com/LibreOffice/core/tree/libreoffice-26.2.6.3) | 实际文档排版、编辑、保存和 PDF 导出的原生引擎，以及保留上游身份的 JNI 包装 | MPL-2.0 及随引擎分发的第三方许可 |
+| [Noto Emoji](https://github.com/googlefonts/noto-emoji) | 文档引擎的单色 Emoji 轮廓字体 | SIL OFL-1.1 |
+
+引擎来源、构建版本及对应源码见 [LibreOffice 原生引擎](docs/desktop-upgrade/libreoffice-engine.md)；图片和视频编辑行为、限制与实际输出验证见[内置媒体编辑器](docs/desktop-upgrade/media-editors.md)。打包许可证位于 `app/src/main/assets/office/licenses`。
+
 ## License
 
-Apache-2.0
+本项目自有源码使用 Apache-2.0；第三方组件按上述来源及随包许可证分发。

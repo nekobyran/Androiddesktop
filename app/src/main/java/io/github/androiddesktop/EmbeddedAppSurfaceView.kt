@@ -194,6 +194,7 @@ class EmbeddedAppSurfaceView(
     fun releaseSession() {
         if (released) return
         released = true
+        WindowFrameCache.unbind(snapshotView)
         surfaceView.holder.removeCallback(this)
         stopActiveSession(permanent = true)
     }
@@ -814,10 +815,7 @@ class EmbeddedAppSurfaceView(
     }
 
     private fun showLaunchPlaceholder() {
-        val cached = WindowFrameCache.get(frameIdentity)
-        snapshotView.setImageBitmap(cached)
-        snapshotView.visibility = if (cached == null) View.GONE else View.VISIBLE
-        launchIconView.visibility = if (cached == null) View.VISIBLE else View.GONE
+        WindowFrameCache.bind(frameIdentity, snapshotView, launchIconView)
         launchPlaceholder.animate().cancel()
         launchPlaceholder.alpha = 1f
         launchPlaceholder.visibility = View.VISIBLE
@@ -832,6 +830,7 @@ class EmbeddedAppSurfaceView(
             .withEndAction {
                 if (!released) {
                     launchPlaceholder.visibility = View.GONE
+                    WindowFrameCache.unbind(snapshotView)
                     launchPlaceholder.alpha = 1f
                 }
             }
@@ -844,6 +843,34 @@ class EmbeddedAppSurfaceView(
         renderingGeneration++
         foregroundResumeStartNanos = if (foreground && launchAccepted) SystemClock.elapsedRealtimeNanos() else 0L
         applyRenderingPolicy()
+    }
+
+    /** Captured Surface pixels are private; cached placeholder pixels remain owned by WindowFrameCache. */
+    internal data class PreviewPixels(val bitmap: Bitmap, val callerOwned: Boolean)
+
+    /** Copy this app's Surface rather than the Activity window, which may contain overlapping apps. */
+    internal fun capturePreviewPixels(width: Int, height: Int, onCaptured: (PreviewPixels?) -> Unit) {
+        if (released) {
+            onCaptured(null)
+            return
+        }
+        val surface = surfaceView.holder.surface
+        if (!foregroundRequested || renderingSuspended || launchPlaceholder.visibility == View.VISIBLE ||
+            !surface.isValid || Build.VERSION.SDK_INT < Build.VERSION_CODES.O
+        ) {
+            onCaptured(WindowFrameCache.get(frameIdentity)?.let { PreviewPixels(it, callerOwned = false) })
+            return
+        }
+        val frame = Bitmap.createBitmap(width.coerceIn(1, 640), height.coerceIn(1, 640), Bitmap.Config.ARGB_8888)
+        val generation = renderingGeneration
+        PixelCopy.request(surface, frame, { status ->
+            if (status == PixelCopy.SUCCESS && !released && generation == renderingGeneration && foregroundRequested) {
+                onCaptured(PreviewPixels(frame, callerOwned = true))
+            } else {
+                frame.recycle()
+                onCaptured(WindowFrameCache.get(frameIdentity)?.let { PreviewPixels(it, callerOwned = false) })
+            }
+        }, mainHandler)
     }
 
     fun updateDisplayProfile(densityDpi: Int, fontScale: Float) {
@@ -903,7 +930,7 @@ class EmbeddedAppSurfaceView(
         val ratio = minOf(1f, 640f / longest)
         val bitmap = Bitmap.createBitmap((lastViewWidth * ratio).roundToInt().coerceAtLeast(1), (lastViewHeight * ratio).roundToInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
         PixelCopy.request(surfaceView.holder.surface, bitmap, { result ->
-            if (result == PixelCopy.SUCCESS && !released) WindowFrameCache.put(frameIdentity, bitmap)
+            if (result == PixelCopy.SUCCESS && !released && generation == renderingGeneration && sessionInfo?.displayId == info.displayId) WindowFrameCache.put(frameIdentity, bitmap)
             else bitmap.recycle()
             if (foregroundRequested || generation != renderingGeneration) return@request
             suspendBackgroundRendering(info, generation)

@@ -1,0 +1,316 @@
+package io.github.androiddesktop
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Rect
+import android.os.Environment
+import android.os.SystemClock
+import android.view.InputDevice
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewConfiguration
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.recyclerview.widget.RecyclerView
+import com.google.android.material.textfield.MaterialAutoCompleteTextView
+import com.google.android.material.textfield.TextInputEditText
+import io.github.androiddesktop.files.AndroidFileManagerController
+import io.github.androiddesktop.files.FileManagerPanel
+import io.github.androiddesktop.files.TabbedFileManagerPanel
+import io.github.androiddesktop.media.BuiltinMediaPanel
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.File
+import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+
+/** Real InputDispatcher drags across managed windows into the production desktop drop listener. */
+@RunWith(AndroidJUnit4::class)
+class DesktopFileDragIntegrationTest {
+    private val instrumentation = InstrumentationRegistry.getInstrumentation()
+    private val context get() = instrumentation.targetContext
+    private val evidence get() = File(context.filesDir, "desktop-file-verification").apply { mkdirs() }
+
+    @Test fun touchAndMouseDragsPersistOpenAndRemoveReferencesWithoutMovingSources() = preservingDesktop {
+        @Suppress("DEPRECATION")
+        val folder = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+            "androiddesktop-drag-${UUID.randomUUID()}").apply { assertTrue(mkdirs()) }
+        val touchFile = File(folder, "触摸拖放 Ω.txt").apply { writeText("真实桌面引用：中文 Ω 🐱", Charsets.UTF_8) }
+        val mouseFile = File(folder, "mouse-reference.txt").apply { writeText("mouse original", Charsets.UTF_8) }
+        try {
+            var referenceId = ""
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                lateinit var activity: MainActivity
+                lateinit var panel: TabbedFileManagerPanel
+                lateinit var frame: BorderlessDesktopWindow
+                scenario.onActivity {
+                    activity = it
+                    val app = it.javaClass.getDeclaredMethod("fileManagerApp").apply { isAccessible = true }.invoke(it)
+                    val add = it.javaClass.declaredMethods.single { method -> method.name == "addWindow" }.apply { isAccessible = true }
+                    val args = arrayOfNulls<Any?>(add.parameterCount)
+                    args[0] = app; args[1] = DisplayMode.PlaceholderSurface; args[2] = "Desktop native drag verification"; args[3] = true
+                    add.invoke(it, *args)
+                    val panels = field<Map<Int, TabbedFileManagerPanel>>(it, "fileManagerPanels")
+                    panel = panels.values.last()
+                    frame = field<Map<Int, View>>(it, "columnViews").getValue(panels.keys.last()) as BorderlessDesktopWindow
+                    val workspace = field<FrameLayout>(it, "windowLayer")
+                    frame.applyWindowBounds(Rect(0, 0, workspace.width, workspace.height))
+                    descendants(panel).filterIsInstance<FileManagerPanel>().single().openLocation(folder.path)
+                }
+                await("real file row") { onMain { row(panel, touchFile.name) != null && frame.alpha == 1f } }
+                val desktop = onMainValue { field<FrameLayout>(activity, "desktopItemLayer") }
+                val destination = onMainValue {
+                    val origin = IntArray(2).also(desktop::getLocationOnScreen)
+                    origin[0] + desktop.paddingLeft + 48f to origin[1] + desktop.paddingTop + 160f
+                }
+                drag(onMainValue { requireNotNull(row(panel, touchFile.name)) }, destination, mouse = false)
+                await("touch reference reaches Rust store") { onMain {
+                    desktopStore().load().any { it.filePath == touchFile.canonicalPath }
+                } }
+                onMainAction {
+                    val record = desktopStore().load().single { it.filePath == touchFile.canonicalPath }
+                    referenceId = record.id
+                    assertEquals(DesktopItemKind.File, record.kind)
+                    assertNull(record.parentFolderId)
+                    assertTrue(record.x >= 0 && record.y >= 0)
+                    desktopStore().rename(record.id, "生产报告")
+                }
+                await("desktop alias ext-less rename persisted") { onMain {
+                    desktopStore().load().single { it.id == referenceId }.title == "生产报告"
+                } }
+                val mouseDestination = destination.first to destination.second + 180f
+                drag(onMainValue { requireNotNull(row(panel, mouseFile.name)) }, mouseDestination, mouse = true)
+                await("mouse reference reaches Rust store") { onMain {
+                    desktopStore().load().any { it.filePath == mouseFile.canonicalPath }
+                } }
+                assertEquals("真实桌面引用：中文 Ω 🐱", touchFile.readText(Charsets.UTF_8))
+                assertEquals("mouse original", mouseFile.readText(Charsets.UTF_8))
+                onMainAction { descendants(frame).first { it.contentDescription == "最小化" }.performClick() }
+                await("source minimized after drop") { onMain { frame.visibility != View.VISIBLE } }
+                screenshot("native-file-drop.png")
+                scenario.recreate()
+                scenario.onActivity { activity = it }
+                await("reference restored by normal desktop profile") { onMain {
+                    val layer = field<FrameLayout>(activity, "desktopItemLayer")
+                    val restored = layer.findViewWithTag<View>(referenceId)
+                    restored != null && restored.isLaidOut && !layer.isLayoutRequested &&
+                        kotlin.math.abs(restored.translationX) < 0.1f && kotlin.math.abs(restored.translationY) < 0.1f &&
+                        kotlin.math.abs(restored.scaleX - 1f) < 0.01f
+                } }
+                screenshot("desktop-file-after-recreate.png")
+                val tile = onMainValue { field<FrameLayout>(activity, "desktopItemLayer").findViewWithTag<View>(referenceId) }
+                tap(center(tile))
+                await("desktop reference opens actual builtin text") { onMain {
+                    field<Map<Int, BuiltinMediaPanel>>(activity, "mediaPanels").values.any { editor ->
+                        descendants(editor).filterIsInstance<TextInputEditText>().any { it.text.toString().contains("真实桌面引用") }
+                    }
+                } }
+                screenshot("desktop-file-text-open.png")
+                onMainAction {
+                    val windows = field<Map<Int, View>>(activity, "columnViews")
+                    windows.values.forEach { window ->
+                        descendants(window).firstOrNull { it.contentDescription == "最小化" }?.performClick()
+                    }
+                }
+                await("editors minimized") { onMain {
+                    field<Map<Int, View>>(activity, "columnViews").values.none { it.visibility == View.VISIBLE }
+                } }
+                onMainAction { assertTrue(tile.performContextClick()) }
+                clickAction(activity, "移除桌面引用")
+                await("only reference removed") { onMain {
+                    desktopStore().load().none { it.id == referenceId }
+                } }
+                assertEquals("真实桌面引用：中文 Ω 🐱", touchFile.readText(Charsets.UTF_8))
+                assertTrue(mouseFile.isFile)
+                android.util.Log.i("AndroiddesktopDesktopFilesTest", "DESKTOP_NATIVE_DRAG_OK touch=true mouse=true maximizedSourceRevealed=true originalPaths=true restarted=true builtinText=true removeKeepsSource=true")
+            }
+        } finally {
+            folder.deleteRecursively() // Only this test-created UUID directory is removed.
+        }
+    }
+
+    @Test fun desktopReferenceResolverUsesDurableRootsAndRejectsCacheAndMissingFiles() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var controller: AndroidFileManagerController
+            scenario.onActivity { controller = field<Lazy<AndroidFileManagerController>>(it, "fileManagerControllerDelegate").value }
+            val document = File(context.filesDir, "documents/desktop-reference-${UUID.randomUUID()}.txt").apply {
+                parentFile!!.mkdirs(); writeText("durable")
+            }
+            val staged = File(context.cacheDir, "desktop-staged-${UUID.randomUUID()}.txt").apply { writeText("temporary") }
+            try {
+                assertEquals(document.canonicalPath, resolve(controller, document.path).getOrThrow().path)
+                assertTrue(resolve(controller, staged.path).isFailure)
+                assertTrue(resolve(controller, File(document.parentFile, "missing-${UUID.randomUUID()}.txt").path).isFailure)
+                assertTrue(resolve(controller, document.parentFile!!.path).isFailure)
+                android.util.Log.i("AndroiddesktopDesktopFilesTest", "DESKTOP_DURABLE_REFERENCE_OK documents=true cacheRejected=true missingRejected=true directoryRejected=true")
+            } finally { document.delete(); staged.delete() }
+        }
+    }
+
+    @Test fun filePanelRetainsSearchAndOpenActionsWhenResizedBetweenNarrowAndWide() = preservingDesktop {
+        val directory = File(context.filesDir, "documents/file-width-${UUID.randomUUID()}").apply { mkdirs() }
+        val chosen = File(directory, "报告-中文-Ω.txt").apply { writeText("narrow file action") }
+        File(directory, "报告-second.txt").writeText("second")
+        File(directory, "other.txt").writeText("other")
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                lateinit var activity: MainActivity
+                lateinit var host: FrameLayout
+                lateinit var panel: FileManagerPanel
+                var opened: File? = null
+                scenario.onActivity {
+                    activity = it
+                    val controller = field<Lazy<AndroidFileManagerController>>(it, "fileManagerControllerDelegate").value
+                    host = FrameLayout(it)
+                    panel = FileManagerPanel(it, controller, it, {}, { file, _, _ -> opened = file }, initialPath = directory.path)
+                    host.addView(panel, FrameLayout.LayoutParams(340, -1))
+                    it.setContentView(host)
+                }
+                fun list() = descendants(panel).filterIsInstance<RecyclerView>().single()
+                await("narrow file directory") { onMain { list().adapter!!.itemCount == 3 } }
+                val search = onMainValue { descendants(panel).filterIsInstance<TextInputEditText>().single() }
+                onMainAction { search.setText("报告") }
+                await("narrow search") { onMain { list().adapter!!.itemCount == 2 } }
+                onMainAction {
+                    val location = descendants(panel).filterIsInstance<MaterialAutoCompleteTextView>().single()
+                    assertTrue(location.isShown)
+                    assertEquals("应用文档", location.text.toString())
+                    val origin = IntArray(2).also(panel::getLocationOnScreen)
+                    val searchOrigin = IntArray(2).also(search::getLocationOnScreen)
+                    assertTrue(searchOrigin[0] >= origin[0])
+                    assertTrue(searchOrigin[0] + search.width <= origin[0] + panel.width)
+                    val button = descendants(panel).first { it.contentDescription == "文件操作 ${chosen.name}" }
+                    val buttonOrigin = IntArray(2).also(button::getLocationOnScreen)
+                    assertTrue(buttonOrigin[0] + button.width <= origin[0] + panel.width)
+                    (panel.layoutParams as FrameLayout.LayoutParams).also { it.width = 900; panel.layoutParams = it }
+                }
+                await("wide file panel") { onMain { panel.width == 900 && descendants(panel).filterIsInstance<MaterialAutoCompleteTextView>().none { it.isShown } } }
+                onMainAction {
+                    assertEquals("报告", search.text.toString())
+                    assertEquals(directory.path, panel.locationPath)
+                    assertEquals(2, list().adapter!!.itemCount)
+                    (panel.layoutParams as FrameLayout.LayoutParams).also { it.width = 340; panel.layoutParams = it }
+                }
+                await("narrow panel restored") { onMain { panel.width == 340 && descendants(panel).filterIsInstance<MaterialAutoCompleteTextView>().any { it.isShown } } }
+                screenshot("files-narrow.png")
+                onMainAction { descendants(panel).first { it.contentDescription == "文件操作 ${chosen.name}" }.performClick() }
+                clickAction(activity, "打开", screenshotName = "files-narrow-menu.png")
+                await("narrow file action opens actual source") { onMain { opened?.canonicalPath == chosen.canonicalPath } }
+                onMainAction { panel.dispose() }
+                android.util.Log.i("AndroiddesktopDesktopFilesTest", "DESKTOP_FILE_WIDTH_OK narrow340=true wide900=true searchRetained=true pathRetained=true actionsWithinBounds=true sourceOpened=true")
+            }
+        } finally { directory.deleteRecursively() }
+    }
+
+    private fun resolve(controller: AndroidFileManagerController, path: String): Result<File> {
+        val latch = CountDownLatch(1)
+        var result: Result<File>? = null
+        onMainAction { controller.resolveDesktopReference(path) { result = it; latch.countDown() } }
+        assertTrue(latch.await(5, TimeUnit.SECONDS))
+        return requireNotNull(result)
+    }
+
+    private fun desktopStore() = DesktopItemStore(context, DesktopItemStore.PROFILE_DESKTOP)
+
+    private fun preservingDesktop(action: () -> Unit) {
+        val settings = DesktopCustomizationStore(context)
+        val previous = settings.load()
+        val scale = GlobalUiScale.scale(context, DesktopDisplayMode.Desktop)
+        val font = GlobalUiScale.font(context, DesktopDisplayMode.Desktop)
+        val prefs = context.getSharedPreferences("${DesktopItemStore.PREFS_NAME}.${DesktopItemStore.PROFILE_DESKTOP}", Context.MODE_PRIVATE)
+        val items = prefs.getString(DesktopItemStore.KEY_ITEMS, null)
+        val adopted = prefs.contains(DesktopItemStore.KEY_ADOPTED) to prefs.getBoolean(DesktopItemStore.KEY_ADOPTED, false)
+        val defaults = File(context.filesDir, "default-file-apps.json")
+        val oldDefaults = defaults.takeIf { it.exists() }?.readBytes()
+        prefs.edit().putString(DesktopItemStore.KEY_ITEMS, "[]").putBoolean(DesktopItemStore.KEY_ADOPTED, true).commit()
+        DesktopItemStore(context, DesktopItemStore.PROFILE_DESKTOP).addFolder("验证文件夹", 800, 400)
+        defaults.writeText("{}")
+        settings.save(previous.copy(displayMode = DesktopDisplayMode.Desktop, windowMode = DesktopWindowMode.Freeform,
+            windowChromeStyle = DesktopWindowChromeStyle.TitleBar))
+        GlobalUiScale.setScale(context, DesktopDisplayMode.Desktop, 100)
+        GlobalUiScale.setFont(context, DesktopDisplayMode.Desktop, 100)
+        try { action() } finally {
+            prefs.edit().apply {
+                if (items == null) remove(DesktopItemStore.KEY_ITEMS) else putString(DesktopItemStore.KEY_ITEMS, items)
+                if (adopted.first) putBoolean(DesktopItemStore.KEY_ADOPTED, adopted.second) else remove(DesktopItemStore.KEY_ADOPTED)
+            }.commit()
+            if (oldDefaults == null) defaults.delete() else defaults.writeBytes(oldDefaults)
+            settings.save(previous)
+            GlobalUiScale.setScale(context, DesktopDisplayMode.Desktop, scale)
+            GlobalUiScale.setFont(context, DesktopDisplayMode.Desktop, font)
+        }
+    }
+
+    private fun drag(source: View, destination: Pair<Float, Float>, mouse: Boolean) {
+        val start = center(source)
+        val down = SystemClock.uptimeMillis()
+        inject(down, MotionEvent.ACTION_DOWN, start, mouse)
+        if (!mouse) SystemClock.sleep(ViewConfiguration.getLongPressTimeout() + 100L)
+        for (step in 1..16) {
+            val fraction = step / 16f
+            inject(down, MotionEvent.ACTION_MOVE,
+                start.first + (destination.first - start.first) * fraction to start.second + (destination.second - start.second) * fraction, mouse)
+            if (step == 10) screenshot(if (mouse) "mouse-drag-middle.png" else "touch-drag-middle.png")
+            SystemClock.sleep(20)
+        }
+        inject(down, MotionEvent.ACTION_UP, destination, mouse)
+        instrumentation.waitForIdleSync()
+    }
+    private fun inject(down: Long, action: Int, point: Pair<Float, Float>, mouse: Boolean = false) {
+        val properties = MotionEvent.PointerProperties().apply { id = 0; toolType = if (mouse) MotionEvent.TOOL_TYPE_MOUSE else MotionEvent.TOOL_TYPE_FINGER }
+        val coordinates = MotionEvent.PointerCoords().apply { x = point.first; y = point.second; pressure = 1f; size = 1f }
+        val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, 1, arrayOf(properties), arrayOf(coordinates), 0,
+            if (mouse && action != MotionEvent.ACTION_UP) MotionEvent.BUTTON_PRIMARY else 0,
+            1f, 1f, 0, 0, if (mouse) InputDevice.SOURCE_MOUSE else InputDevice.SOURCE_TOUCHSCREEN, 0)
+        try { assertTrue(instrumentation.uiAutomation.injectInputEvent(event, true)) } finally { event.recycle() }
+    }
+    private fun tap(point: Pair<Float, Float>) {
+        val down = SystemClock.uptimeMillis()
+        inject(down, MotionEvent.ACTION_DOWN, point); inject(down, MotionEvent.ACTION_UP, point)
+    }
+    private fun center(view: View): Pair<Float, Float> = onMainValue {
+        val bounds = Rect(); assertTrue(view.getGlobalVisibleRect(bounds))
+        bounds.exactCenterX() to bounds.exactCenterY()
+    }
+    private fun clickAction(activity: MainActivity, text: String, screenshotName: String? = null) {
+        var bounds: Rect? = null
+        await("visible menu action $text") {
+            onMain {
+                val view = descendants(activity.window.decorView).firstOrNull { it.contentDescription == text && it.isClickable && it.isShown }
+                val visible = Rect()
+                var ancestor: View? = view
+                var opaque = true
+                while (ancestor != null) { if (ancestor.alpha < 0.99f) opaque = false; ancestor = ancestor.parent as? View }
+                bounds = view?.takeIf { opaque && it.getGlobalVisibleRect(visible) && visible.height() >= it.height }?.let { visible }
+                bounds != null
+            }
+        }
+        if (screenshotName != null) screenshot(screenshotName)
+        tap(requireNotNull(bounds).let { it.exactCenterX() to it.exactCenterY() })
+    }
+    private fun screenshot(name: String) {
+        val bitmap = requireNotNull(instrumentation.uiAutomation.takeScreenshot())
+        try { File(evidence, name).outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) } } finally { bitmap.recycle() }
+    }
+    private fun row(panel: View, name: String) = descendants(panel).firstOrNull { it.contentDescription == "文件 $name" }
+    private fun descendants(view: View): Sequence<View> = sequence {
+        yield(view)
+        if (view is ViewGroup) for (index in 0 until view.childCount) yieldAll(descendants(view.getChildAt(index)))
+    }
+    private fun await(stage: String, predicate: () -> Boolean) {
+        val deadline = SystemClock.uptimeMillis() + 8_000
+        while (SystemClock.uptimeMillis() < deadline) { if (predicate()) return; SystemClock.sleep(40) }
+        fail("Timed out: $stage")
+    }
+    private fun onMainAction(action: () -> Unit) = instrumentation.runOnMainSync(action)
+    private fun onMain(action: () -> Boolean) = onMainValue(action)
+    private fun <T> onMainValue(action: () -> T): T {
+        var result: T? = null; instrumentation.runOnMainSync { result = action() }; @Suppress("UNCHECKED_CAST") return result as T
+    }
+    @Suppress("UNCHECKED_CAST") private fun <T> field(owner: Any, name: String): T = owner.javaClass.getDeclaredField(name).apply { isAccessible = true }.get(owner) as T
+}

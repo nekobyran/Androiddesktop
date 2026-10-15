@@ -576,7 +576,7 @@ class BuiltinMediaTest {
                 fun drain(waitForEnd: Boolean) {
                     val deadline = SystemClock.uptimeMillis() + 20_000L
                     while (true) {
-                        val index = encoder.dequeueOutputBuffer(info, if (waitForEnd) 10_000L else 0L)
+                        val index = encoder.dequeueOutputBuffer(info, 10_000L)
                         when (index) {
                             MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                                 assertFalse("encoder output format changed twice", started)

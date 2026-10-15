@@ -1,8 +1,13 @@
 package io.github.androiddesktop.files
 
 import android.app.Activity
+import android.content.res.ColorStateList
+import android.graphics.RectF
+import android.graphics.Color
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.InputDevice
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
@@ -12,9 +17,12 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.tabs.TabLayout
+import androidx.core.content.ContextCompat
+import androidx.core.view.doOnPreDraw
 import io.github.androiddesktop.AppMotion
 import io.github.androiddesktop.DesktopMaterialDialogHost
 import io.github.androiddesktop.Material3Tokens
+import io.github.androiddesktop.MotionTokens
 import io.github.androiddesktop.R
 import java.io.File
 import kotlin.math.abs
@@ -31,11 +39,15 @@ class TabbedFileManagerPanel(
     private val onMessage: (String) -> Unit,
     private val onOpenFile: (File, String, Boolean) -> Unit,
 ) : LinearLayout(activity) {
-    private data class Slot(val panel: FileManagerPanel, var tab: TabLayout.Tab, val label: TextView)
+    private data class Slot(val panel: FileManagerPanel, var tab: TabLayout.Tab, val label: TextView) {
+        val chip: View get() = requireNotNull(tab.customView)
+    }
     private val slots = mutableListOf<Slot>()
     private val strip = TabLayout(activity).apply {
         tabMode = TabLayout.MODE_SCROLLABLE
         tabGravity = TabLayout.GRAVITY_START
+        clipChildren = false
+        clipToPadding = false
         setBackgroundColor(Material3Tokens.SurfaceContainerLow)
         setSelectedTabIndicatorColor(Material3Tokens.Primary)
         contentDescription = "androiddesktop-files-tabs"
@@ -44,9 +56,12 @@ class TabbedFileManagerPanel(
 
     init {
         orientation = VERTICAL
-        val row = LinearLayout(activity).apply { orientation = HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        val row = LinearLayout(activity).apply {
+            orientation = HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            clipChildren = false; clipToPadding = false
+        }
         row.addView(strip, LayoutParams(0, dp(52), 1f))
-        row.addView(button("＋", R.string.files_new_tab) { addTab() }, LayoutParams(dp(48), dp(48)))
+        row.addView(iconButton(R.drawable.ic_add_24, R.string.files_new_tab) { addTab() }, LayoutParams(dp(48), dp(48)))
         addView(row, LayoutParams(-1, dp(52)))
         addView(host, LayoutParams(-1, 0, 1f))
         strip.addOnTabSelectedListener(object : TabLayout.OnTabSelectedListener {
@@ -69,8 +84,9 @@ class TabbedFileManagerPanel(
         val chip = LinearLayout(activity).apply {
             orientation = HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
             addView(label, LayoutParams(dp(130), dp(48)))
-            addView(button("×", R.string.files_close_tab) { close(slot) }, LayoutParams(dp(48), dp(48)))
+            addView(iconButton(R.drawable.ic_close_24, R.string.files_close_tab) { close(slot) }, LayoutParams(dp(48), dp(48)))
             isClickable = true
+            setOnClickListener { slot.tab.select() }
         }
         tab.customView = chip
         slots += slot
@@ -78,6 +94,12 @@ class TabbedFileManagerPanel(
         updateLabel(slot, panel.locationPath)
         installDrag(chip, slot)
         strip.addTab(tab, true)
+        allowTabOverflow(chip)
+    }
+
+    private fun allowTabOverflow(chip: View) {
+        (chip.parent as? ViewGroup)?.let { it.clipChildren = false; it.clipToPadding = false }
+        (strip.getChildAt(0) as? ViewGroup)?.let { it.clipChildren = false; it.clipToPadding = false }
     }
 
     private fun updateLabel(slot: Slot, path: String) {
@@ -88,10 +110,7 @@ class TabbedFileManagerPanel(
     }
 
     private fun show(slot: Slot) {
-        if (slot.panel.parent === host) return
-        host.removeAllViews()
-        (slot.panel.parent as? ViewGroup)?.removeView(slot.panel)
-        host.addView(slot.panel, FrameLayout.LayoutParams(-1, -1))
+        AppMotion.swapContent(host, slot.panel)
     }
 
     private fun close(slot: Slot) {
@@ -100,11 +119,12 @@ class TabbedFileManagerPanel(
         if (last) onCloseWindow()
     }
 
-    private fun detach(slot: Slot) {
+    private fun detach(slot: Slot, origin: RectF?) {
         val last = slots.size == 1
+        AppMotion.cancel(host)
         (slot.panel.parent as? ViewGroup)?.removeView(slot.panel)
         remove(slot, dispose = false)
-        onDetachTab(FileTabTransfer(slot.panel))
+        onDetachTab(FileTabTransfer(slot.panel, origin))
         if (last) onCloseWindow()
     }
 
@@ -117,38 +137,96 @@ class TabbedFileManagerPanel(
     }
 
     private fun installDrag(view: View, slot: Slot) {
-        var startX = 0f
-        var startY = 0f
+        var downRawX = 0f
+        var downRawY = 0f
+        var originLeft = 0
+        var activeId = -1
+        var unit = 0f
+        var targetIndex = 0
         var dragging = false
+        var dragArmed = false
+        val armDrag = Runnable {
+            dragArmed = true
+            view.parent?.requestDisallowInterceptTouchEvent(true)
+            view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        }
         val slop = ViewConfiguration.get(activity).scaledTouchSlop
         view.setOnTouchListener { target, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    startX = event.rawX; startY = event.rawY; dragging = false
+                    if (event.pointerCount > 1) return@setOnTouchListener false
+                    activeId = event.getPointerId(0)
+                    downRawX = event.rawX; downRawY = event.rawY; dragging = false
+                    originLeft = target.left + target.translationX.roundToInt()
+                    unit = (target.parent as View).width.toFloat()
+                    targetIndex = slots.indexOf(slot)
                     target.animate().cancel()
-                    target.parent.requestDisallowInterceptTouchEvent(true)
+                    dragArmed = event.isFromSource(InputDevice.SOURCE_MOUSE)
+                    target.parent?.requestDisallowInterceptTouchEvent(dragArmed)
+                    target.removeCallbacks(armDrag)
+                    if (!dragArmed) target.postDelayed(armDrag, ViewConfiguration.getLongPressTimeout().toLong())
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    val dx = event.rawX - startX; val dy = event.rawY - startY
-                    if (dragging || abs(dx) > slop || abs(dy) > slop) {
-                        dragging = true; target.translationX = dx; target.translationY = dy
-                        target.alpha = 0.78f
+                    val index = event.findPointerIndex(activeId)
+                    if (index < 0) return@setOnTouchListener true
+                    val rawX = event.getX(index) + event.rawX - event.x; val rawY = event.getY(index) + event.rawY - event.y
+                    val dx = rawX - downRawX; val dy = rawY - downRawY
+                    if (!dragArmed) {
+                        if (abs(dy) > slop && abs(dy) > abs(dx)) {
+                            dragArmed = true
+                            target.removeCallbacks(armDrag)
+                            target.parent?.requestDisallowInterceptTouchEvent(true)
+                        } else {
+                            if (abs(dx) > slop) target.removeCallbacks(armDrag)
+                            return@setOnTouchListener true
+                        }
                     }
+                    if (!dragging && abs(dx) <= slop && abs(dy) <= slop) return@setOnTouchListener true
+                    dragging = true
+                    // World-left stays anchored: captured layout-left + raw delta minus the chip's current layout-left.
+                    target.translationX = originLeft + dx - target.left
+                    target.translationY = dy
+                    target.alpha = 0.82f
+                    targetIndex = (slots.indexOf(slot) + (target.translationX / unit).roundToInt()).coerceIn(0, slots.lastIndex)
+                    previewNeighbors(slot, targetIndex)
+                    true
+                }
+                MotionEvent.ACTION_POINTER_DOWN -> true
+                MotionEvent.ACTION_POINTER_UP -> {
+                    if (event.getPointerId(event.actionIndex) != activeId) return@setOnTouchListener true
+                    activeId = -1
+                    target.removeCallbacks(armDrag)
+                    clearVisuals(slot)
+                    target.parent?.requestDisallowInterceptTouchEvent(false)
                     true
                 }
                 MotionEvent.ACTION_UP -> {
-                    target.parent.requestDisallowInterceptTouchEvent(false)
-                    val dx = event.rawX - startX; val dy = event.rawY - startY
-                    target.animate().translationX(0f).translationY(0f).alpha(1f).setDuration(AppMotion.duration(activity, 140)).start()
-                    if (dragging && abs(dy) > dp(52) && abs(dy) > abs(dx) * 0.65f) detach(slot)
-                    else if (dragging) reorder(slot, dx)
-                    else { slot.tab.select(); target.performClick() }
+                    target.removeCallbacks(armDrag)
+                    target.parent?.requestDisallowInterceptTouchEvent(false)
+                    if (activeId < 0) return@setOnTouchListener true
+                    activeId = -1
+                    val dx = target.translationX; val dy = target.translationY
+                    if (!dragging) {
+                        clearVisuals(slot)
+                        target.performClick()
+                        return@setOnTouchListener true
+                    }
+                    if (abs(dy) > dp(52) && abs(dy) > abs(dx) * 0.65f) {
+                        val origin = chipScreenRect(slot)
+                        settleNeighbors()
+                        detach(slot, origin)
+                    } else {
+                        commitOrder(slot, targetIndex)
+                    }
                     true
                 }
                 MotionEvent.ACTION_CANCEL -> {
-                    target.parent.requestDisallowInterceptTouchEvent(false)
-                    target.animate().translationX(0f).translationY(0f).alpha(1f).setDuration(AppMotion.duration(activity, 140)).start()
+                    target.removeCallbacks(armDrag)
+                    target.parent?.requestDisallowInterceptTouchEvent(false)
+                    activeId = -1
+                    // Nothing is reordered during the drag, so cancellation only restores the visuals.
+                    clearVisuals(slot)
                     true
                 }
                 else -> false
@@ -156,25 +234,89 @@ class TabbedFileManagerPanel(
         }
     }
 
-    private fun reorder(slot: Slot, dx: Float) {
+    /** Live pre-arrange: neighbours between the dragged chip and its slot surrender with a short slide. */
+    private fun previewNeighbors(slot: Slot, targetIndex: Int) {
         val from = slots.indexOf(slot)
-        val to = (from + (dx / dp(210)).roundToInt()).coerceIn(0, slots.lastIndex)
-        if (from == to) return
-        val reordered = slots.toMutableList().apply { removeAt(from); add(to, slot) }
-        val chips = reordered.map { requireNotNull(it.tab.customView) }
-        // Material tabs own their index; rebuild only tab metadata, preserving every directory view.
-        strip.removeAllTabs()
-        slots.clear()
-        reordered.forEachIndexed { index, current ->
-            val tab = strip.newTab()
-            val chip = chips[index]
-            current.tab = tab
-            tab.customView = chip
-            slots += current
-            updateLabel(current, current.panel.locationPath)
-            strip.addTab(tab, false)
+        val unit = (slot.chip.parent as View).width.toFloat()
+        slots.forEachIndexed { index, current ->
+            if (current === slot) return@forEachIndexed
+            val shift = when {
+                from < targetIndex && index in (from + 1)..targetIndex -> -unit
+                from > targetIndex && index in targetIndex until from -> unit
+                else -> 0f
+            }
+            val chip = current.chip
+            if (chip.translationX != shift) {
+                AppMotion.cancel(chip)
+                if (AppMotion.reducedMotion(activity)) chip.translationX = shift
+                else chip.animate().translationX(shift).setDuration(AppMotion.duration(activity, 140))
+                    .setInterpolator(MotionTokens.EaseOut).start()
+            }
+        }
+    }
+
+    private fun settleNeighbors() { slots.forEach { AppMotion.cancel(it.chip); it.chip.translationX = 0f } }
+
+    private fun clearVisuals(slot: Slot) {
+        slots.forEach { current ->
+            val chip = current.chip
+            AppMotion.cancel(chip)
+            if (AppMotion.reducedMotion(activity)) { chip.translationX = 0f; chip.translationY = 0f; chip.alpha = 1f }
+            else chip.animate().translationX(0f).translationY(0f).alpha(1f)
+                .setDuration(AppMotion.duration(activity, 140)).setInterpolator(MotionTokens.EaseOut).start()
+        }
+    }
+
+    /** Single commit: rebuild Material tab metadata once, then FLIP every chip from its real screen position. */
+    private fun commitOrder(slot: Slot, to: Int) {
+        val from = slots.indexOf(slot)
+        if (from < 0) return
+        val target = to.coerceIn(0, slots.lastIndex)
+        val before = LinkedHashMap<Slot, RectF>()
+        slots.forEach { current -> chipScreenRect(current)?.let { before[current] = it } }
+        if (from != target) {
+            val reordered = slots.toMutableList().apply { removeAt(from); add(target, slot) }
+            val chips = reordered.map { it.chip }
+            strip.removeAllTabs()
+            slots.clear()
+            reordered.forEachIndexed { index, current ->
+                val tab = strip.newTab()
+                current.tab = tab
+                tab.customView = chips[index]
+                slots += current
+                updateLabel(current, current.panel.locationPath)
+                strip.addTab(tab, false)
+                allowTabOverflow(chips[index])
+            }
         }
         slot.tab.select()
+        // Pre-draw: new layout is complete and nothing has drawn yet, so each chip can offset from its real
+        // old screen rect to its new one in a single pre-draw pass before animating home.
+        slots.forEach { it.chip.translationX = 0f; it.chip.translationY = 0f }
+        strip.doOnPreDraw {
+            val reduced = AppMotion.reducedMotion(activity)
+            slots.forEach { current ->
+                val chip = current.chip
+                val old = before[current]
+                val now = chipScreenRect(current)
+                AppMotion.cancel(chip)
+                chip.alpha = 1f
+                if (reduced || old == null || now == null) return@forEach
+                chip.translationX = old.centerX() - now.centerX()
+                chip.translationY = old.centerY() - now.centerY()
+                chip.animate().translationX(0f).translationY(0f)
+                    .setDuration(AppMotion.duration(activity, 180)).setInterpolator(MotionTokens.EaseOut).start()
+            }
+        }
+    }
+
+    /** World rect of a chip, derived from the strip origin plus layout offset and live translation. */
+    private fun chipScreenRect(slot: Slot): RectF? {
+        val chip = slot.tab.customView ?: return null
+        if (chip.width == 0 || chip.height == 0) return null
+        val origin = IntArray(2).also(chip::getLocationOnScreen)
+        return RectF(origin[0].toFloat(), origin[1].toFloat(),
+            (origin[0] + chip.width).toFloat(), (origin[1] + chip.height).toFloat())
     }
 
     fun onHostResume() { slots.getOrNull(strip.selectedTabPosition)?.panel?.onHostResume() }
@@ -182,6 +324,7 @@ class TabbedFileManagerPanel(
         slots.filter { it.panel.parent == null }.forEach { io.github.androiddesktop.UiDpiUpdater.update(it.panel, previous, current) }
     }
     fun dispose() {
+        AppMotion.cancel(host)
         slots.forEach { it.panel.dispose() }
         slots.clear(); host.removeAllViews(); strip.removeAllTabs()
     }
@@ -200,12 +343,25 @@ class TabbedFileManagerPanel(
         return super.dispatchKeyEvent(event)
     }
 
-    private fun button(textValue: String, description: Int, action: () -> Unit) = MaterialButton(activity).apply {
-        text = textValue; contentDescription = activity.getString(description); isAllCaps = false
+    private fun iconButton(iconRes: Int, description: Int, action: () -> Unit) = MaterialButton(activity).apply {
+        text = ""
+        icon = ContextCompat.getDrawable(activity, iconRes)
+        iconTint = ColorStateList.valueOf(Material3Tokens.OnSurfaceVariant)
+        backgroundTintList = ColorStateList.valueOf(Color.TRANSPARENT)
+        rippleColor = ColorStateList.valueOf(androidx.core.graphics.ColorUtils.setAlphaComponent(Material3Tokens.Primary, 64))
+        iconGravity = MaterialButton.ICON_GRAVITY_TEXT_START
+        iconPadding = 0
+        iconSize = dp(20)
+        contentDescription = activity.getString(description)
+        isAllCaps = false
         minWidth = 0; minimumWidth = 0; insetTop = 0; insetBottom = 0
         setPadding(0, 0, 0, 0); cornerRadius = dp(24); setOnClickListener { action() }
     }
     private fun dp(value: Int) = (value * resources.displayMetrics.density).roundToInt()
 }
 
-class FileTabTransfer internal constructor(internal val panel: FileManagerPanel)
+class FileTabTransfer internal constructor(
+    internal val panel: FileManagerPanel,
+    /** Screen rect the chip occupied when the user released it; null for keyboard/programmatic handoff. */
+    val launchOriginRect: RectF? = null,
+)

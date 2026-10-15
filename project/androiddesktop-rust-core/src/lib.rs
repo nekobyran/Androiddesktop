@@ -8,8 +8,21 @@ use jni::sys::{
 use jni::JNIEnv;
 use serde::{Deserialize, Serialize};
 use std::net::IpAddr;
+mod browser_library;
+mod dock_windows;
+pub use dock_windows::dock_window_plan;
 mod display_profiles;
 mod office_tiles;
+
+pub use browser_library::{
+    browser_library_empty_state, browser_library_entries, browser_library_normalize_url,
+    browser_library_query, browser_library_transition, BrowserLibraryEntry, BrowserLibraryState,
+    BrowserLibraryTransition, BROWSER_LIBRARY_ACTION_BOOKMARK_ADD,
+    BROWSER_LIBRARY_ACTION_BOOKMARK_CLEAR, BROWSER_LIBRARY_ACTION_BOOKMARK_EDIT,
+    BROWSER_LIBRARY_ACTION_BOOKMARK_REMOVE, BROWSER_LIBRARY_ACTION_HISTORY_CLEAR,
+    BROWSER_LIBRARY_ACTION_HISTORY_REMOVE, BROWSER_LIBRARY_ACTION_HISTORY_VISIT,
+    BROWSER_LIBRARY_COLLECTION_BOOKMARKS, BROWSER_LIBRARY_COLLECTION_HISTORY,
+};
 
 #[no_mangle]
 pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_officeVisibleTiles(
@@ -168,15 +181,17 @@ pub const DESKTOP_ITEM_ACTION_ADD_APP: i32 = 1;
 pub const DESKTOP_ITEM_ACTION_RENAME: i32 = 2;
 pub const DESKTOP_ITEM_ACTION_MOVE: i32 = 3;
 pub const DESKTOP_ITEM_ACTION_MOVE_TO_FOLDER: i32 = 4;
-pub const DESKTOP_ITEM_ACTION_REMOVE_APP: i32 = 5;
+pub const DESKTOP_ITEM_ACTION_REMOVE_ITEM: i32 = 5;
 pub const DESKTOP_ITEM_ACTION_DELETE_FOLDER: i32 = 6;
 pub const DESKTOP_ITEM_ACTION_ARRANGE_ROOT: i32 = 7;
-pub const DESKTOP_ITEM_ACTION_MERGE_APPS: i32 = 8;
+pub const DESKTOP_ITEM_ACTION_MERGE_ITEMS: i32 = 8;
+pub const DESKTOP_ITEM_ACTION_ADD_FILE: i32 = 9;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 enum DesktopItemKindCore {
     App,
     Folder,
+    File,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -186,6 +201,8 @@ struct DesktopItemCore {
     title: String,
     #[serde(rename = "package", default)]
     package_name: String,
+    #[serde(rename = "filePath", skip_serializing_if = "Option::is_none")]
+    file_path: Option<String>,
     #[serde(rename = "parent", default)]
     parent_folder_id: Option<String>,
     #[serde(default)]
@@ -224,6 +241,13 @@ pub fn desktop_item_packages(state_json: &str) -> Result<Vec<String>, String> {
         .collect())
 }
 
+pub fn desktop_item_file_paths(state_json: &str) -> Result<Vec<String>, String> {
+    Ok(desktop_items_decode(state_json)?
+        .into_iter()
+        .map(|item| item.file_path.unwrap_or_default())
+        .collect())
+}
+
 pub fn desktop_item_parents(state_json: &str) -> Result<Vec<String>, String> {
     Ok(desktop_items_decode(state_json)?
         .into_iter()
@@ -238,6 +262,7 @@ pub fn desktop_item_data(state_json: &str) -> Result<Vec<i32>, String> {
         let kind = match item.kind {
             DesktopItemKindCore::App => 0,
             DesktopItemKindCore::Folder => 1,
+            DesktopItemKindCore::File => 2,
         };
         packed.extend_from_slice(&[kind, item.x, item.y]);
     }
@@ -250,6 +275,7 @@ pub struct DesktopItemsTransition<'a> {
     pub id: &'a str,
     pub title: &'a str,
     pub package_name: &'a str,
+    pub file_path: &'a str,
     pub parent_folder_id: &'a str,
     pub values: [i32; 4],
 }
@@ -261,6 +287,7 @@ pub fn desktop_items_transition(request: DesktopItemsTransition<'_>) -> Result<S
         id,
         title,
         package_name,
+        file_path,
         parent_folder_id,
         values: [value0, value1, value2, value3],
     } = request;
@@ -282,21 +309,34 @@ pub fn desktop_items_transition(request: DesktopItemsTransition<'_>) -> Result<S
                 kind: DesktopItemKindCore::Folder,
                 title: normalized.to_string(),
                 package_name: String::new(),
+                file_path: None,
                 parent_folder_id: None,
                 x: value0,
                 y: value1,
             });
         }
-        DESKTOP_ITEM_ACTION_ADD_APP => {
-            if package_name.trim().is_empty() {
+        DESKTOP_ITEM_ACTION_ADD_APP | DESKTOP_ITEM_ACTION_ADD_FILE => {
+            let kind = if action == DESKTOP_ITEM_ACTION_ADD_FILE {
+                DesktopItemKindCore::File
+            } else {
+                DesktopItemKindCore::App
+            };
+            if kind == DesktopItemKindCore::App && package_name.trim().is_empty() {
                 return Err("Desktop app requires a package id".to_string());
             }
+            if kind == DesktopItemKindCore::File && !file_path.starts_with('/') {
+                return Err("Desktop file requires an absolute Android path".to_string());
+            }
             if items.iter().any(|item| {
-                item.kind == DesktopItemKindCore::App
-                    && item.package_name == package_name
+                item.kind == kind
+                    && match kind {
+                        DesktopItemKindCore::App => item.package_name == package_name,
+                        DesktopItemKindCore::File => item.file_path.as_deref() == Some(file_path),
+                        DesktopItemKindCore::Folder => unreachable!(),
+                    }
                     && item.parent_folder_id == parent
             }) {
-                return Err("App already exists in this desktop location".to_string());
+                return Err("Item already exists in this desktop location".to_string());
             }
             if let Some(folder_id) = parent.as_deref() {
                 if !items
@@ -308,9 +348,14 @@ pub fn desktop_items_transition(request: DesktopItemsTransition<'_>) -> Result<S
             }
             items.push(DesktopItemCore {
                 id: id.to_string(),
-                kind: DesktopItemKindCore::App,
+                kind,
                 title: title.to_string(),
-                package_name: package_name.to_string(),
+                package_name: if kind == DesktopItemKindCore::App {
+                    package_name.to_string()
+                } else {
+                    String::new()
+                },
+                file_path: (kind == DesktopItemKindCore::File).then(|| file_path.to_string()),
                 parent_folder_id: parent,
                 x: value0,
                 y: value1,
@@ -336,8 +381,8 @@ pub fn desktop_items_transition(request: DesktopItemsTransition<'_>) -> Result<S
                 .iter()
                 .position(|item| item.id == id)
                 .ok_or_else(|| "Desktop item does not exist".to_string())?;
-            if items[target_index].kind != DesktopItemKindCore::App {
-                return Err("Only apps can be moved into folders".to_string());
+            if items[target_index].kind == DesktopItemKindCore::Folder {
+                return Err("Folders cannot be moved into folders".to_string());
             }
             if let Some(folder_id) = parent.as_deref() {
                 if !items
@@ -346,25 +391,24 @@ pub fn desktop_items_transition(request: DesktopItemsTransition<'_>) -> Result<S
                 {
                     return Err("Folder does not exist".to_string());
                 }
-                let package = items[target_index].package_name.clone();
-                if items.iter().enumerate().any(|(index, item)| {
-                    index != target_index
-                        && item.kind == DesktopItemKindCore::App
-                        && item.package_name == package
-                        && item.parent_folder_id.as_deref() == Some(folder_id)
-                }) {
-                    return Err("App already exists in destination folder".to_string());
-                }
+            }
+            let target = &items[target_index];
+            if items.iter().enumerate().any(|(index, item)| {
+                index != target_index
+                    && desktop_items_same_source(item, target)
+                    && item.parent_folder_id == parent
+            }) {
+                return Err("Item already exists in destination location".to_string());
             }
             items[target_index].parent_folder_id = parent;
         }
-        DESKTOP_ITEM_ACTION_REMOVE_APP => {
+        DESKTOP_ITEM_ACTION_REMOVE_ITEM => {
             let target = items
                 .iter()
                 .find(|item| item.id == id)
                 .ok_or_else(|| "Desktop item does not exist".to_string())?;
-            if target.kind != DesktopItemKindCore::App {
-                return Err("Only app items can be removed directly".to_string());
+            if target.kind == DesktopItemKindCore::Folder {
+                return Err("Folders require the delete folder action".to_string());
             }
             items.retain(|item| item.id != id);
         }
@@ -375,7 +419,17 @@ pub fn desktop_items_transition(request: DesktopItemsTransition<'_>) -> Result<S
             {
                 return Err("Folder does not exist".to_string());
             }
-            items.retain(|item| item.id != id);
+            let duplicate_children: Vec<String> = items
+                .iter()
+                .filter(|child| child.parent_folder_id.as_deref() == Some(id))
+                .filter(|child| {
+                    items.iter().any(|root| {
+                        root.parent_folder_id.is_none() && desktop_items_same_source(root, child)
+                    })
+                })
+                .map(|child| child.id.clone())
+                .collect();
+            items.retain(|item| item.id != id && !duplicate_children.contains(&item.id));
             for item in items
                 .iter_mut()
                 .filter(|item| item.parent_folder_id.as_deref() == Some(id))
@@ -383,28 +437,28 @@ pub fn desktop_items_transition(request: DesktopItemsTransition<'_>) -> Result<S
                 item.parent_folder_id = None;
             }
         }
-        DESKTOP_ITEM_ACTION_MERGE_APPS => {
+        DESKTOP_ITEM_ACTION_MERGE_ITEMS => {
             let source_index = items
                 .iter()
                 .position(|item| item.id == id)
-                .ok_or_else(|| "Dragged desktop app does not exist".to_string())?;
+                .ok_or_else(|| "Dragged desktop item does not exist".to_string())?;
             let target_id = parent_folder_id;
             let target_index = items
                 .iter()
                 .position(|item| item.id == target_id)
                 .ok_or_else(|| "Folder merge target does not exist".to_string())?;
             if source_index == target_index {
-                return Err("Cannot merge a desktop app with itself".to_string());
+                return Err("Cannot merge a desktop item with itself".to_string());
             }
-            if items[source_index].kind != DesktopItemKindCore::App
-                || items[target_index].kind != DesktopItemKindCore::App
+            if items[source_index].kind == DesktopItemKindCore::Folder
+                || items[target_index].kind == DesktopItemKindCore::Folder
                 || items[source_index].parent_folder_id.is_some()
                 || items[target_index].parent_folder_id.is_some()
             {
-                return Err("Folder merge requires two root desktop apps".to_string());
+                return Err("Folder merge requires two root desktop items".to_string());
             }
-            if items[source_index].package_name == items[target_index].package_name {
-                return Err("Folder cannot contain duplicate app packages".to_string());
+            if desktop_items_same_source(&items[source_index], &items[target_index]) {
+                return Err("Folder cannot contain duplicate sources".to_string());
             }
             let folder_id = package_name.trim();
             if folder_id.is_empty() || items.iter().any(|item| item.id == folder_id) {
@@ -426,6 +480,7 @@ pub fn desktop_items_transition(request: DesktopItemsTransition<'_>) -> Result<S
                     kind: DesktopItemKindCore::Folder,
                     title: folder_title.to_string(),
                     package_name: String::new(),
+                    file_path: None,
                     parent_folder_id: None,
                     x: folder_x,
                     y: folder_y,
@@ -451,6 +506,15 @@ pub fn desktop_items_transition(request: DesktopItemsTransition<'_>) -> Result<S
         _ => return Err(format!("unknown desktop item action: {action}")),
     }
     desktop_items_encode(&items)
+}
+
+fn desktop_items_same_source(left: &DesktopItemCore, right: &DesktopItemCore) -> bool {
+    left.kind == right.kind
+        && match left.kind {
+            DesktopItemKindCore::App => left.package_name == right.package_name,
+            DesktopItemKindCore::File => left.file_path == right.file_path,
+            DesktopItemKindCore::Folder => false,
+        }
 }
 
 pub const DESKTOP_WIDGET_ACTION_ADD: i32 = 0;
@@ -3082,6 +3146,7 @@ pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_desktopIt
     id: JString,
     title: JString,
     package_name: JString,
+    file_path: JString,
     parent_folder_id: JString,
     value0: jint,
     value1: jint,
@@ -3093,6 +3158,7 @@ pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_desktopIt
         let id = jni_string_arg(&mut env, &id, "desktop item id")?;
         let title = jni_string_arg(&mut env, &title, "desktop item title")?;
         let package_name = jni_string_arg(&mut env, &package_name, "desktop item package")?;
+        let file_path = jni_string_arg(&mut env, &file_path, "desktop item file path")?;
         let parent_folder_id = jni_string_arg(&mut env, &parent_folder_id, "desktop item parent")?;
         desktop_items_transition(DesktopItemsTransition {
             state_json: &state_json,
@@ -3100,6 +3166,7 @@ pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_desktopIt
             id: &id,
             title: &title,
             package_name: &package_name,
+            file_path: &file_path,
             parent_folder_id: &parent_folder_id,
             values: [value0, value1, value2, value3],
         })
@@ -3138,6 +3205,17 @@ pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_desktopIt
     let result = jni_string_arg(&mut env, &state_json, "desktop item state")
         .and_then(|state| desktop_item_packages(&state));
     jni_string_array_result(&mut env, result, "desktop item packages")
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_desktopItemFilePaths(
+    mut env: JNIEnv,
+    _class: JClass,
+    state_json: JString,
+) -> jobjectArray {
+    let result = jni_string_arg(&mut env, &state_json, "desktop item state")
+        .and_then(|state| desktop_item_file_paths(&state));
+    jni_string_array_result(&mut env, result, "desktop item file paths")
 }
 
 #[no_mangle]
@@ -3408,6 +3486,87 @@ pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_browserRe
     let result = jni_string_arg(&mut env, &input, "browser input")
         .and_then(|input| browser_resolve_input(engine_id, &input));
     jni_command_result(&mut env, result, "browser resolve input")
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_browserLibraryTransition(
+    mut env: JNIEnv,
+    _class: JClass,
+    state_json: JString,
+    action: jint,
+    url: JString,
+    title: JString,
+    timestamp: jlong,
+    old_url: JString,
+) -> jstring {
+    let result = (|| -> Result<String, String> {
+        let state_json = jni_string_arg(&mut env, &state_json, "browser library state")?;
+        let url = jni_string_arg(&mut env, &url, "browser library url")?;
+        let title = jni_string_arg(&mut env, &title, "browser library title")?;
+        let old_url = jni_string_arg(&mut env, &old_url, "browser library old url")?;
+        browser_library_transition(BrowserLibraryTransition {
+            state_json: &state_json,
+            action,
+            url: &url,
+            title: &title,
+            timestamp,
+            old_url: &old_url,
+        })
+    })();
+    jni_command_result(&mut env, result, "browser library transition")
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_browserLibraryEntries(
+    mut env: JNIEnv,
+    _class: JClass,
+    state_json: JString,
+    collection: jint,
+) -> jstring {
+    let result = jni_string_arg(&mut env, &state_json, "browser library state")
+        .and_then(|state_json| browser_library_entries(&state_json, collection));
+    jni_command_result(&mut env, result, "browser library entries")
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_browserLibraryQuery(
+    mut env: JNIEnv,
+    _class: JClass,
+    state_json: JString,
+    collection: jint,
+    query: JString,
+    offset: jint,
+    limit: jint,
+) -> jstring {
+    let result = (|| -> Result<String, String> {
+        let state_json = jni_string_arg(&mut env, &state_json, "browser library state")?;
+        let query = jni_string_arg(&mut env, &query, "browser library query")?;
+        browser_library_query(&state_json, collection, &query, offset, limit)
+    })();
+    jni_command_result(&mut env, result, "browser library query")
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_browserLibraryNormalizeUrl(
+    mut env: JNIEnv,
+    _class: JClass,
+    url: JString,
+) -> jstring {
+    let result = jni_string_arg(&mut env, &url, "browser library url")
+        .and_then(|url| browser_library_normalize_url(&url));
+    jni_command_result(&mut env, result, "browser library normalize url")
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_browserLibraryEmptyState(
+    mut env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    jni_string_result(
+        &mut env,
+        browser_library_empty_state(),
+        "browser library empty state",
+    )
 }
 
 #[no_mangle]
@@ -4861,6 +5020,47 @@ pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_remotePai
     }
 }
 
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_dockWindowPlan(
+    mut env: JNIEnv,
+    _class: JClass,
+    ids: JIntArray,
+    identities: JObjectArray,
+    flags: JIntArray,
+    focused: jint,
+    pinned: JObjectArray,
+    to_icon: jboolean,
+) -> jintArray {
+    let result = (|| -> Result<Vec<i32>, String> {
+        let ids = jni_dock_ints(&env, &ids)?;
+        let flags = jni_dock_ints(&env, &flags)?;
+        let identities = jni_string_array_arg(&mut env, &identities, "Dock identities")?;
+        let pinned = jni_string_array_arg(&mut env, &pinned, "Dock pinned identities")?;
+        dock_window_plan(
+            &ids,
+            &identities,
+            &flags,
+            focused,
+            &pinned,
+            to_icon == JNI_TRUE,
+        )
+    })();
+    match result {
+        Ok(values) => jni_int_array(&mut env, &values, "Dock plan"),
+        Err(error) => {
+            let _ = env.throw_new("java/lang/IllegalArgumentException", error);
+            std::ptr::null_mut()
+        }
+    }
+}
+fn jni_dock_ints(env: &JNIEnv, array: &JIntArray) -> Result<Vec<i32>, String> {
+    let length = env.get_array_length(array).map_err(|e| e.to_string())?;
+    let mut values = vec![0; length as usize];
+    env.get_int_array_region(array, 0, &mut values)
+        .map_err(|e| e.to_string())?;
+    Ok(values)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5036,6 +5236,7 @@ mod tests {
             id,
             title,
             package_name,
+            file_path: "",
             parent_folder_id,
             values,
         })
@@ -5373,7 +5574,7 @@ mod tests {
         .unwrap();
         let merged = desktop_transition(
             &state,
-            DESKTOP_ITEM_ACTION_MERGE_APPS,
+            DESKTOP_ITEM_ACTION_MERGE_ITEMS,
             "app-a",
             "Utilities",
             "folder-new",
@@ -5402,7 +5603,7 @@ mod tests {
         );
         assert!(desktop_transition(
             &merged,
-            DESKTOP_ITEM_ACTION_MERGE_APPS,
+            DESKTOP_ITEM_ACTION_MERGE_ITEMS,
             "app-a",
             "Again",
             "folder-again",

@@ -31,6 +31,14 @@ Rust 计算当前可见区域及一圈瓦片。固定瓦片为 384 个物理像�
 
 当前文档仅说明已接入的路径，不表示已经完成 WPS 级生产验收。完整 Office 窗口入口、工具栏各功能、复杂版式、字体、PDF 编辑、保存错误、多窗口及长期性能仍按总体验收矩阵推进。
 
+## 查找与替换
+
+现有 HTML 查找面板增加替换输入、单次替换及全部替换。`Ctrl+F` 打开查找，`Ctrl+H` 打开替换；替换内容留空表示删除匹配内容。面板宽度随窗口约束变化，替换行展开使用连续动画，并遵守 reduced motion。只读文档保留查找，替换操作禁用。
+
+实际操作使用匹配版本 LibreOffice 的 [SvxSearchCmd](https://github.com/LibreOffice/core/blob/libreoffice-26.2.6.3/include/svl/srchitem.hxx) 和 [SearchItem 参数转换](https://github.com/LibreOffice/core/blob/libreoffice-26.2.6.3/svl/source/items/srchitem.cxx)：`SearchItem.SearchString`、`ReplaceString`、`Backward` 和 `Command`；查询为 0，单次替换为 2，全部替换为 3。
+
+Kotlin 按显式 `SearchItem.Command` 将替换 2/3 记为编辑，将查询 0/1 保持为非编辑。2026-10-16 两项真实 DOCX 检查通过：三处中文/Ω/Emoji 全部替换、保存及重开，以及只读搜索和桥接替换拒绝，4.918 秒。证据为 `runtime/mumu-1/office-find-replace-focus-final/`。修复了查找面板 visibility 过渡阻止即时聚焦的问题；打开立即可聚焦，关闭保留渐隐。
+
 ## 2026-10-14 原生窗口及生产路径实测
 
 `command/Verify-OfficeWindow.ps1 -SkipBuild` 在唯一任务设备 MuMu 1（Android 15，`127.0.0.1:16416`）完成 7 项测试，33.515 秒全部通过。证据位于 `verification/desktop-upgrade/runtime/mumu-1/office-checkpoint-full-suite/`：
@@ -47,3 +55,5 @@ Rust 计算当前可见区域及一圈瓦片。固定瓦片为 384 个物理像�
 该轮宿主截图曾被 Windows `git-remote-https.exe` 错误弹窗遮挡，因此只把 instrumentation 和设备图片作为该轮运行证据；宿主无遮挡视觉验收单独推进。此前完整序列曾出现保存状态等待失败，随后针对性两项和完整七项通过，尚未将历史失败精确归因于环境。
 
 2026-10-15 的最新完整回归位于 `runtime/mumu-1/office-host-final/`，7 项 / 33.348 秒通过。该轮宿主图片仍被其他 Codex 窗口及 Git 错误弹窗覆盖，不能计作宿主视觉通过；验证脚本已增加实际前台检查。设备原生窗口图片与运行证据分别保留。
+
+2026-10-16 完整回归 `runtime/mumu-1/office-browser-dock-host-final/` 七项 / 34.233 秒通过。已恢复并激活任务拥有的 MuMu 1，实际查看 `host-office.png`：Windows 宿主窗口中是本项目原生 Office 文档、工具栏和标题栏，没有其他 Windows 窗口遮挡。主机只有一块显示器，取证范围为该模拟器窗口。查找替换的设备截图仍可能受到此前连续操作排队的系统 Toast 遮挡，不把该图视为完整视觉验收。
