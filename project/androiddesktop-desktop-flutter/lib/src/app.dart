@@ -2,17 +2,20 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_design/flutter_design.dart' as design;
 
 import 'pages/home/home_page.dart';
 import 'shared/platform/remote_core_bridge.dart';
+import 'shared/platform/windows_fullscreen_adapter.dart';
 import 'shared/startup_splash.dart';
 import 'shared/window_resize_blur.dart';
 
 class App extends StatefulWidget {
-  const App({super.key, this.remoteApi});
+  const App({super.key, this.remoteApi, this.fullscreenController});
 
   final RemoteDesktopApi? remoteApi;
+  final RemoteFullscreenController? fullscreenController;
 
   @override
   State<App> createState() => _AppState();
@@ -24,10 +27,14 @@ class _AppState extends State<App> with SingleTickerProviderStateMixin {
   final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
   late final design.MethodChannelAppWindowsBackdropPlatform _backdropPlatform;
   late final design.AppWindowsBackdropController _backdrop;
+  late final RemoteFullscreenController _fullscreen;
+  late final bool _ownsFullscreenController;
 
   @override
   void initState() {
     super.initState();
+    _ownsFullscreenController = widget.fullscreenController == null;
+    _fullscreen = widget.fullscreenController ?? RemoteFullscreenController();
     _backdropPlatform = design.MethodChannelAppWindowsBackdropPlatform();
     _backdrop = design.AppWindowsBackdropController(
       vsync: this,
@@ -50,6 +57,7 @@ class _AppState extends State<App> with SingleTickerProviderStateMixin {
   @override
   void dispose() {
     _backdrop.dispose();
+    if (_ownsFullscreenController) _fullscreen.dispose();
     unawaited(_backdropPlatform.dispose());
     super.dispose();
   }
@@ -81,20 +89,58 @@ class _AppState extends State<App> with SingleTickerProviderStateMixin {
         title: _title,
         icon: Icons.apps_rounded,
         child: WindowResizeBlurHost(
-          child: ListenableBuilder(
-            listenable: _backdrop,
-            builder: (context, _) => design.AppWindowsShell(
-              navigatorKey: _navigatorKey,
-              title: _title,
-              closeTopTransientLayer: () => false,
-              nativeMaterialVisible: _backdrop.nativeActive,
-              materialAnimation: _backdrop.progress,
-              child: child ?? const SizedBox.shrink(),
+          child: RemoteFullscreenScope(
+            controller: _fullscreen,
+            child: ValueListenableBuilder<bool>(
+              valueListenable: _fullscreen,
+              builder: (context, fullscreen, _) => ListenableBuilder(
+                listenable: _backdrop,
+                builder: (context, _) {
+                  final navigator = child ?? const SizedBox.shrink();
+                  if (fullscreen) {
+                    return _AppKeyboardHost(
+                      navigatorKey: _navigatorKey,
+                      child: ColoredBox(color: Colors.black, child: navigator),
+                    );
+                  }
+                  return design.AppWindowsShell(
+                    navigatorKey: _navigatorKey,
+                    title: _title,
+                    closeTopTransientLayer: () => false,
+                    nativeMaterialVisible: _backdrop.nativeActive,
+                    materialAnimation: _backdrop.progress,
+                    child: navigator,
+                  );
+                },
+              ),
             ),
           ),
         ),
       ),
       home: HomePage(remoteApi: widget.remoteApi),
+    );
+  }
+}
+
+/// Keeps Escape routing available while the desktop chrome is hidden.
+class _AppKeyboardHost extends StatelessWidget {
+  const _AppKeyboardHost({required this.navigatorKey, required this.child});
+
+  final GlobalKey<NavigatorState> navigatorKey;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final escapeDispatcher = design.AppEscapeDispatcher(
+      navigatorKey: navigatorKey,
+      closeTopTransientLayer: () => false,
+    );
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.escape):
+            escapeDispatcher.dispatch,
+      },
+      child: Focus(child: child),
     );
   }
 }

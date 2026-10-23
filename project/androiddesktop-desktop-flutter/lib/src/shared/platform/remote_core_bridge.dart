@@ -46,6 +46,120 @@ final class RemoteSessionView {
   final String mediaUri;
 }
 
+final class RemoteModifiers {
+  const RemoteModifiers({
+    this.shift = false,
+    this.control = false,
+    this.alt = false,
+    this.meta = false,
+    this.capsLock = false,
+    this.numLock = false,
+  });
+
+  final bool shift;
+  final bool control;
+  final bool alt;
+  final bool meta;
+  final bool capsLock;
+  final bool numLock;
+
+  Map<String, Object> toJson() => <String, Object>{
+    'shift': shift,
+    'control': control,
+    'alt': alt,
+    'meta': meta,
+    'capsLock': capsLock,
+    'numLock': numLock,
+  };
+}
+
+enum RemotePointerPhase {
+  down,
+  up,
+  move,
+  cancel,
+  hoverEnter,
+  hoverMove,
+  hoverExit,
+}
+
+final class RemotePointerIntent {
+  const RemotePointerIntent({
+    required this.phase,
+    required this.x,
+    required this.y,
+    required this.buttons,
+    required this.changedButton,
+    required this.modifiers,
+  });
+
+  final RemotePointerPhase phase;
+  final int x;
+  final int y;
+  final int buttons;
+  final int changedButton;
+  final RemoteModifiers modifiers;
+
+  Map<String, Object> toJson() => <String, Object>{
+    'phase': phase.name,
+    'x': x,
+    'y': y,
+    'buttons': buttons,
+    'changedButton': changedButton,
+    'modifiers': modifiers.toJson(),
+  };
+}
+
+final class RemoteScrollIntent {
+  const RemoteScrollIntent({
+    required this.x,
+    required this.y,
+    required this.horizontal,
+    required this.vertical,
+    required this.buttons,
+    required this.modifiers,
+  });
+
+  final int x;
+  final int y;
+  final double horizontal;
+  final double vertical;
+  final int buttons;
+  final RemoteModifiers modifiers;
+
+  Map<String, Object> toJson() => <String, Object>{
+    'x': x,
+    'y': y,
+    'horizontal': horizontal,
+    'vertical': vertical,
+    'buttons': buttons,
+    'modifiers': modifiers.toJson(),
+  };
+}
+
+enum RemoteKeyboardPhase { down, up, repeat }
+
+final class RemoteKeyboardIntent {
+  const RemoteKeyboardIntent({
+    required this.phase,
+    required this.physicalKey,
+    required this.logicalKey,
+    required this.modifiers,
+  });
+
+  final RemoteKeyboardPhase phase;
+  final int physicalKey;
+  final int logicalKey;
+  final RemoteModifiers modifiers;
+
+  Map<String, Object> toJson() => <String, Object>{
+    'phase': phase.name,
+    'physicalKey': physicalKey,
+    'logicalKey': logicalKey,
+    'modifiers': modifiers.toJson(),
+  };
+}
+
 abstract interface class RemoteDesktopApi {
   Stream<List<RemoteDeviceView>> watchDevices();
 
@@ -55,9 +169,15 @@ abstract interface class RemoteDesktopApi {
 
   Future<RemoteSessionView> openSession(String deviceId);
 
-  Future<void> tap(String sessionId, int x, int y);
+  Future<void> pointer(String sessionId, RemotePointerIntent intent);
 
-  Future<void> key(String sessionId, int keyCode);
+  Future<void> scroll(String sessionId, RemoteScrollIntent intent);
+
+  Future<void> keyboard(String sessionId, RemoteKeyboardIntent intent);
+
+  Future<void> releaseInput(String sessionId);
+
+  Stream<RemoteCoreException> watchInputErrors(String sessionId);
 
   Future<void> closeSession(String sessionId);
 }
@@ -158,7 +278,6 @@ final class RemoteCoreBridge implements RemoteDesktopApi {
       'deviceId': deviceId,
       'width': 1280,
       'height': 720,
-      'density': 240,
       'fps': 60,
     });
     final rawSession = response['session'];
@@ -181,22 +300,113 @@ final class RemoteCoreBridge implements RemoteDesktopApi {
   }
 
   @override
-  Future<void> tap(String sessionId, int x, int y) async {
-    await _invoke(<String, Object>{
-      'op': 'tap',
+  Future<void> pointer(String sessionId, RemotePointerIntent intent) async {
+    _invokeRemoteCoreRequestSync(<String, Object>{
+      'op': 'pointer',
       'sessionId': sessionId,
-      'x': x,
-      'y': y,
+      'event': intent.toJson(),
     });
   }
 
   @override
-  Future<void> key(String sessionId, int keyCode) async {
-    await _invoke(<String, Object>{
-      'op': 'key',
+  Future<void> scroll(String sessionId, RemoteScrollIntent intent) async {
+    _invokeRemoteCoreRequestSync(<String, Object>{
+      'op': 'scroll',
       'sessionId': sessionId,
-      'keyCode': keyCode,
+      'event': intent.toJson(),
     });
+  }
+
+  @override
+  Future<void> keyboard(String sessionId, RemoteKeyboardIntent intent) async {
+    _invokeRemoteCoreRequestSync(<String, Object>{
+      'op': 'keyboard',
+      'sessionId': sessionId,
+      'event': intent.toJson(),
+    });
+  }
+
+  @override
+  Future<void> releaseInput(String sessionId) async {
+    final response = _invokeRemoteCoreRequestSync(<String, Object>{
+      'op': 'releaseInput',
+      'sessionId': sessionId,
+    });
+    final ticket = response['ticket'];
+    if (ticket is! int) {
+      throw const RemoteCoreException(
+        'Rust core returned an invalid input release ticket.',
+      );
+    }
+    await _invoke(<String, Object>{
+      'op': 'waitInputRelease',
+      'sessionId': sessionId,
+      'ticket': ticket,
+    });
+  }
+
+  @override
+  Stream<RemoteCoreException> watchInputErrors(String sessionId) {
+    late final StreamController<RemoteCoreException> controller;
+    var active = true;
+    Future<void>? polling;
+
+    Future<void> poll() async {
+      while (active) {
+        final Map<String, Object?> response;
+        try {
+          response = await _invoke(<String, Object>{
+            'op': 'inputErrors',
+            'sessionId': sessionId,
+            'timeoutMs': 500,
+          });
+        } catch (error, stackTrace) {
+          if (active) {
+            controller.addError(error, stackTrace);
+            unawaited(controller.close());
+          }
+          return;
+        }
+        if (!active) return;
+
+        final errors = response['errors'];
+        final closed = response['closed'];
+        if (errors is! List ||
+            errors.any((error) => error is! String) ||
+            closed is! bool) {
+          controller.add(
+            const RemoteCoreException(
+              'Rust core returned an invalid input error response.',
+            ),
+          );
+          unawaited(controller.close());
+          return;
+        }
+        for (final error in errors.cast<String>()) {
+          if (!active) return;
+          controller.add(RemoteCoreException(error));
+        }
+        if (closed) {
+          unawaited(controller.close());
+          return;
+        }
+        if (errors.isEmpty) {
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+        }
+      }
+    }
+
+    controller = StreamController<RemoteCoreException>(
+      onListen: () {
+        polling = poll();
+      },
+      onCancel: () async {
+        active = false;
+        final activePolling = polling;
+        if (activePolling != null) await activePolling;
+      },
+    );
+    return controller.stream;
   }
 
   @override
@@ -208,8 +418,21 @@ final class RemoteCoreBridge implements RemoteDesktopApi {
   }
 
   Future<Map<String, Object?>> _invoke(Map<String, Object> request) async {
-    final encoded = jsonEncode(request);
-    final raw = await Isolate.run(() => _invokeRemoteCoreSync(encoded));
+    final raw = await Isolate.run(
+      () => _invokeRemoteCoreSync(jsonEncode(request)),
+    );
+    return _decodeRemoteCoreResponse(raw);
+  }
+
+  static Map<String, Object?> _invokeRemoteCoreRequestSync(
+    Map<String, Object> request,
+  ) {
+    return _decodeRemoteCoreResponse(
+      _invokeRemoteCoreSync(jsonEncode(request)),
+    );
+  }
+
+  static Map<String, Object?> _decodeRemoteCoreResponse(String raw) {
     final decoded = jsonDecode(raw);
     if (decoded is! Map) {
       throw const RemoteCoreException('Rust core returned invalid JSON.');
@@ -263,35 +486,52 @@ typedef _DartCommand = Pointer<Utf8> Function(Pointer<Utf8> input);
 typedef _NativeStringFree = Void Function(Pointer<Utf8> value);
 typedef _DartStringFree = void Function(Pointer<Utf8> value);
 
+final class _RemoteCoreBindings {
+  _RemoteCoreBindings({required this.command, required this.stringFree});
+
+  static _RemoteCoreBindings? _instance;
+
+  final _DartCommand command;
+  final _DartStringFree stringFree;
+
+  static _RemoteCoreBindings get instance {
+    final existing = _instance;
+    if (existing != null) return existing;
+    final executableDirectory = File(Platform.resolvedExecutable).parent.path;
+    final libraryName = switch (Platform.operatingSystem) {
+      'windows' => 'androiddesktop_remote_core.dll',
+      'linux' => 'libandroiddesktop_remote_core.so',
+      'macos' => 'libandroiddesktop_remote_core.dylib',
+      final unsupported => throw UnsupportedError(
+        'Androiddesktop Remote does not support $unsupported.',
+      ),
+    };
+    final libraryPath =
+        '$executableDirectory${Platform.pathSeparator}$libraryName';
+    final library = DynamicLibrary.open(libraryPath);
+    return _instance = _RemoteCoreBindings(
+      command: library.lookupFunction<_NativeCommand, _DartCommand>(
+        'ad_remote_command',
+      ),
+      stringFree: library.lookupFunction<_NativeStringFree, _DartStringFree>(
+        'ad_remote_string_free',
+      ),
+    );
+  }
+}
+
 String _invokeRemoteCoreSync(String request) {
-  final executableDirectory = File(Platform.resolvedExecutable).parent.path;
-  final libraryName = switch (Platform.operatingSystem) {
-    'windows' => 'androiddesktop_remote_core.dll',
-    'linux' => 'libandroiddesktop_remote_core.so',
-    'macos' => 'libandroiddesktop_remote_core.dylib',
-    final unsupported => throw UnsupportedError(
-      'Androiddesktop Remote does not support $unsupported.',
-    ),
-  };
-  final libraryPath =
-      '$executableDirectory${Platform.pathSeparator}$libraryName';
-  final library = DynamicLibrary.open(libraryPath);
-  final command = library.lookupFunction<_NativeCommand, _DartCommand>(
-    'ad_remote_command',
-  );
-  final stringFree = library.lookupFunction<_NativeStringFree, _DartStringFree>(
-    'ad_remote_string_free',
-  );
+  final bindings = _RemoteCoreBindings.instance;
   final input = request.toNativeUtf8();
   try {
-    final output = command(input);
+    final output = bindings.command(input);
     if (output == nullptr) {
       throw const RemoteCoreException('Rust core returned a null response.');
     }
     try {
       return output.toDartString();
     } finally {
-      stringFree(output);
+      bindings.stringFree(output);
     }
   } finally {
     malloc.free(input);

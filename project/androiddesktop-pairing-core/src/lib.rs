@@ -216,14 +216,20 @@ impl RemotePairingState {
         let state: Self = serde_json::from_str(json)
             .map_err(|error| format!("invalid remote pairing store JSON: {error}"))?;
         if state.schema != REMOTE_PAIRING_STORE_SCHEMA {
-            return Err(format!("unsupported remote pairing schema={}", state.schema));
+            return Err(format!(
+                "unsupported remote pairing schema={}",
+                state.schema
+            ));
         }
         let mut ids = HashSet::with_capacity(state.clients.len());
         for record in &state.clients {
             validate_remote_client_id(&record.client_id)?;
             validate_remote_token_hash(&record.token_sha256)?;
             if !ids.insert(record.client_id.as_str()) {
-                return Err(format!("duplicate remote pairing client id: {}", record.client_id));
+                return Err(format!(
+                    "duplicate remote pairing client id: {}",
+                    record.client_id
+                ));
             }
         }
         Ok(state)
@@ -253,7 +259,11 @@ pub fn remote_pairing_state_pair(
     validate_remote_client_id(client_id)?;
     let token_sha256 = remote_access_token_sha256(access_token)?;
     let mut state = RemotePairingState::parse(json)?;
-    if let Some(record) = state.clients.iter_mut().find(|record| record.client_id == client_id) {
+    if let Some(record) = state
+        .clients
+        .iter_mut()
+        .find(|record| record.client_id == client_id)
+    {
         record.token_sha256 = token_sha256;
     } else {
         state.clients.push(RemotePairingRecord {
@@ -533,33 +543,28 @@ mod tests {
         assert!(validate_spake2_message("invalid").is_err());
     }
 
-        #[test]
+    #[test]
     fn remote_pairing_json_state_is_rust_owned() {
         let first_token = URL_SAFE_NO_PAD.encode([9u8; 32]);
         let replacement_token = URL_SAFE_NO_PAD.encode([8u8; 32]);
         let empty = remote_pairing_state_empty();
         assert_eq!(remote_pairing_state_count(&empty).unwrap(), 0);
 
-        let paired = remote_pairing_state_pair(
-            &empty,
-            "client-abcdefghijkl",
-            &first_token,
-        )
-        .unwrap();
+        let paired =
+            remote_pairing_state_pair(&empty, "client-abcdefghijkl", &first_token).unwrap();
         assert_eq!(remote_pairing_state_count(&paired).unwrap(), 1);
         assert_eq!(
             remote_pairing_state_authenticate(&paired, &first_token).unwrap(),
             Some("client-abcdefghijkl".to_string()),
         );
 
-        let replaced = remote_pairing_state_pair(
-            &paired,
-            "client-abcdefghijkl",
-            &replacement_token,
-        )
-        .unwrap();
+        let replaced =
+            remote_pairing_state_pair(&paired, "client-abcdefghijkl", &replacement_token).unwrap();
         assert_eq!(remote_pairing_state_count(&replaced).unwrap(), 1);
-        assert_eq!(remote_pairing_state_authenticate(&replaced, &first_token).unwrap(), None);
+        assert_eq!(
+            remote_pairing_state_authenticate(&replaced, &first_token).unwrap(),
+            None
+        );
         assert_eq!(
             remote_pairing_state_authenticate(&replaced, &replacement_token).unwrap(),
             Some("client-abcdefghijkl".to_string()),

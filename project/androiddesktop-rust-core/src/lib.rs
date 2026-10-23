@@ -14,7 +14,14 @@ mod dock_windows;
 pub use desktop_identity_migration::{desktop_items_migrate_v1, workbench_migrate_v1};
 pub use dock_windows::dock_window_plan;
 mod display_profiles;
+mod office_comments;
 mod office_tiles;
+
+mod desktop_app_widgets;
+pub use desktop_app_widgets::{
+    app_widgets_normalize, app_widgets_transition, AppWidgetPending, AppWidgetRecord,
+    AppWidgetStage, AppWidgetState,
+};
 
 pub use browser_library::{
     browser_library_empty_state, browser_library_entries, browser_library_normalize_url,
@@ -45,6 +52,17 @@ pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_officeVis
         [left, top, width, height],
     );
     jni_float_array(&mut env, &values, "office tiles")
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_officeCommentText(
+    mut env: JNIEnv,
+    _class: JClass,
+    html: JString,
+) -> jstring {
+    let result = jni_string_arg(&mut env, &html, "office comment html")
+        .map(|html| office_comments::comment_text_from_html(&html));
+    jni_command_result(&mut env, result, "office comment text")
 }
 
 #[no_mangle]
@@ -3418,6 +3436,31 @@ pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_desktopWi
         return std::ptr::null_mut();
     }
     array.into_raw()
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_appWidgetsNormalize(
+    mut env: JNIEnv,
+    _class: JClass,
+    state_json: JString,
+) -> jstring {
+    let result = jni_string_arg(&mut env, &state_json, "app widget state")
+        .and_then(|state| app_widgets_normalize(&state));
+    jni_command_result(&mut env, result, "app widget normalize")
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_appWidgetsTransition(
+    mut env: JNIEnv,
+    _class: JClass,
+    state_json: JString,
+    command_json: JString,
+) -> jstring {
+    let result = jni_string_arg(&mut env, &state_json, "app widget state").and_then(|state| {
+        jni_string_arg(&mut env, &command_json, "app widget command")
+            .and_then(|command| app_widgets_transition(&state, &command))
+    });
+    jni_command_result(&mut env, result, "app widget transition")
 }
 
 #[no_mangle]

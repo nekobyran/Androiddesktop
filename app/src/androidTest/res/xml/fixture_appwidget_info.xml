@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Test-only AppWidget provider metadata. Resizable in both axes so the host resize path can be
+     exercised with real AppWidgetManager options. -->
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:configure="io.github.androiddesktop.widgets.FixtureAppWidgetConfigureActivity"
+    android:initialLayout="@layout/fixture_appwidget"
+    android:label="@string/fixture_appwidget_label"
+    android:description="@string/fixture_appwidget_description"
+    android:minWidth="180dp"
+    android:minHeight="60dp"
+    android:minResizeWidth="120dp"
+    android:minResizeHeight="60dp"
+    android:resizeMode="horizontal|vertical"
+    android:widgetFeatures="reconfigurable"
+    android:updatePeriodMillis="0"
+    android:widgetCategory="home_screen" />

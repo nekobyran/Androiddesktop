@@ -5,6 +5,10 @@ param(
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+$env:PUB_CACHE = Join-Path $SdkRoot 'cache\pub'
+$env:CARGO_HOME = Join-Path $SdkRoot 'rust\cargo'
+$env:RUSTUP_HOME = Join-Path $SdkRoot 'rust\rustup'
+$env:CARGO_BUILD_JOBS = '1'
 
 $workspaceRoot = Split-Path -Parent $PSScriptRoot
 $flutterRoot = Join-Path $workspaceRoot 'project\androiddesktop-desktop-flutter'

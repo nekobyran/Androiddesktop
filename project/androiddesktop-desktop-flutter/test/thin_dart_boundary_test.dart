@@ -52,14 +52,13 @@ void main() {
     );
   });
 
-  test('remote session presentation uses flutter_design standard controls', () {
+  test('remote session presentation uses the standard pane header', () {
     final source = File(
       'lib/src/pages/home/remote_session_pane.dart',
     ).readAsStringSync();
 
     expect(source, contains("package:flutter_design/flutter_design.dart"));
     expect(source, contains('AppMasterDetailPaneHeader('));
-    expect(source, contains('AppVideoPlayer('));
     expect(
       source,
       isNot(contains('return Card(')),

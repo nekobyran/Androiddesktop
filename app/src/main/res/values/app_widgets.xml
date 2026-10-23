@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_widget_loading">正在载入应用小组件</string>
+    <string name="app_widget_pending_title">继续添加组件</string>
+    <string name="app_widget_pending_message">上一次组件绑定或配置尚未完成。</string>
+    <string name="app_widget_pending_continue">继续配置</string>
+    <string name="app_widget_pending_cancel_add">取消添加</string>
+    <string name="app_widget_pending_cancelled">已取消添加或配置组件</string>
+    <string name="app_widget_profile_choice">%1$s · 资料 %2$d</string>
+    <string name="app_widget_no_providers">已安装的应用尚未提供桌面小组件</string>
+    <string name="app_widget_picker_title">应用小组件</string>
+    <string name="app_widget_picker_message">选择应用提供的组件，随后按系统提示完成授权和配置。</string>
+    <string name="app_widget_cancel">取消</string>
+    <string name="app_widget_list_error">无法列出小组件：%1$s</string>
+    <string name="app_widget_pending_exists">请先完成当前组件配置</string>
+    <string name="app_widget_card_description">应用小组件：%1$s</string>
+    <string name="app_widget_drag_description">拖动组件：%1$s</string>
+    <string name="app_widget_options_description">组件选项：%1$s</string>
+    <string name="app_widget_unavailable">组件暂不可用\n可在选项中移除，重新安装提供者后可恢复。</string>
+    <string name="app_widget_resize">调整大小</string>
+    <string name="app_widget_reconfigure">重新配置</string>
+    <string name="app_widget_remove">移除组件</string>
+    <string name="app_widget_close">关闭</string>
+    <string name="app_widget_axis_value">%1$s：%2$d dp</string>
+    <string name="app_widget_axis_description">组件%1$s</string>
+    <string name="app_widget_axis_width">宽度</string>
+    <string name="app_widget_axis_height">高度</string>
+    <string name="app_widget_resize_title">调整组件大小</string>
+    <string name="app_widget_apply">应用</string>
+    <string name="app_widget_save_error">无法保存应用小组件</string>
+    <string name="app_widget_error">应用小组件：%1$s</string>
+    <string name="app_widget_bind_incomplete">组件绑定尚未完成</string>
+    <string name="app_widget_provider_unavailable">组件提供者当前不可用，可取消本次添加</string>
+    <string name="app_widget_config_open_error">无法打开组件配置：%1$s</string>
+</resources>

@@ -129,6 +129,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     private lateinit var desktopItemHost: DesktopItemHost
     private lateinit var desktopWidgetLayer: FrameLayout
     private lateinit var desktopWidgetHost: DesktopWidgetHost
+    private var desktopAppWidgetController: DesktopAppWidgetController? = null
     private lateinit var windowLayer: FrameLayout
     private lateinit var console: TextView
     private lateinit var consolePanel: View
@@ -378,6 +379,10 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         }
     }
     private val launcherIconLoadsInFlight = ConcurrentHashMap.newKeySet<String>()
+    private val launcherStartup = Runnable {
+        detectCoreOnStartup()
+        loadLauncherAppsAsync()
+    }
 
     private var launchableAppsCache: List<DesktopApp>? = null
     private var launcherAppsLoading = false
@@ -498,10 +503,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
                 }
             }, 650L)
         }
-        desktopLayer.post {
-            detectCoreOnStartup()
-            loadLauncherAppsAsync()
-        }
+        desktopLayer.post(launcherStartup)
         desktopLayer.postDelayed({
             if (!isFinishing && !isDestroyed) ensureLauncherPanel()
         }, 180L)
@@ -511,6 +513,16 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         }, 620L)
 
 
+    }
+
+    override fun onStart() {
+        super.onStart()
+        desktopAppWidgetController?.onStart()
+    }
+
+    override fun onStop() {
+        desktopAppWidgetController?.onStop()
+        super.onStop()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -756,6 +768,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
             FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
         )
         desktopWidgetHost = DesktopWidgetHost(this, desktopWidgetLayer).also { it.restore() }
+        desktopAppWidgetController = DesktopAppWidgetController(this, desktopWidgetLayer, this).also { it.restore() }
         desktopLayer.addView(buildWindowWorkspace(), FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT,
             FrameLayout.LayoutParams.MATCH_PARENT
@@ -914,30 +927,41 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
      * 这里按两者的实际屏幕位置算出内边距，网格度量会自动按可用高度重新分格。
      */
     private fun applyDesktopItemChromeInsets() {
-        if (!::desktopItemLayer.isInitialized) return
-        val layer = desktopItemLayer
-        layer.post {
-            if (layer.height == 0) return@post
-            val layerLoc = IntArray(2).also { layer.getLocationOnScreen(it) }
-            val layerTop = layerLoc[1]
-            val layerBottom = layerTop + layer.height
-            val bar = finderBar
-            val barBottom = if (bar != null && bar.parent != null && bar.isShown) {
-                IntArray(2).also { bar.getLocationOnScreen(it) }[1] + bar.height
-            } else {
-                layerTop
+        fun applyToLayer(layer: FrameLayout, label: String, onChanged: () -> Unit) {
+            layer.post {
+                if (layer.height == 0) return@post
+                val layerLoc = IntArray(2).also { layer.getLocationOnScreen(it) }
+                val layerTop = layerLoc[1]
+                val layerBottom = layerTop + layer.height
+                val bar = finderBar
+                val barBottom = if (bar != null && bar.parent != null && bar.isShown) {
+                    IntArray(2).also { bar.getLocationOnScreen(it) }[1] + bar.height
+                } else {
+                    layerTop
+                }
+                val dockTop = if (::dockContentBar.isInitialized && dockContentBar.parent != null && dockContentBar.isShown) {
+                    IntArray(2).also { dockContentBar.getLocationOnScreen(it) }[1]
+                } else {
+                    layerBottom
+                }
+                val top = (barBottom - layerTop).coerceAtLeast(0)
+                val bottom = (layerBottom - dockTop).coerceAtLeast(0)
+                if (layer.paddingTop == top && layer.paddingBottom == bottom) return@post
+                layer.setPadding(0, top, 0, bottom)
+                onChanged()
+                Log.i("AndroiddesktopChromeInsets", "$label top=$top bottom=$bottom")
             }
-            val dockTop = if (::dockContentBar.isInitialized && dockContentBar.parent != null && dockContentBar.isShown) {
-                IntArray(2).also { dockContentBar.getLocationOnScreen(it) }[1]
-            } else {
-                layerBottom
+        }
+        if (::desktopItemLayer.isInitialized) {
+            applyToLayer(desktopItemLayer, "item") {
+                if (::desktopItemHost.isInitialized) desktopItemHost.onChromeInsetsChanged()
             }
-            val top = (barBottom - layerTop).coerceAtLeast(0)
-            val bottom = (layerBottom - dockTop).coerceAtLeast(0)
-            if (layer.paddingTop == top && layer.paddingBottom == bottom) return@post
-            layer.setPadding(0, top, 0, bottom)
-            if (::desktopItemHost.isInitialized) desktopItemHost.onChromeInsetsChanged()
-            Log.i("AndroiddesktopDesktopItems", "itemInsets top=$top bottom=$bottom")
+        }
+        if (::desktopWidgetLayer.isInitialized) {
+            applyToLayer(desktopWidgetLayer, "appWidget") {
+                if (::desktopWidgetHost.isInitialized) desktopWidgetHost.onHostBoundsChanged()
+                desktopAppWidgetController?.onHostBoundsChanged()
+            }
         }
     }
 
@@ -1147,6 +1171,9 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
 
                 override fun addDesktopWidget(type: DesktopWidgetType) {
                     desktopWidgetHost.add(type)
+                }
+                override fun showAppWidgetPicker() {
+                    desktopAppWidgetController?.showPicker()
                 }
                 override fun createDesktopFolder() = desktopItemHost.createFolder()
                 override fun addAppToDesktop() = desktopItemHost.addAppToDesktop()
@@ -3597,7 +3624,9 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         if (config.densityDpi != profile.densityDpi || config.fontScale != profile.fontScale) {
             resources.updateConfiguration(GlobalUiScale.configuration(platformContext, profile), resources.displayMetrics)
         }
-        if (::rootLayer.isInitialized && (before.densityDpi != profile.densityDpi || appliedUiFontScale != profile.fontScale)) {
+        val densityChanged = before.densityDpi != resources.displayMetrics.densityDpi
+        val fontScaleChanged = appliedUiFontScale != resources.configuration.fontScale
+        if (::rootLayer.isInitialized && (densityChanged || fontScaleChanged)) {
             UiDpiUpdater.update(rootLayer, before, resources.displayMetrics, listOf(windowLayer))
             browserPanels.values.forEach { it.updateInactiveDisplayMetrics(before, resources.displayMetrics) }
             fileManagerPanels.values.forEach { it.updateInactiveDisplayMetrics(before, resources.displayMetrics) }
@@ -3607,6 +3636,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         layoutMetricsCache = AdaptiveDesktopMetrics.from(this)
         embeddedSessions.values.forEach { it.updateDisplayProfile(profile.densityDpi, profile.fontScale) }
         officePanels.values.forEach { it.refreshDisplayProfile() }
+        if (densityChanged || fontScaleChanged) desktopAppWidgetController?.onConfigurationChanged()
         Log.i("AndroiddesktopScale", "profile=${profile.mode} density=${profile.densityDpi} fontScale=${profile.fontScale} activityRetained=true")
     }
 
@@ -3829,7 +3859,8 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         attachManagedWindow(id, view, initialBounds)
 
         refreshDockApps()
-                applyWorkspaceState(state)
+        // Opening motion cancels bounds motion, so settle this new frame before animating its entrance.
+        applyWorkspaceState(state, openingWindowId = id)
         animateWindowOpen(view, app, launchOriginRect)
 
         updateConsole(
@@ -3855,6 +3886,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
                                 onCustomizationChanged = { updated -> applyDesktopCustomization(updated) },
                                 onPickWallpaper = { pickDesktopWallpaper() },
                 onAddDesktopWidget = { type -> desktopWidgetHost.add(type) },
+                onShowAppWidgetPicker = { desktopAppWidgetController?.showPicker() },
                 shortcutStore = shortcutStore,
                 onShortcutsChanged = {
                     shortcuts = shortcutStore.load()
@@ -4401,8 +4433,8 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         focusColumn(visible[targetIndex].windowId)
     }
 
-    private fun applyWorkspaceState(state: NiriWorkspaceState) {
-        applyWindowManagementMode(animated = true)
+    private fun applyWorkspaceState(state: NiriWorkspaceState, openingWindowId: Int? = null) {
+        applyWindowManagementMode(animated = true, immediateWindowId = openingWindowId)
         state.columns.forEach { column ->
             embeddedSessions[column.windowId]?.setForeground(column.focused && column.windowId !in minimizedWindowIds)
             browserPanels[column.windowId]?.setForeground(column.focused && column.windowId !in minimizedWindowIds)
@@ -4418,10 +4450,10 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         refreshDockApps()
     }
 
-    private fun applyWindowManagementMode(animated: Boolean = false) {
+    private fun applyWindowManagementMode(animated: Boolean = false, immediateWindowId: Int? = null) {
         if (!::windowLayer.isInitialized) return
         if (windowLayer.width <= 0 || windowLayer.height <= 0) {
-            windowLayer.post { applyWindowManagementMode(animated) }
+            windowLayer.post { applyWindowManagementMode(animated, immediateWindowId) }
             return
         }
         val state = niriManager.snapshot()
@@ -4454,7 +4486,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
                 frame.setFreeformEnabled(false)
                 if (frame.fullscreen) return@forEach
                 val from = frame.currentBounds()
-                if (animated && !AppMotion.reducedMotion(this) && from != rect) {
+                if (animated && column.windowId != immediateWindowId && !AppMotion.reducedMotion(this) && from != rect) {
                     NiriWindowMotion.animateBounds(frame, from, rect) { bounds ->
                         frame.applyRuleBounds(bounds)
                     }
@@ -6054,8 +6086,15 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         appendLine()
         append(niriManager.describe())
     }
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (desktopAppWidgetController?.onActivityResult(requestCode, resultCode, data) == true) return
+        super.onActivityResult(requestCode, resultCode, data)
+    }
+
     override fun onResume() {
                 super.onResume()
+        desktopAppWidgetController?.onResume()
         applyRuntimeCustomization(customization)
         refreshHomeRoleStatus()
         val returnedFromWirelessDebugSettings = pendingWirelessDebugSettingsReturn
@@ -6074,6 +6113,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     }
 
     override fun onDestroy() {
+        desktopLayer.removeCallbacks(launcherStartup)
         ++dockPreviewGeneration
         dockPreviewWindowId = -1
         dockMinimizedThumbs.values.forEach(NiriWindowMotion::unbindPreview)
@@ -6101,6 +6141,8 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         desktopSystemUi = null
         voyageWorkbench?.release()
         voyageWorkbench = null
+        desktopAppWidgetController?.dispose()
+        desktopAppWidgetController = null
         if (::desktopWidgetHost.isInitialized) desktopWidgetHost.dispose()
 
         finderClockView?.removeCallbacks(finderClockTicker)

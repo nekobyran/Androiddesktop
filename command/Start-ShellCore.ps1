@@ -76,7 +76,7 @@ $existingPing = $null
 try { $existingPing = Send-CoreCommand -Token $token -Command 'ping' -WaitMs 0 }
 catch [System.Net.Sockets.SocketException] { }
 catch [System.IO.IOException] { }
-if (!$Restart -and $existingPing -match '^OK .*protocol=9') {
+if (!$Restart -and $existingPing -match '^OK .*protocol=10') {
     $existingPing | Set-Content (Join-Path $OutputDir '05-ping.txt') -Encoding utf8
     Write-Host "CORE_REUSED serial=$Serial $existingPing"
     return
@@ -132,7 +132,7 @@ $startCommand = "setsid sh -c 'CLASSPATH=$dexPath /system/bin/app_process /syste
 Invoke-Adb shell $startCommand | Out-Null
 Start-Sleep -Seconds 4
 
-$coreLog = @(Invoke-Adb shell cat /data/local/tmp/androiddesktop-core.log)
+$coreLog = @(Invoke-Adb shell "sed -n '/^ANDROIDDESKTOP_CORE_READY socket=adesktop_core_control/p' /data/local/tmp/androiddesktop-core.log")
 $coreLog | Set-Content (Join-Path $OutputDir '04-core-log.txt') -Encoding utf8
 if (($coreLog -join "`n") -notmatch 'ANDROIDDESKTOP_CORE_READY socket=adesktop_core_control') {
     throw "Privileged shell core did not reach READY state. Log:`n$($coreLog -join "`n")"
@@ -141,7 +141,7 @@ if (($coreLog -join "`n") -notmatch 'ANDROIDDESKTOP_CORE_READY socket=adesktop_c
 Invoke-Adb forward "tcp:$LocalPort" localabstract:adesktop_core_control | Out-Null
 $ping = Send-CoreCommand -Token $token -Command 'ping' -WaitMs 1200
 $ping | Set-Content (Join-Path $OutputDir '05-ping.txt') -Encoding utf8
-if ($ping -notmatch '^OK .*protocol=9') {
+if ($ping -notmatch '^OK .*protocol=10') {
     throw "Core rejected the authenticated ping for $HostPackage : $ping"
 }
 

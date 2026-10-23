@@ -29,7 +29,7 @@ $evidence=[Collections.Generic.List[string]]::new()
 try {
     foreach($preserveManual in @($false,$true)) {
         $ping=Core 'ping'
-        if($ping -notmatch '^OK .*pid=(\d+) protocol=9'){throw 'Authenticated owned core not available.'}
+        if($ping -notmatch '^OK .*pid=(\d+) protocol=10'){throw 'Authenticated owned core not available.'}
         $coreProcess=[int]$Matches[1]
         $created=Core 'display-create|800|600|160|60'
         if($created -notmatch '^OK .*displayId=(\d+)'){throw $created}

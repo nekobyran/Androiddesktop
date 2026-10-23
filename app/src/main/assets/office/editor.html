@@ -11,7 +11,7 @@
     @media(prefers-color-scheme:dark) { :root { --primary:#8ed6a2; --on-primary:#003916; --primary-container:#0d5129; --on-primary-container:#a9f2bb; --surface:#101611; --surface-low:#19201b; --surface-high:#2b322d; --on-surface:#dfe6dd; --on-surface-variant:#bdc9bf; --outline:#87958a; --outline-variant:#3d4a40; --error:#ffb4ab; } }
     * { box-sizing:border-box; }
     html,body { width:100%; height:100%; margin:0; overflow:hidden; background:var(--surface); color:var(--on-surface); font-family:var(--font-family); font-size:13px; }
-    button,input,select { font:inherit; }
+    button,input,select,textarea { font:inherit; }
     button { display:inline-flex; align-items:center; justify-content:center; gap:7px; min-height:36px; padding:6px 10px; border:0; border-radius:8px; background:transparent; color:inherit; cursor:pointer; white-space:nowrap; transition:background 120ms,opacity 120ms; }
     button:hover { background:color-mix(in srgb,var(--on-surface) 8%,transparent); }
     button:active { background:color-mix(in srgb,var(--on-surface) 13%,transparent); }
@@ -48,8 +48,30 @@
     select,input[type="number"] { min-height:30px; padding:4px 8px; color:var(--on-surface); background:var(--surface); border:1px solid var(--outline-variant); border-radius:6px; }
     #font-family { width:144px; }
     #font-size { width:60px; }
-    .workspace { position:relative; min-height:0; background:var(--surface-high); display:grid; grid-template-columns:0 minmax(0,1fr); transition:grid-template-columns 160ms ease-out; }
-    .workspace.show-parts { grid-template-columns:168px minmax(0,1fr); }
+    .workspace { --parts-width:0px; --comments-width:0px; position:relative; min-height:0; background:var(--surface-high); display:grid; grid-template-columns:var(--parts-width) minmax(0,1fr) var(--comments-width); transition:grid-template-columns 200ms ease-out; }
+    .workspace.show-parts { --parts-width:168px; }
+    .workspace.show-comments { --comments-width:300px; }
+    .comments { grid-column:3; grid-row:1; min-width:0; min-height:0; overflow:hidden; display:flex; flex-direction:column; background:var(--surface-low); border-left:1px solid var(--outline-variant); opacity:0; visibility:hidden; transform:translateX(12px); transition:opacity 180ms ease-out,transform 200ms ease-out,visibility 0s linear 200ms; }
+    .show-comments .comments { opacity:1; visibility:visible; transform:none; transition-delay:0s; }
+    .comments-header { display:flex; align-items:center; gap:4px; padding:8px; flex:none; }
+    .comments-header h2 { margin:0 4px; font-size:14px; font-weight:600; }
+    .comments-count { color:var(--on-surface-variant); font-size:12px; }
+    .comments-toolbar { display:flex; padding:0 12px 8px; align-items:center; gap:6px; }
+    .comments-list { overflow:auto; padding:0 10px 12px; display:flex; flex-direction:column; gap:8px; min-height:0; }
+    .comment { flex:none; padding:12px; background:var(--surface); border:1px solid var(--outline-variant); border-radius:12px; }
+    .comment.reply { margin-left:16px; border-left:3px solid var(--primary-container); }
+    .comment.resolved { border-style:dashed; }
+    .comment-meta { display:flex; flex-wrap:wrap; align-items:center; gap:6px; font-size:11px; color:var(--on-surface-variant); }
+    .comment-author { font-size:12px; font-weight:600; color:var(--on-surface); }
+    .comment-body { margin:8px 0; white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.6; user-select:text; }
+    .comment-actions { display:flex; flex-wrap:wrap; gap:2px; }
+    .comment-actions button { font-size:12px; padding:4px 8px; }
+    .comment-form { display:flex; flex-direction:column; gap:8px; margin-top:8px; }
+    .comment-form textarea { box-sizing:border-box; width:100%; min-height:88px; resize:vertical; padding:10px; color:var(--on-surface); background:var(--surface-low); border:1px solid var(--outline-variant); border-radius:8px; }
+    .comment-form label { font-size:12px; font-weight:600; }
+    .comment-form .comment-actions { justify-content:flex-end; }
+    .comments-empty { margin:12px 4px; color:var(--on-surface-variant); font-size:12px; line-height:1.7; }
+    @media(max-width:760px) { .workspace.show-comments { --comments-width:0px; } .comments { position:absolute; inset:8px 8px 8px auto; width:min(320px,calc(100% - 16px)); z-index:8; border:1px solid var(--outline-variant); border-radius:14px; box-shadow:0 6px 24px #0002; } }
     .parts { overflow:auto; background:var(--surface-low); border-right:1px solid var(--outline-variant); min-width:0; padding:0; }
     .parts-heading { padding:16px 12px 8px; color:var(--on-surface-variant); font-size:11px; font-weight:600; }
     .parts-list { display:flex; flex-direction:column; padding:0 8px; gap:4px; }
@@ -81,9 +103,10 @@
     .replace-row { padding-top:6px; flex-wrap:wrap; }
     .replace-row input { flex-basis:120px; }
     .find-note { margin:6px 2px 0; color:var(--on-surface-variant); font-size:11px; }
-    .menu { position:absolute; display:none; padding:6px; min-width:188px; border:1px solid var(--outline-variant); border-radius:12px; background:var(--surface); box-shadow:0 6px 24px #0003; z-index:10; animation:popover 150ms ease-out; }
+    .menu { position:absolute; display:none; padding:6px; min-width:188px; max-height:calc(100% - 16px); overflow-y:auto; border:1px solid var(--outline-variant); border-radius:12px; background:var(--surface); box-shadow:0 6px 24px #0003; z-index:10; animation:popover 150ms ease-out; }
     .menu.open { display:flex; flex-direction:column; }
     .menu button { justify-content:flex-start; min-height:40px; padding:8px 12px; }
+    .menu button[hidden], .group[hidden] { display:none; }
     .menu .shortcut { margin-left:auto; font-size:11px; color:var(--on-surface-variant); }
     @keyframes popover { from { opacity:0; transform:translateY(5px); } to { opacity:1; transform:none; } }
     .toast { position:absolute; left:50%; bottom:42px; transform:translateX(-50%); display:none; padding:12px 18px; max-width:min(520px,90%); background:var(--on-surface); color:var(--surface); border-radius:10px; box-shadow:0 3px 12px #0003; font-size:13px; z-index:12; }
@@ -116,10 +139,15 @@
     .desktop-ui .icon-button { min-width:36px; min-height:36px; }
     .desktop-ui .tabs button { min-height:35px; }
     .desktop-ui .statusbar button { min-height:24px; }
+    @media(max-width:640px) { .workspace.show-parts { --parts-width:120px; grid-template-columns:var(--parts-width) minmax(0,1fr) var(--comments-width); } }
     @media(max-height:340px) {
       .app { grid-template-rows:48px 36px minmax(0,1fr) 30px; }
       .ribbon { position:absolute; top:84px; left:0; right:0; z-index:6; display:block; opacity:0; visibility:hidden; pointer-events:none; transform:translateY(-4px); box-shadow:0 8px 16px #0002; transition:opacity 140ms,transform 140ms,visibility 140ms; }
       .ribbon.peek { opacity:1; visibility:visible; pointer-events:auto; transform:none; }
+    }
+    @media(max-height:340px) and (pointer:coarse) {
+      .app { grid-template-rows:56px 49px minmax(0,1fr) 36px; }
+      .ribbon { top:105px; }
     }
     @media(prefers-reduced-motion:reduce) { *,*::before,*::after { animation:none!important; transition:none!important; } .cursor { opacity:1; } }
   </style>
@@ -191,11 +219,12 @@
         <div class="group"><div class="group-body"><button id="insert-link"><svg><use href="#i-link"/></svg>链接</button><button data-uno="InsertAnnotation"><svg><use href="#i-comment"/></svg>批注</button></div><span class="group-label">引用</span></div>
       </div>
       <div class="ribbon-panel" id="panel-layout" role="tabpanel" aria-labelledby="tab-layout">
+        <div class="group" id="drawing-page-tools" hidden><div class="group-body"><button id="duplicate-page" data-uno="DuplicatePage"><svg><use href="#i-page"/></svg>复制当前页</button></div><span class="group-label">页面管理</span></div>
         <div class="group"><div class="group-body"><label for="page-size">纸张</label><select id="page-size"><option value="A4">A4</option><option value="A5">A5</option><option value="Letter">Letter</option><option value="Legal">Legal</option></select><label for="orientation">方向</label><select id="orientation"><option value="portrait">纵向</option><option value="landscape">横向</option></select></div><span class="group-label">页面设置</span></div>
         <div class="group"><div class="group-body"><button data-uno="InsertPagebreak"><svg><use href="#i-page"/></svg>分页符</button><button data-uno="DeleteRows">删除表格行</button><button data-uno="InsertRowsAfter">插入表格行</button></div><span class="group-label">排版</span></div>
       </div>
       <div class="ribbon-panel" id="panel-review" role="tabpanel" aria-labelledby="tab-review">
-        <div class="group"><div class="group-body"><button data-uno="InsertAnnotation"><svg><use href="#i-comment"/></svg>添加批注</button><button data-uno="TrackChanges" aria-pressed="false">修订记录</button><button data-uno="ShowTrackedChanges" aria-pressed="false">显示修订</button></div><span class="group-label">协作与修订</span></div>
+        <div class="group"><div class="group-body"><button id="show-comments" aria-expanded="false" aria-controls="comments"><svg><use href="#i-comment"/></svg>批注面板</button><button data-uno="InsertAnnotation"><svg><use href="#i-comment"/></svg>添加批注</button><button data-uno="TrackChanges" aria-pressed="false">修订记录</button><button data-uno="ShowTrackedChanges" aria-pressed="false">显示修订</button></div><span class="group-label">协作与修订</span></div>
         <div class="group"><div class="group-body"><button data-uno="AcceptAllTrackedChanges">接受全部修订</button><button data-uno="RejectAllTrackedChanges">拒绝全部修订</button></div><span class="group-label">修订管理</span></div>
       </div>
       <div class="ribbon-panel" id="panel-view" role="tabpanel" aria-labelledby="tab-view">
@@ -208,6 +237,11 @@
       <div class="view" id="view" tabindex="0" aria-label="文档画布，可使用键盘编辑">
         <div class="paper-wrap"><div class="paper" id="paper"><div class="tile-layer" id="tiles"></div><div class="selection-layer" id="selection"></div><div class="sr-only" id="accessible-document" role="document" aria-label="当前文档内容"></div><div id="cursor" class="cursor" hidden></div><textarea id="ime" aria-label="文档文字输入" autocapitalize="off" autocomplete="off" spellcheck="false"></textarea></div></div>
       </div>
+      <aside class="comments" id="comments" aria-label="文档批注" aria-hidden="true" inert>
+        <div class="comments-header"><h2>批注</h2><span class="comments-count" id="comments-count" aria-live="polite"></span><span class="spacer"></span><button class="icon-button" id="comments-refresh" aria-label="刷新批注"><svg><use href="#i-redo"/></svg></button><button class="icon-button" id="comments-close" aria-label="关闭批注面板"><svg><use href="#i-close"/></svg></button></div>
+        <div class="comments-toolbar"><button id="comments-add"><svg><use href="#i-comment"/></svg>添加批注</button></div>
+        <div class="comments-list" id="comments-list" aria-label="批注列表"><p class="comments-empty">打开文档后查看批注。</p></div>
+      </aside>
       <div class="find" id="find" role="search" aria-label="查找与替换" aria-hidden="true" inert>
         <div class="find-row"><button class="icon-button find-toggle" id="find-toggle-replace" aria-label="展开替换" aria-expanded="false" aria-controls="replace-controls" title="展开替换"><svg><use href="#i-down"/></svg></button><label class="sr-only" for="find-query">查找内容</label><input id="find-query" placeholder="在文档中查找" autocomplete="off"><button class="icon-button" id="find-previous" aria-label="上一个结果"><svg><use href="#i-up"/></svg></button><button class="icon-button" id="find-next" aria-label="下一个结果"><svg><use href="#i-down"/></svg></button><button class="icon-button" id="find-close" aria-label="关闭查找与替换"><svg><use href="#i-close"/></svg></button></div>
         <div class="replace-section" id="replace-controls"><div class="replace-inner"><div class="find-row replace-row"><label class="sr-only" for="replace-query">替换为</label><input id="replace-query" placeholder="替换为（留空则删除匹配内容）" autocomplete="off"><button id="replace-one" title="替换当前结果">替换</button><button id="replace-all">全部替换</button></div></div></div>
@@ -219,7 +253,20 @@
   </main>
   <div class="menu" id="create-menu" role="menu" aria-label="新建文档"><button role="menuitem" data-create="Word">Word 文档</button><button role="menuitem" data-create="Spreadsheet">电子表格</button><button role="menuitem" data-create="Presentation">演示文稿</button></div>
   <div class="menu" id="recent-menu" role="menu" aria-label="最近使用的文档"></div>
-  <div class="menu" id="file-menu" role="menu" aria-label="文档操作"><button role="menuitem" data-host="recent">最近使用</button><button role="menuitem" data-export="docx">另存为 Word</button><button role="menuitem" data-export="odt">另存为 OpenDocument</button><button role="menuitem" data-export="pdf">导出 PDF</button><button role="menuitem" data-host="print">打印文档</button><button role="menuitem" data-host="properties">文档属性</button><button role="menuitem" data-host="about">引擎与许可证</button></div>
+  <div class="menu" id="file-menu" role="menu" aria-label="文档操作">
+    <button role="menuitem" data-host="recent">最近使用</button>
+    <button role="menuitem" data-export="docx" data-document-type="0" hidden>另存为 Word (.docx)</button>
+    <button role="menuitem" data-export="odt" data-document-type="0" hidden>另存为 OpenDocument 文本 (.odt)</button>
+    <button role="menuitem" data-export="xlsx" data-document-type="1" hidden>另存为 Excel (.xlsx)</button>
+    <button role="menuitem" data-export="ods" data-document-type="1" hidden>另存为 OpenDocument 表格 (.ods)</button>
+    <button role="menuitem" data-export="pptx" data-document-type="2" hidden>另存为 PowerPoint (.pptx)</button>
+    <button role="menuitem" data-export="odp" data-document-type="2" hidden>另存为 OpenDocument 演示 (.odp)</button>
+    <button role="menuitem" data-export="odg" data-document-type="3" hidden>另存为 OpenDocument 绘图 (.odg)</button>
+    <button role="menuitem" data-export="pdf">导出 PDF</button>
+    <button role="menuitem" data-host="print">打印文档</button>
+    <button role="menuitem" data-host="properties">文档属性</button>
+    <button role="menuitem" data-host="about">引擎与许可证</button>
+  </div>
   <div class="menu" id="context-menu" role="menu" aria-label="编辑操作"><button role="menuitem" data-action="cut"><svg><use href="#i-cut"/></svg>剪切<span class="shortcut">Ctrl+X</span></button><button role="menuitem" data-action="copy"><svg><use href="#i-copy"/></svg>复制<span class="shortcut">Ctrl+C</span></button><button role="menuitem" data-action="paste"><svg><use href="#i-paste"/></svg>粘贴<span class="shortcut">Ctrl+V</span></button><button role="menuitem" data-uno="SelectAll">全选<span class="shortcut">Ctrl+A</span></button><button role="menuitem" data-uno="InsertAnnotation">添加批注</button></div>
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
   <script>
@@ -228,7 +275,10 @@
       const $ = id => document.getElementById(id);
       const view = $('view'), paper = $('paper'), layer = $('tiles'), ime = $('ime');
       let zoomPreview = null;
-      const state = { zoom:1, widthTwips:11910, heightTwips:16838, generation:0, requestId:0, completeRequest:0, ready:false, dirty:false, readOnly:false, part:0, tiles:new Map(), viewportFrame:0, toastTimer:0, pointer:null, touchTap:null, composing:false };
+      const commentDrafts = new Map();
+      let commentsMessage = null;
+      let pendingComment = null;
+      const state = { zoom:1, widthTwips:11910, heightTwips:16838, generation:0, requestId:0, completeRequest:0, ready:false, dirty:false, readOnly:false, documentType:0, part:0, parts:[], tiles:new Map(), viewportFrame:0, toastTimer:0, pointer:null, touchTap:null, lastTap:null, doubleTapMs:300, tapSlop:8, composing:false };
       const twipScale = () => (96 / 1440) * state.zoom;
       function send(message) {
         if (window.OfficeHost && typeof window.OfficeHost.postMessage === 'function') window.OfficeHost.postMessage(JSON.stringify(message));
@@ -242,6 +292,7 @@
         if(state.readOnly) document.querySelectorAll('[data-uno]:not([data-uno="SelectAll"]),[data-action="cut"],[data-action="paste"],#save,#insert-table,#insert-link,[data-host="insert-image"],#font-family,#font-size,#font-color,#page-size,#orientation').forEach(control=>control.disabled=true);
         ime.readOnly=state.readOnly;
         updateFindActions();
+        updateCommentActions();
       }
       function focusDocument() { document.querySelector('.ribbon').classList.remove('peek'); if (state.ready) ime.focus({ preventScroll:true }); }
       function toast(text, error=false) {
@@ -307,6 +358,7 @@
         switch (data.type) {
           case 'ui-scale': {
             const scale=data.density/(devicePixelRatio || 1);
+            state.doubleTapMs=data.doubleTapMs; state.tapSlop=data.tapSlop;
             document.querySelector('meta[name="viewport"]').content='width='+data.width+',initial-scale='+scale+',minimum-scale='+scale+',maximum-scale='+scale;
             document.body.classList.toggle('desktop-ui',data.desktop); scheduleViewport(); break;
           }
@@ -325,15 +377,23 @@
             if(state.ready) { const rect=$('more').getBoundingClientRect();openMenu($('recent-menu'),rect.right-260,rect.bottom+4); }
             break;
           }
-          case 'loading': state.readOnly=false; setBusy(true); state.generation++; state.tiles.clear(); layer.replaceChildren(); zoomPreview?.remove(); zoomPreview=null; $('selection').replaceChildren(); $('cursor').hidden=true; $('loading').classList.remove('failed','home'); $('error-panel').classList.remove('visible'); $('loading-label').textContent=data.message; break;
+          case 'loading': state.readOnly=false; state.lastTap=null; pendingComment=null; setBusy(true); commentDrafts.clear(); commentsMessage=null; $('comments-list').replaceChildren(); $('comments-count').textContent=''; state.generation++; state.tiles.clear(); layer.replaceChildren(); zoomPreview?.remove(); zoomPreview=null; $('selection').replaceChildren(); $('cursor').hidden=true; $('loading').classList.remove('failed','home'); $('error-panel').classList.remove('visible'); $('loading-label').textContent=data.message; break;
           case 'state': {
             const geometryChanged=(data.widthTwips!==undefined && data.widthTwips!==state.widthTwips)||(data.heightTwips!==undefined && data.heightTwips!==state.heightTwips)||(data.activePart!==undefined && data.activePart!==state.part);
             if (data.title !== undefined) { $('document-name').textContent = data.title; document.title = data.title + ' · Androiddesktop 文档'; }
+            if (data.documentType !== undefined) {
+              state.documentType = data.documentType;
+              $('drawing-page-tools').hidden = ![2,3].includes(state.documentType);
+              document.querySelectorAll('#file-menu [data-document-type]').forEach(button => {
+                button.hidden = button.dataset.documentType !== String(data.documentType);
+              });
+            }
+            if (data.parts) state.parts = data.parts;
             if (data.widthTwips !== undefined) state.widthTwips = data.widthTwips;
             if (data.heightTwips !== undefined) state.heightTwips = data.heightTwips;
             if (data.dirty !== undefined) state.dirty = data.dirty;
             if (data.readOnly !== undefined) state.readOnly = data.readOnly;
-            if (data.activePart !== undefined && state.part !== data.activePart) { state.part=data.activePart; state.generation++; state.tiles.clear(); layer.replaceChildren(); view.scrollTo(0,0); }
+            if (data.activePart !== undefined && state.part !== data.activePart) { state.part=data.activePart; state.lastTap=null; state.generation++; state.tiles.clear(); layer.replaceChildren(); view.scrollTo(0,0); }
             if (data.parts) renderParts(data.parts);
             if (data.wordCount !== undefined) $('word-count').textContent = data.wordCount + ' 字';
             $('save-state').textContent = state.readOnly ? '只读 · 可另存副本' : state.dirty ? '有未保存的修改' : '所有更改已保存';
@@ -343,6 +403,7 @@
             if (data.fontSize) $('font-size').value = data.fontSize;
             if (data.busy !== undefined) setBusy(data.busy);
             updateFindActions();
+            updateCommentActions();
             if(geometryChanged) { updateGeometry(); scheduleViewport(); } break;
           }
           case 'tile': {
@@ -387,11 +448,18 @@
             break;
           }
           case 'saved': state.dirty=Boolean(data.dirty); $('save-state').textContent=state.dirty?'有未保存的修改':'所有更改已保存'; $('save').disabled=state.readOnly; toast(data.message || (state.dirty?'先前更改已保存，请保存新的修改':'文档已保存')); break;
-          case 'error': $('save').disabled=state.readOnly; if (!state.ready) { $('loading').classList.add('failed'); $('loading').classList.remove('home'); $('error-panel').classList.add('visible'); $('error-detail').textContent=data.message; } else toast(data.message,true); break;
+          case 'error': $('save').disabled=state.readOnly; $('comments-list').removeAttribute('aria-busy'); updateCommentActions(); if (!state.ready) { $('loading').classList.add('failed'); $('loading').classList.remove('home'); $('error-panel').classList.add('visible'); $('error-detail').textContent=data.message; } else toast(data.message,true); break;
           case 'status': $('page-status').textContent=data.message; break;
           case 'accessibility': $('accessible-document').textContent=data.text; break;
           case 'theme': for (const [name,value] of Object.entries(data.colors || {})) document.documentElement.style.setProperty('--'+name,value); if(data.fontFamily) document.documentElement.style.setProperty('--font-family',data.fontFamily); break;
-          case 'ready': setBusy(false); $('loading').classList.remove('failed'); updateGeometry(); scheduleViewport(); break;
+          case 'ready': setBusy(false); $('loading').classList.remove('failed'); updateGeometry(); scheduleViewport(); if($('workspace').classList.contains('show-comments')) requestComments(); break;
+          case 'comments': commentsMessage=data; renderComments(data); break;
+          case 'comment-action-complete':
+            if(pendingComment?.id===String(data.id) && pendingComment.action===data.action) pendingComment=null;
+            commentDrafts.delete(String(data.id)); if(commentsMessage) renderComments(commentsMessage); break;
+          case 'comment-action-failed':
+            if(pendingComment?.id===String(data.id) && pendingComment.action===data.action) pendingComment=null;
+            updateCommentActions(); break;
           case 'request-viewport': scheduleViewport(); break;
           case 'frame-complete': if(data.requestId===undefined || data.requestId===state.requestId) { state.completeRequest=state.requestId; finishFrame(); } break;
         }
@@ -401,6 +469,137 @@
         view.setAttribute('aria-busy','false');
         if(zoomPreview && [...state.tiles.values()].some(tile=>tile.node)) { zoomPreview.remove(); zoomPreview=null; }
       }
+      function requestComments() {
+        if(!state.ready) return;
+        $('comments-list').setAttribute('aria-busy','true');
+        send({type:'comments'});
+      }
+      function showComments(open) {
+        const panel=$('comments');
+        $('workspace').classList.toggle('show-comments',open);
+        $('show-comments').setAttribute('aria-expanded',String(open));
+        panel.inert=!open; panel.setAttribute('aria-hidden',String(!open));
+        if(open) { requestComments(); $('comments-close').focus({preventScroll:true}); }
+        else { send({type:'comments-close'}); $('show-comments').focus({preventScroll:true}); }
+        scheduleViewport();
+      }
+      function updateCommentActions() {
+        $('show-comments').disabled=!state.ready;
+        $('comments-refresh').disabled=!state.ready;
+        const canAdd=commentsMessage ? commentsMessage.capabilities?.add===true : [0,1,2,3].includes(state.documentType);
+        $('comments-add').disabled=!state.ready || state.readOnly || !canAdd || pendingComment!==null;
+        document.querySelectorAll('[data-uno="InsertAnnotation"]').forEach(control=>control.disabled=!state.ready || state.readOnly || !canAdd || pendingComment!==null);
+        document.querySelectorAll('.comment-actions button,.comment-form textarea').forEach(control=>control.disabled=!state.ready || state.readOnly || pendingComment!==null);
+        document.querySelectorAll('.comment-form [data-comment-control="submit"]').forEach(button=>{
+          const id=button.closest('.comment').dataset.id, action=button.form.dataset.action;
+          button.textContent=pendingComment?.id===id?'正在提交…':action==='delete'?'确认删除':'提交';
+        });
+      }
+      function commentText(comment) {
+        if(comment.text!==undefined) return String(comment.text);
+        // Template content stays inert; only its plain text reaches the document.
+        const template=document.createElement('template'); template.innerHTML=comment.html || '';
+        template.content.querySelectorAll('p,div,br').forEach(node=>node.append('\n'));
+        return template.content.textContent.trim();
+      }
+      function renderComments(message) {
+        const list=$('comments-list'), focused=document.activeElement;
+        const focusedId=focused?.closest('.comment')?.dataset.id;
+        const focusedControl=focused?.dataset.commentControl;
+        const focusedAction=focused?.closest('.comment-form')?.dataset.action;
+        const selection=focused instanceof HTMLTextAreaElement ? [focused.selectionStart,focused.selectionEnd] : null;
+        const scroll=list.scrollTop;
+        const raw=message.data?.comments;
+        const comments=Array.isArray(raw) ? raw : Object.values(raw || {});
+        const ids=new Set(comments.map(comment=>String(comment.id)));
+        const byId=new Map(comments.map(comment=>[String(comment.id),comment]));
+        const rootIds=new Map(), threads=new Map();
+        const isResolved=comment=>comment.resolved===true || comment.resolved==='true';
+        for(const comment of comments) {
+          let current=comment;
+          const path=[];
+          while(!rootIds.has(String(current.id))) {
+            const id=String(current.id); path.push(id);
+            const parent=current.parentId && String(current.parentId)!=='0' ? byId.get(String(current.parentId)) : null;
+            if(!parent) { rootIds.set(id,id); break; }
+            current=parent;
+          }
+          const root=rootIds.get(String(current.id));
+          path.forEach(id=>rootIds.set(id,root));
+          const thread=threads.get(root) || {size:0,resolved:true};
+          thread.size++; thread.resolved=thread.resolved && isResolved(comment); threads.set(root,thread);
+        }
+        const capabilities=message.capabilities || {};
+        const fragment=document.createDocumentFragment();
+        $('comments-count').textContent=String(comments.length);
+        for(const comment of comments) {
+          const id=String(comment.id), card=document.createElement('article'); card.className='comment'; card.dataset.id=id;
+          if(comment.parentId && String(comment.parentId)!=='0' && ids.has(String(comment.parentId))) card.classList.add('reply');
+          const resolved=isResolved(comment), root=rootIds.get(id), thread=threads.get(root);
+          card.classList.toggle('resolved',resolved);
+          const meta=document.createElement('div'); meta.className='comment-meta';
+          const author=document.createElement('span'); author.className='comment-author'; author.textContent=comment.author || '未署名'; meta.append(author);
+          if(comment.dateTime) { const date=document.createElement('time'); date.dateTime=comment.dateTime; const value=new Date(comment.dateTime); date.textContent=Number.isNaN(value.getTime()) ? comment.dateTime : value.toLocaleString(); meta.append(date); }
+          if(resolved) { const badge=document.createElement('span'); badge.textContent='已解决'; meta.append(badge); }
+          const text=commentText(comment), body=document.createElement('p'); body.className='comment-body'; body.textContent=text;
+          card.append(meta,body);
+          const actions=document.createElement('div'); actions.className='comment-actions';
+          const actionItems=[['reply','回复'],['edit','编辑'],['resolve',resolved?'重新打开':'解决'],['delete','删除']];
+          if(root===id && thread.size>1) actionItems.splice(3,0,['resolveThread',thread.resolved?'重新打开整个讨论':'解决整个讨论']);
+          for(const [action,label] of actionItems) {
+            if(!capabilities[action]) continue;
+            const button=document.createElement('button'); button.type='button'; button.textContent=label;
+            button.dataset.commentControl=action;
+            button.onclick=()=>{
+              commentDrafts.set(id,{action,text:action==='edit'?text:''});
+              renderComments(commentsMessage);
+              list.querySelectorAll('.comment').forEach(node=>{if(node.dataset.id===id) (node.querySelector('textarea') || node.querySelector('.comment-form button'))?.focus({preventScroll:true});});
+            };
+            actions.append(button);
+          }
+          card.append(actions);
+          const draft=commentDrafts.get(id);
+          if(draft && capabilities[draft.action]) {
+            const form=document.createElement('form'); form.className='comment-form'; form.dataset.action=draft.action;
+            const title=document.createElement('label');
+            title.textContent={reply:'回复批注',edit:'编辑批注',delete:'删除这条批注？',resolve:resolved?'重新打开这条批注？':'将这条批注标记为已解决？',resolveThread:thread.resolved?'重新打开整个讨论？':'将整个讨论标记为已解决？'}[draft.action]; form.append(title);
+            if(draft.action==='reply' || draft.action==='edit') {
+              const input=document.createElement('textarea'); input.id='comment-input-'+id; title.htmlFor=input.id; input.value=draft.text; input.required=true;
+              input.oninput=()=>{draft.text=input.value;}; form.append(input);
+            }
+            const buttons=document.createElement('div'); buttons.className='comment-actions';
+            const cancel=document.createElement('button'); cancel.type='button'; cancel.dataset.commentControl='cancel'; cancel.textContent='取消'; cancel.onclick=()=>{commentDrafts.delete(id);renderComments(commentsMessage);};
+            const submit=document.createElement('button'); submit.type='submit'; submit.dataset.commentControl='submit'; submit.className='primary'; submit.textContent=pendingComment?.id===id?'正在提交…':draft.action==='delete'?'确认删除':'提交';
+            buttons.append(cancel,submit); form.append(buttons);
+            form.onsubmit=event=>{
+              event.preventDefault();
+              if(!state.ready || state.readOnly || pendingComment!==null) return;
+              if((draft.action==='reply' || draft.action==='edit') && !draft.text.trim()) return;
+              pendingComment={id,action:draft.action}; submit.textContent='正在提交…'; updateCommentActions();
+              send({type:'comment-action',action:draft.action,id,text:draft.text});
+            };
+            card.append(form);
+          }
+          fragment.append(card);
+        }
+        if(!comments.length) { const empty=document.createElement('p'); empty.className='comments-empty'; empty.textContent=message.supported===false ? '此文档格式暂不支持批注操作。' : '此文档还没有批注。选择文档中的文字或对象，再添加批注。'; fragment.append(empty); }
+        for(const id of commentDrafts.keys()) if(!ids.has(id)) commentDrafts.delete(id);
+        list.replaceChildren(fragment); list.removeAttribute('aria-busy'); list.scrollTop=scroll;
+        updateCommentActions();
+        if(focusedId) {
+          const card=[...list.querySelectorAll('.comment')].find(node=>node.dataset.id===focusedId);
+          const input=selection && card?.querySelector('textarea');
+          const buttons=[...(card?.querySelectorAll('button') || [])];
+          const button=buttons.find(node=>node.dataset.commentControl===focusedControl) || buttons.find(node=>node.dataset.commentControl===focusedAction) || buttons[0];
+          const target=input || button || $('comments-close');
+          if(!target.disabled) target.focus({preventScroll:true});
+          if(input && !input.disabled) input.setSelectionRange(...selection);
+        }
+      }
+      $('show-comments').onclick=()=>showComments(!$('workspace').classList.contains('show-comments'));
+      $('comments-close').onclick=()=>showComments(false);
+      $('comments-refresh').onclick=requestComments;
+      $('comments-add').onclick=()=>command('InsertAnnotation');
       document.querySelectorAll('[data-panel]').forEach(button => button.onclick=()=>selectPanel(button.dataset.panel,true));
       document.querySelector('.tabs').addEventListener('keydown',event => { const buttons=[...document.querySelectorAll('[data-panel]')],index=buttons.indexOf(event.target); let next=index; if(event.key==='ArrowRight')next=(index+1)%buttons.length; else if(event.key==='ArrowLeft')next=(index+buttons.length-1)%buttons.length; else if(event.key==='Home')next=0; else if(event.key==='End')next=buttons.length-1; else return; event.preventDefault(); selectPanel(buttons[next].dataset.panel); buttons[next].focus(); });
       document.querySelectorAll('[data-uno]').forEach(button=>button.onclick=()=>{command(button.dataset.uno);closeMenus();focusDocument();});
@@ -463,20 +662,61 @@
       view.addEventListener('wheel',event=>{if(event.ctrlKey){event.preventDefault();const rect=view.getBoundingClientRect();setZoom(state.zoom*Math.exp(-event.deltaY*.002),event.clientX-rect.left,event.clientY-rect.top);}},{passive:false});
       function pointerPosition(event){const rect=paper.getBoundingClientRect(),scale=twipScale();return{x:Math.round((event.clientX-rect.left)/scale),y:Math.round((event.clientY-rect.top)/scale)};}
       function modifiers(event){return(event.shiftKey?0x1000:0)|(event.ctrlKey?0x2000:0)|(event.altKey?0x4000:0)|(event.metaKey?0x8000:0);}
-      paper.addEventListener('pointerdown',event=>{if(!state.ready||event.button===2)return;closeMenus();if(event.pointerType==='touch'){state.touchTap={id:event.pointerId,x:event.clientX,y:event.clientY};return;}state.pointer=event.pointerId;paper.setPointerCapture(event.pointerId);send({type:'pointer',phase:'down',...pointerPosition(event),buttons:event.button===1?2:1,modifiers:modifiers(event),count:event.detail||1});focusDocument();});
-      paper.addEventListener('pointermove',event=>{if(state.pointer!==event.pointerId)return;send({type:'pointer',phase:'move',...pointerPosition(event),buttons:event.buttons,modifiers:modifiers(event),count:1});});
-      function releasePointer(event){if(state.pointer!==event.pointerId)return;send({type:'pointer',phase:'up',...pointerPosition(event),buttons:1,modifiers:modifiers(event),count:1});state.pointer=null;if(paper.hasPointerCapture(event.pointerId))paper.releasePointerCapture(event.pointerId);}
-      paper.addEventListener('pointerup',event=>{if(state.touchTap?.id===event.pointerId){const tap=state.touchTap;state.touchTap=null;if(Math.hypot(event.clientX-tap.x,event.clientY-tap.y)<8){const position=pointerPosition(event);send({type:'pointer',phase:'down',...position,buttons:1,modifiers:0,count:1});send({type:'pointer',phase:'up',...position,buttons:1,modifiers:0,count:1});focusDocument();}return;}releasePointer(event);});
-      paper.addEventListener('pointercancel',event=>{if(state.touchTap?.id===event.pointerId)state.touchTap=null;releasePointer(event);});
+      function beginTap(event) {
+        const last=state.lastTap;
+        const repeated=last && last.kind===event.pointerType && last.button===event.button &&
+          event.timeStamp-last.time<=state.doubleTapMs && Math.hypot(event.clientX-last.x,event.clientY-last.y)<=state.tapSlop;
+        return {id:event.pointerId,x:event.clientX,y:event.clientY,time:event.timeStamp,
+          kind:event.pointerType,button:event.button,buttons:event.button===1?2:1,count:repeated?last.count+1:1,moved:false};
+      }
+      function finishTap(event,tap,canceled=false) {
+        state.lastTap=!canceled && !tap.moved && event.timeStamp-tap.time<=state.doubleTapMs &&
+          Math.hypot(event.clientX-tap.x,event.clientY-tap.y)<=state.tapSlop ? tap : null;
+      }
+      paper.addEventListener('pointerdown',event=>{
+        if(!state.ready||event.button===2)return;
+        closeMenus();const tap=beginTap(event);
+        if(event.pointerType==='touch'){state.touchTap=tap;return;}
+        state.pointer=tap;paper.setPointerCapture(event.pointerId);
+        send({type:'pointer',phase:'down',...pointerPosition(event),buttons:tap.buttons,modifiers:modifiers(event),count:tap.count});focusDocument();
+      });
+      paper.addEventListener('pointermove',event=>{
+        const tap=state.touchTap?.id===event.pointerId?state.touchTap:state.pointer;
+        if(tap?.id!==event.pointerId)return;
+        if(Math.hypot(event.clientX-tap.x,event.clientY-tap.y)>state.tapSlop)tap.moved=true;
+        if(state.touchTap===tap)return;
+        send({type:'pointer',phase:'move',...pointerPosition(event),buttons:event.buttons,modifiers:modifiers(event),count:tap.count});
+      });
+      function releasePointer(event,canceled=false){
+        const tap=state.pointer;if(tap?.id!==event.pointerId)return;
+        send({type:'pointer',phase:'up',...pointerPosition(event),buttons:tap.buttons,modifiers:modifiers(event),count:tap.count});
+        finishTap(event,tap,canceled);state.pointer=null;if(paper.hasPointerCapture(event.pointerId))paper.releasePointerCapture(event.pointerId);
+      }
+      paper.addEventListener('pointerup',event=>{
+        if(state.touchTap?.id===event.pointerId){
+          const tap=state.touchTap;state.touchTap=null;
+          if(!tap.moved && Math.hypot(event.clientX-tap.x,event.clientY-tap.y)<=state.tapSlop){
+            const position=pointerPosition(event);
+            send({type:'pointer',phase:'down',...position,buttons:1,modifiers:0,count:tap.count});
+            send({type:'pointer',phase:'up',...position,buttons:1,modifiers:0,count:tap.count});focusDocument();
+          }
+          finishTap(event,tap);return;
+        }
+        releasePointer(event);
+      });
+      paper.addEventListener('pointercancel',event=>{
+        if(state.touchTap?.id===event.pointerId){state.touchTap=null;state.lastTap=null;}
+        releasePointer(event,true);
+      });
       paper.addEventListener('contextmenu',event=>{event.preventDefault();openMenu($('context-menu'),event.clientX,event.clientY);});
       ime.addEventListener('compositionstart',()=>state.composing=true);
       ime.addEventListener('compositionend',event=>{state.composing=false;if(event.data)send({type:'input',text:event.data});ime.value='';});
       ime.addEventListener('beforeinput',event=>{if(state.composing||event.isComposing)return;if(event.inputType==='deleteContentBackward'||event.inputType==='deleteContentForward'){event.preventDefault();send({type:'key',key:event.inputType==='deleteContentBackward'?'Backspace':'Delete',phase:'press',modifiers:0});}else if(event.inputType==='insertParagraph'||event.inputType==='insertLineBreak'){event.preventDefault();send({type:'key',key:'Enter',phase:'press',modifiers:0});}});
       ime.addEventListener('input',event=>{if(state.composing||event.isComposing)return;if(ime.value)send({type:'input',text:ime.value});ime.value='';});
       document.addEventListener('keydown',event=>{
-        if(event.isComposing)return;const editable=event.target instanceof HTMLInputElement||event.target instanceof HTMLSelectElement;
+        if(event.isComposing)return;const editable=event.target instanceof HTMLInputElement||event.target instanceof HTMLSelectElement||(event.target instanceof HTMLTextAreaElement && event.target!==ime);
         if((event.ctrlKey||event.metaKey)&&['f','h'].includes(event.key.toLowerCase())){event.preventDefault();showFind(event.key.toLowerCase()==='h');return;}
-        if(event.key==='Escape'){closeMenus();closeFind();return;}
+        if(event.key==='Escape'){if(event.target.closest('#comments')) {event.preventDefault();showComments(false);return;}closeMenus();closeFind();return;}
         if((event.ctrlKey||event.metaKey)&&!editable){const key=event.key.toLowerCase();const commands={b:'Bold',i:'Italic',u:'Underline',z:event.shiftKey?'Redo':'Undo',y:'Redo',a:'SelectAll'};if(commands[key]){event.preventDefault();command(commands[key]);return;}if(key==='s'){event.preventDefault();$('save').click();return;}if(['c','x','v'].includes(key)){event.preventDefault();send({type:'selection',action:{c:'copy',x:'cut',v:'paste'}[key]});return;}}
         if(event.target===ime||event.target===view){if(['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home','End','PageUp','PageDown','Tab','Escape'].includes(event.key)){event.preventDefault();send({type:'key',key:event.key,code:event.code,phase:'press',modifiers:modifiers(event)});}}
       });

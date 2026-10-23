@@ -12,6 +12,8 @@ internal object NativeOfficeInterop {
     @JvmStatic external fun setReadOnly(document: Document, viewId: Int, readOnly: Boolean)
     @JvmStatic external fun password(office: Office, url: ByteArray, password: ByteArray?)
     @JvmStatic external fun command(document: Document, name: String, arguments: ByteArray)
+    @JvmStatic external fun commandValues(document: Document, command: String): ByteArray
     @JvmStatic external fun viewId(document: Document): Int
     @JvmStatic external fun activate(document: Document, viewId: Int)
+    @JvmStatic external fun viewState(document: Document): IntArray
 }

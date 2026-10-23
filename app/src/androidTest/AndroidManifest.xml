@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- Test-only AppWidget fixture. It lives in the test APK UID, so the desktop host binds it like
+         any external provider; the desktop never shares a process or a static with this fixture. -->
+    <application>
+
+        <receiver
+            android:name="io.github.androiddesktop.widgets.FixtureAppWidgetProvider"
+            android:exported="true"
+            android:label="@string/fixture_appwidget_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="io.github.androiddesktop.widgets.action.CLICK" />
+                <action android:name="io.github.androiddesktop.widgets.action.SET_TEXT" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/fixture_appwidget_info" />
+        </receiver>
+
+        <activity
+            android:name="io.github.androiddesktop.widgets.FixtureAppWidgetConfigureActivity"
+            android:exported="true"
+            android:theme="@android:style/Theme.Material.Light.Dialog.NoActionBar">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
+            </intent-filter>
+        </activity>
+    </application>
+
+</manifest>

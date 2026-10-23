@@ -61,10 +61,14 @@ class DesktopWidgetHost(
     }
 
         fun restore() {
-        host.removeAllViews()
+        views.values.forEach { host.removeView(it.root) }
         views.clear()
         records(DesktopCoreNative.desktopWidgetsNormalize(rawState())).forEach(::attach)
         startTicker()
+    }
+
+    fun onHostBoundsChanged() {
+        views.values.forEach { clampIntoHost(it.record, it.root, persist = false) }
     }
 
     fun add(type: DesktopWidgetType) {
@@ -239,8 +243,8 @@ class DesktopWidgetHost(
         val position = DesktopCoreNative.desktopWidgetClampPosition(
             left = params.leftMargin,
             top = params.topMargin,
-            hostWidth = host.width,
-            hostHeight = host.height,
+            hostWidth = (host.width - host.paddingLeft - host.paddingRight).coerceAtLeast(1),
+            hostHeight = (host.height - host.paddingTop - host.paddingBottom).coerceAtLeast(1),
             widgetWidth = view.width,
             widgetHeight = view.height,
         )

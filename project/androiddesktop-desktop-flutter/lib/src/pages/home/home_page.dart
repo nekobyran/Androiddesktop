@@ -23,6 +23,7 @@ class _HomePageState extends State<HomePage> {
   bool _ownsToastController = false;
 
   StreamSubscription<List<RemoteDeviceView>>? _discoverySubscription;
+  late final AppLifecycleListener _discoveryLifecycle;
   List<RemoteDeviceView> _devices = const [];
   final List<RemoteSessionView> _sessions = [];
   final Set<String> _busyDeviceIds = {};
@@ -46,10 +47,29 @@ class _HomePageState extends State<HomePage> {
       _handleDevices,
       onError: _handleDiscoveryError,
     );
+    _discoveryLifecycle = AppLifecycleListener(
+      onStateChange: _updateDiscoveryVisibility,
+    );
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    if (lifecycle != null) _updateDiscoveryVisibility(lifecycle);
+  }
+
+  void _updateDiscoveryVisibility(AppLifecycleState state) {
+    final subscription = _discoverySubscription;
+    if (subscription == null) return;
+    final visible =
+        state == AppLifecycleState.resumed ||
+        state == AppLifecycleState.inactive;
+    if (visible && subscription.isPaused) {
+      subscription.resume();
+    } else if (!visible && !subscription.isPaused) {
+      subscription.pause();
+    }
   }
 
   @override
   void dispose() {
+    _discoveryLifecycle.dispose();
     _discoverySubscription?.cancel();
     for (final session in _sessions) {
       unawaited(_api.closeSession(session.id));

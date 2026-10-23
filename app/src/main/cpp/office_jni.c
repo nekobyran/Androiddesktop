@@ -94,6 +94,21 @@ JNIEXPORT void JNICALL Java_io_github_androiddesktop_office_NativeOfficeInterop_
     (*env)->ReleaseStringUTFChars(env, command, name);
 }
 
+JNIEXPORT jbyteArray JNICALL Java_io_github_androiddesktop_office_NativeOfficeInterop_commandValues(
+    JNIEnv *env, jclass type, jobject document, jstring command) {
+    (void) type;
+    LibreOfficeKitDocument *handle = native_handle(env, document);
+    const char *name = (*env)->GetStringUTFChars(env, command, NULL);
+    char *json = handle->pClass->getCommandValues(handle, name);
+    (*env)->ReleaseStringUTFChars(env, command, name);
+    if (!json) return (*env)->NewByteArray(env, 0);
+    size_t length = strlen(json);
+    jbyteArray bytes = (*env)->NewByteArray(env, (jsize) length);
+    (*env)->SetByteArrayRegion(env, bytes, 0, (jsize) length, (const jbyte *) json);
+    free(json);
+    return bytes;
+}
+
 JNIEXPORT jint JNICALL Java_io_github_androiddesktop_office_NativeOfficeInterop_viewId(
     JNIEnv *env, jclass type, jobject document) {
     (void) type;
@@ -106,4 +121,21 @@ JNIEXPORT void JNICALL Java_io_github_androiddesktop_office_NativeOfficeInterop_
     (void) type;
     LibreOfficeKitDocument *handle = native_handle(env, document);
     handle->pClass->setView(handle, view_id);
+}
+
+JNIEXPORT jintArray JNICALL Java_io_github_androiddesktop_office_NativeOfficeInterop_viewState(
+    JNIEnv *env, jclass type, jobject document) {
+    (void) type;
+    LibreOfficeKitDocument *handle = native_handle(env, document);
+    int count = handle->pClass->getViewsCount(handle);
+    int *state = calloc((size_t) count + 4, sizeof(int));
+    state[0] = handle->pClass->getView(handle);
+    state[1] = count;
+    state[2] = handle->pClass->getPart(handle);
+    state[3] = handle->pClass->getEditMode(handle);
+    if (count > 0) handle->pClass->getViewIds(handle, state + 4, (size_t) count);
+    jintArray result = (*env)->NewIntArray(env, count + 4);
+    (*env)->SetIntArrayRegion(env, result, 0, count + 4, (const jint *) state);
+    free(state);
+    return result;
 }

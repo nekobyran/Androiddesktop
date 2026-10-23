@@ -6,6 +6,7 @@ import android.net.nsd.NsdServiceInfo
 import android.os.Build
 import android.os.SystemClock
 import android.util.Log
+import android.view.KeyEvent
 
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
@@ -15,7 +16,6 @@ import java.net.InetAddress
 
 import java.net.ServerSocket
 import java.net.Socket
-import java.net.SocketTimeoutException
 import java.security.SecureRandom
 
 import java.util.concurrent.ConcurrentHashMap
@@ -29,7 +29,7 @@ object RemoteDesktopGateway {
     private const val SERVICE_TYPE = "_androiddesktop._tcp."
 
     private const val INFO_PROTOCOL_PREFIX = "ADINFO/1"
-    private const val CONTROL_PROTOCOL_PREFIX = "ADREMOTE/4"
+    private const val CONTROL_PROTOCOL_PREFIX = "ADREMOTE/5"
     private const val PAIRING_PROTOCOL_PREFIX = "ADPAIR/2"
 
 
@@ -51,7 +51,6 @@ object RemoteDesktopGateway {
      * static screen can stay silent for minutes. The core read therefore polls on this interval
      * instead of treating silence as a dead stream.
      */
-    private const val STREAM_READ_POLL_MS = 1_000
 
     private val started = AtomicBoolean(false)
     private val workers = Executors.newCachedThreadPool { runnable ->
@@ -122,7 +121,7 @@ object RemoteDesktopGateway {
             port = controlPort
             setAttribute("name", displayName)
             setAttribute("device", deviceId)
-                        setAttribute("protocol", "3")
+            setAttribute("protocol", "5")
             setAttribute("pairing", "spake2-6-digit")
             setAttribute("tls", "1")
 
@@ -172,7 +171,7 @@ object RemoteDesktopGateway {
             client.soTimeout = 12_000
             val input = BufferedInputStream(client.getInputStream())
             val output = BufferedOutputStream(client.getOutputStream())
-                        val line = readLine(input, MAX_LINE_BYTES)
+            val line = readLine(input, MAX_LINE_BYTES) ?: return
             val parts = line.split('|')
             if (parts.firstOrNull() == INFO_PROTOCOL_PREFIX) {
                 writeLine(output, handleInfoRequest(parts))
@@ -180,6 +179,10 @@ object RemoteDesktopGateway {
             }
             if (parts.firstOrNull() == PAIRING_PROTOCOL_PREFIX) {
                 handlePairingClient(parts, input, output)
+                return
+            }
+            if (parts.firstOrNull() == CONTROL_PROTOCOL_PREFIX && parts.getOrNull(2) == "input-open") {
+                handleInputClient(client, input, output, parts)
                 return
             }
             if (parts.size == 3 && parts[1] == "stream") {
@@ -212,7 +215,7 @@ object RemoteDesktopGateway {
         private fun handleInfoRequest(parts: List<String>): String {
         if (parts.size != 2 || parts[1] != "hello") return "ERR info-usage"
         return "OK Androiddesktop model=${sanitizeField(Build.MODEL)}" +
-            " deviceId=${pairingStore.deviceId} protocol=3 tls=1"
+            " deviceId=${pairingStore.deviceId} protocol=5 tls=1"
     }
 
     private fun handleRequest(parts: List<String>): String {
@@ -223,11 +226,64 @@ object RemoteDesktopGateway {
         val command = parts.subList(2, parts.size)
         return when (command.firstOrNull()) {
             "ping" -> "OK Androiddesktop model=${sanitizeField(Build.MODEL)} deviceId=${pairingStore.deviceId}"
-            "display-create" -> createDisplay(command, authenticated.clientId, accessToken)
+            "display-create" -> createDisplay(command, authenticated.clientId)
             "display-release" -> releaseDisplay(command, authenticated.clientId)
-            "tap" -> tap(command, authenticated.clientId)
-            "key" -> key(command, authenticated.clientId)
             else -> "ERR unknown command"
+        }
+    }
+
+    private fun handleInputClient(
+        client: Socket,
+        input: BufferedInputStream,
+        output: BufferedOutputStream,
+        opening: List<String>,
+    ) {
+        if (opening.size != 4) {
+            writeLine(output, "ERR usage input-open|displayId")
+            return
+        }
+        val credential = opening[1]
+        val authenticated = pairingStore.authenticate(credential)
+        if (authenticated == null) {
+            writeLine(output, "ERR auth")
+            return
+        }
+        val displayId = opening[3].toIntOrNull()
+        if (displayId == null) {
+            writeLine(output, "ERR invalid displayId")
+            return
+        }
+        val proxy = streamProxies[displayId]
+        if (proxy == null || proxy.isClosed) {
+            writeLine(output, "ERR display session not found")
+            return
+        }
+        if (proxy.ownerClientId != authenticated.clientId) {
+            writeLine(output, "ERR display owner")
+            return
+        }
+        val opened = proxy.openInput(client)
+        if (opened != "OK") {
+            writeLine(output, opened)
+            return
+        }
+        try {
+            writeLine(output, "OK input-open displayId=$displayId")
+            val lineBuffer = ByteArray(MAX_LINE_BYTES)
+            while (true) {
+                val line = readLine(input, MAX_LINE_BYTES, lineBuffer) ?: break
+                val parts = line.split('|')
+                val unauthorized = parts.size < 3 || parts[0] != CONTROL_PROTOCOL_PREFIX ||
+                    parts[1] != credential ||
+                    pairingStore.authenticate(credential)?.clientId != authenticated.clientId
+                if (unauthorized) {
+                    writeLine(output, if (parts.firstOrNull() == CONTROL_PROTOCOL_PREFIX) "ERR auth" else "ERR protocol")
+                    break
+                }
+                writeLine(output, proxy.dispatchInput(client, parts.subList(2, parts.size)))
+            }
+        } finally {
+            proxy.finishInput(client)
         }
     }
 
@@ -247,21 +303,25 @@ object RemoteDesktopGateway {
             return
         }
 
-        val code = synchronized(pairingLock) {
+        val (code, rejection) = synchronized(pairingLock) {
             val now = SystemClock.elapsedRealtime()
             if (now < pairLockedUntilElapsedMs) {
-                writeLine(output, "ERR pairing-locked retryAfterMs=${pairLockedUntilElapsedMs - now}")
-                return
+                "" to "ERR pairing-locked retryAfterMs=${pairLockedUntilElapsedMs - now}"
+            } else {
+                pairFailureCount += 1
+                if (pairFailureCount > MAX_PAIR_FAILURES) {
+                    pairFailureCount = 0
+                    pairLockedUntilElapsedMs = now + PAIR_LOCK_MS
+                    pairingCodeValue = generatePairingCode()
+                    "" to "ERR pairing-locked retryAfterMs=$PAIR_LOCK_MS"
+                } else {
+                    pairingCodeValue to null
+                }
             }
-            pairFailureCount += 1
-            if (pairFailureCount > MAX_PAIR_FAILURES) {
-                pairFailureCount = 0
-                pairLockedUntilElapsedMs = now + PAIR_LOCK_MS
-                pairingCodeValue = generatePairingCode()
-                writeLine(output, "ERR pairing-locked retryAfterMs=$PAIR_LOCK_MS")
-                return
-            }
-            pairingCodeValue
+        }
+        if (rejection != null) {
+            writeLine(output, rejection)
+            return
         }
 
                 val exchange = try {
@@ -295,7 +355,12 @@ object RemoteDesktopGateway {
                 " message=$serverMessage proof=$serverProof" +
                 " tlsSha256=${tlsIdentity.certificateSha256} tlsBinding=$tlsBinding",
         )
-        val finish = readLine(input, MAX_LINE_BYTES).split('|')
+        val finishLine = readLine(input, MAX_LINE_BYTES)
+        if (finishLine == null) {
+            registerPairingFailure("ERR pairing-finish")
+            return
+        }
+        val finish = finishLine.split('|')
         if (finish.size != 4 || finish[0] != PAIRING_PROTOCOL_PREFIX || finish[1] != "finish" || finish[2] != clientId) {
             writeLine(output, registerPairingFailure("ERR pairing-finish"))
             return
@@ -328,12 +393,11 @@ object RemoteDesktopGateway {
     }
 
 
-    private fun createDisplay(parts: List<String>, ownerClientId: String, accessToken: String): String {
-        if (parts.size != 5) return "ERR usage display-create|width|height|density|fps"
+    private fun createDisplay(parts: List<String>, ownerClientId: String): String {
+        if (parts.size != 4) return "ERR usage display-create|width|height|fps"
         val width = parts[1].toIntOrNull() ?: return "ERR invalid width"
         val height = parts[2].toIntOrNull() ?: return "ERR invalid height"
-        val density = parts[3].toIntOrNull() ?: return "ERR invalid density"
-        val fps = parts[4].toIntOrNull() ?: return "ERR invalid fps"
+        val fps = parts[3].toIntOrNull() ?: return "ERR invalid fps"
         val core = PrivilegedCoreClient(appContext)
         if (!core.ping(350).success) {
             val recovery = PrivilegedCoreRecovery.recover(
@@ -345,17 +409,11 @@ object RemoteDesktopGateway {
                 return "ERR core ${sanitizeError(recovery.message)}"
             }
         }
-        val result = core.createTrustedDisplay(width, height, density, fps)
+        val result = core.createMirrorDisplay(width, height, fps)
         val info = result.info ?: return "ERR core ${sanitizeError(result.response)}"
 
-        val launch = core.launch(info.displayId, appContext.packageName)
-        if (!launch.success) {
-            core.releaseTrustedDisplay(info.displayId)
-            return "ERR launch ${sanitizeError(launch.response)}"
-        }
-
         val proxy = try {
-            StreamProxy(info.streamName, ownerClientId, core)
+            StreamProxy(info.displayId, info.streamName, ownerClientId, core)
         } catch (error: Exception) {
             core.releaseTrustedDisplay(info.displayId)
             return "ERR stream-proxy ${sanitizeError(error.message.orEmpty())}"
@@ -365,7 +423,6 @@ object RemoteDesktopGateway {
             " handle=${proxy.handle}" +
             " width=${info.width}" +
             " height=${info.height}" +
-            " density=${info.densityDpi}" +
             " fps=${info.fps}" +
             " codec=${info.codec}"
     }
@@ -375,36 +432,10 @@ object RemoteDesktopGateway {
         val displayId = parts[1].toIntOrNull() ?: return "ERR invalid displayId"
         val proxy = streamProxies[displayId] ?: return "ERR display session not found"
         if (proxy.ownerClientId != ownerClientId) return "ERR display owner"
-        val core = PrivilegedCoreClient(appContext)
-        // MainActivity is singleTask. Restore its task before removing remote tasks,
-        // otherwise Android also kills the process that must send this reply.
-        val restored = core.restoreTaskToMainDisplay(displayId, appContext.packageName)
-        if (!restored.success) return "ERR restore ${sanitizeError(restored.response)}"
+        val result = proxy.releaseDisplay()
+        if (!result.startsWith("OK")) return result
         streamProxies.remove(displayId, proxy)
-        proxy.close()
-        val result = core.releaseTrustedDisplay(displayId)
-        return if (result.success) "OK display released id=$displayId" else "ERR core ${sanitizeError(result.response)}"
-    }
-
-    private fun tap(parts: List<String>, ownerClientId: String): String {
-        if (parts.size != 4) return "ERR usage tap|displayId|x|y"
-        val displayId = parts[1].toIntOrNull() ?: return "ERR invalid displayId"
-        val proxy = streamProxies[displayId] ?: return "ERR display session not found"
-        if (proxy.ownerClientId != ownerClientId) return "ERR display owner"
-        val x = parts[2].toIntOrNull() ?: return "ERR invalid x"
-        val y = parts[3].toIntOrNull() ?: return "ERR invalid y"
-        val result = PrivilegedCoreClient(appContext).tap(displayId, x, y)
-        return if (result.success) "OK tap" else "ERR core ${sanitizeError(result.response)}"
-    }
-
-    private fun key(parts: List<String>, ownerClientId: String): String {
-        if (parts.size != 3) return "ERR usage key|displayId|keyCode"
-        val displayId = parts[1].toIntOrNull() ?: return "ERR invalid displayId"
-        val proxy = streamProxies[displayId] ?: return "ERR display session not found"
-        if (proxy.ownerClientId != ownerClientId) return "ERR display owner"
-        val keyCode = parts[2].toIntOrNull() ?: return "ERR invalid keyCode"
-        val result = PrivilegedCoreClient(appContext).key(displayId, keyCode)
-        return if (result.success) "OK key" else "ERR core ${sanitizeError(result.response)}"
+        return result
     }
 
             private fun isPrivatePeer(address: InetAddress): Boolean =
@@ -424,12 +455,16 @@ object RemoteDesktopGateway {
         output.flush()
     }
 
-    private fun readLine(input: BufferedInputStream, limit: Int): String {
-        val buffer = ByteArray(limit)
+    private fun readLine(
+        input: BufferedInputStream,
+        limit: Int,
+        buffer: ByteArray = ByteArray(limit),
+    ): String? {
         var count = 0
         while (count < limit) {
             val value = input.read()
-            if (value == -1 || value == '\n'.code) break
+            if (value == -1) return null
+            if (value == '\n'.code) break
             buffer[count++] = value.toByte()
         }
         if (count == limit) throw IllegalArgumentException("request line exceeds limit")
@@ -437,6 +472,7 @@ object RemoteDesktopGateway {
     }
 
     private class StreamProxy(
+        val displayId: Int,
         val coreStreamName: String,
         val ownerClientId: String,
         private val core: PrivilegedCoreClient,
@@ -448,6 +484,8 @@ object RemoteDesktopGateway {
         private val lock = Any()
         private var activeCoreStream: android.net.LocalSocket? = null
         private var activeClient: Socket? = null
+        private val inputLock = Any()
+        private var activeInputClient: Socket? = null
 
         /**
          * Session ticket minted by display-create. The loopback video port never leaves this
@@ -459,6 +497,93 @@ object RemoteDesktopGateway {
 
         fun ownsHandle(candidate: String): Boolean = !closed.get() && handle == candidate
 
+        fun openInput(client: Socket): String = synchronized(inputLock) {
+            if (closed.get()) return "ERR display session closed"
+            // The native core holds buttons and keys independently of the TLS connection.
+            // Release them before a new owner can send its first event.
+            val released = core.releaseInput(displayId)
+            if (!released.success) return "ERR core ${sanitizeError(released.response)}"
+            runCatching { activeInputClient?.close() }
+            activeInputClient = client
+            "OK"
+        }
+
+        fun dispatchInput(client: Socket, parts: List<String>): String = synchronized(inputLock) {
+            if (closed.get() || activeInputClient !== client) return "ERR input owner"
+            if (parts.firstOrNull() == "ping") {
+                return if (parts.size == 1) "OK" else "ERR usage ping"
+            }
+            if (parts.size < 2) return "ERR input usage"
+            if (parts[1].toIntOrNull() != displayId) return "ERR display binding"
+            val result = when (parts[0]) {
+                "pointer" -> {
+                    if (parts.size != 8) return "ERR usage pointer|displayId|action|x|y|buttons|actionButton|metaState"
+                    val action = parts[2]
+                    if (action !in POINTER_ACTIONS) return "ERR invalid pointer action"
+                    val x = parts[3].toIntOrNull() ?: return "ERR invalid input"
+                    val y = parts[4].toIntOrNull() ?: return "ERR invalid input"
+                    val buttons = parts[5].toIntOrNull() ?: return "ERR invalid input"
+                    val actionButton = parts[6].toIntOrNull() ?: return "ERR invalid input"
+                    val metaState = parts[7].toIntOrNull() ?: return "ERR invalid input"
+                    if (x < 0 || y < 0 || buttons < 0 || actionButton < 0 || metaState < 0) {
+                        return "ERR invalid input"
+                    }
+                    core.pointer(displayId, action, x, y, buttons, actionButton, metaState)
+                }
+                "scroll" -> {
+                    if (parts.size != 8) return "ERR usage scroll|displayId|x|y|hScroll|vScroll|buttons|metaState"
+                    val x = parts[2].toIntOrNull() ?: return "ERR invalid input"
+                    val y = parts[3].toIntOrNull() ?: return "ERR invalid input"
+                    val hScroll = parts[4].toFloatOrNull() ?: return "ERR invalid input"
+                    val vScroll = parts[5].toFloatOrNull() ?: return "ERR invalid input"
+                    val buttons = parts[6].toIntOrNull() ?: return "ERR invalid input"
+                    val metaState = parts[7].toIntOrNull() ?: return "ERR invalid input"
+                    if (x < 0 || y < 0 || !hScroll.isFinite() || !vScroll.isFinite() || buttons < 0 || metaState < 0) {
+                        return "ERR invalid input"
+                    }
+                    core.scroll(displayId, x, y, hScroll, vScroll, buttons, metaState)
+                }
+                "keyboard" -> {
+                    if (parts.size != 6) return "ERR usage keyboard|displayId|action|keyCode|metaState|repeatCount"
+                    val action = parts[2].toIntOrNull() ?: return "ERR invalid input"
+                    val keyCode = parts[3].toIntOrNull() ?: return "ERR invalid input"
+                    val metaState = parts[4].toIntOrNull() ?: return "ERR invalid input"
+                    val repeatCount = parts[5].toIntOrNull() ?: return "ERR invalid input"
+                    if ((action != KeyEvent.ACTION_DOWN && action != KeyEvent.ACTION_UP) ||
+                        keyCode < 0 || metaState < 0 || repeatCount < 0
+                    ) {
+                        return "ERR invalid input"
+                    }
+                    core.keyboard(displayId, action, keyCode, metaState, repeatCount)
+                }
+                "release-input" -> {
+                    if (parts.size != 2) return "ERR usage release-input|displayId"
+                    core.releaseInput(displayId)
+                }
+                else -> return "ERR unknown command"
+            }
+            if (result.success) "OK" else "ERR core ${sanitizeError(result.response)}"
+        }
+
+        fun finishInput(client: Socket) {
+            synchronized(inputLock) {
+                if (activeInputClient !== client) return
+                val released = core.releaseInput(displayId)
+                if (!released.success) Log.w(TAG, "Remote input release failed for display $displayId")
+                activeInputClient = null
+            }
+        }
+
+        fun releaseDisplay(): String = synchronized(inputLock) {
+            if (closed.get()) return "ERR display session closed"
+            val releasedInput = core.releaseInput(displayId)
+            if (!releasedInput.success) return "ERR core ${sanitizeError(releasedInput.response)}"
+            val releasedDisplay = core.releaseTrustedDisplay(displayId)
+            if (!releasedDisplay.success) return "ERR core ${sanitizeError(releasedDisplay.response)}"
+            closeLocked()
+            "OK display released id=$displayId"
+        }
+
         /**
          * Forwards the loopback AVC stream for this display to [client]. A newer redemption takes
          * over from an older pipe: the relay reconnects after a transient drop, and one display
@@ -466,7 +591,8 @@ object RemoteDesktopGateway {
          */
         fun pipeTo(client: Socket, output: BufferedOutputStream) {
             if (closed.get()) return
-            val coreStream = core.openDisplayStream(coreStreamName, STREAM_READ_POLL_MS)
+            // Takeover and release close this socket, so an idle screen needs no read polling.
+            val coreStream = core.openDisplayStream(coreStreamName, 0)
             val previous: android.net.LocalSocket?
             synchronized(lock) {
                 if (closed.get()) {
@@ -483,11 +609,7 @@ object RemoteDesktopGateway {
                 val coreInput = BufferedInputStream(coreStream.getInputStream())
                 val buffer = ByteArray(64 * 1024)
                 while (!closed.get() && isActive(client)) {
-                    val count = try {
-                        coreInput.read(buffer)
-                    } catch (_: SocketTimeoutException) {
-                        continue
-                    }
+                    val count = coreInput.read(buffer)
                     if (count < 0) break
                     output.write(buffer, 0, count)
                     output.flush()
@@ -511,8 +633,17 @@ object RemoteDesktopGateway {
             activeClient === candidate
         }
 
-        fun close() {
+        fun close() = synchronized(inputLock) {
+            if (closed.get()) return
+            val released = core.releaseInput(displayId)
+            if (!released.success) Log.w(TAG, "Remote input release failed for display $displayId")
+            closeLocked()
+        }
+
+        private fun closeLocked() {
             if (!closed.compareAndSet(false, true)) return
+            val inputClient = activeInputClient
+            activeInputClient = null
             val coreStream: android.net.LocalSocket?
             val client: Socket?
             synchronized(lock) {
@@ -523,9 +654,12 @@ object RemoteDesktopGateway {
             }
             runCatching { coreStream?.close() }
             runCatching { client?.close() }
+            runCatching { inputClient?.close() }
         }
 
         private companion object {
+            val POINTER_ACTIONS = setOf("DOWN", "UP", "MOVE", "CANCEL", "HOVER_ENTER", "HOVER_MOVE", "HOVER_EXIT")
+
             fun newHandle(): String {
                 val bytes = ByteArray(STREAM_HANDLE_BYTES)
                 SecureRandom().nextBytes(bytes)

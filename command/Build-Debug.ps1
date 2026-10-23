@@ -3,7 +3,9 @@ param(
     [switch]$AndroidTests,
     [switch]$CompileOnly,
     [string]$OutputDirectory = 'D:\vibecoding\release\Androiddesktop\debug\desktop-upgrade',
-    [string]$LogDirectory = ''
+    [string]$LogDirectory = '',
+    [ValidateRange(1024, 3072)][int]$MaxHeapMiB = 3072,
+    [ValidateRange(1, 2)][int]$BuildProcessors = 2
 )
 
 $ErrorActionPreference = 'Stop'
@@ -13,7 +15,8 @@ $root = (Resolve-Path -Path (Join-Path $PSScriptRoot '..')).Path
 $env:JAVA_HOME = 'D:\vibecoding\sdk\jdk-temurin21'
 $env:ANDROID_HOME = 'D:\vibecoding\sdk\android'
 $env:ANDROID_SDK_ROOT = $env:ANDROID_HOME
-$env:GRADLE_USER_HOME = 'D:\vibecoding\sdk\cache\gradle'
+# Isolate this project's Gradle cache to avoid another project's cache journal lock.
+$env:GRADLE_USER_HOME = 'D:\vibecoding\sdk\cache\gradle-androiddesktop'
 $env:Path = "$env:JAVA_HOME\bin;$env:ANDROID_HOME\platform-tools;$env:ANDROID_HOME\build-tools\36.1.0;$env:Path"
 
 # The user's %TEMP% is not writable for JVM processes on this host; Gradle and AGP
@@ -70,7 +73,7 @@ function Invoke-GradleBuild {
     $psi.Environment['Path'] = $env:Path
 
     $availableCores = (Get-Counter -Counter '\Processor(*)\% Processor Time' -MaxSamples 1).CounterSamples |
-        Where-Object InstanceName -ne '_total' | Sort-Object CookedValue | Select-Object -First 2
+        Where-Object InstanceName -ne '_total' | Sort-Object CookedValue | Select-Object -First $BuildProcessors
     $processorMask = [long]0
     foreach ($core in $availableCores) { $processorMask = $processorMask -bor ([long]1 -shl [int]$core.InstanceName) }
     $hostProcess = [System.Diagnostics.Process]::GetCurrentProcess()
@@ -90,7 +93,7 @@ function Invoke-GradleBuild {
 
 $gradle = Resolve-GradleCommand
 "GRADLE_COMMAND=$gradle"
-$baseArgs = @('-p', $root, '--max-workers=1', '-Dorg.gradle.jvmargs=-Xmx3072m -XX:ActiveProcessorCount=2 -Dfile.encoding=UTF-8 -Djava.io.tmpdir=D:/vibecoding/tmp/gradle-tmp', '-Pkotlin.compiler.execution.strategy=in-process', '--stacktrace')
+$baseArgs = @('-p', $root, '--max-workers=1', '--no-daemon', "-Dorg.gradle.jvmargs=-Xmx$($MaxHeapMiB)m -XX:ActiveProcessorCount=$BuildProcessors -Dfile.encoding=UTF-8 -Djava.io.tmpdir=D:/vibecoding/tmp/gradle-tmp", '-Pkotlin.compiler.execution.strategy=in-process', '--stacktrace')
 if ($CompileOnly) { $baseArgs += ':app:compileDebugKotlin' }
 else { $baseArgs += ':app:assembleDebug' }
 if ($AndroidTests) {

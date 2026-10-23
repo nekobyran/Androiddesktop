@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Test-only RemoteViews layout. A real Button with a PendingIntent lets the host render and click
+     the widget through the platform, with the fixture receiver flipping the visible text. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:background="#FF203040"
+    android:padding="8dp">
+
+    <TextView
+        android:id="@+id/fixture_appwidget_text"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="fixture-idle"
+        android:textColor="#FFFFFFFF"
+        android:textSize="14sp" />
+
+    <Button
+        android:id="@+id/fixture_appwidget_button"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="fixture-button" />
+
+</LinearLayout>

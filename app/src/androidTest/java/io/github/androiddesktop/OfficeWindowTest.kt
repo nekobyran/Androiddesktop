@@ -45,7 +45,7 @@ class OfficeWindowTest {
             await("native tiles painted") { js(panel.webView,"[...document.querySelectorAll('#tiles img')].some(i=>i.complete&&i.naturalWidth===384)") == "true" }
             send(panel,"""{"type":"command","command":".uno:GoToEndOfDoc","arguments":{}}""")
             send(panel,"""{"type":"input","text":"\n窗口真实编辑：中文 Ω 🐱"}""")
-            await("dirty UI") { js(panel.webView,"document.querySelector('#save-state').textContent.includes('未保存')") == "true" }
+            await("dirty UI", panel) { js(panel.webView,"document.querySelector('#save-state').textContent.includes('未保存')") == "true" }
             send(panel,"""{"type":"save","format":"original"}""")
             await("file saved") {
                 ZipFile(input).use { zip -> zip.getInputStream(zip.getEntry("word/document.xml")).bufferedReader(Charsets.UTF_8).use { it.readText().contains("窗口真实编辑") } }
@@ -77,9 +77,15 @@ class OfficeWindowTest {
         instrumentation.runOnMainSync { view.evaluateJavascript(code) {result=it;latch.countDown()} }
         assertTrue(latch.await(5,TimeUnit.SECONDS)); return result
     }
-    private fun await(stage: String, check: () -> Boolean) {
+    private fun await(stage: String, panel: OfficeWindowPanel? = null, check: () -> Boolean) {
         val deadline=SystemClock.uptimeMillis()+30_000
         while(SystemClock.uptimeMillis()<deadline){if(check())return;SystemClock.sleep(50)}
-        fail("Timed out: $stage")
+        val detail = panel?.let {
+            val state = listOf("dirty", "editVersion", "savedEditVersion", "foreground").joinToString { name ->
+                "$name=" + it.javaClass.getDeclaredField(name).apply { isAccessible=true }.get(it)
+            }
+            "$state ui=" + js(it.webView, "JSON.stringify({saved:document.querySelector('#save-state').textContent,toast:document.querySelector('#toast').textContent,loading:document.querySelector('#loading-label').textContent})")
+        }.orEmpty()
+        fail("Timed out: $stage $detail")
     }
 }

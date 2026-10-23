@@ -38,10 +38,20 @@ class _FakeRemoteDesktopApi implements RemoteDesktopApi {
       throw UnsupportedError('openSession is not used by this test');
 
   @override
-  Future<void> tap(String sessionId, int x, int y) async {}
+  Future<void> pointer(String sessionId, RemotePointerIntent intent) async {}
 
   @override
-  Future<void> key(String sessionId, int keyCode) async {}
+  Future<void> scroll(String sessionId, RemoteScrollIntent intent) async {}
+
+  @override
+  Future<void> keyboard(String sessionId, RemoteKeyboardIntent intent) async {}
+
+  @override
+  Future<void> releaseInput(String sessionId) async {}
+
+  @override
+  Stream<RemoteCoreException> watchInputErrors(String sessionId) =>
+      const Stream.empty();
 
   @override
   Future<void> closeSession(String sessionId) async {}

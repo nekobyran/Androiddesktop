@@ -12,6 +12,9 @@ object DesktopCoreNative {
     @JvmStatic external fun officeVisibleTiles(docWidth: Float, docHeight: Float, zoom: Float, dpr: Float,
         left: Float, top: Float, width: Float, height: Float): FloatArray
 
+    @JvmStatic
+    external fun officeCommentText(html: String): String
+
     @JvmStatic external fun displayScaleProfile(desktop: Boolean, sourceDpi: Int, systemFontPermille: Int,
         scale: Int, font: Int, widthDp: Int, heightDp: Int): IntArray
     @JvmStatic external fun normalizeDisplayScale(desktop: Boolean, value: Int): Int
@@ -190,6 +193,13 @@ object DesktopCoreNative {
         widgetWidth: Int,
         widgetHeight: Int,
     ): IntArray
+
+    /** Hosted app widgets: normalized `{widgets,pending}` document and its transaction command. */
+    @JvmStatic
+    external fun appWidgetsNormalize(stateJson: String): String
+
+    @JvmStatic
+    external fun appWidgetsTransition(stateJson: String, commandJson: String): String
 
     @JvmStatic
     external fun workbenchTransition(stateJson: String, action: Int, identity: String): String

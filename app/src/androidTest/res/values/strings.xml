@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Test-only strings for the AppWidget fixture; a stable receiver label lets the desktop picker
+     surface the provider by an exact name the test can click. -->
+<resources>
+    <string name="fixture_appwidget_label">Fixture Widget</string>
+    <string name="fixture_appwidget_description">Instrumentation AppWidget fixture provider</string>
+</resources>

@@ -29,6 +29,8 @@ object NativeOfficeEngine {
     private var activeDocuments = 0
     private var loadPassword: String? = null
     private var passwordRequested = false
+    private val writerAnnotationCommands = setOf(".uno:EditAnnotation", ".uno:ReplyComment",
+        ".uno:DeleteComment", ".uno:DeleteCommentThread", ".uno:ResolveComment", ".uno:ResolveCommentThread")
 
     class PasswordRequiredException : IOException("此文档需要打开密码，或输入的密码不正确")
 
@@ -50,6 +52,9 @@ object NativeOfficeEngine {
         @Volatile var closed = false
             internal set
         @Volatile var onSignal: ((Int, String) -> Unit)? = null
+        @Volatile internal var nativeContext: String? = null
+        internal var documentFocusWaiter: CompletableFuture<Unit>? = null
+        val documentType = document.documentType
         internal var tileTwipWidth = 0
         internal var tileTwipHeight = 0
     }
@@ -105,10 +110,22 @@ object NativeOfficeEngine {
         val document = office!!.documentLoad(input.toURI().toASCIIString())
             ?: throw if (passwordRequested) PasswordRequiredException() else IOException("LibreOffice 无法打开文档：${office!!.error}")
         val session = Session(context, source, title, directory, document, NativeOfficeInterop.viewId(document), readOnly)
+        if (context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) android.util.Log.i("OfficePaintProbe", "before-initialize ${NativeOfficeInterop.viewState(document).contentToString()}")
         document.setMessageCallback { number, payload ->
+            if (number == Document.CALLBACK_CONTEXT_CHANGED) {
+                session.nativeContext = payload.substringAfterLast(' ')
+                if (session.nativeContext == "Text") worker.post {
+                    if (session.nativeContext == "Text") {
+                        val waiter = session.documentFocusWaiter
+                        session.documentFocusWaiter = null
+                        waiter?.complete(Unit)
+                    }
+                }
+            }
             if (!session.closed) session.onSignal?.invoke(number, payload)
         }
         document.initializeForRendering()
+        if (context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) android.util.Log.i("OfficePaintProbe", "after-initialize ${NativeOfficeInterop.viewState(document).contentToString()}")
         NativeOfficeInterop.setReadOnly(document, session.viewId, readOnly)
         activeDocuments++
         return session
@@ -132,6 +149,8 @@ object NativeOfficeEngine {
         if (configured != originalConfig) fontConfig.writeText(configured)
         LibreOfficeKit.putenv("SAL_LOG=+WARN")
         LibreOfficeKit.putenv("SAL_LOK_OPTIONS=compact_fonts")
+        // Imported PDF graphics need VCL's renderer for Android's external tile buffer.
+        LibreOfficeKit.putenv("DISABLE_SYSTEM_DEPENDENT_PRIMITIVE_RENDERER=1")
         LibreOfficeKit.init(activity)
         office = Office(requireNotNull(LibreOfficeKit.getLibreOfficeKitHandle()) { "LibreOffice 初始化失败" })
         office!!.setMessageCallback { number, url ->
@@ -141,6 +160,7 @@ object NativeOfficeEngine {
                 NativeOfficeInterop.password(office!!, url.toByteArray(Charsets.UTF_8), password?.toByteArray(Charsets.UTF_8))
             }
         }
+        // LO 26.2.6.3 suppresses ordinary Draw objects when tiled annotations are disabled.
         office!!.setOptionalFeatures(Document.LOK_FEATURE_DOCUMENT_PASSWORD)
     }
 
@@ -174,8 +194,28 @@ object NativeOfficeEngine {
         String(NativeOfficeInterop.selection(it, "text/html"), Charsets.UTF_8)
     }
 
-    fun command(session: Session, name: String, arguments: String): CompletableFuture<Unit> = withDocument(session) {
-        NativeOfficeInterop.command(it, name, arguments.toByteArray(Charsets.UTF_8))
+    fun command(session: Session, name: String, arguments: String): CompletableFuture<Unit> {
+        val ready = if (session.documentType == Document.DOCTYPE_TEXT && name in writerAnnotationCommands)
+            documentAnnotationFocus(session) else CompletableFuture.completedFuture(Unit)
+        return ready.thenCompose { withDocument(session) {
+            NativeOfficeInterop.command(it, name, arguments.toByteArray(Charsets.UTF_8))
+        } }
+    }
+
+    /** Writer's annotation shell ignores Id arguments; return to its text shell before dispatch. */
+    private fun documentAnnotationFocus(session: Session): CompletableFuture<Unit> = submit {
+        check(!session.closed) { "文档窗口已关闭" }
+        if (session.nativeContext != "Annotation") return@submit CompletableFuture.completedFuture(Unit)
+        session.documentFocusWaiter ?: CompletableFuture<Unit>().also { waiter ->
+            session.documentFocusWaiter = waiter
+            NativeOfficeInterop.activate(session.document, session.viewId)
+            session.document.postKeyEvent(Document.KEY_EVENT_PRESS, 0, 1281)
+            session.document.postKeyEvent(Document.KEY_EVENT_RELEASE, 0, 1281)
+        }
+    }.thenCompose { it }
+
+    fun commandValues(session: Session, command: String): CompletableFuture<String> = withDocument(session) {
+        String(NativeOfficeInterop.commandValues(it, command), Charsets.UTF_8)
     }
 
     fun paste(session: Session, mimeType: String, bytes: ByteArray): CompletableFuture<Boolean> = withDocument(session) {
@@ -269,6 +309,8 @@ object NativeOfficeEngine {
     fun close(session: Session): CompletableFuture<Unit> = submit {
         if (session.closed) return@submit
         session.closed = true
+        session.documentFocusWaiter?.completeExceptionally(IllegalStateException("文档窗口已关闭"))
+        session.documentFocusWaiter = null
         session.onSignal = null
         NativeOfficeInterop.activate(session.document, session.viewId)
         session.document.setMessageCallback(null)

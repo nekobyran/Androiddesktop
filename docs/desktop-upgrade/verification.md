@@ -2,6 +2,21 @@
 
 持续目标：完整升级应用分身、桌面与移动 UI、内置应用、多窗口性能和远程控制。整体状态为进行中。
 
+## 2026-10-21 直连、静帧与生命周期修复
+
+- 手动直连候选从自动发现的 6 秒租期分离；实际等待 33.78 秒并执行三次扫描后仍完成认证。Rust 全部 45 项测试及严格 Clippy 通过，Windows Debug 重建成功。
+- 修复网关本地流超时退出，并按 scrcpy 使用 MediaCodec 静帧重复设置。新核心上静止 3.5 秒后的同一 TLS 连接继续出帧；Windows DLL 至 Android 核心和 FFmpeg 的链路在 6 秒内解码 63 帧，永久配对保持有效。
+- 修复 Activity 销毁后启动台回调向关闭线程池提交任务；受信输入测试等待真实窗口焦点后，完整远控组合 7/7、12.637 秒通过。四 ABI、instrumentation、单元检查及 Lint 构建通过，证据 `runtime/mumu-1/remote-focus-ready-suite/`。
+- Windows GUI 已实际显示桌面且画面时钟继续更新；鼠标双击未确认打开目标，后续前台恢复检查失败。Windows 输入、全屏、Alt+Shift 与失焦释放尚未通过；PDF 原文对象绘制、最终 Release 性能和正式交付继续推进。图片实际编辑五项、视频基本剪辑四项的已有证据仍保留，未退化为只读查看或播放。
+
+## 2026-10-20 Windows 生命周期与开发产物
+
+- Flutter 配对、远控输入及完整客户端回归共 24/24 通过；静态分析无问题。
+- Windows Debug 构建通过，当前日志为 `windows-lifecycle-build/build-isolated-tracker-debug.log`。便携 Visual Studio 实例、并行 MSBuild 跟踪目录及缺失 Debug UCRT 已按真实失败前向修复。
+- 原生窗口最小化和恢复成功；带工程内临时目录的验证进程已完成 MediaKit 初始化，并出现周期性的发现 UDP 端点。
+- 当前客户端无遮挡前台画面已查看：`windows-lifecycle-build/client-current-foreground.png`。实际 Windows DLL 经 ADB 回环转发探测 Android 网关成功；配对、视频及真实鼠标键盘验收仍未完成，直连交互受其他任务持有的共享 UI 锁影响。MuMu 1 已在线，UID 1000 / 协议 10 核心复用成功。
+- PDF 拆解对象的原生 tile、完整 release 多窗口性能与正式交付仍未完成；当前开发产物未发布为目标完成版本。
+
 ## 已取得的证据
 
 | 项目 | 实现与实证 | 范围 |
@@ -113,6 +128,29 @@ pwsh -NoProfile -File command/Verify-DesktopTabs.ps1 -SkipBuild
 
 最终验收须使用对应影响的实际运行证据；任务记录、源代码检查、debug 编译与 UI fixture 不能替代生产功能和性能验证。
 
+## 2026-10-17 媒体回归与远控输入集成
+
+`office-rust-text-widget-pdf-diagnostic-fixed-build/` 已完成四 ABI、测试 APK 和 Lint；四个 APK 的原生库均确认包含新的批注 JNI 入口。三个针对性设备用例耗时 17.929 秒，Writer 多行、连续空格和同文重复提交的实际侧栏编辑通过；组件与 PDF tile 两项仍失败。证据：`runtime/mumu-1/office-rust-text-widget-pdf-diagnostic/`。
+
+实时抓取 `runtime/mumu-1/widget-inflate-live/filtered-live.log` 确认组件的配置 ID 正确，失败源于外部布局中的普通 Button 被宿主 Material inflater 替换，触发 Theme.AppCompat 主题检查。独立平台 Context 修复已进入下一轮构建，未把 fixture 改为全限定控件来绕过问题。
+
+实际两页 PDF 已拉取并经 Poppler 渲染，`export-page-1.png` 与 `export-page-2.png` 均已人工查看，黑字和红色矩形完整。原生 tile 的 alpha 范围为 0..0，全部 147456 个像素透明；文档模型及导出正常，tile 绘制问题继续定位，尚未完成 PDF 用户编辑闭环。
+
+按用户最新规则，固定 Windows 快捷方式为 `C:/Users/Administrator/Desktop/project/Androiddesktop Remote.lnk`。已创建并回读确认目标为当前 Release EXE；`Build-DesktopRemote.ps1` 只在成功构建后更新同一链接。此检查未重新执行 Windows 构建或视觉验收。
+
+最新构建 `widget-office-pdf-cache-forward-fixed-build/` 四 ABI、AndroidTest 和 Lint 成功，3 分 31 秒；Lint 为 0 Error / 248 Warning。实际 APK 的 DEX 已确认包含批注快照确认与启动台共享文件锁。MuMu 1 的 `runtime/mumu-1/widget-office-pdf-cache-forward/` 共运行 19 项，11 项通过、8 项失败，逐项记录见 `results.json`。
+
+- 启动台缓存三项全部通过：多个 Repository 实例并发写入完整快照、并发写入后图标可解码，以及自定义图标跳过系统图标比较。写入使用 AtomicFile 与进程共享文件锁，图片压缩在锁外执行。
+- Office 原生批注三项、Calc/Impress 格式与菜单三项通过。Writer 侧栏多行编辑的原生 HTML 已包含正确文字和连续空格，但 Android HTML 解码改变了空格与段落换行，导致确认失败；正在将该文本转换移到 Rust 核心。
+- 系统组件八项中，尺寸提交与首次配置取消两项通过；其余六项取得已附着 HostView 后仍无预期内容。旧 fixture 的内容存在，下一轮将记录实际子树，继续定位新组件内容未加载的原因。
+- PDF 已实际通过 Draw 可编辑导入、复制成两页、导出两页标记像素、源文件仍为一页和重开检查；重开后的原生首块 tile 为空白，完整 PDF 用例尚未通过。实际窗口路由检查排在该断言之后，尚未执行。
+
+- 当前已安装 APK 的图片编辑 5 项、视频剪辑 4 项真实仪器测试全部通过，耗时 25.064 秒。证据和实际输出位于 `runtime/mumu-1/media-current-input-stage/`；覆盖原始图片、实际 MP4、裁剪与方向、轨道和时长、取消、预览与前后台恢复。
+- 远控 Rust 输入核心完成 21 项运行时测试；FFI 两项真实 RED 后集成六个当前操作。最终共 42 项测试通过，严格 `clippy --all-targets -- -D warnings` 和格式检查通过；日志为 `remote-input-integrated-tests-final.log`、`remote-input-integrated-clippy-fixed.log`。Flutter 分析及 23 项测试通过。
+- Android 主屏镜像实测通过：TextureView 解码到探针颜色，黑边首次按下和滚轮被拒绝，拖动出界的 UP 夹取到主屏边缘，释放捕获后原 Activity、任务及主屏保留。证据：`runtime/mumu-1/remote-input-texture/instrumentation.log`。
+- 新设备输入验证暴露了原生悬停状态缺陷：没有对应悬停时重复 HOVER_EXIT 被 Android 拒绝；已有悬停时重复 HOVER_ENTER 也被拒绝。当前核心按实际状态释放悬停，并将进入意图注入为 Android HOVER_MOVE，由平台建立或更新悬停。修复后的 Android 远控六项已全部通过，证据为 `runtime/mumu-1/remote-widget-office-ack-fixed/instrumentation.log`；Windows 实际操作仍待验收。
+- AppWidget 和 Office 新增测试仍在前向修复。此前 AppWidget 7 项中 4 项通过，Office 导出及批注 7 项中 5 项通过；不能将它们计为完整组件或 Office 生产验收。整体升级保持进行中，尚未提交、推送或正式发布本阶段改动。
+
 ## 2026-10-16 浏览器、Dock 与截图集成
 
 本节新增功能已经完成下列分组设备检查，整体验收及正式签名交付继续推进。
@@ -177,3 +215,43 @@ Root 前置授权通过 MuMu 1 的正规 KernelSU 3.2.5 管理器开启，仅授
 该轮发现 `app_process --nice-name` 的内核 `comm` 仍为 `main`，旧停止检查会拒绝真正的核心；当前改为通过 `ps -p PID -o NAME` 严格检查 `adesktop_core`。Root 已加入进程启动恢复门禁，后台启动入口串行执行并再次探测，修复 autostart 与 probe 同时拉起两个核心的问题。KernelSU 的 `su_compat` 按获准 UID 提供标准 `su`；ADB 或其他 UID 找不到实体 `su` 文件，不能替代对获准应用的实际授权验证。
 
 设置页在同分类刷新时于 pre-draw 恢复旧滚动位置。实际点击 Root 授权前后，按钮边界均为 `[314,438][808,494]`；切到显示后再返回窗口分类，两页标题均从 y=198 开始。设备截图 `root-settings-scroll-final/root-settings-scroll.png` 已人工查看。完整目标继续推进，真实第三方 AppWidget、Office/PDF 生产流程、远控、release 性能及正式交付仍有待完成。
+
+## 2026-10-17 组件平台 inflater 与真实指针验证
+
+`platform-widgets-office-pointer-build/` 四 ABI debug、AndroidTest、单元任务与严格 Lint 构建成功。MuMu 1 运行 `DesktopAppWidgetTest` 与 `OfficePointerGesturesTest`，9 项中 7 项通过、2 项失败，46.572 秒；证据为 `runtime/mumu-1/platform-widgets-office-pointer/instrumentation.log`。
+
+组件原先的“无法添加微件”已由实时过滤堆栈定位：Activity 的 AppCompat Factory2 将第三方 RemoteViews 的平台 Button 替换为要求 AppCompat 主题的 MaterialButton。Host 及新 HostView 现在用 application 的独立平台 Context，并复制当前 Activity 的 Configuration。7 项通过覆盖真实普通 Button、配置/重配、更新与生命周期等；DPI 恢复用例过早读取了同尺寸的待替换 HostView，等待条件已修为新实例挂载，密度、字号和 options 断言保留，待复验。
+
+真实鼠标双击未选择 Writer 标记词，触屏断言尚未执行；正在增加实际事件目标诊断。PDF 的两页导出经 Poppler 渲染保留黑字与红矩形，但 Draw 原生 tile 仍全透明；下一轮同时记录匹配 C ABI 的 view ID/视图数/edit mode 和哨兵缓冲区写入情况。此阶段未通过完整验收，保持开发版本。
+
+复验：`widget-pointer-pdf-probe-build-fixed/` 四 ABI APK、AndroidTest、单元任务及 Lint 构建成功。`runtime/mumu-1/widget-pointer-pdf-probe/` 10 项中组件 **8/8 全部通过**；Writer 双击与 PDF tile 两项仍失败，总 47.318 秒。PDF 初始化前后始终各有一个有效 view，重开保存 ID=2；激活后的原生状态为 `[2,1,0,0,2]`（view、count、part、edit mode、IDs）。589824 字节哨兵缓冲区全部被改写，最终像素仍全透明，证据 `paint-probe.log`；尚不能据此断定内部 DrawViewShell 或页面视图正常。鼠标真实注入后 DOM 事件数组为空，继续定位原生投递与坐标，未声称网页计数已通过真实验证。
+
+## 2026-10-17 PDF 绘制器实验
+
+生产初始化选择 VCL 后，`office-ui-state-vcl-build/` 四 ABI debug、AndroidTest、单元任务和严格 Lint 构建成功（5 分 11 秒）。`office-current-state-regression/` **12/12 通过，16.446 秒**，覆盖实际 Writer 窗口编辑保存、两文档独立编辑/打印、后台打开、持久新建三种格式、只读与失败保存、密码、实际格式工具栏、Writer/Impress 批注和复杂 DOCX 往返。
+
+此前同组有两项“未保存”界面失败。失败状态文件确认 `editVersion=1,savedEditVersion=0,dirty=true` 而网页显示所有更改已保存。根因是原生几何查询携带了异步读取的旧 UI 状态；现在仅在引擎线程采集几何，回到 UI 线程后附加当前标题、只读和编辑状态，上述完整组已通过。
+
+`pdf-decomposed-print-initialization/` 仍失败（1 项，2.574 秒）：拆解 ODG 重载后导出的两页 PDF 保留真实文字与红矩形，但 native tile 仍为空。由此排除单纯重载或预先导出可恢复绘制的方案，生产自动对象拆解尚未接入。原始 PDF 的 VCL 绘制与实际窗口页管理通过记录继续保留。
+
+`pdf-vcl-renderer-probe-build/` 四 ABI debug 与 instrumentation 构建成功。分别新进程运行两个 PDF 方法：`pdf-vcl-native-break/` 的对象拆解后直接 tile 失败；`pdf-vcl-original/` 完整原始 PDF 方法 **1/1 通过，3.36 秒**，包含复制页、真实两页 PDF 导出、原文件保留、重开原生 tile 和实际窗口复制至三页。`native-tile.png` 已人工查看，原文和红矩形正确出现。该证据来自测试初始化前选择上游 VCL 绘制器，生产初始化选择及去除测试环境变量后的复验正在构建。
+
+拆解后的 12783 字节 ODG 中已确认 80 个文字段和 4 个矢量对象，图片为零；直接绘制仍失败，不能据此宣称 PDF 原文编辑能力完成。完整升级目标和交付状态仍未完成。
+
+## 2026-10-17 窗口首次聚焦与媒体窗口复验
+
+`opening-pointer-pdf-experiment-build/` 四 ABI debug、AndroidTest、单元任务与 Lint 构建通过，3 分 34 秒，Lint 0 Error / 248 Warning。新窗口现在先落到规则布局目标尺寸，再播放打开动画；其他窗口仍平滑重排，避免打开动画取消布局动画后遗留初始尺寸、首次点击再跳位。
+
+`runtime/mumu-1/opening-pointer-media-ui/` 六项 / 13.409 秒全部通过：真实鼠标及触屏双击选择 Writer 标记词，首次聚焦后窗口几何不变；三个中断动画用例；图片窗口真实裁剪、撤销与导出；视频窗口真实预览、编辑、导出与恢复。已查看 `writer-before-mouse.png`，内容与目标窗口边界一致。此前媒体完整九项和组件八项结果继续分别保留。
+
+PDF 独立新进程实验 `runtime/mumu-1/pdf-debug-marker-page-switch/` 仍失败（3.264 秒）：基线及 0→1→0 换页后，原始缓冲区各只有左上角 6×6 调试红点的 36 个不透明像素，其余内容为空。已查看基线 PNG；真实红矩形、黑字及非白像素断言排除了 32 px 调试角落，保持失败。由此确认原生外部缓冲区与像素传递可用，问题在 Draw 页面绘制路径；没有把换页实验写入生产修复。
+
+为打包腾内存，仅按创建标识核对并关闭任务 MuMu1，构建后重启同一实例，数据保留；其他设备未操作。窗口打开修复与 PDF 实验的临时探针仍属开发阶段，整体目标、Windows 实际远控、完整 release 性能与正式交付尚未完成。
+
+2026-10-22：远控与 Activity 启动回调生命周期修复后的最新四 ABI debug 基线，再次执行 command/Verify-MediaEditors.ps1 -SkipBuild；图片 5 项、视频 4 项共 9/9 通过，24.352 秒。证据 runtime/mumu-1/media-editors-after-lifecycle-fix/，确认唯一任务设备 MuMu 1 创建标识与端口匹配。该轮沿用已有真实像素、媒体轨道、声音、取消及生命周期断言，没有新增性能结论。
+
+## 2026-10-23 远控键盘焦点修复验证
+
+捕获中的远程按键改由 Flutter `HardwareKeyboard` 处理；子 `Focus` 返回 `handled` 时，按下和松开事件仍转发到远端 API。Surface 的 `Focus` 同时消费已捕获按键，阻止祖先 Escape 快捷键弹出本地全屏路由；该消费器不重复转发。新增 Escape 用例修复前失败（本地回调实际触发 1 次），修复后输入 10 项与全屏 2 项共 12/12 通过，静态检查无问题，证据 `windows-keyboard-escape-{red,green,analyze}.log`。`command/Build-DesktopRemote.ps1 -Configuration debug` 重建成功，Flutter Windows 构建阶段 18.0 秒，固定桌面快捷方式已更新，日志 `windows-keyboard-escape-build.log`。
+
+本轮系统输入检查未通过：控制脚本移动和点击后，鼠标仍停在 `(1280, 720)`，窗口激活失败，因此尚未验证真实 Windows 键入。检查仅有一个显示器，截图限定客户端窗口；已释放全局 UI 锁。首次启动发现 media_kit 无法在 C 盘 TEMP 写入引用文件；改用项目内 `.tmp/windows-keyboard-runtime` 启动最新客户端后，进程存活、响应正常，未再出现该错误，日志 `windows-keyboard-escape-client.stderr.log`。上述单元测试与构建不替代端到端文字输入验收。

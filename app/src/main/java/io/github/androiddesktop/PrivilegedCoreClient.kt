@@ -21,6 +21,11 @@ class PrivilegedCoreClient(context: Context) {
                 val fps: Int,
         val codec: String,
         val trusted: Boolean,
+        val mirror: Boolean = false,
+        val inputSourceDisplayId: Int = displayId,
+        val sourceWidth: Int = 0,
+        val sourceHeight: Int = 0,
+        val sourceRotation: Int = 0,
     )
 
     data class TrustedDisplayCreateResult(
@@ -60,6 +65,19 @@ class PrivilegedCoreClient(context: Context) {
         )
         if (!raw.success) return TrustedDisplayCreateResult(false, null, raw.response)
         return parseTrustedDisplay(raw.response)
+    }
+
+    fun createMirrorDisplay(width: Int, height: Int, fps: Int): TrustedDisplayCreateResult {
+        require(width in 320..4096) { "invalid mirror width=$width" }
+        require(height in 320..4096) { "invalid mirror height=$height" }
+        require(fps in 15..120) { "invalid mirror fps=$fps" }
+        val reclaim = reclaimOrphanSessionsOnce()
+        if (!reclaim.success) {
+            return TrustedDisplayCreateResult(false, null, "mirror orphan reclaim failed: ${reclaim.response}")
+        }
+        val raw = request("display-mirror|$width|$height|$fps", readTimeoutMs = 10_000)
+        if (!raw.success) return TrustedDisplayCreateResult(false, null, raw.response)
+        return parseMirrorDisplay(raw.response)
     }
 
     fun resizeTrustedDisplay(
@@ -182,6 +200,64 @@ class PrivilegedCoreClient(context: Context) {
         "key-event|$displayId|$action|${keyCode.coerceAtLeast(0)}|${downTimeMs.coerceAtLeast(0L)}|${eventTimeMs.coerceAtLeast(downTimeMs)}|$metaState|${repeatCount.coerceAtLeast(0)}",
         readTimeoutMs = 1_200,
     )
+
+    fun pointer(
+        displayId: Int,
+        action: String,
+        x: Int,
+        y: Int,
+        buttons: Int,
+        actionButton: Int,
+        metaState: Int = 0,
+    ): Result {
+        require(action in setOf("DOWN", "UP", "MOVE", "CANCEL", "HOVER_ENTER", "HOVER_MOVE", "HOVER_EXIT")) {
+            "invalid pointer action=$action"
+        }
+        require(x >= 0 && y >= 0 && buttons >= 0 && actionButton >= 0 && metaState >= 0) {
+            "invalid pointer state"
+        }
+        return requestInput(
+            "pointer|$displayId|$action|$x|$y|$buttons|$actionButton|$metaState",
+            readTimeoutMs = 1_200,
+        )
+    }
+
+    fun scroll(
+        displayId: Int,
+        x: Int,
+        y: Int,
+        hScroll: Float,
+        vScroll: Float,
+        buttons: Int,
+        metaState: Int = 0,
+    ): Result {
+        require(x >= 0 && y >= 0 && hScroll.isFinite() && vScroll.isFinite() && buttons >= 0 && metaState >= 0) {
+            "invalid scroll state"
+        }
+        return requestInput(
+            "scroll|$displayId|$x|$y|$hScroll|$vScroll|$buttons|$metaState",
+            readTimeoutMs = 1_200,
+        )
+    }
+
+    fun keyboard(
+        displayId: Int,
+        action: Int,
+        keyCode: Int,
+        metaState: Int = 0,
+        repeatCount: Int = 0,
+    ): Result {
+        require(action == android.view.KeyEvent.ACTION_DOWN || action == android.view.KeyEvent.ACTION_UP)
+        require(keyCode >= 0 && metaState >= 0 && repeatCount >= 0) { "invalid keyboard state" }
+        return requestInput(
+            "keyboard|$displayId|$action|$keyCode|$metaState|$repeatCount",
+            readTimeoutMs = 1_200,
+        )
+    }
+
+    fun releaseInput(displayId: Int): Result =
+        requestInput("release-input|$displayId", readTimeoutMs = 1_200)
+
     private fun reclaimOrphanSessionsOnce(): Result = synchronized(PROCESS_SESSION_LOCK) {
         if (orphanSessionsReclaimed) return@synchronized Result(true, "OK display orphan reclaim already completed")
         val reclaim = request("display-release-all", readTimeoutMs = 10_000)
@@ -234,6 +310,53 @@ class PrivilegedCoreClient(context: Context) {
                 null,
                 "malformed trusted display response: ${error.message.orEmpty()} · $response",
             )
+        }
+    }
+
+    private fun parseMirrorDisplay(response: String): TrustedDisplayCreateResult {
+        val prefix = "OK displayMirror "
+        if (!response.startsWith(prefix)) {
+            return TrustedDisplayCreateResult(false, null, "malformed mirror response: $response")
+        }
+        val fields = response.removePrefix(prefix)
+            .split(' ')
+            .filter { it.isNotBlank() }
+            .associate { token ->
+                val separator = token.indexOf('=')
+                require(separator > 0 && separator < token.lastIndex) { "invalid field=$token" }
+                token.substring(0, separator) to token.substring(separator + 1)
+            }
+        return runCatching {
+            check(fields.getValue("codec") == "avc") { "unsupported codec=${fields["codec"]}" }
+            check(fields.getValue("trusted") == "false") { "mirror must not report trusted=true" }
+            val inputSourceDisplayId = fields.getValue("inputSourceDisplayId").toInt()
+            check(inputSourceDisplayId == 0) { "inputSourceDisplayId=$inputSourceDisplayId" }
+            val info = TrustedDisplayInfo(
+                displayId = fields.getValue("displayId").toInt(),
+                streamName = fields.getValue("streamName"),
+                width = fields.getValue("width").toInt(),
+                height = fields.getValue("height").toInt(),
+                densityDpi = 0,
+                fps = fields.getValue("fps").toInt(),
+                codec = "avc",
+                trusted = false,
+                mirror = true,
+                inputSourceDisplayId = inputSourceDisplayId,
+                sourceWidth = fields.getValue("sourceWidth").toInt(),
+                sourceHeight = fields.getValue("sourceHeight").toInt(),
+                sourceRotation = fields.getValue("sourceRotation").toInt(),
+            )
+            check(info.displayId > 0) { "displayId=${info.displayId}" }
+            check(info.streamName.startsWith("adesktop_stream_")) { "invalid stream socket name" }
+            check(info.width in 320..4096 && info.height in 320..4096) { "size=${info.width}x${info.height}" }
+            check(info.fps in 15..120) { "fps=${info.fps}" }
+            check(info.sourceWidth > 0 && info.sourceHeight > 0) {
+                "source=${info.sourceWidth}x${info.sourceHeight}"
+            }
+            check(info.sourceRotation in 0..3) { "sourceRotation=${info.sourceRotation}" }
+            TrustedDisplayCreateResult(true, info, response)
+        }.getOrElse { error ->
+            TrustedDisplayCreateResult(false, null, "malformed mirror response: ${error.message.orEmpty()} · $response")
         }
     }
 
@@ -307,7 +430,7 @@ class PrivilegedCoreClient(context: Context) {
         @Volatile private var orphanSessionsReclaimed = false
         private var processInputChannel: InputChannel? = null
 
-        const val CORE_PROTOCOL_VERSION = 9
+        const val CORE_PROTOCOL_VERSION = 10
 
         fun isCurrentProtocolResponse(value: String): Boolean =
             value.startsWith("OK") && value.split(' ').contains("protocol=$CORE_PROTOCOL_VERSION")

@@ -4,7 +4,8 @@ $root = (Resolve-Path -Path (Join-Path $PSScriptRoot '..')).Path
 $env:JAVA_HOME = 'D:\vibecoding\sdk\jdk-temurin21'
 $env:ANDROID_HOME = 'D:\vibecoding\sdk\android'
 $env:ANDROID_SDK_ROOT = $env:ANDROID_HOME
-$env:GRADLE_USER_HOME = 'D:\vibecoding\sdk\cache\gradle'
+# Isolate this project's Gradle cache to avoid another project's cache journal lock.
+$env:GRADLE_USER_HOME = 'D:\vibecoding\sdk\cache\gradle-androiddesktop'
 $env:Path = "$env:JAVA_HOME\bin;$env:ANDROID_HOME\platform-tools;$env:ANDROID_HOME\build-tools\36.1.0;$env:Path"
 
 # The user's %TEMP% is not writable for JVM processes on this host; Gradle and AGP
@@ -51,7 +52,7 @@ function Invoke-ExternalProcess {
     if ($FilePath.EndsWith('.bat', [System.StringComparison]::OrdinalIgnoreCase) -or
         $FilePath.EndsWith('.cmd', [System.StringComparison]::OrdinalIgnoreCase)) {
         $psi.FileName = 'cmd.exe'
-        $psi.Arguments = "/d /c `"$FilePath`" $joinedArgs"
+        $psi.Arguments = '/d /s /c ""' + $FilePath + '" ' + $joinedArgs + '"'
     } else {
         $psi.FileName = $FilePath
         $psi.Arguments = $joinedArgs
@@ -66,7 +67,14 @@ function Invoke-ExternalProcess {
     $psi.Environment['GRADLE_USER_HOME'] = $env:GRADLE_USER_HOME
     $psi.Environment['Path'] = $env:Path
 
-        $process = [System.Diagnostics.Process]::Start($psi)
+    $availableCores = (Get-Counter -Counter '\Processor(*)\% Processor Time' -MaxSamples 1).CounterSamples |
+        Where-Object InstanceName -ne '_total' | Sort-Object CookedValue | Select-Object -First 2
+    $processorMask = [long]0
+    foreach ($core in $availableCores) { $processorMask = $processorMask -bor ([long]1 -shl [int]$core.InstanceName) }
+    $hostProcess = [System.Diagnostics.Process]::GetCurrentProcess()
+    $hostProcess.PriorityClass = [System.Diagnostics.ProcessPriorityClass]::BelowNormal
+    $hostProcess.ProcessorAffinity = [IntPtr]$processorMask
+    $process = [System.Diagnostics.Process]::Start($psi)
     $stdoutTask = $process.StandardOutput.ReadToEndAsync()
     $stderrTask = $process.StandardError.ReadToEndAsync()
     $process.WaitForExit()
@@ -93,7 +101,7 @@ try {
     }
     if (-not $releaseLockAcquired) { throw 'Timed out waiting for another Androiddesktop release build to finish.' }
 
-        $gradleResult = Invoke-ExternalProcess -FilePath $gradle -Arguments @('--offline', ':app:assembleRelease', '--stacktrace') -Label 'Gradle assembleRelease'
+        $gradleResult = Invoke-ExternalProcess -FilePath $gradle -Arguments @('--offline', '-p', $root, '--max-workers=1', '--no-daemon', '-Dorg.gradle.jvmargs=-Xmx3072m -XX:ActiveProcessorCount=2 -Dfile.encoding=UTF-8 -Djava.io.tmpdir=D:/vibecoding/tmp/gradle-tmp', '-Pkotlin.compiler.execution.strategy=in-process', ':app:assembleRelease', '--stacktrace') -Label 'Gradle assembleRelease'
     $gradleResult.Stdout | Set-Content -Encoding utf8 -Path (Join-Path $root 'resource\analysis\gradle-release.stdout.log')
     $gradleResult.Stderr | Set-Content -Encoding utf8 -Path (Join-Path $root 'resource\analysis\gradle-release.stderr.log')
 

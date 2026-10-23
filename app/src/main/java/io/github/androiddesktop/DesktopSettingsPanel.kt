@@ -57,6 +57,7 @@ class DesktopSettingsPanel(
         private val onCustomizationChanged: (DesktopCustomization) -> Unit,
         private val onPickWallpaper: () -> Unit,
     private val onAddDesktopWidget: (DesktopWidgetType) -> Unit,
+    private val onShowAppWidgetPicker: () -> Unit,
     private val shortcutStore: DesktopShortcutStore,
         private val onShortcutsChanged: () -> Unit,
     private val dialogHost: DesktopMaterialDialogHost,
@@ -376,6 +377,7 @@ class DesktopSettingsPanel(
         buildDesktopGridSettings(this)
         addView(toggleRow("双击打开", "启动台项目需双击后启动", state.doubleClickOpen) { update { copy(doubleClickOpen = it) } })
         addView(toggleRow("启用窗口吸附", "自由窗口拖到桌面边缘后吸附到半屏/全屏区域", state.windowSnappingEnabled) { update { copy(windowSnappingEnabled = it) } })
+        addView(actionRow("应用小组件…", "选择已安装应用提供的桌面小组件；首次添加由系统弹窗授权") { onShowAppWidgetPicker() })
         addView(infoRow("独立设置", "Dock、顶栏、底栏、窗口与启动台均为左侧独立设置页"))
         addView(infoRow("快捷键", "请在左侧“快捷键”页面查看和修改全部桌面快捷键"))
     }
@@ -639,12 +641,11 @@ class DesktopSettingsPanel(
         addView(sliderRow("标题栏高度", state.windowTitleBarHeightDp, 32, 72, " dp") { update { copy(windowTitleBarHeightDp = it) } }.apply {
             visibility = if (state.displayMode == DesktopDisplayMode.Desktop || state.windowChromeStyle == DesktopWindowChromeStyle.TitleBar) View.VISIBLE else View.GONE
         })
-        addView(infoRow("窗口技术路线", windowRouteLabel(state.windowRoute)))
-        addView(infoRow("技术原理", windowRouteSummary(state.windowRoute)))
+        addView(infoRow("独立窗口", windowRouteUserSummary()))
         addView(choiceRow("特权通道", DesktopPrivilegeChannel.entries, state.privilegeChannel, ::privilegeChannelLabel) {
             update { copy(privilegeChannel = it) }
         })
-        addView(infoRow("通道说明", privilegeChannelSummary(state.privilegeChannel)))
+        addView(infoRow("授权说明", privilegeChannelUserSummary(state.privilegeChannel)))
         addView(actionRow("授予 Root 并连接核心", "在设备的 Root 管理器中授权后，应用可自动恢复窗口核心") {
             RootCoreBridge.requestAuthorization(context) { result ->
                 if (!isAttachedToWindow) return@requestAuthorization
@@ -660,12 +661,12 @@ class DesktopSettingsPanel(
                 renderCategory(Category.Window, animate = false)
             })
         }
-                addView(infoRow(
-            "Niri 快捷键",
+        addView(infoRow(
+            "窗口快捷键",
             "Meta+←/→ 聚焦 · Meta+Ctrl+←/→ 重排 · Meta+V 浮动切换 · Meta+Shift+V 平铺/浮动焦点切换 · Meta+Shift+F 全屏 · Meta+Q 关闭",
         ))
-        addView(infoRow("Androiddesktop 扩展", "Alt+M 最小化；Niri 原生没有最小化语义"))
-        addView(infoRow("自由模式", "Niri Floating：窗口保持独立几何，标题栏 1:1 拖动，边缘/角落连续调整大小；浮动窗口始终位于平铺窗口之上"))
+        addView(infoRow("最小化", "Alt+M 最小化当前窗口"))
+        addView(infoRow("自由窗口", "窗口保持独立大小与位置，标题栏可拖动，边缘和角落可连续调整大小；浮动窗口始终显示在平铺窗口上方"))
     }
 
     private fun buildLauncherSettings(parent: LinearLayout) = with(parent) {
@@ -1419,17 +1420,25 @@ class DesktopSettingsPanel(
         DesktopWindowMode.Freeform -> "自由"
     }
 
-        private fun windowRouteLabel(value: DesktopWindowRoute): String =
-        DesktopCoreNative.windowRouteLabelNative(value.ordinal)
-
-        private fun windowRouteSummary(value: DesktopWindowRoute): String =
-        DesktopCoreNative.windowRouteSummaryNative(value.ordinal)
-
     private fun privilegeChannelLabel(value: DesktopPrivilegeChannel): String =
         DesktopCoreNative.privilegeChannelLabelNative(value.ordinal)
 
-    private fun privilegeChannelSummary(value: DesktopPrivilegeChannel): String =
-        DesktopCoreNative.privilegeChannelSummaryNative(value.ordinal)
+    /**
+     * What the user gets from the desktop window route, in words that help them decide.
+     * The route itself has one implementation, so the previous trusted VirtualDisplay and AVC
+     * details only added noise here.
+     */
+    private fun windowRouteUserSummary(): String =
+        "应用在独立窗口中打开，可自由移动、缩放、最小化；切到前台后窗口与内容会恢复。使用前需要先选择一种特权通道并完成授权。"
+
+    /** Where each privilege channel comes from and what the user must do to authorize it. */
+    private fun privilegeChannelUserSummary(value: DesktopPrivilegeChannel): String = when (value) {
+        DesktopPrivilegeChannel.Auto -> "自动：优先使用已明确授权的通道，没有时再尝试其他可用通道。"
+        DesktopPrivilegeChannel.ShizukuSui -> "Shizuku / Sui：安装并启动 Shizuku（或启用 Sui 模块），然后在应用内授权；日常使用不需要连接电脑。"
+        DesktopPrivilegeChannel.WirelessAdb -> "无线调试：在本机开启无线调试并完成一次配对后授权；重新开机或断连后可能需要再连一次。"
+        DesktopPrivilegeChannel.Stellar -> "Stellar：需要设备自带的 Stellar 特权服务；当前未接入时会明确提示不可用。"
+        DesktopPrivilegeChannel.Root -> "Root：在设备的 Root 管理器中授权，授权后可自动恢复窗口核心；撤销后停止自动尝试。"
+    }
 
     private fun themeLabel(value: DesktopThemeMode): String = when (value) {
         DesktopThemeMode.System -> "跟随系统"

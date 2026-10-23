@@ -19,6 +19,8 @@ import android.media.MediaCodecInfo;
 import android.media.MediaFormat;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.HandlerThread;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.Process;
@@ -49,6 +51,8 @@ import java.nio.charset.StandardCharsets;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.regex.Pattern;
@@ -67,6 +71,7 @@ import java.util.concurrent.ScheduledFuture;
 public final class ShellCoreMain {
     private static String coreAuthToken;
     private static final int MAX_DISPLAY_SESSIONS = 6;
+    private static final int MIRROR_SOURCE_DISPLAY_ID = 0;
     /**
      * A released virtual display keeps its framework display id reserved by the input and window
      * services until every window hosted on it is gone. Releasing the display while its tasks are
@@ -382,7 +387,9 @@ public final class ShellCoreMain {
                 final boolean authenticated = constantTimeEquals(expectedToken, suppliedToken);
                 if (!inputPriorityApplied && authenticated
                         && (command.startsWith("tap|") || command.startsWith("touch|")
-                        || command.startsWith("key|") || command.startsWith("key-event|"))) {
+                        || command.startsWith("key|") || command.startsWith("key-event|")
+                        || command.startsWith("pointer|") || command.startsWith("scroll|")
+                        || command.startsWith("keyboard|") || command.startsWith("release-input|"))) {
                     Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY);
                     inputPriorityApplied = true;
                 }
@@ -404,12 +411,22 @@ public final class ShellCoreMain {
         }
         return safe(args[0]).trim();
     }
+    private static boolean ownsDisplay(int displayId) {
+        return displaySession(displayId) != null;
+    }
+    private static TrustedDisplaySession displaySession(int displayId) {
+        synchronized (DISPLAY_SESSIONS) { return DISPLAY_SESSIONS.get(displayId); }
+    }
+    private static boolean ownsTaskDisplay(int displayId) {
+        final TrustedDisplaySession session = displaySession(displayId);
+        return session != null && !session.mirror;
+    }
     private static String handle(String command) {
         final String[] parts = command.split("\\|", -1);
         final String operation = parts.length == 0 ? "" : parts[0];
         switch (operation) {
             case "ping":
-                return "OK shellUid=" + Process.myUid() + " pid=" + Process.myPid() + " protocol=9"
+                return "OK shellUid=" + Process.myUid() + " pid=" + Process.myPid() + " protocol=10"
                         + " trustedDisplayAllowed=" + canCreateTrustedDisplay();
 
             case "display-create": {
@@ -445,6 +462,31 @@ public final class ShellCoreMain {
                     return "ERR trusted-display-create " + errorChain(error);
                 }
             }
+            case "display-mirror": {
+                if (parts.length != 4) return "ERR usage display-mirror|width|height|fps";
+                final Integer width = parseInt(parts[1]);
+                final Integer height = parseInt(parts[2]);
+                final Integer fps = parseInt(parts[3]);
+                if (width == null || width < 320 || width > 4096) return "ERR invalid width";
+                if (height == null || height < 320 || height > 4096) return "ERR invalid height";
+                if (fps == null || fps < 15 || fps > 120) return "ERR invalid fps";
+                synchronized (DISPLAY_SESSIONS) {
+                    if (DISPLAY_SESSIONS.size() >= MAX_DISPLAY_SESSIONS) {
+                        return "ERR display session limit=" + MAX_DISPLAY_SESSIONS;
+                    }
+                }
+                TrustedDisplaySession mirror = null;
+                try {
+                    mirror = TrustedDisplaySession.createMirror(width, height, fps);
+                    synchronized (DISPLAY_SESSIONS) {
+                        DISPLAY_SESSIONS.put(mirror.displayId, mirror);
+                    }
+                    return mirror.mirrorResponse();
+                } catch (Throwable error) {
+                    if (mirror != null) mirror.close();
+                    return "ERR display-mirror " + errorChain(error);
+                }
+            }
             case "task-configuration": {
                 if (parts.length != 4) return "ERR usage task-configuration|displayId|package|userId";
                 final Integer displayId = parseInt(parts[1]);
@@ -464,6 +506,7 @@ public final class ShellCoreMain {
                 final TrustedDisplaySession session;
                 synchronized (DISPLAY_SESSIONS) { session = DISPLAY_SESSIONS.get(displayId); }
                 if (session == null) return "ERR display session not found";
+                if (session.mirror) return "ERR display profile unsupported for mirror id=" + displayId;
                 try {
                     session.setProfile(density, fontScale);
                     return "OK displayProfile displayId=" + displayId + " density=" + density + " fontScale=" + fontScale;
@@ -488,6 +531,7 @@ public final class ShellCoreMain {
                     session = DISPLAY_SESSIONS.get(oldDisplayId);
                 }
                 if (session == null) return "ERR display session not found id=" + oldDisplayId;
+                if (session.mirror) return "ERR display resize unsupported for mirror id=" + oldDisplayId;
                 try {
                     session.resize(width, height, density);
                     return "OK trustedDisplay displayId=" + session.displayId
@@ -510,7 +554,7 @@ public final class ShellCoreMain {
                 if (session == null) return "ERR display session not found";
                 try {
                     session.setVisible(Boolean.parseBoolean(parts[2]));
-                    if (!session.visible) {
+                    if (!session.mirror && !session.visible) {
                         synchronized (DISPLAY_SESSIONS) {
                             boolean anyVisible = false;
                             for (TrustedDisplaySession active : DISPLAY_SESSIONS.values()) if (active.visible) anyVisible = true;
@@ -534,13 +578,50 @@ public final class ShellCoreMain {
                 if (displayId == null) return "ERR invalid displayId";
                 final TrustedDisplaySession session;
                 synchronized (DISPLAY_SESSIONS) {
-                    session = DISPLAY_SESSIONS.remove(displayId);
+                    session = DISPLAY_SESSIONS.get(displayId);
                 }
-                if (session == null) return "ERR display session not found id=" + displayId;
-                final int removedTasks = ActivityTaskRouter.removeTasksOnDisplay(displayId);
-                final boolean cleared = ActivityTaskRouter.awaitDisplayCleared(displayId, DISPLAY_TEARDOWN_WAIT_MS);
-                session.close();
+                if (session == null) {
+                    try {
+                        if (TrustedDisplaySession.displayExists(displayId)) {
+                            return "ERR display session not found id=" + displayId;
+                        }
+                    } catch (Throwable error) {
+                        return "ERR display-release " + errorChain(error);
+                    }
+                    synchronized (DISPLAY_SESSIONS) {
+                        if (DISPLAY_SESSIONS.isEmpty()) {
+                            try { ActivityTaskRouter.restoreSystemFontScale(); }
+                            catch (Exception error) { return "ERR restore-font " + errorChain(error); }
+                        }
+                    }
+                    return "OK display released id=" + displayId
+                            + " tasksRemoved=0"
+                            + " cleared=true"
+                            + " already=true";
+                }
+                if (session.mirror) {
+                    try {
+                        session.close();
+                    } catch (Throwable error) {
+                        return "ERR display-release id=" + displayId + " " + errorChain(error);
+                    }
+                    synchronized (DISPLAY_SESSIONS) { DISPLAY_SESSIONS.remove(displayId, session); }
+                    return "OK display released id=" + displayId
+                            + " tasksRemoved=0"
+                            + " cleared=true"
+                            + " mirror=true";
+                }
+                final int removedTasks;
+                final boolean cleared;
+                try {
+                    removedTasks = ActivityTaskRouter.removeTasksOnDisplay(displayId);
+                    cleared = ActivityTaskRouter.awaitDisplayCleared(displayId, DISPLAY_TEARDOWN_WAIT_MS);
+                    session.close();
+                } catch (Throwable error) {
+                    return "ERR display-release id=" + displayId + " " + errorChain(error);
+                }
                 synchronized (DISPLAY_SESSIONS) {
+                    DISPLAY_SESSIONS.remove(displayId, session);
                     if (DISPLAY_SESSIONS.isEmpty()) {
                         try { ActivityTaskRouter.restoreSystemFontScale(); }
                         catch (Exception error) { return "ERR restore-font " + errorChain(error); }
@@ -558,10 +639,12 @@ public final class ShellCoreMain {
                     DISPLAY_SESSIONS.clear();
                 }
                 for (TrustedDisplaySession session : sessions) {
-            ActivityTaskRouter.removeTasksOnDisplay(session.displayId);
-            ActivityTaskRouter.awaitDisplayCleared(session.displayId, DISPLAY_TEARDOWN_WAIT_MS);
-            session.close();
-        }
+                    if (!session.mirror) {
+                        ActivityTaskRouter.removeTasksOnDisplay(session.displayId);
+                        ActivityTaskRouter.awaitDisplayCleared(session.displayId, DISPLAY_TEARDOWN_WAIT_MS);
+                    }
+                    session.close();
+                }
                 synchronized (DISPLAY_SESSIONS) {
                     if (DISPLAY_SESSIONS.isEmpty()) {
                         try { ActivityTaskRouter.restoreSystemFontScale(); }
@@ -600,19 +683,14 @@ public final class ShellCoreMain {
                 if (displayId == null) return "ERR invalid displayId";
                 if (pkg == null) return "ERR invalid package";
                 if (userId == null || userId < 0) return "ERR invalid userId";
-                synchronized (DISPLAY_SESSIONS) {
-                    if (!DISPLAY_SESSIONS.containsKey(displayId)) return "ERR trusted display not owned id=" + displayId;
-                }
+                final TrustedDisplaySession session = displaySession(displayId);
+                if (session == null || session.mirror) return "ERR trusted display not owned id=" + displayId;
 
-                                try {
+                try {
                     final String result = ActivityTaskRouter.launchOnDisplay(displayId, pkg, userId);
                     if (result.startsWith("OK")) {
-                        final TrustedDisplaySession session;
-                        synchronized (DISPLAY_SESSIONS) { session = DISPLAY_SESSIONS.get(displayId); }
-                        if (session != null) {
-                            ActivityTaskRouter.applyDisplayConfiguration(displayId, session.density, session.fontScale);
-                            ActivityTaskRouter.applyRuntimeFontScale(session.fontScale);
-                        }
+                        ActivityTaskRouter.applyDisplayConfiguration(displayId, session.density, session.fontScale);
+                        ActivityTaskRouter.applyRuntimeFontScale(session.fontScale);
                     }
                     return result;
                 } catch (Throwable error) {
@@ -629,9 +707,16 @@ public final class ShellCoreMain {
                 final Integer userId = parseInt(parts[4]);
                 if (source == null || target == null || pkg == null) return "ERR invalid task-move arguments";
                 if (userId == null || userId < 0) return "ERR invalid userId";
+                final boolean sourceOwned;
                 synchronized (DISPLAY_SESSIONS) {
-                    if (!DISPLAY_SESSIONS.containsKey(source)) return "ERR trusted display not owned id=" + source;
-                    if (target != 0 && !DISPLAY_SESSIONS.containsKey(target)) return "ERR trusted display not owned id=" + target;
+                    if (target != 0 && !ownsTaskDisplay(target)) return "ERR trusted display not owned id=" + target;
+                    sourceOwned = ownsTaskDisplay(source);
+                }
+                if (!sourceOwned) {
+                    if (ActivityTaskRouter.isTaskOnDisplay(target, pkg, userId)) {
+                        return "OK taskMove from=" + source + " to=" + target + " userId=" + userId + " already=true";
+                    }
+                    return "ERR trusted display not owned id=" + source;
                 }
                 return ActivityTaskRouter.moveTaskToDisplay(source, target, pkg, userId);
             }
@@ -644,9 +729,7 @@ public final class ShellCoreMain {
                 if (displayId == null) return "ERR invalid displayId";
                 if (pkg == null) return "ERR invalid package";
                 if (userId == null || userId < 0) return "ERR invalid userId";
-                synchronized (DISPLAY_SESSIONS) {
-                    if (!DISPLAY_SESSIONS.containsKey(displayId)) return "ERR trusted display not owned id=" + displayId;
-                }
+                if (!ownsTaskDisplay(displayId)) return "ERR trusted display not owned id=" + displayId;
                 try {
                     return ActivityTaskRouter.taskStatus(displayId, pkg, userId);
                 } catch (Throwable error) {
@@ -673,10 +756,14 @@ public final class ShellCoreMain {
                 if (displayId == null) return "ERR invalid displayId";
                 if (x == null) return "ERR invalid x";
                 if (y == null) return "ERR invalid y";
+                final TrustedDisplaySession session = displaySession(displayId);
+                final InputPoint point = session == null ? new InputPoint(x, y) : session.mapInput(x, y, false);
+                if (point == null) return "ERR tap outside mirrored content";
+                final int inputDisplayId = session == null ? displayId : session.inputSourceDisplayId;
                 final long now = android.os.SystemClock.uptimeMillis();
-                final String down = InputInjector.touch(displayId, MotionEvent.ACTION_DOWN, x, y, now, now);
+                final String down = InputInjector.touch(inputDisplayId, MotionEvent.ACTION_DOWN, point.x, point.y, now, now);
                 if (!down.startsWith("OK")) return down;
-                return InputInjector.touch(displayId, MotionEvent.ACTION_UP, x, y, now, android.os.SystemClock.uptimeMillis());
+                return InputInjector.touch(inputDisplayId, MotionEvent.ACTION_UP, point.x, point.y, now, android.os.SystemClock.uptimeMillis());
             }
             case "touch": {
                 if (parts.length != 7) return "ERR usage touch|displayId|action|x|y|downTime|eventTime";
@@ -690,7 +777,12 @@ public final class ShellCoreMain {
                 if (action == null || (action != MotionEvent.ACTION_DOWN && action != MotionEvent.ACTION_MOVE && action != MotionEvent.ACTION_UP && action != MotionEvent.ACTION_CANCEL)) return "ERR invalid action";
                 if (x == null || y == null) return "ERR invalid coordinates";
                 if (downTime == null || eventTime == null || downTime < 0L || eventTime < downTime) return "ERR invalid event time";
-                return InputInjector.touch(displayId, action, x, y, downTime, eventTime);
+                final TrustedDisplaySession session = displaySession(displayId);
+                final InputPoint point = session == null ? new InputPoint(x, y) : session.mapInput(x, y, false);
+                if (point == null) return "ERR touch outside mirrored content";
+                return InputInjector.touch(
+                        session == null ? displayId : session.inputSourceDisplayId,
+                        action, point.x, point.y, downTime, eventTime);
             }
             case "key": {
                 if (parts.length != 3) return "ERR usage key|displayId|keyCode";
@@ -698,10 +790,12 @@ public final class ShellCoreMain {
                 final Integer keyCode = parseInt(parts[2]);
                 if (displayId == null) return "ERR invalid displayId";
                 if (keyCode == null) return "ERR invalid keyCode";
+                final TrustedDisplaySession session = displaySession(displayId);
+                final int inputDisplayId = session == null ? displayId : session.inputSourceDisplayId;
                 final long now = android.os.SystemClock.uptimeMillis();
-                final String down = InputInjector.key(displayId, KeyEvent.ACTION_DOWN, keyCode, now, now, 0, 0);
+                final String down = InputInjector.key(inputDisplayId, KeyEvent.ACTION_DOWN, keyCode, now, now, 0, 0);
                 if (!down.startsWith("OK")) return down;
-                return InputInjector.key(displayId, KeyEvent.ACTION_UP, keyCode, now, android.os.SystemClock.uptimeMillis(), 0, 0);
+                return InputInjector.key(inputDisplayId, KeyEvent.ACTION_UP, keyCode, now, android.os.SystemClock.uptimeMillis(), 0, 0);
             }
             case "key-event": {
                 if (parts.length != 8) return "ERR usage key-event|displayId|action|keyCode|downTime|eventTime|metaState|repeatCount";
@@ -721,7 +815,86 @@ public final class ShellCoreMain {
                 if (metaState == null || repeatCount == null || repeatCount < 0) {
                     return "ERR invalid key state";
                 }
-                return InputInjector.key(displayId, action, keyCode, downTime, eventTime, metaState, repeatCount);
+                final TrustedDisplaySession session = displaySession(displayId);
+                return InputInjector.key(
+                        session == null ? displayId : session.inputSourceDisplayId,
+                        action, keyCode, downTime, eventTime, metaState, repeatCount);
+            }
+            case "pointer": {
+                if (parts.length != 8) return "ERR usage pointer|displayId|action|x|y|buttons|actionButton|metaState";
+                final Integer displayId = parseInt(parts[1]);
+                final Integer x = parseInt(parts[3]);
+                final Integer y = parseInt(parts[4]);
+                final Integer buttons = parseInt(parts[5]);
+                final Integer actionButton = parseInt(parts[6]);
+                final Integer metaState = parseInt(parts[7]);
+                final int action = InputInjector.pointerAction(parts[2]);
+                if (displayId == null) return "ERR invalid displayId";
+                if (action < 0) return "ERR invalid pointer action";
+                if (x == null || y == null || x < 0 || y < 0) return "ERR invalid pointer coordinates";
+                if (buttons == null || actionButton == null || metaState == null || metaState < 0) {
+                    return "ERR invalid pointer state";
+                }
+                final TrustedDisplaySession session = displaySession(displayId);
+                if (session == null) return "ERR trusted display not owned id=" + displayId;
+                final boolean clampToSourceEdge = action == MotionEvent.ACTION_MOVE
+                        || action == MotionEvent.ACTION_UP
+                        || action == MotionEvent.ACTION_CANCEL
+                        || action == MotionEvent.ACTION_HOVER_EXIT;
+                final InputPoint point = session.mapInput(x, y, clampToSourceEdge);
+                if (point == null) return "ERR pointer outside mirrored content";
+                return InputInjector.pointer(displayId, session.inputSourceDisplayId,
+                        action, point.x, point.y, buttons, actionButton, metaState);
+            }
+            case "scroll": {
+                if (parts.length != 8) return "ERR usage scroll|displayId|x|y|hScroll|vScroll|buttons|metaState";
+                final Integer displayId = parseInt(parts[1]);
+                final Integer x = parseInt(parts[2]);
+                final Integer y = parseInt(parts[3]);
+                final Float hScroll = parseFloat(parts[4]);
+                final Float vScroll = parseFloat(parts[5]);
+                final Integer buttons = parseInt(parts[6]);
+                final Integer metaState = parseInt(parts[7]);
+                if (displayId == null) return "ERR invalid displayId";
+                if (x == null || y == null || x < 0 || y < 0) return "ERR invalid scroll coordinates";
+                if (hScroll == null || vScroll == null || !Float.isFinite(hScroll) || !Float.isFinite(vScroll)) {
+                    return "ERR invalid scroll axes";
+                }
+                if (buttons == null || metaState == null || metaState < 0) return "ERR invalid scroll state";
+                final TrustedDisplaySession session = displaySession(displayId);
+                if (session == null) return "ERR trusted display not owned id=" + displayId;
+                final InputPoint point = session.mapInput(x, y, false);
+                if (point == null) return "ERR scroll outside mirrored content";
+                return InputInjector.scroll(displayId, session.inputSourceDisplayId,
+                        point.x, point.y, hScroll, vScroll, buttons, metaState);
+            }
+            case "keyboard": {
+                if (parts.length != 6) return "ERR usage keyboard|displayId|action|keyCode|metaState|repeatCount";
+                final Integer displayId = parseInt(parts[1]);
+                final Integer action = parseInt(parts[2]);
+                final Integer keyCode = parseInt(parts[3]);
+                final Integer metaState = parseInt(parts[4]);
+                final Integer repeatCount = parseInt(parts[5]);
+                if (displayId == null) return "ERR invalid displayId";
+                if (action == null || (action != KeyEvent.ACTION_DOWN && action != KeyEvent.ACTION_UP)) {
+                    return "ERR invalid keyboard action";
+                }
+                if (keyCode == null || keyCode < 0) return "ERR invalid keyCode";
+                if (metaState == null || metaState < 0 || repeatCount == null || repeatCount < 0) {
+                    return "ERR invalid keyboard state";
+                }
+                final TrustedDisplaySession session = displaySession(displayId);
+                if (session == null) return "ERR trusted display not owned id=" + displayId;
+                return InputInjector.keyboard(displayId, session.inputSourceDisplayId,
+                        action, keyCode, metaState, repeatCount);
+            }
+            case "release-input": {
+                if (parts.length != 2) return "ERR usage release-input|displayId";
+                final Integer displayId = parseInt(parts[1]);
+                if (displayId == null) return "ERR invalid displayId";
+                final TrustedDisplaySession session = displaySession(displayId);
+                if (session == null) return "ERR trusted display not owned id=" + displayId;
+                return InputInjector.release(displayId, session.inputSourceDisplayId);
             }
             default:
                 return "ERR unknown command";
@@ -736,11 +909,20 @@ public final class ShellCoreMain {
         volatile int codedHeight;
         final int fps;
         final int displayId;
+        final boolean mirror;
+        final int inputSourceDisplayId;
         final String streamName;
         final boolean trusted;
+        volatile int sourceWidth;
+        volatile int sourceHeight;
+        volatile int sourceRotation;
+        volatile DisplayManager sourceDisplayManager;
+        volatile DisplayManager.DisplayListener sourceDisplayListener;
+        volatile HandlerThread sourceDisplayThread;
+        volatile boolean mirrorCaptureStale;
         volatile MediaCodec encoder;
         volatile Surface encoderSurface;
-        final VirtualDisplay virtualDisplay;
+        volatile VirtualDisplay virtualDisplay;
         final LocalServerSocket streamServer;
         final Thread acceptThread;
         volatile Thread encodeThread;
@@ -759,7 +941,8 @@ public final class ShellCoreMain {
                 int width,
                 int height,
                 int density,
-                                int fps,
+                int fps,
+                boolean mirror,
                 boolean trusted,
                 MediaCodec encoder,
                 Surface encoderSurface,
@@ -772,11 +955,13 @@ public final class ShellCoreMain {
             this.codedHeight = height;
             this.density = density;
             this.fps = fps;
+            this.mirror = mirror;
             this.trusted = trusted;
             this.encoder = encoder;
             this.encoderSurface = encoderSurface;
             this.virtualDisplay = virtualDisplay;
             this.displayId = virtualDisplay.getDisplay().getDisplayId();
+            this.inputSourceDisplayId = mirror ? MIRROR_SOURCE_DISPLAY_ID : displayId;
             this.streamServer = streamServer;
             this.streamName = streamServer.getLocalSocketAddress().getName();
             this.acceptThread = new Thread(this::acceptLoop, "Androiddesktop-display-accept-" + displayId);
@@ -803,18 +988,16 @@ public final class ShellCoreMain {
                 format.setInteger(MediaFormat.KEY_BIT_RATE, bitrate);
                 format.setInteger(MediaFormat.KEY_FRAME_RATE, fps);
                 format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
+                format.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000L);
                 encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
                 inputSurface = encoder.createInputSurface();
                 encoder.start();
 
-                final Constructor<DisplayManager> constructor = DisplayManager.class.getDeclaredConstructor(Context.class);
-                constructor.setAccessible(true);
-                final DisplayManager displayManager = constructor.newInstance(ShellContext.INSTANCE);
                 final boolean trusted = ShellContext.INSTANCE.checkPermission(
                         ADD_TRUSTED_DISPLAY_PERMISSION, Process.myPid(), ownerUid)
                         == PackageManager.PERMISSION_GRANTED;
                 final int flags = buildDisplayFlags(trusted);
-                display = displayManager.createVirtualDisplay(
+                display = displayManager().createVirtualDisplay(
                         (trusted ? "Androiddesktop-trusted-" : "Androiddesktop-shell-")
                                 + Process.myPid() + "-" + System.nanoTime(),
                         width,
@@ -829,7 +1012,7 @@ public final class ShellCoreMain {
 
                 streamServer = new LocalServerSocket("adesktop_stream_" + Process.myPid() + "_" + display.getDisplay().getDisplayId());
                 final TrustedDisplaySession session = new TrustedDisplaySession(
-                        width, height, density, fps, trusted, encoder, inputSurface, display, streamServer);
+                        width, height, density, fps, false, trusted, encoder, inputSurface, display, streamServer);
                 session.acceptThread.start();
                 session.startEncoding();
                 return session;
@@ -841,6 +1024,208 @@ public final class ShellCoreMain {
                 if (streamServer != null) closeQuietly(streamServer);
                 throw error;
             }
+        }
+
+        static TrustedDisplaySession createMirror(int width, int height, int fps) throws Exception {
+            final int ownerUid = Process.myUid();
+            if (ownerUid != Process.SHELL_UID && ownerUid != Process.SYSTEM_UID && ownerUid != 0) {
+                throw new SecurityException("mirror owner uid=" + ownerUid + " expectedShellSystemOrRoot");
+            }
+            final SourceDisplayInfo source = readSourceDisplayInfo(MIRROR_SOURCE_DISPLAY_ID);
+            final MediaCodec encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
+            Surface inputSurface = null;
+            VirtualDisplay display = null;
+            LocalServerSocket streamServer = null;
+            TrustedDisplaySession session = null;
+            try {
+                final MediaFormat format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height);
+                final long pixelsPerSecond = (long) width * height * fps;
+                final int bitrate = (int) Math.max(1_500_000L, Math.min(16_000_000L, pixelsPerSecond / 5L));
+                format.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
+                format.setInteger(MediaFormat.KEY_BIT_RATE, bitrate);
+                format.setInteger(MediaFormat.KEY_FRAME_RATE, fps);
+                format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
+                format.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000L);
+                encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+                inputSurface = encoder.createInputSurface();
+                encoder.start();
+
+                display = createMirrorVirtualDisplay(width, height, inputSurface);
+
+                streamServer = new LocalServerSocket(
+                        "adesktop_stream_" + Process.myPid() + "_" + display.getDisplay().getDisplayId());
+                session = new TrustedDisplaySession(
+                        width, height, 1, fps, true, false, encoder, inputSurface, display, streamServer);
+                session.updateSourceInfo(source);
+                session.startSourceDisplayListener();
+                session.acceptThread.start();
+                session.startEncoding();
+                return session;
+            } catch (Throwable error) {
+                if (session != null) {
+                    session.close();
+                } else {
+                    if (display != null) runQuietly(display::release);
+                    if (inputSurface != null) runQuietly(inputSurface::release);
+                    runQuietly(encoder::stop);
+                    runQuietly(encoder::release);
+                    if (streamServer != null) closeQuietly(streamServer);
+                }
+                throw error;
+            }
+        }
+
+        private static DisplayManager displayManager() throws Exception {
+            final Constructor<DisplayManager> constructor = DisplayManager.class.getDeclaredConstructor(Context.class);
+            constructor.setAccessible(true);
+            return constructor.newInstance(ShellContext.INSTANCE);
+        }
+
+        private static boolean displayExists(int displayId) throws Exception {
+            return displayManager().getDisplay(displayId) != null;
+        }
+
+        private static final class SourceDisplayInfo {
+            final int width;
+            final int height;
+            final int rotation;
+
+            SourceDisplayInfo(int width, int height, int rotation) {
+                this.width = width;
+                this.height = height;
+                this.rotation = rotation;
+            }
+        }
+
+        private static SourceDisplayInfo readSourceDisplayInfo(int displayId) throws Exception {
+            final Class<?> globalClass = Class.forName("android.hardware.display.DisplayManagerGlobal");
+            final Method getInstance = globalClass.getDeclaredMethod("getInstance");
+            getInstance.setAccessible(true);
+            final Object manager = getInstance.invoke(null);
+            final Method getInfo = globalClass.getMethod("getDisplayInfo", int.class);
+            getInfo.setAccessible(true);
+            final Object info = getInfo.invoke(manager, displayId);
+            if (info == null) {
+                throw new IllegalStateException("mirror source display unavailable id=" + displayId);
+            }
+            final Class<?> infoClass = info.getClass();
+            final int width = infoClass.getDeclaredField("logicalWidth").getInt(info);
+            final int height = infoClass.getDeclaredField("logicalHeight").getInt(info);
+            final int rotation = infoClass.getDeclaredField("rotation").getInt(info);
+            if (width <= 0 || height <= 0) {
+                throw new IllegalStateException("mirror source size=" + width + "x" + height);
+            }
+            return new SourceDisplayInfo(width, height, rotation);
+        }
+
+        private boolean updateSourceInfo(SourceDisplayInfo info) {
+            final boolean changed = sourceWidth != info.width
+                    || sourceHeight != info.height
+                    || sourceRotation != info.rotation;
+            if (!changed) return false;
+            sourceWidth = info.width;
+            sourceHeight = info.height;
+            sourceRotation = info.rotation;
+            return true;
+        }
+
+        private static VirtualDisplay createMirrorVirtualDisplay(
+                int width,
+                int height,
+                Surface surface
+        ) throws Exception {
+            final Method method;
+            try {
+                method = DisplayManager.class.getMethod(
+                        "createVirtualDisplay", String.class, int.class, int.class, int.class, Surface.class);
+            } catch (NoSuchMethodException error) {
+                throw new UnsupportedOperationException(
+                        "missing DisplayManager.createVirtualDisplay mirror API", error);
+            }
+            method.setAccessible(true);
+            final VirtualDisplay display = (VirtualDisplay) method.invoke(
+                    null,
+                    "Androiddesktop-mirror-" + Process.myPid() + "-" + System.nanoTime(),
+                    width,
+                    height,
+                    MIRROR_SOURCE_DISPLAY_ID,
+                    surface
+            );
+            if (display == null) {
+                throw new IllegalStateException("mirror createVirtualDisplay returned null");
+            }
+            return display;
+        }
+
+        private void startSourceDisplayListener() throws Exception {
+            final HandlerThread thread = new HandlerThread("Androiddesktop-mirror-display-" + displayId);
+            thread.start();
+            sourceDisplayThread = thread;
+            final Handler handler = new Handler(thread.getLooper());
+            final DisplayManager manager = displayManager();
+            final DisplayManager.DisplayListener listener = new DisplayManager.DisplayListener() {
+                @Override public void onDisplayAdded(int changedDisplayId) {}
+                @Override public void onDisplayRemoved(int changedDisplayId) {}
+                @Override public void onDisplayChanged(int changedDisplayId) {
+                    if (changedDisplayId != MIRROR_SOURCE_DISPLAY_ID) return;
+                    try {
+                        final SourceDisplayInfo info = readSourceDisplayInfo(MIRROR_SOURCE_DISPLAY_ID);
+                        if (updateSourceInfo(info)) restartMirrorCapture();
+                    } catch (Throwable error) {
+                        System.err.println("mirror-source-listener display=0 " + errorChain(error));
+                    }
+                }
+            };
+            sourceDisplayManager = manager;
+            sourceDisplayListener = listener;
+            manager.registerDisplayListener(listener, handler);
+        }
+
+        private void stopSourceDisplayListener() {
+            final DisplayManager manager = sourceDisplayManager;
+            final DisplayManager.DisplayListener listener = sourceDisplayListener;
+            final HandlerThread thread = sourceDisplayThread;
+            sourceDisplayManager = null;
+            sourceDisplayListener = null;
+            sourceDisplayThread = null;
+            if (manager != null && listener != null) runQuietly(() -> manager.unregisterDisplayListener(listener));
+            if (thread != null) thread.quitSafely();
+        }
+
+        /**
+         * DisplayListener receives a geometry change after the mirroring compositor has already
+         * stopped presenting into the existing virtual display. Scrcpy handles the same transition
+         * by resetting the capture and reattaching its encoder surface. Keep the established
+         * 1280x720 video contract and the open stream socket: only recreate the mirror display
+         * that projects display 0 into that surface, then request a fresh keyframe.
+         * A geometry change while the session is hidden is deferred to setVisible(true), which
+         * restarts the capture instead of reattaching the stopped mirror.
+         */
+        private synchronized void restartMirrorCapture() throws Exception {
+            if (!mirror || closed) return;
+            final Surface surface = encoderSurface;
+            if (!visible || surface == null) {
+                mirrorCaptureStale = true;
+                return;
+            }
+            mirrorCaptureStale = true;
+            final VirtualDisplay previous = virtualDisplay;
+            if (previous != null) runQuietly(() -> previous.setSurface(null));
+            final VirtualDisplay next;
+            try {
+                next = createMirrorVirtualDisplay(width, height, surface);
+            } catch (Exception error) {
+                if (previous != null) runQuietly(() -> previous.setSurface(surface));
+                throw error;
+            }
+            virtualDisplay = next;
+            if (previous != null) runQuietly(previous::release);
+            mirrorCaptureStale = false;
+            requestSyncFrame();
+            System.out.println("mirror-capture-restarted display=" + displayId
+                    + " source=" + sourceWidth + "x" + sourceHeight
+                    + " rotation=" + sourceRotation
+                    + " video=" + width + "x" + height);
         }
 
         private static int buildDisplayFlags(boolean trusted) {
@@ -887,18 +1272,54 @@ public final class ShellCoreMain {
                 return 0;
             }
         }
+
+        InputPoint mapInput(int videoX, int videoY, boolean clampToSourceEdge) {
+            if (!mirror) return new InputPoint(videoX, videoY);
+            final int sourceW = sourceWidth;
+            final int sourceH = sourceHeight;
+            if (sourceW <= 0 || sourceH <= 0) return null;
+            final float scale = Math.min((float) width / sourceW, (float) height / sourceH);
+            final float contentWidth = sourceW * scale;
+            final float contentHeight = sourceH * scale;
+            final float left = (width - contentWidth) / 2f;
+            final float top = (height - contentHeight) / 2f;
+            if (videoX < left || videoY < top
+                    || videoX > left + contentWidth || videoY > top + contentHeight) {
+                if (!clampToSourceEdge) return null;
+            }
+            final int sourceX = Math.round((videoX - left) / scale);
+            final int sourceY = Math.round((videoY - top) / scale);
+            return new InputPoint(
+                    Math.max(0, Math.min(sourceW - 1, sourceX)),
+                    Math.max(0, Math.min(sourceH - 1, sourceY)));
+        }
+
+        String mirrorResponse() {
+            return "OK displayMirror displayId=" + displayId
+                    + " streamName=" + streamName
+                    + " width=" + width
+                    + " height=" + height
+                    + " fps=" + fps
+                    + " codec=avc trusted=false"
+                    + " inputSourceDisplayId=" + inputSourceDisplayId
+                    + " sourceWidth=" + sourceWidth
+                    + " sourceHeight=" + sourceHeight
+                    + " sourceRotation=" + sourceRotation;
+        }
+
         synchronized void resize(int width, int height, int density) throws Exception {
             if (closed) throw new IllegalStateException("display session already closed id=" + displayId);
             virtualDisplay.resize(width, height, density);
             this.width = width;
             this.height = height;
             this.density = density;
-            ActivityTaskRouter.applyDisplayConfiguration(displayId, density, fontScale);
+            if (!mirror) ActivityTaskRouter.applyDisplayConfiguration(displayId, density, fontScale);
             requestSyncFrame();
         }
 
         private float fontScale = 1f;
         synchronized void setProfile(int density, float fontScale) throws Exception {
+            if (mirror) throw new UnsupportedOperationException("display profile unsupported for mirror id=" + displayId);
             ActivityTaskRouter.applyDisplayConfiguration(displayId, density, fontScale);
             virtualDisplay.resize(width, height, density);
             this.density = density;
@@ -952,7 +1373,7 @@ public final class ShellCoreMain {
                 idleRelease = IDLE_ENCODER_REAPER.schedule(this::releaseIdleEncoder, 8, TimeUnit.SECONDS);
                 return;
             }
-            ActivityTaskRouter.applyDisplayConfiguration(displayId, density, fontScale);
+            if (!mirror) ActivityTaskRouter.applyDisplayConfiguration(displayId, density, fontScale);
             if (!visible && encoder != null && (codedWidth != width || codedHeight != height)) releaseIdleEncoder();
             if (encoder == null) {
                 MediaCodec next = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
@@ -963,6 +1384,7 @@ public final class ShellCoreMain {
                     format.setInteger(MediaFormat.KEY_BIT_RATE, (int) Math.max(1_500_000L, Math.min(16_000_000L, (long) width * height * fps / 5)));
                     format.setInteger(MediaFormat.KEY_FRAME_RATE, fps);
                     format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
+                    format.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000L);
                     next.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
                     nextSurface = next.createInputSurface();
                     next.start();
@@ -978,7 +1400,11 @@ public final class ShellCoreMain {
                 }
             }
             visible = true;
-            virtualDisplay.setSurface(encoderSurface);
+            if (mirror && mirrorCaptureStale) {
+                restartMirrorCapture();
+            } else {
+                virtualDisplay.setSurface(encoderSurface);
+            }
             synchronized (renderLock) { renderLock.notifyAll(); }
             requestSyncFrame();
         }
@@ -1001,7 +1427,10 @@ public final class ShellCoreMain {
 
         String stats() {
             return "OK displayStats displayId=" + displayId + " visible=" + visible + " encoderLive=" + (encoder != null)
-                    + " encodedFrames=" + encodedFrames + " streamName=" + streamName;
+                    + " encodedFrames=" + encodedFrames + " streamName=" + streamName
+                    + " mirror=" + mirror + " inputSourceDisplayId=" + inputSourceDisplayId
+                    + (mirror ? " sourceWidth=" + sourceWidth + " sourceHeight=" + sourceHeight
+                    + " sourceRotation=" + sourceRotation : "");
         }
 
         private void encodeLoop(MediaCodec codec, int generation) {
@@ -1107,6 +1536,7 @@ public final class ShellCoreMain {
         public synchronized void close() {
             if (closed) return;
             closed = true;
+            InputInjector.release(displayId, inputSourceDisplayId);
             if (idleRelease != null) idleRelease.cancel(false);
             encodeGeneration++;
             synchronized (renderLock) { renderLock.notifyAll(); }
@@ -1114,11 +1544,12 @@ public final class ShellCoreMain {
             synchronized (clientLock) {
                 closeClientLocked();
             }
-            acceptThread.interrupt();
-            encodeThread.interrupt();
+            if (acceptThread != null) acceptThread.interrupt();
+            if (encodeThread != null) encodeThread.interrupt();
             runQuietly(virtualDisplay::release);
             if (encoder != null) { runQuietly(encoder::stop); runQuietly(encoder::release); }
             if (encoderSurface != null) runQuietly(encoderSurface::release);
+            stopSourceDisplayListener();
         }
 
         private void closeClientLocked() {
@@ -1346,6 +1777,13 @@ public final class ShellCoreMain {
         static String moveTaskToDisplay(int sourceDisplayId, int targetDisplayId, String packageName, int userId) {
             final ActivityManager.RunningTaskInfo task = findTaskOnDisplay(sourceDisplayId, packageName, userId);
             if (task == null) {
+                final ActivityManager.RunningTaskInfo already = findTaskOnDisplay(targetDisplayId, packageName, userId);
+                if (already != null) {
+                    return "OK taskMove taskId=" + taskId(already)
+                            + " from=" + sourceDisplayId
+                            + " to=" + targetDisplayId
+                            + " already=true";
+                }
                 return "ERR task-move source task not found package=" + packageName + " display=" + sourceDisplayId;
             }
             try {
@@ -1579,6 +2017,10 @@ public final class ShellCoreMain {
             return null;
         }
 
+        static boolean isTaskOnDisplay(int displayId, String packageName, int userId) {
+            return findTaskOnDisplay(displayId, packageName, userId) != null;
+        }
+
         private static ActivityManager.RunningTaskInfo awaitTaskOnDisplay(int displayId, String packageName, int userId, long timeoutMs) {
             final long deadline = android.os.SystemClock.uptimeMillis() + timeoutMs;
             do {
@@ -1600,12 +2042,29 @@ public final class ShellCoreMain {
         }
     }
 
+    private static final class InputPoint {
+        final int x;
+        final int y;
+
+        InputPoint(int x, int y) {
+            this.x = x;
+            this.y = y;
+        }
+    }
+
     @SuppressLint({"PrivateApi", "BlockedPrivateApi"})
     private static final class InputInjector {
         private static final int INJECT_ASYNC = 0;
+        private static final int MOUSE_BUTTON_MASK = MotionEvent.BUTTON_PRIMARY
+                | MotionEvent.BUTTON_SECONDARY
+                | MotionEvent.BUTTON_TERTIARY
+                | MotionEvent.BUTTON_BACK
+                | MotionEvent.BUTTON_FORWARD;
         private static final Object INPUT_MANAGER;
         private static final Method SET_DISPLAY_ID;
+        private static final Method SET_ACTION_BUTTON;
         private static final Method INJECT_INPUT_EVENT;
+        private static final Map<Integer, HeldState> HELD_STATES = new HashMap<>();
 
         static {
             try {
@@ -1616,6 +2075,8 @@ public final class ShellCoreMain {
                 final Class<?> inputEventClass = Class.forName("android.view.InputEvent");
                 SET_DISPLAY_ID = inputEventClass.getDeclaredMethod("setDisplayId", int.class);
                 SET_DISPLAY_ID.setAccessible(true);
+                SET_ACTION_BUTTON = MotionEvent.class.getDeclaredMethod("setActionButton", int.class);
+                SET_ACTION_BUTTON.setAccessible(true);
                 INJECT_INPUT_EVENT = inputManagerClass.getDeclaredMethod("injectInputEvent", inputEventClass, int.class);
                 INJECT_INPUT_EVENT.setAccessible(true);
             } catch (Throwable error) {
@@ -1623,7 +2084,39 @@ public final class ShellCoreMain {
             }
         }
 
-                        static String touch(int displayId, int action, int x, int y, long downTime, long eventTime) {
+        private static final class HeldKey {
+            final long downTime;
+
+            HeldKey(long downTime) {
+                this.downTime = downTime;
+            }
+        }
+
+        private static final class HeldState {
+            long downTime;
+            int buttons;
+            boolean upPending;
+            boolean hoverExitPending;
+            boolean hovering;
+            int x;
+            int y;
+            final Map<Integer, HeldKey> keys = new LinkedHashMap<>();
+        }
+
+        static int pointerAction(String value) {
+            switch (value) {
+                case "DOWN": return MotionEvent.ACTION_DOWN;
+                case "UP": return MotionEvent.ACTION_UP;
+                case "MOVE": return MotionEvent.ACTION_MOVE;
+                case "CANCEL": return MotionEvent.ACTION_CANCEL;
+                case "HOVER_ENTER": return MotionEvent.ACTION_HOVER_ENTER;
+                case "HOVER_MOVE": return MotionEvent.ACTION_HOVER_MOVE;
+                case "HOVER_EXIT": return MotionEvent.ACTION_HOVER_EXIT;
+                default: return -1;
+            }
+        }
+
+        static String touch(int displayId, int action, int x, int y, long downTime, long eventTime) {
             final MotionEvent event = MotionEvent.obtain(
                     downTime,
                     eventTime,
@@ -1644,7 +2137,229 @@ public final class ShellCoreMain {
             }
         }
 
+        static synchronized String pointer(
+                int displayId, int targetDisplayId, int action, int x, int y,
+                int buttons, int actionButton, int metaState
+        ) {
+            if (!validButtons(buttons) || (actionButton != 0 && !validButton(actionButton))) {
+                return "ERR invalid pointer buttons";
+            }
+            HeldState state = HELD_STATES.computeIfAbsent(displayId, ignored -> new HeldState());
+            final long now = android.os.SystemClock.uptimeMillis();
+            switch (action) {
+                case MotionEvent.ACTION_DOWN: {
+                    if (actionButton == 0) return "ERR pointer down requires actionButton";
+                    if (state.upPending) return "ERR pointer up pending";
+                    final int expected = state.buttons | actionButton;
+                    if (buttons != expected) return "ERR pointer button state mismatch";
+                    final boolean first = state.buttons == 0;
+                    if (first && !injectMouse(targetDisplayId, now, now, MotionEvent.ACTION_DOWN, x, y, metaState, buttons, 0)) {
+                        return "ERR pointer down injection rejected";
+                    }
+                    if (first) {
+                        state.downTime = now;
+                        state.hovering = false;
+                        state.hoverExitPending = false;
+                    }
+                    state.buttons = buttons;
+                    state.x = x;
+                    state.y = y;
+                    if (!injectMouse(targetDisplayId, state.downTime, now, MotionEvent.ACTION_BUTTON_PRESS, x, y, metaState, buttons, actionButton)) {
+                        return "ERR pointer button press injection rejected";
+                    }
+                    return "OK pointer action=DOWN buttons=" + state.buttons;
+                }
+                case MotionEvent.ACTION_UP: {
+                    if (actionButton == 0) return "ERR pointer up requires actionButton";
+                    if ((state.buttons & actionButton) == 0) return "ERR pointer button is not held";
+                    final int remaining = state.buttons & ~actionButton;
+                    if (buttons != remaining) return "ERR pointer button state mismatch";
+                    final long downTime = state.downTime != 0L ? state.downTime : now;
+                    if (!injectMouse(targetDisplayId, downTime, now, MotionEvent.ACTION_BUTTON_RELEASE, x, y, metaState, remaining, actionButton)) {
+                        return "ERR pointer button release injection rejected";
+                    }
+                    state.buttons = remaining;
+                    state.x = x;
+                    state.y = y;
+                    if (remaining == 0) {
+                        state.upPending = true;
+                        if (!injectMouse(targetDisplayId, downTime, now, MotionEvent.ACTION_UP, x, y, metaState, 0, 0)) {
+                            return "ERR pointer up pending";
+                        }
+                        state.upPending = false;
+                        state.downTime = 0L;
+                    }
+                    return "OK pointer action=UP buttons=" + state.buttons;
+                }
+                case MotionEvent.ACTION_MOVE: {
+                    if (actionButton != 0) return "ERR pointer move rejects actionButton";
+                    if (state.buttons == 0 || buttons != state.buttons) return "ERR pointer button state mismatch";
+                    state.x = x;
+                    state.y = y;
+                    if (!injectMouse(targetDisplayId, state.downTime, now, MotionEvent.ACTION_MOVE, x, y, metaState, buttons, 0)) {
+                        return "ERR pointer move injection rejected";
+                    }
+                    return "OK pointer action=MOVE buttons=" + state.buttons;
+                }
+                case MotionEvent.ACTION_CANCEL: {
+                    if (actionButton != 0 || buttons != 0) return "ERR pointer cancel requires no buttons";
+                    final boolean injected = injectMouse(targetDisplayId, state.downTime != 0L ? state.downTime : now,
+                            now, MotionEvent.ACTION_CANCEL, x, y, metaState, 0, 0);
+                    if (!injected) return "ERR pointer cancel injection rejected";
+                    state.x = x;
+                    state.y = y;
+                    state.buttons = 0;
+                    state.upPending = false;
+                    state.downTime = 0L;
+                    state.hovering = false;
+                    return "OK pointer action=CANCEL";
+                }
+                case MotionEvent.ACTION_HOVER_ENTER:
+                case MotionEvent.ACTION_HOVER_MOVE:
+                case MotionEvent.ACTION_HOVER_EXIT: {
+                    if (actionButton != 0 || buttons != 0) return "ERR hover requires no buttons";
+                    state.x = x;
+                    state.y = y;
+                    // HOVER_MOVE establishes hover when absent and updates it when present.
+                    // The display may already have a hovering injected pointer from another capture.
+                    final int hoverAction = action == MotionEvent.ACTION_HOVER_ENTER
+                            ? MotionEvent.ACTION_HOVER_MOVE : action;
+                    if (!injectMouse(targetDisplayId, 0L, now, hoverAction, x, y, metaState, 0, 0)) {
+                        if (action == MotionEvent.ACTION_HOVER_EXIT) state.hoverExitPending = true;
+                        return "ERR pointer hover injection rejected";
+                    }
+                    state.hoverExitPending = false;
+                    state.hovering = action != MotionEvent.ACTION_HOVER_EXIT;
+                    return "OK pointer action=" + actionName(action);
+                }
+                default:
+                    return "ERR invalid pointer action";
+            }
+        }
+
+        static synchronized String scroll(
+                int displayId, int targetDisplayId, int x, int y,
+                float hScroll, float vScroll, int buttons, int metaState
+        ) {
+            if (!validButtons(buttons)) return "ERR invalid scroll buttons";
+            final HeldState state = HELD_STATES.computeIfAbsent(displayId, ignored -> new HeldState());
+            if (buttons != state.buttons) return "ERR scroll button state mismatch";
+            state.x = x;
+            state.y = y;
+            final long now = android.os.SystemClock.uptimeMillis();
+            final MotionEvent.PointerProperties properties = pointerProperties();
+            final MotionEvent.PointerCoords coordinates = pointerCoordinates(x, y);
+            coordinates.setAxisValue(MotionEvent.AXIS_HSCROLL, hScroll);
+            coordinates.setAxisValue(MotionEvent.AXIS_VSCROLL, vScroll);
+            final MotionEvent event = MotionEvent.obtain(
+                    state.downTime,
+                    now,
+                    MotionEvent.ACTION_SCROLL,
+                    1,
+                    new MotionEvent.PointerProperties[]{properties},
+                    new MotionEvent.PointerCoords[]{coordinates},
+                    metaState,
+                    buttons,
+                    1f,
+                    1f,
+                    0,
+                    0,
+                    InputDevice.SOURCE_MOUSE,
+                    0
+            );
+            if (!inject(event, targetDisplayId)) return "ERR scroll injection rejected";
+            return "OK scroll h=" + hScroll + " v=" + vScroll + " buttons=" + buttons;
+        }
+
+        static synchronized String keyboard(
+                int displayId, int targetDisplayId, int action, int keyCode, int metaState, int repeatCount
+        ) {
+            final HeldState state = HELD_STATES.computeIfAbsent(displayId, ignored -> new HeldState());
+            final long now = android.os.SystemClock.uptimeMillis();
+            final HeldKey held = state.keys.get(keyCode);
+            final long downTime = held != null ? held.downTime : now;
+            if (!injectKey(targetDisplayId, action, keyCode, downTime, now, metaState, repeatCount)) {
+                return "ERR keyboard injection rejected";
+            }
+            if (action == KeyEvent.ACTION_DOWN) {
+                state.keys.put(keyCode, new HeldKey(downTime));
+            } else {
+                state.keys.remove(keyCode);
+            }
+            return "OK keyboard action=" + (action == KeyEvent.ACTION_DOWN ? "DOWN" : "UP")
+                    + " keyCode=" + keyCode
+                    + " repeat=" + repeatCount;
+        }
+
+        static synchronized String release(int displayId, int targetDisplayId) {
+            final HeldState state = HELD_STATES.get(displayId);
+            if (state == null) return "OK releaseInput keys=0 buttons=0";
+            final long now = android.os.SystemClock.uptimeMillis();
+            boolean injected = true;
+            final int keyCount = state.keys.size();
+            final Iterator<Map.Entry<Integer, HeldKey>> keys = state.keys.entrySet().iterator();
+            while (keys.hasNext()) {
+                final Map.Entry<Integer, HeldKey> entry = keys.next();
+                final HeldKey held = entry.getValue();
+                if (injectKey(targetDisplayId, KeyEvent.ACTION_UP, entry.getKey(), held.downTime, now, 0, 0)) {
+                    keys.remove();
+                } else {
+                    injected = false;
+                }
+            }
+
+            final int buttonCount = Integer.bitCount(state.buttons);
+            while (state.buttons != 0) {
+                final int button = Integer.lowestOneBit(state.buttons);
+                final int remaining = state.buttons & ~button;
+                if (!injectMouse(targetDisplayId, state.downTime != 0L ? state.downTime : now, now,
+                        MotionEvent.ACTION_BUTTON_RELEASE, state.x, state.y, 0, remaining, button)) {
+                    injected = false;
+                    break;
+                }
+                state.buttons = remaining;
+            }
+            if (state.buttons == 0 && state.downTime != 0L) state.upPending = true;
+            if (state.upPending) {
+                if (injectMouse(targetDisplayId, state.downTime, now,
+                        MotionEvent.ACTION_UP, state.x, state.y, 0, 0, 0)) {
+                    state.upPending = false;
+                    state.downTime = 0L;
+                } else {
+                    injected = false;
+                }
+            }
+            if (state.hovering || state.hoverExitPending) {
+                if (!injectMouse(targetDisplayId, 0L, now, MotionEvent.ACTION_HOVER_EXIT, state.x, state.y, 0, 0, 0)) {
+                    state.hoverExitPending = true;
+                    injected = false;
+                } else {
+                    state.hoverExitPending = false;
+                    state.hovering = false;
+                }
+            }
+            final boolean clean = state.keys.isEmpty()
+                    && state.buttons == 0
+                    && !state.upPending
+                    && !state.hoverExitPending;
+            if (clean) {
+                HELD_STATES.remove(displayId);
+            }
+            return injected && clean
+                    ? "OK releaseInput keys=" + keyCount + " buttons=" + buttonCount
+                    : "ERR release-input injection rejected keys=" + keyCount + " buttons=" + buttonCount;
+        }
+
         static String key(int displayId, int action, int keyCode, long downTime, long eventTime, int metaState, int repeatCount) {
+            if (!injectKey(displayId, action, keyCode, downTime, eventTime, metaState, repeatCount)) {
+                return "ERR key injection rejected";
+            }
+            return "OK key";
+        }
+
+        private static boolean injectKey(
+                int displayId, int action, int keyCode, long downTime, long eventTime, int metaState, int repeatCount
+        ) {
             final KeyEvent event = new KeyEvent(
                     downTime,
                     eventTime,
@@ -1660,10 +2375,86 @@ public final class ShellCoreMain {
             try {
                 SET_DISPLAY_ID.invoke(event, displayId);
                 final Object injected = INJECT_INPUT_EVENT.invoke(INPUT_MANAGER, event, INJECT_ASYNC);
-                return Boolean.TRUE.equals(injected) ? "OK key" : "ERR key injection rejected";
+                return Boolean.TRUE.equals(injected);
             } catch (Throwable error) {
-                return "ERR key injection " + errorChain(error);
+                System.err.println("key-injection-error display=" + displayId + " " + errorChain(error));
+                return false;
             }
+        }
+
+        private static boolean injectMouse(
+                int displayId, long downTime, long eventTime, int action, int x, int y,
+                int metaState, int buttons, int actionButton
+        ) {
+            final MotionEvent event = MotionEvent.obtain(
+                    downTime,
+                    eventTime,
+                    action,
+                    1,
+                    new MotionEvent.PointerProperties[]{pointerProperties()},
+                    new MotionEvent.PointerCoords[]{pointerCoordinates(x, y)},
+                    metaState,
+                    buttons,
+                    1f,
+                    1f,
+                    0,
+                    0,
+                    InputDevice.SOURCE_MOUSE,
+                    0
+            );
+            if (actionButton != 0) {
+                try {
+                    SET_ACTION_BUTTON.invoke(event, actionButton);
+                } catch (Throwable error) {
+                    event.recycle();
+                    System.err.println("mouse-action-button-error " + errorChain(error));
+                    return false;
+                }
+            }
+            return inject(event, displayId);
+        }
+
+        private static boolean inject(MotionEvent event, int displayId) {
+            try {
+                if (displayId >= 0) SET_DISPLAY_ID.invoke(event, displayId);
+                final Object injected = INJECT_INPUT_EVENT.invoke(INPUT_MANAGER, event, INJECT_ASYNC);
+                return Boolean.TRUE.equals(injected);
+            } catch (Throwable error) {
+                System.err.println("input-injection-error display=" + displayId + " " + errorChain(error));
+                return false;
+            } finally {
+                event.recycle();
+            }
+        }
+
+        private static MotionEvent.PointerProperties pointerProperties() {
+            final MotionEvent.PointerProperties properties = new MotionEvent.PointerProperties();
+            properties.id = 0;
+            properties.toolType = MotionEvent.TOOL_TYPE_MOUSE;
+            return properties;
+        }
+
+        private static MotionEvent.PointerCoords pointerCoordinates(int x, int y) {
+            final MotionEvent.PointerCoords coordinates = new MotionEvent.PointerCoords();
+            coordinates.x = x;
+            coordinates.y = y;
+            coordinates.pressure = 1f;
+            coordinates.size = 1f;
+            return coordinates;
+        }
+
+        private static boolean validButtons(int buttons) {
+            return buttons >= 0 && (buttons & ~MOUSE_BUTTON_MASK) == 0;
+        }
+
+        private static boolean validButton(int button) {
+            return button != 0 && (button & (button - 1)) == 0 && validButtons(button);
+        }
+
+        private static String actionName(int action) {
+            if (action == MotionEvent.ACTION_HOVER_ENTER) return "HOVER_ENTER";
+            if (action == MotionEvent.ACTION_HOVER_MOVE) return "HOVER_MOVE";
+            return "HOVER_EXIT";
         }
     }
     private static final class EncodedPacket {
@@ -1766,7 +2557,7 @@ public final class ShellCoreMain {
             DISPLAY_SESSIONS.clear();
         }
         for (TrustedDisplaySession session : sessions) {
-            ActivityTaskRouter.removeTasksOnDisplay(session.displayId);
+            if (!session.mirror) ActivityTaskRouter.removeTasksOnDisplay(session.displayId);
             session.close();
         }
         try { ActivityTaskRouter.restoreSystemFontScale(); }
@@ -1802,6 +2593,13 @@ public final class ShellCoreMain {
     private static Long parseLong(String value) {
         try {
             return Long.valueOf(value);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+    private static Float parseFloat(String value) {
+        try {
+            return Float.valueOf(value);
         } catch (Throwable ignored) {
             return null;
         }

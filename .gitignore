@@ -30,3 +30,6 @@ resource/analysis/classes-dexdump-file.txt
 
 # Local device test artifacts
 resource/test/
+
+# Runtime authorization stays on the workstation.
+/verification/shell-core/01-token.txt

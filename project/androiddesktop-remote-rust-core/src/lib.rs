@@ -1,6 +1,7 @@
 use androiddesktop_pairing_core::{client_finish, client_start, tls_binding, verify_proof};
 use mdns_sd::{ServiceDaemon, ServiceEvent};
 use native_tls::{TlsConnector, TlsStream};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -18,15 +19,17 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+mod input;
 mod mpeg_ts;
 
+use input::{InputEvent, InputRuntime, InputTransport};
 use mpeg_ts::MpegTsMuxer;
 
 const SERVICE_TYPE: &str = "_androiddesktop._tcp.local.";
 const DEFAULT_CONTROL_PORT: u16 = 38490;
 const INFO_PROTOCOL_PREFIX: &str = "ADINFO/1";
 
-const CONTROL_PROTOCOL_PREFIX: &str = "ADREMOTE/4";
+const CONTROL_PROTOCOL_PREFIX: &str = "ADREMOTE/5";
 const PAIRING_PROTOCOL_PREFIX: &str = "ADPAIR/2";
 
 const STREAM_MAGIC: u32 = 0x4144_5631;
@@ -54,9 +57,15 @@ struct ProbedEndpoint {
 }
 
 #[derive(Debug, Clone)]
+enum DeviceSource {
+    Automatic { last_seen: Instant },
+    Direct,
+}
+
+#[derive(Debug, Clone)]
 struct DiscoveredDevice {
     device: RemoteDevice,
-    last_seen: Instant,
+    source: DeviceSource,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -83,6 +92,7 @@ pub struct RemoteSessionSnapshot {
     pub media_uri: String,
 }
 
+#[derive(Clone)]
 struct RemoteSession {
     snapshot: RemoteSessionSnapshot,
     device: RemoteDevice,
@@ -90,6 +100,7 @@ struct RemoteSession {
     tls_sha256: String,
     relay_stop: Arc<AtomicBool>,
     relay_port: u16,
+    input: Arc<InputRuntime>,
 }
 
 #[derive(Default)]
@@ -418,7 +429,7 @@ fn discover_devices(timeout: Duration) -> Result<Vec<RemoteDevice>, String> {
         let remaining = deadline.saturating_duration_since(Instant::now());
         match receiver.recv_timeout(remaining.min(Duration::from_millis(250))) {
             Ok(ServiceEvent::ServiceResolved(info)) => {
-                if info.get_property_val_str("protocol") != Some("3")
+                if info.get_property_val_str("protocol") != Some("5")
                     || info.get_property_val_str("tls") != Some("1")
                 {
                     continue;
@@ -511,7 +522,7 @@ fn probe_device_endpoint(
         .map_err(|error| format!("device info flush failed: {error}"))?;
     let response = read_line_limited(&mut stream, MAX_RESPONSE_BYTES)?;
     let fields = parse_ok_fields(&response, "OK Androiddesktop ")?;
-    if fields.get("protocol").map(String::as_str) != Some("3")
+    if fields.get("protocol").map(String::as_str) != Some("5")
         || fields.get("tls").map(String::as_str) != Some("1")
     {
         return Err("remote identity protocol mismatch".to_owned());
@@ -584,6 +595,7 @@ fn discover_paired_endpoint_devices(
 ) -> Result<Vec<RemoteDevice>, String> {
     let mut output = Vec::new();
     let mut stale_pairings = Vec::new();
+    let mut stale_devices = Vec::new();
     for (device_id, endpoint, tls_sha256) in paired_endpoints()? {
         let address = SocketAddr::new(
             endpoint.host.parse::<IpAddr>().map_err(|error| {
@@ -603,6 +615,9 @@ fn discover_paired_endpoint_devices(
                 push_unique_device(&mut output, existing, device);
             }
             PairedEndpointResolution::Stale(device) => {
+                if device_id != device.id {
+                    stale_devices.push(device_id.clone());
+                }
                 stale_pairings.push(device_id);
                 push_unique_device(&mut output, existing, device);
             }
@@ -611,24 +626,36 @@ fn discover_paired_endpoint_devices(
     for device_id in stale_pairings {
         remove_pairing(&device_id)?;
     }
+    if !stale_devices.is_empty() {
+        let mut guard = state()
+            .lock()
+            .map_err(|_| "core state lock poisoned".to_owned())?;
+        for device_id in stale_devices {
+            guard.devices.remove(&device_id);
+        }
+    }
     Ok(output)
+}
+
+fn register_direct_device(current: &mut HashMap<String, DiscoveredDevice>, device: RemoteDevice) {
+    current.retain(|_, entry| entry.device.host != device.host || entry.device.port != device.port);
+    current.insert(
+        device.id.clone(),
+        DiscoveredDevice {
+            device,
+            source: DeviceSource::Direct,
+        },
+    );
 }
 
 fn probe_direct_endpoint(value: &str) -> Result<RemoteDeviceSnapshot, String> {
     let address = parse_direct_endpoint(value)?;
     let device = probe_device_endpoint(address, None, Duration::from_secs(3))?.device;
-    let now = Instant::now();
     {
         let mut guard = state()
             .lock()
             .map_err(|_| "core state lock poisoned".to_owned())?;
-        guard.devices.insert(
-            device.id.clone(),
-            DiscoveredDevice {
-                device: device.clone(),
-                last_seen: now,
-            },
-        );
+        register_direct_device(&mut guard.devices, device.clone());
     }
     snapshot_for(&device)
 }
@@ -650,15 +677,26 @@ fn merge_discovered_devices(
     now: Instant,
 ) -> Vec<RemoteDevice> {
     for device in discovered {
+        if current
+            .get(&device.id)
+            .is_some_and(|entry| matches!(entry.source, DeviceSource::Direct))
+        {
+            continue;
+        }
         current.insert(
             device.id.clone(),
             DiscoveredDevice {
                 device,
-                last_seen: now,
+                source: DeviceSource::Automatic { last_seen: now },
             },
         );
     }
-    current.retain(|_, entry| now.duration_since(entry.last_seen) <= DISCOVERY_DEVICE_LEASE);
+    current.retain(|_, entry| match entry.source {
+        DeviceSource::Direct => true,
+        DeviceSource::Automatic { last_seen } => {
+            now.duration_since(last_seen) <= DISCOVERY_DEVICE_LEASE
+        }
+    });
 
     let mut retained = current
         .values()
@@ -713,18 +751,16 @@ fn open_session_by_id(
     device_id: &str,
     width: i32,
     height: i32,
-    density: i32,
     fps: i32,
 ) -> Result<RemoteSessionSnapshot, String> {
     let device = discovered_device(device_id)?;
-    open_session(device, width, height, density, fps)
+    open_session(device, width, height, fps)
 }
 
 fn open_session(
     device: RemoteDevice,
     width: i32,
     height: i32,
-    density: i32,
     fps: i32,
 ) -> Result<RemoteSessionSnapshot, String> {
     {
@@ -745,9 +781,6 @@ fn open_session(
     if !(320..=4096).contains(&width) || !(320..=4096).contains(&height) {
         return Err(format!("invalid display size {width}x{height}"));
     }
-    if !(80..=1000).contains(&density) {
-        return Err(format!("invalid density {density}"));
-    }
     if !(15..=120).contains(&fps) {
         return Err(format!("invalid fps {fps}"));
     }
@@ -758,7 +791,7 @@ fn open_session(
         &device,
         &paired.access_token,
         &paired.tls_sha256,
-        &format!("display-create|{width}|{height}|{density}|{fps}"),
+        &remote_display_create_command(width, height, fps),
     )?;
     reject_expired_pairing(&device.id, &response)?;
     let fields = parse_ok_fields(&response, "OK remoteDisplay ")?;
@@ -804,6 +837,17 @@ fn open_session(
         media_uri: format!("http://127.0.0.1:{relay_port}/remote.ts"),
     };
 
+    let input_device = device.clone();
+    let input_token = paired.access_token.clone();
+    let input_tls_pin = paired.tls_sha256.clone();
+    let input = Arc::new(InputRuntime::start(display_id, move || {
+        let (stream, _) = connect_tls_host(&input_device, input_device.port, Some(&input_tls_pin))?;
+        Ok(Box::new(TlsInputTransport {
+            stream,
+            access_token: input_token,
+        }) as Box<dyn InputTransport>)
+    }));
+
     state()
         .lock()
         .map_err(|_| "core state lock poisoned".to_owned())?
@@ -817,52 +861,83 @@ fn open_session(
                 tls_sha256: paired.tls_sha256,
                 relay_stop,
                 relay_port,
+                input,
             },
         );
     Ok(snapshot)
 }
 
-pub fn tap(session_id: &str, x: i32, y: i32) -> Result<(), String> {
-    let (device, display_id, access_token, tls_sha256) = session_target(session_id)?;
-    let response = control_request_with_token(
-        &device,
-        &access_token,
-        &tls_sha256,
-        &format!("tap|{display_id}|{}|{}", x.max(0), y.max(0)),
-    )?;
-    reject_expired_pairing(&device.id, &response)?;
-    ensure_ok(&response)
+fn remote_display_create_command(width: i32, height: i32, fps: i32) -> String {
+    format!("display-create|{width}|{height}|{fps}")
 }
 
-pub fn key(session_id: &str, key_code: i32) -> Result<(), String> {
-    let (device, display_id, access_token, tls_sha256) = session_target(session_id)?;
-    let response = control_request_with_token(
-        &device,
-        &access_token,
-        &tls_sha256,
-        &format!("key|{display_id}|{}", key_code.max(0)),
-    )?;
-    reject_expired_pairing(&device.id, &response)?;
-    ensure_ok(&response)
+fn input_runtime_for(session_id: &str) -> Result<Arc<InputRuntime>, String> {
+    let guard = state()
+        .lock()
+        .map_err(|_| "core state lock poisoned".to_owned())?;
+    guard
+        .sessions
+        .get(session_id)
+        .map(|session| Arc::clone(&session.input))
+        .ok_or_else(|| format!("session not found: {session_id}"))
+}
+
+fn queue_input_event<T: DeserializeOwned>(
+    session_id: &str,
+    request: &Value,
+    wrap: impl FnOnce(T) -> InputEvent,
+) -> Result<Value, String> {
+    let runtime = input_runtime_for(session_id)?;
+    let event = request
+        .get("event")
+        .cloned()
+        .ok_or_else(|| "missing input event".to_owned())?;
+    let event = serde_json::from_value::<T>(event)
+        .map_err(|error| format!("invalid input event: {error}"))?;
+    runtime.enqueue(wrap(event))?;
+    Ok(json!({}))
 }
 
 pub fn close_session(session_id: &str) -> Result<(), String> {
-    let session = state()
+    close_session_with(state(), session_id, |session| {
+        let response = control_request_with_token(
+            &session.device,
+            &session.access_token,
+            &session.tls_sha256,
+            &format!("display-release|{}", session.snapshot.display_id),
+        )?;
+        reject_expired_pairing(&session.device.id, &response)?;
+        ensure_ok(&response)
+    })
+}
+
+fn close_session_with<F>(
+    core_state: &Mutex<CoreState>,
+    session_id: &str,
+    release: F,
+) -> Result<(), String>
+where
+    F: FnOnce(&RemoteSession) -> Result<(), String>,
+{
+    let session = core_state
         .lock()
         .map_err(|_| "core state lock poisoned".to_owned())?
         .sessions
-        .remove(session_id)
+        .get(session_id)
+        .cloned()
         .ok_or_else(|| format!("session not found: {session_id}"))?;
+    release(&session)?;
+    let removed = {
+        let mut guard = core_state
+            .lock()
+            .map_err(|_| "core state lock poisoned".to_owned())?;
+        guard.sessions.remove(session_id)
+    };
+    drop(removed); // A final Arc<InputRuntime> may join; never drop under CoreState.
     session.relay_stop.store(true, Ordering::Release);
     let _ = TcpStream::connect(("127.0.0.1", session.relay_port));
-    let response = control_request_with_token(
-        &session.device,
-        &session.access_token,
-        &session.tls_sha256,
-        &format!("display-release|{}", session.snapshot.display_id),
-    )?;
-    reject_expired_pairing(&session.device.id, &response)?;
-    ensure_ok(&response)
+    session.input.shutdown()?;
+    Ok(())
 }
 
 pub fn session_snapshots() -> Result<Vec<RemoteSessionSnapshot>, String> {
@@ -876,22 +951,6 @@ pub fn session_snapshots() -> Result<Vec<RemoteSessionSnapshot>, String> {
         .collect();
     sessions.sort_by(|left, right| left.id.cmp(&right.id));
     Ok(sessions)
-}
-
-fn session_target(session_id: &str) -> Result<(RemoteDevice, i32, String, String), String> {
-    let guard = state()
-        .lock()
-        .map_err(|_| "core state lock poisoned".to_owned())?;
-    let session = guard
-        .sessions
-        .get(session_id)
-        .ok_or_else(|| format!("session not found: {session_id}"))?;
-    Ok((
-        session.device.clone(),
-        session.snapshot.display_id,
-        session.access_token.clone(),
-        session.tls_sha256.clone(),
-    ))
 }
 
 fn spawn_media_relay(
@@ -1162,6 +1221,29 @@ fn control_request_with_token(
     read_line_limited(&mut stream, MAX_RESPONSE_BYTES)
 }
 
+struct TlsInputTransport {
+    stream: TlsStream<TcpStream>,
+    access_token: String,
+}
+
+impl InputTransport for TlsInputTransport {
+    fn execute(&mut self, command: &str) -> Result<String, String> {
+        self.stream
+            .write_all(
+                format!(
+                    "{CONTROL_PROTOCOL_PREFIX}|{}|{command}\n",
+                    self.access_token
+                )
+                .as_bytes(),
+            )
+            .map_err(|error| format!("input write failed: {error}"))?;
+        self.stream
+            .flush()
+            .map_err(|error| format!("input flush failed: {error}"))?;
+        read_line_limited(&mut self.stream, MAX_RESPONSE_BYTES)
+    }
+}
+
 fn connect_tls_host(
     device: &RemoteDevice,
     port: u16,
@@ -1330,10 +1412,6 @@ fn dispatch(input: &str) -> Value {
                     device_id,
                     request.get("width").and_then(Value::as_i64).unwrap_or(1280) as i32,
                     request.get("height").and_then(Value::as_i64).unwrap_or(720) as i32,
-                    request
-                        .get("density")
-                        .and_then(Value::as_i64)
-                        .unwrap_or(240) as i32,
                     request.get("fps").and_then(Value::as_i64).unwrap_or(60) as i32,
                 )
                 .and_then(|session| {
@@ -1342,23 +1420,66 @@ fn dispatch(input: &str) -> Value {
                 .map(|session| json!({"session": session}))
             })
         }
-        "tap" => {
-            let session_id = request
+        "pointer" => queue_input_event::<input::PointerEvent>(
+            request
                 .get("sessionId")
                 .and_then(Value::as_str)
-                .unwrap_or("");
-            let x = request.get("x").and_then(Value::as_i64).unwrap_or(0) as i32;
-            let y = request.get("y").and_then(Value::as_i64).unwrap_or(0) as i32;
-            tap(session_id, x, y).map(|_| json!({}))
-        }
-        "key" => {
-            let session_id = request
+                .unwrap_or(""),
+            &request,
+            InputEvent::Pointer,
+        ),
+        "scroll" => queue_input_event::<input::ScrollEvent>(
+            request
                 .get("sessionId")
                 .and_then(Value::as_str)
-                .unwrap_or("");
-            let key_code = request.get("keyCode").and_then(Value::as_i64).unwrap_or(0) as i32;
-            key(session_id, key_code).map(|_| json!({}))
-        }
+                .unwrap_or(""),
+            &request,
+            InputEvent::Scroll,
+        ),
+        "keyboard" => queue_input_event::<input::KeyboardEvent>(
+            request
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .unwrap_or(""),
+            &request,
+            InputEvent::Keyboard,
+        ),
+        "releaseInput" => input_runtime_for(
+            request
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .unwrap_or(""),
+        )
+        .and_then(|runtime| runtime.release_input())
+        .map(|ticket| json!({ "ticket": ticket })),
+        "waitInputRelease" => input_runtime_for(
+            request
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .unwrap_or(""),
+        )
+        .and_then(|runtime| {
+            let ticket = request
+                .get("ticket")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| "missing input release ticket".to_owned())?;
+            runtime.wait_input_release(ticket, Duration::from_secs(10))?;
+            Ok(json!({}))
+        }),
+        "inputErrors" => input_runtime_for(
+            request
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .unwrap_or(""),
+        )
+        .map(|runtime| {
+            let timeout_ms = request
+                .get("timeoutMs")
+                .and_then(Value::as_u64)
+                .unwrap_or(500);
+            let (errors, closed) = runtime.input_errors(Duration::from_millis(timeout_ms));
+            json!({ "errors": errors, "closed": closed })
+        }),
         "closeSession" => {
             let session_id = request
                 .get("sessionId")
@@ -1426,6 +1547,48 @@ mod tests {
     use super::*;
 
     #[test]
+    fn ffi_input_protocol_routes_current_operations_to_the_session() {
+        let modifiers = json!({
+            "shift": false, "control": false, "alt": false, "meta": false,
+            "capsLock": false, "numLock": false
+        });
+        let cases = [
+            json!({"op": "pointer", "event": {"phase": "hoverMove", "x": 3, "y": 4,
+                "buttons": 0, "changedButton": 0, "modifiers": modifiers}}),
+            json!({"op": "scroll", "event": {"x": 3, "y": 4, "horizontal": 48.0,
+                "vertical": -48.0, "buttons": 0, "modifiers": modifiers}}),
+            json!({"op": "keyboard", "event": {"phase": "down", "physicalKey": 0x70004,
+                "logicalKey": 97, "modifiers": modifiers}}),
+            json!({"op": "releaseInput"}),
+            json!({"op": "waitInputRelease", "ticket": 1}),
+            json!({"op": "inputErrors", "timeoutMs": 0}),
+        ];
+        for mut request in cases {
+            request["sessionId"] = json!("ffi-input-missing");
+            let response = dispatch(&request.to_string());
+            assert_eq!(response["ok"], false, "{request}: {response}");
+            assert_eq!(
+                response["error"], "session not found: ffi-input-missing",
+                "current input intent must reach session ownership: {request}"
+            );
+        }
+    }
+
+    #[test]
+    fn ffi_input_protocol_rejects_removed_tap_and_key_operations() {
+        for operation in ["tap", "key"] {
+            let response = dispatch(
+                &json!({
+                    "op": operation, "sessionId": "ffi-input-missing", "x": 3, "y": 4, "keyCode": 29
+                })
+                .to_string(),
+            );
+            assert_eq!(response["ok"], false);
+            assert_eq!(response["error"], format!("unknown operation: {operation}"));
+        }
+    }
+
+    #[test]
     fn field_parser_reads_remote_display_contract() {
         let fields = parse_ok_fields(
             "OK remoteDisplay displayId=12 handle=9f3c1a width=1280 height=720 fps=60",
@@ -1437,6 +1600,14 @@ mod tests {
         assert!(
             !fields.contains_key("streamPort"),
             "the video socket port must never leave the device process"
+        );
+    }
+
+    #[test]
+    fn remote_display_create_uses_mirror_dimensions_and_fps_only() {
+        assert_eq!(
+            remote_display_create_command(1280, 720, 60),
+            "display-create|1280|720|60"
         );
     }
 
@@ -1513,6 +1684,67 @@ mod tests {
 
         assert_eq!(snapshots.len(), 1);
         assert_eq!(snapshots[0].host, "192.168.1.21");
+    }
+
+    #[test]
+    fn direct_endpoint_survives_discovery_leases_while_waiting_for_pairing() {
+        let now = Instant::now();
+        let mut devices = HashMap::new();
+        let device = probed_endpoint("phone-abcdefghijklmnop", "unused").device;
+        register_direct_device(&mut devices, device.clone());
+
+        let retained =
+            merge_discovered_devices(&mut devices, Vec::new(), now + DISCOVERY_DEVICE_LEASE * 5);
+
+        assert_eq!(retained.len(), 1);
+        assert_eq!(retained[0].id, device.id);
+    }
+
+    #[test]
+    fn automatic_discovery_preserves_selected_direct_endpoint() {
+        let now = Instant::now();
+        let mut devices = HashMap::new();
+        let automatic = probed_endpoint("phone-abcdefghijklmnop", "unused").device;
+        let direct = RemoteDevice {
+            host: "127.0.0.1".to_owned(),
+            port: 49152,
+            ..automatic.clone()
+        };
+        register_direct_device(&mut devices, direct.clone());
+
+        let retained = merge_discovered_devices(&mut devices, vec![automatic], now);
+
+        assert_eq!(retained.len(), 1);
+        assert_eq!(retained[0].host, direct.host);
+        assert_eq!(retained[0].port, direct.port);
+    }
+
+    #[test]
+    fn direct_reprobe_updates_address_and_replaces_old_endpoint_identity() {
+        let now = Instant::now();
+        let mut devices = HashMap::new();
+        let first = probed_endpoint("phone-aaaaaaaaaaaaaaaa", "unused").device;
+        let moved = RemoteDevice {
+            host: "127.0.0.1".to_owned(),
+            port: 49152,
+            ..first.clone()
+        };
+        register_direct_device(&mut devices, first);
+        register_direct_device(&mut devices, moved.clone());
+        assert_eq!(devices.len(), 1);
+        assert_eq!(devices[&moved.id].device.host, moved.host);
+        assert_eq!(devices[&moved.id].device.port, moved.port);
+
+        let replacement = RemoteDevice {
+            id: "phone-bbbbbbbbbbbbbbbb".to_owned(),
+            ..moved.clone()
+        };
+        register_direct_device(&mut devices, replacement.clone());
+        let retained = merge_discovered_devices(&mut devices, Vec::new(), now);
+
+        assert_eq!(retained.len(), 1);
+        assert_eq!(retained[0].id, replacement.id);
+        assert!(!devices.contains_key(&moved.id));
     }
 
     fn probed_endpoint(device_id: &str, tls_sha256: &str) -> ProbedEndpoint {
@@ -1641,5 +1873,144 @@ mod tests {
             "permanent pairing is no longer valid; pair this device again"
         );
         assert!(reject_expired_pairing("missing-device", "ERR usage").is_ok());
+    }
+
+    struct FixtureInputTransport;
+
+    impl InputTransport for FixtureInputTransport {
+        fn execute(&mut self, _command: &str) -> Result<String, String> {
+            Ok("OK".to_owned())
+        }
+    }
+
+    fn fixture_session(session_id: &str) -> RemoteSession {
+        RemoteSession {
+            snapshot: RemoteSessionSnapshot {
+                id: session_id.to_owned(),
+                device_id: "phone-abcdefghijklmnop".to_owned(),
+                device_name: "Androiddesktop · Test Phone".to_owned(),
+                display_id: 7,
+                width: 1280,
+                height: 720,
+                fps: 60,
+                media_uri: "http://127.0.0.1:0/remote.ts".to_owned(),
+            },
+            device: RemoteDevice {
+                id: "phone-abcdefghijklmnop".to_owned(),
+                name: "Androiddesktop · Test Phone".to_owned(),
+                host: "192.0.2.20".to_owned(),
+                port: 38490,
+                transport: "LAN / Bluetooth PAN".to_owned(),
+            },
+            access_token: "test-access-token".to_owned(),
+            tls_sha256: "a".repeat(64),
+            relay_stop: Arc::new(AtomicBool::new(false)),
+            relay_port: 0,
+            input: Arc::new(InputRuntime::start(7, || {
+                Ok(Box::new(FixtureInputTransport) as Box<dyn InputTransport>)
+            })),
+        }
+    }
+
+    fn state_with_session(session_id: &str) -> (Mutex<CoreState>, Arc<AtomicBool>) {
+        let session = fixture_session(session_id);
+        let relay_stop = session.relay_stop.clone();
+        let mut core_state = CoreState::default();
+        core_state.sessions.insert(session_id.to_owned(), session);
+        (Mutex::new(core_state), relay_stop)
+    }
+
+    #[test]
+    fn failed_display_release_retains_session_and_relay() {
+        let session_id = "remote-failed-release";
+        let (core_state, relay_stop) = state_with_session(session_id);
+
+        let result = close_session_with(&core_state, session_id, |session| {
+            assert_eq!(session.snapshot.display_id, 7);
+            Err("display-release transport failed".to_owned())
+        });
+
+        assert_eq!(result.unwrap_err(), "display-release transport failed");
+        let guard = core_state.lock().unwrap();
+        let retained = guard
+            .sessions
+            .get(session_id)
+            .expect("a failed display release must retain its session");
+        assert!(
+            Arc::ptr_eq(&retained.relay_stop, &relay_stop),
+            "retry must use the session's existing relay"
+        );
+        assert!(
+            !relay_stop.load(Ordering::Acquire),
+            "a failed display release must leave the relay running"
+        );
+    }
+
+    #[test]
+    fn failed_display_release_can_retry_with_same_session() {
+        let session_id = "remote-retry-release";
+        let (core_state, relay_stop) = state_with_session(session_id);
+        let attempts = std::cell::Cell::new(0);
+
+        let first = close_session_with(&core_state, session_id, |_| {
+            attempts.set(1);
+            Err("display-release transport failed".to_owned())
+        });
+        assert!(first.is_err());
+        assert!(core_state.lock().unwrap().sessions.contains_key(session_id));
+        assert!(!relay_stop.load(Ordering::Acquire));
+
+        let second = close_session_with(&core_state, session_id, |session| {
+            assert_eq!(session.snapshot.id, session_id);
+            attempts.set(2);
+            Ok(())
+        });
+
+        assert!(second.is_ok());
+        assert_eq!(attempts.get(), 2);
+        assert!(!core_state.lock().unwrap().sessions.contains_key(session_id));
+        assert!(relay_stop.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn successful_display_release_removes_session_and_stops_relay() {
+        let session_id = "remote-successful-release";
+        let (core_state, relay_stop) = state_with_session(session_id);
+
+        let result = close_session_with(&core_state, session_id, |_| {
+            let guard = core_state
+                .try_lock()
+                .expect("display release must not hold the global core state lock");
+            assert!(
+                guard.sessions.contains_key(session_id),
+                "the session must remain until display release succeeds"
+            );
+            assert!(
+                !relay_stop.load(Ordering::Acquire),
+                "the relay must keep running until display release succeeds"
+            );
+            Ok(())
+        });
+
+        assert!(result.is_ok());
+        assert!(!core_state.lock().unwrap().sessions.contains_key(session_id));
+        assert!(relay_stop.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn display_release_runs_without_core_state_lock() {
+        let session_id = "remote-unlocked-release";
+        let (core_state, relay_stop) = state_with_session(session_id);
+
+        let result = close_session_with(&core_state, session_id, |_| {
+            let _guard = core_state
+                .try_lock()
+                .expect("display release must not hold the global core state lock");
+            Ok(())
+        });
+
+        assert!(result.is_ok());
+        assert!(!core_state.lock().unwrap().sessions.contains_key(session_id));
+        assert!(relay_stop.load(Ordering::Acquire));
     }
 }

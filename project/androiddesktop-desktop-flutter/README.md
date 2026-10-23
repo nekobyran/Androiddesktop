@@ -57,3 +57,7 @@ flutter build macos --release
 ```
 
 The Xcode Runner build phase builds the Rust core for the active Apple architectures, creates a universal dylib when necessary, places it in the app `MacOS` directory, and signs it with the app signing identity (or ad-hoc identity for unsigned local development). Local-network/Bonjour permissions are declared for Androiddesktop discovery.
+
+## Open source references
+
+- [leanflutter/window_manager](https://github.com/leanflutter/window_manager) (MIT): Windows native borderless fullscreen switching workflow, `WINDOWPLACEMENT` style preservation and restoration, monitor-relative `WM_GETMINMAXINFO` coordinates, and DPI change boundary maintenance.

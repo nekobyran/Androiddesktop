@@ -109,6 +109,7 @@ class DesktopSystemUiController(
 
                 fun pickWallpaper()
         fun addDesktopWidget(type: DesktopWidgetType)
+        fun showAppWidgetPicker()
         fun createDesktopFolder()
         fun addAppToDesktop()
         fun arrangeDesktopItems()
@@ -1446,7 +1447,9 @@ class DesktopSystemUiController(
         showCompactPanel(anchor, "添加桌面组件", widthDp = 320) { body ->
             body.addView(actionButton("时钟") { callbacks.addDesktopWidget(DesktopWidgetType.Clock) })
             body.addView(actionButton("电量") { callbacks.addDesktopWidget(DesktopWidgetType.Battery) })
-            body.addView(label("组件可在桌面拖动；长按组件可移除。", 11f, false, Material3Tokens.OnSurfaceVariant), marginTop(8))
+            body.addView(actionButton("应用小组件…") { callbacks.showAppWidgetPicker() })
+            body.addView(label("应用小组件由已安装应用提供，首次添加时系统会请求绑定授权。", 11f, false, Material3Tokens.OnSurfaceVariant), marginTop(8))
+            body.addView(label("时钟与电量组件可拖动，长按可移除；应用小组件可在长按菜单中调整大小（由提供方支持时）。", 11f, false, Material3Tokens.OnSurfaceVariant), marginTop(4))
         }
     }
 

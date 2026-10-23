@@ -2,11 +2,19 @@ param(
     [ValidateSet('debug', 'profile', 'release')]
     [string]$Configuration = 'release',
     [string]$SdkRoot = 'D:\vibecoding\sdk',
-    [switch]$Package
+    [switch]$Clean,
+    [switch]$Package,
+    [string]$DesktopShortcutDirectory = 'C:/Users/Administrator/Desktop/project'
 )
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+$env:PUB_CACHE = Join-Path $SdkRoot 'cache\pub'
+$env:CARGO_HOME = Join-Path $SdkRoot 'rust\cargo'
+$env:RUSTUP_HOME = Join-Path $SdkRoot 'rust\rustup'
+$env:CARGO_TARGET_DIR = Join-Path $SdkRoot 'cargo-target\androiddesktop-remote-windows'
+$env:CARGO_BUILD_JOBS = '1'
+$env:CMAKE_BUILD_PARALLEL_LEVEL = '2'
 
 $workspaceRoot = Split-Path -Parent $PSScriptRoot
 $sourceRoot = Join-Path $workspaceRoot 'project\androiddesktop-desktop-flutter'
@@ -69,6 +77,7 @@ function Initialize-PortableVisualStudio {
     $env:UniversalCRTSdkDir = "$windowsSdkRoot\"
     $env:UCRTVersion = $windowsSdk.Name
     $env:NEKOSTAR_VS_BUILD_VERSION = $msbuildVersion
+    $script:portableVsInstance = "$($vsRoot.Replace('\', '/')),version=$msbuildVersion"
     [Environment]::SetEnvironmentVariable('PROGRAMFILES(X86)', $portableProgramFilesX86, 'Process')
 
     $tempRoot = Join-Path $Root 'temp'
@@ -105,12 +114,50 @@ try {
 
     $sourceRelativePath = [IO.Path]::GetRelativePath($workspaceProjectsRoot, $sourceRoot)
     Set-Location (Join-Path "$drive\" $sourceRelativePath)
+    if (Test-Path -LiteralPath (Join-Path $SdkRoot 'program-files-x86') -PathType Container) {
+        # Portable VS needs both location and version; start a fresh configure so
+        # an earlier path-only instance is never changed inside an initialized cache.
+        & cmake --fresh -S windows -B build/windows/x64 -G 'Visual Studio 17 2022' -A x64 `
+            "-DCMAKE_GENERATOR_INSTANCE=$portableVsInstance" '-DFLUTTER_TARGET_PLATFORM=windows-x64'
+        if ($LASTEXITCODE -ne 0) { throw 'Portable Visual Studio CMake configuration failed.' }
+    }
+    if ($Clean) {
+        & cmake --build build/windows/x64 --target clean --config $Configuration
+        if ($LASTEXITCODE -ne 0) { throw "Windows $Configuration clean failed." }
+    }
     & flutter build windows "--$Configuration"
     if ($LASTEXITCODE -ne 0) { throw "Flutter Windows $Configuration build failed." }
 } finally {
     Set-Location $originalLocation
     if ($mapped) { & subst $drive /D | Out-Null }
 }
+
+$configurationName = switch ($Configuration) {
+    debug { 'Debug' }
+    profile { 'Profile' }
+    release { 'Release' }
+}
+$bundleRoot = Join-Path $sourceRoot "build\windows\x64\runner\$configurationName"
+$clientExecutable = Join-Path $bundleRoot 'androiddesktop_remote.exe'
+if (-not (Test-Path -LiteralPath $clientExecutable -PathType Leaf)) {
+    throw "Windows $configurationName bundle is incomplete: $bundleRoot"
+}
+if ($Configuration -eq 'debug' -and (Test-Path -LiteralPath (Join-Path $SdkRoot 'program-files-x86') -PathType Container)) {
+    # The portable SDK's debug UCRT is not installed in System32. Keep it app-local
+    # for developer builds; release bundles use the system release runtime.
+    $debugUcrt = Join-Path $env:WindowsSdkDir "bin\$env:WindowsTargetPlatformVersion\x64\ucrt\ucrtbased.dll"
+    Copy-Item -LiteralPath $debugUcrt -Destination $bundleRoot -Force
+}
+$shortcutDirectory = [IO.Path]::GetFullPath($DesktopShortcutDirectory)
+New-Item -ItemType Directory -Path $shortcutDirectory -Force | Out-Null
+$shortcutPath = Join-Path $shortcutDirectory 'Androiddesktop Remote.lnk'
+$shortcutShell = New-Object -ComObject WScript.Shell
+$shortcut = $shortcutShell.CreateShortcut($shortcutPath)
+$shortcut.TargetPath = $clientExecutable
+$shortcut.WorkingDirectory = $bundleRoot
+$shortcut.IconLocation = $clientExecutable
+$shortcut.Save()
+Write-Output "Desktop shortcut: $shortcutPath"
 
 if ($Package) {
     if ($Configuration -ne 'release') { throw '-Package requires -Configuration release.' }

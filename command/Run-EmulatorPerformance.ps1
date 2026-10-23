@@ -1,3 +1,22 @@
+<#
+Emulator interaction + frame performance probe.
+
+Run:
+  powershell -NoProfile -File command/Run-EmulatorPerformance.ps1 -Phase after `
+    -VmIndex 1 -Runs 7 -PackageName io.github.androiddesktop `
+    -ApkPath artifacts/Androiddesktop-release-x86_64.apk
+
+The interaction gate toggles the desktop dock launcher, the system bar control
+center and the workspace overview (workbench), each opened and then closed, and
+requires the matching open-state control to appear/disappear after every step.
+Discovery records coordinates; a second process replays them with UI dumps to
+prove the transitions; the frame pass replays the same taps with no UI dumps so
+gfxinfo is not polluted. If the gate fails, the script writes the evidence,
+prints PERF_INVALID and exits 2. PERF_OK is only printed for a valid run.
+
+The device must already be past onboarding. If an onboarding or wireless-guide
+overlay is present, the gate fails with onboarding-or-guide-overlay.
+#>
 param(
     [ValidateSet('baseline', 'after')]
     [string]$Phase = 'baseline',
@@ -94,24 +113,35 @@ function Ensure-AppForeground {
 function Get-UiDump {
     param([string]$Serial)
     $remote = '/sdcard/androiddesktop-perf-ui.xml'
+    # Drop any previous dump first so a failed dump cannot be read as fresh evidence.
+    Invoke-Adb -Serial $Serial -Arguments @('shell', 'rm', '-f', $remote) -AllowFailure | Out-Null
     Invoke-Adb -Serial $Serial -Arguments @('shell', 'uiautomator', 'dump', $remote) -AllowFailure | Out-Null
     $raw = (Invoke-Adb -Serial $Serial -Arguments @('exec-out', 'cat', $remote) -AllowFailure) -join "`n"
     if ([string]::IsNullOrWhiteSpace($raw) -or !$raw.Contains('<hierarchy')) { return $null }
     return $raw
 }
 
-function Get-UiPoint {
-    param([string]$Serial, [string]$Description)
-    $raw = Get-UiDump -Serial $Serial
-    if (!$raw) { return $null }
+function Get-UiPointFromXml {
+    param([string]$Xml, [string]$Description)
+    if ([string]::IsNullOrWhiteSpace($Xml)) { return $null }
     $desc = [regex]::Escape($Description)
-    $pattern = '<node\b[^>]*content-desc="' + $desc + '"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"'
-    $match = [regex]::Match($raw, $pattern)
-    if (!$match.Success) { return $null }
-    return [pscustomobject]@{
-        X = [int]( ([int]$match.Groups[1].Value + [int]$match.Groups[3].Value) / 2 )
-        Y = [int]( ([int]$match.Groups[2].Value + [int]$match.Groups[4].Value) / 2 )
+    foreach ($nodeMatch in [regex]::Matches($Xml, '<node\b[^>]*>')) {
+        $tag = $nodeMatch.Value
+        if ($tag -notmatch ('content-desc="' + $desc + '"')) { continue }
+        $boundsMatch = [regex]::Match($tag, 'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"')
+        if (!$boundsMatch.Success) { continue }
+        return [pscustomobject]@{
+            X = [int]( ([int]$boundsMatch.Groups[1].Value + [int]$boundsMatch.Groups[3].Value) / 2 )
+            Y = [int]( ([int]$boundsMatch.Groups[2].Value + [int]$boundsMatch.Groups[4].Value) / 2 )
+        }
     }
+    return $null
+}
+
+function Test-UiDescription {
+    param([string]$Xml, [string]$Description)
+    if ([string]::IsNullOrWhiteSpace($Xml)) { return $false }
+    return ($Xml -match ('content-desc="' + [regex]::Escape($Description) + '"'))
 }
 
 
@@ -185,69 +215,164 @@ foreach ($index in $VmIndex) {
     }
     $startups | Export-Csv -NoTypeInformation -Encoding utf8 -Path (Join-Path $deviceDir 'startup.csv')
 
-        # Discovery is intentionally separated from measurement. UIAutomator dumps can
-    # stall rendering and previously polluted gfxinfo percentiles with test-tool work.
-        Invoke-Adb -Serial $serial -Arguments @('shell', 'am', 'force-stop', $packageName) | Out-Null
-    Invoke-Adb -Serial $serial -Arguments @('shell', 'am', 'start', '-W', '-n', $activity) | Out-Null
-    Start-Sleep -Milliseconds 650
-    if (!(Ensure-AppForeground -Serial $serial)) {
-        throw "Unable to keep benchmark app foreground for discovery on vmindex=$index serial=$serial"
-    }
-
-    # Use ASCII accessibility ids so PowerShell/ADB console encoding cannot corrupt selectors.
-            $selectors = @(
-        @{ Key = 'launcher'; Desc = 'androiddesktop-dock-launcher' },
-        @{ Key = 'close-launcher'; Desc = 'androiddesktop-close' },
-        @{ Key = 'tools-1'; Desc = 'androiddesktop-top-tools' },
-        @{ Key = 'wireless'; Desc = 'androiddesktop-tool-wireless' },
-        @{ Key = 'close-guide'; Desc = 'androiddesktop-guide-close' },
-        @{ Key = 'tools-2'; Desc = 'androiddesktop-top-tools' },
-        @{ Key = 'close-tools'; Desc = 'androiddesktop-close' }
+    # Interaction gate: launcher, control center and workbench, each opened then
+    # closed. Discovery records the coordinates once. A second process replays them
+    # and dumps the UI after every step to prove the state transition. Only after
+    # that does the frame pass replay the same taps with no UIAutomator dump, so
+    # gfxinfo measures the interaction itself.
+    $interactionSteps = @(
+        @{ Key = 'launcher-open'; Tap = 'androiddesktop-dock-launcher'; Expect = @('关闭启动台'); WaitMs = 1000 },
+        @{ Key = 'launcher-close'; Tap = '关闭启动台'; Expect = @('androiddesktop-dock-launcher'); Gone = @('关闭启动台'); WaitMs = 700 },
+        @{ Key = 'control-open'; Tap = '控制中心'; Expect = @('关闭控制中心'); WaitMs = 900 },
+        @{ Key = 'control-close'; Tap = '关闭控制中心'; Expect = @('控制中心'); Gone = @('关闭控制中心'); WaitMs = 600 },
+        @{ Key = 'workbench-open'; Tap = '工作区概览'; Expect = @('关闭领航工作台'); WaitMs = 1600 },
+        @{ Key = 'workbench-close'; Tap = '关闭领航工作台'; Expect = @('工作区概览'); Gone = @('关闭领航工作台'); WaitMs = 900 }
     )
-    $points = [ordered]@{}
-    $discovery = [ordered]@{}
-    foreach ($selector in $selectors) {
-        $point = Get-UiPoint -Serial $serial -Description $selector.Desc
-        $discovery[$selector.Key] = ($null -ne $point)
-        if ($null -ne $point) {
-            $points[$selector.Key] = $point
-            Tap-UiPoint -Serial $serial -Point $point
+    $entryDescriptions = @('androiddesktop-dock-launcher', '控制中心', '工作区概览')
+    $openStateMarkers = @('关闭启动台', '关闭控制中心', '关闭领航工作台')
+    $blockingMarkers = @('text="继续"', 'text="上一步"', 'text="开始使用"', 'content-desc="androiddesktop-guide-close"')
+
+    function Get-InteractionBlockReason {
+        param([string]$Xml)
+        if (!$Xml) { return 'ui-dump-empty' }
+        if (@($blockingMarkers | Where-Object { $Xml.Contains($_) }).Count -gt 0) { return 'onboarding-or-guide-overlay' }
+        if (@($openStateMarkers | Where-Object { Test-UiDescription -Xml $Xml -Description $_ }).Count -gt 0) { return 'desktop-surface-not-reset' }
+        $missing = @($entryDescriptions | Where-Object { !(Test-UiDescription -Xml $Xml -Description $_) })
+        if ($missing.Count -gt 0) { return "missing-entries:$($missing -join ',')" }
+        return $null
+    }
+
+    function Close-DesktopOverlays {
+        param([string]$Serial)
+        $ui = Get-UiDump -Serial $Serial
+        foreach ($marker in $openStateMarkers) {
+            $point = Get-UiPointFromXml -Xml $ui -Description $marker
+            if ($null -eq $point) { continue }
+            Tap-UiPoint -Serial $Serial -Point $point
+            Start-Sleep -Milliseconds 550
+            $ui = Get-UiDump -Serial $Serial
         }
-        Start-Sleep -Milliseconds 320
+        return $ui
     }
-    $discovery.GetEnumerator() | ForEach-Object {
-        $point = $points[$_.Key]
-        if ($point) { "$($_.Key)=$($_.Value) x=$($point.X) y=$($point.Y)" } else { "$($_.Key)=False" }
-    } | Set-Content -Encoding utf8 -Path (Join-Path $deviceDir 'interaction-discovery.txt')
 
-    # Replay the same sequence in a fresh process using direct coordinates only.
-    # Reset gfxinfo after startup so frame statistics represent interactions, not launch.
-        Invoke-Adb -Serial $serial -Arguments @('shell', 'am', 'force-stop', $packageName) | Out-Null
-    Invoke-Adb -Serial $serial -Arguments @('shell', 'am', 'start', '-W', '-n', $activity) | Out-Null
-    Start-Sleep -Milliseconds 650
-    if (!(Ensure-AppForeground -Serial $serial)) {
-        throw "Unable to keep benchmark app foreground for replay on vmindex=$index serial=$serial"
+    function Test-StepState {
+        param([string]$Xml, [string[]]$Expect, [string[]]$Gone)
+        if (!$Xml) { return 'ui-dump-empty' }
+        foreach ($item in $Expect) {
+            if (!(Test-UiDescription -Xml $Xml -Description $item)) { return "missing:$item" }
+        }
+        foreach ($item in $Gone) {
+            if (Test-UiDescription -Xml $Xml -Description $item) { return "still-visible:$item" }
+        }
+        return 'ok'
     }
-    Invoke-Adb -Serial $serial -Arguments @('shell', 'dumpsys', 'gfxinfo', $packageName, 'reset') | Out-Null
 
+    function Start-BenchmarkActivity {
+        param([string]$Serial, [string]$Stage)
+        Invoke-Adb -Serial $Serial -Arguments @('shell', 'am', 'force-stop', $packageName) | Out-Null
+        Invoke-Adb -Serial $Serial -Arguments @('shell', 'am', 'start', '-W', '-n', $activity) | Out-Null
+        Start-Sleep -Milliseconds 700
+        if (!(Ensure-AppForeground -Serial $Serial)) {
+            throw "Unable to keep benchmark app foreground for $Stage on vmindex=$index serial=$Serial"
+        }
+        return Close-DesktopOverlays -Serial $Serial
+    }
+
+    $ui = Start-BenchmarkActivity -Serial $serial -Stage 'discovery'
+    if ($ui) {
+        $ui | Set-Content -Encoding utf8 -Path (Join-Path $deviceDir 'interaction-discovery-start.xml')
+    }
+    $blockReason = Get-InteractionBlockReason -Xml $ui
+    $points = @{}
+    $discoveryResults = [ordered]@{}
+    if ($blockReason) {
+        $discoveryResults['preflight'] = "blocked:$blockReason"
+    } else {
+        foreach ($step in $interactionSteps) {
+            $point = Get-UiPointFromXml -Xml $ui -Description $step.Tap
+            if ($null -eq $point) {
+                $discoveryResults[$step.Key] = 'missing-entry'
+                break
+            }
+            $points[$step.Key] = $point
+            Tap-UiPoint -Serial $serial -Point $point
+            Start-Sleep -Milliseconds $step.WaitMs
+            $ui = Get-UiDump -Serial $serial
+            if ($ui) {
+                $ui | Set-Content -Encoding utf8 -Path (Join-Path $deviceDir "interaction-discovery-$($step.Key).xml")
+            } else {
+                'ui-dump-empty' | Set-Content -Encoding utf8 -Path (Join-Path $deviceDir "interaction-discovery-$($step.Key).txt")
+            }
+            $gone = if ($step.ContainsKey('Gone')) { [string[]]$step.Gone } else { [string[]]@() }
+            $state = Test-StepState -Xml $ui -Expect ([string[]]$step.Expect) -Gone $gone
+            $discoveryResults[$step.Key] = if ($state -eq 'ok') { "ok x=$($point.X) y=$($point.Y)" } else { $state }
+        }
+    }
+    $discoveryResults.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" } |
+        Set-Content -Encoding utf8 -Path (Join-Path $deviceDir 'interaction-discovery.txt')
+
+    $discoveryOk = $null -eq $blockReason -and @($discoveryResults.Values | Where-Object { $_ -notlike 'ok*' }).Count -eq 0
+    $validationResults = [ordered]@{}
+    $validationOk = $false
+    if ($discoveryOk) {
+        $ui = Start-BenchmarkActivity -Serial $serial -Stage 'validation'
+        if ($ui) {
+            $ui | Set-Content -Encoding utf8 -Path (Join-Path $deviceDir 'interaction-validation-start.xml')
+        }
+        $blockReason = Get-InteractionBlockReason -Xml $ui
+        if ($blockReason) {
+            $validationResults['preflight'] = "blocked:$blockReason"
+        } else {
+            foreach ($step in $interactionSteps) {
+                if (!(Test-UiDescription -Xml $ui -Description $step.Tap)) {
+                    $validationResults[$step.Key] = "missing-tap-target:$($step.Tap)"
+                    break
+                }
+                Tap-UiPoint -Serial $serial -Point $points[$step.Key]
+                Start-Sleep -Milliseconds $step.WaitMs
+                $ui = Get-UiDump -Serial $serial
+                if ($ui) {
+                    $ui | Set-Content -Encoding utf8 -Path (Join-Path $deviceDir "interaction-validation-$($step.Key).xml")
+                } else {
+                    'ui-dump-empty' | Set-Content -Encoding utf8 -Path (Join-Path $deviceDir "interaction-validation-$($step.Key).txt")
+                }
+                $gone = if ($step.ContainsKey('Gone')) { [string[]]$step.Gone } else { [string[]]@() }
+                $validationResults[$step.Key] = Test-StepState -Xml $ui -Expect ([string[]]$step.Expect) -Gone $gone
+            }
+            $validationOk = @($validationResults.Values | Where-Object { $_ -ne 'ok' }).Count -eq 0
+        }
+    } else {
+        $validationResults['preflight'] = 'skipped:discovery-failed'
+    }
+    $validationResults.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" } |
+        Set-Content -Encoding utf8 -Path (Join-Path $deviceDir 'interaction-validation.txt')
 
     $interaction = [ordered]@{}
-    foreach ($selector in $selectors) {
-        $point = $points[$selector.Key]
-        $ok = $null -ne $point
-        $interaction[$selector.Key] = $ok
-        if ($ok) { Tap-UiPoint -Serial $serial -Point $point }
-        Start-Sleep -Milliseconds 260
+    $gfx = @()
+    if ($discoveryOk -and $validationOk) {
+        # Frame pass: fresh process, gfxinfo reset, recorded taps only, no UI dumps.
+        Start-BenchmarkActivity -Serial $serial -Stage 'replay' | Out-Null
+        Invoke-Adb -Serial $serial -Arguments @('shell', 'dumpsys', 'gfxinfo', $packageName, 'reset') | Out-Null
+        foreach ($step in $interactionSteps) {
+            $point = $points[$step.Key]
+            $interaction[$step.Key] = $null -ne $point
+            if ($null -ne $point) {
+                Tap-UiPoint -Serial $serial -Point $point
+                Start-Sleep -Milliseconds $step.WaitMs
+            }
+        }
+        $interaction.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" } |
+            Set-Content -Encoding utf8 -Path (Join-Path $deviceDir 'interaction-replay.txt')
+        $gfx = Invoke-Adb -Serial $serial -Arguments @('shell', 'dumpsys', 'gfxinfo', $packageName)
+    } else {
+        'frame-pass-skipped:interaction-gate-failed' |
+            Set-Content -Encoding utf8 -Path (Join-Path $deviceDir 'interaction-replay.txt')
     }
-
-    $interaction.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" } |
-        Set-Content -Encoding utf8 -Path (Join-Path $deviceDir 'interaction.txt')
-
-
-    $gfx = Invoke-Adb -Serial $serial -Arguments @('shell', 'dumpsys', 'gfxinfo', $packageName)
     $mem = Invoke-Adb -Serial $serial -Arguments @('shell', 'dumpsys', 'meminfo', $packageName)
         $homeResolver = Invoke-Adb -Serial $serial -Arguments @('shell', 'cmd', 'package', 'resolve-activity', '--brief', '-a', 'android.intent.action.MAIN', '-c', 'android.intent.category.HOME') -AllowFailure
-    $gfx | Set-Content -Encoding utf8 -Path (Join-Path $deviceDir 'gfxinfo.txt')
+    if ($gfx.Count -gt 0) {
+        $gfx | Set-Content -Encoding utf8 -Path (Join-Path $deviceDir 'gfxinfo.txt')
+    }
     $mem | Set-Content -Encoding utf8 -Path (Join-Path $deviceDir 'meminfo.txt')
     $homeResolver | Set-Content -Encoding utf8 -Path (Join-Path $deviceDir 'home-resolver.txt')
 
@@ -259,12 +384,14 @@ foreach ($index in $VmIndex) {
         $frameP50 = if ($frames -gt 0 -and $gfxText -match '50th percentile:\s*(\d+)ms') { [int]$Matches[1] } else { $null }
     $frameP95 = if ($frames -gt 0 -and $gfxText -match '95th percentile:\s*(\d+)ms') { [int]$Matches[1] } else { $null }
     $frameP99 = if ($frames -gt 0 -and $gfxText -match '99th percentile:\s*(\d+)ms') { [int]$Matches[1] } else { $null }
-    $interactionValid = @($interaction.Values | Where-Object { $_ -ne $true }).Count -eq 0
+    $interactionValid = $discoveryOk -and $validationOk -and @($interaction.Values | Where-Object { $_ -ne $true }).Count -eq 0
 
     $totalPssKb = if ($memText -match 'TOTAL PSS:\s*(\d+)') { [int]$Matches[1] } else { $null }
     $startupValues = @($startups | ForEach-Object { [double]$_.TotalTimeMs })
     $avg = [Math]::Round((($startupValues | Measure-Object -Average).Average), 1)
     $p95 = Get-Percentile -Values $startupValues -Percentile 0.95
+    $validationText = @($validationResults.Keys | ForEach-Object { "$($_)=$($validationResults[$_])" }) -join ';'
+    $discoveryText = @($discoveryResults.Keys | ForEach-Object { "$($_)=$($discoveryResults[$_])" }) -join ';'
 
     $summary = [ordered]@{
         Phase = $Phase
@@ -285,6 +412,10 @@ foreach ($index in $VmIndex) {
         FrameP95Ms = $frameP95
                 FrameP99Ms = $frameP99
         TotalPssKb = $totalPssKb
+        InteractionDiscoveryOk = $discoveryOk
+        InteractionValidationOk = $validationOk
+        InteractionDiscovery = $discoveryText
+        InteractionSteps = $validationText
         InteractionValid = $interactionValid
         FanqieInstalled = [bool](($availability | Where-Object Package -eq 'com.dragon.read').Installed)
         CapturedAt = (Get-Date).ToString('o')
@@ -306,9 +437,15 @@ $aggregate = [ordered]@{
         JankyPctWorst = if ($allSummaries.Count) { ($allSummaries.JankyPct | Measure-Object -Maximum).Maximum } else { $null }
     FrameP95WorstMs = @($allSummaries.FrameP95Ms | Where-Object { $null -ne $_ }).Count -gt 0 ? (($allSummaries.FrameP95Ms | Where-Object { $null -ne $_ } | Measure-Object -Maximum).Maximum) : $null
     TotalPssAvgKb = if ($allSummaries.Count) { [Math]::Round((($allSummaries.TotalPssKb | Measure-Object -Average).Average), 0) } else { $null }
-    InteractionValid = @($allSummaries.InteractionValid | Where-Object { $_ -ne $true }).Count -eq 0
+    InteractionValid = $allSummaries.Count -gt 0 -and @($allSummaries.InteractionValid | Where-Object { $_ -ne $true }).Count -eq 0
+    InteractionInvalidDevices = @($allSummaries | Where-Object { $_.InteractionValid -ne $true } | ForEach-Object { $_.VmIndex })
     Devices = $allSummaries
     CapturedAt = (Get-Date).ToString('o')
 }
 $aggregate | ConvertTo-Json -Depth 8 | Set-Content -Encoding utf8 -Path (Join-Path $OutputRoot 'summary.json')
+if ($aggregate.InteractionValid -ne $true) {
+    "PERF_INVALID phase=$Phase output=$OutputRoot devices=$($allSummaries.Count) invalidVmIndexes=$($aggregate.InteractionInvalidDevices -join ',')"
+    "Interaction gate failed. Evidence: $OutputRoot\mumu-*\interaction-*.txt and interaction-*.xml. The run is NOT a performance pass."
+    exit 2
+}
 "PERF_OK phase=$Phase output=$OutputRoot devices=$($allSummaries.Count) startupAvgMs=$($aggregate.StartupAvgMs) frameP95WorstMs=$($aggregate.FrameP95WorstMs) jankyPctWorst=$($aggregate.JankyPctWorst) pssAvgKb=$($aggregate.TotalPssAvgKb)"

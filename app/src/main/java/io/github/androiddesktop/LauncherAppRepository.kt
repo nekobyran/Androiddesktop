@@ -5,19 +5,34 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
+import android.graphics.Rect
 import android.graphics.drawable.AdaptiveIconDrawable
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.os.Build
+import android.util.AtomicFile
 
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 /**
  * Durable launcher metadata/icon cache and Android PackageManager adapter.
  * Expensive methods are synchronous by design and must be called from the launcher's bounded executor.
  */
-class LauncherAppRepository(private val context: Context) {
+class LauncherAppRepository internal constructor(
+    private val context: Context,
+    private val snapshotFile: File,
+    private val iconDir: File,
+) {
+    constructor(context: Context) : this(
+        context,
+        File(context.filesDir, "launcher/apps-v2.json"),
+        File(context.filesDir, "launcher/icons-v2"),
+    )
+
     data class Record(
         val packageName: String,
         val label: String,
@@ -30,8 +45,6 @@ class LauncherAppRepository(private val context: Context) {
     )
 
     private val pm: PackageManager = context.packageManager
-    private val snapshotFile = File(context.filesDir, "launcher/apps-v2.json")
-    private val iconDir = File(context.filesDir, "launcher/icons-v2")
     private val overrides = context.getSharedPreferences("androiddesktop.launcher.overrides.v1", Context.MODE_PRIVATE)
     @Volatile private var cloneAppsCache: List<DesktopApp>? = null
 
@@ -64,9 +77,11 @@ class LauncherAppRepository(private val context: Context) {
     }
 
         fun loadCached(): Snapshot {
-        if (!snapshotFile.isFile) return Snapshot(emptyList(), emptyMap())
+        val bytes = withStorageLock {
+            runCatching { AtomicFile(snapshotFile).readFully() }.getOrNull()
+        } ?: return Snapshot(emptyList(), emptyMap())
         val normalized = runCatching {
-            DesktopCoreNative.launcherSnapshotNormalize(snapshotFile.readText(Charsets.UTF_8))
+            DesktopCoreNative.launcherSnapshotNormalize(String(bytes, Charsets.UTF_8))
         }.getOrNull() ?: return Snapshot(emptyList(), emptyMap())
         val packages = DesktopCoreNative.launcherSnapshotPackages(normalized)
         val labels = DesktopCoreNative.launcherSnapshotLabels(normalized)
@@ -99,18 +114,18 @@ class LauncherAppRepository(private val context: Context) {
             val record = Record(packageName, rawLabel, modified)
             records[packageName] = record
                         val previousRecord = previous[packageName]
-            if (DesktopCoreNative.launcherIconNeedsRefresh(
+            if (iconOverride(packageName).isBlank() && DesktopCoreNative.launcherIconNeedsRefresh(
                     hadPrevious = previousRecord != null,
                     previousModifiedMs = previousRecord?.sourceModifiedMs ?: 0L,
                     currentModifiedMs = record.sourceModifiedMs,
-                    cachedIconExists = iconFile(packageName).isFile,
+                    cachedIconExists = iconExists(packageName),
                 )) {
                 persistSystemIcon(packageName)
             }
         }
         val removed = previous.keys - records.keys
         removed.forEach { packageName ->
-            iconFile(packageName).delete()
+            deleteIcon(packageName)
             clearOverrides(packageName)
         }
         persistSnapshot(records.values)
@@ -139,11 +154,13 @@ class LauncherAppRepository(private val context: Context) {
         }
         val liveIcon = runCatching { pm.getApplicationIcon(packageName) }.getOrNull()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && liveIcon is AdaptiveIconDrawable) {
-            iconFile(packageName).delete()
+            deleteIcon(packageName)
             return liveIcon
         }
         val file = iconFile(packageName)
-        val bitmap = if (file.isFile) BitmapFactory.decodeFile(file.absolutePath) else null
+        val bitmap = withStorageLock {
+            if (file.isFile) BitmapFactory.decodeFile(file.absolutePath) else null
+        }
         return bitmap?.let { BitmapDrawable(context.resources, it) }
     }
 
@@ -152,7 +169,7 @@ class LauncherAppRepository(private val context: Context) {
         if (overrideUri.isNotBlank()) return decodeUriDrawable(Uri.parse(overrideUri))
         val icon = runCatching { pm.getApplicationIcon(packageName) }.getOrNull() ?: return null
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && icon is AdaptiveIconDrawable) {
-            iconFile(packageName).delete()
+            deleteIcon(packageName)
         } else {
             persistDrawable(icon, iconFile(packageName))
         }
@@ -190,8 +207,7 @@ class LauncherAppRepository(private val context: Context) {
         )
     }
 
-        private fun persistSnapshot(records: Collection<Record>) {
-        snapshotFile.parentFile?.mkdirs()
+    private fun persistSnapshot(records: Collection<Record>) {
         var state = "[]"
         records.forEach { record ->
             state = DesktopCoreNative.launcherSnapshotAdd(
@@ -201,39 +217,37 @@ class LauncherAppRepository(private val context: Context) {
                 sourceModifiedMs = record.sourceModifiedMs,
             )
         }
-        val tmp = File(snapshotFile.parentFile, "${snapshotFile.name}.tmp")
-        tmp.writeText(state, Charsets.UTF_8)
-        if (snapshotFile.exists()) snapshotFile.delete()
-        check(tmp.renameTo(snapshotFile)) { "Unable to atomically persist launcher snapshot" }
+        writeAtomically(snapshotFile, state.toByteArray(Charsets.UTF_8))
     }
 
 
     private fun persistSystemIcon(packageName: String) {
         val icon = runCatching { pm.getApplicationIcon(packageName) }.getOrNull() ?: return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && icon is AdaptiveIconDrawable) {
-            iconFile(packageName).delete()
+            deleteIcon(packageName)
         } else {
             persistDrawable(icon, iconFile(packageName))
         }
     }
 
     private fun persistDrawable(drawable: Drawable, destination: File) {
-        iconDir.mkdirs()
         val size = 144
         val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bitmap)
-        val oldBounds = drawable.bounds
-        val inset = 8
-        drawable.setBounds(inset, inset, size - inset, size - inset)
-        drawable.draw(canvas)
-        drawable.bounds = oldBounds
-        val tmp = File(destination.parentFile, "${destination.name}.tmp")
-        tmp.outputStream().use { output ->
-            check(bitmap.compress(Bitmap.CompressFormat.PNG, 92, output)) { "Unable to encode launcher icon" }
+        val oldBounds = Rect(drawable.bounds)
+        val bytes = try {
+            val canvas = Canvas(bitmap)
+            val inset = 8
+            drawable.setBounds(inset, inset, size - inset, size - inset)
+            drawable.draw(canvas)
+            ByteArrayOutputStream().use { output ->
+                check(bitmap.compress(Bitmap.CompressFormat.PNG, 92, output)) { "Unable to encode launcher icon" }
+                output.toByteArray()
+            }
+        } finally {
+            drawable.bounds = oldBounds
+            bitmap.recycle()
         }
-        bitmap.recycle()
-        if (destination.exists()) destination.delete()
-        check(tmp.renameTo(destination)) { "Unable to atomically persist launcher icon" }
+        writeAtomically(destination, bytes)
     }
 
     private fun decodeUriDrawable(uri: Uri): Drawable? = runCatching {
@@ -246,7 +260,39 @@ class LauncherAppRepository(private val context: Context) {
         }
     }.getOrNull()
 
+    private fun iconExists(packageName: String): Boolean {
+        val file = iconFile(packageName)
+        return withStorageLock { file.isFile }
+    }
+
+    private fun deleteIcon(packageName: String) {
+        val file = iconFile(packageName)
+        withStorageLock { AtomicFile(file).delete() }
+    }
+
+    private fun writeAtomically(destination: File, bytes: ByteArray) {
+        withStorageLock {
+            destination.parentFile?.mkdirs()
+            val atomicFile = AtomicFile(destination)
+            val output = atomicFile.startWrite()
+            try {
+                output.write(bytes)
+                output.flush()
+                atomicFile.finishWrite(output)
+            } catch (error: Throwable) {
+                atomicFile.failWrite(output)
+                throw error
+            }
+        }
+    }
+
+    private fun <T> withStorageLock(block: () -> T): T = STORAGE_LOCK.withLock(block)
+
     private fun iconFile(packageName: String): File = File(iconDir, "$packageName.png")
     private fun labelKey(packageName: String) = "label:$packageName"
     private fun iconKey(packageName: String) = "icon:$packageName"
+
+    private companion object {
+        val STORAGE_LOCK = ReentrantLock()
+    }
 }
