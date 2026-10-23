@@ -14,8 +14,7 @@ are checked before anything is created.
 Flow: create the draft with no assets, upload each asset one at a time, verify
 every asset is state=uploaded with the local byte size, then promote to a formal
 latest release. An existing draft with the same tag is resumed; a published
-release ends the script without changes. Uploads run over HTTP/1.1 because
-large bodies intermittently hit 408 inactivity timeouts over HTTP/2.
+release ends the script without changes. Uploads run over HTTP/1.1 after the observed 408 upload failure.
 #>
 param(
     [Parameter(Mandatory = $true)][string]$Tag,
@@ -71,8 +70,7 @@ function Invoke-Gh {
     $psi.UseShellExecute = $false
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
-    # gh uploads large assets through net/http; HTTP/2 flow control caused
-    # "408 Upload body timed out due to inactivity". Force HTTP/1.1 for every call.
+    # Use HTTP/1.1 after the observed 408 upload failure.
     $psi.Environment['GODEBUG'] = if ($psi.Environment.ContainsKey('GODEBUG')) {
         "$($psi.Environment['GODEBUG']),http2client=0"
     } else {
