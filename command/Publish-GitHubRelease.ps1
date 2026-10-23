@@ -9,8 +9,13 @@ Run:
 
 The four per-ABI release APKs under artifacts are always attached; any -Assets
 entries (for example the source ZIP) are appended and de-duplicated. All assets
-are checked before anything is created. The release is created as a draft with
-every asset, then promoted with --draft=false --latest.
+are checked before anything is created.
+
+Flow: create the draft with no assets, upload each asset one at a time, verify
+every asset is state=uploaded with the local byte size, then promote to a formal
+latest release. An existing draft with the same tag is resumed; a published
+release ends the script without changes. Uploads run over HTTP/1.1 because
+large bodies intermittently hit 408 inactivity timeouts over HTTP/2.
 #>
 param(
     [Parameter(Mandatory = $true)][string]$Tag,
@@ -66,14 +71,24 @@ function Invoke-Gh {
     $psi.UseShellExecute = $false
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
+    # gh uploads large assets through net/http; HTTP/2 flow control caused
+    # "408 Upload body timed out due to inactivity". Force HTTP/1.1 for every call.
+    $psi.Environment['GODEBUG'] = if ($psi.Environment.ContainsKey('GODEBUG')) {
+        "$($psi.Environment['GODEBUG']),http2client=0"
+    } else {
+        'http2client=0'
+    }
     foreach ($argument in $ArgumentList) {
         $null = $psi.ArgumentList.Add($argument)
     }
 
     $process = [System.Diagnostics.Process]::Start($psi)
-    $stdout = $process.StandardOutput.ReadToEnd()
-    $stderr = $process.StandardError.ReadToEnd()
+    # Read both pipes concurrently so a 200MB upload cannot deadlock on a full buffer.
+    $stdoutTask = $process.StandardOutput.ReadToEndAsync()
+    $stderrTask = $process.StandardError.ReadToEndAsync()
     $process.WaitForExit()
+    $stdout = $stdoutTask.GetAwaiter().GetResult()
+    $stderr = $stderrTask.GetAwaiter().GetResult()
 
     if (-not $AllowFailure -and $process.ExitCode -ne 0) {
         $detail = if ([string]::IsNullOrWhiteSpace($stderr)) { $stdout.Trim() } else { $stderr.Trim() }
@@ -87,23 +102,67 @@ function Invoke-Gh {
     }
 }
 
-$existing = Invoke-Gh -ArgumentList @('release', 'view', $Tag, '--repo', $repo, '--json', 'url,tagName') -AllowFailure
-if ($existing.ExitCode -eq 0) {
-    throw "GitHub Release already exists: $Tag"
+function Get-ReleaseAssets {
+    $view = Invoke-Gh -ArgumentList @('release', 'view', $Tag, '--repo', $repo, '--json', 'assets')
+    if ([string]::IsNullOrWhiteSpace($view.StdOut)) { return @() }
+    $parsed = $view.StdOut | ConvertFrom-Json
+    return @($parsed.assets)
 }
 
-$createArgs = @(
-    'release', 'create', $Tag
-) + $assetPaths + @(
-    '--repo', $repo,
-    '--target', 'main',
-    '--title', $Title,
-    '--notes-file', $notesPath,
-    '--draft'
-)
-$publish = Invoke-Gh -ArgumentList $createArgs
-if (-not [string]::IsNullOrWhiteSpace($publish.StdOut)) { $publish.StdOut }
-if (-not [string]::IsNullOrWhiteSpace($publish.StdErr)) { $publish.StdErr }
+$existing = Invoke-Gh -ArgumentList @('release', 'view', $Tag, '--repo', $repo, '--json', 'databaseId,isDraft,url,assets') -AllowFailure
+if ($existing.ExitCode -eq 0) {
+    $release = $existing.StdOut | ConvertFrom-Json
+    if ($release.isDraft -ne $true) {
+        "RELEASE_ALREADY_PUBLISHED tag=$Tag releaseId=$($release.databaseId) url=$($release.url)"
+        'No changes made: a published release is never modified by this script.'
+        exit 0
+    }
+    "RELEASE_RESUME_DRAFT tag=$Tag releaseId=$($release.databaseId)"
+} else {
+    $create = Invoke-Gh -ArgumentList @(
+        'release', 'create', $Tag,
+        '--repo', $repo,
+        '--target', 'main',
+        '--title', $Title,
+        '--notes-file', $notesPath,
+        '--draft'
+    )
+    if (-not [string]::IsNullOrWhiteSpace($create.StdOut)) { $create.StdOut }
+    if (-not [string]::IsNullOrWhiteSpace($create.StdErr)) { $create.StdErr }
+    "RELEASE_DRAFT_CREATED tag=$Tag"
+}
+
+foreach ($assetPath in $assetPaths) {
+    $assetName = [System.IO.Path]::GetFileName($assetPath)
+    $localBytes = (Get-Item -LiteralPath $assetPath).Length
+    $remote = @(Get-ReleaseAssets) | Where-Object { $_.name -eq $assetName } | Select-Object -First 1
+    if ($null -ne $remote -and $remote.state -eq 'uploaded' -and [long]$remote.size -eq [long]$localBytes) {
+        "ASSET_SKIP name=$assetName state=uploaded bytes=$localBytes"
+        continue
+    }
+    $remoteState = if ($null -ne $remote) { $remote.state } else { 'absent' }
+    "ASSET_UPLOAD name=$assetName remoteState=$remoteState bytes=$localBytes"
+    try {
+        $upload = Invoke-Gh -ArgumentList @('release', 'upload', $Tag, $assetPath, '--repo', $repo, '--clobber')
+    } catch {
+        "ASSET_UPLOAD_FAILED name=$assetName draftPreserved=true"
+        throw
+    }
+    if (-not [string]::IsNullOrWhiteSpace($upload.StdOut)) { $upload.StdOut }
+}
+
+$finalAssets = @(Get-ReleaseAssets)
+foreach ($assetPath in $assetPaths) {
+    $assetName = [System.IO.Path]::GetFileName($assetPath)
+    $localBytes = (Get-Item -LiteralPath $assetPath).Length
+    $remote = $finalAssets | Where-Object { $_.name -eq $assetName } | Select-Object -First 1
+    if ($null -eq $remote) { throw "Asset missing after upload: $assetName" }
+    if ($remote.state -ne 'uploaded') { throw "Asset not uploaded: $assetName state=$($remote.state)" }
+    if ([long]$remote.size -ne [long]$localBytes) {
+        throw "Asset size mismatch: $assetName remote=$($remote.size) local=$localBytes"
+    }
+    "ASSET_OK name=$assetName state=uploaded bytes=$localBytes"
+}
 
 $promote = Invoke-Gh -ArgumentList @(
     'release', 'edit', $Tag,
