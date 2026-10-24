@@ -26,3 +26,11 @@
 这是同一真机同一流程的宿主 UI 采样。早一轮候选包记录为 31.22% / P50 22 ms，复测未维持该水平；全部结果保留在性能对比 JSON 中。长帧仍需继续优化，整套高性能目标尚未完成。
 
 四种 ABI 的正式签名 APK 与源码随 Release 提供。当前 APK 仍包含原 Office 引擎；完整自研 Office、约 20 MB 体积及其余桌面升级继续进行。
+
+## 正式交付
+
+2026-10-25 04:24:29（UTC+8）正式发布为 GitHub Latest，非草稿、非预览版。四种 ABI APK 和源码共五项资产均已核对上传状态与字节数。BRQ-AN00 上安装版本为 0.3.38 / versionCode 41。
+
+- 下载：<https://github.com/nekobyran/Androiddesktop/releases/tag/v0.3.38>
+- 发布证据：`verification/desktop-upgrade/release-0.3.38-published.json`
+- 真机与交付记录：`verification/desktop-upgrade/latest-release-delivery.json`
