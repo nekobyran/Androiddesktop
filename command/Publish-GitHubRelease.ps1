@@ -172,7 +172,7 @@ if (-not [string]::IsNullOrWhiteSpace($promote.StdOut)) { $promote.StdOut }
 if (-not [string]::IsNullOrWhiteSpace($promote.StdErr)) { $promote.StdErr }
 
 '---release---'
-$finalView = Invoke-Gh -ArgumentList @('release', 'view', $Tag, '--repo', $repo, '--json', 'url,tagName,targetCommitish,assets')
+$finalView = Invoke-Gh -ArgumentList @('release', 'view', $Tag, '--repo', $repo, '--json', 'url,tagName,targetCommitish,assets', '--jq', '{url,tagName,targetCommitish,assets:[.assets[]|{name,size,state,url}]}')
 $finalView.StdOut
 '---assets---'
 $assetPaths

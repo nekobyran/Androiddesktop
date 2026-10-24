@@ -4,7 +4,7 @@
 
 ## 2026-10-24 0.3.36 Shizuku 修复交付
 
-0.3.36 / versionCode 39 已完成四 ABI 正式签名构建、Release Lint、测试 APK 构建与签名，并在专用 MuMu 2 / Android 15 x86_64 上安装运行。交付地址为 [0.3.36 Release](https://github.com/nekobyran/Androiddesktop/releases/tag/v0.3.36)，在线发布状态以 `verification/desktop-upgrade/latest-release-delivery.json` 为准。
+0.3.36 / versionCode 39 已完成四 ABI 正式签名构建、Release Lint、测试 APK 构建与签名，并在专用 MuMu 2 / Android 15 x86_64 上安装运行。[0.3.36 Release](https://github.com/nekobyran/Androiddesktop/releases/tag/v0.3.36) 于 2026-10-24 20:41:46（UTC+8）正式发布，已核验为 Latest、非草稿、非预发布；四 APK 和源码 ZIP 五项资产均为 uploaded，名称和字节数与本地产物一致。在线发布证据为 `verification/desktop-upgrade/release-0.3.36-published.json`，最新交付摘要为 `verification/desktop-upgrade/latest-release-delivery.json`。
 
 UID 2000 的真实 Shizuku UserService 暂停 13064 ms 后仍由同一进程恢复；等待中的窗口没有提前进入失败终态，恢复后自动得到系统设置任务 31 / public display 5 的可见首帧，没有无线 ADB 并发启动。实际窗口输入进入 SubSettings，关闭后 DMS 匹配活动显示条目为 0。正式包的设置下拉真实触摸选择与偏好持久化测试 1/1 通过。最终证据见 `verification/shizuku-timeout/release-0.3.36-verification.json`；原 Debug 启动状态 6/6 和显示能力创建释放 1/1 是独立的早期证据。
 
