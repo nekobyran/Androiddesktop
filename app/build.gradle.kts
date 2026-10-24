@@ -38,8 +38,8 @@ android {
                 applicationId = "io.github.androiddesktop"
         minSdk = 24
         targetSdk = 36
-        versionCode = 40
-        versionName = "0.3.37"
+        versionCode = 41
+        versionName = "0.3.38"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

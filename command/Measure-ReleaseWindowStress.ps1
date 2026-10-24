@@ -437,9 +437,9 @@ function DisplayRefreshHz($text) {
 function Measure-Window($item, $expectedIdentity, $opened) {
     $doc = Host-Ui "measure-$($item.Key)-before"
     $bar = Bar $doc $item.Label
-    if ($null -eq $bar -or $null -eq $bar.MinPoint) {
-        $preview = @(PreviewFor $doc $item.Package)
-        $running = N $doc "androiddesktop-dock-running-$($item.Package)@0"
+    $preview = @(PreviewFor $doc $item.Package)
+    $running = N $doc "androiddesktop-dock-running-$($item.Package)@0"
+    if ($preview.Count -gt 0 -or $null -ne $running -or $null -eq $bar -or $null -eq $bar.MinPoint) {
         if ($preview.Count -eq 1) { Tap $preview[0].Point "focus-dock-$($item.Label)" }
         elseif ($null -ne $running) { Tap (C $running) "focus-dock-$($item.Label)" }
         else { throw "FOCUS_TARGET_MISSING: $($item.Label)" }
@@ -506,7 +506,12 @@ function Close-AllCreated([hashtable]$titles, [string[]]$previews) {
             if ($hit.Count -gt $base) { $target = $hit[0]; break }
         }
         if ($null -ne $target) {
-            Tap $target.TitlePoint "cleanup-focus-$($target.Label)"
+            $item = @($script:opened | Where-Object { $_.Label -eq $target.Label }) | Select-Object -First 1
+            $preview = if ($item) { @(PreviewFor $doc $item.Package) } else { @() }
+            $running = if ($item) { N $doc "androiddesktop-dock-running-$($item.Package)@0" } else { $null }
+            if ($preview.Count -eq 1) { Tap $preview[0].Point "cleanup-focus-$($target.Label)" }
+            elseif ($null -ne $running) { Tap (C $running) "cleanup-focus-$($target.Label)" }
+            else { Tap $target.TitlePoint "cleanup-focus-$($target.Label)" }
             Start-Sleep -Milliseconds 350
             $focused = Host-Ui "cleanup-focused-$i"
             $target = Bar $focused $target.Label

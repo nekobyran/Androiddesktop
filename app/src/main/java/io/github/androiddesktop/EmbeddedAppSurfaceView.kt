@@ -82,6 +82,7 @@ class EmbeddedAppSurfaceView(
     @Volatile private var foregroundRequested = true
     @Volatile private var renderingGeneration = 0L
     private var renderingSuspended = false
+    private var backgroundSuspendRunnable: Runnable? = null
 
         @Volatile private var released = false
     @Volatile private var startInFlight = false
@@ -854,11 +855,31 @@ class EmbeddedAppSurfaceView(
             .start()
     }
 
-    fun setForeground(foreground: Boolean) {
-        if (foregroundRequested == foreground) return
+    fun setForeground(foreground: Boolean, immediate: Boolean = false) {
+        if (foregroundRequested == foreground && !immediate) return
+        backgroundSuspendRunnable?.let(mainHandler::removeCallbacks)
+        backgroundSuspendRunnable = null
         foregroundRequested = foreground
         renderingGeneration++
+        if (foreground && decoder?.isRunning == false) {
+            decoderGeneration++
+            decoder = null
+        }
+        if (foreground && !renderingSuspended && decoder != null && currentState.launched) {
+            confirmedRenderingGeneration = renderingGeneration
+            foregroundResumeStartNanos = 0L
+            return
+        }
         foregroundResumeStartNanos = if (foreground && launchAccepted) SystemClock.elapsedRealtimeNanos() else 0L
+        if (!foreground && !immediate && launchAccepted && currentState.launched && !renderingSuspended) {
+            val task = Runnable {
+                backgroundSuspendRunnable = null
+                applyRenderingPolicy()
+            }
+            backgroundSuspendRunnable = task
+            mainHandler.postDelayed(task, 750L)
+            return
+        }
         applyRenderingPolicy()
     }
 
@@ -910,6 +931,7 @@ class EmbeddedAppSurfaceView(
     private fun applyRenderingPolicy() {
         val info = sessionInfo ?: return
         if (released || !launchAccepted) return
+        if (!foregroundRequested && backgroundSuspendRunnable != null) return
         val generation = renderingGeneration
         if (foregroundRequested) {
             CoreIoDispatcher.executeDisplay {
@@ -1149,6 +1171,8 @@ class EmbeddedAppSurfaceView(
 
     private fun stopActiveSession(permanent: Boolean) {
         if (permanent) released = true
+        backgroundSuspendRunnable?.let(mainHandler::removeCallbacks)
+        backgroundSuspendRunnable = null
         resizeRunnable?.let(mainHandler::removeCallbacks)
         resizeRunnable = null
         resizeInFlight = false

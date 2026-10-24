@@ -537,7 +537,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     override fun onStop() {
         workspaceStarted = false
         syncCoreWorkspaceVisibility()
-        embeddedSessions.values.forEach { it.setForeground(false) }
+        embeddedSessions.values.forEach { it.setForeground(false, immediate = true) }
         browserPanels.values.forEach { it.setForeground(false) }
         officePanels.values.forEach { it.setForeground(false) }
         mediaPanels.values.forEach { it.setForeground(false) }
@@ -2722,6 +2722,8 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         }, LinearLayout.LayoutParams(dp(if (layoutMetrics.compactPhone) 16 else 17), dp(if (layoutMetrics.compactPhone) 16 else 17)))
         launcherSearchInput = EditText(this).apply {
             setSingleLine(true)
+            imeOptions = android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI or
+                android.view.inputmethod.EditorInfo.IME_FLAG_NO_FULLSCREEN
             background = null
             hint = "搜索"
             textSize = if (layoutMetrics.compactPhone) 14f else 15f
@@ -4277,7 +4279,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     }
 
     private fun minimizeWindow(id: Int) {
-        embeddedSessions[id]?.setForeground(false)
+        embeddedSessions[id]?.setForeground(false, immediate = true)
         browserPanels[id]?.setForeground(false)
         officePanels[id]?.setForeground(false)
         mediaPanels[id]?.setForeground(false)

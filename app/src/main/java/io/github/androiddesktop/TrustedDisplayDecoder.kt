@@ -32,6 +32,8 @@ class TrustedDisplayDecoder(
     @Volatile private var socket: CoreLocalTransport.Connection? = null
     @Volatile private var worker: Thread? = null
 
+    val isRunning: Boolean get() = running.get()
+
     fun start() {
         check(running.compareAndSet(false, true)) { "TrustedDisplayDecoder already started" }
         worker = Thread({ runDecoder() }, "Androiddesktop-trusted-display-decoder-$streamName").apply {

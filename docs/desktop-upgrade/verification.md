@@ -2,6 +2,20 @@
 
 持续目标：完整升级应用分身、桌面与移动 UI、内置应用、多窗口性能和远程控制。整体状态为进行中。
 
+## 2026-10-25 0.3.38 焦点连接复用与回收
+
+`EmbeddedAppSurfaceView` 对普通失焦增加 750 ms 宽限，期间返回前台且解码器实际仍在运行时保留连接与画面；最小化和宿主 onStop 立即暂停。会话释放取消待执行回调，持续后台仍按原策略暂停并在空闲 8 秒后释放编码器。解码器运行状态用于排除已经结束的流，避免失焦期间 EOF 后复用停止的解码器。没有增加逐帧 Binder 转发。
+
+最终 Debug 构建 `build-38-stream-state/` 四 ABI、测试包及 Lint 成功。`focus-38-final-debug-tests.log` 13/13、24.794 秒通过：8 轮 90 ms 失焦/聚焦期间显示保持 ON 且没有重连状态；人为关闭失焦中的流后恢复；持续后台显示 OFF，8.5 秒后协议统计 `encoderLive=false`；再次显示首帧且 displayId/taskId 保持；立即暂停、DPI/文字配置、FD 生命周期与 Shizuku 启动状态继续通过。
+
+正式包候选阶段的 `stress-release-38/summary.json` 为 Passed=true：4 窗口、2 个真实外部 VirtualDisplay，全部最小化/恢复、原任务和显示器身份检查及清理成功，基线空工作区保留。宿主 312 个有效帧 P50 9.57 / P95 43.58 / P99 57.43 ms，关闭后匹配的活动 VirtualDisplay 为 0。该脚本已修正 PowerShell 变量大小写冲突、XML 原文件读取及遮挡窗口先经 Dock 激活的测试操作问题。
+
+最终正式包重新构建与 Release Lint/测试签名通过，`stress-release-38-final/summary.json` 再次 Passed=true：315 个有效帧 P50 9.58 / P95 44.01 / P99 59.30 ms，四个窗口全部完成流程且 Cleanup.BaselinePreserved=true、RemainingTitles=[]。正式包设置下拉回归 1/1、3.208 秒通过。`release-0.3.38-verification.json` 汇总最终构建运行证据。
+
+真机 BRQ-AN00 API 31 同一脚本对比见 `focus-38-performance-comparison.json`：0.3.37 为 345 帧、214 个 janky 帧、P50 25 ms / P95 46 ms；0.3.38 候选正式包为 362 帧、113 个 janky 帧、P50 22 ms / P95 46 ms。两轮各 24 次焦点操作与 3 组音量往返，均恢复音量 7。这是宿主 UI 单轮采样，P95 未改善，整体性能目标仍未通过。启动台搜索已在同一真机的华为百度输入法人工查看，EditorInfo 为 0x1a000005、mIsFullscreen=false，桌面和搜索栏保留在键盘上方。
+
+最终正式包真机复测为 353 帧、181 个 janky 帧（51.27%）、P50 25 ms / P95 46 ms。没有稳定维持候选阶段结果，所有采样一并保留，继续以主线程长帧定位为后续方向；不将连接复用回归通过等同于整体流畅度目标通过。
+
 ## 2026-10-25 0.3.37 真机 Shizuku、DPI 与模式回归
 
 [0.3.37 正式 Release](https://github.com/nekobyran/Androiddesktop/releases/tag/v0.3.37) 已发布并核验为 Latest、非草稿、非预发布，四 ABI APK 与源码 ZIP 五项均 uploaded。发布证据为 `verification/desktop-upgrade/release-0.3.37-published.json`；最新交付记录为 `verification/desktop-upgrade/latest-release-delivery.json`。真机保留已启用的正式 0.3.37，开发包保持停用。
