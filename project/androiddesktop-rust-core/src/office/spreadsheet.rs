@@ -12,6 +12,35 @@ use zip::write::SimpleFileOptions;
 use zip::{ZipArchive, ZipWriter};
 
 const RELATIONSHIP_NS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+const XLSX_CONTENT_TYPES: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+  <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+  <Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>
+</Types>"#;
+const XLSX_ROOT_RELS: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+</Relationships>"#;
+const XLSX_WORKBOOK_RELS: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+</Relationships>"#;
+const XLSX_BLANK_SHEET: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData/></worksheet>"#;
+const XLSX_STYLES: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts>
+  <fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>
+  <borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>
+  <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+  <cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/></cellXfs>
+  <cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
+</styleSheet>"#;
+
 const MAX_ROW: u32 = 1_048_576;
 const MAX_COLUMN: u32 = 16_384;
 const MAX_RANGE_CELLS: u64 = 1_000_000;
@@ -24,6 +53,7 @@ pub enum SpreadsheetError {
     Zip(ZipError),
     Xml(roxmltree::Error),
     InvalidPackage(String),
+    InvalidSheetName(String),
     MissingPart(String),
     UnknownSheet(String),
     CellNotFound { sheet: String, reference: String },
@@ -49,6 +79,7 @@ impl fmt::Display for SpreadsheetError {
             Self::InvalidPackage(message) => {
                 write!(formatter, "invalid spreadsheet package: {message}")
             }
+            Self::InvalidSheetName(name) => write!(formatter, "invalid worksheet name: {name}"),
             Self::MissingPart(part) => write!(formatter, "spreadsheet part is missing: {part}"),
             Self::UnknownSheet(name) => write!(formatter, "unknown worksheet: {name}"),
             Self::CellNotFound { sheet, reference } => {
@@ -270,6 +301,57 @@ pub struct Spreadsheet {
 }
 
 impl Spreadsheet {
+    /// Creates a new single-sheet XLSX at an unused path, then opens it for editing.
+    pub fn create(path: impl AsRef<Path>, sheet_name: &str) -> SpreadsheetResult<Self> {
+        if sheet_name.is_empty()
+            || sheet_name.encode_utf16().count() > 31
+            || sheet_name.starts_with('\'')
+            || sheet_name.ends_with('\'')
+            || sheet_name.chars().any(|character| {
+                character < ' ' || matches!(character, ':' | '\\' | '/' | '?' | '*' | '[' | ']')
+            })
+        {
+            return Err(SpreadsheetError::InvalidSheetName(sheet_name.to_string()));
+        }
+
+        let target = path.as_ref();
+        let parent = target
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let workbook = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+ xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets><sheet name="{}" sheetId="1" r:id="rId1"/></sheets>
+</workbook>"#,
+            escape_xml(sheet_name)
+        );
+        let parts = [
+            ("[Content_Types].xml", XLSX_CONTENT_TYPES),
+            ("_rels/.rels", XLSX_ROOT_RELS),
+            ("xl/workbook.xml", workbook.as_str()),
+            ("xl/_rels/workbook.xml.rels", XLSX_WORKBOOK_RELS),
+            ("xl/worksheets/sheet1.xml", XLSX_BLANK_SHEET),
+            ("xl/styles.xml", XLSX_STYLES),
+        ];
+        let mut pending = NamedTempFile::new_in(parent)?;
+        {
+            let mut writer = ZipWriter::new(pending.as_file_mut());
+            let options =
+                SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+            for (name, xml) in parts {
+                writer.start_file(name, options)?;
+                writer.write_all(xml.as_bytes())?;
+            }
+            writer.finish()?;
+        }
+        pending.as_file_mut().sync_all()?;
+        pending
+            .persist_noclobber(target)
+            .map_err(|error| SpreadsheetError::Io(error.error))?;
+        Self::open(target)
+    }
     pub fn open(path: impl AsRef<Path>) -> SpreadsheetResult<Self> {
         let source = path.as_ref().to_path_buf();
         let file = File::open(&source)?;

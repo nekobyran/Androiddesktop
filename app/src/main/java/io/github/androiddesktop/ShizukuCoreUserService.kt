@@ -2,6 +2,7 @@ package io.github.androiddesktop
 
 import android.content.Context
 import android.os.Process
+import android.os.ParcelFileDescriptor
 import androidx.annotation.Keep
 
 import java.io.BufferedReader
@@ -50,6 +51,15 @@ class ShizukuCoreUserService() : IShizukuCoreService.Stub() {
     override fun getUid(): Int = Process.myUid()
 
     override fun getCoreState(): String = currentCoreState()
+
+    override fun openCoreSocket(name: String, readTimeoutMs: Int): ParcelFileDescriptor {
+        require(name == CoreLocalTransport.CONTROL_SOCKET || name.matches(Regex("adesktop_stream_[0-9]+_[0-9]+"))) {
+            "Only desktop core sockets may be transferred"
+        }
+        CoreLocalTransport.connectTrusted(name, readTimeoutMs).use { connection ->
+            return ParcelFileDescriptor.dup(connection.fileDescriptor)
+        }
+    }
 
     override fun awaitCoreState(timeoutMs: Int): String {
         coreStartLease.awaitSettled(timeoutMs)

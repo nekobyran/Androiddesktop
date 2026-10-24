@@ -1,5 +1,5 @@
 <#
-Release multi-window UI probe for MuMu 1 (127.0.0.1:16416).
+Multi-window UI probe for the dedicated Shizuku QA MuMu 2 (127.0.0.1:16448).
 
 The installed package is not installed, built, or published by this script.
 The shell core must already be running. All input is explicitly sent to
@@ -18,9 +18,11 @@ At least four real managed windows are opened: the built-in browser, the
 built-in file manager, and at least two of the allowed system apps.
 #>
 param(
-    [ValidateSet('127.0.0.1:16416')]
-    [string]$Serial = '127.0.0.1:16416',
+    [ValidateSet('127.0.0.1:16448')]
+    [string]$Serial = '127.0.0.1:16448',
     [string]$PackageName = 'io.github.androiddesktop',
+    [ValidateSet('release', 'debug')]
+    [string]$Variant = 'release',
     [string[]]$ExternalPackages = @(
         'com.android.settings',
         'com.android.gallery3d',
@@ -64,7 +66,7 @@ function Save-Text($path, $value) {
 
 function Adb([string[]]$arguments, [switch]$allowFailure) {
     $ErrorActionPreference = 'Continue'
-    $output = & $AdbPath -s $Serial @arguments 2>&1
+    $output = & $AdbPath -P 5047 -s $Serial @arguments 2>&1
     $exitCode = $LASTEXITCODE
     if ($exitCode -ne 0 -and !$allowFailure) {
         throw "adb exit=${exitCode}: $($arguments -join ' ') :: $($output -join ' ')"
@@ -90,7 +92,10 @@ function Get-RawUi {
     for ($i = 0; $i -lt 3; $i++) {
         Adb @('shell', 'rm', '-f', $RemoteUi) -allowFailure | Out-Null
         Adb @('shell', 'uiautomator', 'dump', $RemoteUi) -allowFailure | Out-Null
-        $raw = (Adb @('exec-out', 'cat', $RemoteUi) -allowFailure) -join "`n"
+        $localUi = Join-Path $OutputDirectory 'ui-current.xml'
+        if (Test-Path -LiteralPath $localUi) { Remove-Item -LiteralPath $localUi }
+        Adb @('pull', $RemoteUi, $localUi) -allowFailure | Out-Null
+        $raw = if (Test-Path -LiteralPath $localUi) { Get-Content -LiteralPath $localUi -Raw } else { $null }
         if ($raw -and $raw.Contains('<hierarchy')) { return $raw }
         Start-Sleep -Milliseconds 400
     }
@@ -144,14 +149,14 @@ function Bars($doc) {
         if ($null -eq (C $bar)) { continue }
         $title = $bar.SelectSingleNode(".//node[@content-desc='androiddesktop-window-title']")
         $min = $bar.SelectSingleNode(".//node[@content-desc='$Minimize']")
-        $close = $bar.SelectSingleNode(".//node[@content-desc='$Close']")
+        $closeButton = $bar.SelectSingleNode(".//node[@content-desc='$Close']")
         $label = (A $title 'text').Trim()
         if (!$label) { continue }
         $result += [pscustomobject]@{
             Label = $label
             TitlePoint = C $title
             MinPoint = if ($null -ne $min) { C $min } else { $null }
-            ClosePoint = if ($null -ne $close) { C $close } else { $null }
+            ClosePoint = if ($null -ne $closeButton) { C $closeButton } else { $null }
         }
     }
     return $result
@@ -199,7 +204,8 @@ function TileLabel($description) {
 
 function Tap($point, $name) {
     if ($null -eq $point) { throw "INPUT_POINT_MISSING: $name" }
-    Adb @('shell', 'input', '-d', '0', 'tap', [string]$point.X, [string]$point.Y) | Out-Null
+    Adb @('shell', 'input', '-d', '0', 'swipe', [string]$point.X, [string]$point.Y,
+        [string]$point.X, [string]$point.Y, '120') | Out-Null
 }
 
 function Keys([int[]]$codes) {
@@ -260,9 +266,9 @@ function Open-App($target, $baselineTitles) {
         throw "BASELINE_TITLE_CONFLICT: $label"
     }
     Tap $tile.Point "tile-$($target.Package)"
-    $waited = Wait-Bar $label "open-$($target.Key)"
     $prior = if ($script:createdTitles.ContainsKey($label)) { $script:createdTitles[$label] } else { 0 }
     $script:createdTitles[$label] = $prior + 1
+    $waited = Wait-Bar $label "open-$($target.Key)"
     return [pscustomobject]@{
         Key = $target.Key; Kind = $target.Kind; Package = $target.Package
         Label = $label; Bar = $waited.Bar; Doc = $waited.Doc
@@ -431,6 +437,16 @@ function DisplayRefreshHz($text) {
 function Measure-Window($item, $expectedIdentity, $opened) {
     $doc = Host-Ui "measure-$($item.Key)-before"
     $bar = Bar $doc $item.Label
+    if ($null -eq $bar -or $null -eq $bar.MinPoint) {
+        $preview = @(PreviewFor $doc $item.Package)
+        $running = N $doc "androiddesktop-dock-running-$($item.Package)@0"
+        if ($preview.Count -eq 1) { Tap $preview[0].Point "focus-dock-$($item.Label)" }
+        elseif ($null -ne $running) { Tap (C $running) "focus-dock-$($item.Label)" }
+        else { throw "FOCUS_TARGET_MISSING: $($item.Label)" }
+        Start-Sleep -Milliseconds 650
+        $doc = Host-Ui "measure-$($item.Key)-revealed"
+        $bar = Bar $doc $item.Label
+    }
     if ($null -eq $bar -or $null -eq $bar.MinPoint) { throw "MINIMIZE_BUTTON_MISSING: $($item.Label)" }
     Tap $bar.TitlePoint "focus-$($item.Label)"
     Start-Sleep -Milliseconds 450
@@ -490,12 +506,27 @@ function Close-AllCreated([hashtable]$titles, [string[]]$previews) {
             if ($hit.Count -gt $base) { $target = $hit[0]; break }
         }
         if ($null -ne $target) {
+            Tap $target.TitlePoint "cleanup-focus-$($target.Label)"
+            Start-Sleep -Milliseconds 350
+            $focused = Host-Ui "cleanup-focused-$i"
+            $target = Bar $focused $target.Label
+            if ($null -eq $target -or $null -eq $target.ClosePoint) { continue }
             Tap $target.ClosePoint "cleanup-$($target.Label)"
-            $titles[$target.Label] = $titles[$target.Label] - 1
             Start-Sleep -Milliseconds 900
+            $remaining = Host-Ui "cleanup-closed-$i"
+            if ($null -eq (Bar $remaining $target.Label)) {
+                $titles[$target.Label] = $titles[$target.Label] - 1
+            }
             continue
         }
-        $created = @(Previews $doc | Where-Object { $previews -contains $_.Desc })
+        $ownedPackages = @($script:opened | ForEach-Object Package)
+        $created = @(Previews $doc | Where-Object {
+            $description = $_.Desc
+            ($previews -contains $description) -or (
+                $baselinePreviews -notcontains $description -and
+                @($ownedPackages | Where-Object { $description.StartsWith("androiddesktop-dock-preview-$_@") }).Count -gt 0
+            )
+        })
         if ($created.Count -gt 0) {
             Tap $created[0].Point 'cleanup-preview'
             Start-Sleep -Milliseconds 900
@@ -547,10 +578,11 @@ $summary = [ordered]@{ Passed = $false; Errors = @() }
 
 try {
     $ErrorActionPreference = 'Continue'
-    $mumuRaw = (& $MuMuManager info -v 1 2>&1) -join "`n"
+    $mumuRaw = (& $MuMuManager info -v 2 2>&1) -join "`n"
     $ErrorActionPreference = 'Stop'
     $mumu = $mumuRaw | ConvertFrom-Json
-    if ([string]$mumu.created_timestamp -ne '1791822551030470' -or [int]$mumu.adb_port -ne 16416 -or $mumu.is_android_started -ne $true) {
+    if ([string]$mumu.created_timestamp -ne '1792820406245259' -or [int]$mumu.adb_port -ne 16448 -or
+        $mumu.name -ne 'Androiddesktop-Shizuku-QA' -or $mumu.is_android_started -ne $true) {
         throw 'MUMU_INSTANCE_MISMATCH'
     }
     Save-Text (Join-Path $OutputDirectory 'mumu-info.json') $mumuRaw
@@ -561,12 +593,15 @@ try {
     if (((Adb @('shell', 'pm', 'path', $HostPackage) -allowFailure) -join '') -notmatch 'package:') {
         throw 'HOST_PACKAGE_NOT_INSTALLED'
     }
-    if ($pkgDump -match '(?:pkgFlags|flags)=\[[^\]]*DEBUGGABLE') { throw 'HOST_PACKAGE_IS_DEBUGGABLE' }
+    $debuggable = $pkgDump -match '(?:pkgFlags|flags)=\[[^\]]*DEBUGGABLE'
+    if ($debuggable -ne ($Variant -eq 'debug')) { throw 'HOST_PACKAGE_VARIANT_MISMATCH' }
+    $coreNames = @('adesktop_core', "${HostPackage}:desktop_core")
+    $corePattern = '^\s*(\d+)\s+(0|1000|2000)\s+(' + (($coreNames | ForEach-Object { [regex]::Escape($_) }) -join '|') + ')\s*$'
     $coreLine = @((Adb @('shell', 'ps', '-A', '-o', 'PID,UID,NAME') -allowFailure) | Where-Object {
-        $_ -match '^\s*(\d+)\s+(\d+)\s+adesktop_core\s*$'
+        $_ -match $corePattern
     })
-    if ($coreLine.Count -ne 1) { throw 'CORE_NOT_RUNNING: expected one adesktop_core process.' }
-    if ($coreLine[0] -match '^\s*(\d+)\s+(\d+)\s+adesktop_core') { $corePid = [int]$Matches[1] }
+    if ($coreLine.Count -ne 1) { throw 'CORE_NOT_RUNNING: expected one current host core process.' }
+    if ($coreLine[0] -match $corePattern) { $corePid = [int]$Matches[1] }
     $deviceVerified = $true
 
     $requested = @($ExternalPackages | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } |
@@ -658,6 +693,7 @@ $summary.Passed = $errors.Count -eq 0 -and $null -ne $cleanup -and $cleanup.Base
 $summary.CapturedAt = (Get-Date).ToString('o')
 $summary.Errors = @($errors)
 $summary.Serial = $Serial
+$summary.Variant = $Variant
 $summary.PackageName = $HostPackage
 $summary.VersionName = if ($pkgDump -match '(?m)^\s*versionName=(\S+)') { $Matches[1] } else { $null }
 $summary.CorePid = $corePid

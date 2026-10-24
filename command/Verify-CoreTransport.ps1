@@ -73,7 +73,8 @@ $fixture=Join-Path $root 'verification/desktop-upgrade/fixtures/CorePeerProbe.ja
 $transport=Join-Path $root 'app/src/main/java/io/github/androiddesktop/CoreLocalTransport.java'
 & (Join-Path $java 'javac.exe') -encoding UTF-8 --release 17 -cp $androidJar -d $classes $fixture $transport
 if ($LASTEXITCODE -ne 0) { throw 'Peer probe compilation failed.' }
-& 'D:/vibecoding/sdk/android/build-tools/36.1.0/d8.bat' --lib $androidJar --min-api 26 --output $dexDirectory (Join-Path $classes 'io/github/androiddesktop/verification/CorePeerProbe.class') (Join-Path $classes 'io/github/androiddesktop/CoreLocalTransport.class')
+$transportClasses = @(Get-ChildItem -LiteralPath (Join-Path $classes 'io/github/androiddesktop') -Filter 'CoreLocalTransport*.class' | ForEach-Object FullName)
+& 'D:/vibecoding/sdk/android/build-tools/36.1.0/d8.bat' --lib $androidJar --min-api 26 --output $dexDirectory (Join-Path $classes 'io/github/androiddesktop/verification/CorePeerProbe.class') @transportClasses
 if ($LASTEXITCODE -ne 0) { throw 'Peer probe dex generation failed.' }
 $deviceDex='/data/local/tmp/androiddesktop-peer-probe.dex'
 Invoke-Device @('push',(Join-Path $dexDirectory 'classes.dex'),$deviceDex) | Out-Null

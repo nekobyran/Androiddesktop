@@ -314,4 +314,246 @@ mod tests {
         );
         Ok(())
     }
+
+    #[test]
+    fn test_create_blank_docx_has_editable_empty_run_and_complete_package(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempdir()?;
+        let blank = folder.path().join("blank.docx");
+        let edited = folder.path().join("edited.docx");
+        let cleared = folder.path().join("cleared.docx");
+        let mut document = OfficeDocument::create(OfficeFormat::Docx)?;
+        assert_eq!(document.revision(), 0);
+        assert_eq!(document.paragraphs().len(), 1);
+        assert_eq!(document.paragraphs()[0].runs().len(), 1);
+        assert_eq!(document.paragraphs()[0].runs()[0].text(), "");
+        document.save_to(&blank)?;
+
+        let mut package = ZipArchive::new(File::open(&blank)?)?;
+        for name in [
+            "[Content_Types].xml",
+            "_rels/.rels",
+            "word/document.xml",
+            "word/_rels/document.xml.rels",
+            "word/styles.xml",
+        ] {
+            assert!(package.by_name(name).is_ok(), "missing DOCX part {name}");
+        }
+        let content_types = String::from_utf8(read_entry(&blank, "[Content_Types].xml")?)?;
+        let types = roxmltree::Document::parse(&content_types)?;
+        assert!(types.descendants().any(|node| {
+            node.tag_name().name() == "Override"
+                && node.attribute("PartName") == Some("/word/document.xml")
+                && node
+                    .attribute("ContentType")
+                    .is_some_and(|value| value.ends_with(".document.main+xml"))
+        }));
+        let root_rels = String::from_utf8(read_entry(&blank, "_rels/.rels")?)?;
+        let relations = roxmltree::Document::parse(&root_rels)?;
+        assert!(relations.descendants().any(|node| {
+            node.tag_name().name() == "Relationship"
+                && node.attribute("Target") == Some("word/document.xml")
+                && node
+                    .attribute("Type")
+                    .is_some_and(|value| value.ends_with("/officeDocument"))
+        }));
+        let body_xml = String::from_utf8(read_entry(&blank, "word/document.xml")?)?;
+        let body = roxmltree::Document::parse(&body_xml)?;
+        assert!(body.descendants().any(|node| {
+            node.has_tag_name((
+                "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
+                "p",
+            ))
+        }));
+        assert!(body_xml.contains("<w:t></w:t>"));
+        roxmltree::Document::parse(&String::from_utf8(read_entry(&blank, "word/styles.xml")?)?)?;
+        drop(package);
+
+        document.replace_run_text(0, 0, "中文猫 <&> Ω \"双引号\" ")?;
+        document.save_to(&edited)?;
+        let mut reopened = OfficeDocument::open(&edited)?;
+        assert_eq!(
+            reopened.paragraphs()[0].runs()[0].text(),
+            "中文猫 <&> Ω \"双引号\" "
+        );
+        let edited_xml = String::from_utf8(read_entry(&edited, "word/document.xml")?)?;
+        assert!(edited_xml.contains("中文猫 &lt;&amp;&gt; Ω"));
+        assert!(edited_xml.contains("xml:space=\"preserve\""));
+
+        reopened.replace_run_text(0, 0, "")?;
+        reopened.save_to(&cleared)?;
+        let mut cleared_document = OfficeDocument::open(&cleared)?;
+        assert_eq!(cleared_document.paragraphs()[0].runs()[0].text(), "");
+        cleared_document.replace_run_text(0, 0, "再次输入")?;
+        cleared_document.save_to(&blank)?;
+        assert_eq!(
+            OfficeDocument::open(&blank)?.paragraphs()[0].runs()[0].text(),
+            "再次输入"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn test_create_blank_odt_stored_mimetype_manifest_and_roundtrip(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempdir()?;
+        let blank = folder.path().join("blank.odt");
+        let edited = folder.path().join("edited.odt");
+        let mut document = OfficeDocument::create(OfficeFormat::Odt)?;
+        assert_eq!(document.paragraphs().len(), 1);
+        assert_eq!(document.paragraphs()[0].runs().len(), 1);
+        assert_eq!(document.paragraphs()[0].runs()[0].text(), "");
+        document.save_to(&blank)?;
+
+        let mut archive = ZipArchive::new(File::open(&blank)?)?;
+        let mimetype = archive.by_index(0)?;
+        assert_eq!(mimetype.name(), "mimetype");
+        assert_eq!(mimetype.compression(), CompressionMethod::Stored);
+        assert!(mimetype.extra_data().is_none_or(|bytes| bytes.is_empty()));
+        drop(mimetype);
+        for name in ["META-INF/manifest.xml", "content.xml", "styles.xml"] {
+            assert!(archive.by_name(name).is_ok(), "missing ODT part {name}");
+        }
+        assert_eq!(
+            read_entry(&blank, "mimetype")?,
+            b"application/vnd.oasis.opendocument.text"
+        );
+        let manifest_xml = String::from_utf8(read_entry(&blank, "META-INF/manifest.xml")?)?;
+        let manifest = roxmltree::Document::parse(&manifest_xml)?;
+        for (name, mime) in [
+            ("/", "application/vnd.oasis.opendocument.text"),
+            ("content.xml", "text/xml"),
+            ("styles.xml", "text/xml"),
+        ] {
+            assert!(
+                manifest.descendants().any(|entry| {
+                    entry.tag_name().name() == "file-entry"
+                        && entry.attribute((
+                            "urn:oasis:names:tc:opendocument:xmlns:manifest:1.0",
+                            "full-path",
+                        )) == Some(name)
+                        && entry.attribute((
+                            "urn:oasis:names:tc:opendocument:xmlns:manifest:1.0",
+                            "media-type",
+                        )) == Some(mime)
+                }),
+                "missing ODT manifest entry {name}"
+            );
+        }
+        let content_xml = String::from_utf8(read_entry(&blank, "content.xml")?)?;
+        let content = roxmltree::Document::parse(&content_xml)?;
+        let paragraph = content
+            .descendants()
+            .find(|node| node.has_tag_name(("urn:oasis:names:tc:opendocument:xmlns:text:1.0", "p")))
+            .expect("blank ODT has a paragraph");
+        assert!(paragraph.descendants().all(|node| !node.is_text()));
+        roxmltree::Document::parse(&String::from_utf8(read_entry(&blank, "styles.xml")?)?)?;
+        drop(archive);
+
+        document.replace_run_text(0, 0, "空白起笔：猫 <&> Ω")?;
+        document.save_to(&edited)?;
+        assert_eq!(
+            OfficeDocument::open(&edited)?.paragraphs()[0].runs()[0].text(),
+            "空白起笔：猫 <&> Ω"
+        );
+        document.replace_run_text(0, 0, "")?;
+        document.save_to(&blank)?;
+        let mut cleared = OfficeDocument::open(&blank)?;
+        cleared.replace_run_text(0, 0, "第二次编辑")?;
+        cleared.save_to(&edited)?;
+        assert_eq!(
+            OfficeDocument::open(&edited)?.paragraphs()[0].runs()[0].text(),
+            "第二次编辑"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn test_create_blank_xlsx_complete_parts_formula_roundtrip_and_noclobber(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempdir()?;
+        let blank = folder.path().join("blank.xlsx");
+        let edited = folder.path().join("edited.xlsx");
+        let sheet = "数据<&>猫";
+        let mut workbook = Spreadsheet::create(&blank, sheet)?;
+        assert_eq!(workbook.sheets().len(), 1);
+        assert_eq!(workbook.sheets()[0].name(), sheet);
+        assert_eq!(workbook.sheets()[0].cells().count(), 0);
+        assert_eq!(workbook.style_count(), 1);
+        let mut archive = ZipArchive::new(File::open(&blank)?)?;
+        for name in [
+            "[Content_Types].xml",
+            "_rels/.rels",
+            "xl/workbook.xml",
+            "xl/_rels/workbook.xml.rels",
+            "xl/worksheets/sheet1.xml",
+            "xl/styles.xml",
+        ] {
+            assert!(archive.by_name(name).is_ok(), "missing XLSX part {name}");
+        }
+        let workbook_xml = String::from_utf8(read_entry(&blank, "xl/workbook.xml")?)?;
+        let parsed_workbook = roxmltree::Document::parse(&workbook_xml)?;
+        assert!(parsed_workbook.descendants().any(|node| {
+            node.tag_name().name() == "sheet" && node.attribute("name") == Some(sheet)
+        }));
+        let styles_xml = String::from_utf8(read_entry(&blank, "xl/styles.xml")?)?;
+        let styles = roxmltree::Document::parse(&styles_xml)?;
+        assert_eq!(
+            styles
+                .descendants()
+                .find(|node| node.tag_name().name() == "cellXfs")
+                .unwrap()
+                .children()
+                .filter(|node| node.tag_name().name() == "xf")
+                .count(),
+            1
+        );
+        let content_types_xml = String::from_utf8(read_entry(&blank, "[Content_Types].xml")?)?;
+        let content_types = roxmltree::Document::parse(&content_types_xml)?;
+        assert!(content_types
+            .descendants()
+            .any(|node| { node.attribute("PartName") == Some("/xl/worksheets/sheet1.xml") }));
+        let relations_xml = String::from_utf8(read_entry(&blank, "xl/_rels/workbook.xml.rels")?)?;
+        let relations = roxmltree::Document::parse(&relations_xml)?;
+        assert!(relations.descendants().any(|node| {
+            node.attribute("Target") == Some("worksheets/sheet1.xml")
+                && node
+                    .attribute("Type")
+                    .is_some_and(|value| value.ends_with("/worksheet"))
+        }));
+
+        workbook.set_text(sheet, "A1", "中文猫 <&> Ω")?;
+        workbook.set_number(sheet, "B1", 3.0)?;
+        workbook.set_number(sheet, "B2", 7.0)?;
+        workbook.set_formula(sheet, "C1", "=SUM(B1:B2)/2+1")?;
+        assert_eq!(
+            workbook.evaluate_cell(sheet, "C1")?,
+            ComputedValue::Number(6.0)
+        );
+        workbook.save_to(&edited)?;
+        let reopened = Spreadsheet::open(&edited)?;
+        assert_eq!(
+            reopened.sheet(sheet).unwrap().cell("A1")?.value(),
+            &CellValue::Text("中文猫 <&> Ω".into())
+        );
+        assert_eq!(
+            reopened.sheet(sheet).unwrap().cell("C1")?.value(),
+            &CellValue::Formula("SUM(B1:B2)/2+1".into())
+        );
+        assert_eq!(
+            reopened.evaluate_cell(sheet, "C1")?,
+            ComputedValue::Number(6.0)
+        );
+
+        let original_bytes = std::fs::read(&blank)?;
+        let failure = Spreadsheet::create(&blank, "Other").unwrap_err();
+        assert!(matches!(failure, SpreadsheetError::Io(ref err)
+            if err.kind() == std::io::ErrorKind::AlreadyExists));
+        assert_eq!(std::fs::read(&blank)?, original_bytes);
+        assert!(matches!(
+            Spreadsheet::create(folder.path().join("invalid.xlsx"), "bad/name"),
+            Err(SpreadsheetError::InvalidSheetName(_))
+        ));
+        Ok(())
+    }
 }

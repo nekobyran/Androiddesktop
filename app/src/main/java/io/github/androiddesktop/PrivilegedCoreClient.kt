@@ -7,7 +7,6 @@ import android.graphics.Rect
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
-import android.net.LocalSocket
 
 class PrivilegedCoreClient(context: Context) {
     data class Result(val success: Boolean, val response: String)
@@ -101,11 +100,14 @@ class PrivilegedCoreClient(context: Context) {
         return parseTrustedDisplay(raw.response)
     }
 
-    fun openDisplayStream(streamName: String, readTimeoutMs: Int): LocalSocket =
+    fun openDisplayStream(streamName: String, readTimeoutMs: Int): CoreLocalTransport.Connection =
         CoreLocalTransport.connectStream(streamName, authToken, readTimeoutMs)
 
     fun setDisplayVisible(displayId: Int, visible: Boolean): Result =
         request("display-visibility|$displayId|$visible", readTimeoutMs = 8_000)
+
+    fun setWorkspaceVisible(visible: Boolean, fontScale: Float): Result =
+        request("workspace-visibility|$visible|$fontScale", readTimeoutMs = 3_000)
 
     fun setDisplayProfile(displayId: Int, densityDpi: Int, fontScale: Float): Result =
         request("display-profile|$displayId|$densityDpi|$fontScale", readTimeoutMs = 8_000)
@@ -361,7 +363,7 @@ class PrivilegedCoreClient(context: Context) {
     }
 
     private data class InputChannel(
-        val socket: LocalSocket,
+        val socket: CoreLocalTransport.Connection,
         val reader: BufferedReader,
         val writer: OutputStreamWriter,
     )
@@ -430,7 +432,7 @@ class PrivilegedCoreClient(context: Context) {
         @Volatile private var orphanSessionsReclaimed = false
         private var processInputChannel: InputChannel? = null
 
-        const val CORE_PROTOCOL_VERSION = 10
+        const val CORE_PROTOCOL_VERSION = 11
 
         fun isCurrentProtocolResponse(value: String): Boolean =
             value.startsWith("OK") && value.split(' ').contains("protocol=$CORE_PROTOCOL_VERSION")

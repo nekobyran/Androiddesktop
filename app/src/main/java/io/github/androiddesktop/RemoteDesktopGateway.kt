@@ -482,7 +482,7 @@ object RemoteDesktopGateway {
             get() = closed.get()
 
         private val lock = Any()
-        private var activeCoreStream: android.net.LocalSocket? = null
+        private var activeCoreStream: CoreLocalTransport.Connection? = null
         private var activeClient: Socket? = null
         private val inputLock = Any()
         private var activeInputClient: Socket? = null
@@ -593,7 +593,7 @@ object RemoteDesktopGateway {
             if (closed.get()) return
             // Takeover and release close this socket, so an idle screen needs no read polling.
             val coreStream = core.openDisplayStream(coreStreamName, 0)
-            val previous: android.net.LocalSocket?
+            val previous: CoreLocalTransport.Connection?
             synchronized(lock) {
                 if (closed.get()) {
                     runCatching { coreStream.close() }
@@ -644,7 +644,7 @@ object RemoteDesktopGateway {
             if (!closed.compareAndSet(false, true)) return
             val inputClient = activeInputClient
             activeInputClient = null
-            val coreStream: android.net.LocalSocket?
+            val coreStream: CoreLocalTransport.Connection?
             val client: Socket?
             synchronized(lock) {
                 coreStream = activeCoreStream

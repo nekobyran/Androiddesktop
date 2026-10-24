@@ -257,6 +257,9 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     private var layoutMetricsCache: AdaptiveDesktopMetrics? = null
     private val appliedUiMetrics = android.util.DisplayMetrics()
     private var appliedUiFontScale = 1f
+    private var appliedShellConfiguration: Configuration? = null
+    private var workspaceStarted = false
+    private var pendingOnboardingDisplayMode: DesktopDisplayMode? = null
     private val layoutMetrics: AdaptiveDesktopMetrics
         get() = layoutMetricsCache ?: AdaptiveDesktopMetrics.from(this).also { layoutMetricsCache = it }
 
@@ -526,10 +529,18 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
 
     override fun onStart() {
         super.onStart()
+        workspaceStarted = true
+        syncCoreWorkspaceVisibility()
         desktopAppWidgetController?.onStart()
     }
 
     override fun onStop() {
+        workspaceStarted = false
+        syncCoreWorkspaceVisibility()
+        embeddedSessions.values.forEach { it.setForeground(false) }
+        browserPanels.values.forEach { it.setForeground(false) }
+        officePanels.values.forEach { it.setForeground(false) }
+        mediaPanels.values.forEach { it.setForeground(false) }
         desktopAppWidgetController?.onStop()
         super.onStop()
     }
@@ -671,6 +682,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         rootLayer = root
         appliedUiMetrics.setTo(resources.displayMetrics)
         appliedUiFontScale = resources.configuration.fontScale
+        appliedShellConfiguration = Configuration(resources.configuration)
         desktopBlurTarget = BlurTarget(this).apply {
             clipChildren = false
             clipToPadding = false
@@ -3642,9 +3654,10 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         }
         appliedUiMetrics.setTo(resources.displayMetrics)
         appliedUiFontScale = profile.fontScale
+        appliedShellConfiguration = Configuration(resources.configuration)
         layoutMetricsCache = AdaptiveDesktopMetrics.from(this)
         embeddedSessions.values.forEach { it.updateDisplayProfile(profile.densityDpi, profile.fontScale) }
-        officePanels.values.forEach { it.refreshDisplayProfile() }
+        if (densityChanged || fontScaleChanged) officePanels.values.forEach { it.refreshDisplayProfile() }
         if (densityChanged || fontScaleChanged) desktopAppWidgetController?.onConfigurationChanged()
         Log.i("AndroiddesktopScale", "profile=${profile.mode} density=${profile.densityDpi} fontScale=${profile.fontScale} activityRetained=true")
     }
@@ -3662,10 +3675,17 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
-        super.onConfigurationChanged(newConfig)
-        applyUiDisplayProfile(GlobalUiScale.profile(platformContext, customization.displayMode))
+        val profile = GlobalUiScale.profile(platformContext, customization.displayMode)
+        val effective = GlobalUiScale.configuration(platformContext, profile)
+        val changes = appliedShellConfiguration?.diff(effective) ?: -1
+        // Dispatch the selected profile to children: global task font changes must not
+        // reintroduce the profile captured when this Activity was first attached.
+        applyUiDisplayProfile(profile)
+        super.onConfigurationChanged(effective)
         layoutMetricsCache = AdaptiveDesktopMetrics.from(this)
         if (!::rootLayer.isInitialized || isFinishing || isDestroyed) return
+        Log.i("AndroiddesktopScale", "configuration mode=${customization.displayMode} incomingDpi=${newConfig.densityDpi} incomingFont=${newConfig.fontScale} effectiveDpi=${profile.densityDpi} effectiveFont=${profile.fontScale} reflow=${changes != 0}")
+        if (changes == 0) return
 
         val startMenuWasVisible = startMenuPanel?.visibility == View.VISIBLE
         rebuildDesktopChrome()
@@ -3754,6 +3774,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         }
         if (colorSchemeChanged) wallpaperThemeRecreatePosted = true
         applyRuntimeCustomization(updated)
+        if (workspaceStarted) syncCoreWorkspaceVisibility()
         if (wallpaperChanged && ::wallpaperController.isInitialized) {
             wallpaperController.apply(updated)
         }
@@ -4609,22 +4630,25 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     override val onboardingBlurTarget: BlurTarget?
         get() = if (::desktopBlurTarget.isInitialized) desktopBlurTarget else null
     override val onboardingAnchor: View? get() = dockLauncherIcon
-    override val onboardingSelectedMode: DesktopDisplayMode get() = customization.displayMode
+    override val onboardingSelectedMode: DesktopDisplayMode
+        get() = pendingOnboardingDisplayMode ?: customization.displayMode
 
     /**
      * 引导里只记录选择，不立刻 [applyDesktopCustomization] —— 否则还没退出引导，
      * 桌面模式的授权引导与 CORE 探测就会在面板底下弹出来。
      */
     override fun onboardingSelectDisplayMode(mode: DesktopDisplayMode) {
-        if (customization.displayMode == mode) return
-        customization = customization.copy(displayMode = mode)
-        customizationStore.save(customization)
+        if (onboardingSelectedMode == mode) return
+        pendingOnboardingDisplayMode = mode
+        customizationStore.save(customization.copy(displayMode = mode))
         Log.i("AndroiddesktopOnboarding", "persistDefaultMode mode=$mode")
     }
 
     override fun onboardingMarkComplete() {
         onboardingPrefs.edit().putBoolean(DesktopOnboardingOverlay.KEY_COMPLETE, true).apply()
-        applyDesktopCustomization(customization)
+        val selected = pendingOnboardingDisplayMode ?: customization.displayMode
+        pendingOnboardingDisplayMode = null
+        applyDesktopCustomization(customization.copy(displayMode = selected))
     }
 
     private fun hasDismissibleDesktopOverlay(): Boolean =
@@ -5004,6 +5028,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         }
     }
     private fun markCoreReady(message: String, channel: String = "CORE") {
+        syncCoreWorkspaceVisibility()
         onboardingPrefs.edit()
             .putBoolean("core_setup_complete_v2", true)
             .apply()
@@ -6121,12 +6146,17 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     }
 
     override fun onPause() {
-        embeddedSessions.values.forEach { it.setForeground(false) }
-        browserPanels.values.forEach { it.setForeground(false) }
-        officePanels.values.forEach { it.setForeground(false) }
-        mediaPanels.values.forEach { it.setForeground(false) }
         if (::dockMinimizedRow.isInitialized) dockMinimizedRow.removeCallbacks(dockLiveRefreshRunnable)
         super.onPause()
+    }
+
+    private fun syncCoreWorkspaceVisibility() {
+        val visible = workspaceStarted && desktopWindowModeActive()
+        val fontScale = appliedUiFontScale
+        CoreIoDispatcher.executeDisplay {
+            val result = PrivilegedCoreClient(applicationContext).setWorkspaceVisible(visible, fontScale)
+            Log.i("AndroiddesktopScale", "workspace visible=$visible fontScale=$fontScale result=${result.response}")
+        }
     }
 
     override fun onDestroy() {

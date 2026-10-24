@@ -319,7 +319,6 @@ public final class ShellCoreMain {
             throw new IllegalArgumentException("missing or invalid core auth token");
         }
         ShellContext.INSTANCE.getPackageName();
-        ActivityTaskRouter.restoreSystemFontScale();
         Runtime.getRuntime().addShutdownHook(new Thread(ShellCoreMain::releaseAllDisplays, "Androiddesktop-core-shutdown"));
         try (LocalServerSocket server = bindControlServer()) {
             System.out.println("ANDROIDDESKTOP_CORE_READY socket=" + CoreLocalTransport.CONTROL_SOCKET + " uid=" + Process.myUid());
@@ -426,8 +425,22 @@ public final class ShellCoreMain {
         final String operation = parts.length == 0 ? "" : parts[0];
         switch (operation) {
             case "ping":
-                return "OK shellUid=" + Process.myUid() + " pid=" + Process.myPid() + " protocol=10"
+                return "OK shellUid=" + Process.myUid() + " pid=" + Process.myPid() + " protocol=11"
                         + " trustedDisplayAllowed=" + canCreateTrustedDisplay();
+
+            case "workspace-visibility": {
+                if (parts.length != 3 || !("true".equals(parts[1]) || "false".equals(parts[1]))) {
+                    return "ERR usage workspace-visibility|visible|fontScale";
+                }
+                final float fontScale;
+                try { fontScale = Float.parseFloat(parts[2]); }
+                catch (NumberFormatException error) { return "ERR invalid workspace fontScale"; }
+                if (!Float.isFinite(fontScale) || fontScale < 0.5f || fontScale > 6f) return "ERR invalid workspace fontScale";
+                try {
+                    ActivityTaskRouter.setWorkspaceVisible(Boolean.parseBoolean(parts[1]), fontScale);
+                    return "OK workspaceVisibility visible=" + parts[1] + " fontScale=" + fontScale;
+                } catch (Exception error) { return "ERR workspace-visibility " + errorChain(error); }
+            }
 
             case "display-create": {
                 if (parts.length != 5) return "ERR usage display-create|width|height|density|fps";
@@ -554,13 +567,6 @@ public final class ShellCoreMain {
                 if (session == null) return "ERR display session not found";
                 try {
                     session.setVisible(Boolean.parseBoolean(parts[2]));
-                    if (!session.mirror && !session.visible) {
-                        synchronized (DISPLAY_SESSIONS) {
-                            boolean anyVisible = false;
-                            for (TrustedDisplaySession active : DISPLAY_SESSIONS.values()) if (active.visible) anyVisible = true;
-                            if (!anyVisible) ActivityTaskRouter.restoreSystemFontScale();
-                        }
-                    }
                     return session.stats();
                 } catch (Exception error) { return "ERR display-visibility " + errorChain(error); }
             }
@@ -587,12 +593,6 @@ public final class ShellCoreMain {
                         }
                     } catch (Throwable error) {
                         return "ERR display-release " + errorChain(error);
-                    }
-                    synchronized (DISPLAY_SESSIONS) {
-                        if (DISPLAY_SESSIONS.isEmpty()) {
-                            try { ActivityTaskRouter.restoreSystemFontScale(); }
-                            catch (Exception error) { return "ERR restore-font " + errorChain(error); }
-                        }
                     }
                     return "OK display released id=" + displayId
                             + " tasksRemoved=0"
@@ -622,10 +622,6 @@ public final class ShellCoreMain {
                 }
                 synchronized (DISPLAY_SESSIONS) {
                     DISPLAY_SESSIONS.remove(displayId, session);
-                    if (DISPLAY_SESSIONS.isEmpty()) {
-                        try { ActivityTaskRouter.restoreSystemFontScale(); }
-                        catch (Exception error) { return "ERR restore-font " + errorChain(error); }
-                    }
                 }
                 return "OK display released id=" + displayId
                         + " tasksRemoved=" + removedTasks
@@ -644,12 +640,6 @@ public final class ShellCoreMain {
                         ActivityTaskRouter.awaitDisplayCleared(session.displayId, DISPLAY_TEARDOWN_WAIT_MS);
                     }
                     session.close();
-                }
-                synchronized (DISPLAY_SESSIONS) {
-                    if (DISPLAY_SESSIONS.isEmpty()) {
-                        try { ActivityTaskRouter.restoreSystemFontScale(); }
-                        catch (Exception error) { return "ERR restore-font " + errorChain(error); }
-                    }
                 }
                 return "OK display released-all count=" + sessions.size();
             }
@@ -690,7 +680,6 @@ public final class ShellCoreMain {
                     final String result = ActivityTaskRouter.launchOnDisplay(displayId, pkg, userId);
                     if (result.startsWith("OK")) {
                         ActivityTaskRouter.applyDisplayConfiguration(displayId, session.density, session.fontScale);
-                        ActivityTaskRouter.applyRuntimeFontScale(session.fontScale);
                     }
                     return result;
                 } catch (Throwable error) {
@@ -1570,6 +1559,9 @@ public final class ShellCoreMain {
         }
         static void applyDisplayConfiguration(int displayId, int density, float fontScale) throws Exception {
             applyWorkspaceFontScale(fontScale);
+            // Android 11-13 tasks inherit the VirtualDisplay density. Per-task density overrides
+            // were added to WindowContainerTransaction in Android 14.
+            if (Build.VERSION.SDK_INT < 34) return;
             final Class<?> transactionType = Class.forName("android.window.WindowContainerTransaction");
             final Class<?> tokenType = Class.forName("android.window.WindowContainerToken");
             final Object transaction = transactionType.getConstructor().newInstance();
@@ -1591,11 +1583,18 @@ public final class ShellCoreMain {
 
         private static Float savedSystemFontScale;
         private static Float workspaceFontScale;
+        private static boolean workspaceVisible;
+        static synchronized void setWorkspaceVisible(boolean visible, float fontScale) throws Exception {
+            workspaceVisible = visible;
+            if (visible) applyWorkspaceFontScale(fontScale);
+            else restoreSystemFontScale();
+        }
         private static float persistentPhoneFontScale() throws Exception {
             final String value = CoreSettings.read(0, "system", "font_scale");
             return value == null ? 1f : Float.parseFloat(value);
         }
         static synchronized void applyWorkspaceFontScale(float fontScale) throws Exception {
+            if (!workspaceVisible) return;
             // Resizing every frame must not rewrite Settings or reconfigure every Android task.
             if (workspaceFontScale != null && Float.compare(workspaceFontScale, fontScale) == 0) return;
             final float current = persistentPhoneFontScale();
@@ -1646,7 +1645,6 @@ public final class ShellCoreMain {
                 private static final Method GET_TASKS;
                 private static final Field TASK_DISPLAY_ID;
         private static final Field TASK_USER_ID;
-        private static final Method MOVE_ROOT_TASK_TO_DISPLAY;
         private static final Method REMOVE_TASK;
         private static final Method SET_TASK_WINDOWING_MODE;
         private static final Method RESIZE_TASK;
@@ -1690,9 +1688,6 @@ public final class ShellCoreMain {
                 TASK_USER_ID = taskUserId;
                 TASK_USER_ID.setAccessible(true);
 
-                                MOVE_ROOT_TASK_TO_DISPLAY = ACTIVITY_TASK_MANAGER.getClass().getMethod(
-                        "moveRootTaskToDisplay", int.class, int.class
-                );
                 REMOVE_TASK = ACTIVITY_TASK_MANAGER.getClass().getMethod("removeTask", int.class);
                 Method setTaskWindowingMode = null;
                 Method resizeTask = null;
@@ -1784,7 +1779,8 @@ public final class ShellCoreMain {
                 return "ERR task-move source task not found package=" + packageName + " display=" + sourceDisplayId;
             }
             try {
-                MOVE_ROOT_TASK_TO_DISPLAY.invoke(ACTIVITY_TASK_MANAGER, taskId(task), targetDisplayId);
+                ACTIVITY_TASK_MANAGER.getClass().getMethod("moveRootTaskToDisplay", int.class, int.class)
+                        .invoke(ACTIVITY_TASK_MANAGER, taskId(task), targetDisplayId);
             } catch (Throwable error) {
                 return "ERR task-move " + errorChain(error);
             }

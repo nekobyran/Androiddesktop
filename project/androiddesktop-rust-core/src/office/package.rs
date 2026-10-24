@@ -14,6 +14,47 @@ const WORD_NS: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/m
 const OFFICE_NS: &str = "urn:oasis:names:tc:opendocument:xmlns:office:1.0";
 const TEXT_NS: &str = "urn:oasis:names:tc:opendocument:xmlns:text:1.0";
 
+const DOCX_CONTENT_TYPES: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+  <Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>
+</Types>"#;
+const DOCX_ROOT_RELS: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+</Relationships>"#;
+const DOCX_DOCUMENT_RELS: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+</Relationships>"#;
+const DOCX_BLANK_DOCUMENT: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t></w:t></w:r></w:p><w:sectPr/></w:body></w:document>"#;
+const DOCX_STYLES: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>
+</w:styles>"#;
+
+const ODT_MIMETYPE: &str = "application/vnd.oasis.opendocument.text";
+const ODT_BLANK_CONTENT: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+ xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" office:version="1.3">
+  <office:body><office:text><text:p></text:p></office:text></office:body>
+</office:document-content>"#;
+const ODT_STYLES: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<office:document-styles xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+ xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" office:version="1.3">
+  <office:styles><style:default-style style:family="paragraph"/></office:styles>
+</office:document-styles>"#;
+const ODT_MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"
+ manifest:version="1.3">
+  <manifest:file-entry manifest:full-path="/" manifest:media-type="application/vnd.oasis.opendocument.text" manifest:version="1.3"/>
+  <manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/>
+  <manifest:file-entry manifest:full-path="styles.xml" manifest:media-type="text/xml"/>
+</manifest:manifest>"#;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OfficeFormat {
     Docx,
@@ -151,6 +192,11 @@ pub struct OfficeDocument {
 }
 
 impl OfficeDocument {
+    /// Creates a blank, editable DOCX or ODT package entirely in memory.
+    pub fn create(format: OfficeFormat) -> OfficeResult<Self> {
+        Self::from_package(format, blank_package(format)?)
+    }
+
     pub fn open(path: impl AsRef<Path>) -> OfficeResult<Self> {
         let format = match path
             .as_ref()
@@ -161,7 +207,10 @@ impl OfficeDocument {
             Some(extension) if extension.eq_ignore_ascii_case("odt") => OfficeFormat::Odt,
             _ => return Err(OfficeError::UnsupportedFormat),
         };
-        let package: Arc<[u8]> = fs::read(path)?.into();
+        Self::from_package(format, fs::read(path)?.into())
+    }
+
+    fn from_package(format: OfficeFormat, package: Arc<[u8]>) -> OfficeResult<Self> {
         let mut archive = ZipArchive::new(Cursor::new(package.as_ref()))?;
         let mut xml = String::new();
         archive
@@ -299,6 +348,37 @@ impl OfficeSnapshot {
     }
 }
 
+fn blank_package(format: OfficeFormat) -> OfficeResult<Arc<[u8]>> {
+    let mut writer = ZipWriter::new(Cursor::new(Vec::<u8>::new()));
+    let deflate = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    let parts: &[(&str, &str)] = match format {
+        OfficeFormat::Docx => &[
+            ("[Content_Types].xml", DOCX_CONTENT_TYPES),
+            ("_rels/.rels", DOCX_ROOT_RELS),
+            ("word/document.xml", DOCX_BLANK_DOCUMENT),
+            ("word/_rels/document.xml.rels", DOCX_DOCUMENT_RELS),
+            ("word/styles.xml", DOCX_STYLES),
+        ],
+        OfficeFormat::Odt => {
+            writer.start_file(
+                "mimetype",
+                SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored),
+            )?;
+            writer.write_all(ODT_MIMETYPE.as_bytes())?;
+            &[
+                ("content.xml", ODT_BLANK_CONTENT),
+                ("styles.xml", ODT_STYLES),
+                ("META-INF/manifest.xml", ODT_MANIFEST),
+            ]
+        }
+    };
+    for (name, xml) in parts {
+        writer.start_file(*name, deflate)?;
+        writer.write_all(xml.as_bytes())?;
+    }
+    Ok(writer.finish()?.into_inner().into())
+}
+
 fn read_paragraphs(format: OfficeFormat, xml: &str) -> OfficeResult<Vec<OfficeParagraph>> {
     let parsed = Document::parse(xml)?;
     let body = match format {
@@ -342,14 +422,52 @@ fn read_paragraphs(format: OfficeFormat, xml: &str) -> OfficeResult<Vec<OfficePa
                 .map(str::to_owned),
         };
         let mut runs = Vec::new();
-        for text in paragraph.descendants().filter(|node| node.is_text()) {
-            // Nested containers (for example a drawing text box) declare their own
-            // paragraphs; their text belongs to those paragraphs, not this one.
-            if nearest_paragraph(format, text) != Some(paragraph) {
+        for node in paragraph.descendants() {
+            // A text box may contain nested paragraphs with independent run indices.
+            if nearest_paragraph(format, node) != Some(paragraph) {
                 continue;
             }
-            if let Some(run) = read_run(format, paragraph, text, xml) {
-                runs.push(run);
+            if node.is_text() {
+                if let Some(run) = read_run(format, paragraph, node, xml) {
+                    runs.push(run);
+                }
+            } else if format == OfficeFormat::Docx
+                && node.has_tag_name((WORD_NS, "t"))
+                && node.children().all(|child| !child.is_text())
+            {
+                // roxmltree has no text node for <w:t></w:t>; its zero-width
+                // position remains a real, editable XML anchor.
+                if let Some(word_run) = node
+                    .ancestors()
+                    .take_while(|ancestor| *ancestor != paragraph)
+                    .find(|ancestor| ancestor.has_tag_name((WORD_NS, "r")))
+                {
+                    if let Some(position) = empty_element_text_start(node, xml) {
+                        runs.push(OfficeTextRun {
+                            text: String::new(),
+                            style_name: None,
+                            formatting_xml: child_xml(word_run, WORD_NS, "rPr", xml),
+                            text_range: position..position,
+                            word_open_tag: Some(node.range().start..position),
+                            word_space: node
+                                .attribute((roxmltree::NS_XML_URI, "space"))
+                                .map(str::to_owned),
+                        });
+                    }
+                }
+            }
+        }
+        if format == OfficeFormat::Odt && runs.is_empty() {
+            // <text:p></text:p> also has no text node. Insert directly into it.
+            if let Some(position) = empty_element_text_start(paragraph, xml) {
+                runs.push(OfficeTextRun {
+                    text: String::new(),
+                    style_name: None,
+                    formatting_xml: None,
+                    text_range: position..position,
+                    word_open_tag: None,
+                    word_space: None,
+                });
             }
         }
         paragraphs.push(OfficeParagraph {
@@ -360,6 +478,26 @@ fn read_paragraphs(format: OfficeFormat, xml: &str) -> OfficeResult<Vec<OfficePa
         });
     }
     Ok(paragraphs)
+}
+
+fn empty_element_text_start(element: Node<'_, '_>, xml: &str) -> Option<usize> {
+    let range = element.range();
+    let bytes = xml[range.clone()].as_bytes();
+    let mut quoted = None;
+    for (index, byte) in bytes.iter().enumerate() {
+        match (*byte, quoted) {
+            (b'\'' | b'"', None) => quoted = Some(*byte),
+            (value, Some(quote)) if value == quote => quoted = None,
+            (b'>', None) => {
+                if index > 0 && bytes[index - 1] != b'/' {
+                    return Some(range.start + index + 1);
+                }
+                return None;
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 fn nearest_paragraph<'a, 'input>(

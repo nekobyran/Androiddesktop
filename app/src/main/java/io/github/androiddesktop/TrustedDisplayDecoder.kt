@@ -12,13 +12,12 @@ import android.view.Surface
 
 import java.io.DataInputStream
 import java.io.EOFException
-import android.net.LocalSocket
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** Decodes the authenticated local AVC stream directly into the managed window Surface. */
 class TrustedDisplayDecoder(
     private val streamName: String,
-    private val connectStream: () -> LocalSocket,
+    private val connectStream: () -> CoreLocalTransport.Connection,
     private val width: Int,
     private val height: Int,
     private val fps: Int,
@@ -30,7 +29,7 @@ class TrustedDisplayDecoder(
     private val onError: (String) -> Unit,
 ) {
     private val running = AtomicBoolean(false)
-    @Volatile private var socket: LocalSocket? = null
+    @Volatile private var socket: CoreLocalTransport.Connection? = null
     @Volatile private var worker: Thread? = null
 
     fun start() {

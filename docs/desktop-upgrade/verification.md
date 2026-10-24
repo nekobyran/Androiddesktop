@@ -2,6 +2,20 @@
 
 持续目标：完整升级应用分身、桌面与移动 UI、内置应用、多窗口性能和远程控制。整体状态为进行中。
 
+## 2026-10-25 0.3.37 真机 Shizuku、DPI 与模式回归
+
+用户连接的 BRQ-AN00 / Android 12 API 31 上，0.3.36 已真实复现授权 UID 2000 后仍无法连接核心。SELinux 日志明确拒绝 `untrusted_app -> shell unix_stream_socket connectto`。当前由官方 Shizuku UserService 连接、验证核心对端 UID 并传递 ParcelFileDescriptor；应用使用带超时与关闭唤醒的双向连接，控制、持续输入、AVC 流均已迁移。参考来源已写入 README。
+
+第二处真机失败为 `WindowContainerTransaction.setDensityDpi` 不存在；对照 AOSP Android 12、13、14 源码，确认该接口自 Android 14 引入。Android 11–13 使用 VirtualDisplay 的密度继承，Android 14 及以上继续使用任务密度设置。0.3.37 正式包真机 display 38 / task 83 Shizuku 首帧 640.22 ms，display 39 / task 84 系统设置已确认首帧；新的核心 PID 22339 经官方 UserService 冷启动后认证成功，协议 11、UID 2000。真实安装版本为 code 40 / 0.3.37。
+
+冷启动后再次创建 display 40 / task 86，真实触摸 Shizuku 窗口的授权应用卡片后进入 `ApplicationManagementActivity`，任务仍位于 display 40，已人工检查窗口内实际画面，证明输入转发有效。汇总证据为 `verification/shizuku-regression/release-0.3.37-verification.json`。
+
+`verification/shizuku-regression/build-37-api31/` 四 ABI Debug、AndroidTest、单元任务与 Lint 成功。真机 `physical/lifecycle-transport-debug-tests.log` 12/12（9.814 秒）通过，含独立桌面配置档激活、框架配置变化后有效 DPI/字体和同一 Dock 视图保持、隐藏两个显示器时字体不恢复、离开工作区字体恢复，以及 FD 双向传输、超时和阻塞读取释放。修复后的引导测试清理使用专门的文件夹删除动作，未删除其他桌面数据。
+
+正式四 ABI 构建及 Release Lint/测试包签名见 `release-37-{build,checks}.stdout.log`；专用 MuMu 2（创建标识 1792820406245259）安装正式 x86_64 包后，设置下拉真实触摸与持久化测试 1/1 通过。真机 `physical/release-focus-summary.json` 记录 24 次焦点切换、3 组音量往返，音量从原值 7 改动后恢复。运行日志未出现移动模式回退或窗口启动终止。宿主 gfxinfo 332 帧、P50 27 ms、P95 57 ms、243 帧错过 deadline，性能目标仍未达成；不能把此样本写成视频 FPS 或高性能验收通过。
+
+全部 Office、体积、远控及多窗口性能目标继续保持进行中。真机个人界面截图和完整 UI 树保留在本地，公开交付记录仅保留必要的运行证据。
+
 ## 2026-10-24 0.3.36 Shizuku 修复交付
 
 0.3.36 / versionCode 39 已完成四 ABI 正式签名构建、Release Lint、测试 APK 构建与签名，并在专用 MuMu 2 / Android 15 x86_64 上安装运行。[0.3.36 Release](https://github.com/nekobyran/Androiddesktop/releases/tag/v0.3.36) 于 2026-10-24 20:41:46（UTC+8）正式发布，已核验为 Latest、非草稿、非预发布；四 APK 和源码 ZIP 五项资产均为 uploaded，名称和字节数与本地产物一致。在线发布证据为 `verification/desktop-upgrade/release-0.3.36-published.json`，最新交付摘要为 `verification/desktop-upgrade/latest-release-delivery.json`。

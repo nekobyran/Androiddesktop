@@ -10,6 +10,7 @@ import android.graphics.Rect
 import android.os.Build
 import android.os.IBinder
 import rikka.shizuku.Shizuku
+import java.io.IOException
 import java.util.concurrent.Callable
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.CountDownLatch
@@ -123,6 +124,11 @@ class ShizukuCoreBridge private constructor(context: Context) {
                 return
             }
             service = binder?.let(IShizukuCoreService.Stub::asInterface)
+            CoreLocalTransport.setSocketBroker(if (binder == null) null else CoreLocalTransport.SocketBroker { socketName, timeoutMs ->
+                val remote = service ?: throw IOException("Shizuku core service disconnected")
+                try { remote.openCoreSocket(socketName, timeoutMs) }
+                catch (error: android.os.RemoteException) { throw IOException("Shizuku core socket transfer failed", error) }
+            })
             binding = false
             lastStage = if (binder != null) "user-service-connected" else "user-service-null-binder"
             lastDetail = name?.flattenToShortString().orEmpty()
@@ -132,6 +138,7 @@ class ShizukuCoreBridge private constructor(context: Context) {
 
         override fun onServiceDisconnected(name: ComponentName?) {
             service = null
+            CoreLocalTransport.setSocketBroker(null)
             binding = false
             if (!resetPending && coreStartSession.phase() == CoreStartSession.Phase.STARTING) {
                 coreStartSession.markTerminal()
@@ -144,6 +151,7 @@ class ShizukuCoreBridge private constructor(context: Context) {
 
     private val binderReceivedListener = Shizuku.OnBinderReceivedListener {
         service = null
+        CoreLocalTransport.setSocketBroker(null)
         binding = false
         lastStage = "shizuku-binder-received"
         lastDetail = "Shizuku service binder is available"
@@ -153,6 +161,7 @@ class ShizukuCoreBridge private constructor(context: Context) {
 
     private val binderDeadListener = Shizuku.OnBinderDeadListener {
         service = null
+        CoreLocalTransport.setSocketBroker(null)
         binding = false
         coreStartSession.markTerminal()
         lastStage = "shizuku-binder-dead"
@@ -564,6 +573,7 @@ class ShizukuCoreBridge private constructor(context: Context) {
                 return false
             }
             service = null
+            CoreLocalTransport.setSocketBroker(null)
             binding = false
             bindLatch?.countDown()
             bindLatch = null
@@ -833,7 +843,7 @@ class ShizukuCoreBridge private constructor(context: Context) {
         const val REQUEST_PERMISSION_CODE = 0x5348
         const val SHIZUKU_PACKAGE = "moe.shizuku.privileged.api"
         private const val USER_SERVICE_TAG = "androiddesktop_privileged_core"
-        private const val USER_SERVICE_PROTOCOL_VERSION = 2
+        private const val USER_SERVICE_PROTOCOL_VERSION = 3
 
         const val OFFICIAL_SETUP_URL = "https://shizuku.rikka.app/zh-hans/guide/setup/"
         const val OFFICIAL_DOWNLOAD_URL = "https://shizuku.rikka.app/download/"

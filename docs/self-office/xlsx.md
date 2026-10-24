@@ -1,4 +1,4 @@
-# 自研 XLSX 核心：读取、编辑、公式与保存
+# 自研 XLSX 核心：新建、读取、编辑、公式与保存
 
 ## 范围
 
@@ -6,6 +6,7 @@
 
 当前实现覆盖：
 
+- `Spreadsheet::create(path, sheet_name)` 新建真实 OOXML XLSX 压缩包：`[Content_Types].xml`、根关系、工作簿及关系、空工作表和默认样式；`persist_noclobber` 防止覆盖已有文件，新建完成立即返回可编辑模型。
 - `xl/workbook.xml` 与 `xl/_rels/workbook.xml.rels` 的工作表名称、关系 ID 和目标 part 解析。
 - 每个 worksheet 的 `sheetData`、单元格地址、文字、数值、布尔和公式。
 - `sharedStrings.xml` 的普通字符串与 rich text 字符串。
@@ -19,6 +20,11 @@
 
 ```rust
 use androiddesktop_core::office::{CellValue, Spreadsheet};
+
+// 不覆盖现有文件；表名支持中文和需转义的 XML 特殊字符。
+let mut fresh = Spreadsheet::create("/documents/new.xlsx", "数据<&>猫")?;
+fresh.set_text("数据<&>猫", "A1", "初始输入")?;
+fresh.save_to("/documents/new.xlsx")?;
 
 let mut book = Spreadsheet::open("/documents/example.xlsx")?;
 book.set_text("数据", "A1", "修改 <&> 猫")?;
@@ -34,6 +40,7 @@ book.save_to("/documents/example-edited.xlsx")?;
 
 | API | 契约 |
 | --- | --- |
+| `Spreadsheet::create(path, sheet_name)` | 创建单工作表的空白 XLSX 并立刻返回模型；已存在路径报 `Io(AlreadyExists)`，不覆盖。表名不得为空、超过 31 个 UTF-16 单元或含 Excel 保留字符，非法名报 `InvalidSheetName`。 |
 | `Spreadsheet::open(path)` | 打开磁盘上的 XLSX ZIP 包，解析 workbook、关系、worksheet、共享字符串和样式。 |
 | `sheets()` / `sheet(name)` | 按 workbook 顺序访问工作表；名称查找先精确匹配，再按 ASCII 大小写不敏感匹配。 |
 | `Worksheet::cell("A1")` / `cells()` | 读取现有单元格；缺失单元格返回 `CellNotFound`。 |
@@ -45,7 +52,9 @@ book.save_to("/documents/example-edited.xlsx")?;
 
 `CellValue` 包含 `Blank`、`Text`、`Number`、`Boolean`、`Formula`。公式单元格保存公式文本，不把计算结果冒充为静态值。`ComputedValue` 包含 `Blank`、`Text`、`Number`、`Boolean`。
 
-## 保存契约
+## 新建及保存契约
+
+新建时先校验工作表名称，工作簿 `sheet` 与工作表关系使用同一个 `rId1`；`xl/styles.xml` 包含默认字体、填充、边框、`cellStyleXfs`、`cellXfs` 和 Normal 样式。空表的 `<sheetData/>` 本身不显示文字或伪造单元格；首次 `set_*` 可以插入行/单元格。创建过程将 ZIP 写入同目录临时文件并调用 `persist_noclobber`，不会静默覆盖已有文档。后续 `save_to(path)` 仍按原有 API 支持显式覆盖保存。
 
 1. 修改先进入内存工作表模型，只有执行 `save_to` 才写盘。
 2. 目标目录内的 `NamedTempFile` 接收完整 ZIP，`finish` 和 `sync_all` 后用 `persist` 提交。
@@ -91,7 +100,7 @@ book.save_to("/documents/example-edited.xlsx")?;
 
 ## 开源来源与许可
 
-实施前只读检查了两个 Rust 电子表格项目，借鉴 workbook、worksheet、shared strings、styles、relationships 和 writer 的分层方式，没有复制源码或链接其 crate：
+实施前通过 GitHub 核对了两个 Rust 电子表格项目，并参考 OOXML [SpreadsheetML 文件包结构](https://learn.microsoft.com/en-us/office/open-xml/spreadsheet/structure-of-a-spreadsheetml-document) 检查新建时的 workbook → worksheet/styles 关系和 `[Content_Types].xml` 声明。借鉴 workbook、worksheet、shared strings、styles、relationships 和 writer 的分层方式，没有复制源码或链接其 crate：
 
 | 上游 | 许可 | 借鉴范围 |
 | --- | --- | --- |
@@ -124,7 +133,7 @@ cargo test --lib office::spreadsheet -- --test-threads=2 --nocapture
 ```
 
 首轮按 TDD 先写测试，得到 25 处符号缺失的 RED（退出码 101），实现后 4/4 通过。
-完整 `cargo test --locked` 为 119/119 通过（库测试 95、浏览器库集成测试 10、桌面文件项集成测试 6、dock 集成测试 8、文档测试 0）。
+旧 XLSX 首段完成时完整 `cargo test --locked` 为 119/119 通过（库测试 95、浏览器库集成测试 10、桌面文件项集成测试 6、dock 集成测试 8、文档测试 0）。新增空白 DOCX/ODT/XLSX 三项后，全量 **122/122 通过**（库测试 98、集成测试 24、文档测试 0），其中 XLSX 首次建立真实最小 ZIP 包、XML 特殊字符表名、公式编辑/计算、保存重开和目标路径防覆盖均经过实际断言。
 
 证据：
 
@@ -132,4 +141,9 @@ cargo test --lib office::spreadsheet -- --test-threads=2 --nocapture
 - `verification/self-office/06-xlsx-green.log`
 - `verification/self-office/07-xlsx-clippy.log`
 - `verification/self-office/08-xlsx-full-lib.log`
-- `verification/self-office/11-xlsx-full-test.log`
+- `verification/self-office/11-xlsx-full-test.log`（原 119 项阶段）
+- `verification/self-office/12-create-red.log`（新建接口 RED，缺 7 项符号）
+- `verification/self-office/15-create-green-roundtrip.log`（3 项空白文件生成、结构、编辑往返验证）
+- `verification/self-office/16-create-full-test.log`（完整 122 项通过）
+- `verification/self-office/18-create-fmt-check.log`（格式检查，退出码 0）
+- `verification/self-office/19-create-clippy.log`（Clippy 退出码 0；仅其他旧文件有 `chunks_exact` 建议，本次 Office 新增实现无警告）

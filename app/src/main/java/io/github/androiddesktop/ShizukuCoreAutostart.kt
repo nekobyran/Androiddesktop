@@ -80,7 +80,7 @@ object ShizukuCoreAutostart {
             } finally {
                 scheduled.set(false)
                 if (rerunPending.getAndSet(false)) {
-                    schedule("coalesced-after-$reason")
+                    schedule("coalesced")
                 }
             }
         }

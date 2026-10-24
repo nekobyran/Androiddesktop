@@ -1,5 +1,7 @@
 package io.github.androiddesktop;
 
+import android.os.ParcelFileDescriptor;
+
 interface IShizukuCoreService {
     /**
      * Enqueues core startup. PENDING means the request is owned by the UserService startup
@@ -15,5 +17,7 @@ interface IShizukuCoreService {
      * A timeout returns the current state; it does not cancel the UserService start lifecycle.
      */
     String awaitCoreState(int timeoutMs) = 6;
+    /** Connect in the authorized shell domain and transfer the connected socket through Binder. */
+    ParcelFileDescriptor openCoreSocket(String name, int readTimeoutMs) = 7;
     void destroy() = 16777114;
 }

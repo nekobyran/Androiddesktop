@@ -4,13 +4,13 @@
 
 Androiddesktop 的 Office 目标是由轻量 Rust 核心处理文档、排版与导出，Android 层负责输入、窗口和系统文件。目标正式 APK 约 20 MB。0.3.36 ARM64 APK 为 211.24 MiB，其中 LibreOffice 原生库约 195.32 MiB、资源约 6.88 MiB。该版本仍内置 LibreOffice；自研核心的接入和替换尚未完成。
 
-后续已补齐 [XLSX 文件模型、单元格编辑和基础公式计算](../self-office/xlsx.md)，合并后的宿主 Rust 测试为 119/119 通过，严格 Clippy 无警告，记录见 `verification/self-office/11-xlsx-full-test.log`、`07-xlsx-clippy.log`。下文的 112 项是 DOCX/ODT 首段完成时的历史结果。
+后续已补齐 [XLSX 文件模型、单元格编辑和基础公式计算](../self-office/xlsx.md)，进一步实现三种文件的空白新建与首次编辑。当前宿主 Rust 全量测试 **122/122 通过**，其中本轮新增 3 项；记录见 `verification/self-office/15-create-green-roundtrip.log` 和 `16-create-full-test.log`。此前 XLSX 阶段 119 项、DOCX/ODT 首段 112 项都是历史结果。
 
 本段位于 `project/androiddesktop-rust-core/src/office/`，提供 DOCX 和 ODT 的可编辑结构化文档模型与持久化文件输出。它已从现有 Rust crate 的 `pub mod office` 导出，可被未来 JNI 适配器调用；本段不修改现有 `NativeOfficeEngine` 和 `OfficeWindowPanel`。当前 Kotlin `Session` 的 `org.libreoffice.kit.Document`、瓦片绘制和 UNO 命令仍属于旧引擎契约。
 
 ### 已实现的文件垂直路径
 
-1. `OfficeDocument::open(path)` 从磁盘打开 DOCX/ODT ZIP 包，分别读取 `word/document.xml`、`content.xml`。
+1. `OfficeDocument::create(OfficeFormat::Docx | OfficeFormat::Odt)` 在内存生成可编辑空白文档，提供真正空的首段 run（无可见空格或提示文字），且构造时不占用文件路径；`OfficeDocument::open(path)` 从磁盘打开 DOCX/ODT ZIP 包，分别读取 `word/document.xml`、`content.xml`。
 2. 模型按原有文档顺序保留段落、表格单元格中的段落及可编辑文本段。DOCX 暴露段落 `w:pPr` 和文本所在 `w:rPr` 原始属性片段；ODT 暴露 `text:p`、`text:h` 及文本 `text:span` 样式名。
 3. `replace_run_text(paragraph, run, text)` 编辑指定文本段。XML 实体按 XML 规则转义；DOCX 的首尾空格按需设置 `xml:space="preserve"`。
 4. `snapshot()` 冻结当前编辑版；之后继续编辑原模型不影响已冻结快照。`OfficeSnapshot::write_to(path)` 和 `OfficeDocument::save_to(path)` 将完整 DOCX/ODT 文件写入同目录临时文件后提交。
@@ -19,7 +19,7 @@ Androiddesktop 的 Office 目标是由轻量 Rust 核心处理文档、排版与
 ### 程序接口示例
 
 ```rust
-use androiddesktop_core::office::OfficeDocument;
+use androiddesktop_core::office::{OfficeDocument, OfficeFormat};
 
 let mut document = OfficeDocument::open("/documents/example.docx")?;
 let before_more_edits = {
@@ -30,13 +30,21 @@ document.replace_run_text(0, 0, "后续版本")?;
 
 before_more_edits.write_to("/documents/first.docx")?;
 document.save_to("/documents/latest.docx")?;
+
+// 生成没有占位字符、可立即编辑的空白文档。
+let mut blank = OfficeDocument::create(OfficeFormat::Docx)?;
+assert_eq!(blank.paragraphs()[0].runs()[0].text(), "");
+blank.replace_run_text(0, 0, "新建文档：猫 <&> Ω")?;
+blank.save_to("/documents/new.docx")?;
 ```
+
+`OfficeDocument::create(format)` 在内存组装真实 Office ZIP 包并复用 `open` 的解析/编辑模型；DOCX 带 `[Content_Types].xml`、包根及正文关系、`word/document.xml` 和 `word/styles.xml`。ODT 第一 ZIP 条目是无 extra field 的 Stored `mimetype`，含 `META-INF/manifest.xml` 的 `/`、`content.xml`、`styles.xml` 声明与对应 XML。空 `<w:t></w:t>` 和 `<text:p></text:p>` 的零宽文本锚点可被 `replace_run_text(0, 0, ...)` 编辑；清空后保存、重开仍保留编辑入口。`create` 不接受目标路径，首次输出使用既有的显式 `save_to(path)` 覆盖语义。
 
 文档格式目前由文件扩展名识别，两个 API 都输出可由标准 ZIP/OOXML/ODF 读取器重新打开的文件，而非 JSON 或纯文本。每个 run 对应一个底层 XML 文本节点；原有样式和非文本节点在写回时完整保留。
 
 ## 开源来源、策略与许可
 
-实施前通过 GitHub 检索了 Rust DOCX/ODF/ZIP/XML 项目。选择保留原始 XML 字节范围并做局部替换，是为了完整保留尚未建模的办公对象和未知包条目。依赖只承担 ZIP/XML 基础设施，不引入成品 Office 引擎。
+实施前通过 GitHub 核对了 [docx-rs](https://github.com/bokuweb/docx-rs) 的文档包写入逻辑，并参照 [OOXML Word 文档结构](https://learn.microsoft.com/en-us/office/open-xml/word/structure-of-a-wordprocessingml-document) 和 [ODF 包约束](https://docs.oasis-open.org/office/OpenDocument/v1.3/os/part2-packages/OpenDocument-v1.3-os-part2-packages.html) 生成根关系、内容类型、样式和 ODT 首条 Stored `mimetype`、manifest。选择保留原始 XML 字节范围并做局部替换，是为了完整保留尚未建模的办公对象和未知包条目。依赖只承担 ZIP/XML 基础设施，不引入成品 Office 引擎。
 
 | 上游源码 | 许可 | 本工程使用 |
 | --- | --- | --- |
@@ -61,6 +69,8 @@ document.save_to("/documents/latest.docx")?;
 
 2026-10-24 测试证据：先写 4 项用例，首次编译因 `OfficeDocument` / `OfficeFormat` 未实现得到预期 RED（11 处符号缺失，退出码 1）；补齐核心后 4/4 通过。新增覆盖保存第 5 项后，`cargo test` 全部 **112/112 通过**（库测试 88、已有集成测试 24、文档测试 0），`cargo fmt --all --check` 退出码 0，`cargo clippy --all-targets` 退出码 0。Clippy 仅保留旧代码 `lib.rs`、`office_tiles.rs` 的 `chunks_exact` 建议，新增 Office 文件没有警告。这些是 Windows 宿主 Rust 测试，不代表 Android JNI 接入、真实 APK 或排版功能验收。
 
+空白新建阶段继续按 TDD：先新增 3 项结构与编辑往返测试，`cargo test --locked --lib test_create_blank` 因缺少构造入口产生 7 项预期符号错误（RED，退出码 101，`verification/self-office/12-create-red.log`）；实现后 3/3 通过，完整 `cargo test --locked` 为 **122/122 通过**（库测试 98、集成测试 10+6+8、文档测试 0）。测试同时核对 ODT 首个 ZIP 条目为 Stored 且无额外字段、manifest 内容，DOCX 内容类型和关系、真实空 run 多次编辑，以及 XLSX 内容类型、关系、空表、公式计算和存在文件拒绝覆盖。证据见 `verification/self-office/15-create-green-roundtrip.log`、`16-create-full-test.log`。限定 Office 源文件完成 rustfmt（`17-create-rustfmt.log`），`cargo fmt --all -- --check` 退出码 0（`18-create-fmt-check.log`）；`cargo clippy --all-targets --locked` 退出码 0（`19-create-clippy.log`），仅输出 `lib.rs` 和 `office_tiles.rs` 已有的 `chunks_exact` 风格建议，本次 Office 新建源文件未出现 Clippy 警告。
+
 所有 `cargo test`、`cargo clippy` 等工程构建均需经 `D:\vibecoding\project\codex-desktop-keeper\command\Invoke-LowMemoryBuild.ps1` 的共享内存队列启动。
 
 ## 面向约 20 MB APK 与 WPS 级能力的后续工程
@@ -77,4 +87,4 @@ document.save_to("/documents/latest.docx")?;
 
 ### 首段的实际限制
 
-当前 DOCX/ODT 编辑粒度为原本存在的 XML 文本节点。它保留 `w:tab`、`text:s`、断行、图形、表格等未修改结构，但尚未把这些对象表示为可编辑实体；不能插入新段落或新 run。XML 主文档需为 UTF-8；加密包和受密码保护文档尚未实现。数字签名在修改被签名内容后不再有效。文档排版、打印、PDF 转换、PPTX 等尚无自研执行路径，XLSX 文件模型也尚未接入 Android 编辑界面，因此不能作为 WPS 级生产编辑器替代现有 APK。
+当前 DOCX/ODT 编辑粒度为 XML 文本节点及合法的空白 `<w:t></w:t>` / `<text:p></text:p>` 锚点，新建文档可首次输入及清空后再次输入。它保留 `w:tab`、`text:s`、断行、图形、表格等未修改结构，但尚未把这些对象表示为可编辑实体；不能任意插入新段落或新 run。自闭合 `<w:p/>` 和 `<text:p/>` 的自由插入尚未接入当前编辑模型。XML 主文档需为 UTF-8；加密包和受密码保护文档尚未实现。数字签名在修改被签名内容后不再有效。文档排版、打印、PDF 转换、PPTX 等尚无自研执行路径，XLSX 文件模型也尚未接入 Android 编辑界面，因此不能作为 WPS 级生产编辑器替代现有 APK。
