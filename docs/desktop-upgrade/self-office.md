@@ -79,7 +79,7 @@ blank.save_to("/documents/new.docx")?;
 
 实施前检索 GitHub `bokuweb/docx-rs` 会话接口，未找到可直接复用的会话实现；本层自行实现，复用上表已列出的 ZIP/XML 文件模型与依赖。未增加依赖。
 
-证据：`verification/self-office/20-session-red.log` 为缺少会话 API 的预期编译失败；`21-session-green.log` 四项通过，覆盖文本/表格往返、独立编辑、公式、清空单元格、关闭失效、保存失败及已有文件保留。`22-session-final-gates.log` 中 fmt 检查、严格 Clippy、完整宿主回归 **126/126** 通过（库 102、集成 10+6+8）。此会话层尚未接入 Android JNI 和编辑界面，不属于 0.3.38 APK。
+证据：`verification/self-office/20-session-red-result.json` 记录缺少会话 API 时的预期编译失败；`21-session-green-result.json` 记录四项通过，覆盖文本/表格往返、独立编辑、公式、清空单元格、关闭失效、保存失败及已有文件保留。最初的外层 `20/21/22-*.log` 只捕获队列输出，编译器输出由工具会话返回；之后在子进程内持久化完整输出，`Final-cargo.log` 中 fmt 检查、严格 Clippy、完整宿主回归 **126/126** 通过（库 102、集成 10+6+8）。此会话层尚未接入 Android JNI 和编辑界面，不属于 0.3.38 APK。
 
 ## 面向约 20 MB APK 与 WPS 级能力的后续工程
 
