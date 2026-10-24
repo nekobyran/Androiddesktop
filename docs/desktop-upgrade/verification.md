@@ -4,6 +4,8 @@
 
 ## 2026-10-25 0.3.37 真机 Shizuku、DPI 与模式回归
 
+[0.3.37 正式 Release](https://github.com/nekobyran/Androiddesktop/releases/tag/v0.3.37) 已发布并核验为 Latest、非草稿、非预发布，四 ABI APK 与源码 ZIP 五项均 uploaded。发布证据为 `verification/desktop-upgrade/release-0.3.37-published.json`；最新交付记录为 `verification/desktop-upgrade/latest-release-delivery.json`。真机保留已启用的正式 0.3.37，开发包保持停用。
+
 用户连接的 BRQ-AN00 / Android 12 API 31 上，0.3.36 已真实复现授权 UID 2000 后仍无法连接核心。SELinux 日志明确拒绝 `untrusted_app -> shell unix_stream_socket connectto`。当前由官方 Shizuku UserService 连接、验证核心对端 UID 并传递 ParcelFileDescriptor；应用使用带超时与关闭唤醒的双向连接，控制、持续输入、AVC 流均已迁移。参考来源已写入 README。
 
 第二处真机失败为 `WindowContainerTransaction.setDensityDpi` 不存在；对照 AOSP Android 12、13、14 源码，确认该接口自 Android 14 引入。Android 11–13 使用 VirtualDisplay 的密度继承，Android 14 及以上继续使用任务密度设置。0.3.37 正式包真机 display 38 / task 83 Shizuku 首帧 640.22 ms，display 39 / task 84 系统设置已确认首帧；新的核心 PID 22339 经官方 UserService 冷启动后认证成功，协议 11、UID 2000。真实安装版本为 code 40 / 0.3.37。
