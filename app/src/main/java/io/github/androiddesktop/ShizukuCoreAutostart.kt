@@ -34,6 +34,7 @@ object ShizukuCoreAutostart {
             reason == "binder-received" ||
             reason == "listener-attached" ||
             reason == "permission-granted" ||
+            reason == "user-service-connected" ||
             reason == "binder-dead"
         ) {
             schedule("shizuku:$reason")

@@ -24,10 +24,10 @@ import kotlin.math.roundToInt
 /**
  * Hosts an arbitrary third-party app through a shell-owned VirtualDisplay.
  *
- * The uid=2000 shell core owns the display and AVC encoder. The architecture is strict-trusted:
- * if the OEM does not grant the selected privileged identity ADD_TRUSTED_DISPLAY, display creation
- * fails explicitly with a capability diagnostic. No non-trusted VirtualDisplay is substituted or
- * reported as success.
+ * The privileged core owns the real display and AVC encoder. Display flags follow its actual
+ * permissions: trusted displays use independent focus/group features; shell identities without
+ * ADD_TRUSTED_DISPLAY create public own-content displays and report trusted=false. Launch is
+ * accepted only after the requested task and a rendered frame are observed on that display.
  */
 class EmbeddedAppSurfaceView(
     context: Context,
@@ -209,7 +209,7 @@ class EmbeddedAppSurfaceView(
     fun retryAfterCoreReady(): Boolean {
         if (released || startInFlight || sessionInfo != null) return false
         val state = currentState
-        if (!state.terminalFailure || state.coreConnected) return false
+        if (state.launched || state.coreConnected) return false
 
         if (!surfaceView.holder.surface.isValid || lastViewWidth <= 0 || lastViewHeight <= 0) {
             publish(
@@ -225,6 +225,11 @@ class EmbeddedAppSurfaceView(
 
         startTrustedSession(lastViewWidth, lastViewHeight)
         return true
+    }
+
+    fun onCoreStartupFailed(detail: String) {
+        if (released || sessionInfo != null || currentState.coreConnected || currentState.launched) return
+        postTerminal(detail, coreConnected = false)
     }
 
     private fun startTrustedSession(viewWidth: Int, viewHeight: Int) {
@@ -251,6 +256,18 @@ class EmbeddedAppSurfaceView(
         CoreIoDispatcher.executeDisplay {
             val coreStatus = ensureShellCore()
             if (!coreStatus.ready) {
+                val bridge = ShizukuCoreBridge.get(context)
+                if (bridge.coreStartPending()) {
+                    post {
+                        startInFlight = false
+                        if (released) return@post
+                        publish(State(null, false, false, "CORE 启动仍在继续 · ${coreStatus.detail}"))
+                        // Settlement may arrive while this UI commit is queued. Do not lose its
+                        // retry edge merely because startInFlight was true when it was delivered.
+                        if (!bridge.coreStartPending()) retryAfterCoreReady()
+                    }
+                    return@executeDisplay
+                }
                 postTerminal("可信显示无法启动：${coreStatus.detail}", coreConnected = false)
                 return@executeDisplay
             }
@@ -393,7 +410,7 @@ class EmbeddedAppSurfaceView(
         }
     }
     private fun displayLabel(info: PrivilegedCoreClient.TrustedDisplayInfo): String =
-        if (info.trusted) "TRUSTED display=${info.displayId}" else "COMPAT display=${info.displayId} (non-trusted)"
+        if (info.trusted) "TRUSTED display=${info.displayId}" else "PUBLIC display=${info.displayId} (non-trusted)"
 
     private data class CoreStatus(val ready: Boolean, val detail: String)
 

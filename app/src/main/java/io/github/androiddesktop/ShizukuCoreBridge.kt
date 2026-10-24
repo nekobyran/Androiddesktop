@@ -17,6 +17,7 @@ import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.locks.ReentrantLock
 
 
 /**
@@ -71,6 +72,12 @@ class ShizukuCoreBridge private constructor(context: Context) {
     private var bindLatch: CountDownLatch? = null
 
     @Volatile
+    private var resetPending = false
+
+    @Volatile
+    private var resetLatch: CountDownLatch? = null
+
+    @Volatile
     private var lastStage: String = "idle"
 
     @Volatile
@@ -78,6 +85,11 @@ class ShizukuCoreBridge private constructor(context: Context) {
 
     private val remoteCallSequence = AtomicInteger(1)
     private val availabilityListeners = CopyOnWriteArraySet<AvailabilityListener>()
+    private val coreStartSession = CoreStartSession { reason -> notifyAvailabilityListeners(reason) }
+    private val settlementLock = Any()
+
+    @Volatile
+    private var settlementObserver: Thread? = null
 
     private val userServiceArgs: Shizuku.UserServiceArgs by lazy {
 
@@ -97,22 +109,33 @@ class ShizukuCoreBridge private constructor(context: Context) {
             .daemon(true)
             .processNameSuffix("desktop_core")
             .debuggable(debuggable)
-            .version(version)
+            // The AIDL transaction set changed with requestCoreStart/awaitCoreState. Keep a
+            // protocol component in the daemon version so an unchanged APK versionCode still
+            // replaces a previously bound UserService process.
+            .version(version * 10 + USER_SERVICE_PROTOCOL_VERSION)
 
     }
 
         private val serviceConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
+            if (resetPending) {
+                bindLatch?.countDown()
+                return
+            }
             service = binder?.let(IShizukuCoreService.Stub::asInterface)
             binding = false
             lastStage = if (binder != null) "user-service-connected" else "user-service-null-binder"
             lastDetail = name?.flattenToShortString().orEmpty()
             bindLatch?.countDown()
+            if (binder != null) coreStartSession.onUserServiceConnected()
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
             service = null
             binding = false
+            if (!resetPending && coreStartSession.phase() == CoreStartSession.Phase.STARTING) {
+                coreStartSession.markTerminal()
+            }
             lastStage = "user-service-disconnected"
             lastDetail = name?.flattenToShortString().orEmpty()
             bindLatch?.countDown()
@@ -131,6 +154,7 @@ class ShizukuCoreBridge private constructor(context: Context) {
     private val binderDeadListener = Shizuku.OnBinderDeadListener {
         service = null
         binding = false
+        coreStartSession.markTerminal()
         lastStage = "shizuku-binder-dead"
         lastDetail = "Shizuku service binder died"
         bindLatch?.countDown()
@@ -152,6 +176,10 @@ class ShizukuCoreBridge private constructor(context: Context) {
 
     fun addAvailabilityListener(listener: AvailabilityListener) {
         availabilityListeners += listener
+        if (coreStartSession.phase() == CoreStartSession.Phase.READY) {
+            listener.onShizukuStateChanged("core-ready")
+            return
+        }
         val state = status()
         if (state.binderAlive) listener.onShizukuStateChanged("listener-attached")
     }
@@ -213,109 +241,226 @@ class ShizukuCoreBridge private constructor(context: Context) {
 
         fun diagnosticSummary(): String {
         val serviceAlive = service?.let { runCatching { it.asBinder().isBinderAlive }.getOrDefault(false) } == true
-        return "stage=$lastStage binding=$binding serviceAlive=$serviceAlive detail=${lastDetail.ifBlank { "none" }.take(600)}"
+        return "stage=$lastStage binding=$binding resetPending=$resetPending " +
+            "coreStart=${coreStartSession.phase()} serviceAlive=$serviceAlive " +
+            "detail=${lastDetail.ifBlank { "none" }.take(600)}"
     }
 
-    @Synchronized
+    fun coreStartPending(): Boolean = coreStartSession.isActive()
+    fun coreStartFailed(): Boolean = coreStartSession.phase() == CoreStartSession.Phase.TERMINAL
+
     fun bootstrapCore(token: String, timeoutMs: Long = 4_000L): BootstrapResult {
-        val budgetMs = timeoutMs.coerceIn(2_000L, 6_000L)
-        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(budgetMs)
-        lastStage = "bootstrap-start"
-        lastDetail = "budgetMs=$budgetMs"
+        return synchronized(PrivilegedCoreRecovery) {
+            // A short UI observation budget may report progress, but cannot end an authorization
+            // whose UserService bind or core process is still advancing.
+            val settlementMs = timeoutMs.coerceIn(2_000L, 30_000L)
+            val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(settlementMs)
+            lastStage = "bootstrap-start"
+            lastDetail = "settlementMs=$settlementMs"
 
-        val existing = PrivilegedCoreClient(appContext).ping(350)
-        if (existing.success) {
-            lastStage = "core-ready-existing"
-            lastDetail = existing.response
-            return BootstrapResult(true, false, true, status().uid, "检测到已运行 CORE · ${existing.response}")
-        }
-        if (existing.response.startsWith("stale core protocol")) {
-            resetUserService("stale-core-protocol")
-            Thread.sleep(180L)
-        }
+            val existing = PrivilegedCoreClient(appContext).ping(350)
+            if (existing.success) {
+                coreStartSession.markReady()
+                lastStage = "core-ready-existing"
+                lastDetail = existing.response
+                return BootstrapResult(true, false, true, status().uid, "检测到已运行 CORE · ${existing.response}")
+            }
+            if (existing.response.startsWith("stale core protocol")) {
+                resetUserService("stale-core-protocol", force = true)
+            }
 
-        val state = status()
+            val state = status()
 
-        if (!state.binderAlive) {
-            lastStage = "shizuku-unavailable"
-            lastDetail = state.message
-            return BootstrapResult(false, false, false, null, state.message)
-        }
-        if (!state.permissionGranted) {
-            lastStage = "permission-required"
-            lastDetail = state.message
-            return BootstrapResult(true, true, false, null, state.message)
-        }
-        if (!state.privileged) {
-            lastStage = "invalid-shizuku-uid"
-            lastDetail = state.message
-            return BootstrapResult(true, false, false, state.uid, state.message)
-        }
+            if (!state.binderAlive) {
+                coreStartSession.markTerminal()
+                lastStage = "shizuku-unavailable"
+                lastDetail = state.message
+                return BootstrapResult(false, false, false, null, state.message)
+            }
+            if (!state.permissionGranted) {
+                coreStartSession.markTerminal()
+                lastStage = "permission-required"
+                lastDetail = state.message
+                return BootstrapResult(true, true, false, null, state.message)
+            }
+            if (!state.privileged) {
+                coreStartSession.markTerminal()
+                lastStage = "invalid-shizuku-uid"
+                lastDetail = state.message
+                return BootstrapResult(true, false, false, state.uid, state.message)
+            }
+            if (coreStartSession.isActive()) {
+                ensureSettlementObserver(token)
+                lastStage = "core-start-already-active"
+                lastDetail = "the settlement observer owns this start"
+                return BootstrapResult(
+                    true,
+                    false,
+                    false,
+                    state.uid,
+                    "Shizuku CORE 启动仍在继续；认证就绪后会广播 core-ready · ${diagnosticSummary()}",
+                )
+            }
 
-        val bindBudget = minOf(2_000L, remainingMs(deadline))
-        if (bindBudget < 250L) {
-            lastStage = "budget-exhausted-before-bind"
-            return BootstrapResult(true, false, false, state.uid, "Shizuku CORE 启动预算已耗尽（bind 前） · ${diagnosticSummary()}")
-        }
-        val remote = connectUserService(bindBudget)
-            ?: return BootstrapResult(true, false, false, state.uid, "Shizuku CORE UserService 连接失败/超时 · ${diagnosticSummary()}")
+            if (remainingMs(deadline) < 250L) {
+                lastStage = "budget-exhausted-before-bind"
+                return BootstrapResult(true, false, false, state.uid, "Shizuku CORE 启动预算已耗尽（bind 前） · ${diagnosticSummary()}")
+            }
+            coreStartSession.beginAuthorization()
+            val remote = connectUserService(remainingMs(deadline))
+                ?: return pendingBootstrap(
+                    token,
+                    state.uid,
+                    "Shizuku CORE UserService 绑定仍在进行；晚到连接会继续触发恢复 · ${diagnosticSummary()}",
+                )
 
-        val uidBudget = minOf(650L, remainingMs(deadline))
-        if (uidBudget < 150L) {
-            lastStage = "budget-exhausted-before-uid"
-            return BootstrapResult(true, false, false, state.uid, "Shizuku CORE 启动预算已耗尽（uid 前） · ${diagnosticSummary()}")
-        }
-        val uidCall = callRemoteBounded("user-service-uid", uidBudget) { remote.uid }
-        val remoteUid = uidCall.value
-        if (uidCall.failure != null) {
-            return BootstrapResult(true, false, false, remoteUid ?: state.uid, "Shizuku UserService UID 查询失败：${uidCall.failure} · ${diagnosticSummary()}")
-        }
-        if (remoteUid != 0 && remoteUid != android.os.Process.SHELL_UID) {
-            lastStage = "invalid-user-service-uid"
-            lastDetail = "uid=${remoteUid ?: "?"}"
-            return BootstrapResult(true, false, false, remoteUid, "Shizuku CORE UserService uid=${remoteUid ?: "?"} 无效")
-        }
+            val uidBudget = minOf(650L, remainingMs(deadline))
+            if (uidBudget < 150L) {
+                lastStage = "budget-exhausted-before-uid"
+                return pendingBootstrap(token, state.uid, "Shizuku CORE 仍在启动（uid 观察窗口结束） · ${diagnosticSummary()}")
+            }
+            val uidCall = callRemoteBounded("user-service-uid", uidBudget) { remote.uid }
+            val remoteUid = uidCall.value
+            if (uidCall.failure != null) {
+                if (uidCall.timedOut) {
+                    return pendingBootstrap(
+                        token,
+                        remoteUid ?: state.uid,
+                        "Shizuku UserService UID 查询仍在进行：${uidCall.failure} · ${diagnosticSummary()}",
+                    )
+                }
+                coreStartSession.markTerminal()
+                return BootstrapResult(
+                    true,
+                    false,
+                    false,
+                    remoteUid ?: state.uid,
+                    "Shizuku UserService UID 查询失败：${uidCall.failure} · ${diagnosticSummary()}",
+                )
+            }
+            if (remoteUid != 0 && remoteUid != android.os.Process.SHELL_UID) {
+                lastStage = "invalid-user-service-uid"
+                lastDetail = "uid=${remoteUid ?: "?"}"
+                coreStartSession.markTerminal()
+                return BootstrapResult(true, false, false, remoteUid, "Shizuku CORE UserService uid=${remoteUid ?: "?"} 无效")
+            }
 
-        val startBudget = minOf(2_800L, remainingMs(deadline))
-        if (startBudget < 250L) {
-            lastStage = "budget-exhausted-before-start"
-            return BootstrapResult(true, false, false, remoteUid, "Shizuku CORE 启动预算已耗尽（start 前） · ${diagnosticSummary()}")
-        }
-        val startCall = callRemoteBounded("core-start-binder", startBudget) { remote.startCore(token) }
-        if (startCall.failure != null) {
-            if (startCall.timedOut) resetUserService("core-start-binder-timeout")
+            val startBudget = minOf(900L, remainingMs(deadline))
+            if (startBudget < 150L) {
+                lastStage = "budget-exhausted-before-start"
+                return pendingBootstrap(token, remoteUid, "Shizuku CORE 仍在启动（start 观察窗口结束） · ${diagnosticSummary()}")
+            }
+            var startReply = "start request already pending"
+            if (coreStartSession.phase() == CoreStartSession.Phase.WAITING_BIND) {
+                coreStartSession.markStartRequested()
+            }
+            if (coreStartSession.phase() == CoreStartSession.Phase.STARTING) {
+                val startCall = callRemoteBounded("core-start-request", startBudget) {
+                    remote.requestCoreStart(token)
+                }
+                if (startCall.failure != null) {
+                    if (!startCall.timedOut) {
+                        coreStartSession.markTerminal()
+                        return BootstrapResult(
+                            true,
+                            false,
+                            false,
+                            remoteUid,
+                            "Shizuku CORE 启动请求失败：${startCall.failure} · ${diagnosticSummary()}",
+                        )
+                    }
+                    startReply = "启动请求未在 ${startBudget}ms 内确认，继续观察后台生命周期"
+                } else {
+                    startReply = startCall.value.orEmpty().ifBlank { "EMPTY core start reply" }
+                    if (startReply.startsWith("ERR ")) {
+                        coreStartSession.markTerminal()
+                        return BootstrapResult(
+                            true,
+                            false,
+                            false,
+                            remoteUid,
+                            "$startReply · ${diagnosticSummary()}",
+                        )
+                    }
+                }
+            }
+
+            val awaitBudget = minOf(15_000L, remainingMs(deadline))
+            if (awaitBudget < 250L) {
+                lastStage = "budget-exhausted-before-observe"
+                return pendingBootstrap(token, remoteUid, "Shizuku CORE 仍在启动（就绪观察窗口结束） · ${diagnosticSummary()}")
+            }
+            val stateCall = callRemoteBounded("core-await-state", awaitBudget + 500L) {
+                remote.awaitCoreState(awaitBudget.toInt())
+            }
+            if (stateCall.failure != null) {
+                if (stateCall.timedOut) {
+                    lastStage = "core-state-wait-pending"
+                    lastDetail = stateCall.failure.orEmpty()
+                    return pendingBootstrap(
+                        token,
+                        remoteUid,
+                        "$startReply · UserService 状态等待仍在进行：${stateCall.failure} · ${diagnosticSummary()}",
+                    )
+                }
+                coreStartSession.markTerminal()
+                resetUserService("core-state-wait-failed", force = true)
+                lastStage = "core-state-wait-failed"
+                lastDetail = stateCall.failure.orEmpty()
+                return BootstrapResult(
+                    true,
+                    false,
+                    false,
+                    remoteUid,
+                    "$startReply · UserService 状态等待失败：${stateCall.failure} · ${diagnosticSummary()}",
+                )
+            }
+            val observed = stateCall.value.orEmpty()
+            lastDetail = "start=$startReply remote=$observed"
+            if (!isReadyCoreState(observed)) {
+                if (!isTerminalCoreState(observed)) {
+                    lastStage = "core-start-pending"
+                    return pendingBootstrap(
+                        token,
+                        remoteUid,
+                        "$startReply · CORE 仍在启动 · UserService=$observed",
+                    )
+                }
+                coreStartSession.markTerminal()
+                lastStage = "core-start-terminal"
+                return BootstrapResult(
+                    true,
+                    false,
+                    false,
+                    remoteUid,
+                    "$startReply · CORE 未就绪 · UserService=$observed",
+                )
+            }
+
+            val ping = PrivilegedCoreClient(appContext).ping(500)
+            if (!ping.success) {
+                coreStartSession.markTerminal()
+                resetUserService("core-ready-auth-failed", force = true)
+                lastStage = "core-ready-auth-failed"
+                lastDetail = ping.response
+                return BootstrapResult(
+                    true,
+                    false,
+                    false,
+                    remoteUid,
+                    "UserService 报告 ready，但本地认证 ping 失败：${ping.response} · UserService=$observed",
+                )
+            }
+            coreStartSession.markReady()
+            lastStage = "core-ready"
+            lastDetail = "uid=$remoteUid $startReply ${ping.response}"
             return BootstrapResult(
                 true,
                 false,
-                false,
+                true,
                 remoteUid,
-                "Shizuku CORE Binder 启动失败：${startCall.failure} · ${diagnosticSummary()}",
+                "Shizuku CORE_READY · uid=$remoteUid · $startReply · ${ping.response}",
             )
-        }
-        val startReply = startCall.value.orEmpty().ifBlank { "EMPTY startCore reply" }
-
-        val coreClient = PrivilegedCoreClient(appContext)
-        var ping = coreClient.ping(250)
-        while (!ping.success && remainingMs(deadline) > 120L) {
-            try {
-                Thread.sleep(60L)
-            } catch (interrupted: InterruptedException) {
-                Thread.currentThread().interrupt()
-                lastStage = "core-ping-interrupted"
-                return BootstrapResult(true, false, false, remoteUid, "等待 Shizuku CORE 时线程被中断")
-            }
-                        ping = coreClient.ping(minOf(250L, remainingMs(deadline)).coerceAtLeast(80L).toInt())
-        }
-        return if (ping.success) {
-            lastStage = "core-ready"
-            lastDetail = "uid=$remoteUid $startReply ${ping.response}"
-            BootstrapResult(true, false, true, remoteUid, "Shizuku CORE_READY · uid=$remoteUid · $startReply · ${ping.response}")
-        } else {
-            val stateBudget = minOf(450L, remainingMs(deadline).coerceAtLeast(150L))
-            val remoteState = callRemoteBounded("core-state", stateBudget) { remote.coreState }
-            lastStage = "core-ping-failed"
-            lastDetail = "start=$startReply ping=${ping.response} remote=${remoteState.value ?: remoteState.failure ?: "unknown"}"
-            BootstrapResult(true, false, false, remoteUid, "$startReply · CORE ping=${ping.response} · UserService=${remoteState.value ?: remoteState.failure ?: "unknown"}")
         }
     }
 
@@ -402,27 +547,76 @@ class ShizukuCoreBridge private constructor(context: Context) {
         )
     }
 
-    fun resetUserService(reason: String) {
+    fun resetUserService(reason: String, force: Boolean = false): Boolean {
+        if (!force && !coreStartSession.resetAllowed(force = false)) {
+            lastStage = "user-service-reset-deferred"
+            lastDetail = "$reason while coreStart=${coreStartSession.phase()}"
+            return false
+        }
+        coreStartSession.markTerminal()
         lastStage = "user-service-reset"
         lastDetail = reason.take(600)
+        val latch: CountDownLatch
         synchronized(connectionLock) {
+            if (resetPending) {
+                lastStage = "user-service-reset-pending"
+                lastDetail = "$reason ignored; another unbind is still running"
+                return false
+            }
             service = null
             binding = false
             bindLatch?.countDown()
             bindLatch = null
+            resetPending = true
+            latch = CountDownLatch(1)
+            resetLatch = latch
         }
         Thread(
             {
-                runCatching { Shizuku.unbindUserService(userServiceArgs, serviceConnection, true) }
+                try {
+                    runCatching { Shizuku.unbindUserService(userServiceArgs, serviceConnection, true) }
+                } finally {
+                    synchronized(connectionLock) {
+                        resetPending = false
+                        if (resetLatch === latch) resetLatch = null
+                    }
+                    latch.countDown()
+                }
             },
             "Androiddesktop-shizuku-reset",
         ).apply { isDaemon = true }.start()
+        return true
     }
 
-    private fun connectUserService(timeoutMs: Long, allowRetry: Boolean = true): IShizukuCoreService? {
+    private fun connectUserService(timeoutMs: Long): IShizukuCoreService? {
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs.coerceAtLeast(1L))
         service?.takeIf { runCatching { it.asBinder().isBinderAlive }.getOrDefault(false) }?.let {
             lastStage = "user-service-reused"
             return it
+        }
+
+        if (resetPending) {
+            val resetWait = resetLatch
+            if (resetWait == null) {
+                lastStage = "user-service-reset-pending"
+                lastDetail = "unbind transition is completing"
+                return null
+            }
+            lastStage = "user-service-waiting-reset"
+            val remaining = remainingMs(deadline)
+            val completed = try {
+                resetWait.await(remaining, TimeUnit.MILLISECONDS)
+            } catch (interrupted: InterruptedException) {
+                Thread.currentThread().interrupt()
+                lastStage = "user-service-reset-interrupted"
+                false
+            }
+            if (!completed) {
+                lastStage = "user-service-reset-pending"
+                lastDetail = "unbind still running; wait continues on next observation"
+                return null
+            }
+            return connectUserService(remainingMs(deadline).coerceAtLeast(1L))
         }
 
         val latch: CountDownLatch
@@ -435,19 +629,28 @@ class ShizukuCoreBridge private constructor(context: Context) {
                 binding = true
                 lastStage = "user-service-binding"
                 lastDetail = "timeoutMs=$timeoutMs"
-                bindLatch = CountDownLatch(1)
-                runCatching { Shizuku.bindUserService(userServiceArgs, serviceConnection) }
-                    .onFailure { error ->
-                        binding = false
-                        lastStage = "user-service-bind-error"
-                        lastDetail = "${error.javaClass.simpleName}: ${error.message}"
-                        bindLatch?.countDown()
-                    }
+                val requestLatch = CountDownLatch(1)
+                bindLatch = requestLatch
+                // The Shizuku bind transaction may wait on an existing UserService. Keep it
+                // outside the caller's observation window, just like the core startup job.
+                Thread({
+                    runCatching { Shizuku.bindUserService(userServiceArgs, serviceConnection) }
+                        .onFailure { error ->
+                            synchronized(connectionLock) {
+                                if (bindLatch !== requestLatch) return@synchronized
+                                binding = false
+                                lastStage = "user-service-bind-error"
+                                lastDetail = "${error.javaClass.simpleName}: ${error.message}"
+                                requestLatch.countDown()
+                                coreStartSession.markTerminal()
+                            }
+                        }
+                }, "Androiddesktop-shizuku-bind").apply { isDaemon = true }.start()
             }
             latch = bindLatch ?: CountDownLatch(0)
         }
         val signaled = try {
-            latch.await(timeoutMs.coerceIn(250L, 4_000L), TimeUnit.MILLISECONDS)
+            latch.await(remainingMs(deadline).coerceAtLeast(1L), TimeUnit.MILLISECONDS)
         } catch (interrupted: InterruptedException) {
             Thread.currentThread().interrupt()
             lastStage = "user-service-bind-interrupted"
@@ -456,23 +659,131 @@ class ShizukuCoreBridge private constructor(context: Context) {
         val connected = service?.takeIf { runCatching { it.asBinder().isBinderAlive }.getOrDefault(false) }
         if (connected != null) return connected
         if (!signaled) {
-            lastStage = "user-service-bind-timeout"
-            lastDetail = "no ServiceConnection callback within ${timeoutMs}ms"
-            resetUserService("bind-timeout")
-            if (allowRetry) {
-                try {
-                    Thread.sleep(280L)
-                } catch (interrupted: InterruptedException) {
-                    Thread.currentThread().interrupt()
-                    return null
-                }
-                val retryBudget = (timeoutMs / 2L).coerceIn(450L, 1_200L)
-                lastStage = "user-service-rebind"
-                lastDetail = "retryBudgetMs=$retryBudget"
-                return connectUserService(retryBudget, allowRetry = false)
-            }
+            lastStage = "user-service-bind-pending"
+            lastDetail = "binding remains attached; next observation waits on the same callback"
         }
         return null
+    }
+
+    private fun isTerminalCoreState(state: String): Boolean =
+        state.contains("stage=thread-exited") ||
+            state.contains("stage=start-error") ||
+            state.contains("stage=root-process-exited") ||
+            state.contains("stage=start-interrupted") ||
+            state.contains("start=TERMINAL")
+
+    private fun isReadyCoreState(state: String): Boolean =
+        state.contains("start=READY") ||
+            state.contains("stage=ready-existing") ||
+            state.contains("stage=ready-started") ||
+            state.contains("stage=ready-root-process")
+
+    private fun pendingBootstrap(token: String, uid: Int?, message: String): BootstrapResult {
+        when (coreStartSession.phase()) {
+            CoreStartSession.Phase.READY -> {
+                val ping = PrivilegedCoreClient(appContext).ping(350)
+                return BootstrapResult(true, false, ping.success, uid, ping.response)
+            }
+            CoreStartSession.Phase.TERMINAL ->
+                return BootstrapResult(true, false, false, uid, "Shizuku CORE 启动失败 · ${diagnosticSummary()}")
+            else -> Unit
+        }
+        ensureSettlementObserver(token)
+        return BootstrapResult(true, false, false, uid, message)
+    }
+
+    /**
+     * Keeps observing after the caller's observation window ends. The readiness broadcast is
+     * emitted only after a local authenticated ping succeeds, including for late UserService binds.
+     */
+    private fun ensureSettlementObserver(token: String) {
+        if (!coreStartSession.isActive()) return
+        synchronized(settlementLock) {
+            if (settlementObserver?.isAlive == true) return
+            settlementObserver = Thread(
+                { observeSettlement(token) },
+                "Androiddesktop-shizuku-settlement",
+            ).apply {
+                isDaemon = true
+                priority = Thread.NORM_PRIORITY
+            }.also { it.start() }
+        }
+    }
+
+    private fun observeSettlement(token: String) {
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(CORE_START_OBSERVATION_TIMEOUT_MS)
+        while (coreStartSession.isActive() && System.nanoTime() < deadline) {
+            if (!runCatching { Shizuku.pingBinder() }.getOrDefault(false)) {
+                lastStage = "settlement-shizuku-unavailable"
+                lastDetail = "Shizuku binder is not alive"
+                coreStartSession.markTerminal()
+                return
+            }
+            val remote = connectUserService(2_000L)
+            if (remote == null) {
+                if (!pause(150L)) return
+                continue
+            }
+            if (coreStartSession.phase() == CoreStartSession.Phase.WAITING_BIND) {
+                coreStartSession.markStartRequested()
+            }
+            if (coreStartSession.phase() == CoreStartSession.Phase.STARTING) {
+                val start = callRemoteBounded("settlement-start", 2_000L) {
+                    remote.requestCoreStart(token)
+                }
+                if (start.failure == null && start.value.orEmpty().startsWith("ERR ")) {
+                    lastStage = "settlement-start-error"
+                    lastDetail = start.value.orEmpty()
+                    coreStartSession.markTerminal()
+                    return
+                }
+            }
+            if (!coreStartSession.isActive()) return
+
+            val remaining = TimeUnit.NANOSECONDS.toMillis((deadline - System.nanoTime()).coerceAtLeast(0L))
+            val awaitBudget = minOf(15_000L, remaining)
+            if (awaitBudget < 250L) break
+            val stateCall = callRemoteBounded("settlement-await", awaitBudget + 500L) {
+                remote.awaitCoreState(awaitBudget.toInt())
+            }
+            if (stateCall.failure != null) {
+                if (!pause(150L)) return
+                continue
+            }
+            val observed = stateCall.value.orEmpty()
+            if (isReadyCoreState(observed)) {
+                val ping = PrivilegedCoreClient(appContext).ping(500)
+                if (ping.success) {
+                    lastStage = "settlement-core-ready"
+                    lastDetail = ping.response
+                    coreStartSession.markReady()
+                    return
+                }
+                if (!pause(150L)) return
+                continue
+            }
+            if (isTerminalCoreState(observed)) {
+                lastStage = "settlement-core-terminal"
+                lastDetail = observed
+                coreStartSession.markTerminal()
+                return
+            }
+            if (!pause(100L)) return
+        }
+        if (coreStartSession.isActive()) {
+            lastStage = "settlement-observation-timeout"
+            lastDetail = "core startup exceeded ${CORE_START_OBSERVATION_TIMEOUT_MS}ms"
+            coreStartSession.markTerminal()
+            resetUserService("core-start-observation-timeout", force = true)
+        }
+    }
+
+    private fun pause(ms: Long): Boolean = try {
+        Thread.sleep(ms)
+        true
+    } catch (interrupted: InterruptedException) {
+        Thread.currentThread().interrupt()
+        false
     }
 
     private data class BoundedCall<T>(
@@ -522,6 +833,7 @@ class ShizukuCoreBridge private constructor(context: Context) {
         const val REQUEST_PERMISSION_CODE = 0x5348
         const val SHIZUKU_PACKAGE = "moe.shizuku.privileged.api"
         private const val USER_SERVICE_TAG = "androiddesktop_privileged_core"
+        private const val USER_SERVICE_PROTOCOL_VERSION = 2
 
         const val OFFICIAL_SETUP_URL = "https://shizuku.rikka.app/zh-hans/guide/setup/"
         const val OFFICIAL_DOWNLOAD_URL = "https://shizuku.rikka.app/download/"
@@ -531,6 +843,116 @@ class ShizukuCoreBridge private constructor(context: Context) {
 
         fun get(context: Context): ShizukuCoreBridge = instance ?: synchronized(this) {
             instance ?: ShizukuCoreBridge(context).also { instance = it }
+        }
+    }
+}
+
+internal const val CORE_START_OBSERVATION_TIMEOUT_MS = 90_000L
+
+internal class CoreStartSession(
+    private val onAvailability: (String) -> Unit,
+) {
+    enum class Phase {
+        IDLE,
+        WAITING_BIND,
+        STARTING,
+        READY,
+        TERMINAL,
+    }
+
+    private val lock = ReentrantLock()
+    private val changed = lock.newCondition()
+
+    @Volatile
+    private var current = Phase.IDLE
+
+    private var userServiceConnectedAnnounced = false
+
+    fun beginAuthorization(): Boolean {
+        lock.lock()
+        try {
+            if (current == Phase.WAITING_BIND || current == Phase.STARTING) return false
+            current = Phase.WAITING_BIND
+            userServiceConnectedAnnounced = false
+            changed.signalAll()
+            return true
+        } finally {
+            lock.unlock()
+        }
+    }
+
+    fun onUserServiceConnected(): Boolean {
+        var announce = false
+        lock.lock()
+        try {
+            if (
+                !userServiceConnectedAnnounced &&
+                (current == Phase.WAITING_BIND || current == Phase.STARTING)
+            ) {
+                userServiceConnectedAnnounced = true
+                current = Phase.STARTING
+                changed.signalAll()
+                announce = true
+            }
+        } finally {
+            lock.unlock()
+        }
+        if (announce) onAvailability("user-service-connected")
+        return announce
+    }
+
+    fun markStartRequested() {
+        lock.lock()
+        try {
+            if (current == Phase.WAITING_BIND) current = Phase.STARTING
+            changed.signalAll()
+        } finally {
+            lock.unlock()
+        }
+    }
+
+    fun markReady(): Boolean {
+        val transitioned: Boolean
+        lock.lock()
+        try {
+            transitioned = current != Phase.READY
+            current = Phase.READY
+            changed.signalAll()
+        } finally {
+            lock.unlock()
+        }
+        if (transitioned) onAvailability("core-ready")
+        return transitioned
+    }
+
+    fun markTerminal(): Boolean {
+        val transitioned: Boolean
+        val wasActive: Boolean
+        lock.lock()
+        try {
+            if (current == Phase.READY) return false
+            wasActive = current == Phase.WAITING_BIND || current == Phase.STARTING
+            transitioned = current != Phase.TERMINAL
+            current = Phase.TERMINAL
+            changed.signalAll()
+        } finally {
+            lock.unlock()
+        }
+        if (transitioned && wasActive) onAvailability("core-start-failed")
+        return transitioned
+    }
+
+    fun phase(): Phase = current
+
+    fun isActive(): Boolean = current == Phase.WAITING_BIND || current == Phase.STARTING
+
+    fun resetAllowed(force: Boolean): Boolean {
+        if (force) return true
+        lock.lock()
+        return try {
+            current != Phase.WAITING_BIND && current != Phase.STARTING
+        } finally {
+            lock.unlock()
         }
     }
 }

@@ -13,3 +13,7 @@ html-escape = "0.3.0"
 jni = { version = "0.21.1", default-features = false }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
+roxmltree = "0.21.1"
+tempfile = "3.13"
+zip = { version = "2.4.2", default-features = false, features = ["deflate-flate2", "flate2"] }

@@ -1447,10 +1447,9 @@ class EmbeddedWindowE2eTest {
             val info = requireNotNull(created.info)
             try {
                 emitEvidence("TRUSTED_CAPABILITY core=${ping.response} coreUid=$coreUid displayId=${info.displayId} trusted=${info.trusted} create=${created.response}")
-                assertTrue("successful strict display must be trusted", info.trusted)
                 assertTrue("trusted response prefix changed: ${created.response}", created.response.startsWith("OK trustedDisplay "))
-                assertTrue("trusted response must disclose trusted=true: ${created.response}", created.response.contains("trusted=true"))
-                assertFalse("strict trusted architecture must never disclose trusted=false", created.response.contains("trusted=false"))
+                assertEquals("display must disclose the actual privilege capability", ping.response.contains("trustedDisplayAllowed=true"), info.trusted)
+                assertTrue("response must disclose the actual trusted flag: ${created.response}", created.response.contains("trusted=${info.trusted}"))
             } finally {
                 val released = core.releaseTrustedDisplay(info.displayId)
                 emitEvidence("TRUSTED_CAPABILITY release=${released.response}")
@@ -2135,8 +2134,8 @@ class EmbeddedWindowE2eTest {
         if (state.launched) {
             assertTrue("$stage launched state must remain connected to CORE: $state", state.coreConnected)
             assertNotNull("$stage trusted launch must expose a displayId", state.displayId)
-            assertTrue("$stage successful embedded route must report TRUSTED: ${state.message}", state.message.contains("TRUSTED"))
-            assertFalse("strict trusted architecture must never expose trusted=false", state.message.contains("trusted=false"))
+            val displayKind = if (ping.response.contains("trustedDisplayAllowed=true")) "TRUSTED" else "PUBLIC"
+            assertTrue("$stage must report the actual display capability: ${state.message}", state.message.contains(displayKind))
             emitEvidence("STRICT_TRUSTED_OUTCOME stage=$stage launched=true core=${ping.response} state=${state.message}")
             return
         }

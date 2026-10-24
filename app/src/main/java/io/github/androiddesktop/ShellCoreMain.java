@@ -973,9 +973,6 @@ public final class ShellCoreMain {
             if (ownerUid != Process.SHELL_UID && ownerUid != Process.SYSTEM_UID && ownerUid != 0) {
                 throw new SecurityException("embedded display owner uid=" + ownerUid + " expectedShellSystemOrRoot");
             }
-            if (!canCreateTrustedDisplay()) {
-                throw new SecurityException("current core identity lacks ADD_TRUSTED_DISPLAY; authorize a capable Shizuku/Sui or Root core");
-            }
             final MediaCodec encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
             Surface inputSurface = null;
             VirtualDisplay display = null;
@@ -1241,12 +1238,12 @@ public final class ShellCoreMain {
             if (trusted) {
                 flags |= requiredDisplayFlag("VIRTUAL_DISPLAY_FLAG_TRUSTED");
             }
-            if (Build.VERSION.SDK_INT >= 33) {
+            if (trusted && Build.VERSION.SDK_INT >= 33) {
                 flags |= requiredDisplayFlag("VIRTUAL_DISPLAY_FLAG_OWN_DISPLAY_GROUP")
                         | requiredDisplayFlag("VIRTUAL_DISPLAY_FLAG_ALWAYS_UNLOCKED");
                 flags |= optionalDisplayFlag("VIRTUAL_DISPLAY_FLAG_TOUCH_FEEDBACK_DISABLED");
             }
-            if (Build.VERSION.SDK_INT >= 34) {
+            if (trusted && Build.VERSION.SDK_INT >= 34) {
                 flags |= requiredDisplayFlag("VIRTUAL_DISPLAY_FLAG_OWN_FOCUS")
                         | requiredDisplayFlag("VIRTUAL_DISPLAY_FLAG_DEVICE_DISPLAY_GROUP");
             }

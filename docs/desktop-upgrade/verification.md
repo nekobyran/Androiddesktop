@@ -2,6 +2,26 @@
 
 持续目标：完整升级应用分身、桌面与移动 UI、内置应用、多窗口性能和远程控制。整体状态为进行中。
 
+## 2026-10-24 0.3.36 Shizuku 修复交付
+
+0.3.36 / versionCode 39 已完成四 ABI 正式签名构建、Release Lint、测试 APK 构建与签名，并在专用 MuMu 2 / Android 15 x86_64 上安装运行。交付地址为 [0.3.36 Release](https://github.com/nekobyran/Androiddesktop/releases/tag/v0.3.36)，在线发布状态以 `verification/desktop-upgrade/latest-release-delivery.json` 为准。
+
+UID 2000 的真实 Shizuku UserService 暂停 13064 ms 后仍由同一进程恢复；等待中的窗口没有提前进入失败终态，恢复后自动得到系统设置任务 31 / public display 5 的可见首帧，没有无线 ADB 并发启动。实际窗口输入进入 SubSettings，关闭后 DMS 匹配活动显示条目为 0。正式包的设置下拉真实触摸选择与偏好持久化测试 1/1 通过。最终证据见 `verification/shizuku-timeout/release-0.3.36-verification.json`；原 Debug 启动状态 6/6 和显示能力创建释放 1/1 是独立的早期证据。
+
+自研 Office 新增 DOCX/ODT 包保留编辑保存与 XLSX 单元格/基础公式，合并宿主 Rust 测试 119/119 通过，严格 Clippy 与格式检查通过。它尚未接入 Android 编辑及排版界面；ARM64 APK 仍为 221500082 字节（211.24 MiB）。约 20 MB、WPS 级全部自研能力、完整多窗口压力和整套桌面升级继续验收，未标记完成。
+
+## 2026-10-24 正式发布与多窗口验收基线
+
+Android 本体 **0.3.35 / versionCode 38** 已正式发布至 [GitHub Release](https://github.com/nekobyran/Androiddesktop/releases/tag/v0.3.35)，并已核验为 Latest、非草稿、非预发布。四 ABI 正式签名 APK 与对应源码 ZIP 共五项资产均为 `uploaded`；在线发布证据为 `verification/desktop-upgrade/release-0.3.35-published.json`。后文的开发版本与未发布描述保留为各轮历史记录。
+
+当前正式包的性能证据仍限于 MuMu 1 的七次冷启动和启动台、控制中心、工作区开关六步交互：冷启动平均 918.3 ms，67 帧样本 P95 为 42 ms。该结果不覆盖完整多窗口压力；测试覆盖与原始数据见 `runtime/mumu-1/release-0.3.35-performance/summary.json`。
+
+同一正式包新增单窗口预检：系统设置实际运行于 VirtualDisplay 2 / task 1730，首个经过 PixelCopy 与任务确认的画面为 800.26 ms（单样本）。设备截图 `runtime/mumu-1/multi-window-release-preflight/host.png` 已查看；通过该窗口真实关闭按钮关闭后，新鲜 UI 树中的窗口标题栏数量为零，显示器与任务状态分别留存在 `displays-after-close.txt`、`tasks-after-close.txt`。关闭后的单次宿主 PSS 为 79957 KiB、核心 PSS 为 53503 KiB，属于后续压力测量的基线，不代表峰值或长期内存预算。
+
+该设备主屏实际支持 60 Hz 和 15 Hz，当前为 60 Hz；90/120 Hz 尚无运行证据。`uiautomator dump` 在外部应用获得焦点时返回虚拟显示器内的界面；返回宿主的 `singleTask` Activity 可以恢复宿主控件树，但也触发 Surface 恢复，因此这项准备操作不得混入纯窗口动画的帧时间采样。
+
+完整升级仍需四个及更多真实托管窗口的压力、初始化中最小化和焦点中断、编码器回收、全部相关进程内存与尺寸/DPI 验收，以及 Windows 真实鼠标键盘、Alt+Shift 和全屏交互等证据。正式发布完成不改变这些验收项的状态。
+
 ## 2026-10-21 直连、静帧与生命周期修复
 
 - 手动直连候选从自动发现的 6 秒租期分离；实际等待 33.78 秒并执行三次扫描后仍完成认证。Rust 全部 45 项测试及严格 Clippy 通过，Windows Debug 重建成功。

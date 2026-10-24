@@ -25,6 +25,7 @@ object PrivilegedCoreRecovery {
         val message: String,
     )
 
+    @Synchronized
     fun recover(
         context: Context,
         privilegeChannel: DesktopPrivilegeChannel,
@@ -60,7 +61,17 @@ object PrivilegedCoreRecovery {
         plan.forEach { backend ->
             when (backend) {
                 BACKEND_SHIZUKU_SUI -> {
-                    val shizuku = ShizukuCoreBridge.get(appContext).bootstrapCore(token, shizukuTimeoutMs)
+                    val shizukuBridge = ShizukuCoreBridge.get(appContext)
+                    if (shizukuBridge.coreStartPending()) {
+                        return Result(
+                            coreStarted = false,
+                            directShellReady = false,
+                            channel = "SHIZUKU",
+                            permissionRequired = false,
+                            message = "Shizuku CORE 启动仍在继续；等待 UserService 认证就绪后广播 core-ready。",
+                        ).also { logOutcome(reason, "shizuku-pending", it) }
+                    }
+                    val shizuku = shizukuBridge.bootstrapCore(token, shizukuTimeoutMs)
                     permissionRequired = permissionRequired || shizuku.permissionRequired
                     if (shizuku.permissionRequired) requiredChannel = "SHIZUKU"
                     val result = Result(
@@ -72,6 +83,11 @@ object PrivilegedCoreRecovery {
                     )
                     logOutcome(reason, "shizuku", result)
                     if (result.coreStarted) return result
+                    if (shizukuBridge.coreStartPending()) {
+                        return result.copy(
+                            message = "Shizuku CORE 启动仍在继续；认证就绪后会广播 core-ready。${shizuku.message}",
+                        )
+                    }
                     attempts += "Shizuku=${shizuku.message}"
                 }
 

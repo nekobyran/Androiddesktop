@@ -18,3 +18,8 @@
 # LibreOffice JNI binds these exact class, field and callback names.
 -keep class org.libreoffice.kit.** { *; }
 -keep class io.github.androiddesktop.office.NativeOfficeInterop { *; }
+
+# The AndroidX test runner shares this transitive runtime with the installed app.
+# Keep its tracing entry point so instrumentation can start against the exact signed APK.
+-keep class androidx.tracing.Trace { *; }
+-keep,includedescriptorclasses class kotlin.LazyKt** { *; }

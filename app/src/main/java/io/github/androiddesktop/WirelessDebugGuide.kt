@@ -27,7 +27,7 @@ object WirelessDebugGuide {
         appendLine()
         appendLine("阶段 4 · 真实应用窗口")
         appendLine("1. Launchpad 通过 PackageManager 实时枚举 ACTION_MAIN + CATEGORY_LAUNCHER Activity。")
-        appendLine("2. VirtualDisplay 路线仅在 privileged identity 具备 ADD_TRUSTED_DISPLAY 时创建 trusted display，并由 CORE 直接通过 ActivityTaskManager 把目标 Activity 启动/迁移到该 display；不伪装 non-trusted 成功。")
+        appendLine("2. CORE 按当前权限创建真实 VirtualDisplay：具备 ADD_TRUSTED_DISPLAY 时使用可信显示，否则使用 public own-content 显示；目标应用由 ActivityTaskManager 启动，确认所在任务和可见首帧后才报告成功。普通显示受 Android 对安全内容和任务启动的限制。")
         appendLine("3. Dock 首次启动提供真实可启动应用图标，运行中的窗口以独立状态标记；用户可自行固定或移除。")
         appendLine()
         appendLine("诊断目标：")

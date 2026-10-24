@@ -2,7 +2,7 @@
 
 Androiddesktop 是开发中的 Android 桌面工作区。Kotlin 处理 Android 界面与生命周期，Rust 负责窗口、桌面项目、配置及协议等核心规则。桌面模式使用独立 DPI、字号和标准窗口标题栏；移动模式保留独立缩放与图标网格。内置文件、浏览器、文档、图片、音乐、视频和文本应用由同一窗口系统管理。图片支持实际编辑与原图副本导出，视频支持基础剪辑与 MP4 导出。完整升级仍在推进，实际完成范围及运行证据以[验收记录](docs/desktop-upgrade/verification.md)为准。
 
-> 普通 Android 三方应用的跨显示器启动受系统权限限制。本项目使用用户授权的特权核心创建受信 `VirtualDisplay`，向对应显示器转发输入和真实画面。当前控制与本机画面通道通过已认证的 Unix socket 连接。配置档数量、Root、无线调试和系统权限能力取决于设备实际授权。
+> 普通 Android 三方应用的跨显示器启动受系统权限限制。本项目使用用户授权的特权核心创建真实 `VirtualDisplay`：有对应权限时使用 trusted 显示，普通 shell 身份使用 public own-content 显示，向对应显示器转发输入和真实画面。当前控制与本机画面通道通过已认证的 Unix socket 连接。配置档数量、Root、无线调试和系统权限能力取决于设备实际授权。
 
 ## 当前结论
 
@@ -75,7 +75,9 @@ D:\vibecoding\release\Androiddesktop\release\Androiddesktop-release.apk
 
 - `DisplayManager.createVirtualDisplay()` 可以创建虚拟显示，并把虚拟显示内容渲染到调用方提供的 `Surface`；但普通 App 创建的虚拟显示不等于可以任意托管其他 App 的 Activity。
 - `ActivityOptions.setLaunchDisplayId()` 可以请求把 Activity 启动到指定 display，但系统会根据 display 权限、Activity 策略和 ROM 策略决定是否允许。
-- Shizuku 的价值在于让普通 App 通过一个由 adb/root 权限启动的 Java 进程调用系统 API；这可以解释“无线调试 + 特权核心”的实现路线。
+- Shizuku 的价值在于让普通 App 通过一个由 adb/root 权限启动的 Java 进程调用系统 API；本工程参考 [Shizuku API UserService 示例](https://github.com/RikkaApps/Shizuku-API/blob/master/demo/src/main/java/rikka/shizuku/demo/service/UserService.java)（Apache-2.0），由 UserService 持有异步核心启动，界面观察超时后继续等待真实认证就绪。
+- 真实应用显示参考 [scrcpy NewDisplayCapture](https://github.com/Genymobile/scrcpy/blob/master/server/src/main/java/com/genymobile/scrcpy/video/NewDisplayCapture.java)（Apache-2.0）与 [AOSP DisplayManagerService](https://github.com/aosp-mirror/platform_frameworks_base/blob/android15-release/services/core/java/com/android/server/display/DisplayManagerService.java)（Apache-2.0）的显示标志与权限规则；按身份权限选择 trusted 或 public own-content 显示，权限和画面验证记录见 [shell-display.md](docs/desktop-upgrade/shell-display.md)。
+- 轻量自研 Office 的 DOCX/ODT 文件模型与 ZIP/XML 依赖来源见 [self-office.md](docs/desktop-upgrade/self-office.md)；XLSX 单元格、基础公式及 umya-spreadsheet/calamine 结构参考（MIT）见 [xlsx.md](docs/self-office/xlsx.md)。当前正式版本仍使用现有 Office 引擎，自研替换和约 20 MB 目标尚未完成。
 - 真正的 App 内桌面窗口需要同时解决：显示会话创建、目标任务启动、Surface 显示、窗口管理、输入坐标映射、焦点/键盘、生命周期和权限提示。
 
 ## 使用方向
@@ -94,6 +96,7 @@ D:\vibecoding\release\Androiddesktop\release\Androiddesktop-release.apk
 | 来源 | 复用或借鉴范围 | 许可 |
 | --- | --- | --- |
 | [Taskbar](https://github.com/farmerbb/Taskbar) | Android 桌面入口与窗口能力组织方式的参考 | Apache-2.0 |
+| AndroidX Macrobenchmark [JankCollectionHelper](https://github.com/androidx/androidx/blob/androidx-main/benchmark/benchmark-macro/src/main/java/androidx/benchmark/macro/JankCollectionHelper.java) | 正式包窗口测量脚本参考 `gfxinfo framestats` 的采集与有效帧筛选；每段窗口操作单独重置和采样，界面状态检查在采样段外执行，宿主 UI 帧与远程视频帧分别记录 | Apache-2.0 |
 | scrcpy [Controller](https://github.com/Genymobile/scrcpy/blob/master/server/src/main/java/com/genymobile/scrcpy/control/Controller.java) / [ScreenCapture](https://github.com/Genymobile/scrcpy/blob/master/server/src/main/java/com/genymobile/scrcpy/video/ScreenCapture.java) | 远控鼠标按钮序列、双轴滚轮、主显示器镜像和坐标映射的实现参考；接入与验收状态见[远控输入](docs/desktop-upgrade/remote-input.md) | Apache-2.0 |
 | scrcpy [SurfaceEncoder](https://github.com/Genymobile/scrcpy/blob/master/server/src/main/java/com/genymobile/scrcpy/video/SurfaceEncoder.java) / [DisplayMonitor](https://github.com/Genymobile/scrcpy/blob/master/server/src/main/java/com/genymobile/scrcpy/display/DisplayMonitor.java) / AOSP [LocalSocket JNI](https://github.com/aosp-mirror/platform_frameworks_base/blob/main/core/jni/android_net_LocalSocketImpl.cpp) | 使用 MediaCodec 的 100 ms 静帧重复参数；显示尺寸或旋转变化时按 scrcpy 的捕获重置生命周期重新创建镜像 VirtualDisplay，并重新附着现有编码 Surface 与请求关键帧；网关本地流采用阻塞读取，由接管与释放显式关闭，避免将本地 Socket 超时当作断开 | Apache-2.0 |
 | [AOSP Launcher3 / Lawnchair DragController](https://github.com/Goooler/LawnchairRelease/blob/trunk/src/com/android/launcher3/dragndrop/DragController.java) | 拖动来源、目标命中及结束时提交的流程参考；文件跨窗口拖放使用 Android `startDragAndDrop`、`DragEvent` 和原生拖动阴影 | 所参考文件标注 Apache-2.0 |

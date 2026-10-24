@@ -1,0 +1,135 @@
+# 自研 XLSX 核心：读取、编辑、公式与保存
+
+## 范围
+
+本段位于 `project/androiddesktop-rust-core/src/office/spreadsheet.rs`，提供独立的 XLSX 文件模型。它复用现有 `zip`、`roxmltree`、`tempfile` 依赖，不调用 LibreOffice、WPS、`umya-spreadsheet`、`calamine` 或其它成品 Office 引擎。
+
+当前实现覆盖：
+
+- `xl/workbook.xml` 与 `xl/_rels/workbook.xml.rels` 的工作表名称、关系 ID 和目标 part 解析。
+- 每个 worksheet 的 `sheetData`、单元格地址、文字、数值、布尔和公式。
+- `sharedStrings.xml` 的普通字符串与 rich text 字符串。
+- `styles.xml` 的 `cellXfs` 数量及单元格 `s` 样式索引。
+- 文字、数值、布尔和公式的编辑，保存后重新打开。
+- 同工作簿单元格引用、跨工作表引用、范围、括号、一元正负号及 `+ - * /` 优先级。
+- `SUM`、`AVERAGE`、`MIN`、`MAX`、`COUNT` 的按需求值。
+- 公式依赖递归求值、循环引用检测及明确公式错误。
+
+## 公共 API
+
+```rust
+use androiddesktop_core::office::{CellValue, Spreadsheet};
+
+let mut book = Spreadsheet::open("/documents/example.xlsx")?;
+book.set_text("数据", "A1", "修改 <&> 猫")?;
+book.set_number("数据", "C1", 7.25)?;
+book.set_boolean("数据", "D1", false)?;
+book.set_formula("数据", "E1", "=SUM(C1:C2)")?;
+
+let result = book.evaluate_cell("数据", "E1")?;
+book.save_to("/documents/example-edited.xlsx")?;
+```
+
+主要入口：
+
+| API | 契约 |
+| --- | --- |
+| `Spreadsheet::open(path)` | 打开磁盘上的 XLSX ZIP 包，解析 workbook、关系、worksheet、共享字符串和样式。 |
+| `sheets()` / `sheet(name)` | 按 workbook 顺序访问工作表；名称查找先精确匹配，再按 ASCII 大小写不敏感匹配。 |
+| `Worksheet::cell("A1")` / `cells()` | 读取现有单元格；缺失单元格返回 `CellNotFound`。 |
+| `Cell::value()` / `style_index()` | 返回 `CellValue` 和 `styles.xml` 的 `cellXfs` 索引。 |
+| `set_text` / `set_number` / `set_boolean` / `set_formula` | 修改单元格并保留原样式索引。公式参数可带或不带前导 `=`。 |
+| `evaluate_cell(sheet, "A1")` | 按依赖链计算目标单元格，返回 `ComputedValue`。 |
+| `save_to(path)` | 同目录临时文件完成 ZIP 写入后提交；支持另存为和覆盖原文件。 |
+| `style_count()` / `shared_strings()` | 暴露已解析的样式数量和共享字符串表。 |
+
+`CellValue` 包含 `Blank`、`Text`、`Number`、`Boolean`、`Formula`。公式单元格保存公式文本，不把计算结果冒充为静态值。`ComputedValue` 包含 `Blank`、`Text`、`Number`、`Boolean`。
+
+## 保存契约
+
+1. 修改先进入内存工作表模型，只有执行 `save_to` 才写盘。
+2. 目标目录内的 `NamedTempFile` 接收完整 ZIP，`finish` 和 `sync_all` 后用 `persist` 提交。
+3. 未修改的 worksheet、`sharedStrings.xml`、`styles.xml`、媒体、批注、关系、自定义 XML 及其它未知 ZIP 条目通过 `raw_copy_file` 原样复制压缩流和元数据。
+4. 被修改的 worksheet 只替换目标 `<c>` 元素；不重建整个 XML。已有 `<mergeCells>`、页面属性、扩展元素和未改单元格保留原字节。
+5. 新单元格写入已有行末尾；缺失行按行号插入到下一个更大行号之前。
+6. 新文字写成 worksheet 内的 `inlineStr`，不改动共享字符串表；原 `s` 样式索引随单元格写回。
+7. 保存到当前打开的源路径时，先完成临时包，再关闭源 ZIP 句柄并替换文件。
+
+## 公式契约
+
+支持：
+
+- 本地引用 `A1`、绝对地址 `$A$1`、本地范围 `A1:B4`。
+- 工作表引用 `Sheet1!A1`、`'North Wind'!A1` 和工作表范围 `Sheet1!A1:B4`。
+- 数字常量、括号、一元 `+`/`-`、二元 `+ - * /`，乘法与除法优先于加减法。
+- `SUM`、`AVERAGE`、`MIN`、`MAX`、`COUNT`，函数名大小写不敏感。
+- 范围内文字、布尔和空白不参与 `SUM`、`AVERAGE`、`MIN`、`MAX`、`COUNT` 的数值集合。
+- 公式引用公式时递归求值并缓存本次求值结果；活动依赖栈出现重复节点时返回 `CircularReference`。
+
+明确错误：
+
+- 未实现函数返回 `UnsupportedFunction`。
+- 除零返回 `DivisionByZero`。
+- 非法 A1 地址返回 `InvalidCellReference`。
+- 语法错误返回 `InvalidFormula`。
+- 循环引用返回 `CircularReference`。
+- `AVERAGE`、`MIN`、`MAX` 无数值返回 `NoNumericValues`。
+- 超出支持上限的范围返回 `RangeTooLarge`。
+- 文本参与算术返回 `TypeError`。
+
+## 当前限制
+
+- 只处理 XLSX；XLS、XLSM、XLSB、ODS 不在本段范围。
+- 公式仅实现上述五个函数和四则运算；日期函数、查找函数、文本函数、统计扩展、数组公式、动态数组、外部工作簿、命名范围和共享公式定义未实现。
+- 日期、时间、错误值单元格在读取时明确报错，不静默转换为数字或空值。
+- 样式只建模 `cellXfs` 索引，不解析字体、填充、边框和数字格式为可编辑对象；保存时依靠原 `styles.xml` 和索引保真。
+- 公式保存为 `<f>`，不写缓存 `<v>`；应用需要显示计算值时调用 `evaluate_cell`。
+- 新单元格采用 `inlineStr`，不合并进共享字符串表。
+- 合并区、筛选、冻结窗格、图表、透视表、批注和条件格式未建模，但未修改 XML 会原样保留。
+- 当前是 Windows 主机的 Rust 库垂直路径，不包含 JNI、Android 渲染或真实 APK 接入。
+- 不宣称达到 WPS 级电子表格能力。
+
+## 开源来源与许可
+
+实施前只读检查了两个 Rust 电子表格项目，借鉴 workbook、worksheet、shared strings、styles、relationships 和 writer 的分层方式，没有复制源码或链接其 crate：
+
+| 上游 | 许可 | 借鉴范围 |
+| --- | --- | --- |
+| [MathNya/umya-spreadsheet](https://github.com/MathNya/umya-spreadsheet) | MIT | XLSX reader/writer 的 part、关系、worksheet、shared strings、styles 分层。 |
+| [tafia/calamine](https://github.com/tafia/calamine) | MIT | XLSX 读取器的 worksheet/shared strings/styles/关系组织方式。 |
+
+现有依赖：
+
+| 依赖 | 许可 | 用途 |
+| --- | --- | --- |
+| [roxmltree](https://github.com/RazrFalcon/roxmltree) | MIT OR Apache-2.0 | 只读 XML 树与元素字节范围。 |
+| [zip](https://github.com/zip-rs/zip2) | MIT | ZIP 读取、原始条目复制和写包。 |
+| [flate2](https://github.com/rust-lang/flate2-rs) | MIT OR Apache-2.0 | Rust Deflate 后端。 |
+| [tempfile](https://github.com/Stebalien/tempfile) | MIT OR Apache-2.0 | 同目录临时文件与提交。 |
+
+## 验证
+
+真实 XLSX 夹具在测试运行时由 `ZipWriter` 生成，覆盖：
+
+- workbook 关系、共享字符串 rich text、样式索引、文字/数值/布尔/公式单元格。
+- 文字、数值、布尔、公式编辑，样式保留，另存为，覆盖原文件后重开。
+- 未知 `customXml` 二进制条目和未修改 worksheet 的字节保留。
+- 范围、优先级、依赖链、跨工作表引用和五个函数。
+- 未支持函数、除零、非法引用、语法错误、循环引用和未知工作表。
+
+测试命令：
+
+```text
+cargo test --lib office::spreadsheet -- --test-threads=2 --nocapture
+```
+
+首轮按 TDD 先写测试，得到 25 处符号缺失的 RED（退出码 101），实现后 4/4 通过。
+完整 `cargo test --locked` 为 119/119 通过（库测试 95、浏览器库集成测试 10、桌面文件项集成测试 6、dock 集成测试 8、文档测试 0）。
+
+证据：
+
+- `verification/self-office/05-xlsx-red.log`
+- `verification/self-office/06-xlsx-green.log`
+- `verification/self-office/07-xlsx-clippy.log`
+- `verification/self-office/08-xlsx-full-lib.log`
+- `verification/self-office/11-xlsx-full-test.log`

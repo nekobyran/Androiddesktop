@@ -241,7 +241,16 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         }
     }
     private val shizukuCoreAvailabilityListener = ShizukuCoreBridge.AvailabilityListener { reason ->
-        runOnUiThread { scheduleShizukuCoreRecovery(reason) }
+        runOnUiThread {
+            if (reason == "core-start-failed") {
+                val bridge = ShizukuCoreBridge.get(this)
+                if (!::rootLayer.isInitialized || isFinishing || isDestroyed || !bridge.coreStartFailed()) return@runOnUiThread
+                val detail = "Shizuku CORE 启动失败 · ${bridge.diagnosticSummary()}"
+                updateCoreStatusUi(false, detail, "SHIZUKU")
+                updateConsole("${buildNiriIntro()}\n\n$detail")
+                embeddedSessions.values.toList().forEach { it.onCoreStartupFailed(detail) }
+            } else scheduleShizukuCoreRecovery(reason)
+        }
     }
     private var shizukuAvailabilityListenerRegistered = false
     private var shizukuRecoveryRunnable: Runnable? = null
@@ -4934,6 +4943,10 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
                 when {
                     recovery.coreStarted -> markCoreReady(recovery.message, recovery.channel)
                     recovery.directShellReady -> markAdbShellReady(recovery.message)
+                    ShizukuCoreBridge.get(this).coreStartPending() -> {
+                        updateCoreStatusUi(null, "CORE 启动仍在继续 · ${recovery.message}", "SHIZUKU")
+                        updateConsole("${buildNiriIntro()}\n\n${recovery.message}")
+                    }
                     else -> {
                         onboardingPrefs.edit().putBoolean("core_setup_complete_v2", false).apply()
                         updateCoreStatusUi(false, recovery.message, recovery.channel)
@@ -4975,6 +4988,10 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
                 when {
                     recovery.coreStarted -> markCoreReady(recovery.message, recovery.channel)
                     recovery.directShellReady -> markAdbShellReady(recovery.message)
+                    ShizukuCoreBridge.get(this).coreStartPending() -> {
+                        updateCoreStatusUi(null, recovery.message, "SHIZUKU")
+                        updateConsole("${buildNiriIntro()}\n\n${recovery.message}")
+                    }
                     else -> {
                         onboardingPrefs.edit().putBoolean("core_setup_complete_v2", false).apply()
                         updateCoreStatusUi(false, recovery.message, recovery.channel)

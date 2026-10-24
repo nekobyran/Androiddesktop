@@ -31,6 +31,9 @@ class ShizukuCoreUserService() : IShizukuCoreService.Stub() {
     private var coreThread: Thread? = null
 
     @Volatile
+    private var startJob: Thread? = null
+
+    @Volatile
     private var coreProcess: java.lang.Process? = null
 
     @Volatile
@@ -42,86 +45,132 @@ class ShizukuCoreUserService() : IShizukuCoreService.Stub() {
     @Volatile
     private var coreStage: String = "created"
 
+    private val coreStartLease = CoreStartLease()
+
     override fun getUid(): Int = Process.myUid()
 
-    override fun getCoreState(): String = buildString {
+    override fun getCoreState(): String = currentCoreState()
+
+    override fun awaitCoreState(timeoutMs: Int): String {
+        coreStartLease.awaitSettled(timeoutMs)
+        return currentCoreState()
+    }
+
+    private fun currentCoreState(): String = buildString {
         append("stage=").append(coreStage)
+        append(" start=").append(coreStartLease.phase())
         append(" uid=").append(Process.myUid())
-        append(" threadAlive=").append(coreThread?.isAlive == true)
+        append(" startJobAlive=").append(startJob?.isAlive == true)
+        append(" coreThreadAlive=").append(coreThread?.isAlive == true)
         append(" processAlive=").append(coreProcess?.let { CoreProcessLifecycle.isRunning(it) } == true)
         append(" error=").append(lastCoreError.ifBlank { "none" })
     }.take(1400)
 
 
-        override fun startCore(token: String): String = synchronized(startLock) {
+    override fun requestCoreStart(token: String): String = synchronized(startLock) {
         val currentUid = Process.myUid()
-        coreStage = "start-request"
         if (currentUid != Process.SHELL_UID && currentUid != 0) {
             coreStage = "invalid-uid"
             return@synchronized "ERR Shizuku UserService uid=$currentUid; expected shell(2000) or root(0)"
         }
 
-        probeCore(token, 250)?.let {
+        probeCore(token, 300)?.let {
+            coreStartLease.markReady()
             coreStage = "ready-existing"
             return@synchronized "OK existing $it via=shizuku uid=$currentUid"
         }
 
-                val running = coreThread
-        if (running?.isAlive == true) {
-            coreStage = "thread-alive-no-auth-ping"
-            return@synchronized "ERR core thread alive but authenticated ping unavailable uid=$currentUid error=${lastCoreError.ifBlank { "none" }}"
+        if (startJob?.isAlive == true ||
+            coreThread?.isAlive == true ||
+            coreProcess?.let { CoreProcessLifecycle.isRunning(it) } == true
+        ) {
+            coreStage = "start-pending"
+            return@synchronized "PENDING existing start lifecycle uid=$currentUid $coreStage " +
+                "start=${coreStartLease.phase()} error=${lastCoreError.ifBlank { "none" }}"
         }
 
-        coreStage = "stop-stale-core"
-        stopStaleCoreOwners()
-        waitForCoreSocketRelease(900L)
-
+        coreStartLease.beginRequest()
         lastCoreError = ""
-
-        if (currentUid == 0) {
-            return@synchronized startRootCoreProcess(token)
-        }
-
-        coreStage = "thread-starting"
-        val thread = Thread(
-            {
-                try {
-                    coreStage = "shell-core-main"
-                    ShellCoreMain.main(arrayOf(token))
-                    coreStage = "shell-core-returned"
-                } catch (error: Throwable) {
-                    lastCoreError = errorChain(error)
-                    coreStage = "shell-core-error"
-                }
-            },
-            "Androiddesktop-shizuku-core",
+        coreStage = "start-queued"
+        val job = Thread(
+            { runStartJob(token, currentUid) },
+            "Androiddesktop-shizuku-start",
         ).apply {
             isDaemon = false
             priority = Thread.NORM_PRIORITY
         }
-        coreThread = thread
-        thread.start()
+        startJob = job
+        job.start()
+        "PENDING accepted uid=$currentUid start=${coreStartLease.phase()}"
+    }
 
-        val deadline = System.nanoTime() + 2_000_000_000L
-        while (System.nanoTime() < deadline) {
-            probeCore(token, 180)?.let {
-                coreStage = "ready-started"
-                return@synchronized "OK started $it via=shizuku uid=$currentUid"
+    private fun runStartJob(token: String, currentUid: Int) {
+        try {
+            coreStage = "probe-existing-after-queue"
+            probeCore(token, 250)?.let { ready ->
+                coreStartLease.markReady()
+                coreStage = "ready-existing"
+                return
             }
-            if (!thread.isAlive) {
-                coreStage = "thread-exited"
-                return@synchronized "ERR core exited uid=$currentUid ${lastCoreError.ifBlank { "without diagnostic" }}"
+
+            coreStage = "stop-stale-core"
+            stopStaleCoreOwners()
+            waitForCoreSocketRelease(900L)
+            if (currentUid == 0) {
+                val result = startRootCoreProcess(token)
+                if (result.startsWith("OK ")) {
+                    coreStartLease.markReady()
+                    coreStage = "ready-root-process"
+                } else {
+                    coreStartLease.markTerminal()
+                    coreStage = "root-start-terminal"
+                    lastCoreError = result.take(1200)
+                }
+                return
             }
-            try {
+
+            coreStage = "shell-thread-starting"
+            val server = Thread(
+                {
+                    try {
+                        coreStage = "shell-core-main"
+                        ShellCoreMain.main(arrayOf(token))
+                        coreStage = "shell-core-returned"
+                    } catch (error: Throwable) {
+                        lastCoreError = errorChain(error)
+                        coreStage = "shell-core-error"
+                    }
+                },
+                "Androiddesktop-shizuku-core",
+            ).apply {
+                isDaemon = false
+                priority = Thread.NORM_PRIORITY
+            }
+            coreThread = server
+            server.start()
+
+            coreStage = "shell-waiting-ready"
+            while (server.isAlive) {
+                probeCore(token, 180)?.let {
+                    coreStartLease.markReady()
+                    coreStage = "ready-started"
+                    return
+                }
                 Thread.sleep(60L)
-            } catch (interrupted: InterruptedException) {
-                Thread.currentThread().interrupt()
-                coreStage = "start-interrupted"
-                return@synchronized "ERR interrupted while waiting for core"
             }
+            coreStartLease.markTerminal()
+            coreStage = "thread-exited"
+            lastCoreError = lastCoreError.ifBlank { "core server exited before authenticated ping" }
+        } catch (interrupted: InterruptedException) {
+            Thread.currentThread().interrupt()
+            coreStartLease.markTerminal()
+            coreStage = "start-interrupted"
+            lastCoreError = "interrupted while observing core startup"
+        } catch (error: Throwable) {
+            coreStartLease.markTerminal()
+            coreStage = "start-error"
+            lastCoreError = errorChain(error)
         }
-        coreStage = "start-timeout"
-        "ERR core start timeout uid=$currentUid threadAlive=${thread.isAlive} error=${lastCoreError.ifBlank { "none" }}"
     }
 
 
@@ -173,8 +222,8 @@ class ShizukuCoreUserService() : IShizukuCoreService.Stub() {
         }, "Androiddesktop-root-core-reader").apply { isDaemon = true }
         reader.start()
 
-        val deadline = System.nanoTime() + 2_500_000_000L
-        while (System.nanoTime() < deadline) {
+        coreStage = "root-waiting-ready"
+        while (true) {
             probeCore(token, 180)?.let { ready ->
                 execShell("rm -f ${shellQuote(tokenPath)}", 500)
                 coreStage = "ready-root-process"
@@ -188,11 +237,15 @@ class ShizukuCoreUserService() : IShizukuCoreService.Stub() {
                 coreStage = "root-process-exited"
                 return "ERR root core exited ${lastCoreError}"
             }
-            Thread.sleep(60L)
+            try {
+                Thread.sleep(60L)
+            } catch (interrupted: InterruptedException) {
+                execShell("rm -f ${shellQuote(tokenPath)}", 500)
+                coreStage = "root-start-interrupted"
+                Thread.currentThread().interrupt()
+                return "ERR root core observation interrupted"
+            }
         }
-        execShell("rm -f ${shellQuote(tokenPath)}", 500)
-        coreStage = "root-process-timeout"
-        return "ERR root core start timeout processAlive=${CoreProcessLifecycle.isRunning(process)} output=${output.toString(Charsets.UTF_8.name()).trim().take(800)}"
     }
 
     private fun shellQuote(value: String): String = "'" + value.replace("'", "'\\''") + "'"
@@ -282,6 +335,7 @@ class ShizukuCoreUserService() : IShizukuCoreService.Stub() {
     }
 
     override fun destroy() {
+        coreStartLease.markTerminal()
         runCatching { coreProcess?.destroy() }
         exitProcess(0)
     }

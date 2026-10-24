@@ -14,6 +14,7 @@ mod dock_windows;
 pub use desktop_identity_migration::{desktop_items_migrate_v1, workbench_migrate_v1};
 pub use dock_windows::dock_window_plan;
 mod display_profiles;
+pub mod office;
 mod office_comments;
 mod office_tiles;
 
@@ -1859,7 +1860,7 @@ pub fn container_wireless_debug_commands(
     .join("\n")
 }
 pub fn privileged_command_explain() -> &'static str {
-    "窗口技术原理规划:\n1. 唯一窗口路线: uid=2000 的 adesktop_core 创建 FLAG_TRUSTED VirtualDisplay，Androiddesktop 内部窗口只负责 AVC 显示与输入转发。\n2. Wireless ADB、Shizuku/Sui、Stellar 仅作为特权授予/执行通道，不是窗口技术路线。\n3. 目标 Activity 只启动到 CORE 分配的 trusted display；不启用 Android system freeform/split，不修改 system freeform 全局开关，不使用 am task resize/remove。\n4. 输入由 CORE 的持久认证 socket 直接注入目标 display。\n"
+    "窗口技术原理规划:\n1. 唯一窗口路线: 特权 CORE 按实际权限创建 trusted 或 public own-content VirtualDisplay，Androiddesktop 内部窗口只负责 AVC 显示与输入转发。\n2. Wireless ADB、Shizuku/Sui、Stellar、Root 仅作为特权授予/执行通道，不是窗口技术路线。\n3. 目标 Activity 只启动到 CORE 分配的真实 display，确认任务归属和可见首帧后才报告成功；不启用 Android system freeform/split，不使用 am task resize/remove。\n4. 输入由 CORE 的持久认证 socket 直接注入目标 display，public 显示的安全内容和任务限制由 Android 决定。\n"
 }
 pub fn privileged_command_plan(
     host_package_name: &str,

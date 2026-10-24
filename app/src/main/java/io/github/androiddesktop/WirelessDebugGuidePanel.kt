@@ -92,8 +92,22 @@ class WirelessDebugGuidePanel(
         }
     }
 
+    private val shizukuCoreListener = ShizukuCoreBridge.AvailabilityListener { reason ->
+        if (reason != "core-ready" && reason != "core-start-failed") return@AvailabilityListener
+        post {
+            if (disposed) return@post
+            if (reason == "core-start-failed") {
+                if (!shizukuBridge.coreStartFailed()) return@post
+                setStatus("shizuku", "CORE 启动失败", false)
+                setStatus("core", "CORE 启动失败", false)
+                onMessage("Shizuku CORE 启动失败 · ${shizukuBridge.diagnosticSummary()}")
+            } else refreshStatus()
+        }
+    }
+
     init {
         runCatching { Shizuku.addRequestPermissionResultListener(shizukuPermissionListener) }
+        shizukuBridge.addAvailabilityListener(shizukuCoreListener)
         orientation = VERTICAL
         visibility = View.VISIBLE
         alpha = 1f
@@ -284,6 +298,7 @@ class WirelessDebugGuidePanel(
         statusRefreshPending = false
         statusRetryScheduled = false
         runCatching { Shizuku.removeRequestPermissionResultListener(shizukuPermissionListener) }
+        shizukuBridge.removeAvailabilityListener(shizukuCoreListener)
     }
 
     fun refreshStatus() {
@@ -328,7 +343,13 @@ class WirelessDebugGuidePanel(
         CoreIoDispatcher.execute {
             val token = runCatching { CoreAuthTokenStore(host).ensureToken() }.getOrNull()
             val initialPing = runCatching { PrivilegedCoreClient(host).ping(500) }.getOrNull()
-            val shizukuBootstrap = if (initialPing?.success != true && shizukuState.privileged && token != null) {
+            val shizukuBootstrap = if (
+                initialPing?.success != true &&
+                shizukuState.privileged &&
+                token != null &&
+                !shizukuBridge.coreStartPending() &&
+                !shizukuBridge.coreStartFailed()
+            ) {
                 runCatching { shizukuBridge.bootstrapCore(token, 4_000L) }.getOrNull()
             } else {
                 null
@@ -361,7 +382,15 @@ class WirelessDebugGuidePanel(
                         setStatus("core", "shell 验证失败 · ${shellProbe.message.take(80)}", false)
                     } else {
                         setStatus("pair", if (pairedBefore) "曾配对 · 当前未连接" else "等待首次配对", null)
-                        setStatus("core", if (shizukuState.permissionGranted) "等待 Shizuku CORE" else "等待特权通道", null)
+                        setStatus(
+                            "core",
+                            when {
+                                shizukuBridge.coreStartPending() -> "CORE 启动仍在继续"
+                                shizukuState.permissionGranted -> "等待 Shizuku CORE"
+                                else -> "等待特权通道"
+                            },
+                            null,
+                        )
                     }
 
                     summaryView.text = buildString {
@@ -372,6 +401,8 @@ class WirelessDebugGuidePanel(
                                 append("特权 CORE 已运行。无线 ADB 的历史配对与当前 transport 分开显示，不再把历史状态当成当前授权。")
                             shizukuState.binderAlive && !shizukuState.permissionGranted ->
                                 append("Shizuku 正在运行。授权 Androiddesktop 后可直接使用 Shizuku UserService，不需要等待 Androiddesktop 自己扫描/连接 adbd。")
+                            shizukuState.privileged && shizukuBridge.coreStartPending() ->
+                                append("Shizuku CORE 启动仍在继续。UserService 会在就绪或失败时唤醒等待，认证通过后再广播 core-ready。")
                             shizukuState.privileged ->
                                 append("Shizuku 已授权，但 CORE 尚未启动：${shizukuBootstrap?.message ?: shizukuState.message}")
                             pairedBefore ->
@@ -461,13 +492,10 @@ class WirelessDebugGuidePanel(
 
         postDelayed({
             if (disposed || generation != shizukuBootstrapGeneration || !shizukuBootstrapInFlight) return@postDelayed
-            shizukuBootstrapInFlight = false
-            shizukuBootstrapGeneration++
-            shizukuBridge.resetUserService("ui-watchdog-timeout")
-            val detail = "Shizuku CORE 启动超过 7 秒，已终止本次 UserService 并允许重试 · ${shizukuBridge.diagnosticSummary()}"
-            setStatus("shizuku", "CORE 启动超时", false)
-            setStatus("core", "启动超时", false)
-            onMessage(detail)
+            if (!shizukuBridge.coreStartPending()) return@postDelayed
+            setStatus("shizuku", "CORE 启动仍在继续", null)
+            setStatus("core", "CORE 启动仍在继续", null)
+            onMessage("Shizuku CORE 启动超过 7 秒，UserService 生命周期仍在推进；就绪后会自动认证 · ${shizukuBridge.diagnosticSummary()}")
         }, 7_000L)
 
         CoreIoDispatcher.execute {
@@ -483,6 +511,13 @@ class WirelessDebugGuidePanel(
                     setStatus("core", "CORE_READY · 已认证", true)
                     onMessage(result.message)
                     completeSetupIfNeeded()
+                } else if (shizukuBridge.coreStartPending()) {
+                    setStatus("shizuku", "CORE 启动仍在继续", null)
+                    setStatus("core", "CORE 启动仍在继续", null)
+                    onMessage((result?.message ?: "无法创建本机 core token") + " · " + shizukuBridge.diagnosticSummary())
+                    postDelayed({
+                        if (!disposed && !setupComplete) refreshStatus()
+                    }, 1_500L)
                 } else {
                     setStatus("shizuku", "CORE 启动失败", false)
                     setStatus("core", "启动失败", false)
@@ -598,6 +633,18 @@ class WirelessDebugGuidePanel(
                     setStatus("shizuku", "等待授权", null)
                     setStatus("core", "等待 Shizuku 授权", null)
                     onMessage(shizukuResult.message)
+                }
+                return@execute
+            }
+            if (shizukuBridge.coreStartPending()) {
+                post {
+                    bootstrapButton.isEnabled = true
+                    setStatus("shizuku", "CORE 启动仍在继续", null)
+                    setStatus("core", "CORE 启动仍在继续", null)
+                    onMessage("Shizuku=${shizukuResult?.message ?: "仍在启动"} · 等待 core-ready；本次不启动 Wireless 核心")
+                    postDelayed({
+                        if (!disposed && !setupComplete) refreshStatus()
+                    }, 1_500L)
                 }
                 return@execute
             }
