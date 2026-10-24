@@ -1,0 +1,294 @@
+package io.github.androiddesktop;
+
+import android.app.Instrumentation;
+import android.app.UiAutomation;
+import android.content.ComponentName;
+import android.content.Intent;
+import android.graphics.Rect;
+import android.graphics.Bitmap;
+import android.os.Bundle;
+import android.os.ParcelFileDescriptor;
+import android.os.IBinder;
+import android.os.IInterface;
+import android.os.Parcel;
+import android.net.LocalServerSocket;
+import android.net.LocalSocket;
+import android.net.LocalSocketAddress;
+import android.system.Os;
+import android.system.OsConstants;
+import android.os.SystemClock;
+import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.InputDevice;
+import android.view.MotionEvent;
+import androidx.test.platform.app.InstrumentationRegistry;
+import org.junit.Test;
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.FileOutputStream;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.ArrayList;
+import java.io.IOException;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import static org.junit.Assert.*;
+
+/** Uses only public UI/system interfaces, so it also tests an installed signed release. */
+public class ReleaseCoreUiRecoveryTest {
+    private final String host = InstrumentationRegistry.getInstrumentation().getTargetContext().getPackageName();
+    private static final Pattern DISPLAY = Pattern.compile("Display #(\\d+)");
+
+    @Test public void fullUnixBacklogDoesNotBlockControlConnect() throws Exception {
+        org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT >= 30);
+        Bundle args = InstrumentationRegistry.getArguments();
+        org.junit.Assume.assumeTrue(args.containsKey("transportClass"));
+        Class<?> transport = Class.forName(args.getString("transportClass"));
+        Field broker = transport.getDeclaredField(args.getString("transportBroker"));
+        broker.setAccessible(true);
+        Object originalBroker = broker.get(null);
+        // R8 can reorder parameters; the caller supplies its current mapping's shape.
+        boolean intFirst = Boolean.parseBoolean(args.getString("transportIntFirst", "false"));
+        Method connect = transport.getDeclaredMethod(args.getString("transportConnect"),
+                intFirst ? int.class : String.class, intFirst ? String.class : int.class);
+        connect.setAccessible(true);
+        String name = "adesktop_backlog_test_" + android.os.Process.myPid() + "_" + System.nanoTime();
+        ArrayList<LocalSocket> clients = new ArrayList<>();
+        LocalServerSocket server = new LocalServerSocket(name);
+        Thread worker = null;
+        try {
+            boolean full = false;
+            for (int index = 0; index < 128; index++) {
+                LocalSocket socket = new LocalSocket();
+                socket.bind(new LocalSocketAddress(name + "_" + index, LocalSocketAddress.Namespace.ABSTRACT));
+                int flags = Os.fcntlInt(socket.getFileDescriptor(), OsConstants.F_GETFL, 0);
+                Os.fcntlInt(socket.getFileDescriptor(), OsConstants.F_SETFL, flags | OsConstants.O_NONBLOCK);
+                try {
+                    socket.connect(new LocalSocketAddress(name, LocalSocketAddress.Namespace.ABSTRACT));
+                    clients.add(socket);
+                } catch (IOException saturated) {
+                    socket.close();
+                    full = true;
+                    break;
+                }
+            }
+            assertTrue("The fixture must fill the real UNIX listen backlog", full && clients.size() >= 8);
+            broker.set(null, null);
+            CountDownLatch finished = new CountDownLatch(1);
+            AtomicReference<Throwable> outcome = new AtomicReference<>();
+            worker = new Thread(() -> {
+                try {
+                    Object connection = intFirst ? connect.invoke(null, 80, name) : connect.invoke(null, name, 80);
+                    ((java.io.Closeable) connection).close();
+                } catch (java.lang.reflect.InvocationTargetException error) {
+                    outcome.set(error.getCause());
+                } catch (Exception error) {
+                    outcome.set(error);
+                } finally { finished.countDown(); }
+            }, "Androiddesktop-test-full-backlog");
+            worker.setDaemon(true);
+            worker.start();
+            assertTrue("A full UNIX backlog must not block core startup beyond the caller's budget", finished.await(800, TimeUnit.MILLISECONDS));
+            assertTrue("Backlog saturation must report an I/O result", outcome.get() instanceof IOException);
+        } finally {
+            server.close();
+            for (LocalSocket socket : clients) socket.close();
+            if (worker != null) worker.join(1000);
+            broker.set(null, originalBroker);
+        }
+    }
+
+    @Test public void authorizedSetupControlStartsARealShizukuWindow() throws Exception {
+        Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
+        instrumentation.getTargetContext().startActivity(new Intent()
+                .setComponent(new ComponentName(host, "io.github.androiddesktop.MainActivity"))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP));
+        UiAutomation automation = instrumentation.getUiAutomation();
+        automation.setServiceInfo(withWindows(automation));
+        touch(automation, await(automation, "androiddesktop-dock-launcher", false, true), false);
+        touch(automation, await(automation, "启动 设置 · androiddesktop-launch-app-io.github.androiddesktop.internal.settings", false, true), false);
+        touch(automation, await(automation, "桌面", true, true), false);
+        selectChoice(automation, "桌面显示模式", "Desktop 桌面模式");
+        touch(automation, await(automation, "窗口", true, true), false);
+        selectChoice(automation, "特权通道", "Shizuku / Sui");
+        AccessibilityNodeInfo title = await(automation, "androiddesktop-window-title", false, true);
+        if (title != null && !"设置".contentEquals(title.getText() == null ? "" : title.getText())) title = null;
+        assertNotNull("Settings title must be visible", title);
+        touch(automation, find(title.getParent().getParent(), "关闭", false), false);
+        Thread.sleep(400);
+        touch(automation, await(automation, "androiddesktop-dock-launcher", false, true), false);
+        touch(automation, await(automation, "启动 Shizuku · androiddesktop-launch-app-moe.shizuku.privileged.api", false, true), false);
+        long deadline = SystemClock.uptimeMillis() + 45000;
+        boolean startClicked = false;
+        while (SystemClock.uptimeMillis() < deadline) {
+            int display = shizukuDisplay(automation);
+            if (display > 0) {
+                Bundle result = new Bundle();
+                result.putString("stream", "CORE_UI_READY displayId=" + display + " startControlClicked=" + startClicked + "\n");
+                instrumentation.sendStatus(0, result);
+                return;
+            }
+            AccessibilityNodeInfo root = automation.getRootInActiveWindow();
+            AccessibilityNodeInfo start = find(root, "androiddesktop-guide-shizuku", false);
+            if (!startClicked && start != null) {
+                start.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SHOW_ON_SCREEN.getId());
+                Thread.sleep(200);
+                start = await(automation, "androiddesktop-guide-shizuku", false, true);
+                touch(automation, start, false);
+                startClicked = true;
+            }
+            Thread.sleep(250);
+        }
+        if (InstrumentationRegistry.getArguments().containsKey("bridgeClass")) recordCoreDiagnostics(instrumentation);
+        fail("Authorized core setup did not place Shizuku in a non-default display; startControlClicked=" + startClicked);
+    }
+
+    @Test public void diagnoseCoreStartup() throws Exception {
+        org.junit.Assume.assumeTrue(InstrumentationRegistry.getArguments().containsKey("bridgeClass"));
+        Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
+        instrumentation.getTargetContext().startActivity(new Intent()
+                .setComponent(new ComponentName(host, "io.github.androiddesktop.MainActivity"))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP));
+        Thread.sleep(3000);
+        recordCoreDiagnostics(instrumentation);
+    }
+
+    private void recordCoreDiagnostics(Instrumentation instrumentation) throws Exception {
+        Bundle args = InstrumentationRegistry.getArguments();
+        Class<?> type = Class.forName(args.getString("bridgeClass"));
+        Field singleton = type.getDeclaredField(args.getString("bridgeInstance"));
+        singleton.setAccessible(true);
+        Object bridge = singleton.get(null);
+        Method summary = type.getDeclaredMethod(args.getString("bridgeDiagnostic"));
+        summary.setAccessible(true);
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (FileInputStream input = new FileInputStream(new File(instrumentation.getTargetContext().getFilesDir(), "androiddesktop-core.token"))) {
+            byte[] buffer = new byte[256];
+            int count;
+            while ((count = input.read(buffer)) != -1) bytes.write(buffer, 0, count);
+        }
+        String token = bytes.toString("UTF-8").trim();
+        Bundle result = new Bundle();
+        result.putString("stream", "CORE_BRIDGE " + summary.invoke(bridge).toString().replace(token, "[redacted]") + "\n");
+        instrumentation.sendStatus(0, result);
+        Field serviceField = type.getDeclaredField(args.getString("bridgeService"));
+        serviceField.setAccessible(true);
+        Object service = serviceField.get(bridge);
+        if (service != null) {
+            IBinder binder = ((IInterface) service).asBinder();
+            FutureTask<String> call = new FutureTask<>(() -> {
+                Parcel data = Parcel.obtain();
+                Parcel reply = Parcel.obtain();
+                try {
+                    data.writeInterfaceToken("io.github.androiddesktop.IShizukuCoreService");
+                    binder.transact(IBinder.FIRST_CALL_TRANSACTION + 3, data, reply, 0);
+                    reply.readException();
+                    return reply.readString();
+                } finally { reply.recycle(); data.recycle(); }
+            });
+            Thread worker = new Thread(call, "Androiddesktop-test-core-state");
+            worker.setDaemon(true);
+            worker.start();
+            try {
+                result.putString("stream", "CORE_SERVICE " + call.get(2000, TimeUnit.MILLISECONDS).replace(token, "[redacted]") + "\n");
+            } catch (TimeoutException timeout) {
+                call.cancel(true);
+                result.putString("stream", "CORE_SERVICE read timed out\n");
+            }
+            instrumentation.sendStatus(0, result);
+        }
+        Bitmap screenshot = instrumentation.getUiAutomation().takeScreenshot();
+        if (screenshot != null) {
+            File folder = new File(instrumentation.getTargetContext().getExternalFilesDir(null), "verification");
+            folder.mkdirs();
+            try (FileOutputStream output = new FileOutputStream(new File(folder, "release-core-ui-diagnostic.png"))) {
+                screenshot.compress(Bitmap.CompressFormat.PNG, 100, output);
+            }
+            screenshot.recycle();
+        }
+    }
+
+    private android.accessibilityservice.AccessibilityServiceInfo withWindows(UiAutomation automation) {
+        android.accessibilityservice.AccessibilityServiceInfo info = automation.getServiceInfo();
+        info.flags |= android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS;
+        return info;
+    }
+
+    private void selectChoice(UiAutomation automation, String description, String value) throws Exception {
+        AccessibilityNodeInfo input = await(automation, description, false, false);
+        input.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SHOW_ON_SCREEN.getId());
+        Thread.sleep(250);
+        input = await(automation, description, false, true);
+        Bundle stage = new Bundle();
+        stage.putString("stream", "UI_CHOICE " + description + " current=" + input.getText() + " desired=" + value + "\n");
+        InstrumentationRegistry.getInstrumentation().sendStatus(0, stage);
+        if (!value.contentEquals(input.getText() == null ? "" : input.getText())) {
+            touch(automation, input, true);
+            touch(automation, await(automation, value, true, true), false);
+            Thread.sleep(400);
+        }
+    }
+
+    private AccessibilityNodeInfo await(UiAutomation automation, String value, boolean text, boolean visible) throws Exception {
+        long deadline = SystemClock.uptimeMillis() + 6000;
+        while (SystemClock.uptimeMillis() < deadline) {
+            AccessibilityNodeInfo result = find(automation.getRootInActiveWindow(), value, text);
+            if (result != null && (!visible || result.isVisibleToUser())) return result;
+            for (android.view.accessibility.AccessibilityWindowInfo window : automation.getWindows()) {
+                result = find(window.getRoot(), value, text);
+                if (result != null && (!visible || result.isVisibleToUser())) return result;
+            }
+            Thread.sleep(100);
+        }
+        throw new AssertionError("Missing UI control: " + value);
+    }
+
+    private void touch(UiAutomation automation, AccessibilityNodeInfo node, boolean arrow) throws Exception {
+        assertNotNull(node);
+        Rect bounds = new Rect();
+        node.getBoundsInScreen(bounds);
+        long down = SystemClock.uptimeMillis();
+        for (int action : new int[] {MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP}) {
+            MotionEvent event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action,
+                    arrow ? bounds.right - 24f : bounds.exactCenterX(), bounds.exactCenterY(), 0);
+            event.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+            assertTrue(automation.injectInputEvent(event, true));
+            event.recycle();
+            if (action == MotionEvent.ACTION_DOWN) Thread.sleep(120);
+        }
+        Thread.sleep(250);
+    }
+
+    private int shizukuDisplay(UiAutomation automation) throws Exception {
+        int display = 0;
+        try (ParcelFileDescriptor descriptor = automation.executeShellCommand("dumpsys activity activities");
+             BufferedReader reader = new BufferedReader(new InputStreamReader(new ParcelFileDescriptor.AutoCloseInputStream(descriptor)))) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                Matcher header = DISPLAY.matcher(line);
+                if (header.find()) display = Integer.parseInt(header.group(1));
+                if (display > 0 && line.contains("moe.shizuku.privileged.api/") && line.contains("ActivityRecord{")) return display;
+            }
+        }
+        return -1;
+    }
+
+    private AccessibilityNodeInfo find(AccessibilityNodeInfo node, String value, boolean text) {
+        if (node == null) return null;
+        CharSequence content = text ? node.getText() : node.getContentDescription();
+        if (host.contentEquals(node.getPackageName() == null ? "" : node.getPackageName()) &&
+                content != null && content.toString().equals(value)) return node;
+        for (int index = 0; index < node.getChildCount(); index++) {
+            AccessibilityNodeInfo result = find(node.getChild(index), value, text);
+            if (result != null) return result;
+        }
+        return null;
+    }
+}

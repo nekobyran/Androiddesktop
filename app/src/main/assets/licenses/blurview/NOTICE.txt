@@ -1,0 +1,4 @@
+BlurView version-3.2.0 by Dimezis
+https://github.com/Dimezis/BlurView/tree/version-3.2.0
+Apache License 2.0; see LICENSE.txt in this directory.
+Androiddesktop CroppedBlurView adapts target sampling, noise and overlay ordering and adds bounded RenderNode geometry and cached RenderEffect handling.

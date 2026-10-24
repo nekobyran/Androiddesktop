@@ -261,7 +261,7 @@ class ShizukuCoreUserService() : IShizukuCoreService.Stub() {
     private fun shellQuote(value: String): String = "'" + value.replace("'", "'\\''") + "'"
     private fun stopStaleCoreOwners() {
         val selfPid = Process.myPid()
-        val command = "for name in adesktop_core io.github.androiddesktop:desktop_core; do " +
+        val command = "for name in adesktop_core io.github.androiddesktop:desktop_core io.github.androiddesktop.dev:desktop_core; do " +
             "for pid in \$(pidof \"\$name\" 2>/dev/null); do " +
             "if [ \"\$pid\" != \"$selfPid\" ]; then kill \"\$pid\" 2>/dev/null || true; fi; " +
             "done; done; true"

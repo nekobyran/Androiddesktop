@@ -64,7 +64,7 @@ import com.google.android.material.divider.MaterialDivider
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.slider.Slider
 import eightbitlab.com.blurview.BlurTarget
-import eightbitlab.com.blurview.BlurView
+import eightbitlab.com.blurview.CroppedBlurView as BlurView
 
 import java.io.File
 import java.text.SimpleDateFormat

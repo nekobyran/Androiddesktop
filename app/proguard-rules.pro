@@ -23,3 +23,18 @@
 # Keep its tracing entry point so instrumentation can start against the exact signed APK.
 -keep class androidx.tracing.Trace { *; }
 -keep,includedescriptorclasses class kotlin.LazyKt** { *; }
+# The signed PixelCopy fixture invokes this public BlurView boundary directly.
+# Keep those entry points while leaving both blur controllers optimized.
+-keep,includedescriptorclasses class eightbitlab.com.blurview.BlurView {
+    public <init>(android.content.Context);
+    public eightbitlab.com.blurview.BlurViewFacade setupWith(eightbitlab.com.blurview.BlurTarget,float,boolean);
+    public eightbitlab.com.blurview.BlurViewFacade setBlurEnabled(boolean);
+    public eightbitlab.com.blurview.BlurViewFacade setBlurAutoUpdate(boolean);
+}
+-keep,includedescriptorclasses class eightbitlab.com.blurview.BlurTarget {
+    public <init>(android.content.Context);
+}
+-keep,includedescriptorclasses class eightbitlab.com.blurview.CroppedBlurView {
+    public <init>(android.content.Context);
+}
+-keep interface eightbitlab.com.blurview.BlurViewFacade { *; }

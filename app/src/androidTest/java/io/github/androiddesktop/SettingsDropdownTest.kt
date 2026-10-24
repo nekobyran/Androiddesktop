@@ -38,7 +38,13 @@ class SettingsDropdownTest {
             click(awaitNode { it.text?.toString() == "窗口" })
             instrumentation.waitForIdleSync()
             Thread.sleep(450)
-            val input = awaitNode { it.contentDescription?.toString() == "特权通道" }
+            val pendingInput = awaitNode { it.contentDescription?.toString() == "特权通道" }
+            pendingInput.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SHOW_ON_SCREEN.id)
+            instrumentation.waitForIdleSync()
+            Thread.sleep(220)
+            val input = awaitNode {
+                it.contentDescription?.toString() == "特权通道" && it.isVisibleToUser
+            }
             val bounds = Rect()
             input.getBoundsInScreen(bounds)
             val down = SystemClock.uptimeMillis()

@@ -90,7 +90,7 @@ import com.google.android.material.color.DynamicColors
 import com.google.android.material.color.DynamicColorsOptions
 import com.google.android.material.slider.Slider
 import eightbitlab.com.blurview.BlurTarget
-import eightbitlab.com.blurview.BlurView
+import eightbitlab.com.blurview.CroppedBlurView as BlurView
 
 
 import io.github.androiddesktop.browser.AndroidDesktopBrowserPanel

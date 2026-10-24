@@ -16,6 +16,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.SocketTimeoutException;
+import java.util.concurrent.atomic.AtomicLong;
 
 /** Kernel peer credentials establish core identity before any secret is sent. */
 public final class CoreLocalTransport {
@@ -24,6 +25,7 @@ public final class CoreLocalTransport {
         ParcelFileDescriptor connect(String name, int readTimeoutMs) throws IOException;
     }
     private static volatile SocketBroker socketBroker;
+    private static final AtomicLong clientSequence = new AtomicLong(System.nanoTime());
     private CoreLocalTransport() {}
 
     public static void setSocketBroker(SocketBroker broker) { socketBroker = broker; }
@@ -33,13 +35,22 @@ public final class CoreLocalTransport {
         if (broker != null) return new Connection(broker.connect(name, readTimeoutMs), readTimeoutMs);
         LocalSocket socket = new LocalSocket();
         try {
+            // SO_RCVTIMEO only bounds reads. A blocking UNIX connect can hang when
+            // an old core owns a full listen backlog, before any read timeout applies.
+            socket.bind(new LocalSocketAddress("adesktop_client_" + Process.myPid() + "_" +
+                clientSequence.getAndIncrement(), LocalSocketAddress.Namespace.ABSTRACT));
+            int originalFlags = Connection.setNonBlocking(socket.getFileDescriptor());
             socket.connect(new LocalSocketAddress(name, LocalSocketAddress.Namespace.ABSTRACT));
+            Connection.fcntl(socket.getFileDescriptor(), OsConstants.F_SETFL, originalFlags);
             int uid = socket.getPeerCredentials().getUid();
             if (uid != 0 && uid != Process.SYSTEM_UID && uid != Process.SHELL_UID) {
                 throw new IOException("core socket has an unprivileged peer uid=" + uid);
             }
             socket.setSoTimeout(readTimeoutMs);
             return new Connection(socket);
+        } catch (ErrnoException error) {
+            socket.close();
+            throw Connection.ioError(error);
         } catch (IOException | RuntimeException error) {
             socket.close();
             throw error;
@@ -136,18 +147,18 @@ public final class CoreLocalTransport {
             poll.events = (short) events;
             return new StructPollfd[] {poll};
         }
-        private static void setNonBlocking(FileDescriptor descriptor) throws IOException, ErrnoException {
-            if (Build.VERSION.SDK_INT >= 30) {
-                int flags = Os.fcntlInt(descriptor, OsConstants.F_GETFL, 0);
-                Os.fcntlInt(descriptor, OsConstants.F_SETFL, flags | OsConstants.O_NONBLOCK);
-            } else {
-                // libcore exposes this method since API 21; it entered the public SDK at API 30.
-                try {
-                    java.lang.reflect.Method fcntl = Os.class.getMethod("fcntlInt", FileDescriptor.class, int.class, int.class);
-                    int flags = (Integer) fcntl.invoke(null, descriptor, OsConstants.F_GETFL, 0);
-                    fcntl.invoke(null, descriptor, OsConstants.F_SETFL, flags | OsConstants.O_NONBLOCK);
-                } catch (ReflectiveOperationException error) { throw new IOException("Cannot configure core socket", error); }
-            }
+        private static int setNonBlocking(FileDescriptor descriptor) throws IOException, ErrnoException {
+            int flags = fcntl(descriptor, OsConstants.F_GETFL, 0);
+            fcntl(descriptor, OsConstants.F_SETFL, flags | OsConstants.O_NONBLOCK);
+            return flags;
+        }
+        private static int fcntl(FileDescriptor descriptor, int command, int argument) throws IOException, ErrnoException {
+            if (Build.VERSION.SDK_INT >= 30) return Os.fcntlInt(descriptor, command, argument);
+            // libcore exposes this method since API 21; it entered the public SDK at API 30.
+            try {
+                java.lang.reflect.Method method = Os.class.getMethod("fcntlInt", FileDescriptor.class, int.class, int.class);
+                return (Integer) method.invoke(null, descriptor, command, argument);
+            } catch (ReflectiveOperationException error) { throw new IOException("Cannot configure core socket", error); }
         }
         private void await(StructPollfd[] poll) throws ErrnoException, IOException {
             if (closed) throw new IOException("core socket closed");
