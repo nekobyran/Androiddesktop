@@ -1,0 +1,507 @@
+use super::{
+    CellValue, ComputedValue, OfficeDocument, OfficeError, OfficeFormat, Spreadsheet,
+    SpreadsheetError,
+};
+use std::collections::BTreeMap;
+use std::error::Error;
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OfficeSessionFormat {
+    Docx,
+    Odt,
+    Xlsx,
+}
+
+impl OfficeSessionFormat {
+    fn from_path(path: &Path) -> Option<Self> {
+        let extension = path.extension()?.to_str()?;
+        if extension.eq_ignore_ascii_case("docx") {
+            Some(Self::Docx)
+        } else if extension.eq_ignore_ascii_case("odt") {
+            Some(Self::Odt)
+        } else if extension.eq_ignore_ascii_case("xlsx") {
+            Some(Self::Xlsx)
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum OfficeSessionError {
+    UnknownSession(u64),
+    PathRequired(u64),
+    WrongDocumentKind(u64),
+    UnsupportedFormat(PathBuf),
+    WrongOutputFormat {
+        expected: OfficeSessionFormat,
+        path: PathBuf,
+    },
+    Text(OfficeError),
+    Workbook(SpreadsheetError),
+}
+
+impl fmt::Display for OfficeSessionError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnknownSession(id) => {
+                write!(formatter, "office session {id} is closed or unknown")
+            }
+            Self::PathRequired(id) => write!(formatter, "office session {id} needs a save path"),
+            Self::WrongDocumentKind(id) => {
+                write!(formatter, "operation does not apply to office session {id}")
+            }
+            Self::UnsupportedFormat(path) => {
+                write!(formatter, "unsupported office format: {}", path.display())
+            }
+            Self::WrongOutputFormat { expected, path } => write!(
+                formatter,
+                "save path {} must use {expected:?} format",
+                path.display()
+            ),
+            Self::Text(error) => error.fmt(formatter),
+            Self::Workbook(error) => error.fmt(formatter),
+        }
+    }
+}
+
+impl Error for OfficeSessionError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Text(error) => Some(error),
+            Self::Workbook(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+impl From<OfficeError> for OfficeSessionError {
+    fn from(error: OfficeError) -> Self {
+        Self::Text(error)
+    }
+}
+
+impl From<SpreadsheetError> for OfficeSessionError {
+    fn from(error: SpreadsheetError) -> Self {
+        Self::Workbook(error)
+    }
+}
+
+pub type OfficeSessionResult<T> = Result<T, OfficeSessionError>;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OfficeSessionInfo {
+    pub id: u64,
+    pub format: OfficeSessionFormat,
+    pub path: Option<PathBuf>,
+    pub dirty: bool,
+}
+
+pub enum OfficeSessionDocument {
+    Text(OfficeDocument),
+    Workbook(Spreadsheet),
+}
+
+struct Session {
+    info: OfficeSessionInfo,
+    document: OfficeSessionDocument,
+}
+
+/// Each window/tab owns a session ID. Mutable models remain inside this owner so
+/// successful edits and saves update the unsaved state together.
+#[derive(Default)]
+pub struct OfficeSessions {
+    next_id: u64,
+    sessions: BTreeMap<u64, Session>,
+}
+
+impl OfficeSessions {
+    pub fn len(&self) -> usize {
+        self.sessions.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.sessions.is_empty()
+    }
+
+    pub fn info(&self, id: u64) -> OfficeSessionResult<&OfficeSessionInfo> {
+        Ok(&self.session(id)?.info)
+    }
+
+    pub fn document(&self, id: u64) -> OfficeSessionResult<&OfficeSessionDocument> {
+        Ok(&self.session(id)?.document)
+    }
+
+    pub fn create_text(&mut self, format: OfficeFormat) -> OfficeSessionResult<u64> {
+        let document = OfficeDocument::create(format)?;
+        let format = match format {
+            OfficeFormat::Docx => OfficeSessionFormat::Docx,
+            OfficeFormat::Odt => OfficeSessionFormat::Odt,
+        };
+        Ok(self.insert(OfficeSessionDocument::Text(document), format, None))
+    }
+
+    /// Workbook creation materializes a new file and never replaces an existing one.
+    pub fn create_workbook(
+        &mut self,
+        path: impl AsRef<Path>,
+        sheet: &str,
+    ) -> OfficeSessionResult<u64> {
+        let path = path.as_ref();
+        require_output_format(OfficeSessionFormat::Xlsx, path)?;
+        let document = Spreadsheet::create(path, sheet)?;
+        Ok(self.insert(
+            OfficeSessionDocument::Workbook(document),
+            OfficeSessionFormat::Xlsx,
+            Some(path.into()),
+        ))
+    }
+
+    pub fn open(&mut self, path: impl AsRef<Path>) -> OfficeSessionResult<u64> {
+        let path = path.as_ref();
+        let format = OfficeSessionFormat::from_path(path)
+            .ok_or_else(|| OfficeSessionError::UnsupportedFormat(path.into()))?;
+        let document = match format {
+            OfficeSessionFormat::Xlsx => OfficeSessionDocument::Workbook(Spreadsheet::open(path)?),
+            _ => OfficeSessionDocument::Text(OfficeDocument::open(path)?),
+        };
+        Ok(self.insert(document, format, Some(path.into())))
+    }
+
+    pub fn replace_run_text(
+        &mut self,
+        id: u64,
+        paragraph: usize,
+        run: usize,
+        text: impl Into<String>,
+    ) -> OfficeSessionResult<()> {
+        let session = self.session_mut(id)?;
+        match &mut session.document {
+            OfficeSessionDocument::Text(document) => {
+                document.replace_run_text(paragraph, run, text)?
+            }
+            _ => return Err(OfficeSessionError::WrongDocumentKind(id)),
+        }
+        session.info.dirty = true;
+        Ok(())
+    }
+
+    pub fn set_cell(
+        &mut self,
+        id: u64,
+        sheet: &str,
+        reference: &str,
+        value: CellValue,
+    ) -> OfficeSessionResult<()> {
+        let session = self.session_mut(id)?;
+        let OfficeSessionDocument::Workbook(book) = &mut session.document else {
+            return Err(OfficeSessionError::WrongDocumentKind(id));
+        };
+        match value {
+            CellValue::Blank => book.clear_cell(sheet, reference)?,
+            CellValue::Text(text) => book.set_text(sheet, reference, text)?,
+            CellValue::Number(number) => book.set_number(sheet, reference, number)?,
+            CellValue::Boolean(boolean) => book.set_boolean(sheet, reference, boolean)?,
+            CellValue::Formula(formula) => book.set_formula(sheet, reference, &formula)?,
+        }
+        session.info.dirty = true;
+        Ok(())
+    }
+
+    pub fn evaluate_cell(
+        &self,
+        id: u64,
+        sheet: &str,
+        reference: &str,
+    ) -> OfficeSessionResult<ComputedValue> {
+        match self.document(id)? {
+            OfficeSessionDocument::Workbook(book) => Ok(book.evaluate_cell(sheet, reference)?),
+            _ => Err(OfficeSessionError::WrongDocumentKind(id)),
+        }
+    }
+
+    pub fn save(&mut self, id: u64) -> OfficeSessionResult<()> {
+        let path = self
+            .info(id)?
+            .path
+            .clone()
+            .ok_or(OfficeSessionError::PathRequired(id))?;
+        self.save_to(id, path)
+    }
+
+    /// The stored path and unsaved state change only after the model completes its save.
+    pub fn save_to(&mut self, id: u64, path: impl AsRef<Path>) -> OfficeSessionResult<()> {
+        let path = path.as_ref();
+        let session = self.session_mut(id)?;
+        require_output_format(session.info.format, path)?;
+        match &session.document {
+            OfficeSessionDocument::Text(document) => document.save_to(path)?,
+            OfficeSessionDocument::Workbook(book) => book.save_to(path)?,
+        }
+        session.info.path = Some(path.into());
+        session.info.dirty = false;
+        Ok(())
+    }
+
+    /// Callers decide whether to save or discard before closing an edited session.
+    pub fn close(&mut self, id: u64) -> OfficeSessionResult<()> {
+        self.sessions
+            .remove(&id)
+            .ok_or(OfficeSessionError::UnknownSession(id))?;
+        Ok(())
+    }
+
+    fn insert(
+        &mut self,
+        document: OfficeSessionDocument,
+        format: OfficeSessionFormat,
+        path: Option<PathBuf>,
+    ) -> u64 {
+        self.next_id += 1;
+        let id = self.next_id;
+        self.sessions.insert(
+            id,
+            Session {
+                info: OfficeSessionInfo {
+                    id,
+                    format,
+                    path,
+                    dirty: false,
+                },
+                document,
+            },
+        );
+        id
+    }
+
+    fn session(&self, id: u64) -> OfficeSessionResult<&Session> {
+        self.sessions
+            .get(&id)
+            .ok_or(OfficeSessionError::UnknownSession(id))
+    }
+
+    fn session_mut(&mut self, id: u64) -> OfficeSessionResult<&mut Session> {
+        self.sessions
+            .get_mut(&id)
+            .ok_or(OfficeSessionError::UnknownSession(id))
+    }
+}
+
+fn require_output_format(expected: OfficeSessionFormat, path: &Path) -> OfficeSessionResult<()> {
+    if OfficeSessionFormat::from_path(path) != Some(expected) {
+        return Err(OfficeSessionError::WrongOutputFormat {
+            expected,
+            path: path.into(),
+        });
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use tempfile::tempdir;
+
+    #[test]
+    fn test_text_sessions_isolate_edits_and_do_not_reuse_closed_ids(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempdir()?;
+        let mut sessions = OfficeSessions::default();
+        let docx = sessions.create_text(OfficeFormat::Docx)?;
+        let odt = sessions.create_text(OfficeFormat::Odt)?;
+        assert_ne!(docx, odt);
+        assert_eq!(sessions.len(), 2);
+        assert!(!sessions.info(docx)?.dirty);
+        assert!(sessions.info(docx)?.path.is_none());
+        sessions.replace_run_text(docx, 0, 0, "文档一 <&>")?;
+        sessions.replace_run_text(odt, 0, 0, "文档二 Ω")?;
+        assert!(sessions.info(docx)?.dirty);
+        assert!(matches!(
+            sessions.save(docx),
+            Err(OfficeSessionError::PathRequired(_))
+        ));
+        assert!(sessions.info(docx)?.dirty);
+        let a = folder.path().join("one.DOCX");
+        let b = folder.path().join("two.odt");
+        sessions.save_to(docx, &a)?;
+        sessions.save_to(odt, &b)?;
+        assert_eq!(sessions.info(docx)?.path.as_deref(), Some(a.as_path()));
+        assert!(!sessions.info(docx)?.dirty);
+        assert_eq!(
+            OfficeDocument::open(&a)?.paragraphs()[0].runs()[0].text(),
+            "文档一 <&>"
+        );
+        assert_eq!(
+            OfficeDocument::open(&b)?.paragraphs()[0].runs()[0].text(),
+            "文档二 Ω"
+        );
+        sessions.replace_run_text(docx, 0, 0, "修改一")?;
+        sessions.save(docx)?;
+        sessions.close(docx)?;
+        assert!(matches!(
+            sessions.document(docx),
+            Err(OfficeSessionError::UnknownSession(_))
+        ));
+        let reopened = sessions.open(&a)?;
+        assert!(reopened > docx && reopened > odt);
+        match sessions.document(reopened)? {
+            OfficeSessionDocument::Text(document) => {
+                assert_eq!(document.paragraphs()[0].runs()[0].text(), "修改一")
+            }
+            _ => panic!("expected text document"),
+        }
+        assert_eq!(sessions.info(reopened)?.format, OfficeSessionFormat::Docx);
+        assert!(!sessions.info(reopened)?.dirty);
+        sessions.close(odt)?;
+        sessions.close(reopened)?;
+        assert!(sessions.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn test_workbook_sessions_edit_calculate_save_and_reopen(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempdir()?;
+        let path = folder.path().join("budget.xlsx");
+        let mut sessions = OfficeSessions::default();
+        let id = sessions.create_workbook(&path, "预算")?;
+        assert!(path.is_file());
+        assert!(!sessions.info(id)?.dirty);
+        assert!(sessions.replace_run_text(id, 0, 0, "wrong kind").is_err());
+        assert!(!sessions.info(id)?.dirty);
+        sessions.set_cell(id, "预算", "A1", CellValue::Number(12.5))?;
+        sessions.set_cell(id, "预算", "A2", CellValue::Number(7.5))?;
+        sessions.set_cell(id, "预算", "B1", CellValue::Text("收入".into()))?;
+        sessions.set_cell(id, "预算", "B2", CellValue::Boolean(true))?;
+        sessions.set_cell(id, "预算", "C1", CellValue::Formula("SUM(A1:A2)*2".into()))?;
+        assert_eq!(
+            sessions.evaluate_cell(id, "预算", "C1")?,
+            ComputedValue::Number(40.0)
+        );
+        assert!(sessions.info(id)?.dirty);
+        sessions.save(id)?;
+        let original = fs::read(&path)?;
+        assert!(sessions.create_workbook(&path, "覆盖").is_err());
+        assert_eq!(fs::read(&path)?, original);
+        assert_eq!(sessions.len(), 1);
+        sessions.close(id)?;
+        let opened = sessions.open(&path)?;
+        assert_eq!(sessions.info(opened)?.format, OfficeSessionFormat::Xlsx);
+        assert_eq!(
+            sessions.evaluate_cell(opened, "预算", "C1")?,
+            ComputedValue::Number(40.0)
+        );
+        assert!(sessions
+            .set_cell(opened, "预算", "A0", CellValue::Number(1.0))
+            .is_err());
+        assert!(!sessions.info(opened)?.dirty);
+        assert!(sessions
+            .set_cell(opened, "预算", "A1", CellValue::Number(f64::NAN))
+            .is_err());
+        assert!(!sessions.info(opened)?.dirty);
+        assert!(sessions
+            .set_cell(opened, "预算", "C1", CellValue::Formula("".into()))
+            .is_err());
+        assert!(!sessions.info(opened)?.dirty);
+        sessions.set_cell(opened, "预算", "A2", CellValue::Number(10.0))?;
+        sessions.set_cell(opened, "预算", "B1", CellValue::Blank)?;
+        let copy = folder.path().join("copy.xlsx");
+        sessions.save_to(opened, &copy)?;
+        assert_eq!(sessions.info(opened)?.path.as_deref(), Some(copy.as_path()));
+        assert_eq!(
+            Spreadsheet::open(&copy)?.evaluate_cell("预算", "C1")?,
+            ComputedValue::Number(45.0)
+        );
+        assert_eq!(
+            Spreadsheet::open(&copy)?.evaluate_cell("预算", "B1")?,
+            ComputedValue::Blank
+        );
+        assert_eq!(
+            Spreadsheet::open(&path)?.evaluate_cell("预算", "C1")?,
+            ComputedValue::Number(40.0)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn test_failed_saves_preserve_session_state_and_existing_files(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempdir()?;
+        let mut sessions = OfficeSessions::default();
+        let id = sessions.create_text(OfficeFormat::Docx)?;
+        let original = folder.path().join("original.docx");
+        sessions.save_to(id, &original)?;
+        let original_bytes = fs::read(&original)?;
+        sessions.replace_run_text(id, 0, 0, "未保存内容")?;
+        let wrong = folder.path().join("wrong.odt");
+        fs::write(&wrong, b"existing file")?;
+        assert!(matches!(
+            sessions.save_to(id, &wrong),
+            Err(OfficeSessionError::WrongOutputFormat { .. })
+        ));
+        assert_eq!(fs::read(&wrong)?, b"existing file");
+        let missing_parent = folder.path().join("missing/unsaved.docx");
+        assert!(sessions.save_to(id, &missing_parent).is_err());
+        let directory = folder.path().join("directory.docx");
+        fs::create_dir(&directory)?;
+        assert!(sessions.save_to(id, &directory).is_err());
+        assert!(sessions.info(id)?.dirty);
+        assert_eq!(sessions.info(id)?.path.as_deref(), Some(original.as_path()));
+        assert_eq!(fs::read(&original)?, original_bytes);
+        sessions.save(id)?;
+        assert!(!sessions.info(id)?.dirty);
+        assert_eq!(
+            OfficeDocument::open(&original)?.paragraphs()[0].runs()[0].text(),
+            "未保存内容"
+        );
+        let book_path = folder.path().join("book.xlsx");
+        let book = sessions.create_workbook(&book_path, "Sheet1")?;
+        let book_bytes = fs::read(&book_path)?;
+        sessions.set_cell(book, "Sheet1", "A1", CellValue::Number(99.0))?;
+        assert!(sessions.save_to(book, &original).is_err());
+        assert!(sessions
+            .save_to(book, folder.path().join("missing/book.xlsx"))
+            .is_err());
+        assert!(sessions.info(book)?.dirty);
+        assert_eq!(
+            sessions.info(book)?.path.as_deref(),
+            Some(book_path.as_path())
+        );
+        assert_eq!(fs::read(&book_path)?, book_bytes);
+        Ok(())
+    }
+
+    #[test]
+    fn test_invalid_opens_and_edits_do_not_create_or_dirty_sessions(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempdir()?;
+        let mut sessions = OfficeSessions::default();
+        assert!(sessions.open(folder.path().join("absent.docx")).is_err());
+        assert!(sessions.open(folder.path().join("absent.xlsx")).is_err());
+        let invalid = folder.path().join("invalid.docx");
+        fs::write(&invalid, b"invalid ZIP")?;
+        assert!(sessions.open(&invalid).is_err());
+        assert!(sessions
+            .open(folder.path().join("unsupported.doc"))
+            .is_err());
+        assert!(sessions
+            .create_workbook(folder.path().join("wrong.docx"), "Sheet1")
+            .is_err());
+        assert!(!folder.path().join("wrong.docx").exists());
+        assert!(sessions.is_empty());
+        assert!(sessions.close(123).is_err());
+        assert!(sessions.save(123).is_err());
+        assert!(sessions.info(123).is_err());
+        let id = sessions.create_text(OfficeFormat::Odt)?;
+        assert!(sessions.replace_run_text(id, 10, 0, "invalid run").is_err());
+        assert!(sessions
+            .set_cell(id, "Sheet1", "A1", CellValue::Number(1.0))
+            .is_err());
+        assert!(sessions.evaluate_cell(id, "Sheet1", "A1").is_err());
+        assert!(!sessions.info(id)?.dirty);
+        Ok(())
+    }
+}

@@ -1,8 +1,13 @@
 mod package;
+mod session;
 mod spreadsheet;
 pub use package::{
     OfficeDocument, OfficeError, OfficeFormat, OfficeParagraph, OfficeResult, OfficeSnapshot,
     OfficeTextRun, ParagraphKind,
+};
+pub use session::{
+    OfficeSessionDocument, OfficeSessionError, OfficeSessionFormat, OfficeSessionInfo,
+    OfficeSessionResult, OfficeSessions,
 };
 pub use spreadsheet::{
     Cell, CellAddress, CellValue, ComputedValue, Spreadsheet, SpreadsheetError, SpreadsheetResult,

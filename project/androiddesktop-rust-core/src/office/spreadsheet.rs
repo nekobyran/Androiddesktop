@@ -425,6 +425,10 @@ impl Spreadsheet {
         &self.shared_strings
     }
 
+    pub fn clear_cell(&mut self, sheet: &str, reference: &str) -> SpreadsheetResult<()> {
+        self.set_cell_value(sheet, reference, CellValue::Blank)
+    }
+
     pub fn set_text(
         &mut self,
         sheet: &str,

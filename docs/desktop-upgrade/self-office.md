@@ -73,6 +73,14 @@ blank.save_to("/documents/new.docx")?;
 
 所有 `cargo test`、`cargo clippy` 等工程构建均需经 `D:\vibecoding\project\codex-desktop-keeper\command\Invoke-LowMemoryBuild.ps1` 的共享内存队列启动。
 
+## 多窗口会话管理（2026-10-25）
+
+`office::OfficeSessions` 现在统一持有 DOCX、ODT 与 XLSX 文档。每个窗口或标签绑定一个递增且关闭后不复用的 ID；只读访问文档，编辑通过会话入口执行。成功编辑后标记未保存；保存完成后才更新路径和清除未保存状态。没有首次保存路径、输出扩展名与格式不符、写入失败均返回明确错误，保留会话内容、原路径和未保存状态。现有文件保护沿用 XLSX 新建的 `persist_noclobber`，另存为沿用已有模型的同目录临时提交。
+
+实施前检索 GitHub `bokuweb/docx-rs` 会话接口，未找到可直接复用的会话实现；本层自行实现，复用上表已列出的 ZIP/XML 文件模型与依赖。未增加依赖。
+
+证据：`verification/self-office/20-session-red.log` 为缺少会话 API 的预期编译失败；`21-session-green.log` 四项通过，覆盖文本/表格往返、独立编辑、公式、清空单元格、关闭失效、保存失败及已有文件保留。`22-session-final-gates.log` 中 fmt 检查、严格 Clippy、完整宿主回归 **126/126** 通过（库 102、集成 10+6+8）。此会话层尚未接入 Android JNI 和编辑界面，不属于 0.3.38 APK。
+
 ## 面向约 20 MB APK 与 WPS 级能力的后续工程
 
 | 层次 | 必须补齐的生产功能 |
