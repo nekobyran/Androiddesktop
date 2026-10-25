@@ -78,6 +78,7 @@ pub enum OfficeError {
     UnsupportedFormat,
     MissingBody(OfficeFormat),
     RunIndex { paragraph: usize, run: usize },
+    ParagraphIndex(usize),
 }
 
 impl fmt::Display for OfficeError {
@@ -91,6 +92,7 @@ impl fmt::Display for OfficeError {
             Self::RunIndex { paragraph, run } => {
                 write!(f, "document paragraph {paragraph} run {run} does not exist")
             }
+            Self::ParagraphIndex(index) => write!(f, "document paragraph {index} does not exist"),
         }
     }
 }
@@ -188,6 +190,7 @@ pub struct OfficeDocument {
     xml: String,
     paragraphs: Vec<OfficeParagraph>,
     edits: BTreeMap<usize, TextEdit>,
+    xml_changed: bool,
     revision: u64,
 }
 
@@ -223,6 +226,7 @@ impl OfficeDocument {
             xml,
             paragraphs,
             edits: BTreeMap::new(),
+            xml_changed: false,
             revision: 0,
         })
     }
@@ -266,8 +270,112 @@ impl OfficeDocument {
         Ok(())
     }
 
-    /// Produces immutable ZIP and XML content, independent of subsequent edits to the model.
-    pub fn snapshot(&self) -> OfficeSnapshot {
+    /// Inserts a sibling immediately before the indexed paragraph, including inside lists/cells.
+    pub fn insert_paragraph_before(&mut self, paragraph: usize, text: &str) -> OfficeResult<()> {
+        let mut xml = self.rendered_xml();
+        let position = {
+            let parsed = Document::parse(&xml)?;
+            let body = document_body(self.format, &parsed)?;
+            body.descendants()
+                .filter(|node| map_paragraph_tag(self.format, *node))
+                .nth(paragraph)
+                .ok_or(OfficeError::ParagraphIndex(paragraph))?
+                .range()
+                .start
+        };
+        xml.insert_str(position, &paragraph_xml(self.format, text));
+        self.commit_structure(xml)
+    }
+
+    /// Appends to the document body, before DOCX section properties, and returns its flat index.
+    pub fn append_paragraph(&mut self, text: &str) -> OfficeResult<usize> {
+        let mut xml = self.rendered_xml();
+        let index = self.paragraphs.len();
+        let content = paragraph_xml(self.format, text);
+        let (range, replacement) = {
+            let parsed = Document::parse(&xml)?;
+            let body = document_body(self.format, &parsed)?;
+            if let Some(section) = body
+                .children()
+                .find(|node| node.has_tag_name((WORD_NS, "sectPr")))
+            {
+                (section.range().start..section.range().start, content)
+            } else if empty_element_text_start(body, &xml).is_some() {
+                let body_xml = &xml[body.range()];
+                let close = body.range().start
+                    + body_xml
+                        .rfind("</")
+                        .expect("parsed nonempty body has a closing tag");
+                (close..close, content)
+            } else {
+                let opening = &xml[body.range()];
+                let name = opening[1..]
+                    .split(|c: char| c.is_whitespace() || c == '/' || c == '>')
+                    .next()
+                    .expect("parsed element has a name");
+                (
+                    body.range(),
+                    format!("{}>{content}</{name}>", &opening[..opening.len() - 2]),
+                )
+            }
+        };
+        xml.replace_range(range, &replacement);
+        self.commit_structure(xml)?;
+        Ok(index)
+    }
+
+    /// Removes a paragraph. A required final cell/text-box paragraph is cleared instead.
+    pub fn remove_paragraph(&mut self, paragraph: usize) -> OfficeResult<()> {
+        let mut xml = self.rendered_xml();
+        let (range, replacement) = {
+            let parsed = Document::parse(&xml)?;
+            let body = document_body(self.format, &parsed)?;
+            let node = body
+                .descendants()
+                .filter(|node| map_paragraph_tag(self.format, *node))
+                .nth(paragraph)
+                .ok_or(OfficeError::ParagraphIndex(paragraph))?;
+            let parent = node
+                .parent_element()
+                .expect("document paragraph has an element parent");
+            let last_cell_paragraph = self.format == OfficeFormat::Docx
+                && parent.has_tag_name((WORD_NS, "tc"))
+                && parent.last_element_child() == Some(node)
+                && !parent
+                    .children()
+                    .filter(|child| child.is_element())
+                    .take_while(|child| *child != node)
+                    .last()
+                    .is_some_and(|child| child.has_tag_name((WORD_NS, "p")));
+            let only_textbox_paragraph = self.format == OfficeFormat::Docx
+                && parent.has_tag_name((WORD_NS, "txbxContent"))
+                && !parent.children().any(|child| {
+                    child != node
+                        && (child.has_tag_name((WORD_NS, "p"))
+                            || child.has_tag_name((WORD_NS, "tbl")))
+                });
+            let replacement = if last_cell_paragraph || only_textbox_paragraph {
+                cleared_word_paragraph(node, &xml)
+            } else {
+                String::new()
+            };
+            (node.range(), replacement)
+        };
+        xml.replace_range(range, &replacement);
+        self.commit_structure(xml)
+    }
+
+    fn commit_structure(&mut self, xml: String) -> OfficeResult<()> {
+        let paragraphs = read_paragraphs(self.format, &xml)?;
+        self.xml = xml;
+        self.paragraphs = paragraphs;
+        self.edits.clear();
+        self.xml_changed = true;
+        self.revision += 1;
+        Ok(())
+    }
+
+    fn rendered_xml(&self) -> String {
         let mut rendered_xml = self.xml.clone();
         let mut changes: Vec<(Range<usize>, String)> = Vec::new();
         for (start, edit) in &self.edits {
@@ -283,10 +391,15 @@ impl OfficeDocument {
         for (range, replacement) in changes {
             rendered_xml.replace_range(range, &replacement);
         }
+        rendered_xml
+    }
+
+    /// Produces immutable ZIP and XML content, independent of subsequent edits to the model.
+    pub fn snapshot(&self) -> OfficeSnapshot {
         OfficeSnapshot {
             format: self.format,
             package: Arc::clone(&self.package),
-            changed_xml: (!self.edits.is_empty()).then_some(rendered_xml),
+            changed_xml: (self.xml_changed || !self.edits.is_empty()).then(|| self.rendered_xml()),
             revision: self.revision,
         }
     }
@@ -381,21 +494,13 @@ fn blank_package(format: OfficeFormat) -> OfficeResult<Arc<[u8]>> {
 
 fn read_paragraphs(format: OfficeFormat, xml: &str) -> OfficeResult<Vec<OfficeParagraph>> {
     let parsed = Document::parse(xml)?;
-    let body = match format {
-        OfficeFormat::Docx => parsed
-            .descendants()
-            .find(|node| node.has_tag_name((WORD_NS, "body"))),
-        OfficeFormat::Odt => parsed
-            .descendants()
-            .find(|node| node.has_tag_name((OFFICE_NS, "text"))),
-    }
-    .ok_or(OfficeError::MissingBody(format))?;
+    let body = document_body(format, &parsed)?;
 
     let mut paragraphs = Vec::new();
-    for paragraph in body.descendants().filter(|node| match format {
-        OfficeFormat::Docx => node.has_tag_name((WORD_NS, "p")),
-        OfficeFormat::Odt => node.has_tag_name((TEXT_NS, "p")) || node.has_tag_name((TEXT_NS, "h")),
-    }) {
+    for paragraph in body
+        .descendants()
+        .filter(|node| map_paragraph_tag(format, *node))
+    {
         let kind = if format == OfficeFormat::Odt && paragraph.has_tag_name((TEXT_NS, "h")) {
             ParagraphKind::Heading
         } else {
@@ -478,6 +583,109 @@ fn read_paragraphs(format: OfficeFormat, xml: &str) -> OfficeResult<Vec<OfficePa
         });
     }
     Ok(paragraphs)
+}
+
+fn document_body<'a, 'input>(
+    format: OfficeFormat,
+    parsed: &'a Document<'input>,
+) -> OfficeResult<Node<'a, 'input>> {
+    parsed
+        .descendants()
+        .find(|node| match format {
+            OfficeFormat::Docx => node.has_tag_name((WORD_NS, "body")),
+            OfficeFormat::Odt => node.has_tag_name((OFFICE_NS, "text")),
+        })
+        .ok_or(OfficeError::MissingBody(format))
+}
+
+fn paragraph_xml(format: OfficeFormat, text: &str) -> String {
+    match format {
+        OfficeFormat::Docx => {
+            let mut contents = String::new();
+            let mut segment = String::new();
+            let mut characters = text.chars().peekable();
+            while let Some(character) = characters.next() {
+                if matches!(character, '\t' | '\n' | '\r') {
+                    if !segment.is_empty() {
+                        contents.push_str(&format!(
+                            r#"<w:t xml:space="preserve">{}</w:t>"#,
+                            escape_xml(&segment)
+                        ));
+                        segment.clear();
+                    }
+                    if character == '\t' {
+                        contents.push_str("<w:tab/>");
+                    } else {
+                        if character == '\r' && characters.peek() == Some(&'\n') {
+                            characters.next();
+                        }
+                        contents.push_str("<w:br/>");
+                    }
+                } else {
+                    segment.push(character);
+                }
+            }
+            if !segment.is_empty() || contents.is_empty() {
+                contents.push_str(&format!(
+                    r#"<w:t xml:space="preserve">{}</w:t>"#,
+                    escape_xml(&segment)
+                ));
+            }
+            format!(r#"<w:p xmlns:w="{WORD_NS}"><w:r>{contents}</w:r></w:p>"#)
+        }
+        OfficeFormat::Odt => {
+            let mut contents = String::new();
+            let mut spaces = 0;
+            let mut characters = text.chars().peekable();
+            while let Some(character) = characters.next() {
+                if character == ' ' {
+                    spaces += 1;
+                    continue;
+                }
+                append_odt_spaces(&mut contents, spaces);
+                spaces = 0;
+                match character {
+                    '\t' => contents.push_str("<text:tab/>"),
+                    '\r' | '\n' => {
+                        if character == '\r' && characters.peek() == Some(&'\n') {
+                            characters.next();
+                        }
+                        contents.push_str("<text:line-break/>");
+                    }
+                    '&' => contents.push_str("&amp;"),
+                    '<' => contents.push_str("&lt;"),
+                    '>' => contents.push_str("&gt;"),
+                    _ => contents.push(character),
+                }
+            }
+            append_odt_spaces(&mut contents, spaces);
+            format!(r#"<text:p xmlns:text="{TEXT_NS}">{contents}</text:p>"#)
+        }
+    }
+}
+
+fn append_odt_spaces(output: &mut String, count: usize) {
+    if count == 1 {
+        output.push_str("<text:s/>");
+    } else if count > 1 {
+        output.push_str(&format!(r#"<text:s text:c="{count}"/>"#));
+    }
+}
+
+fn cleared_word_paragraph(node: Node<'_, '_>, xml: &str) -> String {
+    let range = node.range();
+    let element = &xml[range.clone()];
+    let name = element[1..]
+        .split(|c: char| c.is_whitespace() || c == '/' || c == '>')
+        .next()
+        .expect("parsed paragraph has a name");
+    let opening = if let Some(end) = empty_element_text_start(node, xml) {
+        xml[range.start..end].to_owned()
+    } else {
+        format!("{}>", &element[..element.len() - 2])
+    };
+    let properties = child_xml(node, WORD_NS, "pPr", xml).unwrap_or_default();
+    format!(r#"{opening}{properties}<w:r xmlns:w="{WORD_NS}"><w:t></w:t></w:r></{name}>"#)
 }
 
 fn empty_element_text_start(element: Node<'_, '_>, xml: &str) -> Option<usize> {
@@ -603,4 +811,279 @@ fn word_preserve_space(opening: &str) -> String {
         revised.insert_str(close, " xml:space=\"preserve\"");
     }
     revised
+}
+
+#[cfg(test)]
+mod paragraph_tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    fn fixture(format: OfficeFormat, xml: &str) -> OfficeResult<OfficeDocument> {
+        let package = blank_package(format)?;
+        let mut source = ZipArchive::new(Cursor::new(package.as_ref()))?;
+        let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+        for index in 0..source.len() {
+            let entry = source.by_index(index)?;
+            if entry.name() == format.part_name() {
+                writer.start_file(entry.name(), SimpleFileOptions::default())?;
+                writer.write_all(xml.as_bytes())?;
+            } else {
+                writer.raw_copy_file(entry)?;
+            }
+        }
+        writer.start_file("unmodified.bin", SimpleFileOptions::default())?;
+        writer.write_all(&[0, 255, 17, 92])?;
+        OfficeDocument::from_package(format, writer.finish()?.into_inner().into())
+    }
+
+    fn main_xml(path: &Path, format: OfficeFormat) -> OfficeResult<String> {
+        let mut archive = ZipArchive::new(fs::File::open(path)?)?;
+        let mut xml = String::new();
+        archive
+            .by_name(format.part_name())?
+            .read_to_string(&mut xml)?;
+        let mut marker = Vec::new();
+        archive
+            .by_name("unmodified.bin")?
+            .read_to_end(&mut marker)?;
+        assert_eq!(marker, [0, 255, 17, 92]);
+        Ok(xml)
+    }
+
+    #[test]
+    fn test_paragraph_docx_structure_pending_edits_and_snapshot() -> OfficeResult<()> {
+        let xml = format!(
+            r#"<w:document xmlns:w="{WORD_NS}"><w:body><w:p><w:r><w:t>外</w:t></w:r></w:p><w:tbl><w:tr><w:tc><w:p><w:r><w:t>格</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:p><w:r><w:t>尾</w:t></w:r></w:p><w:sectPr><w:pgSz w:w="11906"/></w:sectPr></w:body></w:document>"#
+        );
+        let mut document = fixture(OfficeFormat::Docx, &xml)?;
+        document.replace_run_text(0, 0, "改")?;
+        let previous = document.snapshot();
+        document.insert_paragraph_before(1, " 新格 & Ω ")?;
+        assert_eq!(document.append_paragraph("追加")?, 4);
+        document.remove_paragraph(2)?;
+        document.replace_run_text(0, 0, "第二次修改")?;
+        let folder = tempdir()?;
+        let saved = folder.path().join("saved.docx");
+        document.save_to(&saved)?;
+        let result = main_xml(&saved, OfficeFormat::Docx)?;
+        let parsed = Document::parse(&result)?;
+        let cell = parsed
+            .descendants()
+            .find(|n| n.has_tag_name((WORD_NS, "tc")))
+            .unwrap();
+        assert_eq!(
+            cell.children()
+                .filter(|n| n.has_tag_name((WORD_NS, "p")))
+                .count(),
+            1
+        );
+        assert!(cell.descendants().any(|n| n.text() == Some(" 新格 & Ω ")));
+        let body = parsed
+            .descendants()
+            .find(|n| n.has_tag_name((WORD_NS, "body")))
+            .unwrap();
+        assert!(body
+            .last_element_child()
+            .unwrap()
+            .has_tag_name((WORD_NS, "sectPr")));
+        let reopened = OfficeDocument::open(&saved)?;
+        assert_eq!(reopened.paragraphs().len(), 4);
+        assert_eq!(reopened.paragraphs()[0].runs()[0].text(), "第二次修改");
+        assert_eq!(reopened.paragraphs()[1].runs()[0].text(), " 新格 & Ω ");
+        assert_eq!(reopened.paragraphs()[3].runs()[0].text(), "追加");
+        let old = folder.path().join("old.docx");
+        previous.write_to(&old)?;
+        let old = OfficeDocument::open(old)?;
+        assert_eq!(old.paragraphs().len(), 3);
+        assert_eq!(old.paragraphs()[0].runs()[0].text(), "改");
+        assert_eq!(old.paragraphs()[1].runs()[0].text(), "格");
+        Ok(())
+    }
+
+    #[test]
+    fn test_paragraph_odt_keeps_list_parent_and_foreign_content() -> OfficeResult<()> {
+        let xml = format!(
+            r#"<office:document-content xmlns:office="{OFFICE_NS}" xmlns:text="{TEXT_NS}"><office:body><office:text><text:p/><text:list><text:list-item><text:p>列表</text:p></text:list-item></text:list><text:h text:outline-level="1">标题</text:h><!--preserve--></office:text></office:body></office:document-content>"#
+        );
+        let mut document = fixture(OfficeFormat::Odt, &xml)?;
+        document.insert_paragraph_before(1, "新 & Ω")?;
+        document.remove_paragraph(2)?;
+        assert_eq!(document.append_paragraph("末尾")?, 3);
+        document.remove_paragraph(0)?;
+        document.replace_run_text(0, 0, "列表内新文字")?;
+        let folder = tempdir()?;
+        let path = folder.path().join("saved.odt");
+        document.save_to(&path)?;
+        let result = main_xml(&path, OfficeFormat::Odt)?;
+        let parsed = Document::parse(&result)?;
+        let list = parsed
+            .descendants()
+            .find(|n| n.has_tag_name((TEXT_NS, "list-item")))
+            .unwrap();
+        assert_eq!(
+            list.children()
+                .filter(|n| n.has_tag_name((TEXT_NS, "p")))
+                .count(),
+            1
+        );
+        assert!(list.descendants().any(|n| n.text() == Some("列表内新文字")));
+        assert!(result.contains("<!--preserve-->"));
+        let reopened = OfficeDocument::open(path)?;
+        assert_eq!(reopened.paragraphs().len(), 3);
+        assert_eq!(reopened.paragraphs()[1].kind(), ParagraphKind::Heading);
+        assert_eq!(reopened.paragraphs()[2].runs()[0].text(), "末尾");
+        Ok(())
+    }
+
+    #[test]
+    fn test_paragraph_empty_self_closing_bodies_are_editable() -> OfficeResult<()> {
+        for format in [OfficeFormat::Docx, OfficeFormat::Odt] {
+            let xml = match format {
+                OfficeFormat::Docx => format!(
+                    r#"<q:document xmlns:q="{WORD_NS}"><q:body data="a&gt;b"/></q:document>"#
+                ),
+                OfficeFormat::Odt => format!(
+                    r#"<o:document-content xmlns:o="{OFFICE_NS}"><o:body><o:text data="a&gt;b"/></o:body></o:document-content>"#
+                ),
+            };
+            let mut document = fixture(format, &xml)?;
+            assert_eq!(document.append_paragraph("猫 & Ω")?, 0);
+            document.remove_paragraph(0)?;
+            assert!(document.paragraphs().is_empty());
+            assert_eq!(document.append_paragraph("恢复")?, 0);
+            document.replace_run_text(0, 0, "可继续编辑")?;
+            assert_eq!(document.paragraphs()[0].runs()[0].text(), "可继续编辑");
+            let folder = tempdir()?;
+            let path = folder.path().join(match format {
+                OfficeFormat::Docx => "blank.docx",
+                OfficeFormat::Odt => "blank.odt",
+            });
+            document.save_to(&path)?;
+            let result = main_xml(&path, format)?;
+            assert!(result.contains(r#"data="a&gt;b""#));
+            assert_eq!(
+                OfficeDocument::open(path)?.paragraphs()[0].runs()[0].text(),
+                "可继续编辑"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn test_paragraph_cell_and_textbox_retain_required_empty_paragraph() -> OfficeResult<()> {
+        for container in ["tc", "txbxContent"] {
+            let (inside, index) = if container == "tc" {
+                (
+                    "<w:tbl><w:tr><w:tc><w:tcPr/><w:p/></w:tc></w:tr></w:tbl>",
+                    0,
+                )
+            } else {
+                (
+                    r#"<w:p><w:r><w:pict><v:shape xmlns:v="urn:schemas-microsoft-com:vml"><v:textbox><w:txbxContent><w:p/></w:txbxContent></v:textbox></v:shape></w:pict></w:r></w:p>"#,
+                    1,
+                )
+            };
+            let xml = format!(
+                r#"<w:document xmlns:w="{WORD_NS}"><w:body>{inside}</w:body></w:document>"#
+            );
+            let mut document = fixture(OfficeFormat::Docx, &xml)?;
+            document.remove_paragraph(index)?;
+            assert_eq!(document.paragraphs().len(), index + 1);
+            document.replace_run_text(index, 0, "恢复")?;
+            assert_eq!(document.paragraphs()[index].runs()[0].text(), "恢复");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn test_paragraph_failed_edit_keeps_revision_and_pending_text() -> OfficeResult<()> {
+        let mut document = OfficeDocument::create(OfficeFormat::Docx)?;
+        document.replace_run_text(0, 0, "尚未保存")?;
+        let revision = document.revision();
+        assert!(document.insert_paragraph_before(100, "无效位置").is_err());
+        assert!(document.remove_paragraph(100).is_err());
+        assert!(document.append_paragraph("非法XML\0").is_err());
+        assert_eq!(document.revision(), revision);
+        assert_eq!(document.paragraphs().len(), 1);
+        assert_eq!(document.paragraphs()[0].runs()[0].text(), "尚未保存");
+        Ok(())
+    }
+
+    #[test]
+    fn test_paragraph_whitespace_uses_native_format_elements() -> OfficeResult<()> {
+        for format in [OfficeFormat::Docx, OfficeFormat::Odt] {
+            let mut document = OfficeDocument::create(format)?;
+            document.append_paragraph("  a\tb\nc ")?;
+            let xml = document.snapshot().changed_xml.unwrap();
+            let parsed = Document::parse(&xml)?;
+            let paragraph = document_body(format, &parsed)?
+                .descendants()
+                .rfind(|node| map_paragraph_tag(format, *node))
+                .unwrap();
+            let (namespace, tab, line) = match format {
+                OfficeFormat::Docx => (WORD_NS, "tab", "br"),
+                OfficeFormat::Odt => (TEXT_NS, "tab", "line-break"),
+            };
+            assert_eq!(
+                paragraph
+                    .descendants()
+                    .filter(|n| n.has_tag_name((namespace, tab)))
+                    .count(),
+                1
+            );
+            assert_eq!(
+                paragraph
+                    .descendants()
+                    .filter(|n| n.has_tag_name((namespace, line)))
+                    .count(),
+                1
+            );
+            let mut rendered = String::new();
+            for node in paragraph.descendants() {
+                if node.is_text() {
+                    rendered.push_str(node.text().unwrap());
+                } else if node.has_tag_name((namespace, tab)) {
+                    rendered.push('\t');
+                } else if node.has_tag_name((namespace, line)) {
+                    rendered.push('\n');
+                } else if node.has_tag_name((TEXT_NS, "s")) {
+                    let count = node
+                        .attribute((TEXT_NS, "c"))
+                        .unwrap_or("1")
+                        .parse::<usize>()
+                        .unwrap();
+                    rendered.extend(std::iter::repeat_n(' ', count));
+                }
+            }
+            assert_eq!(rendered, "  a\tb\nc ");
+            if format == OfficeFormat::Odt {
+                assert_eq!(
+                    paragraph
+                        .descendants()
+                        .filter(|n| n.has_tag_name((TEXT_NS, "s")))
+                        .count(),
+                    2
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn test_paragraph_clearing_last_cell_preserves_paragraph_properties() -> OfficeResult<()> {
+        let xml = format!(
+            r#"<w:document xmlns:w="{WORD_NS}"><w:body><w:tbl><w:tr><w:tc><w:p w:rsidR="12345678"><w:pPr><w:pStyle w:val="CellStyle"/></w:pPr><w:r><w:t>删除内容</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:body></w:document>"#
+        );
+        let mut document = fixture(OfficeFormat::Docx, &xml)?;
+        document.remove_paragraph(0)?;
+        assert_eq!(document.paragraphs()[0].style_name(), Some("CellStyle"));
+        assert!(document
+            .snapshot()
+            .changed_xml
+            .unwrap()
+            .contains(r#"w:rsidR="12345678""#));
+        document.replace_run_text(0, 0, "继续输入")?;
+        assert_eq!(document.paragraphs()[0].runs()[0].text(), "继续输入");
+        Ok(())
+    }
 }

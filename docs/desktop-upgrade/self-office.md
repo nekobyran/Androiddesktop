@@ -4,7 +4,7 @@
 
 Androiddesktop 的 Office 目标是由轻量 Rust 核心处理文档、排版与导出，Android 层负责输入、窗口和系统文件。目标正式 APK 约 20 MB。0.3.36 ARM64 APK 为 211.24 MiB，其中 LibreOffice 原生库约 195.32 MiB、资源约 6.88 MiB。该版本仍内置 LibreOffice；自研核心的接入和替换尚未完成。
 
-后续已补齐 [XLSX 文件模型、单元格编辑和基础公式计算](../self-office/xlsx.md)，进一步实现三种文件的空白新建与首次编辑。当前宿主 Rust 全量测试 **122/122 通过**，其中本轮新增 3 项；记录见 `verification/self-office/15-create-green-roundtrip.log` 和 `16-create-full-test.log`。此前 XLSX 阶段 119 项、DOCX/ODT 首段 112 项都是历史结果。
+后续已补齐 [XLSX 文件模型、单元格编辑和基础公式计算](../self-office/xlsx.md)、三种文件的空白新建、独立会话和段落结构编辑。当前宿主 Rust 全量测试 **134/134 通过**，本轮段落阶段新增 8 项；记录见 `verification/self-office/paragraph-Final.log`。此前空白新建阶段 122 项、会话阶段 126 项均为历史结果。
 
 本段位于 `project/androiddesktop-rust-core/src/office/`，提供 DOCX 和 ODT 的可编辑结构化文档模型与持久化文件输出。它已从现有 Rust crate 的 `pub mod office` 导出，可被未来 JNI 适配器调用；本段不修改现有 `NativeOfficeEngine` 和 `OfficeWindowPanel`。当前 Kotlin `Session` 的 `org.libreoffice.kit.Document`、瓦片绘制和 UNO 命令仍属于旧引擎契约。
 
@@ -14,7 +14,7 @@ Androiddesktop 的 Office 目标是由轻量 Rust 核心处理文档、排版与
 2. 模型按原有文档顺序保留段落、表格单元格中的段落及可编辑文本段。DOCX 暴露段落 `w:pPr` 和文本所在 `w:rPr` 原始属性片段；ODT 暴露 `text:p`、`text:h` 及文本 `text:span` 样式名。
 3. `replace_run_text(paragraph, run, text)` 编辑指定文本段。XML 实体按 XML 规则转义；DOCX 的首尾空格按需设置 `xml:space="preserve"`。
 4. `snapshot()` 冻结当前编辑版；之后继续编辑原模型不影响已冻结快照。`OfficeSnapshot::write_to(path)` 和 `OfficeDocument::save_to(path)` 将完整 DOCX/ODT 文件写入同目录临时文件后提交。
-5. 保存仅改变选中的正文 XML 文本字节区间。段落属性、run 属性、表格 XML、未知元素、批注/关系/图片等未修改包条目使用 ZIP 原始压缩流复制，不展开再序列化。源文件在另存为时保持原样。
+5. 文字编辑只替换选中的正文 XML 字节区间；段落增删按原父容器中的节点位置修改正文。未修改的段落属性、run 属性、表格 XML、未知元素以及批注/关系/图片等包条目保持原样；其他 ZIP 条目使用原始压缩流复制。源文件在另存为时保持原样。
 
 ### 程序接口示例
 
@@ -95,4 +95,12 @@ blank.save_to("/documents/new.docx")?;
 
 ### 首段的实际限制
 
-当前 DOCX/ODT 编辑粒度为 XML 文本节点及合法的空白 `<w:t></w:t>` / `<text:p></text:p>` 锚点，新建文档可首次输入及清空后再次输入。它保留 `w:tab`、`text:s`、断行、图形、表格等未修改结构，但尚未把这些对象表示为可编辑实体；不能任意插入新段落或新 run。自闭合 `<w:p/>` 和 `<text:p/>` 的自由插入尚未接入当前编辑模型。XML 主文档需为 UTF-8；加密包和受密码保护文档尚未实现。数字签名在修改被签名内容后不再有效。文档排版、打印、PDF 转换、PPTX 等尚无自研执行路径，XLSX 文件模型也尚未接入 Android 编辑界面，因此不能作为 WPS 级生产编辑器替代现有 APK。
+当前 DOCX/ODT 文本编辑粒度为 XML 文本节点及合法的空白 `<w:t></w:t>` / `<text:p></text:p>` 锚点，新建文档可首次输入及清空后再次输入。段落增删见下节；富文本 run 的自由拆分、合并和格式操作尚未完成。`w:tab`、`text:s`、断行、图形和表格等对象会保留，但还没有完整的可编辑对象模型；`runs()` 仅表示 XML 文本节点，不能直接拼接来替代包含空格/Tab/断行实体的完整排版文字。自闭合段落可作为增删位置，`replace_run_text` 仍要求存在文本锚点。XML 主文档需为 UTF-8；加密包和受密码保护文档尚未实现。数字签名在修改被签名内容后不再有效。文档排版、打印、PDF 转换、PPTX 等尚无自研执行路径，XLSX 文件模型也尚未接入 Android 编辑界面，因此不能作为 WPS 级生产编辑器替代现有 APK。
+
+## 段落结构编辑（2026-10-25）
+
+新增 `append_paragraph(text) -> index`、`insert_paragraph_before(index, text)`、`remove_paragraph(index)`，并由 `OfficeSessions` 提供对应的会话入口。索引沿用 `paragraphs()` 的扁平文档顺序；前插保留目标的父容器，因此表格单元格、列表项和文本框中的插入仍留在该容器。追加写入正文根容器，DOCX 写在末尾 `w:sectPr` 之前；空的自闭合正文容器会展开。
+
+结构编辑先物化已有文本修改，再按原始 XML 范围操作并重建可编辑节点位置；只有新 XML 解析成功才提交模型、增加 revision 和设置会话 dirty。旧快照仍持有此前的 XML 和原 ZIP。删除 DOCX 单元格必需的末段、文本框唯一段落时保留一个可输入的空段，并保留其原属性和 `w:pPr`。新段落中的 Tab/换行使用 OOXML `w:tab`/`w:br`，ODT 使用 `text:s`、`text:tab`、`text:line-break` 保留空白语义。
+
+实施前核对 GitHub [docx-rs Document::add_paragraph](https://github.com/bokuweb/docx-rs/blob/main/docx-core/src/documents/document.rs) 的子节点追加顺序；本层自行实现局部结构修改，未复制或链接 docx-rs，没有新增依赖。专项测试先确认缺失 API 的编译失败，随后补查并复现原生空白元素缺失及清空末段丢失属性，再向前修复。日志在 `verification/self-office/paragraph-*.log`；最终 fmt、严格 Clippy、完整宿主回归 **134/134** 通过，四个 Android ABI 的 `cargo check` 均通过。Android 检查证明目标编译兼容性，运行及编辑界面接入仍待完成；0.3.39 安装包继续使用原引擎。

@@ -1,5 +1,5 @@
 use super::{
-    CellValue, ComputedValue, OfficeDocument, OfficeError, OfficeFormat, Spreadsheet,
+    CellValue, ComputedValue, OfficeDocument, OfficeError, OfficeFormat, OfficeResult, Spreadsheet,
     SpreadsheetError,
 };
 use std::collections::BTreeMap;
@@ -177,15 +177,42 @@ impl OfficeSessions {
         run: usize,
         text: impl Into<String>,
     ) -> OfficeSessionResult<()> {
+        self.edit_text(id, |document| {
+            document.replace_run_text(paragraph, run, text)
+        })
+    }
+
+    pub fn append_paragraph(&mut self, id: u64, text: &str) -> OfficeSessionResult<usize> {
+        self.edit_text(id, |document| document.append_paragraph(text))
+    }
+
+    pub fn insert_paragraph_before(
+        &mut self,
+        id: u64,
+        paragraph: usize,
+        text: &str,
+    ) -> OfficeSessionResult<()> {
+        self.edit_text(id, |document| {
+            document.insert_paragraph_before(paragraph, text)
+        })
+    }
+
+    pub fn remove_paragraph(&mut self, id: u64, paragraph: usize) -> OfficeSessionResult<()> {
+        self.edit_text(id, |document| document.remove_paragraph(paragraph))
+    }
+
+    fn edit_text<T>(
+        &mut self,
+        id: u64,
+        edit: impl FnOnce(&mut OfficeDocument) -> OfficeResult<T>,
+    ) -> OfficeSessionResult<T> {
         let session = self.session_mut(id)?;
-        match &mut session.document {
-            OfficeSessionDocument::Text(document) => {
-                document.replace_run_text(paragraph, run, text)?
-            }
+        let value = match &mut session.document {
+            OfficeSessionDocument::Text(document) => edit(document)?,
             _ => return Err(OfficeSessionError::WrongDocumentKind(id)),
-        }
+        };
         session.info.dirty = true;
-        Ok(())
+        Ok(value)
     }
 
     pub fn set_cell(
@@ -304,6 +331,48 @@ mod tests {
     use super::*;
     use std::fs;
     use tempfile::tempdir;
+
+    #[test]
+    fn test_paragraph_session_dirty_save_failure_and_independence(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempdir()?;
+        let mut sessions = OfficeSessions::default();
+        for (format, extension) in [(OfficeFormat::Docx, "docx"), (OfficeFormat::Odt, "odt")] {
+            let id = sessions.create_text(format)?;
+            let other = sessions.create_text(format)?;
+            assert_eq!(sessions.append_paragraph(id, "追加")?, 1);
+            sessions.insert_paragraph_before(id, 1, "前插")?;
+            sessions.remove_paragraph(id, 0)?;
+            assert!(sessions.info(id)?.dirty);
+            assert!(!sessions.info(other)?.dirty);
+            let path = folder.path().join(format!("session.{extension}"));
+            sessions.save_to(id, &path)?;
+            assert!(!sessions.info(id)?.dirty);
+            assert!(sessions.remove_paragraph(id, 99).is_err());
+            assert!(sessions.append_paragraph(id, "invalid\0").is_err());
+            assert!(!sessions.info(id)?.dirty);
+            let reopened = OfficeDocument::open(&path)?;
+            assert_eq!(reopened.paragraphs().len(), 2);
+            assert_eq!(reopened.paragraphs()[0].runs()[0].text(), "前插");
+            assert_eq!(reopened.paragraphs()[1].runs()[0].text(), "追加");
+            sessions.append_paragraph(id, "未保存")?;
+            assert!(sessions
+                .save_to(id, folder.path().join(format!("missing/new.{extension}")))
+                .is_err());
+            assert!(sessions.info(id)?.dirty);
+            assert_eq!(sessions.info(id)?.path.as_deref(), Some(path.as_path()));
+            assert_eq!(OfficeDocument::open(path)?.paragraphs().len(), 2);
+            sessions.close(id)?;
+            assert!(sessions.append_paragraph(id, "closed").is_err());
+        }
+        let workbook = sessions.create_workbook(folder.path().join("book.xlsx"), "Sheet1")?;
+        assert!(matches!(
+            sessions.append_paragraph(workbook, "wrong kind"),
+            Err(OfficeSessionError::WrongDocumentKind(_))
+        ));
+        assert!(!sessions.info(workbook)?.dirty);
+        Ok(())
+    }
 
     #[test]
     fn test_text_sessions_isolate_edits_and_do_not_reuse_closed_ids(
