@@ -1,6 +1,6 @@
 use super::{
-    CellValue, ComputedValue, OfficeFormat, OfficeSessionDocument, OfficeSessionFormat,
-    OfficeSessions, ParagraphKind,
+    CellValue, ComputedValue, OfficeError, OfficeFormat, OfficeInline, OfficeParagraph,
+    OfficeSessionDocument, OfficeSessionFormat, OfficeSessions, ParagraphKind,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -73,6 +73,9 @@ enum Query {
     Paragraphs {
         offset: usize,
         limit: usize,
+    },
+    ParagraphText {
+        paragraph: usize,
     },
     Sheets,
     Cells {
@@ -228,10 +231,21 @@ impl OpenedDocument {
                 let paragraphs: Vec<_> = document.paragraphs().iter().skip(offset).take(limit).map(|paragraph| {
                     let kind = match paragraph.kind() { ParagraphKind::Paragraph => "paragraph", ParagraphKind::Heading => "heading" };
                     let runs: Vec<_> = paragraph.runs().iter().map(|run| json!({"text":run.text(),"style":run.style_name(),"formattingXml":run.formatting_xml()})).collect();
-                    json!({"kind":kind,"style":paragraph.style_name(),"formattingXml":paragraph.formatting_xml(),"runs":runs})
+                    let (utf16_length,inlines)=inline_json(paragraph);
+                    json!({"kind":kind,"style":paragraph.style_name(),"formattingXml":paragraph.formatting_xml(),"runs":runs,"inlines":inlines,"utf16Length":utf16_length})
                 }).collect();
                 Ok(
                     json!({"offset":offset,"total":document.paragraphs().len(),"revision":document.revision(),"paragraphs":paragraphs}),
+                )
+            }
+            (Query::ParagraphText { paragraph }, OfficeSessionDocument::Text(document)) => {
+                let content = document
+                    .paragraphs()
+                    .get(paragraph)
+                    .ok_or(OfficeError::ParagraphIndex(paragraph))
+                    .map_err(|error| error.to_string())?;
+                Ok(
+                    json!({"paragraph":paragraph,"revision":document.revision(),"text":content.plain_text(),"utf16Length":content.utf16_len()}),
                 )
             }
             (Query::Sheets, OfficeSessionDocument::Workbook(book)) => Ok(
@@ -268,6 +282,24 @@ impl OpenedDocument {
             _ => Err("query does not apply to this document format".into()),
         }
     }
+}
+
+fn inline_json(paragraph: &OfficeParagraph) -> (usize, Vec<Value>) {
+    let mut position = 0;
+    let inlines=paragraph.inlines().iter().map(|inline| {
+        let start=position;
+        match inline {
+            OfficeInline::Text {run} => {
+                position+=paragraph.runs()[*run].text().encode_utf16().count();
+                json!({"kind":"text","run":run,"startUtf16":start,"endUtf16":position})
+            }
+            OfficeInline::Control(control) => {
+                position+=control.count();
+                json!({"kind":control.kind().as_str(),"count":control.count(),"style":control.style_name(),"formattingXml":control.formatting_xml(),"startUtf16":start,"endUtf16":position})
+            }
+        }
+    }).collect();
+    (position, inlines)
 }
 
 #[cfg(test)]
@@ -314,6 +346,49 @@ mod tests {
         );
         assert_eq!(page["total"], 1);
         assert_eq!(page["paragraphs"][0]["runs"][0]["text"], "猫 & Ω");
+    }
+
+    #[test]
+    fn bridge_inline_queries_preserve_controls_and_utf16_run_positions() {
+        for format in ["docx", "odt"] {
+            let bridge = OfficeBridge::default();
+            let id = bridge.create_text(format).unwrap();
+            bridge
+                .execute(
+                    id,
+                    &json!({"action":"append_paragraph","text":"A😀\t B\nC"}).to_string(),
+                )
+                .unwrap();
+            let page = read(
+                &bridge,
+                id,
+                json!({"query":"paragraphs","offset":1,"limit":1}),
+            );
+            let paragraph = &page["paragraphs"][0];
+            assert_eq!(paragraph["utf16Length"], 8);
+            assert_eq!(
+                paragraph["inlines"][0],
+                json!({"kind":"text","run":0,"startUtf16":0,"endUtf16":3})
+            );
+            assert_eq!(paragraph["inlines"][1]["kind"], "tab");
+            assert_eq!(paragraph["inlines"][1]["startUtf16"], 3);
+            assert_eq!(paragraph["inlines"][1]["endUtf16"], 4);
+            let text = read(&bridge, id, json!({"query":"paragraph_text","paragraph":1}));
+            assert_eq!(text["text"], "A😀\t B\nC");
+            assert_eq!(text["utf16Length"], 8);
+            bridge
+                .execute(
+                    id,
+                    r#"{"action":"replace_run_text","paragraph":1,"run":0,"text":"Z"}"#,
+                )
+                .unwrap();
+            let text = read(&bridge, id, json!({"query":"paragraph_text","paragraph":1}));
+            assert_eq!(text["text"], "Z\t B\nC");
+            assert_eq!(text["utf16Length"], 6);
+            assert!(bridge
+                .query(id, r#"{"query":"paragraph_text","paragraph":999}"#)
+                .is_err());
+        }
     }
 
     #[test]

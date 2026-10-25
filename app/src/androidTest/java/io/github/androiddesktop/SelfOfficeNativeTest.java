@@ -148,6 +148,37 @@ public class SelfOfficeNativeTest {
         assertThrows(IllegalArgumentException.class, () -> DesktopCoreNative.selfOfficeCreate("pptx"));
     }
 
+    @Test public void inlineControlsAndUtf16OffsetsSurviveJniEditSaveAndReopen() throws Exception {
+        for (String format : new String[]{"docx", "odt"}) {
+            File output = new File(directory, "inline." + format);
+            try (NativeDocument document = new NativeDocument(DesktopCoreNative.selfOfficeCreate(format))) {
+                document.execute(new JSONObject().put("action", "append_paragraph").put("text", "A😀\t B\nC"));
+                JSONObject paragraph = document.query(paragraphs(1, 1)).getJSONArray("paragraphs").getJSONObject(0);
+                assertEquals(8, paragraph.getInt("utf16Length"));
+                JSONArray inlines = paragraph.getJSONArray("inlines");
+                assertEquals("text", inlines.getJSONObject(0).getString("kind"));
+                assertEquals(0, inlines.getJSONObject(0).getInt("run"));
+                assertEquals(3, inlines.getJSONObject(0).getInt("endUtf16"));
+                assertEquals("tab", inlines.getJSONObject(1).getString("kind"));
+                assertEquals(3, inlines.getJSONObject(1).getInt("startUtf16"));
+                assertEquals(4, inlines.getJSONObject(1).getInt("endUtf16"));
+                JSONObject textRequest = new JSONObject().put("query", "paragraph_text").put("paragraph", 1);
+                assertEquals("A😀\t B\nC", document.query(textRequest).getString("text"));
+                document.execute(new JSONObject().put("action", "replace_run_text").put("paragraph", 1)
+                    .put("run", 0).put("text", "Z"));
+                JSONObject changed = document.query(textRequest);
+                assertEquals("Z\t B\nC", changed.getString("text"));
+                assertEquals(6, changed.getInt("utf16Length"));
+                document.execute(new JSONObject().put("action", "save_to").put("path", output.getAbsolutePath()));
+            }
+            try (NativeDocument reopened = new NativeDocument(DesktopCoreNative.selfOfficeOpen(output.getAbsolutePath()))) {
+                JSONObject text = reopened.query(new JSONObject().put("query", "paragraph_text").put("paragraph", 1));
+                assertEquals("Z\t B\nC", text.getString("text"));
+                assertEquals(6, text.getInt("utf16Length"));
+            }
+        }
+    }
+
     private static void setCell(NativeDocument document, String reference, String kind, Object value) throws Exception {
         document.execute(new JSONObject().put("action", "set_cell").put("sheet", "Sheet1")
             .put("reference", reference).put("value", new JSONObject().put("kind", kind).put("value", value)));

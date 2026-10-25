@@ -1,7 +1,9 @@
 pub mod bridge;
+mod inline;
 mod package;
 mod session;
 mod spreadsheet;
+pub use inline::{OfficeControl, OfficeControlKind, OfficeInline};
 pub use package::{
     OfficeDocument, OfficeError, OfficeFormat, OfficeParagraph, OfficeResult, OfficeSnapshot,
     OfficeTextRun, ParagraphKind,
@@ -226,13 +228,18 @@ mod tests {
             "word/document.xml",
             DOCX_XML,
             &[("customXml/item1.xml", extra)],
-        )?;
+        )
+        .map_err(|error| format!("create overwrite fixture: {error}"))?;
 
-        let mut document = OfficeDocument::open(&source)?;
+        let mut document = OfficeDocument::open(&source)
+            .map_err(|error| format!("open overwrite source: {error}"))?;
         document.replace_run_text(0, 1, "更新后的文字")?;
-        document.save_to(&source)?;
+        document
+            .save_to(&source)
+            .map_err(|error| format!("persist over existing source: {error}"))?;
 
-        let reopened = OfficeDocument::open(&source)?;
+        let reopened = OfficeDocument::open(&source)
+            .map_err(|error| format!("reopen overwritten source: {error}"))?;
         assert_eq!(reopened.paragraphs()[0].runs()[1].text(), "更新后的文字");
         assert_eq!(reopened.paragraphs()[0].runs()[0].text(), "猫 & Ω");
         assert_eq!(read_entry(&source, "customXml/item1.xml")?, extra);

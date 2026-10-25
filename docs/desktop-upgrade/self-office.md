@@ -112,6 +112,24 @@ blank.save_to("/documents/new.docx")?;
 
 专用 MuMu 2（Android 15、x86_64、`127.0.0.1:16448`）安装本轮 APK 后，`SelfOfficeNativeTest` **4/4** 通过。测试直接跨越 JNI，验证 DOCX/ODT 中文路径和 Emoji、段落增删、独立文档、分页、实际 ZIP 主文档、保存关闭重开；XLSX 小写地址、范围读取、公式计算、清空与已有文件保护；Kotlin 所有者的错误与重复关闭行为。证据见 `verification/self-office/bridge-AndroidRuntime.log` 和 JSON 记录。此结果证明 Android 文件和调用链，编辑界面、排版和 WPS 级功能仍待迁移，约 20 MB 目标仍未达成。
 
+## 有序内容与 UTF-16 映射（2026-10-26）
+
+`OfficeParagraph` 增加 `inlines()`、`plain_text()` 与 `utf16_len()`。文字内容项引用原有 run 索引，文字修改后查询直接读取该 run，避免再缓存一份文字。控制项记录类型、数量和对应 run/span 的格式信息；普通文字项使用紧凑引用，控制项属性单独分配。
+
+- DOCX 识别 `w:tab`、`w:ptab`、`w:br` 的换行/分页/分栏、`w:cr`、不换行连字符和软连字符。段落属性中的 Tab 停靠点、上次排版产生的分页标记不会混入文字。
+- ODT 识别 `text:s` 的显式空格数量、Tab 和断行；无样式内层 span 会继承最近具有显式样式的外层 span，文字与控制项共用同一查找规则。
+- 嵌套文本框仍有各自的段落与 run 索引，外层内容不会重复包含内层文字或控制项。修改文字、保存重开后仍保留原包中未知条目和定位 Tab 属性。
+
+`paragraphs` 查询增加 `inlines` 与 `utf16Length`，每项提供 `startUtf16` / `endUtf16`，文字项通过 `run` 引用已返回的文字。新增 `{"query":"paragraph_text","paragraph":1}` 按需返回单段逻辑文本、revision 与 UTF-16 长度，避免每次段落分页查询再复制一份完整文字。Emoji 等非 BMP 字符占两个 UTF-16 单位，Tab/断行等控制项按其对应字符占位。
+
+该逻辑文本保留解码后的 XML 文字并补齐显式控制项；ODF 普通文字的空白折叠、字体塑形、分页几何与实际绘制仍由后续排版层实现。定位 Tab 的几何属性继续保留在原 XML。模型和偏移查询已接入现有 JNI，编辑选择、格式操作和自研编辑界面仍需继续实现。
+
+实施前通过 GitHub 核对 [docx-rs RunChild](https://github.com/bokuweb/docx-rs/blob/main/docx-core/src/documents/elements/run.rs)（MIT）的 Tab、PTab、Break、NoBreakHyphen 和 SoftHyphen 分类；本模块自行实现命名空间感知的读取与有序表示，未复制或链接该项目。
+
+验证：`inline-Red.log` 记录缺少模型入口时的预期编译失败；`inline-FidelityRed.log` 复现定位 Tab、嵌套 span 样式和查询字段缺失，补齐后 8 项相关用例通过。最终格式检查、严格 Clippy、完整宿主回归 **149/149**（库 125、集成 10+6+8）通过，四个 Android ABI 的新动态库与 Debug APK、测试 APK 构建成功，Lint 为 0 错误、248 项现有警告。首次完整回归有一个原有覆盖保存用例返回 Windows `PermissionDenied`；增加失败步骤诊断后，隔离检查与原两线程完整回归均通过，原因未确认，首次失败日志保存在 `inline-Final-first.log`，生产保存实现未加入重试或替代路径。
+
+MuMu 2（Android 15、x86_64）运行真实 APK 的 JNI 回归 **5/5** 通过，包括新增 DOCX/ODT 显式控制项、Emoji 的 UTF-16 偏移、待保存文字修改，以及保存重开后的逻辑文本一致性。证据为 `verification/self-office/inline-AndroidRuntime.json`、`inline-AndroidRuntime.log` 和 `inline-verification.json`。此次未更新正式 Release；0.3.39 仍使用原 Office 界面与引擎。
+
 ## 面向约 20 MB APK 与 WPS 级能力的后续工程
 
 | 层次 | 必须补齐的生产功能 |

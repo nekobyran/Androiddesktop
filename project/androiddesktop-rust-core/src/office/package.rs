@@ -1,3 +1,4 @@
+use super::inline::{odt_span_style, read_control, OfficeInline};
 use roxmltree::{Document, Node};
 use std::collections::BTreeMap;
 use std::error::Error;
@@ -10,9 +11,9 @@ use std::sync::Arc;
 use tempfile::NamedTempFile;
 use zip::{write::SimpleFileOptions, ZipArchive, ZipWriter};
 
-const WORD_NS: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+pub(super) const WORD_NS: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 const OFFICE_NS: &str = "urn:oasis:names:tc:opendocument:xmlns:office:1.0";
-const TEXT_NS: &str = "urn:oasis:names:tc:opendocument:xmlns:text:1.0";
+pub(super) const TEXT_NS: &str = "urn:oasis:names:tc:opendocument:xmlns:text:1.0";
 
 const DOCX_CONTENT_TYPES: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
@@ -79,6 +80,7 @@ pub enum OfficeError {
     MissingBody(OfficeFormat),
     RunIndex { paragraph: usize, run: usize },
     ParagraphIndex(usize),
+    InvalidInline(String),
 }
 
 impl fmt::Display for OfficeError {
@@ -93,6 +95,7 @@ impl fmt::Display for OfficeError {
                 write!(f, "document paragraph {paragraph} run {run} does not exist")
             }
             Self::ParagraphIndex(index) => write!(f, "document paragraph {index} does not exist"),
+            Self::InvalidInline(message) => write!(f, "document inline content: {message}"),
         }
     }
 }
@@ -131,6 +134,7 @@ pub struct OfficeParagraph {
     style_name: Option<String>,
     formatting_xml: Option<String>,
     runs: Vec<OfficeTextRun>,
+    inlines: Vec<OfficeInline>,
 }
 
 impl OfficeParagraph {
@@ -148,6 +152,35 @@ impl OfficeParagraph {
 
     pub fn runs(&self) -> &[OfficeTextRun] {
         &self.runs
+    }
+
+    pub fn inlines(&self) -> &[OfficeInline] {
+        &self.inlines
+    }
+
+    /// Logical XML text plus explicit controls, before layout/ODF whitespace normalization.
+    pub fn plain_text(&self) -> String {
+        let mut text = String::new();
+        for inline in &self.inlines {
+            match inline {
+                OfficeInline::Text { run } => text.push_str(self.runs[*run].text()),
+                OfficeInline::Control(control) => text.extend(std::iter::repeat_n(
+                    control.kind().character(),
+                    control.count(),
+                )),
+            }
+        }
+        text
+    }
+
+    pub fn utf16_len(&self) -> usize {
+        self.inlines
+            .iter()
+            .map(|inline| match inline {
+                OfficeInline::Text { run } => self.runs[*run].text().encode_utf16().count(),
+                OfficeInline::Control(control) => control.count(),
+            })
+            .sum()
     }
 }
 
@@ -527,6 +560,7 @@ fn read_paragraphs(format: OfficeFormat, xml: &str) -> OfficeResult<Vec<OfficePa
                 .map(str::to_owned),
         };
         let mut runs = Vec::new();
+        let mut inlines = Vec::new();
         for node in paragraph.descendants() {
             // A text box may contain nested paragraphs with independent run indices.
             if nearest_paragraph(format, node) != Some(paragraph) {
@@ -534,6 +568,7 @@ fn read_paragraphs(format: OfficeFormat, xml: &str) -> OfficeResult<Vec<OfficePa
             }
             if node.is_text() {
                 if let Some(run) = read_run(format, paragraph, node, xml) {
+                    inlines.push(OfficeInline::Text { run: runs.len() });
                     runs.push(run);
                 }
             } else if format == OfficeFormat::Docx
@@ -548,6 +583,7 @@ fn read_paragraphs(format: OfficeFormat, xml: &str) -> OfficeResult<Vec<OfficePa
                     .find(|ancestor| ancestor.has_tag_name((WORD_NS, "r")))
                 {
                     if let Some(position) = empty_element_text_start(node, xml) {
+                        inlines.push(OfficeInline::Text { run: runs.len() });
                         runs.push(OfficeTextRun {
                             text: String::new(),
                             style_name: None,
@@ -561,10 +597,14 @@ fn read_paragraphs(format: OfficeFormat, xml: &str) -> OfficeResult<Vec<OfficePa
                     }
                 }
             }
+            if let Some(control) = read_control(format, paragraph, node, xml)? {
+                inlines.push(OfficeInline::Control(Box::new(control)));
+            }
         }
         if format == OfficeFormat::Odt && runs.is_empty() {
             // <text:p></text:p> also has no text node. Insert directly into it.
             if let Some(position) = empty_element_text_start(paragraph, xml) {
+                inlines.push(OfficeInline::Text { run: runs.len() });
                 runs.push(OfficeTextRun {
                     text: String::new(),
                     style_name: None,
@@ -580,6 +620,7 @@ fn read_paragraphs(format: OfficeFormat, xml: &str) -> OfficeResult<Vec<OfficePa
             style_name,
             formatting_xml,
             runs,
+            inlines,
         });
     }
     Ok(paragraphs)
@@ -750,18 +791,7 @@ fn read_run(
                     .map(str::to_owned),
             )
         }
-        OfficeFormat::Odt => {
-            let span = text
-                .ancestors()
-                .find(|node| node.has_tag_name((TEXT_NS, "span")));
-            (
-                span.and_then(|node| node.attribute((TEXT_NS, "style-name")))
-                    .map(str::to_owned),
-                None,
-                None,
-                None,
-            )
-        }
+        OfficeFormat::Odt => (odt_span_style(text, paragraph), None, None, None),
     };
     Some(OfficeTextRun {
         text: value,
@@ -773,7 +803,12 @@ fn read_run(
     })
 }
 
-fn child_xml(node: Node<'_, '_>, namespace: &str, name: &str, source: &str) -> Option<String> {
+pub(super) fn child_xml(
+    node: Node<'_, '_>,
+    namespace: &str,
+    name: &str,
+    source: &str,
+) -> Option<String> {
     node.children()
         .find(|child| child.has_tag_name((namespace, name)))
         .map(|child| source[child.range()].to_owned())
@@ -848,6 +883,123 @@ mod paragraph_tests {
             .read_to_end(&mut marker)?;
         assert_eq!(marker, [0, 255, 17, 92]);
         Ok(xml)
+    }
+
+    #[test]
+    fn test_inline_docx_controls_styles_pending_edits_and_roundtrip() -> OfficeResult<()> {
+        let xml = format!(
+            r#"<w:document xmlns:w="{WORD_NS}"><w:body><w:p><w:pPr><w:tabs><w:tab w:val="left" w:pos="720"/></w:tabs></w:pPr><w:r><w:rPr><w:b/></w:rPr><w:t xml:space="preserve"> A😀</w:t><w:tab/><w:t>猫 &amp;</w:t><w:br/><w:t>Z</w:t><w:br w:type="page"/><w:br w:type="column"/><w:cr/><w:noBreakHyphen/><w:softHyphen/><w:lastRenderedPageBreak/><w:ptab w:alignment="right" w:relativeTo="margin" w:leader="none"/></w:r></w:p></w:body></w:document>"#
+        );
+        let mut document = fixture(OfficeFormat::Docx, &xml)?;
+        let paragraph = &document.paragraphs()[0];
+        let expected = " A😀\t猫 &\nZ\u{c}\u{b}\n\u{2011}\u{ad}\t";
+        assert_eq!(paragraph.plain_text(), expected);
+        assert_eq!(paragraph.utf16_len(), expected.encode_utf16().count());
+        assert_eq!(paragraph.runs().len(), 3);
+        assert_eq!(paragraph.inlines().len(), 11);
+        let super::super::OfficeInline::Control(control) = &paragraph.inlines()[1] else {
+            panic!("expected tab")
+        };
+        assert_eq!(control.kind(), super::super::OfficeControlKind::Tab);
+        assert!(control.formatting_xml().unwrap().contains("w:b"));
+        document.replace_run_text(0, 1, "换😀")?;
+        let expected = " A😀\t换😀\nZ\u{c}\u{b}\n\u{2011}\u{ad}\t";
+        assert_eq!(document.paragraphs()[0].plain_text(), expected);
+        let folder = tempdir()?;
+        let path = folder.path().join("controls.docx");
+        document.save_to(&path)?;
+        let saved_xml = main_xml(&path, OfficeFormat::Docx)?;
+        assert!(saved_xml.contains(r#"w:relativeTo="margin""#));
+        assert!(saved_xml.contains(r#"w:pos="720""#));
+        let reopened = OfficeDocument::open(path)?;
+        assert_eq!(reopened.paragraphs()[0].plain_text(), expected);
+        assert_eq!(reopened.paragraphs()[0].runs()[1].text(), "换😀");
+        Ok(())
+    }
+
+    #[test]
+    fn test_inline_odt_explicit_spaces_and_span_controls_roundtrip() -> OfficeResult<()> {
+        let xml = format!(
+            r#"<office:document-content xmlns:office="{OFFICE_NS}" xmlns:text="{TEXT_NS}"><office:body><office:text><text:p text:style-name="Body">A<text:s text:c="3"/><text:span text:style-name="Emphasis">😀<text:tab/><text:s/><text:line-break/>Z</text:span><text:soft-page-break/>尾</text:p></office:text></office:body></office:document-content>"#
+        );
+        let mut document = fixture(OfficeFormat::Odt, &xml)?;
+        let paragraph = &document.paragraphs()[0];
+        assert_eq!(paragraph.plain_text(), "A   😀\t \nZ尾");
+        assert_eq!(paragraph.runs().len(), 4);
+        let super::super::OfficeInline::Control(control) = &paragraph.inlines()[3] else {
+            panic!("expected tab")
+        };
+        assert_eq!(control.style_name(), Some("Emphasis"));
+        document.replace_run_text(0, 1, "猫😀")?;
+        assert_eq!(document.paragraphs()[0].plain_text(), "A   猫😀\t \nZ尾");
+        let folder = tempdir()?;
+        let path = folder.path().join("controls.odt");
+        document.save_to(&path)?;
+        main_xml(&path, OfficeFormat::Odt)?;
+        assert_eq!(
+            OfficeDocument::open(path)?.paragraphs()[0].plain_text(),
+            "A   猫😀\t \nZ尾"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn test_inline_nested_word_textbox_has_independent_content() -> OfficeResult<()> {
+        let xml = format!(
+            r#"<w:document xmlns:w="{WORD_NS}"><w:body><w:p><w:r><w:t>外</w:t><w:tab/><w:pict><w:txbxContent><w:p><w:r><w:t>内</w:t><w:br/><w:t>结束</w:t></w:r></w:p></w:txbxContent></w:pict><w:t>尾</w:t></w:r></w:p></w:body></w:document>"#
+        );
+        let document = fixture(OfficeFormat::Docx, &xml)?;
+        assert_eq!(document.paragraphs().len(), 2);
+        assert_eq!(document.paragraphs()[0].plain_text(), "外\t尾");
+        assert_eq!(document.paragraphs()[1].plain_text(), "内\n结束");
+        Ok(())
+    }
+
+    #[test]
+    fn test_inline_odt_unstyled_nested_span_inherits_nearest_explicit_style() -> OfficeResult<()> {
+        let xml = format!(
+            r#"<o:document-content xmlns:o="{OFFICE_NS}" xmlns:t="{TEXT_NS}"><o:body><o:text><t:p><t:span t:style-name="Outer"><t:span>猫<t:tab/></t:span><t:span t:style-name="Inner"><t:span>内<t:line-break/></t:span></t:span></t:span></t:p></o:text></o:body></o:document-content>"#
+        );
+        let document = fixture(OfficeFormat::Odt, &xml)?;
+        let paragraph = &document.paragraphs()[0];
+        assert_eq!(paragraph.runs()[0].style_name(), Some("Outer"));
+        assert_eq!(paragraph.runs()[1].style_name(), Some("Inner"));
+        let super::super::OfficeInline::Control(tab) = &paragraph.inlines()[1] else {
+            panic!("expected tab")
+        };
+        assert_eq!(tab.style_name(), Some("Outer"));
+        let super::super::OfficeInline::Control(line) = &paragraph.inlines()[3] else {
+            panic!("expected break")
+        };
+        assert_eq!(line.style_name(), Some("Inner"));
+        Ok(())
+    }
+
+    #[test]
+    fn test_inline_blank_and_appended_native_whitespace_match_both_formats() -> OfficeResult<()> {
+        for format in [OfficeFormat::Docx, OfficeFormat::Odt] {
+            let mut document = OfficeDocument::create(format)?;
+            assert_eq!(document.paragraphs()[0].plain_text(), "");
+            assert_eq!(document.paragraphs()[0].utf16_len(), 0);
+            let index = document.append_paragraph("  A\t😀\r\n尾  ")?;
+            assert_eq!(document.paragraphs()[index].plain_text(), "  A\t😀\n尾  ");
+            assert_eq!(document.paragraphs()[index].utf16_len(), 10);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn test_inline_invalid_control_values_are_not_silently_reinterpreted() {
+        for count in ["0", "bad", "-1"] {
+            let xml = format!(
+                r#"<o:document-content xmlns:o="{OFFICE_NS}" xmlns:t="{TEXT_NS}"><o:body><o:text><t:p><t:s t:c="{count}"/></t:p></o:text></o:body></o:document-content>"#
+            );
+            assert!(fixture(OfficeFormat::Odt, &xml).is_err());
+        }
+        let xml = format!(
+            r#"<w:document xmlns:w="{WORD_NS}"><w:body><w:p><w:r><w:br w:type="invalid"/></w:r></w:p></w:body></w:document>"#
+        );
+        assert!(fixture(OfficeFormat::Docx, &xml).is_err());
     }
 
     #[test]
