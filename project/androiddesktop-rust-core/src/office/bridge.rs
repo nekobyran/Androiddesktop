@@ -35,6 +35,12 @@ enum Command {
         run: usize,
         text: String,
     },
+    ReplaceTextRange {
+        paragraph: usize,
+        start_utf16: usize,
+        end_utf16: usize,
+        text: String,
+    },
     AppendParagraph {
         text: String,
     },
@@ -189,6 +195,15 @@ impl OpenedDocument {
             } => self
                 .sessions
                 .replace_run_text(self.id, paragraph, run, text),
+            Command::ReplaceTextRange {
+                paragraph,
+                start_utf16,
+                end_utf16,
+                text,
+            } => {
+                self.sessions
+                    .replace_text_range(self.id, paragraph, start_utf16, end_utf16, &text)
+            }
             Command::AppendParagraph { text } => {
                 self.sessions.append_paragraph(self.id, &text).map(|_| ())
             }
@@ -562,5 +577,92 @@ mod tests {
         assert_eq!(Arc::strong_count(&document), 1);
         assert!(bridge.document(id).is_err());
         assert!(bridge.create_text("docx").unwrap() > id);
+    }
+
+    #[test]
+    fn bridge_range_replace_and_errors_keep_state() {
+        let bridge = OfficeBridge::default();
+        let folder = tempdir().unwrap();
+        for format in ["docx", "odt"] {
+            let path = folder.path().join(format!("range.{format}"));
+            let id = bridge.create_text(format).unwrap();
+            bridge
+                .execute(
+                    id,
+                    &json!({"action":"append_paragraph","text":"A😀\tB"}).to_string(),
+                )
+                .unwrap();
+            let state: Value = serde_json::from_str(
+                &bridge
+                    .execute(
+                        id,
+                        &json!({"action":"replace_text_range","paragraph":1,"start_utf16":1,"end_utf16":3,"text":"猫"})
+                            .to_string(),
+                    )
+                    .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(state["dirty"], true);
+            let text = read(&bridge, id, json!({"query":"paragraph_text","paragraph":1}));
+            assert_eq!(text["text"], "A猫\tB");
+            assert_eq!(text["utf16Length"], 4);
+            bridge
+                .execute(id, &json!({"action":"save_to","path":path}).to_string())
+                .unwrap();
+            assert_eq!(read(&bridge, id, json!({"query":"info"}))["dirty"], false);
+            let reopened = bridge.open(path.to_str().unwrap()).unwrap();
+            let reopened_text = read(
+                &bridge,
+                reopened,
+                json!({"query":"paragraph_text","paragraph":1}),
+            );
+            assert_eq!(reopened_text["text"], "A猫\tB");
+            bridge.close(reopened).unwrap();
+            bridge.close(id).unwrap();
+        }
+
+        let fresh = bridge.create_text("docx").unwrap();
+        bridge
+            .execute(
+                fresh,
+                &json!({"action":"append_paragraph","text":"A😀\tB"}).to_string(),
+            )
+            .unwrap();
+        let fresh_path = folder.path().join("fresh.docx");
+        bridge
+            .execute(
+                fresh,
+                &json!({"action":"save_to","path":fresh_path}).to_string(),
+            )
+            .unwrap();
+        let before = read(
+            &bridge,
+            fresh,
+            json!({"query":"paragraph_text","paragraph":1}),
+        );
+        let revision = before["revision"].as_u64().unwrap();
+        assert_eq!(
+            read(&bridge, fresh, json!({"query":"info"}))["dirty"],
+            false
+        );
+        assert!(bridge
+            .execute(
+                fresh,
+                &json!({"action":"replace_text_range","paragraph":1,"start_utf16":1,"end_utf16":2,"text":"x"})
+                    .to_string(),
+            )
+            .is_err());
+        assert_eq!(
+            read(&bridge, fresh, json!({"query":"info"}))["dirty"],
+            false
+        );
+        let after = read(
+            &bridge,
+            fresh,
+            json!({"query":"paragraph_text","paragraph":1}),
+        );
+        assert_eq!(after["revision"].as_u64().unwrap(), revision);
+        assert_eq!(after["text"], "A😀\tB");
+        bridge.close(fresh).unwrap();
     }
 }

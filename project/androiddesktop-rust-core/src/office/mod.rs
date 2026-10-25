@@ -172,12 +172,52 @@ mod tests {
         document.save_to(&saved)?;
 
         let reopened = OfficeDocument::open(&saved)?;
-        assert_eq!(reopened.paragraphs()[1].runs()[1].text(), "修改 <&> 猫");
-        assert_eq!(reopened.paragraphs()[1].runs()[0].text(), "前奏 ");
-        assert_eq!(reopened.paragraphs()[1].runs()[2].text(), " 后续");
+        let paragraph = &reopened.paragraphs()[1];
+        assert_eq!(paragraph.plain_text(), "前奏 修改 <&> 猫 后续");
+        assert_eq!(paragraph.style_name(), Some("Text_20_body"));
+        assert!(
+            paragraph
+                .runs()
+                .iter()
+                .any(|run| run.style_name() == Some("Emphasis")),
+            "edited span must keep its Emphasis style"
+        );
+        assert!(
+            paragraph
+                .runs()
+                .iter()
+                .filter(|run| run.style_name() == Some("Emphasis"))
+                .any(|run| run.text().contains('猫')),
+            "edited text must stay in the styled span"
+        );
         let saved_xml = String::from_utf8(read_entry(&saved, "content.xml")?)?;
-        assert!(saved_xml.contains("text:style-name=\"Emphasis\""));
-        assert!(saved_xml.contains("修改 &lt;&amp;&gt; 猫"));
+        let content = roxmltree::Document::parse(&saved_xml)?;
+        let text_ns = "urn:oasis:names:tc:opendocument:xmlns:text:1.0";
+        let space_elements = content
+            .descendants()
+            .filter(|node| node.has_tag_name((text_ns, "s")))
+            .count();
+        assert_eq!(
+            space_elements, 2,
+            "the two spaces inside the edited run must be native text:s elements"
+        );
+        assert_eq!(paragraph.plain_text().matches(' ').count(), 4);
+        let emphasis_text = content
+            .descendants()
+            .find(|node| {
+                node.has_tag_name((text_ns, "span"))
+                    && node.attribute((text_ns, "style-name")) == Some("Emphasis")
+            })
+            .map(|span| {
+                span.descendants()
+                    .filter_map(|node| node.text())
+                    .collect::<String>()
+            })
+            .unwrap_or_default();
+        assert!(
+            emphasis_text.contains("修改") && emphasis_text.contains("猫"),
+            "edited text must stay inside the styled span: {emphasis_text}"
+        );
         assert_eq!(read_entry(&saved, "META-INF/manifest.xml")?, manifest);
         assert_eq!(read_entry(&saved, "Pictures/photo.bin")?, picture);
         assert_eq!(
@@ -466,8 +506,25 @@ mod tests {
         document.replace_run_text(0, 0, "空白起笔：猫 <&> Ω")?;
         document.save_to(&edited)?;
         assert_eq!(
-            OfficeDocument::open(&edited)?.paragraphs()[0].runs()[0].text(),
+            OfficeDocument::open(&edited)?.paragraphs()[0].plain_text(),
             "空白起笔：猫 <&> Ω"
+        );
+        let edited_content = String::from_utf8(read_entry(&edited, "content.xml")?)?;
+        let edited_dom = roxmltree::Document::parse(&edited_content)?;
+        let text_ns = "urn:oasis:names:tc:opendocument:xmlns:text:1.0";
+        assert!(
+            edited_dom
+                .descendants()
+                .any(|node| node.has_tag_name((text_ns, "p"))),
+            "edited ODT paragraph must keep its paragraph markup: {edited_content}"
+        );
+        assert_eq!(
+            edited_dom
+                .descendants()
+                .filter(|node| node.has_tag_name((text_ns, "s")))
+                .count(),
+            2,
+            "both edited ODT spaces must be explicit text:s elements"
         );
         document.replace_run_text(0, 0, "")?;
         document.save_to(&blank)?;
@@ -475,7 +532,7 @@ mod tests {
         cleared.replace_run_text(0, 0, "第二次编辑")?;
         cleared.save_to(&edited)?;
         assert_eq!(
-            OfficeDocument::open(&edited)?.paragraphs()[0].runs()[0].text(),
+            OfficeDocument::open(&edited)?.paragraphs()[0].plain_text(),
             "第二次编辑"
         );
         Ok(())

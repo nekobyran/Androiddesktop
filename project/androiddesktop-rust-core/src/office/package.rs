@@ -1,4 +1,4 @@
-use super::inline::{odt_span_style, read_control, OfficeInline};
+use super::inline::{odt_inline_context, odt_span_style, read_control, OfficeInline};
 use roxmltree::{Document, Node};
 use std::collections::BTreeMap;
 use std::error::Error;
@@ -10,6 +10,9 @@ use std::path::Path;
 use std::sync::Arc;
 use tempfile::NamedTempFile;
 use zip::{write::SimpleFileOptions, ZipArchive, ZipWriter};
+
+mod range_edit;
+mod text_xml;
 
 pub(super) const WORD_NS: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 const OFFICE_NS: &str = "urn:oasis:names:tc:opendocument:xmlns:office:1.0";
@@ -78,9 +81,18 @@ pub enum OfficeError {
     Xml(roxmltree::Error),
     UnsupportedFormat,
     MissingBody(OfficeFormat),
-    RunIndex { paragraph: usize, run: usize },
+    RunIndex {
+        paragraph: usize,
+        run: usize,
+    },
     ParagraphIndex(usize),
     InvalidInline(String),
+    TextRange {
+        paragraph: usize,
+        start: usize,
+        end: usize,
+    },
+    InvalidTextCharacter(char),
 }
 
 impl fmt::Display for OfficeError {
@@ -96,6 +108,21 @@ impl fmt::Display for OfficeError {
             }
             Self::ParagraphIndex(index) => write!(f, "document paragraph {index} does not exist"),
             Self::InvalidInline(message) => write!(f, "document inline content: {message}"),
+            Self::TextRange {
+                paragraph,
+                start,
+                end,
+            } => write!(
+                f,
+                "document paragraph {paragraph} has no UTF-16 text range {start}..{end}"
+            ),
+            Self::InvalidTextCharacter(character) => {
+                write!(
+                    f,
+                    "text contains unsupported character U+{:04X}",
+                    *character as u32
+                )
+            }
         }
     }
 }
@@ -283,12 +310,25 @@ impl OfficeDocument {
         run: usize,
         text: impl Into<String>,
     ) -> OfficeResult<()> {
+        let replacement = text_xml::normalize(self.format, &text.into())?;
+        self.set_run_text(paragraph, run, replacement)
+    }
+
+    /// Stores a fully prepared run replacement as a lazy text edit.
+    ///
+    /// Callers that already normalized only the newly inserted text pass the
+    /// whole spliced run here so preserved characters stay byte-identical.
+    fn set_run_text(
+        &mut self,
+        paragraph: usize,
+        run: usize,
+        replacement: String,
+    ) -> OfficeResult<()> {
         let run_entry = self
             .paragraphs
             .get_mut(paragraph)
             .and_then(|entry| entry.runs.get_mut(run))
             .ok_or(OfficeError::RunIndex { paragraph, run })?;
-        let replacement = text.into();
         self.edits.insert(
             run_entry.text_range.start,
             TextEdit {
@@ -301,6 +341,103 @@ impl OfficeDocument {
         run_entry.text = replacement;
         self.revision += 1;
         Ok(())
+    }
+
+    /// Replaces a UTF-16 character range inside one paragraph.
+    ///
+    /// A range that stays inside one text run is spliced in the model and saved
+    /// through a lazy edit, so ordinary typing never reparses the document.
+    /// Ranges that cross runs, controls or empty anchors are rewritten by
+    /// `range_edit::replace` and committed through a structural update.
+    pub fn replace_text_range(
+        &mut self,
+        paragraph: usize,
+        start: usize,
+        end: usize,
+        text: &str,
+    ) -> OfficeResult<()> {
+        let normalized = text_xml::normalize(self.format, text)?;
+        let entry = self
+            .paragraphs
+            .get(paragraph)
+            .ok_or(OfficeError::ParagraphIndex(paragraph))?;
+        if start > end || end > entry.utf16_len() {
+            return Err(OfficeError::TextRange {
+                paragraph,
+                start,
+                end,
+            });
+        }
+
+        let mut cursor = 0usize;
+        let mut anchor = None;
+        for inline in entry.inlines() {
+            match inline {
+                OfficeInline::Text { run } => {
+                    let source = entry.runs()[*run].text();
+                    let length = source.encode_utf16().count();
+                    let (from, to) = (cursor, cursor + length);
+                    for offset in [start, end] {
+                        if offset > from
+                            && offset < to
+                            && range_edit::utf16_byte(source, offset - from).is_none()
+                        {
+                            return Err(OfficeError::TextRange {
+                                paragraph,
+                                start,
+                                end,
+                            });
+                        }
+                    }
+                    if anchor.is_none() {
+                        let selected = if start == end {
+                            (from < start && start <= to) || (start == 0 && from == 0)
+                        } else {
+                            from <= start && end <= to
+                        };
+                        if selected {
+                            anchor = Some((*run, from, to));
+                        }
+                    }
+                    cursor = to;
+                }
+                OfficeInline::Control(control) => cursor += control.count(),
+            }
+        }
+
+        if start == end && normalized.is_empty() {
+            return Ok(());
+        }
+
+        let same_run = if start == end {
+            anchor.filter(|(_, from, to)| *from <= start && start <= *to)
+        } else {
+            anchor.filter(|(_, from, to)| *from <= start && end <= *to)
+        };
+        if let Some((run, from, _)) = same_run {
+            let source = entry.runs()[run].text();
+            let begin =
+                range_edit::utf16_byte(source, start - from).ok_or(OfficeError::TextRange {
+                    paragraph,
+                    start,
+                    end,
+                })?;
+            let finish =
+                range_edit::utf16_byte(source, end - from).ok_or(OfficeError::TextRange {
+                    paragraph,
+                    start,
+                    end,
+                })?;
+            let mut spliced = String::with_capacity(source.len() + normalized.len());
+            spliced.push_str(&source[..begin]);
+            spliced.push_str(&normalized);
+            spliced.push_str(&source[finish..]);
+            return self.set_run_text(paragraph, run, spliced);
+        }
+
+        let xml = self.rendered_xml();
+        let rendered = range_edit::replace(self.format, &xml, paragraph, start, end, &normalized)?;
+        self.commit_structure(rendered)
     }
 
     /// Inserts a sibling immediately before the indexed paragraph, including inside lists/cells.
@@ -411,15 +548,34 @@ impl OfficeDocument {
     fn rendered_xml(&self) -> String {
         let mut rendered_xml = self.xml.clone();
         let mut changes: Vec<(Range<usize>, String)> = Vec::new();
+        let mut openings: BTreeMap<usize, (Range<usize>, String)> = BTreeMap::new();
         for (start, edit) in &self.edits {
-            changes.push((*start..edit.end, escape_xml(&edit.replacement)));
-            if let Some(opening) = &edit.word_open_tag {
-                if edge_space(&edit.replacement) && edit.word_space.as_deref() != Some("preserve") {
-                    let current = &self.xml[opening.clone()];
-                    changes.push((opening.clone(), word_preserve_space(current)));
+            let replacement = match self.format {
+                OfficeFormat::Docx => {
+                    let range = edit
+                        .word_open_tag
+                        .as_ref()
+                        .expect("DOCX text edit has a text opening");
+                    let original = &self.xml[range.clone()];
+                    let opening = if edit.word_space.as_deref() != Some("preserve")
+                        && (edge_space(&edit.replacement) || has_word_control(&edit.replacement))
+                    {
+                        word_preserve_space(original)
+                    } else {
+                        original.to_owned()
+                    };
+                    openings.insert(range.start, (range.clone(), opening.clone()));
+                    text_xml::word_replacement(&edit.replacement, &opening)
                 }
-            }
+                OfficeFormat::Odt => text_xml::odt_elements(&edit.replacement),
+            };
+            changes.push((*start..edit.end, replacement));
         }
+        changes.extend(
+            openings
+                .into_values()
+                .filter(|(range, opening)| *opening != self.xml[range.clone()]),
+        );
         changes.sort_unstable_by_key(|(range, _)| std::cmp::Reverse(range.start));
         for (range, replacement) in changes {
             rendered_xml.replace_range(range, &replacement);
@@ -601,8 +757,13 @@ fn read_paragraphs(format: OfficeFormat, xml: &str) -> OfficeResult<Vec<OfficePa
                 inlines.push(OfficeInline::Control(Box::new(control)));
             }
         }
-        if format == OfficeFormat::Odt && runs.is_empty() {
-            // <text:p></text:p> also has no text node. Insert directly into it.
+        if format == OfficeFormat::Odt
+            && runs.is_empty()
+            && !paragraph.children().any(|child| child.is_element())
+        {
+            // Only a truly empty <text:p></text:p> gets a synthetic anchor. A
+            // paragraph holding an empty span or control keeps its own source
+            // token so a range edit cannot invent a sibling text node.
             if let Some(position) = empty_element_text_start(paragraph, xml) {
                 inlines.push(OfficeInline::Text { run: runs.len() });
                 runs.push(OfficeTextRun {
@@ -771,7 +932,7 @@ fn read_run(
     xml: &str,
 ) -> Option<OfficeTextRun> {
     let parent = text.parent()?;
-    let text_range = text.range();
+    let text_range = range_edit::text_payload_range(text, xml);
     let value = text.text()?.to_owned();
     let (style_name, formatting_xml, word_open_tag, word_space) = match format {
         OfficeFormat::Docx => {
@@ -782,16 +943,22 @@ fn read_run(
                 .ancestors()
                 .take_while(|node| *node != paragraph)
                 .find(|node| node.has_tag_name((WORD_NS, "r")))?;
+            let opening_end = empty_element_text_start(parent, xml)?;
             (
                 None,
                 child_xml(word_run, WORD_NS, "rPr", xml),
-                Some(parent.range().start..text_range.start),
+                Some(parent.range().start..opening_end),
                 parent
                     .attribute((roxmltree::NS_XML_URI, "space"))
                     .map(str::to_owned),
             )
         }
-        OfficeFormat::Odt => (odt_span_style(text, paragraph), None, None, None),
+        OfficeFormat::Odt => {
+            if !odt_inline_context(text, paragraph) {
+                return None;
+            }
+            (odt_span_style(text, paragraph), None, None, None)
+        }
     };
     Some(OfficeTextRun {
         text: value,
@@ -832,21 +999,66 @@ fn edge_space(text: &str) -> bool {
         || text.chars().last().is_some_and(char::is_whitespace)
 }
 
+fn has_word_control(text: &str) -> bool {
+    text.chars()
+        .any(|character| matches!(character, '\t' | '\n' | '\u{b}' | '\u{c}'))
+}
+
 fn word_preserve_space(opening: &str) -> String {
-    let mut revised = opening.to_owned();
-    if let Some(index) = revised.find("xml:space=") {
-        let quote = revised.as_bytes()[index + 10] as char;
-        let value_start = index + 11;
-        if let Some(value_end) = revised[value_start..].find(quote) {
-            revised.replace_range(value_start..value_start + value_end, "preserve");
+    let bytes = opening.as_bytes();
+    let close = match opening.rfind('>') {
+        Some(close) => close,
+        None => return opening.to_owned(),
+    };
+    let mut index = usize::from(opening.starts_with('<'));
+    while index < close && !bytes[index].is_ascii_whitespace() && bytes[index] != b'/' {
+        index += 1;
+    }
+    while index < close {
+        while index < close && bytes[index].is_ascii_whitespace() {
+            index += 1;
+        }
+        let name_start = index;
+        while index < close
+            && !bytes[index].is_ascii_whitespace()
+            && bytes[index] != b'='
+            && bytes[index] != b'>'
+        {
+            index += 1;
+        }
+        let name = &opening[name_start..index];
+        while index < close && bytes[index].is_ascii_whitespace() {
+            index += 1;
+        }
+        if name.is_empty() || index == close || bytes[index] != b'=' {
+            continue;
+        }
+        index += 1;
+        while index < close && bytes[index].is_ascii_whitespace() {
+            index += 1;
+        }
+        if index == close || !matches!(bytes[index], b'\'' | b'"') {
+            continue;
+        }
+        let quote = bytes[index];
+        let value_start = index + 1;
+        index = value_start;
+        while index < close && bytes[index] != quote {
+            index += 1;
+        }
+        if name == "xml:space" {
+            let mut revised = opening.to_owned();
+            revised.replace_range(value_start..index.min(close), "preserve");
             return revised;
         }
     }
-    if let Some(close) = revised.rfind('>') {
-        revised.insert_str(close, " xml:space=\"preserve\"");
-    }
+    let mut revised = opening.to_owned();
+    revised.insert_str(close, " xml:space=\"preserve\"");
     revised
 }
+
+#[cfg(test)]
+mod range_tests;
 
 #[cfg(test)]
 mod paragraph_tests {

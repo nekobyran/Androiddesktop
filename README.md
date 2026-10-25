@@ -81,6 +81,7 @@ D:\vibecoding\release\Androiddesktop\release\Androiddesktop-release.apk
 - 轻量自研 Office 的 DOCX/ODT 文件模型与 ZIP/XML 依赖来源见 [self-office.md](docs/desktop-upgrade/self-office.md)；XLSX 单元格、基础公式及 umya-spreadsheet/calamine 结构参考（MIT）见 [xlsx.md](docs/self-office/xlsx.md)。当前正式版本仍使用现有 Office 引擎，自研替换和约 20 MB 目标尚未完成。
 - 自研段落增删参考 [docx-rs Document::add_paragraph](https://github.com/bokuweb/docx-rs/blob/main/docx-core/src/documents/document.rs)（MIT）的文档子节点顺序；本工程按原 XML 的父容器与字节位置插入/删除，保留 DOCX 末尾 section 属性、单元格/文本框末段属性，并以 OOXML/ODF 原生元素输出空格、Tab 和换行，没有引入成品 Office 引擎。
 - 自研有序内容项参考 [docx-rs RunChild](https://github.com/bokuweb/docx-rs/blob/main/docx-core/src/documents/elements/run.rs)（MIT）的 Tab、定位 Tab、换行及连字符分类；Rust 保留文字 run 索引，并提供逻辑文本与 UTF-16 偏移。该数据模型与 Android 接入状态见 [self-office.md](docs/desktop-upgrade/self-office.md)。
+- 自研单段 UTF-16 范围替换参考 Apache POI [XWPFParagraph](https://github.com/apache/poi/blob/trunk/poi-ooxml/src/main/java/org/apache/poi/xwpf/usermodel/XWPFParagraph.java) 的 `TextSegment` 与 `searchText` 按字符跨 run 定位思路（Apache-2.0）；本工程只对原 XML 生成局部字节 patch，没有新增依赖。
 - 顶栏和 Dock 的有界背景模糊参照 [Dimezis/BlurView 3.2.0](https://github.com/Dimezis/BlurView/tree/version-3.2.0)（Apache-2.0）采样、噪声与叠色顺序，在 Android RenderNode/RenderEffect 上将离屏区域裁到控件与模糊边缘，避免每枚胶囊重复模糊全屏。
 - 特权核心的 UNIX 连接依据 [AOSP Android 12 LocalSocket](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-12.0.0_r34/core/java/android/net/LocalSocket.java)（Apache-2.0）的 bind/connect/FD 语义，在连接阶段使用非阻塞标志，连接成功后恢复原标志与既有读取超时，避免旧核心监听队列满时卡在连接阶段。
 - 真正的 App 内桌面窗口需要同时解决：显示会话创建、目标任务启动、Surface 显示、窗口管理、输入坐标映射、焦点/键盘、生命周期和权限提示。
@@ -130,6 +131,7 @@ D:\vibecoding\release\Androiddesktop\release\Androiddesktop-release.apk
 | LibreOffice [testExplodedPdf](https://github.com/LibreOffice/core/blob/libreoffice-26.2.6.3/sd/qa/unit/export-tests.cxx#L1012) 与 [processor2dtools](https://github.com/LibreOffice/core/blob/libreoffice-26.2.6.3/drawinglayer/source/processor2d/processor2dtools.cxx#L106) | PDF 对象拆解与重载验证；Android tile 选择上游 VCL 绘制器；实际接入及验证状态见引擎文档 | MPL-2.0 及文件内声明的许可 |
 | [html-escape 0.3.0](https://github.com/magiclen/html-escape/tree/48736fb90e544f8a36e32245662593209b944167) | Office Writer 批注 HTML 片段在剥离标签后单次解码 HTML 实体 | MIT |
 | [jni-rs 0.21.1 example/mylib](https://github.com/jni-rs/jni-rs/blob/v0.21.1/example/mylib/src/lib.rs) | 自研 Office 的 `JNIEnv`、`JString`、system ABI 和释放入口用法参考；本工程使用 Rust 注册表句柄及每文档锁，不使用示例中的裸指针句柄 | MIT OR Apache-2.0 |
+| [Apache POI XWPFParagraph](https://github.com/apache/poi/blob/trunk/poi-ooxml/src/main/java/org/apache/poi/xwpf/usermodel/XWPFParagraph.java) | `TextSegment` 与 `searchText` 的按字符、跨 run 定位思路参考；本工程自行实现单段 UTF-16 范围到 XML 局部 patch 的映射 | Apache-2.0 |
 | [Noto Emoji](https://github.com/googlefonts/noto-emoji) | 文档引擎的单色 Emoji 轮廓字体 | SIL OFL-1.1 |
 
 引擎来源、构建版本及对应源码见 [LibreOffice 原生引擎](docs/desktop-upgrade/libreoffice-engine.md)；图片和视频编辑行为、限制与实际输出验证见[内置媒体编辑器](docs/desktop-upgrade/media-editors.md)。打包许可证位于 `app/src/main/assets/office/licenses`。

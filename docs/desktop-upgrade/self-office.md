@@ -97,6 +97,7 @@ blank.save_to("/documents/new.docx")?;
 | `{"query":"cells","sheet":"Sheet1","start":"A1","end":"B20"}` | 只读取指定行列范围内存储的单元格，行列从 1 开始；包含带样式或刚清空的 Blank 单元格。 |
 | `{"query":"evaluate","sheet":"Sheet1","reference":"B1"}` | 返回现有公式引擎计算的类型和值。 |
 | `replace_run_text` / `append_paragraph` / `insert_paragraph_before` / `remove_paragraph` | 使用 `action` 字段；参数沿用会话入口的段落/run 索引及文本。 |
+| `{"action":"replace_text_range","paragraph":0,"start_utf16":1,"end_utf16":3,"text":"猫"}` | 单段 UTF-16 范围替换；跨 run 时由局部 XML patch 完成。 |
 | `{"action":"set_cell","sheet":"Sheet1","reference":"A1","value":{"kind":"number","value":12}}` | 值类型为 blank、text、number、boolean、formula。 |
 | `{"action":"save"}` / `{"action":"save_to","path":"..."}` | 成功后返回元数据，不把整份文档复制回 Kotlin。 |
 
@@ -130,6 +131,20 @@ blank.save_to("/documents/new.docx")?;
 
 MuMu 2（Android 15、x86_64）运行真实 APK 的 JNI 回归 **5/5** 通过，包括新增 DOCX/ODT 显式控制项、Emoji 的 UTF-16 偏移、待保存文字修改，以及保存重开后的逻辑文本一致性。证据为 `verification/self-office/inline-AndroidRuntime.json`、`inline-AndroidRuntime.log` 和 `inline-verification.json`。此次未更新正式 Release；0.3.39 仍使用原 Office 界面与引擎。
 
+## 单段字符范围编辑（2026-10-26）
+
+`replace_text_range(paragraph, start_utf16, end_utf16, text)` 在单个段落内按 UTF-16 偏移替换字符。偏移落在代理对中间、起止倒置或超出段落长度时返回 `TextRange` 错误，文档 revision、快照与未保存内容都不改变；合法范围内的空文本是 noop，同样先完成边界校验。范围覆盖 Tab、换行、分页符等控制项时按控制项字符计数推进。
+
+选区完全落在一个 run 内时走惰性文本修改，不重新解析文档；跨 run、跨控制项或落在空锚点时，`range_edit` 重新扫描所属段落，只对所选文本节点与控制元素生成局部字节 patch，再倒序应用。插入文字继承首个被选 token 的格式；空插入边界优先取左侧 token，控制项内的插入留在原父 run/span 中。未选文字、run 属性、批注、处理指令和未建模对象保持原位。Word 文本节点按原 `w:t` 起始标签重写；ODT 只调整被拆分的 `text:s` 的 `text:c`，其余属性原样保留。
+
+换行处理只规范化新输入的 CRLF/CR，文档中未选中的原有 CR 不改写。ODT 用 `text:s`、`text:tab`、`text:line-break` 输出空格、Tab 与换行；ODT 不支持的换页符（FF）和纵向制表符（VT）直接拒绝。DOCX 对应 `w:tab`、`w:br`，并保留 `w:ptab` 等定位属性。
+
+实施前参考 Apache POI [XWPFParagraph.TextSegment](https://github.com/apache/poi/blob/trunk/poi-ooxml/src/main/java/org/apache/poi/xwpf/usermodel/XWPFParagraph.java) 与 `searchText` 的按字符遍历、跨 run 定位思路（Apache-2.0）；本文实现为自有的 XML 局部 patch，没有引入新依赖，也未复制其代码。
+
+验证：宿主 `fmt`、严格 Clippy 与完整回归 **164/164** 通过（库 140、集成 10+6+8）。四个 Android ABI 重新生成动态库，`assembleDebug`、`assembleDebugAndroidTest` 与 `lintDebug` 成功；MuMu 2（Android 15、x86_64）真实 APK 的 `SelfOfficeNativeTest` **7/7** 通过。`range-Performance.json` 记录 2000 段、100 次 JSON 与 JNI 端到端调用的 p50 0.033 ms、p95 0.054 ms、最大 0.961 ms。该数字只是同 run 末段范围输入的微基准，不代表排版、帧率或完整窗口性能。证据见 `verification/self-office/range-Final.log`、`range-AndroidBuild.log`、`range-AndroidRuntime.log` 与 `range-Performance.json`。
+
+范围编辑仍是单段 API，没有跨段落选择，也没有富文本格式编辑界面；本次不单独发布 Office 新版本，正式 APK 的 Office 界面与排版仍由 LibreOffice 承担。约 20 MB 目标与 WPS 级能力尚未完成。
+
 ## 面向约 20 MB APK 与 WPS 级能力的后续工程
 
 | 层次 | 必须补齐的生产功能 |
@@ -144,7 +159,7 @@ MuMu 2（Android 15、x86_64）运行真实 APK 的 JNI 回归 **5/5** 通过，
 
 ### 首段的实际限制
 
-当前 DOCX/ODT 文本编辑粒度为 XML 文本节点及合法的空白 `<w:t></w:t>` / `<text:p></text:p>` 锚点，新建文档可首次输入及清空后再次输入。段落增删见下节；富文本 run 的自由拆分、合并和格式操作尚未完成。`w:tab`、`text:s`、断行、图形和表格等对象会保留，但还没有完整的可编辑对象模型；`runs()` 仅表示 XML 文本节点，不能直接拼接来替代包含空格/Tab/断行实体的完整排版文字。自闭合段落可作为增删位置，`replace_run_text` 仍要求存在文本锚点。XML 主文档需为 UTF-8；加密包和受密码保护文档尚未实现。数字签名在修改被签名内容后不再有效。文档排版、打印、PDF 转换、PPTX 等尚无自研执行路径，XLSX 文件模型也尚未接入 Android 编辑界面，因此不能作为 WPS 级生产编辑器替代现有 APK。
+文本编辑支持单段 UTF-16 字符范围替换，也保留原有 run 级与段落结构入口；空白 `<w:t></w:t>` / `<text:p></text:p>` 锚点可首次输入并在清空后再次输入。跨段落选择、富文本 run 的自由拆分合并和格式编辑界面尚未完成。`w:tab`、`text:s`、断行、图形和表格等对象会保留，但还没有完整的可编辑对象模型；`runs()` 仅表示 XML 文本节点，不能直接拼接来替代包含空格/Tab/断行实体的完整排版文字。`replace_run_text` 仍要求存在文本锚点，范围编辑可在段落级空锚点插入。XML 主文档需为 UTF-8；加密包和受密码保护文档尚未实现。数字签名在修改被签名内容后不再有效。文档排版、打印、PDF 转换、PPTX 等尚无自研执行路径，XLSX 文件模型也尚未接入 Android 编辑界面，因此不能作为 WPS 级生产编辑器替代现有 APK。
 
 ## 段落结构编辑（2026-10-25）
 

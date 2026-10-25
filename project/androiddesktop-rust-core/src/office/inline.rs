@@ -139,6 +139,9 @@ pub(super) fn read_control(
                 }
                 _ => return Ok(None),
             };
+            if !odt_inline_context(node, paragraph) {
+                return Ok(None);
+            }
             let style_name = odt_span_style(node, paragraph);
             (kind, count, style_name, None)
         }
@@ -149,6 +152,16 @@ pub(super) fn read_control(
         style_name,
         formatting_xml,
     }))
+}
+
+/// ODT body inline content must be reached through text-namespace elements only.
+/// Annotation and other foreign-object metadata carry prose in `dc:creator` and
+/// similar elements; such controls are not document body content.
+pub(super) fn odt_inline_context(node: Node<'_, '_>, paragraph: Node<'_, '_>) -> bool {
+    node.ancestors()
+        .take_while(|ancestor| *ancestor != paragraph)
+        .filter(|ancestor| ancestor.is_element())
+        .all(|ancestor| ancestor.tag_name().namespace() == Some(TEXT_NS))
 }
 
 pub(super) fn odt_span_style(node: Node<'_, '_>, paragraph: Node<'_, '_>) -> Option<String> {

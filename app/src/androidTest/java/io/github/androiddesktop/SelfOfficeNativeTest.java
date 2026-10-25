@@ -1,6 +1,7 @@
 package io.github.androiddesktop;
 
 import android.content.Context;
+import android.os.SystemClock;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 import io.github.androiddesktop.office.SelfOfficeDocument;
@@ -12,9 +13,14 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.UUID;
 import java.util.zip.ZipFile;
+import java.util.zip.ZipOutputStream;
 import static org.junit.Assert.*;
 
 /** Exercises the packaged Rust library through the real Android JNI boundary, off the UI thread. */
@@ -78,7 +84,9 @@ public class SelfOfficeNativeTest {
             assertTrue(reopened.id > closed);
             JSONObject page = reopened.query(paragraphs(0, 10));
             assertEquals(2, page.getInt("total"));
-            assertEquals("猫 & Ω 😀", text(page, 0));
+            assertEquals("猫 & Ω 😀", reopened
+                .query(new JSONObject().put("query", "paragraph_text").put("paragraph", 0))
+                .getString("text"));
             assertEquals("前插", text(page, 1));
             assertFalse(reopened.query(info()).getBoolean("dirty"));
         }
@@ -175,6 +183,123 @@ public class SelfOfficeNativeTest {
                 JSONObject text = reopened.query(new JSONObject().put("query", "paragraph_text").put("paragraph", 1));
                 assertEquals("Z\t B\nC", text.getString("text"));
                 assertEquals(6, text.getInt("utf16Length"));
+            }
+        }
+    }
+
+    @Test public void textRangeReplaceKeepsStateAndRejectsSplitSurrogates() throws Exception {
+        for (String format : new String[]{"docx", "odt"}) {
+            File output = new File(directory, "range." + format);
+            JSONObject textRequest = new JSONObject().put("query", "paragraph_text").put("paragraph", 1);
+            try (NativeDocument document = new NativeDocument(DesktopCoreNative.selfOfficeCreate(format))) {
+                document.execute(new JSONObject().put("action", "append_paragraph").put("text", "A😀\t B\nC"));
+                assertFalse(document.execute(new JSONObject().put("action", "save_to")
+                    .put("path", output.getAbsolutePath())).getBoolean("dirty"));
+                JSONObject before = document.query(textRequest);
+                assertEquals("A😀\t B\nC", before.getString("text"));
+                long revision = before.getLong("revision");
+                assertThrows(IllegalArgumentException.class, () -> document.execute(range(1, 1, 2, "x")));
+                JSONObject rejected = document.query(textRequest);
+                assertEquals("A😀\t B\nC", rejected.getString("text"));
+                assertEquals(revision, rejected.getLong("revision"));
+                assertFalse(document.query(info()).getBoolean("dirty"));
+
+                assertTrue(document.execute(range(1, 1, 3, "猫")).getBoolean("dirty"));
+                JSONObject replaced = document.query(textRequest);
+                assertEquals("A猫\t B\nC", replaced.getString("text"));
+                assertEquals(7, replaced.getInt("utf16Length"));
+                assertFalse(document.execute(new JSONObject().put("action", "save_to")
+                    .put("path", output.getAbsolutePath())).getBoolean("dirty"));
+            }
+            try (NativeDocument reopened = new NativeDocument(DesktopCoreNative.selfOfficeOpen(output.getAbsolutePath()))) {
+                JSONObject saved = reopened.query(textRequest);
+                assertEquals("A猫\t B\nC", saved.getString("text"));
+                long revision = saved.getLong("revision");
+                assertFalse(reopened.execute(range(1, 0, 0, "")).getBoolean("dirty"));
+                JSONObject noop = reopened.query(textRequest);
+                assertEquals("A猫\t B\nC", noop.getString("text"));
+                assertEquals(revision, noop.getLong("revision"));
+                assertFalse(reopened.query(info()).getBoolean("dirty"));
+            }
+        }
+    }
+
+    private static JSONObject range(int paragraph, int start, int end, String text) throws Exception {
+        return new JSONObject().put("action", "replace_text_range").put("paragraph", paragraph)
+            .put("start_utf16", start).put("end_utf16", end).put("text", text);
+    }
+
+    @Test public void textRangePerformanceOnLargeDocument() throws Exception {
+        File template = new File(directory, "template.docx");
+        try (NativeDocument document = new NativeDocument(DesktopCoreNative.selfOfficeCreate("docx"))) {
+            document.execute(new JSONObject().put("action", "save_to").put("path", template.getAbsolutePath()));
+        }
+        File large = new File(directory, "large-2000.docx");
+        replaceMainDocumentXml(template, large, largeDocumentXml(2000));
+
+        try (NativeDocument document = new NativeDocument(DesktopCoreNative.selfOfficeOpen(large.getAbsolutePath()))) {
+            assertEquals(2000, document.query(paragraphs(0, 1)).getInt("total"));
+            for (int index = 0; index < 10; index++) {
+                document.execute(range(1999, 0, 1, index % 2 == 0 ? "X" : "Y"));
+            }
+            double[] millis = new double[100];
+            for (int index = 0; index < millis.length; index++) {
+                JSONObject request = range(1999, 0, 1, index % 2 == 0 ? "X" : "Y");
+                long started = SystemClock.elapsedRealtimeNanos();
+                document.execute(request);
+                millis[index] = (SystemClock.elapsedRealtimeNanos() - started) / 1_000_000.0;
+            }
+            assertEquals("Y😀B", text(document.query(paragraphs(1999, 1)), 0));
+            assertEquals("A😀B", text(document.query(paragraphs(0, 1)), 0));
+
+            double[] sorted = millis.clone();
+            Arrays.sort(sorted);
+            JSONObject report = new JSONObject()
+                .put("p50Ms", round(sorted[49]))
+                .put("p95Ms", round(sorted[94]))
+                .put("maxMs", round(sorted[99]))
+                .put("paragraphs", 2000)
+                .put("samples", millis.length);
+            Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+            try (FileOutputStream output = new FileOutputStream(
+                    new File(context.getFilesDir(), "self-office-range-performance.json"))) {
+                output.write(report.toString().getBytes(StandardCharsets.UTF_8));
+            }
+        }
+    }
+
+    private static double round(double value) {
+        return Math.round(value * 1000.0) / 1000.0;
+    }
+
+    private static String largeDocumentXml(int count) {
+        StringBuilder xml = new StringBuilder(4096 + count * 80)
+            .append("<?xml version=\"1.0\" encoding=\"UTF-8\"?><w:document ")
+            .append("xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body>");
+        for (int index = 0; index < count; index++) {
+            xml.append("<w:p><w:r><w:t xml:space=\"preserve\">A😀B</w:t></w:r></w:p>");
+        }
+        return xml.append("<w:sectPr/></w:body></w:document>").toString();
+    }
+
+    private static void replaceMainDocumentXml(File source, File target, String documentXml) throws Exception {
+        byte[] replacement = documentXml.getBytes(StandardCharsets.UTF_8);
+        try (ZipFile archive = new ZipFile(source);
+             ZipOutputStream output = new ZipOutputStream(new FileOutputStream(target))) {
+            java.util.Enumeration<? extends java.util.zip.ZipEntry> entries = archive.entries();
+            while (entries.hasMoreElements()) {
+                java.util.zip.ZipEntry entry = entries.nextElement();
+                output.putNextEntry(new java.util.zip.ZipEntry(entry.getName()));
+                if ("word/document.xml".equals(entry.getName())) {
+                    output.write(replacement);
+                } else {
+                    try (InputStream input = archive.getInputStream(entry)) {
+                        byte[] buffer = new byte[8192];
+                        int read;
+                        while ((read = input.read(buffer)) != -1) output.write(buffer, 0, read);
+                    }
+                }
+                output.closeEntry();
             }
         }
     }

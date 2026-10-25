@@ -182,6 +182,19 @@ impl OfficeSessions {
         })
     }
 
+    pub fn replace_text_range(
+        &mut self,
+        id: u64,
+        paragraph: usize,
+        start_utf16: usize,
+        end_utf16: usize,
+        text: &str,
+    ) -> OfficeSessionResult<()> {
+        self.edit_text(id, |document| {
+            document.replace_text_range(paragraph, start_utf16, end_utf16, text)
+        })
+    }
+
     pub fn append_paragraph(&mut self, id: u64, text: &str) -> OfficeSessionResult<usize> {
         self.edit_text(id, |document| document.append_paragraph(text))
     }
@@ -207,11 +220,14 @@ impl OfficeSessions {
         edit: impl FnOnce(&mut OfficeDocument) -> OfficeResult<T>,
     ) -> OfficeSessionResult<T> {
         let session = self.session_mut(id)?;
-        let value = match &mut session.document {
-            OfficeSessionDocument::Text(document) => edit(document)?,
-            _ => return Err(OfficeSessionError::WrongDocumentKind(id)),
+        let OfficeSessionDocument::Text(document) = &mut session.document else {
+            return Err(OfficeSessionError::WrongDocumentKind(id));
         };
-        session.info.dirty = true;
+        let before = document.revision();
+        let value = edit(document)?;
+        if document.revision() != before {
+            session.info.dirty = true;
+        }
         Ok(value)
     }
 
@@ -330,7 +346,9 @@ fn require_output_format(expected: OfficeSessionFormat, path: &Path) -> OfficeSe
 mod tests {
     use super::*;
     use std::fs;
+    use std::io::Read;
     use tempfile::tempdir;
+    use zip::ZipArchive;
 
     #[test]
     fn test_paragraph_session_dirty_save_failure_and_independence(
@@ -404,8 +422,23 @@ mod tests {
             "文档一 <&>"
         );
         assert_eq!(
-            OfficeDocument::open(&b)?.paragraphs()[0].runs()[0].text(),
+            OfficeDocument::open(&b)?.paragraphs()[0].plain_text(),
             "文档二 Ω"
+        );
+        let mut archive = ZipArchive::new(fs::File::open(&b)?)?;
+        let mut saved_odt = String::new();
+        archive
+            .by_name("content.xml")?
+            .read_to_string(&mut saved_odt)?;
+        let saved_content = roxmltree::Document::parse(&saved_odt)?;
+        let text_ns = "urn:oasis:names:tc:opendocument:xmlns:text:1.0";
+        assert_eq!(
+            saved_content
+                .descendants()
+                .filter(|node| node.has_tag_name((text_ns, "s")))
+                .count(),
+            1,
+            "the single edited ODT space must persist as one text:s element"
         );
         sessions.replace_run_text(docx, 0, 0, "修改一")?;
         sessions.save(docx)?;
