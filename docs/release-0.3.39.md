@@ -24,3 +24,13 @@
 ## 自研 Office
 
 源码加入 DOCX、ODT、XLSX 的独立文档会话、未保存状态和保存提交管理，宿主 Rust 回归 **126/126 通过**。自研会话尚未接入 Android 编辑界面，当前 APK 的 Office 仍使用现有引擎；完整自研 Office、约 20 MB 体积及其余桌面升级继续进行。
+
+## 正式交付
+
+2026-10-25 **08:21:36（UTC+8）** 正式发布为 GitHub Latest，非草稿、非预览版。四个 ABI 安装包和源码共五项资产均已核对 `uploaded` 状态与本地字节数；BRQ-AN00 再次确认安装版本为 **0.3.39 / versionCode 42**。
+
+- 下载：<https://github.com/nekobyran/Androiddesktop/releases/tag/v0.3.39>
+- ARM64 安装包：221,537,109 字节。旧 Office 主库占 196,227,296 字节，约 88.6%；20 MB 目标尚未完成。
+- 源码包：固定提交 `9ce11cd`，3,102,920 字节，包含工程源码、构建入口和文档；排除历史安装包、测试录屏/截图及任务流数据。
+- 发布核对：`verification/desktop-upgrade/release-0.3.39-published.json`
+- 真机及验证记录：`verification/desktop-upgrade/latest-release-delivery.json`、`verification/shizuku-regression/release39-final-verification.json`
