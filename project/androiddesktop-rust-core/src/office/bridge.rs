@@ -1,0 +1,491 @@
+use super::{
+    CellValue, ComputedValue, OfficeFormat, OfficeSessionDocument, OfficeSessionFormat,
+    OfficeSessions, ParagraphKind,
+};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+pub type BridgeResult<T> = Result<T, String>;
+
+#[derive(Default)]
+pub struct OfficeBridge {
+    registry: Mutex<Registry>,
+}
+
+#[derive(Default)]
+struct Registry {
+    next_id: i64,
+    documents: BTreeMap<i64, Arc<Mutex<OpenedDocument>>>,
+}
+
+// Each JNI document owns its existing domain session manager and its own lock.
+// The registry lock is never held while parsing, editing, querying or saving.
+struct OpenedDocument {
+    sessions: OfficeSessions,
+    id: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+enum Command {
+    ReplaceRunText {
+        paragraph: usize,
+        run: usize,
+        text: String,
+    },
+    AppendParagraph {
+        text: String,
+    },
+    InsertParagraphBefore {
+        paragraph: usize,
+        text: String,
+    },
+    RemoveParagraph {
+        paragraph: usize,
+    },
+    SetCell {
+        sheet: String,
+        reference: String,
+        value: InputCell,
+    },
+    Save,
+    SaveTo {
+        path: String,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+enum InputCell {
+    Blank,
+    Text(String),
+    Number(f64),
+    Boolean(bool),
+    Formula(String),
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "query", rename_all = "snake_case")]
+enum Query {
+    Info,
+    Paragraphs {
+        offset: usize,
+        limit: usize,
+    },
+    Sheets,
+    Cells {
+        sheet: String,
+        start: String,
+        end: String,
+    },
+    Evaluate {
+        sheet: String,
+        reference: String,
+    },
+}
+
+impl OfficeBridge {
+    pub fn create_text(&self, format: &str) -> BridgeResult<i64> {
+        let format = match format {
+            "docx" => OfficeFormat::Docx,
+            "odt" => OfficeFormat::Odt,
+            _ => return Err(format!("unsupported text format: {format}")),
+        };
+        let mut sessions = OfficeSessions::default();
+        let id = sessions
+            .create_text(format)
+            .map_err(|error| error.to_string())?;
+        self.insert(OpenedDocument { sessions, id })
+    }
+
+    pub fn create_workbook(&self, path: &str, sheet: &str) -> BridgeResult<i64> {
+        let mut sessions = OfficeSessions::default();
+        let id = sessions
+            .create_workbook(path, sheet)
+            .map_err(|error| error.to_string())?;
+        self.insert(OpenedDocument { sessions, id })
+    }
+
+    pub fn open(&self, path: &str) -> BridgeResult<i64> {
+        let mut sessions = OfficeSessions::default();
+        let id = sessions.open(path).map_err(|error| error.to_string())?;
+        self.insert(OpenedDocument { sessions, id })
+    }
+
+    fn insert(&self, document: OpenedDocument) -> BridgeResult<i64> {
+        let document = Arc::new(Mutex::new(document));
+        let mut registry = self.registry.lock().map_err(|error| error.to_string())?;
+        registry.next_id += 1;
+        let id = registry.next_id;
+        registry.documents.insert(id, document);
+        Ok(id)
+    }
+
+    fn document(&self, id: i64) -> BridgeResult<Arc<Mutex<OpenedDocument>>> {
+        self.registry
+            .lock()
+            .map_err(|error| error.to_string())?
+            .documents
+            .get(&id)
+            .cloned()
+            .ok_or_else(|| format!("office document {id} is closed or unknown"))
+    }
+
+    pub fn close(&self, id: i64) -> BridgeResult<()> {
+        let removed = {
+            self.registry
+                .lock()
+                .map_err(|error| error.to_string())?
+                .documents
+                .remove(&id)
+                .ok_or_else(|| format!("office document {id} is closed or unknown"))?
+        };
+        drop(removed);
+        Ok(())
+    }
+
+    /// Mutation replies contain metadata only; clients query visible content separately.
+    pub fn execute(&self, id: i64, request: &str) -> BridgeResult<String> {
+        let command: Command = serde_json::from_str(request).map_err(|error| error.to_string())?;
+        let document = self.document(id)?;
+        let mut document = document.lock().map_err(|error| error.to_string())?;
+        document.execute(command)?;
+        Ok(document.info(id)?.to_string())
+    }
+
+    pub fn query(&self, id: i64, request: &str) -> BridgeResult<String> {
+        let query: Query = serde_json::from_str(request).map_err(|error| error.to_string())?;
+        let document = self.document(id)?;
+        let document = document.lock().map_err(|error| error.to_string())?;
+        Ok(document.query(id, query)?.to_string())
+    }
+}
+
+impl OpenedDocument {
+    fn info(&self, handle: i64) -> BridgeResult<Value> {
+        let info = self
+            .sessions
+            .info(self.id)
+            .map_err(|error| error.to_string())?;
+        let format = match info.format {
+            OfficeSessionFormat::Docx => "docx",
+            OfficeSessionFormat::Odt => "odt",
+            OfficeSessionFormat::Xlsx => "xlsx",
+        };
+        Ok(json!({"id":handle,"format":format,"dirty":info.dirty,"path":info.path}))
+    }
+
+    fn execute(&mut self, command: Command) -> BridgeResult<()> {
+        let result = match command {
+            Command::ReplaceRunText {
+                paragraph,
+                run,
+                text,
+            } => self
+                .sessions
+                .replace_run_text(self.id, paragraph, run, text),
+            Command::AppendParagraph { text } => {
+                self.sessions.append_paragraph(self.id, &text).map(|_| ())
+            }
+            Command::InsertParagraphBefore { paragraph, text } => self
+                .sessions
+                .insert_paragraph_before(self.id, paragraph, &text),
+            Command::RemoveParagraph { paragraph } => {
+                self.sessions.remove_paragraph(self.id, paragraph)
+            }
+            Command::SetCell {
+                sheet,
+                reference,
+                value,
+            } => {
+                let value = match value {
+                    InputCell::Blank => CellValue::Blank,
+                    InputCell::Text(value) => CellValue::Text(value),
+                    InputCell::Number(value) => CellValue::Number(value),
+                    InputCell::Boolean(value) => CellValue::Boolean(value),
+                    InputCell::Formula(value) => CellValue::Formula(value),
+                };
+                self.sessions.set_cell(self.id, &sheet, &reference, value)
+            }
+            Command::Save => self.sessions.save(self.id),
+            Command::SaveTo { path } => self.sessions.save_to(self.id, path),
+        };
+        result.map_err(|error| error.to_string())
+    }
+
+    fn query(&self, handle: i64, query: Query) -> BridgeResult<Value> {
+        if let Query::Info = query {
+            return self.info(handle);
+        }
+        let document = self
+            .sessions
+            .document(self.id)
+            .map_err(|error| error.to_string())?;
+        match (query, document) {
+            (Query::Paragraphs { offset, limit }, OfficeSessionDocument::Text(document)) => {
+                let paragraphs: Vec<_> = document.paragraphs().iter().skip(offset).take(limit).map(|paragraph| {
+                    let kind = match paragraph.kind() { ParagraphKind::Paragraph => "paragraph", ParagraphKind::Heading => "heading" };
+                    let runs: Vec<_> = paragraph.runs().iter().map(|run| json!({"text":run.text(),"style":run.style_name(),"formattingXml":run.formatting_xml()})).collect();
+                    json!({"kind":kind,"style":paragraph.style_name(),"formattingXml":paragraph.formatting_xml(),"runs":runs})
+                }).collect();
+                Ok(
+                    json!({"offset":offset,"total":document.paragraphs().len(),"revision":document.revision(),"paragraphs":paragraphs}),
+                )
+            }
+            (Query::Sheets, OfficeSessionDocument::Workbook(book)) => Ok(
+                json!({"sheets":book.sheets().iter().map(|sheet| sheet.name()).collect::<Vec<_>>()}),
+            ),
+            (Query::Cells { sheet, start, end }, OfficeSessionDocument::Workbook(book)) => {
+                let worksheet = book
+                    .sheet(&sheet)
+                    .ok_or_else(|| format!("unknown worksheet: {sheet}"))?;
+                let cells: Vec<_> = worksheet.cells_in_range(&start, &end).map_err(|error| error.to_string())?.map(|(address, cell)| {
+                    let value = match cell.value() {
+                        CellValue::Blank => json!({"kind":"blank"}),
+                        CellValue::Text(value) => json!({"kind":"text","value":value}),
+                        CellValue::Number(value) => json!({"kind":"number","value":value}),
+                        CellValue::Boolean(value) => json!({"kind":"boolean","value":value}),
+                        CellValue::Formula(value) => json!({"kind":"formula","value":value}),
+                    };
+                    json!({"address":address.to_string(),"row":address.row(),"column":address.column(),"style":cell.style_index(),"value":value})
+                }).collect();
+                Ok(json!({"sheet":sheet,"start":start,"end":end,"cells":cells}))
+            }
+            (Query::Evaluate { sheet, reference }, OfficeSessionDocument::Workbook(_)) => {
+                let value = self
+                    .sessions
+                    .evaluate_cell(self.id, &sheet, &reference)
+                    .map_err(|error| error.to_string())?;
+                Ok(match value {
+                    ComputedValue::Blank => json!({"kind":"blank"}),
+                    ComputedValue::Text(value) => json!({"kind":"text","value":value}),
+                    ComputedValue::Number(value) => json!({"kind":"number","value":value}),
+                    ComputedValue::Boolean(value) => json!({"kind":"boolean","value":value}),
+                })
+            }
+            _ => Err("query does not apply to this document format".into()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{json, Value};
+    use std::fs;
+    use std::sync::{mpsc, Arc};
+    use std::time::Duration;
+    use tempfile::tempdir;
+
+    fn read(bridge: &OfficeBridge, id: i64, request: Value) -> Value {
+        serde_json::from_str(&bridge.query(id, &request.to_string()).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn bridge_text_roundtrip_and_native_metadata() {
+        let bridge = OfficeBridge::default();
+        let folder = tempdir().unwrap();
+        let path = folder.path().join("编辑.docx");
+        let id = bridge.create_text("docx").unwrap();
+        let state: Value = serde_json::from_str(
+            &bridge
+                .execute(
+                    id,
+                    r#"{"action":"replace_run_text","paragraph":0,"run":0,"text":"猫 & Ω"}"#,
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(state["dirty"], true);
+        bridge
+            .execute(id, &json!({"action":"save_to","path":path}).to_string())
+            .unwrap();
+        assert_eq!(read(&bridge, id, json!({"query":"info"}))["dirty"], false);
+        bridge.close(id).unwrap();
+        assert!(bridge.query(id, r#"{"query":"info"}"#).is_err());
+        let reopened = bridge.open(path.to_str().unwrap()).unwrap();
+        assert!(reopened > id);
+        let page = read(
+            &bridge,
+            reopened,
+            json!({"query":"paragraphs","offset":0,"limit":1}),
+        );
+        assert_eq!(page["total"], 1);
+        assert_eq!(page["paragraphs"][0]["runs"][0]["text"], "猫 & Ω");
+    }
+
+    #[test]
+    fn bridge_documents_are_independent_and_queries_are_paged() {
+        let bridge = OfficeBridge::default();
+        let first = bridge.create_text("odt").unwrap();
+        let second = bridge.create_text("odt").unwrap();
+        for text in ["第二段", "第三段"] {
+            bridge
+                .execute(
+                    first,
+                    &json!({"action":"append_paragraph","text":text}).to_string(),
+                )
+                .unwrap();
+        }
+        bridge
+            .execute(
+                first,
+                r#"{"action":"insert_paragraph_before","paragraph":1,"text":"前插"}"#,
+            )
+            .unwrap();
+        bridge
+            .execute(first, r#"{"action":"remove_paragraph","paragraph":0}"#)
+            .unwrap();
+        let page = read(
+            &bridge,
+            first,
+            json!({"query":"paragraphs","offset":1,"limit":1}),
+        );
+        assert_eq!(page["total"], 3);
+        assert_eq!(page["paragraphs"].as_array().unwrap().len(), 1);
+        assert_eq!(page["paragraphs"][0]["runs"][0]["text"], "第二段");
+        assert_eq!(
+            read(&bridge, second, json!({"query":"info"}))["dirty"],
+            false
+        );
+        assert!(read(
+            &bridge,
+            first,
+            json!({"query":"paragraphs","offset":100,"limit":1})
+        )["paragraphs"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn bridge_workbook_cells_viewport_and_formulas_roundtrip() {
+        let folder = tempdir().unwrap();
+        let path = folder.path().join("book.xlsx");
+        let bridge = OfficeBridge::default();
+        let id = bridge
+            .create_workbook(path.to_str().unwrap(), "Sheet1")
+            .unwrap();
+        for (reference, value) in [
+            ("A1", json!({"kind":"number","value":12})),
+            ("B1", json!({"kind":"formula","value":"A1*2"})),
+            ("C20", json!({"kind":"text","value":"outside"})),
+        ] {
+            bridge.execute(id,&json!({"action":"set_cell","sheet":"Sheet1","reference":reference,"value":value}).to_string()).unwrap();
+        }
+        let cells = read(
+            &bridge,
+            id,
+            json!({"query":"cells","sheet":"Sheet1","start":"A1","end":"B2"}),
+        );
+        assert_eq!(cells["cells"].as_array().unwrap().len(), 2);
+        let value = read(
+            &bridge,
+            id,
+            json!({"query":"evaluate","sheet":"Sheet1","reference":"B1"}),
+        );
+        assert_eq!(value, json!({"kind":"number","value":24.0}));
+        bridge.execute(id, r#"{"action":"save"}"#).unwrap();
+        bridge.close(id).unwrap();
+        let reopened = bridge.open(path.to_str().unwrap()).unwrap();
+        assert_eq!(
+            read(&bridge, reopened, json!({"query":"sheets"}))["sheets"][0],
+            "Sheet1"
+        );
+        bridge.execute(reopened,r#"{"action":"set_cell","sheet":"Sheet1","reference":"A1","value":{"kind":"blank"}}"#).unwrap();
+        let cleared = read(
+            &bridge,
+            reopened,
+            json!({"query":"cells","sheet":"Sheet1","start":"A1","end":"B2"}),
+        );
+        assert_eq!(cleared["cells"].as_array().unwrap().len(), 2);
+        assert_eq!(cleared["cells"][0]["address"], "A1");
+        assert_eq!(cleared["cells"][0]["value"], json!({"kind":"blank"}));
+        assert_eq!(
+            cleared["cells"][1]["value"],
+            json!({"kind":"formula","value":"A1*2"})
+        );
+        for (start, end) in [("B2", "A1"), ("A2", "B1"), ("A0", "B2")] {
+            assert!(bridge
+                .query(
+                    reopened,
+                    &json!({"query":"cells","sheet":"Sheet1","start":start,"end":end}).to_string()
+                )
+                .is_err());
+        }
+        bridge.execute(reopened, r#"{"action":"save"}"#).unwrap();
+        bridge.close(reopened).unwrap();
+        let reopened = bridge.open(path.to_str().unwrap()).unwrap();
+        let saved = read(
+            &bridge,
+            reopened,
+            json!({"query":"cells","sheet":"Sheet1","start":"A1","end":"B2"}),
+        );
+        assert_eq!(saved["cells"].as_array().unwrap().len(), 1);
+        assert_eq!(saved["cells"][0]["address"], "B1");
+        assert_eq!(
+            read(
+                &bridge,
+                reopened,
+                json!({"query":"cells","sheet":"Sheet1","start":"C20","end":"C20"})
+            )["cells"][0]["value"]["value"],
+            "outside"
+        );
+        let original = fs::read(&path).unwrap();
+        assert!(bridge
+            .create_workbook(path.to_str().unwrap(), "Other")
+            .is_err());
+        assert_eq!(fs::read(path).unwrap(), original);
+    }
+
+    #[test]
+    fn bridge_errors_do_not_dirty_or_close_another_document() {
+        let bridge = OfficeBridge::default();
+        let id = bridge.create_text("docx").unwrap();
+        for request in [
+            r#"{"action":"unknown"}"#,
+            r#"{"action":"remove_paragraph","paragraph":99}"#,
+            r#"{"action":"save"}"#,
+            "broken",
+        ] {
+            assert!(bridge.execute(id, request).is_err());
+            assert_eq!(read(&bridge, id, json!({"query":"info"}))["dirty"], false);
+        }
+        assert!(bridge.create_text("pptx").is_err());
+        assert!(bridge.close(0).is_err());
+        assert_eq!(read(&bridge, id, json!({"query":"info"}))["format"], "docx");
+    }
+
+    #[test]
+    fn bridge_document_lock_does_not_hold_the_registry_or_other_documents() {
+        let bridge = Arc::new(OfficeBridge::default());
+        let first = bridge.create_text("docx").unwrap();
+        let second = bridge.create_text("odt").unwrap();
+        let document = bridge.document(first).unwrap();
+        let held = document.lock().unwrap();
+        let worker = Arc::clone(&bridge);
+        let (sent, received) = mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            sent.send(worker.query(second, r#"{"query":"info"}"#))
+                .unwrap();
+        });
+        let result = received.recv_timeout(Duration::from_secs(2));
+        drop(held);
+        thread.join().unwrap();
+        assert!(result.unwrap().is_ok());
+    }
+
+    #[test]
+    fn bridge_close_releases_registry_ownership_with_inflight_reference() {
+        let bridge = OfficeBridge::default();
+        let id = bridge.create_text("docx").unwrap();
+        let document = bridge.document(id).unwrap();
+        assert_eq!(Arc::strong_count(&document), 2);
+        bridge.close(id).unwrap();
+        assert_eq!(Arc::strong_count(&document), 1);
+        assert!(bridge.document(id).is_err());
+        assert!(bridge.create_text("docx").unwrap() > id);
+    }
+}

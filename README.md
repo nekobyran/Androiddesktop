@@ -128,6 +128,7 @@ D:\vibecoding\release\Androiddesktop\release\Androiddesktop-release.apk
 | [LibreOffice 26.2.6.3](https://github.com/LibreOffice/core/tree/libreoffice-26.2.6.3) | 实际文档排版、编辑、保存和 PDF 导出的原生引擎，以及保留上游身份的 JNI 包装；批注查询与分模块 UNO 命令依据匹配版本的原生实现和测试，接入状态见引擎文档 | MPL-2.0 及随引擎分发的第三方许可 |
 | LibreOffice [testExplodedPdf](https://github.com/LibreOffice/core/blob/libreoffice-26.2.6.3/sd/qa/unit/export-tests.cxx#L1012) 与 [processor2dtools](https://github.com/LibreOffice/core/blob/libreoffice-26.2.6.3/drawinglayer/source/processor2d/processor2dtools.cxx#L106) | PDF 对象拆解与重载验证；Android tile 选择上游 VCL 绘制器；实际接入及验证状态见引擎文档 | MPL-2.0 及文件内声明的许可 |
 | [html-escape 0.3.0](https://github.com/magiclen/html-escape/tree/48736fb90e544f8a36e32245662593209b944167) | Office Writer 批注 HTML 片段在剥离标签后单次解码 HTML 实体 | MIT |
+| [jni-rs 0.21.1 example/mylib](https://github.com/jni-rs/jni-rs/blob/v0.21.1/example/mylib/src/lib.rs) | 自研 Office 的 `JNIEnv`、`JString`、system ABI 和释放入口用法参考；本工程使用 Rust 注册表句柄及每文档锁，不使用示例中的裸指针句柄 | MIT OR Apache-2.0 |
 | [Noto Emoji](https://github.com/googlefonts/noto-emoji) | 文档引擎的单色 Emoji 轮廓字体 | SIL OFL-1.1 |
 
 引擎来源、构建版本及对应源码见 [LibreOffice 原生引擎](docs/desktop-upgrade/libreoffice-engine.md)；图片和视频编辑行为、限制与实际输出验证见[内置媒体编辑器](docs/desktop-upgrade/media-editors.md)。打包许可证位于 `app/src/main/assets/office/licenses`。

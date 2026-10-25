@@ -16,6 +16,7 @@ pub use dock_windows::dock_window_plan;
 mod display_profiles;
 pub mod office;
 mod office_comments;
+mod office_jni;
 mod office_tiles;
 
 mod desktop_app_widgets;

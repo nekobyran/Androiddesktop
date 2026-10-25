@@ -15,6 +15,13 @@ object DesktopCoreNative {
     @JvmStatic
     external fun officeCommentText(html: String): String
 
+    @JvmStatic external fun selfOfficeCreate(format: String): Long
+    @JvmStatic external fun selfOfficeCreateWorkbook(path: String, sheet: String): Long
+    @JvmStatic external fun selfOfficeOpen(path: String): Long
+    @JvmStatic external fun selfOfficeQuery(handle: Long, request: String): String
+    @JvmStatic external fun selfOfficeExecute(handle: Long, request: String): String
+    @JvmStatic external fun selfOfficeClose(handle: Long)
+
     @JvmStatic external fun displayScaleProfile(desktop: Boolean, sourceDpi: Int, systemFontPermille: Int,
         scale: Int, font: Int, widthDp: Int, heightDp: Int): IntArray
     @JvmStatic external fun normalizeDisplayScale(desktop: Boolean, value: Int): Int

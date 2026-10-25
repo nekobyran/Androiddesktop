@@ -1,3 +1,4 @@
+pub mod bridge;
 mod package;
 mod session;
 mod spreadsheet;

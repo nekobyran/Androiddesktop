@@ -81,16 +81,47 @@ blank.save_to("/documents/new.docx")?;
 
 证据：`verification/self-office/20-session-red-result.json` 记录缺少会话 API 时的预期编译失败；`21-session-green-result.json` 记录四项通过，覆盖文本/表格往返、独立编辑、公式、清空单元格、关闭失效、保存失败及已有文件保留。最初的外层 `20/21/22-*.log` 只捕获队列输出，编译器输出由工具会话返回；之后在子进程内持久化完整输出，`Final-cargo.log` 中 fmt 检查、严格 Clippy、完整宿主回归 **126/126** 通过（库 102、集成 10+6+8）。此会话层尚未接入 Android JNI 和编辑界面，不属于 0.3.38 APK。
 
+## Android JNI 与多文档调用
+
+`OfficeBridge` 复用现有 `OfficeSessions`，注册表将递增的 `i64` 句柄映射到 `Arc<Mutex<OpenedDocument>>`。打开和创建在注册锁之外执行；查询、编辑、保存仅持有相应文档的锁。关闭移除注册表引用，句柄不复用；已取得引用的在途调用可完成，之后的旧句柄调用返回错误。不同文档可以并行工作，同一文档顺序执行。
+
+`DesktopCoreNative` 增加 `selfOfficeCreate`、`selfOfficeCreateWorkbook`、`selfOfficeOpen`、`selfOfficeQuery`、`selfOfficeExecute`、`selfOfficeClose`。JNI 仅转换字符串、句柄和异常，不持有 Android Context。Kotlin `SelfOfficeDocument` 负责 `AutoCloseable` 生命周期和 JSON 传输，所有阻塞入口标记 `@WorkerThread`，窗口所有者负责工作线程调度。
+
+`selfOfficeCreateWorkbook` 会在新路径创建实际 XLSX，拒绝覆盖已有文件；文本新建先保留在内存，首次保存需提供路径。原始 JNI 对无效请求、关闭句柄及文件错误抛出 `IllegalArgumentException`；Kotlin 所有者重复关闭可安全返回，关闭后调用抛出 `IllegalStateException`。窗口调用者应使用 `use` 或在销毁时关闭会话。
+
+| 请求 | 关键字段 |
+| --- | --- |
+| `{"query":"info"}` | 返回句柄、格式、dirty、当前路径。 |
+| `{"query":"paragraphs","offset":0,"limit":100}` | 返回总段落数、revision 和指定范围的段落/run/原始格式信息。 |
+| `{"query":"sheets"}` | 返回工作表名称。 |
+| `{"query":"cells","sheet":"Sheet1","start":"A1","end":"B20"}` | 只读取指定行列范围内存储的单元格，行列从 1 开始；包含带样式或刚清空的 Blank 单元格。 |
+| `{"query":"evaluate","sheet":"Sheet1","reference":"B1"}` | 返回现有公式引擎计算的类型和值。 |
+| `replace_run_text` / `append_paragraph` / `insert_paragraph_before` / `remove_paragraph` | 使用 `action` 字段；参数沿用会话入口的段落/run 索引及文本。 |
+| `{"action":"set_cell","sheet":"Sheet1","reference":"A1","value":{"kind":"number","value":12}}` | 值类型为 blank、text、number、boolean、formula。 |
+| `{"action":"save"}` / `{"action":"save_to","path":"..."}` | 成功后返回元数据，不把整份文档复制回 Kotlin。 |
+
+单元格范围查询用已有 `BTreeMap` 限定行范围，再筛选列。清空后保留内存中的 Blank 状态及原样式供界面刷新；保存重开后，无样式的空单元格可省略，带样式的空单元格仍保留。反向矩形或非法地址返回错误。
+
+实施前核对 [jni-rs 0.21.1 示例](https://github.com/jni-rs/jni-rs/blob/v0.21.1/example/mylib/src/lib.rs) 的 JNI 资源与导出方式（MIT OR Apache-2.0）。本工程复用已有 `jni` 依赖和异常转换，不增加依赖或复制裸指针方案。Android 调用与编辑界面的迁移是两个阶段；当前正式 0.3.39 的 Office 界面仍使用原引擎。
+
+### 本轮验证（2026-10-25）
+
+`bridge-AddressRed.log` 实际复现旧地址解析器将 `a1` 当作 `AG1` 的错误；已统一大小写解析，覆盖 `$a$1`、混合大小写与最大合法地址。清空单元格的测试按存储契约验证 Blank 状态，并确认带样式的空单元格保存重开后保留样式。
+
+`Verify-BridgePipeline.ps1` 在单层共享构建队列内依次完成格式检查、严格 Clippy、**142/142** 宿主测试（库 118、集成 10+6+8），再执行 `assembleDebug`、`assembleDebugAndroidTest`、`lintDebug`。四个 Android ABI 实际生成新动态库，每个均含六个 Office JNI 导出；Lint 为 0 错误、248 项现有警告。宿主旧 PDB 与增量缓存损坏造成的链接失败日志已保留；损坏 PDB 改名保留后重新生成，宿主验证禁用增量缓存，未回退源码。
+
+专用 MuMu 2（Android 15、x86_64、`127.0.0.1:16448`）安装本轮 APK 后，`SelfOfficeNativeTest` **4/4** 通过。测试直接跨越 JNI，验证 DOCX/ODT 中文路径和 Emoji、段落增删、独立文档、分页、实际 ZIP 主文档、保存关闭重开；XLSX 小写地址、范围读取、公式计算、清空与已有文件保护；Kotlin 所有者的错误与重复关闭行为。证据见 `verification/self-office/bridge-AndroidRuntime.log` 和 JSON 记录。此结果证明 Android 文件和调用链，编辑界面、排版和 WPS 级功能仍待迁移，约 20 MB 目标仍未达成。
+
 ## 面向约 20 MB APK 与 WPS 级能力的后续工程
 
 | 层次 | 必须补齐的生产功能 |
 | --- | --- |
-| 文档对象模型 | DOCX/ODT 段落插入删除、富文本选择、表格编辑、编号样式、页眉页脚、图文定位、嵌入对象、链接、批注、追踪修订、加密及格式保真对照语料。 |
+| 文档对象模型 | 富文本选择、表格编辑、编号样式、页眉页脚、图文定位、嵌入对象、链接、批注、追踪修订、加密及格式保真对照语料。 |
 | 电子表格 | XLSX/ODS 单元格、公式语义、重算依赖图、筛选排序、合并/冻结、格式、图表和大型表格性能。 |
 | 演示文稿 | PPTX/ODP 幻灯片/母版、对象布局、动画、字体、批注、导出及交互编辑。 |
 | PDF | 原生查看与文本/图形对象编辑、搜索选择、字体嵌入、页面合并拆分、重排输出和 PDF/PDF-A 兼容验证。 |
 | 排版渲染 | Unicode 双向排版、复杂文字塑形、字体替换、段落换行、分页、表格版面、打印/导出与像素级回归。 |
-| Android 集成 | Rust/JNI session、线程调度、编辑选择光标、触摸键盘、瓦片渲染、撤销/重做、ContentResolver 原子保存、打印快照和原有工具栏操作对应的新 API。 |
+| Android 集成 | 编辑界面与工作线程调度、编辑选择光标、触摸键盘、瓦片渲染、撤销/重做、ContentResolver 原子保存、打印快照和原有工具栏操作对应的新 API；Rust/JNI 会话已接通。 |
 | 交付门禁 | 跨 Android ABI 构建、真实文档语料往返、内存/CPU/启动耗时、正式 APK 实际体积测量，验收通过后才移除 LibreOffice 库与资源。 |
 
 ### 首段的实际限制

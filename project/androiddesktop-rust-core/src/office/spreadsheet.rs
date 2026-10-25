@@ -177,7 +177,9 @@ impl CellAddress {
         for letter in input[..letters].bytes() {
             column = column
                 .checked_mul(26)
-                .and_then(|value| value.checked_add(u32::from(letter - b'A' + 1)))
+                .and_then(|value| {
+                    value.checked_add(u32::from(letter.to_ascii_uppercase() - b'A' + 1))
+                })
                 .ok_or_else(|| SpreadsheetError::InvalidCellReference(original.into()))?;
         }
         input = &input[letters..];
@@ -289,6 +291,36 @@ impl Worksheet {
 
     pub fn cells(&self) -> impl Iterator<Item = (CellAddress, &Cell)> {
         self.cells.iter().map(|(address, cell)| (*address, cell))
+    }
+
+    /// Reads stored cells in a viewport without scanning rows outside that viewport.
+    pub fn cells_in_range(
+        &self,
+        start: &str,
+        end: &str,
+    ) -> SpreadsheetResult<impl Iterator<Item = (CellAddress, &Cell)>> {
+        let start = CellAddress::parse(start)?;
+        let end = CellAddress::parse(end)?;
+        if start.row > end.row || start.column > end.column {
+            return Err(SpreadsheetError::InvalidCellReference(format!(
+                "{start}:{end}"
+            )));
+        }
+        let first = CellAddress {
+            row: start.row,
+            column: 1,
+        };
+        let last = CellAddress {
+            row: end.row,
+            column: MAX_COLUMN,
+        };
+        Ok(self
+            .cells
+            .range(first..=last)
+            .filter(move |(address, _)| {
+                address.column >= start.column && address.column <= end.column
+            })
+            .map(|(address, cell)| (*address, cell)))
     }
 }
 
@@ -1970,6 +2002,36 @@ mod tests {
             Some(2)
         );
         assert_eq!(book.style_count(), 3);
+        Ok(())
+    }
+
+    #[test]
+    fn test_cell_reference_lowercase_targets_the_same_cell() -> Result<(), Box<dyn Error>> {
+        for reference in ["a1", "$a$1", "Aa1", "xfd1048576"] {
+            let expected = reference.replace('$', "").to_ascii_uppercase();
+            assert_eq!(CellAddress::parse(reference)?.to_string(), expected);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn test_viewport_preserves_styled_blank_cells_after_save() -> Result<(), Box<dyn Error>> {
+        let folder = tempdir()?;
+        let source = folder.path().join("styled.xlsx");
+        create_book(&source, DATA_SHEET, OTHER_SHEET)?;
+        let mut book = Spreadsheet::open(&source)?;
+        book.clear_cell("Data", "C1")?;
+        book.save_to(&source)?;
+        let reopened = Spreadsheet::open(&source)?;
+        let cells: Vec<_> = reopened
+            .sheet("Data")
+            .unwrap()
+            .cells_in_range("C1", "C1")?
+            .collect();
+        assert_eq!(cells.len(), 1);
+        assert_eq!(cells[0].0.to_string(), "C1");
+        assert_eq!(cells[0].1.style_index(), Some(1));
+        assert_eq!(cells[0].1.value(), &CellValue::Blank);
         Ok(())
     }
 
