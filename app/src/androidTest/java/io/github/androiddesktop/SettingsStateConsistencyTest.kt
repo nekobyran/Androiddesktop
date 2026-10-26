@@ -1,0 +1,179 @@
+package io.github.androiddesktop
+
+import android.content.Context
+import android.view.View
+import android.view.ViewGroup
+import android.widget.AdapterView
+import androidx.appcompat.view.ContextThemeWrapper
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.google.android.material.materialswitch.MaterialSwitch
+import com.google.android.material.textfield.MaterialAutoCompleteTextView
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/**
+ * Real DesktopSettingsPanel callbacks must merge against the store's latest snapshot.
+ *
+ * A settings panel is long-lived, so another settings window can commit a different
+ * customization while this panel still holds an older state. Driving the actual controls
+ * catches both a stale `state.transform()` whole-record overwrite and DPI/font callbacks
+ * that carry the panel's old display mode.
+ */
+@RunWith(AndroidJUnit4::class)
+class SettingsStateConsistencyTest {
+    private val instrumentation = InstrumentationRegistry.getInstrumentation()
+    private val context: Context = ApplicationProvider.getApplicationContext()
+    private val store = DesktopCustomizationStore(context)
+    private val uiPreferences = context.getSharedPreferences("androiddesktop_ui", Context.MODE_PRIVATE)
+    private lateinit var originalCustomization: DesktopCustomization
+    private lateinit var originalUiPreferences: Map<String, *>
+    private lateinit var themedContext: Context
+
+    private val noDialogs = object : DesktopMaterialDialogHost {
+        override fun showDesktopMaterialDialog(spec: DesktopMaterialDialogSpec): DesktopMaterialDialogHandle =
+            throw UnsupportedOperationException("settings state tests do not open dialogs")
+    }
+
+    @Before
+    fun preserveState() {
+        originalCustomization = store.load()
+        originalUiPreferences = uiPreferences.all.toMap()
+        themedContext = ContextThemeWrapper(context, R.style.AppTheme)
+    }
+
+    @After
+    fun restoreState() {
+        store.save(originalCustomization)
+        val edit = uiPreferences.edit().clear()
+        for ((key, value) in originalUiPreferences) {
+            when (value) {
+                is Int -> edit.putInt(key, value)
+                is Long -> edit.putLong(key, value)
+                is Float -> edit.putFloat(key, value)
+                is Boolean -> edit.putBoolean(key, value)
+                is String -> edit.putString(key, value)
+                is Set<*> -> edit.putStringSet(key, value.filterIsInstance<String>().toSet())
+            }
+        }
+        assertTrue(edit.commit())
+    }
+
+    @Test
+    fun stalePanelUpdateKeepsSettingsCommittedByAnotherPanel() {
+        val base = originalCustomization.copy(
+            displayMode = DesktopDisplayMode.Android,
+            monochromeIcons = false,
+            keepScreenOn = false,
+        )
+        store.save(base)
+        val changes = ArrayList<DesktopCustomization>()
+        val panel = onMain { panel(changes) }
+
+        // Another settings window commits while the first panel still holds its old state.
+        store.save(base.copy(keepScreenOn = true, displayMode = DesktopDisplayMode.Desktop))
+
+        onMain {
+            val toggle = requireNotNull(panelContentDescription(panel, "全图标纯色模式"))
+            assertTrue(toggle is MaterialSwitch)
+            toggle.performClick()
+        }
+
+        val saved = store.load()
+        assertTrue("the panel's own toggle must persist", saved.monochromeIcons)
+        assertTrue("settings committed by the other panel must survive the stale transform", saved.keepScreenOn)
+        assertEquals(DesktopDisplayMode.Desktop, saved.displayMode)
+        assertEquals(DesktopDisplayMode.Desktop, changes.last().displayMode)
+        assertEquals(saved.monochromeIcons, changes.last().monochromeIcons)
+        assertEquals(saved.keepScreenOn, changes.last().keepScreenOn)
+    }
+
+    @Test
+    fun stalePanelDisplayCallbacksReportLatestModeFromStore() {
+        val base = originalCustomization.copy(displayMode = DesktopDisplayMode.Android)
+        store.save(base)
+        val changes = ArrayList<DesktopCustomization>()
+        val panel = onMain { panel(changes) }
+        val fontPanel = onMain { panel(changes) }
+        onMain {
+            renderCategory(panel, "Display")
+            renderCategory(fontPanel, "Display")
+        }
+
+        // Another settings window switches the desktop profile while this panel stays stale.
+        store.save(base.copy(displayMode = DesktopDisplayMode.Desktop))
+
+        onMain { selectChoice(panel, "Windows 桌面 DPI 缩放", 15) }
+        assertEquals(
+            "DPI callback must carry the store's latest display mode",
+            DesktopDisplayMode.Desktop,
+            changes.last().displayMode,
+        )
+        assertEquals(DesktopDisplayMode.Desktop, store.load().displayMode)
+        assertEquals(150, GlobalUiScale.scale(context, DesktopDisplayMode.Desktop))
+
+        onMain { selectChoice(fontPanel, "Windows 桌面 文字大小", 8) }
+        assertEquals(
+            "font callback must carry the store's latest display mode",
+            DesktopDisplayMode.Desktop,
+            changes.last().displayMode,
+        )
+        assertEquals(120, GlobalUiScale.font(context, DesktopDisplayMode.Desktop))
+    }
+
+    private fun panel(changes: MutableList<DesktopCustomization>): DesktopSettingsPanel =
+        DesktopSettingsPanel(
+            context = themedContext,
+            store = store,
+            onCustomizationChanged = { changes.add(it) },
+            onPickWallpaper = {},
+            onAddDesktopWidget = {},
+            onShowAppWidgetPicker = {},
+            shortcutStore = DesktopShortcutStore(context),
+            onShortcutsChanged = {},
+            dialogHost = noDialogs,
+            onManageFileApplications = {},
+        )
+
+    private fun renderCategory(panel: DesktopSettingsPanel, name: String) {
+        val categoryType = Class.forName("io.github.androiddesktop.DesktopSettingsPanel\$Category")
+        val category = categoryType.enumConstants.first { (it as Enum<*>).name == name }
+        val method = DesktopSettingsPanel::class.java.declaredMethods.first {
+            it.name == "renderCategory" && it.parameterCount == 3
+        }.apply { isAccessible = true }
+        method.invoke(panel, category, false, 1)
+        panel.measure(
+            View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(1920, View.MeasureSpec.EXACTLY),
+        )
+        panel.layout(0, 0, 1080, 1920)
+    }
+
+    private fun selectChoice(panel: DesktopSettingsPanel, name: String, position: Int) {
+        val input = requireNotNull(panelContentDescription(panel, name)) as MaterialAutoCompleteTextView
+        @Suppress("DEPRECATION")
+        val listener: AdapterView.OnItemClickListener = requireNotNull(input.onItemClickListener)
+        listener.onItemClick(null, null, position, position.toLong())
+    }
+
+    private fun panelContentDescription(panel: View, description: String): View? {
+        if (panel.contentDescription?.toString() == description) return panel
+        if (panel is ViewGroup) {
+            for (index in 0 until panel.childCount) {
+                panelContentDescription(panel.getChildAt(index), description)?.let { return it }
+            }
+        }
+        return null
+    }
+
+    private fun <T> onMain(block: () -> T): T {
+        var result: Result<T>? = null
+        instrumentation.runOnMainSync { result = runCatching(block) }
+        return requireNotNull(result).getOrThrow()
+    }
+}

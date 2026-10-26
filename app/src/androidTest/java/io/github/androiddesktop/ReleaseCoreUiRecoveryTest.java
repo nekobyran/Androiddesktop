@@ -150,6 +150,95 @@ public class ReleaseCoreUiRecoveryTest {
         fail("Authorized core setup did not place Shizuku in a non-default display; startControlClicked=" + startClicked);
     }
 
+    @Test public void childActivityStaysInItsDesktopWindow() throws Exception {
+        org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT >= 30);
+        Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
+        UiAutomation automation = instrumentation.getUiAutomation();
+        runShell(automation, "am force-stop moe.shizuku.privileged.api");
+        authorizedSetupControlStartsARealShizukuWindow();
+        int display = shizukuDisplay(automation);
+        assertTrue(display > 0);
+        AccessibilityNodeInfo settings = null;
+        long deadline = SystemClock.uptimeMillis() + 6000;
+        while (settings == null && SystemClock.uptimeMillis() < deadline) {
+            java.util.List<android.view.accessibility.AccessibilityWindowInfo> windows =
+                    automation.getWindowsOnAllDisplays().get(display);
+            if (windows != null) for (android.view.accessibility.AccessibilityWindowInfo window : windows) {
+                settings = findShizukuSettings(window.getRoot());
+                if (settings != null) break;
+            }
+            if (settings == null) Thread.sleep(80);
+        }
+        assertNotNull("The actual embedded Shizuku toolbar must expose its settings action", settings);
+        Rect bounds = new Rect();
+        settings.getBoundsInScreen(bounds);
+        runShell(automation, "input -d " + display + " tap " + bounds.centerX() + " " + bounds.centerY());
+        boolean childReady = false;
+        deadline = SystemClock.uptimeMillis() + 6000;
+        while (!childReady && SystemClock.uptimeMillis() < deadline) {
+            childReady = shizukuChildDisplay(automation) == display;
+            if (!childReady) Thread.sleep(80);
+        }
+        assertTrue("Opening an embedded child Activity must retain its original display", childReady);
+        Thread.sleep(1000);
+        assertEquals("The child must remain in its window after the display transition settles",
+                display, shizukuChildDisplay(automation));
+        assertNotNull("The desktop must remain visible on the default display",
+                await(automation, "androiddesktop-dock-launcher", false, true));
+        Bundle result = new Bundle();
+        result.putString("stream", "CHILD_TASK_RETAINED displayId=" + display + "\n");
+        instrumentation.sendStatus(0, result);
+        Bitmap screenshot = automation.takeScreenshot();
+        assertNotNull(screenshot);
+        File folder = new File(instrumentation.getTargetContext().getExternalFilesDir(null), "verification");
+        assertTrue(folder.isDirectory() || folder.mkdirs());
+        try (FileOutputStream output = new FileOutputStream(new File(folder, "child-task-retained.png"))) {
+            assertTrue(screenshot.compress(Bitmap.CompressFormat.PNG, 100, output));
+        } finally { screenshot.recycle(); }
+        touch(automation, await(automation, "关闭", false, true), false);
+        deadline = SystemClock.uptimeMillis() + 6000;
+        int remaining = shizukuChildDisplay(automation);
+        while (remaining != -1 && SystemClock.uptimeMillis() < deadline) {
+            Thread.sleep(80);
+            remaining = shizukuChildDisplay(automation);
+        }
+        assertEquals("Closing the window must remove its child task, including from the phone display", -1, remaining);
+    }
+
+    private void runShell(UiAutomation automation, String commandText) throws Exception {
+        try (ParcelFileDescriptor command = automation.executeShellCommand(commandText);
+             java.io.InputStream output = new ParcelFileDescriptor.AutoCloseInputStream(command)) {
+            byte[] buffer = new byte[128];
+            while (output.read(buffer) != -1) { /* Wait until the fixture/input command completes. */ }
+        }
+    }
+
+    private AccessibilityNodeInfo findShizukuSettings(AccessibilityNodeInfo node) {
+        if (node == null) return null;
+        String description = String.valueOf(node.getContentDescription());
+        if ("moe.shizuku.privileged.api".contentEquals(String.valueOf(node.getPackageName())) &&
+                ("设置".equals(description) || "Settings".equals(description))) return node;
+        for (int index = 0; index < node.getChildCount(); index++) {
+            AccessibilityNodeInfo found = findShizukuSettings(node.getChild(index));
+            if (found != null) return found;
+        }
+        return null;
+    }
+
+    private int shizukuChildDisplay(UiAutomation automation) throws Exception {
+        int display = 0;
+        try (ParcelFileDescriptor command = automation.executeShellCommand("dumpsys activity activities");
+             BufferedReader reader = new BufferedReader(new InputStreamReader(new ParcelFileDescriptor.AutoCloseInputStream(command)))) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                Matcher header = DISPLAY.matcher(line);
+                if (header.find()) display = Integer.parseInt(header.group(1));
+                if (line.contains("ActivityRecord{") && line.contains("moe.shizuku.manager.settings.SettingsActivity")) return display;
+            }
+        }
+        return -1;
+    }
+
     @Test public void diagnoseCoreStartup() throws Exception {
         org.junit.Assume.assumeTrue(InstrumentationRegistry.getArguments().containsKey("bridgeClass"));
         Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();

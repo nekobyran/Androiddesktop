@@ -5,6 +5,7 @@ import android.util.Log
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -12,6 +13,38 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class RemoteDisplayReleaseTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
+
+    @Test
+    fun ownedDisplayExplicitMoveDoesNotBounceBack() {
+        val client = PrivilegedCoreClient(instrumentation.targetContext)
+        val packageName = "com.android.settings"
+        val userId = Process.myUid() / 100_000
+        assertTrue(client.ping().success)
+        val created = client.createTrustedDisplay(800, 600, 160, 60)
+        assertTrue(created.response, created.success)
+        val display = requireNotNull(created.info)
+        assertTrue(display.displayId > 0)
+        assertEquals(800, display.width)
+        assertEquals(600, display.height)
+        try {
+            val launch = client.launch(display.displayId, packageName, userId)
+            assertTrue(launch.response, launch.success)
+            val move = client.restoreTaskToMainDisplay(display.displayId, packageName, userId)
+            assertTrue(move.response, move.success)
+            Thread.sleep(250)
+            val confirmed = client.restoreTaskToMainDisplay(display.displayId, packageName, userId)
+            assertTrue(confirmed.response, confirmed.success)
+            assertTrue(confirmed.response, confirmed.response.contains("already=true"))
+            val released = client.releaseTrustedDisplay(display.displayId)
+            assertTrue(released.response, released.success)
+            val afterRelease = client.restoreTaskToMainDisplay(display.displayId, packageName, userId)
+            assertTrue("Explicitly detached tasks must survive display release: ${afterRelease.response}", afterRelease.success)
+            assertTrue(afterRelease.response, afterRelease.response.contains("already=true"))
+        } finally {
+            client.restoreTaskToMainDisplay(display.displayId, packageName, userId)
+            client.releaseTrustedDisplay(display.displayId)
+        }
+    }
 
     @Test
     fun repeatedTaskMoveAndDisplayReleaseAreIdempotent() {

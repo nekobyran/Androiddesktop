@@ -337,10 +337,12 @@ class DesktopSettingsPanel(
             val values = if (mode == DesktopDisplayMode.Desktop) (75..250 step 5).toList() else (50..125 step 5).toList()
             addView(choiceRow("$name DPI 缩放", values, GlobalUiScale.scale(context, mode), { "$it%" }) { value ->
                 GlobalUiScale.setScale(context, mode, value)
+                state = store.load()
                 onCustomizationChanged(state)
             })
             addView(choiceRow("$name 文字大小", (80..200 step 5).toList(), GlobalUiScale.font(context, mode), { "$it%" }) { value ->
                 GlobalUiScale.setFont(context, mode, value)
+                state = store.load()
                 onCustomizationChanged(state)
             })
         }
@@ -873,9 +875,9 @@ class DesktopSettingsPanel(
         addView(sliderRow("图标缩放后大小", state.dockIconScaledSizeDp, 48, 180, " dp") { update { copy(dockIconScaledSizeDp = it) } })
         addView(sliderRow("图标光照强度", state.dockIconGlowPercent, 0, 100, "%") { update { copy(dockIconGlowPercent = it) } })
         addView(sliderRow("图标背景光照强度", state.dockIconBackgroundGlowPercent, 0, 100, "%") { update { copy(dockIconBackgroundGlowPercent = it) } })
-        addView(sliderRow("图标背景光照颜色 R", (state.dockIconBackgroundGlowColorRgb shr 16) and 0xFF, 0, 255, "") { update { copy(dockIconBackgroundGlowColorRgb = (state.dockIconBackgroundGlowColorRgb and 0x00FFFF) or (it shl 16)) } })
-        addView(sliderRow("图标背景光照颜色 G", (state.dockIconBackgroundGlowColorRgb shr 8) and 0xFF, 0, 255, "") { update { copy(dockIconBackgroundGlowColorRgb = (state.dockIconBackgroundGlowColorRgb and 0xFF00FF) or (it shl 8)) } })
-        addView(sliderRow("图标背景光照颜色 B", state.dockIconBackgroundGlowColorRgb and 0xFF, 0, 255, "") { update { copy(dockIconBackgroundGlowColorRgb = (state.dockIconBackgroundGlowColorRgb and 0xFFFF00) or it) } })
+        addView(sliderRow("图标背景光照颜色 R", (state.dockIconBackgroundGlowColorRgb shr 16) and 0xFF, 0, 255, "") { update { copy(dockIconBackgroundGlowColorRgb = (dockIconBackgroundGlowColorRgb and 0x00FFFF) or (it shl 16)) } })
+        addView(sliderRow("图标背景光照颜色 G", (state.dockIconBackgroundGlowColorRgb shr 8) and 0xFF, 0, 255, "") { update { copy(dockIconBackgroundGlowColorRgb = (dockIconBackgroundGlowColorRgb and 0xFF00FF) or (it shl 8)) } })
+        addView(sliderRow("图标背景光照颜色 B", state.dockIconBackgroundGlowColorRgb and 0xFF, 0, 255, "") { update { copy(dockIconBackgroundGlowColorRgb = (dockIconBackgroundGlowColorRgb and 0xFFFF00) or it) } })
         addView(infoRow("当前光照颜色", "#%06X".format(Locale.US, state.dockIconBackgroundGlowColorRgb and 0xFFFFFF)))
         addView(sliderRow("图标之间距离大小", state.dockIconSpacingDp, 0, 48, " dp") { update { copy(dockIconSpacingDp = it) } })
         addView(sliderRow("图标倒影强度", state.dockReflectionPercent, 0, 90, "%") { update { copy(dockReflectionPercent = it) } })
@@ -1198,7 +1200,7 @@ class DesktopSettingsPanel(
         }, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
     }
     private fun update(transform: DesktopCustomization.() -> DesktopCustomization) {
-        state = state.transform()
+        state = store.load().transform()
         store.save(state)
         onCustomizationChanged(state)
     }

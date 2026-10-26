@@ -1522,6 +1522,7 @@ public final class ShellCoreMain {
         public synchronized void close() {
             if (closed) return;
             closed = true;
+            if (!mirror) ActivityTaskRouter.TASK_OWNERSHIP.forgetDisplay(displayId);
             InputInjector.release(displayId, inputSourceDisplayId);
             if (idleRelease != null) idleRelease.cancel(false);
             encodeGeneration++;
@@ -1648,6 +1649,7 @@ public final class ShellCoreMain {
         private static final Method REMOVE_TASK;
         private static final Method SET_TASK_WINDOWING_MODE;
         private static final Method RESIZE_TASK;
+        private static final TaskDisplayOwnership TASK_OWNERSHIP;
 
 
 
@@ -1703,6 +1705,15 @@ public final class ShellCoreMain {
                 }
                 SET_TASK_WINDOWING_MODE = setTaskWindowingMode;
                 RESIZE_TASK = resizeTask;
+                TASK_OWNERSHIP = TaskDisplayOwnership.install(ACTIVITY_TASK_MANAGER, new TaskDisplayOwnership.Restorer() {
+                    @Override public boolean isDisplayValid(int displayId) {
+                        final TrustedDisplaySession session = displaySession(displayId);
+                        return session != null && !session.closed && !session.mirror;
+                    }
+                    @Override public boolean restore(int taskId, int displayId) {
+                        return restoreTaskDisplay(taskId, displayId);
+                    }
+                });
 
             } catch (Throwable error) {
                 throw new ExceptionInInitializerError(error);
@@ -1744,6 +1755,7 @@ public final class ShellCoreMain {
                         + " but package=" + packageName + " not present on display=" + displayId;
             }
             final ComponentName top = task.topActivity;
+            TASK_OWNERSHIP.own(taskId(task), displayId);
             return "OK taskLaunch displayId=" + displayId
                     + " taskId=" + taskId(task)
                     + " userId=" + userId
@@ -1771,6 +1783,8 @@ public final class ShellCoreMain {
             if (task == null) {
                 final ActivityManager.RunningTaskInfo already = findTaskOnDisplay(targetDisplayId, packageName, userId);
                 if (already != null) {
+                    if (targetDisplayId > 0) TASK_OWNERSHIP.own(taskId(already), targetDisplayId);
+                    else TASK_OWNERSHIP.forget(taskId(already));
                     return "OK taskMove taskId=" + taskId(already)
                             + " from=" + sourceDisplayId
                             + " to=" + targetDisplayId
@@ -1778,17 +1792,44 @@ public final class ShellCoreMain {
                 }
                 return "ERR task-move source task not found package=" + packageName + " display=" + sourceDisplayId;
             }
+            TASK_OWNERSHIP.forget(taskId(task));
             try {
                 ACTIVITY_TASK_MANAGER.getClass().getMethod("moveRootTaskToDisplay", int.class, int.class)
                         .invoke(ACTIVITY_TASK_MANAGER, taskId(task), targetDisplayId);
             } catch (Throwable error) {
+                TASK_OWNERSHIP.own(taskId(task), sourceDisplayId);
                 return "ERR task-move " + errorChain(error);
             }
             final ActivityManager.RunningTaskInfo moved = awaitTaskOnDisplay(targetDisplayId, packageName, userId, 5_000L);
             if (moved == null) {
                 return "ERR task-move package=" + packageName + " not present on target display=" + targetDisplayId;
             }
+            if (targetDisplayId > 0) TASK_OWNERSHIP.own(taskId(moved), targetDisplayId);
             return "OK taskMove taskId=" + taskId(moved) + " from=" + sourceDisplayId + " to=" + targetDisplayId;
+        }
+
+        private static boolean restoreTaskDisplay(int ownedTaskId, int displayId) {
+            final TrustedDisplaySession session = displaySession(displayId);
+            if (session == null || session.closed || session.mirror) return false;
+            try {
+                final List<?> tasks = (List<?>) getTasks(-1);
+                for (Object item : tasks) {
+                    if (!(item instanceof ActivityManager.RunningTaskInfo)) continue;
+                    final ActivityManager.RunningTaskInfo task = (ActivityManager.RunningTaskInfo) item;
+                    if (taskId(task) != ownedTaskId) continue;
+                    final int source = TASK_DISPLAY_ID.getInt(task);
+                    if (source == displayId) return true;
+                    ACTIVITY_TASK_MANAGER.getClass().getMethod("moveRootTaskToDisplay", int.class, int.class)
+                            .invoke(ACTIVITY_TASK_MANAGER, ownedTaskId, displayId);
+                    applyDisplayConfiguration(displayId, session.density, session.fontScale);
+                    session.requestSyncFrame();
+                    System.out.println("task-display-restored taskId=" + ownedTaskId + " from=" + source + " to=" + displayId);
+                    return true;
+                }
+            } catch (Exception error) {
+                System.err.println("task-display-restore-error taskId=" + ownedTaskId + " " + errorChain(error));
+            }
+            return false;
         }
 
                 static String launchFreeform(String packageName, Rect requestedBounds) {
@@ -1890,6 +1931,7 @@ public final class ShellCoreMain {
             }
         }
         static int removeTasksOnDisplay(int displayId) {
+            TASK_OWNERSHIP.forgetDisplay(displayId);
             try {
                 final Object raw = getTasks(displayId);
                 if (!(raw instanceof List<?>)) return 0;
