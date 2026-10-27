@@ -11,7 +11,7 @@
 use super::super::inline::{read_control, OfficeControl};
 use super::{
     document_body, map_paragraph_tag, nearest_paragraph, read_paragraphs, read_run, text_xml,
-    OfficeError, OfficeFormat, OfficeParagraph, OfficeResult,
+    OfficeError, OfficeFormat, OfficeParagraph, OfficeResult, StyleCatalog,
 };
 use roxmltree::{Document, Node};
 use std::collections::BTreeMap;
@@ -88,6 +88,7 @@ pub(super) fn collect_source_tokens<'a, 'input>(
     format: OfficeFormat,
     paragraph: Node<'a, 'input>,
     xml: &'input str,
+    styles: &StyleCatalog,
 ) -> OfficeResult<Vec<SourceToken<'a, 'input>>> {
     let mut tokens = Vec::new();
     let mut runs = 0usize;
@@ -97,7 +98,7 @@ pub(super) fn collect_source_tokens<'a, 'input>(
             continue;
         }
         if node.is_text() {
-            if read_run(format, paragraph, node, xml).is_some() {
+            if read_run(format, paragraph, node, xml, styles).is_some() {
                 tokens.push(SourceToken::Text {
                     run: runs,
                     range: text_payload_range(node, xml),
@@ -216,12 +217,13 @@ pub(super) fn replace(
     start: usize,
     end: usize,
     text: &str,
+    styles: &StyleCatalog,
 ) -> OfficeResult<String> {
     let parsed = Document::parse(xml)?;
     let node = paragraph_node(format, &parsed, paragraph)?;
-    let model = read_paragraphs(format, xml)?;
+    let model = read_paragraphs(format, xml, &parsed, styles)?;
     let paragraph_model = &model[paragraph];
-    let tokens = collect_source_tokens(format, node, xml)?;
+    let tokens = collect_source_tokens(format, node, xml, styles)?;
 
     if start > end {
         return Err(OfficeError::TextRange {

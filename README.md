@@ -133,6 +133,7 @@ D:\vibecoding\release\Androiddesktop\release\Androiddesktop-release.apk
 | [html-escape 0.3.0](https://github.com/magiclen/html-escape/tree/48736fb90e544f8a36e32245662593209b944167) | Office Writer 批注 HTML 片段在剥离标签后单次解码 HTML 实体 | MIT |
 | [jni-rs 0.21.1 example/mylib](https://github.com/jni-rs/jni-rs/blob/v0.21.1/example/mylib/src/lib.rs) | 自研 Office 的 `JNIEnv`、`JString`、system ABI 和释放入口用法参考；本工程使用 Rust 注册表句柄及每文档锁，不使用示例中的裸指针句柄 | MIT OR Apache-2.0 |
 | [Apache POI XWPFParagraph](https://github.com/apache/poi/blob/trunk/poi-ooxml/src/main/java/org/apache/poi/xwpf/usermodel/XWPFParagraph.java) | `TextSegment` 与 `searchText` 的按字符、跨 run 定位思路参考；本工程自行实现单段 UTF-16 范围到 XML 局部 patch 的映射 | Apache-2.0 |
+| [Apache POI XWPFStyles](https://github.com/apache/poi/blob/trunk/poi-ooxml/src/main/java/org/apache/poi/xwpf/usermodel/XWPFStyles.java) | 自研有效文字样式的 `basedOn` 引用链遍历思路参考；本工程自行合并 DOCX/ODT 默认、继承与直接格式，不将 `next` 或 `link` 当作继承关系，没有新增依赖 | Apache-2.0 |
 | [Noto Emoji](https://github.com/googlefonts/noto-emoji) | 文档引擎的单色 Emoji 轮廓字体 | SIL OFL-1.1 |
 
 引擎来源、构建版本及对应源码见 [LibreOffice 原生引擎](docs/desktop-upgrade/libreoffice-engine.md)；图片和视频编辑行为、限制与实际输出验证见[内置媒体编辑器](docs/desktop-upgrade/media-editors.md)。打包许可证位于 `app/src/main/assets/office/licenses`。

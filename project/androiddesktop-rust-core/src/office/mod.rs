@@ -3,6 +3,7 @@ mod inline;
 mod package;
 mod session;
 mod spreadsheet;
+mod style;
 pub use inline::{OfficeControl, OfficeControlKind, OfficeInline};
 pub use package::{
     OfficeDocument, OfficeError, OfficeFormat, OfficeParagraph, OfficeResult, OfficeSnapshot,
@@ -16,6 +17,7 @@ pub use spreadsheet::{
     Cell, CellAddress, CellValue, ComputedValue, Spreadsheet, SpreadsheetError, SpreadsheetResult,
     Worksheet,
 };
+pub use style::ComputedTextStyle;
 
 #[cfg(test)]
 mod tests {

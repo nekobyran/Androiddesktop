@@ -1,10 +1,24 @@
-# 自研 Office 核心：DOCX / ODT 文件模型首段
+# 自研 Office 核心：文件模型、会话与格式
 
-## 当前实现（2026-10-24）
+## 有效文字样式与 Android 验证（2026-10-27）
+
+Rust 新增 DOCX/ODT 有效文字样式查询。DOCX 按文档默认值、段落样式的 `basedOn` 链、字符样式链、直接 `rPr` 合并；样式链中的粗斜体/删除线使用 toggle 语义，直接格式的 false 则关闭对应属性。ODT 分别管理段落和文字样式，读取命名与自动样式，按外层到内层合并 span。读取按命名空间 URI 匹配，不依赖 `w:` 等固定前缀。
+
+样式表在打开文档时读取；解析正文原始 Node 时计算每个 run 的结果，不重新解析缺少根命名空间的 XML 片段。同 run 文字输入保留缓存，结构修改使用既有样式表重建 run 映射。文字文档在会话枚举中使用 Box，避免扩展样式表后放大会话枚举。未知 ZIP 条目和原格式 XML 继续由原包保存路径保留。
+
+`OfficeDocument::computed_style(paragraph, run)` 返回现有文字 run 的有效格式；`paragraphs` JSON 的每个 run 增加 `computedStyle`。字段为 `bold`、`italic`、`underline`、`strikeout`、`fontSizePt`、`fontFamily`、`colorRgb`、`highlightRgb`、`styleName`，未声明的可选字段省略，显式 false 保留。Word 自动文字颜色/无高亮、ODT 透明背景可以清除继承值；ODT 下划线和删除线不依赖 XML 属性排列顺序。
+
+验证包括八项文件模型用例、JSON 桥的实际字段与修改后保持用例，以及两项清除/属性顺序回归，均先取得 RED 再修复。格式检查、严格 Clippy 和 **175/175 宿主测试**（库 151、集成 10+6+8）通过；四种 Android ABI 的检查及实际动态库、Debug APK、测试 APK 构建通过，Lint 为 0 错误、250 项现有警告。BRQ-AN00（Android 12、arm64-v8a）实际 APK 的 `SelfOfficeNativeTest` **8/8** 通过，其中新增用例验证 DOCX/ODT 有效格式跨 JNI 查询、文字修改、保存和重开。
+
+同一真机的 2000 段、100 次同 run UTF-16 范围输入 JSON/JNI 微基准为 p50 **0.135 ms**、p95 **0.155 ms**、max **0.181 ms**。这是 Debug JNI 输入路径的结果，不衡量排版、完整样式查询或 UI 帧率。证据见 `verification/self-office/style-*.log`、`style-Performance.json` 与 `style-verification.json`。最初 RED 的原日志目前仅保留调用头，根线程实际观察的 14 项缺失方法诊断记录在 `style-red-observed.json`；后续 RED/失败与绿色日志分别保留。
+
+实施前在 GitHub 核对 Apache POI `XWPFStyles` 的引用链遍历（Apache-2.0）；本实现自行计算格式，不将 `next`/`link` 当作继承，没有新增依赖。正式 Office 窗口仍使用原引擎；主题字体、复杂文字属性、表格/编号样式、段落布局、分页与选择坐标、撤销/重做以及生产界面接入继续实现，完整 WPS 级功能和约 20 MB 目标保持进行中。
+
+## 文件模型起点（2026-10-24）
 
 Androiddesktop 的 Office 目标是由轻量 Rust 核心处理文档、排版与导出，Android 层负责输入、窗口和系统文件。目标正式 APK 约 20 MB。0.3.36 ARM64 APK 为 211.24 MiB，其中 LibreOffice 原生库约 195.32 MiB、资源约 6.88 MiB。该版本仍内置 LibreOffice；自研核心的接入和替换尚未完成。
 
-后续已补齐 [XLSX 文件模型、单元格编辑和基础公式计算](../self-office/xlsx.md)、三种文件的空白新建、独立会话和段落结构编辑。当前宿主 Rust 全量测试 **134/134 通过**，本轮段落阶段新增 8 项；记录见 `verification/self-office/paragraph-Final.log`。此前空白新建阶段 122 项、会话阶段 126 项均为历史结果。
+后续补齐 [XLSX 文件模型、单元格编辑和基础公式计算](../self-office/xlsx.md)、三种文件的空白新建、独立会话和段落结构编辑。段落结构阶段宿主 Rust 全量测试 **134/134 通过**，该阶段新增 8 项；记录见 `verification/self-office/paragraph-Final.log`。此前空白新建阶段 122 项、会话阶段 126 项均为历史结果。
 
 本段位于 `project/androiddesktop-rust-core/src/office/`，提供 DOCX 和 ODT 的可编辑结构化文档模型与持久化文件输出。它已从现有 Rust crate 的 `pub mod office` 导出，可被未来 JNI 适配器调用；本段不修改现有 `NativeOfficeEngine` 和 `OfficeWindowPanel`。当前 Kotlin `Session` 的 `org.libreoffice.kit.Document`、瓦片绘制和 UNO 命令仍属于旧引擎契约。
 

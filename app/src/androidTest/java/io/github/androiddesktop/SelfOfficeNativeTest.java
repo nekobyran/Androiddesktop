@@ -18,6 +18,9 @@ import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.UUID;
 import java.util.zip.ZipFile;
 import java.util.zip.ZipOutputStream;
@@ -46,6 +49,50 @@ public class SelfOfficeNativeTest {
 
     @Test public void odtUnicodeAndStructureSurviveNativeSaveAndReopen() throws Exception {
         textRoundtrip("odt", "content.xml");
+    }
+
+    @Test public void computedStylesSurviveJniEditSaveAndReopen() throws Exception {
+        for (String format : new String[]{"docx", "odt"}) {
+            File template = new File(directory, "template." + format);
+            File source = new File(directory, "styled." + format);
+            File saved = new File(directory, "saved." + format);
+            try (NativeDocument blank = new NativeDocument(DesktopCoreNative.selfOfficeCreate(format))) {
+                blank.execute(new JSONObject().put("action", "save_to").put("path", template.getAbsolutePath()));
+            }
+            Map<String, String> parts = new LinkedHashMap<>();
+            if ("docx".equals(format)) {
+                String ns = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+                parts.put("word/document.xml", "<w:document xmlns:w=\"" + ns + "\"><w:body><w:p><w:pPr><w:pStyle w:val=\"Body\"/></w:pPr><w:r><w:rPr><w:rStyle w:val=\"Emph\"/><w:b w:val=\"0\"/></w:rPr><w:t>Original</w:t></w:r></w:p></w:body></w:document>");
+                parts.put("word/styles.xml", "<w:styles xmlns:w=\"" + ns + "\"><w:style w:type=\"paragraph\" w:styleId=\"Body\"><w:rPr><w:b/><w:sz w:val=\"24\"/></w:rPr></w:style><w:style w:type=\"character\" w:styleId=\"Emph\"><w:rPr><w:color w:val=\"FF3300\"/></w:rPr></w:style></w:styles>");
+            } else {
+                String namespaces = "xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\" xmlns:fo=\"urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0\"";
+                parts.put("content.xml", "<office:document-content " + namespaces + "><office:automatic-styles><style:style style:name=\"Emph\" style:family=\"text\"><style:text-properties fo:font-weight=\"normal\" fo:color=\"#FF3300\" fo:background-color=\"transparent\"/></style:style></office:automatic-styles><office:body><office:text><text:p text:style-name=\"Body\"><text:span text:style-name=\"Emph\">Original</text:span></text:p></office:text></office:body></office:document-content>");
+                parts.put("styles.xml", "<office:document-styles " + namespaces + "><office:styles><style:style style:name=\"Body\" style:family=\"paragraph\"><style:text-properties fo:font-weight=\"bold\" fo:font-size=\"12pt\" fo:background-color=\"#FFFF00\"/></style:style></office:styles></office:document-styles>");
+            }
+            replaceDocumentParts(template, source, parts);
+            try (NativeDocument document = new NativeDocument(DesktopCoreNative.selfOfficeOpen(source.getAbsolutePath()))) {
+                assertComputedStyle(document);
+                document.execute(new JSONObject().put("action", "replace_run_text")
+                        .put("paragraph", 0).put("run", 0).put("text", "猫😀"));
+                assertComputedStyle(document);
+                document.execute(new JSONObject().put("action", "save_to").put("path", saved.getAbsolutePath()));
+            }
+            try (NativeDocument reopened = new NativeDocument(DesktopCoreNative.selfOfficeOpen(saved.getAbsolutePath()))) {
+                assertEquals("猫😀", text(reopened.query(paragraphs(0, 1)), 0));
+                assertComputedStyle(reopened);
+            }
+        }
+    }
+
+    private static void assertComputedStyle(NativeDocument document) throws Exception {
+        JSONObject style = document.query(paragraphs(0, 1)).getJSONArray("paragraphs")
+                .getJSONObject(0).getJSONArray("runs").getJSONObject(0).getJSONObject("computedStyle");
+        assertFalse(style.getBoolean("bold"));
+        assertEquals(12.0, style.getDouble("fontSizePt"), 0.0);
+        assertEquals(0xFF3300, style.getInt("colorRgb"));
+        assertEquals("Emph", style.getString("styleName"));
+        assertFalse(style.has("italic"));
+        assertFalse(style.has("highlightRgb"));
     }
 
     private void textRoundtrip(String format, String part) throws Exception {
@@ -235,7 +282,7 @@ public class SelfOfficeNativeTest {
             document.execute(new JSONObject().put("action", "save_to").put("path", template.getAbsolutePath()));
         }
         File large = new File(directory, "large-2000.docx");
-        replaceMainDocumentXml(template, large, largeDocumentXml(2000));
+        replaceDocumentParts(template, large, Collections.singletonMap("word/document.xml", largeDocumentXml(2000)));
 
         try (NativeDocument document = new NativeDocument(DesktopCoreNative.selfOfficeOpen(large.getAbsolutePath()))) {
             assertEquals(2000, document.query(paragraphs(0, 1)).getInt("total"));
@@ -282,16 +329,15 @@ public class SelfOfficeNativeTest {
         return xml.append("<w:sectPr/></w:body></w:document>").toString();
     }
 
-    private static void replaceMainDocumentXml(File source, File target, String documentXml) throws Exception {
-        byte[] replacement = documentXml.getBytes(StandardCharsets.UTF_8);
+    private static void replaceDocumentParts(File source, File target, Map<String, String> replacements) throws Exception {
         try (ZipFile archive = new ZipFile(source);
              ZipOutputStream output = new ZipOutputStream(new FileOutputStream(target))) {
             java.util.Enumeration<? extends java.util.zip.ZipEntry> entries = archive.entries();
             while (entries.hasMoreElements()) {
                 java.util.zip.ZipEntry entry = entries.nextElement();
                 output.putNextEntry(new java.util.zip.ZipEntry(entry.getName()));
-                if ("word/document.xml".equals(entry.getName())) {
-                    output.write(replacement);
+                if (replacements.containsKey(entry.getName())) {
+                    output.write(replacements.get(entry.getName()).getBytes(StandardCharsets.UTF_8));
                 } else {
                     try (InputStream input = archive.getInputStream(entry)) {
                         byte[] buffer = new byte[8192];

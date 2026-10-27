@@ -245,7 +245,7 @@ impl OpenedDocument {
             (Query::Paragraphs { offset, limit }, OfficeSessionDocument::Text(document)) => {
                 let paragraphs: Vec<_> = document.paragraphs().iter().skip(offset).take(limit).map(|paragraph| {
                     let kind = match paragraph.kind() { ParagraphKind::Paragraph => "paragraph", ParagraphKind::Heading => "heading" };
-                    let runs: Vec<_> = paragraph.runs().iter().map(|run| json!({"text":run.text(),"style":run.style_name(),"formattingXml":run.formatting_xml()})).collect();
+                    let runs: Vec<_> = paragraph.runs().iter().map(|run| json!({"text":run.text(),"style":run.style_name(),"formattingXml":run.formatting_xml(),"computedStyle":run.computed_style()})).collect();
                     let (utf16_length,inlines)=inline_json(paragraph);
                     json!({"kind":kind,"style":paragraph.style_name(),"formattingXml":paragraph.formatting_xml(),"runs":runs,"inlines":inlines,"utf16Length":utf16_length})
                 }).collect();
@@ -328,6 +328,66 @@ mod tests {
 
     fn read(bridge: &OfficeBridge, id: i64, request: Value) -> Value {
         serde_json::from_str(&bridge.query(id, &request.to_string()).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn bridge_docx_computed_style_query_survives_run_edit() {
+        use std::io::Write;
+        use zip::{write::SimpleFileOptions, ZipWriter};
+
+        let folder = tempdir().unwrap();
+        let path = folder.path().join("computed.docx");
+        let mut archive = ZipWriter::new(fs::File::create(&path).unwrap());
+        let options = SimpleFileOptions::default();
+        for (name, xml) in [
+            (
+                "[Content_Types].xml",
+                r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>"#,
+            ),
+            (
+                "_rels/.rels",
+                r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#,
+            ),
+            (
+                "word/document.xml",
+                r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:pPr><w:pStyle w:val="Body"/></w:pPr><w:r><w:rPr><w:rStyle w:val="Emph"/><w:b w:val="0"/></w:rPr><w:t>Original</w:t></w:r></w:p></w:body></w:document>"#,
+            ),
+            (
+                "word/styles.xml",
+                r#"<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:style w:type="paragraph" w:styleId="Body"><w:rPr><w:b/><w:sz w:val="24"/></w:rPr></w:style><w:style w:type="character" w:styleId="Emph"><w:rPr><w:color w:val="FF3300"/></w:rPr></w:style></w:styles>"#,
+            ),
+            (
+                "word/_rels/document.xml.rels",
+                r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>"#,
+            ),
+        ] {
+            archive.start_file(name, options).unwrap();
+            archive.write_all(xml.as_bytes()).unwrap();
+        }
+        archive.finish().unwrap();
+
+        let bridge = OfficeBridge::default();
+        let id = bridge.open(path.to_str().unwrap()).unwrap();
+        let query = json!({"query":"paragraphs","offset":0,"limit":1});
+        let before = read(&bridge, id, query.clone());
+        let run = &before["paragraphs"][0]["runs"][0];
+        assert_eq!(run["text"], "Original");
+        let style = run["computedStyle"].clone();
+        assert_eq!(style["bold"], false);
+        assert_eq!(style["fontSizePt"], 12.0);
+        assert_eq!(style["colorRgb"], 0xFF3300);
+        assert_eq!(style["styleName"], "Emph");
+        assert!(style.get("italic").is_none());
+
+        bridge
+            .execute(
+                id,
+                r#"{"action":"replace_run_text","paragraph":0,"run":0,"text":"Changed"}"#,
+            )
+            .unwrap();
+        let after = read(&bridge, id, query);
+        assert_eq!(after["paragraphs"][0]["runs"][0]["text"], "Changed");
+        assert_eq!(after["paragraphs"][0]["runs"][0]["computedStyle"], style);
     }
 
     #[test]

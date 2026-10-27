@@ -272,6 +272,96 @@ public class ReleaseCoreUiRecoveryTest {
         recordCoreDiagnostics(instrumentation);
     }
 
+    @Test public void authorizedCoreCreatesAndReleasesVirtualDisplay() throws Exception {
+        Bundle args = InstrumentationRegistry.getArguments();
+        org.junit.Assume.assumeTrue(args.containsKey("bridgeClass"));
+        Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
+        instrumentation.getTargetContext().startActivity(new Intent()
+                .setComponent(new ComponentName(host, "io.github.androiddesktop.MainActivity"))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP));
+        Thread.sleep(3000);
+        Class<?> type = Class.forName(args.getString("bridgeClass"));
+        Field singleton = type.getDeclaredField(args.getString("bridgeInstance"));
+        singleton.setAccessible(true);
+        Field serviceField = type.getDeclaredField(args.getString("bridgeService"));
+        serviceField.setAccessible(true);
+        Object service = serviceField.get(singleton.get(null));
+        assertNotNull("The authorized Shizuku UserService must be connected", service);
+        IBinder binder = ((IInterface) service).asBinder();
+        String token = readCoreToken(instrumentation);
+        String created = coreCommand(binder, token, "display-create|800|600|160|60");
+        assertTrue(created, created.startsWith("OK trustedDisplay "));
+        Matcher id = Pattern.compile("\\bdisplayId=(\\d+)").matcher(created);
+        assertTrue(created, id.find());
+        int displayId = Integer.parseInt(id.group(1));
+        assertTrue("A new display must have a non-default id", displayId > 0);
+        android.hardware.display.DisplayManager manager = instrumentation.getTargetContext()
+                .getSystemService(android.hardware.display.DisplayManager.class);
+        try {
+            android.view.Display display = manager.getDisplay(displayId);
+            assertNotNull("The framework must expose the actual created display", display);
+            android.util.DisplayMetrics metrics = new android.util.DisplayMetrics();
+            display.getRealMetrics(metrics);
+            assertEquals(800, metrics.widthPixels);
+            assertEquals(600, metrics.heightPixels);
+            assertEquals(160, metrics.densityDpi);
+            Bundle result = new Bundle();
+            result.putString("stream", "VIRTUAL_DISPLAY_CREATED displayId=" + displayId
+                    + " size=800x600 density=160\n");
+            instrumentation.sendStatus(0, result);
+        } finally {
+            String released = coreCommand(binder, token, "display-release|" + displayId);
+            assertTrue(released, released.startsWith("OK display released "));
+        }
+        long deadline = SystemClock.uptimeMillis() + 3000;
+        while (manager.getDisplay(displayId) != null && SystemClock.uptimeMillis() < deadline) {
+            Thread.sleep(50);
+        }
+        assertNull("Released display must disappear from DisplayManager", manager.getDisplay(displayId));
+        Bundle result = new Bundle();
+        result.putString("stream", "VIRTUAL_DISPLAY_RELEASED displayId=" + displayId + "\n");
+        instrumentation.sendStatus(0, result);
+    }
+
+    private String coreCommand(IBinder service, String token, String command) throws Exception {
+        Parcel data = Parcel.obtain();
+        Parcel reply = Parcel.obtain();
+        ParcelFileDescriptor socket;
+        try {
+            data.writeInterfaceToken("io.github.androiddesktop.IShizukuCoreService");
+            data.writeString("adesktop_core_control");
+            data.writeInt(8000);
+            assertTrue("Shizuku socket transfer must be supported",
+                    service.transact(IBinder.FIRST_CALL_TRANSACTION + 7, data, reply, 0));
+            reply.readException();
+            assertEquals("A connected core socket must be returned", 1, reply.readInt());
+            socket = ParcelFileDescriptor.CREATOR.createFromParcel(reply);
+        } finally { reply.recycle(); data.recycle(); }
+        try (ParcelFileDescriptor connection = socket;
+             java.io.InputStream input = new ParcelFileDescriptor.AutoCloseInputStream(
+                     ParcelFileDescriptor.dup(connection.getFileDescriptor()));
+             java.io.OutputStream output = new ParcelFileDescriptor.AutoCloseOutputStream(
+                     ParcelFileDescriptor.dup(connection.getFileDescriptor()))) {
+            output.write((token + "|" + command + "\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            output.flush();
+            String response = new BufferedReader(new InputStreamReader(input,
+                    java.nio.charset.StandardCharsets.UTF_8)).readLine();
+            assertNotNull("Core command must return a response", response);
+            return response.replace(token, "[redacted]");
+        }
+    }
+
+    private String readCoreToken(Instrumentation instrumentation) throws Exception {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (FileInputStream input = new FileInputStream(new File(
+                instrumentation.getTargetContext().getFilesDir(), "androiddesktop-core.token"))) {
+            byte[] buffer = new byte[256];
+            int count;
+            while ((count = input.read(buffer)) != -1) bytes.write(buffer, 0, count);
+        }
+        return bytes.toString("UTF-8").trim();
+    }
+
     private void recordCoreDiagnostics(Instrumentation instrumentation) throws Exception {
         Bundle args = InstrumentationRegistry.getArguments();
         Class<?> type = Class.forName(args.getString("bridgeClass"));
@@ -280,13 +370,7 @@ public class ReleaseCoreUiRecoveryTest {
         Object bridge = singleton.get(null);
         Method summary = type.getDeclaredMethod(args.getString("bridgeDiagnostic"));
         summary.setAccessible(true);
-        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-        try (FileInputStream input = new FileInputStream(new File(instrumentation.getTargetContext().getFilesDir(), "androiddesktop-core.token"))) {
-            byte[] buffer = new byte[256];
-            int count;
-            while ((count = input.read(buffer)) != -1) bytes.write(buffer, 0, count);
-        }
-        String token = bytes.toString("UTF-8").trim();
+        String token = readCoreToken(instrumentation);
         Bundle result = new Bundle();
         result.putString("stream", "CORE_BRIDGE " + summary.invoke(bridge).toString().replace(token, "[redacted]") + "\n");
         instrumentation.sendStatus(0, result);

@@ -100,7 +100,7 @@ pub struct OfficeSessionInfo {
 }
 
 pub enum OfficeSessionDocument {
-    Text(OfficeDocument),
+    Text(Box<OfficeDocument>),
     Workbook(Spreadsheet),
 }
 
@@ -140,7 +140,11 @@ impl OfficeSessions {
             OfficeFormat::Docx => OfficeSessionFormat::Docx,
             OfficeFormat::Odt => OfficeSessionFormat::Odt,
         };
-        Ok(self.insert(OfficeSessionDocument::Text(document), format, None))
+        Ok(self.insert(
+            OfficeSessionDocument::Text(Box::new(document)),
+            format,
+            None,
+        ))
     }
 
     /// Workbook creation materializes a new file and never replaces an existing one.
@@ -165,7 +169,7 @@ impl OfficeSessions {
             .ok_or_else(|| OfficeSessionError::UnsupportedFormat(path.into()))?;
         let document = match format {
             OfficeSessionFormat::Xlsx => OfficeSessionDocument::Workbook(Spreadsheet::open(path)?),
-            _ => OfficeSessionDocument::Text(OfficeDocument::open(path)?),
+            _ => OfficeSessionDocument::Text(Box::new(OfficeDocument::open(path)?)),
         };
         Ok(self.insert(document, format, Some(path.into())))
     }

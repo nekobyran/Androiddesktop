@@ -1,4 +1,5 @@
 use super::inline::{odt_inline_context, odt_span_style, read_control, OfficeInline};
+use super::style::{ComputedTextStyle, StyleCatalog};
 use roxmltree::{Document, Node};
 use std::collections::BTreeMap;
 use std::error::Error;
@@ -215,6 +216,7 @@ impl OfficeParagraph {
 pub struct OfficeTextRun {
     text: String,
     style_name: Option<String>,
+    computed_style: ComputedTextStyle,
     formatting_xml: Option<String>,
     text_range: Range<usize>,
     word_open_tag: Option<Range<usize>>,
@@ -228,6 +230,10 @@ impl OfficeTextRun {
 
     pub fn style_name(&self) -> Option<&str> {
         self.style_name.as_deref()
+    }
+
+    pub fn computed_style(&self) -> &ComputedTextStyle {
+        &self.computed_style
     }
 
     pub fn formatting_xml(&self) -> Option<&str> {
@@ -247,6 +253,7 @@ struct TextEdit {
 pub struct OfficeDocument {
     format: OfficeFormat,
     package: Arc<[u8]>,
+    styles: StyleCatalog,
     xml: String,
     paragraphs: Vec<OfficeParagraph>,
     edits: BTreeMap<usize, TextEdit>,
@@ -279,10 +286,26 @@ impl OfficeDocument {
         archive
             .by_name(format.part_name())?
             .read_to_string(&mut xml)?;
-        let paragraphs = read_paragraphs(format, &xml)?;
+        let style_part = match format {
+            OfficeFormat::Docx => "word/styles.xml",
+            OfficeFormat::Odt => "styles.xml",
+        };
+        let stylesheet = match archive.by_name(style_part) {
+            Ok(mut entry) => {
+                let mut part = String::new();
+                entry.read_to_string(&mut part)?;
+                Some(part)
+            }
+            Err(zip::result::ZipError::FileNotFound) => None,
+            Err(error) => return Err(error.into()),
+        };
+        let parsed = Document::parse(&xml)?;
+        let styles = StyleCatalog::load(format, stylesheet.as_deref(), &parsed)?;
+        let paragraphs = read_paragraphs(format, &xml, &parsed, &styles)?;
         Ok(Self {
             format,
             package,
+            styles,
             xml,
             paragraphs,
             edits: BTreeMap::new(),
@@ -297,6 +320,14 @@ impl OfficeDocument {
 
     pub fn paragraphs(&self) -> &[OfficeParagraph] {
         &self.paragraphs
+    }
+
+    pub fn computed_style(&self, paragraph: usize, run: usize) -> OfficeResult<ComputedTextStyle> {
+        self.paragraphs
+            .get(paragraph)
+            .and_then(|entry| entry.runs.get(run))
+            .map(|entry| entry.computed_style.clone())
+            .ok_or(OfficeError::RunIndex { paragraph, run })
     }
 
     pub fn revision(&self) -> u64 {
@@ -436,7 +467,15 @@ impl OfficeDocument {
         }
 
         let xml = self.rendered_xml();
-        let rendered = range_edit::replace(self.format, &xml, paragraph, start, end, &normalized)?;
+        let rendered = range_edit::replace(
+            self.format,
+            &xml,
+            paragraph,
+            start,
+            end,
+            &normalized,
+            &self.styles,
+        )?;
         self.commit_structure(rendered)
     }
 
@@ -536,7 +575,8 @@ impl OfficeDocument {
     }
 
     fn commit_structure(&mut self, xml: String) -> OfficeResult<()> {
-        let paragraphs = read_paragraphs(self.format, &xml)?;
+        let parsed = Document::parse(&xml)?;
+        let paragraphs = read_paragraphs(self.format, &xml, &parsed, &self.styles)?;
         self.xml = xml;
         self.paragraphs = paragraphs;
         self.edits.clear();
@@ -681,9 +721,13 @@ fn blank_package(format: OfficeFormat) -> OfficeResult<Arc<[u8]>> {
     Ok(writer.finish()?.into_inner().into())
 }
 
-fn read_paragraphs(format: OfficeFormat, xml: &str) -> OfficeResult<Vec<OfficeParagraph>> {
-    let parsed = Document::parse(xml)?;
-    let body = document_body(format, &parsed)?;
+fn read_paragraphs(
+    format: OfficeFormat,
+    xml: &str,
+    parsed: &Document<'_>,
+    styles: &StyleCatalog,
+) -> OfficeResult<Vec<OfficeParagraph>> {
+    let body = document_body(format, parsed)?;
 
     let mut paragraphs = Vec::new();
     for paragraph in body
@@ -723,7 +767,7 @@ fn read_paragraphs(format: OfficeFormat, xml: &str) -> OfficeResult<Vec<OfficePa
                 continue;
             }
             if node.is_text() {
-                if let Some(run) = read_run(format, paragraph, node, xml) {
+                if let Some(run) = read_run(format, paragraph, node, xml, styles) {
                     inlines.push(OfficeInline::Text { run: runs.len() });
                     runs.push(run);
                 }
@@ -743,6 +787,7 @@ fn read_paragraphs(format: OfficeFormat, xml: &str) -> OfficeResult<Vec<OfficePa
                         runs.push(OfficeTextRun {
                             text: String::new(),
                             style_name: None,
+                            computed_style: styles.resolve(format, paragraph, node),
                             formatting_xml: child_xml(word_run, WORD_NS, "rPr", xml),
                             text_range: position..position,
                             word_open_tag: Some(node.range().start..position),
@@ -769,6 +814,7 @@ fn read_paragraphs(format: OfficeFormat, xml: &str) -> OfficeResult<Vec<OfficePa
                 runs.push(OfficeTextRun {
                     text: String::new(),
                     style_name: None,
+                    computed_style: styles.resolve(format, paragraph, paragraph),
                     formatting_xml: None,
                     text_range: position..position,
                     word_open_tag: None,
@@ -930,6 +976,7 @@ fn read_run(
     paragraph: Node<'_, '_>,
     text: Node<'_, '_>,
     xml: &str,
+    styles: &StyleCatalog,
 ) -> Option<OfficeTextRun> {
     let parent = text.parent()?;
     let text_range = range_edit::text_payload_range(text, xml);
@@ -963,6 +1010,7 @@ fn read_run(
     Some(OfficeTextRun {
         text: value,
         style_name,
+        computed_style: styles.resolve(format, paragraph, text),
         formatting_xml,
         text_range,
         word_open_tag,

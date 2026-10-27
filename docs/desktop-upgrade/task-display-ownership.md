@@ -34,4 +34,6 @@
 
 其他坐标点击测试失败时，实时任务列表与画面均显示 Shizuku 主页面仍在原显示器，尚未打开设置子页面。测试已改用目标显示器内控件的 `ACTION_CLICK`；修正后的 Release AndroidTest 与 Lint 构建通过（1 分 55 秒），测试包的 v2/v3 签名通过验证，生产 R8 任务为 UP-TO-DATE。运行前专用 MuMu 2 的虚拟机 COM 服务出现 `0x80080005` 与创建超时，Android 未能启动，因此修正后的用例仍未取得运行结果，见 `release44-semantic-verification.json`。直接访问 Kotlin 内部类型的 Debug 用例不适合对混淆正式包执行，七项 Debug 回归和公开 UI 的正式包结果分别记录。
 
-最终 code 44 未在 BRQ-AN00 上复测：设备已断开。上述运行日志、截图、`release-published.json` 与 `release-verification.json` 均位于 `verification/shizuku-regression/connected-device-20261026/`。
+BRQ-AN00 重新连接后已安装正式 code 44。核心进程加载路径与当前 APK 一致；签名包诊断取得 Shizuku UID 2000、coreStart READY、coreThreadAlive true、error none（1/1，4.21 秒）。另一个签名包用例通过授权 UserService 的真实 Binder/socket 创建 800×600、160 DPI 的 VirtualDisplay，核对 Android DisplayManager 的实际显示器，再释放并确认移除（1/1，3.518 秒）。测试没有绕过锁屏或打开其他应用；应用窗口显示与多窗口切换仍待设备解锁后验证。
+
+上述运行日志、截图、`physical-code44-verification.json`、`release-published.json` 与 `release-verification.json` 均位于 `verification/shizuku-regression/connected-device-20261026/`。
