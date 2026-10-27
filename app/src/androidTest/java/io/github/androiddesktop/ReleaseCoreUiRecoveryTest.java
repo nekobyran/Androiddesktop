@@ -158,31 +158,26 @@ public class ReleaseCoreUiRecoveryTest {
         authorizedSetupControlStartsARealShizukuWindow();
         int display = shizukuDisplay(automation);
         assertTrue(display > 0);
-        AccessibilityNodeInfo settings = null;
-        long deadline = SystemClock.uptimeMillis() + 6000;
-        while (settings == null && SystemClock.uptimeMillis() < deadline) {
-            java.util.List<android.view.accessibility.AccessibilityWindowInfo> windows =
-                    automation.getWindowsOnAllDisplays().get(display);
-            if (windows != null) for (android.view.accessibility.AccessibilityWindowInfo window : windows) {
-                settings = findShizukuSettings(window.getRoot());
-                if (settings != null) break;
-            }
-            if (settings == null) Thread.sleep(80);
-        }
-        assertNotNull("The actual embedded Shizuku toolbar must expose its settings action", settings);
-        Rect bounds = new Rect();
-        settings.getBoundsInScreen(bounds);
-        runShell(automation, "input -d " + display + " tap " + bounds.centerX() + " " + bounds.centerY());
+        // Cross-display activation must not depend on screen coordinates: the
+        // embedded window is still settling right after launch. ACTION_CLICK
+        // addresses the node inside its own window, which is what this test covers.
+        assertTrue("The embedded Shizuku settings action must accept cross-display ACTION_CLICK",
+                clickShizukuSettings(automation, display));
         boolean childReady = false;
-        deadline = SystemClock.uptimeMillis() + 6000;
+        long deadline = SystemClock.uptimeMillis() + 6000;
+        int actualChildDisplay = -1;
         while (!childReady && SystemClock.uptimeMillis() < deadline) {
-            childReady = shizukuChildDisplay(automation) == display;
+            actualChildDisplay = shizukuChildDisplay(automation);
+            childReady = actualChildDisplay == display;
             if (!childReady) Thread.sleep(80);
         }
-        assertTrue("Opening an embedded child Activity must retain its original display", childReady);
+        assertTrue("Embedded SettingsActivity did not open in the desktop window; expectedDisplay="
+                        + display + " actualChildDisplay=" + actualChildDisplay,
+                childReady);
         Thread.sleep(1000);
-        assertEquals("The child must remain in its window after the display transition settles",
-                display, shizukuChildDisplay(automation));
+        actualChildDisplay = shizukuChildDisplay(automation);
+        assertEquals("The child left its desktop window after the display transition settled",
+                display, actualChildDisplay);
         assertNotNull("The desktop must remain visible on the default display",
                 await(automation, "androiddesktop-dock-launcher", false, true));
         Bundle result = new Bundle();
@@ -221,6 +216,34 @@ public class ReleaseCoreUiRecoveryTest {
         for (int index = 0; index < node.getChildCount(); index++) {
             AccessibilityNodeInfo found = findShizukuSettings(node.getChild(index));
             if (found != null) return found;
+        }
+        return null;
+    }
+
+    /**
+     * Activates the settings action from inside its own display. The target node
+     * or its nearest clickable ancestor receives ACTION_CLICK, so no screen
+     * coordinate lands on the phone display while the embedded window animates.
+     */
+    private boolean clickShizukuSettings(UiAutomation automation, int display) throws Exception {
+        AccessibilityNodeInfo settings = awaitSettingsNode(automation, display);
+        for (AccessibilityNodeInfo node = settings; node != null; node = node.getParent()) {
+            if (node.isClickable() && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true;
+        }
+        return false;
+    }
+
+    private AccessibilityNodeInfo awaitSettingsNode(UiAutomation automation, int display) throws Exception {
+        long deadline = SystemClock.uptimeMillis() + 6000;
+        while (SystemClock.uptimeMillis() < deadline) {
+            android.util.SparseArray<java.util.List<android.view.accessibility.AccessibilityWindowInfo>> all =
+                    automation.getWindowsOnAllDisplays();
+            java.util.List<android.view.accessibility.AccessibilityWindowInfo> windows = all == null ? null : all.get(display);
+            if (windows != null) for (android.view.accessibility.AccessibilityWindowInfo window : windows) {
+                AccessibilityNodeInfo found = findShizukuSettings(window.getRoot());
+                if (found != null && found.isVisibleToUser()) return found;
+            }
+            Thread.sleep(100);
         }
         return null;
     }

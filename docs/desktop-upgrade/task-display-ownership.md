@@ -32,6 +32,6 @@
 
 同一签名 x86_64 APK 在专用 MuMu 2 的公开 UI 用例中通过子页面归属、桌面可见及关闭回收检查（1/1，9.863 秒），见 `release44-child-diagnostic.log` 和已目视核对的 `child-task-retained-release44.png`。正式构建、签名与 Release Lint 通过，Lint 为 0 错误、250 项警告。
 
-其他坐标点击测试失败时，实时任务列表与画面均显示 Shizuku 主页面仍在原显示器，尚未打开设置子页面。测试已改用目标显示器内控件的 `ACTION_CLICK`；该测试修正的构建仍在共享队列等待，不能将其写成已通过。直接访问 Kotlin 内部类型的 Debug 用例不适合对混淆正式包执行，七项 Debug 回归和公开 UI 的正式包结果分别记录。
+其他坐标点击测试失败时，实时任务列表与画面均显示 Shizuku 主页面仍在原显示器，尚未打开设置子页面。测试已改用目标显示器内控件的 `ACTION_CLICK`；修正后的 Release AndroidTest 与 Lint 构建通过（1 分 55 秒），测试包的 v2/v3 签名通过验证，生产 R8 任务为 UP-TO-DATE。运行前专用 MuMu 2 的虚拟机 COM 服务出现 `0x80080005` 与创建超时，Android 未能启动，因此修正后的用例仍未取得运行结果，见 `release44-semantic-verification.json`。直接访问 Kotlin 内部类型的 Debug 用例不适合对混淆正式包执行，七项 Debug 回归和公开 UI 的正式包结果分别记录。
 
 最终 code 44 未在 BRQ-AN00 上复测：设备已断开。上述运行日志、截图、`release-published.json` 与 `release-verification.json` 均位于 `verification/shizuku-regression/connected-device-20261026/`。
