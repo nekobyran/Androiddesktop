@@ -6,6 +6,7 @@ mod paragraph_style;
 mod session;
 mod spreadsheet;
 mod style;
+mod style_patch;
 pub use inline::{OfficeControl, OfficeControlKind, OfficeInline};
 pub use package::{
     OfficeDocument, OfficeError, OfficeFormat, OfficeParagraph, OfficeResult, OfficeSnapshot,
@@ -24,6 +25,7 @@ pub use spreadsheet::{
     Worksheet,
 };
 pub use style::ComputedTextStyle;
+pub use style_patch::TextStylePatch;
 
 #[cfg(test)]
 mod tests {

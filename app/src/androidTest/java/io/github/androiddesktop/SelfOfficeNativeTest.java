@@ -434,6 +434,164 @@ public class SelfOfficeNativeTest {
         return false;
     }
 
+    @Test public void selectionFormattingSurvivesNativeHistoryAndReopen() throws Exception {
+        for (String format : new String[]{"docx", "odt"}) {
+            File first = new File(directory, "format-first." + format);
+            File undone = new File(directory, "format-undone." + format);
+            File redone = new File(directory, "format-redone." + format);
+            try (NativeDocument document = new NativeDocument(DesktopCoreNative.selfOfficeCreate(format))) {
+                document.execute(new JSONObject().put("action", "replace_run_text")
+                        .put("paragraph", 0).put("run", 0).put("text", "A😀B C"));
+                JSONObject before = document.query(paragraphs(0, 1));
+                JSONObject outside = styleAt(before, 0);
+                assertEquals(outside.toString(), styleAt(before, 3).toString());
+
+                applyTextStyle(document, 1, 3, 14.0);
+                JSONObject styled = document.query(paragraphs(0, 1));
+                assertEquals("A😀B C", paragraphText(document));
+                assertFormatting(styleAt(styled, 1), 14.0);
+                assertEquals("A keeps its style", outside.toString(), styleAt(styled, 0).toString());
+                assertEquals("B C keeps its style", outside.toString(), styleAt(styled, 3).toString());
+
+                long revision = document.query(info()).getLong("revision");
+                boolean dirty = document.query(info()).getBoolean("dirty");
+                applyTextStyle(document, 1, 3, 14.0);
+                assertEquals("repeat formatting is a no-op", revision,
+                        document.query(info()).getLong("revision"));
+                assertEquals(dirty, document.query(info()).getBoolean("dirty"));
+
+                document.execute(new JSONObject().put("action", "save_to")
+                        .put("path", first.getAbsolutePath()));
+                assertTrue(document.execute(new JSONObject().put("action", "undo")).getBoolean("dirty"));
+                document.execute(new JSONObject().put("action", "save_to")
+                        .put("path", undone.getAbsolutePath()));
+                assertTrue(document.execute(new JSONObject().put("action", "redo")).getBoolean("dirty"));
+                document.execute(new JSONObject().put("action", "save_to")
+                        .put("path", redone.getAbsolutePath()));
+
+                JSONObject snapshot = document.query(info());
+                assertThrows(IllegalArgumentException.class, () -> applyTextStyle(document, 2, 3, 14.0));
+                JSONObject afterSplit = document.query(info());
+                assertEquals(snapshot.getLong("revision"), afterSplit.getLong("revision"));
+                assertEquals(snapshot.getBoolean("dirty"), afterSplit.getBoolean("dirty"));
+                assertEquals(snapshot.getBoolean("canRedo"), afterSplit.getBoolean("canRedo"));
+
+                assertTrue(document.execute(new JSONObject().put("action", "undo")).getBoolean("canRedo"));
+                JSONObject withRedo = document.query(info());
+                assertTrue(withRedo.getBoolean("canRedo"));
+                assertThrows(IllegalArgumentException.class, () -> applyTextStyle(document, 0, 1, -1.0));
+                JSONObject kept = document.query(info());
+                assertEquals(withRedo.getLong("revision"), kept.getLong("revision"));
+                assertTrue("failed edit keeps redo", kept.getBoolean("canRedo"));
+                assertEquals(withRedo.getBoolean("dirty"), kept.getBoolean("dirty"));
+            }
+            assertFormattingOnFile(first, true, 14.0);
+            assertFormattingOnFile(undone, false, 0.0);
+            assertFormattingOnFile(redone, true, 14.0);
+        }
+    }
+
+    private static void applyTextStyle(NativeDocument document, int start, int end, double size)
+            throws Exception {
+        document.execute(new JSONObject().put("action", "apply_text_style")
+                .put("paragraph", 0).put("start_utf16", start).put("end_utf16", end)
+                .put("style", new JSONObject().put("bold", true).put("italic", true)
+                        .put("underline", true).put("strikeout", true)
+                        .put("fontSizePt", size).put("fontFamily", "Noto Sans")
+                        .put("colorRgb", 1193046)));
+    }
+
+    private static String paragraphText(NativeDocument document) throws Exception {
+        return document.query(new JSONObject().put("query", "paragraph_text").put("paragraph", 0))
+                .getString("text");
+    }
+
+    private static JSONObject styleAt(JSONObject page, int offset) throws Exception {
+        JSONArray inlines = page.getJSONArray("paragraphs").getJSONObject(0).getJSONArray("inlines");
+        JSONArray runs = page.getJSONArray("paragraphs").getJSONObject(0).getJSONArray("runs");
+        for (int index = 0; index < inlines.length(); index++) {
+            JSONObject inline = inlines.getJSONObject(index);
+            if (!"text".equals(inline.getString("kind"))) continue;
+            if (inline.getInt("startUtf16") <= offset && offset < inline.getInt("endUtf16")) {
+                return runs.getJSONObject(inline.getInt("run")).getJSONObject("computedStyle");
+            }
+        }
+        throw new AssertionError("no text run covers utf16 offset " + offset);
+    }
+
+    private static void assertFormatting(JSONObject style, double size) throws Exception {
+        if (size == 0.0) {
+            assertNotEquals("plain run must not be bold", true, style.optBoolean("bold", false));
+            assertFalse(style.optBoolean("italic", false));
+            return;
+        }
+        assertTrue(style.getBoolean("bold"));
+        assertTrue(style.getBoolean("italic"));
+        assertTrue(style.getBoolean("underline"));
+        assertTrue(style.getBoolean("strikeout"));
+        assertEquals(size, style.getDouble("fontSizePt"), 0.0);
+        assertEquals("Noto Sans", style.getString("fontFamily"));
+        assertEquals(1193046, style.getInt("colorRgb"));
+    }
+
+    private static void assertFormattingOnFile(File file, boolean styled, double size) throws Exception {
+        try (NativeDocument reopened = new NativeDocument(DesktopCoreNative.selfOfficeOpen(file.getAbsolutePath()))) {
+            assertEquals("A😀B C", paragraphText(reopened));
+            JSONObject page = reopened.query(paragraphs(0, 1));
+            assertFormatting(styleAt(page, 1), size);
+            assertFormatting(styleAt(page, 2), size);
+            assertEquals(styleAt(page, 0).toString(), styleAt(page, 3).toString());
+            if (!styled) {
+                assertEquals("undo restores all seven fields", styleAt(page, 0).toString(),
+                        styleAt(page, 1).toString());
+                assertEquals(styleAt(page, 0).toString(), styleAt(page, 2).toString());
+            }
+        }
+    }
+
+    @Test public void styleFormattingPerformanceOnLargeDocument() throws Exception {
+        File template = new File(directory, "style-template.docx");
+        File large = new File(directory, "style-large-2000.docx");
+        try (NativeDocument document = new NativeDocument(DesktopCoreNative.selfOfficeCreate("docx"))) {
+            document.execute(new JSONObject().put("action", "save_to").put("path", template.getAbsolutePath()));
+        }
+        replaceDocumentParts(template, large,
+                Collections.singletonMap("word/document.xml", largeDocumentXml(2000)));
+        try (NativeDocument document = new NativeDocument(DesktopCoreNative.selfOfficeOpen(large.getAbsolutePath()))) {
+            assertEquals(2000, document.query(paragraphs(0, 1)).getInt("total"));
+            for (int index = 0; index < 4; index++) styleParagraph(document, 1999, index % 2 == 0);
+            double[] millis = new double[30];
+            for (int index = 0; index < millis.length; index++) {
+                long started = SystemClock.elapsedRealtimeNanos();
+                styleParagraph(document, 1999, index % 2 == 0);
+                millis[index] = (SystemClock.elapsedRealtimeNanos() - started) / 1_000_000.0;
+            }
+            assertEquals("A😀B", document.query(new JSONObject().put("query", "paragraph_text")
+                    .put("paragraph", 1999)).getString("text"));
+            assertEquals("A😀B", text(document.query(paragraphs(0, 1)), 0));
+            double[] sorted = millis.clone();
+            Arrays.sort(sorted);
+            JSONObject report = new JSONObject()
+                    .put("operation", "apply_text_style").put("variant", "debug")
+                    .put("historyEnabled", true).put("paragraphs", 2000)
+                    .put("samples", millis.length)
+                    .put("p50Ms", round(sorted[14]))
+                    .put("p95Ms", round(sorted[28]))
+                    .put("maxMs", round(sorted[29]));
+            File performance = new File(InstrumentationRegistry.getInstrumentation()
+                    .getTargetContext().getFilesDir(), "self-office-style-performance.json");
+            try (FileOutputStream output = new FileOutputStream(performance)) {
+                output.write(report.toString().getBytes(StandardCharsets.UTF_8));
+            }
+        }
+    }
+
+    private static void styleParagraph(NativeDocument document, int paragraph, boolean bold) throws Exception {
+        document.execute(new JSONObject().put("action", "apply_text_style")
+                .put("paragraph", paragraph).put("start_utf16", 1).put("end_utf16", 3)
+                .put("style", new JSONObject().put("bold", bold)));
+    }
+
     @Test public void kotlinOwnerReleasesHandleAndErrorsPreserveDocument() throws Exception {
         SelfOfficeDocument document = SelfOfficeDocument.createText("docx");
         try {

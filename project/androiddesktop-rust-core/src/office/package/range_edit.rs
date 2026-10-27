@@ -174,7 +174,7 @@ pub(super) fn text_payload_range(node: Node<'_, '_>, xml: &str) -> Range<usize> 
 }
 
 /// Byte position where the parent element's closing tag begins.
-fn closing_tag_start(element: Node<'_, '_>, xml: &str) -> usize {
+pub(super) fn closing_tag_start(element: Node<'_, '_>, xml: &str) -> usize {
     let range = element.range();
     let text = &xml[range.clone()];
     range.start
@@ -448,7 +448,12 @@ fn control_patch(
 /// Word controls are atomic, so a kept portion is the original element. An ODT
 /// `text:s` keeps every original attribute and only its `text:c` value changes;
 /// a `count` of one with no explicit `c` stays exactly as written.
-fn control_element(node: Node<'_, '_>, xml: &str, control: &OfficeControl, count: usize) -> String {
+pub(super) fn control_element(
+    node: Node<'_, '_>,
+    xml: &str,
+    control: &OfficeControl,
+    count: usize,
+) -> String {
     if count == 0 {
         return String::new();
     }
@@ -561,7 +566,7 @@ fn expand_element(xml: &str, element: Node<'_, '_>, content: &str) -> String {
 
 /// Start tag normalized to end with `>` and no self-closing slash, so it can be
 /// reopened verbatim after a native control element.
-fn opening_tag(element: Node<'_, '_>, xml: &str) -> Option<String> {
+pub(super) fn opening_tag(element: Node<'_, '_>, xml: &str) -> Option<String> {
     if let Some(end) = super::empty_element_text_start(element, xml) {
         return Some(xml[element.range().start..end].to_owned());
     }
@@ -585,7 +590,7 @@ fn opening_tag(element: Node<'_, '_>, xml: &str) -> Option<String> {
 }
 
 /// QName exactly as written in a start tag.
-fn start_tag_name(raw: &str) -> &str {
+pub(super) fn start_tag_name(raw: &str) -> &str {
     raw[1..]
         .split(|character: char| character.is_whitespace() || character == '/' || character == '>')
         .next()

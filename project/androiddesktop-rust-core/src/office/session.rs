@@ -216,6 +216,19 @@ impl OfficeSessions {
         })
     }
 
+    pub fn apply_text_style(
+        &mut self,
+        id: u64,
+        paragraph: usize,
+        start: usize,
+        end: usize,
+        style: &super::TextStylePatch,
+    ) -> OfficeSessionResult<()> {
+        self.edit_text(id, |document| {
+            document.apply_text_style(paragraph, start, end, style)
+        })
+    }
+
     pub fn append_paragraph(&mut self, id: u64, text: &str) -> OfficeSessionResult<usize> {
         self.edit_text(id, |document| document.append_paragraph(text))
     }

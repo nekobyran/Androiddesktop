@@ -181,10 +181,25 @@ impl OfficeDocument {
             }
             TextChange::Structure { before, after } => {
                 let checkpoint = if forward { after } else { before };
+                // Automatic styles are derived from the checkpoint's XML, not
+                // retained from whichever formatting command ran most recently.
+                let refreshed = if self.format == super::OfficeFormat::Odt {
+                    let parsed = roxmltree::Document::parse(&checkpoint.xml)?;
+                    Some(super::StyleCatalog::load(
+                        self.format,
+                        self.stylesheet.as_deref(),
+                        &parsed,
+                    )?)
+                } else {
+                    None
+                };
                 self.xml = checkpoint.xml.clone();
                 self.paragraphs = checkpoint.paragraphs.clone();
                 self.edits = checkpoint.edits.clone();
                 self.xml_changed = checkpoint.xml_changed;
+                if let Some(styles) = refreshed {
+                    self.styles = styles;
+                }
                 self.revision += 1;
             }
         }

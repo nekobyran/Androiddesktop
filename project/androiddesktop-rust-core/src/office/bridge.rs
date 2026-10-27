@@ -41,6 +41,12 @@ enum Command {
         end_utf16: usize,
         text: String,
     },
+    ApplyTextStyle {
+        paragraph: usize,
+        start_utf16: usize,
+        end_utf16: usize,
+        style: super::TextStylePatch,
+    },
     AppendParagraph {
         text: String,
     },
@@ -212,6 +218,14 @@ impl OpenedDocument {
             Command::AppendParagraph { text } => {
                 self.sessions.append_paragraph(self.id, &text).map(|_| ())
             }
+            Command::ApplyTextStyle {
+                paragraph,
+                start_utf16,
+                end_utf16,
+                style,
+            } => self
+                .sessions
+                .apply_text_style(self.id, paragraph, start_utf16, end_utf16, &style),
             Command::InsertParagraphBefore { paragraph, text } => self
                 .sessions
                 .insert_paragraph_before(self.id, paragraph, &text),
@@ -909,3 +923,6 @@ mod tests {
         bridge.close(fresh).unwrap();
     }
 }
+
+#[cfg(test)]
+mod text_style_tests;

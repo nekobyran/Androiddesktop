@@ -1,6 +1,7 @@
 use super::inline::{odt_inline_context, odt_span_style, read_control, OfficeInline};
 use super::paragraph_style::ComputedParagraphStyle;
 use super::style::{ComputedTextStyle, StyleCatalog};
+use super::TextStylePatch;
 use roxmltree::{Document, Node};
 use std::collections::BTreeMap;
 use std::error::Error;
@@ -15,6 +16,9 @@ use zip::{write::SimpleFileOptions, ZipArchive, ZipWriter};
 
 mod history;
 mod range_edit;
+mod style_edit;
+#[cfg(test)]
+mod style_tests;
 mod text_xml;
 pub(super) use history::TextChange;
 
@@ -97,6 +101,7 @@ pub enum OfficeError {
         end: usize,
     },
     InvalidTextCharacter(char),
+    InvalidTextStyle(String),
 }
 
 impl fmt::Display for OfficeError {
@@ -127,6 +132,7 @@ impl fmt::Display for OfficeError {
                     *character as u32
                 )
             }
+            Self::InvalidTextStyle(message) => write!(f, "invalid character style: {message}"),
         }
     }
 }
@@ -262,6 +268,7 @@ pub struct OfficeDocument {
     format: OfficeFormat,
     package: Arc<[u8]>,
     styles: StyleCatalog,
+    stylesheet: Option<Arc<str>>,
     xml: String,
     paragraphs: Vec<OfficeParagraph>,
     edits: BTreeMap<usize, TextEdit>,
@@ -316,6 +323,7 @@ impl OfficeDocument {
             format,
             package,
             styles,
+            stylesheet: stylesheet.map(Arc::from),
             xml,
             paragraphs,
             edits: BTreeMap::new(),
@@ -350,6 +358,28 @@ impl OfficeDocument {
             .get(paragraph)
             .map(|entry| entry.computed_style.clone())
             .ok_or(OfficeError::ParagraphIndex(paragraph))
+    }
+
+    /// Applies character properties to a UTF-16 selection; other properties and text remain intact.
+    pub fn apply_text_style(
+        &mut self,
+        paragraph: usize,
+        start: usize,
+        end: usize,
+        patch: &TextStylePatch,
+    ) -> OfficeResult<()> {
+        patch.validate(self.format)?;
+        let xml = self.rendered_xml();
+        let rendered = style_edit::apply(
+            self.format,
+            &xml,
+            paragraph,
+            start,
+            end,
+            patch,
+            &self.styles,
+        )?;
+        self.commit_structure(rendered)
     }
 
     pub fn revision(&self) -> u64 {
@@ -617,12 +647,29 @@ impl OfficeDocument {
             return Ok(());
         }
         let parsed = Document::parse(&xml)?;
-        let paragraphs = read_paragraphs(self.format, &xml, &parsed, &self.styles)?;
+        let refreshed = if self.format == OfficeFormat::Odt {
+            Some(StyleCatalog::load(
+                self.format,
+                self.stylesheet.as_deref(),
+                &parsed,
+            )?)
+        } else {
+            None
+        };
+        let paragraphs = read_paragraphs(
+            self.format,
+            &xml,
+            &parsed,
+            refreshed.as_ref().unwrap_or(&self.styles),
+        )?;
         // Rendering above is immutable. Preserve the exact pre-commit run mapping,
         // including lazy edits that have not yet become native inline controls.
         let before = self.recording_history.then(|| self.history_checkpoint());
         self.xml = xml;
         self.paragraphs = paragraphs;
+        if let Some(styles) = refreshed {
+            self.styles = styles;
+        }
         self.edits.clear();
         self.xml_changed = true;
         self.revision += 1;
@@ -1078,7 +1125,7 @@ pub(super) fn child_xml(
         .map(|child| source[child.range()].to_owned())
 }
 
-fn escape_xml(text: &str) -> String {
+pub(super) fn escape_xml(text: &str) -> String {
     let mut escaped = String::with_capacity(text.len());
     for character in text.chars() {
         match character {
@@ -1162,7 +1209,7 @@ mod paragraph_tests {
     use super::*;
     use tempfile::tempdir;
 
-    fn fixture(format: OfficeFormat, xml: &str) -> OfficeResult<OfficeDocument> {
+    pub(super) fn fixture(format: OfficeFormat, xml: &str) -> OfficeResult<OfficeDocument> {
         let package = blank_package(format)?;
         let mut source = ZipArchive::new(Cursor::new(package.as_ref()))?;
         let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
@@ -1180,7 +1227,7 @@ mod paragraph_tests {
         OfficeDocument::from_package(format, writer.finish()?.into_inner().into())
     }
 
-    fn main_xml(path: &Path, format: OfficeFormat) -> OfficeResult<String> {
+    pub(super) fn main_xml(path: &Path, format: OfficeFormat) -> OfficeResult<String> {
         let mut archive = ZipArchive::new(fs::File::open(path)?)?;
         let mut xml = String::new();
         archive

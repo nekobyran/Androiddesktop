@@ -17,6 +17,8 @@ pub struct ComputedTextStyle {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub strikeout: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub double_strikeout: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub font_size_pt: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub font_family: Option<String>,
@@ -56,6 +58,7 @@ pub(super) struct StyleCatalog {
     odt_default_text: StyleProperties,
     paragraphs: BTreeMap<String, NamedStyle>,
     characters: BTreeMap<String, NamedStyle>,
+    odt_font_faces: BTreeMap<String, String>,
 }
 
 struct NamedStyle {
@@ -71,6 +74,7 @@ impl ComputedTextStyle {
             (&mut self.bold, next.bold),
             (&mut self.italic, next.italic),
             (&mut self.strikeout, next.strikeout),
+            (&mut self.double_strikeout, next.double_strikeout),
         ] {
             if let Some(value) = value {
                 if toggles {
@@ -191,6 +195,21 @@ impl StyleCatalog {
     }
 
     fn read_odt(&mut self, styles: &Document<'_>) {
+        for face in styles
+            .descendants()
+            .filter(|node| node.has_tag_name((STYLE_NS, "font-face")))
+        {
+            if let (Some(name), Some(family)) = (
+                face.attribute((STYLE_NS, "name")),
+                face.attribute((
+                    "urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0",
+                    "font-family",
+                )),
+            ) {
+                self.odt_font_faces
+                    .insert(name.to_owned(), family.trim_matches(['\'', '"']).to_owned());
+            }
+        }
         for default in styles
             .descendants()
             .filter(|node| node.has_tag_name((STYLE_NS, "default-style")))
@@ -206,7 +225,7 @@ impl StyleCatalog {
             let properties = default
                 .children()
                 .find(|child| child.has_tag_name((STYLE_NS, "text-properties")))
-                .map(odt_properties);
+                .map(|node| self.odt_text_properties(node));
             if let Some(properties) = properties {
                 match default.attribute((STYLE_NS, "family")) {
                     Some("paragraph") => self.odt_default_paragraph = properties,
@@ -225,24 +244,28 @@ impl StyleCatalog {
             let Some(name) = style.attribute((STYLE_NS, "name")) else {
                 continue;
             };
-            let target = match style.attribute((STYLE_NS, "family")) {
-                Some("paragraph") => &mut self.paragraphs,
-                Some("text") => &mut self.characters,
-                _ => continue,
-            };
+            let family = style.attribute((STYLE_NS, "family"));
+            if !matches!(family, Some("paragraph" | "text")) {
+                continue;
+            }
             let parent = style
                 .attribute((STYLE_NS, "parent-style-name"))
                 .map(str::to_owned);
             let properties = style
                 .children()
                 .find(|child| child.has_tag_name((STYLE_NS, "text-properties")))
-                .map(odt_properties)
+                .map(|node| self.odt_text_properties(node))
                 .unwrap_or_default();
             let paragraph = style
                 .children()
                 .find(|child| child.has_tag_name((STYLE_NS, "paragraph-properties")))
                 .map(paragraph_style::odt_properties)
                 .unwrap_or_default();
+            let target = if family == Some("paragraph") {
+                &mut self.paragraphs
+            } else {
+                &mut self.characters
+            };
             target.insert(
                 name.to_owned(),
                 NamedStyle {
@@ -264,6 +287,34 @@ impl StyleCatalog {
             OfficeFormat::Docx => self.resolve_word(paragraph, token),
             OfficeFormat::Odt => self.resolve_odt(paragraph, token),
         }
+    }
+
+    fn odt_text_properties(&self, node: Node<'_, '_>) -> StyleProperties {
+        let mut properties = odt_properties(node);
+        if node.attribute((FO_NS, "font-family")).is_none() {
+            if let Some(family) = node
+                .attribute((STYLE_NS, "font-name"))
+                .and_then(|name| self.odt_font_faces.get(name))
+            {
+                properties.values.font_family = Some(family.clone());
+            }
+        }
+        properties
+    }
+
+    pub(super) fn font_face_for_family(&self, family: &str) -> Option<&str> {
+        self.odt_font_faces
+            .iter()
+            .find(|(_, value)| value.as_str() == family)
+            .map(|(name, _)| name.as_str())
+    }
+
+    pub(super) fn has_font_face(&self, name: &str) -> bool {
+        self.odt_font_faces.contains_key(name)
+    }
+
+    pub(super) fn has_character_style(&self, name: &str) -> bool {
+        self.characters.contains_key(name)
     }
 
     pub(super) fn resolve_paragraph(
@@ -357,6 +408,11 @@ impl StyleCatalog {
         if let Some(properties) = rpr {
             computed.apply(&word_properties(properties), false);
         }
+        // Resolve the two independent OOXML toggle properties before exposing
+        // their aggregate state to the editor's generic strikeout control.
+        if computed.double_strikeout == Some(true) {
+            computed.strikeout = Some(true);
+        }
         computed
     }
 
@@ -421,6 +477,7 @@ fn word_properties(rpr: Node<'_, '_>) -> StyleProperties {
             "b" => style.bold = Some(value.is_none_or(word_on)),
             "i" => style.italic = Some(value.is_none_or(word_on)),
             "strike" => style.strikeout = Some(value.is_none_or(word_on)),
+            "dstrike" => style.double_strikeout = Some(value.is_none_or(word_on)),
             "u" => style.underline = Some(!matches!(value, Some("none") | Some("0"))),
             "sz" => style.font_size_pt = value.and_then(|v| v.parse::<f64>().ok()).map(|v| v / 2.0),
             "rFonts" => {

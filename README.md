@@ -151,6 +151,8 @@ XLSX 输入所有权参考 [calamine `Xlsx<RS>`](https://github.com/tafia/calami
 
 XLSX 单元格写回参照 [Open XML SDK SpreadsheetML schema](https://github.com/dotnet/Open-XML-SDK/blob/main/data/schemas/schemas_openxmlformats_org_spreadsheetml_2006_main.json)（MIT）的 `CT_Cell` 属性和子节点顺序，复查 [umya-spreadsheet Cell](https://github.com/MathNya/umya-spreadsheet/blob/master/src/structs/cell.rs)（MIT）的读写分层；本工程以原 XML 范围编辑保留元数据、外来属性和扩展内容，按有效父级命名空间生成行与单元格，无新增依赖，详见 [xlsx.md](docs/self-office/xlsx.md)。
 
+自研 DOCX/ODT 选区文字格式参考 [docx-rs RunProperty](https://github.com/bokuweb/docx-rs/blob/main/docx-core/src/documents/elements/run_property.rs)（MIT）的文字属性、半磅字号与复杂脚本配对；本工程自行按 UTF-16 选区拆分原生 run/控制元素，在 ODT 创建或复用自动样式与字体声明，并接入文件会话撤销和 JSON/JNI，见 [self-office-formatting.md](docs/desktop-upgrade/self-office-formatting.md)。
+
 ## License
 
 本项目自有源码使用 Apache-2.0；第三方组件按上述来源及随包许可证分发。
