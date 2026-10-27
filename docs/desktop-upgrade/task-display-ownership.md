@@ -25,3 +25,13 @@
 七项合并运行结果见 `verification/shizuku-regression/connected-device-20261026/task-ownership-seven.log`；截图为 `child-task-retained-final-debug.png`。Debug 构建和 Lint 通过，Lint 为 0 错误、250 项警告。DEX 类定义检查确认入口及新增归属类都在 `classes6.dex` 中，独立核心提取所用的入口标记也只存在于该 DEX，见 `dex-dependencies.json`。
 
 真机 BRQ-AN00 最初连接时 Shizuku 服务未运行，启动官方服务后已观察到应用自行取得 shell UID 2000 并完成核心认证；安全锁屏仍限制真实窗口交互复测。完整升级、自研 Office 界面与约 20 MB 安装包目标继续推进。
+
+## 正式交付
+
+2026-10-27 08:20（UTC+8）发布 [0.3.40 正式 Release](https://github.com/nekobyran/Androiddesktop/releases/tag/v0.3.40)，versionCode 44。GitHub latest API 确认非草稿、非预发布，四种 ABI 的签名 APK 与源码共五项资产均已完整上传。发布源码快照为 `692efd4`，正式构建后没有修改生产代码。
+
+同一签名 x86_64 APK 在专用 MuMu 2 的公开 UI 用例中通过子页面归属、桌面可见及关闭回收检查（1/1，9.863 秒），见 `release44-child-diagnostic.log` 和已目视核对的 `child-task-retained-release44.png`。正式构建、签名与 Release Lint 通过，Lint 为 0 错误、250 项警告。
+
+其他坐标点击测试失败时，实时任务列表与画面均显示 Shizuku 主页面仍在原显示器，尚未打开设置子页面。测试已改用目标显示器内控件的 `ACTION_CLICK`；该测试修正的构建仍在共享队列等待，不能将其写成已通过。直接访问 Kotlin 内部类型的 Debug 用例不适合对混淆正式包执行，七项 Debug 回归和公开 UI 的正式包结果分别记录。
+
+最终 code 44 未在 BRQ-AN00 上复测：设备已断开。上述运行日志、截图、`release-published.json` 与 `release-verification.json` 均位于 `verification/shizuku-regression/connected-device-20261026/`。
