@@ -149,6 +149,8 @@ ODT 段落长度与百分比按 OASIS ODF 1.3 schema 核对，参考 [LibreOffic
 
 XLSX 输入所有权参考 [calamine `Xlsx<RS>`](https://github.com/tafia/calamine/blob/master/src/xlsx/mod.rs)（MIT）持有 ZIP 输入的边界；包缓存复用本工程 DOCX 的不可变字节方案，修复另存为后原文件删除或被替换导致的保存失败及条目混用，见 [xlsx.md](docs/self-office/xlsx.md)。
 
+XLSX 单元格写回参照 [Open XML SDK SpreadsheetML schema](https://github.com/dotnet/Open-XML-SDK/blob/main/data/schemas/schemas_openxmlformats_org_spreadsheetml_2006_main.json)（MIT）的 `CT_Cell` 属性和子节点顺序，复查 [umya-spreadsheet Cell](https://github.com/MathNya/umya-spreadsheet/blob/master/src/structs/cell.rs)（MIT）的读写分层；本工程以原 XML 范围编辑保留元数据、外来属性和扩展内容，按有效父级命名空间生成行与单元格，无新增依赖，详见 [xlsx.md](docs/self-office/xlsx.md)。
+
 ## License
 
 本项目自有源码使用 Apache-2.0；第三方组件按上述来源及随包许可证分发。

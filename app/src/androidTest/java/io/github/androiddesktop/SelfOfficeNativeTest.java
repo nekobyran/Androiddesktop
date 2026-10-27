@@ -11,6 +11,11 @@ import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.w3c.dom.Document;
+import org.w3c.dom.Element;
+import org.w3c.dom.Node;
+import org.w3c.dom.NodeList;
+import javax.xml.parsers.DocumentBuilderFactory;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -274,6 +279,159 @@ public class SelfOfficeNativeTest {
         try (ZipFile archive = new ZipFile(output)) {
             assertNotNull(archive.getEntry("xl/worksheets/sheet1.xml"));
         }
+    }
+
+    @Test public void prefixOnlyWorkbookWritesNamespaceCorrectRowsAndCells() throws Exception {
+        File template = new File(directory, "prefix-template.xlsx");
+        File source = new File(directory, "prefix-source.xlsx");
+        File saved = new File(directory, "prefix-saved.xlsx");
+        String ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+        try (NativeDocument blank = new NativeDocument(
+                DesktopCoreNative.selfOfficeCreateWorkbook(template.getAbsolutePath(), "Sheet1"))) {
+        }
+        replaceDocumentParts(template, source, Collections.singletonMap("xl/worksheets/sheet1.xml",
+                "<x:worksheet xmlns:x=\"" + ns + "\"><x:sheetData/></x:worksheet>"));
+        try (NativeDocument book = new NativeDocument(DesktopCoreNative.selfOfficeOpen(source.getAbsolutePath()))) {
+            setCell(book, "A1", "text", "猫");
+            book.execute(new JSONObject().put("action", "save_to").put("path", saved.getAbsolutePath()));
+        }
+        DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
+        factory.setNamespaceAware(true);
+        Document sheet;
+        try (ZipFile archive = new ZipFile(saved);
+             InputStream input = archive.getInputStream(archive.getEntry("xl/worksheets/sheet1.xml"))) {
+            sheet = factory.newDocumentBuilder().parse(input);
+        }
+        for (String localName : new String[]{"worksheet", "row", "c", "is", "t"}) {
+            NodeList nodes = sheet.getElementsByTagNameNS(ns, localName);
+            assertTrue(localName + " missing from saved worksheet", nodes.getLength() > 0);
+            assertEquals(ns, ((Element) nodes.item(0)).getNamespaceURI());
+        }
+        try (NativeDocument reopened = new NativeDocument(DesktopCoreNative.selfOfficeOpen(saved.getAbsolutePath()))) {
+            JSONObject value = reopened.query(cells("A1", "A1")).getJSONArray("cells")
+                    .getJSONObject(0).getJSONObject("value");
+            assertEquals("text", value.getString("kind"));
+            assertEquals("猫", value.getString("value"));
+        }
+    }
+
+    @Test public void workbookCellMetadataSurvivesTypeChangesAndUndoSave() throws Exception {
+        File template = new File(directory, "meta-template.xlsx");
+        File source = new File(directory, "meta-source.xlsx");
+        File textSaved = new File(directory, "meta-text.xlsx");
+        File undone = new File(directory, "meta-undone.xlsx");
+        File redone = new File(directory, "meta-redone.xlsx");
+        File blank = new File(directory, "meta-blank.xlsx");
+        String ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+        String ext = "urn:test";
+        try (NativeDocument ignored = new NativeDocument(
+                DesktopCoreNative.selfOfficeCreateWorkbook(template.getAbsolutePath(), "Sheet1"))) {
+        }
+        String xml = "<x:worksheet xmlns:x=\"" + ns + "\" xmlns:e=\"" + ext + "\""
+                + " xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\" mc:Ignorable=\"e\">"
+                + "<x:sheetData><x:row r=\"1\"><x:c r=\"A1\" s=\"0\" cm=\"7\" vm=\"8\" ph=\"1\""
+                + " e:t=\"foreign\" e:note=\"a &gt; b\">"
+                + "<x:v>12</x:v><e:v>opaque</e:v>"
+                + "<x:extLst><x:ext uri=\"urn:test:payload\"><e:payload>keep-me</e:payload></x:ext></x:extLst>"
+                + "</x:c></x:row></x:sheetData></x:worksheet>";
+        replaceDocumentParts(template, source, Collections.singletonMap("xl/worksheets/sheet1.xml", xml));
+        try (NativeDocument book = new NativeDocument(DesktopCoreNative.selfOfficeOpen(source.getAbsolutePath()))) {
+            assertCell(book, "number", 12.0);
+            setCell(book, "A1", "text", "猫");
+            book.execute(new JSONObject().put("action", "save_to").put("path", textSaved.getAbsolutePath()));
+            assertTrue(book.execute(new JSONObject().put("action", "undo")).getBoolean("dirty"));
+            book.execute(new JSONObject().put("action", "save_to").put("path", undone.getAbsolutePath()));
+            assertTrue(book.execute(new JSONObject().put("action", "redo")).getBoolean("dirty"));
+            book.execute(new JSONObject().put("action", "save_to").put("path", redone.getAbsolutePath()));
+            book.execute(new JSONObject().put("action", "set_cell").put("sheet", "Sheet1")
+                    .put("reference", "A1").put("value", new JSONObject().put("kind", "blank")));
+            book.execute(new JSONObject().put("action", "save_to").put("path", blank.getAbsolutePath()));
+        }
+        for (File file : new File[]{textSaved, undone, redone, blank}) assertA1Metadata(file, ns, ext);
+        assertSavedCell(textSaved, "text", "猫");
+        assertSavedCell(undone, "number", 12.0);
+        assertSavedCell(redone, "text", "猫");
+        assertSavedCell(blank, "blank", null);
+    }
+
+    private static void assertSavedCell(File file, String kind, Object expected) throws Exception {
+        try (NativeDocument reopened = new NativeDocument(DesktopCoreNative.selfOfficeOpen(file.getAbsolutePath()))) {
+            assertCell(reopened, kind, expected);
+        }
+    }
+
+    private static void assertCell(NativeDocument document, String kind, Object expected) throws Exception {
+        JSONArray found = document.query(cells("A1", "A1")).getJSONArray("cells");
+        assertEquals("A1 must stay present", 1, found.length());
+        JSONObject cell = found.getJSONObject(0);
+        assertEquals("style must survive", 0, cell.optInt("style", -1));
+        JSONObject value = cell.getJSONObject("value");
+        assertEquals(kind, value.getString("kind"));
+        if (expected == null) {
+            assertFalse("blank must not expose the foreign value", value.has("value"));
+        } else if (expected instanceof Double) {
+            assertEquals(((Double) expected).doubleValue(), value.getDouble("value"), 0.0);
+        } else {
+            assertEquals(expected, value.getString("value"));
+        }
+    }
+
+    private static void assertA1Metadata(File file, String ns, String ext) throws Exception {
+        DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
+        factory.setNamespaceAware(true);
+        Document sheet;
+        try (ZipFile archive = new ZipFile(file);
+             InputStream input = archive.getInputStream(archive.getEntry("xl/worksheets/sheet1.xml"))) {
+            sheet = factory.newDocumentBuilder().parse(input);
+        }
+        Element a1 = null;
+        NodeList cells = sheet.getElementsByTagNameNS(ns, "c");
+        for (int index = 0; index < cells.getLength(); index++) {
+            Element candidate = (Element) cells.item(index);
+            if ("A1".equals(candidate.getAttribute("r"))) {
+                assertNull("duplicate A1", a1);
+                a1 = candidate;
+            }
+        }
+        assertNotNull("A1 missing", a1);
+        assertEquals("0", a1.getAttribute("s"));
+        assertEquals("7", a1.getAttribute("cm"));
+        assertEquals("8", a1.getAttribute("vm"));
+        assertEquals("1", a1.getAttribute("ph"));
+        assertEquals("foreign", a1.getAttributeNS(ext, "t"));
+        assertEquals("a > b", a1.getAttributeNS(ext, "note"));
+        Element foreignValue = child(a1, ext, "v");
+        assertEquals("opaque", foreignValue.getTextContent());
+        Element extLst = child(a1, ns, "extLst");
+        assertEquals("keep-me", child(child(extLst, ns, "ext"), ext, "payload").getTextContent());
+        assertTrue("foreign value must precede extLst", precedes(sheet, foreignValue, extLst));
+        Element value = optionalChild(a1, ns, "is");
+        if (value == null) value = optionalChild(a1, ns, "v");
+        if (value != null) assertTrue("value must precede extLst", precedes(sheet, value, extLst));
+    }
+
+    private static Element child(Element parent, String ns, String localName) {
+        Element found = optionalChild(parent, ns, localName);
+        if (found != null) return found;
+        fail("missing " + localName + " in " + parent.getLocalName());
+        return null;
+    }
+
+    private static Element optionalChild(Element parent, String ns, String localName) {
+        for (Node node = parent.getFirstChild(); node != null; node = node.getNextSibling()) {
+            if (node.getNodeType() == Node.ELEMENT_NODE && ns.equals(node.getNamespaceURI())
+                    && localName.equals(node.getLocalName())) return (Element) node;
+        }
+        return null;
+    }
+
+    private static boolean precedes(Document document, Node first, Node second) {
+        NodeList elements = document.getElementsByTagName("*");
+        for (int index = 0; index < elements.getLength(); index++) {
+            if (elements.item(index) == first) return true;
+            if (elements.item(index) == second) return false;
+        }
+        return false;
     }
 
     @Test public void kotlinOwnerReleasesHandleAndErrorsPreserveDocument() throws Exception {

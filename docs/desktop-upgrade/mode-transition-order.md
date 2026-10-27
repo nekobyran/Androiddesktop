@@ -21,3 +21,11 @@
 调试宿主此前处于 `disabled-user` 状态，ActivityScenario 的两次解析失败均保留日志；测试临时启用宿主后已恢复其禁用状态。生命周期测试统一使用指向宿主包的显式 Intent。正式 code 44 的核心在最终清理后确认 READY / UID 2000 / protocol 11，真实创建、核对并释放 display 63（800×600 / 160 DPI），两项签名包用例通过，日志为 `physical-code44-final-core.log`。外部应用子页面归属、多个窗口间切换、音量变化后的 DPI/字号以及动画中间帧，仍需在已解锁的设备上复测。
 
 正式发布仍为 0.3.40 / code 44；本节记录后续源码修复，不表示正式 APK 已包含本次修改。
+
+## 设备重连后的复测（2026-10-27 18:38 +08）
+
+BRQ-AN00 / Android 12 重连后，正式 code 44 的核心诊断与虚拟显示生命周期两项再次通过（7.345 秒）：核心 READY、UID 2000、protocol 11，框架确认 display 64 为 800×600 / 160 DPI，并确认释放。此次观察到的是已有核心就绪，不能作为再次撤销授权后冷启动的证据。日志为 `physical-reconnected-code44-core.log`。
+
+当前调试构建的 `inheritedPhoneConfigurationKeepsDesktopProfileAndChrome` 与 `hidingWindowsDoesNotReleaseVisibleWorkspaceFont` 两项通过（14.315 秒，无跳过）：模拟手机配置输入 280 DPI / 1.7 字号时保留桌面 160 DPI / 1.35 字号和原 Dock；两个虚拟显示交替隐藏时保留工作区字体，离开工作区后恢复手机字体。前者是配置回调测试，后者是核心状态测试，均不证明应用画面已经显示或真实多窗口动画已经通过。日志为 `physical-reconnected-mode-font.log`。
+
+调试宿主测试前原为 `disabled-user`，测试结束已恢复；随后正式宿主再次认证核心 READY（PID 26195），单项诊断通过（3.988 秒），见 `physical-reconnected-formal-restored.log`。本次没有安装新正式 APK。设备仍为 `secure=true / showing=true / SCREEN_STATE_OFF`，已请求用户手动解锁，应用画面、多窗口切换、音量变化与异步模式动画仍待实际界面验收。

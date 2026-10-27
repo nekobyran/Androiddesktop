@@ -3,7 +3,6 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::error::Error;
 use std::fmt;
 use std::io::{self, Cursor, Read, Seek, Write};
-use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
 use tempfile::NamedTempFile;
@@ -795,6 +794,55 @@ fn parse_style_count(xml: &str) -> SpreadsheetResult<usize> {
         .count())
 }
 
+fn same_element(node: Node<'_, '_>, parent: Node<'_, '_>, name: &str) -> bool {
+    node.is_element()
+        && node.tag_name().name() == name
+        && node.tag_name().namespace() == parent.tag_name().namespace()
+}
+
+fn unqualified_attribute<'a>(node: Node<'a, '_>, name: &str) -> Option<&'a str> {
+    node.attributes()
+        .find(|attribute| attribute.namespace().is_none() && attribute.name() == name)
+        .map(|attribute| attribute.value())
+}
+
+fn worksheet_data<'a, 'input>(
+    document: &'a Document<'input>,
+    name: &str,
+) -> SpreadsheetResult<Node<'a, 'input>> {
+    let root = document.root_element();
+    root.children()
+        .find(|node| same_element(*node, root, "sheetData"))
+        .ok_or_else(|| {
+            SpreadsheetError::InvalidPackage(format!("worksheet {name} has no sheetData"))
+        })
+}
+
+fn worksheet_row_cells<'a, 'input>(
+    row: Node<'a, 'input>,
+    sheet: &'a str,
+) -> impl Iterator<Item = SpreadsheetResult<(CellAddress, Node<'a, 'input>)>> + 'a {
+    let row_number = unqualified_attribute(row, "r").and_then(|value| value.parse::<u32>().ok());
+    let mut next_column = 1;
+    row.children()
+        .filter(move |node| same_element(*node, row, "c"))
+        .map(move |node| {
+            let address = match unqualified_attribute(node, "r") {
+                Some(reference) => CellAddress::parse(reference)?,
+                None => CellAddress::new(
+                    row_number.ok_or_else(|| {
+                        SpreadsheetError::InvalidPackage(format!(
+                            "worksheet {sheet} row or cell reference missing"
+                        ))
+                    })?,
+                    next_column,
+                )?,
+            };
+            next_column = address.column().saturating_add(1);
+            Ok((address, node))
+        })
+}
+
 fn parse_worksheet_cells(
     sheet_name: &str,
     xml: &str,
@@ -802,39 +850,15 @@ fn parse_worksheet_cells(
     style_count: usize,
 ) -> SpreadsheetResult<BTreeMap<CellAddress, Cell>> {
     let document = Document::parse(xml)?;
-    let sheet_data = document
-        .descendants()
-        .find(|node| node.is_element() && node.tag_name().name() == "sheetData")
-        .ok_or_else(|| {
-            SpreadsheetError::InvalidPackage(format!("worksheet {sheet_name} has no sheetData"))
-        })?;
+    let sheet_data = worksheet_data(&document, sheet_name)?;
     let mut cells = BTreeMap::new();
     for row in sheet_data
         .children()
-        .filter(|node| node.is_element() && node.tag_name().name() == "row")
+        .filter(|node| same_element(*node, sheet_data, "row"))
     {
-        let row_number = row
-            .attribute("r")
-            .and_then(|value| value.parse::<u32>().ok());
-        let mut next_column = 1u32;
-        for cell_node in row
-            .children()
-            .filter(|node| node.is_element() && node.tag_name().name() == "c")
-        {
-            let address = match cell_node.attribute("r") {
-                Some(reference) => CellAddress::parse(reference)?,
-                None => {
-                    let row_number = row_number.ok_or_else(|| {
-                        SpreadsheetError::InvalidPackage(format!(
-                            "worksheet {sheet_name} row or cell reference missing"
-                        ))
-                    })?;
-                    CellAddress::new(row_number, next_column)?
-                }
-            };
-            next_column = address.column().saturating_add(1);
-            let style_index = cell_node
-                .attribute("s")
+        for entry in worksheet_row_cells(row, sheet_name) {
+            let (address, cell_node) = entry?;
+            let style_index = unqualified_attribute(cell_node, "s")
                 .map(|value| {
                     value.parse::<usize>().map_err(|_| {
                         SpreadsheetError::InvalidPackage(format!(
@@ -868,10 +892,7 @@ fn parse_cell_value(
     shared_strings: &[String],
     reference: &str,
 ) -> SpreadsheetResult<CellValue> {
-    if let Some(formula) = cell
-        .children()
-        .find(|node| node.is_element() && node.tag_name().name() == "f")
-    {
+    if let Some(formula) = cell.children().find(|node| same_element(*node, *cell, "f")) {
         let formula = formula.text().unwrap_or_default().trim();
         if formula.is_empty() {
             return Err(SpreadsheetError::MissingFormula {
@@ -883,10 +904,10 @@ fn parse_cell_value(
 
     let value_text = cell
         .children()
-        .find(|node| node.is_element() && node.tag_name().name() == "v")
+        .find(|node| same_element(*node, *cell, "v"))
         .and_then(|node| node.text())
         .unwrap_or_default();
-    let cell_type = cell.attribute("t").unwrap_or("n");
+    let cell_type = unqualified_attribute(*cell, "t").unwrap_or("n");
     match cell_type {
         "s" => {
             if value_text.trim().is_empty() {
@@ -907,11 +928,11 @@ fn parse_cell_value(
         "inlineStr" => {
             let text = cell
                 .children()
-                .find(|node| node.is_element() && node.tag_name().name() == "is")
+                .find(|node| same_element(*node, *cell, "is"))
                 .map(|inline| {
                     inline
                         .descendants()
-                        .filter(|node| node.is_element() && node.tag_name().name() == "t")
+                        .filter(|node| same_element(*node, inline, "t"))
                         .filter_map(|node| node.text())
                         .collect::<String>()
                 })
@@ -1635,7 +1656,7 @@ impl Spreadsheet {
         for worksheet in self.sheets.iter().filter(|worksheet| worksheet.modified) {
             replacements.insert(
                 worksheet.part_name.clone(),
-                render_worksheet_xml(worksheet)?,
+                xml_writer::render_worksheet_xml(worksheet)?,
             );
         }
 
@@ -1684,211 +1705,7 @@ impl Spreadsheet {
     }
 }
 
-struct XmlEdit {
-    range: Range<usize>,
-    replacement: String,
-}
-
-fn render_worksheet_xml(worksheet: &Worksheet) -> SpreadsheetResult<String> {
-    if worksheet.updated_cells.is_empty() {
-        return Ok(worksheet.original_xml.clone());
-    }
-    let xml = &worksheet.original_xml;
-    let document = Document::parse(xml)?;
-    let sheet_data = document
-        .descendants()
-        .find(|node| node.is_element() && node.tag_name().name() == "sheetData")
-        .ok_or_else(|| {
-            SpreadsheetError::InvalidPackage(format!(
-                "worksheet {} has no sheetData",
-                worksheet.name
-            ))
-        })?;
-    let sheet_data_range = sheet_data.range();
-    let sheet_data_text = &xml[sheet_data_range.clone()];
-
-    let mut row_ranges = BTreeMap::new();
-    for row in sheet_data
-        .children()
-        .filter(|node| node.is_element() && node.tag_name().name() == "row")
-    {
-        if let Some(row_number) = row
-            .attribute("r")
-            .and_then(|value| value.parse::<u32>().ok())
-        {
-            row_ranges.insert(row_number, row.range());
-        }
-    }
-
-    let mut cell_ranges = HashMap::new();
-    for cell in sheet_data
-        .descendants()
-        .filter(|node| node.is_element() && node.tag_name().name() == "c")
-    {
-        if let Some(reference) = cell.attribute("r") {
-            if let Ok(address) = CellAddress::parse(reference) {
-                cell_ranges.insert(address, cell.range());
-            }
-        }
-    }
-
-    let mut edits = Vec::new();
-    let mut missing_by_row: BTreeMap<u32, Vec<CellAddress>> = BTreeMap::new();
-    for address in &worksheet.updated_cells {
-        let cell = worksheet.cells.get(address).ok_or_else(|| {
-            SpreadsheetError::InvalidPackage(format!(
-                "updated cell {}!{address} is missing",
-                worksheet.name
-            ))
-        })?;
-        let replacement = render_cell_xml(*address, cell);
-        if let Some(range) = cell_ranges.get(address) {
-            edits.push(XmlEdit {
-                range: range.clone(),
-                replacement,
-            });
-        } else {
-            missing_by_row
-                .entry(address.row())
-                .or_default()
-                .push(*address);
-        }
-    }
-
-    let mut new_rows = Vec::new();
-    for (row, addresses) in &mut missing_by_row {
-        addresses.sort_by_key(|address| address.column());
-        let cells = addresses
-            .iter()
-            .map(|address| {
-                let cell = &worksheet.cells[address];
-                render_cell_xml(*address, cell)
-            })
-            .collect::<String>();
-        if let Some(range) = row_ranges.get(row) {
-            let row_text = &xml[range.clone()];
-            if row_text.trim_end().ends_with("/>") {
-                let opening = row_text
-                    .trim_end()
-                    .strip_suffix("/>")
-                    .unwrap_or(row_text)
-                    .trim_end();
-                edits.push(XmlEdit {
-                    range: range.clone(),
-                    replacement: format!("{opening}>{cells}</row>"),
-                });
-            } else {
-                let closing = row_text.rfind("</").ok_or_else(|| {
-                    SpreadsheetError::InvalidPackage(format!(
-                        "worksheet {} row {row} has no closing tag",
-                        worksheet.name
-                    ))
-                })?;
-                let position = range.start + closing;
-                edits.push(XmlEdit {
-                    range: position..position,
-                    replacement: cells,
-                });
-            }
-        } else {
-            new_rows.push((*row, format!("<row r=\"{row}\">{cells}</row>")));
-        }
-    }
-
-    if !new_rows.is_empty() {
-        let sheet_data_self_closing = sheet_data_text.trim_end().ends_with("/>");
-        let sheet_data_closing = if sheet_data_self_closing {
-            0
-        } else {
-            sheet_data_text.rfind("</").ok_or_else(|| {
-                SpreadsheetError::InvalidPackage(format!(
-                    "worksheet {} sheetData has no closing tag",
-                    worksheet.name
-                ))
-            })?
-        };
-        let mut rows_by_position: BTreeMap<usize, Vec<String>> = BTreeMap::new();
-        for (row_number, row_xml) in new_rows {
-            if sheet_data_self_closing {
-                rows_by_position
-                    .entry(sheet_data_range.start)
-                    .or_default()
-                    .push(row_xml);
-                continue;
-            }
-            let position = row_ranges
-                .range((row_number + 1)..)
-                .next()
-                .map(|(_, range)| range.start)
-                .unwrap_or(sheet_data_range.start + sheet_data_closing);
-            rows_by_position.entry(position).or_default().push(row_xml);
-        }
-        for (position, rows) in rows_by_position {
-            if sheet_data_self_closing {
-                let opening = sheet_data_text
-                    .trim_end()
-                    .strip_suffix("/>")
-                    .unwrap_or(sheet_data_text)
-                    .trim_end();
-                edits.push(XmlEdit {
-                    range: sheet_data_range.clone(),
-                    replacement: format!("{opening}>{}</sheetData>", rows.concat()),
-                });
-            } else {
-                edits.push(XmlEdit {
-                    range: position..position,
-                    replacement: rows.concat(),
-                });
-            }
-        }
-    }
-
-    edits.sort_by_key(|edit| std::cmp::Reverse(edit.range.start));
-    let mut edited_until = usize::MAX;
-    let mut rendered = xml.clone();
-    for edit in edits {
-        if edit.range.end > edited_until {
-            return Err(SpreadsheetError::InvalidPackage(format!(
-                "worksheet {} cell edits overlap",
-                worksheet.name
-            )));
-        }
-        edited_until = edit.range.start;
-        rendered.replace_range(edit.range, &edit.replacement);
-    }
-    Document::parse(&rendered)?;
-    Ok(rendered)
-}
-
-fn render_cell_xml(address: CellAddress, cell: &Cell) -> String {
-    let mut xml = format!("<c r=\"{address}\"");
-    if let Some(style_index) = cell.style_index {
-        xml.push_str(&format!(" s=\"{style_index}\""));
-    }
-    match &cell.value {
-        CellValue::Blank => xml.push_str("/>"),
-        CellValue::Text(text) => {
-            xml.push_str(" t=\"inlineStr\"><is><t xml:space=\"preserve\">");
-            xml.push_str(&escape_xml(text));
-            xml.push_str("</t></is></c>");
-        }
-        CellValue::Number(number) => {
-            xml.push_str(&format!("><v>{number}</v></c>"));
-        }
-        CellValue::Boolean(value) => {
-            xml.push_str(&format!(
-                " t=\"b\"><v>{}</v></c>",
-                if *value { 1 } else { 0 }
-            ));
-        }
-        CellValue::Formula(formula) => {
-            xml.push_str("><f>");
-            xml.push_str(&escape_xml(formula));
-            xml.push_str("</f></c>");
-        }
-    }
-    xml
-}
+mod xml_writer;
 
 fn escape_xml(value: &str) -> String {
     let mut escaped = String::with_capacity(value.len());
@@ -1904,6 +1721,9 @@ fn escape_xml(value: &str) -> String {
     }
     escaped
 }
+
+#[cfg(test)]
+mod xml_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1969,7 +1789,7 @@ mod tests {
  <extLst><ext uri="urn:androiddesktop:test"><opaque>keep-me</opaque></ext></extLst>
 </worksheet>"#;
 
-    const OTHER_SHEET: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+    pub(super) const OTHER_SHEET: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
  <sheetData><row r="1"><c r="A1"><v>10</v></c></row></sheetData>
  <pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/>
@@ -1986,7 +1806,11 @@ mod tests {
         Ok(())
     }
 
-    fn create_book(path: &Path, data_sheet: &str, other_sheet: &str) -> Result<(), Box<dyn Error>> {
+    pub(super) fn create_book(
+        path: &Path,
+        data_sheet: &str,
+        other_sheet: &str,
+    ) -> Result<(), Box<dyn Error>> {
         let output = File::create(path)?;
         let mut zip = ZipWriter::new(output);
         zip_entry(
@@ -2009,7 +1833,7 @@ mod tests {
         Ok(())
     }
 
-    fn read_entry(path: &Path, name: &str) -> Result<Vec<u8>, Box<dyn Error>> {
+    pub(super) fn read_entry(path: &Path, name: &str) -> Result<Vec<u8>, Box<dyn Error>> {
         let mut zip = ZipArchive::new(File::open(path)?)?;
         let mut bytes = Vec::new();
         zip.by_name(name)?.read_to_end(&mut bytes)?;

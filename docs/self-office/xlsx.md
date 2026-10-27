@@ -1,5 +1,17 @@
 # 自研 XLSX 核心：新建、读取、编辑、公式与保存
 
+## 单元格 XML 与命名空间保真（2026-10-27）
+
+已有单元格保留原始起始标签、命名空间声明和未知子元素，仅更新无命名空间的 `t` 类型属性以及 SpreadsheetML 命名空间内的直接 `f`、`v`、`is` 值节点。`r`、`s`、`cm`、`vm`、`ph`、外来同名属性、扩展 XML、实体和注释保持原字节；属性值中的 `>` 不会被误当作标签结束。`cm`、`vm` 保留已有元数据索引，不代表已实现元数据子包的编辑或求值。
+
+读取单元格时同样区分命名空间：外来 `t` 属性、`v` 或 `is` 元素不会成为真实单元格的类型或值。读写共用地址推断，省略 `r` 的现有单元格会被原位更新，不再插入重复单元格。新单元格按列号插入到行扩展之前；新行按行号插入。新增节点使用父级当前有效的限定名称，展开自闭合的 `row`、`sheetData` 时保留原前缀，支持局部前缀重新绑定和不同的默认命名空间。
+
+实施前核对 GitHub [Open XML SDK SpreadsheetML schema](https://github.com/dotnet/Open-XML-SDK/blob/main/data/schemas/schemas_openxmlformats_org_spreadsheetml_2006_main.json)（MIT）的 `CT_Cell` 属性与 `f` → `v` → `is` → `extLst` 顺序，并复查 [umya-spreadsheet Cell](https://github.com/MathNya/umya-spreadsheet/blob/master/src/structs/cell.rs) 的读写分层。实现继续使用本工程的原 XML 范围编辑和 `roxmltree`，未引入成品 Office 引擎或新依赖。
+
+四项真实文件用例先取得运行时 RED：元数据丢失、外来 `t` 被误当作类型、前缀 `row` 和 `sheetData` 闭合错误。修复后完整宿主 **193/193**（库 169、集成 10+6+8）、格式与严格 Clippy 通过。用例覆盖文字、公式、布尔、清空后保存重开、原扩展字节、无地址单元格、局部前缀与默认命名空间、自闭合节点和列顺序。日志为 `verification/self-office/cell-xml-extended-red-semantic-Final.log` 与 `cell-xml-green-Final.log`。
+
+四种 Android ABI 的实际 Rust 动态库、Debug APK、测试 APK 和 Lint 构建通过，用时 3 分 28 秒，Lint 为 0 错误、250 项现有警告。BRQ-AN00 / Android 12 的实际 APK JNI 回归 **12/12** 通过（1.076 秒，无跳过），新增两项验证前缀工作表真实命名空间，以及带元数据单元格的修改、撤销、重做、清空和每份输出重开。设备调试宿主原为 `disabled-user`，原地更新后保持该状态；没有卸载应用或改动正式安装包。日志为 `cell-xml-AndroidBuild.log`、`cell-xml-DeviceJni.log`，汇总见 `verification/self-office/cell-xml-verification.json`。生产 Office 界面和排版仍需接入自研引擎，这些数据用例不代表完整编辑窗口验收。
+
 ## 输入包由工作簿持有（2026-10-27）
 
 打开工作簿时，将原始 ZIP 读入不可变的 `Arc<[u8]>`；解析与保存使用内存游标，不再根据打开时的文件路径重新读取压缩包。输出在这份原始包上应用当前工作表修改，保留对应的共享字符串、样式、关系与未知 ZIP 条目。当前保存路径仍由 `OfficeSessions` 管理，另存为与撤销保持各自的职责。
@@ -71,10 +83,10 @@ book.save_to("/documents/example-edited.xlsx")?;
 1. 修改先进入内存工作表模型，只有执行 `save_to` 才写盘。
 2. 目标目录内的 `NamedTempFile` 接收完整 ZIP，`finish` 和 `sync_all` 后用 `persist` 提交。
 3. 未修改的 worksheet、`sharedStrings.xml`、`styles.xml`、媒体、批注、关系、自定义 XML 及其它未知 ZIP 条目通过 `raw_copy_file` 原样复制压缩流和元数据。
-4. 被修改的 worksheet 只替换目标 `<c>` 元素；不重建整个 XML。已有 `<mergeCells>`、页面属性、扩展元素和未改单元格保留原字节。
-5. 新单元格写入已有行末尾；缺失行按行号插入到下一个更大行号之前。
+4. 被修改的 worksheet 在原 XML 上更新目标单元格；保留该单元格的非类型属性、未知内容，以及工作表的 `<mergeCells>`、页面属性、扩展元素和未改单元格原字节。
+5. 新单元格按列号插入已有行，并位于行扩展之前；缺失行按行号插入到下一个更大行号之前。生成节点遵循父级命名空间。
 6. 新文字写成 worksheet 内的 `inlineStr`，不改动共享字符串表；原 `s` 样式索引随单元格写回。
-7. 保存到当前打开的源路径时，先完成临时包，再关闭源 ZIP 句柄并替换文件。
+7. 保存到当前路径时，先完成临时包，再关闭 ZIP 读取器并替换文件；原输入包由内存字节持有。
 
 ## 公式契约
 
@@ -107,7 +119,7 @@ book.save_to("/documents/example-edited.xlsx")?;
 - 公式保存为 `<f>`，不写缓存 `<v>`；应用需要显示计算值时调用 `evaluate_cell`。
 - 新单元格采用 `inlineStr`，不合并进共享字符串表。
 - 合并区、筛选、冻结窗格、图表、透视表、批注和条件格式未建模，但未修改 XML 会原样保留。
-- 当前是 Windows 主机的 Rust 库垂直路径，不包含 JNI、Android 渲染或真实 APK 接入。
+- 文件会话和 JSON/JNI 已进入 Android APK 并有真机数据回归；生产编辑界面仍需接入自研模型、排版和选择坐标。
 - 不宣称达到 WPS 级电子表格能力。
 
 ## 开源来源与许可
