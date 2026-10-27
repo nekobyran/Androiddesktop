@@ -1,5 +1,9 @@
 # 自研 Office 核心：文件模型、会话与格式
 
+## 撤销与重做（2026-10-27）
+
+Rust 文件会话与 JSON 桥新增 DOCX/ODT/XLSX 撤销、重做、保存点、单调 revision 和历史回收。普通输入使用改动片段，结构操作保留精确缓存状态，避免 Tab 物化后旧 run 编号失效。宿主 **187/187**、四 ABI 构建和真机 JNI **9/9** 通过；接口、性能数据与生产 UI 接通状态见 [self-office-undo.md](self-office-undo.md)。
+
 ## 有效段落样式与 JNI 验证（2026-10-27）
 
 新增 `OfficeDocument::computed_paragraph_style(paragraph)`，在读取段落时缓存计算结果。DOCX 按文档默认值、段落 `basedOn` 链和直接 `pPr` 合并；ODT 按默认样式、命名样式和自动样式合并。缩进、段前段后距使用点、百分比、字符或行单位，避免把文档格式绑定到 Android 的 DPI。Word 的 `line` 与 `lineRule` 分别继承，合并后再区分倍数、固定值与最小行距；显式 false 可以覆盖继承的分页控制。

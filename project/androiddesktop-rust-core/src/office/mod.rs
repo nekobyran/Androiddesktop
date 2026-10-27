@@ -1,4 +1,5 @@
 pub mod bridge;
+mod history;
 mod inline;
 mod package;
 mod paragraph_style;

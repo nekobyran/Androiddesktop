@@ -145,6 +145,8 @@ ODT 段落长度与百分比按 OASIS ODF 1.3 schema 核对，参考 [LibreOffic
 
 首帧绘制前截图的同步异常按 [AOSP PixelCopy](https://github.com/aosp-mirror/platform_frameworks_base/blob/main/graphics/java/android/view/PixelCopy.java) 的 Surface 前置条件处理；真机已复现无 backing Surface 时抛出 `IllegalArgumentException`，此时沿用既有截图失败路径直接应用所选模式，避免模式更新中断。
 
+自研 Office 撤销/重做参考 [evenorog/undo Record](https://github.com/evenorog/undo/blob/master/src/record.rs)（Apache-2.0）的线性命令历史、保存点和新编辑清除重做分支的逻辑。本工程使用文字改动片段、结构缓存检查点及单元格检查点实现，不引入该库，也不在每次输入时复制整篇文档；接口与验证见 [self-office-undo.md](docs/desktop-upgrade/self-office-undo.md)。
+
 ## License
 
 本项目自有源码使用 Apache-2.0；第三方组件按上述来源及随包许可证分发。

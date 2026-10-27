@@ -1,3 +1,4 @@
+use super::history::{Change, History};
 use super::{
     CellValue, ComputedValue, OfficeDocument, OfficeError, OfficeFormat, OfficeResult, Spreadsheet,
     SpreadsheetError,
@@ -6,6 +7,9 @@ use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
 use std::path::{Path, PathBuf};
+
+#[cfg(test)]
+mod history_tests;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OfficeSessionFormat {
@@ -97,6 +101,9 @@ pub struct OfficeSessionInfo {
     pub format: OfficeSessionFormat,
     pub path: Option<PathBuf>,
     pub dirty: bool,
+    pub can_undo: bool,
+    pub can_redo: bool,
+    pub revision: u64,
 }
 
 pub enum OfficeSessionDocument {
@@ -107,6 +114,16 @@ pub enum OfficeSessionDocument {
 struct Session {
     info: OfficeSessionInfo,
     document: OfficeSessionDocument,
+    history: History,
+}
+
+impl Session {
+    fn sync_history(&mut self) {
+        self.info.dirty = self.history.dirty();
+        self.info.can_undo = self.history.can_undo();
+        self.info.can_redo = self.history.can_redo();
+        self.info.revision = self.history.revision();
+    }
 }
 
 /// Each window/tab owns a session ID. Mutable models remain inside this owner so
@@ -227,11 +244,11 @@ impl OfficeSessions {
         let OfficeSessionDocument::Text(document) = &mut session.document else {
             return Err(OfficeSessionError::WrongDocumentKind(id));
         };
-        let before = document.revision();
-        let value = edit(document)?;
-        if document.revision() != before {
-            session.info.dirty = true;
+        let (value, change) = document.recorded_edit(edit)?;
+        if let Some(change) = change {
+            session.history.record(Change::Text(change));
         }
+        session.sync_history();
         Ok(value)
     }
 
@@ -246,6 +263,7 @@ impl OfficeSessions {
         let OfficeSessionDocument::Workbook(book) = &mut session.document else {
             return Err(OfficeSessionError::WrongDocumentKind(id));
         };
+        let before = book.checkpoint_cell(sheet, reference)?;
         match value {
             CellValue::Blank => book.clear_cell(sheet, reference)?,
             CellValue::Text(text) => book.set_text(sheet, reference, text)?,
@@ -253,8 +271,60 @@ impl OfficeSessions {
             CellValue::Boolean(boolean) => book.set_boolean(sheet, reference, boolean)?,
             CellValue::Formula(formula) => book.set_formula(sheet, reference, &formula)?,
         }
-        session.info.dirty = true;
+        let after = book.checkpoint_cell(sheet, reference)?;
+        if before != after {
+            session.history.record(Change::Cell {
+                sheet: sheet.into(),
+                reference: reference.into(),
+                before,
+                after,
+            });
+        }
+        session.sync_history();
         Ok(())
+    }
+
+    pub fn undo(&mut self, id: u64) -> OfficeSessionResult<bool> {
+        self.restore_history(id, false)
+    }
+    pub fn redo(&mut self, id: u64) -> OfficeSessionResult<bool> {
+        self.restore_history(id, true)
+    }
+
+    fn restore_history(&mut self, id: u64, forward: bool) -> OfficeSessionResult<bool> {
+        let session = self.session_mut(id)?;
+        let change = if forward {
+            session.history.redo_change()
+        } else {
+            session.history.undo_change()
+        };
+        let Some(change) = change else {
+            return Ok(false);
+        };
+        match (change, &mut session.document) {
+            (Change::Text(change), OfficeSessionDocument::Text(document)) => {
+                document.restore_change(change, forward)?
+            }
+            (
+                Change::Cell {
+                    sheet,
+                    reference,
+                    before,
+                    after,
+                },
+                OfficeSessionDocument::Workbook(book),
+            ) => {
+                book.restore_cell(sheet, reference, if forward { after } else { before })?;
+            }
+            _ => return Err(OfficeSessionError::WrongDocumentKind(id)),
+        }
+        if forward {
+            session.history.commit_redo();
+        } else {
+            session.history.commit_undo();
+        }
+        session.sync_history();
+        Ok(true)
     }
 
     pub fn evaluate_cell(
@@ -288,7 +358,8 @@ impl OfficeSessions {
             OfficeSessionDocument::Workbook(book) => book.save_to(path)?,
         }
         session.info.path = Some(path.into());
-        session.info.dirty = false;
+        session.history.saved();
+        session.sync_history();
         Ok(())
     }
 
@@ -316,8 +387,12 @@ impl OfficeSessions {
                     format,
                     path,
                     dirty: false,
+                    can_undo: false,
+                    can_redo: false,
+                    revision: 0,
                 },
                 document,
+                history: History::default(),
             },
         );
         id

@@ -56,6 +56,8 @@ enum Command {
         reference: String,
         value: InputCell,
     },
+    Undo,
+    Redo,
     Save,
     SaveTo {
         path: String,
@@ -183,7 +185,10 @@ impl OpenedDocument {
             OfficeSessionFormat::Odt => "odt",
             OfficeSessionFormat::Xlsx => "xlsx",
         };
-        Ok(json!({"id":handle,"format":format,"dirty":info.dirty,"path":info.path}))
+        Ok(
+            json!({"id":handle,"format":format,"dirty":info.dirty,"path":info.path,
+            "canUndo":info.can_undo,"canRedo":info.can_redo,"revision":info.revision}),
+        )
     }
 
     fn execute(&mut self, command: Command) -> BridgeResult<()> {
@@ -227,6 +232,8 @@ impl OpenedDocument {
                 };
                 self.sessions.set_cell(self.id, &sheet, &reference, value)
             }
+            Command::Undo => self.sessions.undo(self.id).map(|_| ()),
+            Command::Redo => self.sessions.redo(self.id).map(|_| ()),
             Command::Save => self.sessions.save(self.id),
             Command::SaveTo { path } => self.sessions.save_to(self.id, path),
         };
@@ -388,6 +395,11 @@ mod tests {
             output.finish().unwrap();
             let bridge = OfficeBridge::default();
             let id = bridge.open(path.to_str().unwrap()).unwrap();
+            let initial: Value =
+                serde_json::from_str(&bridge.execute(id, r#"{"action":"undo"}"#).unwrap()).unwrap();
+            assert_eq!(initial["canUndo"], false);
+            assert_eq!(initial["canRedo"], false);
+            assert_eq!(initial["revision"], 0);
             let query = json!({"query":"paragraphs","offset":0,"limit":1});
             let style = read(&bridge, id, query.clone())["paragraphs"][0]["computedStyle"].clone();
             assert_eq!(style["alignment"], "center", "{extension}");
@@ -410,6 +422,23 @@ mod tests {
             bridge
                 .execute(id, &json!({"action":"save_to","path":saved}).to_string())
                 .unwrap();
+            let undone: Value =
+                serde_json::from_str(&bridge.execute(id, r#"{"action":"undo"}"#).unwrap()).unwrap();
+            assert_eq!(undone["dirty"], true);
+            assert_eq!(undone["canRedo"], true);
+            assert_eq!(
+                read(&bridge, id, query.clone())["paragraphs"][0]["runs"][0]["text"],
+                "Original"
+            );
+            assert_eq!(
+                read(&bridge, id, query.clone())["paragraphs"][0]["computedStyle"],
+                style
+            );
+            let redone: Value =
+                serde_json::from_str(&bridge.execute(id, r#"{"action":"redo"}"#).unwrap()).unwrap();
+            assert_eq!(redone["dirty"], false);
+            assert_eq!(redone["canUndo"], true);
+            assert!(redone["revision"].as_u64().unwrap() > undone["revision"].as_u64().unwrap());
             bridge.close(id).unwrap();
             let reopened = bridge.open(saved.to_str().unwrap()).unwrap();
             let page = read(&bridge, reopened, query);
@@ -476,6 +505,72 @@ mod tests {
         let after = read(&bridge, id, query);
         assert_eq!(after["paragraphs"][0]["runs"][0]["text"], "Changed");
         assert_eq!(after["paragraphs"][0]["runs"][0]["computedStyle"], style);
+    }
+
+    #[test]
+    fn bridge_workbook_undo_restores_original_cell_markup_after_save() {
+        use crate::office::Spreadsheet;
+        use std::io::{Read, Write};
+        use zip::{write::SimpleFileOptions, ZipArchive, ZipWriter};
+
+        let folder = tempdir().unwrap();
+        let template = folder.path().join("template.xlsx");
+        let path = folder.path().join("rich.xlsx");
+        Spreadsheet::create(&template, "Sheet1").unwrap();
+        {
+            let mut source = ZipArchive::new(fs::File::open(template).unwrap()).unwrap();
+            let mut output = ZipWriter::new(fs::File::create(&path).unwrap());
+            for index in 0..source.len() {
+                let entry = source.by_index(index).unwrap();
+                if entry.name() == "xl/worksheets/sheet1.xml" {
+                    output
+                        .start_file(entry.name(), SimpleFileOptions::default())
+                        .unwrap();
+                    output.write_all(br#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" s="0" cm="2" vm="3"><v>7</v></c></row></sheetData></worksheet>"#).unwrap();
+                } else {
+                    output.raw_copy_file(entry).unwrap();
+                }
+            }
+            output
+                .start_file("custom/vendor.bin", SimpleFileOptions::default())
+                .unwrap();
+            output.write_all(b"unknown payload").unwrap();
+            output.finish().unwrap();
+        }
+        let bridge = OfficeBridge::default();
+        let id = bridge.open(path.to_str().unwrap()).unwrap();
+        bridge.execute(id, r#"{"action":"set_cell","sheet":"Sheet1","reference":"A1","value":{"kind":"number","value":9}}"#).unwrap();
+        bridge.execute(id, r#"{"action":"save"}"#).unwrap();
+        bridge.execute(id, r#"{"action":"undo"}"#).unwrap();
+        bridge.execute(id, r#"{"action":"save"}"#).unwrap();
+        let mut archive = ZipArchive::new(fs::File::open(&path).unwrap()).unwrap();
+        let mut xml = String::new();
+        archive
+            .by_name("xl/worksheets/sheet1.xml")
+            .unwrap()
+            .read_to_string(&mut xml)
+            .unwrap();
+        assert!(xml.contains(r#"cm="2" vm="3""#));
+        assert!(xml.contains("<v>7</v>"));
+        let mut vendor = Vec::new();
+        archive
+            .by_name("custom/vendor.bin")
+            .unwrap()
+            .read_to_end(&mut vendor)
+            .unwrap();
+        assert_eq!(vendor, b"unknown payload");
+        assert!(bridge.execute(id, r#"{"action":"set_cell","sheet":"Missing","reference":"A1","value":{"kind":"number","value":4}}"#).is_err());
+        let info = read(&bridge, id, json!({"query":"info"}));
+        assert_eq!(info["canRedo"], true);
+        assert_eq!(info["dirty"], false);
+        bridge.execute(id, r#"{"action":"redo"}"#).unwrap();
+        let cells = read(
+            &bridge,
+            id,
+            json!({"query":"cells","sheet":"Sheet1","start":"A1","end":"A1"}),
+        );
+        assert_eq!(cells["cells"][0]["style"], 0);
+        assert_eq!(cells["cells"][0]["value"]["value"], 9.0);
     }
 
     #[test]

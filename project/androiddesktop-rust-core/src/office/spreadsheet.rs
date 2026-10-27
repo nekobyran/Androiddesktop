@@ -242,6 +242,21 @@ pub struct Cell {
     style_index: Option<usize>,
 }
 
+#[derive(Clone, PartialEq)]
+pub(super) struct CellCheckpoint {
+    cell: Option<Cell>,
+    updated: bool,
+}
+
+impl CellCheckpoint {
+    pub(super) fn heap_bytes(&self) -> usize {
+        match self.cell.as_ref().map(Cell::value) {
+            Some(CellValue::Text(text) | CellValue::Formula(text)) => text.len(),
+            _ => 0,
+        }
+    }
+}
+
 impl Cell {
     pub fn value(&self) -> &CellValue {
         &self.value
@@ -548,9 +563,60 @@ impl Spreadsheet {
             .ok_or_else(|| SpreadsheetError::UnknownSheet(sheet.to_string()))?;
         let address = CellAddress::parse(reference)?;
         let worksheet = &mut self.sheets[sheet_index];
+        if worksheet
+            .cells
+            .get(&address)
+            .is_some_and(|cell| cell.value == value)
+            || (value == CellValue::Blank && !worksheet.cells.contains_key(&address))
+        {
+            return Ok(());
+        }
         let style_index = worksheet.cells.get(&address).and_then(Cell::style_index);
         worksheet.cells.insert(address, Cell { value, style_index });
         worksheet.updated_cells.insert(address);
+        worksheet.modified = true;
+        Ok(())
+    }
+
+    pub(super) fn checkpoint_cell(
+        &self,
+        sheet: &str,
+        reference: &str,
+    ) -> SpreadsheetResult<CellCheckpoint> {
+        let index = self
+            .sheet_index(sheet)
+            .ok_or_else(|| SpreadsheetError::UnknownSheet(sheet.into()))?;
+        let address = CellAddress::parse(reference)?;
+        let worksheet = &self.sheets[index];
+        Ok(CellCheckpoint {
+            cell: worksheet.cells.get(&address).cloned(),
+            updated: worksheet.updated_cells.contains(&address),
+        })
+    }
+
+    pub(super) fn restore_cell(
+        &mut self,
+        sheet: &str,
+        reference: &str,
+        checkpoint: &CellCheckpoint,
+    ) -> SpreadsheetResult<()> {
+        let index = self
+            .sheet_index(sheet)
+            .ok_or_else(|| SpreadsheetError::UnknownSheet(sheet.into()))?;
+        let address = CellAddress::parse(reference)?;
+        let worksheet = &mut self.sheets[index];
+        if let Some(cell) = &checkpoint.cell {
+            worksheet.cells.insert(address, cell.clone());
+        } else {
+            worksheet.cells.remove(&address);
+        }
+        if checkpoint.updated {
+            worksheet.updated_cells.insert(address);
+        } else {
+            worksheet.updated_cells.remove(&address);
+        }
+        // The source ZIP may already contain a newer saved version. Even an empty
+        // updated set must rewrite this part from cached original_xml after undo.
         worksheet.modified = true;
         Ok(())
     }

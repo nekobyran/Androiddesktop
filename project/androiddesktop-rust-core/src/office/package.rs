@@ -13,8 +13,10 @@ use std::sync::Arc;
 use tempfile::NamedTempFile;
 use zip::{write::SimpleFileOptions, ZipArchive, ZipWriter};
 
+mod history;
 mod range_edit;
 mod text_xml;
+pub(super) use history::TextChange;
 
 pub(super) const WORD_NS: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 const OFFICE_NS: &str = "urn:oasis:names:tc:opendocument:xmlns:office:1.0";
@@ -265,6 +267,8 @@ pub struct OfficeDocument {
     edits: BTreeMap<usize, TextEdit>,
     xml_changed: bool,
     revision: u64,
+    recording_history: bool,
+    last_change: Option<TextChange>,
 }
 
 impl OfficeDocument {
@@ -317,6 +321,8 @@ impl OfficeDocument {
             edits: BTreeMap::new(),
             xml_changed: false,
             revision: 0,
+            recording_history: false,
+            last_change: None,
         })
     }
 
@@ -358,7 +364,7 @@ impl OfficeDocument {
         text: impl Into<String>,
     ) -> OfficeResult<()> {
         let replacement = text_xml::normalize(self.format, &text.into())?;
-        self.set_run_text(paragraph, run, replacement)
+        self.set_run_text(paragraph, run, replacement, None)
     }
 
     /// Stores a fully prepared run replacement as a lazy text edit.
@@ -370,12 +376,20 @@ impl OfficeDocument {
         paragraph: usize,
         run: usize,
         replacement: String,
+        supplied_change: Option<TextChange>,
     ) -> OfficeResult<()> {
         let run_entry = self
             .paragraphs
             .get_mut(paragraph)
             .and_then(|entry| entry.runs.get_mut(run))
             .ok_or(OfficeError::RunIndex { paragraph, run })?;
+        if run_entry.text == replacement {
+            return Ok(());
+        }
+        let change = self.recording_history.then(|| {
+            supplied_change
+                .unwrap_or_else(|| TextChange::run(paragraph, run, &run_entry.text, &replacement))
+        });
         self.edits.insert(
             run_entry.text_range.start,
             TextEdit {
@@ -386,6 +400,7 @@ impl OfficeDocument {
             },
         );
         run_entry.text = replacement;
+        self.last_change = change;
         self.revision += 1;
         Ok(())
     }
@@ -479,7 +494,14 @@ impl OfficeDocument {
             spliced.push_str(&source[..begin]);
             spliced.push_str(&normalized);
             spliced.push_str(&source[finish..]);
-            return self.set_run_text(paragraph, run, spliced);
+            let change = self.recording_history.then(|| TextChange::Run {
+                paragraph,
+                run,
+                start: begin,
+                removed: source[begin..finish].to_owned(),
+                inserted: normalized.clone(),
+            });
+            return self.set_run_text(paragraph, run, spliced, change);
         }
 
         let xml = self.rendered_xml();
@@ -591,13 +613,23 @@ impl OfficeDocument {
     }
 
     fn commit_structure(&mut self, xml: String) -> OfficeResult<()> {
+        if xml == self.rendered_xml() {
+            return Ok(());
+        }
         let parsed = Document::parse(&xml)?;
         let paragraphs = read_paragraphs(self.format, &xml, &parsed, &self.styles)?;
+        // Rendering above is immutable. Preserve the exact pre-commit run mapping,
+        // including lazy edits that have not yet become native inline controls.
+        let before = self.recording_history.then(|| self.history_checkpoint());
         self.xml = xml;
         self.paragraphs = paragraphs;
         self.edits.clear();
         self.xml_changed = true;
         self.revision += 1;
+        self.last_change = before.map(|before| TextChange::Structure {
+            before: Box::new(before),
+            after: Box::new(self.history_checkpoint()),
+        });
         Ok(())
     }
 

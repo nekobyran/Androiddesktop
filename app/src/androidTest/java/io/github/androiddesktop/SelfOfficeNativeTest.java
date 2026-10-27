@@ -76,6 +76,13 @@ public class SelfOfficeNativeTest {
                         .put("paragraph", 0).put("run", 0).put("text", "猫😀"));
                 assertComputedStyle(document);
                 document.execute(new JSONObject().put("action", "save_to").put("path", saved.getAbsolutePath()));
+                JSONObject undone = document.execute(new JSONObject().put("action", "undo"));
+                assertTrue(undone.getBoolean("dirty"));
+                assertTrue(undone.getBoolean("canRedo"));
+                assertEquals("Original", text(document.query(paragraphs(0, 1)), 0));
+                assertComputedStyle(document);
+                assertFalse(document.execute(new JSONObject().put("action", "redo")).getBoolean("dirty"));
+                assertComputedStyle(document);
             }
             try (NativeDocument reopened = new NativeDocument(DesktopCoreNative.selfOfficeOpen(saved.getAbsolutePath()))) {
                 assertEquals("猫😀", text(reopened.query(paragraphs(0, 1)), 0));
@@ -103,6 +110,53 @@ public class SelfOfficeNativeTest {
         assertEquals("Emph", style.getString("styleName"));
         assertFalse(style.has("italic"));
         assertFalse(style.has("highlightRgb"));
+    }
+
+    @Test public void undoRedoPreservesStructureSavepointsAndWorkbookValues() throws Exception {
+        for (String format : new String[]{"docx", "odt"}) {
+            File saved = new File(directory, "history." + format);
+            try (NativeDocument document = new NativeDocument(DesktopCoreNative.selfOfficeCreate(format))) {
+                assertFalse(document.query(info()).getBoolean("canUndo"));
+                document.execute(new JSONObject().put("action", "replace_run_text").put("paragraph", 0).put("run", 0).put("text", "A😀\tB"));
+                document.execute(new JSONObject().put("action", "save_to").put("path", saved.getAbsolutePath()));
+                document.execute(new JSONObject().put("action", "append_paragraph").put("text", "second"));
+                document.execute(new JSONObject().put("action", "remove_paragraph").put("paragraph", 0));
+                document.execute(new JSONObject().put("action", "undo"));
+                assertEquals(2, document.query(paragraphs(0, 4)).getInt("total"));
+                assertFalse(document.execute(new JSONObject().put("action", "undo")).getBoolean("dirty"));
+                assertTrue(document.execute(new JSONObject().put("action", "undo")).getBoolean("dirty"));
+                assertEquals("", text(document.query(paragraphs(0, 1)), 0));
+                JSONObject redone = document.execute(new JSONObject().put("action", "redo"));
+                assertFalse(redone.getBoolean("dirty"));
+                long revision = redone.getLong("revision");
+                assertThrows(IllegalArgumentException.class, () -> document.execute(new JSONObject()
+                        .put("action", "replace_text_range").put("paragraph", 0).put("start_utf16", 2).put("end_utf16", 2).put("text", "bad")));
+                assertTrue(document.query(info()).getBoolean("canRedo"));
+                assertEquals(revision, document.query(info()).getLong("revision"));
+                document.execute(new JSONObject().put("action", "replace_text_range").put("paragraph", 0)
+                        .put("start_utf16", 0).put("end_utf16", 1).put("text", "X"));
+                assertFalse(document.query(info()).getBoolean("canRedo"));
+                document.execute(new JSONObject().put("action", "save"));
+            }
+            try (NativeDocument reopened = new NativeDocument(DesktopCoreNative.selfOfficeOpen(saved.getAbsolutePath()))) {
+                assertEquals("X😀\tB", reopened.query(new JSONObject().put("query", "paragraph_text").put("paragraph", 0)).getString("text"));
+                assertFalse(reopened.query(info()).getBoolean("canUndo"));
+            }
+        }
+        File saved = new File(directory, "history.xlsx");
+        try (NativeDocument book = new NativeDocument(DesktopCoreNative.selfOfficeCreateWorkbook(saved.getAbsolutePath(), "Sheet1"))) {
+            setCell(book, "A1", "text", "猫");
+            book.execute(new JSONObject().put("action", "save"));
+            setCell(book, "A1", "number", 9);
+            book.execute(new JSONObject().put("action", "save"));
+            assertTrue(book.execute(new JSONObject().put("action", "undo")).getBoolean("dirty"));
+            book.execute(new JSONObject().put("action", "save"));
+        }
+        try (NativeDocument reopened = new NativeDocument(DesktopCoreNative.selfOfficeOpen(saved.getAbsolutePath()))) {
+            JSONObject value = reopened.query(cells("A1", "A1")).getJSONArray("cells").getJSONObject(0).getJSONObject("value");
+            assertEquals("text", value.getString("kind"));
+            assertEquals("猫", value.getString("value"));
+        }
     }
 
     private void textRoundtrip(String format, String part) throws Exception {
