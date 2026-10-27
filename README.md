@@ -147,6 +147,8 @@ ODT 段落长度与百分比按 OASIS ODF 1.3 schema 核对，参考 [LibreOffic
 
 自研 Office 撤销/重做参考 [evenorog/undo Record](https://github.com/evenorog/undo/blob/master/src/record.rs)（Apache-2.0）的线性命令历史、保存点和新编辑清除重做分支的逻辑。本工程使用文字改动片段、结构缓存检查点及单元格检查点实现，不引入该库，也不在每次输入时复制整篇文档；接口与验证见 [self-office-undo.md](docs/desktop-upgrade/self-office-undo.md)。
 
+XLSX 输入所有权参考 [calamine `Xlsx<RS>`](https://github.com/tafia/calamine/blob/master/src/xlsx/mod.rs)（MIT）持有 ZIP 输入的边界；包缓存复用本工程 DOCX 的不可变字节方案，修复另存为后原文件删除或被替换导致的保存失败及条目混用，见 [xlsx.md](docs/self-office/xlsx.md)。
+
 ## License
 
 本项目自有源码使用 Apache-2.0；第三方组件按上述来源及随包许可证分发。

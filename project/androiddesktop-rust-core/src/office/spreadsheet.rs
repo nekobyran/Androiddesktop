@@ -2,10 +2,10 @@ use roxmltree::{Document, Node};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::error::Error;
 use std::fmt;
-use std::fs::File;
-use std::io::{self, Read, Seek, Write};
+use std::io::{self, Cursor, Read, Seek, Write};
 use std::ops::Range;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+use std::sync::Arc;
 use tempfile::NamedTempFile;
 use zip::result::ZipError;
 use zip::write::SimpleFileOptions;
@@ -341,7 +341,7 @@ impl Worksheet {
 
 #[derive(Debug)]
 pub struct Spreadsheet {
-    source: PathBuf,
+    package: Arc<[u8]>,
     sheets: Vec<Worksheet>,
     shared_strings: Vec<String>,
     style_count: usize,
@@ -400,9 +400,8 @@ impl Spreadsheet {
         Self::open(target)
     }
     pub fn open(path: impl AsRef<Path>) -> SpreadsheetResult<Self> {
-        let source = path.as_ref().to_path_buf();
-        let file = File::open(&source)?;
-        let mut archive = ZipArchive::new(file)?;
+        let package: Arc<[u8]> = std::fs::read(path)?.into();
+        let mut archive = ZipArchive::new(Cursor::new(Arc::clone(&package)))?;
         let workbook_xml = read_required_part(&mut archive, "xl/workbook.xml")?;
         let relationships_xml = read_required_part(&mut archive, "xl/_rels/workbook.xml.rels")?;
         let relationships = parse_relationships(&relationships_xml)?;
@@ -449,7 +448,7 @@ impl Spreadsheet {
         }
 
         Ok(Self {
-            source,
+            package,
             sheets,
             shared_strings,
             style_count,
@@ -615,8 +614,8 @@ impl Spreadsheet {
         } else {
             worksheet.updated_cells.remove(&address);
         }
-        // The source ZIP may already contain a newer saved version. Even an empty
-        // updated set must rewrite this part from cached original_xml after undo.
+        // Restoring history changes the sheet state, including when the restored
+        // address set is empty and rendering uses cached original_xml.
         worksheet.modified = true;
         Ok(())
     }
@@ -1641,7 +1640,7 @@ impl Spreadsheet {
         }
 
         let mut replacements_seen = BTreeSet::new();
-        let mut source = ZipArchive::new(File::open(&self.source)?)?;
+        let mut source = ZipArchive::new(Cursor::new(self.package.as_ref()))?;
         let parent = target
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
@@ -2022,6 +2021,52 @@ mod tests {
             ComputedValue::Number(number) => number,
             other => panic!("expected number, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn test_saves_use_opened_package_after_source_is_removed_or_replaced(
+    ) -> Result<(), Box<dyn Error>> {
+        for changed_source in ["removed", "invalid", "other_workbook"] {
+            let folder = tempdir()?;
+            let source = folder.path().join("source.xlsx");
+            let saved = folder.path().join("saved.xlsx");
+            create_book(&source, DATA_SHEET, OTHER_SHEET)?;
+            let mut book = Spreadsheet::open(&source)?;
+            book.save_to(&saved)?;
+            match changed_source {
+                "removed" => std::fs::remove_file(&source)?,
+                "invalid" => std::fs::write(&source, b"external replacement")?,
+                _ => {
+                    let replacement = folder.path().join("replacement.xlsx");
+                    Spreadsheet::create(&replacement, "Unrelated")?;
+                    std::fs::write(&source, std::fs::read(replacement)?)?;
+                }
+            }
+            book.set_number("Data", "C1", 11.0)?;
+            book.save_to(&saved)?;
+            assert_eq!(
+                read_entry(&saved, "customXml/item.bin")?,
+                [0, 159, 146, 150, 255, 7]
+            );
+            assert_eq!(
+                read_entry(&saved, "xl/worksheets/sheet2.xml")?,
+                OTHER_SHEET.as_bytes()
+            );
+            let reopened = Spreadsheet::open(&saved)?;
+            assert_eq!(
+                reopened.sheet("Data").unwrap().cell("C1")?.value(),
+                &CellValue::Number(11.0)
+            );
+            assert_eq!(
+                reopened.sheet("Data").unwrap().cell("C1")?.style_index(),
+                Some(1)
+            );
+            assert_eq!(
+                reopened.sheet("Data").unwrap().cell("B1")?.value(),
+                &CellValue::Text("猫 & Ω".into())
+            );
+        }
+        Ok(())
     }
 
     #[test]

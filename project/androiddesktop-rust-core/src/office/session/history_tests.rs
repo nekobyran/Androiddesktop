@@ -165,3 +165,30 @@ fn undo_workbook_after_overwrite_save_restores_missing_cell_and_value() -> Offic
     assert!(sessions.undo(id).is_err());
     Ok(())
 }
+
+#[test]
+fn save_as_workbook_keeps_working_after_source_removal_with_undo() -> OfficeSessionResult<()> {
+    let folder = tempdir().unwrap();
+    let source = folder.path().join("source.xlsx");
+    let saved = folder.path().join("renamed.xlsx");
+    let mut sessions = OfficeSessions::default();
+    let id = sessions.create_workbook(&source, "Sheet1")?;
+    sessions.set_cell(id, "Sheet1", "A1", CellValue::Text("source & 猫".into()))?;
+    sessions.save_to(id, &saved)?;
+    std::fs::remove_file(&source).unwrap();
+    sessions.set_cell(id, "Sheet1", "A1", CellValue::Number(9.0))?;
+    sessions.save(id)?;
+    assert!(sessions.undo(id)?);
+    assert!(sessions.info(id)?.dirty);
+    sessions.save(id)?;
+    assert_eq!(sessions.info(id)?.path.as_deref(), Some(saved.as_path()));
+    assert!(!sessions.info(id)?.dirty);
+    assert!(sessions.info(id)?.can_redo);
+    let book = Spreadsheet::open(&saved)?;
+    assert_eq!(
+        book.sheet("Sheet1").unwrap().cell("A1")?.value(),
+        &CellValue::Text("source & 猫".into())
+    );
+    assert!(!source.exists());
+    Ok(())
+}

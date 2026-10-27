@@ -1,5 +1,17 @@
 # 自研 XLSX 核心：新建、读取、编辑、公式与保存
 
+## 输入包由工作簿持有（2026-10-27）
+
+打开工作簿时，将原始 ZIP 读入不可变的 `Arc<[u8]>`；解析与保存使用内存游标，不再根据打开时的文件路径重新读取压缩包。输出在这份原始包上应用当前工作表修改，保留对应的共享字符串、样式、关系与未知 ZIP 条目。当前保存路径仍由 `OfficeSessions` 管理，另存为与撤销保持各自的职责。
+
+这修复了已实际复现的保存失败：另存为后删除原文件，继续编辑并保存会报找不到原文件。也避免原文件被替换时，保存把新文件的 ZIP 条目与当前缓存的旧工作表混在一起。包的压缩字节随打开的文档驻留内存，关闭且没有在途操作持有后释放；历史检查点不复制该包。
+
+实施前核对 GitHub [calamine `Xlsx<RS>`](https://github.com/tafia/calamine/blob/master/src/xlsx/mod.rs)（MIT）持有 `ZipArchive<RS>` 的输入所有权，字节缓存沿用本工程 DOCX 的现有方案，没有新增依赖或原路径回退。
+
+真实文件回归先取得删除原文件后保存失败的 RED，随后完整宿主 **189/189**（库 165、集成 10+6+8）、格式和严格 Clippy 通过。覆盖原文件删除、无效内容替换、另一有效工作簿替换，以及另存为后继续保存/撤销，核对共享字符串、样式、未修改工作表与未知 ZIP 条目。四种 Android ABI、Debug APK、测试 APK 和 Lint 通过（0 错误、250 项现有警告）。BRQ-AN00 / Android 12 实际 APK 的 JNI 回归 **10/10** 通过，用时 0.751 秒；新增用例验证删除/替换原文件后的保存、撤销和输出重开。
+
+日志为 `verification/self-office/source-package-red-Final.log`、`source-package-green-Final.log`、`source-package-AndroidBuild.log` 和 `source-package-DeviceJni.log`，汇总见 `source-package-verification.json`。这些用例验证文件模型与 JNI，不代表生产编辑窗口已切换到自研引擎。
+
 ## 范围
 
 本段位于 `project/androiddesktop-rust-core/src/office/spreadsheet.rs`，提供独立的 XLSX 文件模型。它复用现有 `zip`、`roxmltree`、`tempfile` 依赖，不调用 LibreOffice、WPS、`umya-spreadsheet`、`calamine` 或其它成品 Office 引擎。

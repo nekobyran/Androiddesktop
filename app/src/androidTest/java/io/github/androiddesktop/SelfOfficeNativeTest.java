@@ -159,6 +159,36 @@ public class SelfOfficeNativeTest {
         }
     }
 
+    @Test public void workbookSaveAsOwnsItsSourceAfterDeletionOrReplacement() throws Exception {
+        for (String changedSource : new String[]{"deleted", "replaced"}) {
+            File source = new File(directory, "source-" + changedSource + ".xlsx");
+            File saved = new File(directory, "saved-" + changedSource + ".xlsx");
+            try (NativeDocument book = new NativeDocument(DesktopCoreNative.selfOfficeCreateWorkbook(source.getAbsolutePath(), "Sheet1"))) {
+                setCell(book, "A1", "text", "source & 猫");
+                book.execute(new JSONObject().put("action", "save_to").put("path", saved.getAbsolutePath()));
+                if ("deleted".equals(changedSource)) {
+                    assertTrue(source.delete());
+                } else {
+                    try (FileOutputStream output = new FileOutputStream(source)) {
+                        output.write("external replacement".getBytes(StandardCharsets.UTF_8));
+                    }
+                }
+                setCell(book, "A1", "number", 9);
+                book.execute(new JSONObject().put("action", "save"));
+                book.execute(new JSONObject().put("action", "undo"));
+                JSONObject result = book.execute(new JSONObject().put("action", "save"));
+                assertEquals(saved.getAbsolutePath(), result.getString("path"));
+                assertFalse(result.getBoolean("dirty"));
+                assertTrue(result.getBoolean("canRedo"));
+            }
+            try (NativeDocument reopened = new NativeDocument(DesktopCoreNative.selfOfficeOpen(saved.getAbsolutePath()))) {
+                JSONObject value = reopened.query(cells("A1", "A1")).getJSONArray("cells").getJSONObject(0).getJSONObject("value");
+                assertEquals("text", value.getString("kind"));
+                assertEquals("source & 猫", value.getString("value"));
+            }
+        }
+    }
+
     private void textRoundtrip(String format, String part) throws Exception {
         File output = new File(directory, "文档猫." + format);
         long closed;
