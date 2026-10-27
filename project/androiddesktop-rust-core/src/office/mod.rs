@@ -1,6 +1,7 @@
 pub mod bridge;
 mod inline;
 mod package;
+mod paragraph_style;
 mod session;
 mod spreadsheet;
 mod style;
@@ -8,6 +9,10 @@ pub use inline::{OfficeControl, OfficeControlKind, OfficeInline};
 pub use package::{
     OfficeDocument, OfficeError, OfficeFormat, OfficeParagraph, OfficeResult, OfficeSnapshot,
     OfficeTextRun, ParagraphKind,
+};
+pub use paragraph_style::{
+    ComputedParagraphStyle, ParagraphAlignment, ParagraphBreak, ParagraphLength,
+    ParagraphLineSpacing,
 };
 pub use session::{
     OfficeSessionDocument, OfficeSessionError, OfficeSessionFormat, OfficeSessionInfo,

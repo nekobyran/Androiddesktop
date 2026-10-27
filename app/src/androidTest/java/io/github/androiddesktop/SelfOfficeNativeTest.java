@@ -62,12 +62,12 @@ public class SelfOfficeNativeTest {
             Map<String, String> parts = new LinkedHashMap<>();
             if ("docx".equals(format)) {
                 String ns = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
-                parts.put("word/document.xml", "<w:document xmlns:w=\"" + ns + "\"><w:body><w:p><w:pPr><w:pStyle w:val=\"Body\"/></w:pPr><w:r><w:rPr><w:rStyle w:val=\"Emph\"/><w:b w:val=\"0\"/></w:rPr><w:t>Original</w:t></w:r></w:p></w:body></w:document>");
-                parts.put("word/styles.xml", "<w:styles xmlns:w=\"" + ns + "\"><w:style w:type=\"paragraph\" w:styleId=\"Body\"><w:rPr><w:b/><w:sz w:val=\"24\"/></w:rPr></w:style><w:style w:type=\"character\" w:styleId=\"Emph\"><w:rPr><w:color w:val=\"FF3300\"/></w:rPr></w:style></w:styles>");
+                parts.put("word/document.xml", "<w:document xmlns:w=\"" + ns + "\"><w:body><w:p><w:pPr><w:pStyle w:val=\"Body\"/><w:jc w:val=\"center\"/><w:keepNext w:val=\"0\"/></w:pPr><w:r><w:rPr><w:rStyle w:val=\"Emph\"/><w:b w:val=\"0\"/></w:rPr><w:t>Original</w:t></w:r></w:p></w:body></w:document>");
+                parts.put("word/styles.xml", "<w:styles xmlns:w=\"" + ns + "\"><w:style w:type=\"paragraph\" w:styleId=\"Body\"><w:pPr><w:ind w:left=\"720\"/><w:spacing w:after=\"80\" w:line=\"360\"/><w:keepNext/></w:pPr><w:rPr><w:b/><w:sz w:val=\"24\"/></w:rPr></w:style><w:style w:type=\"character\" w:styleId=\"Emph\"><w:rPr><w:color w:val=\"FF3300\"/></w:rPr></w:style></w:styles>");
             } else {
                 String namespaces = "xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\" xmlns:fo=\"urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0\"";
                 parts.put("content.xml", "<office:document-content " + namespaces + "><office:automatic-styles><style:style style:name=\"Emph\" style:family=\"text\"><style:text-properties fo:font-weight=\"normal\" fo:color=\"#FF3300\" fo:background-color=\"transparent\"/></style:style></office:automatic-styles><office:body><office:text><text:p text:style-name=\"Body\"><text:span text:style-name=\"Emph\">Original</text:span></text:p></office:text></office:body></office:document-content>");
-                parts.put("styles.xml", "<office:document-styles " + namespaces + "><office:styles><style:style style:name=\"Body\" style:family=\"paragraph\"><style:text-properties fo:font-weight=\"bold\" fo:font-size=\"12pt\" fo:background-color=\"#FFFF00\"/></style:style></office:styles></office:document-styles>");
+                parts.put("styles.xml", "<office:document-styles " + namespaces + "><office:styles><style:style style:name=\"Body\" style:family=\"paragraph\"><style:paragraph-properties fo:text-align=\"center\" fo:margin-left=\"36pt\" fo:margin-bottom=\"4pt\" fo:line-height=\"150%\" fo:keep-with-next=\"auto\"/><style:text-properties fo:font-weight=\"bold\" fo:font-size=\"12pt\" fo:background-color=\"#FFFF00\"/></style:style></office:styles></office:document-styles>");
             }
             replaceDocumentParts(template, source, parts);
             try (NativeDocument document = new NativeDocument(DesktopCoreNative.selfOfficeOpen(source.getAbsolutePath()))) {
@@ -85,8 +85,18 @@ public class SelfOfficeNativeTest {
     }
 
     private static void assertComputedStyle(NativeDocument document) throws Exception {
-        JSONObject style = document.query(paragraphs(0, 1)).getJSONArray("paragraphs")
-                .getJSONObject(0).getJSONArray("runs").getJSONObject(0).getJSONObject("computedStyle");
+        JSONObject paragraph = document.query(paragraphs(0, 1)).getJSONArray("paragraphs").getJSONObject(0);
+        JSONObject paragraphStyle = paragraph.getJSONObject("computedStyle");
+        assertEquals("center", paragraphStyle.getString("alignment"));
+        assertEquals("Body", paragraphStyle.getString("styleName"));
+        assertFalse(paragraphStyle.getBoolean("keepWithNext"));
+        assertFalse(paragraphStyle.has("bidi"));
+        assertEquals("points", paragraphStyle.getJSONObject("indentLeft").getString("kind"));
+        assertEquals(36.0, paragraphStyle.getJSONObject("indentLeft").getDouble("value"), 0.0);
+        assertEquals(4.0, paragraphStyle.getJSONObject("spaceAfter").getDouble("value"), 0.0);
+        assertEquals("multiple", paragraphStyle.getJSONObject("lineSpacing").getString("kind"));
+        assertEquals(1.5, paragraphStyle.getJSONObject("lineSpacing").getDouble("value"), 0.0);
+        JSONObject style = paragraph.getJSONArray("runs").getJSONObject(0).getJSONObject("computedStyle");
         assertFalse(style.getBoolean("bold"));
         assertEquals(12.0, style.getDouble("fontSizePt"), 0.0);
         assertEquals(0xFF3300, style.getInt("colorRgb"));

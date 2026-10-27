@@ -1002,9 +1002,6 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     }
 
     private fun rebuildDesktopChrome() {
-
-        customization = customizationStore.load()
-
         finderBar?.let { if (it.parent === rootLayer) rootLayer.removeView(it) }
         if (::dockHolder.isInitialized && dockHolder.parent === rootLayer) rootLayer.removeView(dockHolder)
         bottomBar?.let { if (it.parent === rootLayer) rootLayer.removeView(it) }
@@ -3726,7 +3723,12 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         val profile = GlobalUiScale.profile(platformContext, updated.displayMode)
         if (::rootLayer.isInitialized && (appliedUiMetrics.densityDpi != profile.densityDpi || appliedUiFontScale != profile.fontScale)) {
             displayModeTransition.change { applyUiDisplayProfile(profile); applyDesktopCustomizationNow(updated) }
-        } else applyDesktopCustomizationNow(updated)
+        } else {
+            // A newer change can return to the currently applied profile while an
+            // older PixelCopy request is still pending. Invalidate that old apply.
+            if (::rootLayer.isInitialized) displayModeTransition.dispose()
+            applyDesktopCustomizationNow(updated)
+        }
     }
 
     private fun applyDesktopCustomizationNow(updated: DesktopCustomization) {
@@ -5143,8 +5145,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         val task = Runnable {
             shizukuRecoveryRunnable = null
             if (isFinishing || isDestroyed) return@Runnable
-            customization = customizationStore.load()
-            val channel = customization.privilegeChannel
+            val channel = customizationStore.load().privilegeChannel
             val plan = DesktopCoreNative.privilegeChannelPlan(channel.ordinal).toList()
             if (PrivilegedCoreRecovery.BACKEND_SHIZUKU_SUI !in plan) return@Runnable
             val shizuku = ShizukuCoreBridge.get(this).status()

@@ -1,5 +1,17 @@
 # 自研 Office 核心：文件模型、会话与格式
 
+## 有效段落样式与 JNI 验证（2026-10-27）
+
+新增 `OfficeDocument::computed_paragraph_style(paragraph)`，在读取段落时缓存计算结果。DOCX 按文档默认值、段落 `basedOn` 链和直接 `pPr` 合并；ODT 按默认样式、命名样式和自动样式合并。缩进、段前段后距使用点、百分比、字符或行单位，避免把文档格式绑定到 Android 的 DPI。Word 的 `line` 与 `lineRule` 分别继承，合并后再区分倍数、固定值与最小行距；显式 false 可以覆盖继承的分页控制。
+
+公开字段包括对齐、左右及逻辑首尾缩进、首行缩进、段前段后距、行距、最小行高、附加行距、与下段同页、段中不分页、孤行控制、分页、双向文字和样式名。`paragraphs[].computedStyle` 提供段落格式；`paragraphs[].runs[].computedStyle` 继续提供文字格式。文本输入保留段落缓存，结构编辑沿用既有样式表重新建立段落映射。
+
+四项文件回归最先取得缺少计算接口的 RED；JSON 桥回归又实际复现了缺少 `computedStyle`、对齐字段为 null 的失败。补齐后格式检查、严格 Clippy、完整宿主测试 **180/180**（库 156、集成 10+6+8）通过，覆盖两种格式的跨桥查询、输入、保存及重开。四种 Android ABI 动态库、Debug APK、测试 APK 及 Lint 构建通过（0 错误、250 项现有警告）。BRQ-AN00 / Android 12 实际 APK 的 JNI 回归 **8/8** 通过，用时 0.523 秒；其中样式用例同时验证段落与文字格式的查询、输入、保存和重开。
+
+后续首帧 Surface 修复的最终 APK 再次通过同一组 **8/8** JNI 回归，用时 0.714 秒。日志分别在 `verification/self-office/paragraph-style-Red.log`、`paragraph-style-Final.log`、`paragraph-bridge-Red.log`、`paragraph-bridge-Final.log`、`paragraph-style-AndroidBuild.log`、`paragraph-style-DeviceJni.log`、`mode-surface-AndroidBuild.log` 和 `mode-surface-DeviceJni.log`。JNI 用例不要求解锁设备，不代表真实 Office 编辑窗口或排版视觉验收。
+
+结构参考 GitHub [docx-rs ParagraphProperty](https://github.com/bokuweb/docx-rs/blob/main/docx-core/src/documents/elements/paragraph_property.rs)、[LineSpacing](https://github.com/bokuweb/docx-rs/blob/main/docx-core/src/documents/elements/line_spacing.rs) 与 [Indent](https://github.com/bokuweb/docx-rs/blob/main/docx-core/src/documents/elements/indent.rs)（MIT）。ODT 长度按 [OASIS ODF 1.3 schema](https://github.com/LibreOffice/core/blob/master/schema/odf1.3/OpenDocument-v1.3-schema.rng) 核对；实现沿用现有 XML/ZIP 依赖。段落计算结果仍需排版和生产编辑界面消费。
+
 ## 有效文字样式与 Android 验证（2026-10-27）
 
 Rust 新增 DOCX/ODT 有效文字样式查询。DOCX 按文档默认值、段落样式的 `basedOn` 链、字符样式链、直接 `rPr` 合并；样式链中的粗斜体/删除线使用 toggle 语义，直接格式的 false 则关闭对应属性。ODT 分别管理段落和文字样式，读取命名与自动样式，按外层到内层合并 span。读取按命名空间 URI 匹配，不依赖 `w:` 等固定前缀。

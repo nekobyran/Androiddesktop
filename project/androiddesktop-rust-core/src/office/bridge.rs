@@ -247,7 +247,7 @@ impl OpenedDocument {
                     let kind = match paragraph.kind() { ParagraphKind::Paragraph => "paragraph", ParagraphKind::Heading => "heading" };
                     let runs: Vec<_> = paragraph.runs().iter().map(|run| json!({"text":run.text(),"style":run.style_name(),"formattingXml":run.formatting_xml(),"computedStyle":run.computed_style()})).collect();
                     let (utf16_length,inlines)=inline_json(paragraph);
-                    json!({"kind":kind,"style":paragraph.style_name(),"formattingXml":paragraph.formatting_xml(),"runs":runs,"inlines":inlines,"utf16Length":utf16_length})
+                    json!({"kind":kind,"style":paragraph.style_name(),"formattingXml":paragraph.formatting_xml(),"computedStyle":paragraph.computed_style(),"runs":runs,"inlines":inlines,"utf16Length":utf16_length})
                 }).collect();
                 Ok(
                     json!({"offset":offset,"total":document.paragraphs().len(),"revision":document.revision(),"paragraphs":paragraphs}),
@@ -328,6 +328,94 @@ mod tests {
 
     fn read(bridge: &OfficeBridge, id: i64, request: Value) -> Value {
         serde_json::from_str(&bridge.query(id, &request.to_string()).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn bridge_paragraph_style_survives_edit_save_and_reopen() {
+        use crate::office::{OfficeDocument, OfficeFormat};
+        use std::io::{Cursor, Write};
+        use zip::{write::SimpleFileOptions, ZipArchive, ZipWriter};
+
+        for (format, extension, part, content, stylesheet) in [
+            (
+                OfficeFormat::Docx,
+                "docx",
+                "word/document.xml",
+                r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:pPr><w:pStyle w:val="Body"/><w:jc w:val="center"/><w:keepNext w:val="0"/></w:pPr><w:r><w:t>Original</w:t></w:r></w:p></w:body></w:document>"#,
+                r#"<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:style w:type="paragraph" w:styleId="Body"><w:pPr><w:ind w:left="720"/><w:spacing w:after="80" w:line="360"/><w:keepNext/></w:pPr></w:style></w:styles>"#,
+            ),
+            (
+                OfficeFormat::Odt,
+                "odt",
+                "content.xml",
+                r#"<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"><office:body><office:text><text:p text:style-name="Body">Original</text:p></office:text></office:body></office:document-content>"#,
+                r#"<office:document-styles xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0"><office:styles><style:style style:name="Body" style:family="paragraph"><style:paragraph-properties fo:text-align="center" fo:margin-left="36pt" fo:margin-bottom="4pt" fo:line-height="150%" fo:keep-with-next="auto"/></style:style></office:styles></office:document-styles>"#,
+            ),
+        ] {
+            let folder = tempdir().unwrap();
+            let template = folder.path().join(format!("template.{extension}"));
+            let path = folder.path().join(format!("paragraph.{extension}"));
+            let saved = folder.path().join(format!("saved.{extension}"));
+            OfficeDocument::create(format)
+                .unwrap()
+                .save_to(&template)
+                .unwrap();
+            let mut source = ZipArchive::new(Cursor::new(fs::read(template).unwrap())).unwrap();
+            let mut output = ZipWriter::new(fs::File::create(&path).unwrap());
+            let style_part = if format == OfficeFormat::Docx {
+                "word/styles.xml"
+            } else {
+                "styles.xml"
+            };
+            for index in 0..source.len() {
+                let entry = source.by_index(index).unwrap();
+                let replacement = if entry.name() == part {
+                    Some(content)
+                } else if entry.name() == style_part {
+                    Some(stylesheet)
+                } else {
+                    None
+                };
+                if let Some(xml) = replacement {
+                    output
+                        .start_file(entry.name(), SimpleFileOptions::default())
+                        .unwrap();
+                    output.write_all(xml.as_bytes()).unwrap();
+                } else {
+                    output.raw_copy_file(entry).unwrap();
+                }
+            }
+            output.finish().unwrap();
+            let bridge = OfficeBridge::default();
+            let id = bridge.open(path.to_str().unwrap()).unwrap();
+            let query = json!({"query":"paragraphs","offset":0,"limit":1});
+            let style = read(&bridge, id, query.clone())["paragraphs"][0]["computedStyle"].clone();
+            assert_eq!(style["alignment"], "center", "{extension}");
+            assert_eq!(style["indentLeft"], json!({"kind":"points","value":36.0}));
+            assert_eq!(style["spaceAfter"], json!({"kind":"points","value":4.0}));
+            assert_eq!(style["lineSpacing"], json!({"kind":"multiple","value":1.5}));
+            assert_eq!(style["keepWithNext"], false);
+            assert_eq!(style["styleName"], "Body");
+            assert!(style.get("bidi").is_none());
+            bridge
+                .execute(
+                    id,
+                    r#"{"action":"replace_run_text","paragraph":0,"run":0,"text":"猫😀"}"#,
+                )
+                .unwrap();
+            assert_eq!(
+                read(&bridge, id, query.clone())["paragraphs"][0]["computedStyle"],
+                style
+            );
+            bridge
+                .execute(id, &json!({"action":"save_to","path":saved}).to_string())
+                .unwrap();
+            bridge.close(id).unwrap();
+            let reopened = bridge.open(saved.to_str().unwrap()).unwrap();
+            let page = read(&bridge, reopened, query);
+            assert_eq!(page["paragraphs"][0]["computedStyle"], style);
+            assert_eq!(page["paragraphs"][0]["runs"][0]["text"], "猫😀");
+        }
     }
 
     #[test]

@@ -53,8 +53,15 @@ class DesktopModeTransition(private val window: Window, private val root: FrameL
                 }
             }
         }
-        if (Build.VERSION.SDK_INT >= 26) PixelCopy.request(window, bitmap, { captured(it == PixelCopy.SUCCESS) }, Handler(Looper.getMainLooper()))
-        else { val canvas = Canvas(bitmap); canvas.scale(scale, scale); root.draw(canvas); captured(true) }
+        if (Build.VERSION.SDK_INT >= 26) {
+            try {
+                PixelCopy.request(window, bitmap, { captured(it == PixelCopy.SUCCESS) }, Handler(Looper.getMainLooper()))
+            } catch (_: IllegalArgumentException) {
+                // Before the first draw there is no backing Surface to capture.
+                // Apply the requested state through the existing capture-failure path.
+                captured(false)
+            }
+        } else { val canvas = Canvas(bitmap); canvas.scale(scale, scale); root.draw(canvas); captured(true) }
     }
     fun clear() {
         animator?.removeAllListeners(); animator?.cancel(); animator = null

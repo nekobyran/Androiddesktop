@@ -1,4 +1,5 @@
 use super::inline::{odt_inline_context, odt_span_style, read_control, OfficeInline};
+use super::paragraph_style::ComputedParagraphStyle;
 use super::style::{ComputedTextStyle, StyleCatalog};
 use roxmltree::{Document, Node};
 use std::collections::BTreeMap;
@@ -160,6 +161,7 @@ pub enum ParagraphKind {
 pub struct OfficeParagraph {
     kind: ParagraphKind,
     style_name: Option<String>,
+    computed_style: ComputedParagraphStyle,
     formatting_xml: Option<String>,
     runs: Vec<OfficeTextRun>,
     inlines: Vec<OfficeInline>,
@@ -172,6 +174,10 @@ impl OfficeParagraph {
 
     pub fn style_name(&self) -> Option<&str> {
         self.style_name.as_deref()
+    }
+
+    pub fn computed_style(&self) -> &ComputedParagraphStyle {
+        &self.computed_style
     }
 
     pub fn formatting_xml(&self) -> Option<&str> {
@@ -328,6 +334,16 @@ impl OfficeDocument {
             .and_then(|entry| entry.runs.get(run))
             .map(|entry| entry.computed_style.clone())
             .ok_or(OfficeError::RunIndex { paragraph, run })
+    }
+
+    pub fn computed_paragraph_style(
+        &self,
+        paragraph: usize,
+    ) -> OfficeResult<ComputedParagraphStyle> {
+        self.paragraphs
+            .get(paragraph)
+            .map(|entry| entry.computed_style.clone())
+            .ok_or(OfficeError::ParagraphIndex(paragraph))
     }
 
     pub fn revision(&self) -> u64 {
@@ -825,6 +841,7 @@ fn read_paragraphs(
         paragraphs.push(OfficeParagraph {
             kind,
             style_name,
+            computed_style: styles.resolve_paragraph(format, paragraph),
             formatting_xml,
             runs,
             inlines,

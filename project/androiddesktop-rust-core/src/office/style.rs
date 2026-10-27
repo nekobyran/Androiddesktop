@@ -37,18 +37,21 @@ struct StyleProperties {
 }
 
 use super::package::{OfficeFormat, OfficeResult, TEXT_NS, WORD_NS};
+use super::paragraph_style::{self, ComputedParagraphStyle, ParagraphProperties};
 use roxmltree::{Document, Node};
 use std::collections::{BTreeMap, BTreeSet};
 
 const OFFICE_NS: &str = "urn:oasis:names:tc:opendocument:xmlns:office:1.0";
-const STYLE_NS: &str = "urn:oasis:names:tc:opendocument:xmlns:style:1.0";
-const FO_NS: &str = "urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0";
+pub(super) const STYLE_NS: &str = "urn:oasis:names:tc:opendocument:xmlns:style:1.0";
+pub(super) const FO_NS: &str = "urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0";
 
 #[derive(Default)]
 pub(super) struct StyleCatalog {
     word_defaults: StyleProperties,
     word_default_paragraph: Option<String>,
     word_default_character: Option<String>,
+    word_paragraph_defaults: ParagraphProperties,
+    odt_paragraph_defaults: ParagraphProperties,
     odt_default_paragraph: StyleProperties,
     odt_default_text: StyleProperties,
     paragraphs: BTreeMap<String, NamedStyle>,
@@ -58,6 +61,7 @@ pub(super) struct StyleCatalog {
 struct NamedStyle {
     parent: Option<String>,
     properties: StyleProperties,
+    paragraph: ParagraphProperties,
 }
 
 impl ComputedTextStyle {
@@ -135,6 +139,15 @@ impl StyleCatalog {
         if let Some(rpr) = defaults {
             self.word_defaults = word_properties(rpr);
         }
+        self.word_paragraph_defaults = styles
+            .descendants()
+            .find(|node| node.has_tag_name((WORD_NS, "pPrDefault")))
+            .and_then(|node| {
+                node.children()
+                    .find(|child| child.has_tag_name((WORD_NS, "pPr")))
+            })
+            .map(paragraph_style::word_properties)
+            .unwrap_or_default();
 
         for style in styles
             .descendants()
@@ -161,7 +174,19 @@ impl StyleCatalog {
                 .find(|child| child.has_tag_name((WORD_NS, "rPr")))
                 .map(word_properties)
                 .unwrap_or_default();
-            target.insert(id.to_owned(), NamedStyle { parent, properties });
+            let paragraph = style
+                .children()
+                .find(|child| child.has_tag_name((WORD_NS, "pPr")))
+                .map(paragraph_style::word_properties)
+                .unwrap_or_default();
+            target.insert(
+                id.to_owned(),
+                NamedStyle {
+                    parent,
+                    properties,
+                    paragraph,
+                },
+            );
         }
     }
 
@@ -170,6 +195,14 @@ impl StyleCatalog {
             .descendants()
             .filter(|node| node.has_tag_name((STYLE_NS, "default-style")))
         {
+            if default.attribute((STYLE_NS, "family")) == Some("paragraph") {
+                if let Some(properties) = default
+                    .children()
+                    .find(|child| child.has_tag_name((STYLE_NS, "paragraph-properties")))
+                {
+                    self.odt_paragraph_defaults = paragraph_style::odt_properties(properties);
+                }
+            }
             let properties = default
                 .children()
                 .find(|child| child.has_tag_name((STYLE_NS, "text-properties")))
@@ -205,7 +238,19 @@ impl StyleCatalog {
                 .find(|child| child.has_tag_name((STYLE_NS, "text-properties")))
                 .map(odt_properties)
                 .unwrap_or_default();
-            target.insert(name.to_owned(), NamedStyle { parent, properties });
+            let paragraph = style
+                .children()
+                .find(|child| child.has_tag_name((STYLE_NS, "paragraph-properties")))
+                .map(paragraph_style::odt_properties)
+                .unwrap_or_default();
+            target.insert(
+                name.to_owned(),
+                NamedStyle {
+                    parent,
+                    properties,
+                    paragraph,
+                },
+            );
         }
     }
 
@@ -219,6 +264,56 @@ impl StyleCatalog {
             OfficeFormat::Docx => self.resolve_word(paragraph, token),
             OfficeFormat::Odt => self.resolve_odt(paragraph, token),
         }
+    }
+
+    pub(super) fn resolve_paragraph(
+        &self,
+        format: OfficeFormat,
+        paragraph: Node<'_, '_>,
+    ) -> ComputedParagraphStyle {
+        let mut properties = match format {
+            OfficeFormat::Docx => self.word_paragraph_defaults.clone(),
+            OfficeFormat::Odt => self.odt_paragraph_defaults.clone(),
+        };
+        let direct = paragraph
+            .children()
+            .find(|node| node.has_tag_name((WORD_NS, "pPr")));
+        let name = match format {
+            OfficeFormat::Docx => direct
+                .and_then(|node| {
+                    node.children()
+                        .find(|child| child.has_tag_name((WORD_NS, "pStyle")))
+                })
+                .and_then(|node| node.attribute((WORD_NS, "val")))
+                .or(self.word_default_paragraph.as_deref()),
+            OfficeFormat::Odt => paragraph.attribute((TEXT_NS, "style-name")),
+        };
+        if let Some(name) = name {
+            let mut chain = Vec::new();
+            let mut visited = BTreeSet::new();
+            let mut current = Some(name);
+            while let Some(id) = current {
+                if !visited.insert(id) {
+                    break;
+                }
+                let Some(style) = self.paragraphs.get(id) else {
+                    break;
+                };
+                chain.push(&style.paragraph);
+                current = style.parent.as_deref();
+            }
+            for style in chain.into_iter().rev() {
+                properties.apply(style);
+            }
+        }
+        if format == OfficeFormat::Docx {
+            if let Some(direct) = direct {
+                properties.apply(&paragraph_style::word_properties(direct));
+            }
+        }
+        let mut computed = properties.finish(format);
+        computed.style_name = name.map(str::to_owned);
+        computed
     }
 
     fn resolve_word(&self, paragraph: Node<'_, '_>, token: Node<'_, '_>) -> ComputedTextStyle {
@@ -352,7 +447,7 @@ fn word_properties(rpr: Node<'_, '_>) -> StyleProperties {
     }
 }
 
-fn word_on(value: &str) -> bool {
+pub(super) fn word_on(value: &str) -> bool {
     !matches!(value, "0" | "false" | "off" | "no")
 }
 
@@ -487,6 +582,119 @@ mod tests {
     const TEXT_NS: &str = "urn:oasis:names:tc:opendocument:xmlns:text:1.0";
     const STYLE_NS: &str = "urn:oasis:names:tc:opendocument:xmlns:style:1.0";
     const FO_NS: &str = "urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0";
+
+    #[test]
+    fn test_paragraph_style_docx_cascade_keeps_individual_properties() {
+        let document = format!(
+            r#"<w:document xmlns:w="{WORD_NS}"><w:body><w:p><w:pPr><w:pStyle w:val="Body"/><w:jc w:val="center"/><w:spacing w:before="0"/><w:ind w:hanging="240"/></w:pPr><w:r><w:t>Body</w:t></w:r></w:p></w:body></w:document>"#
+        );
+        let styles = format!(
+            r#"<w:styles xmlns:w="{WORD_NS}"><w:docDefaults><w:pPrDefault><w:pPr><w:spacing w:after="80"/></w:pPr></w:pPrDefault></w:docDefaults><w:style w:type="paragraph" w:styleId="Base"><w:pPr><w:ind w:left="720" w:right="360"/><w:jc w:val="both"/></w:pPr></w:style><w:style w:type="paragraph" w:styleId="Body"><w:basedOn w:val="Base"/></w:style></w:styles>"#
+        );
+        let (_folder, path) = docx(&document, &styles);
+        let opened = OfficeDocument::open(path).unwrap();
+        let value = serde_json::to_value(opened.computed_paragraph_style(0).unwrap()).unwrap();
+        assert_eq!(value["alignment"], "center");
+        assert_eq!(value["styleName"], "Body");
+        for (key, expected) in [
+            ("indentLeft", 36.0),
+            ("indentRight", 18.0),
+            ("firstLineIndent", -12.0),
+            ("spaceBefore", 0.0),
+            ("spaceAfter", 4.0),
+        ] {
+            assert_eq!(value[key]["kind"], "points", "{key}");
+            assert_eq!(value[key]["value"].as_f64(), Some(expected), "{key}");
+        }
+    }
+
+    #[test]
+    fn test_paragraph_style_docx_line_rule_merges_before_unit_conversion() {
+        for (direct, kind, expected) in [
+            (r#"w:line="360" w:lineRule="auto""#, "multiple", 1.5),
+            (r#"w:line="400" w:lineRule="exact""#, "exactly", 20.0),
+            (r#"w:line="240" w:lineRule="atLeast""#, "atLeast", 12.0),
+            (r#"w:lineRule="exact""#, "exactly", 24.0),
+        ] {
+            let document = format!(
+                r#"<w:document xmlns:w="{WORD_NS}"><w:body><w:p><w:pPr><w:pStyle w:val="Body"/><w:spacing {direct}/><w:keepNext w:val="0"/><w:keepLines w:val="false"/><w:widowControl w:val="off"/><w:pageBreakBefore/></w:pPr><w:r><w:t>Line</w:t></w:r></w:p></w:body></w:document>"#
+            );
+            let styles = format!(
+                r#"<w:styles xmlns:w="{WORD_NS}"><w:style w:type="paragraph" w:styleId="Body"><w:pPr><w:spacing w:line="480" w:lineRule="auto"/><w:keepNext/><w:keepLines/><w:widowControl/></w:pPr></w:style></w:styles>"#
+            );
+            let (_folder, path) = docx(&document, &styles);
+            let opened = OfficeDocument::open(path).unwrap();
+            let value = serde_json::to_value(opened.computed_paragraph_style(0).unwrap()).unwrap();
+            assert_eq!(value["lineSpacing"]["kind"], kind);
+            assert_eq!(value["lineSpacing"]["value"].as_f64(), Some(expected));
+            for key in ["keepWithNext", "keepTogether", "widowControl"] {
+                assert_eq!(value[key], false, "{key}");
+            }
+            assert_eq!(value["breakBefore"], "page");
+        }
+    }
+
+    #[test]
+    fn test_paragraph_style_odt_keeps_relative_lengths_and_named_inheritance() {
+        let content = format!(
+            r#"<office:document-content xmlns:office="{OFFICE_NS}" xmlns:text="{TEXT_NS}" xmlns:style="{STYLE_NS}" xmlns:fo="{FO_NS}"><office:automatic-styles><style:style style:name="P1" style:family="paragraph" style:parent-style-name="Body"><style:paragraph-properties fo:text-align="center" fo:margin-top="0cm" fo:keep-with-next="auto" fo:line-height="150%" fo:text-indent="-5%" fo:margin-right="10%"/></style:style></office:automatic-styles><office:body><office:text><text:p text:style-name="P1">Body</text:p></office:text></office:body></office:document-content>"#
+        );
+        let styles = format!(
+            r#"<office:document-styles xmlns:office="{OFFICE_NS}" xmlns:style="{STYLE_NS}" xmlns:fo="{FO_NS}"><office:styles><style:default-style style:family="paragraph"><style:paragraph-properties fo:margin-bottom="4pt"/></style:default-style><style:style style:name="Body" style:family="paragraph"><style:paragraph-properties fo:margin-left="1cm" fo:keep-with-next="always"/></style:style></office:styles></office:document-styles>"#
+        );
+        let (_folder, path) = odt(&content, &styles);
+        let opened = OfficeDocument::open(path).unwrap();
+        let value = serde_json::to_value(opened.computed_paragraph_style(0).unwrap()).unwrap();
+        assert_eq!(value["alignment"], "center");
+        assert_eq!(value["styleName"], "P1");
+        assert!((value["indentLeft"]["value"].as_f64().unwrap() - 72.0 / 2.54).abs() < 1e-9);
+        assert_eq!(value["indentLeft"]["kind"], "points");
+        assert_eq!(value["indentRight"]["kind"], "percent");
+        assert_eq!(value["indentRight"]["value"].as_f64(), Some(10.0));
+        assert_eq!(value["firstLineIndent"]["kind"], "percent");
+        assert_eq!(value["firstLineIndent"]["value"].as_f64(), Some(-5.0));
+        assert_eq!(value["spaceBefore"]["value"].as_f64(), Some(0.0));
+        assert_eq!(value["spaceAfter"]["value"].as_f64(), Some(4.0));
+        assert_eq!(value["keepWithNext"], false);
+        assert_eq!(value["lineSpacing"]["kind"], "multiple");
+        assert_eq!(value["lineSpacing"]["value"].as_f64(), Some(1.5));
+    }
+
+    #[test]
+    fn test_paragraph_style_empty_default_and_structural_edit_survive_save() {
+        let document = format!(
+            r#"<q:document xmlns:q="{WORD_NS}"><q:body><q:p/><q:p><q:pPr><q:pStyle q:val="Body"/></q:pPr><q:r><q:t>Body</q:t></q:r></q:p></q:body></q:document>"#
+        );
+        let styles = format!(
+            r#"<s:styles xmlns:s="{WORD_NS}"><s:style s:type="paragraph" s:default="1" s:styleId="Normal"><s:pPr><s:jc s:val="right"/><s:ind s:left="200" s:leftChars="150"/></s:pPr></s:style><s:style s:type="paragraph" s:styleId="Body"><s:basedOn s:val="Normal"/><s:pPr><s:jc s:val="center"/></s:pPr></s:style></s:styles>"#
+        );
+        let (folder, path) = docx(&document, &styles);
+        let mut opened = OfficeDocument::open(path).unwrap();
+        assert!(opened.paragraphs()[0].runs().is_empty());
+        let empty = serde_json::to_value(opened.computed_paragraph_style(0).unwrap()).unwrap();
+        assert_eq!(empty["alignment"], "right");
+        assert_eq!(empty["styleName"], "Normal");
+        assert_eq!(empty["indentLeft"]["kind"], "characters");
+        assert_eq!(empty["indentLeft"]["value"].as_f64(), Some(1.5));
+        let before = serde_json::to_value(opened.computed_paragraph_style(1).unwrap()).unwrap();
+        assert_eq!(before["alignment"], "center");
+        opened.insert_paragraph_before(1, "Inserted").unwrap();
+        assert_eq!(
+            serde_json::to_value(opened.computed_paragraph_style(2).unwrap()).unwrap(),
+            before
+        );
+        let saved = folder.path().join("saved.docx");
+        opened.save_to(&saved).unwrap();
+        let reopened = OfficeDocument::open(saved).unwrap();
+        assert_eq!(
+            serde_json::to_value(reopened.computed_paragraph_style(0).unwrap()).unwrap(),
+            empty
+        );
+        assert_eq!(
+            serde_json::to_value(reopened.computed_paragraph_style(2).unwrap()).unwrap(),
+            before
+        );
+    }
 
     #[test]
     fn test_style_explicit_colors_clear_inherited_values() {
