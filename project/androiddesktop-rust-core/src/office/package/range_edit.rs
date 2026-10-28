@@ -10,7 +10,7 @@
 
 use super::super::inline::{read_control, OfficeControl};
 use super::{
-    document_body, map_paragraph_tag, nearest_paragraph, read_paragraphs, read_run, text_xml,
+    document_body, map_paragraph_tag, nearest_paragraph, read_paragraph, read_run, text_xml,
     OfficeError, OfficeFormat, OfficeParagraph, OfficeResult, StyleCatalog,
 };
 use roxmltree::{Document, Node};
@@ -221,8 +221,8 @@ pub(super) fn replace(
 ) -> OfficeResult<String> {
     let parsed = Document::parse(xml)?;
     let node = paragraph_node(format, &parsed, paragraph)?;
-    let model = read_paragraphs(format, xml, &parsed, styles)?;
-    let paragraph_model = &model[paragraph];
+    let model = read_paragraph(format, xml, node, styles)?;
+    let paragraph_model = &model;
     let tokens = collect_source_tokens(format, node, xml, styles)?;
 
     if start > end {

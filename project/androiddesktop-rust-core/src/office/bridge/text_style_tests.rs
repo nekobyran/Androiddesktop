@@ -223,3 +223,113 @@ fn bridge_apply_text_style_only_reformats_selection_and_survives_history() {
         assert_plain(redone.to_str().unwrap(), true);
     }
 }
+
+/// Logical text plus the style of every non-whitespace character, independent of run splitting.
+fn signature(bridge: &OfficeBridge, id: i64) -> (String, Vec<Value>) {
+    let text = read(bridge, id, json!({"query":"paragraph_text", "paragraph":0}));
+    let node = read(
+        bridge,
+        id,
+        json!({"query":"paragraphs", "offset":0, "limit":1}),
+    )["paragraphs"][0]
+        .clone();
+    let logical = text["text"].as_str().unwrap().to_string();
+    let mut offset = 0u64;
+    let mut styles = Vec::new();
+    for character in logical.chars() {
+        if !character.is_whitespace() {
+            styles.push(style_at(&node, offset));
+        }
+        offset += character.len_utf16() as u64;
+    }
+    (logical, styles)
+}
+
+#[test]
+fn bridge_style_history_is_not_mutated_by_later_text_edits() {
+    for (format, extension) in [("docx", "docx"), ("odt", "odt")] {
+        let folder = tempdir().unwrap();
+        let saved = folder.path().join(format!("branch.{extension}"));
+        let bridge = OfficeBridge::default();
+        let id = bridge.create_text(format).unwrap();
+        bridge
+            .execute(
+                id,
+                &json!({"action": "replace_run_text", "paragraph": 0, "run": 0, "text": STYLED})
+                    .to_string(),
+            )
+            .unwrap();
+        let initial = signature(&bridge, id);
+        bridge
+            .execute(
+                id,
+                &json!({
+                    "action": "apply_text_style", "paragraph": 0,
+                    "start_utf16": 1, "end_utf16": 3, "style": {"bold": true}
+                })
+                .to_string(),
+            )
+            .unwrap();
+        assert_eq!(style_at(&paragraph(&bridge, id), 1)["bold"], true);
+
+        bridge
+            .execute(
+                id,
+                &json!({
+                    "action": "replace_text_range", "paragraph": 0,
+                    "start_utf16": 1, "end_utf16": 3, "text": "Z"
+                })
+                .to_string(),
+            )
+            .unwrap();
+        let replaced = signature(&bridge, id);
+        assert_eq!(replaced.0, "AZB C");
+        assert_eq!(style_at(&paragraph(&bridge, id), 1)["bold"], true);
+
+        bridge
+            .execute(id, &json!({"action": "undo"}).to_string())
+            .unwrap();
+        let emoji_back = signature(&bridge, id);
+        assert_eq!(emoji_back.0, STYLED, "undo restores the emoji text");
+        assert_eq!(style_at(&paragraph(&bridge, id), 1)["bold"], true);
+        assert_eq!(style_at(&paragraph(&bridge, id), 2)["bold"], true);
+
+        bridge
+            .execute(id, &json!({"action": "undo"}).to_string())
+            .unwrap();
+        assert_eq!(
+            signature(&bridge, id),
+            initial,
+            "undo restores original style"
+        );
+
+        bridge
+            .execute(id, &json!({"action": "redo"}).to_string())
+            .unwrap();
+        let style_redone = signature(&bridge, id);
+        assert_eq!(style_redone.0, STYLED);
+        assert_eq!(style_at(&paragraph(&bridge, id), 1)["bold"], true);
+
+        bridge
+            .execute(id, &json!({"action": "redo"}).to_string())
+            .unwrap();
+        let text_redone = signature(&bridge, id);
+        assert_eq!(text_redone.0, "AZB C");
+        assert_eq!(style_at(&paragraph(&bridge, id), 1)["bold"], true);
+        assert_eq!(
+            style_at(&paragraph(&bridge, id), 0)["bold"],
+            initial.1[0]["bold"]
+        );
+        bridge
+            .execute(id, &json!({"action": "save_to", "path": saved}).to_string())
+            .unwrap();
+        bridge.close(id).unwrap();
+
+        let reopened = OfficeBridge::default();
+        let opened = reopened.open(saved.to_str().unwrap()).unwrap();
+        let after = signature(&reopened, opened);
+        assert_eq!(after.0, "AZB C");
+        assert_eq!(style_at(&paragraph(&reopened, opened), 1)["bold"], true);
+        reopened.close(opened).unwrap();
+    }
+}

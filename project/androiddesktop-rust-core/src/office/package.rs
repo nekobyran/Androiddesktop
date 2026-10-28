@@ -171,8 +171,8 @@ pub struct OfficeParagraph {
     style_name: Option<String>,
     computed_style: ComputedParagraphStyle,
     formatting_xml: Option<String>,
-    runs: Vec<OfficeTextRun>,
-    inlines: Vec<OfficeInline>,
+    runs: Arc<Vec<OfficeTextRun>>,
+    inlines: Arc<Vec<OfficeInline>>,
 }
 
 impl OfficeParagraph {
@@ -193,17 +193,17 @@ impl OfficeParagraph {
     }
 
     pub fn runs(&self) -> &[OfficeTextRun] {
-        &self.runs
+        self.runs.as_slice()
     }
 
     pub fn inlines(&self) -> &[OfficeInline] {
-        &self.inlines
+        self.inlines.as_slice()
     }
 
     /// Logical XML text plus explicit controls, before layout/ODF whitespace normalization.
     pub fn plain_text(&self) -> String {
         let mut text = String::new();
-        for inline in &self.inlines {
+        for inline in self.inlines.iter() {
             match inline {
                 OfficeInline::Text { run } => text.push_str(self.runs[*run].text()),
                 OfficeInline::Control(control) => text.extend(std::iter::repeat_n(
@@ -408,14 +408,15 @@ impl OfficeDocument {
         replacement: String,
         supplied_change: Option<TextChange>,
     ) -> OfficeResult<()> {
-        let run_entry = self
+        let current = self
             .paragraphs
-            .get_mut(paragraph)
-            .and_then(|entry| entry.runs.get_mut(run))
+            .get(paragraph)
+            .and_then(|entry| entry.runs.get(run))
             .ok_or(OfficeError::RunIndex { paragraph, run })?;
-        if run_entry.text == replacement {
+        if current.text == replacement {
             return Ok(());
         }
+        let run_entry = &mut Arc::make_mut(&mut self.paragraphs[paragraph].runs)[run];
         let change = self.recording_history.then(|| {
             supplied_change
                 .unwrap_or_else(|| TextChange::run(paragraph, run, &run_entry.text, &replacement))
@@ -829,104 +830,113 @@ fn read_paragraphs(
         .descendants()
         .filter(|node| map_paragraph_tag(format, *node))
     {
-        let kind = if format == OfficeFormat::Odt && paragraph.has_tag_name((TEXT_NS, "h")) {
-            ParagraphKind::Heading
-        } else {
-            ParagraphKind::Paragraph
-        };
-        let formatting_xml = if format == OfficeFormat::Docx {
-            child_xml(paragraph, WORD_NS, "pPr", xml)
-        } else {
-            None
-        };
-        let style_name = match format {
-            OfficeFormat::Docx => paragraph
-                .children()
-                .find(|child| child.has_tag_name((WORD_NS, "pPr")))
-                .and_then(|properties| {
-                    properties
-                        .children()
-                        .find(|child| child.has_tag_name((WORD_NS, "pStyle")))
-                })
-                .and_then(|style| style.attribute((WORD_NS, "val")))
-                .map(str::to_owned),
-            OfficeFormat::Odt => paragraph
-                .attribute((TEXT_NS, "style-name"))
-                .map(str::to_owned),
-        };
-        let mut runs = Vec::new();
-        let mut inlines = Vec::new();
-        for node in paragraph.descendants() {
-            // A text box may contain nested paragraphs with independent run indices.
-            if nearest_paragraph(format, node) != Some(paragraph) {
-                continue;
-            }
-            if node.is_text() {
-                if let Some(run) = read_run(format, paragraph, node, xml, styles) {
-                    inlines.push(OfficeInline::Text { run: runs.len() });
-                    runs.push(run);
-                }
-            } else if format == OfficeFormat::Docx
-                && node.has_tag_name((WORD_NS, "t"))
-                && node.children().all(|child| !child.is_text())
-            {
-                // roxmltree has no text node for <w:t></w:t>; its zero-width
-                // position remains a real, editable XML anchor.
-                if let Some(word_run) = node
-                    .ancestors()
-                    .take_while(|ancestor| *ancestor != paragraph)
-                    .find(|ancestor| ancestor.has_tag_name((WORD_NS, "r")))
-                {
-                    if let Some(position) = empty_element_text_start(node, xml) {
-                        inlines.push(OfficeInline::Text { run: runs.len() });
-                        runs.push(OfficeTextRun {
-                            text: String::new(),
-                            style_name: None,
-                            computed_style: styles.resolve(format, paragraph, node),
-                            formatting_xml: child_xml(word_run, WORD_NS, "rPr", xml),
-                            text_range: position..position,
-                            word_open_tag: Some(node.range().start..position),
-                            word_space: node
-                                .attribute((roxmltree::NS_XML_URI, "space"))
-                                .map(str::to_owned),
-                        });
-                    }
-                }
-            }
-            if let Some(control) = read_control(format, paragraph, node, xml)? {
-                inlines.push(OfficeInline::Control(Box::new(control)));
-            }
-        }
-        if format == OfficeFormat::Odt
-            && runs.is_empty()
-            && !paragraph.children().any(|child| child.is_element())
-        {
-            // Only a truly empty <text:p></text:p> gets a synthetic anchor. A
-            // paragraph holding an empty span or control keeps its own source
-            // token so a range edit cannot invent a sibling text node.
-            if let Some(position) = empty_element_text_start(paragraph, xml) {
-                inlines.push(OfficeInline::Text { run: runs.len() });
-                runs.push(OfficeTextRun {
-                    text: String::new(),
-                    style_name: None,
-                    computed_style: styles.resolve(format, paragraph, paragraph),
-                    formatting_xml: None,
-                    text_range: position..position,
-                    word_open_tag: None,
-                    word_space: None,
-                });
-            }
-        }
-        paragraphs.push(OfficeParagraph {
-            kind,
-            style_name,
-            computed_style: styles.resolve_paragraph(format, paragraph),
-            formatting_xml,
-            runs,
-            inlines,
-        });
+        paragraphs.push(read_paragraph(format, xml, paragraph, styles)?);
     }
     Ok(paragraphs)
+}
+
+fn read_paragraph(
+    format: OfficeFormat,
+    xml: &str,
+    paragraph: Node<'_, '_>,
+    styles: &StyleCatalog,
+) -> OfficeResult<OfficeParagraph> {
+    let kind = if format == OfficeFormat::Odt && paragraph.has_tag_name((TEXT_NS, "h")) {
+        ParagraphKind::Heading
+    } else {
+        ParagraphKind::Paragraph
+    };
+    let formatting_xml = if format == OfficeFormat::Docx {
+        child_xml(paragraph, WORD_NS, "pPr", xml)
+    } else {
+        None
+    };
+    let style_name = match format {
+        OfficeFormat::Docx => paragraph
+            .children()
+            .find(|child| child.has_tag_name((WORD_NS, "pPr")))
+            .and_then(|properties| {
+                properties
+                    .children()
+                    .find(|child| child.has_tag_name((WORD_NS, "pStyle")))
+            })
+            .and_then(|style| style.attribute((WORD_NS, "val")))
+            .map(str::to_owned),
+        OfficeFormat::Odt => paragraph
+            .attribute((TEXT_NS, "style-name"))
+            .map(str::to_owned),
+    };
+    let mut runs = Vec::new();
+    let mut inlines = Vec::new();
+    for node in paragraph.descendants() {
+        // A text box may contain nested paragraphs with independent run indices.
+        if nearest_paragraph(format, node) != Some(paragraph) {
+            continue;
+        }
+        if node.is_text() {
+            if let Some(run) = read_run(format, paragraph, node, xml, styles) {
+                inlines.push(OfficeInline::Text { run: runs.len() });
+                runs.push(run);
+            }
+        } else if format == OfficeFormat::Docx
+            && node.has_tag_name((WORD_NS, "t"))
+            && node.children().all(|child| !child.is_text())
+        {
+            // roxmltree has no text node for <w:t></w:t>; its zero-width
+            // position remains a real, editable XML anchor.
+            if let Some(word_run) = node
+                .ancestors()
+                .take_while(|ancestor| *ancestor != paragraph)
+                .find(|ancestor| ancestor.has_tag_name((WORD_NS, "r")))
+            {
+                if let Some(position) = empty_element_text_start(node, xml) {
+                    inlines.push(OfficeInline::Text { run: runs.len() });
+                    runs.push(OfficeTextRun {
+                        text: String::new(),
+                        style_name: None,
+                        computed_style: styles.resolve(format, paragraph, node),
+                        formatting_xml: child_xml(word_run, WORD_NS, "rPr", xml),
+                        text_range: position..position,
+                        word_open_tag: Some(node.range().start..position),
+                        word_space: node
+                            .attribute((roxmltree::NS_XML_URI, "space"))
+                            .map(str::to_owned),
+                    });
+                }
+            }
+        }
+        if let Some(control) = read_control(format, paragraph, node, xml)? {
+            inlines.push(OfficeInline::Control(Box::new(control)));
+        }
+    }
+    if format == OfficeFormat::Odt
+        && runs.is_empty()
+        && !paragraph.children().any(|child| child.is_element())
+    {
+        // Only a truly empty <text:p></text:p> gets a synthetic anchor. A
+        // paragraph holding an empty span or control keeps its own source
+        // token so a range edit cannot invent a sibling text node.
+        if let Some(position) = empty_element_text_start(paragraph, xml) {
+            inlines.push(OfficeInline::Text { run: runs.len() });
+            runs.push(OfficeTextRun {
+                text: String::new(),
+                style_name: None,
+                computed_style: styles.resolve(format, paragraph, paragraph),
+                formatting_xml: None,
+                text_range: position..position,
+                word_open_tag: None,
+                word_space: None,
+            });
+        }
+    }
+    Ok(OfficeParagraph {
+        kind,
+        style_name,
+        computed_style: styles.resolve_paragraph(format, paragraph),
+        formatting_xml,
+        runs: Arc::new(runs),
+        inlines: Arc::new(inlines),
+    })
 }
 
 fn document_body<'a, 'input>(

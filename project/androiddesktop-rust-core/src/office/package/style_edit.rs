@@ -7,7 +7,7 @@
 
 use super::range_edit::{collect_source_tokens, paragraph_node, utf16_byte, SourceToken};
 use super::{
-    read_paragraphs, OfficeError, OfficeFormat, OfficeResult, StyleCatalog, TextStylePatch,
+    read_paragraph, OfficeError, OfficeFormat, OfficeResult, StyleCatalog, TextStylePatch,
 };
 use roxmltree::Document;
 use std::ops::Range;
@@ -34,8 +34,8 @@ pub(super) fn apply(
     }
     let parsed = Document::parse(xml)?;
     let node = paragraph_node(format, &parsed, paragraph)?;
-    let model = read_paragraphs(format, xml, &parsed, styles)?;
-    let paragraph_model = &model[paragraph];
+    let model = read_paragraph(format, xml, node, styles)?;
+    let paragraph_model = &model;
     let tokens = collect_source_tokens(format, node, xml, styles)?;
     let total: usize = tokens
         .iter()

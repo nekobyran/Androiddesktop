@@ -20,12 +20,13 @@ struct Entry {
     before: u64,
     after: u64,
     change: Change,
+    retained: usize,
 }
 
 impl Entry {
-    fn retained_bytes(&self) -> usize {
-        size_of::<Self>()
-            + match &self.change {
+    fn new(before: u64, after: u64, change: Change) -> Self {
+        let retained = size_of::<Self>()
+            + match &change {
                 Change::Text(change) => change.retained_bytes() - size_of::<TextChange>(),
                 Change::Cell {
                     sheet,
@@ -33,7 +34,17 @@ impl Entry {
                     before,
                     after,
                 } => sheet.len() + reference.len() + before.heap_bytes() + after.heap_bytes(),
-            }
+            };
+        Self {
+            before,
+            after,
+            change,
+            retained,
+        }
+    }
+
+    fn retained_bytes(&self) -> usize {
+        self.retained
     }
 }
 
@@ -53,11 +64,7 @@ impl History {
         self.retained -= self.redo.iter().map(Entry::retained_bytes).sum::<usize>();
         self.redo.clear();
         self.next += 1;
-        let entry = Entry {
-            before: self.current,
-            after: self.next,
-            change,
-        };
+        let entry = Entry::new(self.current, self.next, change);
         self.current = self.next;
         self.revision += 1;
         self.retained += entry.retained_bytes();

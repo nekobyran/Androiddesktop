@@ -2,7 +2,7 @@
 
 ## DOCX/ODT 选区文字格式（2026-10-27）
 
-自研文件模型、会话与 JSON 桥新增 `apply_text_style`，按 UTF-16 选区修改粗体、斜体、下划线、删除线、点字号、字体与 RGB 文字色。Word 拆分实际 run，保留未选中文字的格式；ODT 增加或复用自动文字样式与字体声明，保留计数空格。一次有效格式修改进入一次撤销记录，失败与 no-op 保留 redo；ODT 撤销后重建派生样式目录。完整宿主 **199/199**、格式与严格 Clippy 通过。接口、文件语义与生产界面接入范围见 [self-office-formatting.md](self-office-formatting.md)。
+自研文件模型、会话与 JSON 桥新增 `apply_text_style`，按 UTF-16 选区修改粗体、斜体、下划线、删除线、点字号、字体与 RGB 文字色。Word 拆分实际 run，保留未选中文字的格式；ODT 增加或复用自动文字样式与字体声明，保留计数空格。一次有效格式修改进入一次撤销记录，失败与 no-op 保留 redo；ODT 撤销后重建派生样式目录。加入共享缓存与历史记账优化后，完整宿主 **200/200**、格式与严格 Clippy、四 ABI 与 APK 构建通过，MuMu 2 的真实 JNI 回归 **14/14** 无跳过。接口、文件语义、实测耗时与生产界面接入范围见 [self-office-formatting.md](self-office-formatting.md)。
 
 ## XLSX 单元格 XML 保真（2026-10-27）
 
