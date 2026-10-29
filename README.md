@@ -153,6 +153,10 @@ XLSX 单元格写回参照 [Open XML SDK SpreadsheetML schema](https://github.co
 
 自研 DOCX/ODT 选区文字格式参考 [docx-rs RunProperty](https://github.com/bokuweb/docx-rs/blob/main/docx-core/src/documents/elements/run_property.rs)（MIT）的文字属性、半磅字号与复杂脚本配对；本工程自行按 UTF-16 选区拆分原生 run/控制元素，在 ODT 创建或复用自动样式与字体声明，并接入文件会话撤销和 JSON/JNI，见 [self-office-formatting.md](docs/desktop-upgrade/self-office-formatting.md)。
 
+自研编辑界面的组合输入生命周期参考 [ProseMirror input.ts](https://github.com/ProseMirror/prosemirror-view/blob/master/src/input.ts)（MIT）在组合期间保留 DOM、结束后再提交和刷新选区的逻辑。本工程自行实现 DOM 到段落／UTF-16 锚点的转换、输入队列与局部刷新，不引入 ProseMirror 运行库。当前代码及浏览器、Android 验证边界见 [自研编辑界面](docs/desktop-upgrade/self-office-editor.md)。
+
+自研编辑器的宿主 DPI 适配核对 Chromium 的 [ViewportDescription](https://github.com/chromium/chromium/blob/main/third_party/blink/renderer/core/page/viewport_description.cc) 和 [HTMLMetaElement](https://github.com/chromium/chromium/blob/main/third_party/blink/renderer/core/html/html_meta_element.cc)（BSD 风格许可证）的视口宽度与初始缩放处理。界面按宿主物理宽度／目标密度设置 CSS 视口，按目标密度／WebView DPR 设置缩放，独立处理工具栏文字比例与文档点字号；未引入新运行库。
+
 ## License
 
 本项目自有源码使用 Apache-2.0；第三方组件按上述来源及随包许可证分发。

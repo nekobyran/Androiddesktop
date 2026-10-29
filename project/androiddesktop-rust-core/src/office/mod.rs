@@ -8,6 +8,9 @@ mod spreadsheet;
 mod style;
 mod style_patch;
 pub use inline::{OfficeControl, OfficeControlKind, OfficeInline};
+pub use package::selection_edit::{
+    OfficeSelection, OfficeSelectionChange, OfficeSelectionEdit, OfficeSelectionPoint,
+};
 pub use package::{
     OfficeDocument, OfficeError, OfficeFormat, OfficeParagraph, OfficeResult, OfficeSnapshot,
     OfficeTextRun, ParagraphKind,

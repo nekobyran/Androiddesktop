@@ -1,0 +1,369 @@
+package io.github.androiddesktop.office
+
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.res.Configuration
+import android.graphics.Color
+import android.os.Handler
+import android.os.Looper
+import android.print.PrintManager
+import android.view.View
+import android.webkit.JavascriptInterface
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.FrameLayout
+import io.github.androiddesktop.DesktopDisplayMode
+import io.github.androiddesktop.DesktopMaterialDialogAction
+import io.github.androiddesktop.DesktopMaterialDialogHost
+import io.github.androiddesktop.DesktopMaterialDialogSpec
+import io.github.androiddesktop.GlobalUiScale
+import org.json.JSONObject
+import java.io.ByteArrayInputStream
+import java.io.File
+
+/**
+ * Managed native window for the in-house DOCX/ODT editor.
+ *
+ * HTML owns DOM selection and IME composition. Rust owns text, history and document files. This
+ * view only displays render JSON, forwards bridge JSON, and translates Android window services.
+ */
+@SuppressLint("SetJavaScriptEnabled")
+class SelfOfficeWindowPanel(
+    private val activity: Activity,
+    private val dialogs: DesktopMaterialDialogHost,
+    private val initial: OfficeSource?,
+    private val onOpen: () -> Unit,
+    private val onSaveAs: (SelfOfficeWindowPanel, File, String) -> Unit,
+    private val onSourceChanged: (OfficeSource) -> Unit = {},
+) : FrameLayout(activity) {
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var uiReady = false
+    private var foreground = true
+    private var disposed = false
+    private var afterSave: (() -> Unit)? = null
+    private var pendingFlushId: Long? = null
+    private var pendingClose: (() -> Unit)? = null
+    private var flushSequence = 0L
+    private val engine = SelfOfficeEngine(activity.applicationContext, EngineHost())
+
+    val hasUnsavedChanges: Boolean get() = engine.hasUnsavedChanges
+
+    val webView = WebView(activity).apply {
+        setBackgroundColor(Color.WHITE)
+        isFocusable = true
+        isFocusableInTouchMode = true
+        contentDescription = "AndroidDesktop 自研 Office 文档编辑器"
+        settings.javaScriptEnabled = true
+        settings.domStorageEnabled = false
+        settings.allowFileAccess = false
+        settings.allowContentAccess = false
+        settings.blockNetworkLoads = true
+        settings.useWideViewPort = true
+        settings.loadWithOverviewMode = false
+        settings.setSupportZoom(false)
+        settings.builtInZoomControls = false
+        settings.textZoom = 100
+        settings.mediaPlaybackRequiresUserGesture = true
+        settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+        addJavascriptInterface(Bridge(), "SelfOfficeHost")
+        webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = true
+
+            override fun shouldInterceptRequest(
+                view: WebView,
+                request: WebResourceRequest,
+            ): WebResourceResponse {
+                if (request.url.toString() != EDITOR_ORIGIN) return blockedResponse()
+                return try {
+                    WebResourceResponse(
+                        "text/html",
+                        "UTF-8",
+                        200,
+                        "OK",
+                        mapOf(
+                            "Cache-Control" to "no-store",
+                            "Content-Security-Policy" to
+                                "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'",
+                        ),
+                        context.assets.open(EDITOR_ASSET),
+                    )
+                } catch (_: java.io.IOException) {
+                    WebResourceResponse(
+                        "text/plain",
+                        "UTF-8",
+                        404,
+                        "Not found",
+                        emptyMap(),
+                        ByteArrayInputStream(byteArrayOf()),
+                    )
+                }
+            }
+        }
+    }
+
+    init {
+        addView(webView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        webView.loadUrl(EDITOR_ORIGIN)
+    }
+
+    private inner class Bridge {
+        @JavascriptInterface
+        fun postMessage(text: String) {
+            if (!disposed) engine.dispatch(text)
+        }
+    }
+
+    private inner class EngineHost : SelfOfficeEngine.Host {
+        override fun uiReady(generation: Long) = handleUiReady(generation)
+        override fun requestOpen(generation: Long) = handleOpenRequest(generation)
+        override fun requestCreate(format: String, generation: Long) = handleCreateRequest(format, generation)
+        override fun emitMessage(json: String, generation: Long) = handleMessage(json, generation)
+        override fun saveAsRequested(file: File, title: String, generation: Long) =
+            handleSaveAs(file, title, generation)
+        override fun sourceChanged(source: OfficeSource, generation: Long) =
+            handleSourceChanged(source, generation)
+        override fun saveFinished(success: Boolean, generation: Long) =
+            handleSaveFinished(success, generation)
+        override fun readClipboard(id: Any, generation: Long) = handleClipboardRead(id, generation)
+        override fun writeClipboard(text: String, generation: Long) = handleClipboardWrite(text, generation)
+        override fun printDocument(generation: Long) = handlePrint(generation)
+        override fun closeReady(id: Any, uncommitted: Boolean, generation: Long) =
+            handleCloseReady(id, uncommitted, generation)
+    }
+
+    fun open(value: OfficeSource) {
+        if (!disposed) {
+            afterSave = null
+            pendingFlushId = null
+            pendingClose = null
+            engine.open(value)
+        }
+    }
+
+    fun create(format: String) {
+        if (!disposed) {
+            afterSave = null
+            pendingFlushId = null
+            pendingClose = null
+            engine.create(format)
+        }
+    }
+
+    fun save(after: () -> Unit = {}) {
+        if (disposed) return
+        afterSave = after
+        engine.save()
+    }
+
+    fun completeExport(file: File, target: android.net.Uri) {
+        if (!disposed) engine.completeExport(file, target)
+    }
+
+    fun cancelExport(file: File) {
+        if (!disposed) engine.cancelExport(file)
+    }
+
+    fun confirmClose(close: () -> Unit) {
+        if (disposed || pendingFlushId != null) return
+        if (uiReady) {
+            val id = ++flushSequence
+            pendingFlushId = id
+            pendingClose = close
+            emit(JSONObject().put("type", "flush").put("id", id))
+            return
+        }
+        closeAfterFlush(close, uncommitted = false)
+    }
+
+    private fun closeAfterFlush(close: () -> Unit, uncommitted: Boolean) {
+        if (uncommitted) {
+            dialogs.showDesktopMaterialDialog(
+                DesktopMaterialDialogSpec(
+                    title = "存在未提交输入",
+                    message = "部分输入未能提交，无法用保存操作弥补。请取消并复制正文，或放弃这些输入后关闭。",
+                    negativeAction = DesktopMaterialDialogAction("cancel", "取消"),
+                    neutralAction = DesktopMaterialDialogAction("discard", "放弃并关闭") { close() },
+                ),
+            )
+            return
+        }
+        if (!hasUnsavedChanges) {
+            close()
+            return
+        }
+        dialogs.showDesktopMaterialDialog(
+            DesktopMaterialDialogSpec(
+                title = "保存文档更改？",
+                message = "当前文档有未保存内容。",
+                negativeAction = DesktopMaterialDialogAction("cancel", "取消"),
+                neutralAction = DesktopMaterialDialogAction("discard", "放弃更改") {
+                    close()
+                },
+                positiveAction = DesktopMaterialDialogAction("save", "保存并继续") {
+                    save(close)
+                },
+            ),
+        )
+    }
+
+    fun setForeground(value: Boolean) {
+        if (disposed || foreground == value) return
+        foreground = value
+        if (value) {
+            webView.onResume()
+            refreshDisplayProfile()
+        } else {
+            webView.onPause()
+        }
+    }
+
+    fun refreshDisplayProfile() {
+        if (!uiReady || disposed) return
+        webView.settings.textZoom = 100
+        emit(
+            JSONObject()
+                .put("type", "scale")
+                .put("widthPx", webView.width)
+                .put("fontScale", resources.configuration.fontScale)
+                .put("density", resources.displayMetrics.density)
+                .put("desktop", GlobalUiScale.mode(context) == DesktopDisplayMode.Desktop),
+        )
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (w != oldw || h != oldh) refreshDisplayProfile()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        refreshDisplayProfile()
+    }
+
+    private fun handleUiReady(generation: Long) {
+        mainHandler.post {
+            if (disposed || !engine.isCurrent(generation)) return@post
+            uiReady = true
+            refreshDisplayProfile()
+            if (initial == null) emit(JSONObject().put("type", "home"))
+            else open(initial)
+        }
+    }
+
+    private fun handleOpenRequest(generation: Long) {
+        mainHandler.post {
+            if (!disposed && engine.isCurrent(generation)) confirmClose(onOpen)
+        }
+    }
+
+    private fun handleCreateRequest(format: String, generation: Long) {
+        mainHandler.post {
+            if (!disposed && engine.isCurrent(generation)) confirmClose { create(format) }
+        }
+    }
+
+    private fun handleMessage(json: String, generation: Long) {
+        mainHandler.post {
+            if (!disposed && uiReady && engine.isCurrent(generation)) emitJson(json)
+        }
+    }
+
+    private fun handleSaveAs(file: File, title: String, generation: Long) {
+        mainHandler.post {
+            if (!disposed && engine.isCurrent(generation)) onSaveAs(this, file, title)
+        }
+    }
+
+    private fun handleSourceChanged(source: OfficeSource, generation: Long) {
+        mainHandler.post {
+            if (!disposed && engine.isCurrent(generation)) onSourceChanged(source)
+        }
+    }
+
+    private fun handleSaveFinished(success: Boolean, generation: Long) {
+        mainHandler.post {
+            if (disposed || !engine.isCurrent(generation)) return@post
+            val completion = afterSave
+            afterSave = null
+            if (success) completion?.invoke()
+        }
+    }
+
+    private fun handleClipboardRead(id: Any, generation: Long) {
+        mainHandler.post {
+            if (disposed || !engine.isCurrent(generation)) return@post
+            val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            val text = clipboard.primaryClip?.takeIf { it.itemCount > 0 }
+                ?.getItemAt(0)?.coerceToText(activity)?.toString().orEmpty()
+            emit(JSONObject().put("type", "clipboard").put("id", id).put("text", text))
+        }
+    }
+
+    private fun handleClipboardWrite(text: String, generation: Long) {
+        mainHandler.post {
+            if (disposed || !engine.isCurrent(generation)) return@post
+            val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            clipboard.setPrimaryClip(ClipData.newPlainText("AndroidDesktop Office", text))
+        }
+    }
+
+    private fun handlePrint(generation: Long) {
+        mainHandler.post {
+            if (disposed || !engine.isCurrent(generation)) return@post
+            (activity.getSystemService(Context.PRINT_SERVICE) as PrintManager)
+                .print("AndroidDesktop", webView.createPrintDocumentAdapter("AndroidDesktop"), null)
+        }
+    }
+
+    private fun handleCloseReady(id: Any, uncommitted: Boolean, generation: Long) {
+        mainHandler.post {
+            if (disposed || !engine.isCurrent(generation)) return@post
+            if (pendingFlushId?.toString() != id.toString()) return@post
+            val close = pendingClose ?: return@post
+            pendingFlushId = null
+            pendingClose = null
+            closeAfterFlush(close, uncommitted)
+        }
+    }
+
+    private fun emit(value: JSONObject) = emitJson(value.toString())
+
+    private fun emitJson(json: String) {
+        if (!disposed) {
+            webView.evaluateJavascript("window.SelfOfficeUi.receive($json)", null)
+        }
+    }
+
+    fun dispose() {
+        if (disposed) return
+        disposed = true
+        afterSave = null
+        pendingFlushId = null
+        pendingClose = null
+        engine.close()
+        webView.removeJavascriptInterface("SelfOfficeHost")
+        webView.stopLoading()
+        removeView(webView)
+        webView.destroy()
+    }
+
+    private fun blockedResponse() = WebResourceResponse(
+        "text/plain",
+        "UTF-8",
+        403,
+        "Blocked",
+        emptyMap(),
+        ByteArrayInputStream(byteArrayOf()),
+    )
+
+    private companion object {
+        const val EDITOR_ASSET = "office/self-editor.html"
+        const val EDITOR_ORIGIN = "https://androiddesktop.office/self-editor.html"
+    }
+}

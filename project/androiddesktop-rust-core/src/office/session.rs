@@ -1,7 +1,7 @@
 use super::history::{Change, History};
 use super::{
-    CellValue, ComputedValue, OfficeDocument, OfficeError, OfficeFormat, OfficeResult, Spreadsheet,
-    SpreadsheetError,
+    CellValue, ComputedValue, OfficeDocument, OfficeError, OfficeFormat, OfficeResult,
+    OfficeSelection, OfficeSelectionEdit, Spreadsheet, SpreadsheetError, TextStylePatch,
 };
 use std::collections::BTreeMap;
 use std::error::Error;
@@ -43,6 +43,10 @@ pub enum OfficeSessionError {
         expected: OfficeSessionFormat,
         path: PathBuf,
     },
+    StaleRevision {
+        expected: u64,
+        actual: u64,
+    },
     Text(OfficeError),
     Workbook(SpreadsheetError),
 }
@@ -64,6 +68,10 @@ impl fmt::Display for OfficeSessionError {
                 formatter,
                 "save path {} must use {expected:?} format",
                 path.display()
+            ),
+            Self::StaleRevision { expected, actual } => write!(
+                formatter,
+                "cannot mark saved revision {expected}: current revision is {actual}"
             ),
             Self::Text(error) => error.fmt(formatter),
             Self::Workbook(error) => error.fmt(formatter),
@@ -216,6 +224,26 @@ impl OfficeSessions {
         })
     }
 
+    pub fn replace_selection(
+        &mut self,
+        id: u64,
+        selection: &OfficeSelection,
+        text: &str,
+        style: Option<&TextStylePatch>,
+    ) -> OfficeSessionResult<OfficeSelectionEdit> {
+        self.edit_text(id, |document| {
+            document.replace_selection(selection, text, style)
+        })
+    }
+
+    pub fn insert_line_break(
+        &mut self,
+        id: u64,
+        selection: &OfficeSelection,
+    ) -> OfficeSessionResult<OfficeSelectionEdit> {
+        self.edit_text(id, |document| document.insert_line_break(selection))
+    }
+
     pub fn apply_text_style(
         &mut self,
         id: u64,
@@ -226,6 +254,17 @@ impl OfficeSessions {
     ) -> OfficeSessionResult<()> {
         self.edit_text(id, |document| {
             document.apply_text_style(paragraph, start, end, style)
+        })
+    }
+
+    pub fn apply_selection_style(
+        &mut self,
+        id: u64,
+        selection: &OfficeSelection,
+        style: &TextStylePatch,
+    ) -> OfficeSessionResult<OfficeSelectionEdit> {
+        self.edit_text(id, |document| {
+            document.apply_selection_style(selection, style)
         })
     }
 
@@ -371,6 +410,36 @@ impl OfficeSessions {
             OfficeSessionDocument::Workbook(book) => book.save_to(path)?,
         }
         session.info.path = Some(path.into());
+        session.history.saved();
+        session.sync_history();
+        Ok(())
+    }
+
+    /// Writes the current model to an external target without moving the
+    /// session path or confirming the current revision as saved.
+    pub fn snapshot_to(&self, id: u64, path: impl AsRef<Path>) -> OfficeSessionResult<()> {
+        let path = path.as_ref();
+        let session = self.session(id)?;
+        require_output_format(session.info.format, path)?;
+        match &session.document {
+            OfficeSessionDocument::Text(document) => {
+                document.snapshot().write_to(path)?;
+            }
+            OfficeSessionDocument::Workbook(book) => book.save_to(path)?,
+        }
+        Ok(())
+    }
+
+    /// Confirms that a previously exported revision has reached its external
+    /// destination. The session path remains its original working copy.
+    pub fn mark_saved(&mut self, id: u64, revision: u64) -> OfficeSessionResult<()> {
+        let session = self.session_mut(id)?;
+        if session.info.revision != revision {
+            return Err(OfficeSessionError::StaleRevision {
+                expected: revision,
+                actual: session.info.revision,
+            });
+        }
         session.history.saved();
         session.sync_history();
         Ok(())

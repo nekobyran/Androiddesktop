@@ -7,7 +7,8 @@
 
 use super::range_edit::{collect_source_tokens, paragraph_node, utf16_byte, SourceToken};
 use super::{
-    read_paragraph, OfficeError, OfficeFormat, OfficeResult, StyleCatalog, TextStylePatch,
+    document_body, map_paragraph_tag, read_paragraph, OfficeError, OfficeFormat, OfficeResult,
+    StyleCatalog, TextStylePatch,
 };
 use roxmltree::Document;
 use std::ops::Range;
@@ -71,6 +72,80 @@ pub(super) fn apply(
         OfficeFormat::Docx => word::rewrite(xml, &segments, patch),
         OfficeFormat::Odt => odt::rewrite(parsed.root_element(), xml, &segments, patch, styles),
     }
+}
+
+/// Applies one style patch to several paragraph ranges after a single parse.
+pub(super) fn apply_many(
+    format: OfficeFormat,
+    xml: &str,
+    ranges: &[(usize, usize, usize)],
+    patch: &TextStylePatch,
+    styles: &StyleCatalog,
+) -> OfficeResult<String> {
+    if ranges.is_empty() || patch.is_empty() {
+        return Ok(xml.to_owned());
+    }
+    let parsed = Document::parse(xml)?;
+    let body = document_body(format, &parsed)?;
+    let paragraphs: Vec<_> = body
+        .descendants()
+        .filter(|node| map_paragraph_tag(format, *node))
+        .collect();
+    let root = parsed.root_element();
+    let mut edits = Vec::new();
+    let mut odt_style: Option<String> = None;
+    for &(paragraph, start, end) in ranges {
+        if start > end {
+            return Err(OfficeError::TextRange {
+                paragraph,
+                start,
+                end,
+            });
+        }
+        let node = *paragraphs
+            .get(paragraph)
+            .ok_or(OfficeError::ParagraphIndex(paragraph))?;
+        let model = read_paragraph(format, xml, node, styles)?;
+        let tokens = collect_source_tokens(format, node, xml, styles)?;
+        let total: usize = tokens.iter().map(|token| token.utf16_len(&model)).sum();
+        if end > total {
+            return Err(OfficeError::TextRange {
+                paragraph,
+                start,
+                end,
+            });
+        }
+        for offset in [start, end] {
+            check_boundary(&tokens, &model, paragraph, offset)?;
+        }
+        if start == end {
+            continue;
+        }
+        let segments = select_segments(&tokens, &model, start, end, paragraph)?;
+        if segments.iter().all(|segment| match segment.token {
+            SourceToken::Text { run, .. } => patch.matches(model.runs()[*run].computed_style()),
+            SourceToken::Control { node: control, .. } => {
+                patch.matches(&styles.resolve(format, node, *control))
+            }
+        }) {
+            continue;
+        }
+        match format {
+            OfficeFormat::Docx => edits.extend(word::edits(xml, &segments, patch)?),
+            OfficeFormat::Odt => {
+                let style = match &odt_style {
+                    Some(style) => style.clone(),
+                    None => {
+                        let style = odt::style_name(root, xml, patch, styles, &mut edits)?;
+                        odt_style = Some(style.clone());
+                        style
+                    }
+                };
+                edits.extend(odt::fragment_edits(xml, &segments, &style));
+            }
+        }
+    }
+    apply_edits(xml, edits)
 }
 
 /// A token slice installed by the selection; `from..to` is token-local UTF-16.
@@ -193,11 +268,26 @@ fn add_insertion(edits: &mut Vec<XmlEdit>, position: usize, value: String) {
     }
 }
 
-fn apply_edits(xml: &str, mut edits: Vec<XmlEdit>) -> String {
-    edits.sort_by(|a, b| b.0.start.cmp(&a.0.start).then(b.0.end.cmp(&a.0.end)));
-    let mut output = xml.to_owned();
+fn apply_edits(xml: &str, mut edits: Vec<XmlEdit>) -> OfficeResult<String> {
+    edits.sort_by_key(|(range, _)| (range.start, range.end));
+    let mut output = String::with_capacity(
+        xml.len()
+            + edits
+                .iter()
+                .map(|(range, value)| value.len().saturating_sub(range.len()))
+                .sum::<usize>(),
+    );
+    let mut cursor = 0usize;
     for (range, value) in edits {
-        output.replace_range(range, &value);
+        if range.start < cursor {
+            return Err(OfficeError::InvalidInline(
+                "overlapping style edits are not supported".into(),
+            ));
+        }
+        output.push_str(&xml[cursor..range.start]);
+        output.push_str(&value);
+        cursor = range.end;
     }
-    output
+    output.push_str(&xml[cursor..]);
+    Ok(output)
 }

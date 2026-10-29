@@ -15,20 +15,36 @@ pub(super) fn rewrite(
     styles: &StyleCatalog,
 ) -> OfficeResult<String> {
     let mut edits = Vec::new();
+    let style = style_name(root, xml, patch, styles, &mut edits)?;
+    edits.extend(fragment_edits(xml, segments, &style));
+    apply_edits(xml, edits)
+}
+
+pub(super) fn style_name(
+    root: Node<'_, '_>,
+    xml: &str,
+    patch: &TextStylePatch,
+    styles: &StyleCatalog,
+    edits: &mut Vec<XmlEdit>,
+) -> OfficeResult<String> {
     let mut properties = patch.odt_properties_xml();
     if let Some(family) = &patch.font_family {
-        let face = font_face(root, xml, family, styles, &mut edits);
+        let face = font_face(root, xml, family, styles, edits);
         let face = escape_xml(&face);
         let attributes = format!(
             r#" style:font-name="{face}" style:font-name-asian="{face}" style:font-name-complex="{face}""#
         );
         properties.insert_str(properties.len() - 2, &attributes);
     }
-    let style = automatic_style(root, xml, &properties, styles, &mut edits);
+    Ok(automatic_style(root, xml, &properties, styles, edits))
+}
+
+pub(super) fn fragment_edits(xml: &str, segments: &[Segment<'_, '_>], style: &str) -> Vec<XmlEdit> {
+    let mut edits = Vec::new();
     let wrap = |payload: &str| {
         format!(
             r#"<text:span xmlns:text="{TEXT_NS}" text:style-name="{}">{payload}</text:span>"#,
-            escape_xml(&style)
+            escape_xml(style)
         )
     };
     for segment in segments {
@@ -54,7 +70,7 @@ pub(super) fn rewrite(
         };
         edits.push((segment.token.raw_range(), replacement));
     }
-    Ok(apply_edits(xml, edits))
+    edits
 }
 
 fn font_face(

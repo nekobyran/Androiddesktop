@@ -32,11 +32,16 @@ New-Item -ItemType Directory -Force -Path $env:TEMP | Out-Null
 $env:CARGO_HOME = 'D:/vibecoding/sdk/rust/cargo'
 $env:RUSTUP_HOME = 'D:/vibecoding/sdk/rust/rustup'
 $env:CARGO_TARGET_DIR = $targetRoot
-$cargo = Join-Path $env:CARGO_HOME 'bin/cargo.exe'
-if (-not (Test-Path -LiteralPath $cargo -PathType Leaf)) {
-    $cargo = Join-Path $env:RUSTUP_HOME 'toolchains/stable-x86_64-pc-windows-msvc/bin/cargo.exe'
-}
-if (-not (Test-Path -LiteralPath $cargo -PathType Leaf)) { throw "Cargo executable missing: $cargo" }
+$toolchain = '1.97.0-x86_64-pc-windows-msvc'
+$rustup = Join-Path $env:CARGO_HOME 'bin/rustup.exe'
+$rustc = Join-Path $env:RUSTUP_HOME "toolchains/$toolchain/bin/rustc.exe"
+$rustdoc = Join-Path $env:RUSTUP_HOME "toolchains/$toolchain/bin/rustdoc.exe"
+if (-not (Test-Path -LiteralPath $rustup -PathType Leaf)) { throw "rustup executable missing: $rustup" }
+if (-not (Test-Path -LiteralPath $rustc -PathType Leaf)) { throw "Pinned rustc missing: $rustc" }
+if (-not (Test-Path -LiteralPath $rustdoc -PathType Leaf)) { throw "Pinned rustdoc missing: $rustdoc" }
+$env:RUSTUP_TOOLCHAIN = $toolchain
+$env:RUSTC = $rustc
+$env:RUSTDOC = $rustdoc
 
 $targets = @(
     @{ Rust = 'aarch64-linux-android'; Abi = 'arm64-v8a'; Linker = 'aarch64-linux-android24-clang.cmd' },
@@ -53,7 +58,7 @@ foreach ($target in $targets) {
 
     $args = @('build', '--manifest-path', (Join-Path $core 'Cargo.toml'), '--target', $target.Rust, '--locked')
     if ($Configuration -eq 'release') { $args += '--release' }
-    & $cargo @args
+    & $rustup run $toolchain cargo @args
     if ($LASTEXITCODE -ne 0) { throw "Pairing JNI cargo build failed for $($target.Rust)" }
 
     $profile = if ($Configuration -eq 'release') { 'release' } else { 'debug' }

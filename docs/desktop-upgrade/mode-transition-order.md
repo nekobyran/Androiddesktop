@@ -47,3 +47,17 @@ BRQ-AN00 / Android 12 重连后，正式 code 44 的核心诊断与虚拟显示�
 重新构建、正式签名并安装当前测试 APK 后，`ReleaseCoreUiRecoveryTest.childActivityStaysInItsDesktopWindow` 和 `authorizedSetupControlStartsARealShizukuWindow` **2/2 通过，无跳过，12.644 秒**。这两项打开 Shizuku 应用及其自己的 SettingsActivity 子页；日志记录真实 display 18、19 及子页归属。这次核心已就绪，不能用这两项结果代替前述三轮冷授权证据。Release Lint XML 为 0 错误、250 警告。
 
 `release41-20261029-SettingsDevice.png` 是 1920×1080 的 Android 原始截图，窗口与内容方向正常。`release41-20261029-SettingsHost-rotation-issue.png` 是 Windows 宿主实拍，MuMu 前端将横屏画面旋转到竖屏区域；该宿主方向检查未通过。收取最终 JUnit 日志时模拟器已停止，管理器再次启动请求未使进程进入运行状态，因此没有把已有宿主截图标成通过，也没有为了模拟器前端修改应用逻辑。正式包、签名测试及截图汇总见 `verification/shizuku-timeout/release41-20261029-verification.json`。
+
+## 模拟器重启后的复测（2026-10-30）
+
+按照用户继续使用模拟器的要求，恢复同一专用 MuMu 2，并通过 Shizuku 管理器显示的 ADB 启动指令启动服务。测试前关闭仍停留在前台的“查看指令”对话框；首次准备脚本因该对话框无法找到授权开关而停止，其 XML 单独保留，未计入测试通过。
+
+再次从 Shizuku 管理页实际撤销开发宿主授权、停止旧核心、点击真实授权弹窗后，冷授权回归 **1/1 通过、无跳过**，整个流程 5.664 秒。新核心 PID 2572、UID 2000，在 display 2 显示 Settings 首帧。记录为 `cold-auth-20261030-ready-AndroidRuntime.json` 及对应的原始日志、撤销 XML 和进程记录。
+
+已安装开发包的 bootstrap、显示模式和焦点批次运行 14 项，结果为 **13 通过、1 失败**，31.001 秒。失败是 `inheritedPhoneConfigurationKeepsDesktopProfileAndChrome` 的 Dock 对象身份发生变化，模式、密度及字号断言已通过；该失败保留在 `mode-bootstrap-focus-20261030-Runtime.log`。随后该用例独立运行 **1/1 通过**（1.493 秒），完整显示模式类 **7/7 通过**（17.55 秒），均无跳过，并额外采集了 `AndroiddesktopScale` 日志。首次失败的配置及屏幕旋转时序仍在定位，不能用重跑通过替代原因分析。
+
+上述两个批次的真实双窗口与音量专项均通过：移动 224 DPI／1.0 字号切到桌面 160 DPI／1.35 字号后，Settings 与 Shizuku 的任务、显示器及同一宿主 Activity 在四次焦点／音量操作后保留，媒体音量最终恢复。首次批次的设备截图为 `mode-focus-volume-20261030-Before.png` 和 `mode-focus-volume-20261030-After.png`；它们是当时 1080×1920 的 Android 原始截图，不是 Windows 宿主前端截图。
+
+已安装的正式 **0.3.41／code 45** 再次运行公开界面的 Shizuku 窗口与子 Activity 用例，**2/2 通过、无跳过**，12.576 秒，使用 display 12、13；日志为 `release41-20261030-public-Runtime.log`。这是现有正式 APK 的复验，本轮尚未发布新版本，也不证明所有厂商设备、动画帧率或新自研 Office 界面已经验收。
+
+随后在新 Debug APK 与最终测试 APK 上，bootstrap、显示模式、焦点整组 **14/14 通过、无跳过**，30.963 秒。配置专项先有界等待已应用配置与真实平台有效配置一致，再按当前尺寸及密度推导手机 dp，保留 Dock 身份断言。诊断记录 `appliedDiff=0x0`、注入后 `geometryRetained=true`；新一轮 Settings 的 display 16／task 340、Shizuku 的 display 17／task 341 在四次焦点／音量操作后保留，音量恢复原值。日志为 `verification/self-office-ui/shizuku-14-20261030-033000/batch-instrumentation.log`。这次修正的是测试的几何前提，生产重排代码未改，首次失败的确切原因仍保持候选。

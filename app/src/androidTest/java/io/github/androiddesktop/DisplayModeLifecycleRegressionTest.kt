@@ -23,6 +23,7 @@ import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
+import kotlin.math.roundToInt
 
 @RunWith(AndroidJUnit4::class)
 class DisplayModeLifecycleRegressionTest {
@@ -143,14 +144,51 @@ class DisplayModeLifecycleRegressionTest {
     @Test
     fun inheritedPhoneConfigurationKeepsDesktopProfileAndChrome() = withDesktop {
         ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java)).use { scenario ->
+            // Candidate reading of the first batch failure: screen geometry may legitimately differ
+            // while lockLandscape rotation converges. This test therefore settles before injecting;
+            // the first failure had no configuration diff log, so the cause stays unproven.
+            val deadline = SystemClock.uptimeMillis() + 10_000L
+            var settled = false
+            var lastState = "not sampled"
+            while (!settled && SystemClock.uptimeMillis() < deadline) {
+                scenario.onActivity { activity ->
+                    val platform = readField<Context>(activity, "platformContext")
+                    val mode = readField<DesktopCustomization>(activity, "customization").displayMode
+                    val effective = GlobalUiScale.configuration(platform, GlobalUiScale.profile(platform, mode))
+                    val applied = readField<Configuration?>(activity, "appliedShellConfiguration")
+                    val resourcesConfig = activity.resources.configuration
+                    settled = applied != null && applied.diff(effective) == 0 &&
+                        resourcesConfig.densityDpi == effective.densityDpi &&
+                        Math.abs(resourcesConfig.fontScale - effective.fontScale) < 0.001f
+                    lastState = "mode=$mode applied=${describe(applied)} resources=${describe(Configuration(resourcesConfig))} " +
+                        "platform=${describe(Configuration(platform.resources.configuration))} effective=${describe(effective)} " +
+                        "diff=${applied?.diff(effective)?.let { "0x%x".format(it) }}"
+                }
+                if (!settled) SystemClock.sleep(100)
+            }
+            assertTrue("Activity must apply the current physical profile before the injection: $lastState", settled)
+
             scenario.onActivity { activity ->
                 val dock = requireNotNull(find(activity.window.decorView, "androiddesktop-dock-launcher"))
                 val before = Configuration(activity.resources.configuration)
+                val platform = readField<Context>(activity, "platformContext")
+                val mode = readField<DesktopCustomization>(activity, "customization").displayMode
+                val effective = GlobalUiScale.configuration(platform, GlobalUiScale.profile(platform, mode))
+                emitEvidence(
+                    "CONFIG_BEFORE before=${describe(before)} platform=${describe(Configuration(platform.resources.configuration))} " +
+                        "effective=${describe(effective)} appliedDiff=0x%x".format(
+                            readField<Configuration>(activity, "appliedShellConfiguration").diff(effective),
+                        ),
+                )
+                // Only the phone density/font travel here. Physical geometry stays equal, so dp must
+                // scale inversely with the density the way the platform would recompute it.
+                val phoneDensity = 280
                 val incoming = Configuration(before).apply {
-                    densityDpi = 280
+                    densityDpi = phoneDensity
                     fontScale = 1.7f
-                    screenWidthDp = 1097
-                    screenHeightDp = 617
+                    screenWidthDp = (before.screenWidthDp * before.densityDpi.toDouble() / phoneDensity).roundToInt()
+                    screenHeightDp = (before.screenHeightDp * before.densityDpi.toDouble() / phoneDensity).roundToInt()
+                    smallestScreenWidthDp = minOf(screenWidthDp, screenHeightDp)
                 }
                 @Suppress("DEPRECATION")
                 activity.resources.updateConfiguration(incoming, activity.resources.displayMetrics)
@@ -158,6 +196,11 @@ class DisplayModeLifecycleRegressionTest {
                 assertEquals(before.densityDpi, activity.resources.configuration.densityDpi)
                 assertEquals(before.fontScale, activity.resources.configuration.fontScale, 0.001f)
                 assertEquals(DesktopDisplayMode.Desktop, DesktopCustomizationStore(activity).displayMode())
+                val appliedAfter = Configuration(activity.resources.configuration)
+                emitEvidence(
+                    "CONFIG_AFTER injected=${describe(incoming)} applied=${describe(appliedAfter)} " +
+                        "geometryRetained=${appliedAfter.screenWidthDp == before.screenWidthDp && appliedAfter.screenHeightDp == before.screenHeightDp}",
+                )
                 assertSame("Unrelated global configuration must retain desktop chrome", dock,
                     find(activity.window.decorView, "androiddesktop-dock-launcher"))
             }
@@ -646,5 +689,12 @@ class DisplayModeLifecycleRegressionTest {
             find(view.getChildAt(index), description)?.let { return it }
         }
         return null
+    }
+
+    private fun describe(config: Configuration?): String = if (config == null) {
+        "null"
+    } else {
+        "dpi=${config.densityDpi} font=${config.fontScale} ${config.screenWidthDp}x${config.screenHeightDp}dp " +
+            "smallest=${config.smallestScreenWidthDp} orient=${config.orientation} uiMode=${config.uiMode and Configuration.UI_MODE_NIGHT_MASK}"
     }
 }

@@ -1,6 +1,6 @@
 //! Source-preserving Word run splitting for character selections.
 use super::super::range_edit::{self, SourceToken};
-use super::{append_piece, apply_edits, text_pieces, OfficeResult, Piece, Segment, TextStylePatch};
+use super::{append_piece, text_pieces, OfficeResult, Piece, Segment, TextStylePatch};
 use crate::office::package::{empty_element_text_start, word_preserve_space, OfficeError, WORD_NS};
 use roxmltree::Node;
 use std::collections::BTreeMap;
@@ -15,6 +15,14 @@ pub(super) fn rewrite(
     segments: &[Segment<'_, '_>],
     patch: &TextStylePatch,
 ) -> OfficeResult<String> {
+    super::apply_edits(xml, edits(xml, segments, patch)?)
+}
+
+pub(super) fn edits(
+    xml: &str,
+    segments: &[Segment<'_, '_>],
+    patch: &TextStylePatch,
+) -> OfficeResult<Vec<super::XmlEdit>> {
     let mut groups: BTreeMap<usize, RunGroup<'_, '_, '_>> = BTreeMap::new();
     for segment in segments {
         let node = native_run(segment.token)?;
@@ -31,7 +39,7 @@ pub(super) fn rewrite(
     for group in groups.into_values() {
         edits.push((group.node.range(), rebuild_run(&group, xml, patch)));
     }
-    Ok(apply_edits(xml, edits))
+    Ok(edits)
 }
 
 fn native_run<'a, 'input>(token: &SourceToken<'a, 'input>) -> OfficeResult<Node<'a, 'input>> {

@@ -16,6 +16,7 @@ use zip::{write::SimpleFileOptions, ZipArchive, ZipWriter};
 
 mod history;
 mod range_edit;
+pub(super) mod selection_edit;
 mod style_edit;
 #[cfg(test)]
 mod style_tests;
@@ -95,6 +96,7 @@ pub enum OfficeError {
     },
     ParagraphIndex(usize),
     InvalidInline(String),
+    InvalidSelection(String),
     TextRange {
         paragraph: usize,
         start: usize,
@@ -117,6 +119,7 @@ impl fmt::Display for OfficeError {
             }
             Self::ParagraphIndex(index) => write!(f, "document paragraph {index} does not exist"),
             Self::InvalidInline(message) => write!(f, "document inline content: {message}"),
+            Self::InvalidSelection(message) => write!(f, "invalid document selection: {message}"),
             Self::TextRange {
                 paragraph,
                 start,

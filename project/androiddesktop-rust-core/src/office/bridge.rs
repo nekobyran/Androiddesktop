@@ -1,6 +1,7 @@
 use super::{
     CellValue, ComputedValue, OfficeError, OfficeFormat, OfficeInline, OfficeParagraph,
-    OfficeSessionDocument, OfficeSessionFormat, OfficeSessions, ParagraphKind,
+    OfficeSelection, OfficeSelectionEdit, OfficeSelectionPoint, OfficeSessionDocument,
+    OfficeSessionFormat, OfficeSessions, ParagraphKind,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -25,6 +26,7 @@ struct Registry {
 struct OpenedDocument {
     sessions: OfficeSessions,
     id: u64,
+    handle: i64,
 }
 
 #[derive(Deserialize)]
@@ -41,10 +43,22 @@ enum Command {
         end_utf16: usize,
         text: String,
     },
+    ReplaceSelection {
+        selection: SelectionInput,
+        text: String,
+        style: Option<super::TextStylePatch>,
+    },
+    InsertLineBreak {
+        selection: SelectionInput,
+    },
     ApplyTextStyle {
         paragraph: usize,
         start_utf16: usize,
         end_utf16: usize,
+        style: super::TextStylePatch,
+    },
+    ApplySelectionStyle {
+        selection: SelectionInput,
         style: super::TextStylePatch,
     },
     AppendParagraph {
@@ -68,6 +82,39 @@ enum Command {
     SaveTo {
         path: String,
     },
+    SnapshotTo {
+        path: String,
+    },
+    MarkSaved {
+        revision: u64,
+    },
+}
+
+#[derive(Deserialize)]
+struct SelectionInput {
+    anchor: SelectionPointInput,
+    head: SelectionPointInput,
+}
+
+#[derive(Deserialize)]
+struct SelectionPointInput {
+    paragraph: usize,
+    offset_utf16: usize,
+}
+
+impl From<SelectionInput> for OfficeSelection {
+    fn from(value: SelectionInput) -> Self {
+        Self {
+            anchor: OfficeSelectionPoint {
+                paragraph: value.anchor.paragraph,
+                offset_utf16: value.anchor.offset_utf16,
+            },
+            head: OfficeSelectionPoint {
+                paragraph: value.head.paragraph,
+                offset_utf16: value.head.offset_utf16,
+            },
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -114,7 +161,7 @@ impl OfficeBridge {
         let id = sessions
             .create_text(format)
             .map_err(|error| error.to_string())?;
-        self.insert(OpenedDocument { sessions, id })
+        self.insert(sessions, id)
     }
 
     pub fn create_workbook(&self, path: &str, sheet: &str) -> BridgeResult<i64> {
@@ -122,22 +169,28 @@ impl OfficeBridge {
         let id = sessions
             .create_workbook(path, sheet)
             .map_err(|error| error.to_string())?;
-        self.insert(OpenedDocument { sessions, id })
+        self.insert(sessions, id)
     }
 
     pub fn open(&self, path: &str) -> BridgeResult<i64> {
         let mut sessions = OfficeSessions::default();
         let id = sessions.open(path).map_err(|error| error.to_string())?;
-        self.insert(OpenedDocument { sessions, id })
+        self.insert(sessions, id)
     }
 
-    fn insert(&self, document: OpenedDocument) -> BridgeResult<i64> {
-        let document = Arc::new(Mutex::new(document));
+    fn insert(&self, sessions: OfficeSessions, id: u64) -> BridgeResult<i64> {
         let mut registry = self.registry.lock().map_err(|error| error.to_string())?;
         registry.next_id += 1;
-        let id = registry.next_id;
-        registry.documents.insert(id, document);
-        Ok(id)
+        let handle = registry.next_id;
+        registry.documents.insert(
+            handle,
+            Arc::new(Mutex::new(OpenedDocument {
+                sessions,
+                id,
+                handle,
+            })),
+        );
+        Ok(handle)
     }
 
     fn document(&self, id: i64) -> BridgeResult<Arc<Mutex<OpenedDocument>>> {
@@ -168,8 +221,7 @@ impl OfficeBridge {
         let command: Command = serde_json::from_str(request).map_err(|error| error.to_string())?;
         let document = self.document(id)?;
         let mut document = document.lock().map_err(|error| error.to_string())?;
-        document.execute(command)?;
-        Ok(document.info(id)?.to_string())
+        Ok(document.execute(command)?.to_string())
     }
 
     pub fn query(&self, id: i64, request: &str) -> BridgeResult<String> {
@@ -197,15 +249,18 @@ impl OpenedDocument {
         )
     }
 
-    fn execute(&mut self, command: Command) -> BridgeResult<()> {
-        let result = match command {
+    fn execute(&mut self, command: Command) -> BridgeResult<Value> {
+        match command {
             Command::ReplaceRunText {
                 paragraph,
                 run,
                 text,
-            } => self
-                .sessions
-                .replace_run_text(self.id, paragraph, run, text),
+            } => {
+                self.sessions
+                    .replace_run_text(self.id, paragraph, run, text)
+                    .map_err(|error| error.to_string())?;
+                self.info(self.handle)
+            }
             Command::ReplaceTextRange {
                 paragraph,
                 start_utf16,
@@ -214,9 +269,32 @@ impl OpenedDocument {
             } => {
                 self.sessions
                     .replace_text_range(self.id, paragraph, start_utf16, end_utf16, &text)
+                    .map_err(|error| error.to_string())?;
+                self.info(self.handle)
+            }
+            Command::ReplaceSelection {
+                selection,
+                text,
+                style,
+            } => {
+                let edit = self
+                    .sessions
+                    .replace_selection(self.id, &selection.into(), &text, style.as_ref())
+                    .map_err(|error| error.to_string())?;
+                self.edit_info(edit)
+            }
+            Command::InsertLineBreak { selection } => {
+                let edit = self
+                    .sessions
+                    .insert_line_break(self.id, &selection.into())
+                    .map_err(|error| error.to_string())?;
+                self.edit_info(edit)
             }
             Command::AppendParagraph { text } => {
-                self.sessions.append_paragraph(self.id, &text).map(|_| ())
+                self.sessions
+                    .append_paragraph(self.id, &text)
+                    .map_err(|error| error.to_string())?;
+                self.info(self.handle)
             }
             Command::ApplyTextStyle {
                 paragraph,
@@ -225,12 +303,26 @@ impl OpenedDocument {
                 style,
             } => self
                 .sessions
-                .apply_text_style(self.id, paragraph, start_utf16, end_utf16, &style),
+                .apply_text_style(self.id, paragraph, start_utf16, end_utf16, &style)
+                .map_err(|error| error.to_string())
+                .and_then(|()| self.info(self.handle)),
+            Command::ApplySelectionStyle { selection, style } => {
+                let edit = self
+                    .sessions
+                    .apply_selection_style(self.id, &selection.into(), &style)
+                    .map_err(|error| error.to_string())?;
+                self.edit_info(edit)
+            }
             Command::InsertParagraphBefore { paragraph, text } => self
                 .sessions
-                .insert_paragraph_before(self.id, paragraph, &text),
+                .insert_paragraph_before(self.id, paragraph, &text)
+                .map_err(|error| error.to_string())
+                .and_then(|()| self.info(self.handle)),
             Command::RemoveParagraph { paragraph } => {
-                self.sessions.remove_paragraph(self.id, paragraph)
+                self.sessions
+                    .remove_paragraph(self.id, paragraph)
+                    .map_err(|error| error.to_string())?;
+                self.info(self.handle)
             }
             Command::SetCell {
                 sheet,
@@ -244,14 +336,65 @@ impl OpenedDocument {
                     InputCell::Boolean(value) => CellValue::Boolean(value),
                     InputCell::Formula(value) => CellValue::Formula(value),
                 };
-                self.sessions.set_cell(self.id, &sheet, &reference, value)
+                self.sessions
+                    .set_cell(self.id, &sheet, &reference, value)
+                    .map_err(|error| error.to_string())?;
+                self.info(self.handle)
             }
-            Command::Undo => self.sessions.undo(self.id).map(|_| ()),
-            Command::Redo => self.sessions.redo(self.id).map(|_| ()),
-            Command::Save => self.sessions.save(self.id),
-            Command::SaveTo { path } => self.sessions.save_to(self.id, path),
-        };
-        result.map_err(|error| error.to_string())
+            Command::Undo => {
+                self.sessions
+                    .undo(self.id)
+                    .map_err(|error| error.to_string())?;
+                self.info(self.handle)
+            }
+            Command::Redo => {
+                self.sessions
+                    .redo(self.id)
+                    .map_err(|error| error.to_string())?;
+                self.info(self.handle)
+            }
+            Command::Save => {
+                self.sessions
+                    .save(self.id)
+                    .map_err(|error| error.to_string())?;
+                self.info(self.handle)
+            }
+            Command::SaveTo { path } => {
+                self.sessions
+                    .save_to(self.id, path)
+                    .map_err(|error| error.to_string())?;
+                self.info(self.handle)
+            }
+            Command::SnapshotTo { path } => {
+                self.sessions
+                    .snapshot_to(self.id, path)
+                    .map_err(|error| error.to_string())?;
+                self.info(self.handle)
+            }
+            Command::MarkSaved { revision } => {
+                self.sessions
+                    .mark_saved(self.id, revision)
+                    .map_err(|error| error.to_string())?;
+                self.info(self.handle)
+            }
+        }
+    }
+
+    fn edit_info(&self, edit: OfficeSelectionEdit) -> BridgeResult<Value> {
+        let mut info = self.info(self.handle)?;
+        let object = info
+            .as_object_mut()
+            .ok_or_else(|| "office info is not an object".to_owned())?;
+        object.insert("selection".into(), selection_json(&edit.selection));
+        object.insert(
+            "change".into(),
+            json!({
+                "startParagraph": edit.change.start_paragraph,
+                "removedParagraphs": edit.change.removed_paragraphs,
+                "insertedParagraphs": edit.change.inserted_paragraphs,
+            }),
+        );
+        Ok(info)
     }
 
     fn query(&self, handle: i64, query: Query) -> BridgeResult<Value> {
@@ -318,6 +461,20 @@ impl OpenedDocument {
             _ => Err("query does not apply to this document format".into()),
         }
     }
+}
+
+fn selection_json(selection: &OfficeSelection) -> Value {
+    json!({
+        "anchor": {
+            "paragraph": selection.anchor.paragraph,
+            "offset_utf16": selection.anchor.offset_utf16,
+        },
+        "head": {
+            "paragraph": selection.head.paragraph,
+            "offset_utf16": selection.head.offset_utf16,
+        },
+        "collapsed": selection.anchor == selection.head,
+    })
 }
 
 fn inline_json(paragraph: &OfficeParagraph) -> (usize, Vec<Value>) {
@@ -921,6 +1078,184 @@ mod tests {
         assert_eq!(after["revision"].as_u64().unwrap(), revision);
         assert_eq!(after["text"], "A😀\tB");
         bridge.close(fresh).unwrap();
+    }
+
+    #[test]
+    fn bridge_selection_contract_snapshot_and_mark_saved_are_atomic() {
+        let bridge = OfficeBridge::default();
+        let folder = tempdir().unwrap();
+        let export = folder.path().join("selection-export.docx");
+        let id = bridge.create_text("docx").unwrap();
+        for text in ["AB", "中间", "CD"] {
+            bridge
+                .execute(
+                    id,
+                    &json!({"action":"append_paragraph","text":text}).to_string(),
+                )
+                .unwrap();
+        }
+        let base_revision = read(&bridge, id, json!({"query":"info"}))["revision"]
+            .as_u64()
+            .unwrap();
+        let replaced: Value = serde_json::from_str(
+            &bridge
+                .execute(
+                    id,
+                    &json!({
+                        "action":"replace_selection",
+                        "selection":{
+                            "anchor":{"paragraph":2,"offset_utf16":1},
+                            "head":{"paragraph":3,"offset_utf16":1}
+                        },
+                        "text":"新😀",
+                        "style":{"bold":true}
+                    })
+                    .to_string(),
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            replaced["selection"],
+            json!({
+                "anchor":{"paragraph":2,"offset_utf16":4},
+                "head":{"paragraph":2,"offset_utf16":4},
+                "collapsed":true
+            })
+        );
+        assert_eq!(
+            replaced["change"],
+            json!({
+                "startParagraph":2,
+                "removedParagraphs":2,
+                "insertedParagraphs":1
+            })
+        );
+        assert_eq!(replaced["revision"], base_revision + 1);
+        assert_eq!(replaced["dirty"], true);
+        assert_eq!(
+            read(&bridge, id, json!({"query":"paragraph_text","paragraph":2}))["text"],
+            "中新😀D"
+        );
+
+        let styled: Value = serde_json::from_str(
+            &bridge
+                .execute(
+                    id,
+                    &json!({
+                        "action":"apply_selection_style",
+                        "selection":{
+                            "anchor":{"paragraph":1,"offset_utf16":0},
+                            "head":{"paragraph":2,"offset_utf16":2}
+                        },
+                        "style":{"italic":true}
+                    })
+                    .to_string(),
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(styled["revision"], base_revision + 2);
+        assert_eq!(
+            styled["selection"],
+            json!({
+                "anchor":{"paragraph":1,"offset_utf16":0},
+                "head":{"paragraph":2,"offset_utf16":2},
+                "collapsed":false
+            })
+        );
+
+        let exported: Value = serde_json::from_str(
+            &bridge
+                .execute(
+                    id,
+                    &json!({"action":"snapshot_to","path":export}).to_string(),
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(exported["revision"], base_revision + 2);
+        assert_eq!(exported["path"], Value::Null);
+        assert_eq!(exported["dirty"], true);
+        let reopened = bridge.open(export.to_str().unwrap()).unwrap();
+        assert_eq!(
+            read(
+                &bridge,
+                reopened,
+                json!({"query":"paragraph_text","paragraph":2})
+            )["text"],
+            "中新😀D"
+        );
+
+        let marked: Value = serde_json::from_str(
+            &bridge
+                .execute(
+                    id,
+                    &json!({"action":"mark_saved","revision":base_revision + 2}).to_string(),
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(marked["path"], Value::Null);
+        assert_eq!(marked["revision"], base_revision + 2);
+        assert_eq!(marked["dirty"], false);
+        assert!(bridge
+            .execute(id, r#"{"action":"mark_saved","revision":1}"#)
+            .is_err());
+    }
+
+    #[test]
+    fn bridge_insert_line_break_is_one_selection_transaction() {
+        let bridge = OfficeBridge::default();
+        let id = bridge.create_text("docx").unwrap();
+        for text in ["AB", "CD"] {
+            bridge
+                .execute(
+                    id,
+                    &json!({"action":"append_paragraph","text":text}).to_string(),
+                )
+                .unwrap();
+        }
+        let before = read(&bridge, id, json!({"query":"info"}))["revision"]
+            .as_u64()
+            .unwrap();
+        let result: Value = serde_json::from_str(
+            &bridge
+                .execute(
+                    id,
+                    &json!({
+                        "action":"insert_line_break",
+                        "selection":{
+                            "anchor":{"paragraph":1,"offset_utf16":1},
+                            "head":{"paragraph":2,"offset_utf16":1}
+                        }
+                    })
+                    .to_string(),
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(result["revision"], before + 1);
+        assert_eq!(
+            result["selection"],
+            json!({
+                "anchor":{"paragraph":1,"offset_utf16":2},
+                "head":{"paragraph":1,"offset_utf16":2},
+                "collapsed":true
+            })
+        );
+        assert_eq!(
+            result["change"],
+            json!({
+                "startParagraph":1,
+                "removedParagraphs":2,
+                "insertedParagraphs":1
+            })
+        );
+        assert_eq!(
+            read(&bridge, id, json!({"query":"paragraph_text","paragraph":1}))["text"],
+            "A\nD"
+        );
     }
 }
 
