@@ -2,9 +2,41 @@
 
 ## 当前接入状态（2026-10-30）
 
-新增 `SelfOfficeWindowPanel`、后台文档所有者 `SelfOfficeEngine` 和 `office/self-editor.html`，直接调用现有 Rust 文档句柄。正文使用真实 DOM 选区，按段落和 UTF-16 偏移发送编辑命令；组合输入结束后才提交一次操作。普通输入沿用浏览器原生 DOM 输入，结构编辑先更新显示，后台确认后只查询受影响段落。文档点字号、纸张尺寸与工具栏的系统字号分开设置。
+新增 `SelfOfficeWindowPanel`、后台文档所有者 `SelfOfficeEngine` 和 `office/self-editor.html`，直接调用现有 Rust 文档句柄。正文使用真实 DOM 选区，按段落和 UTF-16 偏移发送编辑命令；组合输入结束后才提交一次操作。普通输入只查询受影响段落，Rust 确认的 DOM 与当前内容相等时保留正在输入的节点。结构变化才重查块树与段落，并复用未变段落和图片。文档点字号、纸张尺寸与工具栏的系统字号分开设置。
 
-这些文件目前是开发中的实际编辑链路，**尚未接入正式应用入口**。包含本轮新 Rust 命令的四 ABI APK、AndroidTest 与 Lint 已构建通过，自研编辑器的真实输入、保存／关闭、加载保护与 DPI 三项检查均通过。0.3.41 的生产 Office 仍使用 LibreOffice。分页、表格、图片、批注及完整 WPS 级能力尚未完成。
+这些文件目前是开发中的实际编辑链路，**尚未接入正式应用入口**。前一轮四 ABI APK、AndroidTest 与 Lint 已构建通过，自研编辑器的真实输入、保存／关闭、加载保护与 DPI 三项检查均通过。本轮继续实现表格、文本框与图片编辑，当前源码的独立运行结果见下节。正式 Office 入口仍使用 LibreOffice。完整分页、对象排版、批注及 WPS 级能力尚未完成。
+
+## 结构与图片编辑（本轮）
+
+Rust 的 `query: structure` 返回段落、表格和容器树，复用原有整数段落索引；每个源段落恰好出现一次。DOCX 合并单元格归一化为 `colSpan`／`rowSpan`，covered cell 保留空段索引。文本框使用源 XML 最近祖先段落的 `ownerParagraph`。ODT 重复行／列作为 `repeatRows`／`repeatColumns` 元数据保留，尚未展开为可独立编辑的重复副本。
+
+HTML 按结构树创建实际 `table`／`tr`／`td`，文本框以块状边框显示；段落和未改动图片节点可复用。替换文字限制在同一物理容器的连续段落内，跨单元格格式可逐段应用且保持表格拓扑。普通输入只刷新受影响段落；块结构变化和撤销／重做才重新取得结构。嵌套文本框所有者的拆并段等待 Rust 返回真实光标位置，期间缓冲后续输入。
+
+图片在逻辑文字中占 U+FFFC（一个 UTF-16 单位），可区分图前／图后光标，支持选中删除和撤销恢复。Rust 仅导出当前文档实际引用的包内媒体，不修改 revision 或保存点。Android 单线程文档所有者后台导出并缓存媒体；WebView 用 `https://androiddesktop.office/media/<info.id>/<resource>` 按文档句柄隔离资源，切换文档后旧 URL 返回 404。媒体超时或中断时关闭未被消费的流。外部网络仍被禁用。
+
+宿主最终回归 **226/226** 通过（库 202，集成 10+6+8），严格 Clippy（`--all-targets --all-features -- -D warnings`）及 rustfmt 通过。`verification/self-office-structure/finish-style-red.log` 和 `finish-owner-red.log` 保存新增断言在实现前失败的记录；最终日志为 `finish-suite-2.log`、`finish-clippy.log`。四 ABI／APK／AndroidTest／Lint 已通过，最终整体构建为 `android-ime-recovery-20261030`，3 分 59 秒，Lint 0 错误、251 项警告。
+
+专用 MuMu 2 上九项检查的最终记录均通过、无跳过。日志在 `verification/self-office-structure/runtime-ime-recovery-20261030/`；最后一次测试代码修改只修正长文消息选择条件，单独构建 AndroidTest 后复测，没有改动主 APK。
+
+| 检查 | 耗时 | 日志 |
+| --- | --- | --- |
+| 图前／图后真实 IC 插字、删除图片、撤销恢复、保存重开 | 2.166 秒 | `image-instrumentation.log` |
+| 跨容器组合输入拒绝后，文本框 owner 回车与连续输入，Box 索引 1／新段 Z 索引 2，保存重开 | 1.935 秒 | `textbox-instrumentation.log` |
+| DOCX／ODT 结构、段落唯一索引、只在结构变化时附树 | 2.050 秒 | `protocol-instrumentation.log` |
+| 合并单元格内真实中文／回车、界面撤销、保存重开 | 2.205 秒 | `table-instrumentation.log` |
+| 实际 8px／12px 图片、切文档旧 URL 失效、非媒体 part 拒绝 | 2.151 秒 | `media-instrumentation.log` |
+| 2000 正文段＋4 表的首批结构载荷与索引覆盖 | 1.998 秒 | `payload-fixed-instrumentation.log` |
+| 加载中禁保存／输入 | 2.655 秒 | `loading-instrumentation.log` |
+| 257 段输入、格式、撤销、保存失败／覆盖／另存、关闭 flush | 2.876 秒 | `full-instrumentation.log` |
+| 移动／桌面 CSS 与原生实际像素 | 3.753 秒 | `dpi-instrumentation.log` |
+
+长文的结构载荷实测为 **76,227 字节、2004 块、4 表、2016 段**，记录为 `structure-size.json`。初次失败来自测试把后续批次当作首批读取；等待条件现明确匹配 `offset == 0`，仍保留 `getJSONObject("structure")` 的协议断言。
+
+图片用例曾实际出现 `YIntroX[图片]Tail`：图后字符插到了段首，失败截图在 `runtime-fixed-20261030/editor-wait.png`。界面现在先比较 Rust 结果和现有 DOM，等值时保留原段落，避免重建活动编辑节点。最终 `image-ime-trace.json` 记录图前 X 的 DOM／输入目标均为 UTF-16 5，图后 Y 均为 7，删除目标为 6..7。未以 JS 模拟键入或放宽文字断言。
+
+同一主 APK 在 DPI 用例后紧接 bootstrap／模式／焦点批次 **14/14 通过、无跳过，32.552 秒**；最终再次实际撤销并重新授权 Shizuku，新的 shell UID 2000 核心 PID 11836／display 15 确认可见首帧，**1/1 通过、4.136 秒**。原先 13/14 首帧失败与后续孤例通过的记录均保留；窗口代次修正与证据见 [窗口首帧会话](window-first-frame-session.md)。
+
+当前文本框采用块状展示；表格列宽、边框与浮动对象的完整排版，以及 ODT 重复单元格的独立编辑仍待实现。新编辑器仍没有正式生产入口，完整自研 Office 与约 20 MB 目标继续推进。
 
 ## 编辑与保存协议
 

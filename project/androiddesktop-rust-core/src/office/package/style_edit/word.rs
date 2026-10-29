@@ -53,6 +53,11 @@ fn native_run<'a, 'input>(token: &SourceToken<'a, 'input>) -> OfficeResult<Node<
                 "Word text has no native anchor".into(),
             ))
         }
+        SourceToken::Image { .. } => {
+            return Err(OfficeError::InvalidInline(
+                "pictures keep their own formatting".into(),
+            ))
+        }
     };
     anchor
         .parent_element()

@@ -1,19 +1,21 @@
 pub mod bridge;
 mod history;
 mod inline;
+mod media;
 mod package;
 mod paragraph_style;
 mod session;
 mod spreadsheet;
+mod structure;
 mod style;
 mod style_patch;
-pub use inline::{OfficeControl, OfficeControlKind, OfficeInline};
+pub use inline::{OfficeControl, OfficeControlKind, OfficeImage, OfficeInline};
 pub use package::selection_edit::{
     OfficeSelection, OfficeSelectionChange, OfficeSelectionEdit, OfficeSelectionPoint,
 };
 pub use package::{
-    OfficeDocument, OfficeError, OfficeFormat, OfficeParagraph, OfficeResult, OfficeSnapshot,
-    OfficeTextRun, ParagraphKind,
+    OfficeDocument, OfficeError, OfficeFormat, OfficeMediaExport, OfficeParagraph, OfficeResult,
+    OfficeSnapshot, OfficeTextRun, ParagraphKind, OBJECT_CHARACTER,
 };
 pub use paragraph_style::{
     ComputedParagraphStyle, ParagraphAlignment, ParagraphBreak, ParagraphLength,
@@ -27,6 +29,7 @@ pub use spreadsheet::{
     Cell, CellAddress, CellValue, ComputedValue, Spreadsheet, SpreadsheetError, SpreadsheetResult,
     Worksheet,
 };
+pub use structure::{OfficeBlock, OfficeCell, OfficeRow, OfficeStructure};
 pub use style::ComputedTextStyle;
 pub use style_patch::TextStylePatch;
 

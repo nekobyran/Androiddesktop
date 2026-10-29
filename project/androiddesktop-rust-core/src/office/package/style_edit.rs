@@ -35,7 +35,7 @@ pub(super) fn apply(
     }
     let parsed = Document::parse(xml)?;
     let node = paragraph_node(format, &parsed, paragraph)?;
-    let model = read_paragraph(format, xml, node, styles)?;
+    let model = read_paragraph(format, xml, node, styles, None)?;
     let paragraph_model = &model;
     let tokens = collect_source_tokens(format, node, xml, styles)?;
     let total: usize = tokens
@@ -57,7 +57,16 @@ pub(super) fn apply(
         return Ok(xml.to_owned());
     }
 
-    let segments = select_segments(&tokens, paragraph_model, start, end, paragraph)?;
+    let segments = stylable(select_segments(
+        &tokens,
+        paragraph_model,
+        start,
+        end,
+        paragraph,
+    )?);
+    if segments.is_empty() {
+        return Ok(xml.to_owned());
+    }
     if segments.iter().all(|segment| match segment.token {
         SourceToken::Text { run, .. } => {
             patch.matches(paragraph_model.runs()[*run].computed_style())
@@ -65,6 +74,7 @@ pub(super) fn apply(
         SourceToken::Control { node: control, .. } => {
             patch.matches(&styles.resolve(format, node, *control))
         }
+        SourceToken::Image { .. } => true,
     }) {
         return Ok(xml.to_owned());
     }
@@ -105,7 +115,7 @@ pub(super) fn apply_many(
         let node = *paragraphs
             .get(paragraph)
             .ok_or(OfficeError::ParagraphIndex(paragraph))?;
-        let model = read_paragraph(format, xml, node, styles)?;
+        let model = read_paragraph(format, xml, node, styles, None)?;
         let tokens = collect_source_tokens(format, node, xml, styles)?;
         let total: usize = tokens.iter().map(|token| token.utf16_len(&model)).sum();
         if end > total {
@@ -121,12 +131,16 @@ pub(super) fn apply_many(
         if start == end {
             continue;
         }
-        let segments = select_segments(&tokens, &model, start, end, paragraph)?;
+        let segments = stylable(select_segments(&tokens, &model, start, end, paragraph)?);
+        if segments.is_empty() {
+            continue;
+        }
         if segments.iter().all(|segment| match segment.token {
             SourceToken::Text { run, .. } => patch.matches(model.runs()[*run].computed_style()),
             SourceToken::Control { node: control, .. } => {
                 patch.matches(&styles.resolve(format, node, *control))
             }
+            SourceToken::Image { .. } => true,
         }) {
             continue;
         }
@@ -154,6 +168,14 @@ struct Segment<'a, 'input> {
     from: usize,
     to: usize,
     source: Option<&'a str>,
+}
+
+/// Pictures keep their own formatting; a styled selection only rewrites text.
+fn stylable<'a, 'input>(segments: Vec<Segment<'a, 'input>>) -> Vec<Segment<'a, 'input>> {
+    segments
+        .into_iter()
+        .filter(|segment| !matches!(segment.token, SourceToken::Image { .. }))
+        .collect()
 }
 
 /// Rejects an offset that splits a surrogate pair inside a text token.
@@ -206,6 +228,7 @@ fn select_segments<'a, 'input>(
                 source: match token {
                     SourceToken::Text { run, .. } => Some(paragraph.runs()[*run].text()),
                     SourceToken::Control { .. } => None,
+                    SourceToken::Image { .. } => None,
                 },
             });
         }

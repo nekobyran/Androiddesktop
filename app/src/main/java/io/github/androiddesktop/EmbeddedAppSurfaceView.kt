@@ -1,6 +1,7 @@
 package io.github.androiddesktop
 
 import android.content.Context
+import android.content.pm.ApplicationInfo
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.PixelFormat
@@ -94,6 +95,7 @@ class EmbeddedAppSurfaceView(
     private var decoder: TrustedDisplayDecoder? = null
     private var decoderGeneration = 0L
     private val codecOwnership = Any()
+    private val debugLogging = context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
     private var confirmedDecoderGeneration = -1L
     private var confirmedRenderingGeneration = -1L
     private var sessionStartNanos = 0L
@@ -452,7 +454,15 @@ class EmbeddedAppSurfaceView(
         )
     }
     private fun startDecoder(info: PrivilegedCoreClient.TrustedDisplayInfo, coreDetail: String) {
-        if (!foregroundRequested && launchAccepted) return
+        if (!foregroundRequested && launchAccepted) {
+            if (debugLogging) {
+                Log.d(
+                    "AndroiddesktopEmbedRecovery",
+                    "target=$targetPackage displayId=${info.displayId} startDecoderDeferred",
+                )
+            }
+            return
+        }
         val decoderEpoch = ++decoderGeneration
         decodedFrameSeen = false
         val surface = surfaceView.holder.surface
@@ -742,10 +752,24 @@ class EmbeddedAppSurfaceView(
             return
         }
 
+        val probeEpoch = decoderGeneration
+        val renderEpoch = renderingGeneration
         CoreIoDispatcher.execute {
             val taskStatus = coreClient.taskStatus(info.displayId, targetPackage, targetUserId)
             post {
-                if (released || sessionInfo?.displayId != info.displayId) return@post
+                if (released || probeEpoch != decoderGeneration || renderEpoch != renderingGeneration ||
+                    sessionInfo?.displayId != info.displayId
+                ) {
+                    if (debugLogging) {
+                        Log.d(
+                            "AndroiddesktopEmbedRecovery",
+                            "target=$targetPackage displayId=${info.displayId} dropStaleTaskStatus " +
+                                "probe=$probeEpoch render=$renderEpoch " +
+                                "decoder=$decoderGeneration rendering=$renderingGeneration",
+                        )
+                    }
+                    return@post
+                }
                 val taskStillPresent = taskStatus.success
                 if (renderingSuspended || decoder == null) return@post
                 when {
@@ -769,6 +793,13 @@ class EmbeddedAppSurfaceView(
                                 lastDisplayCreateMs,
                             ),
                         )
+                        if (debugLogging) {
+                            Log.d(
+                                "AndroiddesktopEmbedRecovery",
+                                "target=$targetPackage displayId=${info.displayId} recoveryStopsDecoder " +
+                                    "attempt=$recoveryAttempt foreground=$foregroundRequested",
+                            )
+                        }
                         decoder?.stop()
                         decoder = null
                         mainHandler.postDelayed(
@@ -857,6 +888,13 @@ class EmbeddedAppSurfaceView(
 
     fun setForeground(foreground: Boolean, immediate: Boolean = false) {
         if (foregroundRequested == foreground && !immediate) return
+        if (foregroundRequested != foreground && debugLogging) {
+            Log.d(
+                "AndroiddesktopEmbedForeground",
+                "target=$targetPackage displayId=${sessionInfo?.displayId} foreground=$foreground immediate=$immediate " +
+                    "launched=${currentState.launched} suspended=$renderingSuspended decoder=${decoder != null}",
+            )
+        }
         backgroundSuspendRunnable?.let(mainHandler::removeCallbacks)
         backgroundSuspendRunnable = null
         foregroundRequested = foreground

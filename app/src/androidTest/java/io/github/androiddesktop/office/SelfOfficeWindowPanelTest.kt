@@ -27,11 +27,14 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
 import java.io.FileOutputStream
+import java.io.BufferedOutputStream
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import kotlin.math.roundToInt
 
 /** Exercises the real WebView -> Kotlin worker -> Rust JNI -> file path for the self Office window. */
@@ -94,7 +97,7 @@ class SelfOfficeWindowPanelTest {
                 }
                 try {
                     await("DPI fixture loaded") {
-                        js(panel.webView, "document.querySelectorAll('#editor > .paragraph').length===1") == "true"
+                        js(panel.webView, "document.querySelectorAll('[data-paragraph]').length===1") == "true"
                     }
                     val reports = JSONArray()
                     reports.put(measureDpi(panel, DesktopDisplayMode.Android, evidenceFolder))
@@ -186,7 +189,7 @@ class SelfOfficeWindowPanelTest {
                 try {
                     instrumentation.runOnMainSync { panel.setForeground(true) }
                     await("document before loading gate test") {
-                        js(panel.webView, "document.querySelectorAll('#editor > .paragraph').length===1") == "true"
+                        js(panel.webView, "document.querySelectorAll('[data-paragraph]').length===1") == "true"
                     }
                     js(
                         panel.webView,
@@ -210,9 +213,620 @@ class SelfOfficeWindowPanelTest {
                     SystemClock.sleep(750)
                     assertEquals(
                         JSONObject.quote("加载中"),
-                        js(panel.webView, "document.querySelector('#editor > .paragraph').textContent"),
+                        js(panel.webView, "document.querySelector('[data-paragraph=\"0\"]').textContent"),
                     )
                     assertTrue("partial loading must not dirty the core", !panel.hasUnsavedChanges)
+                } finally {
+                    if (panelCreated) instrumentation.runOnMainSync { panel.dispose() }
+                }
+            }
+        } finally {
+            folder.deleteRecursively()
+            if (previousRecent == null) recentIndex.delete()
+            else recentIndex.writeBytes(previousRecent)
+        }
+    }
+
+    @Test
+    fun documentMessagesExposeStructureOnlyWhenTheBlockTreeChanges() {
+        val context = instrumentation.targetContext
+        val folder = File(context.cacheDir, "self-office-structure-${UUID.randomUUID()}").apply { mkdirs() }
+        val source = File(folder, "结构.docx")
+        writeDocx(source, pngBytes(8, Color.RED), intro = "Intro", boxText = "Box")
+        val recentIndex = File(context.filesDir, "office-recent.json")
+        val previousRecent = recentIndex.takeIf { it.isFile }?.readBytes()
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                lateinit var panel: SelfOfficeWindowPanel
+                var panelCreated = false
+                scenario.onActivity { activity ->
+                    panel = SelfOfficeWindowPanel(
+                        activity = activity,
+                        dialogs = activity,
+                        initial = null,
+                        onOpen = {},
+                        onSaveAs = { _, _, _ -> },
+                    )
+                    panelCreated = true
+                    activity.addContentView(
+                        panel,
+                        ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                        ),
+                    )
+                }
+                try {
+                    await("editor bridge ready") {
+                        js(
+                            panel.webView,
+                            "typeof window.SelfOfficeUi==='object'&&typeof window.SelfOfficeHost==='object'",
+                        ) == "true"
+                    }
+                    js(
+                        panel.webView,
+                        "window.__messages=[];(()=>{const receive=window.SelfOfficeUi.receive;" +
+                            "window.SelfOfficeUi.receive=message=>{window.__messages.push(message);return receive(message)}})()",
+                    )
+                    panel.open(OfficeSource(Uri.fromFile(source), source.name))
+                    val document = awaitMessage(panel) { it.optString("type") == "document" }
+                    val docId = document.getJSONObject("info").getLong("id")
+                    assertTrue("document handle is exposed to the editor", docId > 0)
+                    val structure = document.getJSONObject("structure")
+                    val indices = mutableListOf<Int>()
+                    paragraphIndices(structure.getJSONArray("blocks"), indices)
+                    assertEquals(
+                        "every paragraph index appears exactly once in the block tree",
+                        (0 until document.getInt("total")).toList(),
+                        indices.sorted(),
+                    )
+                    assertTrue("structure reports the document revision", structure.has("revision"))
+
+                    command(panel, "text-edit", """{"action":"replace_run_text","paragraph":0,"run":0,"text":"Changed"}""")
+                    val textEdit = awaitMessage(panel) { it.optString("id") == "text-edit" }
+                    assertTrue("a plain text edit must not resend the block tree", !textEdit.has("structure"))
+
+                    command(panel, "split", """{"action":"insert_paragraph_before","paragraph":1,"text":"New"}""")
+                    val split = awaitMessage(panel) { it.optString("id") == "split" }
+                    assertTrue("a structural edit resends the block tree", split.has("structure"))
+                    assertEquals(
+                        "the resent tree matches the command revision",
+                        split.getJSONObject("info").getLong("revision"),
+                        split.getJSONObject("structure").getLong("revision"),
+                    )
+                    val afterSplit = mutableListOf<Int>()
+                    paragraphIndices(split.getJSONObject("structure").getJSONArray("blocks"), afterSplit)
+                    assertEquals(
+                        "a split keeps every paragraph once",
+                        (0 until document.getInt("total") + 1).toList(),
+                        afterSplit.sorted(),
+                    )
+
+                    command(panel, "undo", """{"action":"undo"}""")
+                    val undo = awaitMessage(panel) { it.optString("id") == "undo" }
+                    assertTrue("undo resends the block tree", undo.has("structure"))
+                    val afterUndo = mutableListOf<Int>()
+                    paragraphIndices(undo.getJSONObject("structure").getJSONArray("blocks"), afterUndo)
+                    assertEquals(
+                        "undo restores the original paragraph count",
+                        (0 until document.getInt("total")).toList(),
+                        afterUndo.sorted(),
+                    )
+
+                    val odt = File(folder, "结构.odt").apply { writeOdt(this, pngBytes(10, Color.GREEN)) }
+                    panel.open(OfficeSource(Uri.fromFile(odt), odt.name))
+                    val odtDocument = awaitMessage(panel) {
+                        it.optString("type") == "document" &&
+                            it.getJSONObject("info").getLong("id") != docId
+                    }
+                    assertTrue(
+                        "ODT covered cells keep their blocks",
+                        structureHasCoveredCell(
+                            odtDocument.getJSONObject("structure").getJSONArray("blocks"),
+                        ),
+                    )
+                } finally {
+                    if (panelCreated) instrumentation.runOnMainSync { panel.dispose() }
+                }
+            }
+        } finally {
+            folder.deleteRecursively()
+            if (previousRecent == null) recentIndex.delete()
+            else recentIndex.writeBytes(previousRecent)
+        }
+    }
+
+    @Test
+    fun referencedImagesLoadThroughTheMediaOriginAndDoNotLeakAcrossDocuments() {
+        val context = instrumentation.targetContext
+        val folder = File(context.cacheDir, "self-office-media-${UUID.randomUUID()}").apply { mkdirs() }
+        val first = File(folder, "A.docx").apply { writeDocx(this, pngBytes(8, Color.RED)) }
+        val second = File(folder, "B.docx").apply { writeDocx(this, pngBytes(12, Color.BLUE)) }
+        val recentIndex = File(context.filesDir, "office-recent.json")
+        val previousRecent = recentIndex.takeIf { it.isFile }?.readBytes()
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                lateinit var panel: SelfOfficeWindowPanel
+                var panelCreated = false
+                scenario.onActivity { activity ->
+                    panel = SelfOfficeWindowPanel(
+                        activity = activity,
+                        dialogs = activity,
+                        initial = null,
+                        onOpen = {},
+                        onSaveAs = { _, _, _ -> },
+                    )
+                    panelCreated = true
+                    activity.addContentView(
+                        panel,
+                        ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                        ),
+                    )
+                }
+                try {
+                    await("editor bridge ready") {
+                        js(
+                            panel.webView,
+                            "typeof window.SelfOfficeUi==='object'&&typeof window.SelfOfficeHost==='object'",
+                        ) == "true"
+                    }
+                    js(
+                        panel.webView,
+                        "window.__messages=[];(()=>{const receive=window.SelfOfficeUi.receive;" +
+                            "window.SelfOfficeUi.receive=message=>{window.__messages.push(message);return receive(message)}})()",
+                    )
+                    panel.open(OfficeSource(Uri.fromFile(first), first.name))
+                    val firstDocument = awaitMessage(panel) { it.optString("type") == "document" }
+                    val firstId = firstDocument.getJSONObject("info").getLong("id")
+                    assertEquals("8", loadMedia(panel, firstId, "word/media/image1.png"))
+
+                    panel.open(OfficeSource(Uri.fromFile(second), second.name))
+                    val secondDocument = awaitMessage(panel) {
+                        it.optString("type") == "document" &&
+                            it.getJSONObject("info").getLong("id") != firstId
+                    }
+                    val secondId = secondDocument.getJSONObject("info").getLong("id")
+                    assertEquals("12", loadMedia(panel, secondId, "word/media/image1.png"))
+
+                    assertEquals("error", loadMedia(panel, firstId, "word/media/image1.png"))
+                    assertEquals("error", loadMedia(panel, secondId, "word/document.xml"))
+                } finally {
+                    if (panelCreated) instrumentation.runOnMainSync { panel.dispose() }
+                }
+            }
+        } finally {
+            folder.deleteRecursively()
+            if (previousRecent == null) recentIndex.delete()
+            else recentIndex.writeBytes(previousRecent)
+        }
+    }
+
+    @Test
+    fun imageObjectCharacterKeepsTypingOrderDeleteAndUndo() {
+        val context = instrumentation.targetContext
+        val folder = File(context.cacheDir, "self-office-image-${UUID.randomUUID()}").apply { mkdirs() }
+        val source = File(folder, "图片.docx")
+        writeDocx(source, pngBytes(8, Color.RED))
+        val recentIndex = File(context.filesDir, "office-recent.json")
+        val previousRecent = recentIndex.takeIf { it.isFile }?.readBytes()
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                lateinit var panel: SelfOfficeWindowPanel
+                var panelCreated = false
+                scenario.onActivity { activity ->
+                    panel = SelfOfficeWindowPanel(
+                        activity = activity,
+                        dialogs = activity,
+                        initial = OfficeSource(Uri.fromFile(source), source.name),
+                        onOpen = {},
+                        onSaveAs = { _, _, _ -> },
+                    )
+                    panelCreated = true
+                    activity.addContentView(
+                        panel,
+                        ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                        ),
+                    )
+                }
+                try {
+                    await("picture paragraph rendered") {
+                        js(
+                            panel.webView,
+                            "document.querySelector('[data-paragraph=\"0\"] img[data-office-image]')!==null",
+                        ) == "true"
+                    }
+                    js(
+                        panel.webView,
+                        """(()=>{window.__imeTrace=[];const editor=document.querySelector('#editor');
+                            editor.addEventListener('beforeinput',event=>{
+                              let target=null;try{target=targetSelection(event)}catch(error){target={error:String(error)}}
+                              window.__imeTrace.push({at:'beforeinput',inputType:event.inputType,data:event.data,
+                                target:target,selection:window.selectionFromDom()||null,
+                                text:window.paragraphText(document.querySelector('[data-paragraph="0"]'))});
+                            },true);return true})()""",
+                    )
+                    instrumentation.runOnMainSync { panel.setForeground(true) }
+                    caret(panel.webView, 0, 5)
+                    traceCaret(panel, "caret5", 0)
+                    val connection = inputConnection(panel)
+
+                    onInputThread(connection) { commitText("X", 1) }
+                    await("typing before the picture") {
+                        paragraphTextOf(panel.webView, 0) == JSONObject.quote("IntroX\uFFFCTail")
+                    }
+                    caret(panel.webView, 0, 7)
+                    traceCaret(panel, "caret7", 0)
+                    onInputThread(connection) { commitText("Y", 1) }
+                    await("typing after the picture") {
+                        paragraphTextOf(panel.webView, 0) == JSONObject.quote("IntroX\uFFFCYTail")
+                    }
+                    await("picture edits are dirty") { panel.hasUnsavedChanges }
+                    js(panel.webView, "document.querySelector('#save').click()")
+                    await("picture edits saved") { !panel.hasUnsavedChanges }
+                    assertEquals("IntroX\uFFFCYTail", paragraphText(source, 0))
+                    assertEquals("word/media/image1.png", firstImageResource(source))
+
+                    caret(panel.webView, 0, 7)
+                    traceCaret(panel, "caret7-before-delete", 0)
+                    onInputThread(connection) { deleteSurroundingText(1, 0) }
+                    await("one character delete removes the picture atom") {
+                        js(
+                            panel.webView,
+                            "document.querySelector('[data-paragraph=\"0\"] img[data-office-image]')===null",
+                        ) == "true" && panel.hasUnsavedChanges
+                    }
+                    await("surrounding text keeps both typed letters") {
+                        paragraphTextOf(panel.webView, 0) == JSONObject.quote("IntroXYTail")
+                    }
+
+                    js(panel.webView, "document.querySelector('#undo').click()")
+                    await("undo restores the picture atom") {
+                        js(
+                            panel.webView,
+                            "document.querySelector('[data-paragraph=\"0\"] img[data-office-image]')!==null",
+                        ) == "true"
+                    }
+                    js(panel.webView, "document.querySelector('#save').click()")
+                    await("restored picture saved") { !panel.hasUnsavedChanges }
+                    assertEquals("IntroX\uFFFCYTail", paragraphText(source, 0))
+                    assertEquals("word/media/image1.png", firstImageResource(source))
+                } finally {
+                    if (panelCreated) {
+                        runCatching {
+                            Log.i(
+                                "SelfOfficeWindowPanelTest",
+                                "IMAGE_IME_TRACE " +
+                                    js(panel.webView, "JSON.stringify(window.__imeTrace||[])") +
+                                    " text=" + js(
+                                        panel.webView,
+                                        "window.paragraphText(document.querySelector('[data-paragraph=\"0\"]'))",
+                                    ) +
+                                    " selection=" + js(panel.webView, "JSON.stringify(window.selectionFromDom()||null)"),
+                            )
+                        }.onFailure { Log.w("SelfOfficeWindowPanelTest", "image trace unavailable", it) }
+                        instrumentation.runOnMainSync { panel.dispose() }
+                    }
+                }
+            }
+        } finally {
+            folder.deleteRecursively()
+            if (previousRecent == null) recentIndex.delete()
+            else recentIndex.writeBytes(previousRecent)
+        }
+    }
+
+    @Test
+    fun tableCellImeSplitUndoSaveAndReopenKeepMergedStructure() {
+        val context = instrumentation.targetContext
+        val folder = File(context.cacheDir, "self-office-table-${UUID.randomUUID()}").apply { mkdirs() }
+        val source = File(folder, "表格.docx")
+        writeDocx(source, pngBytes(8, Color.RED))
+        val recentIndex = File(context.filesDir, "office-recent.json")
+        val previousRecent = recentIndex.takeIf { it.isFile }?.readBytes()
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                lateinit var panel: SelfOfficeWindowPanel
+                var panelCreated = false
+                scenario.onActivity { activity ->
+                    panel = SelfOfficeWindowPanel(
+                        activity = activity,
+                        dialogs = activity,
+                        initial = OfficeSource(Uri.fromFile(source), source.name),
+                        onOpen = {},
+                        onSaveAs = { _, _, _ -> },
+                    )
+                    panelCreated = true
+                    activity.addContentView(
+                        panel,
+                        ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                        ),
+                    )
+                }
+                try {
+                    await("table document loaded") {
+                        js(panel.webView, "document.querySelectorAll('[data-paragraph]').length===8") == "true"
+                    }
+                    instrumentation.runOnMainSync { panel.setForeground(true) }
+                    js(
+                        panel.webView,
+                        "window.restoreSelection({anchor:{paragraph:2,offset_utf16:1},head:{paragraph:2,offset_utf16:1}})",
+                    )
+                    val connection = inputConnection(panel)
+                    onInputThread(connection) { commitText("中文", 1) }
+                    await("cell text committed") {
+                        js(
+                            panel.webView,
+                            "window.paragraphText(document.querySelector('[data-paragraph=\"2\"]'))==='A中文'",
+                        ) == "true"
+                    }
+                    await("cell edit is dirty") { panel.hasUnsavedChanges }
+
+                    awaitPaint(panel.webView)
+                    val screenshot = requireNotNull(instrumentation.uiAutomation.takeScreenshot()) {
+                        "UiAutomation screenshot unavailable"
+                    }
+                    val screenshotFile = File(context.filesDir, "self-office-table-${SystemClock.uptimeMillis()}.png")
+                    FileOutputStream(screenshotFile).use { output ->
+                        check(screenshot.compress(Bitmap.CompressFormat.PNG, 100, output)) {
+                            "Unable to save ${screenshotFile.name}"
+                        }
+                    }
+                    screenshot.recycle()
+                    Log.i("SelfOfficeWindowPanelTest", "TABLE_SCREENSHOT ${screenshotFile.absolutePath}")
+
+                    caret(panel.webView, 2, 3)
+                    onInputThread(connection) { commitText("\n", 1) }
+                    await("cell split rendered inside the same cell") {
+                        js(panel.webView, cellParagraphCount(2)) == "3"
+                    }
+                    await("caret follows the new cell paragraph") {
+                        js(panel.webView, "window.selectionFromDom()?.anchor?.paragraph") == "3" &&
+                            js(panel.webView, "window.selectionFromDom()?.anchor?.offset_utf16") == "0"
+                    }
+                    assertEquals(
+                        "the split cell keeps both halves",
+                        JSONObject.quote(""),
+                        paragraphTextOf(panel.webView, 3),
+                    )
+
+                    js(panel.webView, "document.querySelector('#undo').click()")
+                    await("undo restores the merged cell paragraph count") {
+                        js(panel.webView, cellParagraphCount(2)) == "2"
+                    }
+                    await("undo restores the cell text") {
+                        js(
+                            panel.webView,
+                            "window.paragraphText(document.querySelector('[data-paragraph=\"2\"]'))==='A中文'",
+                        ) == "true"
+                    }
+
+                    js(panel.webView, "document.querySelector('#save').click()")
+                    await("table document saved") { !panel.hasUnsavedChanges }
+                    assertEquals("A中文", paragraphText(source, 2))
+                    val reopened = structureOf(source)
+                    val reopenedBlocks = reopened.getJSONArray("blocks")
+                    assertEquals(2, firstCellBlocks(reopenedBlocks).length())
+                    assertEquals(1, firstCell(reopenedBlocks).getInt("colSpan"))
+                    assertEquals(2, firstCell(reopenedBlocks).getInt("rowSpan"))
+                } finally {
+                    if (panelCreated) instrumentation.runOnMainSync { panel.dispose() }
+                }
+            }
+        } finally {
+            folder.deleteRecursively()
+            if (previousRecent == null) recentIndex.delete()
+            else recentIndex.writeBytes(previousRecent)
+        }
+    }
+
+    @Test
+    fun enterInsideTextboxOwnerParagraphBuffersTheFollowingTyping() {
+        val context = instrumentation.targetContext
+        val folder = File(context.cacheDir, "self-office-textbox-${UUID.randomUUID()}").apply { mkdirs() }
+        val source = File(folder, "文本框.docx")
+        writeDocx(
+            source,
+            pngBytes(8, Color.RED),
+            document = docxDocument("Intro", "Box", textboxFirst = true),
+        )
+        val recentIndex = File(context.filesDir, "office-recent.json")
+        val previousRecent = recentIndex.takeIf { it.isFile }?.readBytes()
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                lateinit var panel: SelfOfficeWindowPanel
+                var panelCreated = false
+                scenario.onActivity { activity ->
+                    panel = SelfOfficeWindowPanel(
+                        activity = activity,
+                        dialogs = activity,
+                        initial = OfficeSource(Uri.fromFile(source), source.name),
+                        onOpen = {},
+                        onSaveAs = { _, _, _ -> },
+                    )
+                    panelCreated = true
+                    activity.addContentView(
+                        panel,
+                        ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                        ),
+                    )
+                }
+                try {
+                    await("textbox document rendered") {
+                        js(panel.webView, "document.querySelectorAll('[data-paragraph]').length===8") == "true" &&
+                            js(
+                                panel.webView,
+                                "document.querySelectorAll('.doc-container[data-role=\"textBox\"]').length===1",
+                            ) == "true"
+                    }
+                    instrumentation.runOnMainSync { panel.setForeground(true) }
+                    caret(panel.webView, 0, 10)
+                    val connection = inputConnection(panel)
+
+                    // A composition spanning body and table must be rejected without touching the document.
+                    js(
+                        panel.webView,
+                        "window.restoreSelection({anchor:{paragraph:0,offset_utf16:10}," +
+                            "head:{paragraph:2,offset_utf16:1}})",
+                    )
+                    onInputThread(connection) {
+                        setComposingText("拒", 1)
+                        finishComposingText()
+                    }
+                    await("cross-container composition is rejected") {
+                        js(panel.webView, "document.querySelectorAll('[data-paragraph]').length===8") == "true" &&
+                            paragraphTextOf(panel.webView, 0) == JSONObject.quote("Intro\uFFFCTail") &&
+                            paragraphTextOf(panel.webView, 2) == JSONObject.quote("A") &&
+                            js(
+                                panel.webView,
+                                "document.querySelector('[data-paragraph=\"0\"] img[data-office-image]')!==null",
+                            ) == "true" &&
+                            js(
+                                panel.webView,
+                                "document.querySelectorAll('.doc-container[data-role=\"textBox\"]').length===1",
+                            ) == "true" &&
+                            js(panel.webView, "document.querySelectorAll('.doc-table').length===1") == "true" &&
+                            !panel.hasUnsavedChanges
+                    }
+
+                    caret(panel.webView, 0, 10)
+                    // The character arrives while the split is still in flight, so it must replay on Rust's caret.
+                    onInputThread(connection) {
+                        commitText("\n", 1)
+                        commitText("Z", 1)
+                    }
+                    await("owner paragraph split by the real enter") {
+                        js(panel.webView, "document.querySelectorAll('[data-paragraph]').length===9") == "true"
+                    }
+                    await("buffered typing lands in the new paragraph") {
+                        js(
+                            panel.webView,
+                            "window.paragraphText(document.querySelector('[data-paragraph=\"2\"]'))==='Z'",
+                        ) == "true"
+                    }
+                    assertEquals(
+                        "the textbox container is rendered exactly once",
+                        "1",
+                        js(panel.webView, "document.querySelectorAll('.doc-container[data-role=\"textBox\"]').length"),
+                    )
+                    assertEquals(
+                        "the textbox keeps its paragraph at index 1",
+                        JSONObject.quote("1"),
+                        js(
+                            panel.webView,
+                            "document.querySelector('.doc-container[data-role=\"textBox\"] [data-paragraph]')?.dataset?.paragraph",
+                        ),
+                    )
+                    assertEquals(
+                        "the textbox paragraph is unchanged",
+                        JSONObject.quote("Box"),
+                        js(
+                            panel.webView,
+                            "window.paragraphText(document.querySelector('.doc-container[data-role=\"textBox\"] [data-paragraph]'))",
+                        ),
+                    )
+                    await("owner paragraph edit is dirty") { panel.hasUnsavedChanges }
+
+                    js(panel.webView, "document.querySelector('#save').click()")
+                    await("textbox document saved") { !panel.hasUnsavedChanges }
+                    val texts = paragraphTexts(source)
+                    assertEquals("the buffered character is saved once", 1, texts.count { it == "Z" })
+                    assertEquals("the textbox text is saved once", 1, texts.count { it == "Box" })
+                    assertEquals("Box", texts[1])
+                    assertEquals("Z", texts[2])
+                    val reopened = structureOf(source)
+                    val reopenedBlocks = reopened.getJSONArray("blocks")
+                    assertEquals("one textbox container survives", 1, containerCount(reopenedBlocks, "textBox"))
+                    val textboxParagraph = requireNotNull(containerParagraph(reopenedBlocks, "textBox"))
+                    assertEquals(1, textboxParagraph)
+                    assertEquals("Box", paragraphText(source, textboxParagraph))
+                    assertEquals("Z", paragraphText(source, 2))
+                    assertEquals(9, paragraphInfo(source).getInt("total"))
+                } finally {
+                    if (panelCreated) instrumentation.runOnMainSync { panel.dispose() }
+                }
+            }
+        } finally {
+            folder.deleteRecursively()
+            if (previousRecent == null) recentIndex.delete()
+            else recentIndex.writeBytes(previousRecent)
+        }
+    }
+
+    @Test
+    fun structurePayloadOfTwoThousandParagraphsAndTablesIsMeasured() {
+        val context = instrumentation.targetContext
+        val folder = File(context.cacheDir, "self-office-stress-${UUID.randomUUID()}").apply { mkdirs() }
+        val source = File(folder, "长文.docx")
+        writeDocx(source, pngBytes(8, Color.RED), document = stressDocxDocument(2000, 4))
+        val recentIndex = File(context.filesDir, "office-recent.json")
+        val previousRecent = recentIndex.takeIf { it.isFile }?.readBytes()
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                lateinit var panel: SelfOfficeWindowPanel
+                var panelCreated = false
+                scenario.onActivity { activity ->
+                    panel = SelfOfficeWindowPanel(
+                        activity = activity,
+                        dialogs = activity,
+                        initial = null,
+                        onOpen = {},
+                        onSaveAs = { _, _, _ -> },
+                    )
+                    panelCreated = true
+                    activity.addContentView(
+                        panel,
+                        ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                        ),
+                    )
+                }
+                try {
+                    await("editor bridge ready") {
+                        js(
+                            panel.webView,
+                            "typeof window.SelfOfficeUi==='object'&&typeof window.SelfOfficeHost==='object'",
+                        ) == "true"
+                    }
+                    js(
+                        panel.webView,
+                        "window.__messages=[];(()=>{const receive=window.SelfOfficeUi.receive;" +
+                            "window.SelfOfficeUi.receive=message=>{window.__messages.push(message);return receive(message)}})()",
+                    )
+                    panel.open(OfficeSource(Uri.fromFile(source), source.name))
+                    val document = awaitMessage(panel) {
+                        it.optString("type") == "document" && it.optInt("offset", -1) == 0
+                    }
+                    val structure = document.getJSONObject("structure")
+                    val blocks = structure.getJSONArray("blocks")
+                    val indices = mutableListOf<Int>()
+                    paragraphIndices(blocks, indices)
+                    var tables = 0
+                    for (index in 0 until blocks.length()) {
+                        if (blocks.getJSONObject(index).getString("kind") == "table") tables++
+                    }
+                    val report = JSONObject()
+                        .put("structureUtf8Bytes", structure.toString().toByteArray(Charsets.UTF_8).size)
+                        .put("blocks", blocks.length())
+                        .put("tables", tables)
+                        .put("paragraphs", indices.size)
+                        .put("documentTotal", document.getInt("total"))
+                    File(context.filesDir, "self-office-structure-size.json").writeText(report.toString())
+                    Log.i("SelfOfficeWindowPanelTest", "STRUCTURE_REPORT $report")
+                    assertEquals(4, tables)
+                    assertEquals(
+                        "structure covers every paragraph once",
+                        (0 until document.getInt("total")).toList(),
+                        indices.sorted(),
+                    )
                 } finally {
                     if (panelCreated) instrumentation.runOnMainSync { panel.dispose() }
                 }
@@ -262,8 +876,8 @@ class SelfOfficeWindowPanelTest {
                     await("all paragraph batches rendered") {
                         js(
                             panel.webView,
-                            "document.querySelectorAll('#editor > .paragraph').length===257&&" +
-                                "[...document.querySelectorAll('#editor > .paragraph')].slice(-1)[0]?.textContent==='段 256'",
+                            "document.querySelectorAll('[data-paragraph]').length===257&&" +
+                                "document.querySelector('[data-paragraph=\"256\"]')?.textContent==='段 256'",
                         ) == "true"
                     }
 
@@ -289,15 +903,15 @@ class SelfOfficeWindowPanelTest {
                     await("composing text reached the editable DOM") {
                         js(
                             panel.webView,
-                            "[...document.querySelectorAll('#editor > .paragraph')][1].textContent==='段 1中文'",
+                            "document.querySelector('[data-paragraph=\"1\"]').textContent==='段 1中文'",
                         ) == "true"
                     }
                     onInputThread(connection) { finishComposingText() }
                     await("Chinese IME composition committed once") {
                         js(
                             panel.webView,
-                            "[...document.querySelectorAll('#editor > .paragraph')][1].textContent==='段 1中文'&&" +
-                                "document.querySelectorAll('#editor > .paragraph').length===257",
+                            "document.querySelector('[data-paragraph=\"1\"]').textContent==='段 1中文'&&" +
+                                "document.querySelectorAll('[data-paragraph]').length===257",
                         ) == "true"
                     }
                     await("native dirty state") { panel.hasUnsavedChanges }
@@ -308,7 +922,7 @@ class SelfOfficeWindowPanelTest {
                     await("composition undone to the saved core state") {
                         js(
                             panel.webView,
-                            "[...document.querySelectorAll('#editor > .paragraph')][1].textContent==='段 1'",
+                            "document.querySelector('[data-paragraph=\"1\"]').textContent==='段 1'",
                         ) == "true" && !panel.hasUnsavedChanges
                     }
 
@@ -317,8 +931,8 @@ class SelfOfficeWindowPanelTest {
                     await("soft line break committed without adding a paragraph") {
                         js(
                             panel.webView,
-                            "document.querySelectorAll('#editor > .paragraph').length===257&&" +
-                                "[...document.querySelectorAll('#editor > .paragraph')][1].textContent==='段 1\\n'",
+                            "document.querySelectorAll('[data-paragraph]').length===257&&" +
+                                "document.querySelector('[data-paragraph=\"1\"]').textContent==='段 1\\n'",
                         ) == "true"
                     }
                     await("soft line break is dirty") { panel.hasUnsavedChanges }
@@ -326,7 +940,7 @@ class SelfOfficeWindowPanelTest {
                     await("soft line break undone") {
                         js(
                             panel.webView,
-                            "[...document.querySelectorAll('#editor > .paragraph')][1].textContent==='段 1'",
+                            "document.querySelector('[data-paragraph=\"1\"]').textContent==='段 1'",
                         ) == "true" && !panel.hasUnsavedChanges
                     }
 
@@ -335,10 +949,10 @@ class SelfOfficeWindowPanelTest {
                     await("cross-paragraph edit reconciled") {
                         js(
                             panel.webView,
-                            "document.querySelectorAll('#editor > .paragraph').length===256&&" +
-                                "[...document.querySelectorAll('#editor > .paragraph')][254].textContent==='跨段'&&" +
-                                "[...document.querySelectorAll('#editor > .paragraph')][253].textContent==='段 253'&&" +
-                                "[...document.querySelectorAll('#editor > .paragraph')][255].textContent==='段 256'",
+                            "document.querySelectorAll('[data-paragraph]').length===256&&" +
+                                "document.querySelector('[data-paragraph=\"254\"]').textContent==='跨段'&&" +
+                                "document.querySelector('[data-paragraph=\"253\"]').textContent==='段 253'&&" +
+                                "document.querySelector('[data-paragraph=\"255\"]').textContent==='段 256'",
                         ) == "true"
                     }
                     await("cross-paragraph edit is dirty") { panel.hasUnsavedChanges }
@@ -444,6 +1058,135 @@ class SelfOfficeWindowPanelTest {
             )
         }
 
+    private fun structureOf(file: File): JSONObject =
+        SelfOfficeDocument.open(file).use { document ->
+            document.query(JSONObject().put("query", "structure"))
+        }
+
+    private fun caret(view: WebView, paragraph: Int, offsetUtf16: Int) {
+        js(
+            view,
+            "window.restoreSelection({anchor:{paragraph:$paragraph,offset_utf16:$offsetUtf16}," +
+                "head:{paragraph:$paragraph,offset_utf16:$offsetUtf16}})",
+        )
+    }
+
+    /** Test-only probe: records the DOM selection next to the text the editor currently shows. */
+    private fun traceCaret(panel: SelfOfficeWindowPanel, label: String, paragraph: Int) {
+        js(
+            panel.webView,
+            """(()=>{window.__imeTrace=window.__imeTrace||[];window.__imeTrace.push({
+                at:${JSONObject.quote(label)},
+                selection:window.selectionFromDom()||null,
+                text:window.paragraphText(document.querySelector('[data-paragraph="$paragraph"]')),
+                dom:(document.querySelector('[data-paragraph="$paragraph"]')?.innerHTML||'').slice(0,160)});return true})()""",
+        )
+    }
+
+    private fun paragraphTextOf(view: WebView, paragraph: Int): String =
+        js(view, "window.paragraphText(document.querySelector('[data-paragraph=\"$paragraph\"]'))")
+
+    private fun cellParagraphCount(paragraph: Int): String =
+        "(()=>{const cell=document.querySelector('[data-paragraph=\"$paragraph\"]')?.closest('td');" +
+            "return cell?cell.querySelectorAll('[data-paragraph]').length:0})()"
+
+    private fun paragraphTexts(file: File): List<String> =
+        SelfOfficeDocument.open(file).use { document ->
+            val total = document.query(
+                JSONObject()
+                    .put("query", "paragraphs")
+                    .put("offset", 0)
+                    .put("limit", 1),
+            ).getInt("total")
+            (0 until total).map { index ->
+                document.query(
+                    JSONObject()
+                        .put("query", "paragraph_text")
+                        .put("paragraph", index),
+                ).getString("text")
+            }
+        }
+
+    private fun containerCount(blocks: JSONArray, role: String): Int {
+        var count = 0
+        for (index in 0 until blocks.length()) {
+            val block = blocks.getJSONObject(index)
+            when (block.getString("kind")) {
+                "table" -> {
+                    val rows = block.getJSONArray("rows")
+                    for (row in 0 until rows.length()) {
+                        val cells = rows.getJSONObject(row).getJSONArray("cells")
+                        for (cell in 0 until cells.length()) {
+                            count += containerCount(cells.getJSONObject(cell).getJSONArray("blocks"), role)
+                        }
+                    }
+                }
+                "container" -> {
+                    if (block.getString("role") == role) count++
+                    count += containerCount(block.getJSONArray("blocks"), role)
+                }
+            }
+        }
+        return count
+    }
+
+    private fun containerParagraph(blocks: JSONArray, role: String): Int? {
+        for (index in 0 until blocks.length()) {
+            val block = blocks.getJSONObject(index)
+            when (block.getString("kind")) {
+                "table" -> {
+                    val rows = block.getJSONArray("rows")
+                    for (row in 0 until rows.length()) {
+                        val cells = rows.getJSONObject(row).getJSONArray("cells")
+                        for (cell in 0 until cells.length()) {
+                            containerParagraph(cells.getJSONObject(cell).getJSONArray("blocks"), role)
+                                ?.let { return it }
+                        }
+                    }
+                }
+                "container" -> {
+                    if (block.getString("role") == role) {
+                        val inner = block.getJSONArray("blocks")
+                        for (position in 0 until inner.length()) {
+                            val nested = inner.getJSONObject(position)
+                            if (nested.getString("kind") == "paragraph") return nested.getInt("paragraph")
+                        }
+                    }
+                    containerParagraph(block.getJSONArray("blocks"), role)?.let { return it }
+                }
+            }
+        }
+        return null
+    }
+
+    private fun firstImageResource(file: File): String =
+        SelfOfficeDocument.open(file).use { document ->
+            val inlines = document.query(
+                JSONObject()
+                    .put("query", "paragraphs")
+                    .put("offset", 0)
+                    .put("limit", 1),
+            ).getJSONArray("paragraphs").getJSONObject(0).getJSONArray("inlines")
+            val image = (0 until inlines.length())
+                .map { inlines.getJSONObject(it) }
+                .firstOrNull { it.getString("kind") == "image" }
+                ?: throw AssertionError("document has no image inline")
+            assertTrue("saved picture still resolves to package bytes", !image.getBoolean("missing"))
+            image.getString("resource")
+        }
+
+    private fun firstCell(blocks: JSONArray): JSONObject {
+        for (index in 0 until blocks.length()) {
+            val block = blocks.getJSONObject(index)
+            if (block.getString("kind") == "table") {
+                return block.getJSONArray("rows").getJSONObject(0).getJSONArray("cells").getJSONObject(0)
+            }
+        }
+        throw AssertionError("document has no table")
+    }
+
+    private fun firstCellBlocks(blocks: JSONArray): JSONArray = firstCell(blocks).getJSONArray("blocks")
+
     private fun measureDpi(
         panel: SelfOfficeWindowPanel,
         mode: DesktopDisplayMode,
@@ -473,7 +1216,7 @@ class SelfOfficeWindowPanelTest {
                 js(
                     panel.webView,
                     """JSON.stringify((()=>{
-                        const paragraph=document.querySelector('#editor > .paragraph');
+                        const paragraph=document.querySelector('[data-paragraph="0"]');
                         const rect=paragraph.getBoundingClientRect();
                         const style=getComputedStyle(paragraph);
                         const viewport=document.querySelector('meta[name="viewport"]');
@@ -728,10 +1471,176 @@ class SelfOfficeWindowPanelTest {
         return null
     }
 
+    private fun messages(panel: SelfOfficeWindowPanel): List<JSONObject> {
+        val array = JSONArray(
+            JSONTokener(js(panel.webView, "JSON.stringify(window.__messages||[])")).nextValue().toString(),
+        )
+        return (0 until array.length()).map { array.getJSONObject(it) }
+    }
+
+    private fun awaitMessage(panel: SelfOfficeWindowPanel, predicate: (JSONObject) -> Boolean): JSONObject {
+        var found: JSONObject? = null
+        await("bridge message") {
+            found = messages(panel).lastOrNull(predicate)
+            found != null
+        }
+        return requireNotNull(found)
+    }
+
+    private fun command(panel: SelfOfficeWindowPanel, id: String, command: String) {
+        js(
+            panel.webView,
+            "window.SelfOfficeHost.postMessage(JSON.stringify(" +
+                "{type:'command',id:${JSONObject.quote(id)},command:$command}))",
+        )
+    }
+
+    /** Loads one document resource inside the editor page and returns its natural width or the failure state. */
+    private fun loadMedia(panel: SelfOfficeWindowPanel, docId: Long, resource: String): String {
+        val url = "https://androiddesktop.office/media/$docId/${Uri.encode(resource)}"
+        js(
+            panel.webView,
+            """(()=>{window.__mediaState='pending';
+                document.getElementById('__media_probe')?.remove();
+                const image=new Image();image.id='__media_probe';
+                image.onload=()=>{window.__mediaState='ok'};image.onerror=()=>{window.__mediaState='error'};
+                image.src=${JSONObject.quote(url)};document.body.append(image);return true})()""",
+        )
+        await("media $resource of $docId") {
+            js(panel.webView, "window.__mediaState!=='pending'") == "true"
+        }
+        val state = js(panel.webView, "window.__mediaState").trim('"')
+        if (state != "ok") return state
+        return js(panel.webView, "document.getElementById('__media_probe').naturalWidth")
+    }
+
+    private fun paragraphIndices(blocks: JSONArray, into: MutableList<Int>) {
+        for (index in 0 until blocks.length()) {
+            val block = blocks.getJSONObject(index)
+            when (val kind = block.getString("kind")) {
+                "paragraph" -> into.add(block.getInt("paragraph"))
+                "table" -> {
+                    val rows = block.getJSONArray("rows")
+                    for (row in 0 until rows.length()) {
+                        val cells = rows.getJSONObject(row).getJSONArray("cells")
+                        for (cell in 0 until cells.length()) {
+                            paragraphIndices(cells.getJSONObject(cell).getJSONArray("blocks"), into)
+                        }
+                    }
+                }
+                "container" -> paragraphIndices(block.getJSONArray("blocks"), into)
+                else -> throw AssertionError("unexpected block kind $kind")
+            }
+        }
+    }
+
+    private fun structureHasCoveredCell(blocks: JSONArray): Boolean {
+        for (index in 0 until blocks.length()) {
+            val block = blocks.getJSONObject(index)
+            when (block.getString("kind")) {
+                "table" -> {
+                    val rows = block.getJSONArray("rows")
+                    for (row in 0 until rows.length()) {
+                        val cells = rows.getJSONObject(row).getJSONArray("cells")
+                        for (cell in 0 until cells.length()) {
+                            val value = cells.getJSONObject(cell)
+                            if (value.optBoolean("covered")) return true
+                            if (structureHasCoveredCell(value.getJSONArray("blocks"))) return true
+                        }
+                    }
+                }
+                "container" -> if (structureHasCoveredCell(block.getJSONArray("blocks"))) return true
+            }
+        }
+        return false
+    }
+
+    private fun pngBytes(size: Int, color: Int): ByteArray {
+        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        bitmap.eraseColor(color)
+        val output = java.io.ByteArrayOutputStream()
+        check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output))
+        bitmap.recycle()
+        return output.toByteArray()
+    }
+
+    private fun writeDocx(
+        target: File,
+        picture: ByteArray,
+        intro: String = "Intro",
+        boxText: String = "Box",
+        document: String = docxDocument(intro, boxText),
+    ) {
+        ZipOutputStream(BufferedOutputStream(FileOutputStream(target))).use { zip ->
+            writeEntry(zip, "[Content_Types].xml", DOCX_CONTENT_TYPES)
+            writeEntry(zip, "_rels/.rels", DOCX_ROOT_RELS)
+            writeEntry(zip, "word/document.xml", document)
+            writeEntry(zip, "word/_rels/document.xml.rels", DOCX_RELS)
+            zip.putNextEntry(ZipEntry("word/media/image1.png"))
+            zip.write(picture)
+            zip.closeEntry()
+        }
+    }
+
+    private fun stressDocxDocument(paragraphs: Int, tables: Int): String {
+        val body = StringBuilder()
+        val spacing = paragraphs / tables
+        for (index in 0 until paragraphs) {
+            body.append("<w:p><w:r><w:t>段 ").append(index).append("</w:t></w:r></w:p>")
+            if ((index + 1) % spacing == 0 && (index + 1) / spacing <= tables) {
+                body.append(MERGED_TABLE)
+            }
+        }
+        return """<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+            <w:body>$body</w:body></w:document>"""
+    }
+
+    private fun writeOdt(target: File, picture: ByteArray) {
+        ZipOutputStream(BufferedOutputStream(FileOutputStream(target))).use { zip ->
+            writeEntry(zip, "mimetype", "application/vnd.oasis.opendocument.text")
+            writeEntry(zip, "content.xml", ODT_CONTENT)
+            writeEntry(zip, "META-INF/manifest.xml", ODT_MANIFEST)
+            zip.putNextEntry(ZipEntry("Pictures/1000.png"))
+            zip.write(picture)
+            zip.closeEntry()
+        }
+    }
+
+    private fun writeEntry(zip: ZipOutputStream, name: String, text: String) {
+        zip.putNextEntry(ZipEntry(name))
+        zip.write(text.toByteArray())
+        zip.closeEntry()
+    }
+
+    private fun docxDocument(intro: String, boxText: String, textboxFirst: Boolean = false): String {
+        val textBoxRun =
+            """<w:r><w:pict><w:txbxContent><w:p><w:r><w:t>$boxText</w:t></w:r></w:p></w:txbxContent></w:pict></w:r>"""
+        val beforeText = if (textboxFirst) textBoxRun else ""
+        val afterText = if (textboxFirst) "" else textBoxRun
+        return """<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+            xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+            xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+            xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+            xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><w:body>
+            <w:p>$beforeText<w:r><w:t>$intro</w:t></w:r><w:r><w:drawing><wp:inline>
+            <wp:extent cx="1524000" cy="1016000"/><wp:docPr id="1" name="Picture 1" descr="示例图片"/>
+            <a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">
+            <pic:pic><pic:nvPicPr><pic:cNvPr id="1" name="image1.png"/><pic:cNvPicPr/></pic:nvPicPr>
+            <pic:blipFill><a:blip r:embed="rId7"/></pic:blipFill><pic:spPr/></pic:pic>
+            </a:graphicData></a:graphic></wp:inline></w:drawing></w:r><w:r><w:t>Tail</w:t></w:r>$afterText</w:p>
+            <w:tbl><w:tblGrid><w:gridCol/><w:gridCol/><w:gridCol/></w:tblGrid>
+            <w:tr><w:tc><w:tcPr><w:gridSpan w:val="1"/><w:vMerge w:val="restart"/></w:tcPr>
+            <w:p><w:r><w:t>A</w:t></w:r></w:p><w:p><w:r><w:t>B</w:t></w:r></w:p></w:tc>
+            <w:tc><w:tcPr><w:gridSpan w:val="2"/></w:tcPr><w:p><w:r><w:t>C</w:t></w:r></w:p></w:tc></w:tr>
+            <w:tr><w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p><w:r><w:t>D</w:t></w:r></w:p></w:tc>
+            <w:tc><w:p><w:r><w:t>E</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+            <w:p><w:r><w:t>Last</w:t></w:r></w:p></w:body></w:document>"""
+    }
+
     private fun selectAtEnd(view: WebView, paragraph: Int) {
         js(
             view,
-            """(()=>{const p=[...document.querySelectorAll('#editor > .paragraph')][$paragraph];
+            """(()=>{const p=document.querySelector('[data-paragraph="$paragraph"]');
                 const range=document.createRange();range.selectNodeContents(p);range.collapse(false);
                 const selection=getSelection();selection.removeAllRanges();selection.addRange(range);
                 document.querySelector('#editor').focus();return true})()""",
@@ -741,10 +1650,11 @@ class SelfOfficeWindowPanelTest {
     private fun selectAcrossParagraphs(view: WebView, first: Int, last: Int) {
         js(
             view,
-            """(()=>{const ps=[...document.querySelectorAll('#editor > .paragraph')];
+            """(()=>{const firstNode=document.querySelector('[data-paragraph="$first"]');
+                const lastNode=document.querySelector('[data-paragraph="$last"]');
                 const textNode=n=>document.createTreeWalker(n,NodeFilter.SHOW_TEXT).nextNode();
-                const range=document.createRange();range.setStart(textNode(ps[$first]),0);
-                range.setEnd(textNode(ps[$last]),ps[$last].textContent.length);
+                const range=document.createRange();range.setStart(textNode(firstNode),0);
+                range.setEnd(textNode(lastNode),lastNode.textContent.length);
                 const selection=getSelection();selection.removeAllRanges();selection.addRange(range);
                 document.querySelector('#editor').focus();
                 return true})()""",
@@ -771,6 +1681,19 @@ class SelfOfficeWindowPanelTest {
         }
         assertTrue("WebView JavaScript timed out", latch.await(10, TimeUnit.SECONDS))
         return result.get()
+    }
+
+    /** A composed WebView exposes its IME connection only once an editable paragraph owns focus. */
+    private fun inputConnection(panel: SelfOfficeWindowPanel): InputConnection {
+        instrumentation.runOnMainSync { panel.webView.requestFocus() }
+        var connection: InputConnection? = null
+        await("WebView input connection") {
+            instrumentation.runOnMainSync {
+                if (connection == null) connection = panel.webView.onCreateInputConnection(EditorInfo())
+            }
+            connection != null
+        }
+        return requireNotNull(connection)
     }
 
     /** Runs IME calls on the connection's own handler, the way InputMethodManager dispatches them. */
@@ -802,5 +1725,49 @@ class SelfOfficeWindowPanelTest {
 
     private companion object {
         val PROBE_COLOR = Color.rgb(255, 0, 255)
+        const val DOCX_CONTENT_TYPES =
+            """<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+            <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+            <Default Extension="xml" ContentType="application/xml"/>
+            <Default Extension="png" ContentType="image/png"/>
+            <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+            </Types>"""
+        const val DOCX_ROOT_RELS =
+            """<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+            <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+            </Relationships>"""
+        const val DOCX_RELS =
+            """<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+            <Relationship Id="rId7" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image1.png"/>
+            </Relationships>"""
+        const val ODT_MANIFEST =
+            """<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0" manifest:version="1.3">
+            <manifest:file-entry manifest:full-path="/" manifest:media-type="application/vnd.oasis.opendocument.text"/>
+            <manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/>
+            <manifest:file-entry manifest:full-path="Pictures/1000.png" manifest:media-type="image/png"/>
+            </manifest:manifest>"""
+        const val ODT_CONTENT =
+            """<office:document-content
+            xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+            xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+            xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0"
+            xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"
+            xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0"
+            xmlns:xlink="http://www.w3.org/1999/xlink"><office:body><office:text>
+            <text:p>Intro<draw:frame svg:width="4cm" svg:height="2cm"><svg:title>图</svg:title>
+            <draw:image xlink:href="Pictures/1000.png"/></draw:frame>Tail</text:p>
+            <table:table><table:table-column table:number-columns-repeated="2"/>
+            <table:table-row><table:table-cell table:number-rows-spanned="2"><text:p>M</text:p><text:p>N</text:p></table:table-cell>
+            <table:table-cell table:number-columns-spanned="2"><text:p>O</text:p></table:table-cell></table:table-row>
+            <table:table-row><table:covered-table-cell><text:p>P</text:p></table:covered-table-cell>
+            <table:table-cell><text:p>Q</text:p></table:table-cell></table:table-row></table:table>
+            <text:p>Box<draw:frame><draw:text-box><text:p>Inner</text:p></draw:text-box></draw:frame></text:p>
+            </office:text></office:body></office:document-content>"""
+        const val MERGED_TABLE =
+            """<w:tbl><w:tblGrid><w:gridCol/><w:gridCol/></w:tblGrid>
+            <w:tr><w:tc><w:tcPr><w:gridSpan w:val="2"/><w:vMerge w:val="restart"/></w:tcPr>
+            <w:p><w:r><w:t>M1</w:t></w:r></w:p><w:p><w:r><w:t>M2</w:t></w:r></w:p></w:tc></w:tr>
+            <w:tr><w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p><w:r><w:t>M3</w:t></w:r></w:p></w:tc>
+            <w:tc><w:p><w:r><w:t>M4</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"""
     }
 }

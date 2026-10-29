@@ -1,3 +1,4 @@
+use super::super::inline::OfficeImage;
 use super::{OfficeDocument, OfficeError, OfficeInline, OfficeParagraph, OfficeResult, TextEdit};
 use std::collections::BTreeMap;
 use std::mem::size_of;
@@ -21,6 +22,7 @@ pub(in crate::office) enum TextChange {
 pub(in crate::office) struct TextCheckpoint {
     xml: String,
     paragraphs: Vec<OfficeParagraph>,
+    structure: super::OfficeStructure,
     edits: BTreeMap<usize, TextEdit>,
     xml_changed: bool,
 }
@@ -97,6 +99,7 @@ impl TextCheckpoint {
                                         + control.style_name().map_or(0, str::len)
                                         + control.formatting_xml().map_or(0, str::len)
                                 }
+                                OfficeInline::Image { .. } => size_of::<OfficeImage>(),
                             }
                     })
                     .sum();
@@ -118,7 +121,7 @@ impl TextCheckpoint {
                     + optional(&edit.word_space)
             })
             .sum();
-        size_of::<Self>() + self.xml.len() + paragraphs + edits
+        size_of::<Self>() + self.xml.len() + paragraphs + edits + self.structure.retained_bytes()
     }
 }
 
@@ -130,6 +133,7 @@ impl OfficeDocument {
         edit: impl FnOnce(&mut Self) -> OfficeResult<T>,
     ) -> OfficeResult<(T, Option<TextChange>)> {
         self.last_change = None;
+        self.structural = false;
         self.recording_history = true;
         let result = edit(self);
         self.recording_history = false;
@@ -141,6 +145,7 @@ impl OfficeDocument {
         TextCheckpoint {
             xml: self.xml.clone(),
             paragraphs: self.paragraphs.clone(),
+            structure: self.structure.clone(),
             edits: self.edits.clone(),
             xml_changed: self.xml_changed,
         }
@@ -159,6 +164,7 @@ impl OfficeDocument {
                 removed,
                 inserted,
             } => {
+                self.structural = false;
                 let source = self
                     .paragraphs
                     .get(*paragraph)
@@ -195,6 +201,8 @@ impl OfficeDocument {
                 };
                 self.xml = checkpoint.xml.clone();
                 self.paragraphs = checkpoint.paragraphs.clone();
+                self.structural = checkpoint.structure != self.structure;
+                self.structure = checkpoint.structure.clone();
                 self.edits = checkpoint.edits.clone();
                 self.xml_changed = checkpoint.xml_changed;
                 if let Some(styles) = refreshed {

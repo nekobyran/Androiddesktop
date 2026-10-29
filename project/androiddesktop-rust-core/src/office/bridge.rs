@@ -1,11 +1,12 @@
 use super::{
-    CellValue, ComputedValue, OfficeError, OfficeFormat, OfficeInline, OfficeParagraph,
-    OfficeSelection, OfficeSelectionEdit, OfficeSelectionPoint, OfficeSessionDocument,
-    OfficeSessionFormat, OfficeSessions, ParagraphKind,
+    CellValue, ComputedValue, OfficeBlock, OfficeError, OfficeFormat, OfficeInline,
+    OfficeParagraph, OfficeSelection, OfficeSelectionEdit, OfficeSelectionPoint,
+    OfficeSessionDocument, OfficeSessionFormat, OfficeSessions, ParagraphKind,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 pub type BridgeResult<T> = Result<T, String>;
@@ -70,6 +71,10 @@ enum Command {
     },
     RemoveParagraph {
         paragraph: usize,
+    },
+    ExportMedia {
+        resource: String,
+        path: String,
     },
     SetCell {
         sheet: String,
@@ -138,6 +143,7 @@ enum Query {
     ParagraphText {
         paragraph: usize,
     },
+    Structure,
     Sheets,
     Cells {
         sheet: String,
@@ -259,7 +265,7 @@ impl OpenedDocument {
                 self.sessions
                     .replace_run_text(self.id, paragraph, run, text)
                     .map_err(|error| error.to_string())?;
-                self.info(self.handle)
+                self.changed_now()
             }
             Command::ReplaceTextRange {
                 paragraph,
@@ -270,7 +276,7 @@ impl OpenedDocument {
                 self.sessions
                     .replace_text_range(self.id, paragraph, start_utf16, end_utf16, &text)
                     .map_err(|error| error.to_string())?;
-                self.info(self.handle)
+                self.changed_now()
             }
             Command::ReplaceSelection {
                 selection,
@@ -294,7 +300,7 @@ impl OpenedDocument {
                 self.sessions
                     .append_paragraph(self.id, &text)
                     .map_err(|error| error.to_string())?;
-                self.info(self.handle)
+                self.changed_now()
             }
             Command::ApplyTextStyle {
                 paragraph,
@@ -305,7 +311,7 @@ impl OpenedDocument {
                 .sessions
                 .apply_text_style(self.id, paragraph, start_utf16, end_utf16, &style)
                 .map_err(|error| error.to_string())
-                .and_then(|()| self.info(self.handle)),
+                .and_then(|()| self.changed_now()),
             Command::ApplySelectionStyle { selection, style } => {
                 let edit = self
                     .sessions
@@ -317,12 +323,27 @@ impl OpenedDocument {
                 .sessions
                 .insert_paragraph_before(self.id, paragraph, &text)
                 .map_err(|error| error.to_string())
-                .and_then(|()| self.info(self.handle)),
+                .and_then(|()| self.changed_now()),
             Command::RemoveParagraph { paragraph } => {
                 self.sessions
                     .remove_paragraph(self.id, paragraph)
                     .map_err(|error| error.to_string())?;
-                self.info(self.handle)
+                self.changed_now()
+            }
+            Command::ExportMedia { resource, path } => {
+                let export = self
+                    .sessions
+                    .export_media(self.id, &resource, Path::new(&path))
+                    .map_err(|error| error.to_string())?;
+                let mut info = self.changed(false)?;
+                let object = info
+                    .as_object_mut()
+                    .ok_or_else(|| "office info is not an object".to_owned())?;
+                object.insert("ok".into(), json!(true));
+                object.insert("resource".into(), json!(export.resource));
+                object.insert("mime".into(), json!(export.mime));
+                object.insert("bytes".into(), json!(export.bytes));
+                Ok(info)
             }
             Command::SetCell {
                 sheet,
@@ -339,43 +360,45 @@ impl OpenedDocument {
                 self.sessions
                     .set_cell(self.id, &sheet, &reference, value)
                     .map_err(|error| error.to_string())?;
-                self.info(self.handle)
+                self.changed(false)
             }
             Command::Undo => {
-                self.sessions
+                let undone = self
+                    .sessions
                     .undo(self.id)
                     .map_err(|error| error.to_string())?;
-                self.info(self.handle)
+                self.changed(undone && self.structural())
             }
             Command::Redo => {
-                self.sessions
+                let redone = self
+                    .sessions
                     .redo(self.id)
                     .map_err(|error| error.to_string())?;
-                self.info(self.handle)
+                self.changed(redone && self.structural())
             }
             Command::Save => {
                 self.sessions
                     .save(self.id)
                     .map_err(|error| error.to_string())?;
-                self.info(self.handle)
+                self.changed(false)
             }
             Command::SaveTo { path } => {
                 self.sessions
                     .save_to(self.id, path)
                     .map_err(|error| error.to_string())?;
-                self.info(self.handle)
+                self.changed(false)
             }
             Command::SnapshotTo { path } => {
                 self.sessions
                     .snapshot_to(self.id, path)
                     .map_err(|error| error.to_string())?;
-                self.info(self.handle)
+                self.changed(false)
             }
             Command::MarkSaved { revision } => {
                 self.sessions
                     .mark_saved(self.id, revision)
                     .map_err(|error| error.to_string())?;
-                self.info(self.handle)
+                self.changed(false)
             }
         }
     }
@@ -389,12 +412,34 @@ impl OpenedDocument {
         object.insert(
             "change".into(),
             json!({
+                "structural": self.structural(),
                 "startParagraph": edit.change.start_paragraph,
                 "removedParagraphs": edit.change.removed_paragraphs,
                 "insertedParagraphs": edit.change.inserted_paragraphs,
             }),
         );
         Ok(info)
+    }
+
+    /// Whether the last edit rebuilt the block tree.
+    fn structural(&self) -> bool {
+        match self.sessions.document(self.id) {
+            Ok(OfficeSessionDocument::Text(document)) => document.structural(),
+            _ => false,
+        }
+    }
+
+    fn changed(&self, structural: bool) -> BridgeResult<Value> {
+        let mut info = self.info(self.handle)?;
+        let object = info
+            .as_object_mut()
+            .ok_or_else(|| "office info is not an object".to_owned())?;
+        object.insert("change".into(), json!({"structural": structural}));
+        Ok(info)
+    }
+
+    fn changed_now(&self) -> BridgeResult<Value> {
+        self.changed(self.structural())
     }
 
     fn query(&self, handle: i64, query: Query) -> BridgeResult<Value> {
@@ -427,6 +472,10 @@ impl OpenedDocument {
                     json!({"paragraph":paragraph,"revision":document.revision(),"text":content.plain_text(),"utf16Length":content.utf16_len()}),
                 )
             }
+            (Query::Structure, OfficeSessionDocument::Text(document)) => Ok(json!({
+                "revision": document.revision(),
+                "blocks": blocks_json(document.structure().blocks()),
+            })),
             (Query::Sheets, OfficeSessionDocument::Workbook(book)) => Ok(
                 json!({"sheets":book.sheets().iter().map(|sheet| sheet.name()).collect::<Vec<_>>()}),
             ),
@@ -490,9 +539,78 @@ fn inline_json(paragraph: &OfficeParagraph) -> (usize, Vec<Value>) {
                 position+=control.count();
                 json!({"kind":control.kind().as_str(),"count":control.count(),"style":control.style_name(),"formattingXml":control.formatting_xml(),"startUtf16":start,"endUtf16":position})
             }
+            OfficeInline::Image { run, image } => {
+                let image = &paragraph.images()[*image];
+                // One object character: the caret before and after the picture
+                // are different offsets.
+                position += 1;
+                json!({
+                    "kind":"image",
+                    "run":run,
+                    "startUtf16":start,
+                    "endUtf16":position,
+                    "resource":image.resource(),
+                    "mime":image.mime(),
+                    "widthPt":image.width_pt(),
+                    "heightPt":image.height_pt(),
+                    "alt":image.alt(),
+                    "external":image.external(),
+                    "missing":image.missing(),
+                })
+            }
         }
     }).collect();
     (position, inlines)
+}
+
+fn blocks_json(blocks: &[OfficeBlock]) -> Value {
+    Value::Array(blocks.iter().map(block_json).collect())
+}
+
+fn block_json(block: &OfficeBlock) -> Value {
+    match block {
+        OfficeBlock::Paragraph { paragraph } => json!({"kind":"paragraph","paragraph":paragraph}),
+        OfficeBlock::Table { rows } => json!({
+            "kind": "table",
+            "rows": rows.iter().map(|row| {
+                let mut value = json!({
+                    "cells": row.cells().iter().map(|cell| {
+                        let mut cell_json = json!({
+                            "colSpan": cell.col_span(),
+                            "rowSpan": cell.row_span(),
+                            "blocks": blocks_json(cell.blocks()),
+                        });
+                        if cell.covered() {
+                            cell_json["covered"] = json!(true);
+                        }
+                        if cell.repeat_columns() > 1 {
+                            cell_json["repeatColumns"] = json!(cell.repeat_columns());
+                        }
+                        cell_json
+                    }).collect::<Vec<_>>(),
+                });
+                if row.repeat_rows() > 1 {
+                    value["repeatRows"] = json!(row.repeat_rows());
+                }
+                value
+            }).collect::<Vec<_>>(),
+        }),
+        OfficeBlock::Container {
+            role,
+            owner,
+            blocks,
+        } => {
+            let mut value = json!({
+                "kind": "container",
+                "role": role,
+                "blocks": blocks_json(blocks),
+            });
+            if let Some(owner) = owner {
+                value["ownerParagraph"] = json!(owner);
+            }
+            value
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1126,6 +1244,7 @@ mod tests {
         assert_eq!(
             replaced["change"],
             json!({
+                "structural": true,
                 "startParagraph":2,
                 "removedParagraphs":2,
                 "insertedParagraphs":1
@@ -1247,6 +1366,7 @@ mod tests {
         assert_eq!(
             result["change"],
             json!({
+                "structural": true,
                 "startParagraph":1,
                 "removedParagraphs":2,
                 "insertedParagraphs":1
@@ -1261,3 +1381,6 @@ mod tests {
 
 #[cfg(test)]
 mod text_style_tests;
+
+#[cfg(test)]
+mod structure_tests;

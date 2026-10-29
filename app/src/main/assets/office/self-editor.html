@@ -15,6 +15,7 @@
     @media(pointer:coarse){button,.icon,select,input{min-height:48px}.icon{min-width:48px}.toolbar{gap:4px}.toolbar input[type=color]{min-width:48px}.statusbar select{min-height:30px}}
     @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
     @media print{.header,.toolbar,.statusbar,.find,.notice,.error-strip{display:none!important}.app{display:block;height:auto}.workspace{overflow:visible;padding:0;background:white}.paper-wrap{display:block}.paper{zoom:1;box-shadow:none;padding:0;width:auto;min-height:0}.paragraph{content-visibility:visible;contain-intrinsic-size:none}body{overflow:visible;background:white}@page{size:A4;margin:20mm 23mm}}
+    .doc-table{border-collapse:collapse;table-layout:fixed;width:100%;margin:8pt 0}.doc-table td{vertical-align:top;padding:3pt 5.4pt;outline:1px dotted #a49bab66;outline-offset:-1px}.doc-table td>.paragraph:last-child{margin-bottom:0}.doc-container[data-role=textBox]{border:1px solid #bcb4c7;padding:6pt;margin:6pt 0}.doc-image{display:inline-block;vertical-align:middle;cursor:default}.doc-image.missing{outline:1px dashed var(--error);outline-offset:2px}.doc-table [hidden]{display:none!important}@media print{.doc-table td{outline:none}}
   </style>
 </head>
 <body>
@@ -55,13 +56,45 @@
 // DOM selection and composition lifetime follow ProseMirror input.ts (MIT).
 // Rust owns edits/history/files; this layer only maps the live DOM and input events.
 const $=id=>document.getElementById(id), editor=$('editor');
-const state={info:null,total:0,selection:null,pending:new Map(),sequence:0,tail:Promise.resolve(),queued:0,barrier:false,buffer:[],composition:null,compositionEndText:null,compositionEndAt:0,storedStyle:{},faulted:false,afterComposition:[],toastTimer:0,selectionFrame:0,undo:[],redo:[],dirtyWindow:null,editEpoch:0,reconciling:false,documentEpoch:0,loaded:false};
+const state={info:null,total:0,nodes:[],renderSources:[],containers:new Map(),nestedOwners:new Set(),structure:null,structureDirty:false,selection:null,pending:new Map(),sequence:0,tail:Promise.resolve(),queued:0,barrier:false,buffer:[],composition:null,compositionEndText:null,compositionEndAt:0,storedStyle:{},faulted:false,afterComposition:[],toastTimer:0,selectionFrame:0,undo:[],redo:[],dirtyWindow:null,editEpoch:0,reconciling:false,documentEpoch:0,loaded:false};
 const controls={space:' ',tab:'\t',line_break:'\n',page_break:'\f',column_break:'\v',no_break_hyphen:'\u2011',soft_hyphen:'\u00ad'};
 const copySelection=selection=>selection&&{anchor:{...selection.anchor},head:{...selection.head}};
 const ordered=selection=>compare(selection.anchor,selection.head)<=0?[selection.anchor,selection.head]:[selection.head,selection.anchor];
 const compare=(a,b)=>a.paragraph-b.paragraph||a.offset_utf16-b.offset_utf16;
 const collapsed=selection=>compare(selection.anchor,selection.head)===0;
-const paragraphs=()=>Array.from(editor.children);
+const paragraphs=()=>state.nodes;
+const objectCharacter='\ufffc';
+const isImage=node=>node.nodeType===Node.ELEMENT_NODE&&node.matches('img[data-office-image]');
+function logicalLength(node){if(node.nodeType===Node.TEXT_NODE)return node.length;if(isImage(node))return 1;let length=0;for(const child of node.childNodes)length+=logicalLength(child);return length;}
+function paragraphText(node){if(node.nodeType===Node.TEXT_NODE)return node.data;if(isImage(node))return objectCharacter;let text='';for(const child of node.childNodes)text+=paragraphText(child);return text;}
+function reindex(start=0){for(let index=start;index<state.nodes.length;index++)state.nodes[index].dataset.paragraph=index;state.total=state.nodes.length;}
+function editableRange(selection){
+  const [start,end]=ordered(selection),nodes=paragraphs().slice(start.paragraph,end.paragraph+1),parent=nodes[0]?.parentElement;
+  if(!parent||nodes.some(node=>node.parentElement!==parent))return false;
+  for(let node=nodes[0];node&&node!==nodes[nodes.length-1].nextSibling;node=node.nextSibling)if(!node.matches?.('[data-paragraph]'))return false;
+  return true;
+}
+function keepChildren(parent,children){let current=parent.firstChild;for(const child of children){if(child===current)current=current.nextSibling;else parent.insertBefore(child,current);}while(current){const next=current.nextSibling;current.remove();current=next;}}
+function layoutStructure(structure){
+  state.structure=structure;const containers=new Map(),nestedOwners=new Set();
+  function container(key,tag,className){let node=state.containers.get(key);if(!node||node.localName!==tag)node=document.createElement(tag);node.className=className;containers.set(key,node);return node;}
+  function blocks(values,key){return values.map((block,index)=>{
+    const path=key+'/'+index;
+    if(block.kind==='paragraph'){
+      let node=state.nodes[block.paragraph];if(!node){node=document.createElement('div');node.className='paragraph';node.dataset.paragraph=block.paragraph;state.nodes[block.paragraph]=node;}
+      return node;
+    }
+    if(block.kind==='table'){
+      const table=container(path,'table','doc-table'),body=container(path+'/body','tbody','');
+      const rows=block.rows.map((row,r)=>{const tr=container(path+'/r'+r,'tr','');
+        const cells=row.cells.map((cell,c)=>{const td=container(path+'/r'+r+'/c'+c,'td','');td.colSpan=cell.colSpan;td.rowSpan=cell.rowSpan;td.hidden=cell.covered===true;
+          keepChildren(td,blocks(cell.blocks,path+'/r'+r+'/c'+c));return td;});keepChildren(tr,cells);return tr;});
+      keepChildren(body,rows);keepChildren(table,[body]);return table;
+    }
+    const node=container(path,'div','doc-container');node.dataset.role=block.role;if(block.ownerParagraph!==undefined)nestedOwners.add(state.nodes[block.ownerParagraph]);keepChildren(node,blocks(block.blocks,path));return node;
+  });}
+  keepChildren(editor,blocks(structure.blocks,'root'));state.containers=containers;state.nestedOwners=nestedOwners;
+}
 function post(message){window.SelfOfficeHost.postMessage(JSON.stringify(message));}
 function toast(message){$('notice').textContent=message;$('notice').hidden=false;clearTimeout(state.toastTimer);state.toastTimer=setTimeout(()=>$('notice').hidden=true,3500);}
 function rgb(value){return '#'+value.toString(16).padStart(6,'0');}
@@ -99,7 +132,16 @@ function makeParagraph(value,index){
   if(style.breakBefore==='page')p.style.breakBefore='page';if(style.breakAfter==='page')p.style.breakAfter='page';
   if(style.widows)p.style.widows=style.widows;if(style.orphans)p.style.orphans=style.orphans;
   for(const inline of value.inlines){
-    const span=document.createElement('span');
+    let span;
+    if(inline.kind==='image'){
+      span=document.createElement('img');span.dataset.officeImage='';span.dataset.resource=inline.resource||'';
+      span.className='doc-image'+(inline.missing?' missing':'');span.contentEditable='false';span.draggable=false;span.loading='lazy';span.decoding='async';
+      span.alt=inline.alt||'图片';span.title=inline.error||inline.alt||'';span.style.width=inline.widthPt==null?'':inline.widthPt+'pt';span.style.height=inline.heightPt==null?'':inline.heightPt+'pt';
+      if(inline.resource&&!inline.missing){const src='https://androiddesktop.office/media/'+state.info.id+'/'+encodeURIComponent(inline.resource);if(span.getAttribute('src')!==src)span.src=src;}
+      else span.removeAttribute('src');
+      span.onerror=()=>{span.classList.add('missing');span.title='图片无法显示'+(inline.alt?'：'+inline.alt:'');};p.append(span);continue;
+    }
+    span=document.createElement('span');
     if(inline.kind==='text'){const run=value.runs[inline.run];span.textContent=run.text;textStyle(span,run.computedStyle);}
     else{span.textContent=controls[inline.kind].repeat(inline.count);}
     if(style.lineSpacing?.kind==='atLeast')span.style.lineHeight='normal';p.append(span);
@@ -108,11 +150,21 @@ function makeParagraph(value,index){
   return p;
 }
 function domPoint(node,offset){
-  if(node===editor){const children=editor.children,p=children[Math.min(offset,children.length-1)];return p?{paragraph:Number(p.dataset.paragraph),offset_utf16:offset>=children.length?p.textContent.length:0}:null;}
   const p=(node.nodeType===Node.ELEMENT_NODE?node:node.parentElement).closest('[data-paragraph]');
-  if(!p||p.parentElement!==editor)return null;
-  const range=document.createRange();range.selectNodeContents(p);range.setEnd(node,offset);
-  return {paragraph:Number(p.dataset.paragraph),offset_utf16:range.toString().length};
+  if(!p||!editor.contains(p)){
+    if(node.nodeType!==Node.ELEMENT_NODE||!(node===editor||editor.contains(node)))return null;
+    const candidates=child=>{if(child.nodeType!==Node.ELEMENT_NODE)return [];const nodes=child.matches('[data-paragraph]')?[child]:Array.from(child.querySelectorAll('[data-paragraph]'));return nodes.filter(value=>!value.closest('[hidden]'));};
+    for(const child of Array.from(node.childNodes).slice(offset)){const first=candidates(child)[0];if(first)return {paragraph:Number(first.dataset.paragraph),offset_utf16:0};}
+    for(const child of Array.from(node.childNodes).slice(0,offset).reverse()){const last=candidates(child).at(-1);if(last)return {paragraph:Number(last.dataset.paragraph),offset_utf16:logicalLength(last)};}
+    return null;
+  }
+  let length=0,found=false;
+  function visit(current){
+    if(current===node){length+=current.nodeType===Node.TEXT_NODE?offset:Array.from(current.childNodes).slice(0,offset).reduce((sum,child)=>sum+logicalLength(child),0);found=true;return;}
+    if(current.nodeType===Node.TEXT_NODE||isImage(current)){length+=logicalLength(current);return;}
+    for(const child of current.childNodes){visit(child);if(found)return;}
+  }
+  visit(p);return found?{paragraph:Number(p.dataset.paragraph),offset_utf16:length}:null;
 }
 function selectionFromDom(){
   const selected=window.getSelection();if(!selected.rangeCount)return null;
@@ -121,10 +173,14 @@ function selectionFromDom(){
 }
 function rememberSelection(){const selection=selectionFromDom();if(selection)state.selection=selection;return copySelection(state.selection);}
 function locate(point){
-  const p=editor.children[Math.min(point.paragraph,editor.children.length-1)];if(!p)return null;
-  const walker=document.createTreeWalker(p,NodeFilter.SHOW_TEXT);let node,remaining=point.offset_utf16,last=null;
-  while((node=walker.nextNode())){last=node;if(remaining<=node.length)return {node,offset:remaining};remaining-=node.length;}
-  if(!last){last=document.createTextNode('');p.append(last);}return {node:last,offset:last.length};
+  const p=state.nodes[point.paragraph];if(!p)return null;
+  let remaining=point.offset_utf16,last=null,result=null;
+  function visit(node){
+    if(node.nodeType===Node.TEXT_NODE){last={node,offset:node.length};if(remaining<=node.length){result={node,offset:remaining};return;}remaining-=node.length;}
+    else if(isImage(node)){const parent=node.parentNode,index=Array.prototype.indexOf.call(parent.childNodes,node);last={node:parent,offset:index+1};if(remaining<=1){result={node:parent,offset:index+remaining};return;}remaining--;}
+    else for(const child of node.childNodes){visit(child);if(result)return;}
+  }
+  visit(p);if(result)return result;if(last)return last;const text=document.createTextNode('');p.append(text);return {node:text,offset:0};
 }
 function restoreSelection(selection,focus=true){
   if(!selection||!editor.firstChild)return;
@@ -137,12 +193,20 @@ function targetSelection(event){
   return rememberSelection();
 }
 function renderPatch(message,selection){
-  const offset=message.offset,remove=message.removeCount;
-  const old=paragraphs(),fragment=document.createDocumentFragment();
-  message.paragraphs.forEach((p,index)=>fragment.append(makeParagraph(p,offset+index)));
-  const reference=old[offset+remove]||null;for(const p of old.slice(offset,offset+remove))p.remove();editor.insertBefore(fragment,reference);
-  for(let index=offset;index<editor.children.length;index++)editor.children[index].dataset.paragraph=index;
+  const offset=message.offset;
+  message.paragraphs.forEach((value,index)=>{const at=offset+index,old=state.nodes[at],source=JSON.stringify(value);
+    if(old&&state.renderSources[at]===source)return;
+    const p=makeParagraph(value,at);state.renderSources[at]=source;
+    // Native IME edits already changed the DOM. Keep that editable node when it matches Rust.
+    if(old?.isEqualNode(p))return;
+    if(old){const images=Array.from(old.querySelectorAll('img[data-office-image]'));for(const next of p.querySelectorAll('img[data-office-image]')){const found=images.findIndex(image=>image.isEqualNode(next));if(found>=0)next.replaceWith(images.splice(found,1)[0]);}}
+    if(state.nestedOwners.delete(old))state.nestedOwners.add(p);if(old?.parentNode)old.replaceWith(p);state.nodes[at]=p;
+  });
   state.total=message.total;restoreSelection(selection);updateSelectionChrome();
+}
+function renderDocument(message,selection){
+  const old=state.nodes;state.nodes=old.slice(0,message.total);state.renderSources.length=message.total;
+  renderPatch(message,null);layoutStructure(message.structure);restoreSelection(selection);updateSelectionChrome();
 }
 function documentControls(){
   const usable=state.loaded&&!state.faulted;
@@ -158,14 +222,15 @@ function setFault(message){state.faulted=true;editor.contentEditable='false';edi
 function markDirty(start,removed,inserted){
   const delta=inserted-removed,previous=state.dirtyWindow;
   let end=previous?previous.end:0;if(previous&&start<=end)end=Math.max(start,end+delta);
-  state.dirtyWindow={start:previous?Math.min(start,previous.start):start,end:Math.max(end,start+inserted-1)};state.editEpoch++;
+  state.dirtyWindow={start:previous?Math.min(start,previous.start):start,end:Math.max(end,start+inserted-1)};for(let index=start;index<start+inserted;index++)state.renderSources[index]=null;state.editEpoch++;
 }
 async function reconcile(){
-  if(state.queued||state.composition||state.reconciling||state.barrier||state.faulted||!state.dirtyWindow)return;
-  state.reconciling=true;const epoch=state.editEpoch,range={...state.dirtyWindow};
-  try{const result=await query({query:'paragraphs',offset:range.start,limit:range.end-range.start+1});
-    if(epoch===state.editEpoch&&!state.composition&&!state.queued){state.dirtyWindow=null;renderPatch({...result,removeCount:range.end-range.start+1},rememberSelection());}
-  }finally{state.reconciling=false;}
+  if(!state.loaded||state.queued||state.composition||state.reconciling||state.barrier||state.faulted||(!state.dirtyWindow&&!state.structureDirty))return;
+  state.reconciling=true;const epoch=state.editEpoch,documentEpoch=state.documentEpoch,range=state.dirtyWindow&&{...state.dirtyWindow},full=state.structureDirty;
+  try{const result=full?await queryDocument(state.structure):await query({query:'paragraphs',offset:range.start,limit:range.end-range.start+1});
+    if(epoch===state.editEpoch&&!state.composition&&!state.queued){state.dirtyWindow=null;if(full){state.structureDirty=false;renderDocument(result,rememberSelection());}else renderPatch(result,rememberSelection());}
+  }catch(error){if(documentEpoch===state.documentEpoch)throw error;}
+  finally{state.reconciling=false;if(documentEpoch===state.documentEpoch&&epoch!==state.editEpoch&&!state.queued&&!state.composition&&!state.barrier&&!state.faulted)reconcile().catch(error=>setFault(error.message));}
 }
 function request(command,refresh,options={}){
   const selection=copySelection(options.selection||state.selection),id=++state.sequence,epoch=state.documentEpoch;
@@ -175,69 +240,76 @@ function request(command,refresh,options={}){
     return new Promise((resolve,reject)=>{state.pending.set(id,{resolve,reject,command,selection,options});post({type:'command',id,command,...(refresh?{refresh}:{})});});
   });
   state.tail=task.then(()=>{},()=>{});
-  return task.catch(error=>{if(epoch===state.documentEpoch&&!state.faulted){if(options.mutatesDom)setFault(error.message);else toast(error.message);}throw error;}).finally(()=>{state.queued--;updateInfo(state.info);reconcile().catch(error=>{if(epoch===state.documentEpoch)setFault(error.message);});});
+  return task.catch(error=>{if(epoch===state.documentEpoch&&!state.faulted){if(options.mutatesDom)setFault(error.message);else toast(error.message);if(options.reload){state.barrier=false;replayBuffered(true);}}throw error;}).finally(()=>{state.queued--;updateInfo(state.info);reconcile().catch(error=>{if(epoch===state.documentEpoch)setFault(error.message);});});
 }
 function resultSelection(message){return message.selection;}
 function query(query){const id=++state.sequence;return new Promise((resolve,reject)=>{state.pending.set(id,{resolve,reject});post({type:'query',id,query});});}
-async function queryDocument(){
+async function queryDocument(structure){
+  const tree=structure||await query({query:'structure'});
   let offset=0,total=0,revision=0;const paragraphs=[];
   do{const result=await query({query:'paragraphs',offset,limit:256});paragraphs.push(...result.paragraphs);total=result.total;revision=result.revision;offset+=result.paragraphs.length;}while(offset<total);
-  return {offset:0,total,revision,paragraphs};
+  return {offset:0,total,revision,paragraphs,structure:tree};
 }
 function replacement(selection,text,options={}){
+  if(!state.loaded||state.faulted)return Promise.resolve();
+  if(!editableRange(selection)){toast('请在同一单元格、文本框或连续正文中编辑。');return Promise.resolve();}
   const [start,end]=ordered(selection),lines=text.split('\n');
+  const awaitCaret=(start.paragraph!==end.paragraph||lines.length>1)&&state.nodes.slice(start.paragraph,end.paragraph+1).some(node=>state.nestedOwners.has(node));if(awaitCaret)state.barrier=true;
   const command={action:'replace_selection',selection,text};if(Object.keys(state.storedStyle).length)command.style={...state.storedStyle};
   if(!options.nativeInput)optimisticReplacement(selection,text);
   markDirty(start.paragraph,end.paragraph-start.paragraph+1,lines.length);
-  return request(command,null,{...options,selection,mutatesDom:true});
+  return request(command,null,{...options,selection,mutatesDom:true,reload:awaitCaret});
 }
 function optimisticReplacement(selection,text){
-  const [start,end]=ordered(selection),a=locate(start),b=locate(end),old=paragraphs(),first=old[start.paragraph],last=old[end.paragraph];
+  const [start,end]=ordered(selection),a=locate(start),b=locate(end),old=paragraphs(),first=old[start.paragraph],last=old[end.paragraph],parent=first.parentNode,reference=last.nextSibling;
   const prefix=document.createRange(),suffix=document.createRange();prefix.setStart(first,0);prefix.setEnd(a.node,a.offset);suffix.setStart(b.node,b.offset);suffix.setEnd(last,last.childNodes.length);
   const before=prefix.cloneContents(),after=suffix.cloneContents(),chunks=text.split('\n'),fragment=document.createDocumentFragment();
-  const inherited=getComputedStyle(a.node.parentElement),format={fontWeight:inherited.fontWeight,fontStyle:inherited.fontStyle,textDecoration:inherited.textDecorationLine,fontFamily:inherited.fontFamily,fontSize:inherited.fontSize,color:inherited.color};
-  chunks.forEach((chunk,index)=>{const p=first.cloneNode(false);p.dataset.paragraph=start.paragraph+index;if(index===0)p.append(before);
-    const span=document.createElement('span');Object.assign(span.style,format);textStyle(span,state.storedStyle);span.textContent=chunk;p.append(span);if(index===chunks.length-1)p.append(after);fragment.append(p);});
-  const reference=old[end.paragraph+1]||null;old.slice(start.paragraph,end.paragraph+1).forEach(p=>p.remove());editor.insertBefore(fragment,reference);
-  for(let index=start.paragraph;index<editor.children.length;index++)editor.children[index].dataset.paragraph=index;
-  state.total=editor.children.length;const caret={paragraph:start.paragraph+chunks.length-1,offset_utf16:chunks.length===1?start.offset_utf16+text.length:chunks[chunks.length-1].length};restoreSelection({anchor:caret,head:caret});
+  const inherited=getComputedStyle(a.node.nodeType===Node.ELEMENT_NODE?a.node:a.node.parentElement),format={fontWeight:inherited.fontWeight,fontStyle:inherited.fontStyle,textDecoration:inherited.textDecorationLine,fontFamily:inherited.fontFamily,fontSize:inherited.fontSize,color:inherited.color};
+  const added=chunks.map((chunk,index)=>{const p=first.cloneNode(false);p.dataset.paragraph=start.paragraph+index;if(index===0)p.append(before);
+    const span=document.createElement('span');Object.assign(span.style,format);textStyle(span,state.storedStyle);span.textContent=chunk;p.append(span);if(index===chunks.length-1)p.append(after);fragment.append(p);return p;});
+  old.slice(start.paragraph,end.paragraph+1).forEach(p=>p.remove());parent.insertBefore(fragment,reference);state.nodes.splice(start.paragraph,end.paragraph-start.paragraph+1,...added);state.renderSources.splice(start.paragraph,end.paragraph-start.paragraph+1,...added.map(()=>null));reindex(start.paragraph);
+  const caret={paragraph:start.paragraph+chunks.length-1,offset_utf16:chunks.length===1?start.offset_utf16+text.length:chunks[chunks.length-1].length};restoreSelection({anchor:caret,head:caret});
 }
 function previousPoint(point,word=false){
-  if(point.offset_utf16===0){if(point.paragraph===0)return point;return {paragraph:point.paragraph-1,offset_utf16:editor.children[point.paragraph-1].textContent.length};}
-  const text=editor.children[point.paragraph].textContent.slice(0,point.offset_utf16);
+  if(point.offset_utf16===0){const previous=state.nodes[point.paragraph-1],current=state.nodes[point.paragraph];if(!previous||previous.nextSibling!==current)return point;return {paragraph:point.paragraph-1,offset_utf16:logicalLength(previous)};}
+  const text=paragraphText(state.nodes[point.paragraph]).slice(0,point.offset_utf16);
   const segments=Array.from(new Intl.Segmenter(undefined,{granularity:word?'word':'grapheme'}).segment(text));
   let index=segments.length-1;if(word)while(index>0&&!segments[index].isWordLike)index--;
   return {paragraph:point.paragraph,offset_utf16:segments[index].index};
 }
 function nextPoint(point,word=false){
-  const text=editor.children[point.paragraph].textContent;if(point.offset_utf16===text.length){return point.paragraph+1<editor.children.length?{paragraph:point.paragraph+1,offset_utf16:0}:point;}
+  const current=state.nodes[point.paragraph],text=paragraphText(current);if(point.offset_utf16===text.length){const next=state.nodes[point.paragraph+1];return next&&current.nextSibling===next?{paragraph:point.paragraph+1,offset_utf16:0}:point;}
   const rest=text.slice(point.offset_utf16),segments=Array.from(new Intl.Segmenter(undefined,{granularity:word?'word':'grapheme'}).segment(rest));let index=0;
   if(word)while(index+1<segments.length&&!segments[index].isWordLike)index++;
   return {paragraph:point.paragraph,offset_utf16:point.offset_utf16+segments[index].index+segments[index].segment.length};
 }
 let inputPlan=null;
-function softBreak(selection){
+function optimisticSoftBreak(selection){
   const [start,end]=ordered(selection);optimisticReplacement(selection,'\n');
-  const second=editor.children[start.paragraph+1],first=editor.children[start.paragraph];first.append(document.createTextNode('\n'),...Array.from(second.childNodes));second.remove();
-  for(let index=start.paragraph;index<editor.children.length;index++)editor.children[index].dataset.paragraph=index;
-  state.total=editor.children.length;const caret={paragraph:start.paragraph,offset_utf16:start.offset_utf16+1};restoreSelection({anchor:caret,head:caret});markDirty(start.paragraph,end.paragraph-start.paragraph+1,1);
+  const second=state.nodes[start.paragraph+1],first=state.nodes[start.paragraph];first.append(document.createTextNode('\n'),...Array.from(second.childNodes));second.remove();state.nodes.splice(start.paragraph+1,1);state.renderSources.splice(start.paragraph+1,1);reindex(start.paragraph);
+  const caret={paragraph:start.paragraph,offset_utf16:start.offset_utf16+1};restoreSelection({anchor:caret,head:caret});
+}
+function softBreak(selection){
+  if(!editableRange(selection)){toast('请在同一单元格、文本框或连续正文中换行。');return;}
+  const [start,end]=ordered(selection);optimisticSoftBreak(selection);markDirty(start.paragraph,end.paragraph-start.paragraph+1,1);
   request({action:'insert_line_break',selection},null,{selection,mutatesDom:true}).catch(()=>{});
 }
-function replayBuffered(){
+function replayBuffered(uncommitted=false){
   for(const input of state.buffer.splice(0)){
     const selected=rememberSelection();
-    if(input.inputType.startsWith('delete')){const backward=input.inputType.endsWith('Backward'),word=input.inputType.includes('Word');const head=collapsed(selected)?(backward?previousPoint(selected.head,word):nextPoint(selected.head,word)):selected.head;replacement({anchor:selected.anchor,head},'').catch(()=>{});}
-    else if(input.inputType==='insertLineBreak')softBreak(selected);
-    else replacement(selected,input.inputType==='insertParagraph'?'\n':input.data||'').catch(()=>{});
+    if(input.inputType.startsWith('delete')){const backward=input.inputType.endsWith('Backward'),word=input.inputType.includes('Word');const head=collapsed(selected)?(backward?previousPoint(selected.head,word):nextPoint(selected.head,word)):selected.head;const range={anchor:selected.anchor,head};if(uncommitted)optimisticReplacement(range,'');else replacement(range,'').catch(()=>{});}
+    else if(input.inputType==='insertLineBreak'){if(uncommitted)optimisticSoftBreak(selected);else softBreak(selected);}
+    else{const text=input.inputType==='insertParagraph'?'\n':input.data||'';if(uncommitted)optimisticReplacement(selected,text);else replacement(selected,text).catch(()=>{});}
   }
 }
 editor.addEventListener('beforeinput',event=>{
   if(!state.loaded||state.faulted){event.preventDefault();return;}
+  if(state.composition?.blocked){event.preventDefault();return;}
   if(state.barrier){event.preventDefault();if(!event.isComposing&&!state.composition)state.buffer.push({inputType:event.inputType,data:event.data});return;}
   if(state.composition||event.isComposing)return;
   if(event.inputType==='insertFromComposition'&&event.data===state.compositionEndText&&performance.now()-state.compositionEndAt<100){event.preventDefault();return;}
   if(event.inputType==='historyUndo'||event.inputType==='historyRedo'){event.preventDefault();history(event.inputType==='historyUndo'?'undo':'redo');return;}
-  let selection=targetSelection(event);if(!selection)return;
+  let selection=targetSelection(event);if(!selection){event.preventDefault();return;}
   let text=event.data||'';
   if(event.inputType.startsWith('delete')){
     if(collapsed(selection)){const backward=event.inputType.endsWith('Backward');selection={anchor:selection.anchor,head:backward?previousPoint(selection.head,event.inputType.includes('Word')):nextPoint(selection.head,event.inputType.includes('Word'))};}text='';
@@ -252,32 +324,34 @@ editor.addEventListener('beforeinput',event=>{
 editor.addEventListener('input',()=>{if(state.composition)return;if(inputPlan){const plan=inputPlan;inputPlan=null;rememberSelection();replacement(plan.selection,plan.text,{nativeInput:true}).catch(()=>{});}});
 editor.addEventListener('compositionstart',()=>{
   if(!state.loaded||state.faulted){state.composition=null;inputPlan=null;return;}
-  const selection=rememberSelection(),[start,end]=ordered(selection),nodes=paragraphs().slice(start.paragraph,end.paragraph+1);
-  state.composition={selection,deferred:state.barrier,before:nodes[0].previousSibling,after:nodes[nodes.length-1].nextSibling,beforeText:nodes.map(p=>p.textContent).join('\n'),snapshot:start.paragraph===end.paragraph?null:nodes.map(p=>p.cloneNode(true))};inputPlan=null;
+  const selection=rememberSelection();if(!selection){inputPlan=null;return;}const [start,end]=ordered(selection),nodes=paragraphs().slice(start.paragraph,end.paragraph+1);
+  if(!editableRange(selection)){state.composition={blocked:true,selection,snapshot:editor.cloneNode(true)};inputPlan=null;return;}
+  state.composition={selection,parent:nodes[0].parentNode,deferred:state.barrier,before:nodes[0].previousSibling,after:nodes[nodes.length-1].nextSibling,beforeText:nodes.map(paragraphText).join('\n'),snapshot:start.paragraph===end.paragraph?null:nodes.map(p=>p.cloneNode(true))};inputPlan=null;
 });
 editor.addEventListener('compositionend',event=>{
   const composition=state.composition;if(!composition)return;state.composition=null;state.compositionEndText=event.data;state.compositionEndAt=performance.now();
   if(!state.loaded||state.faulted){for(const action of state.afterComposition.splice(0))action();return;}
-  const affected=[];for(let node=composition.before?composition.before.nextSibling:editor.firstChild;node&&node!==composition.after;node=node.nextSibling)affected.push(node);
-  const canceled=!event.data&&affected.map(p=>p.textContent).join('\n')===composition.beforeText;
+  if(composition.blocked){const owners=Array.from(state.nestedOwners,node=>Number(node.dataset.paragraph));editor.replaceChildren(...Array.from(composition.snapshot.childNodes));state.nodes=Array.from(editor.querySelectorAll('[data-paragraph]')).sort((a,b)=>Number(a.dataset.paragraph)-Number(b.dataset.paragraph));state.nestedOwners=new Set(owners.map(index=>state.nodes[index]));state.containers.clear();restoreSelection(composition.selection);toast('请在同一单元格、文本框或连续正文中输入。');for(const action of state.afterComposition.splice(0))action();return;}
+  const affected=[];for(let node=composition.before?composition.before.nextSibling:composition.parent.firstChild;node&&node!==composition.after;node=node.nextSibling)affected.push(node);
+  const canceled=!event.data&&affected.map(paragraphText).join('\n')===composition.beforeText;
+  if(composition.snapshot){affected.forEach(p=>p.remove());const fragment=document.createDocumentFragment();composition.snapshot.forEach(p=>fragment.append(p));composition.parent.insertBefore(fragment,composition.after);const [start,end]=ordered(composition.selection);state.nodes.splice(start.paragraph,end.paragraph-start.paragraph+1,...composition.snapshot);restoreSelection(composition.selection);}
   if(!canceled){
     if(composition.deferred)state.buffer.push({inputType:'insertText',data:event.data});
     else{
-      if(composition.snapshot){affected.forEach(p=>p.remove());const fragment=document.createDocumentFragment();composition.snapshot.forEach(p=>fragment.append(p));editor.insertBefore(fragment,composition.after);restoreSelection(composition.selection);}
       replacement(composition.selection,event.data,{nativeInput:!composition.snapshot}).catch(()=>{});
     }
   }
-  rememberSelection();for(const action of state.afterComposition.splice(0))action();
+  rememberSelection();for(const action of state.afterComposition.splice(0))action();reconcile().catch(error=>setFault(error.message));
 });
-editor.addEventListener('paste',event=>{event.preventDefault();const text=event.clipboardData.getData('text/plain').replace(/\r\n?/g,'\n');if(state.barrier){state.buffer.push({inputType:'insertText',data:text});return;}const selection=rememberSelection();if(selection&&!state.faulted)replacement(selection,text).catch(()=>{});});
+editor.addEventListener('paste',event=>{event.preventDefault();if(!state.loaded||state.faulted)return;const text=event.clipboardData.getData('text/plain').replace(/\r\n?/g,'\n');if(state.barrier){state.buffer.push({inputType:'insertText',data:text});return;}const selection=rememberSelection();if(selection)replacement(selection,text).catch(()=>{});});
 editor.addEventListener('drop',event=>{event.preventDefault();toast('请使用“打开”选择文档。');});
 function selectedText(){const selection=window.getSelection();return editor.contains(selection.anchorNode)&&editor.contains(selection.focusNode)?selection.toString():'';}
 editor.addEventListener('copy',event=>{event.clipboardData.setData('text/plain',selectedText());event.preventDefault();});
-editor.addEventListener('cut',event=>{event.clipboardData.setData('text/plain',selectedText());event.preventDefault();const selection=rememberSelection();if(selection&&!collapsed(selection))replacement(selection,'').catch(()=>{});});
+editor.addEventListener('cut',event=>{event.clipboardData.setData('text/plain',selectedText());event.preventDefault();if(!state.loaded||state.faulted)return;if(state.barrier){toast('正在更新文档，请稍后重试剪切。');return;}const selection=rememberSelection();if(selection&&!collapsed(selection))replacement(selection,'').catch(()=>{});});
 function history(action){
   if(!state.loaded||state.faulted||state.composition||state.barrier)return;
   const stack=action==='undo'?state.undo:state.redo,entry=stack[stack.length-1];
-  state.barrier=true;request({action},null,{history:action,selection:entry?(action==='undo'?entry.before:entry.after):rememberSelection(),reload:true}).catch(()=>{state.barrier=false;replayBuffered();});
+  state.barrier=true;request({action},null,{history:action,selection:entry?(action==='undo'?entry.before:entry.after):rememberSelection(),reload:true,mutatesDom:true}).catch(()=>{});
 }
 function setStyle(patch){
   const selection=copySelection(state.selection);if(!state.loaded||!selection||state.composition||state.barrier||state.faulted)return;
@@ -295,7 +369,7 @@ function updateSelectionChrome(){
   if(document.activeElement!==$('size'))$('size').value=state.storedStyle.fontSizePt??Math.round(parseFloat(css.fontSize)*.75*2)/2;
 }
 document.addEventListener('selectionchange',()=>{if(state.selectionFrame)return;state.selectionFrame=requestAnimationFrame(()=>{state.selectionFrame=0;updateSelectionChrome();});});
-editor.addEventListener('pointerdown',()=>{state.storedStyle={};});
+editor.addEventListener('pointerdown',event=>{state.storedStyle={};if(isImage(event.target)){event.preventDefault();const range=document.createRange();range.selectNode(event.target);editor.focus({preventScroll:true});const selection=getSelection();selection.removeAllRanges();selection.addRange(range);rememberSelection();}});
 $('toolbar').addEventListener('pointerdown',event=>{rememberSelection();if(event.target.closest('button'))event.preventDefault();});
 for(const button of document.querySelectorAll('.format'))button.onclick=()=>setStyle({[button.dataset.style]:button.getAttribute('aria-pressed')!=='true'});
 $('font').onchange=()=>setStyle({fontFamily:$('font').value});$('size').onchange=()=>{const value=Number($('size').value);if(value>0&&value<=400&&Number.isInteger(value*2))setStyle({fontSizePt:value});};$('color').onchange=()=>setStyle({colorRgb:parseInt($('color').value.slice(1),16)});
@@ -309,9 +383,9 @@ $('save').onclick=()=>settled(()=>post({type:'save'}));$('save-as').onclick=()=>
 for(const button of document.querySelectorAll('[data-create]'))button.onclick=()=>settled(()=>post({type:'create',format:button.dataset.create}));
 $('zoom').onchange=()=>document.documentElement.style.setProperty('--document-zoom',$('zoom').value);
 $('find-open').onclick=()=>{$('find').hidden=false;$('find-text').focus();};$('find-close').onclick=()=>{$('find').hidden=true;restoreSelection(state.selection);};
-function findNext(){const text=$('find-text').value;if(!text)return;const found=window.find(text,false,false,true,false,false,false);$('find-result').textContent=found?'已找到':'没有匹配内容';if(found)rememberSelection();}
+function findNext(){const text=$('find-text').value;if(!text||!state.loaded)return;const head=state.selection?.head||{paragraph:0,offset_utf16:0};for(let step=0;step<=state.nodes.length;step++){const paragraph=(head.paragraph+step)%state.nodes.length,node=state.nodes[paragraph];if(node.closest('[hidden]'))continue;const start=step===0?head.offset_utf16:0,offset=paragraphText(node).indexOf(text,start);if(offset<0)continue;restoreSelection({anchor:{paragraph,offset_utf16:offset},head:{paragraph,offset_utf16:offset+text.length}},false);$('find-result').textContent='已找到';return;}$('find-result').textContent='没有匹配内容';}
 $('find-next').onclick=findNext;$('find-text').onkeydown=event=>{if(event.key==='Enter'){event.preventDefault();findNext();}if(event.key==='Escape')$('find-close').click();};
-$('copy-unsaved').onclick=()=>post({type:'clipboard-write',text:paragraphs().map(p=>p.textContent).join('\n')});$('reload').onclick=()=>$('reload-dialog').showModal();$('reload-cancel').onclick=()=>$('reload-dialog').close();
+$('copy-unsaved').onclick=()=>post({type:'clipboard-write',text:paragraphs().map(paragraphText).join('\n')});$('reload').onclick=()=>$('reload-dialog').showModal();$('reload-cancel').onclick=()=>$('reload-dialog').close();
 $('reload-confirm').onclick=async()=>{$('reload-dialog').close();const result=await queryDocument();state.faulted=false;$('app').classList.remove('faulted');$('error-strip').hidden=true;receive({type:'document',title:$('title').textContent,info:await query({query:'info'}),...result});};
 document.addEventListener('keydown',event=>{
   if(!(event.ctrlKey||event.metaKey)||event.altKey)return;const key=event.key.toLowerCase();
@@ -321,24 +395,26 @@ document.addEventListener('keydown',event=>{
 async function receive(message){
   switch(message.type){
     case 'home':$('home').hidden=false;$('loading').hidden=true;break;
-    case 'loading':state.documentEpoch++;state.loaded=false;state.editEpoch++;state.dirtyWindow=null;state.reconciling=false;state.composition=null;state.afterComposition=[];inputPlan=null;editor.contentEditable='false';editor.setAttribute('aria-readonly','true');editor.blur();documentControls();for(const pending of state.pending.values())pending.reject(new Error('文档已切换'));state.pending.clear();$('loading-label').textContent=message.message;$('loading').hidden=false;break;
+    case 'loading':state.documentEpoch++;state.loaded=false;state.editEpoch++;state.dirtyWindow=null;state.structureDirty=false;state.reconciling=false;state.composition=null;state.afterComposition=[];inputPlan=null;editor.contentEditable='false';editor.setAttribute('aria-readonly','true');editor.blur();documentControls();for(const pending of state.pending.values())pending.reject(new Error('文档已切换'));state.pending.clear();$('loading-label').textContent=message.message;$('loading').hidden=false;break;
     case 'document':{
       const first=message.offset===0,selection=first?{anchor:{paragraph:0,offset_utf16:0},head:{paragraph:0,offset_utf16:0}}:rememberSelection();
-      if(first){editor.replaceChildren();state.undo=[];state.redo=[];state.storedStyle={};state.faulted=false;state.barrier=false;state.buffer=[];state.dirtyWindow=null;$('error-strip').hidden=true;$('app').classList.remove('faulted');}
+      if(first){editor.replaceChildren();state.nodes=[];state.renderSources=[];state.containers.clear();state.nestedOwners.clear();state.structureDirty=false;state.undo=[];state.redo=[];state.storedStyle={};state.faulted=false;state.barrier=false;state.buffer=[];state.dirtyWindow=null;$('error-strip').hidden=true;$('app').classList.remove('faulted');}
       state.loaded=message.offset+message.paragraphs.length===message.total;
       editor.contentEditable=String(state.loaded);editor.setAttribute('aria-readonly',String(!state.loaded));
-      renderPatch({...message,removeCount:0},selection);$('home').hidden=true;$('paper-wrap').hidden=false;$('loading').hidden=state.loaded;$('title').textContent=message.title;
+      state.info=message.info;if(first)renderDocument(message,selection);else renderPatch(message,selection);$('home').hidden=true;$('paper-wrap').hidden=false;$('loading').hidden=state.loaded;$('title').textContent=message.title;
       updateInfo(message.info);break;
     }
     case 'result':{
       const pending=state.pending.get(message.id);if(!pending)return;state.pending.delete(message.id);
       const revision=state.info.revision;updateInfo(message.info);
+      if(message.structure){state.structure=message.structure;state.structureDirty=true;}
       if(pending.options.history){const entry=(pending.options.history==='undo'?state.undo:state.redo).pop();if(entry)(pending.options.history==='undo'?state.redo:state.undo).push(entry);}
       else if(message.info.revision!==revision){state.undo.push({before:pending.selection,after:resultSelection(message)||rememberSelection()});state.redo=[];}
       const selection=pending.options.history?pending.options.selection:resultSelection(message)||pending.selection;
-      if(pending.options.reload){const result=await queryDocument();
-        const finish=()=>{renderPatch({...result,removeCount:editor.children.length},selection);state.dirtyWindow=null;state.barrier=false;replayBuffered();};
-        if(state.composition)await new Promise(resolve=>state.afterComposition.push(()=>{finish();resolve();}));else finish();
+      if(pending.options.reload){try{const result=await queryDocument(message.structure);
+          const finish=()=>{renderDocument(result,selection);state.structureDirty=false;state.dirtyWindow=null;state.barrier=false;replayBuffered();};
+          if(state.composition)await new Promise(resolve=>state.afterComposition.push(()=>{finish();resolve();}));else finish();
+        }catch(error){pending.reject(error);break;}
       }
       else if(message.paragraphs)renderPatch(message,selection);
       pending.resolve(message);break;
@@ -347,7 +423,7 @@ async function receive(message){
     case 'saved':$('title').textContent=message.title;updateInfo(message.info);toast('文档已保存');break;
     case 'scale':displayScale(message);break;
     case 'flush':settled(()=>post({type:'close-ready',id:message.id,uncommitted:state.faulted}),true);break;
-    case 'error':{const pending=state.pending.get(message.id);if(pending){state.pending.delete(message.id);pending.reject(new Error(message.message));}else{$('loading').hidden=true;state.loaded=!!state.info;editor.contentEditable=String(state.loaded&&!state.faulted);editor.setAttribute('aria-readonly',String(!state.loaded||state.faulted));documentControls();toast(message.message);}break;}
+    case 'error':{const pending=state.pending.get(message.id);if(pending){state.pending.delete(message.id);pending.reject(new Error(message.message));}else{const wasLoading=!state.loaded;$('loading').hidden=true;state.loaded=!!state.info;editor.contentEditable=String(state.loaded&&!state.faulted);editor.setAttribute('aria-readonly',String(!state.loaded||state.faulted));documentControls();toast(message.message);if(wasLoading&&state.loaded){state.structureDirty=true;state.editEpoch++;reconcile().catch(error=>setFault(error.message));}}break;}
     case 'clipboard':{const pending=state.pending.get(message.id);if(pending){state.pending.delete(message.id);pending.resolve(message.text);}break;}
   }
 }

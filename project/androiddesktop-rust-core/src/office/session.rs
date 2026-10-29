@@ -1,7 +1,8 @@
 use super::history::{Change, History};
 use super::{
-    CellValue, ComputedValue, OfficeDocument, OfficeError, OfficeFormat, OfficeResult,
-    OfficeSelection, OfficeSelectionEdit, Spreadsheet, SpreadsheetError, TextStylePatch,
+    CellValue, ComputedValue, OfficeDocument, OfficeError, OfficeFormat, OfficeMediaExport,
+    OfficeResult, OfficeSelection, OfficeSelectionEdit, Spreadsheet, SpreadsheetError,
+    TextStylePatch,
 };
 use std::collections::BTreeMap;
 use std::error::Error;
@@ -285,6 +286,29 @@ impl OfficeSessions {
 
     pub fn remove_paragraph(&mut self, id: u64, paragraph: usize) -> OfficeSessionResult<()> {
         self.edit_text(id, |document| document.remove_paragraph(paragraph))
+    }
+
+    /// Writes one referenced picture part; document state and history are untouched.
+    pub fn export_media(
+        &self,
+        id: u64,
+        resource: &str,
+        path: impl AsRef<Path>,
+    ) -> OfficeSessionResult<OfficeMediaExport> {
+        let session = self.session(id)?;
+        let OfficeSessionDocument::Text(document) = &session.document else {
+            return Err(OfficeSessionError::WrongDocumentKind(id));
+        };
+        document.export_media(resource, path).map_err(Into::into)
+    }
+
+    /// Whether the last text edit changed the block tree.
+    pub fn structural(&self, id: u64) -> OfficeSessionResult<bool> {
+        let session = self.session(id)?;
+        match &session.document {
+            OfficeSessionDocument::Text(document) => Ok(document.structural()),
+            OfficeSessionDocument::Workbook(_) => Ok(false),
+        }
     }
 
     fn edit_text<T>(

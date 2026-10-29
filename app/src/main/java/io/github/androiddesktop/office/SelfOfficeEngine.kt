@@ -10,9 +10,21 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStream
 import java.util.UUID
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+
+/** One exported document resource whose stream is already open on the owning worker. */
+internal class SelfOfficeMedia(
+    val mime: String,
+    val length: Long,
+    val stream: InputStream,
+)
 
 /**
  * Serial owner of one Rust text document and its local working copy.
@@ -52,7 +64,11 @@ internal class SelfOfficeEngine(
     private var pendingSourceWrite = false
     private var title = ""
     private var format = "docx"
-    private var disposed = false
+    @Volatile private var docId = 0L
+    private var mediaDirectory: File? = null
+    private var mediaSequence = 0L
+    private val mediaCache = HashMap<String, MediaEntry>()
+    @Volatile private var disposed = false
 
     val hasUnsavedChanges: Boolean get() = unsaved.get()
     fun isCurrent(token: Long): Boolean = !disposed && token == generation.get()
@@ -151,6 +167,8 @@ internal class SelfOfficeEngine(
             pendingSourceWrite = false
             title = value.title
             format = info.getString("format")
+            docId = info.optLong("id")
+            resetMediaDirectory()
             unsaved.set(false)
             previousWorking?.takeIf { it.absolutePath != candidateWorking.absolutePath }?.delete()
             remember(value)
@@ -181,6 +199,8 @@ internal class SelfOfficeEngine(
             pendingSourceWrite = false
             title = "未命名文档.$value"
             format = value
+            docId = info.optLong("id")
+            resetMediaDirectory()
             unsaved.set(false)
             previousWorking?.delete()
             emitDocument(info, token)
@@ -192,6 +212,7 @@ internal class SelfOfficeEngine(
 
     private fun emitDocument(info: JSONObject, token: Long) {
         val current = document ?: throw IllegalStateException("文档尚未打开")
+        val tree = queryStructure(current)
         var offset = 0
         var total = 0
         do {
@@ -204,20 +225,23 @@ internal class SelfOfficeEngine(
             )
             val paragraphs = page.getJSONArray("paragraphs")
             total = page.getInt("total")
-            emit(
-                JSONObject()
-                    .put("type", "document")
-                    .put("title", title)
-                    .put("info", JSONObject(info.toString()))
-                    .put("offset", offset)
-                    .put("total", total)
-                    .put("paragraphs", paragraphs),
-                token,
-            )
+            val message = JSONObject()
+                .put("type", "document")
+                .put("title", title)
+                .put("info", JSONObject(info.toString()))
+                .put("offset", offset)
+                .put("total", total)
+                .put("paragraphs", paragraphs)
+            if (offset == 0) message.put("structure", tree)
+            emit(message, token)
             offset += paragraphs.length()
             if (paragraphs.length() == 0) break
         } while (offset < total)
     }
+
+    /** Called only when the block tree changed or history moved, never for plain text edits. */
+    private fun queryStructure(current: SelfOfficeDocument): JSONObject =
+        current.query(JSONObject().put("query", "structure"))
 
     private fun command(message: JSONObject, token: Long) {
         val current = document ?: throw IllegalStateException("请先打开文档")
@@ -231,6 +255,10 @@ internal class SelfOfficeEngine(
         reply.optJSONObject("selection")?.let { response.put("selection", it) }
         reply.optJSONObject("change")?.let { response.put("change", it) }
         unsaved.set(pendingSourceWrite || reply.optBoolean("dirty", false))
+        val historyMove = command.optString("action").let { it == "undo" || it == "redo" }
+        if (historyMove || reply.optJSONObject("change")?.optBoolean("structural") == true) {
+            response.put("structure", queryStructure(current))
+        }
 
         message.optJSONObject("refresh")?.let { refresh ->
             val offset = refresh.getInt("offset")
@@ -344,6 +372,82 @@ internal class SelfOfficeEngine(
         unsaved.set(pendingSourceWrite || current?.query(infoQuery())?.optBoolean("dirty", false) == true)
         host.saveFinished(false, token)
     }
+
+    /**
+     * Serves one referenced document resource to the WebView request thread.
+     *
+     * The single worker owns the document, so the export and the file open both happen there and the
+     * caller receives an already open stream; replacing the cache directory later cannot cut it off.
+     */
+    fun openMedia(docId: Long, resource: String, timeoutMillis: Long = MEDIA_TIMEOUT_MILLIS): SelfOfficeMedia? {
+        if (disposed) return null
+        val future = CompletableFuture<SelfOfficeMedia?>()
+        try {
+            executor.execute {
+                val media = try {
+                    if (disposed || this.docId != docId) null
+                    else document?.let { exportMedia(it, resource) }
+                } catch (error: Throwable) {
+                    Log.w("SelfOfficeEngine", "Unable to export media $resource", error)
+                    null
+                }
+                // A caller that already timed out owns nothing, so the late stream is closed here.
+                if (!future.complete(media)) media?.stream?.close()
+            }
+        } catch (_: RejectedExecutionException) {
+            return null
+        }
+        return try {
+            future.get(timeoutMillis, TimeUnit.MILLISECONDS)
+        } catch (_: TimeoutException) {
+            // Completion can land between the timeout and the cancel, so close that late stream too.
+            if (!future.cancel(false)) future.getNow(null)?.stream?.close()
+            Log.w("SelfOfficeEngine", "Media export timed out: $resource")
+            null
+        } catch (error: ExecutionException) {
+            Log.w("SelfOfficeEngine", "Media export failed: $resource", error)
+            null
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            if (!future.cancel(false)) future.getNow(null)?.stream?.close()
+            null
+        }
+    }
+
+    private fun exportMedia(current: SelfOfficeDocument, resource: String): SelfOfficeMedia? {
+        val directory = mediaDirectory ?: return null
+        val entry = mediaCache[resource]?.takeIf { it.file.isFile }
+            ?: writeMedia(current, directory, resource)
+        return SelfOfficeMedia(entry.mime, entry.file.length(), FileInputStream(entry.file))
+    }
+
+    private fun writeMedia(current: SelfOfficeDocument, directory: File, resource: String): MediaEntry {
+        directory.mkdirs()
+        val target = File(directory, "media-${++mediaSequence}.bin")
+        return try {
+            val reply = current.execute(
+                JSONObject()
+                    .put("action", "export_media")
+                    .put("resource", resource)
+                    .put("path", target.absolutePath),
+            )
+            MediaEntry(target, reply.getString("mime")).also { mediaCache[resource] = it }
+        } catch (error: Throwable) {
+            target.delete()
+            throw error
+        }
+    }
+
+    private fun resetMediaDirectory() {
+        mediaDirectory?.deleteRecursively()
+        mediaCache.clear()
+        mediaSequence = 0
+        val directory = File(context.cacheDir, "self-office-media-${UUID.randomUUID()}")
+        directory.mkdirs()
+        mediaDirectory = directory
+    }
+
+    private class MediaEntry(val file: File, val mime: String)
 
     private fun snapshot(current: SelfOfficeDocument, path: File): JSONObject =
         current.execute(
@@ -470,6 +574,10 @@ internal class SelfOfficeEngine(
             workingFile?.delete()
             workingFile = null
             source = null
+            mediaDirectory?.deleteRecursively()
+            mediaDirectory = null
+            mediaCache.clear()
+            docId = 0
         }
         executor.shutdown()
     }
@@ -478,5 +586,6 @@ internal class SelfOfficeEngine(
 
     private companion object {
         const val PARAGRAPH_BATCH = 128
+        const val MEDIA_TIMEOUT_MILLIS = 5_000L
     }
 }

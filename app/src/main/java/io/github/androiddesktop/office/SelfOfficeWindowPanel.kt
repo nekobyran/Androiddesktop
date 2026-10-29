@@ -7,6 +7,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Color
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.print.PrintManager
@@ -26,6 +27,7 @@ import io.github.androiddesktop.GlobalUiScale
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.File
+import java.io.IOException
 
 /**
  * Managed native window for the in-house DOCX/ODT editor.
@@ -78,32 +80,7 @@ class SelfOfficeWindowPanel(
             override fun shouldInterceptRequest(
                 view: WebView,
                 request: WebResourceRequest,
-            ): WebResourceResponse {
-                if (request.url.toString() != EDITOR_ORIGIN) return blockedResponse()
-                return try {
-                    WebResourceResponse(
-                        "text/html",
-                        "UTF-8",
-                        200,
-                        "OK",
-                        mapOf(
-                            "Cache-Control" to "no-store",
-                            "Content-Security-Policy" to
-                                "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'",
-                        ),
-                        context.assets.open(EDITOR_ASSET),
-                    )
-                } catch (_: java.io.IOException) {
-                    WebResourceResponse(
-                        "text/plain",
-                        "UTF-8",
-                        404,
-                        "Not found",
-                        emptyMap(),
-                        ByteArrayInputStream(byteArrayOf()),
-                    )
-                }
-            }
+            ): WebResourceResponse = intercepted(request.url)
         }
     }
 
@@ -362,8 +339,70 @@ class SelfOfficeWindowPanel(
         ByteArrayInputStream(byteArrayOf()),
     )
 
+    /** Runs on the WebView request thread: only the editor document and its own media origin load. */
+    private fun intercepted(url: Uri): WebResourceResponse {
+        if (url.toString() == EDITOR_ORIGIN) return editorResponse()
+        if (url.host == EDITOR_HOST && url.encodedPath.orEmpty().startsWith(MEDIA_PREFIX)) {
+            val target = parseMedia(url) ?: return notFoundResponse()
+            val payload = engine.openMedia(target.docId, target.resource) ?: return notFoundResponse()
+            return WebResourceResponse(
+                payload.mime,
+                null,
+                200,
+                "OK",
+                mapOf("Cache-Control" to "no-store"),
+                payload.stream,
+            )
+        }
+        return blockedResponse()
+    }
+
+    private fun editorResponse(): WebResourceResponse = try {
+        WebResourceResponse(
+            "text/html",
+            "UTF-8",
+            200,
+            "OK",
+            mapOf(
+                "Cache-Control" to "no-store",
+                "Content-Security-Policy" to
+                    "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; " +
+                    "img-src data: $EDITOR_SCHEME_HOST; font-src data:; connect-src 'none'; " +
+                    "frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'",
+            ),
+            context.assets.open(EDITOR_ASSET),
+        )
+    } catch (_: IOException) {
+        notFoundResponse()
+    }
+
+    private fun parseMedia(url: Uri): MediaTarget? {
+        if (url.scheme != "https") return null
+        val rest = url.encodedPath.orEmpty().removePrefix(MEDIA_PREFIX)
+        val separator = rest.indexOf('/')
+        if (separator <= 0 || separator == rest.lastIndex) return null
+        val docId = rest.substring(0, separator).toLongOrNull() ?: return null
+        val resource = Uri.decode(rest.substring(separator + 1))
+        if (resource.isBlank()) return null
+        return MediaTarget(docId, resource)
+    }
+
+    private fun notFoundResponse() = WebResourceResponse(
+        "text/plain",
+        "UTF-8",
+        404,
+        "Not found",
+        emptyMap(),
+        ByteArrayInputStream(byteArrayOf()),
+    )
+
+    private data class MediaTarget(val docId: Long, val resource: String)
+
     private companion object {
         const val EDITOR_ASSET = "office/self-editor.html"
-        const val EDITOR_ORIGIN = "https://androiddesktop.office/self-editor.html"
+        const val EDITOR_HOST = "androiddesktop.office"
+        const val EDITOR_SCHEME_HOST = "https://androiddesktop.office"
+        const val MEDIA_PREFIX = "/media/"
+        const val EDITOR_ORIGIN = "$EDITOR_SCHEME_HOST/self-editor.html"
     }
 }

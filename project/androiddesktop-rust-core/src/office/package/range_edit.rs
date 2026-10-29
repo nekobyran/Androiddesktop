@@ -8,7 +8,7 @@
 //! Scanning and patching are both here: tokens are collected from the parsed
 //! paragraph, then only the selected payloads and controls are rewritten.
 
-use super::super::inline::{read_control, OfficeControl};
+use super::super::inline::{read_control, read_image, OfficeControl};
 use super::{
     document_body, map_paragraph_tag, nearest_paragraph, read_paragraph, read_run, text_xml,
     OfficeError, OfficeFormat, OfficeParagraph, OfficeResult, StyleCatalog,
@@ -59,6 +59,8 @@ pub(super) enum SourceToken<'a, 'input> {
         control: OfficeControl,
         node: Node<'a, 'input>,
     },
+    /// One embedded picture: an atomic object character backed by its element.
+    Image { node: Node<'a, 'input> },
 }
 
 impl<'a, 'input> SourceToken<'a, 'input> {
@@ -67,6 +69,7 @@ impl<'a, 'input> SourceToken<'a, 'input> {
         match self {
             Self::Text { run, .. } => paragraph.runs()[*run].text().encode_utf16().count(),
             Self::Control { control, .. } => control.count(),
+            Self::Image { .. } => 1,
         }
     }
 
@@ -75,6 +78,7 @@ impl<'a, 'input> SourceToken<'a, 'input> {
         match self {
             Self::Text { range, .. } => range.clone(),
             Self::Control { node, .. } => node.range(),
+            Self::Image { node, .. } => node.range(),
         }
     }
 }
@@ -128,6 +132,11 @@ pub(super) fn collect_source_tokens<'a, 'input>(
         }
         if let Some(control) = read_control(format, paragraph, node, xml)? {
             tokens.push(SourceToken::Control { control, node });
+        }
+        if let Some(_image) = read_image(format, paragraph, node, None)? {
+            // Mirrors the picture run `read_paragraphs` appends.
+            tokens.push(SourceToken::Image { node });
+            runs += 1;
         }
     }
     if format == OfficeFormat::Odt
@@ -221,7 +230,7 @@ pub(super) fn replace(
 ) -> OfficeResult<String> {
     let parsed = Document::parse(xml)?;
     let node = paragraph_node(format, &parsed, paragraph)?;
-    let model = read_paragraph(format, xml, node, styles)?;
+    let model = read_paragraph(format, xml, node, styles, None)?;
     let paragraph_model = &model;
     let tokens = collect_source_tokens(format, node, xml, styles)?;
 
@@ -271,6 +280,7 @@ pub(super) fn replace(
     let mut patches: BTreeMap<usize, (usize, String)> = BTreeMap::new();
     let mut cursor = 0usize;
     let mut inserted = false;
+    let anchor_from = cursor_before(&tokens, paragraph_model, anchor);
     for (index, token) in tokens.iter().enumerate() {
         let length = token.utf16_len(paragraph_model);
         let (from, to) = (cursor, cursor + length);
@@ -333,6 +343,26 @@ pub(super) fn replace(
                 );
                 inserted |= owns_text && !text.is_empty();
                 patches.insert(node.range().start, (node.range().end, patch));
+            }
+            SourceToken::Image { node } => {
+                let range = node.range();
+                // Deleting the object character removes only the drawing
+                // reference; the media part stays in the package.
+                let mut patch = if overlap_start < overlap_end {
+                    String::new()
+                } else {
+                    xml[range.clone()].to_owned()
+                };
+                if owns_text && !text.is_empty() {
+                    let elements = inserted_elements(format, text);
+                    if start > anchor_from {
+                        patch.push_str(&elements);
+                    } else {
+                        patch.insert_str(0, &elements);
+                    }
+                }
+                inserted |= owns_text && !text.is_empty();
+                patches.insert(range.start, (range.end, patch));
             }
         }
     }

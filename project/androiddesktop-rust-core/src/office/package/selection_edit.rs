@@ -142,12 +142,22 @@ impl OfficeDocument {
                 },
             });
         }
-        let mut xml = self.prepare_selection_replacement(start, end, &lines)?;
+        let (mut xml, caret_offset) = self.prepare_selection_replacement(start, end, &lines)?;
         if let Some(style) = style.filter(|style| !style.is_empty()) {
             let spans = inserted_spans(start, &lines);
             xml = apply_styles(self.format, &xml, &spans, style, &self.styles)?;
         }
         self.commit_structure(xml)?;
+        // A split paragraph may hold nested paragraphs (for example a text box)
+        // that keep their own global indexes, so the caret paragraph comes from
+        // the rebuilt document instead of arithmetic on the line count.
+        let caret = match caret_offset {
+            Some(offset) => OfficeSelectionPoint {
+                paragraph: paragraph_at_offset(self.format, &self.xml, offset)?,
+                offset_utf16: caret.offset_utf16,
+            },
+            None => caret,
+        };
         Ok(OfficeSelectionEdit {
             selection: OfficeSelection::collapsed(caret),
             change: OfficeSelectionChange {
@@ -165,7 +175,9 @@ impl OfficeDocument {
         style: &TextStylePatch,
     ) -> OfficeResult<OfficeSelectionEdit> {
         style.validate(self.format)?;
-        let (start, end) = self.validate_selection(selection)?;
+        // Formatting never rewrites block topology, so a read-only selection
+        // may cross table cells or a text box and is applied per paragraph.
+        let (start, end) = self.validate_points(selection)?;
         let ranges = selected_styles(start, end, |paragraph| {
             self.paragraphs[paragraph].utf16_len()
         });
@@ -191,20 +203,7 @@ impl OfficeDocument {
         &self,
         selection: &OfficeSelection,
     ) -> OfficeResult<(OfficeSelectionPoint, OfficeSelectionPoint)> {
-        let (start, end) = selection.normalized();
-        for point in [start, end] {
-            let paragraph = self
-                .paragraphs
-                .get(point.paragraph)
-                .ok_or(OfficeError::ParagraphIndex(point.paragraph))?;
-            if point.offset_utf16 > paragraph.utf16_len() {
-                return Err(OfficeError::TextRange {
-                    paragraph: point.paragraph,
-                    start: point.offset_utf16,
-                    end: point.offset_utf16,
-                });
-            }
-        }
+        let (start, end) = self.validate_points(selection)?;
         if start.paragraph == end.paragraph {
             return Ok((start, end));
         }
@@ -267,12 +266,34 @@ impl OfficeDocument {
         Ok((start, end))
     }
 
+    /// Bounds-only validation: paragraph indexes and UTF-16 offsets.
+    fn validate_points(
+        &self,
+        selection: &OfficeSelection,
+    ) -> OfficeResult<(OfficeSelectionPoint, OfficeSelectionPoint)> {
+        let (start, end) = selection.normalized();
+        for point in [start, end] {
+            let paragraph = self
+                .paragraphs
+                .get(point.paragraph)
+                .ok_or(OfficeError::ParagraphIndex(point.paragraph))?;
+            if point.offset_utf16 > paragraph.utf16_len() {
+                return Err(OfficeError::TextRange {
+                    paragraph: point.paragraph,
+                    start: point.offset_utf16,
+                    end: point.offset_utf16,
+                });
+            }
+        }
+        Ok((start, end))
+    }
+
     fn prepare_selection_replacement(
         &self,
         start: OfficeSelectionPoint,
         end: OfficeSelectionPoint,
         lines: &[&str],
-    ) -> OfficeResult<String> {
+    ) -> OfficeResult<(String, Option<usize>)> {
         let xml = self.rendered_xml();
         let start_parts = paragraph_parts(self.format, &xml, start.paragraph)?;
         let end_parts = paragraph_parts(self.format, &xml, end.paragraph)?;
@@ -287,7 +308,8 @@ impl OfficeDocument {
                 end.offset_utf16,
                 lines[0],
                 &self.styles,
-            );
+            )
+            .map(|rendered| (rendered, None));
         }
 
         if start.paragraph == end.paragraph {
@@ -337,12 +359,12 @@ impl OfficeDocument {
                 ));
             }
             let right_opening = strip_identity_attributes(&right_parts.opening);
-            sequence.push_str(&paragraph_with_parts(&right_parts, &right_opening));
-            return Ok(replace_span(
-                &xml,
-                &start_parts.range,
-                &end_parts.range,
-                &sequence,
+            let right_fragment = paragraph_with_parts(&right_parts, &right_opening);
+            sequence.push_str(&right_fragment);
+            let caret = start_parts.range.start + sequence.len() - right_fragment.len();
+            return Ok((
+                replace_span(&xml, &start_parts.range, &end_parts.range, &sequence),
+                Some(caret),
             ));
         }
 
@@ -395,16 +417,41 @@ impl OfficeDocument {
                     &middle_properties,
                 ));
             }
-            sequence.push_str(&paragraph_from_parts(&right_parts));
             sequence
         };
-        Ok(replace_span(
-            &xml,
-            &start_parts.range,
-            &end_parts.range,
-            &sequence,
+        let right_fragment = (lines.len() > 1).then(|| paragraph_from_parts(&right_parts));
+        let mut sequence = sequence;
+        if let Some(fragment) = &right_fragment {
+            sequence.push_str(fragment);
+        }
+        let caret = right_fragment
+            .map(|fragment| start_parts.range.start + sequence.len() - fragment.len());
+        Ok((
+            replace_span(&xml, &start_parts.range, &end_parts.range, &sequence),
+            caret,
         ))
     }
+}
+
+/// Index of the outermost paragraph whose XML span contains `offset`.
+///
+/// Nested paragraphs (text boxes) start after their host paragraph, so the
+/// first containing span in document order is the paragraph the caret belongs
+/// to.
+fn paragraph_at_offset(format: OfficeFormat, xml: &str, offset: usize) -> OfficeResult<usize> {
+    let parsed = Document::parse(xml)?;
+    let body = document_body(format, &parsed)?;
+    body.descendants()
+        .filter(|node| map_paragraph_tag(format, *node))
+        .position(|node| {
+            let range = node.range();
+            range.start <= offset && offset < range.end
+        })
+        .ok_or_else(|| {
+            OfficeError::InvalidSelection(
+                "caret paragraph is missing from the rebuilt document".into(),
+            )
+        })
 }
 
 fn replace_span(xml: &str, start: &Range<usize>, end: &Range<usize>, replacement: &str) -> String {

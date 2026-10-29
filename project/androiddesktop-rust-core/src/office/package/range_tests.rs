@@ -492,3 +492,30 @@ fn range_rejects_invalid_xml_characters_without_touching_content() -> OfficeResu
     }
     Ok(())
 }
+
+#[test]
+fn range_2000_paragraph_typing_stays_local_per_keystroke() -> OfficeResult<()> {
+    let paragraphs = (0..2000)
+        .map(|index| format!(r#"<w:p><w:r><w:t>{index} body</w:t></w:r></w:p>"#))
+        .collect::<String>();
+    let xml =
+        format!(r#"<w:document xmlns:w="{WORD_NS}"><w:body>{paragraphs}</w:body></w:document>"#);
+    let mut document = fixture(OfficeFormat::Docx, &xml)?;
+    let target = 1000usize;
+    let start = document.paragraphs()[target].utf16_len();
+    let keys = 400usize;
+    let started = std::time::Instant::now();
+    for step in 0..keys {
+        let offset = start + step;
+        document.replace_text_range(target, offset, offset, "x")?;
+    }
+    let elapsed = started.elapsed();
+    eprintln!("SELF_OFFICE_TYPE_2000_MS={}", elapsed.as_millis());
+    eprintln!(
+        "SELF_OFFICE_TYPE_2000_US_PER_KEY={}",
+        elapsed.as_micros() / keys as u128
+    );
+    assert_eq!(document.paragraphs()[target].utf16_len(), start + keys);
+    assert_eq!(document.paragraphs()[0].utf16_len(), "0 body".len());
+    Ok(())
+}

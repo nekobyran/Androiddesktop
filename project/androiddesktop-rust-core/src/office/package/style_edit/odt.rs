@@ -67,6 +67,7 @@ pub(super) fn fragment_edits(xml: &str, segments: &[Segment<'_, '_>], style: &st
                     range_edit::control_element(*node, xml, control, control.count() - segment.to);
                 format!("{before}{}{after}", wrap(&selected))
             }
+            SourceToken::Image { .. } => continue,
         };
         edits.push((segment.token.raw_range(), replacement));
     }

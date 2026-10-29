@@ -1,5 +1,9 @@
-use super::inline::{odt_inline_context, odt_span_style, read_control, OfficeInline};
+use super::inline::{
+    odt_inline_context, odt_span_style, read_control, read_image, OfficeImage, OfficeInline,
+};
+use super::media::MediaCatalog;
 use super::paragraph_style::ComputedParagraphStyle;
+use super::structure::{self, OfficeStructure};
 use super::style::{ComputedTextStyle, StyleCatalog};
 use super::TextStylePatch;
 use roxmltree::{Document, Node};
@@ -104,6 +108,7 @@ pub enum OfficeError {
     },
     InvalidTextCharacter(char),
     InvalidTextStyle(String),
+    Media(String),
 }
 
 impl fmt::Display for OfficeError {
@@ -136,6 +141,7 @@ impl fmt::Display for OfficeError {
                 )
             }
             Self::InvalidTextStyle(message) => write!(f, "invalid character style: {message}"),
+            Self::Media(message) => write!(f, "document media: {message}"),
         }
     }
 }
@@ -176,6 +182,7 @@ pub struct OfficeParagraph {
     formatting_xml: Option<String>,
     runs: Arc<Vec<OfficeTextRun>>,
     inlines: Arc<Vec<OfficeInline>>,
+    images: Arc<Vec<OfficeImage>>,
 }
 
 impl OfficeParagraph {
@@ -203,6 +210,10 @@ impl OfficeParagraph {
         self.inlines.as_slice()
     }
 
+    pub fn images(&self) -> &[OfficeImage] {
+        self.images.as_slice()
+    }
+
     /// Logical XML text plus explicit controls, before layout/ODF whitespace normalization.
     pub fn plain_text(&self) -> String {
         let mut text = String::new();
@@ -213,6 +224,7 @@ impl OfficeParagraph {
                     control.kind().character(),
                     control.count(),
                 )),
+                OfficeInline::Image { .. } => text.push(OBJECT_CHARACTER),
             }
         }
         text
@@ -224,10 +236,14 @@ impl OfficeParagraph {
             .map(|inline| match inline {
                 OfficeInline::Text { run } => self.runs[*run].text().encode_utf16().count(),
                 OfficeInline::Control(control) => control.count(),
+                OfficeInline::Image { .. } => 1,
             })
             .sum()
     }
 }
+
+/// One embedded picture is one character in the text model.
+pub const OBJECT_CHARACTER: char = '\u{fffc}';
 
 #[derive(Debug, Clone)]
 pub struct OfficeTextRun {
@@ -235,6 +251,8 @@ pub struct OfficeTextRun {
     style_name: Option<String>,
     computed_style: ComputedTextStyle,
     formatting_xml: Option<String>,
+    /// Picture runs keep a zero-width anchor and never accept text edits.
+    editable: bool,
     text_range: Range<usize>,
     word_open_tag: Option<Range<usize>>,
     word_space: Option<String>,
@@ -256,6 +274,18 @@ impl OfficeTextRun {
     pub fn formatting_xml(&self) -> Option<&str> {
         self.formatting_xml.as_deref()
     }
+
+    pub fn editable(&self) -> bool {
+        self.editable
+    }
+}
+
+/// Result of writing one referenced package part to a caller-chosen path.
+#[derive(Debug, Clone)]
+pub struct OfficeMediaExport {
+    pub resource: String,
+    pub mime: Option<String>,
+    pub bytes: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -270,10 +300,13 @@ struct TextEdit {
 pub struct OfficeDocument {
     format: OfficeFormat,
     package: Arc<[u8]>,
+    media: Arc<MediaCatalog>,
     styles: StyleCatalog,
     stylesheet: Option<Arc<str>>,
     xml: String,
     paragraphs: Vec<OfficeParagraph>,
+    structure: OfficeStructure,
+    structural: bool,
     edits: BTreeMap<usize, TextEdit>,
     xml_changed: bool,
     revision: u64,
@@ -321,14 +354,19 @@ impl OfficeDocument {
         };
         let parsed = Document::parse(&xml)?;
         let styles = StyleCatalog::load(format, stylesheet.as_deref(), &parsed)?;
-        let paragraphs = read_paragraphs(format, &xml, &parsed, &styles)?;
+        let media = MediaCatalog::load(format, package.as_ref())?;
+        let paragraphs = read_paragraphs(format, &xml, &parsed, &styles, Some(&media))?;
+        let structure = structure::build(format, &parsed)?;
         Ok(Self {
             format,
             package,
+            media: Arc::new(media),
             styles,
             stylesheet: stylesheet.map(Arc::from),
             xml,
             paragraphs,
+            structure,
+            structural: false,
             edits: BTreeMap::new(),
             xml_changed: false,
             revision: 0,
@@ -343,6 +381,62 @@ impl OfficeDocument {
 
     pub fn paragraphs(&self) -> &[OfficeParagraph] {
         &self.paragraphs
+    }
+
+    /// The cached physical block tree; rebuilt only by structural commits.
+    pub fn structure(&self) -> &OfficeStructure {
+        &self.structure
+    }
+
+    /// Whether the last edit changed the block tree (split, merge, insert,
+    /// delete, table or container topology). Plain run typing leaves it false.
+    pub fn structural(&self) -> bool {
+        self.structural
+    }
+
+    /// Writes an embedded part to `path` without touching document state.
+    ///
+    /// Only parts a picture in this document references are exportable, so the
+    /// call can never read unrelated package parts or reach outside the ZIP.
+    pub fn export_media(
+        &self,
+        resource: &str,
+        path: impl AsRef<Path>,
+    ) -> OfficeResult<OfficeMediaExport> {
+        if resource.starts_with('/') || resource.split('/').any(|part| part == ".." || part == ".")
+        {
+            return Err(OfficeError::Media(format!(
+                "not a package part name: {resource}"
+            )));
+        }
+        let entry = self
+            .media
+            .resource(resource)
+            .filter(|entry| !entry.external)
+            .ok_or_else(|| OfficeError::Media(format!("unknown media part: {resource}")))?;
+        if !self
+            .paragraphs
+            .iter()
+            .flat_map(|paragraph| paragraph.images())
+            .any(|image| image.resource() == Some(resource))
+        {
+            return Err(OfficeError::Media(format!(
+                "{resource} is not referenced by a picture"
+            )));
+        }
+        let mime = entry.mime.clone();
+        let mut archive = ZipArchive::new(Cursor::new(self.package.as_ref()))?;
+        let mut bytes = Vec::new();
+        archive
+            .by_name(resource)
+            .map_err(|_| OfficeError::Media(format!("package has no part {resource}")))?
+            .read_to_end(&mut bytes)?;
+        fs::write(path.as_ref(), &bytes)?;
+        Ok(OfficeMediaExport {
+            resource: resource.to_owned(),
+            mime,
+            bytes: bytes.len(),
+        })
     }
 
     pub fn computed_style(&self, paragraph: usize, run: usize) -> OfficeResult<ComputedTextStyle> {
@@ -416,6 +510,11 @@ impl OfficeDocument {
             .get(paragraph)
             .and_then(|entry| entry.runs.get(run))
             .ok_or(OfficeError::RunIndex { paragraph, run })?;
+        if !current.editable {
+            return Err(OfficeError::InvalidInline(format!(
+                "paragraph {paragraph} run {run} is a picture"
+            )));
+        }
         if current.text == replacement {
             return Ok(());
         }
@@ -498,6 +597,9 @@ impl OfficeDocument {
                     cursor = to;
                 }
                 OfficeInline::Control(control) => cursor += control.count(),
+                // A picture is one atomic object character; styling skips it
+                // but the caret still moves past it.
+                OfficeInline::Image { .. } => cursor += 1,
             }
         }
 
@@ -665,12 +767,19 @@ impl OfficeDocument {
             &xml,
             &parsed,
             refreshed.as_ref().unwrap_or(&self.styles),
+            Some(&self.media),
         )?;
+        let structure = structure::build(self.format, &parsed)?;
+        // Node-by-node comparison of the cached tree; no hashing and no extra
+        // whole-document parse beyond the one this commit already performs.
+        let structural = structure != self.structure;
         // Rendering above is immutable. Preserve the exact pre-commit run mapping,
         // including lazy edits that have not yet become native inline controls.
         let before = self.recording_history.then(|| self.history_checkpoint());
         self.xml = xml;
         self.paragraphs = paragraphs;
+        self.structure = structure;
+        self.structural = structural;
         if let Some(styles) = refreshed {
             self.styles = styles;
         }
@@ -825,6 +934,7 @@ fn read_paragraphs(
     xml: &str,
     parsed: &Document<'_>,
     styles: &StyleCatalog,
+    media: Option<&MediaCatalog>,
 ) -> OfficeResult<Vec<OfficeParagraph>> {
     let body = document_body(format, parsed)?;
 
@@ -833,7 +943,7 @@ fn read_paragraphs(
         .descendants()
         .filter(|node| map_paragraph_tag(format, *node))
     {
-        paragraphs.push(read_paragraph(format, xml, paragraph, styles)?);
+        paragraphs.push(read_paragraph(format, xml, paragraph, styles, media)?);
     }
     Ok(paragraphs)
 }
@@ -843,6 +953,7 @@ fn read_paragraph(
     xml: &str,
     paragraph: Node<'_, '_>,
     styles: &StyleCatalog,
+    media: Option<&MediaCatalog>,
 ) -> OfficeResult<OfficeParagraph> {
     let kind = if format == OfficeFormat::Odt && paragraph.has_tag_name((TEXT_NS, "h")) {
         ParagraphKind::Heading
@@ -871,6 +982,7 @@ fn read_paragraph(
     };
     let mut runs = Vec::new();
     let mut inlines = Vec::new();
+    let mut images = Vec::new();
     for node in paragraph.descendants() {
         // A text box may contain nested paragraphs with independent run indices.
         if nearest_paragraph(format, node) != Some(paragraph) {
@@ -899,6 +1011,7 @@ fn read_paragraph(
                         style_name: None,
                         computed_style: styles.resolve(format, paragraph, node),
                         formatting_xml: child_xml(word_run, WORD_NS, "rPr", xml),
+                        editable: true,
                         text_range: position..position,
                         word_open_tag: Some(node.range().start..position),
                         word_space: node
@@ -907,6 +1020,25 @@ fn read_paragraph(
                     });
                 }
             }
+        }
+        if let Some(image) = read_image(format, paragraph, node, media)? {
+            // A picture keeps its own run entry so inline `run` indexes stay
+            // aligned with the ordered run list even in mixed runs.
+            runs.push(OfficeTextRun {
+                text: String::new(),
+                style_name: None,
+                computed_style: styles.resolve(format, paragraph, node),
+                formatting_xml: None,
+                editable: false,
+                text_range: node.range().start..node.range().start,
+                word_open_tag: None,
+                word_space: None,
+            });
+            images.push(image);
+            inlines.push(OfficeInline::Image {
+                run: runs.len() - 1,
+                image: images.len() - 1,
+            });
         }
         if let Some(control) = read_control(format, paragraph, node, xml)? {
             inlines.push(OfficeInline::Control(Box::new(control)));
@@ -926,6 +1058,7 @@ fn read_paragraph(
                 style_name: None,
                 computed_style: styles.resolve(format, paragraph, paragraph),
                 formatting_xml: None,
+                editable: true,
                 text_range: position..position,
                 word_open_tag: None,
                 word_space: None,
@@ -939,10 +1072,11 @@ fn read_paragraph(
         formatting_xml,
         runs: Arc::new(runs),
         inlines: Arc::new(inlines),
+        images: Arc::new(images),
     })
 }
 
-fn document_body<'a, 'input>(
+pub(super) fn document_body<'a, 'input>(
     format: OfficeFormat,
     parsed: &'a Document<'input>,
 ) -> OfficeResult<Node<'a, 'input>> {
@@ -1065,7 +1199,7 @@ fn empty_element_text_start(element: Node<'_, '_>, xml: &str) -> Option<usize> {
     None
 }
 
-fn nearest_paragraph<'a, 'input>(
+pub(super) fn nearest_paragraph<'a, 'input>(
     format: OfficeFormat,
     node: Node<'a, 'input>,
 ) -> Option<Node<'a, 'input>> {
@@ -1073,7 +1207,7 @@ fn nearest_paragraph<'a, 'input>(
         .find(|ancestor| map_paragraph_tag(format, *ancestor))
 }
 
-fn map_paragraph_tag(format: OfficeFormat, node: Node<'_, '_>) -> bool {
+pub(super) fn map_paragraph_tag(format: OfficeFormat, node: Node<'_, '_>) -> bool {
     match format {
         OfficeFormat::Docx => node.has_tag_name((WORD_NS, "p")),
         OfficeFormat::Odt => node.has_tag_name((TEXT_NS, "p")) || node.has_tag_name((TEXT_NS, "h")),
@@ -1121,6 +1255,7 @@ fn read_run(
         style_name,
         computed_style: styles.resolve(format, paragraph, text),
         formatting_xml,
+        editable: true,
         text_range,
         word_open_tag,
         word_space,

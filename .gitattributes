@@ -1,0 +1,3 @@
+# Local core launch inputs are excluded from distributable source archives.
+/verification/shell-core/01-token.txt export-ignore
+/verification/shell-core/02-apk.txt export-ignore
