@@ -10,8 +10,8 @@
 
 正式 0.3.41／code 45 的 x86_64 APK 已在专用 MuMu 2（Android 15）覆盖安装 0.3.40／code 44，保留原签名与应用数据。真实包冷启动成功；新构建并正式签名的测试 APK 对正式宿主运行两项公开界面回归，**2/2 通过、无跳过，用时 12.644 秒**：
 
-- 已授权 Shizuku 核心创建窗口并显示 Settings；
-- Settings 打开子 Activity 后仍保留在原桌面窗口。
+- 已授权 Shizuku 核心创建窗口并显示 Shizuku 应用；
+- Shizuku 打开自己的设置子 Activity 后仍保留在原桌面窗口。
 
 两项测试分别使用真实 display 18、19。另一次手动打开 Settings 时，核心为 shell UID 2000，Settings 与子页位于 display 17，宿主留在默认显示器。Android 原始截图中桌面和窗口内容方向正常；MuMu 的 Windows 前端截图把横屏内容旋转到竖屏区域，宿主方向验证仍未通过。Android Lint 为 0 错误、250 项已有警告。
 

@@ -44,6 +44,6 @@ BRQ-AN00 / Android 12 重连后，正式 code 44 的核心诊断与虚拟显示�
 
 四 ABI 正式签名构建通过，x86_64 APK 以 `install -r` 覆盖 0.3.40，无卸载。包管理确认 `0.3.41 / 45`；正式宿主冷启动 `Status: ok`，TotalTime 1248 ms。随后手动从正式启动台打开系统 Settings，核心 UID 2000／PID 11263，Settings 的 task 260 及 NetworkDashboard 子页留在 display 17，宿主 MainActivity 留在默认 display 0。
 
-重新构建、正式签名并安装当前测试 APK 后，`ReleaseCoreUiRecoveryTest.childActivityStaysInItsDesktopWindow` 和 `authorizedSetupControlStartsARealShizukuWindow` **2/2 通过，无跳过，12.644 秒**。日志记录真实 display 18、19 及子页归属；这次核心已就绪，不能用这两项结果代替前述三轮冷授权证据。Release Lint XML 为 0 错误、250 警告。
+重新构建、正式签名并安装当前测试 APK 后，`ReleaseCoreUiRecoveryTest.childActivityStaysInItsDesktopWindow` 和 `authorizedSetupControlStartsARealShizukuWindow` **2/2 通过，无跳过，12.644 秒**。这两项打开 Shizuku 应用及其自己的 SettingsActivity 子页；日志记录真实 display 18、19 及子页归属。这次核心已就绪，不能用这两项结果代替前述三轮冷授权证据。Release Lint XML 为 0 错误、250 警告。
 
 `release41-20261029-SettingsDevice.png` 是 1920×1080 的 Android 原始截图，窗口与内容方向正常。`release41-20261029-SettingsHost-rotation-issue.png` 是 Windows 宿主实拍，MuMu 前端将横屏画面旋转到竖屏区域；该宿主方向检查未通过。收取最终 JUnit 日志时模拟器已停止，管理器再次启动请求未使进程进入运行状态，因此没有把已有宿主截图标成通过，也没有为了模拟器前端修改应用逻辑。正式包、签名测试及截图汇总见 `verification/shizuku-timeout/release41-20261029-verification.json`。
