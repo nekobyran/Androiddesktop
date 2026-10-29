@@ -128,6 +128,19 @@ impl MediaCatalog {
             .map(|index| &self.entries[*index])
     }
 
+    /// Registers a part this session just created.
+    pub(super) fn add(&mut self, relation: Option<String>, resource: String, mime: &str) -> usize {
+        let index = self.insert(MediaEntry {
+            resource,
+            mime: Some(mime.to_owned()),
+            external: false,
+        });
+        if let Some(relation) = relation {
+            self.by_relation.insert(relation, index);
+        }
+        index
+    }
+
     /// ODF hrefs are part names, sometimes written relative to the package root.
     pub(super) fn href(&self, href: &str) -> OfficeResult<Option<&MediaEntry>> {
         if let Some(entry) = self.resource(href) {

@@ -1,9 +1,11 @@
 package io.github.androiddesktop.office
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.net.Uri
 import android.os.SystemClock
+import android.util.Base64
 import android.util.Log
 import android.view.View
 import android.view.ViewGroup
@@ -13,6 +15,7 @@ import android.webkit.WebView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.core.content.FileProvider
 import io.github.androiddesktop.DesktopCustomization
 import io.github.androiddesktop.DesktopCustomizationStore
 import io.github.androiddesktop.DesktopDisplayMode
@@ -22,6 +25,7 @@ import org.json.JSONTokener
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -41,6 +45,63 @@ import kotlin.math.roundToInt
 @RunWith(AndroidJUnit4::class)
 class SelfOfficeWindowPanelTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
+
+    @Test
+    fun imageMetadataPreservesBytesAndRejectsUnknownFormats() {
+        val folder = File(instrumentation.targetContext.cacheDir, "self-office-image-meta-${UUID.randomUUID()}")
+            .apply { mkdirs() }
+        try {
+            val gifBytes = Base64.decode("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==", Base64.DEFAULT)
+            val decoded = BitmapFactory.decodeByteArray(gifBytes, 0, gifBytes.size)
+            assertTrue("the GIF fixture decodes as an actual bitmap", decoded != null)
+            decoded?.recycle()
+
+            val gif = File(folder, "pixel.gif").apply { writeBytes(gifBytes) }
+            val gifMeasurement = SelfOfficeImageImport.measure(gif, 1_000.0)
+            assertEquals("image/gif", gifMeasurement.mime)
+            assertEquals("1px becomes 0.75pt wide", 0.75, gifMeasurement.widthPt, 0.001)
+            assertEquals("1px becomes 0.75pt high", 0.75, gifMeasurement.heightPt, 0.001)
+            assertArrayEquals("GIF measurement leaves the file untouched", gifBytes, gif.readBytes())
+
+            val svgBytes = buildString {
+                append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
+                append("<!--")
+                append("x".repeat(2_048))
+                append("-->")
+                append("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"64px\" height=\"32px\">")
+                append("<rect width=\"64\" height=\"32\"/>")
+                append("</svg>")
+            }.toByteArray(Charsets.UTF_8)
+            val svg = File(folder, "diagram.svg").apply { writeBytes(svgBytes) }
+            val svgMeasurement = SelfOfficeImageImport.measure(svg, 1_000.0)
+            assertEquals("image/svg+xml", svgMeasurement.mime)
+            assertEquals("SVG width converts from 64px", 48.0, svgMeasurement.widthPt, 0.001)
+            assertEquals("SVG height converts from 32px", 24.0, svgMeasurement.heightPt, 0.001)
+            assertArrayEquals("SVG measurement leaves the file untouched", svgBytes, svg.readBytes())
+
+            val ordinaryXml = File(folder, "ordinary.xml").apply {
+                writeText("<root><svg width=\"10\" height=\"10\"/></root>")
+            }
+            assertTrue(
+                "ordinary XML is not an image",
+                runCatching { SelfOfficeImageImport.measure(ordinaryXml, 1_000.0) }.isFailure,
+            )
+
+            val damaged = File(folder, "damaged.png").apply {
+                writeBytes(
+                    byteArrayOf(
+                        0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x01,
+                    ),
+                )
+            }
+            assertTrue(
+                "damaged image bytes are rejected",
+                runCatching { SelfOfficeImageImport.measure(damaged, 1_000.0) }.isFailure,
+            )
+        } finally {
+            folder.deleteRecursively()
+        }
+    }
 
     @Test
     fun recordsRealDpiGeometryAcrossMobileAndDesktopProfiles() {
@@ -761,6 +822,617 @@ class SelfOfficeWindowPanelTest {
     }
 
     @Test
+    fun toolbarTableFlowKeepsStructureThroughCellImeUndoAndSave() {
+        val context = instrumentation.targetContext
+        val folder = File(context.cacheDir, "self-office-toolbar-table-${UUID.randomUUID()}").apply { mkdirs() }
+        val source = File(folder, "工具栏表格.docx")
+        writeTextDoc(source, "Intro")
+        val recentIndex = File(context.filesDir, "office-recent.json")
+        val previousRecent = recentIndex.takeIf { it.isFile }?.readBytes()
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                lateinit var panel: SelfOfficeWindowPanel
+                var panelCreated = false
+                scenario.onActivity { activity ->
+                    panel = SelfOfficeWindowPanel(
+                        activity = activity,
+                        dialogs = activity,
+                        initial = OfficeSource(Uri.fromFile(source), source.name),
+                        onOpen = {},
+                        onSaveAs = { _, _, _ -> },
+                    )
+                    panelCreated = true
+                    activity.addContentView(
+                        panel,
+                        ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                        ),
+                    )
+                }
+                try {
+                    await("toolbar editor ready") {
+                        js(panel.webView, "document.querySelectorAll('[data-paragraph]').length===1") == "true"
+                    }
+                    instrumentation.runOnMainSync { panel.setForeground(true) }
+                    resizeWebViewToCssWidth(panel, 320)
+
+                    click(panel, "insert-table")
+                    await("table dialog opened") {
+                        js(panel.webView, "document.querySelector('#table-dialog')?.open===true") == "true"
+                    }
+                    assertDialogFitsViewport(panel, "table-dialog", "table")
+                    selectValue(panel, "table-rows", "2")
+                    selectValue(panel, "table-columns", "2")
+                    click(panel, "table-confirm")
+                    await("2x2 table inserted") {
+                        js(panel.webView, "document.querySelectorAll('.doc-table tr').length===2&&" +
+                            "document.querySelectorAll('.doc-table td').length===4") == "true"
+                    }
+
+                    js(
+                        panel.webView,
+                        """(()=>{const p=document.querySelector('.doc-table td [data-paragraph]');
+                            const index=Number(p.dataset.paragraph);
+                            window.restoreSelection({anchor:{paragraph:index,offset_utf16:0},
+                                head:{paragraph:index,offset_utf16:0}});return true})()""",
+                    )
+                    val connection = inputConnection(panel)
+                    onInputThread(connection) { commitText("表", 1) }
+                    await("cell receives the real IME text") {
+                        js(
+                            panel.webView,
+                            "document.querySelector('.doc-table td').textContent.includes('表')",
+                        ) == "true"
+                    }
+                    js(
+                        panel.webView,
+                        "document.querySelector('.doc-table').scrollIntoView({block:'center'})",
+                    )
+                    captureUiScreenshot(panel, "table-toolbar-2x2")
+
+                    selectValue(panel, "table-actions", "append_table_row")
+                    await("table row appended") {
+                        js(panel.webView, "document.querySelectorAll('.doc-table tr').length===3") == "true"
+                    }
+                    selectValue(panel, "table-actions", "append_table_column")
+                    await("table column appended") {
+                        js(
+                            panel.webView,
+                            "document.querySelectorAll('.doc-table tr')[0].querySelectorAll('td').length===3",
+                        ) == "true"
+                    }
+                    click(panel, "undo")
+                    await("undo restores two columns") {
+                        js(
+                            panel.webView,
+                            "document.querySelectorAll('.doc-table tr')[0].querySelectorAll('td').length===2",
+                        ) == "true"
+                    }
+                    click(panel, "undo")
+                    await("undo restores two rows") {
+                        js(panel.webView, "document.querySelectorAll('.doc-table tr').length===2") == "true"
+                    }
+                    await("cell text survives the history moves") {
+                        js(
+                            panel.webView,
+                            "document.querySelector('.doc-table td').textContent.includes('表')",
+                        ) == "true"
+                    }
+
+                    selectValue(panel, "table-actions", "remove_table")
+                    await("table removed") {
+                        js(panel.webView, "document.querySelectorAll('.doc-table').length===0") == "true"
+                    }
+                    click(panel, "undo")
+                    await("undo restores the table") {
+                        js(panel.webView, "document.querySelectorAll('.doc-table').length===1") == "true"
+                    }
+
+                    js(panel.webView, "document.querySelector('#save').click()")
+                    await("table document saved") { !panel.hasUnsavedChanges }
+                    val reopened = structureOf(source).getJSONArray("blocks")
+                    var reopenedTables = 0
+                    for (index in 0 until reopened.length()) {
+                        val block = reopened.getJSONObject(index)
+                        if (block.getString("kind") != "table") continue
+                        reopenedTables++
+                        val rows = block.getJSONArray("rows")
+                        assertEquals("saved table keeps two rows", 2, rows.length())
+                        assertEquals(
+                            "saved table keeps two cells per row",
+                            2,
+                            rows.getJSONObject(0).getJSONArray("cells").length(),
+                        )
+                    }
+                    assertEquals("exactly one table is saved", 1, reopenedTables)
+                    assertTrue(
+                        "the cell text is saved",
+                        paragraphTexts(source).any { it.contains("表") },
+                    )
+                } finally {
+                    if (panelCreated) instrumentation.runOnMainSync { panel.dispose() }
+                }
+            }
+        } finally {
+            folder.deleteRecursively()
+            if (previousRecent == null) recentIndex.delete()
+            else recentIndex.writeBytes(previousRecent)
+        }
+    }
+
+    @Test
+    fun pickedImageFollowsTheNativeInsertPathAndUndoesCleanly() {
+        val context = instrumentation.targetContext
+        val folder = File(context.cacheDir, "self-office-pick-${UUID.randomUUID()}").apply { mkdirs() }
+        val source = File(folder, "插图.docx")
+        SelfOfficeDocument.createText("docx").use { document ->
+            document.execute(
+                JSONObject()
+                    .put("action", "replace_run_text")
+                    .put("paragraph", 0)
+                    .put("run", 0)
+                    .put("text", "Intro"),
+            )
+            document.execute(
+                JSONObject()
+                    .put("action", "snapshot_to")
+                    .put("path", source.absolutePath),
+            )
+        }
+        val pickFolder = File(context.cacheDir, "file_manager_open").apply { mkdirs() }
+        val picked = File(pickFolder, "picked-${UUID.randomUUID()}.png")
+        picked.writeBytes(pngBytes(16, Color.RED))
+        val pickedUri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", picked)
+        val recentIndex = File(context.filesDir, "office-recent.json")
+        val previousRecent = recentIndex.takeIf { it.isFile }?.readBytes()
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                lateinit var panel: SelfOfficeWindowPanel
+                var panelCreated = false
+                scenario.onActivity { activity ->
+                    panel = SelfOfficeWindowPanel(
+                        activity = activity,
+                        dialogs = activity,
+                        initial = OfficeSource(Uri.fromFile(source), source.name),
+                        onOpen = {},
+                        onSaveAs = { _, _, _ -> },
+                        onPickImage = { _, done -> done(pickedUri) },
+                    )
+                    panelCreated = true
+                    activity.addContentView(
+                        panel,
+                        ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                        ),
+                    )
+                }
+                try {
+                    await("image document loaded") {
+                        js(panel.webView, "document.querySelectorAll('[data-paragraph]').length===1") == "true"
+                    }
+                    instrumentation.runOnMainSync { panel.setForeground(true) }
+                    js(
+                        panel.webView,
+                        "window.restoreSelection({anchor:{paragraph:0,offset_utf16:5}," +
+                            "head:{paragraph:0,offset_utf16:5}})",
+                    )
+                    click(panel, "insert-image")
+                    await("picked image is rendered by the editor") {
+                        js(
+                            panel.webView,
+                            "document.querySelector('[data-paragraph=\"0\"] img[data-office-image]')?.naturalWidth===16",
+                        ) == "true"
+                    }
+                    await("image insert is dirty") { panel.hasUnsavedChanges }
+                    js(panel.webView, "document.querySelector('#save').click()")
+                    await("image insert saved") { !panel.hasUnsavedChanges }
+                    val saved = imageInline(source)
+                    assertTrue("saved picture has a package resource", saved.getString("resource").isNotBlank())
+                    assertTrue("saved picture is not missing", !saved.getBoolean("missing"))
+                    assertEquals("the 16px picture is inserted at 12pt", 12.0, saved.getDouble("widthPt"), 0.01)
+                    assertArrayEquals(
+                        "inserted picture keeps the original PNG bytes",
+                        picked.readBytes(),
+                        exportedMedia(source, saved.getString("resource")),
+                    )
+
+                    resizeWebViewToCssWidth(panel, 320)
+                    js(
+                        panel.webView,
+                        """(()=>{const editor=document.querySelector('#editor');editor.focus({preventScroll:true});
+                            const image=document.querySelector('[data-paragraph="0"] img[data-office-image]');
+                            const range=document.createRange();range.selectNode(image);
+                            const selection=getSelection();selection.removeAllRanges();selection.addRange(range);
+                            return true})()""",
+                    )
+                    await("image selection enables the size action") {
+                        js(
+                            panel.webView,
+                            "(()=>{const button=document.querySelector('#image-size');" +
+                                "return !!button&&!button.disabled&&" +
+                                "!!window.selectedImage(window.selectionFromDom())})()",
+                        ) == "true"
+                    }
+                    click(panel, "image-size")
+                    await("image dialog opened") {
+                        js(panel.webView, "document.querySelector('#image-dialog')?.open===true") == "true"
+                    }
+                    assertDialogFitsViewport(panel, "image-dialog", "image")
+                    captureUiScreenshot(panel, "image-size-dialog")
+                    js(
+                        panel.webView,
+                        """(()=>{const set=(id,value)=>{const node=document.querySelector('#'+id);
+                              node.value=value;node.dispatchEvent(new Event('input',{bubbles:true}));
+                              node.dispatchEvent(new Event('change',{bubbles:true}));};
+                            const lock=document.querySelector('#image-lock');lock.checked=false;
+                            lock.dispatchEvent(new Event('change',{bubbles:true}));
+                            set('image-width','40');set('image-height','30');return true})()""",
+                    )
+                    click(panel, "image-confirm")
+                    await("resized picture is rendered") {
+                        js(panel.webView, imageWidthIs(40.0)) == "true"
+                    }
+                    js(panel.webView, "document.querySelector('#save').click()")
+                    await("resized picture saved") { !panel.hasUnsavedChanges }
+                    val resized = imageInline(source)
+                    assertEquals(40.0, resized.getDouble("widthPt"), 0.01)
+                    assertEquals(30.0, resized.getDouble("heightPt"), 0.01)
+
+                    click(panel, "undo")
+                    await("undo restores the imported size") {
+                        js(panel.webView, imageWidthIs(12.0)) == "true"
+                    }
+                    click(panel, "undo")
+                    await("second undo removes the picture") {
+                        js(
+                            panel.webView,
+                            "document.querySelector('[data-paragraph=\"0\"] img[data-office-image]')===null",
+                        ) == "true"
+                    }
+                    click(panel, "redo")
+                    await("first redo restores the picture") {
+                        js(
+                            panel.webView,
+                            "document.querySelector('[data-paragraph=\"0\"] img[data-office-image]')!==null",
+                        ) == "true"
+                    }
+                    click(panel, "redo")
+                    await("second redo restores the size") {
+                        js(panel.webView, imageWidthIs(40.0)) == "true"
+                    }
+                    js(panel.webView, "document.querySelector('#save').click()")
+                    await("redone picture saved") { !panel.hasUnsavedChanges }
+                    val restored = imageInline(source)
+                    assertEquals(40.0, restored.getDouble("widthPt"), 0.01)
+                    assertEquals(saved.getString("resource"), restored.getString("resource"))
+                    assertArrayEquals(
+                        "resized picture keeps the original PNG bytes",
+                        picked.readBytes(),
+                        exportedMedia(source, restored.getString("resource")),
+                    )
+                } finally {
+                    if (panelCreated) instrumentation.runOnMainSync { panel.dispose() }
+                }
+            }
+        } finally {
+            picked.delete()
+            folder.deleteRecursively()
+            if (previousRecent == null) recentIndex.delete()
+            else recentIndex.writeBytes(previousRecent)
+        }
+    }
+
+    @Test
+    fun pickerCallbackFromThePreviousDocumentIsIgnored() {
+        val context = instrumentation.targetContext
+        val folder = File(context.cacheDir, "self-office-pick-stale-${UUID.randomUUID()}").apply { mkdirs() }
+        val first = File(folder, "A.docx").apply { writeTextDoc(this, "文档A") }
+        val second = File(folder, "B.docx").apply { writeTextDoc(this, "文档B") }
+        val pickFolder = File(context.cacheDir, "file_manager_open").apply { mkdirs() }
+        val image = File(pickFolder, "stale-${UUID.randomUUID()}.png").apply { writeBytes(pngBytes(10, Color.BLUE)) }
+        val imageUri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", image)
+        val held = AtomicReference<((Uri?) -> Unit)?>()
+        val recentIndex = File(context.filesDir, "office-recent.json")
+        val previousRecent = recentIndex.takeIf { it.isFile }?.readBytes()
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                lateinit var panel: SelfOfficeWindowPanel
+                var panelCreated = false
+                scenario.onActivity { activity ->
+                    panel = SelfOfficeWindowPanel(
+                        activity = activity,
+                        dialogs = activity,
+                        initial = OfficeSource(Uri.fromFile(first), first.name),
+                        onOpen = {},
+                        onSaveAs = { _, _, _ -> },
+                        onPickImage = { _, done -> held.set(done) },
+                    )
+                    panelCreated = true
+                    activity.addContentView(
+                        panel,
+                        ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                        ),
+                    )
+                }
+                try {
+                    await("first document loaded") {
+                        paragraphTextOf(panel.webView, 0) == JSONObject.quote("文档A")
+                    }
+                    instrumentation.runOnMainSync { panel.setForeground(true) }
+                    caret(panel.webView, 0, 3)
+                    click(panel, "insert-image")
+                    await("picker requested for the first document") { held.get() != null }
+
+                    panel.open(OfficeSource(Uri.fromFile(second), second.name))
+                    await("second document loaded") {
+                        paragraphTextOf(panel.webView, 0) == JSONObject.quote("文档B")
+                    }
+                    val stale = requireNotNull(held.getAndSet(null))
+                    stale(imageUri)
+                    instrumentation.runOnMainSync { }
+
+                    assertTrue("stale pick keeps the new document clean", !panel.hasUnsavedChanges)
+                    assertEquals(
+                        "stale pick does not add a picture to the new document",
+                        "false",
+                        js(
+                            panel.webView,
+                            "document.querySelector('[data-paragraph=\"0\"] img[data-office-image]')!==null",
+                        ),
+                    )
+                    assertEquals("文档B", paragraphText(second, 0))
+                } finally {
+                    if (panelCreated) instrumentation.runOnMainSync { panel.dispose() }
+                }
+            }
+        } finally {
+            image.delete()
+            folder.deleteRecursively()
+            if (previousRecent == null) recentIndex.delete()
+            else recentIndex.writeBytes(previousRecent)
+        }
+    }
+
+    @Test
+    fun pickerFailureAndCancelStillCommitBufferedInput() {
+        val context = instrumentation.targetContext
+        val folder = File(context.cacheDir, "self-office-pick-fail-${UUID.randomUUID()}").apply { mkdirs() }
+        val source = File(folder, "选择失败.docx").apply { writeTextDoc(this, "Intro") }
+        val pickFolder = File(context.cacheDir, "file_manager_open").apply { mkdirs() }
+        val broken = File(pickFolder, "broken-${UUID.randomUUID()}.png").apply {
+            writeBytes("not-an-image".toByteArray())
+        }
+        val brokenUri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", broken)
+        val held = AtomicReference<((Uri?) -> Unit)?>()
+        val recentIndex = File(context.filesDir, "office-recent.json")
+        val previousRecent = recentIndex.takeIf { it.isFile }?.readBytes()
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                lateinit var panel: SelfOfficeWindowPanel
+                var panelCreated = false
+                scenario.onActivity { activity ->
+                    panel = SelfOfficeWindowPanel(
+                        activity = activity,
+                        dialogs = activity,
+                        initial = OfficeSource(Uri.fromFile(source), source.name),
+                        onOpen = {},
+                        onSaveAs = { _, _, _ -> },
+                        onPickImage = { _, done -> held.set(done) },
+                    )
+                    panelCreated = true
+                    activity.addContentView(
+                        panel,
+                        ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                        ),
+                    )
+                }
+                try {
+                    await("picker editor loaded") {
+                        paragraphTextOf(panel.webView, 0) == JSONObject.quote("Intro")
+                    }
+                    instrumentation.runOnMainSync { panel.setForeground(true) }
+                    caret(panel.webView, 0, 5)
+                    val connection = inputConnection(panel)
+
+                    click(panel, "insert-image")
+                    await("picker requested before the corrupted pick") { held.get() != null }
+                    onInputThread(connection) { commitText("错", 1) }
+                    val deliverBroken = requireNotNull(held.getAndSet(null))
+                    deliverBroken(brokenUri)
+                    await("buffered text survives the import failure") {
+                        paragraphTextOf(panel.webView, 0) == JSONObject.quote("Intro错") &&
+                            panel.hasUnsavedChanges
+                    }
+                    js(panel.webView, "document.querySelector('#save').click()")
+                    await("failure round saved") { !panel.hasUnsavedChanges }
+                    assertEquals("Intro错", paragraphText(source, 0))
+                    assertEquals("a rejected pick adds no picture", null, imageInlineOrNull(source))
+
+                    caret(panel.webView, 0, 6)
+                    click(panel, "insert-image")
+                    await("picker requested before cancel") { held.get() != null }
+                    onInputThread(connection) { commitText("取", 1) }
+                    val deliverCancel = requireNotNull(held.getAndSet(null))
+                    deliverCancel(null)
+                    await("buffered text survives the cancel") {
+                        paragraphTextOf(panel.webView, 0) == JSONObject.quote("Intro错取")
+                    }
+                    js(panel.webView, "document.querySelector('#save').click()")
+                    await("cancel round saved") { !panel.hasUnsavedChanges }
+                    assertEquals("Intro错取", paragraphText(source, 0))
+                    assertEquals("cancel adds no picture", null, imageInlineOrNull(source))
+                } finally {
+                    if (panelCreated) instrumentation.runOnMainSync { panel.dispose() }
+                }
+            }
+        } finally {
+            broken.delete()
+            folder.deleteRecursively()
+            if (previousRecent == null) recentIndex.delete()
+            else recentIndex.writeBytes(previousRecent)
+        }
+    }
+
+    @Test
+    fun cancelledPickDuringCompositionKeepsTheNextDocumentQueueLive() {
+        val context = instrumentation.targetContext
+        val folder = File(context.cacheDir, "self-office-pick-race-${UUID.randomUUID()}").apply { mkdirs() }
+        val first = File(folder, "before-switch.docx").apply { writeTextDoc(this, "旧文档") }
+        val second = File(folder, "after-switch.docx").apply { writeTextDoc(this, "新文档") }
+        val held = AtomicReference<((Uri?) -> Unit)?>()
+        val recentIndex = File(context.filesDir, "office-recent.json")
+        val previousRecent = recentIndex.takeIf { it.isFile }?.readBytes()
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                lateinit var panel: SelfOfficeWindowPanel
+                var panelCreated = false
+                scenario.onActivity { activity ->
+                    panel = SelfOfficeWindowPanel(
+                        activity = activity,
+                        dialogs = activity,
+                        initial = OfficeSource(Uri.fromFile(first), first.name),
+                        onOpen = {},
+                        onSaveAs = { _, _, _ -> },
+                        onPickImage = { _, done -> held.set(done) },
+                    )
+                    panelCreated = true
+                    activity.addContentView(
+                        panel,
+                        ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                        ),
+                    )
+                }
+                try {
+                    await("first document of the picker race loaded") {
+                        paragraphTextOf(panel.webView, 0) == JSONObject.quote("旧文档")
+                    }
+                    instrumentation.runOnMainSync { panel.setForeground(true) }
+                    caret(panel.webView, 0, 3)
+                    val oldConnection = inputConnection(panel)
+                    js(
+                        panel.webView,
+                        "window.__messages=[];(()=>{const receive=window.SelfOfficeUi.receive;" +
+                            "window.SelfOfficeUi.receive=message=>{window.__messages.push(message);" +
+                            "return receive(message)}})()",
+                    )
+                    js(
+                        panel.webView,
+                        "window.__compositionEvents=[];(()=>{const editor=document.querySelector('#editor');" +
+                            "editor.addEventListener('compositionstart'," +
+                            "()=>window.__compositionEvents.push('start'));" +
+                            "editor.addEventListener('compositionend'," +
+                            "()=>window.__compositionEvents.push('end'))})()",
+                    )
+
+                    click(panel, "insert-image")
+                    await("picker requested before composition race") { held.get() != null }
+                    onInputThread(oldConnection) { setComposingText("组", 1) }
+                    await("real IC composition remains active") {
+                        js(
+                            panel.webView,
+                            "window.__compositionEvents.length>0&&" +
+                                "window.__compositionEvents[window.__compositionEvents.length-1]==='start'&&" +
+                                "!window.__compositionEvents.includes('end')",
+                        ) == "true"
+                    }
+
+                    val deliverCancel = requireNotNull(held.getAndSet(null))
+                    deliverCancel(null)
+                    val cancelled = awaitMessage(panel) {
+                        it.optString("type") == "result" && it.optBoolean("cancelled")
+                    }
+                    assertTrue("the held picker reports cancellation", cancelled.getBoolean("cancelled"))
+                    assertEquals(
+                        "the result waits without ending the active composition",
+                        "true",
+                        js(
+                            panel.webView,
+                            "window.__compositionEvents.length>0&&" +
+                                "window.__compositionEvents[window.__compositionEvents.length-1]==='start'&&" +
+                                "!window.__compositionEvents.includes('end')",
+                        ),
+                    )
+                    assertEquals(
+                        "the cancelled result remains queued until composition finishes",
+                        "true",
+                        js(
+                            panel.webView,
+                            "!document.querySelector('#pending').hidden&&" +
+                                "document.querySelector('#save-state').textContent==='正在提交编辑…'",
+                        ),
+                    )
+
+                    panel.open(OfficeSource(Uri.fromFile(second), second.name))
+                    await("second document loaded after composition is discarded") {
+                        paragraphTextOf(panel.webView, 0) == JSONObject.quote("新文档")
+                    }
+                    await("old pending entry is released") {
+                        js(panel.webView, "document.querySelector('#pending').hidden===true") == "true"
+                    }
+                    assertEquals(
+                        "the stale result does not fault the new document",
+                        "true",
+                        js(
+                            panel.webView,
+                            "!document.querySelector('#app').classList.contains('faulted')&&" +
+                                "document.querySelector('#error-strip').hidden",
+                        ),
+                    )
+                    assertEquals(
+                        "the stale result renders no picture in the new document",
+                        "false",
+                        js(
+                            panel.webView,
+                            "document.querySelector('[data-paragraph=\"0\"] img[data-office-image]')!==null",
+                        ),
+                    )
+                    assertTrue("the new document starts clean", !panel.hasUnsavedChanges)
+
+                    caret(panel.webView, 0, 3)
+                    val newConnection = inputConnection(panel)
+                    onInputThread(newConnection) {
+                        setComposingText("续", 1)
+                        finishComposingText()
+                    }
+                    await("new document accepts a real IME composition") {
+                        paragraphTextOf(panel.webView, 0) == JSONObject.quote("新文档续")
+                    }
+                    await("new document input is dirty") { panel.hasUnsavedChanges }
+                    click(panel, "save")
+                    await("new document input is saved") { !panel.hasUnsavedChanges }
+                    assertEquals("新文档续", paragraphText(second, 0))
+                    assertEquals("the cancelled pick did not write an image", null, imageInlineOrNull(second))
+
+                    panel.open(OfficeSource(Uri.fromFile(second), second.name))
+                    await("saved document reopens without a stuck queue") {
+                        paragraphTextOf(panel.webView, 0) == JSONObject.quote("新文档续") &&
+                            js(panel.webView, "document.querySelector('#pending').hidden===true") == "true"
+                    }
+                    assertEquals(
+                        "reopened document remains healthy",
+                        "true",
+                        js(panel.webView, "!document.querySelector('#app').classList.contains('faulted')"),
+                    )
+                } finally {
+                    if (panelCreated) instrumentation.runOnMainSync { panel.dispose() }
+                }
+            }
+        } finally {
+            folder.deleteRecursively()
+            if (previousRecent == null) recentIndex.delete()
+            else recentIndex.writeBytes(previousRecent)
+        }
+    }
+
+    @Test
     fun structurePayloadOfTwoThousandParagraphsAndTablesIsMeasured() {
         val context = instrumentation.targetContext
         val folder = File(context.cacheDir, "self-office-stress-${UUID.randomUUID()}").apply { mkdirs() }
@@ -1086,6 +1758,73 @@ class SelfOfficeWindowPanelTest {
     private fun paragraphTextOf(view: WebView, paragraph: Int): String =
         js(view, "window.paragraphText(document.querySelector('[data-paragraph=\"$paragraph\"]'))")
 
+    private fun click(panel: SelfOfficeWindowPanel, id: String) {
+        js(panel.webView, "document.querySelector('#$id').click()")
+    }
+
+    private fun selectValue(panel: SelfOfficeWindowPanel, id: String, value: String) {
+        js(
+            panel.webView,
+            """(()=>{const node=document.querySelector('#$id');node.value=${JSONObject.quote(value)};
+                node.dispatchEvent(new Event('input',{bubbles:true}));
+                node.dispatchEvent(new Event('change',{bubbles:true}));return node.value})()""",
+        )
+    }
+
+    private fun imageInline(file: File): JSONObject =
+        imageInlineOrNull(file) ?: throw AssertionError("document has no image inline")
+
+    private fun imageInlineOrNull(file: File): JSONObject? =
+        SelfOfficeDocument.open(file).use { document ->
+            val inlines = document.query(
+                JSONObject()
+                    .put("query", "paragraphs")
+                    .put("offset", 0)
+                    .put("limit", 1),
+            ).getJSONArray("paragraphs").getJSONObject(0).getJSONArray("inlines")
+            (0 until inlines.length())
+                .map { inlines.getJSONObject(it) }
+                .firstOrNull { it.getString("kind") == "image" }
+        }
+
+    private fun writeTextDoc(file: File, text: String) {
+        SelfOfficeDocument.createText("docx").use { document ->
+            document.execute(
+                JSONObject()
+                    .put("action", "replace_run_text")
+                    .put("paragraph", 0)
+                    .put("run", 0)
+                    .put("text", text),
+            )
+            document.execute(
+                JSONObject()
+                    .put("action", "snapshot_to")
+                    .put("path", file.absolutePath),
+            )
+        }
+    }
+
+    private fun exportedMedia(file: File, resource: String): ByteArray {
+        val target = File(file.parentFile, "media-export-${UUID.randomUUID()}.bin")
+        try {
+            SelfOfficeDocument.open(file).use { document ->
+                document.execute(
+                    JSONObject()
+                        .put("action", "export_media")
+                        .put("resource", resource)
+                        .put("path", target.absolutePath),
+                )
+            }
+            return target.readBytes()
+        } finally {
+            target.delete()
+        }
+    }
+
+    private fun imageWidthIs(pt: Double): String =
+        "Math.abs(parseFloat(document.querySelector('[data-paragraph=\"0\"] img[data-office-image]')" +
+            "?.style.width||'0')-$pt)<0.2"
+
     private fun cellParagraphCount(paragraph: Int): String =
         "(()=>{const cell=document.querySelector('[data-paragraph=\"$paragraph\"]')?.closest('td');" +
             "return cell?cell.querySelectorAll('[data-paragraph]').length:0})()"
@@ -1400,6 +2139,121 @@ class SelfOfficeWindowPanelTest {
         return JSONObject()
             .put("width", right - left + 1)
             .put("height", bottom - top + 1)
+    }
+
+    private fun resizeWebViewToCssWidth(panel: SelfOfficeWindowPanel, cssWidth: Int) {
+        val current = js(panel.webView, "innerWidth").toDoubleOrNull() ?: 0.0
+        require(current > 0.0) { "WebView has no CSS viewport" }
+        instrumentation.runOnMainSync {
+            val params = panel.webView.layoutParams
+            params.width = (panel.webView.width * cssWidth / current).roundToInt()
+            panel.webView.layoutParams = params
+        }
+        var lastViewport = "{}"
+        try {
+            await("$cssWidth CSS viewport") {
+                val metrics = JSONObject(
+                    JSONTokener(
+                        js(
+                            panel.webView,
+                            """JSON.stringify({innerWidth:innerWidth,
+                                clientWidth:document.documentElement.clientWidth,
+                                viewportContent:document.querySelector('meta[name="viewport"]')?.content||''})""",
+                        ),
+                    ).nextValue().toString(),
+                )
+                lastViewport = metrics.toString()
+                metrics.getDouble("innerWidth") in (cssWidth - 1.0)..(cssWidth + 1.0) &&
+                    metrics.getInt("clientWidth") in (cssWidth - 1)..(cssWidth + 1)
+            }
+        } catch (error: AssertionError) {
+            throw AssertionError("${error.message}; last viewport=$lastViewport", error)
+        }
+    }
+
+    private fun assertDialogFitsViewport(
+        panel: SelfOfficeWindowPanel,
+        id: String,
+        stage: String,
+    ) {
+        val report = JSONObject(
+            JSONTokener(
+                js(
+                    panel.webView,
+                    """JSON.stringify((()=>{const dialog=document.querySelector('#$id'),inner=innerWidth;
+                        const root=document.documentElement,meta=document.querySelector('meta[name="viewport"]'),
+                            style=getComputedStyle(dialog),outer=dialog.getBoundingClientRect(),
+                            nodes=[dialog,...dialog.querySelectorAll('*')],
+                            outside=nodes.filter(node=>{const rect=node.getBoundingClientRect();
+                                return rect.left < -.5 || rect.right > inner + .5;}).map(node=>
+                                (node.id ? '#'+node.id : node.tagName.toLowerCase()) + ':' +
+                                Number(node.getBoundingClientRect().right).toFixed(1));
+                        return {open:dialog.open,innerWidth:inner,left:outer.left,right:outer.right,
+                            scrollWidth:dialog.scrollWidth,clientWidth:dialog.clientWidth,
+                            viewportContent:meta?meta.content:'',computedMaxWidth:style.maxWidth,
+                            docElementClientWidth:root.clientWidth,docElementScrollWidth:root.scrollWidth,
+                            visualWidth:visualViewport?.width??inner,
+                            bodyWidth:document.body.getBoundingClientRect().width,outside}})())""",
+                ),
+            ).nextValue().toString(),
+        )
+        assertTrue("$stage dialog opens", report.getBoolean("open"))
+        assertEquals(
+            "$stage dialog is measured at the 320px viewport: $report",
+            320.0,
+            report.getDouble("innerWidth"),
+            1.0,
+        )
+        assertTrue(
+            "$stage document layout viewport matches 320px: $report",
+            report.getInt("docElementClientWidth") in 319..321,
+        )
+        val computedMaxWidth = report.getString("computedMaxWidth").removeSuffix("px").toDoubleOrNull()
+        assertTrue(
+            "$stage computed max-width follows the 320px viewport: $report",
+            computedMaxWidth != null && computedMaxWidth <= report.getDouble("innerWidth") + 1.0,
+        )
+        assertTrue(
+            "$stage dialog starts inside the viewport: $report",
+            report.getDouble("left") >= -0.5,
+        )
+        assertTrue(
+            "$stage dialog ends inside the viewport: $report",
+            report.getDouble("right") <= report.getDouble("innerWidth") + 0.5,
+        )
+        assertTrue(
+            "$stage dialog has no horizontal overflow: $report",
+            report.getInt("scrollWidth") <= report.getInt("clientWidth") + 1,
+        )
+        assertEquals(
+            "$stage fields and actions stay inside the viewport: $report",
+            0,
+            report.getJSONArray("outside").length(),
+        )
+    }
+
+    private fun captureUiScreenshot(panel: SelfOfficeWindowPanel, label: String): File {
+        awaitPaint(panel.webView)
+        SystemClock.sleep(200)
+        awaitPaint(panel.webView)
+        val screenshot = requireNotNull(instrumentation.uiAutomation.takeScreenshot()) {
+            "UiAutomation screenshot unavailable for $label"
+        }
+        val output = File(
+            instrumentation.targetContext.filesDir,
+            "self-office-$label-${SystemClock.uptimeMillis()}.png",
+        )
+        try {
+            FileOutputStream(output).use { stream ->
+                check(screenshot.compress(Bitmap.CompressFormat.PNG, 100, stream)) {
+                    "Unable to save ${output.name}"
+                }
+            }
+        } finally {
+            screenshot.recycle()
+        }
+        Log.i("SelfOfficeWindowPanelTest", "UI_SCREENSHOT $label ${output.absolutePath}")
+        return output
     }
 
     private fun awaitPaint(view: WebView) {

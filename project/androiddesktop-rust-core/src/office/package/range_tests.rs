@@ -519,3 +519,55 @@ fn range_2000_paragraph_typing_stays_local_per_keystroke() -> OfficeResult<()> {
     assert_eq!(document.paragraphs()[0].utf16_len(), "0 body".len());
     Ok(())
 }
+
+#[test]
+fn undo_releases_inserted_media_from_the_live_document() -> OfficeResult<()> {
+    const BYTES: &[u8] = b"\x89PNG\r\n\x1a\nrelease-check";
+    let folder = tempdir()?;
+    let xml = format!(
+        r#"<w:document xmlns:w="{WORD_NS}"><w:body><w:p><w:r><w:t>Intro</w:t></w:r></w:p></w:body></w:document>"#
+    );
+    let mut document = fixture(OfficeFormat::Docx, &xml)?;
+    let source = folder.path().join("release.png");
+    fs::write(&source, BYTES)?;
+    let selection = OfficeSelection::collapsed(OfficeSelectionPoint {
+        paragraph: 0,
+        offset_utf16: 0,
+    });
+    let (_, change) = document.recorded_edit(|document| {
+        document.insert_image(&selection, &source, "image/png", 20.0, 20.0)
+    })?;
+    let change = change.expect("picture insertion records history");
+    assert_eq!(document.media_part_count(), 1);
+    let resource = document.paragraphs()[0].images()[0]
+        .resource()
+        .expect("picture part")
+        .to_owned();
+    let exported = folder.path().join("after-undo.png");
+    let reexported = folder.path().join("after-redo.png");
+
+    document.restore_change(&change, false)?;
+    assert_eq!(document.media_part_count(), 0, "undo drops the new part");
+    assert!(
+        document.export_media(&resource, &exported).is_err(),
+        "undone picture is no longer referenced"
+    );
+
+    document.restore_change(&change, true)?;
+    assert_eq!(document.media_part_count(), 1, "redo restores the part");
+    document.export_media(&resource, &reexported)?;
+    assert_eq!(fs::read(&reexported)?, BYTES);
+
+    // Deleting the picture drops the active bytes; the checkpoint keeps them
+    // for undo while the live overlay no longer pins them.
+    let (_, deletion) =
+        document.recorded_edit(|document| document.replace_text_range(0, 0, 1, ""))?;
+    assert_eq!(
+        document.media_part_count(),
+        0,
+        "deleted picture leaves the live overlay"
+    );
+    document.restore_change(deletion.as_ref().expect("recorded"), false)?;
+    assert_eq!(document.media_part_count(), 1, "undo brings the bytes back");
+    Ok(())
+}

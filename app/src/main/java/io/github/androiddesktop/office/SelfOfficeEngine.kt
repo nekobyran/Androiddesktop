@@ -48,6 +48,7 @@ internal class SelfOfficeEngine(
         fun writeClipboard(text: String, generation: Long)
         fun printDocument(generation: Long)
         fun closeReady(id: Any, uncommitted: Boolean, generation: Long)
+        fun pickImage(id: Any, selection: JSONObject, maxWidthPt: Double, generation: Long)
     }
 
     private val generation = AtomicLong()
@@ -107,6 +108,16 @@ internal class SelfOfficeEngine(
                 "print" -> host.printDocument(token)
                 "clipboard-read" -> host.readClipboard(message.get("id"), token)
                 "clipboard-write" -> host.writeClipboard(message.optString("text"), token)
+                "pick-image" -> try {
+                    host.pickImage(
+                        message.get("id"),
+                        JSONObject(message.getJSONObject("selection").toString()),
+                        message.optDouble("maxWidthPt", 420.0),
+                        token,
+                    )
+                } catch (error: Throwable) {
+                    postError(errorMessage(error), message.opt("id"), token)
+                }
                 "close-ready" ->
                     host.closeReady(message.get("id"), message.optBoolean("uncommitted", false), token)
                 else -> postError("不支持的文档消息：${message.optString("type")}", null, token)
@@ -127,6 +138,84 @@ internal class SelfOfficeEngine(
     fun cancelExport(file: File) {
         val token = generation.get()
         submit(token) { cancelExportOnWorker(file, token) }
+    }
+
+    fun insertImage(id: Any, uri: Uri, selection: JSONObject, maxWidthPt: Double) {
+        val token = generation.get()
+        submit(token) {
+            try {
+                insertImageOnWorker(id, uri, selection, maxWidthPt, token)
+            } catch (error: Throwable) {
+                postError(errorMessage(error), id, token)
+            }
+        }
+    }
+
+    fun cancelPickImage(id: Any) {
+        val token = generation.get()
+        submit(token) { emitPickCancelled(id, token) }
+    }
+
+    fun failPick(id: Any, message: String) {
+        val token = generation.get()
+        submit(token) { postError(message, id, token) }
+    }
+
+    private fun insertImageOnWorker(id: Any, uri: Uri, selection: JSONObject, maxWidthPt: Double, token: Long) {
+        val current = document ?: throw IllegalStateException("请先打开文档")
+        val temp = newOwnedFile("image", "bin", context.cacheDir)
+        try {
+            copyUri(uri, temp)
+            val measurement = SelfOfficeImageImport.measure(temp, maxWidthPt)
+            val command = JSONObject()
+                .put("action", "insert_image")
+                .put("selection", JSONObject(selection.toString()))
+                .put("path", temp.absolutePath)
+                .put("mime", measurement.mime)
+                .put("width_pt", measurement.widthPt)
+                .put("height_pt", measurement.heightPt)
+            val reply = current.execute(command)
+            val response = JSONObject()
+                .put("type", "result")
+                .put("id", id)
+                .put("info", reply)
+            reply.optJSONObject("selection")?.let { response.put("selection", it) }
+            reply.optJSONObject("change")?.let { response.put("change", it) }
+            if (reply.optJSONObject("change")?.optBoolean("structural") == true) {
+                response.put("structure", queryStructure(current))
+            } else {
+                val paragraph = reply.optJSONObject("selection")?.optJSONObject("anchor")?.optInt("paragraph")
+                    ?: selection.optJSONObject("anchor")?.optInt("paragraph")
+                    ?: 0
+                val page = current.query(
+                    JSONObject()
+                        .put("query", "paragraphs")
+                        .put("offset", paragraph)
+                        .put("limit", 1),
+                )
+                response
+                    .put("offset", page.getInt("offset"))
+                    .put("removeCount", 1)
+                    .put("paragraphs", page.getJSONArray("paragraphs"))
+                    .put("total", page.getInt("total"))
+            }
+            unsaved.set(pendingSourceWrite || reply.optBoolean("dirty", false))
+            emit(response, token)
+        } finally {
+            temp.delete()
+        }
+    }
+
+    private fun emitPickCancelled(id: Any, token: Long) {
+        val current = document ?: return
+        emit(
+            JSONObject()
+                .put("type", "result")
+                .put("id", id)
+                .put("cancelled", true)
+                .put("info", current.query(infoQuery())),
+            token,
+        )
     }
 
     private fun submit(token: Long, operation: () -> Unit) {

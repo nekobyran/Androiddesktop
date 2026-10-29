@@ -74,4 +74,43 @@ class WindowFrameBudgetTest {
         assertNull(target.drawable)
         assertFalse(frame.isRecycled)
     }
+    @Test fun centerCropDockPreviewCoversTheTargetInsteadOfTheWindow() = instrumentation.runOnMainSync {
+        val source = View(instrumentation.targetContext).apply {
+            setBackgroundColor(Color.RED)
+            layout(0, 0, 1920, 1080)
+        }
+        // Dock thumbnail slot has an obviously different aspect ratio from the 16:9 window and
+        // uses CENTER_CROP, so the capture must cover both edges (max of the two scale factors).
+        val target = ImageView(instrumentation.targetContext).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            layout(0, 0, 124, 160)
+        }
+        assertTrue(NiriWindowMotion.bindWindowPreview(source, target))
+        val frame = (target.drawable as BitmapDrawable).bitmap
+        assertTrue("Cover width ${frame.width}", frame.width in 282..286)
+        assertTrue("Cover height ${frame.height}", frame.height in 158..161)
+        assertTrue("Aspect ratio must be preserved", kotlin.math.abs(frame.width.toFloat() / frame.height - 1920f / 1080f) < 0.01f)
+        assertEquals(Color.RED, frame.getPixel(frame.width / 2, frame.height / 2))
+        NiriWindowMotion.clearPreviews()
+        assertNull(target.drawable)
+    }
+    @Test fun dockPreviewUsesDeclaredLayoutBeforeItsFirstMeasurement() = instrumentation.runOnMainSync {
+        val source = View(instrumentation.targetContext).apply {
+            setBackgroundColor(Color.RED)
+            layout(0, 0, 1920, 1080)
+        }
+        // Not laid out yet: width/height are 0, so only the declared LayoutParams can bound capture.
+        val target = ImageView(instrumentation.targetContext).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            layoutParams = android.widget.FrameLayout.LayoutParams(124, 160)
+        }
+        assertEquals(0, target.width)
+        assertTrue(NiriWindowMotion.bindWindowPreview(source, target))
+        val frame = (target.drawable as BitmapDrawable).bitmap
+        assertTrue("Cover width ${frame.width}", frame.width in 282..286)
+        assertTrue("Cover height ${frame.height}", frame.height in 158..161)
+        assertTrue("First capture must stay below the animation cap", maxOf(frame.width, frame.height) < 640)
+        NiriWindowMotion.clearPreviews()
+        assertNull(target.drawable)
+    }
 }

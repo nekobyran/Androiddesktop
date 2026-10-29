@@ -159,6 +159,8 @@ XLSX 单元格写回参照 [Open XML SDK SpreadsheetML schema](https://github.co
 
 自研 DOCX 表格、文本框和媒体关系参考 [mammoth.js body-reader](https://github.com/mwilliamson/mammoth.js/blob/master/lib/docx/body-reader.js) 与 [relationships-reader](https://github.com/mwilliamson/mammoth.js/blob/master/lib/docx/relationships-reader.js)（[BSD-2-Clause](https://github.com/mwilliamson/mammoth.js/blob/master/LICENSE)），合并单元格的 gridSpan/vMerge 语义及内嵌图片参考 [python-docx table](https://github.com/python-openxml/python-docx/blob/master/src/docx/table.py) 和 [shape](https://github.com/python-openxml/python-docx/blob/master/src/docx/shape.py)（[MIT](https://github.com/python-openxml/python-docx/blob/master/LICENSE)）。ODT 表格与 covered cell 参照 [odfpy](https://github.com/eea/odfpy) 的 ODF 结构语义（[Apache-2.0 或 GPL-2.0-or-later](https://github.com/eea/odfpy#redistribution-license)，仅阅读语义，未复制代码）。图片编辑采用 [ProseMirror Node.nodeSize](https://github.com/ProseMirror/prosemirror-model/blob/master/src/node.ts)（MIT）的叶节点占一个位置的原则，以 U+FFFC 表达图片原子。本工程自行实现 XML 结构树、图片引用及 UTF-16 编辑，没有引入这些项目的运行库；实现和验证边界见 [自研编辑界面](docs/desktop-upgrade/self-office-editor.md)。
 
+自研表格与图片创作继续核对 [python-docx 表格 XML](https://github.com/python-openxml/python-docx/blob/master/src/docx/oxml/table.py) 和 [图片 XML](https://github.com/python-openxml/python-docx/blob/master/src/docx/oxml/shape.py)（MIT）的元素顺序、关系和几何尺寸，接口与当前验收状态见[自研文档创作](docs/desktop-upgrade/self-office-authoring.md)。Dock 神奇效果的动态网格绘制核对 [AOSP View](https://github.com/aosp-mirror/platform_frameworks_base/blob/main/core/java/android/view/View.java) 与 [RenderProperties](https://github.com/aosp-mirror/platform_frameworks_base/blob/main/libs/hwui/RenderProperties.h)（Apache-2.0）的硬件图层缓存规则；每帧变化的网格直接使用硬件 Canvas，预览按目标控件像素捕获，窗口动画保留原快照尺寸。
+
 ## License
 
 本项目自有源码使用 Apache-2.0；第三方组件按上述来源及随包许可证分发。

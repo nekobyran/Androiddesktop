@@ -22,7 +22,8 @@ internal class DockWindowGenieOverlay(context: Context) : View(context) {
         isClickable = false
         isFocusable = false
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
-        setLayerType(LAYER_TYPE_HARDWARE, null)
+        // The mesh is redrawn every frame, so a hardware layer would re-render a full-screen FBO
+        // each frame without caching benefit; the default hardware Canvas draws the mesh directly.
     }
 
     fun configure(bitmap: Bitmap, sourceRect: RectF, targetRect: RectF, effect: Int = 0) {

@@ -2190,6 +2190,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
             setOnClickListener { focusColumn(id) }
         }
         val thumb = ImageView(this).apply {
+            layoutParams = FrameLayout.LayoutParams(thumbWidth, thumbHeight, Gravity.CENTER)
             scaleType = ImageView.ScaleType.CENTER_CROP
             background = GradientDrawable().apply {
                 cornerRadius = radius.toFloat()
@@ -2202,7 +2203,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
                 setImageDrawable(resolveAppIcon(app))
             }
         }
-        holder.addView(thumb, FrameLayout.LayoutParams(thumbWidth, thumbHeight, Gravity.CENTER))
+        holder.addView(thumb)
         dockMinimizedThumbs[id] = thumb
         val spacing = geometry.iconSpacingPx.coerceAtLeast(dp(2))
         holder.layoutParams = if (customization.dockDirection.vertical) {

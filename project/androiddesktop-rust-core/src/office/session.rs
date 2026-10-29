@@ -288,6 +288,72 @@ impl OfficeSessions {
         self.edit_text(id, |document| document.remove_paragraph(paragraph))
     }
 
+    pub fn insert_table(
+        &mut self,
+        id: u64,
+        paragraph: usize,
+        rows: usize,
+        columns: usize,
+    ) -> OfficeSessionResult<OfficeSelectionEdit> {
+        self.edit_text(id, |document| {
+            document.insert_table(paragraph, rows, columns)
+        })
+    }
+
+    pub fn append_table_row(
+        &mut self,
+        id: u64,
+        paragraph: usize,
+    ) -> OfficeSessionResult<OfficeSelectionEdit> {
+        self.edit_text(id, |document| document.append_table_row(paragraph))
+    }
+
+    pub fn append_table_column(
+        &mut self,
+        id: u64,
+        paragraph: usize,
+    ) -> OfficeSessionResult<OfficeSelectionEdit> {
+        self.edit_text(id, |document| document.append_table_column(paragraph))
+    }
+
+    pub fn remove_table(
+        &mut self,
+        id: u64,
+        paragraph: usize,
+    ) -> OfficeSessionResult<OfficeSelectionEdit> {
+        self.edit_text(id, |document| document.remove_table(paragraph))
+    }
+
+    /// Embeds a picture and reports the immutable part name it created.
+    pub fn insert_image(
+        &mut self,
+        id: u64,
+        selection: &OfficeSelection,
+        path: impl AsRef<Path>,
+        mime: &str,
+        width_pt: f64,
+        height_pt: f64,
+    ) -> OfficeSessionResult<(OfficeSelectionEdit, String)> {
+        self.edit_text(id, |document| {
+            let (edit, resource) =
+                document.insert_image(selection, path, mime, width_pt, height_pt)?;
+            Ok((edit, resource))
+        })
+    }
+
+    pub fn set_image_size(
+        &mut self,
+        id: u64,
+        paragraph: usize,
+        offset_utf16: usize,
+        width_pt: f64,
+        height_pt: f64,
+    ) -> OfficeSessionResult<OfficeSelectionEdit> {
+        self.edit_text(id, |document| {
+            document.set_image_size(paragraph, offset_utf16, width_pt, height_pt)
+        })
+    }
+
     /// Writes one referenced picture part; document state and history are untouched.
     pub fn export_media(
         &self,

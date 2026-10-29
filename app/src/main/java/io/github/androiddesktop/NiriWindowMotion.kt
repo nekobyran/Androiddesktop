@@ -494,7 +494,7 @@ object NiriWindowMotion {
         isCurrent: () -> Boolean,
         onUnavailable: () -> Unit,
     ) {
-        captureLiveSnapshot(view) { frame ->
+        captureLiveSnapshot(view, previewTargetScale(view, target)) { frame ->
             if (frame == null || !isCurrent()) {
                 frame?.recycle()
                 if (isCurrent()) onUnavailable()
@@ -581,7 +581,7 @@ object NiriWindowMotion {
     fun bindWindowPreview(view: View, target: ImageView): Boolean {
         val identity = minimizedSnapshots[view] ?: minimizedIdentity(view)
         if (view.visibility == View.VISIBLE) {
-            val frame = captureViewSnapshot(view) ?: return false
+            val frame = captureViewSnapshot(view, previewTargetScale(view, target)) ?: return false
             previewStore.put(identity, frame)
             minimizedSnapshots[view] = identity
         }
@@ -730,24 +730,57 @@ object NiriWindowMotion {
         return minOf(1f, SNAPSHOT_MAX_EDGE_PX.toFloat() / longest)
     }
 
-    private fun snapshotSize(view: View): Pair<Int, Int> {
-        val scale = snapshotScale(view)
+    private fun snapshotSize(view: View, scale: Float): Pair<Int, Int> {
         val width = (view.width * scale).toInt().coerceAtLeast(1)
         val height = (view.height * scale).toInt().coerceAtLeast(1)
         return width to height
     }
 
-    private fun captureLiveSnapshot(view: View, callback: (Bitmap?) -> Unit) {
+    /**
+     * Dock and hover previews render into a bounded ImageView, so a capture larger than what that
+     * target can display only wastes memory and software-draw time. The required scale follows the
+     * target scale type: FIT_CENTER fits both edges (min), CENTER_CROP must cover both edges (max),
+     * otherwise the long edge governs. Padding shrinks the drawable area. The result never exceeds
+     * the animation source cap. An unmeasured target uses its declared layout size, else the cap.
+     */
+    private fun previewTargetScale(view: View, target: ImageView): Float {
+        val sourceWidth = view.width.coerceAtLeast(1)
+        val sourceHeight = view.height.coerceAtLeast(1)
+        val params = target.layoutParams
+        val layoutWidth = if (target.width > 0) target.width else params?.width ?: 0
+        val layoutHeight = if (target.height > 0) target.height else params?.height ?: 0
+        val targetWidth = (layoutWidth - target.paddingLeft - target.paddingRight).coerceAtLeast(1)
+        val targetHeight = (layoutHeight - target.paddingTop - target.paddingBottom).coerceAtLeast(1)
+        val sourceCap = snapshotScale(view)
+        if (layoutWidth <= 0 || layoutHeight <= 0) return sourceCap
+        val widthScale = targetWidth.toFloat() / sourceWidth
+        val heightScale = targetHeight.toFloat() / sourceHeight
+        val needed = when (target.scaleType) {
+            ImageView.ScaleType.CENTER_CROP -> maxOf(widthScale, heightScale)
+            ImageView.ScaleType.CENTER_INSIDE -> minOf(widthScale, heightScale)
+            ImageView.ScaleType.FIT_CENTER,
+            ImageView.ScaleType.FIT_START,
+            ImageView.ScaleType.FIT_END,
+            -> minOf(widthScale, heightScale)
+            else -> maxOf(widthScale, heightScale)
+        }
+        return minOf(sourceCap, needed).coerceAtLeast(1f / maxOf(sourceWidth, sourceHeight))
+    }
+
+    private fun captureLiveSnapshot(
+        view: View,
+        scale: Float = snapshotScale(view),
+        callback: (Bitmap?) -> Unit,
+    ) {
         if (view.width <= 0 || view.height <= 0) {
             callback(null)
             return
         }
         val embedded = findEmbeddedSurface(view)
         if (embedded == null) {
-            callback(captureViewSnapshot(view))
+            callback(captureViewSnapshot(view, scale))
             return
         }
-        val scale = snapshotScale(view)
         val windowWidth = view.width
         val windowHeight = view.height
         val contentWidth = embedded.width
@@ -777,7 +810,7 @@ object NiriWindowMotion {
                 callback(null)
                 return@capturePreviewPixels
             }
-            val bitmap = requireNotNull(captureViewSnapshot(view))
+            val bitmap = requireNotNull(captureViewSnapshot(view, scale))
             val canvas = Canvas(bitmap)
             canvas.scale(scale, scale)
             canvas.drawBitmap(
@@ -802,10 +835,9 @@ object NiriWindowMotion {
         return null
     }
 
-    private fun captureViewSnapshot(view: View): Bitmap? {
+    private fun captureViewSnapshot(view: View, scale: Float = snapshotScale(view)): Bitmap? {
         if (view.width <= 0 || view.height <= 0) return null
-        val (width, height) = snapshotSize(view)
-        val scale = snapshotScale(view)
+        val (width, height) = snapshotSize(view, scale)
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         canvas.scale(scale, scale)

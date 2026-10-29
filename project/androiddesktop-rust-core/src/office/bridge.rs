@@ -72,6 +72,33 @@ enum Command {
     RemoveParagraph {
         paragraph: usize,
     },
+    InsertTable {
+        paragraph: usize,
+        rows: usize,
+        columns: usize,
+    },
+    AppendTableRow {
+        paragraph: usize,
+    },
+    AppendTableColumn {
+        paragraph: usize,
+    },
+    RemoveTable {
+        paragraph: usize,
+    },
+    InsertImage {
+        selection: SelectionInput,
+        path: String,
+        mime: String,
+        width_pt: f64,
+        height_pt: f64,
+    },
+    SetImageSize {
+        paragraph: usize,
+        offset_utf16: usize,
+        width_pt: f64,
+        height_pt: f64,
+    },
     ExportMedia {
         resource: String,
         path: String,
@@ -329,6 +356,76 @@ impl OpenedDocument {
                     .remove_paragraph(self.id, paragraph)
                     .map_err(|error| error.to_string())?;
                 self.changed_now()
+            }
+            Command::InsertTable {
+                paragraph,
+                rows,
+                columns,
+            } => {
+                let edit = self
+                    .sessions
+                    .insert_table(self.id, paragraph, rows, columns)
+                    .map_err(|error| error.to_string())?;
+                self.edit_info(edit)
+            }
+            Command::AppendTableRow { paragraph } => {
+                let edit = self
+                    .sessions
+                    .append_table_row(self.id, paragraph)
+                    .map_err(|error| error.to_string())?;
+                self.edit_info(edit)
+            }
+            Command::AppendTableColumn { paragraph } => {
+                let edit = self
+                    .sessions
+                    .append_table_column(self.id, paragraph)
+                    .map_err(|error| error.to_string())?;
+                self.edit_info(edit)
+            }
+            Command::RemoveTable { paragraph } => {
+                let edit = self
+                    .sessions
+                    .remove_table(self.id, paragraph)
+                    .map_err(|error| error.to_string())?;
+                self.edit_info(edit)
+            }
+            Command::InsertImage {
+                selection,
+                path,
+                mime,
+                width_pt,
+                height_pt,
+            } => {
+                let (edit, resource) = self
+                    .sessions
+                    .insert_image(
+                        self.id,
+                        &selection.into(),
+                        &path,
+                        &mime,
+                        width_pt,
+                        height_pt,
+                    )
+                    .map_err(|error| error.to_string())?;
+                let mut info = self.edit_info(edit)?;
+                let object = info
+                    .as_object_mut()
+                    .ok_or_else(|| "office info is not an object".to_owned())?;
+                object.insert("resource".into(), json!(resource));
+                object.insert("mime".into(), json!(mime));
+                Ok(info)
+            }
+            Command::SetImageSize {
+                paragraph,
+                offset_utf16,
+                width_pt,
+                height_pt,
+            } => {
+                let edit = self
+                    .sessions
+                    .set_image_size(self.id, paragraph, offset_utf16, width_pt, height_pt)
+                    .map_err(|error| error.to_string())?;
+                self.edit_info(edit)
             }
             Command::ExportMedia { resource, path } => {
                 let export = self
@@ -1384,3 +1481,6 @@ mod text_style_tests;
 
 #[cfg(test)]
 mod structure_tests;
+
+#[cfg(test)]
+mod authoring_tests;

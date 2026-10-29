@@ -37,6 +37,7 @@ pub struct OfficeImage {
     alt: Option<String>,
     external: Option<String>,
     missing: bool,
+    range: std::ops::Range<usize>,
 }
 
 impl OfficeImage {
@@ -66,6 +67,11 @@ impl OfficeImage {
 
     pub fn missing(&self) -> bool {
         self.missing
+    }
+
+    /// Byte span of the native picture element in the XML it was read from.
+    pub(super) fn range(&self) -> std::ops::Range<usize> {
+        self.range.clone()
     }
 }
 
@@ -144,6 +150,7 @@ fn read_word_image(
         alt,
         missing: embed.is_some() && media.is_some() && entry.is_none(),
         external,
+        range: node.range(),
     }))
 }
 
@@ -192,6 +199,7 @@ fn read_odt_image(
         alt: text("title").or_else(|| text("desc")),
         missing: !linked && media.is_some() && entry.is_none(),
         external: linked.then(|| href.to_owned()),
+        range: node.range(),
     }))
 }
 

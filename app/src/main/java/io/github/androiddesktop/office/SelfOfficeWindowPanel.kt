@@ -43,6 +43,7 @@ class SelfOfficeWindowPanel(
     private val onOpen: () -> Unit,
     private val onSaveAs: (SelfOfficeWindowPanel, File, String) -> Unit,
     private val onSourceChanged: (OfficeSource) -> Unit = {},
+    private val onPickImage: (SelfOfficeWindowPanel, (Uri?) -> Unit) -> Unit = { _, done -> done(null) },
 ) : FrameLayout(activity) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var uiReady = false
@@ -51,6 +52,7 @@ class SelfOfficeWindowPanel(
     private var afterSave: (() -> Unit)? = null
     private var pendingFlushId: Long? = null
     private var pendingClose: (() -> Unit)? = null
+    private var pendingPick: PendingPick? = null
     private var flushSequence = 0L
     private val engine = SelfOfficeEngine(activity.applicationContext, EngineHost())
 
@@ -85,6 +87,9 @@ class SelfOfficeWindowPanel(
     }
 
     init {
+        webView.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+            if (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop) refreshDisplayProfile()
+        }
         addView(webView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         webView.loadUrl(EDITOR_ORIGIN)
     }
@@ -112,6 +117,8 @@ class SelfOfficeWindowPanel(
         override fun printDocument(generation: Long) = handlePrint(generation)
         override fun closeReady(id: Any, uncommitted: Boolean, generation: Long) =
             handleCloseReady(id, uncommitted, generation)
+        override fun pickImage(id: Any, selection: JSONObject, maxWidthPt: Double, generation: Long) =
+            handlePickImage(id, selection, maxWidthPt, generation)
     }
 
     fun open(value: OfficeSource) {
@@ -119,6 +126,7 @@ class SelfOfficeWindowPanel(
             afterSave = null
             pendingFlushId = null
             pendingClose = null
+            pendingPick = null
             engine.open(value)
         }
     }
@@ -128,6 +136,7 @@ class SelfOfficeWindowPanel(
             afterSave = null
             pendingFlushId = null
             pendingClose = null
+            pendingPick = null
             engine.create(format)
         }
     }
@@ -211,11 +220,6 @@ class SelfOfficeWindowPanel(
                 .put("density", resources.displayMetrics.density)
                 .put("desktop", GlobalUiScale.mode(context) == DesktopDisplayMode.Desktop),
         )
-    }
-
-    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
-        super.onSizeChanged(w, h, oldw, oldh)
-        if (w != oldw || h != oldh) refreshDisplayProfile()
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -309,6 +313,37 @@ class SelfOfficeWindowPanel(
         }
     }
 
+    private fun handlePickImage(id: Any, selection: JSONObject, maxWidthPt: Double, generation: Long) {
+        mainHandler.post {
+            if (disposed || !engine.isCurrent(generation)) return@post
+            if (pendingPick != null) {
+                engine.failPick(id, "已有图片选择进行中")
+                return@post
+            }
+            val pending = PendingPick(id, JSONObject(selection.toString()), maxWidthPt, generation)
+            pendingPick = pending
+            try {
+                onPickImage(this) { uri -> mainHandler.post { finishPick(pending, uri) } }
+            } catch (error: Throwable) {
+                if (pendingPick === pending) {
+                    pendingPick = null
+                    engine.failPick(pending.id, error.message ?: "无法打开图片选择器")
+                }
+            }
+        }
+    }
+
+    private fun finishPick(pending: PendingPick, uri: Uri?) {
+        if (pendingPick !== pending) return
+        pendingPick = null
+        if (disposed || !engine.isCurrent(pending.generation)) return
+        if (uri == null) {
+            engine.cancelPickImage(pending.id)
+        } else {
+            engine.insertImage(pending.id, uri, pending.selection, pending.maxWidthPt)
+        }
+    }
+
     private fun emit(value: JSONObject) = emitJson(value.toString())
 
     private fun emitJson(json: String) {
@@ -323,6 +358,7 @@ class SelfOfficeWindowPanel(
         afterSave = null
         pendingFlushId = null
         pendingClose = null
+        pendingPick = null
         engine.close()
         webView.removeJavascriptInterface("SelfOfficeHost")
         webView.stopLoading()
@@ -397,6 +433,13 @@ class SelfOfficeWindowPanel(
     )
 
     private data class MediaTarget(val docId: Long, val resource: String)
+
+    private class PendingPick(
+        val id: Any,
+        val selection: JSONObject,
+        val maxWidthPt: Double,
+        val generation: Long,
+    )
 
     private companion object {
         const val EDITOR_ASSET = "office/self-editor.html"

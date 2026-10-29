@@ -2,6 +2,7 @@ use super::super::inline::OfficeImage;
 use super::{OfficeDocument, OfficeError, OfficeInline, OfficeParagraph, OfficeResult, TextEdit};
 use std::collections::BTreeMap;
 use std::mem::size_of;
+use std::sync::Arc;
 
 pub(in crate::office) enum TextChange {
     Run {
@@ -25,6 +26,25 @@ pub(in crate::office) struct TextCheckpoint {
     structure: super::OfficeStructure,
     edits: BTreeMap<usize, TextEdit>,
     xml_changed: bool,
+    media: Arc<super::MediaCatalog>,
+    media_parts: Arc<BTreeMap<String, Arc<[u8]>>>,
+    added_media: Arc<Vec<super::AddedMedia>>,
+}
+
+/// Picture ownership captured with a checkpoint so undo can drop new media.
+#[derive(Clone)]
+pub(in crate::office) struct MediaState {
+    pub(in crate::office) media: Arc<super::MediaCatalog>,
+    pub(in crate::office) parts: Arc<BTreeMap<String, Arc<[u8]>>>,
+    pub(in crate::office) added: Arc<Vec<super::AddedMedia>>,
+}
+
+impl TextCheckpoint {
+    pub(in crate::office) fn use_media_state(&mut self, state: &MediaState) {
+        self.media = Arc::clone(&state.media);
+        self.media_parts = Arc::clone(&state.parts);
+        self.added_media = Arc::clone(&state.added);
+    }
 }
 
 impl TextChange {
@@ -148,6 +168,9 @@ impl OfficeDocument {
             structure: self.structure.clone(),
             edits: self.edits.clone(),
             xml_changed: self.xml_changed,
+            media: Arc::clone(&self.media),
+            media_parts: Arc::clone(&self.media_parts),
+            added_media: Arc::clone(&self.added_media),
         }
     }
 
@@ -205,6 +228,9 @@ impl OfficeDocument {
                 self.structure = checkpoint.structure.clone();
                 self.edits = checkpoint.edits.clone();
                 self.xml_changed = checkpoint.xml_changed;
+                self.media = Arc::clone(&checkpoint.media);
+                self.media_parts = Arc::clone(&checkpoint.media_parts);
+                self.added_media = Arc::clone(&checkpoint.added_media);
                 if let Some(styles) = refreshed {
                     self.styles = styles;
                 }

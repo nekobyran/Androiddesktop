@@ -199,7 +199,7 @@ impl OfficeDocument {
         })
     }
 
-    fn validate_selection(
+    pub(super) fn validate_selection(
         &self,
         selection: &OfficeSelection,
     ) -> OfficeResult<(OfficeSelectionPoint, OfficeSelectionPoint)> {
@@ -267,7 +267,7 @@ impl OfficeDocument {
     }
 
     /// Bounds-only validation: paragraph indexes and UTF-16 offsets.
-    fn validate_points(
+    pub(super) fn validate_points(
         &self,
         selection: &OfficeSelection,
     ) -> OfficeResult<(OfficeSelectionPoint, OfficeSelectionPoint)> {
@@ -288,7 +288,7 @@ impl OfficeDocument {
         Ok((start, end))
     }
 
-    fn prepare_selection_replacement(
+    pub(super) fn prepare_selection_replacement(
         &self,
         start: OfficeSelectionPoint,
         end: OfficeSelectionPoint,
@@ -438,7 +438,11 @@ impl OfficeDocument {
 /// Nested paragraphs (text boxes) start after their host paragraph, so the
 /// first containing span in document order is the paragraph the caret belongs
 /// to.
-fn paragraph_at_offset(format: OfficeFormat, xml: &str, offset: usize) -> OfficeResult<usize> {
+pub(super) fn paragraph_at_offset(
+    format: OfficeFormat,
+    xml: &str,
+    offset: usize,
+) -> OfficeResult<usize> {
     let parsed = Document::parse(xml)?;
     let body = document_body(format, &parsed)?;
     body.descendants()

@@ -1,7 +1,11 @@
+use self::selection_edit::{
+    OfficeSelection, OfficeSelectionChange, OfficeSelectionEdit, OfficeSelectionPoint,
+};
 use super::inline::{
     odt_inline_context, odt_span_style, read_control, read_image, OfficeImage, OfficeInline,
+    DRAWING_NS, ODT_DRAWING_NS, SVG_NS, WORD_DRAWING_NS, XLINK_NS,
 };
-use super::media::MediaCatalog;
+use super::media::{MediaCatalog, OFFICE_RELATIONSHIPS_NS};
 use super::paragraph_style::ComputedParagraphStyle;
 use super::structure::{self, OfficeStructure};
 use super::style::{ComputedTextStyle, StyleCatalog};
@@ -19,17 +23,20 @@ use tempfile::NamedTempFile;
 use zip::{write::SimpleFileOptions, ZipArchive, ZipWriter};
 
 mod history;
+mod image_edit;
 mod range_edit;
 pub(super) mod selection_edit;
 mod style_edit;
 #[cfg(test)]
 mod style_tests;
+mod table_edit;
 mod text_xml;
 pub(super) use history::TextChange;
 
 pub(super) const WORD_NS: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 const OFFICE_NS: &str = "urn:oasis:names:tc:opendocument:xmlns:office:1.0";
 pub(super) const TEXT_NS: &str = "urn:oasis:names:tc:opendocument:xmlns:text:1.0";
+const PIC_NS: &str = "http://schemas.openxmlformats.org/drawingml/2006/picture";
 
 const DOCX_CONTENT_TYPES: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
@@ -300,6 +307,13 @@ struct TextEdit {
 pub struct OfficeDocument {
     format: OfficeFormat,
     package: Arc<[u8]>,
+    /// Media parts added while editing; the base ZIP stays immutable.
+    media_parts: Arc<BTreeMap<String, Arc<[u8]>>>,
+    /// Pictures created by this session, described for save-time packaging.
+    added_media: Arc<Vec<AddedMedia>>,
+    /// Monotonic picture part number; undo never rewinds it, so a cached
+    /// `docId/resource` URL can never be reused for different bytes.
+    next_media_number: usize,
     media: Arc<MediaCatalog>,
     styles: StyleCatalog,
     stylesheet: Option<Arc<str>>,
@@ -360,6 +374,9 @@ impl OfficeDocument {
         Ok(Self {
             format,
             package,
+            media_parts: Arc::new(BTreeMap::new()),
+            added_media: Arc::new(Vec::new()),
+            next_media_number: 1,
             media: Arc::new(media),
             styles,
             stylesheet: stylesheet.map(Arc::from),
@@ -425,12 +442,17 @@ impl OfficeDocument {
             )));
         }
         let mime = entry.mime.clone();
-        let mut archive = ZipArchive::new(Cursor::new(self.package.as_ref()))?;
         let mut bytes = Vec::new();
-        archive
-            .by_name(resource)
-            .map_err(|_| OfficeError::Media(format!("package has no part {resource}")))?
-            .read_to_end(&mut bytes)?;
+        match self.media_parts.get(resource) {
+            Some(data) => bytes.extend_from_slice(data),
+            None => {
+                let mut archive = ZipArchive::new(Cursor::new(self.package.as_ref()))?;
+                archive
+                    .by_name(resource)
+                    .map_err(|_| OfficeError::Media(format!("package has no part {resource}")))?
+                    .read_to_end(&mut bytes)?;
+            }
+        }
         fs::write(path.as_ref(), &bytes)?;
         Ok(OfficeMediaExport {
             resource: resource.to_owned(),
@@ -749,6 +771,16 @@ impl OfficeDocument {
     }
 
     fn commit_structure(&mut self, xml: String) -> OfficeResult<()> {
+        self.commit_structure_with_media(xml, None)
+    }
+
+    /// Commits a structural change; `before_media` describes the picture
+    /// ownership from before the edit so undo can release newly added parts.
+    fn commit_structure_with_media(
+        &mut self,
+        xml: String,
+        before_media: Option<history::MediaState>,
+    ) -> OfficeResult<()> {
         if xml == self.rendered_xml() {
             return Ok(());
         }
@@ -775,11 +807,20 @@ impl OfficeDocument {
         let structural = structure != self.structure;
         // Rendering above is immutable. Preserve the exact pre-commit run mapping,
         // including lazy edits that have not yet become native inline controls.
-        let before = self.recording_history.then(|| self.history_checkpoint());
+        let before = self.recording_history.then(|| {
+            let mut checkpoint = self.history_checkpoint();
+            if let Some(state) = &before_media {
+                checkpoint.use_media_state(state);
+            }
+            checkpoint
+        });
         self.xml = xml;
         self.paragraphs = paragraphs;
         self.structure = structure;
         self.structural = structural;
+        // The live overlay only keeps pictures the current text still refers to;
+        // history checkpoints hold the bytes needed by undo and redo.
+        self.prune_media();
         if let Some(styles) = refreshed {
             self.styles = styles;
         }
@@ -831,11 +872,399 @@ impl OfficeDocument {
         rendered_xml
     }
 
+    /// Inserts a real table before `paragraph`; the caret lands in its first cell.
+    pub fn insert_table(
+        &mut self,
+        paragraph: usize,
+        rows: usize,
+        columns: usize,
+    ) -> OfficeResult<OfficeSelectionEdit> {
+        if rows == 0 || columns == 0 {
+            return Err(OfficeError::InvalidInline(
+                "a table needs at least one row and one column".into(),
+            ));
+        }
+        rows.checked_mul(columns)
+            .ok_or_else(|| OfficeError::InvalidInline("table cell count overflows".into()))?;
+        let xml = self.rendered_xml();
+        let edit = table_edit::insert(self.format, &xml, paragraph, rows, columns)?;
+        self.commit_structure(edit.xml)?;
+        let caret = selection_edit::paragraph_at_offset(self.format, &self.xml, edit.caret)?;
+        Ok(OfficeSelectionEdit {
+            selection: OfficeSelection::collapsed(OfficeSelectionPoint {
+                paragraph: caret,
+                offset_utf16: 0,
+            }),
+            change: OfficeSelectionChange {
+                start_paragraph: caret,
+                removed_paragraphs: edit.removed,
+                inserted_paragraphs: edit.inserted,
+            },
+        })
+    }
+
+    /// Appends one row at the end of the table that owns `paragraph`.
+    pub fn append_table_row(&mut self, paragraph: usize) -> OfficeResult<OfficeSelectionEdit> {
+        let xml = self.rendered_xml();
+        let edit = table_edit::append_row(self.format, &xml, paragraph)?;
+        self.commit_structure(edit.xml)?;
+        let caret = selection_edit::paragraph_at_offset(self.format, &self.xml, edit.caret)?;
+        Ok(OfficeSelectionEdit {
+            selection: OfficeSelection::collapsed(OfficeSelectionPoint {
+                paragraph: caret,
+                offset_utf16: 0,
+            }),
+            change: OfficeSelectionChange {
+                start_paragraph: caret,
+                removed_paragraphs: edit.removed,
+                inserted_paragraphs: edit.inserted,
+            },
+        })
+    }
+
+    /// Appends one column at the end of every row of the owning table.
+    pub fn append_table_column(&mut self, paragraph: usize) -> OfficeResult<OfficeSelectionEdit> {
+        let xml = self.rendered_xml();
+        let edit = table_edit::append_column(self.format, &xml, paragraph)?;
+        self.commit_structure(edit.xml)?;
+        let caret = selection_edit::paragraph_at_offset(self.format, &self.xml, edit.caret)?;
+        Ok(OfficeSelectionEdit {
+            selection: OfficeSelection::collapsed(OfficeSelectionPoint {
+                paragraph: caret,
+                offset_utf16: 0,
+            }),
+            change: OfficeSelectionChange {
+                start_paragraph: caret,
+                removed_paragraphs: edit.removed,
+                inserted_paragraphs: edit.inserted,
+            },
+        })
+    }
+
+    /// Removes the whole table that owns `paragraph`.
+    pub fn remove_table(&mut self, paragraph: usize) -> OfficeResult<OfficeSelectionEdit> {
+        let xml = self.rendered_xml();
+        let edit = table_edit::remove(self.format, &xml, paragraph)?;
+        let first = selection_edit::paragraph_at_offset(self.format, &xml, edit.first)?;
+        self.commit_structure(edit.xml)?;
+        let caret = selection_edit::paragraph_at_offset(self.format, &self.xml, edit.caret)?;
+        Ok(OfficeSelectionEdit {
+            selection: OfficeSelection::collapsed(OfficeSelectionPoint {
+                paragraph: caret,
+                offset_utf16: 0,
+            }),
+            change: OfficeSelectionChange {
+                start_paragraph: first,
+                removed_paragraphs: edit.removed,
+                inserted_paragraphs: 0,
+            },
+        })
+    }
+
+    /// Embeds one picture as an inline object character at the selection.
+    #[allow(clippy::too_many_arguments)]
+    pub fn insert_image(
+        &mut self,
+        selection: &OfficeSelection,
+        path: impl AsRef<Path>,
+        mime: &str,
+        width_pt: f64,
+        height_pt: f64,
+    ) -> OfficeResult<(OfficeSelectionEdit, String)> {
+        let extension = media_extension(mime)
+            .ok_or_else(|| OfficeError::Media(format!("unsupported picture type: {mime}")))?;
+        check_points(width_pt)?;
+        check_points(height_pt)?;
+        let (start, end) = self.validate_selection(selection)?;
+        let bytes = fs::read(path.as_ref())?;
+        // Selection replacement keeps the existing same-container rule; the
+        // merge it performs is a real tree change the commit reports.
+        let (merged, _) = self.prepare_selection_replacement(start, end, &[""])?;
+        let media_before = self.media_state();
+        let (resource, relation) = self.add_media_part(extension, mime, bytes)?;
+        let fragment =
+            self.picture_fragment(&resource, relation.as_deref(), width_pt, height_pt)?;
+        let rendered = image_edit::insert(
+            self.format,
+            &merged,
+            start.paragraph,
+            start.offset_utf16,
+            &fragment,
+            &self.styles,
+        );
+        let rendered = match rendered {
+            Ok(rendered) => rendered,
+            Err(error) => {
+                self.restore_media(&media_before);
+                return Err(error);
+            }
+        };
+        if let Err(error) = self.commit_structure_with_media(rendered, Some(media_before.clone())) {
+            self.restore_media(&media_before);
+            return Err(error);
+        }
+        Ok((
+            OfficeSelectionEdit {
+                selection: OfficeSelection::collapsed(OfficeSelectionPoint {
+                    paragraph: start.paragraph,
+                    offset_utf16: start.offset_utf16 + 1,
+                }),
+                change: OfficeSelectionChange {
+                    start_paragraph: start.paragraph,
+                    removed_paragraphs: end.paragraph - start.paragraph + 1,
+                    inserted_paragraphs: 1,
+                },
+            },
+            resource,
+        ))
+    }
+
+    /// Rewrites the native size of the picture at one inline offset.
+    pub fn set_image_size(
+        &mut self,
+        paragraph: usize,
+        offset_utf16: usize,
+        width_pt: f64,
+        height_pt: f64,
+    ) -> OfficeResult<OfficeSelectionEdit> {
+        check_points(width_pt)?;
+        check_points(height_pt)?;
+        let entry = self
+            .paragraphs
+            .get(paragraph)
+            .ok_or(OfficeError::ParagraphIndex(paragraph))?;
+        let mut cursor = 0usize;
+        let mut found = None;
+        for inline in entry.inlines() {
+            match inline {
+                OfficeInline::Text { run } => {
+                    cursor += entry.runs()[*run].text().encode_utf16().count();
+                }
+                OfficeInline::Control(control) => cursor += control.count(),
+                OfficeInline::Image { image, .. } => {
+                    if offset_utf16 >= cursor && offset_utf16 < cursor + 1 {
+                        found = Some((*image, cursor));
+                    }
+                    cursor += 1;
+                }
+            }
+        }
+        let (ordinal, start) = found.ok_or_else(|| {
+            OfficeError::InvalidSelection(format!(
+                "paragraph {paragraph} has no picture at offset {offset_utf16}"
+            ))
+        })?;
+        let rendered = self.rendered_xml();
+        let parsed = Document::parse(&rendered)?;
+        let node = range_edit::paragraph_node(self.format, &parsed, paragraph)?;
+        let refreshed = read_paragraph(
+            self.format,
+            &rendered,
+            node,
+            &self.styles,
+            Some(&self.media),
+        )?;
+        let range = refreshed
+            .images()
+            .get(ordinal)
+            .ok_or_else(|| OfficeError::Media("picture index is stale".into()))?
+            .range();
+        let xml = image_edit::resize(self.format, &rendered, &range, width_pt, height_pt)?;
+        self.commit_structure(xml)?;
+        Ok(OfficeSelectionEdit {
+            selection: OfficeSelection {
+                anchor: OfficeSelectionPoint {
+                    paragraph,
+                    offset_utf16: start,
+                },
+                head: OfficeSelectionPoint {
+                    paragraph,
+                    offset_utf16: start + 1,
+                },
+            },
+            change: OfficeSelectionChange {
+                start_paragraph: paragraph,
+                removed_paragraphs: 0,
+                inserted_paragraphs: 0,
+            },
+        })
+    }
+
+    /// Picture whose object character starts at `offset_utf16`.
+    pub fn image_at(&self, paragraph: usize, offset_utf16: usize) -> Option<&OfficeImage> {
+        let entry = self.paragraphs.get(paragraph)?;
+        let mut cursor = 0usize;
+        for inline in entry.inlines() {
+            match inline {
+                OfficeInline::Text { run } => {
+                    cursor += entry.runs()[*run].text().encode_utf16().count();
+                }
+                OfficeInline::Control(control) => cursor += control.count(),
+                OfficeInline::Image { image, .. } => {
+                    if cursor == offset_utf16 {
+                        return Some(&entry.images()[*image]);
+                    }
+                    cursor += 1;
+                }
+            }
+        }
+        None
+    }
+
+    #[cfg(test)]
+    pub(super) fn media_part_count(&self) -> usize {
+        self.media_parts.len()
+    }
+
+    fn media_state(&self) -> history::MediaState {
+        history::MediaState {
+            media: Arc::clone(&self.media),
+            parts: Arc::clone(&self.media_parts),
+            added: Arc::clone(&self.added_media),
+        }
+    }
+
+    fn restore_media(&mut self, state: &history::MediaState) {
+        self.media = Arc::clone(&state.media);
+        self.media_parts = Arc::clone(&state.parts);
+        self.added_media = Arc::clone(&state.added);
+    }
+
+    /// Drops overlay parts the current text no longer references.
+    fn prune_media(&mut self) {
+        if self.media_parts.is_empty() {
+            return;
+        }
+        let referenced: std::collections::BTreeSet<String> = self
+            .paragraphs
+            .iter()
+            .flat_map(|paragraph| paragraph.images())
+            .filter_map(|image| image.resource().map(str::to_owned))
+            .collect();
+        if self
+            .media_parts
+            .keys()
+            .all(|resource| referenced.contains(resource))
+        {
+            return;
+        }
+        Arc::make_mut(&mut self.media_parts).retain(|resource, _| referenced.contains(resource));
+        Arc::make_mut(&mut self.added_media).retain(|media| referenced.contains(&media.resource));
+    }
+
+    /// Allocates a fresh media part and registers its relationship id.
+    fn add_media_part(
+        &mut self,
+        extension: &str,
+        mime: &str,
+        bytes: Vec<u8>,
+    ) -> OfficeResult<(String, Option<String>)> {
+        let mut archive = ZipArchive::new(Cursor::new(self.package.as_ref()))?;
+        let mut names: std::collections::BTreeSet<String> =
+            self.media_parts.keys().cloned().collect();
+        for index in 0..archive.len() {
+            names.insert(archive.by_index(index)?.name().to_owned());
+        }
+        // Names are monotonic for the whole editing session: undo restores the
+        // overlay but never the allocator, so a resource URL always maps to the
+        // same bytes.
+        let mut number = self.next_media_number.max(1);
+        let resource = loop {
+            let candidate = match self.format {
+                OfficeFormat::Docx => format!("word/media/image{number}.{extension}"),
+                OfficeFormat::Odt => format!("Pictures/image{number}.{extension}"),
+            };
+            if !names.contains(&candidate) {
+                break candidate;
+            }
+            number += 1;
+        };
+        self.next_media_number = number + 1;
+        let relation = match self.format {
+            OfficeFormat::Docx => {
+                let relationships = read_part_text(&mut archive, "word/_rels/document.xml.rels")?
+                    .unwrap_or_default();
+                // Relationship ids created earlier in this session are not in
+                // the base part yet, so both sources decide the next free id.
+                let added = self
+                    .added_media
+                    .iter()
+                    .filter_map(|media| media.relation.as_deref())
+                    .filter_map(relation_number)
+                    .max()
+                    .unwrap_or(0);
+                let next = highest_relation(&relationships).max(added) + 1;
+                Some(format!("rId{next}"))
+            }
+            OfficeFormat::Odt => None,
+        };
+        Arc::make_mut(&mut self.media_parts).insert(resource.clone(), Arc::from(bytes));
+        Arc::make_mut(&mut self.added_media).push(AddedMedia {
+            resource: resource.clone(),
+            mime: mime.to_owned(),
+            relation: relation.clone(),
+        });
+        Arc::make_mut(&mut self.media).add(relation.clone(), resource.clone(), mime);
+        Ok((resource, relation))
+    }
+
+    /// Builds an inline picture run shaped like `CT_Inline`/`CT_Picture` so
+    /// Word and LibreOffice both render it, including the frame geometry.
+    fn picture_fragment(
+        &self,
+        resource: &str,
+        relation: Option<&str>,
+        width_pt: f64,
+        height_pt: f64,
+    ) -> OfficeResult<String> {
+        let name = resource.rsplit('/').next().unwrap_or(resource);
+        match self.format {
+            OfficeFormat::Docx => {
+                let rendered = self.rendered_xml();
+                let parsed = Document::parse(&rendered)?;
+                let mut used = std::collections::BTreeSet::new();
+                for element in parsed
+                    .descendants()
+                    .filter(|node| node.has_tag_name((WORD_DRAWING_NS, "docPr")))
+                {
+                    if let Some(id) = element
+                        .attribute("id")
+                        .and_then(|value| value.trim().parse::<usize>().ok())
+                    {
+                        used.insert(id);
+                    }
+                }
+                let mut id = 1usize;
+                while used.contains(&id) {
+                    id += 1;
+                }
+                let cx = (width_pt * 12700.0).round() as i64;
+                let cy = (height_pt * 12700.0).round() as i64;
+                Ok(format!(
+                    r#"<w:r xmlns:w="{WORD_NS}"><w:drawing><wp:inline xmlns:wp="{WORD_DRAWING_NS}" distT="0" distB="0" distL="0" distR="0"><wp:extent cx="{cx}" cy="{cy}"/><wp:effectExtent l="0" t="0" r="0" b="0"/><wp:docPr id="{id}" name="Picture {id}"/><wp:cNvGraphicFramePr><a:graphicFrameLocks xmlns:a="{DRAWING_NS}" noChangeAspect="1"/></wp:cNvGraphicFramePr><a:graphic xmlns:a="{DRAWING_NS}"><a:graphicData uri="{PIC_NS}"><pic:pic xmlns:pic="{PIC_NS}"><pic:nvPicPr><pic:cNvPr id="{id}" name="{name}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip xmlns:r="{OFFICE_RELATIONSHIPS_NS}" r:embed="{}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"#,
+                    relation.unwrap_or_default()
+                ))
+            }
+            OfficeFormat::Odt => Ok(format!(
+                r#"<draw:frame xmlns:draw="{ODT_DRAWING_NS}" xmlns:text="{TEXT_NS}" xmlns:svg="{SVG_NS}" xmlns:xlink="{XLINK_NS}" text:anchor-type="as-char" svg:width="{width_pt}pt" svg:height="{height_pt}pt"><draw:image xlink:href="{resource}"/></draw:frame>"#
+            )),
+        }
+    }
+
     /// Produces immutable ZIP and XML content, independent of subsequent edits to the model.
     pub fn snapshot(&self) -> OfficeSnapshot {
+        let referenced: std::collections::BTreeSet<String> = self
+            .paragraphs
+            .iter()
+            .flat_map(|paragraph| paragraph.images())
+            .filter_map(|image| image.resource().map(str::to_owned))
+            .collect();
         OfficeSnapshot {
             format: self.format,
             package: Arc::clone(&self.package),
+            media: Arc::clone(&self.media_parts),
+            added: Arc::clone(&self.added_media),
+            referenced: Arc::new(referenced),
             changed_xml: (self.xml_changed || !self.edits.is_empty()).then(|| self.rendered_xml()),
             revision: self.revision,
         }
@@ -850,8 +1279,19 @@ impl OfficeDocument {
 pub struct OfficeSnapshot {
     format: OfficeFormat,
     package: Arc<[u8]>,
+    media: Arc<BTreeMap<String, Arc<[u8]>>>,
+    added: Arc<Vec<AddedMedia>>,
+    referenced: Arc<std::collections::BTreeSet<String>>,
     changed_xml: Option<String>,
     revision: u64,
+}
+
+/// One picture part created by this session.
+#[derive(Debug, Clone)]
+pub(in crate::office) struct AddedMedia {
+    resource: String,
+    mime: String,
+    relation: Option<String>,
 }
 
 impl OfficeSnapshot {
@@ -863,13 +1303,22 @@ impl OfficeSnapshot {
     pub fn write_to(&self, target: impl AsRef<Path>) -> OfficeResult<()> {
         let target = target.as_ref();
         let mut source = ZipArchive::new(Cursor::new(self.package.as_ref()))?;
+        let overrides = self.overrides(&mut source)?;
         let mut pending = NamedTempFile::new_in(target.parent().unwrap_or(Path::new(".")))?;
         {
             let mut writer = ZipWriter::new(pending.as_file_mut());
+            let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
             for index in 0..source.len() {
                 let entry = source.by_index(index)?;
-                if entry.name() == self.format.part_name() {
-                    if let Some(xml) = &self.changed_xml {
+                let name = entry.name().to_owned();
+                seen.insert(name.clone());
+                let replacement: Option<&[u8]> = if name == self.format.part_name() {
+                    self.changed_xml.as_ref().map(|xml| xml.as_bytes())
+                } else {
+                    overrides.get(&name).map(|bytes| bytes.as_slice())
+                };
+                match replacement {
+                    Some(bytes) => {
                         let mut options =
                             SimpleFileOptions::default().compression_method(entry.compression());
                         if let Some(timestamp) = entry.last_modified() {
@@ -878,15 +1327,23 @@ impl OfficeSnapshot {
                         if let Some(mode) = entry.unix_mode() {
                             options = options.unix_permissions(mode);
                         }
-                        writer.start_file(entry.name(), options)?;
-                        writer.write_all(xml.as_bytes())?;
-                    } else {
-                        writer.raw_copy_file(entry)?;
+                        writer.start_file(name, options)?;
+                        writer.write_all(bytes)?;
                     }
-                } else {
                     // Raw copy retains compressed payload and metadata for opaque parts.
-                    writer.raw_copy_file(entry)?;
+                    None => writer.raw_copy_file(entry)?,
                 }
+            }
+            for (name, bytes) in &overrides {
+                if seen.contains(name) {
+                    continue;
+                }
+                writer.start_file(
+                    name.as_str(),
+                    SimpleFileOptions::default()
+                        .compression_method(zip::CompressionMethod::Deflated),
+                )?;
+                writer.write_all(bytes)?;
             }
             writer.finish()?;
         }
@@ -896,6 +1353,156 @@ impl OfficeSnapshot {
             .map_err(|error| OfficeError::Io(error.error))?;
         Ok(())
     }
+
+    /// Package parts implied by the pictures the current document references.
+    ///
+    /// Media created in this session are written only while an inline still
+    /// refers to them, so undoing an insertion and saving cannot leak an
+    /// unreferenced part. Relationship, content-type and manifest entries are
+    /// appended to the original parts and never rewrite existing entries.
+    fn overrides(
+        &self,
+        archive: &mut ZipArchive<Cursor<&[u8]>>,
+    ) -> OfficeResult<BTreeMap<String, Vec<u8>>> {
+        let mut overrides = BTreeMap::new();
+        if self.added.is_empty() {
+            return Ok(overrides);
+        }
+        let referenced: Vec<&AddedMedia> = self
+            .added
+            .iter()
+            .filter(|media| self.referenced.contains(&media.resource))
+            .collect();
+        if referenced.is_empty() {
+            return Ok(overrides);
+        }
+        for media in &referenced {
+            if let Some(bytes) = self.media.get(&media.resource) {
+                overrides.insert(media.resource.clone(), bytes.to_vec());
+            }
+        }
+        match self.format {
+            OfficeFormat::Docx => {
+                let mut relationships = read_part_text(archive, "word/_rels/document.xml.rels")?
+                    .unwrap_or_else(|| {
+                        r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>"#.to_owned()
+                    });
+                let closing = relationships
+                    .rfind("</Relationships>")
+                    .ok_or_else(|| OfficeError::Media("relationship part is malformed".into()))?;
+                let mut entries = String::new();
+                for media in &referenced {
+                    entries.push_str(&format!(
+                        r#"<Relationship Id="{}" Type="{IMAGE_RELATIONSHIP}" Target="{}"/>"#,
+                        media.relation.as_deref().unwrap_or_default(),
+                        media.resource.trim_start_matches("word/")
+                    ));
+                }
+                relationships.insert_str(closing, &entries);
+                overrides.insert(
+                    "word/_rels/document.xml.rels".to_owned(),
+                    relationships.into_bytes(),
+                );
+
+                let mut types = read_part_text(archive, "[Content_Types].xml")?.unwrap_or_default();
+                let mut defaults = String::new();
+                let mut declared = std::collections::BTreeSet::new();
+                for media in &referenced {
+                    let extension = media.resource.rsplit('.').next().unwrap_or_default();
+                    if types.contains(&format!(r#"Extension="{extension}""#))
+                        || !declared.insert(extension.to_owned())
+                    {
+                        continue;
+                    }
+                    defaults.push_str(&format!(
+                        r#"<Default Extension="{extension}" ContentType="{}"/>"#,
+                        media.mime
+                    ));
+                }
+                if !defaults.is_empty() {
+                    let closing = types.rfind("</Types>").ok_or_else(|| {
+                        OfficeError::Media("content type part is malformed".into())
+                    })?;
+                    types.insert_str(closing, &defaults);
+                    overrides.insert("[Content_Types].xml".to_owned(), types.into_bytes());
+                }
+            }
+            OfficeFormat::Odt => {
+                let mut manifest =
+                    read_part_text(archive, "META-INF/manifest.xml")?.unwrap_or_default();
+                let closing = manifest
+                    .rfind("</manifest:manifest>")
+                    .ok_or_else(|| OfficeError::Media("package manifest is malformed".into()))?;
+                let mut entries = String::new();
+                for media in &referenced {
+                    entries.push_str(&format!(
+                        r#"<manifest:file-entry manifest:full-path="{}" manifest:media-type="{}"/>"#,
+                        media.resource, media.mime
+                    ));
+                }
+                manifest.insert_str(closing, &entries);
+                overrides.insert("META-INF/manifest.xml".to_owned(), manifest.into_bytes());
+            }
+        }
+        Ok(overrides)
+    }
+}
+
+pub(super) const IMAGE_RELATIONSHIP: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image";
+
+fn read_part_text(
+    archive: &mut ZipArchive<Cursor<&[u8]>>,
+    name: &str,
+) -> OfficeResult<Option<String>> {
+    let mut text = String::new();
+    match archive.by_name(name) {
+        Ok(mut entry) => {
+            entry.read_to_string(&mut text)?;
+            Ok(Some(text))
+        }
+        Err(zip::result::ZipError::FileNotFound) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Picture formats the engine embeds without re-encoding the source bytes.
+fn media_extension(mime: &str) -> Option<&'static str> {
+    match mime {
+        "image/png" => Some("png"),
+        "image/jpeg" => Some("jpg"),
+        "image/gif" => Some("gif"),
+        "image/bmp" => Some("bmp"),
+        "image/webp" => Some("webp"),
+        "image/svg+xml" => Some("svg"),
+        _ => None,
+    }
+}
+
+fn check_points(value: f64) -> OfficeResult<()> {
+    if value.is_finite() && value > 0.0 {
+        Ok(())
+    } else {
+        Err(OfficeError::Media(
+            "picture size must be a finite positive point value".into(),
+        ))
+    }
+}
+
+fn relation_number(id: &str) -> Option<usize> {
+    id.strip_prefix("rId")?.parse::<usize>().ok()
+}
+
+/// Highest `rIdN` used by an existing relationship part.
+fn highest_relation(relationships: &str) -> usize {
+    let mut highest = 0usize;
+    for segment in relationships.split("Id=\"rId").skip(1) {
+        let digits: String = segment.chars().take_while(char::is_ascii_digit).collect();
+        if let Ok(number) = digits.parse::<usize>() {
+            highest = highest.max(number);
+        }
+    }
+    highest
 }
 
 fn blank_package(format: OfficeFormat) -> OfficeResult<Arc<[u8]>> {
