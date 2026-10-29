@@ -1,12 +1,18 @@
 package io.github.androiddesktop
 
 import android.app.Dialog
+import android.app.Instrumentation
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.RectF
+import android.media.AudioManager
 import android.os.Bundle
 import android.os.SystemClock
 import android.provider.Settings
+import android.util.Log
+import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -16,6 +22,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.File
 
 @RunWith(AndroidJUnit4::class)
 class DisplayModeLifecycleRegressionTest {
@@ -188,6 +195,418 @@ class DisplayModeLifecycleRegressionTest {
                 core.setWorkspaceVisible(false, 1.35f)
             }
         }
+    }
+
+    /**
+     * Real two-window regression: focus ping-pong between settings and the Shizuku manager while
+     * sending system volume keys, after the Activity itself has started the privileged core.
+     *
+     * Every window is opened through MainActivity.addWindow, focused through focusColumn, and must
+     * reach a real rendered frame before the switch loop. Each switch asserts the persisted and
+     * applied desktop mode, the density/font profile, the host Activity identity, and every window's
+     * display and task id. Background windows may pause rendering, so only the focused window is
+     * required to report launched at a given moment.
+     */
+    @Test
+    fun focusAndVolumeKeepDesktopModeProfileAndRealWindowTasks() = withDesktop(DesktopDisplayMode.Android) {
+        ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java)).use { scenario ->
+            var host: MainActivity? = null
+            scenario.onActivity { host = it }
+            val identity = requireNotNull(host)
+            // User-reported path: the Activity attaches with the phone context, then switches to desktop.
+            var mobileDpi = 0
+            var mobileFont = 0f
+            scenario.onActivity { activity ->
+                mobileDpi = activity.resources.configuration.densityDpi
+                mobileFont = activity.resources.configuration.fontScale
+                activity.onboardingSelectDisplayMode(DesktopDisplayMode.Desktop)
+                activity.onboardingMarkComplete()
+            }
+            val switched = awaitDesktopCommit(scenario, identity)
+            emitEvidence(
+                "MODE_SWITCH mobileDpi=$mobileDpi mobileFont=$mobileFont " +
+                    "desktopDpi=${switched.densityDpi} desktopFont=${switched.fontScale}",
+            )
+            // The launched Activity owns core start; probing before it runs can never recover a cold core.
+            awaitAuthorizedCore()
+
+            val pending = openRealWindows(scenario)
+            val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val originalVolume = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
+            val maxVolume = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+            var originalVolumeStream = AudioManager.USE_DEFAULT_STREAM_TYPE
+            var windows = emptyList<RealWindow>()
+            val opened = mutableListOf<Int>()
+            var bodyFailure: Throwable? = null
+            try {
+                scenario.onActivity { activity ->
+                    originalVolumeStream = activity.volumeControlStream
+                    activity.volumeControlStream = AudioManager.STREAM_MUSIC
+                }
+                // Open both fixtures and give each one a real first frame while it owns focus.
+                windows = pending.map { window ->
+                    opened += window.windowId
+                    focusWindow(scenario, window.windowId)
+                    awaitFocusedWindow(scenario, window.windowId, "open ${window.packageName}")
+                    awaitFocusedFrame(scenario, window.windowId, window.packageName)
+                }
+                val baseline = appliedProfile(scenario)
+                val presses = VOLUME_ROUNDS * windows.size
+                repeat((audio.getStreamVolume(AudioManager.STREAM_MUSIC) + presses - maxVolume).coerceAtLeast(0)) {
+                    pressVolumeKey(KeyEvent.KEYCODE_VOLUME_DOWN)
+                }
+                val volumeBeforePresses = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
+                captureUiEvidence("mode-focus-volume-before.png")
+
+                repeat(VOLUME_ROUNDS) { round ->
+                    windows.forEach { window ->
+                        val stage = "round${round + 1}-${window.packageName}"
+                        focusWindow(scenario, window.windowId)
+                        awaitFocusedWindow(scenario, window.windowId, stage)
+                        val refreshed = awaitFocusedFrame(scenario, window.windowId, window.packageName)
+                        assertEquals("$stage changed the embedded display", window.displayId, refreshed.displayId)
+                        assertEquals("$stage replaced the task", window.taskId, refreshed.taskId)
+                        assertAppliedProfile(scenario, identity, baseline, stage)
+                        pressVolumeKey(KeyEvent.KEYCODE_VOLUME_UP)
+                        assertAppliedProfile(scenario, identity, baseline, "$stage+volume")
+                        assertWindowIdentities(scenario, identity, windows, stage)
+                    }
+                    captureUiEvidence("mode-focus-volume-round${round + 1}.png")
+                }
+
+                val volumeAfterPresses = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
+                assertTrue(
+                    "Volume keys must reach STREAM_MUSIC: $volumeBeforePresses -> $volumeAfterPresses (max=$maxVolume)",
+                    volumeAfterPresses > volumeBeforePresses,
+                )
+                assertAppliedProfile(scenario, identity, baseline, "after-volume")
+                assertWindowIdentities(scenario, identity, windows, "after-volume")
+                captureUiEvidence("mode-focus-volume-after.png")
+                emitEvidence(
+                    "FOCUS_VOLUME_OK rounds=$VOLUME_ROUNDS switches=${VOLUME_ROUNDS * windows.size} " +
+                        "dpi=${baseline.densityDpi} font=${baseline.fontScale} " +
+                        "volume=$volumeBeforePresses->$volumeAfterPresses " +
+                        "windows=${describeWindows(windows)}",
+                )
+            } catch (error: Throwable) {
+                bodyFailure = error
+                throw error
+            } finally {
+                audio.setStreamVolume(AudioManager.STREAM_MUSIC, originalVolume, 0)
+                scenario.onActivity { it.volumeControlStream = originalVolumeStream }
+                closeWindows(scenario, opened)
+                var restored = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
+                val restoreDeadline = SystemClock.uptimeMillis() + 3_000L
+                while (restored != originalVolume && SystemClock.uptimeMillis() < restoreDeadline) {
+                    SystemClock.sleep(100)
+                    restored = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
+                }
+                if (restored != originalVolume) {
+                    val message = "Media volume not restored: expected=$originalVolume actual=$restored"
+                    if (bodyFailure == null) fail(message) else emitEvidence(message)
+                } else {
+                    emitEvidence("VOLUME_RESTORED stream=MUSIC value=$restored")
+                }
+            }
+        }
+    }
+
+    private data class PendingWindow(val windowId: Int, val packageName: String)
+
+    private data class RealWindow(val windowId: Int, val packageName: String, val displayId: Int, val taskId: String)
+
+    private data class AppliedProfile(val densityDpi: Int, val fontScale: Float)
+
+    /** Waits for the production onboarding switch to commit the desktop profile on the same Activity. */
+    private fun awaitDesktopCommit(scenario: ActivityScenario<MainActivity>, identity: MainActivity): AppliedProfile {
+        val deadline = SystemClock.uptimeMillis() + 20_000L
+        var mode: DesktopDisplayMode? = null
+        while (SystemClock.uptimeMillis() < deadline) {
+            scenario.onActivity { activity ->
+                assertSame("Switching to desktop must keep the same host Activity", identity, activity)
+                mode = readField<DesktopCustomization>(activity, "customization").displayMode
+            }
+            if (mode == DesktopDisplayMode.Desktop) return appliedProfile(scenario)
+            SystemClock.sleep(100)
+        }
+        fail("Desktop mode never committed after the switch; current=$mode")
+        error("unreachable")
+    }
+
+    private val instrumentation
+        get() = InstrumentationRegistry.getInstrumentation()
+
+    private fun emitEvidence(line: String) {
+        Log.i("AndroiddesktopModeRegression", line)
+        instrumentation.sendStatus(
+            2,
+            Bundle().apply {
+                putString(Instrumentation.REPORT_KEY_STREAMRESULT, "$line\n")
+                putString("evidence", line)
+            },
+        )
+    }
+
+    private fun captureUiEvidence(fileName: String) {
+        val bitmap = requireNotNull(instrumentation.uiAutomation.takeScreenshot()) {
+            "UiAutomation screenshot unavailable for $fileName"
+        }
+        val directory = File(requireNotNull(context.getExternalFilesDir(null)), "verification").apply { mkdirs() }
+        val file = File(directory, fileName)
+        file.outputStream().use { output ->
+            assertTrue("Failed to encode $fileName", bitmap.compress(Bitmap.CompressFormat.PNG, 100, output))
+        }
+        bitmap.recycle()
+        emitEvidence("VISUAL_FILE $fileName ${file.absolutePath} bytes=${file.length()}")
+    }
+
+    private fun awaitAuthorizedCore() {
+        val core = PrivilegedCoreClient(context)
+        val deadline = SystemClock.uptimeMillis() + 30_000L
+        var last = "no ping"
+        while (SystemClock.uptimeMillis() < deadline) {
+            val ping = core.ping(500)
+            last = ping.response
+            if (ping.success) {
+                emitEvidence("CORE_READY ${ping.response}")
+                return
+            }
+            SystemClock.sleep(250)
+        }
+        fail("Activity-driven core start never became READY: $last")
+    }
+
+    private fun openRealWindows(scenario: ActivityScenario<MainActivity>): List<PendingWindow> {
+        var pending = emptyList<PendingWindow>()
+        scenario.onActivity { activity ->
+            pending = listOf(EXTERNAL_SETTINGS, EXTERNAL_SHIZUKU).map { packageName ->
+                try {
+                    activity.packageManager.getApplicationInfo(packageName, 0)
+                } catch (error: Exception) {
+                    throw AssertionError("Required installed fixture $packageName is missing: ${error.message}")
+                }
+                addExternalWindow(activity, packageName)
+            }
+        }
+        emitEvidence("REAL_WINDOWS_REQUESTED ${pending.joinToString { "${it.packageName}#${it.windowId}" }}")
+        return pending
+    }
+
+    /** Runs inside a scenario action on the main thread and returns the allocated window id. */
+    private fun addExternalWindow(activity: MainActivity, packageName: String): PendingWindow {
+        val pm = activity.packageManager
+        val label = pm.getApplicationInfo(packageName, 0).loadLabel(pm).toString()
+            .ifBlank { packageName.substringAfterLast('.') }
+        val app = DesktopApp(label, packageName, label.take(1), "Display mode regression")
+        val addWindow = activity.javaClass.declaredMethods.first { method ->
+            method.name == "addWindow" && method.parameterTypes.size >= 5 &&
+                method.parameterTypes[0] == DesktopApp::class.java &&
+                method.parameterTypes[1] == DisplayMode::class.java
+        }.apply { isAccessible = true }
+        val before = readField<Int>(activity, "windowSeq")
+        val args = arrayOfNulls<Any?>(addWindow.parameterCount)
+        args[0] = app
+        args[1] = DisplayMode.PrivilegedVirtualDisplay
+        args[2] = "Display mode regression"
+        args[3] = true
+        addWindow.invoke(activity, *args)
+        val after = readField<Int>(activity, "windowSeq")
+        assertTrue("addWindow did not allocate a window id for $packageName", after > before)
+        return PendingWindow(after - 1, packageName)
+    }
+
+    /** Waits on the session's own state and the core IPC; the Activity map is only touched on main. */
+    private fun awaitFocusedFrame(
+        scenario: ActivityScenario<MainActivity>,
+        windowId: Int,
+        packageName: String,
+    ): RealWindow {
+        val deadline = SystemClock.uptimeMillis() + REAL_WINDOW_TIMEOUT_MS
+        var session: EmbeddedAppSurfaceView? = null
+        var lastState: EmbeddedAppSurfaceView.State? = null
+        while (SystemClock.uptimeMillis() < deadline) {
+            if (session == null) {
+                scenario.onActivity { activity ->
+                    session = readField<Map<Int, EmbeddedAppSurfaceView>>(activity, "embeddedSessions")[windowId]
+                }
+            }
+            val state = session?.currentState
+            lastState = state
+            if (state != null && state.terminalFailure) {
+                fail("$packageName failed before its first frame: ${state.message}")
+            }
+            val displayId = state?.displayId
+            if (state != null && state.launched && displayId != null) {
+                val core = PrivilegedCoreClient(context)
+                val task = core.taskStatus(displayId, packageName)
+                assertTrue("$packageName task missing after launch: ${task.response}", task.success)
+                val match = Regex("taskId=(\\d+)").find(task.response)
+                assertTrue("$packageName taskId missing: ${task.response}", match != null)
+                val window = RealWindow(windowId, packageName, displayId, requireNotNull(match).groupValues[1])
+                emitEvidence(
+                    "REAL_FRAME package=$packageName windowId=$windowId " +
+                        "displayId=$displayId taskId=${window.taskId} state=${state.message}",
+                )
+                return window
+            }
+            SystemClock.sleep(120)
+        }
+        fail("$packageName never reached a rendered first frame: $lastState")
+        error("unreachable")
+    }
+
+    private fun appliedProfile(scenario: ActivityScenario<MainActivity>): AppliedProfile {
+        var profile: AppliedProfile? = null
+        scenario.onActivity { activity ->
+            val metrics = readField<android.util.DisplayMetrics>(activity, "appliedUiMetrics")
+            profile = AppliedProfile(activity.resources.configuration.densityDpi, activity.resources.configuration.fontScale)
+            assertEquals("Applied density must match the Activity resources", profile!!.densityDpi, metrics.densityDpi)
+            assertEquals(
+                "Applied font must match the Activity resources",
+                profile!!.fontScale,
+                readField<Float>(activity, "appliedUiFontScale"),
+                0.001f,
+            )
+        }
+        return requireNotNull(profile)
+    }
+
+    private fun assertAppliedProfile(
+        scenario: ActivityScenario<MainActivity>,
+        identity: MainActivity,
+        baseline: AppliedProfile,
+        stage: String,
+    ) {
+        scenario.onActivity { activity ->
+            assertSame("$stage must keep the same host Activity", identity, activity)
+            assertEquals(
+                "$stage must keep the applied desktop mode",
+                DesktopDisplayMode.Desktop,
+                readField<DesktopCustomization>(activity, "customization").displayMode,
+            )
+            assertEquals(
+                "$stage must keep the persisted desktop mode",
+                DesktopDisplayMode.Desktop,
+                DesktopCustomizationStore(activity).displayMode(),
+            )
+            assertEquals("$stage changed the density", baseline.densityDpi, activity.resources.configuration.densityDpi)
+            assertEquals(
+                "$stage changed the font scale",
+                baseline.fontScale,
+                activity.resources.configuration.fontScale,
+                0.001f,
+            )
+            assertEquals(
+                "$stage changed the recorded applied density",
+                baseline.densityDpi,
+                readField<android.util.DisplayMetrics>(activity, "appliedUiMetrics").densityDpi,
+            )
+            assertEquals(
+                "$stage changed the recorded applied font",
+                baseline.fontScale,
+                readField<Float>(activity, "appliedUiFontScale"),
+                0.001f,
+            )
+        }
+        emitEvidence("$stage profile=stable mode=Desktop dpi=${baseline.densityDpi} font=${baseline.fontScale}")
+    }
+
+    private fun assertWindowIdentities(
+        scenario: ActivityScenario<MainActivity>,
+        identity: MainActivity,
+        windows: List<RealWindow>,
+        stage: String,
+    ) {
+        scenario.onActivity { activity ->
+            assertSame("$stage must keep the same host Activity", identity, activity)
+            val sessions = readField<Map<Int, EmbeddedAppSurfaceView>>(activity, "embeddedSessions")
+            val desktopWindows = readField<Map<Int, DesktopWindow>>(activity, "desktopWindows")
+            windows.forEach { window ->
+                val session = sessions[window.windowId]
+                assertNotNull("$stage lost the session for ${window.packageName}", session)
+                assertEquals(
+                    "$stage changed the embedded display for ${window.packageName}",
+                    window.displayId,
+                    readField<PrivilegedCoreClient.TrustedDisplayInfo?>(requireNotNull(session), "sessionInfo")?.displayId,
+                )
+                assertEquals(
+                    "$stage moved ${window.packageName} off the privileged display route",
+                    DisplayMode.PrivilegedVirtualDisplay,
+                    desktopWindows[window.windowId]?.displayMode,
+                )
+            }
+        }
+        val core = PrivilegedCoreClient(context)
+        windows.forEach { window ->
+            val status = core.taskStatus(window.displayId, window.packageName)
+            assertTrue("$stage lost the task for ${window.packageName}: ${status.response}", status.success)
+            assertEquals(
+                "$stage replaced the task for ${window.packageName}: ${status.response}",
+                window.taskId,
+                Regex("taskId=(\\d+)").find(status.response)?.groupValues?.get(1),
+            )
+        }
+        emitEvidence("$stage windows=stable ${describeWindows(windows)}")
+    }
+
+    private fun describeWindows(windows: List<RealWindow>): String = windows.joinToString(",") {
+        "${it.packageName}#${it.windowId}@display${it.displayId}/task${it.taskId}"
+    }
+
+    private fun focusWindow(scenario: ActivityScenario<MainActivity>, windowId: Int) {
+        scenario.onActivity { activity ->
+            activity.javaClass
+                .getDeclaredMethod("focusColumn", Int::class.javaPrimitiveType, RectF::class.java)
+                .apply { isAccessible = true }
+                .invoke(activity, windowId, null)
+        }
+    }
+
+    private fun awaitFocusedWindow(scenario: ActivityScenario<MainActivity>, windowId: Int, stage: String) {
+        val deadline = SystemClock.uptimeMillis() + 10_000L
+        var focused: Int? = null
+        while (SystemClock.uptimeMillis() < deadline) {
+            scenario.onActivity { activity ->
+                focused = readField<NiriStyleWindowManager>(activity, "niriManager").snapshot().focusedColumn?.windowId
+            }
+            if (focused == windowId) {
+                emitEvidence("FOCUS_APPLIED stage=$stage windowId=$windowId")
+                return
+            }
+            SystemClock.sleep(80)
+        }
+        fail("$stage never became the focused workspace window; focused=$focused")
+    }
+
+    private fun pressVolumeKey(keyCode: Int) {
+        instrumentation.sendKeySync(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
+        instrumentation.sendKeySync(KeyEvent(KeyEvent.ACTION_UP, keyCode))
+        SystemClock.sleep(450)
+    }
+
+    private fun closeWindows(scenario: ActivityScenario<MainActivity>, windowIds: List<Int>) {
+        if (windowIds.isEmpty()) return
+        scenario.onActivity { activity ->
+            val removeColumn = activity.javaClass.declaredMethods
+                .first { it.name == "removeColumn" && it.parameterTypes.size == 1 }
+                .apply { isAccessible = true }
+            windowIds.forEach { id -> removeColumn.invoke(activity, id) }
+        }
+        SystemClock.sleep(600)
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun <T> readField(instance: Any, name: String): T {
+        val field = instance.javaClass.getDeclaredField(name)
+        field.isAccessible = true
+        return field.get(instance) as T
+    }
+
+    private companion object {
+        const val EXTERNAL_SETTINGS = "com.android.settings"
+        const val EXTERNAL_SHIZUKU = "moe.shizuku.privileged.api"
+        const val REAL_WINDOW_TIMEOUT_MS = 60_000L
+        const val VOLUME_ROUNDS = 2
     }
 
     private fun withDesktop(initialMode: DesktopDisplayMode = DesktopDisplayMode.Desktop, block: () -> Unit) {

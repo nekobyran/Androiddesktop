@@ -20,7 +20,7 @@
 
 调试宿主此前处于 `disabled-user` 状态，ActivityScenario 的两次解析失败均保留日志；测试临时启用宿主后已恢复其禁用状态。生命周期测试统一使用指向宿主包的显式 Intent。正式 code 44 的核心在最终清理后确认 READY / UID 2000 / protocol 11，真实创建、核对并释放 display 63（800×600 / 160 DPI），两项签名包用例通过，日志为 `physical-code44-final-core.log`。外部应用子页面归属、多个窗口间切换、音量变化后的 DPI/字号以及动画中间帧，仍需在已解锁的设备上复测。
 
-正式发布仍为 0.3.40 / code 44；本节记录后续源码修复，不表示正式 APK 已包含本次修改。
+以上是 2026-10-27 正式 0.3.40 / code 44 的历史验证；这些后续源码修复已纳入 0.3.41 / code 45 候选包，签名包验证见下文。
 
 ## 设备重连后的复测（2026-10-27 18:38 +08）
 
@@ -29,3 +29,21 @@ BRQ-AN00 / Android 12 重连后，正式 code 44 的核心诊断与虚拟显示�
 当前调试构建的 `inheritedPhoneConfigurationKeepsDesktopProfileAndChrome` 与 `hidingWindowsDoesNotReleaseVisibleWorkspaceFont` 两项通过（14.315 秒，无跳过）：模拟手机配置输入 280 DPI / 1.7 字号时保留桌面 160 DPI / 1.35 字号和原 Dock；两个虚拟显示交替隐藏时保留工作区字体，离开工作区后恢复手机字体。前者是配置回调测试，后者是核心状态测试，均不证明应用画面已经显示或真实多窗口动画已经通过。日志为 `physical-reconnected-mode-font.log`。
 
 调试宿主测试前原为 `disabled-user`，测试结束已恢复；随后正式宿主再次认证核心 READY（PID 26195），单项诊断通过（3.988 秒），见 `physical-reconnected-formal-restored.log`。本次没有安装新正式 APK。设备仍为 `secure=true / showing=true / SCREEN_STATE_OFF`，已请求用户手动解锁，应用画面、多窗口切换、音量变化与异步模式动画仍待实际界面验收。
+
+## 用户指定模拟器后的复测（2026-10-29）
+
+用户明确改用模拟器验证。专用 MuMu 2（Android 15、x86_64、实例标识 `1792820406245259`）运行当前 Debug APK：`ShizukuBootstrapTest`、原有 `DisplayModeLifecycleRegressionTest` 与 `EmbeddedFocusRenderingTest` 合计 13/13 通过，无跳过。异步截图返回、缺 Surface、应用状态所有权与配置回调均实际执行；真实 Settings 窗口的快速焦点切换、后台停止编码及保留原任务恢复也通过。设置下拉与两个公开界面窗口/子页面用例另有 3/3 通过。
+
+新增 `focusAndVolumeKeepDesktopModeProfileAndRealWindowTasks` 从移动模式附着 Activity，调用生产模式切换入口后等待实际提交，再走 `MainActivity.addWindow` 和 `focusColumn` 打开、切换两个外部应用。结果为移动 224 DPI／1.0 字号 → 桌面 160 DPI／1.35 字号；同一 Activity 内四次焦点与音量键操作后，保存模式、已应用模式、资源密度及字号保持一致。Settings 的 display 15／task 257 和 Shizuku 的 display 16／task 235 均保留；媒体音量 96 → 100，finally 恢复原值 100。JUnit 为 1/1 通过、无跳过，耗时 10.119 秒。结束画面实际包含 Shizuku 内容与音量浮层，原始日志及设备截图为 `mode-volume-switched-20261029-Runtime.log`、`mode-volume-switched-20261029-Before.png`、`mode-volume-switched-20261029-After.png`。
+
+连续三轮冷授权先终止本包的旧 UserService 核心，再从 Shizuku 管理页撤销授权，随后通过真实权限弹窗重新允许。三轮均启动新的 shell UID 2000 进程（PID 9005、9383、9752），在 display 12、13、14 显示真实 Settings 首帧，且无跳过。完整回归流程分别为 4.657、4.627、4.584 秒，不是单独的核心启动微基准。汇总与每轮撤销 XML、进程记录、原始仪器日志见 `verification/shizuku-timeout/cold-auth-final-20261029-AndroidRuntime.json` 及同前缀文件。
+
+准备阶段的失败记录单独保留：Android `pm revoke` 不能替代 Shizuku 自己的授权开关；管理器可以停留在应用列表；运行脚本的进程名插值曾写成作用域变量。修正这些测试准备问题后才取得上述三轮结果。设备截图证明实际应用内容；模拟器宿主可见窗口的截屏与正式包验证另行记录。此次验证不衡量动画帧率或所有厂商设备的行为。
+
+## 正式 0.3.41 候选包验证（2026-10-29）
+
+四 ABI 正式签名构建通过，x86_64 APK 以 `install -r` 覆盖 0.3.40，无卸载。包管理确认 `0.3.41 / 45`；正式宿主冷启动 `Status: ok`，TotalTime 1248 ms。随后手动从正式启动台打开系统 Settings，核心 UID 2000／PID 11263，Settings 的 task 260 及 NetworkDashboard 子页留在 display 17，宿主 MainActivity 留在默认 display 0。
+
+重新构建、正式签名并安装当前测试 APK 后，`ReleaseCoreUiRecoveryTest.childActivityStaysInItsDesktopWindow` 和 `authorizedSetupControlStartsARealShizukuWindow` **2/2 通过，无跳过，12.644 秒**。日志记录真实 display 18、19 及子页归属；这次核心已就绪，不能用这两项结果代替前述三轮冷授权证据。Release Lint XML 为 0 错误、250 警告。
+
+`release41-20261029-SettingsDevice.png` 是 1920×1080 的 Android 原始截图，窗口与内容方向正常。`release41-20261029-SettingsHost-rotation-issue.png` 是 Windows 宿主实拍，MuMu 前端将横屏画面旋转到竖屏区域；该宿主方向检查未通过。收取最终 JUnit 日志时模拟器已停止，管理器再次启动请求未使进程进入运行状态，因此没有把已有宿主截图标成通过，也没有为了模拟器前端修改应用逻辑。正式包、签名测试及截图汇总见 `verification/shizuku-timeout/release41-20261029-verification.json`。
