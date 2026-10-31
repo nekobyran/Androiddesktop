@@ -843,7 +843,7 @@ class ShizukuCoreBridge private constructor(context: Context) {
         const val REQUEST_PERMISSION_CODE = 0x5348
         const val SHIZUKU_PACKAGE = "moe.shizuku.privileged.api"
         private const val USER_SERVICE_TAG = "androiddesktop_privileged_core"
-        private const val USER_SERVICE_PROTOCOL_VERSION = 3
+        private const val USER_SERVICE_PROTOCOL_VERSION = 4
 
         const val OFFICIAL_SETUP_URL = "https://shizuku.rikka.app/zh-hans/guide/setup/"
         const val OFFICIAL_DOWNLOAD_URL = "https://shizuku.rikka.app/download/"

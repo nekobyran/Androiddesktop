@@ -230,8 +230,8 @@ internal class SelfOfficeEngine(
     }
 
     private fun openDocument(value: OfficeSource, token: Long) {
-        val extension = textExtension(value)
-            ?: throw IllegalArgumentException("只能打开 docx 或 odt 文档")
+        val extension = SelfOfficeFormats.extension(value)
+            ?: throw IllegalArgumentException("只能打开 DOCX 或 ODT 文档")
         emit(loading("正在打开 ${value.title}…"), token)
         val candidateWorking = newOwnedFile("open", extension, context.filesDir)
         var candidate: SelfOfficeDocument? = null
@@ -240,8 +240,8 @@ internal class SelfOfficeEngine(
             copyUri(value.uri, candidateWorking)
             candidate = SelfOfficeDocument.open(candidateWorking)
             val info = candidate.query(infoQuery())
-            if (info.optString("format") !in setOf("docx", "odt")) {
-                throw IllegalArgumentException("只能打开 docx 或 odt 文档")
+            if (info.optString("format") !in SelfOfficeFormats.editableExtensions) {
+                throw IllegalArgumentException("只能打开 DOCX 或 ODT 文档")
             }
             checkGeneration(token)
             val previousWorking = workingFile
@@ -270,7 +270,9 @@ internal class SelfOfficeEngine(
     }
 
     private fun createDocument(value: String, token: Long) {
-        if (value !in setOf("docx", "odt")) throw IllegalArgumentException("只支持新建 docx 或 odt 文档")
+        if (value !in SelfOfficeFormats.editableExtensions) {
+            throw IllegalArgumentException("只支持新建 DOCX 或 ODT 文档")
+        }
         emit(loading("正在新建${if (value == "odt") " ODT" else " DOCX"} 文档…"), token)
         val candidate = SelfOfficeDocument.createText(value)
         var created: SelfOfficeDocument? = candidate
@@ -388,6 +390,9 @@ internal class SelfOfficeEngine(
             saveAs(token)
             return
         }
+        if (target.uri.scheme != "file") {
+            throw IllegalStateException("系统共享文件不能安全地原位覆盖，请使用“另存为”保存到本地文件。")
+        }
         val staging = newOwnedFile("save", format, context.cacheDir)
         try {
             val snapshot = snapshot(current, staging)
@@ -428,6 +433,13 @@ internal class SelfOfficeEngine(
         val export = pendingExport
         if (export == null || export.absolutePath != file.absolutePath) {
             throw IllegalArgumentException("另存为文件不属于当前文档")
+        }
+        if (target.scheme != "file") {
+            throw IllegalArgumentException("另存为需要使用应用内本地文件位置")
+        }
+        val targetExtension = target.lastPathSegment.orEmpty().substringAfterLast('.', "").lowercase()
+        if (targetExtension != format) {
+            throw IllegalArgumentException("另存为文件必须使用 .$format 扩展名")
         }
         val latest = newOwnedFile("export-current", format, context.cacheDir)
         try {
@@ -562,15 +574,6 @@ internal class SelfOfficeEngine(
         }
     }
 
-    private fun textExtension(source: OfficeSource): String? {
-        val candidates = listOf(
-            source.title.substringAfterLast('.', ""),
-            source.uri.lastPathSegment.orEmpty().substringAfterLast('.', ""),
-        )
-        return candidates.firstOrNull { it.equals("docx", true) || it.equals("odt", true) }
-            ?.lowercase()
-    }
-
     private fun copyUri(uri: Uri, target: File) {
         val input = if (uri.scheme == "file") {
             FileInputStream(requireNotNull(uri.path))
@@ -590,26 +593,18 @@ internal class SelfOfficeEngine(
     }
 
     private fun writeToUri(source: File, target: Uri) {
-        if (target.scheme == "file") {
-            val destination = File(requireNotNull(target.path))
-            destination.parentFile?.mkdirs()
-            val atomic = AtomicFile(destination)
-            val output = atomic.startWrite()
-            try {
-                source.inputStream().use { it.copyTo(output) }
-                output.fd.sync()
-                atomic.finishWrite(output)
-            } catch (error: Throwable) {
-                atomic.failWrite(output)
-                throw error
-            }
-            return
-        }
-        val output = context.contentResolver.openOutputStream(target, "wt")
-            ?: throw IllegalArgumentException("无法写入所选文档")
-        output.use {
-            source.inputStream().use { input -> input.copyTo(it) }
-            it.flush()
+        check(target.scheme == "file") { "文档写入只接受本地文件" }
+        val destination = File(requireNotNull(target.path))
+        destination.parentFile?.mkdirs()
+        val atomic = AtomicFile(destination)
+        val output = atomic.startWrite()
+        try {
+            source.inputStream().use { it.copyTo(output) }
+            output.fd.sync()
+            atomic.finishWrite(output)
+        } catch (error: Throwable) {
+            atomic.failWrite(output)
+            throw error
         }
     }
 

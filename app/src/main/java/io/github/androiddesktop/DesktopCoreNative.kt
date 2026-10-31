@@ -9,12 +9,6 @@ object DesktopCoreNative {
         System.loadLibrary("androiddesktop_core")
     }
 
-    @JvmStatic external fun officeVisibleTiles(docWidth: Float, docHeight: Float, zoom: Float, dpr: Float,
-        left: Float, top: Float, width: Float, height: Float): FloatArray
-
-    @JvmStatic
-    external fun officeCommentText(html: String): String
-
     @JvmStatic external fun selfOfficeCreate(format: String): Long
     @JvmStatic external fun selfOfficeCreateWorkbook(path: String, sheet: String): Long
     @JvmStatic external fun selfOfficeOpen(path: String): Long

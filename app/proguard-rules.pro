@@ -15,9 +15,6 @@
 # not part of the compile classpath; they are never loaded on a device we ship to.
 -dontwarn com.android.org.conscrypt.SSLParametersImpl
 -dontwarn org.apache.harmony.xnet.provider.jsse.SSLParametersImpl
-# LibreOffice JNI binds these exact class, field and callback names.
--keep class org.libreoffice.kit.** { *; }
--keep class io.github.androiddesktop.office.NativeOfficeInterop { *; }
 
 # The AndroidX test runner shares this transitive runtime with the installed app.
 # Keep its tracing entry point so instrumentation can start against the exact signed APK.

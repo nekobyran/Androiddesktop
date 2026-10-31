@@ -1,5 +1,9 @@
 # 自研 Office 核心：文件模型、会话与格式
 
+## 0.3.44 生产入口
+
+正式文档窗口已切换到自研 `SelfOfficeWindowPanel`，生产文件入口仅接受 DOCX 和 ODT。LibreOffice 的 Kotlin/JNI、C 头文件、HTML、字体与许可证资源已从工程移除；构建脚本不再下载或生成长式 Office 原生库，Debug/Release 打包脚本会检查 APK 中是否仍带旧引擎条目。XLSX 的 Rust 文件模型保留，但 Android 生产界面尚未接入；PDF、PPTX/PPT、ODS/ODP 不支持生产编辑。
+
 ## DOCX/ODT 选区文字格式（2026-10-27）
 
 自研文件模型、会话与 JSON 桥新增 `apply_text_style`，按 UTF-16 选区修改粗体、斜体、下划线、删除线、点字号、字体与 RGB 文字色。Word 拆分实际 run，保留未选中文字的格式；ODT 增加或复用自动文字样式与字体声明，保留计数空格。一次有效格式修改进入一次撤销记录，失败与 no-op 保留 redo；ODT 撤销后重建派生样式目录。加入共享缓存与历史记账优化后，完整宿主 **200/200**、格式与严格 Clippy、四 ABI 与 APK 构建通过，MuMu 2 的真实 JNI 回归 **14/14** 无跳过。接口、文件语义、实测耗时与生产界面接入范围见 [self-office-formatting.md](self-office-formatting.md)。
@@ -40,7 +44,7 @@ Rust 新增 DOCX/ODT 有效文字样式查询。DOCX 按文档默认值、段落
 
 同一真机的 2000 段、100 次同 run UTF-16 范围输入 JSON/JNI 微基准为 p50 **0.135 ms**、p95 **0.155 ms**、max **0.181 ms**。这是 Debug JNI 输入路径的结果，不衡量排版、完整样式查询或 UI 帧率。证据见 `verification/self-office/style-*.log`、`style-Performance.json` 与 `style-verification.json`。最初 RED 的原日志目前仅保留调用头，根线程实际观察的 14 项缺失方法诊断记录在 `style-red-observed.json`；后续 RED/失败与绿色日志分别保留。
 
-实施前在 GitHub 核对 Apache POI `XWPFStyles` 的引用链遍历（Apache-2.0）；本实现自行计算格式，不将 `next`/`link` 当作继承，没有新增依赖。正式 Office 窗口仍使用原引擎；主题字体、复杂文字属性、表格/编号样式、段落布局、分页与选择坐标、撤销/重做以及生产界面接入继续实现，完整 WPS 级功能和约 20 MB 目标保持进行中。
+实施前在 GitHub 核对 Apache POI `XWPFStyles` 的引用链遍历（Apache-2.0）；本实现自行计算格式，不将 `next`/`link` 当作继承，没有新增依赖。该记录描述格式层完成时的历史状态；0.3.44 已接入自研窗口。主题字体、复杂文字属性、表格/编号样式、完整排版与分页、批注及 WPS 级功能仍未完成。
 
 ## 文件模型起点（2026-10-24）
 
@@ -145,7 +149,7 @@ blank.save_to("/documents/new.docx")?;
 
 单元格范围查询用已有 `BTreeMap` 限定行范围，再筛选列。清空后保留内存中的 Blank 状态及原样式供界面刷新；保存重开后，无样式的空单元格可省略，带样式的空单元格仍保留。反向矩形或非法地址返回错误。
 
-实施前核对 [jni-rs 0.21.1 示例](https://github.com/jni-rs/jni-rs/blob/v0.21.1/example/mylib/src/lib.rs) 的 JNI 资源与导出方式（MIT OR Apache-2.0）。本工程复用已有 `jni` 依赖和异常转换，不增加依赖或复制裸指针方案。Android 调用与编辑界面的迁移是两个阶段；当前正式 0.3.39 的 Office 界面仍使用原引擎。
+实施前核对 [jni-rs 0.21.1 示例](https://github.com/jni-rs/jni-rs/blob/v0.21.1/example/mylib/src/lib.rs) 的 JNI 资源与导出方式（MIT OR Apache-2.0）。本工程复用已有 `jni` 依赖和异常转换，不增加依赖或复制裸指针方案。该段描述的是 0.3.39 的历史阶段；0.3.44 已将 Android 文档入口切到自研 JNI。
 
 ### 本轮验证（2026-10-25）
 
@@ -185,7 +189,7 @@ MuMu 2（Android 15、x86_64）运行真实 APK 的 JNI 回归 **5/5** 通过，
 
 验证：宿主 `fmt`、严格 Clippy 与完整回归 **164/164** 通过（库 140、集成 10+6+8）。四个 Android ABI 重新生成动态库，`assembleDebug`、`assembleDebugAndroidTest` 与 `lintDebug` 成功；MuMu 2（Android 15、x86_64）真实 APK 的 `SelfOfficeNativeTest` **7/7** 通过。`range-Performance.json` 记录 2000 段、100 次 JSON 与 JNI 端到端调用的 p50 0.033 ms、p95 0.054 ms、最大 0.961 ms。该数字只是同 run 末段范围输入的微基准，不代表排版、帧率或完整窗口性能。证据见 `verification/self-office/range-Final.log`、`range-AndroidBuild.log`、`range-AndroidRuntime.log` 与 `range-Performance.json`。
 
-范围编辑仍是单段 API，没有跨段落选择，也没有富文本格式编辑界面；本次不单独发布 Office 新版本，正式 APK 的 Office 界面与排版仍由 LibreOffice 承担。约 20 MB 目标与 WPS 级能力尚未完成。
+范围编辑在 0.3.44 已接入自研编辑面板，但完整分页、对象排版、批注及 WPS 级能力仍未完成。正式 APK 的文档入口由自研 Office 承担，约 20 MB 目标仍未完成。
 
 ## 面向约 20 MB APK 与 WPS 级能力的后续工程
 
@@ -197,7 +201,7 @@ MuMu 2（Android 15、x86_64）运行真实 APK 的 JNI 回归 **5/5** 通过，
 | PDF | 原生查看与文本/图形对象编辑、搜索选择、字体嵌入、页面合并拆分、重排输出和 PDF/PDF-A 兼容验证。 |
 | 排版渲染 | Unicode 双向排版、复杂文字塑形、字体替换、段落换行、分页、表格版面、打印/导出与像素级回归。 |
 | Android 集成 | 编辑界面与工作线程调度、编辑选择光标、触摸键盘、瓦片渲染、撤销/重做、ContentResolver 原子保存、打印快照和原有工具栏操作对应的新 API；Rust/JNI 会话已接通。 |
-| 交付门禁 | 跨 Android ABI 构建、真实文档语料往返、内存/CPU/启动耗时、正式 APK 实际体积测量，验收通过后才移除 LibreOffice 库与资源。 |
+| 交付门禁 | 0.3.44 已移除 LibreOffice 库与资源；后续仍需跨 Android ABI 构建、真实文档语料往返、内存/CPU/启动耗时和正式 APK 实际体积验收。 |
 
 ### 首段的实际限制
 

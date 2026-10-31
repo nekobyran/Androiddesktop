@@ -20,6 +20,7 @@ import android.view.SurfaceView
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.ImageView
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
@@ -334,13 +335,14 @@ class EmbeddedAppSurfaceView(
         }
 
     private fun scheduleTrustedResize(viewWidth: Int, viewHeight: Int) {
+        resizeRunnable?.let(mainHandler::removeCallbacks)
+        resizeRunnable = null
         if (renderingSuspended) return
         val info = sessionInfo ?: return
         if (released || !launchAccepted) return
         val requestedWidth = alignEven(viewWidth.coerceIn(MIN_DISPLAY_EDGE, MAX_DISPLAY_EDGE))
         val requestedHeight = alignEven(viewHeight.coerceIn(MIN_DISPLAY_EDGE, MAX_DISPLAY_EDGE))
-        if (requestedWidth == info.width && requestedHeight == info.height) return
-        resizeRunnable?.let(mainHandler::removeCallbacks)
+        if (!requiresDisplayResize(info, requestedWidth, requestedHeight)) return
         val task = Runnable {
             resizeRunnable = null
             resizeTrustedSession(requestedWidth, requestedHeight)
@@ -351,9 +353,39 @@ class EmbeddedAppSurfaceView(
 
     private fun resizeTrustedSession(requestedWidth: Int, requestedHeight: Int) {
         val previous = sessionInfo ?: return
-        if (released || resizeInFlight || !launchAccepted || !surfaceView.holder.surface.isValid) return
-        if (requestedWidth == previous.width && requestedHeight == previous.height) return
+        if (released || resizeInFlight || !foregroundRequested || renderingSuspended ||
+            !launchAccepted || !surfaceView.holder.surface.isValid) return
+        if (!requiresDisplayResize(previous, requestedWidth, requestedHeight)) return
         resizeInFlight = true
+        val longest = maxOf(lastViewWidth, lastViewHeight).coerceAtLeast(1)
+        val previewRatio = minOf(1f, 640f / longest)
+        capturePreviewPixels(
+            (lastViewWidth * previewRatio).roundToInt(),
+            (lastViewHeight * previewRatio).roundToInt(),
+        ) { pixels ->
+            if (released || sessionInfo?.displayId != previous.displayId || !foregroundRequested ||
+                renderingSuspended || !surfaceView.holder.surface.isValid) {
+                if (pixels?.callerOwned == true) pixels.bitmap.recycle()
+                resizeInFlight = false
+                if (!released && foregroundRequested) scheduleTrustedResize(lastViewWidth, lastViewHeight)
+                return@capturePreviewPixels
+            }
+            if (pixels?.callerOwned == true) WindowFrameCache.put(frameIdentity, pixels.bitmap)
+            showLaunchPlaceholder()
+            // Retire old callbacks before CORE closes the old encoder's stream.
+            decoderGeneration++
+            decoder?.stop()
+            decoder = null
+            decodedFrameSeen = false
+            performTrustedResize(previous, requestedWidth, requestedHeight)
+        }
+    }
+
+    private fun performTrustedResize(
+        previous: PrivilegedCoreClient.TrustedDisplayInfo,
+        requestedWidth: Int,
+        requestedHeight: Int,
+    ) {
         val requestedFps = (display?.refreshRate ?: previous.fps.toFloat())
             .roundToInt()
             .coerceIn(MIN_FPS, MAX_FPS)
@@ -381,27 +413,49 @@ class EmbeddedAppSurfaceView(
                 val next = resized.info
                 if (released || sessionInfo?.displayId != previous.displayId) return@post
                 if (!resized.success || next == null) {
+                    if (foregroundRequested && !renderingSuspended && surfaceView.holder.surface.isValid) {
+                        startDecoder(previous, "display resize failed; restore previous stream")
+                    } else if (!foregroundRequested) {
+                        suspendBackgroundRendering(previous, renderingGeneration)
+                    }
                     publish(
                         currentState.copy(
                             message = "${displayLabel(previous)} 保持运行；尺寸 ${requestedWidth}×${requestedHeight} 更新失败：${resized.response}",
                             terminalFailure = false,
                         ),
                     )
+                    if (lastViewWidth > 0 && lastViewHeight > 0) {
+                        val latestWidth = alignEven(lastViewWidth.coerceIn(MIN_DISPLAY_EDGE, MAX_DISPLAY_EDGE))
+                        val latestHeight = alignEven(lastViewHeight.coerceIn(MIN_DISPLAY_EDGE, MAX_DISPLAY_EDGE))
+                        if ((latestWidth != requestedWidth || latestHeight != requestedHeight) &&
+                            requiresDisplayResize(previous, latestWidth, latestHeight)
+                        ) {
+                            scheduleTrustedResize(latestWidth, latestHeight)
+                        }
+                    }
                     return@post
                 }
 
                 sessionInfo = next
                 lastDisplayCreateMs = elapsedMs
+                decoder?.stop()
+                decoder = null
+                decodedFrameSeen = false
                 publish(
                     currentState.copy(
                         displayId = next.displayId,
                         coreConnected = true,
-                        launched = true,
-                        message = "${displayLabel(next)} 原位调整为 ${next.width}×${next.height}@${next.fps} · displayId/AVC 流保持不变",
+                        launched = false,
+                        message = "${displayLabel(next)} 原位调整为 ${next.width}×${next.height}@${next.fps} · 正在重连 AVC 并确认新尺寸首帧",
                         displayCreateMs = elapsedMs,
                         terminalFailure = false,
                     ),
                 )
+                if (!foregroundRequested) {
+                    suspendBackgroundRendering(next, renderingGeneration)
+                } else if (!renderingSuspended && surfaceView.holder.surface.isValid) {
+                    startDecoder(next, "display resize to ${next.width}x${next.height}")
+                }
                 Log.i(
                     "AndroiddesktopPerf",
                     "displayResize display=${next.displayId} logical=${next.width}x${next.height} density=${next.densityDpi} roundTripMs=${"%.2f".format(elapsedMs)}",
@@ -412,6 +466,17 @@ class EmbeddedAppSurfaceView(
             }
         }
     }
+
+    private fun requiresDisplayResize(
+        info: PrivilegedCoreClient.TrustedDisplayInfo,
+        requestedWidth: Int,
+        requestedHeight: Int,
+    ): Boolean {
+        val widthDelta = abs(requestedWidth - info.width).toFloat() / info.width.coerceAtLeast(1)
+        val heightDelta = abs(requestedHeight - info.height).toFloat() / info.height.coerceAtLeast(1)
+        return maxOf(widthDelta, heightDelta) >= DISPLAY_RESIZE_RATIO_THRESHOLD
+    }
+
     private fun displayLabel(info: PrivilegedCoreClient.TrustedDisplayInfo): String =
         if (info.trusted) "TRUSTED display=${info.displayId}" else "PUBLIC display=${info.displayId} (non-trusted)"
 
@@ -906,6 +971,7 @@ class EmbeddedAppSurfaceView(
         if (foreground && !renderingSuspended && decoder != null && currentState.launched) {
             confirmedRenderingGeneration = renderingGeneration
             foregroundResumeStartNanos = 0L
+            scheduleTrustedResize(lastViewWidth, lastViewHeight)
             return
         }
         foregroundResumeStartNanos = if (foreground && launchAccepted) SystemClock.elapsedRealtimeNanos() else 0L
@@ -973,11 +1039,13 @@ class EmbeddedAppSurfaceView(
         val generation = renderingGeneration
         if (foregroundRequested) {
             CoreIoDispatcher.executeDisplay {
+                val requestedWidth = alignEven(lastViewWidth.coerceIn(MIN_DISPLAY_EDGE, MAX_DISPLAY_EDGE))
+                val requestedHeight = alignEven(lastViewHeight.coerceIn(MIN_DISPLAY_EDGE, MAX_DISPLAY_EDGE))
                 val resized = if (lastViewWidth > 0 && lastViewHeight > 0 &&
-                    (lastViewWidth != info.width || lastViewHeight != info.height)) {
+                    requiresDisplayResize(info, requestedWidth, requestedHeight)
+                ) {
                     coreClient.resizeTrustedDisplay(info.displayId, targetPackage,
-                        alignEven(lastViewWidth.coerceIn(MIN_DISPLAY_EDGE, MAX_DISPLAY_EDGE)),
-                        alignEven(lastViewHeight.coerceIn(MIN_DISPLAY_EDGE, MAX_DISPLAY_EDGE)), sessionDensityDpi, info.fps).info
+                        requestedWidth, requestedHeight, sessionDensityDpi, info.fps).info
                 } else info
                 val result = coreClient.setDisplayVisible(info.displayId, true)
                 post {
@@ -986,6 +1054,11 @@ class EmbeddedAppSurfaceView(
                     renderingSuspended = false
                     val resumedInfo = resized ?: info
                     sessionInfo = resumedInfo
+                    if (resized != null && (resized.width != info.width || resized.height != info.height)) {
+                        decoder?.stop()
+                        decoder = null
+                        decodedFrameSeen = false
+                    }
                     showLaunchPlaceholder()
                     if (decoder == null && surfaceView.holder.surface.isValid) startDecoder(resumedInfo, "foreground restore")
                     else if (decoder != null) verifyFirstFrame(resumedInfo, 0)
@@ -1288,6 +1361,8 @@ class EmbeddedAppSurfaceView(
         const val MAX_FIRST_FRAME_RELAUNCH_ATTEMPTS = 1
         const val FIRST_FRAME_DECODER_RESTART_DELAY_MS = 120L
         const val DISPLAY_RESIZE_DEBOUNCE_MS = 160L
+        /** Sub-6% edge changes remain a SurfaceView scale; repeated drag changes compare to the committed size. */
+        const val DISPLAY_RESIZE_RATIO_THRESHOLD = 0.06f
 
         /**
          * 窗口内容密度：160dpi = Android 基准 mdpi，1dp 恰好等于 1px，

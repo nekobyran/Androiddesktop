@@ -4,13 +4,18 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.net.Uri
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.util.Base64
 import android.util.Log
+import android.view.PixelCopy
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
+import android.webkit.WebSettings
 import android.webkit.WebView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -36,6 +41,7 @@ import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -438,6 +444,13 @@ class SelfOfficeWindowPanelTest {
                         "window.__messages=[];(()=>{const receive=window.SelfOfficeUi.receive;" +
                             "window.SelfOfficeUi.receive=message=>{window.__messages.push(message);return receive(message)}})()",
                     )
+                    var cacheMode = WebSettings.LOAD_DEFAULT
+                    scenario.onActivity { cacheMode = panel.webView.settings.cacheMode }
+                    assertEquals(
+                        "Office WebView must not reuse document-scoped media from its RAM cache",
+                        WebSettings.LOAD_NO_CACHE,
+                        cacheMode,
+                    )
                     panel.open(OfficeSource(Uri.fromFile(first), first.name))
                     val firstDocument = awaitMessage(panel) { it.optString("type") == "document" }
                     val firstId = firstDocument.getJSONObject("info").getLong("id")
@@ -824,12 +837,19 @@ class SelfOfficeWindowPanelTest {
     @Test
     fun toolbarTableFlowKeepsStructureThroughCellImeUndoAndSave() {
         val context = instrumentation.targetContext
+        val store = DesktopCustomizationStore(context)
+        val original = store.load()
+        val originalAndroidScale = GlobalUiScale.scale(context, DesktopDisplayMode.Android)
         val folder = File(context.cacheDir, "self-office-toolbar-table-${UUID.randomUUID()}").apply { mkdirs() }
         val source = File(folder, "工具栏表格.docx")
         writeTextDoc(source, "Intro")
         val recentIndex = File(context.filesDir, "office-recent.json")
         val previousRecent = recentIndex.takeIf { it.isFile }?.readBytes()
         try {
+            // Chromium ViewAndroid::OnSizeChangedInternal rounds physical bounds up to integer DIP.
+            // System density makes this DOM fixture's 320 CSS px representable without page scaling.
+            GlobalUiScale.setScale(context, DesktopDisplayMode.Android, 100)
+            store.save(original.copy(displayMode = DesktopDisplayMode.Android))
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                 lateinit var panel: SelfOfficeWindowPanel
                 var panelCreated = false
@@ -955,6 +975,8 @@ class SelfOfficeWindowPanelTest {
                 }
             }
         } finally {
+            GlobalUiScale.setScale(context, DesktopDisplayMode.Android, originalAndroidScale)
+            store.save(original)
             folder.deleteRecursively()
             if (previousRecent == null) recentIndex.delete()
             else recentIndex.writeBytes(previousRecent)
@@ -964,6 +986,9 @@ class SelfOfficeWindowPanelTest {
     @Test
     fun pickedImageFollowsTheNativeInsertPathAndUndoesCleanly() {
         val context = instrumentation.targetContext
+        val store = DesktopCustomizationStore(context)
+        val original = store.load()
+        val originalAndroidScale = GlobalUiScale.scale(context, DesktopDisplayMode.Android)
         val folder = File(context.cacheDir, "self-office-pick-${UUID.randomUUID()}").apply { mkdirs() }
         val source = File(folder, "插图.docx")
         SelfOfficeDocument.createText("docx").use { document ->
@@ -987,6 +1012,9 @@ class SelfOfficeWindowPanelTest {
         val recentIndex = File(context.filesDir, "office-recent.json")
         val previousRecent = recentIndex.takeIf { it.isFile }?.readBytes()
         try {
+            // Use the same system-density DOM fixture as the toolbar dialog test (integer DIP).
+            GlobalUiScale.setScale(context, DesktopDisplayMode.Android, 100)
+            store.save(original.copy(displayMode = DesktopDisplayMode.Android))
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                 lateinit var panel: SelfOfficeWindowPanel
                 var panelCreated = false
@@ -1117,6 +1145,8 @@ class SelfOfficeWindowPanelTest {
                 }
             }
         } finally {
+            GlobalUiScale.setScale(context, DesktopDisplayMode.Android, originalAndroidScale)
+            store.save(original)
             picked.delete()
             folder.deleteRecursively()
             if (previousRecent == null) recentIndex.delete()
@@ -1663,6 +1693,19 @@ class SelfOfficeWindowPanelTest {
                     assertEquals("段 256", paragraphText(source, 255))
 
                     js(panel.webView, "document.querySelector('#save-as').click()")
+                    val mismatchedExport = requireNotNull(saveAsFiles.poll(15, TimeUnit.SECONDS)) {
+                        "save-as callback for extension check"
+                    }
+                    val wrongExtension = File(folder, "错误扩展.xlsx")
+                    panel.completeExport(mismatchedExport, Uri.fromFile(wrongExtension))
+                    await("mismatched save-as extension reported") {
+                        js(panel.webView, "!document.querySelector('#notice').hidden") == "true"
+                    }
+                    assertTrue("mismatched extension does not create a workbook", !wrongExtension.exists())
+                    panel.cancelExport(mismatchedExport)
+                    await("mismatched save-as staging canceled") { !mismatchedExport.exists() }
+
+                    js(panel.webView, "document.querySelector('#save-as').click()")
                     val export = requireNotNull(saveAsFiles.poll(15, TimeUnit.SECONDS)) {
                         "save-as callback for target path"
                     }
@@ -2075,10 +2118,9 @@ class SelfOfficeWindowPanelTest {
     }
 
     private fun captureAndScan(panel: SelfOfficeWindowPanel, output: File): JSONObject {
-        val screenshot = requireNotNull(instrumentation.uiAutomation.takeScreenshot()) {
-            "UiAutomation screenshot unavailable"
-        }
-        val bounds = scanProbe(panel, screenshot)
+        val capture = takeAppScreenshot(panel)
+        val screenshot = capture.bitmap
+        val bounds = scanProbe(panel, screenshot, capture.windowRelative)
         FileOutputStream(output).use {
             check(screenshot.compress(Bitmap.CompressFormat.PNG, 100, it)) { "Unable to save ${output.name}" }
         }
@@ -2092,10 +2134,9 @@ class SelfOfficeWindowPanelTest {
         val deadline = SystemClock.uptimeMillis() + 4_000
         while (true) {
             awaitPaint(panel.webView)
-            val screenshot = requireNotNull(instrumentation.uiAutomation.takeScreenshot()) {
-                "UiAutomation screenshot unavailable"
-            }
-            val bounds = scanProbe(panel, screenshot)
+            val capture = takeAppScreenshot(panel)
+            val screenshot = capture.bitmap
+            val bounds = scanProbe(panel, screenshot, capture.windowRelative)
             if (bounds != null) {
                 FileOutputStream(output).use {
                     check(screenshot.compress(Bitmap.CompressFormat.PNG, 100, it)) { "Unable to save ${output.name}" }
@@ -2111,12 +2152,59 @@ class SelfOfficeWindowPanelTest {
         }
     }
 
-    private fun scanProbe(panel: SelfOfficeWindowPanel, screenshot: Bitmap): JSONObject? {
+    /**
+     * Captures this application's window instead of the display. An unrelated system dialog can be
+     * focused during a configuration change, while the app window still owns the pixels under test.
+     */
+    private fun takeAppScreenshot(panel: SelfOfficeWindowPanel): AppScreenshot {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            return AppScreenshot(
+                requireNotNull(instrumentation.uiAutomation.takeScreenshot()) {
+                    "UiAutomation screenshot unavailable"
+                },
+                windowRelative = false,
+            )
+        }
+        val activity = panel.context as? android.app.Activity
+            ?: throw AssertionError("Office panel is not hosted by an Activity")
+        val result = AtomicInteger(Int.MIN_VALUE)
+        val copied = AtomicReference<Bitmap>()
+        val latch = CountDownLatch(1)
+        instrumentation.runOnMainSync {
+            val root = activity.window.decorView
+            check(root.width > 0 && root.height > 0) { "Activity window has no drawable size" }
+            val bitmap = Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888)
+            copied.set(bitmap)
+            PixelCopy.request(
+                activity.window,
+                bitmap,
+                {
+                    result.set(it)
+                    latch.countDown()
+                },
+                Handler(Looper.getMainLooper()),
+            )
+        }
+        assertTrue("application window screenshot timed out", latch.await(10, TimeUnit.SECONDS))
+        val bitmap = requireNotNull(copied.get())
+        if (result.get() != PixelCopy.SUCCESS) {
+            bitmap.recycle()
+            throw AssertionError("application window screenshot failed: ${result.get()}")
+        }
+        return AppScreenshot(bitmap, windowRelative = true)
+    }
+
+    private fun scanProbe(
+        panel: SelfOfficeWindowPanel,
+        screenshot: Bitmap,
+        windowRelative: Boolean,
+    ): JSONObject? {
         val location = IntArray(2)
         var width = 0
         var height = 0
         instrumentation.runOnMainSync {
-            panel.webView.getLocationOnScreen(location)
+            if (windowRelative) panel.webView.getLocationInWindow(location)
+            else panel.webView.getLocationOnScreen(location)
             width = panel.webView.width
             height = panel.webView.height
         }
@@ -2141,31 +2229,57 @@ class SelfOfficeWindowPanelTest {
             .put("height", bottom - top + 1)
     }
 
+    private data class AppScreenshot(val bitmap: Bitmap, val windowRelative: Boolean)
+
     private fun resizeWebViewToCssWidth(panel: SelfOfficeWindowPanel, cssWidth: Int) {
-        val current = js(panel.webView, "innerWidth").toDoubleOrNull() ?: 0.0
-        require(current > 0.0) { "WebView has no CSS viewport" }
-        instrumentation.runOnMainSync {
-            val params = panel.webView.layoutParams
-            params.width = (panel.webView.width * cssWidth / current).roundToInt()
-            panel.webView.layoutParams = params
-        }
         var lastViewport = "{}"
-        try {
-            await("$cssWidth CSS viewport") {
-                val metrics = JSONObject(
-                    JSONTokener(
-                        js(
-                            panel.webView,
-                            """JSON.stringify({innerWidth:innerWidth,
-                                clientWidth:document.documentElement.clientWidth,
-                                viewportContent:document.querySelector('meta[name="viewport"]')?.content||''})""",
-                        ),
-                    ).nextValue().toString(),
-                )
-                lastViewport = metrics.toString()
-                metrics.getDouble("innerWidth") in (cssWidth - 1.0)..(cssWidth + 1.0) &&
-                    metrics.getInt("clientWidth") in (cssWidth - 1)..(cssWidth + 1)
+        var density = 1f
+        instrumentation.runOnMainSync { density = panel.resources.displayMetrics.density }
+        fun viewportMetrics(): JSONObject {
+            val metrics = JSONObject(
+                JSONTokener(
+                    js(
+                        panel.webView,
+                        """JSON.stringify({innerWidth:innerWidth,
+                            clientWidth:document.documentElement.clientWidth,
+                            devicePixelRatio:devicePixelRatio,
+                            visualWidth:visualViewport?.width??innerWidth,
+                            visualScale:visualViewport?.scale??1,
+                            viewportContent:document.querySelector('meta[name="viewport"]')?.content||''})""",
+                    ),
+                ).nextValue().toString(),
+            )
+            instrumentation.runOnMainSync {
+                metrics.put("nativeWidth", panel.webView.width)
+                metrics.put("nativeHeight", panel.webView.height)
+                metrics.put("nativeDensity", density)
             }
+            lastViewport = metrics.toString()
+            return metrics
+        }
+
+        fun matches(metrics: JSONObject): Boolean =
+            metrics.getDouble("innerWidth") in (cssWidth - 1.0)..(cssWidth + 1.0) &&
+                metrics.getInt("clientWidth") in (cssWidth - 1)..(cssWidth + 1)
+
+        try {
+            val nativeWidth = (cssWidth * density).roundToInt().coerceAtLeast(1)
+            val metaWidth = (nativeWidth / density).roundToInt()
+            val expectedMeta = Regex("(?:^|,)width=$metaWidth(?:,|$)")
+            instrumentation.runOnMainSync {
+                val params = panel.webView.layoutParams
+                params.width = nativeWidth
+                panel.webView.layoutParams = params
+            }
+            awaitFrames(panel.webView)
+            await("native layout and viewport profile for $nativeWidth px") {
+                val metrics = viewportMetrics()
+                metrics.getInt("nativeWidth") == nativeWidth &&
+                    expectedMeta.containsMatchIn(metrics.getString("viewportContent"))
+            }
+            // Fence after the production scale message has reached JS.
+            awaitPaint(panel.webView)
+            assertTrue("$cssWidth CSS viewport", matches(viewportMetrics()))
         } catch (error: AssertionError) {
             throw AssertionError("${error.message}; last viewport=$lastViewport", error)
         }

@@ -68,6 +68,9 @@ class SelfOfficeWindowPanel(
         settings.allowFileAccess = false
         settings.allowContentAccess = false
         settings.blockNetworkLoads = true
+        // Every editor asset is app-owned and served by the interceptor. Cached document media
+        // would outlive that document's handle and let an old URL return the previous image.
+        settings.cacheMode = WebSettings.LOAD_NO_CACHE
         settings.useWideViewPort = true
         settings.loadWithOverviewMode = false
         settings.setSupportZoom(false)

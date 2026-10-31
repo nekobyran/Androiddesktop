@@ -5,9 +5,20 @@ param(
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+$SdkRoot = [IO.Path]::GetFullPath($SdkRoot)
+if ($SdkRoot -notmatch '^(?i)[DH]:[\\/]+vibecoding[\\/]+sdk[\\/]*$') {
+    throw "SDK root must be D:\vibecoding\sdk or H:\vibecoding\sdk: $SdkRoot"
+}
 $env:PUB_CACHE = Join-Path $SdkRoot 'cache\pub'
 $env:CARGO_HOME = Join-Path $SdkRoot 'rust\cargo'
 $env:RUSTUP_HOME = Join-Path $SdkRoot 'rust\rustup'
+$rustToolchain = '1.97.0-x86_64-pc-windows-msvc'
+$env:RUSTUP_TOOLCHAIN = $rustToolchain
+$rustBin = Join-Path $SdkRoot "rust\rustup\toolchains\$rustToolchain\bin"
+if (-not (Test-Path -LiteralPath (Join-Path $rustBin 'cargo.exe') -PathType Leaf)) {
+    throw "Pinned cargo missing: $rustBin"
+}
+$env:PATH = @($rustBin, $env:PATH) -join ';'
 $env:CARGO_BUILD_JOBS = '1'
 
 $workspaceRoot = Split-Path -Parent $PSScriptRoot
@@ -116,7 +127,7 @@ if ($LASTEXITCODE -ne 0) { throw 'remote core tests failed.' }
 if ($LASTEXITCODE -ne 0) { throw 'remote core clippy failed.' }
 
 if ($WindowsBuild) {
-    & (Join-Path $PSScriptRoot 'Build-DesktopRemote.ps1') -Configuration debug
+    & (Join-Path $PSScriptRoot 'Build-DesktopRemote.ps1') -Configuration debug -SdkRoot $SdkRoot
     if ($LASTEXITCODE -ne 0) { throw 'Windows debug build failed.' }
 }
 

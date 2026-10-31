@@ -27,6 +27,7 @@ import io.github.androiddesktop.DesktopMaterialDialogItem
 import io.github.androiddesktop.DesktopMaterialDialogSpec
 import io.github.androiddesktop.Material3Tokens
 import io.github.androiddesktop.media.BuiltinMediaKind
+import io.github.androiddesktop.office.SelfOfficeFormats
 import org.json.JSONObject
 import java.io.File
 import java.util.Locale
@@ -51,8 +52,7 @@ class FileApplicationRouter(
     private var disposed = false
 
     companion object {
-        val officeExtensions = setOf("doc", "docx", "docm", "dot", "dotx", "odt", "ott", "fodt", "rtf", "pdf",
-            "xls", "xlsx", "xlsm", "ods", "ots", "fods", "ppt", "pptx", "pptm", "odp", "otp", "fodp", "odg")
+        val officeExtensions = SelfOfficeFormats.editableExtensions
         fun extension(title: String) = title.substringAfterLast('.', "").lowercase(Locale.ROOT)
         fun mimeType(title: String): String = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension(title)) ?: "application/octet-stream"
         fun builtin(title: String, mimeType: String? = null): BuiltinFileApplication? {
@@ -130,8 +130,17 @@ class FileApplicationRouter(
 
     private fun launch(choice: FileApplicationChoice, file: File?, uri: Uri, title: String, mimeType: String) {
         if (choice.builtin != null) {
-            // A File source keeps its file:// URI; a system URI is passed through unchanged.
-            openBuiltin(choice.builtin, if (file != null) Uri.fromFile(file) else uri, title)
+            // Keep the source URI while giving an extensionless system item the title suffix
+            // needed by the application-specific entry point.
+            val builtinTitle = if (extension(title).isEmpty()) {
+                MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeType)
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { "$title.$it" }
+                    ?: title
+            } else {
+                title
+            }
+            openBuiltin(choice.builtin, if (file != null) Uri.fromFile(file) else uri, builtinTitle)
             return
         }
         try {

@@ -113,6 +113,7 @@ if ($unsignedSplits.Count -eq 0) {
     if (!(Test-Path -Path $universalUnsigned)) { throw "Unsigned release APK missing under: $unsignedDir" }
     $unsignedSplits = @(Get-Item -Path $universalUnsigned)
 }
+& (Join-Path $PSScriptRoot 'Test-NoLibreOfficeApk.ps1') -ApkPath @($unsignedSplits.FullName)
 
 $zipalign = Join-Path $env:ANDROID_HOME 'build-tools\36.1.0\zipalign.exe'
 $apksigner = Join-Path $env:ANDROID_HOME 'build-tools\36.1.0\apksigner.bat'

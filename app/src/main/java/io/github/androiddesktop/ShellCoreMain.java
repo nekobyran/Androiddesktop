@@ -425,7 +425,7 @@ public final class ShellCoreMain {
         final String operation = parts.length == 0 ? "" : parts[0];
         switch (operation) {
             case "ping":
-                return "OK shellUid=" + Process.myUid() + " pid=" + Process.myPid() + " protocol=11"
+                return "OK shellUid=" + Process.myUid() + " pid=" + Process.myPid() + " protocol=12"
                         + " trustedDisplayAllowed=" + canCreateTrustedDisplay();
 
             case "workspace-visibility": {
@@ -1295,12 +1295,23 @@ public final class ShellCoreMain {
 
         synchronized void resize(int width, int height, int density) throws Exception {
             if (closed) throw new IllegalStateException("display session already closed id=" + displayId);
+            final boolean geometryChanged = width != this.width || height != this.height;
+            final boolean recreateEncoder = !mirror && geometryChanged && visible;
+            if (recreateEncoder && encoder != null) {
+                visible = false;
+                virtualDisplay.setSurface(null);
+                releaseIdleEncoder();
+            }
             virtualDisplay.resize(width, height, density);
             this.width = width;
             this.height = height;
             this.density = density;
             if (!mirror) ActivityTaskRouter.applyDisplayConfiguration(displayId, density, fontScale);
-            requestSyncFrame();
+            if (recreateEncoder) {
+                setVisible(true);
+            } else {
+                requestSyncFrame();
+            }
         }
 
         private float fontScale = 1f;
@@ -1343,7 +1354,10 @@ public final class ShellCoreMain {
 
         private void startEncoding() {
             final MediaCodec codec = encoder;
-            final int generation = ++encodeGeneration;
+            final int generation;
+            synchronized (clientLock) {
+                generation = ++encodeGeneration;
+            }
             encodeThread = new Thread(() -> encodeLoop(codec, generation), "Androiddesktop-display-encode-" + displayId);
             encodeThread.setDaemon(true);
             encodeThread.start();
@@ -1397,7 +1411,10 @@ public final class ShellCoreMain {
 
         private synchronized void releaseIdleEncoder() {
             if (visible || closed || encoder == null) return;
-            encodeGeneration++;
+            synchronized (clientLock) {
+                encodeGeneration++;
+                codecConfig.clear();
+            }
             synchronized (renderLock) { renderLock.notifyAll(); }
             encodeThread.interrupt();
             MediaCodec previous = encoder;
@@ -1407,12 +1424,14 @@ public final class ShellCoreMain {
             runQuietly(previous::stop);
             runQuietly(previous::release);
             runQuietly(previousSurface::release);
-            synchronized (clientLock) { codecConfig.clear(); }
             System.out.println("display-idle-reclaimed displayId=" + displayId + " taskRetained=true");
         }
 
         String stats() {
-            return "OK displayStats displayId=" + displayId + " visible=" + visible + " encoderLive=" + (encoder != null)
+            return "OK displayStats displayId=" + displayId
+                    + " logicalWidth=" + width + " logicalHeight=" + height
+                    + " codedWidth=" + codedWidth + " codedHeight=" + codedHeight
+                    + " visible=" + visible + " encoderLive=" + (encoder != null)
                     + " encodedFrames=" + encodedFrames + " streamName=" + streamName
                     + " mirror=" + mirror + " inputSourceDisplayId=" + inputSourceDisplayId
                     + (mirror ? " sourceWidth=" + sourceWidth + " sourceHeight=" + sourceHeight
@@ -1428,6 +1447,10 @@ public final class ShellCoreMain {
                     }
                     if (closed || generation != encodeGeneration) break;
                     final int index = codec.dequeueOutputBuffer(info, 10_000L);
+                    if (generation != encodeGeneration) {
+                        if (index >= 0) codec.releaseOutputBuffer(index, false);
+                        break;
+                    }
                     if (index >= 0) {
                         try {
                             if (info.size > 0) {
@@ -1438,16 +1461,20 @@ public final class ShellCoreMain {
                                 final byte[] data = new byte[info.size];
                                 buffer.get(data);
                                 if ((info.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) {
-                                    cacheCodecConfig(new EncodedPacket(info.flags, info.presentationTimeUs, data));
+                                    cacheCodecConfig(
+                                            new EncodedPacket(info.flags, info.presentationTimeUs, data), generation);
                                 }
-                                sendPacket(info.flags, info.presentationTimeUs, data);
-                                if ((info.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) encodedFrames++;
+                                sendPacket(info.flags, info.presentationTimeUs, data, generation);
+                                if ((info.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0 &&
+                                        generation == encodeGeneration) {
+                                    encodedFrames++;
+                                }
                             }
                         } finally {
                             codec.releaseOutputBuffer(index, false);
                         }
                     } else if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                        cacheCodecConfigFromFormat(codec.getOutputFormat());
+                        cacheCodecConfigFromFormat(codec.getOutputFormat(), generation);
                     }
                 }
             } catch (Throwable error) {
@@ -1455,7 +1482,7 @@ public final class ShellCoreMain {
             }
         }
 
-        private void cacheCodecConfigFromFormat(MediaFormat format) {
+        private void cacheCodecConfigFromFormat(MediaFormat format, int generation) {
             final List<EncodedPacket> packets = new ArrayList<>(2);
             for (String key : new String[] {"csd-0", "csd-1"}) {
                 final ByteBuffer source = format.getByteBuffer(key);
@@ -1467,6 +1494,7 @@ public final class ShellCoreMain {
             }
             if (packets.isEmpty()) return;
             synchronized (clientLock) {
+                if (generation != encodeGeneration) return;
                 codecConfig.clear();
                 codecConfig.addAll(packets);
                 final DataOutputStream output = streamOutput;
@@ -1480,9 +1508,10 @@ public final class ShellCoreMain {
             }
         }
 
-        private void cacheCodecConfig(EncodedPacket packet) {
+        private void cacheCodecConfig(EncodedPacket packet, int generation) {
             if (packet.data.length == 0) return;
             synchronized (clientLock) {
+                if (generation != encodeGeneration) return;
                 codecConfig.clear();
                 codecConfig.add(packet);
             }
@@ -1496,9 +1525,10 @@ public final class ShellCoreMain {
             codec.setParameters(parameters);
         }
 
-        private void sendPacket(int flags, long ptsUs, byte[] data) {
+        private void sendPacket(int flags, long ptsUs, byte[] data, int generation) {
             if (data.length <= 0 || data.length > MAX_STREAM_PACKET_BYTES) return;
             synchronized (clientLock) {
+                if (generation != encodeGeneration) return;
                 final DataOutputStream output = streamOutput;
                 if (output == null) return;
                 try {
@@ -1525,7 +1555,7 @@ public final class ShellCoreMain {
             if (!mirror) ActivityTaskRouter.TASK_OWNERSHIP.forgetDisplay(displayId);
             InputInjector.release(displayId, inputSourceDisplayId);
             if (idleRelease != null) idleRelease.cancel(false);
-            encodeGeneration++;
+            synchronized (clientLock) { encodeGeneration++; }
             synchronized (renderLock) { renderLock.notifyAll(); }
             closeQuietly(streamServer);
             synchronized (clientLock) {
@@ -1769,13 +1799,24 @@ public final class ShellCoreMain {
                 return "ERR task-status package=" + packageName + " not present on display=" + displayId;
             }
             final ComponentName top = task.topActivity;
-            if (top == null || !packageName.equals(top.getPackageName())) {
-                return "ERR task-status package=" + packageName + " not top on display=" + displayId
-                        + " top=" + (top != null ? safe(top.flattenToShortString()) : "null");
+            final ComponentName base = task.baseActivity;
+            final Intent baseIntent = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ? task.baseIntent : null;
+            final ComponentName baseComponent = baseIntent != null ? baseIntent.getComponent() : null;
+            if (top == null) {
+                return "ERR task-status target=" + packageName + " top=null on display=" + displayId;
             }
+            final boolean topMatches = packageName.equals(top.getPackageName());
+            if (!topMatches && !taskRootBelongsToPackage(task, packageName)) {
+                return "ERR task-status target=" + packageName + " root=" + safe(nodeName(base, baseComponent))
+                        + " top=" + safe(top.flattenToShortString()) + " on display=" + displayId;
+            }
+            final boolean redirected = !topMatches;
             return "OK taskStatus displayId=" + displayId
                     + " taskId=" + taskId(task)
-                    + " top=" + safe(top.flattenToShortString());
+                    + " target=" + packageName
+                    + " root=" + safe(nodeName(base, baseComponent))
+                    + " top=" + safe(top.flattenToShortString())
+                    + " redirected=" + redirected;
         }
 
         static String moveTaskToDisplay(int sourceDisplayId, int targetDisplayId, String packageName, int userId) {
@@ -2068,12 +2109,20 @@ public final class ShellCoreMain {
 
         private static boolean belongsToPackage(ActivityManager.RunningTaskInfo task, String packageName) {
             if (task.topActivity != null && packageName.equals(task.topActivity.getPackageName())) return true;
+            return taskRootBelongsToPackage(task, packageName);
+        }
+
+        private static boolean taskRootBelongsToPackage(ActivityManager.RunningTaskInfo task, String packageName) {
             if (task.baseActivity != null && packageName.equals(task.baseActivity.getPackageName())) return true;
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false;
             final Intent baseIntent = task.baseIntent;
-
             final ComponentName component = baseIntent != null ? baseIntent.getComponent() : null;
             return component != null && packageName.equals(component.getPackageName());
+        }
+
+        private static String nodeName(ComponentName activity, ComponentName intentComponent) {
+            final ComponentName node = activity != null ? activity : intentComponent;
+            return node != null ? node.flattenToShortString() : "null";
         }
     }
 

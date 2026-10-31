@@ -9,9 +9,20 @@ param(
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+$SdkRoot = [IO.Path]::GetFullPath($SdkRoot)
+if ($SdkRoot -notmatch '^(?i)[DH]:[\\/]+vibecoding[\\/]+sdk[\\/]*$') {
+    throw "SDK root must be D:\vibecoding\sdk or H:\vibecoding\sdk: $SdkRoot"
+}
 $env:PUB_CACHE = Join-Path $SdkRoot 'cache\pub'
 $env:CARGO_HOME = Join-Path $SdkRoot 'rust\cargo'
 $env:RUSTUP_HOME = Join-Path $SdkRoot 'rust\rustup'
+$rustToolchain = '1.97.0-x86_64-pc-windows-msvc'
+$env:RUSTUP_TOOLCHAIN = $rustToolchain
+$rustBin = Join-Path $SdkRoot "rust\rustup\toolchains\$rustToolchain\bin"
+if (-not (Test-Path -LiteralPath (Join-Path $rustBin 'cargo.exe') -PathType Leaf)) {
+    throw "Pinned cargo missing: $rustBin"
+}
+$env:PATH = @($rustBin, $env:PATH) -join ';'
 $env:CARGO_TARGET_DIR = Join-Path $SdkRoot 'cargo-target\androiddesktop-remote-windows'
 $env:CARGO_BUILD_JOBS = '1'
 $env:CMAKE_BUILD_PARALLEL_LEVEL = '2'

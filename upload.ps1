@@ -110,10 +110,14 @@ try {
     }
 
     $cargoHome = 'D:\vibecoding\sdk\rust\cargo'
-    $cargo = Join-Path $cargoHome 'bin\cargo.exe'
+    $rustupHome = 'D:\vibecoding\sdk\rust\rustup'
+    $rustToolchain = '1.97.0-x86_64-pc-windows-msvc'
+    $cargo = Join-Path $rustupHome "toolchains\$rustToolchain\bin\cargo.exe"
     if (-not (Test-Path -LiteralPath $cargo -PathType Leaf)) { throw "Cargo executable missing: $cargo" }
     $env:CARGO_HOME = $cargoHome
-    $env:RUSTUP_HOME = 'D:\vibecoding\sdk\rust\rustup'
+    $env:RUSTUP_HOME = $rustupHome
+    $env:RUSTUP_TOOLCHAIN = $rustToolchain
+    $env:PATH = @((Split-Path -Parent $cargo), (Join-Path $cargoHome 'bin'), $env:PATH) -join ';'
     # Rust 用 MSVC 工具链编译 proc-macro 与 build script，需要 link.exe；
     # 和 Build-Release.ps1 一样先把 vcvars64 的环境变量导入当前进程。
     $vcvars = 'D:\vibecoding\sdk\visual-studio-build-tools-vs2022\VC\Auxiliary\Build\vcvars64.bat'

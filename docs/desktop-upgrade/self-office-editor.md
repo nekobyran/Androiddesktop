@@ -1,10 +1,18 @@
 # 自研文档编辑界面
 
-## 当前接入状态（2026-10-30）
+## 0.3.44 生产接入与边界
+
+正式“文档”入口已切换到 `SelfOfficeWindowPanel`，不再构建、下载或打包 LibreOffice。文件选择器和文件应用路由只把 DOCX、ODT 交给自研编辑器；其他格式会显示明确的不支持提示并保持原文件不变。标题栏的打印动作使用 WebView 的 Android `PrintManager`，是否保存 PDF 由系统打印服务决定；产品没有独立 PDF 编辑或 PDF 导出能力。
+
+同一 URI 只保留一个文档窗口，重复打开会聚焦已有窗口。另存为在选择器和引擎两层校验扩展名，DOCX 只能写成 `.docx`，ODT 只能写成 `.odt`。普通 `file://` 保存使用 `AtomicFile`；系统 `content://` 源不做不可靠的原位截断写入，保存时会要求使用“另存为”落到本地文件。
+
+冷启动恢复边界：当前未保存修改只在进程内的 Rust 文档对象和窗口生命周期中存在，最近文档索引只记录 URI 与标题，不记录编辑内容或未提交 revision。应用进程被系统终止后无法恢复 dirty 内容；重新打开源文件得到的是最后一次成功保存的版本。工作副本仍是 `filesDir` 下的临时文件，不构成崩溃恢复协议。
+
+## 开发与验证记录（2026-10-30）
 
 新增 `SelfOfficeWindowPanel`、后台文档所有者 `SelfOfficeEngine` 和 `office/self-editor.html`，直接调用现有 Rust 文档句柄。正文使用真实 DOM 选区，按段落和 UTF-16 偏移发送编辑命令；组合输入结束后才提交一次操作。普通输入只查询受影响段落，Rust 确认的 DOM 与当前内容相等时保留正在输入的节点。结构变化才重查块树与段落，并复用未变段落和图片。文档点字号、纸张尺寸与工具栏的系统字号分开设置。
 
-这些文件目前是开发中的实际编辑链路，**尚未接入正式应用入口**。前一轮四 ABI APK、AndroidTest 与 Lint 已构建通过，自研编辑器的真实输入、保存／关闭、加载保护与 DPI 三项检查均通过。本轮继续实现表格、文本框与图片编辑，当前源码的独立运行结果见下节。正式 Office 入口仍使用 LibreOffice。完整分页、对象排版、批注及 WPS 级能力尚未完成。
+这些文件已经接入 0.3.44 的正式应用入口。下列构建和运行结果记录生产接线前的组件验证；0.3.44 移除 LibreOffice 后的 APK 与 AndroidTest 验收需按本节边界重新执行。完整分页、对象排版、批注及 WPS 级能力尚未完成。
 
 ## 结构与图片编辑（本轮）
 
@@ -69,7 +77,7 @@ HTML 按结构树创建实际 `table`／`tr`／`td`，文本框以块状边框�
 
 最新 Kotlin 主源码与 AndroidTest 已在共享构建队列中以 2048 MiB 堆编译通过：`compile-latest-20261030-011958` 实际执行主源码与测试编译，`compile-latest-20261030-012436` 对后续测试修改再次实际编译成功，`012924` 确认当前源码均为 up-to-date。最初 `010035` 记录的测试失败来自将 `WebView.VisualStateCallback` 当作普通 View API 调用，已修正调用类型，失败日志保留。00:17 的旧结果没有用作当前源码的通过证据。
 
-当前 Android 所有者、测试和 Rust 源码已冻结，四 ABI、APK、AndroidTest 与 Lint，以及同一专用 MuMu 2 上的实际 WebView／InputConnection、保存／关闭和两模式 DPI 检查均已完成。最终 APK 中仍包含生产 LibreOffice 引擎，新编辑器暂未作为文件打开入口。
+当时完成四 ABI、APK、AndroidTest 与 Lint，以及专用 MuMu 2 上的 WebView／InputConnection、保存／关闭和两模式 DPI 检查；该历史 APK 仍包含 LibreOffice，不能作为 0.3.44 的无 LibreOffice 证据。
 
 ## Rust 宿主结果（2026-10-30）
 

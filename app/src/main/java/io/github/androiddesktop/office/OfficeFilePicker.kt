@@ -27,14 +27,28 @@ import java.io.File
 /** Application-owned chooser; the existing file controller owns enumeration and permission IO. */
 class OfficeFilePicker(private val activity: Activity, private val dialogs: DesktopMaterialDialogHost,
     private val controller: AndroidFileManagerController) {
-    fun open(title: String, extensions: Set<String>, selected: (OfficeSource) -> Unit) =
-        show(title, extensions, null, {}, selected)
+    fun open(
+        title: String,
+        extensions: Set<String>,
+        cancelled: () -> Unit = {},
+        selected: (OfficeSource) -> Unit,
+    ) = show(title, extensions, null, cancelled, selected = selected)
 
-    fun save(name: String, cancelled: () -> Unit, selected: (Uri) -> Unit) =
-        show(activity.getString(R.string.media_save_file_copy), emptySet(), name, cancelled) { selected(it.uri) }
+    fun save(
+        name: String,
+        requiredExtension: String? = null,
+        cancelled: () -> Unit,
+        selected: (Uri) -> Unit,
+    ) = show(
+        activity.getString(R.string.media_save_file_copy),
+        emptySet(),
+        requiredExtension?.let { SelfOfficeFormats.documentFileName(name, it) } ?: name,
+        cancelled,
+        requiredExtension?.trim()?.trimStart('.')?.lowercase(),
+    ) { selected(it.uri) }
 
     private fun show(title: String, extensions: Set<String>, saveName: String?, cancelled: () -> Unit,
-        selected: (OfficeSource) -> Unit) {
+        requiredExtension: String? = null, selected: (OfficeSource) -> Unit) {
         fun dp(value: Int) = (value * activity.resources.displayMetrics.density).toInt()
         val content = LinearLayout(activity).apply { orientation=LinearLayout.VERTICAL }
         val locations = controller.locations.map { it.label to it.path }
@@ -92,6 +106,10 @@ class OfficeFilePicker(private val activity: Activity, private val dialogs: Desk
         val saveAction=if (saveName == null) null else DesktopMaterialDialogAction("save", "保存", dismissAfterClick=false) {
             val name=nameInput.text.toString().trim()
             if (name.isBlank() || name=="." || name==".." || '/' in name || '\\' in name) nameField.error="请输入有效的文件名"
+            else if (requiredExtension != null &&
+                !name.endsWith(".$requiredExtension", ignoreCase = true)) {
+                nameField.error="此文档只能另存为 .$requiredExtension 文件"
+            }
             else {
                 nameField.error=null
                 val target=OfficeSource(Uri.fromFile(File(currentPath, name)), name)

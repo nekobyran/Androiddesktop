@@ -32,10 +32,10 @@ import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.net.Uri
-import io.github.androiddesktop.office.OfficeWindowPanel
 import io.github.androiddesktop.office.OfficeSource
-import io.github.androiddesktop.office.OfficePdfPrintAdapter
 import io.github.androiddesktop.office.OfficeFilePicker
+import io.github.androiddesktop.office.SelfOfficeFormats
+import io.github.androiddesktop.office.SelfOfficeWindowPanel
 import io.github.androiddesktop.files.FileApplicationRouter
 import io.github.androiddesktop.files.BuiltinFileApplication
 import io.github.androiddesktop.media.BuiltinMediaKind
@@ -301,10 +301,11 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     private val pendingFileTabs = linkedMapOf<Int, FileTabTransfer>()
     private val settingsPanels = linkedMapOf<Int, DesktopSettingsPanel>()
     private val browserPanels = linkedMapOf<Int, AndroidDesktopBrowserPanel>()
-    private val officePanels = linkedMapOf<Int, OfficeWindowPanel>()
+    private val officePanels = linkedMapOf<Int, SelfOfficeWindowPanel>()
     private val mediaPanels = linkedMapOf<Int, BuiltinMediaPanel>()
     private val pendingMediaSources = linkedMapOf<Int, Pair<Uri, String>>()
     private val pendingOfficeSources = linkedMapOf<Int, OfficeSource>()
+    private val officeSourceKeys = linkedMapOf<Int, String>()
     private val officeFilePicker by lazy { OfficeFilePicker(this, this, fileManagerController) }
     private val pendingBrowserTabs = linkedMapOf<Int, BrowserTabTransfer>()
     private val fileManagerControllerDelegate = lazy { AndroidFileManagerController(this) }
@@ -2898,7 +2899,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     )
 
     private fun isBrowserApp(app: DesktopApp): Boolean = app.packageName == internalBrowserPackage
-    private fun officeApp(): DesktopApp = DesktopApp("文档", internalOfficePackage, "▤", "本地 Word / PDF / OpenDocument 编辑与导出")
+    private fun officeApp(): DesktopApp = DesktopApp("文档", internalOfficePackage, "▤", "自研本地 DOCX / ODT 文本编辑")
     private fun isOfficeApp(app: DesktopApp): Boolean = app.packageName == internalOfficePackage
 
     /**
@@ -2910,7 +2911,28 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     private fun isHostedToolApp(app: DesktopApp): Boolean =
         app.packageName.startsWith(internalToolPackagePrefix)
     fun openOfficeDocument(uri: Uri, title: String) {
-        addWindow(officeApp().copy(label=title), DisplayMode.PlaceholderSurface, title, allowDuplicate=true, officeInitial=OfficeSource(uri, title))
+        val source = OfficeSource(uri, title)
+        if (!SelfOfficeFormats.supports(source)) {
+            showDesktopMaterialDialog(
+                DesktopMaterialDialogSpec(
+                    title = "当前不能编辑此文档",
+                    message = SelfOfficeFormats.unsupportedMessage(source),
+                    positiveAction = DesktopMaterialDialogAction("close", "关闭"),
+                ),
+            )
+            return
+        }
+        val sourceKey = SelfOfficeFormats.sourceKey(source)
+        val existingWindowId = officeSourceKeys.entries.firstOrNull { (id, key) ->
+            key == sourceKey && columnViews.containsKey(id) && id !in closingWindowIds
+        }?.key
+        if (existingWindowId != null) {
+            focusColumn(existingWindowId)
+            toggleLauncher(false)
+            updateConsole("复用已打开的文档 · windowId=$existingWindowId · uri=$uri")
+            return
+        }
+        addWindow(officeApp().copy(label=title), DisplayMode.PlaceholderSurface, title, allowDuplicate=true, officeInitial=source)
     }
     private fun mediaApp(kind: BuiltinMediaKind): DesktopApp = DesktopApp(
         label = when (kind) { BuiltinMediaKind.Audio -> "音乐"; BuiltinMediaKind.Video -> "视频"; BuiltinMediaKind.Image -> "图片"; BuiltinMediaKind.Text -> "文本" },
@@ -3888,7 +3910,10 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         windowApps[id] = app
         if (builtInBrowser && browserInitialTab != null) pendingBrowserTabs[id] = browserInitialTab
         if (builtInFiles && fileInitialTab != null) pendingFileTabs[id] = fileInitialTab
-        if (builtInOffice && officeInitial != null) pendingOfficeSources[id] = officeInitial
+        if (builtInOffice && officeInitial != null) {
+            pendingOfficeSources[id] = officeInitial
+            officeSourceKeys[id] = SelfOfficeFormats.sourceKey(officeInitial)
+        }
         if (builtInMedia && mediaInitial != null) pendingMediaSources[id] = mediaInitial
         val view = buildColumnView(window)
         attachManagedWindow(id, view, initialBounds)
@@ -3988,17 +4013,20 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
                 FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
             )
         } else if (isOfficeApp(window.app)) {
-            val panel = OfficeWindowPanel(this, this, pendingOfficeSources.remove(window.id),
-                onOpen = { officeFilePicker.open("打开文档", setOf("doc", "docx", "docm", "odt", "rtf", "pdf", "xls", "xlsx", "ods", "ppt", "pptx", "odp")) { source -> openOfficeDocument(source.uri, source.title) } },
+            val panel = SelfOfficeWindowPanel(this, this, pendingOfficeSources.remove(window.id),
+                onOpen = { officeFilePicker.open("打开文档", SelfOfficeFormats.editableExtensions) { source -> openOfficeDocument(source.uri, source.title) } },
                 onSaveAs = { editor, file, title ->
-                    officeFilePicker.save(title, cancelled={ editor.cancelExport(file) }) { target -> editor.completeExport(file, target) }
+                    officeFilePicker.save(title, file.extension, cancelled={ editor.cancelExport(file) }) { target -> editor.completeExport(file, target) }
                 },
-                onInsertImage = { editor -> officeFilePicker.open("插入图片", setOf("png", "jpg", "jpeg", "webp", "gif", "bmp", "svg")) { source -> editor.insertImage(source.uri) } },
-                onPrint = { document -> OfficePdfPrintAdapter.print(this, document) { cause ->
-                    showDesktopMaterialDialog(DesktopMaterialDialogSpec(title="打印失败", message=cause.message,
-                        positiveAction=DesktopMaterialDialogAction("close", "关闭")))
-                } },
-                onSourceChanged = { source -> updateBuiltinWindowTitle(window.id, source.title) })
+                onPickImage = { _, done -> officeFilePicker.open(
+                    "插入图片",
+                    setOf("png", "jpg", "jpeg", "webp", "gif", "bmp", "svg"),
+                    cancelled = { done(null) },
+                ) { source -> done(source.uri) } },
+                onSourceChanged = { source ->
+                    officeSourceKeys[window.id] = SelfOfficeFormats.sourceKey(source)
+                    updateBuiltinWindowTitle(window.id, source.title)
+                })
             officePanels[window.id] = panel
             surface.addView(panel, FrameLayout.LayoutParams(-1, -1))
         } else if (mediaKind(window.app) != null) {
@@ -4420,6 +4448,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         settingsPanels.remove(id)
         browserPanels.remove(id)?.dispose()
         officePanels.remove(id)?.dispose()
+        officeSourceKeys.remove(id)
         mediaPanels.remove(id)?.dispose()
         pendingMediaSources.remove(id)
         pendingOfficeSources.remove(id)
@@ -6208,6 +6237,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         mediaPanels.clear()
         pendingMediaSources.clear()
         officePanels.clear()
+        officeSourceKeys.clear()
         pendingOfficeSources.clear()
         browserPanels.clear()
         pendingBrowserTabs.clear()

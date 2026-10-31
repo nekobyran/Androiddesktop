@@ -15,9 +15,7 @@ pub use desktop_identity_migration::{desktop_items_migrate_v1, workbench_migrate
 pub use dock_windows::dock_window_plan;
 mod display_profiles;
 pub mod office;
-mod office_comments;
 mod office_jni;
-mod office_tiles;
 
 mod desktop_app_widgets;
 pub use desktop_app_widgets::{
@@ -34,38 +32,6 @@ pub use browser_library::{
     BROWSER_LIBRARY_ACTION_HISTORY_REMOVE, BROWSER_LIBRARY_ACTION_HISTORY_VISIT,
     BROWSER_LIBRARY_COLLECTION_BOOKMARKS, BROWSER_LIBRARY_COLLECTION_HISTORY,
 };
-
-#[no_mangle]
-pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_officeVisibleTiles(
-    mut env: JNIEnv,
-    _class: JClass,
-    doc_width: jfloat,
-    doc_height: jfloat,
-    zoom: jfloat,
-    dpr: jfloat,
-    left: jfloat,
-    top: jfloat,
-    width: jfloat,
-    height: jfloat,
-) -> jfloatArray {
-    let values = office_tiles::visible_tiles(
-        [doc_width, doc_height],
-        [zoom, dpr],
-        [left, top, width, height],
-    );
-    jni_float_array(&mut env, &values, "office tiles")
-}
-
-#[no_mangle]
-pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_officeCommentText(
-    mut env: JNIEnv,
-    _class: JClass,
-    html: JString,
-) -> jstring {
-    let result = jni_string_arg(&mut env, &html, "office comment html")
-        .map(|html| office_comments::comment_text_from_html(&html));
-    jni_command_result(&mut env, result, "office comment text")
-}
 
 #[no_mangle]
 pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_displayScaleProfile(

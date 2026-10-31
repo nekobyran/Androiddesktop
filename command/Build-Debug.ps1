@@ -130,6 +130,7 @@ foreach ($abi in @('arm64-v8a', 'armeabi-v7a', 'x86_64', 'x86')) {
     if (!$element) { throw "Debug APK metadata missing ABI: $abi" }
     $apk = Join-Path (Split-Path -Parent $metadataPath) $element.outputFile
     if (!(Test-Path -LiteralPath $apk)) { throw "Debug APK missing: $apk" }
+    & (Join-Path $PSScriptRoot 'Test-NoLibreOfficeApk.ps1') -ApkPath $apk
     $dest = Join-Path $OutputDirectory "Androiddesktop-debug-$abi.apk"
     Copy-Item -LiteralPath $apk -Destination $dest -Force
     "BUILD_OK abi=$abi version=$($element.versionName) path=$dest bytes=$((Get-Item -LiteralPath $dest).Length)"

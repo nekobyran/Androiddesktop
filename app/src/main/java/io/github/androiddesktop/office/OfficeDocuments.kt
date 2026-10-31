@@ -9,13 +9,39 @@ import java.io.File
 
 data class OfficeSource(val uri: Uri, val title: String)
 
-enum class OfficeDocumentKind(val label: String, internal val factory: String, internal val extension: String) {
-    Word("Word 文档", "swriter", "docx"),
-    Spreadsheet("电子表格", "scalc", "xlsx"),
-    Presentation("演示文稿", "simpress", "pptx"),
+object SelfOfficeFormats {
+    val editableExtensions = setOf("docx", "odt")
+    const val supportedLabel = "DOCX、ODT"
+
+    fun extension(source: OfficeSource): String? =
+        sourceExtensions(source).firstOrNull { it in editableExtensions }
+
+    fun supports(source: OfficeSource): Boolean = extension(source) != null
+
+    fun sourceKey(source: OfficeSource): String = source.uri.normalizeScheme().toString()
+
+    fun documentFileName(title: String, extension: String): String {
+        val suffix = ".${extension.lowercase()}"
+        if (title.endsWith(suffix, ignoreCase = true)) return title
+        val base = title.substringBeforeLast('.', title).ifBlank { "未命名文档" }
+        return "$base$suffix"
+    }
+
+    private fun sourceExtensions(source: OfficeSource): List<String> = listOf(
+        source.title.substringAfterLast('.', ""),
+        source.uri.lastPathSegment.orEmpty().substringAfterLast('.', ""),
+    ).filter { it.isNotBlank() }.map { it.lowercase() }
+
+    private fun detectedExtension(source: OfficeSource): String? = sourceExtensions(source).firstOrNull()
+
+    fun unsupportedMessage(source: OfficeSource): String {
+        val extension = detectedExtension(source)
+        val subject = extension?.let { ".${it.uppercase()} 文件" } ?: "此文件"
+        return "当前自研 Office 仅支持编辑 $supportedLabel 文本文档，不能打开$subject。文件未被修改。"
+    }
 }
 
-/** Called on the Office worker; keeps document metadata and new files outside disposable cache. */
+/** Called on the Office worker; keeps recent source metadata outside disposable cache. */
 internal object OfficeDocuments {
     private fun index(context: Context) = AtomicFile(File(context.filesDir, "office-recent.json"))
 
@@ -41,16 +67,5 @@ internal object OfficeDocuments {
             file.failWrite(output)
             throw error
         }
-    }
-
-    fun newFile(context: Context, kind: OfficeDocumentKind): File {
-        val directory = File(context.filesDir, "documents").apply { mkdirs() }
-        var number = 1
-        var file = File(directory, "${kind.label}.${kind.extension}")
-        while (file.exists()) {
-            number++
-            file = File(directory, "${kind.label} $number.${kind.extension}")
-        }
-        return file
     }
 }

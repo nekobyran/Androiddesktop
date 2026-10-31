@@ -42,6 +42,7 @@ if (-not (Test-Path -LiteralPath $rustdoc -PathType Leaf)) { throw "Pinned rustd
 $env:RUSTUP_TOOLCHAIN = $toolchain
 $env:RUSTC = $rustc
 $env:RUSTDOC = $rustdoc
+$env:PATH = @((Join-Path $env:RUSTUP_HOME "toolchains/$toolchain/bin"), $env:PATH) -join ';'
 
 $targets = @(
     @{ Rust = 'aarch64-linux-android'; Abi = 'arm64-v8a'; Linker = 'aarch64-linux-android24-clang.cmd' },

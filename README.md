@@ -60,13 +60,19 @@ Release 构建与签名：
 cd D:\vibecoding\project\Androiddesktop
 # 仅首次或全新开发机执行；初始化后请安全备份 app/signing 下的本地签名材料
 .\command\Initialize-ReleaseSigning.ps1
-.\command\Build-Release.ps1
+& D:\vibecoding\project\codex-desktop-keeper\command\Invoke-LowMemoryBuild.ps1 `
+  -Executable (Get-Command pwsh).Source `
+  -Arguments @('-NoProfile', '-File', 'D:\vibecoding\project\Androiddesktop\command\Build-Release.ps1') `
+  -WorkingDirectory D:\vibecoding\project\Androiddesktop
 ```
 
 产物路径：
 
 ```text
-D:\vibecoding\release\Androiddesktop\release\Androiddesktop-release.apk
+D:\vibecoding\release\Androiddesktop\release\Androiddesktop-release-arm64-v8a.apk
+D:\vibecoding\release\Androiddesktop\release\Androiddesktop-release-armeabi-v7a.apk
+D:\vibecoding\release\Androiddesktop\release\Androiddesktop-release-x86_64.apk
+D:\vibecoding\release\Androiddesktop\release\Androiddesktop-release-x86.apk
 ```
 
 首次构建前只执行一次 `.\command\Initialize-ReleaseSigning.ps1`，它会在 `app/signing/` 创建固定的 `androiddesktop-release.jks` 与 `release.local.properties`；两者都被 `.gitignore` 排除，必须一起安全备份。`Build-Release.ps1` 绝不会自动生成替代密钥：任一文件缺失会直接失败，避免版本之间随机换签。也可通过 `ANDROIDDESKTOP_KEYSTORE`、`ANDROIDDESKTOP_KEY_ALIAS`、`ANDROIDDESKTOP_KEYSTORE_PASS`、`ANDROIDDESKTOP_KEY_PASS` 显式覆盖本地签名配置。
@@ -79,7 +85,7 @@ D:\vibecoding\release\Androiddesktop\release\Androiddesktop-release.apk
 - 参考 [ShizukuRemoteProcess](https://github.com/RikkaApps/Shizuku-API/blob/master/api/src/main/java/rikka/shizuku/ShizukuRemoteProcess.java)（Apache-2.0）的 Binder 文件描述符传递方式：Shizuku UserService 连接并验证核心 socket 的特权 UID，再传递 ParcelFileDescriptor；控制、输入与画面流均使用该连接，适用于禁止普通应用直接连接 shell socket 的 SELinux 系统。传递后读写不经过逐帧 Binder 转发。
 - 窗口任务归属使用 AOSP [ITaskStackListener](https://github.com/aosp-mirror/platform_frameworks_base/blob/android15-release/core/java/android/app/ITaskStackListener.aidl)（Apache-2.0）的显示变更和移除事件：只按已创建任务的 ID 恢复所属 VirtualDisplay，显式移出与关闭解除归属，不按包名抢占其他任务，也不轮询整个桌面。
 - 真实应用显示参考 [scrcpy NewDisplayCapture](https://github.com/Genymobile/scrcpy/blob/master/server/src/main/java/com/genymobile/scrcpy/video/NewDisplayCapture.java)（Apache-2.0）与 [AOSP DisplayManagerService](https://github.com/aosp-mirror/platform_frameworks_base/blob/android15-release/services/core/java/com/android/server/display/DisplayManagerService.java)（Apache-2.0）的显示标志与权限规则；按身份权限选择 trusted 或 public own-content 显示，权限和画面验证记录见 [shell-display.md](docs/desktop-upgrade/shell-display.md)。
-- 轻量自研 Office 的 DOCX/ODT 文件模型与 ZIP/XML 依赖来源见 [self-office.md](docs/desktop-upgrade/self-office.md)；XLSX 单元格、基础公式及 umya-spreadsheet/calamine 结构参考（MIT）见 [xlsx.md](docs/self-office/xlsx.md)。当前正式版本仍使用现有 Office 引擎，自研替换和约 20 MB 目标尚未完成。
+- 0.3.44 起正式文档入口使用自研 Office，可编辑 DOCX/ODT；XLSX 目前只有 Rust 文件模型，PPTX/PPT/PDF/ODS/ODP 没有生产编辑路径。文件模型与 ZIP/XML 依赖来源见 [self-office.md](docs/desktop-upgrade/self-office.md)；XLSX 单元格、基础公式及 umya-spreadsheet/calamine 结构参考（MIT）见 [xlsx.md](docs/self-office/xlsx.md)。安装包体积和验证结果见 [0.3.44 版本记录](docs/release-0.3.44.md)；WPS 级完整功能尚未完成。
 - 自研段落增删参考 [docx-rs Document::add_paragraph](https://github.com/bokuweb/docx-rs/blob/main/docx-core/src/documents/document.rs)（MIT）的文档子节点顺序；本工程按原 XML 的父容器与字节位置插入/删除，保留 DOCX 末尾 section 属性、单元格/文本框末段属性，并以 OOXML/ODF 原生元素输出空格、Tab 和换行，没有引入成品 Office 引擎。
 - 自研有序内容项参考 [docx-rs RunChild](https://github.com/bokuweb/docx-rs/blob/main/docx-core/src/documents/elements/run.rs)（MIT）的 Tab、定位 Tab、换行及连字符分类；Rust 保留文字 run 索引，并提供逻辑文本与 UTF-16 偏移。该数据模型与 Android 接入状态见 [self-office.md](docs/desktop-upgrade/self-office.md)。
 - 自研单段 UTF-16 范围替换参考 Apache POI [XWPFParagraph](https://github.com/apache/poi/blob/trunk/poi-ooxml/src/main/java/org/apache/poi/xwpf/usermodel/XWPFParagraph.java) 的 `TextSegment` 与 `searchText` 按字符跨 run 定位思路（Apache-2.0）；本工程只对原 XML 生成局部字节 patch，没有新增依赖。
@@ -105,7 +111,7 @@ D:\vibecoding\release\Androiddesktop\release\Androiddesktop-release.apk
 | [Taskbar](https://github.com/farmerbb/Taskbar) | Android 桌面入口与窗口能力组织方式的参考 | Apache-2.0 |
 | AndroidX Macrobenchmark [JankCollectionHelper](https://github.com/androidx/androidx/blob/androidx-main/benchmark/benchmark-macro/src/main/java/androidx/benchmark/macro/JankCollectionHelper.java) | 正式包窗口测量脚本参考 `gfxinfo framestats` 的采集与有效帧筛选；每段窗口操作单独重置和采样，界面状态检查在采样段外执行，宿主 UI 帧与远程视频帧分别记录 | Apache-2.0 |
 | scrcpy [Controller](https://github.com/Genymobile/scrcpy/blob/master/server/src/main/java/com/genymobile/scrcpy/control/Controller.java) / [ScreenCapture](https://github.com/Genymobile/scrcpy/blob/master/server/src/main/java/com/genymobile/scrcpy/video/ScreenCapture.java) | 远控鼠标按钮序列、双轴滚轮、主显示器镜像和坐标映射的实现参考；接入与验收状态见[远控输入](docs/desktop-upgrade/remote-input.md) | Apache-2.0 |
-| scrcpy [SurfaceEncoder](https://github.com/Genymobile/scrcpy/blob/master/server/src/main/java/com/genymobile/scrcpy/video/SurfaceEncoder.java) / [DisplayMonitor](https://github.com/Genymobile/scrcpy/blob/master/server/src/main/java/com/genymobile/scrcpy/display/DisplayMonitor.java) / AOSP [LocalSocket JNI](https://github.com/aosp-mirror/platform_frameworks_base/blob/main/core/jni/android_net_LocalSocketImpl.cpp) | 使用 MediaCodec 的 100 ms 静帧重复参数；显示尺寸或旋转变化时按 scrcpy 的捕获重置生命周期重新创建镜像 VirtualDisplay，并重新附着现有编码 Surface 与请求关键帧；网关本地流采用阻塞读取，由接管与释放显式关闭，避免将本地 Socket 超时当作断开 | Apache-2.0 |
+| scrcpy [SurfaceEncoder](https://github.com/Genymobile/scrcpy/blob/master/server/src/main/java/com/genymobile/scrcpy/video/SurfaceEncoder.java) / [DisplayMonitor](https://github.com/Genymobile/scrcpy/blob/master/server/src/main/java/com/genymobile/scrcpy/display/DisplayMonitor.java) / AOSP [MediaCodec](https://github.com/aosp-mirror/platform_frameworks_base/blob/android15-release/media/java/android/media/MediaCodec.java) / [LocalSocket JNI](https://github.com/aosp-mirror/platform_frameworks_base/blob/main/core/jni/android_net_LocalSocketImpl.cpp) | MediaCodec 使用 100 ms 静帧重复参数；镜像尺寸或旋转变化时按 scrcpy 的捕获重置生命周期重建镜像 VirtualDisplay 并复用固定视频 Surface。独立应用窗口明显 resize 时，按 `configure → createInputSurface → start` 和 `stop/reset → surface.release` 生命周期重建编码器，保留同一 display、任务和流 socket，再请求关键帧；宿主按返回的新宽高重连 decoder 并重新确认可见首帧。AOSP MediaCodec 的 csd 先于帧、格式变化与 buffer 释放约束用于编码代次（generation）约束，阻止旧编码线程在重置后写回旧 config 或发送 packet。网关本地流采用阻塞读取，由接管与释放显式关闭，避免将本地 Socket 超时当作断开 | Apache-2.0 |
 | [AOSP Launcher3 / Lawnchair DragController](https://github.com/Goooler/LawnchairRelease/blob/trunk/src/com/android/launcher3/dragndrop/DragController.java) | 拖动来源、目标命中及结束时提交的流程参考；文件跨窗口拖放使用 Android `startDragAndDrop`、`DragEvent` 和原生拖动阴影 | 所参考文件标注 Apache-2.0 |
 | [AOSP ViewGroup](https://github.com/aosp-mirror/platform_frameworks_base/blob/main/core/java/android/view/ViewGroup.java) | 核对原生拖放按最上层可接收子树分发的规则；桌面文件使用独立的透明拖放目标层，避开文件窗口输入框截获 | Apache-2.0 |
 | Lawnchair [TaskbarModelCallbacks](https://github.com/LawnchairLauncher/lawnchair/blob/16-dev/quickstep/src/com/android/launcher3/taskbar/TaskbarModelCallbacks.java) / [TaskbarView](https://github.com/LawnchairLauncher/lawnchair/blob/16-dev/quickstep/src/com/android/launcher3/taskbar/TaskbarView.java) | 包与 Android 用户联合身份、固定与运行项分组、按身份复用 Dock 视图的流程参考；本工程分组规则由 Rust 执行 | 所参考文件标注 Apache-2.0 |
@@ -128,18 +134,13 @@ D:\vibecoding\release\Androiddesktop\release\Androiddesktop-release.apk
 | [uCrop](https://github.com/Yalantis/uCrop) | 图片变换与裁剪坐标逻辑参考；本工程用 Android Matrix、原图区域解码及 AndroidX ExifInterface 实现编辑与输出 | Apache-2.0 |
 | [Grafika EncodeAndMux](https://github.com/google/grafika/blob/master/app/src/main/java/com/android/grafika/EncodeAndMuxActivity.java) | 真实 AVC/EGL 测试视频的编码器排空与 MP4 封装流程 | Apache-2.0 |
 | [Material Design Icons](https://github.com/google/material-design-icons) | 编辑动作与桌面文件类别的标准矢量图标 | Apache-2.0 |
-| [LibreOffice 26.2.6.3](https://github.com/LibreOffice/core/tree/libreoffice-26.2.6.3) | 实际文档排版、编辑、保存和 PDF 导出的原生引擎，以及保留上游身份的 JNI 包装；批注查询与分模块 UNO 命令依据匹配版本的原生实现和测试，接入状态见引擎文档 | MPL-2.0 及随引擎分发的第三方许可 |
-| LibreOffice [testExplodedPdf](https://github.com/LibreOffice/core/blob/libreoffice-26.2.6.3/sd/qa/unit/export-tests.cxx#L1012) 与 [processor2dtools](https://github.com/LibreOffice/core/blob/libreoffice-26.2.6.3/drawinglayer/source/processor2d/processor2dtools.cxx#L106) | PDF 对象拆解与重载验证；Android tile 选择上游 VCL 绘制器；实际接入及验证状态见引擎文档 | MPL-2.0 及文件内声明的许可 |
-| [html-escape 0.3.0](https://github.com/magiclen/html-escape/tree/48736fb90e544f8a36e32245662593209b944167) | Office Writer 批注 HTML 片段在剥离标签后单次解码 HTML 实体 | MIT |
 | [jni-rs 0.21.1 example/mylib](https://github.com/jni-rs/jni-rs/blob/v0.21.1/example/mylib/src/lib.rs) | 自研 Office 的 `JNIEnv`、`JString`、system ABI 和释放入口用法参考；本工程使用 Rust 注册表句柄及每文档锁，不使用示例中的裸指针句柄 | MIT OR Apache-2.0 |
 | [Apache POI XWPFParagraph](https://github.com/apache/poi/blob/trunk/poi-ooxml/src/main/java/org/apache/poi/xwpf/usermodel/XWPFParagraph.java) | `TextSegment` 与 `searchText` 的按字符、跨 run 定位思路参考；本工程自行实现单段 UTF-16 范围到 XML 局部 patch 的映射 | Apache-2.0 |
 | [Apache POI XWPFStyles](https://github.com/apache/poi/blob/trunk/poi-ooxml/src/main/java/org/apache/poi/xwpf/usermodel/XWPFStyles.java) | 自研有效文字样式的 `basedOn` 引用链遍历思路参考；本工程自行合并 DOCX/ODT 默认、继承与直接格式，不将 `next` 或 `link` 当作继承关系，没有新增依赖 | Apache-2.0 |
 | docx-rs [ParagraphProperty](https://github.com/bokuweb/docx-rs/blob/main/docx-core/src/documents/elements/paragraph_property.rs)、[LineSpacing](https://github.com/bokuweb/docx-rs/blob/main/docx-core/src/documents/elements/line_spacing.rs) 与 [Indent](https://github.com/bokuweb/docx-rs/blob/main/docx-core/src/documents/elements/indent.rs) | 自研段落属性、twips/字符单位与行距规则的数据结构参考；按原 XML 属性级联后计算格式 | MIT |
-| [Noto Emoji](https://github.com/googlefonts/noto-emoji) | 文档引擎的单色 Emoji 轮廓字体 | SIL OFL-1.1 |
+图片和视频编辑行为、限制与实际输出验证见[内置媒体编辑器](docs/desktop-upgrade/media-editors.md)。
 
-引擎来源、构建版本及对应源码见 [LibreOffice 原生引擎](docs/desktop-upgrade/libreoffice-engine.md)；图片和视频编辑行为、限制与实际输出验证见[内置媒体编辑器](docs/desktop-upgrade/media-editors.md)。打包许可证位于 `app/src/main/assets/office/licenses`。
-
-ODT 段落长度与百分比按 OASIS ODF 1.3 schema 核对，参考 [LibreOffice 仓库内的标准 schema](https://github.com/LibreOffice/core/blob/master/schema/odf1.3/OpenDocument-v1.3-schema.rng)；schema 用于实现依据，项目继续沿用已有的 XML/ZIP 依赖。
+ODT 段落长度与百分比按 [OASIS ODF 1.3 schema](https://docs.oasis-open.org/office/OpenDocument/v1.3/os/schemas/OpenDocument-v1.3-schema.rng) 核对。项目不打包或调用 LibreOffice，继续沿用已有的 XML/ZIP 依赖。
 
 模式动画的过期请求处理参考 [Lawnchair StateManager](https://github.com/LawnchairLauncher/lawnchair/blob/16-dev/src/com/android/launcher3/statemanager/StateManager.java)（Apache-2.0）在立即状态切换前取消动画、用 `changeId` 忽略旧延迟任务的逻辑。本工程复用已有的截图代次失效机制，阻止过时的 PixelCopy 回调重新应用 DPI；没有引入 Lawnchair 运行库或复制其代码。
 
@@ -156,6 +157,8 @@ XLSX 单元格写回参照 [Open XML SDK SpreadsheetML schema](https://github.co
 自研编辑界面的组合输入生命周期参考 [ProseMirror input.ts](https://github.com/ProseMirror/prosemirror-view/blob/master/src/input.ts)（MIT）在组合期间保留 DOM、结束后再提交和刷新选区的逻辑。本工程自行实现 DOM 到段落／UTF-16 锚点的转换、输入队列与局部刷新，不引入 ProseMirror 运行库。当前代码及浏览器、Android 验证边界见 [自研编辑界面](docs/desktop-upgrade/self-office-editor.md)。
 
 自研编辑器的宿主 DPI 适配核对 Chromium 的 [ViewportDescription](https://github.com/chromium/chromium/blob/main/third_party/blink/renderer/core/page/viewport_description.cc) 和 [HTMLMetaElement](https://github.com/chromium/chromium/blob/main/third_party/blink/renderer/core/html/html_meta_element.cc)（BSD 风格许可证）的视口宽度与初始缩放处理。界面按宿主物理宽度／目标密度设置 CSS 视口，按目标密度／WebView DPR 设置缩放，独立处理工具栏文字比例与文档点字号；未引入新运行库。
+
+窄屏文档功能测试依据 Chromium [ViewAndroid::OnSizeChangedInternal](https://github.com/chromium/chromium/blob/main/ui/android/view_android.cc#L654-L656)（BSD 风格许可证）的整数 DIP 向上取整规则选择系统密度夹具，精确验证 320 CSS 像素的图片与表格对话框；桌面/移动 DPI 与文字配置使用独立测试验证。
 
 自研 DOCX 表格、文本框和媒体关系参考 [mammoth.js body-reader](https://github.com/mwilliamson/mammoth.js/blob/master/lib/docx/body-reader.js) 与 [relationships-reader](https://github.com/mwilliamson/mammoth.js/blob/master/lib/docx/relationships-reader.js)（[BSD-2-Clause](https://github.com/mwilliamson/mammoth.js/blob/master/LICENSE)），合并单元格的 gridSpan/vMerge 语义及内嵌图片参考 [python-docx table](https://github.com/python-openxml/python-docx/blob/master/src/docx/table.py) 和 [shape](https://github.com/python-openxml/python-docx/blob/master/src/docx/shape.py)（[MIT](https://github.com/python-openxml/python-docx/blob/master/LICENSE)）。ODT 表格与 covered cell 参照 [odfpy](https://github.com/eea/odfpy) 的 ODF 结构语义（[Apache-2.0 或 GPL-2.0-or-later](https://github.com/eea/odfpy#redistribution-license)，仅阅读语义，未复制代码）。图片编辑采用 [ProseMirror Node.nodeSize](https://github.com/ProseMirror/prosemirror-model/blob/master/src/node.ts)（MIT）的叶节点占一个位置的原则，以 U+FFFC 表达图片原子。本工程自行实现 XML 结构树、图片引用及 UTF-16 编辑，没有引入这些项目的运行库；实现和验证边界见 [自研编辑界面](docs/desktop-upgrade/self-office-editor.md)。
 
