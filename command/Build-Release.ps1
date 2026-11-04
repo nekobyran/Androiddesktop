@@ -1,6 +1,6 @@
 param(
     [ValidateRange(1024, 3072)][int]$MaxHeapMiB = 3072,
-    [ValidateRange(1, 3)][int]$BuildProcessors = 3
+    [ValidateRange(1, 7)][int]$BuildProcessors = 7
 )
 
 $ErrorActionPreference = 'Stop'

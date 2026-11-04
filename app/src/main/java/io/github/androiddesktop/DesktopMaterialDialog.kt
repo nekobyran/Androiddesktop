@@ -140,8 +140,12 @@ internal fun buildDesktopMaterialDialogContent(
         Material3Tokens.run { titleStyle(if (resources.configuration.screenHeightDp < 600) 19f else 22f) }
     }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
+    val body = LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL
+    }
+
     spec.message?.takeIf { it.isNotBlank() }?.let { message ->
-        root.addView(TextView(context).apply {
+        body.addView(TextView(context).apply {
             text = message
             Material3Tokens.run { bodyStyle(if (resources.configuration.screenHeightDp < 600) 11.5f else 13f) }
         }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
@@ -151,7 +155,7 @@ internal fun buildDesktopMaterialDialogContent(
 
     spec.content?.let { content ->
         (content.parent as? ViewGroup)?.removeView(content)
-        root.addView(content, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+        body.addView(content, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             topMargin = dp(14)
         })
     }
@@ -178,15 +182,15 @@ internal fun buildDesktopMaterialDialogContent(
                 topMargin = dp(6)
             })
         }
-        root.addView(ScrollView(context).apply {
-            isFillViewport = false
-            addView(itemColumn, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f).apply {
+        body.addView(itemColumn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             topMargin = dp(8)
         })
-    } else {
-        root.addView(View(context), LinearLayout.LayoutParams(1, 0, 1f))
     }
+
+    root.addView(ScrollView(context).apply {
+        isFillViewport = false
+        addView(body, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+    }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
     val actions = listOfNotNull(spec.negativeAction, spec.neutralAction, spec.positiveAction)
     if (actions.isNotEmpty()) {

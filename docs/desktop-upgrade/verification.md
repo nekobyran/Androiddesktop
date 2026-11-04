@@ -353,3 +353,18 @@ Android v7 主包和测试包已打包；完整门禁因一处 API 26 判断缺�
 前轮构建进程已结束；实际 Gradle 日志记录 `BUILD SUCCESSFUL in 8m 12s`。四 ABI 正式候选均为 0.3.45 / code 49，ARM64 / ARMv7 / x86_64 / x86 分别为 9,318,146 / 7,581,450 / 10,161,910 / 10,231,530 字节。重新执行签名检查全部退出 0，v2 与 v3 均有效；无 LibreOffice 打包检查全部通过，R8 保留 ZIP JNI 进度回调名称。
 
 关键审查发现 ZIP 遍历不能及时取消、取消或失败后的部分解压结果未刷新，以及切换目录加载期间列表与压缩目标不一致。窗口还存在延迟开窗覆盖关闭/最小化、工作区重排中断开窗的竞态。正在修复上述问题，该候选未包含这些后续改动，不能作为最终运行验证或稳定交付证据。完整 Office 与整体升级目标仍在进行。
+
+## 2026-11-05 0.3.46 当前状态
+
+- 状态更正：历史段落中的“0.3.45 尚未发布”已由 [v0.3.45 正式交付](https://github.com/nekobyran/Androiddesktop/releases/tag/v0.3.45)替代；本节记录 0.3.46 / code 50 的构建与验收，产物及源码见 [v0.3.46](https://github.com/nekobyran/Androiddesktop/releases/tag/v0.3.46)。
+- 0.3.46 R5 的 debug、test 与 Lint 已成功；Lint 为 0 error / 0 fatal / 263 warnings，Gradle 单元任务 NO-SOURCE 不计为测试通过。
+- 顶栏最终运行 4/4 方法通过，0 失败、0 跳过：compact 6.622s，在 ticker 暂停后由真实 Main 窗口验证 overflow、全部菜单项及逐项 focus；focus 4.269s；narrow 5.158s，覆盖 320/360、200% 字体、非对称 Insets、RTL、draw、workspace、topDock 与消息岛；small panels 2.826s，覆盖真实 360×260 Activity 的边界、滚动、动画与关闭。
+- 9/9 张全新无遮挡 PNG 已生成。
+- 前向修复来源：R4 compact 曾读取旧 overflow 名单；修复 Main 窗口事件入口与 readiness 后，R5 完成同 4 项复验。
+- 最终四 ABI 签名包已从最新生产源码构建，Gradle 3m55s。实际 aapt 均确认 `io.github.androiddesktop` / 0.3.46 / code 50；arm64-v8a、armeabi-v7a、x86_64、x86 分别为 9,318,146 / 7,581,450 / 10,161,910 / 10,215,146 字节。四 ABI 签名与无 LibreOffice 打包门禁通过。
+- x64 正式包保数据 `install -r` 成功，直接启动 `MainActivity` 成功；恢复正式配置后再次启动为 COLD 579ms，采样 3 秒后进程存活且主界面在前台，采样期 `AndroidRuntime:E` 为 0、包名 ANR 匹配为 0。
+- 该轮 Shizuku/Sui 显示“未运行”；未验证 CORE ready、真实第三方 VirtualDisplay 创建或 Root 授权，不能从 UI smoke 推断核心成功。
+- 发布资产为四个 ABI 正式 APK 与 505 个文件的白名单源码包；原始设备记录留在本机。
+- 验证设备范围仅为 Android 15 / API 35 专用模拟器；本版手机与平板未复验。没有新的成对性能结论。
+- Desktop 默认图标：当前源码在 fresh Desktop 不自动播种，已有保存项保留；这是既有行为，本版未新增，也未声称清空用户数据或完成全新设备实测。
+- 完整 Office/WPS 目标仍在进行：DOCX/ODT 为基础编辑，XLSX 无生产编辑器。脱敏汇总：[summary.json](../../verification/release46-20261104/summary.json)。

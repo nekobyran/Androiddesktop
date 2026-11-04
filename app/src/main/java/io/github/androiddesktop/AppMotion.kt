@@ -181,7 +181,7 @@ object AppMotion {
             return
         }
         if (bar.visibility == View.VISIBLE && bar.alpha == 1f && bar.translationY == 0f) return
-        if (bar.alpha == 0f) bar.translationY = -dp(bar, 4).toFloat()
+        if (bar.alpha == 0f) bar.translationY = 0f
         bar.animate()
             .alpha(1f)
             .translationY(0f)
@@ -245,6 +245,52 @@ object AppMotion {
             })
         }
         start(indicator, set)
+    }
+
+    fun showTopBarPanel(view: View) {
+        cancel(view)
+        view.visibility = View.VISIBLE
+        view.translationY = 0f
+        if (reducedMotion(view.context)) {
+            view.alpha = 1f
+            view.scaleX = 1f
+            view.scaleY = 1f
+            return
+        }
+        view.alpha = 0f
+        view.scaleX = 0.97f
+        view.scaleY = 0.97f
+        start(view, AnimatorSet().apply {
+            playTogether(
+                ObjectAnimator.ofFloat(view, View.ALPHA, 0f, 1f),
+                ObjectAnimator.ofFloat(view, View.SCALE_X, 0.97f, 1f),
+                ObjectAnimator.ofFloat(view, View.SCALE_Y, 0.97f, 1f),
+            )
+            duration = MotionTokens.DmsShortMs
+            interpolator = MotionTokens.DmsEmphasizedDecel
+        })
+    }
+
+    fun hideTopBarPanel(view: View, onHidden: () -> Unit) {
+        cancel(view)
+        if (reducedMotion(view.context)) {
+            onHidden()
+            return
+        }
+        start(view, AnimatorSet().apply {
+            playTogether(
+                ObjectAnimator.ofFloat(view, View.ALPHA, view.alpha, 0f),
+                ObjectAnimator.ofFloat(view, View.SCALE_X, view.scaleX, 0.97f),
+                ObjectAnimator.ofFloat(view, View.SCALE_Y, view.scaleY, 0.97f),
+            )
+            duration = MotionTokens.ExitMs
+            interpolator = MotionTokens.EaseOut
+            addListener(object : AnimatorListenerAdapter() {
+                private var cancelled = false
+                override fun onAnimationCancel(animation: Animator) { cancelled = true }
+                override fun onAnimationEnd(animation: Animator) { if (!cancelled) onHidden() }
+            })
+        })
     }
 
     fun showPopover(view: View, fromBottomStart: Boolean = true, durationMs: Int = MotionTokens.PopoverMs.toInt()) {

@@ -1220,7 +1220,10 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
                 override fun coreStatusDescription(): String = topBarCoreStatusDescription
                 override fun customization(): DesktopCustomization = customization
                 override fun onTopBarHeightChanged(bar: View) {
-                    if (finderBar === bar) applyDesktopSafeInsets()
+                    if (finderBar === bar) {
+                        applyDesktopSafeInsets()
+                        updateTopDockOffsets()
+                    }
                 }
 
 
@@ -1665,11 +1668,32 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         DesktopBarDirection.Right -> Gravity.END or Gravity.CENTER_VERTICAL
     }
 
+    private fun topBarContentHeightPx(): Int =
+        maxOf(dp(maxOf(customization.finderHeightDp, 56)), finderBar?.minimumHeight ?: 0)
+
+    private fun updateTopDockOffsets() {
+        if (customization.dockDirection == DesktopBarDirection.Top && ::dockGlass.isInitialized && ::dockViewport.isInitialized) {
+            listOf(dockGlass, dockViewport).forEach { view ->
+                val params = view.layoutParams as? FrameLayout.LayoutParams ?: return@forEach
+                applyDockOffset(params, DesktopBarDirection.Top, customization.dockOffsetDp)
+                view.layoutParams = params
+            }
+        }
+        if (customization.bottomBarDirection == DesktopBarDirection.Top) {
+            val glass = (bottomBar as? ViewGroup)?.getChildAt(0)
+            val params = glass?.layoutParams as? FrameLayout.LayoutParams
+            if (params != null) {
+                params.topMargin = dp(5) + if (customization.finderEnabled) topBarContentHeightPx() + dp(4) else 0
+                glass?.layoutParams = params
+            }
+        }
+    }
+
     private fun applyDockOffset(params: FrameLayout.LayoutParams, direction: DesktopBarDirection, offsetDp: Int) {
         val offset = dp(offsetDp) + dp(customization.dockEdgeMarginDp.coerceIn(0, 120))
         when (direction) {
             DesktopBarDirection.Bottom -> params.bottomMargin = offset
-            DesktopBarDirection.Top -> params.topMargin = offset + if (customization.finderEnabled) dp(customization.finderHeightDp + 4) else 0
+            DesktopBarDirection.Top -> params.topMargin = offset + if (customization.finderEnabled) topBarContentHeightPx() + dp(4) else 0
             DesktopBarDirection.Left -> params.leftMargin = offset
             DesktopBarDirection.Right -> params.rightMargin = offset
         }
@@ -1783,7 +1807,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
             val margin = dp(5)
             when (customization.bottomBarDirection) {
                 DesktopBarDirection.Bottom -> bottomMargin = margin
-                DesktopBarDirection.Top -> topMargin = margin + if (customization.finderEnabled) dp(customization.finderHeightDp + 4) else 0
+                DesktopBarDirection.Top -> topMargin = margin + if (customization.finderEnabled) topBarContentHeightPx() + dp(4) else 0
                 DesktopBarDirection.Left -> leftMargin = margin
                 DesktopBarDirection.Right -> rightMargin = margin
             }
@@ -1940,7 +1964,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
             val gap = dp((56 * customization.bottomBarSizePercent / 100f).toInt() + 10)
                         when (direction) {
                 DesktopBarDirection.Bottom -> bottomMargin = gap + desktopSafeInsets.bottom
-                DesktopBarDirection.Top -> topMargin = gap + desktopSafeInsets.top + if (customization.finderEnabled) dp(customization.finderHeightDp + 4) else 0
+                DesktopBarDirection.Top -> topMargin = gap + desktopSafeInsets.top + if (customization.finderEnabled) topBarContentHeightPx() + dp(4) else 0
                 DesktopBarDirection.Left -> leftMargin = gap + desktopSafeInsets.left
                 DesktopBarDirection.Right -> rightMargin = gap + desktopSafeInsets.right
             }
@@ -2177,6 +2201,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     }
 
     private fun refreshDockApps() {
+        desktopSystemUi?.refreshRunningApps()
         if (!::dockAppsRow.isInitialized) return
         val plan = dockWindowPlan()
         val identities = plan.running.mapNotNull { windowApps[it]?.instanceKey }.toSet()
