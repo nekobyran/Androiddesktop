@@ -555,6 +555,24 @@ class DesktopTopBarRuntimeTest {
                 await("top bar height restored") {
                     onMainValue { readField<View>(activity, "finderBar").minimumHeight == initialHeight }
                 }
+                lateinit var oldBar: View
+                onMain {
+                    oldBar = readField(activity, "finderBar")
+                    val current = readField<DesktopCustomization>(activity, "customization")
+                    MainActivity::class.java.getDeclaredMethod("applyDesktopCustomization", DesktopCustomization::class.java)
+                        .apply { isAccessible = true }.invoke(activity, current.copy(autoHideDock = true))
+                }
+                await("auto-hide top dock releases workspace") { onMainValue {
+                    val current = readField<DesktopCustomization>(activity, "customization")
+                    val bar = readField<View>(activity, "finderBar")
+                    val workspace = readField<View>(activity, "windowLayer")
+                    val barPos = IntArray(2).also(bar::getLocationOnScreen)
+                    val workspacePos = IntArray(2).also(workspace::getLocationOnScreen)
+                    val rounding = (2 * activity.resources.displayMetrics.density).roundToInt()
+                    current.autoHideDock && bar !== oldBar && bar.height > 0 && workspace.height > 0 &&
+                        !bar.isLayoutRequested && !workspace.isLayoutRequested &&
+                        abs(workspacePos[1] - (barPos[1] + bar.height)) <= rounding
+                } }
             }
         } finally {
             GlobalUiScale.setFont(context, DesktopDisplayMode.Desktop, originalFont)
@@ -933,6 +951,9 @@ class DesktopTopBarRuntimeTest {
                         val dock = readField<View>(activity, "dockGlass")
                         val dockPos = IntArray(2).also(dock::getLocationOnScreen)
                         if (dockPos[1] < pos[1] + center.height) failures += "top dock overlaps center on draw"
+                        if (!dock.isShown || dockPos[1] + dock.height > workspacePos[1]) {
+                            failures += "visible top dock bottom=${dockPos[1] + dock.height} exceeds workspace top=${workspacePos[1]} on draw"
+                        }
                     }
                     if (failures.isNotEmpty() && geometry.isEmpty()) {
                         val barPos = IntArray(2).also(bar::getLocationOnScreen)

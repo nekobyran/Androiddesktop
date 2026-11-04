@@ -45,6 +45,7 @@ const MAX_COLUMN: u32 = 16_384;
 const MAX_RANGE_CELLS: u64 = 1_000_000;
 
 pub type SpreadsheetResult<T> = Result<T, SpreadsheetError>;
+pub(super) type ComputedCell<'a> = (CellAddress, &'a Cell, SpreadsheetResult<ComputedValue>);
 
 #[derive(Debug)]
 pub enum SpreadsheetError {
@@ -63,6 +64,7 @@ pub enum SpreadsheetError {
     InvalidFormula(String),
     UnsupportedFunction(String),
     DivisionByZero,
+    NonFiniteNumber,
     CircularReference(String),
     NoNumericValues,
     RangeTooLarge,
@@ -101,6 +103,7 @@ impl fmt::Display for SpreadsheetError {
                 write!(formatter, "unsupported spreadsheet function: {name}")
             }
             Self::DivisionByZero => write!(formatter, "formula division by zero"),
+            Self::NonFiniteNumber => write!(formatter, "formula number is not finite"),
             Self::CircularReference(reference) => {
                 write!(formatter, "circular formula reference at {reference}")
             }
@@ -537,6 +540,34 @@ impl Spreadsheet {
             sheet: sheet_index,
             address,
         })
+    }
+
+    pub(super) fn computed_cells<'a>(
+        &'a self,
+        part: &str,
+        start: &str,
+        end: &str,
+    ) -> SpreadsheetResult<Vec<ComputedCell<'a>>> {
+        let sheet_index = self
+            .sheets
+            .iter()
+            .position(|sheet| sheet.part_name == part)
+            .ok_or_else(|| SpreadsheetError::UnknownSheet(part.to_owned()))?;
+        let mut evaluator = Evaluator {
+            book: self,
+            cache: HashMap::new(),
+            active: Vec::new(),
+        };
+        Ok(self.sheets[sheet_index]
+            .cells_in_range(start, end)?
+            .map(|(address, cell)| {
+                let value = evaluator.evaluate_key(CellKey {
+                    sheet: sheet_index,
+                    address,
+                });
+                (address, cell, value)
+            })
+            .collect())
     }
 
     fn sheet_index(&self, name: &str) -> Option<usize> {
@@ -1169,9 +1200,7 @@ fn tokenize_formula(formula: &str) -> SpreadsheetResult<Vec<Token>> {
                     SpreadsheetError::InvalidFormula(format!("invalid number {text} in {formula}"))
                 })?;
                 if !number.is_finite() {
-                    return Err(SpreadsheetError::InvalidFormula(format!(
-                        "non-finite number {text} in {formula}"
-                    )));
+                    return Err(SpreadsheetError::NonFiniteNumber);
                 }
                 tokens.push(Token::Number(number));
             }
@@ -1462,10 +1491,10 @@ impl Evaluator<'_> {
             Some(CellValue::Boolean(boolean)) => ComputedValue::Boolean(*boolean),
             Some(CellValue::Formula(formula)) => {
                 self.active.push(key);
-                let expression = parse_formula(formula)?;
-                let value = self.evaluate_expression(&expression, key.sheet)?;
+                let result = parse_formula(formula)
+                    .and_then(|expression| self.evaluate_expression(&expression, key.sheet));
                 self.active.pop();
-                match value {
+                match result? {
                     RuntimeValue::Scalar(value) => value,
                     RuntimeValue::Range { .. } => {
                         return Err(SpreadsheetError::TypeError(
@@ -1642,9 +1671,7 @@ fn scalar_number(value: &ComputedValue) -> SpreadsheetResult<f64> {
 
 fn finite_number(value: f64) -> SpreadsheetResult<RuntimeValue> {
     if !value.is_finite() {
-        return Err(SpreadsheetError::InvalidFormula(
-            "numeric result is not finite".into(),
-        ));
+        return Err(SpreadsheetError::NonFiniteNumber);
     }
     Ok(RuntimeValue::Scalar(ComputedValue::Number(value)))
 }

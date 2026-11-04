@@ -1431,9 +1431,14 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
 
     private fun applyWindowWorkspaceTopBarInset() {
         if (!::windowLayer.isInitialized) return
-        val topBarHeightPx = if (customization.finderEnabled) maxOf(dp(maxOf(customization.finderHeightDp, 56)), finderBar?.minimumHeight ?: 0) else 0
+        val topBarHeightPx = if (customization.finderEnabled) topBarContentHeightPx() else 0
+        // dockHolder consumes the safe top inset; reserve only its content-relative bottom here.
+        val topDockBottomPx = if (customization.dockDirection == DesktopBarDirection.Top && !customization.autoHideDock) {
+            dp(customization.dockOffsetDp) + dp(customization.dockEdgeMarginDp.coerceIn(0, 120)) +
+                (if (customization.finderEnabled) topBarHeightPx + dp(4) else 0) + dockSurfaceThicknessPx()
+        } else 0
         val desktopLayerTopDp = layoutMetrics.outerVerticalDp + desktopLayerVerticalMarginDp
-        val topMargin = (topBarHeightPx - dp(desktopLayerTopDp)).coerceAtLeast(0)
+        val topMargin = (maxOf(topBarHeightPx, topDockBottomPx) - dp(desktopLayerTopDp)).coerceAtLeast(0)
         val params = windowLayer.layoutParams as FrameLayout.LayoutParams
         if (params.topMargin == topMargin) return
         params.topMargin = topMargin
@@ -4581,7 +4586,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     }
 
     private fun removeColumn(id: Int) {
-        officePanels[id]?.let { panel -> if(panel.hasUnsavedChanges) { panel.confirmClose { closeColumnConfirmed(id) }; return } }
+        officePanels[id]?.let { panel -> panel.confirmClose { closeColumnConfirmed(id) }; return }
         mediaPanels[id]?.let { panel -> if(panel.hasUnsavedChanges) { panel.confirmClose { closeColumnConfirmed(id) }; return } }
         closeColumnConfirmed(id)
     }

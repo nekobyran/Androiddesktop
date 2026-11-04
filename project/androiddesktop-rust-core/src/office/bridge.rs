@@ -1,7 +1,7 @@
 use super::{
-    CellValue, ComputedValue, OfficeBlock, OfficeError, OfficeFormat, OfficeInline,
+    CellAddress, CellValue, ComputedValue, OfficeBlock, OfficeError, OfficeFormat, OfficeInline,
     OfficeParagraph, OfficeSelection, OfficeSelectionEdit, OfficeSelectionPoint,
-    OfficeSessionDocument, OfficeSessionFormat, OfficeSessions, ParagraphKind,
+    OfficeSessionDocument, OfficeSessionFormat, OfficeSessions, ParagraphKind, SpreadsheetError,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -172,6 +172,11 @@ enum Query {
     },
     Structure,
     Sheets,
+    ComputedCells {
+        sheet: String,
+        start: String,
+        end: String,
+    },
     Cells {
         sheet: String,
         start: String,
@@ -276,10 +281,15 @@ impl OpenedDocument {
             OfficeSessionFormat::Odt => "odt",
             OfficeSessionFormat::Xlsx => "xlsx",
         };
-        Ok(
-            json!({"id":handle,"format":format,"dirty":info.dirty,"path":info.path,
-            "canUndo":info.can_undo,"canRedo":info.can_redo,"revision":info.revision}),
-        )
+        let mut result = json!({"id":handle,"format":format,"dirty":info.dirty,"path":info.path,
+            "canUndo":info.can_undo,"canRedo":info.can_redo,"revision":info.revision});
+        if format == "xlsx" {
+            result["caps"] = json!({"open":true,"save":true,"setCell":true,"computedCells":true,
+                "paste":false,"addSheet":false,"renameSheet":false,"formatCells":false,
+                "undoRedo":true,"resolveStyle":false,"date":false,"errorValue":false,
+                "merge":false,"dimensions":false,"columnWidth":false});
+        }
+        Ok(result)
     }
 
     fn execute(&mut self, command: Command) -> BridgeResult<Value> {
@@ -573,9 +583,61 @@ impl OpenedDocument {
                 "revision": document.revision(),
                 "blocks": blocks_json(document.structure().blocks()),
             })),
-            (Query::Sheets, OfficeSessionDocument::Workbook(book)) => Ok(
-                json!({"sheets":book.sheets().iter().map(|sheet| sheet.name()).collect::<Vec<_>>()}),
-            ),
+            (Query::Sheets, OfficeSessionDocument::Workbook(book)) => {
+                Ok(json!({"sheets":book.sheets().iter().map(|sheet| {
+                    let bounds = sheet.cells().map(|(address, _)| address).fold(None::<(u32, u32, u32, u32)>, |bounds, address| {
+                        Some(match bounds {
+                            None => (address.row(), address.column(), address.row(), address.column()),
+                            Some((r1, c1, r2, c2)) => (r1.min(address.row()), c1.min(address.column()), r2.max(address.row()), c2.max(address.column())),
+                        })
+                    });
+                    let used = bounds.map(|(r1, c1, r2, c2)| json!({
+                        "start":CellAddress::new(r1, c1).unwrap().to_string(),
+                        "end":CellAddress::new(r2, c2).unwrap().to_string()}));
+                    json!({"id":sheet.part_name(),"name":sheet.name(),"rowCount":1048576,
+                        "columnCount":16384,"usedRange":used})
+                }).collect::<Vec<_>>()}))
+            }
+            (Query::ComputedCells { sheet, start, end }, OfficeSessionDocument::Workbook(book)) => {
+                let revision = self
+                    .sessions
+                    .info(self.id)
+                    .map_err(|error| error.to_string())?
+                    .revision;
+                let cells: Vec<_> = book.computed_cells(&sheet, &start, &end)
+                    .map_err(|error| error.to_string())?.into_iter().map(|(address, cell, result)| {
+                    let edit = match cell.value() {
+                        CellValue::Blank => String::new(),
+                        CellValue::Text(value) => value.clone(),
+                        CellValue::Number(value) => value.to_string(),
+                        CellValue::Boolean(value) => if *value { "TRUE" } else { "FALSE" }.to_owned(),
+                        CellValue::Formula(value) => format!("={}", value.trim_start_matches('=')),
+                    };
+                    let (display, error) = match result {
+                        Ok(value) => (match value {
+                            ComputedValue::Blank => String::new(),
+                            ComputedValue::Text(value) => value,
+                            ComputedValue::Number(value) => value.to_string(),
+                            ComputedValue::Boolean(value) => if value { "TRUE" } else { "FALSE" }.to_owned(),
+                        }, None),
+                        Err(error) => {
+                            let code = match &error {
+                                SpreadsheetError::DivisionByZero | SpreadsheetError::NoNumericValues => "#DIV/0!",
+                                SpreadsheetError::UnknownSheet(_) | SpreadsheetError::InvalidCellReference(_) => "#REF!",
+                                SpreadsheetError::UnsupportedFunction(_) => "#NAME?",
+                                SpreadsheetError::NonFiniteNumber => "#NUM!",
+                                _ => "#VALUE!",
+                            };
+                            (code.to_owned(), Some(json!({"code":code,"message":error.to_string()})))
+                        }
+                    };
+                    json!({"address":address.to_string(),"row":address.row(),"column":address.column(),
+                        "display":display,"editText":edit,"styleIndex":cell.style_index(),"error":error,
+                        "style":{"fontFamily":"Calibri","fontSizePt":11,"bold":false,"italic":false,
+                            "underline":false,"align":"general","color":null,"fill":null,"numberFormat":"General"}})
+                }).collect();
+                Ok(json!({"sheet":sheet,"start":start,"end":end,"revision":revision,"cells":cells}))
+            }
             (Query::Cells { sheet, start, end }, OfficeSessionDocument::Workbook(book)) => {
                 let worksheet = book
                     .sheet(&sheet)
@@ -1080,6 +1142,181 @@ mod tests {
     }
 
     #[test]
+    fn test_xlsx_next_sheets_return_stable_metadata() {
+        let folder = tempdir().unwrap();
+        let path = folder.path().join("book.xlsx");
+        let bridge = OfficeBridge::default();
+        let id = bridge
+            .create_workbook(path.to_str().unwrap(), "Sheet1")
+            .unwrap();
+
+        {
+            let sheets = read(&bridge, id, json!({"query": "sheets"}));
+            let sheet = &sheets["sheets"][0];
+            assert_eq!(sheet["id"], "xl/worksheets/sheet1.xml");
+            assert_eq!(sheet["name"], "Sheet1");
+            assert_eq!(sheet["rowCount"], json!(1_048_576));
+            assert_eq!(sheet["columnCount"], json!(16_384));
+            assert!(sheet.get("usedRange").is_some());
+            assert!(sheet["usedRange"].is_null());
+        }
+
+        for (reference, value) in [
+            ("A1", json!({"kind": "number", "value": 12})),
+            ("C10", json!({"kind": "text", "value": "outside"})),
+        ] {
+            bridge
+                .execute(
+                    id,
+                    &json!({
+                        "action": "set_cell",
+                        "sheet": "Sheet1",
+                        "reference": reference,
+                        "value": value
+                    })
+                    .to_string(),
+                )
+                .unwrap();
+        }
+
+        let sheets = read(&bridge, id, json!({"query": "sheets"}));
+        assert_eq!(
+            sheets["sheets"][0]["usedRange"],
+            json!({"start": "A1", "end": "C10"})
+        );
+    }
+
+    #[test]
+    fn test_xlsx_next_computed_viewport_is_sparse_and_keeps_formula_edit_text() {
+        let folder = tempdir().unwrap();
+        let path = folder.path().join("book.xlsx");
+        let bridge = OfficeBridge::default();
+        let id = bridge
+            .create_workbook(path.to_str().unwrap(), "Sheet1")
+            .unwrap();
+
+        for (reference, value) in [
+            ("A1", json!({"kind": "number", "value": 12})),
+            ("B2", json!({"kind": "formula", "value": "A1*2"})),
+            ("D20", json!({"kind": "text", "value": "outside"})),
+        ] {
+            bridge
+                .execute(
+                    id,
+                    &json!({
+                        "action": "set_cell",
+                        "sheet": "Sheet1",
+                        "reference": reference,
+                        "value": value
+                    })
+                    .to_string(),
+                )
+                .unwrap();
+        }
+
+        let info = read(&bridge, id, json!({"query": "info"}));
+        let computed = read(
+            &bridge,
+            id,
+            json!({
+                "query": "computed_cells",
+                "sheet": "xl/worksheets/sheet1.xml",
+                "start": "A1",
+                "end": "C3"
+            }),
+        );
+        assert_eq!(computed["revision"], info["revision"]);
+        let cells = computed["cells"].as_array().unwrap();
+        assert_eq!(cells.len(), 2);
+        let a1 = cells.iter().find(|cell| cell["address"] == "A1").unwrap();
+        let b2 = cells.iter().find(|cell| cell["address"] == "B2").unwrap();
+        assert_eq!(a1["display"], "12");
+        assert_eq!(b2["display"], "24");
+        assert_eq!(b2["editText"], "=A1*2");
+        for cell in [a1, b2] {
+            let style = cell["style"]
+                .as_object()
+                .expect("computed style must be a resolved object");
+            for field in [
+                "fontFamily",
+                "fontSizePt",
+                "bold",
+                "italic",
+                "underline",
+                "align",
+                "color",
+                "fill",
+                "numberFormat",
+            ] {
+                assert!(style.contains_key(field), "missing style field: {field}");
+            }
+        }
+    }
+
+    #[test]
+    fn test_xlsx_next_computed_viewport_isolates_division_error() {
+        let folder = tempdir().unwrap();
+        let path = folder.path().join("book.xlsx");
+        let bridge = OfficeBridge::default();
+        let id = bridge
+            .create_workbook(path.to_str().unwrap(), "Sheet1")
+            .unwrap();
+
+        for (reference, value) in [
+            ("A1", json!({"kind": "formula", "value": "1/0"})),
+            ("B1", json!({"kind": "number", "value": 7})),
+            ("C1", json!({"kind": "formula", "value": "A1"})),
+            ("D1", json!({"kind": "formula", "value": "B1*2"})),
+            ("E1", json!({"kind": "formula", "value": "1e309"})),
+            ("F1", json!({"kind": "formula", "value": "1e308*1e308"})),
+        ] {
+            bridge
+                .execute(
+                    id,
+                    &json!({
+                        "action": "set_cell",
+                        "sheet": "Sheet1",
+                        "reference": reference,
+                        "value": value
+                    })
+                    .to_string(),
+                )
+                .unwrap();
+        }
+
+        let computed = read(
+            &bridge,
+            id,
+            json!({
+                "query": "computed_cells",
+                "sheet": "xl/worksheets/sheet1.xml",
+                "start": "A1",
+                "end": "F1"
+            }),
+        );
+        let cells = computed["cells"].as_array().unwrap();
+        assert_eq!(cells.len(), 6);
+        let a1 = cells.iter().find(|cell| cell["address"] == "A1").unwrap();
+        let b1 = cells.iter().find(|cell| cell["address"] == "B1").unwrap();
+        assert_eq!(a1["error"]["code"], "#DIV/0!");
+        assert_eq!(a1["display"], "#DIV/0!");
+        assert_eq!(b1["display"], "7");
+        assert!(b1.get("error").is_none_or(Value::is_null));
+        let c1 = cells.iter().find(|cell| cell["address"] == "C1").unwrap();
+        let d1 = cells.iter().find(|cell| cell["address"] == "D1").unwrap();
+        assert_eq!(c1["error"]["code"], "#DIV/0!");
+        assert_eq!(d1["display"], "14");
+        for address in ["E1", "F1"] {
+            let cell = cells
+                .iter()
+                .find(|cell| cell["address"] == address)
+                .unwrap();
+            assert_eq!(cell["display"], "#NUM!");
+            assert_eq!(cell["error"]["code"], "#NUM!");
+        }
+    }
+
+    #[test]
     fn bridge_workbook_cells_viewport_and_formulas_roundtrip() {
         let folder = tempdir().unwrap();
         let path = folder.path().join("book.xlsx");
@@ -1111,7 +1348,8 @@ mod tests {
         let reopened = bridge.open(path.to_str().unwrap()).unwrap();
         assert_eq!(
             read(&bridge, reopened, json!({"query":"sheets"}))["sheets"][0],
-            "Sheet1"
+            json!({"id":"xl/worksheets/sheet1.xml","name":"Sheet1","rowCount":1048576,
+                "columnCount":16384,"usedRange":{"start":"A1","end":"C20"}})
         );
         bridge.execute(reopened,r#"{"action":"set_cell","sheet":"Sheet1","reference":"A1","value":{"kind":"blank"}}"#).unwrap();
         let cleared = read(

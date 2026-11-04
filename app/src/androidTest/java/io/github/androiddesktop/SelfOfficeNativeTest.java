@@ -259,8 +259,21 @@ public class SelfOfficeNativeTest {
             assertArrayEquals(saved, readFile(output));
         }
         try (NativeDocument reopened = new NativeDocument(DesktopCoreNative.selfOfficeOpen(output.getAbsolutePath()))) {
-            assertEquals("Sheet1", reopened.query(new JSONObject().put("query", "sheets"))
-                .getJSONArray("sheets").getString(0));
+            JSONObject sheet = reopened.query(new JSONObject().put("query", "sheets"))
+                .getJSONArray("sheets").getJSONObject(0);
+            assertEquals("xl/worksheets/sheet1.xml", sheet.getString("id"));
+            assertEquals("Sheet1", sheet.getString("name"));
+            JSONArray computed = reopened.query(new JSONObject().put("query", "computed_cells")
+                .put("sheet", sheet.getString("id")).put("start", "A1").put("end", "B1"))
+                .getJSONArray("cells");
+            JSONObject formula = null;
+            for (int i = 0; i < computed.length(); i++) {
+                JSONObject cell = computed.getJSONObject(i);
+                if ("B1".equals(cell.getString("address"))) formula = cell;
+            }
+            assertNotNull("computed formula B1", formula);
+            assertEquals("24", formula.getString("display"));
+            assertEquals("=A1*2", formula.getString("editText"));
             reopened.execute(new JSONObject().put("action", "set_cell").put("sheet", "Sheet1")
                 .put("reference", "A1").put("value", new JSONObject().put("kind", "blank")));
             JSONArray cleared = reopened.query(cells("A1", "B2")).getJSONArray("cells");

@@ -6,6 +6,7 @@ Androiddesktop 是开发中的 Android 桌面工作区。Kotlin 处理 Android �
 
 ## 当前结论
 
+- [0.3.47 正式构建](https://github.com/nekobyran/Androiddesktop/releases/tag/v0.3.47)修复 Office 关闭前的输入法草稿提交，以及常显顶部 Dock 覆盖窗口标题；XLSX 核心新增稳定工作表 ID、稀疏批量计算和单格错误隔离。Rust 263/263、三项 APK 运行验证通过，正式 x64 包保数据更新并 COLD 666ms 启动；ARM64 约 9.35 MB。[版本记录](docs/release-0.3.47.md)说明验证范围；完整 Office/WPS、表格生产界面、CORE 与实体设备复测仍在进行。
 - [0.3.46 正式构建](https://github.com/nekobyran/Androiddesktop/releases/tag/v0.3.46)修正顶栏安全区、大字与 RTL 对齐，按窗口事件更新运行列表，并补齐弹层动画及 Material 对话框正文滚动。顶栏 4/4 通过、9 张新截图，正式 x64 包保数据安装与启动通过；每个 ABI 包为 7,581,450–10,215,146 字节，ARM64 约 9.32 MB。[版本记录](docs/release-0.3.46.md)包含完整证据范围；本轮未重验 CORE 就绪，完整 Office/WPS 与性能目标继续进行。
 - 已授权 APK 保存于 `resource/apk/VoyageOS_demo.apk`，静态分析脚本输出到 `resource/analysis/`。
 - 静态与华为真机界面证据显示原软件更接近“桌面容器 + 特权核心 + 虚拟显示”模型，而不只是普通 `ActivityOptions.launchBounds` 多窗口启动器。
@@ -177,6 +178,8 @@ XLSX 单元格写回参照 [Open XML SDK SpreadsheetML schema](https://github.co
 自研 DOCX 表格、文本框和媒体关系参考 [mammoth.js body-reader](https://github.com/mwilliamson/mammoth.js/blob/master/lib/docx/body-reader.js) 与 [relationships-reader](https://github.com/mwilliamson/mammoth.js/blob/master/lib/docx/relationships-reader.js)（[BSD-2-Clause](https://github.com/mwilliamson/mammoth.js/blob/master/LICENSE)），合并单元格的 gridSpan/vMerge 语义及内嵌图片参考 [python-docx table](https://github.com/python-openxml/python-docx/blob/master/src/docx/table.py) 和 [shape](https://github.com/python-openxml/python-docx/blob/master/src/docx/shape.py)（[MIT](https://github.com/python-openxml/python-docx/blob/master/LICENSE)）。ODT 表格与 covered cell 参照 [odfpy](https://github.com/eea/odfpy) 的 ODF 结构语义（[Apache-2.0 或 GPL-2.0-or-later](https://github.com/eea/odfpy#redistribution-license)，仅阅读语义，未复制代码）。图片编辑采用 [ProseMirror Node.nodeSize](https://github.com/ProseMirror/prosemirror-model/blob/master/src/node.ts)（MIT）的叶节点占一个位置的原则，以 U+FFFC 表达图片原子。本工程自行实现 XML 结构树、图片引用及 UTF-16 编辑，没有引入这些项目的运行库；实现和验证边界见 [自研编辑界面](docs/desktop-upgrade/self-office-editor.md)。
 
 自研表格与图片创作继续核对 [python-docx 表格 XML](https://github.com/python-openxml/python-docx/blob/master/src/docx/oxml/table.py) 和 [图片 XML](https://github.com/python-openxml/python-docx/blob/master/src/docx/oxml/shape.py)（MIT）的元素顺序、关系和几何尺寸，接口与当前验收状态见[自研文档创作](docs/desktop-upgrade/self-office-authoring.md)。Dock 神奇效果的动态网格绘制核对 [AOSP View](https://github.com/aosp-mirror/platform_frameworks_base/blob/main/core/java/android/view/View.java) 与 [RenderProperties](https://github.com/aosp-mirror/platform_frameworks_base/blob/main/libs/hwui/RenderProperties.h)（Apache-2.0）的硬件图层缓存规则；每帧变化的网格直接使用硬件 Canvas，预览按目标控件像素捕获，窗口动画保留原快照尺寸。
+
+XLSX 批量视口的错误码与空工作表范围表达参考 [calamine `CellErrorType` 与 `Range`](https://github.com/tafia/calamine/blob/master/src/lib.rs#L135)（MIT），未新增依赖。
 
 ## License
 

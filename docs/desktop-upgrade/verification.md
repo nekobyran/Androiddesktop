@@ -368,3 +368,16 @@ Android v7 主包和测试包已打包；完整门禁因一处 API 26 判断缺�
 - 验证设备范围仅为 Android 15 / API 35 专用模拟器；本版手机与平板未复验。没有新的成对性能结论。
 - Desktop 默认图标：当前源码在 fresh Desktop 不自动播种，已有保存项保留；这是既有行为，本版未新增，也未声称清空用户数据或完成全新设备实测。
 - 完整 Office/WPS 目标仍在进行：DOCX/ODT 为基础编辑，XLSX 无生产编辑器。脱敏汇总：[summary.json](../../verification/release46-20261104/summary.json)。
+
+## 2026-11-05 0.3.47 当前状态
+
+- 修复 Office 关闭入口：无论 Rust dirty 是否已更新，都先走 HTML/IME flush。常显顶部 Dock 的工作区预留按其实际布局厚度与偏移计算，自动隐藏时释放；沿用既有安全区高度源。
+- XLSX 核心增加稳定 worksheet part ID、usedRange、单求值器稀疏 computed_cells、公式原文和显示值及单格错误；非有限输入或结果以结构化 NonFiniteNumber 返回 #NUM!。样式只给默认对象，caps.resolveStyle=false，生产 XLSX 编辑界面尚未接入。
+- 先取得 3 项真实 RED，再 3/3 GREEN；另一个非有限数值用例实际从 #VALUE! 对 #NUM! 失败转绿。完整宿主最终以单线程执行 263/263（库 239、集成 10+6+8），0 跳过；首次并行运行一项旧 XML 临时文件写回遇到 Windows PermissionDenied 5，未增加生产重试。格式检查与 Clippy all-targets 通过，7 项既有警告保留。
+- Debug R1/R2 均经共享构建入口通过：R1 5m32s，R2 1m41s。Lint 0 error、0 fatal、263 warnings；JVM unit 为 NO-SOURCE，不计为测试通过。
+- Android 15/API35 专用 x64 模拟器：JNI workbook 0.027s、窄栏/顶部 Dock 5.531s、Office 真实输入连接关闭保存 4.885s，各 1/1，无跳过。前两项沿用生产源未变的 R1 结果；Office 首次触摸完整可见性检查失败，R2 仅修测试的两帧稳定同步和目标几何诊断，完整可见、dirty=false、pendingFlush、非直接 closing、真实保存与重开严格断言保留。
+- 本轮 4 张窄栏图有新的设备修改时间，主代理已审代表画面。正式包画面也已审阅；原始 PNG/XML/运行日志不加入源码导出。
+- 正式四 ABI 构建 9m7s，通过包名 io.github.androiddesktop / 0.3.47 / code51、v2/v3 签名及无 LibreOffice 门禁。ARM64/ARMv7/x64/x86 分别为 9,350,914 / 7,597,834 / 10,211,062 / 10,264,298 字节。
+- 正式 x64 保数据更新；安装把 enabled 重置为 0 后恢复原显式启用 1，随后实际 COLD 666ms 启动。3 秒采样进程存活、MainActivity 前台，自身 AndroidRuntime:E 与包名 ANR 匹配均 0。dev 原 disabled-user 3、test 原 0 与显示、字体、旋转、动画设置均已回读恢复；指定模拟器正常关闭，正式 .47 和数据保留。
+- Shizuku/Sui 当前未运行，未新授权限、起 CORE 或验证第三方 VirtualDisplay；手机和平板未参与。没有新增受控多窗口性能结论。完整 Office/WPS 与整体目标保持 active；bulk 输入/粘贴/清除的下一步 RED 补丁仅准备，未应用或运行。
+- 交付包含四个签名 APK 与 508 文件白名单源码包，详见 [版本记录](../release-0.3.47.md)及[脱敏汇总](../../verification/release47-20261105/summary.json)。
