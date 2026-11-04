@@ -65,6 +65,7 @@ pub enum SpreadsheetError {
     UnsupportedFunction(String),
     DivisionByZero,
     NonFiniteNumber,
+    CellError(String),
     CircularReference(String),
     NoNumericValues,
     RangeTooLarge,
@@ -104,6 +105,7 @@ impl fmt::Display for SpreadsheetError {
             }
             Self::DivisionByZero => write!(formatter, "formula division by zero"),
             Self::NonFiniteNumber => write!(formatter, "formula number is not finite"),
+            Self::CellError(code) => write!(formatter, "spreadsheet cell error: {code}"),
             Self::CircularReference(reference) => {
                 write!(formatter, "circular formula reference at {reference}")
             }
@@ -236,6 +238,8 @@ pub enum CellValue {
     Number(f64),
     Boolean(bool),
     Formula(String),
+    Date(String),
+    Error(String),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -259,7 +263,12 @@ pub(super) struct CellCheckpoint {
 impl CellCheckpoint {
     pub(super) fn heap_bytes(&self) -> usize {
         match self.cell.as_ref().map(Cell::value) {
-            Some(CellValue::Text(text) | CellValue::Formula(text)) => text.capacity(),
+            Some(
+                CellValue::Text(text)
+                | CellValue::Formula(text)
+                | CellValue::Date(text)
+                | CellValue::Error(text),
+            ) => text.capacity(),
             _ => 0,
         }
     }
@@ -279,6 +288,7 @@ impl Cell {
 pub enum ComputedValue {
     Blank,
     Text(String),
+    Date(String),
     Number(f64),
     Boolean(bool),
 }
@@ -353,6 +363,8 @@ pub struct Spreadsheet {
     sheets: Vec<Worksheet>,
     shared_strings: Vec<String>,
     style_count: usize,
+    styles: Box<styles::Styles>,
+    date1904: bool,
 }
 
 impl Spreadsheet {
@@ -427,10 +439,25 @@ impl Spreadsheet {
             .map(|target| resolve_part("xl/workbook.xml", target))
             .transpose()?
             .unwrap_or_else(|| "xl/styles.xml".into());
-        let style_count = match read_optional_part(&mut archive, &styles_path)? {
-            Some(xml) => parse_style_count(&xml)?,
-            None => 0,
+        let styles_xml = read_optional_part(&mut archive, &styles_path)?;
+        let theme_path = relationship_by_type(&relationships, "/theme")
+            .map(|target| resolve_part("xl/workbook.xml", target))
+            .transpose()?;
+        let theme_xml = match theme_path {
+            Some(path) => read_optional_part(&mut archive, &path)?,
+            None => None,
         };
+        let styles = Box::new(styles::Styles::parse(
+            styles_xml.as_deref(),
+            theme_xml.as_deref(),
+        )?);
+        let style_count = styles.count();
+        let workbook = Document::parse(&workbook_xml)?;
+        let date1904 = workbook
+            .descendants()
+            .find(|n| n.is_element() && n.tag_name().name() == "workbookPr")
+            .and_then(|n| n.attribute("date1904"))
+            .is_some_and(|v| matches!(v, "1" | "true" | "on"));
 
         let sheet_parts = parse_workbook_sheets(&workbook_xml, &relationships)?;
         let mut sheets = Vec::with_capacity(sheet_parts.len());
@@ -460,6 +487,8 @@ impl Spreadsheet {
             sheets,
             shared_strings,
             style_count,
+            styles,
+            date1904,
         })
     }
 
@@ -469,6 +498,14 @@ impl Spreadsheet {
 
     pub fn sheet(&self, name: &str) -> Option<&Worksheet> {
         self.sheet_index(name).map(|index| &self.sheets[index])
+    }
+
+    pub(super) fn cell_style(&self, index: Option<usize>) -> &styles::ResolvedStyle {
+        self.styles.get(index)
+    }
+
+    pub(super) fn display_value(&self, value: &ComputedValue, index: Option<usize>) -> String {
+        styles::display(value, self.styles.get(index), self.date1904)
     }
 
     pub fn style_count(&self) -> usize {
@@ -587,7 +624,7 @@ impl Spreadsheet {
             })
     }
 
-    fn set_cell_value(
+    pub(super) fn set_cell_value(
         &mut self,
         sheet: &str,
         reference: &str,
@@ -878,20 +915,6 @@ fn parse_shared_strings(xml: &str) -> SpreadsheetResult<Vec<String>> {
     Ok(shared_strings)
 }
 
-fn parse_style_count(xml: &str) -> SpreadsheetResult<usize> {
-    let document = Document::parse(xml)?;
-    let Some(cell_xfs) = document
-        .descendants()
-        .find(|node| node.is_element() && node.tag_name().name() == "cellXfs")
-    else {
-        return Ok(0);
-    };
-    Ok(cell_xfs
-        .children()
-        .filter(|node| node.is_element() && node.tag_name().name() == "xf")
-        .count())
-}
-
 fn same_element(node: Node<'_, '_>, parent: Node<'_, '_>, name: &str) -> bool {
     node.is_element()
         && node.tag_name().name() == name
@@ -1045,14 +1068,8 @@ fn parse_cell_value(
                 "invalid boolean {other} in {reference}"
             ))),
         },
-        "e" => Err(SpreadsheetError::UnsupportedCellType {
-            reference: reference.into(),
-            kind: "error".into(),
-        }),
-        "d" => Err(SpreadsheetError::UnsupportedCellType {
-            reference: reference.into(),
-            kind: "date".into(),
-        }),
+        "e" => Ok(CellValue::Error(value_text.to_owned())),
+        "d" => Ok(CellValue::Date(value_text.to_owned())),
         "n" | "" => {
             if value_text.trim().is_empty() {
                 Ok(CellValue::Blank)
@@ -1556,6 +1573,8 @@ impl Evaluator<'_> {
             Some(CellValue::Text(text)) => ComputedValue::Text(text.clone()),
             Some(CellValue::Number(number)) => ComputedValue::Number(*number),
             Some(CellValue::Boolean(boolean)) => ComputedValue::Boolean(*boolean),
+            Some(CellValue::Date(value)) => ComputedValue::Date(value.clone()),
+            Some(CellValue::Error(code)) => return Err(SpreadsheetError::CellError(code.clone())),
             Some(CellValue::Formula(formula)) => {
                 self.active.push(key);
                 let result = parse_formula(formula)
@@ -1705,7 +1724,8 @@ impl Evaluator<'_> {
                 RuntimeValue::Scalar(ComputedValue::Number(number)) => numbers.push(number),
                 RuntimeValue::Scalar(ComputedValue::Blank) => {}
                 RuntimeValue::Scalar(ComputedValue::Text(_))
-                | RuntimeValue::Scalar(ComputedValue::Boolean(_)) => {}
+                | RuntimeValue::Scalar(ComputedValue::Boolean(_))
+                | RuntimeValue::Scalar(ComputedValue::Date(_)) => {}
                 RuntimeValue::Range { sheet, start, end } => {
                     for row in start.row()..=end.row() {
                         for column in start.column()..=end.column() {
@@ -1730,9 +1750,9 @@ fn scalar_number(value: &ComputedValue) -> SpreadsheetResult<f64> {
         ComputedValue::Number(number) => Ok(*number),
         ComputedValue::Blank => Ok(0.0),
         ComputedValue::Boolean(value) => Ok(if *value { 1.0 } else { 0.0 }),
-        ComputedValue::Text(value) => Err(SpreadsheetError::TypeError(format!(
-            "text {value:?} cannot be used as a number"
-        ))),
+        ComputedValue::Date(value) | ComputedValue::Text(value) => Err(
+            SpreadsheetError::TypeError(format!("text {value:?} cannot be used as a number")),
+        ),
     }
 }
 
@@ -1800,6 +1820,7 @@ impl Spreadsheet {
     }
 }
 
+mod styles;
 mod xml_writer;
 
 fn escape_xml(value: &str) -> String {
@@ -1985,6 +2006,313 @@ mod tests {
                 &CellValue::Text("猫 & Ω".into())
             );
         }
+        Ok(())
+    }
+
+    // Fixture extends the existing OOXML ZIP builder with a theme and package declarations.
+    fn g3_style_fixture(path: &Path, sheet: &str, date1904: bool) -> Result<(), Box<dyn Error>> {
+        const STYLE: &str = r##"<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="8"><numFmt numFmtId="164" formatCode="yyyy-mm-dd"/><numFmt numFmtId="165" formatCode="0.00"/><numFmt numFmtId="166" formatCode="#,##0.00"/><numFmt numFmtId="167" formatCode="0.0%"/><numFmt numFmtId="168" formatCode="$#,##0.00"/><numFmt numFmtId="169" formatCode="0.00;[Red](0.00)"/><numFmt numFmtId="170" formatCode="0.##"/><numFmt numFmtId="171" formatCode="#,##0,"/></numFmts><fonts count="2"><font><name val="Arial"/><sz val="14"/><b/><i/><u/><color rgb="FF112233"/></font><font><name val="Calibri"/><sz val="11"/><color theme="0" tint="0.5"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFFF0000"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="11"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/><xf numFmtId="0" fontId="0" fillId="1" borderId="0" applyFont="1" applyFill="1" applyAlignment="1"><alignment horizontal="center"/></xf><xf numFmtId="0" fontId="1" fillId="0" borderId="0" applyFont="1"/><xf numFmtId="164" fontId="1" fillId="0" borderId="0" applyNumberFormat="1"/><xf numFmtId="165" fontId="1" fillId="0" borderId="0" applyNumberFormat="1"/><xf numFmtId="166" fontId="1" fillId="0" borderId="0" applyNumberFormat="1"/><xf numFmtId="167" fontId="1" fillId="0" borderId="0" applyNumberFormat="1"/><xf numFmtId="168" fontId="1" fillId="0" borderId="0" applyNumberFormat="1"/><xf numFmtId="169" fontId="1" fillId="0" borderId="0" applyNumberFormat="1"/><xf numFmtId="170" fontId="1" fillId="0" borderId="0" applyNumberFormat="1"/><xf numFmtId="171" fontId="1" fillId="0" borderId="0" applyNumberFormat="1"/></cellXfs></styleSheet>"##;
+        const THEME: &str = r##"<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="Test"><a:themeElements><a:clrScheme name="Test"><a:dk1><a:srgbClr val="000000"/></a:dk1><a:lt1><a:srgbClr val="000000"/></a:lt1><a:dk2><a:srgbClr val="111111"/></a:dk2><a:lt2><a:srgbClr val="FFFFFF"/></a:lt2><a:accent1><a:srgbClr val="FF0000"/></a:accent1><a:accent2><a:srgbClr val="00FF00"/></a:accent2><a:accent3><a:srgbClr val="0000FF"/></a:accent3><a:accent4><a:srgbClr val="FFFF00"/></a:accent4><a:accent5><a:srgbClr val="FF00FF"/></a:accent5><a:accent6><a:srgbClr val="00FFFF"/></a:accent6><a:hlink><a:srgbClr val="0000FF"/></a:hlink><a:folHlink><a:srgbClr val="800080"/></a:folHlink></a:clrScheme></a:themeElements></a:theme>"##;
+        const THEME_TAIL: &str = r#"<a:fontScheme name="Test"><a:majorFont><a:latin typeface="Arial"/><a:ea typeface=""/><a:cs typeface=""/></a:majorFont><a:minorFont><a:latin typeface="Calibri"/><a:ea typeface=""/><a:cs typeface=""/></a:minorFont></a:fontScheme><a:fmtScheme name="Test"><a:fillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:fillStyleLst><a:lnStyleLst><a:ln><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln><a:ln><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln><a:ln><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln></a:lnStyleLst><a:effectStyleLst><a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst/></a:effectStyle></a:effectStyleLst><a:bgFillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:bgFillStyleLst></a:fmtScheme></a:themeElements>"#;
+        let base = path.with_extension("base.xlsx");
+        create_book(&base, sheet, OTHER_SHEET)?;
+        let mut source = ZipArchive::new(File::open(&base)?)?;
+        let mut output = ZipWriter::new(File::create(path)?);
+        for index in 0..source.len() {
+            let mut entry = source.by_index(index)?;
+            let name = entry.name().to_owned();
+            match name.as_str() {
+                "[Content_Types].xml" => {
+                    output.start_file(&name, SimpleFileOptions::default())?;
+                    output.write_all(br#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="bin" ContentType="application/octet-stream"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/><Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/><Override PartName="/xl/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/></Types>"#)?;
+                }
+                "xl/styles.xml" => {
+                    output.start_file(&name, SimpleFileOptions::default())?;
+                    output.write_all(STYLE.as_bytes())?;
+                }
+                "xl/workbook.xml" if date1904 => {
+                    let mut xml = String::new();
+                    entry.read_to_string(&mut xml)?;
+                    output.start_file(&name, SimpleFileOptions::default())?;
+                    output.write_all(
+                        xml.replace("<sheets>", "<workbookPr date1904=\"1\"/><sheets>")
+                            .as_bytes(),
+                    )?;
+                }
+                "xl/_rels/workbook.xml.rels" => {
+                    let mut xml = String::new();
+                    entry.read_to_string(&mut xml)?;
+                    output.start_file(&name, SimpleFileOptions::default())?;
+                    output.write_all(xml.replace("</Relationships>", "<Relationship Id=\"rTheme\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme\" Target=\"theme/theme1.xml\"/></Relationships>").as_bytes())?;
+                }
+                _ => {
+                    output.raw_copy_file(entry)?;
+                }
+            }
+        }
+        output.start_file("_rels/.rels", SimpleFileOptions::default())?;
+        output.write_all(br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>"#)?;
+        output.start_file("xl/theme/theme1.xml", SimpleFileOptions::default())?;
+        output.write_all(THEME.replace("</a:themeElements>", THEME_TAIL).as_bytes())?;
+        output.finish()?;
+        Ok(())
+    }
+
+    fn g3_query(
+        bridge: &super::super::bridge::OfficeBridge,
+        id: i64,
+        request: serde_json::Value,
+    ) -> Result<serde_json::Value, Box<dyn Error>> {
+        Ok(serde_json::from_str(
+            &bridge.query(id, &request.to_string())?,
+        )?)
+    }
+
+    #[test]
+    fn test_g3_styles_resolve_and_save_preserves_original_parts() -> Result<(), Box<dyn Error>> {
+        use serde_json::json;
+        let folder = tempdir()?;
+        let source = folder.path().join("styles.xlsx");
+        let saved = folder.path().join("styles-saved.xlsx");
+        g3_style_fixture(
+            &source,
+            r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" s="1"><v>12</v></c><c r="B1" s="2"><v>4</v></c></row></sheetData></worksheet>"#,
+            false,
+        )?;
+        let bridge = super::super::bridge::OfficeBridge::default();
+        let id = bridge.open(source.to_str().unwrap())?;
+        let result = g3_query(
+            &bridge,
+            id,
+            json!({"query":"computed_cells","sheet":"xl/worksheets/sheet1.xml","start":"A1","end":"B1"}),
+        )?;
+        let a = &result["cells"][0];
+        assert_eq!(a["styleIndex"], 1);
+        assert_eq!(a["style"]["fontFamily"], "Arial");
+        assert_eq!(a["style"]["fontSizePt"].as_f64(), Some(14.0));
+        assert_eq!(a["style"]["bold"], true);
+        assert_eq!(a["style"]["italic"], true);
+        assert_eq!(a["style"]["underline"], true);
+        assert_eq!(a["style"]["align"], "center");
+        assert_eq!(a["style"]["color"], "#112233");
+        assert_eq!(a["style"]["fill"], "#FF0000");
+        assert_eq!(a["style"]["numberFormat"], "General");
+        assert_eq!(result["cells"][1]["style"]["color"], "#808080");
+        bridge.execute(id, &json!({"action":"set_cell","sheet":"Data","reference":"C1","value":{"kind":"number","value":99}}).to_string())?;
+        bridge.execute(id, &json!({"action":"save_to","path":saved}).to_string())?;
+        for part in ["xl/styles.xml", "xl/theme/theme1.xml", "customXml/item.bin"] {
+            assert_eq!(
+                read_entry(&source, part)?,
+                read_entry(&saved, part)?,
+                "part {part}"
+            );
+        }
+        let reopened = bridge.open(saved.to_str().unwrap())?;
+        let after = g3_query(
+            &bridge,
+            reopened,
+            json!({"query":"computed_cells","sheet":"xl/worksheets/sheet1.xml","start":"A1","end":"B1"}),
+        )?;
+        assert_eq!(after["cells"][0]["style"], a["style"]);
+        assert_eq!(after["cells"][1]["style"], result["cells"][1]["style"]);
+        Ok(())
+    }
+
+    #[test]
+    fn test_g3_common_numeric_formats_and_alignment_clipboard() -> Result<(), Box<dyn Error>> {
+        use serde_json::json;
+        let folder = tempdir()?;
+        let source = folder.path().join("numeric.xlsx");
+        g3_style_fixture(
+            &source,
+            r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" s="4"><v>12.5</v></c><c r="B1" s="5"><v>-1234.5</v></c><c r="C1" s="6"><v>0.125</v></c><c r="D1" s="7"><v>1234.5</v></c><c r="E1"><v>42</v></c><c r="F1" t="b"><v>1</v></c><c r="G1" t="inlineStr"><is><t>text</t></is></c><c r="H1"><f>1/0</f></c><c r="I1" s="7"><v>-1234.5</v></c><c r="J1" s="4"><v>-12.5</v></c><c r="K1" s="6"><v>-0.125</v></c></row></sheetData></worksheet>"#,
+            false,
+        )?;
+        let bridge = super::super::bridge::OfficeBridge::default();
+        let id = bridge.open(source.to_str().unwrap())?;
+        let sheet = "xl/worksheets/sheet1.xml";
+        let result = g3_query(
+            &bridge,
+            id,
+            json!({"query":"computed_cells","sheet":sheet,"start":"A1","end":"K1"}),
+        )?;
+        let cells = result["cells"].as_array().unwrap();
+        let displays = [
+            "12.50",
+            "-1,234.50",
+            "12.5%",
+            "$1,234.50",
+            "42",
+            "TRUE",
+            "text",
+            "#DIV/0!",
+            "-$1,234.50",
+            "-12.50",
+            "-12.5%",
+        ];
+        for (cell, expected) in cells.iter().zip(displays) {
+            assert_eq!(cell["display"], expected);
+        }
+        assert_eq!(cells.len(), displays.len());
+        assert_eq!(cells[4]["style"]["align"], "right");
+        assert_eq!(cells[5]["style"]["align"], "center");
+        assert_eq!(cells[6]["style"]["align"], "left");
+        assert_eq!(cells[7]["style"]["align"], "center");
+        let clipboard = g3_query(
+            &bridge,
+            id,
+            json!({"query":"clipboard_range","sheet":sheet,"start":"A1","end":"K1"}),
+        )?;
+        assert_eq!(clipboard["text"], displays.join("\t"));
+        Ok(())
+    }
+
+    #[test]
+    fn test_g3_unsupported_numeric_format_preserves_code_and_raw_value(
+    ) -> Result<(), Box<dyn Error>> {
+        use serde_json::json;
+        let folder = tempdir()?;
+        let source = folder.path().join("unsupported-formats.xlsx");
+        g3_style_fixture(
+            &source,
+            r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" s="8"><v>-12.5</v></c><c r="B1" s="9"><v>12.5</v></c><c r="C1" s="10"><v>1234</v></c></row></sheetData></worksheet>"#,
+            false,
+        )?;
+        let bridge = super::super::bridge::OfficeBridge::default();
+        let id = bridge.open(source.to_str().unwrap())?;
+        let sheet = "xl/worksheets/sheet1.xml";
+        let result = g3_query(
+            &bridge,
+            id,
+            json!({"query":"computed_cells","sheet":sheet,"start":"A1","end":"C1"}),
+        )?;
+        let cells = result["cells"].as_array().unwrap();
+        let expected = [
+            ("0.00;[Red](0.00)", "-12.5"),
+            ("0.##", "12.5"),
+            ("#,##0,", "1234"),
+        ];
+        assert_eq!(cells.len(), expected.len());
+        for (cell, (format, display)) in cells.iter().zip(expected) {
+            assert_eq!(cell["style"]["numberFormat"], format);
+            assert_eq!(cell["display"], display);
+        }
+        let clipboard = g3_query(
+            &bridge,
+            id,
+            json!({"query":"clipboard_range","sheet":sheet,"start":"A1","end":"C1"}),
+        )?;
+        assert_eq!(clipboard["text"], "-12.5\t12.5\t1234");
+        Ok(())
+    }
+
+    #[test]
+    fn test_g3_numeric_date_format_respects_workbook_epoch() -> Result<(), Box<dyn Error>> {
+        use serde_json::json;
+        let folder = tempdir()?;
+        for (date1904, expected) in [
+            (
+                false,
+                vec!["1900-01-02", "1900-02-28", "1900-02-29", "1900-03-01"],
+            ),
+            (
+                true,
+                vec![
+                    "1904-01-03",
+                    "1904-02-29",
+                    "1904-03-01",
+                    "1904-03-02",
+                    "1904-01-01",
+                ],
+            ),
+        ] {
+            let path = folder.path().join(format!("date-{date1904}.xlsx"));
+            g3_style_fixture(
+                &path,
+                r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" s="3"><v>2</v></c><c r="B1" s="3"><v>59</v></c><c r="C1" s="3"><v>60</v></c><c r="D1" s="3"><v>61</v></c><c r="E1" s="3"><v>0</v></c></row></sheetData></worksheet>"#,
+                date1904,
+            )?;
+            let bridge = super::super::bridge::OfficeBridge::default();
+            let id = bridge.open(path.to_str().unwrap())?;
+            let end = if date1904 { "E1" } else { "D1" };
+            let result = g3_query(
+                &bridge,
+                id,
+                json!({"query":"computed_cells","sheet":"xl/worksheets/sheet1.xml","start":"A1","end":end}),
+            )?;
+            let cells = result["cells"].as_array().unwrap();
+            assert_eq!(cells.len(), expected.len());
+            for (cell, display) in cells.iter().zip(&expected) {
+                assert_eq!(cell["style"]["numberFormat"], "yyyy-mm-dd");
+                assert_eq!(cell["display"], *display);
+            }
+            assert_eq!(cells[0]["editText"], "2");
+            let clipboard = g3_query(
+                &bridge,
+                id,
+                json!({"query":"clipboard_range","sheet":"xl/worksheets/sheet1.xml","start":"A1","end":end}),
+            )?;
+            assert_eq!(clipboard["text"], expected.join("\t"));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn test_g3_error_and_iso_date_cells_open_and_preserve_types() -> Result<(), Box<dyn Error>> {
+        use serde_json::json;
+        let folder = tempdir()?;
+        let source = folder.path().join("typed.xlsx");
+        let saved = folder.path().join("typed-saved.xlsx");
+        g3_style_fixture(
+            &source,
+            r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="e"><v>#DIV/0!</v></c><c r="B1" t="d"><v>2024-02-29</v></c><c r="C1"><f>A1</f></c><c r="D1"><f>SUM(A1:A1)</f></c></row></sheetData></worksheet>"#,
+            false,
+        )?;
+        let bridge = super::super::bridge::OfficeBridge::default();
+        let id = bridge.open(source.to_str().unwrap())?;
+        let cells = g3_query(
+            &bridge,
+            id,
+            json!({"query":"cells","sheet":"Data","start":"A1","end":"B1"}),
+        )?;
+        assert_eq!(
+            cells["cells"][0]["value"],
+            json!({"kind":"error","value":"#DIV/0!"})
+        );
+        assert_eq!(
+            cells["cells"][1]["value"],
+            json!({"kind":"date","value":"2024-02-29"})
+        );
+        for (reference, text) in [("A1", "#DIV/0!"), ("B1", "2024-02-29")] {
+            bridge.execute(id, &json!({"action":"set_cell_input","sheet":"xl/worksheets/sheet1.xml","reference":reference,"text":text}).to_string())?;
+        }
+        let unchanged = g3_query(
+            &bridge,
+            id,
+            json!({"query":"cells","sheet":"Data","start":"A1","end":"B1"}),
+        )?;
+        assert_eq!(unchanged["cells"], cells["cells"]);
+        let result = g3_query(
+            &bridge,
+            id,
+            json!({"query":"computed_cells","sheet":"xl/worksheets/sheet1.xml","start":"A1","end":"D1"}),
+        )?;
+        assert_eq!(result["cells"][0]["display"], "#DIV/0!");
+        assert_eq!(result["cells"][0]["error"]["code"], "#DIV/0!");
+        assert_eq!(result["cells"][1]["display"], "2024-02-29");
+        for cell in [&result["cells"][2], &result["cells"][3]] {
+            assert_eq!(cell["display"], "#DIV/0!");
+            assert_eq!(cell["error"]["code"], "#DIV/0!");
+        }
+        bridge.execute(id, &json!({"action":"set_cell","sheet":"Data","reference":"E1","value":{"kind":"number","value":3}}).to_string())?;
+        bridge.execute(id, &json!({"action":"save_to","path":saved}).to_string())?;
+        let reopened = bridge.open(saved.to_str().unwrap())?;
+        let after = g3_query(
+            &bridge,
+            reopened,
+            json!({"query":"cells","sheet":"Data","start":"A1","end":"B1"}),
+        )?;
+        assert_eq!(after["cells"], cells["cells"]);
         Ok(())
     }
 

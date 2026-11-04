@@ -389,3 +389,17 @@ Android v7 主包和测试包已打包；完整门禁因一处 API 26 判断缺�
 - 正式 x64 保数据更新；安装把 enabled 重置为 0 后恢复原显式启用 1，随后实际 COLD 666ms 启动。3 秒采样进程存活、MainActivity 前台，自身 AndroidRuntime:E 与包名 ANR 匹配均 0。dev 原 disabled-user 3、test 原 0 与显示、字体、旋转、动画设置均已回读恢复；指定模拟器正常关闭，正式 .47 和数据保留。
 - Shizuku/Sui 当前未运行，未新授权限、起 CORE 或验证第三方 VirtualDisplay；手机和平板未参与。没有新增受控多窗口性能结论。完整 Office/WPS 与整体目标保持 active；bulk 输入/粘贴/清除的下一步 RED 补丁仅准备，未应用或运行。
 - 交付包含四个签名 APK 与 508 文件白名单源码包，详见 [版本记录](../release-0.3.47.md)及[脱敏汇总](../../verification/release47-20261105/summary.json)。
+
+## 2026-11-05 0.3.48 交付记录
+
+- [v0.3.48](https://github.com/nekobyran/Androiddesktop/releases/tag/v0.3.48) 已正式发布，接入生产 XLSX 窗口、批量编辑与现有保存引擎，并修复对话框返回焦点及表格缩放恢复。
+- Rust 267/267、三个针对性 APK 用例通过；正式包完成中文输入和 1120→675→1120 连续拖边复核。四 ABI APK 及 514 文件源码包已发布，ARM64 为 9,432,917 字节。
+- 完整范围与证据见 [版本记录](../release-0.3.48.md)及[脱敏汇总](../../verification/release48-20261105/summary.json)。
+
+## 2026-11-05 0.3.49 验证记录
+
+- G3 共享样式读取、常用数字/日期格式、ISO 日期与错误类型保留通过 5 项实际 RED→GREEN；最终 Rust 272/272，0 失败、0 跳过，fmt/Clippy 通过，保留 7 项已有警告。
+- Debug/Lint 通过，0 error / 0 fatal / 263 warnings，JVM unit NO-SOURCE。实际表格 E2E 8.42s、外部样式文件编辑保存重开 9.975s，均 1/1 通过；首次新用例的 JSON 字面量比较已改为解码后精确文本比较，内容及超时断言保留。
+- 四 ABI 正式包为 0.3.49/code53，v2/v3 与无 LibreOffice 门禁通过；ARM64/ARMv7/x64/x86 分别为 9,482,069 / 7,696,221 / 10,338,121 / 10,428,221 字节。
+- 正式包在专用 Android 15/API35 模拟器 COLD 576ms 启动；通过现有浏览器下载、下载列表打开及生产表格显示流程，无新增存储授权。主代理审阅三张新原图，确认导入颜色、日期、错误和百分比，以及编辑后重开内容。自身 AndroidRuntime/ANR 采样均 0；本次下载、服务和转发已清理，原设置与包启用状态恢复，指定模拟器正常关闭。
+- 本版沿用 0.3.48 连续拖边的几何证据；不新增实体手机/平板、CORE 或受控性能结论。点击置顶、niri/DMS 动画及完整 Office/WPS 仍在 active 目标内，详见 [版本记录](../release-0.3.49.md)及[脱敏汇总](../../verification/release49-20261105/summary.json)。

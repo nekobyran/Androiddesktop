@@ -25,6 +25,7 @@ import com.google.android.material.textfield.TextInputEditText
 import com.google.android.material.textfield.TextInputLayout
 import io.github.androiddesktop.office.OfficeDocuments
 import io.github.androiddesktop.office.OfficeSource
+import io.github.androiddesktop.office.SelfOfficeDocument
 import io.github.androiddesktop.office.SelfOfficeWindowPanel
 import org.json.JSONArray
 import org.json.JSONObject
@@ -35,6 +36,7 @@ import org.junit.runner.RunWith
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
@@ -263,6 +265,148 @@ class MainSpreadsheetRuntimeTest {
         }
     }
 
+    @Test
+    fun externalStyledWorkbookKeepsTypesAndFillAfterEditAndReopen() {
+        val context = instrumentation.targetContext
+        val store = DesktopCustomizationStore(context)
+        val original = store.load()
+        val previousRecent = OfficeDocuments.recent(context)
+        val target = File(context.cacheDir, "g3-style-${UUID.randomUUID()}.xlsx")
+        val uri = Uri.fromFile(target)
+        try {
+            instrumentation.context.assets.open("g3-styles-types.xlsx").use { input ->
+                target.outputStream().use { input.copyTo(it) }
+            }
+            store.save(original.copy(displayMode = DesktopDisplayMode.Desktop,
+                windowMode = DesktopWindowMode.Rules, dockDirection = DesktopBarDirection.Bottom,
+                autoHideDock = true, lockLandscape = false))
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                lateinit var activity: MainActivity
+                scenario.onActivity { activity = it }
+                dismissRationale(activity)
+                var previous = onMainValue { panels(activity).keys.toSet() }
+                fun openFixture(): Pair<Int, SelfOfficeWindowPanel> {
+                    onMain { activity.openOfficeDocument(uri, target.name) }
+                    var id = -1
+                    lateinit var panel: SelfOfficeWindowPanel
+                    await("external G3 workbook window") {
+                        onMainValue {
+                            val entry = panels(activity).entries.firstOrNull { it.key !in previous } ?: return@onMainValue false
+                            id = entry.key
+                            panel = entry.value
+                            panel.isShown && panel.webView.width > 0 && panel.webView.height > 0
+                        }
+                    }
+                    failureDiagnostic = { saveDiagnostic(activity, panel, target, id) }
+                    await("external G3 workbook ready") { js(panel.webView, "!document.querySelector('#address').disabled") == "true" }
+                    return id to panel
+                }
+                fun verify(panel: SelfOfficeWindowPanel, screenshotName: String) {
+                    try {
+                        val web = panel.webView
+                        awaitCell(web, "A1", "Styled")
+                        awaitCell(web, "B1", "1900-01-02")
+                        assertEquals(JSONObject.quote("2"), js(web, "document.querySelector('#formula').value"))
+                        awaitCell(web, "C1", "2024-02-29")
+                        awaitCell(web, "D1", "#DIV/0!")
+                        awaitCell(web, "E1", "#DIV/0!")
+                        assertEquals(JSONObject.quote("=D1"), js(web, "document.querySelector('#formula').value"))
+                        awaitCell(web, "F1", "12.5%")
+                        assertEquals(JSONObject.quote("0.125"), js(web, "document.querySelector('#formula').value"))
+                        awaitCell(web, "G1", "Theme")
+                        val engine = field<Any>(panel, "engine")
+                        val worker = field<ExecutorService>(engine, "executor")
+                        val payload = worker.submit<JSONObject> {
+                            val document = field<SelfOfficeDocument>(engine, "document")
+                            JSONObject().put("computed", document.query(JSONObject().put("query", "computed_cells")
+                                .put("sheet", "xl/worksheets/sheet1.xml").put("start", "A1").put("end", "G1")))
+                                .put("typed", document.query(JSONObject().put("query", "cells")
+                                    .put("sheet", "Sheet1").put("start", "C1").put("end", "D1")))
+                                .put("clipboard", document.query(JSONObject().put("query", "clipboard_range")
+                                    .put("sheet", "xl/worksheets/sheet1.xml").put("start", "B1").put("end", "F1")))
+                        }.get(10, TimeUnit.SECONDS)
+                        val cells = payload.getJSONObject("computed").getJSONArray("cells")
+                        val style = cells.getJSONObject(0).getJSONObject("style")
+                        assertEquals("Arial", style.getString("fontFamily"))
+                        assertEquals(14.0, style.getDouble("fontSizePt"), 0.01)
+                        assertTrue(style.getBoolean("bold") && style.getBoolean("italic") && style.getBoolean("underline"))
+                        assertEquals("center", style.getString("align"))
+                        assertEquals("#112233", style.getString("color").uppercase())
+                        assertEquals("#FF0000", style.getString("fill").uppercase())
+                        assertEquals("General", style.getString("numberFormat"))
+                        assertEquals("#808080", cells.getJSONObject(6).getJSONObject("style").getString("color").uppercase())
+                        val typed = payload.getJSONObject("typed").getJSONArray("cells")
+                        assertEquals("date", typed.getJSONObject(0).getJSONObject("value").getString("kind"))
+                        assertEquals("2024-02-29", typed.getJSONObject(0).getJSONObject("value").getString("value"))
+                        assertEquals("error", typed.getJSONObject(1).getJSONObject("value").getString("kind"))
+                        assertEquals("#DIV/0!", typed.getJSONObject(1).getJSONObject("value").getString("value"))
+                        assertEquals("1900-01-02\t2024-02-29\t#DIV/0!\t#DIV/0!\t12.5%", payload.getJSONObject("clipboard").getString("text"))
+                        selectCell(web, "A1") // Restore the first column into view after inspecting G1.
+                        selectCell(web, "B1") // A1 must not carry the selection overlay when sampling its fill.
+                        await("A1 red fill drawn on canvas") {
+                            js(web, """(()=>{const c=document.querySelector('#grid'),r=c.getBoundingClientRect(),s=getComputedStyle(document.documentElement),x=parseFloat(s.getPropertyValue('--header-width'))+6,y=parseFloat(s.getPropertyValue('--header-height'))+5;return Array.from(c.getContext('2d').getImageData(Math.floor(x*c.width/r.width),Math.floor(y*c.height/r.height),1,1).data).join(',')})()""") == JSONObject.quote("255,0,0,255")
+                        }
+                        val frames = CountDownLatch(1)
+                        onMain { web.postOnAnimation { web.postOnAnimation { frames.countDown() } } }
+                        assertTrue("G3 canvas frames must be presented", frames.await(10, TimeUnit.SECONDS))
+                        val directory = requireNotNull(context.getExternalFilesDir("g3"))
+                        check(directory.isDirectory || directory.mkdirs())
+                        val screenshot = requireNotNull(instrumentation.uiAutomation.takeScreenshot())
+                        try {
+                            File(directory, screenshotName).outputStream().use {
+                                assertTrue("G3 screenshot must be saved", screenshot.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+                            }
+                        } finally { screenshot.recycle() }
+                    } catch (error: AssertionError) {
+                        val diagnostic = failureDiagnostic?.invoke() ?: "diagnostic unavailable"
+                        throw AssertionError("${error.message}; $diagnostic", error)
+                    }
+                }
+                fun close(id: Int) {
+                    lateinit var button: View
+                    await("G3 workbook close control") {
+                        onMainValue {
+                            val frame = field<Map<Int, View>>(activity, "columnViews")[id] ?: return@onMainValue false
+                            button = findDescription(frame, "关闭") ?: return@onMainValue false
+                            button.isShown
+                        }
+                    }
+                    tap(button)
+                    await("G3 workbook closed") { onMainValue { id !in panels(activity) } }
+                }
+
+                val (firstId, first) = openFixture()
+                verify(first, "g3-style-open.png")
+                selectCell(first.webView, "A2")
+                tapWeb(first.webView, "#formula")
+                onInputThread(inputConnection(first.webView)) { commitText("G3 edit", 1) }
+                await("G3 native input") { js(first.webView, "document.querySelector('#formula').value") == JSONObject.quote("G3 edit") }
+                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_ENTER)
+                awaitCell(first.webView, "A2", "G3 edit")
+                tapWeb(first.webView, "#save")
+                await("G3 workbook saved") { !onMainValue { first.hasUnsavedChanges } }
+                close(firstId)
+                previous = onMainValue { panels(activity).keys.toSet() }
+                val (secondId, second) = openFixture()
+                verify(second, "g3-style-reopen.png")
+                awaitCell(second.webView, "A2", "G3 edit")
+                close(secondId)
+            }
+        } finally {
+            failureDiagnostic = null
+            store.save(original)
+            val current = OfficeDocuments.recent(context).filterNot { it.uri == uri }
+            val merged = current + previousRecent.filter { old -> current.none { it.uri == old.uri } }
+            val atomic = AtomicFile(File(context.filesDir, "office-recent.json"))
+            val output = atomic.startWrite()
+            try {
+                val json = JSONArray().apply { merged.forEach { put(JSONObject().put("uri", it.uri.toString()).put("title", it.title)) } }
+                output.write(json.toString().toByteArray(Charsets.UTF_8)); atomic.finishWrite(output)
+            } catch (error: Exception) { atomic.failWrite(output); throw error }
+            target.delete()
+        }
+    }
+
     private fun panels(activity: MainActivity) = field<Map<Int, SelfOfficeWindowPanel>>(activity, "officePanels")
     private fun stableViewport(web: WebView, stage: String): JSONObject {
         var previous: JSONObject? = null
@@ -336,7 +480,9 @@ class MainSpreadsheetRuntimeTest {
     }
     private fun awaitCell(web: WebView, address: String, text: String) {
         selectCell(web, address)
-        await("cell $address = $text") { js(web, "document.querySelector('#active-cell').textContent") == JSONObject.quote("$address $text") }
+        await("cell $address = $text") {
+            JSONArray("[${js(web, "document.querySelector('#active-cell').textContent")}]").getString(0) == "$address $text"
+        }
     }
     private fun inputConnection(web: WebView): InputConnection {
         var connection: InputConnection? = null

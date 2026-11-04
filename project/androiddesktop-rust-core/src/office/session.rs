@@ -412,6 +412,9 @@ impl OfficeSessions {
             CellValue::Number(number) => book.set_number(sheet, reference, number)?,
             CellValue::Boolean(boolean) => book.set_boolean(sheet, reference, boolean)?,
             CellValue::Formula(formula) => book.set_formula(sheet, reference, &formula)?,
+            value @ (CellValue::Date(_) | CellValue::Error(_)) => {
+                book.set_cell_value(sheet, reference, value)?
+            }
         }
         let after = book.checkpoint_cell(sheet, reference)?;
         if before != after {

@@ -6,6 +6,7 @@ Androiddesktop 是开发中的 Android 桌面工作区。Kotlin 处理 Android �
 
 ## 当前结论
 
+- [0.3.49 正式构建](https://github.com/nekobyran/Androiddesktop/releases/tag/v0.3.49)新增外部 XLSX 基本样式、常用数字/日期格式与错误值保留，画面和剪贴板共用格式化器；白色表格纸面配合深色 Material 工具栏。Rust 272/272、两项针对性 APK 用例通过；正式包在专用 Android 15 模拟器 COLD 576ms 启动，并通过内置浏览器下载后打开实际工作簿。ARM64 为 9,482,069 字节（约 9.48 MB）。[版本记录](docs/release-0.3.49.md)与[脱敏汇总](verification/release49-20261105/summary.json)说明格式范围。完整 Office/WPS、多窗口置顶与动画、物理设备 CORE 和受控性能目标继续进行。
 - [0.3.48 正式构建](https://github.com/nekobyran/Androiddesktop/releases/tag/v0.3.48)接入自研 XLSX 表格窗口，支持输入、公式、TSV 粘贴、撤销重做、保存重开及同 URI 复用；修复对话框关闭后前台丢失、单元格首字裁切，以及真实窗口缩窄再恢复时的页面放大。Rust 267/267、三个针对性的 APK 用例通过，正式包完成中文和 1120→675→1120 真实拖边复核；ARM64 为 9,432,917 字节（约 9.43 MB）。[版本记录](docs/release-0.3.48.md)与[脱敏汇总](verification/release48-20261105/summary.json)说明范围。完整 Office/WPS、物理设备 CORE 和受控性能目标仍在进行。
 - [0.3.47 正式构建](https://github.com/nekobyran/Androiddesktop/releases/tag/v0.3.47)修复 Office 关闭前的输入法草稿提交，以及常显顶部 Dock 覆盖窗口标题；XLSX 核心新增稳定工作表 ID、稀疏批量计算和单格错误隔离。Rust 263/263、三项 APK 运行验证通过，正式 x64 包保数据更新并 COLD 666ms 启动；ARM64 约 9.35 MB。[版本记录](docs/release-0.3.47.md)说明验证范围；完整 Office/WPS、表格生产界面、CORE 与实体设备复测仍在进行。
 - [0.3.46 正式构建](https://github.com/nekobyran/Androiddesktop/releases/tag/v0.3.46)修正顶栏安全区、大字与 RTL 对齐，按窗口事件更新运行列表，并补齐弹层动画及 Material 对话框正文滚动。顶栏 4/4 通过、9 张新截图，正式 x64 包保数据安装与启动通过；每个 ABI 包为 7,581,450–10,215,146 字节，ARM64 约 9.32 MB。[版本记录](docs/release-0.3.46.md)包含完整证据范围；本轮未重验 CORE 就绪，完整 Office/WPS 与性能目标继续进行。
@@ -185,6 +186,8 @@ XLSX 批量视口的错误码与空工作表范围表达参考 [calamine `CellEr
 XLSX TSV 引号、双引号转义及 CRLF 处理参考 [rust-csv 的 reader](https://github.com/BurntSushi/rust-csv/blob/master/csv-core/src/reader.rs) 与 [writer](https://github.com/BurntSushi/rust-csv/blob/master/csv-core/src/writer.rs)（MIT），未引入新依赖。
 
 表格界面的视口、Canvas 网格与活动输入框分层参考 [x-spreadsheet](https://github.com/myliang/x-spreadsheet)（MIT）；实现保留 Rust 单一工作簿状态与批量桥接，未打包该编辑器或新增前端依赖。
+
+XLSX 主题色、HSL 色调和样式读取参考 [calamine 样式解析](https://github.com/tafia/calamine/blob/master/src/xlsx/style_parser.rs)（MIT）；日期和错误类型处理参考 [calamine 单元格读取](https://github.com/tafia/calamine/blob/master/src/xlsx/cells_reader.rs)（MIT），未新增依赖。
 
 ## License
 

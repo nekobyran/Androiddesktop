@@ -1,7 +1,8 @@
 use super::{
-    CellAddress, CellValue, ComputedValue, OfficeBlock, OfficeError, OfficeFormat, OfficeInline,
-    OfficeParagraph, OfficeSelection, OfficeSelectionEdit, OfficeSelectionPoint,
-    OfficeSessionDocument, OfficeSessionFormat, OfficeSessions, ParagraphKind, SpreadsheetError,
+    Cell, CellAddress, CellValue, ComputedValue, OfficeBlock, OfficeError, OfficeFormat,
+    OfficeInline, OfficeParagraph, OfficeSelection, OfficeSelectionEdit, OfficeSelectionPoint,
+    OfficeSessionDocument, OfficeSessionFormat, OfficeSessions, ParagraphKind, Spreadsheet,
+    SpreadsheetError,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -495,10 +496,18 @@ impl OpenedDocument {
                 text,
             } => {
                 let address = CellAddress::parse(&reference).map_err(|e| e.to_string())?;
-                let value = parse_cell_input(&text)?;
-                self.sessions
-                    .set_cells(self.id, &sheet, vec![(address, value)])
-                    .map_err(|e| e.to_string())?;
+                let unchanged_literal = match self.sessions.document(self.id).map_err(|e| e.to_string())? {
+                    OfficeSessionDocument::Workbook(book) => book.sheets().iter().find(|item| item.part_name() == sheet)
+                        .and_then(|item| item.cell(&reference).ok())
+                        .is_some_and(|cell| matches!(cell.value(), CellValue::Date(value) | CellValue::Error(value) if value == &text)),
+                    _ => false,
+                };
+                if !unchanged_literal {
+                    let value = parse_cell_input(&text)?;
+                    self.sessions
+                        .set_cells(self.id, &sheet, vec![(address, value)])
+                        .map_err(|e| e.to_string())?;
+                }
                 let mut result = self.changed(false)?;
                 result["address"] = json!(address.to_string());
                 Ok(result)
@@ -701,7 +710,7 @@ impl OpenedDocument {
                     .map_err(|e| e.to_string())?;
                 let displays: BTreeMap<_, _> = cells
                     .into_iter()
-                    .map(|(address, _, value)| (address, display_result(value).0))
+                    .map(|(address, cell, value)| (address, display_result(book, cell, value).0))
                     .collect();
                 let mut rows = Vec::new();
                 for row in first.row()..=last.row() {
@@ -730,11 +739,12 @@ impl OpenedDocument {
                 let cells: Vec<_> = book.computed_cells(&sheet, &start, &end)
                     .map_err(|error| error.to_string())?.into_iter().map(|(address, cell, result)| {
                     let edit = cell_edit_text(cell.value());
-                    let (display, error) = display_result(result);
+                    let (display, error, align) = display_result(book, cell, result);
+                    let style = book.cell_style(cell.style_index());
                     json!({"address":address.to_string(),"row":address.row(),"column":address.column(),
                         "display":display,"editText":edit,"styleIndex":cell.style_index(),"error":error,
-                        "style":{"fontFamily":"Calibri","fontSizePt":11,"bold":false,"italic":false,
-                            "underline":false,"align":"general","color":null,"fill":null,"numberFormat":"General"}})
+                        "style":{"fontFamily":style.font_family,"fontSizePt":style.font_size_pt,"bold":style.bold,"italic":style.italic,
+                            "underline":style.underline,"align":align,"color":style.color,"fill":style.fill,"numberFormat":style.number_format}})
                 }).collect();
                 Ok(json!({"sheet":sheet,"start":start,"end":end,"revision":revision,"cells":cells}))
             }
@@ -749,6 +759,8 @@ impl OpenedDocument {
                         CellValue::Number(value) => json!({"kind":"number","value":value}),
                         CellValue::Boolean(value) => json!({"kind":"boolean","value":value}),
                         CellValue::Formula(value) => json!({"kind":"formula","value":value}),
+                        CellValue::Date(value) => json!({"kind":"date","value":value}),
+                        CellValue::Error(value) => json!({"kind":"error","value":value}),
                     };
                     json!({"address":address.to_string(),"row":address.row(),"column":address.column(),"style":cell.style_index(),"value":value})
                 }).collect();
@@ -764,6 +776,7 @@ impl OpenedDocument {
                     ComputedValue::Text(value) => json!({"kind":"text","value":value}),
                     ComputedValue::Number(value) => json!({"kind":"number","value":value}),
                     ComputedValue::Boolean(value) => json!({"kind":"boolean","value":value}),
+                    ComputedValue::Date(value) => json!({"kind":"date","value":value}),
                 })
             }
             _ => Err("query does not apply to this document format".into()),
@@ -812,23 +825,28 @@ fn cell_edit_text(value: &CellValue) -> String {
                 text.clone()
             }
         }
+        CellValue::Date(value) | CellValue::Error(value) => value.clone(),
         CellValue::Number(value) => value.to_string(),
         CellValue::Boolean(value) => if *value { "TRUE" } else { "FALSE" }.to_owned(),
         CellValue::Formula(value) => format!("={}", value.trim_start_matches('=')),
     }
 }
 
-fn display_result(result: Result<ComputedValue, SpreadsheetError>) -> (String, Option<Value>) {
-    match result {
-        Ok(value) => (
-            match value {
-                ComputedValue::Blank => String::new(),
-                ComputedValue::Text(value) => value,
-                ComputedValue::Number(value) => value.to_string(),
-                ComputedValue::Boolean(value) => if value { "TRUE" } else { "FALSE" }.to_owned(),
-            },
-            None,
-        ),
+fn display_result(
+    book: &Spreadsheet,
+    cell: &Cell,
+    result: Result<ComputedValue, SpreadsheetError>,
+) -> (String, Option<Value>, String) {
+    let style = book.cell_style(cell.style_index());
+    let (display, error, general_align) = match result {
+        Ok(value) => {
+            let align = match &value {
+                ComputedValue::Number(_) | ComputedValue::Date(_) => "right",
+                ComputedValue::Boolean(_) => "center",
+                ComputedValue::Text(_) | ComputedValue::Blank => "left",
+            };
+            (book.display_value(&value, cell.style_index()), None, align)
+        }
         Err(error) => {
             let code = match &error {
                 SpreadsheetError::DivisionByZero | SpreadsheetError::NoNumericValues => "#DIV/0!",
@@ -837,14 +855,22 @@ fn display_result(result: Result<ComputedValue, SpreadsheetError>) -> (String, O
                 }
                 SpreadsheetError::UnsupportedFunction(_) => "#NAME?",
                 SpreadsheetError::NonFiniteNumber => "#NUM!",
+                SpreadsheetError::CellError(code) => code.as_str(),
                 _ => "#VALUE!",
             };
             (
                 code.to_owned(),
                 Some(json!({"code":code,"message":error.to_string()})),
+                "center",
             )
         }
-    }
+    };
+    let align = if style.align.eq_ignore_ascii_case("general") {
+        general_align
+    } else {
+        &style.align
+    };
+    (display, error, align.to_owned())
 }
 
 fn quote_tsv(value: &str) -> String {

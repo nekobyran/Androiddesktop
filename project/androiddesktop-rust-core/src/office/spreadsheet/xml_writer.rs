@@ -304,6 +304,14 @@ fn render_value(
             )
         }
         CellValue::Number(number) => (None, format!("<{value_tag}>{number}</{value_tag}>")),
+        CellValue::Date(value) => (
+            Some("d"),
+            format!("<{value_tag}>{}</{value_tag}>", escape_xml(value)),
+        ),
+        CellValue::Error(value) => (
+            Some("e"),
+            format!("<{value_tag}>{}</{value_tag}>", escape_xml(value)),
+        ),
         CellValue::Boolean(value) => (
             Some("b"),
             format!("<{value_tag}>{}</{value_tag}>", u8::from(*value)),

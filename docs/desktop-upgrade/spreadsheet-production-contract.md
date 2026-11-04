@@ -1,13 +1,13 @@
 # XLSX 生产编辑器接口合同
 
-状态：G1 批量视口与 G2 输入、粘贴、清除已实现并通过 Rust 门禁；0.3.48 Android 生产入口正在验证。结构编辑与格式能力仍待实现。本合同保留完整 Office/WPS 目标，不代表 XLSX 编辑器已完成。
+状态：G1 批量视口、G2 输入/粘贴/清除及 0.3.48 Android 生产入口已验证。G3 样式读取、常用数字格式、日期与错误值保留已通过 Rust、Android 编辑保存重开及正式包公开下载打开验证。结构与格式创作仍待实现，本合同保留完整 Office/WPS 目标。
 生产界面位于 `app/src/main/assets/office/spreadsheet-editor.html`，消息约定见 `spreadsheet-editor-bridge.md`。以下结构与格式接口继续作为后续实现合同。
 标注：`implemented` 表示已实现；`proposed` 表示已定案、待实现。
 
 ## 0. 本纵切面覆盖
 
-打开/保存 XLSX、稀疏格读写、有限公式求值、批量粘贴、sheet 增改名、格式属性入口。
-完整目标的其余项（日期、错误值、完整样式、合并单元格、列宽/dimensions、跨文件引用、打印等）继续保留为后续工作，本文件不关闭这些目标。
+当前支持打开/保存 XLSX、稀疏格读写、有限公式求值、批量粘贴，以及基本样式和常用数字格式显示。日期与错误单元格可读取并保留原类型。
+sheet 增改名、格式创作、完整日期运算与样式、合并单元格、列宽/dimensions、跨文件引用及打印继续按下述合同实现。
 
 ## 1. 现有接口（implemented，已读源码确认）
 
@@ -28,7 +28,7 @@ action（35-122）：
 模型（spreadsheet.rs）：
 
 - 行 1_048_576、列 16_384、单范围 1_000_000 格（43-45）
-- `CellValue` 仅 Blank/Text/Number/Boolean/Formula（229-236）
+- `CellValue` 包含 Blank/Text/Number/Boolean/Formula，以及保留 OOXML 原值的 Date/Error
 - `Worksheet` 仅 name/part_name/cells/original_xml/updated_cells/modified（277-285）；未保留 sheetId/rId/dimension/merges/cols
 - `evaluate_cell` 每次重建 Evaluator 与空 cache（526-540）；函数仅 SUM/AVERAGE/MIN/MAX/COUNT（1437-1480）
 - 保存只替换已改 worksheet part，其余 ZIP entry 原样复制（1653-1706）
@@ -65,8 +65,10 @@ action（35-122）：
 - `display` 遇错误给可显示错误码；错误只放该 cell 的 `error` 字段，不另设 `errors` 数组
 - 一批一个 Evaluator 共享 cache；单格错误只置该格，不 fail 整 range，不逐格 JNI
 - `style` 为 resolved style 对象（上列 9 字段）；`styleIndex` 仅作底层元数据附加
-- 现状：完整样式与 numberFormat 解析**未实现**，实现前 `caps.resolveStyle=false`；不得用整数冒充样式对象，也不得声称已有生产样式显示
-- 显示层将 `general` 转为合法的 Canvas 对齐值，不能把 Office 枚举直接赋给 `CanvasRenderingContext2D.textAlign`。
+- G3 在打开时一次读取 fonts、solid fills、cellXfs、主题色/索引色与 tint，单元格只保留样式索引；计算视口与剪贴板共用格式化器。
+- 支持 General、固定小数、千分组、百分比、美元，以及 `yyyy-mm-dd`/`m/d/yy`。未支持的格式保留原码并显示原数值，不截取复杂格式的第一段。
+- 保留 1900/1904 日期系统和 serial 60；ISO 日期与错误值保留类型，错误引用与聚合传播原错误码。完整样式、日期创作及运算仍未完成，`caps.resolveStyle/date/errorValue` 继续为 false。
+- Rust 根据计算结果类型解析 `general` 的实际对齐；显示层只向 Canvas 传合法对齐值。表格使用白色纸面和深色默认文字，保留文档指定的字体、文字与填充颜色。
 
 ## 3. action 与后续规划
 
