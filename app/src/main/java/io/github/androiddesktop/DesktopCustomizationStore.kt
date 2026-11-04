@@ -59,6 +59,7 @@ enum class DesktopWindowTransitionStyle {
     OvershootScale,
     CenterReveal,
     VerticalReveal,
+    Niri,
 }
 
 enum class DesktopWindowRestoreStyle {
@@ -139,8 +140,8 @@ data class DesktopCustomization(
     val displayMode: DesktopDisplayMode = DesktopDisplayMode.Android,
     val androidLaunchStyle: AndroidAppLaunchStyle = AndroidAppLaunchStyle.Direct,
         val windowMode: DesktopWindowMode = DesktopWindowMode.Rules,
-    val windowOpenAnimation: DesktopWindowTransitionStyle = DesktopWindowTransitionStyle.OvershootScale,
-    val windowCloseAnimation: DesktopWindowTransitionStyle = DesktopWindowTransitionStyle.OvershootScale,
+    val windowOpenAnimation: DesktopWindowTransitionStyle = DesktopWindowTransitionStyle.Niri,
+    val windowCloseAnimation: DesktopWindowTransitionStyle = DesktopWindowTransitionStyle.Niri,
     val windowRestoreAnimation: DesktopWindowRestoreStyle = DesktopWindowRestoreStyle.Genie,
     val windowChromeStyle: DesktopWindowChromeStyle = DesktopWindowChromeStyle.Handle,
     val windowTitleBarHeightDp: Int = 44,
@@ -263,7 +264,9 @@ class DesktopCustomizationStore(context: Context) {
 
     fun displayMode(): DesktopDisplayMode = enumValue(ENUM_DESKTOP_DISPLAY_MODE, PREF_DESKTOP_DISPLAY_MODE, DesktopCustomization.Default.displayMode)
 
-        fun load(): DesktopCustomization = DesktopCustomization(
+    fun load(): DesktopCustomization {
+        migrateLegacyWindowTransitions()
+        return DesktopCustomization(
         displayMode = enumValue(ENUM_DESKTOP_DISPLAY_MODE, PREF_DESKTOP_DISPLAY_MODE, DesktopCustomization.Default.displayMode),
         androidLaunchStyle = enumValue(ENUM_ANDROID_LAUNCH_STYLE, PREF_ANDROID_LAUNCH_STYLE, DesktopCustomization.Default.androidLaunchStyle),
                 windowMode = enumValue(ENUM_WINDOW_MODE, PREF_WINDOW_MODE, DesktopCustomization.Default.windowMode),
@@ -378,7 +381,31 @@ class DesktopCustomizationStore(context: Context) {
         bottomBarSizePercent = normalizedInt(PREF_BOTTOM_SIZE, DesktopCustomization.Default.bottomBarSizePercent, SETTING_BOTTOM_BAR_SIZE_PERCENT),
         bottomBarOpacityPercent = normalizedInt(PREF_BOTTOM_OPACITY, DesktopCustomization.Default.bottomBarOpacityPercent, SETTING_BOTTOM_BAR_OPACITY_PERCENT),
         startMenuStyle = enumValue(ENUM_START_MENU_STYLE, PREF_START_STYLE, DesktopCustomization.Default.startMenuStyle),
-    )
+        )
+    }
+
+    private fun migrateLegacyWindowTransitions() {
+        if (prefs.getBoolean(PREF_NIRI_TRANSITION_MIGRATED, false)) return
+        val open = enumValue(
+            ENUM_WINDOW_TRANSITION_STYLE,
+            PREF_WINDOW_OPEN_ANIMATION,
+            DesktopWindowTransitionStyle.Niri,
+        )
+        val close = enumValue(
+            ENUM_WINDOW_TRANSITION_STYLE,
+            PREF_WINDOW_CLOSE_ANIMATION,
+            DesktopWindowTransitionStyle.Niri,
+        )
+        val migratedOpen =
+            if (open == DesktopWindowTransitionStyle.OvershootScale) DesktopWindowTransitionStyle.Niri else open
+        val migratedClose =
+            if (close == DesktopWindowTransitionStyle.OvershootScale) DesktopWindowTransitionStyle.Niri else close
+        prefs.edit()
+            .putString(PREF_WINDOW_OPEN_ANIMATION, migratedOpen.name)
+            .putString(PREF_WINDOW_CLOSE_ANIMATION, migratedClose.name)
+            .putBoolean(PREF_NIRI_TRANSITION_MIGRATED, true)
+            .apply()
+    }
 
     fun save(value: DesktopCustomization) {
         prefs.edit()
@@ -651,6 +678,7 @@ class DesktopCustomizationStore(context: Context) {
                                 const val PREF_WINDOW_MODE = "window_mode"
         const val PREF_WINDOW_OPEN_ANIMATION = "window_open_animation"
         const val PREF_WINDOW_CLOSE_ANIMATION = "window_close_animation"
+        const val PREF_NIRI_TRANSITION_MIGRATED = "window_transition_niri_default_migrated"
         const val PREF_WINDOW_RESTORE_ANIMATION = "window_restore_animation"
         const val PREF_WINDOW_CHROME_STYLE = "window_chrome_style"
         const val PREF_WINDOW_TITLE_BAR_HEIGHT = "window_title_bar_height_dp"

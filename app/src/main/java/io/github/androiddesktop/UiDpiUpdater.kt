@@ -39,7 +39,10 @@ object UiDpiUpdater {
             if (view is TextView) {
                 val sp = if (Build.VERSION.SDK_INT >= 34) TypedValue.deriveDimension(TypedValue.COMPLEX_UNIT_SP, view.textSize, previous)
                     else view.textSize / previous.scaledDensity
-                view.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp)
+                view.setTextSize(
+                    TypedValue.COMPLEX_UNIT_PX,
+                    TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, sp, current),
+                )
                 view.compoundDrawablePadding = px(view.compoundDrawablePadding)
             }
             if (view is MaterialButton) {
@@ -50,7 +53,7 @@ object UiDpiUpdater {
             if (view is ViewGroup) for (index in 0 until view.childCount) walk(view.getChildAt(index))
         }
         walk(root)
-        root.dispatchConfigurationChanged(root.resources.configuration)
+        root.dispatchConfigurationChanged(root.context.resources.configuration)
         root.requestLayout()
     }
 }

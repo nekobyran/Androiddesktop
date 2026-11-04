@@ -6,6 +6,7 @@ Androiddesktop 是开发中的 Android 桌面工作区。Kotlin 处理 Android �
 
 ## 当前结论
 
+- [0.3.45 正式构建](https://github.com/nekobyran/Androiddesktop/releases/tag/v0.3.45)提供 niri 方向排列与比例窗口、DMS 自适应顶栏、ZIP、桌面框选及文件投放。四 ABI 包为 7,581,450–10,215,146 字节，正式包文档、压缩包、核心冷启动、真实缩放、字号恢复与图标修复已验证。整体性能目标尚未达成，C5 精确几何性能门禁未通过、没有最终包配对分数；WPS 级能力继续开发。完整证据见 [0.3.45 版本记录](docs/release-0.3.45.md)。
 - 已授权 APK 保存于 `resource/apk/VoyageOS_demo.apk`，静态分析脚本输出到 `resource/analysis/`。
 - 静态与华为真机界面证据显示原软件更接近“桌面容器 + 特权核心 + 虚拟显示”模型，而不只是普通 `ActivityOptions.launchBounds` 多窗口启动器。
 - 当前 2D 桌面提供自由窗口与规则布局；桌面和移动模式分别保存显示与桌面项目配置。
@@ -24,8 +25,8 @@ Androiddesktop 是开发中的 Android 桌面工作区。Kotlin 处理 Android �
 | `PrivilegedCoreClient.kt` | 认证的本机 Unix socket 客户端，连接特权核心并操作受信显示器、任务和输入。 |
 | `CoreAuthTokenStore.kt` | 为特权核心生成并持久化 256-bit 随机认证令牌。 |
 | `PrivilegedShellCore.kt` | 可由 app_process 启动的 shell-UID core，认证后提供 launch/tap/key 命令。 |
-| `NiriStyleWindowManager.kt` | 保留窗口状态、焦点索引和实时 bounds 快照，供无边框自由窗口层使用。 |
-| `NiriWindowMotion.kt` | 窗口入场和焦点 scale/alpha/elevation 动画；移动/缩放使用直接手势驱动。 |
+| `NiriStyleWindowManager.kt` | Kotlin 窗口状态 DTO 与 JNI 桥接；Rules 的滚动列、行布局及方向操作由 Rust 核心处理。 |
+| `NiriWindowMotion.kt` | 窗口开关动画及移动、缩放过渡；默认 niri 动画参数见 [0.3.45 开发记录](docs/release-0.3.45.md)。 |
 | `VrRuntimeDetector.kt` | VR/XR 运行时 gate：普通设备保持正常界面，VR/XR 设备切入 VR Activity。 |
 | `VrDesktopActivity.kt` | VR-only 空间桌面 Activity：双目画面、漂浮窗口面板、VR Dock、核心状态面板。 |
 | `VrSpatialPreviewView.kt` | VR 专用空间桌面渲染：双目画面、漂浮窗口面板、凝视准星。 |
@@ -37,13 +38,13 @@ Androiddesktop 是开发中的 Android 桌面工作区。Kotlin 处理 Android �
 | `PrivilegedCommandPlanner.kt` | ADB windowingMode/bounds 级验证命令规划。 |
 | `AdbPermissionDiagnostics.kt` | 检测悬浮窗、使用情况访问、`WRITE_SECURE_SETTINGS`，生成 ADB 授权命令。 |
 
-## 无边框自由窗口行为
+## 窗口布局与操作
 
 ```text
-1. Dock 或启动台打开 App 时，新窗口以横向比例居中创建，并做轻微级联错位。
+1. Dock 或启动台打开 App；Rules 模式按滚动列与列内行组织窗口，Freeform 模式使用自由窗口。
 2. 桌面模式使用带标题和最小化 / 最大化 / 关闭按钮的标准标题栏；移动模式可使用半透明操作横条。
 3. 点击操作横条弹出“最小化 / 全屏 / 关闭”；点击菜单之外区域自动收起。
-4. 拖动操作横条按指针 1:1 移动窗口，不再依赖横向滚动列。
+4. Freeform 模式可拖动标题栏或操作横条移动窗口；Rules 模式提供列、行及方向焦点和移动操作。
 5. 拖动窗口四边或四角可连续缩放；嵌入 App 的 VirtualDisplay Surface 会随窗口尺寸变化同步调整。
 6. 最小化窗口仍保留在 Dock 中，点击对应 Dock 项可恢复并置顶；全屏再次触发可恢复到原 bounds。
 7. 普通 2D 界面不显示 VR 入口；VR/XR 设备自动进入 VR-only 空间桌面。
@@ -96,7 +97,7 @@ D:\vibecoding\release\Androiddesktop\release\Androiddesktop-release-x86.apk
 ## 使用方向
 
 1. 打开 App 后默认横屏进入 Material 3 风格正常 2D 桌面容器。
-2. 点击 Dock 或启动台选择目标应用；目标会以横向无边框自由窗口打开。
+2. 点击 Dock 或启动台选择目标应用；窗口按当前 Rules 或 Freeform 模式打开。
 3. 拖动标题栏或操作横条移动窗口；标题栏按钮或横条菜单提供最小化 / 全屏 / 关闭。
 4. 拖动窗口边缘或角落连续调整尺寸；最小化后可从 Dock 点击对应应用恢复。
 5. 点击“无线导引”查看并复制完整无线调试、shell core 和验证命令。
@@ -108,12 +109,25 @@ D:\vibecoding\release\Androiddesktop\release\Androiddesktop-release-x86.apk
 
 | 来源 | 复用或借鉴范围 | 许可 |
 | --- | --- | --- |
+| [zip-rs/zip2](https://github.com/zip-rs/zip2)、[extract.rs](https://github.com/zip-rs/zip2/blob/master/examples/extract.rs) | 复用工程已有 ZIP 依赖，实现压缩、目录浏览、条目打开和解压；参考逐项读取及 `enclosed_name` 路径限制，目标文件使用排他提交 | MIT |
+| [AOSP ApiDemos PresentationActivity](https://github.com/aosp-mirror/platform_development/blob/master/samples/ApiDemos/src/com/example/android/apis/app/PresentationActivity.java) | 参考外接显示器发现与 Presentation 生命周期；本工程复用自有 Shell 镜像及 AVC 解码，将完整桌面输出到目标 Surface | Apache-2.0 |
+| [ProseMirror domcoords.ts](https://github.com/ProseMirror/prosemirror-view/blob/master/src/domcoords.ts) | 参考以内容节点前后坐标差恢复滚动位置；本工程针对 Android WebView 的 CSS zoom 使用单锚点位移校准并保留段落虚拟化 | MIT |
+| Chromium [HTMLDialogElement](https://github.com/chromium/chromium/blob/main/third_party/blink/renderer/core/html/html_dialog_element.cc) | 核对 `close` 事件排入动画帧队列的时序；自研 Office 仅在逻辑选区仍等于对话框旧快照时恢复，避免覆盖后来设置的查找选区，未复制其实现 | 该文件为 BSD-2-Clause |
+| AOSP [TypedValue](https://github.com/aosp-mirror/platform_frameworks_base/blob/master/core/java/android/util/TypedValue.java) | SP 与像素转换参考；`deriveDimension` 从上一档指标恢复字号，`applyDimension` 使用当前指标及系统字体缩放曲线，避免旧 View 资源再次参与换算 | Apache-2.0 |
+| AOSP [Drawable.ConstantState](https://github.com/aosp-mirror/platform_frameworks_base/blob/master/graphics/java/android/graphics/drawable/Drawable.java) | 按 `newDrawable(Resources)` 与 `mutate()` 的所有权规则，为顶栏、窗口标题、Dock 和设置图标创建独立实例；缓存继续共享图标像素，避免边界、透明度与回调互相污染 | Apache-2.0 |
+| scrcpy [CleanUp](https://github.com/Genymobile/scrcpy/blob/master/server/src/main/java/com/genymobile/scrcpy/CleanUp.java) | 保存和恢复系统设置的通用生命周期参考；本工程自行维护字体覆盖记录，当前系统值已被外部修改时保留新手机值 | Apache-2.0 |
 | [Taskbar](https://github.com/farmerbb/Taskbar) | Android 桌面入口与窗口能力组织方式的参考 | Apache-2.0 |
+| YaLTeR/niri：[scrolling.rs](https://github.com/YaLTeR/niri/blob/main/src/layout/scrolling.rs)、[floating.rs](https://github.com/YaLTeR/niri/blob/main/src/layout/floating.rs)、[opening_window.rs](https://github.com/YaLTeR/niri/blob/main/src/layout/opening_window.rs)、[closing_window.rs](https://github.com/YaLTeR/niri/blob/main/src/layout/closing_window.rs)、[animations.rs](https://github.com/YaLTeR/niri/blob/main/niri-config/src/animations.rs)、[spring.rs](https://github.com/YaLTeR/niri/blob/main/src/animation/spring.rs) | 滚动布局、浮动窗口方向选择（主轴正距离最小）、窗口开关行为与弹簧动画公式的参考；本工程自行实现，未复制 GPL 源码 | GPL-3.0-or-later（参考项目） |
+| DMS（DankMaterialShell，官方仓库现为 Dux Modular Shell）：[OverflowLayout.js](https://github.com/duxlabs-dev/dux-shell/blob/master/quickshell/Modules/DBar/OverflowLayout.js)、[DBarContent.qml](https://github.com/duxlabs-dev/dux-shell/blob/master/quickshell/Modules/DBar/DBarContent.qml)、[CenterLayout.js](https://github.com/duxlabs-dev/dux-shell/blob/master/quickshell/Modules/DBar/CenterLayout.js)、[BarMetrics.qml](https://github.com/duxlabs-dev/dux-shell/blob/master/quickshell/Modules/DBar/BarMetrics.qml) | 顶栏按实际可用宽度分配区域、保留边距、中央避让与按优先级溢出的设计参考；Android 顶栏自行实现，不引入 Quickshell 或 Go 运行时。具体运行验收见 [0.3.45 版本记录](docs/release-0.3.45.md) | [MIT](https://github.com/duxlabs-dev/dux-shell/blob/master/LICENSE) |
+| AndroidX [RecyclerView 示例](https://github.com/android/views-widgets-samples/blob/main/RecyclerView/Application/src/main/java/com/example/android/recyclerview/CustomAdapter.java) / [ListAdapter](https://github.com/androidx/androidx/blob/androidx-main/recyclerview/recyclerview/src/main/java/androidx/recyclerview/widget/ListAdapter.java) | ZIP 创建选择、包内浏览和解压目录使用现有 RecyclerView 复用可见行，按路径保存复选状态；直接子目录单遍投影后排序 | Apache-2.0 |
+| tempfile [NamedTempFile](https://github.com/Stebalien/tempfile/blob/v3.27.0/src/file/mod.rs) / [Unix 提交](https://github.com/Stebalien/tempfile/blob/v3.27.0/src/file/imp/unix.rs) / AOSP [FuseDaemon](https://github.com/aosp-mirror/platform_packages_providers_mediaprovider/blob/master/jni/FuseDaemon.cpp) | 核对临时文件、写入描述符及共享存储提交的生命周期；ZIP 创建和解压在关闭临时写入文件后，使用原有排他提交保护已存在目标 | MIT / Apache-2.0；AOSP Apache-2.0 |
 | AndroidX Macrobenchmark [JankCollectionHelper](https://github.com/androidx/androidx/blob/androidx-main/benchmark/benchmark-macro/src/main/java/androidx/benchmark/macro/JankCollectionHelper.java) | 正式包窗口测量脚本参考 `gfxinfo framestats` 的采集与有效帧筛选；每段窗口操作单独重置和采样，界面状态检查在采样段外执行，宿主 UI 帧与远程视频帧分别记录 | Apache-2.0 |
 | scrcpy [Controller](https://github.com/Genymobile/scrcpy/blob/master/server/src/main/java/com/genymobile/scrcpy/control/Controller.java) / [ScreenCapture](https://github.com/Genymobile/scrcpy/blob/master/server/src/main/java/com/genymobile/scrcpy/video/ScreenCapture.java) | 远控鼠标按钮序列、双轴滚轮、主显示器镜像和坐标映射的实现参考；接入与验收状态见[远控输入](docs/desktop-upgrade/remote-input.md) | Apache-2.0 |
 | scrcpy [SurfaceEncoder](https://github.com/Genymobile/scrcpy/blob/master/server/src/main/java/com/genymobile/scrcpy/video/SurfaceEncoder.java) / [DisplayMonitor](https://github.com/Genymobile/scrcpy/blob/master/server/src/main/java/com/genymobile/scrcpy/display/DisplayMonitor.java) / AOSP [MediaCodec](https://github.com/aosp-mirror/platform_frameworks_base/blob/android15-release/media/java/android/media/MediaCodec.java) / [LocalSocket JNI](https://github.com/aosp-mirror/platform_frameworks_base/blob/main/core/jni/android_net_LocalSocketImpl.cpp) | MediaCodec 使用 100 ms 静帧重复参数；镜像尺寸或旋转变化时按 scrcpy 的捕获重置生命周期重建镜像 VirtualDisplay 并复用固定视频 Surface。独立应用窗口明显 resize 时，按 `configure → createInputSurface → start` 和 `stop/reset → surface.release` 生命周期重建编码器，保留同一 display、任务和流 socket，再请求关键帧；宿主按返回的新宽高重连 decoder 并重新确认可见首帧。AOSP MediaCodec 的 csd 先于帧、格式变化与 buffer 释放约束用于编码代次（generation）约束，阻止旧编码线程在重置后写回旧 config 或发送 packet。网关本地流采用阻塞读取，由接管与释放显式关闭，避免将本地 Socket 超时当作断开 | Apache-2.0 |
 | [AOSP Launcher3 / Lawnchair DragController](https://github.com/Goooler/LawnchairRelease/blob/trunk/src/com/android/launcher3/dragndrop/DragController.java) | 拖动来源、目标命中及结束时提交的流程参考；文件跨窗口拖放使用 Android `startDragAndDrop`、`DragEvent` 和原生拖动阴影 | 所参考文件标注 Apache-2.0 |
+| AOSP [PixelCopy.java](https://github.com/aosp-mirror/platform_frameworks_base/blob/main/graphics/java/android/view/PixelCopy.java) / [SurfaceView.java](https://github.com/aosp-mirror/platform_frameworks_base/blob/main/core/java/android/view/SurfaceView.java) | 独立 Surface 像素异步复制并合成窗口预览；占位帧按会话绑定不可变键，复用同一缓存预算；最小化取得画面后隐藏，过期解码代次不写回 | Apache-2.0 |
 | [AOSP ViewGroup](https://github.com/aosp-mirror/platform_frameworks_base/blob/main/core/java/android/view/ViewGroup.java) | 核对原生拖放按最上层可接收子树分发的规则；桌面文件使用独立的透明拖放目标层，避开文件窗口输入框截获 | Apache-2.0 |
+| AOSP [ContentProvider](https://github.com/aosp-mirror/platform_frameworks_base/blob/main/core/java/android/content/ContentProvider.java) / [UriGrantsManagerService](https://github.com/aosp-mirror/platform_frameworks_base/blob/main/services/core/java/com/android/server/uri/UriGrantsManagerService.java) / [ActivityStarter](https://github.com/aosp-mirror/platform_frameworks_base/blob/main/services/core/java/com/android/server/wm/ActivityStarter.java) | 窗口文件投放复用平台内容提供器、精确包授权和特权 Activity 启动；独立 URI 路径由窗口生命周期回收，直接读取源文件 | Apache-2.0 |
 | Lawnchair [TaskbarModelCallbacks](https://github.com/LawnchairLauncher/lawnchair/blob/16-dev/quickstep/src/com/android/launcher3/taskbar/TaskbarModelCallbacks.java) / [TaskbarView](https://github.com/LawnchairLauncher/lawnchair/blob/16-dev/quickstep/src/com/android/launcher3/taskbar/TaskbarView.java) | 包与 Android 用户联合身份、固定与运行项分组、按身份复用 Dock 视图的流程参考；本工程分组规则由 Rust 执行 | 所参考文件标注 Apache-2.0 |
 | Lawnchair [PackageUserKey](https://github.com/LawnchairLauncher/lawnchair/blob/16-dev/src/com/android/launcher3/util/PackageUserKey.java) | 包名与 Android 用户共同决定应用身份的规则参考；本工程以 `package@userId` 贯穿桌面记录、工作台与顶栏，旧记录在存储边界一次迁移 | 所参考文件标注 Apache-2.0 |
 | Lawnchair [WidgetAddFlowHandler](https://github.com/LawnchairLauncher/lawnchair/blob/16-dev/src/com/android/launcher3/widget/WidgetAddFlowHandler.java) / [Launcher](https://github.com/LawnchairLauncher/lawnchair/blob/16-dev/src/com/android/launcher3/Launcher.java) | 系统 AppWidget 绑定与配置流程参考：首次配置取消释放新 ID，可选配置同时检查 OPTIONAL 与 RECONFIGURABLE；真实内容由 Android AppWidgetHostView 承载 | 所参考文件标注 Apache-2.0 |

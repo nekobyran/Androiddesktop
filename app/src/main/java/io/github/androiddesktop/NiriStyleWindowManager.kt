@@ -2,71 +2,156 @@ package io.github.androiddesktop
 
 import android.graphics.Rect
 
-data class NiriColumnState(
-    val windowId: Int,
-    val app: DesktopApp,
-    val bounds: Rect,
-    val focused: Boolean,
-    val floating: Boolean = false,
-)
-
-data class NiriWorkspaceState(
-    val columns: List<NiriColumnState>,
-    val focusedIndex: Int,
-    val scrollX: Int,
-) {
-    val focusedColumn: NiriColumnState? get() = columns.getOrNull(focusedIndex)
+enum class NiriDirection {
+    Left,
+    Right,
+    Up,
+    Down,
 }
 
-/** Android DTO adapter for the Rust-owned ordered-window state machine. */
-class NiriStyleWindowManager(
-    private val gapPx: Int,
-    private val columnWidthPx: Int,
-    private val columnHeightPx: Int,
-) {
-    private val appsByWindowId = linkedMapOf<Int, DesktopApp>()
-    private var packedState = intArrayOf(-1, 0)
+enum class NiriColumnWidth(val numerator: Int, val denominator: Int) {
+    Third(1, 3),
+    Half(1, 2),
+    TwoThirds(2, 3),
+    Full(1, 1),
+}
 
-        fun addWindow(
+enum class NiriWindowHeight(val weight: Int) {
+    Third(1),
+    Half(2),
+    TwoThirds(4),
+    Full(6),
+}
+
+data class NiriWindowState(
+    val windowId: Int,
+    val app: DesktopApp,
+    val columnId: Int,
+    val columnSeq: Int,
+    val rowIndex: Int,
+    val widthNumerator: Int,
+    val widthDenominator: Int,
+    val heightWeight: Int,
+    val bounds: Rect,
+    val floating: Boolean,
+    val fullHeight: Boolean,
+    val focused: Boolean,
+)
+
+data class NiriColumnState(
+    val columnId: Int,
+    val columnSeq: Int,
+    val windows: List<NiriWindowState>,
+) {
+    val bounds: Rect
+        get() = Rect(
+            windows.minOf { it.bounds.left },
+            windows.minOf { it.bounds.top },
+            windows.maxOf { it.bounds.right },
+            windows.maxOf { it.bounds.bottom },
+        )
+}
+
+data class NiriWorkspaceState(
+    val windows: List<NiriWindowState>,
+    val focusedWindowId: Int,
+    val scrollX: Int,
+    val viewportWidth: Int = 0,
+    val viewportHeight: Int = 0,
+    val gap: Int = 0,
+    val visibleTiledCount: Int = 0,
+) {
+    val focusedWindow: NiriWindowState? get() = windows.firstOrNull { it.windowId == focusedWindowId }
+    val tiledWindows: List<NiriWindowState> get() = windows.filterNot { it.floating }
+    val floatingWindows: List<NiriWindowState> get() = windows.filter { it.floating }
+    val columns: List<NiriColumnState>
+        get() = tiledWindows
+            .groupBy { it.columnId }
+            .values
+            .map { records ->
+                NiriColumnState(
+                    columnId = records.first().columnId,
+                    columnSeq = records.first().columnSeq,
+                    windows = records.sortedBy { it.rowIndex },
+                )
+            }
+            .sortedBy { it.columnSeq }
+}
+
+/** Android DTO adapter for the Rust-owned scrolling-column and row state machine. */
+class NiriStyleWindowManager(private val gapPx: Int) {
+    private val appsByWindowId = linkedMapOf<Int, DesktopApp>()
+    private var packedState = intArrayOf(1, -1, 0, 1, 1, gapPx, 0, 0)
+    private var visibleWindowIds = intArrayOf()
+    private var viewportWidth = 1
+    private var viewportHeight = 1
+
+    fun setVisibleWindowIds(visibleIds: IntArray): NiriWorkspaceState =
+        layout(visibleIds, viewportWidth, viewportHeight)
+
+    fun layout(
+        visibleIds: IntArray,
+        viewportWidth: Int,
+        viewportHeight: Int,
+    ): NiriWorkspaceState {
+        visibleWindowIds = visibleIds
+        this.viewportWidth = viewportWidth
+        this.viewportHeight = viewportHeight
+        packedState = DesktopCoreNative.niriLayout(
+            packedState,
+            visibleWindowIds,
+            viewportWidth,
+            viewportHeight,
+            gapPx,
+        )
+        return snapshot()
+    }
+
+    fun addWindow(
         id: Int,
         app: DesktopApp,
         initialFloatingBounds: Rect,
         openFloating: Boolean,
-        requestedWidthPx: Int = columnWidthPx,
+        columnId: Int = -1,
+        width: NiriColumnWidth? = null,
+        height: NiriWindowHeight = NiriWindowHeight.Half,
     ): NiriWorkspaceState {
         appsByWindowId[id] = app
-        packedState = nativeTransition(ACTION_ADD, id, requestedWidthPx)
-        val storedBounds = if (openFloating) {
-            initialFloatingBounds
-        } else {
-            Rect(
+        visibleWindowIds = (visibleWindowIds.toSet() + id).toIntArray()
+        packedState = nativeTransition(
+            action = ACTION_ADD,
+            targetId = id,
+            arg0 = columnId,
+            arg1 = width?.numerator ?: 0,
+            arg2 = width?.denominator ?: 0,
+            arg3 = height.weight,
+        )
+        if (openFloating) {
+            packedState = nativeTransition(ACTION_TOGGLE_FLOATING, id)
+            packedState = nativeTransition(
+                ACTION_UPDATE_BOUNDS,
+                id,
                 initialFloatingBounds.left,
                 initialFloatingBounds.top,
-                initialFloatingBounds.left + requestedWidthPx.coerceAtLeast(1),
+                initialFloatingBounds.right,
                 initialFloatingBounds.bottom,
             )
         }
-        packedState = nativeTransition(
-            ACTION_UPDATE_BOUNDS,
-            id,
-            storedBounds.left,
-            storedBounds.top,
-            storedBounds.right,
-            storedBounds.bottom,
-        )
-        if (openFloating) packedState = nativeTransition(ACTION_TOGGLE_FLOATING, id)
         return snapshot()
     }
 
     fun removeWindow(id: Int): NiriWorkspaceState {
         val next = nativeTransition(ACTION_REMOVE, id)
         appsByWindowId.remove(id)
+        visibleWindowIds = visibleWindowIds.filterNot { it == id }.toIntArray()
         packedState = next
         return snapshot()
     }
 
-    fun updateBounds(id: Int, bounds: Rect): NiriWorkspaceState =
-        commit(nativeTransition(ACTION_UPDATE_BOUNDS, id, bounds.left, bounds.top, bounds.right, bounds.bottom))
+    fun updateBounds(id: Int, bounds: Rect): NiriWorkspaceState {
+        if (snapshot().windows.none { it.windowId == id }) return snapshot()
+        return commit(nativeTransition(ACTION_UPDATE_BOUNDS, id, bounds.left, bounds.top, bounds.right, bounds.bottom))
+    }
 
     fun focusNext(): NiriWorkspaceState = commit(nativeTransition(ACTION_FOCUS_NEXT))
 
@@ -74,70 +159,138 @@ class NiriStyleWindowManager(
 
     fun focusWindow(id: Int): NiriWorkspaceState = commit(nativeTransition(ACTION_FOCUS_WINDOW, id))
 
+    fun focus(direction: NiriDirection): NiriWorkspaceState = commit(
+        nativeTransition(
+            when (direction) {
+                NiriDirection.Left -> ACTION_LEFT
+                NiriDirection.Right -> ACTION_RIGHT
+                NiriDirection.Up -> ACTION_UP
+                NiriDirection.Down -> ACTION_DOWN
+            },
+        ),
+    )
+
+    fun move(direction: NiriDirection): NiriWorkspaceState = commit(
+        nativeTransition(
+            when (direction) {
+                NiriDirection.Left -> ACTION_MOVE_LEFT
+                NiriDirection.Right -> ACTION_MOVE_RIGHT
+                NiriDirection.Up -> ACTION_MOVE_UP
+                NiriDirection.Down -> ACTION_MOVE_DOWN
+            },
+        ),
+    )
+
+    fun consume(direction: NiriDirection): NiriWorkspaceState {
+        require(direction == NiriDirection.Left || direction == NiriDirection.Right) {
+            "Niri consumes only an adjacent column"
+        }
+        return commit(
+            nativeTransition(
+                if (direction == NiriDirection.Left) ACTION_CONSUME_LEFT else ACTION_CONSUME_RIGHT,
+            ),
+        )
+    }
+
+    fun isFocused(id: Int): Boolean = packedState[1] == id
+
     fun moveFocused(forward: Boolean): NiriWorkspaceState =
-        commit(nativeTransition(ACTION_MOVE_FOCUSED, arg0 = if (forward) 1 else 0))
+        move(if (forward) NiriDirection.Right else NiriDirection.Left)
 
-        fun toggleFloating(id: Int): NiriWorkspaceState = commit(nativeTransition(ACTION_TOGGLE_FLOATING, id))
+    fun toggleFloating(id: Int): NiriWorkspaceState = commit(nativeTransition(ACTION_TOGGLE_FLOATING, id))
 
-        fun setFloating(id: Int, floating: Boolean): NiriWorkspaceState {
-        val current = snapshot().columns.firstOrNull { it.windowId == id }
+    fun setFloating(id: Int, floating: Boolean): NiriWorkspaceState {
+        val current = snapshot().windows.firstOrNull { it.windowId == id }
             ?: error("Unknown Niri window $id")
         return if (current.floating == floating) snapshot() else toggleFloating(id)
     }
 
-                                fun setAllFloating(floating: Boolean): NiriWorkspaceState =
+    fun setAllFloating(floating: Boolean): NiriWorkspaceState =
         commit(nativeTransition(ACTION_SET_ALL_FLOATING, arg0 = if (floating) 1 else 0))
+
+    fun setColumnWidth(width: NiriColumnWidth): NiriWorkspaceState =
+        commit(nativeTransition(ACTION_SET_COLUMN_WIDTH, 0, width.numerator, width.denominator))
+
+    fun setWindowHeight(height: NiriWindowHeight): NiriWorkspaceState =
+        commit(nativeTransition(ACTION_SET_HEIGHT, 0, height.weight))
 
     fun switchFocusBetweenFloatingAndTiling(): NiriWorkspaceState =
         commit(nativeTransition(ACTION_SWITCH_LAYOUT_FOCUS))
 
     fun snapshot(): NiriWorkspaceState {
         require(packedState.size >= STATE_HEADER_WIDTH) { "Rust Niri state header is missing" }
+        require(packedState[0] == STATE_SCHEMA) { "Unsupported Rust Niri schema ${packedState[0]}" }
         require((packedState.size - STATE_HEADER_WIDTH) % WINDOW_RECORD_WIDTH == 0) {
             "Rust Niri state payload is malformed"
         }
-        val focusedIndex = packedState[0]
-        val scrollX = packedState[1]
-        val columns = buildList((packedState.size - STATE_HEADER_WIDTH) / WINDOW_RECORD_WIDTH) {
+        val focusedWindowId = packedState[1]
+        val scrollX = packedState[2]
+        val viewportWidth = packedState[3]
+        val viewportHeight = packedState[4]
+        val gap = packedState[5]
+        val visibleTiledCount = packedState[6]
+        val windows = buildList((packedState.size - STATE_HEADER_WIDTH) / WINDOW_RECORD_WIDTH) {
             var offset = STATE_HEADER_WIDTH
-            var index = 0
             while (offset < packedState.size) {
                 val id = packedState[offset]
                 val app = requireNotNull(appsByWindowId[id]) { "Missing Android app DTO for Rust Niri window $id" }
+                val floating = (packedState[offset + 11] and FLAG_FLOATING) != 0
+                val worldLeft = packedState[offset + 7]
+                val worldRight = packedState[offset + 9]
                 add(
-                    NiriColumnState(
+                    NiriWindowState(
                         windowId = id,
                         app = app,
+                        columnId = packedState[offset + 1],
+                        columnSeq = packedState[offset + 2],
+                        rowIndex = packedState[offset + 3],
+                        widthNumerator = packedState[offset + 4],
+                        widthDenominator = packedState[offset + 5],
+                        heightWeight = packedState[offset + 6],
                         bounds = Rect(
-                            packedState[offset + 1],
-                            packedState[offset + 2],
-                            packedState[offset + 3],
-                            packedState[offset + 4],
+                            if (floating) worldLeft else worldLeft - scrollX,
+                            packedState[offset + 8],
+                            if (floating) worldRight else worldRight - scrollX,
+                            packedState[offset + 10],
                         ),
-                        focused = index == focusedIndex,
-                        floating = packedState[offset + 5] != 0,
+                        floating = floating,
+                        fullHeight = (packedState[offset + 11] and FLAG_FULL_HEIGHT) != 0,
+                        focused = id == focusedWindowId,
                     ),
                 )
                 offset += WINDOW_RECORD_WIDTH
-                index += 1
             }
         }
-        return NiriWorkspaceState(columns, focusedIndex, scrollX)
+        return NiriWorkspaceState(
+            windows = windows,
+            focusedWindowId = focusedWindowId,
+            scrollX = scrollX,
+            viewportWidth = viewportWidth,
+            viewportHeight = viewportHeight,
+            gap = gap,
+            visibleTiledCount = visibleTiledCount,
+        )
     }
 
     fun describe(): String {
         val state = snapshot()
         return buildString {
             appendLine("== desktop window state ==")
-                        appendLine("model=Rust-owned ordered windows + focus + persisted niri floating bounds")
-            appendLine("rules.default=niri scrolling-tiling; individual windows may toggle floating")
-            appendLine("freeform.default=niri floating; floating layout is non-scrolling and direct-manipulation")
-            appendLine("columns=${state.columns.size}")
-            appendLine("focusedIndex=${state.focusedIndex}")
+            appendLine("model=Rust-owned scrolling columns + tiled rows + floating z")
+            appendLine("viewport=${state.viewportWidth}x${state.viewportHeight} scrollX=${state.scrollX}")
             state.columns.forEachIndexed { index, column ->
+                appendLine("column[$index] id=${column.columnId} seq=${column.columnSeq} rows=${column.windows.size}")
+                column.windows.forEach { window ->
+                    appendLine(
+                        "  id=${window.windowId} app=${window.app.packageName.ifEmpty { window.app.label }} " +
+                            "row=${window.rowIndex} weight=${window.heightWeight} " +
+                            "bounds=${window.bounds.flattenToString()} focused=${window.focused}",
+                    )
+                }
+            }
+            state.floatingWindows.forEach { window ->
                 appendLine(
-                    "[$index] id=${column.windowId} app=${column.app.packageName.ifEmpty { column.app.label }} " +
-                        "bounds=${column.bounds.flattenToString()} focused=${column.focused} floating=${column.floating}",
+                    "floating id=${window.windowId} bounds=${window.bounds.flattenToString()} focused=${window.focused}",
                 )
             }
         }
@@ -152,15 +305,16 @@ class NiriStyleWindowManager(
         arg3: Int = 0,
     ): IntArray = DesktopCoreNative.niriTransition(
         packedState,
+        visibleWindowIds,
         action,
         targetId,
         arg0,
         arg1,
         arg2,
         arg3,
+        viewportWidth,
+        viewportHeight,
         gapPx,
-        columnWidthPx,
-        columnHeightPx,
     )
 
     private fun commit(next: IntArray): NiriWorkspaceState {
@@ -169,8 +323,11 @@ class NiriStyleWindowManager(
     }
 
     private companion object {
-        const val STATE_HEADER_WIDTH = 2
-        const val WINDOW_RECORD_WIDTH = 6
+        const val STATE_SCHEMA = 1
+        const val STATE_HEADER_WIDTH = 8
+        const val WINDOW_RECORD_WIDTH = 12
+        const val FLAG_FLOATING = 1
+        const val FLAG_FULL_HEIGHT = 2
 
         const val ACTION_ADD = 0
         const val ACTION_REMOVE = 1
@@ -178,9 +335,20 @@ class NiriStyleWindowManager(
         const val ACTION_FOCUS_NEXT = 3
         const val ACTION_FOCUS_PREVIOUS = 4
         const val ACTION_FOCUS_WINDOW = 5
-        const val ACTION_MOVE_FOCUSED = 6
-                                const val ACTION_TOGGLE_FLOATING = 7
-        const val ACTION_SWITCH_LAYOUT_FOCUS = 8
-        const val ACTION_SET_ALL_FLOATING = 9
+        const val ACTION_LEFT = 6
+        const val ACTION_RIGHT = 7
+        const val ACTION_UP = 8
+        const val ACTION_DOWN = 9
+        const val ACTION_MOVE_LEFT = 10
+        const val ACTION_MOVE_RIGHT = 11
+        const val ACTION_MOVE_UP = 12
+        const val ACTION_MOVE_DOWN = 13
+        const val ACTION_CONSUME_LEFT = 14
+        const val ACTION_CONSUME_RIGHT = 15
+        const val ACTION_SET_COLUMN_WIDTH = 16
+        const val ACTION_SET_HEIGHT = 17
+        const val ACTION_TOGGLE_FLOATING = 18
+        const val ACTION_SWITCH_LAYOUT_FOCUS = 19
+        const val ACTION_SET_ALL_FLOATING = 20
     }
 }

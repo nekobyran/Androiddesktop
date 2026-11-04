@@ -127,6 +127,16 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
 
         private lateinit var desktopItemLayer: FrameLayout
     private lateinit var desktopItemHost: DesktopItemHost
+    private var desktopSelectionController: DesktopSelectionController? = null
+    private val desktopFileDropController by lazy { DesktopFileDropController(this) }
+    private var displayOutputStatus = "桌面输出已停止"
+    private val displayOutputControllerDelegate = lazy {
+        DisplayOutputController(this) { status ->
+            displayOutputStatus = status
+            if (::rootLayer.isInitialized) DesktopFeedback.show(rootLayer, status)
+        }
+    }
+    private val displayOutputController by displayOutputControllerDelegate
     private lateinit var desktopWidgetLayer: FrameLayout
     private lateinit var desktopWidgetHost: DesktopWidgetHost
     private var desktopAppWidgetController: DesktopAppWidgetController? = null
@@ -293,6 +303,8 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     private val desktopWindows = linkedMapOf<Int, DesktopWindow>()
         private val minimizedWindowIds = linkedSetOf<Int>()
     private val closingWindowIds = linkedSetOf<Int>()
+    private var pendingWorkspaceLayout: Runnable? = null
+    private var pendingWorkspaceOpeningWindowId: Int? = null
         private val fullscreenRestoreBounds = linkedMapOf<Int, Rect>()
     private val desktopDialogDismissCallbacks = linkedMapOf<Int, () -> Unit>()
                 private val embeddedSessions = linkedMapOf<Int, EmbeddedAppSurfaceView>()
@@ -374,6 +386,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
             if (::launcherPagedAdapter.isInitialized) launcherPagedAdapter.notifyDataSetChanged()
             if (::launcherListAdapter.isInitialized) launcherListAdapter.notifyDataSetChanged()
             refreshPinnedDockApps()
+            refreshDockLayout()
         }
     }
     private val launcherPackageReceiver = object : BroadcastReceiver() {
@@ -480,7 +493,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         }
                 corePlanner = ContainerCorePlanner(packageName, GlobalUiScale.effectiveDensityDpi(this))
 
-                niriManager = NiriStyleWindowManager(dp(18), dp(560), dp(320))
+                niriManager = NiriStyleWindowManager(dp(18))
 
                 registerCoreStateReceiver()
         registerLauncherPackageReceiver()
@@ -834,6 +847,53 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
                     val y = event.y + dragOrigin[1] - desktopOrigin[1]
                     val screenX = (dragOrigin[0] + event.x).roundToInt()
                     val screenY = (dragOrigin[1] + event.y).roundToInt()
+                    val targetWindow = columnViews.entries.filter { (_, frame) ->
+                        frame !== revealedSource && frame.isShown &&
+                            frame.getGlobalVisibleRect(coveredBounds) && coveredBounds.contains(screenX, screenY)
+                    }.maxWithOrNull(compareBy({ it.value.z }, { windowLayer.indexOfChild(it.value) }))
+                    if (targetWindow != null) {
+                        val id = targetWindow.key
+                        val app = windowApps[id]
+                        val displayId = embeddedSessions[id]?.currentState?.displayId
+                        val filePanel = fileManagerPanels[id]
+                        if (filePanel != null) {
+                            filePanel.receiveDroppedFile(source.path)
+                            focusColumn(id)
+                        } else if (app == null || (isHostedToolApp(app) && officePanels[id] == null && mediaPanels[id] == null) ||
+                            (!isHostedToolApp(app) && (displayId == null || displayId <= 0))) {
+                            showDesktopFileError(IllegalStateException("此窗口不支持接收拖放文件"))
+                        } else {
+                            val entry = AndroidFileManagerController.FileEntry(
+                                path = source.path, name = source.title, isDirectory = false,
+                                size = null, modifiedAt = null, hidden = false, readOnly = true,
+                            )
+                            fileManagerController.prepareForOpen(entry) { result ->
+                                if (isFinishing || isDestroyed || id in closingWindowIds || !columnViews.containsKey(id)) return@prepareForOpen
+                                result.onSuccess { file ->
+                                    val office = officePanels[id]
+                                    val mediaKind = mediaKind(app)
+                                    val importCopy = isManagedImportCopy(Uri.fromFile(file))
+                                    when {
+                                        office != null -> {
+                                            office.receiveDroppedFile(file, source.title, importCopy)
+                                            focusColumn(id)
+                                        }
+                                        mediaKind != null && BuiltinMediaKind.detect(source.title) == mediaKind -> {
+                                            openBuiltinMedia(mediaKind, Uri.fromFile(file), source.title)
+                                        }
+                                        mediaKind != null -> showDesktopFileError(IllegalArgumentException("文件类型与目标应用不匹配"))
+                                        else -> desktopFileDropController.openInPackage(
+                                            id, file, source.title, app.packageName, requireNotNull(displayId), app.userId,
+                                        ) { outcome ->
+                                            outcome.onSuccess { if (columnViews.containsKey(id)) focusColumn(id) }
+                                                .onFailure(::showDesktopFileError)
+                                        }
+                                    }
+                                }.onFailure(::showDesktopFileError)
+                            }
+                        }
+                        return@setOnDragListener true
+                    }
                     val covered = columnViews.values.any { frame ->
                         frame !== revealedSource && frame.isShown && frame.getGlobalVisibleRect(coveredBounds) && coveredBounds.contains(screenX, screenY)
                     } || (0 until desktopWidgetLayer.childCount).any { index ->
@@ -895,7 +955,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
                 finderBar?.let { bar ->
             bar.setPadding(desktopSafeInsets.left, desktopSafeInsets.top, desktopSafeInsets.right, 0)
             (bar.layoutParams as? FrameLayout.LayoutParams)?.let { params ->
-                val targetHeight = dp(maxOf(customization.finderHeightDp, 56)) + desktopSafeInsets.top
+                val targetHeight = maxOf(dp(maxOf(customization.finderHeightDp, 56)), bar.minimumHeight) + desktopSafeInsets.top
                 if (params.height != targetHeight) {
                     params.height = targetHeight
                     bar.layoutParams = params
@@ -1040,7 +1100,6 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         }
         refreshLauncherBlurChromeViews()
         refreshDockApps()
-        refreshPinnedDockApps()
         applyDesktopSafeInsets()
         if (::launcherPanel.isInitialized && launcherPanel.parent === rootLayer && launcherPanel.visibility == View.VISIBLE) {
             launcherPanel.bringToFront()
@@ -1141,14 +1200,14 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
             blurTarget = desktopBlurTarget,
             callbacks = object : DesktopSystemUiController.Callbacks {
                                 override fun activeAppTitle(): String {
-                    val focusedId = niriManager.snapshot().focusedColumn?.windowId
+                    val focusedId = niriManager.snapshot().focusedWindowId
                     return focusedId?.let { windowApps[it]?.label } ?: "Androiddesktop"
                 }
-                                override fun runningAppCount(): Int = niriManager.snapshot().columns.size
+                                override fun runningAppCount(): Int = niriManager.snapshot().windows.size
                 override fun runningApps(): List<DesktopApp> = windowApps.values
                     .filter { it.packageName.isNotBlank() }
                     .distinctBy { it.instanceKey }
-                override fun focusedAppIdentity(): String? = niriManager.snapshot().focusedColumn?.windowId?.let { windowApps[it]?.instanceKey }
+                override fun focusedAppIdentity(): String? = niriManager.snapshot().focusedWindowId.takeIf { it >= 0 }?.let { windowApps[it]?.instanceKey }
                 override fun focusRunningApp(identity: String, anchor: View) {
                     val id = windowApps.entries.lastOrNull { it.value.instanceKey == identity }?.key ?: return
                     if (columnViews.containsKey(id)) {
@@ -1160,6 +1219,9 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
                 override fun coreStatusLabel(): String = topBarCoreStatusLabel
                 override fun coreStatusDescription(): String = topBarCoreStatusDescription
                 override fun customization(): DesktopCustomization = customization
+                override fun onTopBarHeightChanged(bar: View) {
+                    if (finderBar === bar) applyDesktopSafeInsets()
+                }
 
 
                 override fun showLauncher(focusSearch: Boolean) {
@@ -1174,7 +1236,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
                 }
 
                 override fun showDesktop() {
-                    niriManager.snapshot().columns
+                    niriManager.snapshot().windows
                         .map { it.windowId }
                         .filter { it !in minimizedWindowIds }
                         .forEach(::minimizeWindow)
@@ -1186,6 +1248,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
 
                 override fun openWorkbench() = toggleWorkbench(true)
                 override fun openPerformance() = showPerformanceSnapshot()
+                override fun showDisplayOutput() = showDisplayOutputDialog()
                 override fun pickWallpaper() = pickDesktopWallpaper()
 
                 override fun addDesktopWidget(type: DesktopWidgetType) {
@@ -1214,7 +1277,35 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         )
                 desktopSystemUi = controller
         controller.installDesktopContextMenu(desktopLayer)
+        val selection = desktopSelectionController ?: DesktopSelectionController(
+            desktopLayer,
+            { desktopItemHost.selectionViews() },
+            { customization.displayMode == DesktopDisplayMode.Desktop },
+            desktopItemHost::setSelectedItems,
+        ).also { desktopSelectionController = it }
+        selection.install(controller::updateDesktopPointer)
         return controller.buildTopBar()
+    }
+
+    private fun showDisplayOutputDialog() {
+        val controller = displayOutputController
+        val displays = controller.availableDisplays()
+        val builder = com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+            .setTitle("外接显示器\n$displayOutputStatus")
+            .setNegativeButton("关闭", null)
+            .setNeutralButton("停止输出") { _, _ ->
+                controller.stop()
+                displayOutputStatus = "桌面输出已停止"
+                DesktopFeedback.show(rootLayer, displayOutputStatus)
+            }
+        if (displays.isNotEmpty()) {
+            builder.setItems(displays.map { it.name }.toTypedArray()) { _, index ->
+                controller.start(displays[index].displayId)
+            }
+        } else {
+            builder.setMessage("未发现可用显示器")
+        }
+        builder.show()
     }
     private fun toggleWorkbench(forceVisible: Boolean? = null) {
         if (!customization.workbenchEnabled) {
@@ -1337,9 +1428,9 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
 
     private fun applyWindowWorkspaceTopBarInset() {
         if (!::windowLayer.isInitialized) return
-        val topBarHeightDp = if (customization.finderEnabled) maxOf(customization.finderHeightDp, 56) else 0
+        val topBarHeightPx = if (customization.finderEnabled) maxOf(dp(maxOf(customization.finderHeightDp, 56)), finderBar?.minimumHeight ?: 0) else 0
         val desktopLayerTopDp = layoutMetrics.outerVerticalDp + desktopLayerVerticalMarginDp
-        val topMargin = dp((topBarHeightDp - desktopLayerTopDp).coerceAtLeast(0))
+        val topMargin = (topBarHeightPx - dp(desktopLayerTopDp)).coerceAtLeast(0)
         val params = windowLayer.layoutParams as FrameLayout.LayoutParams
         if (params.topMargin == topMargin) return
         params.topMargin = topMargin
@@ -1644,9 +1735,9 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
             gravity = Gravity.CENTER
             setPadding(scaled(5), scaled(4), scaled(5), scaled(4))
         }
-        content.addView(taskbarButton("开始", "⊞", vertical, scale) { toggleStartMenu() })
-        content.addView(taskbarButton("启动台", "◉", vertical, scale, R.drawable.ic_launchpad_rocket_24) { toggleLauncher() })
-        content.addView(taskbarButton("设置", "⚙", vertical, scale) { openAppFromChrome(settingsApp()) })
+        content.addView(taskbarButton("开始", vertical, scale, R.drawable.ic_material_apps_24) { toggleStartMenu() })
+        content.addView(taskbarButton("启动台", vertical, scale, R.drawable.ic_launchpad_rocket_24) { toggleLauncher() })
+        content.addView(taskbarButton("设置", vertical, scale, R.drawable.ic_settings_24) { anchor -> openAppFromChrome(settingsApp(), anchor) })
         bottomBarAppsRow = LinearLayout(this).apply {
             orientation = if (vertical) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
@@ -1683,7 +1774,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
                 FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER),
             )
         }
-        val thickness = scaled(48)
+        val thickness = scaled(if (vertical) 58 else 56).coerceAtLeast(dp(if (vertical) 58 else 56))
         val params = FrameLayout.LayoutParams(
             if (vertical) thickness else ViewGroup.LayoutParams.WRAP_CONTENT,
             if (vertical) ViewGroup.LayoutParams.WRAP_CONTENT else thickness,
@@ -1711,28 +1802,25 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
             if (iconRes == R.drawable.ic_launchpad_rocket_24) null else ColorStateList.valueOf(tint)
     }
 
-    private fun taskbarButton(label: String, glyph: String, vertical: Boolean, scale: Float, iconRes: Int? = null, onClick: () -> Unit): View =
+    private fun taskbarButton(label: String, vertical: Boolean, scale: Float, iconRes: Int, onClick: (View) -> Unit): View =
         LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             contentDescription = "androiddesktop-taskbar-$label"
             background = Material3Tokens.ripple(ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHighest, 104), dp(10))
             AppMotion.installPressFeedback(this)
-            setOnClickListener { onClick() }
-            if (iconRes != null) {
-                val size = dp((18 * scale).toInt().coerceAtLeast(14))
-                addView(ImageView(this@MainActivity).apply {
-                    setImageResource(iconRes)
-                    applyEntryIconTint(this, iconRes, Material3Tokens.OnSurface)
-                    scaleType = ImageView.ScaleType.FIT_CENTER
-                    contentDescription = label
-                }, LinearLayout.LayoutParams(size, size))
-            } else {
-                addView(text(glyph, 15f, bold = true, color = Material3Tokens.OnSurface))
+            val size = dp((22 * scale).toInt().coerceAtLeast(18))
+            val icon = ImageView(this@MainActivity).apply {
+                setImageResource(iconRes)
+                applyEntryIconTint(this, iconRes, Material3Tokens.OnSurface)
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             }
+            addView(icon, LinearLayout.LayoutParams(size, size))
+            setOnClickListener { onClick(icon) }
             layoutParams = LinearLayout.LayoutParams(
-                dp(((if (vertical) 38 else 42) * scale).toInt().coerceAtLeast(30)),
-                dp(((if (vertical) 42 else 38) * scale).toInt().coerceAtLeast(30)),
+                dp(((if (vertical) 38 else 42) * scale).toInt().coerceAtLeast(48)),
+                dp(((if (vertical) 42 else 38) * scale).toInt().coerceAtLeast(48)),
             ).apply {
                 if (vertical) bottomMargin = dp(3) else rightMargin = dp(3)
             }
@@ -1762,8 +1850,8 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
                     }
                     addView(iconView(app, ((22 * scale).toInt()).coerceIn(18, 32)))
                     layoutParams = LinearLayout.LayoutParams(
-                        dp(((if (vertical) 38 else 42) * scale).toInt().coerceAtLeast(30)),
-                        dp(((if (vertical) 42 else 38) * scale).toInt().coerceAtLeast(30)),
+                        dp(((if (vertical) 38 else 42) * scale).toInt().coerceAtLeast(48)),
+                        dp(((if (vertical) 42 else 38) * scale).toInt().coerceAtLeast(48)),
                     ).apply {
                         if (vertical) bottomMargin = dp(3) else rightMargin = dp(3)
                     }
@@ -1907,7 +1995,6 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
 
     private fun openAppInDesktopWindow(app: DesktopApp, launchAnchor: View?, builtIn: Boolean) {
         val origin = launchAnchor?.let { NiriWindowMotion.anchorRect(it, rootLayer) }
-            ?: findDockAnchor(app.instanceKey)?.let { NiriWindowMotion.anchorRect(it, rootLayer) }
         addWindow(
             app,
             if (builtIn) DisplayMode.PlaceholderSurface else DisplayMode.PrivilegedVirtualDisplay,
@@ -2010,19 +2097,22 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         if (::pinnedDockAppsRow.isInitialized) findIn(pinnedDockAppsRow)?.let { return it }
         return null
     }
-    private fun animateWindowOpen(view: View, app: DesktopApp, launchOriginRect: RectF?) {
+    private fun animateWindowOpen(view: View, launchOriginRect: RectF?) {
         val origin = launchOriginRect
-            ?: findDockAnchor(app.instanceKey)?.let { NiriWindowMotion.anchorRect(it, rootLayer) }
         if (origin == null) {
             NiriWindowMotion.openWindow(view, customization.windowOpenAnimation)
             return
         }
 
         AppMotion.cancel(view)
+        val id = view.tag as Int
+        val generation = NiriWindowMotion.reserveOperation(view)
         view.alpha = 0f
         rootLayer.postOnAnimation {
             rootLayer.postOnAnimation {
-                if (view.parent === windowLayer) {
+                if (view.parent === windowLayer && columnViews[id] === view &&
+                    id !in closingWindowIds && id !in minimizedWindowIds &&
+                    NiriWindowMotion.isCurrentOperation(view, generation)) {
                     NiriWindowMotion.openFromAnchor(view, origin, rootLayer)
                 }
             }
@@ -2032,8 +2122,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     /**
      * A detached tab reports the chip rectangle it was dragged from in screen coordinates. The
      * managed window animation works in root coordinates, so the root layer's screen origin is
-     * subtracted here. A transfer that carries no rectangle stays null, and [animateWindowOpen]
-     * then falls back to its dock anchor.
+     * subtracted here. A transfer that carries no rectangle uses the ordinary window animation.
      */
     private fun launchOriginInRoot(origin: RectF?): RectF? {
         if (origin == null || origin.width() <= 0f || origin.height() <= 0f) return null
@@ -2054,7 +2143,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         return DesktopDockModel.decode(DesktopCoreNative.dockWindowPlan(
             windows.map { it.key }.toIntArray(), windows.map { it.value.instanceKey }.toTypedArray(),
             windows.map { (id, app) -> (if (isHostedToolApp(app)) 1 else 0) or (if (id in minimizedWindowIds) 2 else 0) }.toIntArray(),
-            niriManager.snapshot().focusedColumn?.windowId ?: -1, pinnedDockIdentities.toTypedArray(), customization.dockMinimizeToAppIcon))
+            niriManager.snapshot().focusedWindowId, pinnedDockIdentities.toTypedArray(), customization.dockMinimizeToAppIcon))
     }
 
     /** Keep existing item Views while native policy changes their target or position. */
@@ -2125,9 +2214,8 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         }
         reconcileDockRow(dockMinimizedRow, views)
         if (force) visible.forEach { id ->
-            columnViews[id]?.let { view -> dockMinimizedThumbs[id]?.let { NiriWindowMotion.bindWindowPreview(view, it) } }
+            dockMinimizedThumbs[id]?.let { bindDockPreview(id, it) }
         }
-        refreshDockLayout()
         scheduleDockLiveRefresh(visible.isNotEmpty())
     }
 
@@ -2149,8 +2237,8 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     }
 
     /**
-     * 最小化时动态刷新窗口内容：窗口在 Dock 里是 INVISIBLE 的，每隔 [DOCK_LIVE_REFRESH_MS]
-     * 让 NiriWindowMotion 重新软件渲染一帧，把预览格里的缩略图换成最新画面。
+     * 每隔 [DOCK_LIVE_REFRESH_MS] 轮流刷新未最小化的后台内置窗口缩略图；
+     * 最小化窗口复用最后捕获的画面。
      */
     private fun scheduleDockLiveRefresh(active: Boolean) {
         if (!::dockMinimizedRow.isInitialized) return
@@ -2161,6 +2249,21 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
 
     private var dockPreviewRefreshIndex = 0
     private var bottomBarIdentitySignature: List<String> = emptyList()
+    private fun bindDockPreview(id: Int, thumb: ImageView) {
+        val view = columnViews[id]
+        thumb.scaleType = ImageView.ScaleType.CENTER_CROP
+        val bound = view != null && if (id in minimizedWindowIds) {
+            NiriWindowMotion.bindMinimizedPreview(view, thumb)
+        } else {
+            NiriWindowMotion.bindWindowPreview(view, thumb)
+        }
+        if (!bound) {
+            thumb.scaleType = ImageView.ScaleType.CENTER_INSIDE
+            NiriWindowMotion.unbindPreview(thumb)
+            windowApps[id]?.let { thumb.setImageDrawable(resolveAppIcon(it)) }
+        }
+    }
+
     private val dockLiveRefreshRunnable = object : Runnable {
         override fun run() {
             if (!customization.dockMinimizeLiveRefresh || dockMinimizedThumbs.isEmpty()) return
@@ -2169,9 +2272,8 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
             val candidates = dockMinimizedThumbs.keys.filter { it !in minimizedWindowIds }
             if (candidates.isNotEmpty()) {
                 val id = candidates[dockPreviewRefreshIndex++ % candidates.size]
-                val view = columnViews[id]
                 val thumb = dockMinimizedThumbs[id]
-                if (view != null && thumb != null) NiriWindowMotion.bindWindowPreview(view, thumb)
+                if (thumb != null) bindDockPreview(id, thumb)
             }
             dockMinimizedRow.postDelayed(this, DOCK_LIVE_REFRESH_MS)
         }
@@ -2199,10 +2301,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
                 setStroke(dp(1), ColorUtils.setAlphaComponent(Material3Tokens.OutlineVariant, 120))
             }
             clipToOutline = true
-            if (columnViews[id]?.let { NiriWindowMotion.bindWindowPreview(it, this) } != true) {
-                scaleType = ImageView.ScaleType.CENTER_INSIDE
-                setImageDrawable(resolveAppIcon(app))
-            }
+            bindDockPreview(id, this)
         }
         holder.addView(thumb)
         dockMinimizedThumbs[id] = thumb
@@ -2383,10 +2482,10 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         popup.layoutParams = popupParams
     }
 
-    private fun updateDockAutoVisibility() {
+    private fun updateDockAutoVisibility(knownVisibleWindow: Boolean = false) {
         if (!::dockHolder.isInitialized) return
         if (chromeSuppressed) return
-        val hasVisibleWindow = niriManager.snapshot().columns.any { column ->
+        val hasVisibleWindow = knownVisibleWindow || niriManager.snapshot().windows.any { column ->
             column.windowId !in minimizedWindowIds && columnViews[column.windowId]?.visibility == View.VISIBLE
         }
         val hide = customization.autoHideDock && hasVisibleWindow
@@ -2467,7 +2566,6 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
             view
         }
         reconcileDockRow(pinnedDockAppsRow, views)
-        refreshDockLayout()
     }
 
     private fun resolveAppIdentity(identity: String): DesktopApp? {
@@ -2910,6 +3008,9 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
      */
     private fun isHostedToolApp(app: DesktopApp): Boolean =
         app.packageName.startsWith(internalToolPackagePrefix)
+    private fun isManagedImportCopy(uri: Uri): Boolean = uri.scheme == "file" &&
+        uri.path?.startsWith(java.io.File(cacheDir, "file_manager_open").absolutePath + java.io.File.separator) == true
+
     fun openOfficeDocument(uri: Uri, title: String) {
         val source = OfficeSource(uri, title)
         if (!SelfOfficeFormats.supports(source)) {
@@ -2925,7 +3026,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         val sourceKey = SelfOfficeFormats.sourceKey(source)
         val existingWindowId = officeSourceKeys.entries.firstOrNull { (id, key) ->
             key == sourceKey && columnViews.containsKey(id) && id !in closingWindowIds
-        }?.key
+        }?.key.takeUnless { isManagedImportCopy(uri) }
         if (existingWindowId != null) {
             focusColumn(existingWindowId)
             toggleLauncher(false)
@@ -3023,6 +3124,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         launcherRenderedGeneration = -1
         renderLauncherApps(apps, launcherQuery)
         refreshPinnedDockApps()
+        refreshDockLayout()
         if (::desktopItemHost.isInitialized) {
             desktopItemHost.refresh()
             seedDesktopItemsOnce(apps, fullSnapshot = source == "reconcile")
@@ -3622,7 +3724,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
             app = app,
             initialFloatingBounds = initialBounds,
             openFloating = customization.windowMode == DesktopWindowMode.Freeform,
-            requestedWidthPx = if (customization.windowMode == DesktopWindowMode.Rules) defaultRuleColumnWidthPx() else initialBounds.width(),
+            width = if (customization.windowMode == DesktopWindowMode.Rules) NiriColumnWidth.Half else null,
         )
         desktopWindows[id] = DesktopWindow(id, app, Rect(initialBounds), DisplayMode.PlaceholderSurface, "无线调试与特权 CORE")
         windowApps[id] = app
@@ -3902,7 +4004,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
             app = app,
             initialFloatingBounds = initialBounds,
             openFloating = customization.windowMode == DesktopWindowMode.Freeform,
-            requestedWidthPx = if (customization.windowMode == DesktopWindowMode.Rules) defaultRuleColumnWidthPx() else initialBounds.width(),
+            width = if (customization.windowMode == DesktopWindowMode.Rules) NiriColumnWidth.Half else null,
         )
         val effectiveMode = if (builtIn) DisplayMode.PlaceholderSurface else mode
         val window = DesktopWindow(id, app, Rect(initialBounds), effectiveMode, note)
@@ -3912,7 +4014,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         if (builtInFiles && fileInitialTab != null) pendingFileTabs[id] = fileInitialTab
         if (builtInOffice && officeInitial != null) {
             pendingOfficeSources[id] = officeInitial
-            officeSourceKeys[id] = SelfOfficeFormats.sourceKey(officeInitial)
+            if (!isManagedImportCopy(officeInitial.uri)) officeSourceKeys[id] = SelfOfficeFormats.sourceKey(officeInitial)
         }
         if (builtInMedia && mediaInitial != null) pendingMediaSources[id] = mediaInitial
         val view = buildColumnView(window)
@@ -3921,7 +4023,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         refreshDockApps()
         // Opening motion cancels bounds motion, so settle this new frame before animating its entrance.
         applyWorkspaceState(state, openingWindowId = id)
-        animateWindowOpen(view, app, launchOriginRect)
+        animateWindowOpen(view, launchOriginRect)
 
         updateConsole(
             when {
@@ -4013,7 +4115,8 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
                 FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
             )
         } else if (isOfficeApp(window.app)) {
-            val panel = SelfOfficeWindowPanel(this, this, pendingOfficeSources.remove(window.id),
+            val source = pendingOfficeSources.remove(window.id)
+            val panel = SelfOfficeWindowPanel(this, this, source,
                 onOpen = { officeFilePicker.open("打开文档", SelfOfficeFormats.editableExtensions) { source -> openOfficeDocument(source.uri, source.title) } },
                 onSaveAs = { editor, file, title ->
                     officeFilePicker.save(title, file.extension, cancelled={ editor.cancelExport(file) }) { target -> editor.completeExport(file, target) }
@@ -4023,10 +4126,12 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
                     setOf("png", "jpg", "jpeg", "webp", "gif", "bmp", "svg"),
                     cancelled = { done(null) },
                 ) { source -> done(source.uri) } },
-                onSourceChanged = { source ->
-                    officeSourceKeys[window.id] = SelfOfficeFormats.sourceKey(source)
-                    updateBuiltinWindowTitle(window.id, source.title)
-                })
+                onSourceChanged = { source, title ->
+                    if (source == null) officeSourceKeys.remove(window.id)
+                    else officeSourceKeys[window.id] = SelfOfficeFormats.sourceKey(source)
+                    updateBuiltinWindowTitle(window.id, title)
+                },
+                initialImportCopy = source?.uri?.let(::isManagedImportCopy) == true)
             officePanels[window.id] = panel
             surface.addView(panel, FrameLayout.LayoutParams(-1, -1))
         } else if (mediaKind(window.app) != null) {
@@ -4035,7 +4140,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
             val panel = if (source == null) MediaStartPanel(this, kind) {
                 officeFilePicker.open("打开${mediaApp(kind).label}", kind.extensions) { selected -> openBuiltinMedia(kind, selected.uri, selected.title) }
             } else BuiltinMediaPanels.create(this, this, source.first, source.second, kind,
-                onSaveAs = { editor, name -> officeFilePicker.save(name, cancelled={}) { target -> editor.completeSaveAs(target) } },
+                onSaveAs = { editor, name -> officeFilePicker.save(name, cancelled={ editor.cancelSaveAs() }) { target -> editor.completeSaveAs(target) } },
                 onSaveImageCopy = { editor, name ->
                     officeFilePicker.save(name, cancelled={ editor.cancelSaveCopySelection() }) { target -> editor.completeSaveCopy(target) }
                 },
@@ -4049,7 +4154,10 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
                         (mediaPanels[window.id] as? io.github.androiddesktop.media.NativeMediaPlayerPanel)?.cancelExportSelection()
                     }, selected=selected)
                 })
-            if (panel is NativeTextEditorPanel) panel.onSourceChanged = { title -> updateBuiltinWindowTitle(window.id, title) }
+            if (panel is NativeTextEditorPanel) {
+                panel.onSourceChanged = { title -> updateBuiltinWindowTitle(window.id, title) }
+                if (source != null && isManagedImportCopy(source.first)) panel.requireSaveAs()
+            }
             mediaPanels[window.id] = panel
             surface.addView(panel, FrameLayout.LayoutParams(-1, -1))
         } else if (targetPackage.isNotEmpty()) {
@@ -4126,7 +4234,6 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
             app = app,
             initialFloatingBounds = finalBounds,
             openFloating = true,
-            requestedWidthPx = finalBounds.width(),
         )
         desktopWindows[id] = DesktopWindow(id, app, Rect(finalBounds), DisplayMode.PlaceholderSurface, "Material 3 弹窗窗口")
         windowApps[id] = app
@@ -4175,11 +4282,14 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         },
         onBoundsChanged = { windowId, bounds ->
             desktopWindows[windowId]?.bounds?.set(bounds)
-            niriManager.updateBounds(windowId, bounds)
+            if (niriManager.snapshot().windows.firstOrNull { it.windowId == windowId }?.floating == true) {
+                niriManager.updateBounds(windowId, bounds)
+            }
 
                 },
         onMoveFinished = { windowId, bounds -> snapWindowAfterMove(windowId, bounds) },
         onResizeFinished = { windowId, _ -> finishWindowResize(windowId) },
+        windowActionItems = ::buildWindowActionItems,
         title = windowApps[id]?.label.orEmpty(),
         icon = windowApps[id]?.let(::resolveLauncherIconFast),
         chromeStyle = if (desktopWindowModeActive()) DesktopWindowChromeStyle.TitleBar else customization.windowChromeStyle,
@@ -4239,11 +4349,6 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         )
         else -> defaultLandscapeWindowBounds(index)
     }
-    private fun defaultRuleColumnWidthPx(): Int {
-        val parentWidth = windowLayer.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
-        return ((parentWidth - dp(32)).coerceAtLeast(dp(280)) / 2).coerceAtLeast(dp(280))
-    }
-
     private fun defaultLandscapeWindowBounds(index: Int): Rect {
         val parentWidth = windowLayer.width.takeIf { it > 0 }
             ?: resources.displayMetrics.widthPixels
@@ -4262,6 +4367,9 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         if (customization.windowMode != DesktopWindowMode.Rules) return
         val frame = columnViews[id] as? BorderlessDesktopWindow ?: return
         if (frame.fullscreen) return
+        if (niriManager.snapshot().windows.firstOrNull { it.windowId == id }?.floating == false) {
+            niriManager.updateBounds(id, frame.currentBounds())
+        }
         applyWindowManagementMode(animated = true)
     }
 
@@ -4310,63 +4418,71 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     }
 
     private fun minimizeWindow(id: Int) {
-        embeddedSessions[id]?.setForeground(false, immediate = true)
-        browserPanels[id]?.setForeground(false)
-        officePanels[id]?.setForeground(false)
-        mediaPanels[id]?.setForeground(false)
+        if (id in closingWindowIds) return
         val frame = columnViews[id] as? BorderlessDesktopWindow ?: return
         if (!minimizedWindowIds.add(id)) return
+        val generation = NiriWindowMotion.cancelWindowMotion(frame)
         frame.dismissActionMenu()
-        refreshDockApps()
-        if (!customization.dockMinimizeToDock || !customization.dockMinimizeAnimationEnabled) {
-            frame.visibility = View.GONE
-            refreshDockMinimizedPreviews(force = true)
-            focusNextVisibleAfterMinimize(id)
-            return
-        }
-        val profile = DesktopCoreNative.dockMinimizeProfile(
-            speedPercent = customization.dockMinimizeAnimationSpeedPercent,
-            frameWait = customization.dockMinimizeFrameWait,
-            shiftHeld = customization.dockMinimizeShiftSlow && dockShiftSlowMinimize,
-        )
-        val durationMs = ((NiriWindowMotion.DOCK_GENIE_CLOSE_MS * 100L) / (profile and 0xFFFFFFFFL))
-            .coerceIn(60L, 900L)
-        val frameWait = ((profile ushr 32) and 0xFFFFFFFFL).toInt()
-        val start = Runnable {
-            if (id !in minimizedWindowIds || frame.parent !== windowLayer) return@Runnable
-            NiriWindowMotion.minimizeToDock(
-                view = frame,
-                dockAnchor = dockTransitionAnchor(id),
-                root = rootLayer,
-                durationMs = durationMs,
-                effect = dockMinimizeMeshEffect(customization.dockMinimizeEffect),
-                anchorOffsetPx = dp(customization.dockMinimizeIconOffsetDp),
-            ) {
-                if (id !in minimizedWindowIds || frame.parent !== windowLayer) return@minimizeToDock
+        val animateToDock = customization.dockMinimizeToDock && customization.dockMinimizeAnimationEnabled && !AppMotion.reducedMotion(this)
+        val geometry = dockGeometry()
+        val previewHeight = geometry.iconSizePx.coerceAtLeast(dp(24))
+        val previewWidth = (previewHeight * 1.62f).roundToInt().coerceAtLeast(dp(32))
+        val captureScale = if (animateToDock) null else NiriWindowMotion.minimizePreviewScale(frame, previewWidth, previewHeight)
+        NiriWindowMotion.captureForMinimize(frame, generation, captureScale) { captured ->
+            if (id !in minimizedWindowIds || id in closingWindowIds || frame.parent !== windowLayer ||
+                columnViews[id] !== frame || !NiriWindowMotion.isCurrentOperation(frame, generation)) return@captureForMinimize
+            embeddedSessions[id]?.setForeground(false, immediate = true)
+            browserPanels[id]?.setForeground(false)
+            officePanels[id]?.setForeground(false)
+            mediaPanels[id]?.setForeground(false)
+            applyWorkspaceState(niriManager.snapshot())
+            dockMinimizedThumbs[id]?.let { bindDockPreview(id, it) }
+            if (!animateToDock) {
                 frame.visibility = View.GONE
                 refreshDockMinimizedPreviews(force = true)
-                focusNextVisibleAfterMinimize(id)
+                refreshDockLayout()
+                return@captureForMinimize
             }
-        }
-        var remainingFrames = frameWait
-        val waiter = object : Runnable {
-            override fun run() {
-                if (remainingFrames-- > 0) {
-                    rootLayer.postOnAnimation(this)
-                } else {
-                    start.run()
+            val profile = DesktopCoreNative.dockMinimizeProfile(
+                speedPercent = customization.dockMinimizeAnimationSpeedPercent,
+                frameWait = customization.dockMinimizeFrameWait,
+                shiftHeld = customization.dockMinimizeShiftSlow && dockShiftSlowMinimize,
+            )
+            val durationMs = ((NiriWindowMotion.DOCK_GENIE_CLOSE_MS * 100L) / (profile and 0xFFFFFFFFL))
+                .coerceIn(60L, 900L)
+            val frameWait = ((profile ushr 32) and 0xFFFFFFFFL).toInt()
+            val start = Runnable {
+                if (id !in minimizedWindowIds || id in closingWindowIds || frame.parent !== windowLayer ||
+                    columnViews[id] !== frame || !NiriWindowMotion.isCurrentOperation(frame, generation)) return@Runnable
+                NiriWindowMotion.minimizeToDock(
+                    view = frame,
+                    dockAnchor = dockTransitionAnchor(id),
+                    root = rootLayer,
+                    durationMs = durationMs,
+                    effect = dockMinimizeMeshEffect(customization.dockMinimizeEffect),
+                    anchorOffsetPx = dp(customization.dockMinimizeIconOffsetDp),
+                    capturedFrame = captured,
+                ) {
+                    if (id !in minimizedWindowIds || frame.parent !== windowLayer) return@minimizeToDock
+                    frame.visibility = View.GONE
+                    refreshDockMinimizedPreviews(force = true)
+                    refreshDockLayout()
                 }
             }
+            var remainingFrames = frameWait
+            val waiter = object : Runnable {
+                override fun run() {
+                    if (remainingFrames-- > 0) {
+                        rootLayer.postOnAnimation(this)
+                    } else {
+                        start.run()
+                    }
+                }
+            }
+            rootLayer.postOnAnimation(waiter)
         }
-        rootLayer.postOnAnimation(waiter)
     }
 
-    private fun focusNextVisibleAfterMinimize(id: Int) {
-        val next = niriManager.snapshot().columns.lastOrNull {
-            it.windowId != id && it.windowId !in minimizedWindowIds && columnViews[it.windowId]?.visibility == View.VISIBLE
-        }
-        if (next != null) applyWorkspaceState(niriManager.focusWindow(next.windowId))
-    }
     private fun toggleFullscreenWindow(id: Int) {
         val frame = columnViews[id] as? BorderlessDesktopWindow ?: return
         frame.dismissActionMenu()
@@ -4383,9 +4499,27 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     }
 
     private fun focusColumn(id: Int, restoreOrigin: RectF? = null) {
+        if (id in closingWindowIds) return
         val view = columnViews[id] ?: return
         val restoring = id in minimizedWindowIds
-        val restoreRect = if (restoring) {
+        val wasStillVisible = restoring && view.visibility == View.VISIBLE
+        if (!restoring && niriManager.isFocused(id)) {
+            var previousElevation = Float.NEGATIVE_INFINITY
+            for (index in 0 until windowLayer.childCount) {
+                val child = windowLayer.getChildAt(index)
+                val childId = child.tag as? Int ?: continue
+                if (columnViews[childId] !== child || child.visibility != View.VISIBLE ||
+                    childId in minimizedWindowIds || childId in closingWindowIds) continue
+                if (child.elevation < previousElevation) {
+                    applyWindowStacking(niriManager.snapshot())
+                    break
+                }
+                previousElevation = child.elevation
+            }
+            updateDockAutoVisibility(knownVisibleWindow = view.visibility == View.VISIBLE)
+            return
+        }
+        val restoreRect = if (restoring && !wasStillVisible) {
             restoreOrigin ?: dockTransitionAnchor(id)?.let { anchor ->
                 NiriWindowMotion.anchorRect(anchor, rootLayer)?.apply {
                     offset(dp(customization.dockMinimizeIconOffsetDp).toFloat(), 0f)
@@ -4394,19 +4528,22 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         } else {
             null
         }
+        val restoreGeneration = if (restoring) NiriWindowMotion.cancelWindowMotion(view) else null
         if (restoring) {
-            view.alpha = 0f
+            if (!wasStillVisible) view.alpha = 0f
             view.visibility = View.VISIBLE
             minimizedWindowIds.remove(id)
             refreshDockApps()
+            layoutWorkspace(niriManager.snapshot())
         }
-        view.bringToFront()
         applyWorkspaceState(niriManager.focusWindow(id))
-        if (restoring) {
+        if (restoring && !wasStillVisible) {
             AppMotion.cancel(view)
             view.alpha = 0f
             rootLayer.postOnAnimation {
-                if (view.parent === windowLayer) {
+                if (view.parent === windowLayer && columnViews[id] === view &&
+                    id !in minimizedWindowIds && id !in closingWindowIds &&
+                    NiriWindowMotion.isCurrentOperation(view, requireNotNull(restoreGeneration))) {
                     NiriWindowMotion.restoreFromDock(
                         view = view,
                         sourceRect = restoreRect,
@@ -4432,6 +4569,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
             return
         }
         frame.dismissActionMenu()
+        applyWorkspaceState(niriManager.snapshot())
         NiriWindowMotion.closeWindow(frame, customization.windowCloseAnimation) {
             removeColumnImmediate(id)
         }
@@ -4439,6 +4577,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     }
 
     private fun removeColumnImmediate(id: Int) {
+        desktopFileDropController.releaseWindow(id)
         if (wirelessGuideWindowId == id) {
             wirelessGuidePanel?.dispose()
             wirelessGuidePanel = null
@@ -4474,107 +4613,125 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         updateConsole(niriManager.describe())
     }
 
-    private fun focusNextColumn() {
-        focusAdjacentWindow(forward = true)
-    }
-
-    private fun focusPreviousColumn() {
-        focusAdjacentWindow(forward = false)
-    }
-
-    private fun focusAdjacentWindow(forward: Boolean) {
-        val visible = niriManager.snapshot().columns.filter {
-            it.windowId !in minimizedWindowIds && columnViews[it.windowId]?.visibility == View.VISIBLE
-        }
-        if (visible.isEmpty()) return
-        val currentId = niriManager.snapshot().focusedColumn?.windowId
-        val currentIndex = visible.indexOfFirst { it.windowId == currentId }.coerceAtLeast(0)
-        val targetIndex = if (forward) {
-            (currentIndex + 1).coerceAtMost(visible.lastIndex)
-        } else {
-            (currentIndex - 1).coerceAtLeast(0)
-        }
-        focusColumn(visible[targetIndex].windowId)
-    }
-
     private fun applyWorkspaceState(state: NiriWorkspaceState, openingWindowId: Int? = null) {
-        applyWindowManagementMode(animated = true, immediateWindowId = openingWindowId)
-        state.columns.forEach { column ->
-            embeddedSessions[column.windowId]?.setForeground(column.focused && column.windowId !in minimizedWindowIds)
-            browserPanels[column.windowId]?.setForeground(column.focused && column.windowId !in minimizedWindowIds)
-            officePanels[column.windowId]?.setForeground(column.focused && column.windowId !in minimizedWindowIds)
-            mediaPanels[column.windowId]?.setForeground(column.focused && column.windowId !in minimizedWindowIds)
-            if (column.windowId in closingWindowIds) return@forEach
-            val view = columnViews[column.windowId] ?: return@forEach
+        if (!::windowLayer.isInitialized) return
+        if (windowLayer.width <= 0 || windowLayer.height <= 0) {
+            pendingWorkspaceOpeningWindowId = openingWindowId ?: pendingWorkspaceOpeningWindowId
+            if (pendingWorkspaceLayout == null) {
+                val pending = object : Runnable {
+                    override fun run() {
+                        if (pendingWorkspaceLayout !== this) return
+                        pendingWorkspaceLayout = null
+                        if (isFinishing || isDestroyed) return
+                        val pendingOpeningId = pendingWorkspaceOpeningWindowId
+                        pendingWorkspaceOpeningWindowId = null
+                        applyWorkspaceState(niriManager.snapshot(), pendingOpeningId)
+                    }
+                }
+                pendingWorkspaceLayout = pending
+                windowLayer.post(pending)
+            }
+            return
+        }
+        pendingWorkspaceLayout?.let { pending ->
+            windowLayer.removeCallbacks(pending)
+            pendingWorkspaceLayout = null
+            pendingWorkspaceOpeningWindowId = null
+        }
+        val laidOut = layoutWorkspace(state)
+        laidOut.windows.forEach { window ->
+            embeddedSessions[window.windowId]?.setForeground(window.focused && window.windowId !in minimizedWindowIds)
+            browserPanels[window.windowId]?.setForeground(window.focused && window.windowId !in minimizedWindowIds)
+            officePanels[window.windowId]?.setForeground(window.focused && window.windowId !in minimizedWindowIds)
+            mediaPanels[window.windowId]?.setForeground(window.focused && window.windowId !in minimizedWindowIds)
+            if (window.windowId in closingWindowIds) return@forEach
+            val view = columnViews[window.windowId] ?: return@forEach
             if (view.visibility == View.VISIBLE) {
-                NiriWindowMotion.focusColumn(view, column.focused)
+                NiriWindowMotion.focusColumn(view, window.focused, window.floating)
                 (view as? BorderlessDesktopWindow)?.enforceVisualPolicy()
             }
         }
+        applyWindowLayout(laidOut, animated = true, immediateWindowId = openingWindowId)
         refreshDockApps()
     }
 
     private fun applyWindowManagementMode(animated: Boolean = false, immediateWindowId: Int? = null) {
         if (!::windowLayer.isInitialized) return
         if (windowLayer.width <= 0 || windowLayer.height <= 0) {
-            windowLayer.post { applyWindowManagementMode(animated, immediateWindowId) }
+            applyWorkspaceState(niriManager.snapshot(), immediateWindowId)
             return
         }
-        val state = niriManager.snapshot()
-        val visible = state.columns.filter { column ->
-            column.windowId !in minimizedWindowIds &&
-                column.windowId !in closingWindowIds &&
-                columnViews[column.windowId]?.visibility == View.VISIBLE
+        applyWindowLayout(layoutWorkspace(niriManager.snapshot()), animated, immediateWindowId)
+    }
+
+    private fun layoutWorkspace(state: NiriWorkspaceState): NiriWorkspaceState {
+        val visibleIds = state.windows
+            .filter { window ->
+                window.windowId !in minimizedWindowIds &&
+                    window.windowId !in closingWindowIds &&
+                    columnViews[window.windowId]?.visibility == View.VISIBLE
+            }
+            .map { it.windowId }
+            .toIntArray()
+        return niriManager.layout(visibleIds, windowLayer.width, windowLayer.height)
+    }
+
+    private fun applyWindowLayout(
+        state: NiriWorkspaceState,
+        animated: Boolean,
+        immediateWindowId: Int? = null,
+    ) {
+        val visible = state.windows.filter { window ->
+            window.windowId !in minimizedWindowIds &&
+                window.windowId !in closingWindowIds &&
+                columnViews[window.windowId]?.visibility == View.VISIBLE
         }
         if (visible.isEmpty()) return
-
         val tiled = visible.filterNot { it.floating }
         val floating = visible.filter { it.floating }
-        val focusedOverallIndex = state.focusedIndex.coerceIn(0, state.columns.lastIndex.coerceAtLeast(0))
-        val focusedTiledIndex = tiled.indexOfFirst { it.focused }.takeIf { it >= 0 }
-            ?: tiled.indices.minByOrNull { index ->
-                kotlin.math.abs(state.columns.indexOfFirst { it.windowId == tiled[index].windowId } - focusedOverallIndex)
-            }
-            ?: 0
-
-        if (tiled.isNotEmpty()) {
-            val rects = DesktopCoreNative.ruleRects(
-                requestedWidths = tiled.map { it.bounds.width() }.toIntArray(),
-                focusIndex = focusedTiledIndex,
-                workspaceWidth = windowLayer.width,
-                workspaceHeight = windowLayer.height,
-                gap = dp(16),
-            )
-            tiled.zip(rects).forEach { (column, rect) ->
-                val frame = columnViews[column.windowId] as? BorderlessDesktopWindow ?: return@forEach
-                frame.setFreeformEnabled(false)
-                if (frame.fullscreen) return@forEach
-                val from = frame.currentBounds()
-                if (animated && column.windowId != immediateWindowId && !AppMotion.reducedMotion(this) && from != rect) {
-                    NiriWindowMotion.animateBounds(frame, from, rect) { bounds ->
-                        frame.applyRuleBounds(bounds)
-                    }
-                } else {
+        tiled.forEach { window ->
+            val frame = columnViews[window.windowId] as? BorderlessDesktopWindow ?: return@forEach
+            frame.setFreeformEnabled(false)
+            if (frame.fullscreen) return@forEach
+            val from = frame.currentBounds()
+            if (animated && window.windowId != immediateWindowId && !AppMotion.reducedMotion(this)) {
+                NiriWindowMotion.animateBounds(frame, from, window.bounds) { bounds ->
+                    frame.applyRuleBounds(bounds)
+                }
+            } else {
+                if (!NiriWindowMotion.retargetOpeningBounds(frame, window.bounds, frame::applyRuleBounds)) {
                     NiriWindowMotion.cancelBounds(frame)
-                    frame.applyRuleBounds(rect)
+                    frame.applyRuleBounds(window.bounds)
                 }
             }
         }
-
-        floating.forEach { column ->
-            val frame = columnViews[column.windowId] as? BorderlessDesktopWindow ?: return@forEach
+        floating.forEach { window ->
+            val frame = columnViews[window.windowId] as? BorderlessDesktopWindow ?: return@forEach
             frame.setFreeformEnabled(true)
             if (!frame.fullscreen) {
-                NiriWindowMotion.cancelBounds(frame)
-                frame.applyWindowBounds(column.bounds, notify = false)
+                if (!NiriWindowMotion.retargetOpeningBounds(frame, window.bounds) { frame.applyWindowBounds(it, notify = false) }) {
+                    NiriWindowMotion.cancelBounds(frame)
+                    frame.applyWindowBounds(window.bounds, notify = false)
+                }
             }
         }
+        applyWindowStacking(state)
+    }
 
-        // niri invariant: floating windows are always above tiled windows, even when a tiled window owns focus.
-        tiled.forEach { columnViews[it.windowId]?.bringToFront() }
-        tiled.firstOrNull { it.focused }?.let { columnViews[it.windowId]?.bringToFront() }
-        floating.forEach { columnViews[it.windowId]?.bringToFront() }
-        floating.firstOrNull { it.focused }?.let { columnViews[it.windowId]?.bringToFront() }
+    private fun applyWindowStacking(state: NiriWorkspaceState) {
+        val visible = state.windows.filter {
+            it.windowId !in minimizedWindowIds && it.windowId !in closingWindowIds &&
+                columnViews[it.windowId]?.visibility == View.VISIBLE
+        }
+        val tiled = visible.filterNot { it.floating }
+        val floating = visible.filter { it.floating }
+        val ordered = (tiled.filterNot { it.focused } + tiled.filter { it.focused } +
+            floating.filterNot { it.focused } + floating.filter { it.focused })
+            .mapNotNull { columnViews[it.windowId] }
+        val indices = ordered.map(windowLayer::indexOfChild)
+        if (indices.zipWithNext().any { (a, b) -> a > b }) {
+            ordered.forEach(View::bringToFront)
+        }
     }
                 override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (event.keyCode == KeyEvent.KEYCODE_SHIFT_LEFT || event.keyCode == KeyEvent.KEYCODE_SHIFT_RIGHT) {
@@ -4586,70 +4743,11 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         }
         if (event.action != KeyEvent.ACTION_DOWN) return super.dispatchKeyEvent(event)
 
-        when {
-            shortcutMatches(DesktopShortcutAction.Search, event) -> {
-                toggleLauncher(true)
-                launcherPanel.post {
-                    launcherSearchInput.requestFocus()
-                    launcherSearchInput.selectAll()
-                }
-                return true
-            }
-            shortcutMatches(DesktopShortcutAction.ToggleLauncher, event) -> {
-                toggleLauncher()
-                return true
-            }
-            shortcutMatches(DesktopShortcutAction.MovePrevious, event) -> {
-                applyWorkspaceState(niriManager.moveFocused(forward = false))
-                return true
-            }
-            shortcutMatches(DesktopShortcutAction.MoveNext, event) -> {
-                applyWorkspaceState(niriManager.moveFocused(forward = true))
-                return true
-            }
-            shortcutMatches(DesktopShortcutAction.FocusPrevious, event) -> {
-                focusPreviousColumn()
-                return true
-            }
-            shortcutMatches(DesktopShortcutAction.FocusNext, event) -> {
-                focusNextColumn()
-                return true
-            }
-        }
-
-        val focusedId = niriManager.snapshot().focusedColumn?.windowId
-        if (shortcutMatches(DesktopShortcutAction.SwitchFloatingTilingFocus, event)) {
-            applyWorkspaceState(niriManager.switchFocusBetweenFloatingAndTiling())
-            return true
-        }
-        if (shortcutMatches(DesktopShortcutAction.ToggleFloating, event) && focusedId != null) {
-            toggleFocusedFloating(focusedId)
-            return true
-        }
-        when {
-            shortcutMatches(DesktopShortcutAction.ToggleFullscreen, event) && focusedId != null -> {
-                toggleFullscreenWindow(focusedId)
-                return true
-            }
-            shortcutMatches(DesktopShortcutAction.MinimizeWindow, event) && focusedId != null -> {
-                minimizeWindow(focusedId)
-                return true
-            }
-            shortcutMatches(DesktopShortcutAction.CloseWindow, event) && focusedId != null -> {
-                removeColumn(focusedId)
-                return true
-            }
-        }
+        val action = DesktopShortcutAction.entries.firstOrNull { shortcutMatches(it, event) }
+        if (action != null && executeDesktopAction(action)) return true
         return super.dispatchKeyEvent(event)
     }
 
-    private fun toggleFocusedFloating(id: Int) {
-        val frame = columnViews[id] as? BorderlessDesktopWindow ?: return
-        if (!frame.fullscreen) {
-            niriManager.updateBounds(id, frame.currentBounds())
-        }
-        applyWorkspaceState(niriManager.toggleFloating(id))
-    }
     // ------------------------------------------------------------------ 启动引导
 
     private fun maybeShowOnboarding() {
@@ -4707,6 +4805,216 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         }
         return true
     }
+
+    private fun buildWindowActionItems(windowId: Int): List<KotlinDesignActionMenu.Item> {
+        if (windowId in minimizedWindowIds || windowId in closingWindowIds) return emptyList()
+
+        val window = niriManager.snapshot().windows.firstOrNull { it.windowId == windowId }
+        val tiledActionsEnabled = window?.floating == false &&
+            (columnViews[windowId] as? BorderlessDesktopWindow)?.fullscreen != true
+
+        fun actionItem(
+            action: DesktopShortcutAction,
+            tiledOnly: Boolean = false,
+        ): KotlinDesignActionMenu.Item =
+            KotlinDesignActionMenu.Item(
+                id = 10_000 + action.ordinal,
+                label = getString(action.titleRes),
+                iconRes = R.drawable.ic_workspace_24,
+                enabled = tiledActionsEnabled || !tiledOnly,
+                shortcut = shortcutLabel(action),
+                onInvoke = { executeDesktopAction(action, windowId) },
+            )
+
+        val focusItems = listOf(
+            actionItem(DesktopShortcutAction.FocusPrevious),
+            actionItem(DesktopShortcutAction.FocusNext),
+            actionItem(DesktopShortcutAction.FocusUp),
+            actionItem(DesktopShortcutAction.FocusDown),
+            actionItem(DesktopShortcutAction.SwitchFloatingTilingFocus),
+        )
+        val moveItems = listOf(
+            actionItem(DesktopShortcutAction.MovePrevious, tiledOnly = true),
+            actionItem(DesktopShortcutAction.MoveNext, tiledOnly = true),
+            actionItem(DesktopShortcutAction.MoveUp, tiledOnly = true),
+            actionItem(DesktopShortcutAction.MoveDown, tiledOnly = true),
+            KotlinDesignActionMenu.Item(
+                id = 20_001,
+                label = getString(R.string.window_action_consume_left),
+                iconRes = R.drawable.ic_flip_24,
+                enabled = tiledActionsEnabled,
+                onInvoke = { consumeWindowColumn(windowId, NiriDirection.Left) },
+            ),
+            KotlinDesignActionMenu.Item(
+                id = 20_002,
+                label = getString(R.string.window_action_consume_right),
+                iconRes = R.drawable.ic_flip_24,
+                enabled = tiledActionsEnabled,
+                onInvoke = { consumeWindowColumn(windowId, NiriDirection.Right) },
+            ),
+        )
+        val widthItems = listOf(
+            DesktopShortcutAction.ColumnThird,
+            DesktopShortcutAction.ColumnHalf,
+            DesktopShortcutAction.ColumnTwoThirds,
+            DesktopShortcutAction.ColumnFull,
+        ).map { actionItem(it, tiledOnly = true) }
+        val heightItems = listOf(
+            DesktopShortcutAction.HeightThird,
+            DesktopShortcutAction.HeightHalf,
+            DesktopShortcutAction.HeightTwoThirds,
+            DesktopShortcutAction.HeightFull,
+        ).map { actionItem(it, tiledOnly = true) }
+
+        return listOf(
+            KotlinDesignActionMenu.Item(
+                id = 30_001,
+                label = getString(R.string.window_action_focus_menu),
+                groupId = 1,
+                iconRes = R.drawable.ic_workspace_24,
+                children = focusItems,
+            ),
+            KotlinDesignActionMenu.Item(
+                id = 30_002,
+                label = getString(R.string.window_action_move_menu),
+                groupId = 2,
+                iconRes = R.drawable.ic_flip_24,
+                enabled = tiledActionsEnabled,
+                children = moveItems,
+            ),
+            KotlinDesignActionMenu.Item(
+                id = 30_003,
+                label = getString(R.string.window_action_width_menu),
+                groupId = 3,
+                iconRes = R.drawable.ic_tune_24,
+                enabled = tiledActionsEnabled,
+                children = widthItems,
+            ),
+            KotlinDesignActionMenu.Item(
+                id = 30_004,
+                label = getString(R.string.window_action_height_menu),
+                groupId = 4,
+                iconRes = R.drawable.ic_sort_24,
+                enabled = tiledActionsEnabled,
+                children = heightItems,
+            ),
+            actionItem(DesktopShortcutAction.ToggleFloating).copy(groupId = 5),
+        )
+    }
+
+    private fun shortcutLabel(action: DesktopShortcutAction): String =
+        (shortcuts[action] ?: shortcutStore.defaultFor(action)).displayLabel()
+
+    private fun executeDesktopAction(
+        action: DesktopShortcutAction,
+        targetWindowId: Int? = null,
+    ): Boolean {
+        if (action == DesktopShortcutAction.Search) {
+            toggleLauncher(true)
+            launcherPanel.post {
+                launcherSearchInput.requestFocus()
+                launcherSearchInput.selectAll()
+            }
+            return true
+        }
+        if (action == DesktopShortcutAction.ToggleLauncher) {
+            toggleLauncher()
+            return true
+        }
+
+        val before = niriManager.snapshot()
+        val targetId = targetWindowId ?: before.focusedWindowId.takeIf { it >= 0 }
+        if (targetId != null && (targetId in minimizedWindowIds || targetId in closingWindowIds)) return false
+
+        when (action) {
+            DesktopShortcutAction.ToggleFullscreen -> {
+                targetId ?: return false
+                toggleFullscreenWindow(targetId)
+                return true
+            }
+            DesktopShortcutAction.MinimizeWindow -> {
+                targetId ?: return false
+                minimizeWindow(targetId)
+                return true
+            }
+            DesktopShortcutAction.CloseWindow -> {
+                targetId ?: return false
+                removeColumn(targetId)
+                return true
+            }
+            else -> Unit
+        }
+
+        if (targetId != null) {
+            val targetWindow = before.windows.firstOrNull { it.windowId == targetId }
+            val targetFrame = columnViews[targetId] as? BorderlessDesktopWindow
+            if (requiresTiledWindow(action) && (targetWindow?.floating != false || targetFrame?.fullscreen == true)) {
+                return false
+            }
+            if (before.focusedWindowId != targetId) niriManager.focusWindow(targetId)
+        }
+        val next = when (action) {
+            DesktopShortcutAction.FocusPrevious -> niriManager.focus(NiriDirection.Left)
+            DesktopShortcutAction.FocusNext -> niriManager.focus(NiriDirection.Right)
+            DesktopShortcutAction.FocusUp -> niriManager.focus(NiriDirection.Up)
+            DesktopShortcutAction.FocusDown -> niriManager.focus(NiriDirection.Down)
+            DesktopShortcutAction.MovePrevious -> niriManager.move(NiriDirection.Left)
+            DesktopShortcutAction.MoveNext -> niriManager.move(NiriDirection.Right)
+            DesktopShortcutAction.MoveUp -> niriManager.move(NiriDirection.Up)
+            DesktopShortcutAction.MoveDown -> niriManager.move(NiriDirection.Down)
+            DesktopShortcutAction.ColumnThird -> niriManager.setColumnWidth(NiriColumnWidth.Third)
+            DesktopShortcutAction.ColumnHalf -> niriManager.setColumnWidth(NiriColumnWidth.Half)
+            DesktopShortcutAction.ColumnTwoThirds -> niriManager.setColumnWidth(NiriColumnWidth.TwoThirds)
+            DesktopShortcutAction.ColumnFull -> niriManager.setColumnWidth(NiriColumnWidth.Full)
+            DesktopShortcutAction.HeightThird -> niriManager.setWindowHeight(NiriWindowHeight.Third)
+            DesktopShortcutAction.HeightHalf -> niriManager.setWindowHeight(NiriWindowHeight.Half)
+            DesktopShortcutAction.HeightTwoThirds -> niriManager.setWindowHeight(NiriWindowHeight.TwoThirds)
+            DesktopShortcutAction.HeightFull -> niriManager.setWindowHeight(NiriWindowHeight.Full)
+            DesktopShortcutAction.ToggleFloating -> {
+                targetId ?: return false
+                val frame = columnViews[targetId] as? BorderlessDesktopWindow ?: return false
+                if (!frame.fullscreen && before.windows.firstOrNull { it.windowId == targetId }?.floating == true) {
+                    niriManager.updateBounds(targetId, frame.currentBounds())
+                }
+                niriManager.toggleFloating(targetId)
+            }
+            DesktopShortcutAction.SwitchFloatingTilingFocus ->
+                niriManager.switchFocusBetweenFloatingAndTiling()
+            DesktopShortcutAction.Search,
+            DesktopShortcutAction.ToggleLauncher,
+            DesktopShortcutAction.ToggleFullscreen,
+            DesktopShortcutAction.MinimizeWindow,
+            DesktopShortcutAction.CloseWindow -> return false
+        }
+        applyWorkspaceState(next)
+        return true
+    }
+
+    private fun requiresTiledWindow(action: DesktopShortcutAction): Boolean = when (action) {
+        DesktopShortcutAction.MovePrevious,
+        DesktopShortcutAction.MoveNext,
+        DesktopShortcutAction.MoveUp,
+        DesktopShortcutAction.MoveDown,
+        DesktopShortcutAction.ColumnThird,
+        DesktopShortcutAction.ColumnHalf,
+        DesktopShortcutAction.ColumnTwoThirds,
+        DesktopShortcutAction.ColumnFull,
+        DesktopShortcutAction.HeightThird,
+        DesktopShortcutAction.HeightHalf,
+        DesktopShortcutAction.HeightTwoThirds,
+        DesktopShortcutAction.HeightFull -> true
+        else -> false
+    }
+
+    private fun consumeWindowColumn(windowId: Int, direction: NiriDirection) {
+        if (windowId in minimizedWindowIds || windowId in closingWindowIds) return
+        val state = niriManager.snapshot()
+        val window = state.windows.firstOrNull { it.windowId == windowId } ?: return
+        if (window.floating || (columnViews[windowId] as? BorderlessDesktopWindow)?.fullscreen == true) return
+        if (state.focusedWindowId != windowId) niriManager.focusWindow(windowId)
+        applyWorkspaceState(niriManager.consume(direction))
+    }
+
     private fun shortcutMatches(action: DesktopShortcutAction, event: KeyEvent): Boolean =
         (shortcuts[action] ?: shortcutStore.defaultFor(action)).matches(event)
         private fun toggleLauncher(forceVisible: Boolean? = null) {
@@ -6057,9 +6365,9 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         }
     }
 
-    /** 全图标纯色模式的统一出口：开关关闭时直通，开启时换成该图标的 Material 层级色字形。 */
+    /** 全图标纯色模式的统一出口：按当前资源返回独立实例，共享缓存中的图标像素。 */
     private fun monochromeIcon(key: String, source: Drawable, tint: Int = Material3Tokens.Primary): Drawable =
-        MonochromeIconTint.of(key, source, tint) ?: source
+        MonochromeIconTint.of(key, source, tint, resources) ?: source
 
     private fun resolveLauncherIconFast(app: DesktopApp, tint: Int = Material3Tokens.Primary): Drawable {
         val key = app.packageName.ifEmpty { "fallback:${app.label}:${app.glyph}" }
@@ -6170,6 +6478,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     override fun onResume() {
                 super.onResume()
         desktopAppWidgetController?.onResume()
+        fileManagerPanels.values.toList().forEach { it.onHostResume() }
         applyRuntimeCustomization(customization)
         refreshHomeRoleStatus()
         val returnedFromWirelessDebugSettings = pendingWirelessDebugSettingsReturn
@@ -6193,6 +6502,8 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     }
 
     override fun onDestroy() {
+        desktopFileDropController.dispose()
+        if (displayOutputControllerDelegate.isInitialized()) displayOutputController.dispose()
         desktopLayer.removeCallbacks(launcherStartup)
         ++dockPreviewGeneration
         dockPreviewWindowId = -1

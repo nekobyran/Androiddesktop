@@ -24,6 +24,9 @@ import androidx.core.content.FileProvider
 import io.github.androiddesktop.DesktopCustomization
 import io.github.androiddesktop.DesktopCustomizationStore
 import io.github.androiddesktop.DesktopDisplayMode
+import io.github.androiddesktop.DesktopMaterialDialogHandle
+import io.github.androiddesktop.DesktopMaterialDialogHost
+import io.github.androiddesktop.DesktopMaterialDialogSpec
 import io.github.androiddesktop.GlobalUiScale
 import io.github.androiddesktop.MainActivity
 import org.json.JSONTokener
@@ -51,6 +54,102 @@ import kotlin.math.roundToInt
 @RunWith(AndroidJUnit4::class)
 class SelfOfficeWindowPanelTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
+
+    @Test
+    fun droppedFileWaitsForReadyAndConfirmsDirtyDocument() {
+        val context = instrumentation.targetContext
+        val folder = File(context.cacheDir, "self-office-drop-${UUID.randomUUID()}").apply { mkdirs() }
+        val first = File(folder, "first.docx")
+        val second = File(folder, "second.docx")
+        val recentIndex = File(context.filesDir, "office-recent.json")
+        val previousRecent = recentIndex.takeIf { it.isFile }?.readBytes()
+        createFixture(first)
+        createFixture(second)
+        SelfOfficeDocument.open(second).use { document ->
+            document.execute(JSONObject().put("action", "replace_run_text").put("paragraph", 0)
+                .put("run", 0).put("text", "dropped"))
+            document.execute(JSONObject().put("action", "snapshot_to").put("path", second.absolutePath))
+        }
+        val dialogs = LinkedBlockingQueue<DesktopMaterialDialogSpec>()
+        val exports = LinkedBlockingQueue<File>()
+        val currentSource = AtomicReference<OfficeSource?>()
+        val host = object : DesktopMaterialDialogHost {
+            override fun showDesktopMaterialDialog(spec: DesktopMaterialDialogSpec): DesktopMaterialDialogHandle {
+                dialogs.offer(spec)
+                return DesktopMaterialDialogHandle()
+            }
+        }
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                lateinit var panel: SelfOfficeWindowPanel
+                scenario.onActivity { activity ->
+                    panel = SelfOfficeWindowPanel(activity, host, OfficeSource(Uri.fromFile(first), first.name),
+                        onOpen = {}, onSaveAs = { _, file, _ -> exports.offer(file) },
+                        onSourceChanged = { source, _ -> currentSource.set(source) })
+                    activity.addContentView(panel, ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+                    panel.receiveDroppedFile(second, "original.docx")
+                }
+                try {
+                    await("early drop opened after WebView ready") {
+                        js(panel.webView, "document.querySelector('[data-paragraph=\"0\"]')?.textContent==='dropped'") == "true"
+                    }
+                    assertTrue(js(panel.webView, "document.querySelector('#title').textContent").contains("original"))
+                    instrumentation.runOnMainSync { panel.receiveDroppedFile(File(folder, "unsupported.pdf")) }
+                    val unsupported = requireNotNull(dialogs.poll(15, TimeUnit.SECONDS))
+                    assertEquals("当前不能编辑此文档", unsupported.title.toString())
+                    selectAtEnd(panel.webView, 0)
+                    insertSoftBreak(panel.webView)
+                    await("dropped document is dirty") { panel.hasUnsavedChanges }
+                    instrumentation.runOnMainSync { panel.receiveDroppedFile(first) }
+                    val canceled = requireNotNull(dialogs.poll(15, TimeUnit.SECONDS))
+                    instrumentation.runOnMainSync {
+                        requireNotNull(canceled.negativeAction).onClick(DesktopMaterialDialogHandle())
+                    }
+                    assertTrue("cancel keeps the dirty document", panel.hasUnsavedChanges)
+                    assertTrue(paragraphTextOf(panel.webView, 0).contains("dropped"))
+                    instrumentation.runOnMainSync { panel.receiveDroppedFile(first) }
+                    val accepted = requireNotNull(dialogs.poll(15, TimeUnit.SECONDS))
+                    instrumentation.runOnMainSync {
+                        requireNotNull(accepted.neutralAction).onClick(DesktopMaterialDialogHandle())
+                    }
+                    await("discard opens the dropped replacement") {
+                        paragraphTextOf(panel.webView, 0) == JSONObject.quote("段 0") &&
+                            !panel.hasUnsavedChanges && currentSource.get()?.uri == Uri.fromFile(first)
+                    }
+                    instrumentation.runOnMainSync { panel.receiveDroppedFile(second, "restricted.docx", importCopy = true) }
+                    val importDialog = requireNotNull(dialogs.poll(15, TimeUnit.SECONDS))
+                    assertEquals("另存为文档副本", importDialog.title.toString())
+                    instrumentation.runOnMainSync {
+                        requireNotNull(importDialog.positiveAction).onClick(DesktopMaterialDialogHandle())
+                    }
+                    await("imported copy opened") {
+                        paragraphTextOf(panel.webView, 0) == JSONObject.quote("dropped") && currentSource.get() == null
+                    }
+                    selectAtEnd(panel.webView, 0)
+                    insertSoftBreak(panel.webView)
+                    await("imported copy has unsaved edits") { panel.hasUnsavedChanges }
+                    js(panel.webView, "document.querySelector('#save').click()")
+                    val canceledExport = requireNotNull(exports.poll(15, TimeUnit.SECONDS))
+                    assertTrue("imported copy asks for a save destination", canceledExport.isFile)
+                    panel.cancelExport(canceledExport)
+                    await("canceling save as keeps edits") { !canceledExport.exists() && panel.hasUnsavedChanges }
+                    assertEquals("dropped", paragraphText(second, 0))
+                    js(panel.webView, "document.querySelector('#save').click()")
+                    val export = requireNotNull(exports.poll(15, TimeUnit.SECONDS))
+                    val destination = File(folder, "saved-copy.docx")
+                    panel.completeExport(export, Uri.fromFile(destination))
+                    await("imported copy saved to chosen destination") { destination.isFile && !panel.hasUnsavedChanges }
+                    assertEquals("dropped\n", paragraphText(destination, 0))
+                } finally {
+                    instrumentation.runOnMainSync { panel.dispose() }
+                }
+            }
+        } finally {
+            folder.deleteRecursively()
+            if (previousRecent == null) recentIndex.delete() else recentIndex.writeBytes(previousRecent)
+        }
+    }
 
     @Test
     fun imageMetadataPreservesBytesAndRejectsUnknownFormats() {
@@ -205,6 +304,324 @@ class SelfOfficeWindowPanelTest {
                 GlobalUiScale.setFont(context, mode, values.second)
             }
             store.save(original)
+            folder.deleteRecursively()
+            if (previousRecent == null) recentIndex.delete()
+            else recentIndex.writeBytes(previousRecent)
+        }
+    }
+
+    @Test
+    fun findZoomAndNarrowToolbarKeepDocumentControlsReachable() {
+        val context = instrumentation.targetContext
+        val folder = File(context.cacheDir, "self-office-zoom-${UUID.randomUUID()}").apply { mkdirs() }
+        val source = File(folder, "查找缩放.docx")
+        val recentIndex = File(context.filesDir, "office-recent.json")
+        val previousRecent = recentIndex.takeIf { it.isFile }?.readBytes()
+        createFixture(source)
+        SelfOfficeDocument.open(source).use { document ->
+            document.execute(
+                JSONObject()
+                    .put("action", "replace_run_text")
+                    .put("paragraph", 100)
+                    .put("run", 0)
+                    .put("text", "长段落内容".repeat(300) + "长段末尾针"),
+            )
+            document.execute(
+                JSONObject()
+                    .put("action", "snapshot_to")
+                    .put("path", source.absolutePath),
+            )
+        }
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                lateinit var panel: SelfOfficeWindowPanel
+                var panelCreated = false
+                scenario.onActivity { activity ->
+                    panel = SelfOfficeWindowPanel(
+                        activity = activity,
+                        dialogs = activity,
+                        initial = OfficeSource(Uri.fromFile(source), source.name),
+                        onOpen = {},
+                        onSaveAs = { _, _, _ -> },
+                    )
+                    panelCreated = true
+                    activity.addContentView(
+                        panel,
+                        ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                        ),
+                    )
+                }
+                try {
+                    await("zoom fixture loaded") {
+                        js(
+                            panel.webView,
+                            "document.querySelectorAll('[data-paragraph]').length===257",
+                        ) == "true"
+                    }
+                    instrumentation.runOnMainSync { panel.setForeground(true) }
+                    resizeWebViewToCssWidth(panel, 320)
+
+                    js(panel.webView, "document.documentElement.style.setProperty('--ui-scale','2')")
+                    val compact = JSONObject(
+                        JSONTokener(
+                            js(
+                                panel.webView,
+                                """JSON.stringify((()=>{const toolbar=document.querySelector('#toolbar'),
+                                    workspace=document.querySelector('#workspace');
+                                    return {toolbarHeight:toolbar.getBoundingClientRect().height,
+                                        workspaceHeight:workspace.getBoundingClientRect().height}})())""",
+                            ),
+                        ).nextValue().toString(),
+                    )
+                    assertTrue(
+                        "large text keeps the narrow toolbar to one scrollable row: $compact",
+                        compact.getDouble("toolbarHeight") <= 80.0,
+                    )
+                    assertTrue(
+                        "the compact toolbar leaves usable document height: $compact",
+                        compact.getDouble("workspaceHeight") >= 160.0,
+                    )
+
+                    click(panel, "insert-table")
+                    await("compact table dialog opened") {
+                        js(panel.webView, "document.querySelector('#table-dialog')?.open===true") == "true"
+                    }
+                    assertDialogFitsViewport(panel, "table-dialog", "compact")
+                    val dialog = JSONObject(
+                        JSONTokener(
+                            js(
+                                panel.webView,
+                                """JSON.stringify((()=>{const dialog=document.querySelector('#table-dialog'),
+                                    button=document.querySelector('#table-confirm');
+                                    const outer=dialog.getBoundingClientRect(),action=button.getBoundingClientRect();
+                                    return {dialogTop:outer.top,dialogBottom:outer.bottom,
+                                        buttonTop:action.top,buttonBottom:action.bottom}})())""",
+                            ),
+                        ).nextValue().toString(),
+                    )
+                    assertTrue(
+                        "the table confirmation stays visible in a short dialog: $dialog",
+                        dialog.getDouble("buttonTop") >= dialog.getDouble("dialogTop") &&
+                            dialog.getDouble("buttonBottom") <= dialog.getDouble("dialogBottom"),
+                    )
+                    js(panel.webView, "document.querySelector('#table-dialog').close()")
+
+                    val found = JSONObject(
+                        JSONTokener(
+                            js(
+                                panel.webView,
+                                """JSON.stringify((()=>{const workspace=document.querySelector('#workspace');
+                                    workspace.scrollTo({top:0,behavior:'instant'});
+                                    state.selection={anchor:{paragraph:0,offset_utf16:0},
+                                        head:{paragraph:0,offset_utf16:0}};
+                                    document.querySelector('#find-text').value='段 256';
+                                    findNext();
+                                    const node=state.nodes[256],outer=workspace.getBoundingClientRect(),
+                                        target=node.getBoundingClientRect();
+                                    return {scrollTop:workspace.scrollTop,targetTop:target.top,
+                                        targetBottom:target.bottom,viewportTop:outer.top,
+                                        viewportBottom:outer.bottom}})())""",
+                            ),
+                        ).nextValue().toString(),
+                    )
+                    assertTrue(
+                        "find scrolls an off-screen match into the workspace: $found",
+                        found.getDouble("targetBottom") > found.getDouble("viewportTop") &&
+                            found.getDouble("targetTop") < found.getDouble("viewportBottom"),
+                    )
+                    js(
+                        panel.webView,
+                        """(()=>{const workspace=document.querySelector('#workspace');
+                            workspace.scrollTo({top:0,behavior:'instant'});
+                            state.selection={anchor:{paragraph:0,offset_utf16:0},
+                                head:{paragraph:0,offset_utf16:0}};
+                            const viewport=document.querySelector('meta[name="viewport"]').content,
+                                viewportWidth=Number(viewport.match(/width=(\d+)/)[1]),
+                                initialScale=Number(viewport.match(/initial-scale=([\d.]+)/)[1]),
+                                density=initialScale*devicePixelRatio;
+                            document.documentElement.style.setProperty('--ui-scale','1.99');
+                            displayScale({fontScale:2,desktop:document.body.classList.contains('desktop-ui'),widthPx:viewportWidth*density,density});
+                            window.findPendingAnchorWasScheduled=pendingViewportFrame!==0;
+                            document.querySelector('#find-text').value='长段末尾针';
+                            findNext();
+                            const snapshot=()=>{const range=getSelection().getRangeAt(0).getBoundingClientRect(),
+                                outer=workspace.getBoundingClientRect();
+                                return {text:getSelection().toString(),top:range.top,bottom:range.bottom,
+                                    viewportTop:outer.top,viewportBottom:outer.bottom,scrollTop:workspace.scrollTop,
+                                    scrollHeight:workspace.scrollHeight,clientHeight:workspace.clientHeight,
+                                    documentZoom:getComputedStyle(document.querySelector('#editor')).zoom,
+                                    uiFont:getComputedStyle(document.documentElement).fontSize,dpr:devicePixelRatio,
+                                    visualScale:visualViewport?.scale,meta:document.querySelector('meta[name="viewport"]').content}};
+                            requestAnimationFrame(()=>requestAnimationFrame(()=>window.findAfterTwoFrames=snapshot()));
+                            setTimeout(()=>window.findAfter500ms=snapshot(),500)})()""",
+                    )
+                    assertEquals("scale change schedules an anchor before find", "true", js(panel.webView, "window.findPendingAnchorWasScheduled"))
+                    try { await("find remains visible after pending anchor frames and 500 ms") {
+                        js(
+                            panel.webView,
+                            """(()=>[window.findAfterTwoFrames,window.findAfter500ms].every(result=>result&&
+                                result.text==='长段末尾针'&&result.top>=result.viewportTop-1&&
+                                result.bottom<=result.viewportBottom+1))()""",
+                        ) == "true"
+                    } } catch (failure: AssertionError) {
+                        val snapshots = js(panel.webView, "JSON.stringify({frame2:window.findAfterTwoFrames,after500ms:window.findAfter500ms})")
+                        throw AssertionError("Find range snapshots: $snapshots", failure)
+                    }
+                    await("find reveals a match at the end of a tall paragraph") {
+                        val match = JSONObject(
+                            JSONTokener(
+                                js(
+                                    panel.webView,
+                                    """JSON.stringify((()=>{const workspace=document.querySelector('#workspace'),
+                                        selection=window.getSelection(),range=selection?.rangeCount?selection.getRangeAt(0):null,
+                                        rect=range?.getBoundingClientRect(),outer=workspace.getBoundingClientRect(),
+                                        paragraph=range?.startContainer?.parentElement?.closest?.('[data-paragraph]');
+                                        return {text:selection?.toString()||'',paragraph:paragraph?Number(paragraph.dataset.paragraph):-1,
+                                            top:rect?.top??-1,bottom:rect?.bottom??-1,
+                                            viewportTop:outer.top,viewportBottom:outer.bottom}})())""",
+                                ),
+                            ).nextValue().toString(),
+                        )
+                        match.getString("text") == "长段末尾针" &&
+                            match.getInt("paragraph") == 100 &&
+                            match.getDouble("top") >= match.getDouble("viewportTop") - 1.0 &&
+                            match.getDouble("bottom") <= match.getDouble("viewportBottom") + 1.0
+                    }
+                    js(panel.webView, "document.querySelector('#find-close').click()")
+
+                    val widthPx = panel.webView.width
+                    val density = panel.resources.displayMetrics.density
+                    js(
+                        panel.webView,
+                        "window.displayScale({fontScale:1,desktop:false,widthPx:$widthPx,density:$density})",
+                    )
+                    await("font scale reset") {
+                        js(
+                            panel.webView,
+                            "getComputedStyle(document.documentElement).fontSize==='14px'&&" +
+                                "pendingViewportFrame===0",
+                        ) == "true"
+                    }
+                    awaitFrames(panel)
+                    js(
+                        panel.webView,
+                        "state.nodes[100].scrollIntoView({block:'start',behavior:'instant'})",
+                    )
+                    await("long paragraph fills the narrow viewport") {
+                        js(
+                            panel.webView,
+                            """(()=>{const workspace=document.querySelector('#workspace'),
+                                node=state.nodes[100],anchor=viewportAnchor();
+                                return node.getBoundingClientRect().height>workspace.getBoundingClientRect().height&&
+                                    anchor?.node===node})()""",
+                        ) == "true"
+                    }
+                    val anchor = JSONObject(
+                        JSONTokener(
+                            js(
+                                panel.webView,
+                                """JSON.stringify((()=>{const workspace=document.querySelector('#workspace'),
+                                    visible=viewportAnchor(),node=visible.node,
+                                    outer=workspace.getBoundingClientRect();
+                                    return {index:state.nodes.indexOf(visible.node),offset:visible.offset,
+                                        paragraphHeight:node.getBoundingClientRect().height,
+                                        viewportHeight:outer.height}})())""",
+                            ),
+                        ).nextValue().toString(),
+                    )
+                    assertTrue(
+                        "the long paragraph covers the viewport anchor: $anchor",
+                        anchor.getDouble("paragraphHeight") > anchor.getDouble("viewportHeight"),
+                    )
+                    js(
+                        panel.webView,
+                        "window.displayScale({fontScale:2,desktop:false,widthPx:$widthPx,density:$density});" +
+                            "window.displayScale({fontScale:1.5,desktop:false,widthPx:$widthPx,density:$density});" +
+                            "window.displayScale({fontScale:2.5,desktop:false,widthPx:$widthPx,density:$density})",
+                    )
+                    await("rapid scale changes keep the first long-paragraph anchor") {
+                        val after = js(
+                            panel.webView,
+                            """(()=>{const node=state.nodes[${anchor.getInt("index")}],
+                                workspace=document.querySelector('#workspace'),
+                                target=node.getBoundingClientRect(),outer=workspace.getBoundingClientRect();
+                                return JSON.stringify({offset:target.top-outer.top,bottom:target.bottom,
+                                    viewportTop:outer.top,viewportBottom:outer.bottom,
+                                    pending:pendingViewportFrame!==0})})()""",
+                        )
+                        val metrics = JSONObject(JSONTokener(after).nextValue().toString())
+                        Math.abs(metrics.getDouble("offset") - anchor.getDouble("offset")) <= 1.0 &&
+                            metrics.getDouble("bottom") > metrics.getDouble("viewportTop") &&
+                            !metrics.getBoolean("pending")
+                    }
+                    js(
+                        panel.webView,
+                        """(()=>{const workspace=document.querySelector('#workspace'),node=state.nodes[${anchor.getInt("index")}],
+                            paper=document.querySelector('#editor');window.zoomEvidence={samples:[],scroll:[]};
+                            const sample=label=>{const target=node.getBoundingClientRect(),outer=workspace.getBoundingClientRect(),
+                                p=paper.getBoundingClientRect(),selection=getSelection(),
+                                selected=selection?.rangeCount?selection.getRangeAt(0).getBoundingClientRect():null;
+                                window.zoomEvidence.samples.push({label,anchorIndex:${anchor.getInt("index")},
+                                    target:{top:target.top,bottom:target.bottom,height:target.height},
+                                    workspace:{top:outer.top,height:outer.height,scrollTop:workspace.scrollTop,
+                                        scrollHeight:workspace.scrollHeight,clientHeight:workspace.clientHeight},
+                                    paper:{top:p.top,height:p.height,offsetHeight:paper.offsetHeight,zoom:getComputedStyle(paper).zoom},
+                                    dpr:devicePixelRatio,visual:{scale:visualViewport?.scale,width:visualViewport?.width,
+                                        height:visualViewport?.height,offsetTop:visualViewport?.offsetTop},
+                                    innerWidth,userAgent:navigator.userAgent,meta:document.querySelector('meta[name="viewport"]').content,
+                                    uiFont:getComputedStyle(document.documentElement).fontSize,
+                                    active:document.activeElement?.id,selection:selected?{top:selected.top,bottom:selected.bottom}:null})};
+                            workspace.addEventListener('scroll',()=>window.zoomEvidence.scroll.push(workspace.scrollTop));
+                            sample('before');const originalKeep=keepViewportAnchor;
+                            keepViewportAnchor=anchor=>{const outer=workspace.getBoundingClientRect(),
+                                before=anchor.node.getBoundingClientRect().top-outer.top,scrollBefore=workspace.scrollTop,
+                                requested=before-anchor.offset;originalKeep(anchor);
+                                const after=anchor.node.getBoundingClientRect().top-workspace.getBoundingClientRect().top;
+                                window.zoomEvidence.keep={anchorIndex:state.nodes.indexOf(anchor.node),anchorOffset:anchor.offset,
+                                    requested,scrollBefore,scrollAfter:workspace.scrollTop,
+                                    offsetBefore:before,offsetAfter:after,expectedOffset:anchor.offset}};
+                            try{document.querySelector('#zoom').value='2';
+                                document.querySelector('#zoom').dispatchEvent(new Event('change'))}
+                            finally{keepViewportAnchor=originalKeep}sample('sync');
+                            requestAnimationFrame(()=>{sample('frame1');requestAnimationFrame(()=>sample('frame2'))});
+                            setTimeout(()=>sample('500ms'),500)})()""",
+                    )
+                    var lastZoomMetrics = "not observed"
+                    try {
+                    await("zoom keeps the long paragraph anchored") {
+                        val after = js(
+                            panel.webView,
+                            """(()=>{const node=state.nodes[${anchor.getInt("index")}],
+                                workspace=document.querySelector('#workspace'),
+                                target=node.getBoundingClientRect(),outer=workspace.getBoundingClientRect();
+                                return JSON.stringify({offset:target.top-outer.top,bottom:target.bottom,
+                                    viewportTop:outer.top,viewportBottom:outer.bottom,paragraphHeight:target.height,
+                                    scrollTop:workspace.scrollTop,scrollHeight:workspace.scrollHeight,
+                                    clientHeight:workspace.clientHeight,zoom:getComputedStyle(node).zoom,
+                                    documentZoom:getComputedStyle(document.documentElement).getPropertyValue('--document-zoom'),
+                                    dpr:devicePixelRatio,visualScale:visualViewport?.scale,
+                                    pending:pendingViewportFrame,viewportContent:document.querySelector('meta[name="viewport"]').content})})()""",
+                        )
+                        lastZoomMetrics = after
+                        val metrics = JSONObject(JSONTokener(after).nextValue().toString())
+                        Math.abs(metrics.getDouble("offset") - anchor.getDouble("offset")) <= 1.0 &&
+                            metrics.getDouble("bottom") > metrics.getDouble("viewportTop") &&
+                            metrics.getDouble("offset") < metrics.getDouble("viewportBottom") -
+                            metrics.getDouble("viewportTop")
+                    }
+                    } catch (failure: AssertionError) {
+                        val timeline = js(panel.webView, "JSON.stringify(window.zoomEvidence)")
+                        val webViewPackage = android.webkit.WebView.getCurrentWebViewPackage()
+                        throw AssertionError("Zoom anchor before=$anchor after=$lastZoomMetrics " +
+                            "webView=${webViewPackage?.packageName}:${webViewPackage?.versionName} timeline=$timeline", failure)
+                    }
+                } finally {
+                    if (panelCreated) instrumentation.runOnMainSync { panel.dispose() }
+                }
+            }
+        } finally {
             folder.deleteRecursively()
             if (previousRecent == null) recentIndex.delete()
             else recentIndex.writeBytes(previousRecent)
@@ -1563,7 +1980,7 @@ class SelfOfficeWindowPanelTest {
                         onSaveAs = { _, file, _ ->
                             saveAsFiles.offer(file)
                         },
-                        onSourceChanged = savedSource::set,
+                        onSourceChanged = { source, _ -> savedSource.set(source) },
                     )
                     panelCreated = true
                     activity.addContentView(

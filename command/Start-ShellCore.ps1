@@ -19,6 +19,12 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -Path (Join-Path $PSScriptRoot '..')).Path
+$protocolSource = Get-Content -Raw -LiteralPath (Join-Path $root 'app/src/main/java/io/github/androiddesktop/PrivilegedCoreClient.kt')
+$protocolMatches = [regex]::Matches($protocolSource, '(?m)^\s*const val CORE_PROTOCOL_VERSION\s*=\s*(\d+)\s*$')
+if ($protocolMatches.Count -ne 1) { throw 'Expected exactly one CORE_PROTOCOL_VERSION constant.' }
+$coreProtocol = [int]$protocolMatches[0].Groups[1].Value
+if ($coreProtocol -le 0) { throw 'CORE_PROTOCOL_VERSION must be positive.' }
+$protocolPattern = "^OK .*protocol=$coreProtocol(?=\s|$)"
 $adb = 'D:\vibecoding\sdk\android\platform-tools\adb.exe'
 if (!(Test-Path $adb)) { throw "adb missing: $adb" }
 if (![System.IO.Path]::IsPathRooted($OutputDir)) { $OutputDir = Join-Path $root $OutputDir }
@@ -76,7 +82,7 @@ $existingPing = $null
 try { $existingPing = Send-CoreCommand -Token $token -Command 'ping' -WaitMs 0 }
 catch [System.Net.Sockets.SocketException] { }
 catch [System.IO.IOException] { }
-if (!$Restart -and $existingPing -match '^OK .*protocol=10') {
+if (!$Restart -and $existingPing -match $protocolPattern) {
     $existingPing | Set-Content (Join-Path $OutputDir '05-ping.txt') -Encoding utf8
     Write-Host "CORE_REUSED serial=$Serial $existingPing"
     return
@@ -141,7 +147,7 @@ if (($coreLog -join "`n") -notmatch 'ANDROIDDESKTOP_CORE_READY socket=adesktop_c
 Invoke-Adb forward "tcp:$LocalPort" localabstract:adesktop_core_control | Out-Null
 $ping = Send-CoreCommand -Token $token -Command 'ping' -WaitMs 1200
 $ping | Set-Content (Join-Path $OutputDir '05-ping.txt') -Encoding utf8
-if ($ping -notmatch '^OK .*protocol=10') {
+if ($ping -notmatch $protocolPattern) {
     throw "Core rejected the authenticated ping for $HostPackage : $ping"
 }
 

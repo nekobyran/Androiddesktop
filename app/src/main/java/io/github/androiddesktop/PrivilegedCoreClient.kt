@@ -49,8 +49,8 @@ class PrivilegedCoreClient(context: Context) {
 
 
     fun createTrustedDisplay(width: Int, height: Int, densityDpi: Int, fps: Int): TrustedDisplayCreateResult {
-        require(width in 320..4096) { "invalid trusted display width=$width" }
-        require(height in 320..4096) { "invalid trusted display height=$height" }
+        require(width in 160..4096) { "invalid trusted display width=$width" }
+        require(height in 160..4096) { "invalid trusted display height=$height" }
         require(densityDpi in 80..1000) { "invalid trusted display density=$densityDpi" }
         require(fps in 15..120) { "invalid trusted display fps=$fps" }
         val reclaim = reclaimOrphanSessionsOnce()
@@ -88,8 +88,8 @@ class PrivilegedCoreClient(context: Context) {
         fps: Int,
     ): TrustedDisplayCreateResult {
         require(displayId >= 0) { "invalid displayId=$displayId" }
-        require(width in 320..4096) { "invalid trusted display width=$width" }
-        require(height in 320..4096) { "invalid trusted display height=$height" }
+        require(width in 160..4096) { "invalid trusted display width=$width" }
+        require(height in 160..4096) { "invalid trusted display height=$height" }
         require(densityDpi in 80..1000) { "invalid trusted display density=$densityDpi" }
         require(fps in 15..120) { "invalid trusted display fps=$fps" }
         val raw = request(
@@ -129,6 +129,19 @@ class PrivilegedCoreClient(context: Context) {
             "launch|$displayId|${sanitizePackage(packageName)}|$userId",
             readTimeoutMs = 10_000,
         )
+
+    fun launchFileOnDisplay(displayId: Int, packageName: String, userId: Int, intent: android.content.Intent): Result {
+        val uri = requireNotNull(intent.clipData?.getItemAt(0)?.uri)
+        val component = requireNotNull(intent.component)
+        val json = org.json.JSONObject()
+            .put("displayId", displayId).put("userId", userId)
+            .put("sourceUserId", android.os.Process.myUid() / 100_000)
+            .put("package", sanitizePackage(packageName)).put("component", component.flattenToString())
+            .put("action", intent.action).put("mime", intent.type).put("uri", uri.toString())
+        val encoded = android.util.Base64.encodeToString(json.toString().toByteArray(Charsets.UTF_8),
+            android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP)
+        return request("file-launch|$encoded", readTimeoutMs = 10_000)
+    }
 
     data class CloneCreateResult(val userId: Int?, val response: String)
 
@@ -302,7 +315,7 @@ class PrivilegedCoreClient(context: Context) {
             )
             check(info.displayId >= 0) { "displayId=${info.displayId}" }
             check(info.streamName.startsWith("adesktop_stream_")) { "invalid stream socket name" }
-            check(info.width in 320..4096 && info.height in 320..4096) { "size=${info.width}x${info.height}" }
+            check(info.width in 160..4096 && info.height in 160..4096) { "size=${info.width}x${info.height}" }
             check(info.densityDpi in 80..1000) { "density=${info.densityDpi}" }
             check(info.fps in 15..120) { "fps=${info.fps}" }
             TrustedDisplayCreateResult(true, info, response)
@@ -432,7 +445,7 @@ class PrivilegedCoreClient(context: Context) {
         @Volatile private var orphanSessionsReclaimed = false
         private var processInputChannel: InputChannel? = null
 
-        const val CORE_PROTOCOL_VERSION = 12
+        const val CORE_PROTOCOL_VERSION = 14
 
         fun isCurrentProtocolResponse(value: String): Boolean =
             value.startsWith("OK") && value.split(' ').contains("protocol=$CORE_PROTOCOL_VERSION")

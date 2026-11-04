@@ -114,16 +114,26 @@ object MonochromeIconTint {
 
     /**
      * [source] 为 null 时原样返回，方便直接包在 `runCatching { … }.getOrNull()` 结果外面。
-     * 开关关闭时零成本直通，不影响非纯色模式的观感与开销。
+     * 缓存保留 ConstantState/Bitmap，每个消费 View 使用独立的可复制图标实例。
      */
-    fun of(key: String, source: Drawable?, color: Int = Material3Tokens.Primary): Drawable? {
-        if (!enabled || source == null) return source
+    fun of(
+        key: String,
+        source: Drawable?,
+        color: Int = Material3Tokens.Primary,
+        resources: android.content.res.Resources? = null,
+    ): Drawable? {
+        if (source == null) return null
+        if (!enabled) return copyOf(source, resources)
         val cacheKey = "${Integer.toHexString(color)}|${System.identityHashCode(source)}|$key"
-        cache.get(cacheKey)?.takeIf { it.source === source }?.let { return it.drawable }
-        val glyph = render(source, color) ?: return source
-        cache.put(cacheKey, Glyph(source, glyph))
-        return glyph
+        val hit = cache.get(cacheKey)?.takeIf { it.source === source }
+        val glyph = hit?.drawable
+            ?: render(source, color)?.also { cache.put(cacheKey, Glyph(source, it)) }
+        return copyOf(glyph ?: source, resources)
     }
+
+    /** 只共享 ConstantState/Bitmap，View 的 bounds、callback 和 mutate 状态各自独立。 */
+    private fun copyOf(prototype: Drawable, resources: android.content.res.Resources?): Drawable =
+        prototype.constantState?.newDrawable(resources)?.mutate() ?: prototype
 
     private fun render(source: Drawable, color: Int): Drawable? = runCatching {
         val layer = glyphLayer(source)

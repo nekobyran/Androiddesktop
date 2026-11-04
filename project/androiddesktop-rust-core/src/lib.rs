@@ -8,9 +8,11 @@ use jni::sys::{
 use jni::JNIEnv;
 use serde::{Deserialize, Serialize};
 use std::net::IpAddr;
+mod archives;
 mod browser_library;
 mod desktop_identity_migration;
 mod dock_windows;
+mod niri;
 pub use desktop_identity_migration::{desktop_items_migrate_v1, workbench_migrate_v1};
 pub use dock_windows::dock_window_plan;
 mod display_profiles;
@@ -1197,6 +1199,7 @@ pub fn customization_enum_current_id(setting: i32, stored: &str) -> Result<i32, 
         CUSTOMIZATION_ENUM_WINDOW_TRANSITION_STYLE => match stored {
             "CenterReveal" => 1,
             "VerticalReveal" => 2,
+            "Niri" => 3,
             _ => 0,
         },
         CUSTOMIZATION_ENUM_WINDOW_RESTORE_STYLE => match stored {
@@ -1227,95 +1230,6 @@ pub fn customization_enum_current_id(setting: i32, stored: &str) -> Result<i32, 
         _ => return Err(format!("unknown customization enum setting id: {setting}")),
     };
     Ok(id)
-}
-
-const NIRI_STATE_HEADER_WIDTH: usize = 2;
-const NIRI_WINDOW_RECORD_WIDTH: usize = 6;
-pub const NIRI_ACTION_ADD: i32 = 0;
-pub const NIRI_ACTION_REMOVE: i32 = 1;
-pub const NIRI_ACTION_UPDATE_BOUNDS: i32 = 2;
-pub const NIRI_ACTION_FOCUS_NEXT: i32 = 3;
-pub const NIRI_ACTION_FOCUS_PREVIOUS: i32 = 4;
-pub const NIRI_ACTION_FOCUS_WINDOW: i32 = 5;
-pub const NIRI_ACTION_MOVE_FOCUSED: i32 = 6;
-pub const NIRI_ACTION_TOGGLE_FLOATING: i32 = 7;
-pub const NIRI_ACTION_SWITCH_LAYOUT_FOCUS: i32 = 8;
-pub const NIRI_ACTION_SET_ALL_FLOATING: i32 = 9;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct NiriWindowCore {
-    id: i32,
-    bounds: WindowRect,
-    floating: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct NiriStateCore {
-    windows: Vec<NiriWindowCore>,
-    focused_index: i32,
-}
-
-impl NiriStateCore {
-    fn decode(packed: &[i32]) -> Result<Self, String> {
-        if packed.len() < NIRI_STATE_HEADER_WIDTH {
-            return Err("niri state header is missing".into());
-        }
-        let records = &packed[NIRI_STATE_HEADER_WIDTH..];
-        if !records.len().is_multiple_of(NIRI_WINDOW_RECORD_WIDTH) {
-            return Err("niri state window payload is malformed".into());
-        }
-        let mut windows = Vec::with_capacity(records.len() / NIRI_WINDOW_RECORD_WIDTH);
-        for record in records.chunks_exact(NIRI_WINDOW_RECORD_WIDTH) {
-            let window = NiriWindowCore {
-                id: record[0],
-                bounds: WindowRect {
-                    left: record[1],
-                    top: record[2],
-                    right: record[3],
-                    bottom: record[4],
-                },
-                floating: record[5] != 0,
-            };
-            if windows
-                .iter()
-                .any(|existing: &NiriWindowCore| existing.id == window.id)
-            {
-                return Err(format!("duplicate niri window id: {}", window.id));
-            }
-            windows.push(window);
-        }
-        let focused_index = packed[0];
-        if windows.is_empty() {
-            if focused_index != -1 {
-                return Err("empty niri state must use focused index -1".into());
-            }
-        } else if focused_index < 0 || focused_index as usize >= windows.len() {
-            return Err(format!("niri focused index out of range: {focused_index}"));
-        }
-        Ok(Self {
-            windows,
-            focused_index,
-        })
-    }
-
-    fn encode(&self) -> Vec<i32> {
-        let mut packed = Vec::with_capacity(
-            NIRI_STATE_HEADER_WIDTH + self.windows.len() * NIRI_WINDOW_RECORD_WIDTH,
-        );
-        packed.push(self.focused_index);
-        packed.push(0);
-        for window in &self.windows {
-            packed.extend_from_slice(&[
-                window.id,
-                window.bounds.left,
-                window.bounds.top,
-                window.bounds.right,
-                window.bounds.bottom,
-                i32::from(window.floating),
-            ]);
-        }
-        packed
-    }
 }
 
 pub fn desktop_app_identity(package_name: &str, user_id: i32) -> Result<String, String> {
@@ -1416,146 +1330,6 @@ pub fn desktop_single_instance_window_id(
     Ok(matched_window_id)
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn niri_transition(
-    packed: &[i32],
-    action: i32,
-    target_id: i32,
-    arg0: i32,
-    arg1: i32,
-    arg2: i32,
-    arg3: i32,
-    gap_px: i32,
-    column_width_px: i32,
-    column_height_px: i32,
-) -> Result<Vec<i32>, String> {
-    let mut state = NiriStateCore::decode(packed)?;
-    match action {
-        NIRI_ACTION_ADD => {
-            if state.windows.iter().any(|window| window.id == target_id) {
-                return Err(format!("niri window id already exists: {target_id}"));
-            }
-            let width = arg0.max(column_width_px);
-            let left = state
-                .windows
-                .last()
-                .map(|window| window.bounds.right.saturating_add(gap_px))
-                .unwrap_or(gap_px);
-            state.windows.push(NiriWindowCore {
-                id: target_id,
-                bounds: WindowRect {
-                    left,
-                    top: gap_px,
-                    right: left.saturating_add(width),
-                    bottom: gap_px.saturating_add(column_height_px),
-                },
-                floating: false,
-            });
-            state.focused_index = state.windows.len() as i32 - 1;
-        }
-        NIRI_ACTION_REMOVE => {
-            if let Some(index) = state
-                .windows
-                .iter()
-                .position(|window| window.id == target_id)
-            {
-                state.windows.remove(index);
-                state.focused_index = if state.windows.is_empty() {
-                    -1
-                } else if state.focused_index as usize >= state.windows.len() {
-                    state.windows.len() as i32 - 1
-                } else if state.focused_index > index as i32 {
-                    (state.focused_index - 1).max(0)
-                } else {
-                    state.focused_index.max(0)
-                };
-            }
-        }
-        NIRI_ACTION_UPDATE_BOUNDS => {
-            if let Some(window) = state
-                .windows
-                .iter_mut()
-                .find(|window| window.id == target_id)
-            {
-                window.bounds = WindowRect {
-                    left: arg0,
-                    top: arg1,
-                    right: arg2,
-                    bottom: arg3,
-                };
-            }
-        }
-        NIRI_ACTION_FOCUS_NEXT => {
-            if !state.windows.is_empty() {
-                state.focused_index = (state.focused_index + 1).min(state.windows.len() as i32 - 1);
-            }
-        }
-        NIRI_ACTION_FOCUS_PREVIOUS => {
-            if !state.windows.is_empty() {
-                state.focused_index = (state.focused_index - 1).max(0);
-            }
-        }
-        NIRI_ACTION_FOCUS_WINDOW => {
-            if let Some(index) = state
-                .windows
-                .iter()
-                .position(|window| window.id == target_id)
-            {
-                state.focused_index = index as i32;
-            }
-        }
-        NIRI_ACTION_MOVE_FOCUSED => {
-            if state.focused_index >= 0 {
-                let current = state.focused_index as usize;
-                let target = if arg0 != 0 {
-                    current.checked_add(1)
-                } else {
-                    current.checked_sub(1)
-                };
-                if let Some(target) = target.filter(|target| *target < state.windows.len()) {
-                    state.windows.swap(current, target);
-                    state.focused_index = target as i32;
-                }
-            }
-        }
-        NIRI_ACTION_TOGGLE_FLOATING => {
-            if let Some(index) = state
-                .windows
-                .iter()
-                .position(|window| window.id == target_id)
-            {
-                state.windows[index].floating = !state.windows[index].floating;
-                state.focused_index = index as i32;
-            } else {
-                state.focused_index = -1;
-            }
-        }
-        NIRI_ACTION_SWITCH_LAYOUT_FOCUS => {
-            if state.focused_index >= 0 {
-                let current = state.focused_index as usize;
-                let current_floating = state.windows[current].floating;
-                if let Some((index, _)) = state
-                    .windows
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, window)| window.floating != current_floating)
-                    .min_by_key(|(index, _)| index.abs_diff(current))
-                {
-                    state.focused_index = index as i32;
-                }
-            }
-        }
-        NIRI_ACTION_SET_ALL_FLOATING => {
-            let floating = arg0 != 0;
-            for window in &mut state.windows {
-                window.floating = floating;
-            }
-        }
-        _ => return Err(format!("unknown niri action id: {action}")),
-    }
-    Ok(state.encode())
-}
-
 const SHORTCUT_FLAG_CTRL: i64 = 1 << 32;
 const SHORTCUT_FLAG_ALT: i64 = 1 << 33;
 const SHORTCUT_FLAG_SHIFT: i64 = 1 << 34;
@@ -1582,6 +1356,18 @@ pub fn shortcut_default(action: i32) -> Result<i64, String> {
         8 => shortcut_pack(45, false, false, false, true),
         9 => shortcut_pack(50, false, false, false, true),
         10 => shortcut_pack(50, false, false, true, true),
+        11 => shortcut_pack(19, false, false, false, true),
+        12 => shortcut_pack(20, false, false, false, true),
+        13 => shortcut_pack(19, true, false, false, true),
+        14 => shortcut_pack(20, true, false, false, true),
+        15 => shortcut_pack(8, false, false, false, true),
+        16 => shortcut_pack(9, false, false, false, true),
+        17 => shortcut_pack(10, false, false, false, true),
+        18 => shortcut_pack(11, false, false, false, true),
+        19 => shortcut_pack(8, false, false, true, true),
+        20 => shortcut_pack(9, false, false, true, true),
+        21 => shortcut_pack(10, false, false, true, true),
+        22 => shortcut_pack(11, false, false, true, true),
         _ => return Err(format!("unknown shortcut action id: {action}")),
     };
     Ok(packed)
@@ -4269,70 +4055,65 @@ pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_niriTrans
     mut env: JNIEnv,
     _class: JClass,
     state: JIntArray,
+    visible_ids: JIntArray,
     action: jint,
     target_id: jint,
     arg0: jint,
     arg1: jint,
     arg2: jint,
     arg3: jint,
+    viewport_width: jint,
+    viewport_height: jint,
     gap_px: jint,
-    column_width_px: jint,
-    column_height_px: jint,
 ) -> jintArray {
-    let length = match env.get_array_length(&state) {
-        Ok(length) => length.max(0) as usize,
-        Err(error) => {
-            let _ = env.throw_new(
-                "java/lang/IllegalStateException",
-                format!("niri state length read failed: {error}"),
-            );
-            return std::ptr::null_mut();
-        }
-    };
-    let mut packed = vec![0 as jint; length];
-    if let Err(error) = env.get_int_array_region(&state, 0, &mut packed) {
-        let _ = env.throw_new(
-            "java/lang/IllegalStateException",
-            format!("niri state read failed: {error}"),
-        );
-        return std::ptr::null_mut();
-    }
-    let result = match niri_transition(
-        &packed,
-        action,
-        target_id,
-        arg0,
-        arg1,
-        arg2,
-        arg3,
-        gap_px,
-        column_width_px,
-        column_height_px,
-    ) {
-        Ok(result) => result,
+    let result = (|| {
+        let packed = jni_dock_ints(&env, &state)?;
+        let visible = jni_dock_ints(&env, &visible_ids)?;
+        niri::niri_transition(
+            &packed,
+            &visible,
+            action,
+            target_id,
+            arg0,
+            arg1,
+            arg2,
+            arg3,
+            viewport_width,
+            viewport_height,
+            gap_px,
+        )
+    })();
+    match result {
+        Ok(result) => jni_int_array(&mut env, &result, "niri transition"),
         Err(error) => {
             let _ = env.throw_new("java/lang/IllegalArgumentException", error);
-            return std::ptr::null_mut();
+            std::ptr::null_mut()
         }
-    };
-    let array: JIntArray = match env.new_int_array(result.len() as i32) {
-        Ok(array) => array,
-        Err(error) => {
-            let _ = env.throw_new(
-                "java/lang/IllegalStateException",
-                format!("niri state result allocation failed: {error}"),
-            );
-            return std::ptr::null_mut();
-        }
-    };
-    if let Err(error) = env.set_int_array_region(&array, 0, &result) {
-        let _ = env.throw_new(
-            "java/lang/IllegalStateException",
-            format!("niri state result write failed: {error}"),
-        );
-        return std::ptr::null_mut();
     }
-    array.into_raw()
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_niriLayout(
+    mut env: JNIEnv,
+    _class: JClass,
+    state: JIntArray,
+    visible_ids: JIntArray,
+    viewport_width: jint,
+    viewport_height: jint,
+    gap_px: jint,
+) -> jintArray {
+    let result = (|| {
+        let packed = jni_dock_ints(&env, &state)?;
+        let visible = jni_dock_ints(&env, &visible_ids)?;
+        niri::niri_layout(&packed, &visible, viewport_width, viewport_height, gap_px)
+    })();
+    match result {
+        Ok(result) => jni_int_array(&mut env, &result, "niri layout"),
+        Err(error) => {
+            let _ = env.throw_new("java/lang/IllegalArgumentException", error);
+            std::ptr::null_mut()
+        }
+    }
 }
 
 #[no_mangle]
@@ -6079,6 +5860,18 @@ mod tests {
         );
         assert!(customization_enum_current_id(999, "anything").is_err());
     }
+
+    #[test]
+    fn window_transition_styles_keep_kotlin_ordinal_roundtrip() {
+        let styles = ["OvershootScale", "CenterReveal", "VerticalReveal", "Niri"];
+        for (ordinal, name) in styles.iter().enumerate() {
+            let actual =
+                customization_enum_current_id(CUSTOMIZATION_ENUM_WINDOW_TRANSITION_STYLE, name)
+                    .unwrap();
+            assert_eq!(actual, ordinal as i32);
+            assert_eq!(styles[actual as usize], *name);
+        }
+    }
     #[test]
     fn desktop_app_launch_policy_is_rust_owned() {
         assert_eq!(
@@ -6187,101 +5980,6 @@ mod tests {
         );
         assert!(desktop_single_instance_window_id("", open).is_err());
         assert!(desktop_single_instance_window_id("com.example.app", "bad-row").is_err());
-    }
-
-    #[test]
-    fn niri_state_machine_owns_order_focus_bounds_and_floating() {
-        let empty = [-1, 0];
-        let first =
-            niri_transition(&empty, NIRI_ACTION_ADD, 10, 500, 0, 0, 0, 18, 560, 320).unwrap();
-        assert_eq!(first, vec![0, 0, 10, 18, 18, 578, 338, 0]);
-
-        let second =
-            niri_transition(&first, NIRI_ACTION_ADD, 20, 600, 0, 0, 0, 18, 560, 320).unwrap();
-        assert_eq!(second[0], 1);
-        assert_eq!(&second[2..8], &[10, 18, 18, 578, 338, 0]);
-        assert_eq!(&second[8..14], &[20, 596, 18, 1196, 338, 0]);
-
-        let moved = niri_transition(
-            &second,
-            NIRI_ACTION_MOVE_FOCUSED,
-            0,
-            0,
-            0,
-            0,
-            0,
-            18,
-            560,
-            320,
-        )
-        .unwrap();
-        assert_eq!(moved[0], 0);
-        assert_eq!(moved[2], 20);
-        assert_eq!(moved[8], 10);
-
-        let floating = niri_transition(
-            &moved,
-            NIRI_ACTION_TOGGLE_FLOATING,
-            20,
-            0,
-            0,
-            0,
-            0,
-            18,
-            560,
-            320,
-        )
-        .unwrap();
-        assert_eq!(floating[0], 0);
-        assert_eq!(floating[7], 1);
-
-        let updated = niri_transition(
-            &floating,
-            NIRI_ACTION_UPDATE_BOUNDS,
-            20,
-            5,
-            6,
-            705,
-            506,
-            18,
-            560,
-            320,
-        )
-        .unwrap();
-        assert_eq!(&updated[3..7], &[5, 6, 705, 506]);
-
-        let all_floating = niri_transition(
-            &updated,
-            NIRI_ACTION_SET_ALL_FLOATING,
-            0,
-            1,
-            0,
-            0,
-            0,
-            18,
-            560,
-            320,
-        )
-        .unwrap();
-        assert_eq!(all_floating[0], updated[0]);
-        assert_eq!(all_floating[7], 1);
-        assert_eq!(all_floating[13], 1);
-
-        let removed = niri_transition(
-            &all_floating,
-            NIRI_ACTION_REMOVE,
-            20,
-            0,
-            0,
-            0,
-            0,
-            18,
-            560,
-            320,
-        )
-        .unwrap();
-        assert_eq!(removed[0], 0);
-        assert_eq!(removed[2], 10);
     }
 
     #[test]

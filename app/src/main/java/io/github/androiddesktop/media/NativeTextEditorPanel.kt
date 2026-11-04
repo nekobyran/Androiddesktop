@@ -48,6 +48,8 @@ class NativeTextEditorPanel(
     }
     private var documentUri: Uri = uri
     private var documentTitle: String = title
+    private var saveAsRequired = false
+    private var pendingSaveAsAfter: (() -> Unit)? = null
     private var currentEncoding = TextEncoding.Utf8
     private var desiredEncoding: TextEncoding? = null
     private var disposed = false
@@ -205,6 +207,7 @@ class NativeTextEditorPanel(
 
     private fun updateStatus(message: String? = null) {
         status.text = message ?: if (saving) activity.getString(R.string.media_text_busy)
+        else if (saveAsRequired) "此文件是临时副本，保存时请选择新位置"
         else if (hasUnsavedChanges) activity.getString(R.string.media_text_edited) +
             " · " + editor.text?.length + " 字符 · " + currentEncoding.label
         else activity.getString(R.string.media_text_ready) +
@@ -382,23 +385,33 @@ class NativeTextEditorPanel(
             updateStatus(activity.getString(R.string.media_text_busy))
             return
         }
-        saveTo(documentUri, switchDocument = false, after = after)
+        if (saveAsRequired) requestSaveAs(after) else saveTo(documentUri, switchDocument = false, after = after)
     }
 
-    private fun requestSaveAs() {
+    fun requireSaveAs() {
+        saveAsRequired = true
+        updateStatus("此文件是临时副本，保存时请选择新位置")
+    }
+
+    fun cancelSaveAs() { pendingSaveAsAfter = null }
+
+    private fun requestSaveAs(after: () -> Unit = {}) {
         if (saving || loading) return
         if (onSaveAs == null) {
             updateStatus(activity.getString(R.string.media_text_save_as_unavailable))
             return
         }
         val suggestedName = documentTitle.ifBlank { "untitled.txt" }
+        pendingSaveAsAfter = after
         onSaveAs.invoke(this, suggestedName)
     }
 
     /** Called when the host's app-owned Save As picker has selected its destination. */
     fun completeSaveAs(target: Uri, newTitle: String? = null, after: () -> Unit = {}) {
         if (saving || loading || !hasLoadedDocument) return
-        saveTo(target, switchDocument = true, after = after, destinationTitle = newTitle)
+        val pending = pendingSaveAsAfter
+        pendingSaveAsAfter = null
+        saveTo(target, switchDocument = true, after = { after(); pending?.invoke() }, destinationTitle = newTitle)
     }
 
     private fun saveTo(
@@ -422,6 +435,7 @@ class NativeTextEditorPanel(
                     val wasDirty = hasUnsavedChanges
                     if (switchDocument) {
                         documentUri = destination
+                        saveAsRequired = false
                         val shownTitle = destinationTitle
                             ?: destination.lastPathSegment?.substringAfterLast('/')
                         shownTitle?.takeIf { it.isNotBlank() }?.let {

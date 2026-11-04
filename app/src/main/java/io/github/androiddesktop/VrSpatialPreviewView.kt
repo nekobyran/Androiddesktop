@@ -58,7 +58,7 @@ class VrSpatialPreviewView(context: Context) : View(context) {
 
                 val floatY = 0f
 
-        val visible = workspaceState.columns.takeLast(4)
+        val visible = workspaceState.windows.takeLast(4)
         visible.forEachIndexed { index, column ->
             val depth = index.toFloat() / 4f
             val panelW = area.width() * (0.34f - depth * 0.035f)

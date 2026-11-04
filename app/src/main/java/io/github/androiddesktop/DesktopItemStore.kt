@@ -6,6 +6,10 @@ import android.animation.AnimatorSet
 import android.animation.ObjectAnimator
 import android.animation.ValueAnimator
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
+import io.github.androiddesktop.files.DesktopFileDrag
 import android.graphics.Color
 import android.graphics.RectF
 import android.graphics.RenderEffect
@@ -65,7 +69,7 @@ class DesktopItemStore(context: Context, profile: String = PROFILE_MOBILE) {
     /**
      * 当前生效的桌面配置档。移动模式与桌面模式的桌面内容是分开的：
      * 移动模式沿用历史存储 [PREFS_NAME]，桌面模式另存一份；
-     * 新档第一次启用时会从旧档复制一份内容，之后两档各自独立。
+     * 桌面档默认空白，移动档保留原有首次迁移行为，之后两档各自独立。
      */
     var profile: String = profile
         private set
@@ -372,16 +376,16 @@ class DesktopItemHost(
 
     /**
      * 切换桌面配置档：移动模式与桌面模式各有一份独立的桌面内容。
-     * 目标档第一次被启用且还是空的时候，会把当前档整份搬过去（见 [DesktopItemStore.adoptItemsFrom]），
-     * 免得切过去看到一个空桌面。
+     * 移动档第一次启用且为空时可从旧档复制内容（见 [DesktopItemStore.adoptItemsFrom]），
+     * 桌面档默认空白，保留用户已经添加的条目。
      * 返回 true 表示确实换了档，此时已经重新刷新过视图。
      */
     fun switchProfile(profile: String): Boolean {
         val previousProfile = store.profile
         if (!store.useProfile(profile)) return false
-        // 桌面模式那份桌面默认是空的，直接切过去用户会看到一个空桌面、像图标全丢了。
-        // 首次启用该档时先把原来那份整份搬过去；之后各档独立，互不影响。
-        if (store.adoptItemsFrom(DesktopItemStore(layer.context, previousProfile))) {
+        // 桌面档保持独立并默认为空；仅移动档沿用首次迁移行为。
+        selectedIds = emptySet()
+        if (profile != DesktopItemStore.PROFILE_DESKTOP && store.adoptItemsFrom(DesktopItemStore(layer.context, previousProfile))) {
             android.util.Log.i(
                 "AndroiddesktopDesktopItems",
                 "profileAdopt from=$previousProfile to=$profile",
@@ -486,6 +490,9 @@ class DesktopItemHost(
     }
 
     private val itemViews = linkedMapOf<String, View>()
+    private var selectedIds: Set<String> = emptySet()
+    fun selectionViews(): Map<String, View> = itemViews
+    fun setSelectedItems(ids: Set<String>) { selectedIds = ids }
 
     private var activeFolderOverlay: FrameLayout? = null
     private var activeFolderScrim: View? = null
@@ -842,6 +849,7 @@ class DesktopItemHost(
         var dragged = false
         var longPressed = false
         var hoverTargetId: String? = null
+        var nativeFileDrag = false
         var downRawX = 0f
         var downRawY = 0f
         var startX = 0f
@@ -877,6 +885,7 @@ class DesktopItemHost(
                 MotionEvent.ACTION_DOWN -> {
                     reflowAnimations.remove(view)?.cancel()
                     dragged = false
+                    nativeFileDrag = false
                     longPressed = false
                     hoverTargetId = null
                     downRawX = event.rawX
@@ -890,7 +899,14 @@ class DesktopItemHost(
                 MotionEvent.ACTION_MOVE -> {
                     val dx = event.rawX - downRawX
                     val dy = event.rawY - downRawY
-                    if (!dragged && hypot(dx, dy) >= touchSlop) {
+                    if (!dragged && !nativeFileDrag && longPressed && hypot(dx, dy) >= touchSlop) {
+                        val file = currentRecord(recordId)?.takeIf { it.kind == DesktopItemKind.File && selectedIds.size <= 1 }
+                        if (file != null) {
+                            nativeFileDrag = DesktopFileDrag(requireNotNull(file.filePath), file.title).startFrom(view)
+                            if (nativeFileDrag) return@setOnTouchListener true
+                        }
+                    }
+                    if (!dragged && !nativeFileDrag && hypot(dx, dy) >= touchSlop) {
                         dragged = true
                         beginDrag(view, recordId)
                     }
@@ -911,7 +927,7 @@ class DesktopItemHost(
                         view.y = (startY + dy).coerceIn(minY, maxY)
                         val centerX = view.x + view.width / 2f
                         val centerY = view.y + view.height / 2f
-                        val target = findDropTarget(recordId, centerX, centerY)
+                        val target = if (recordId in selectedIds && selectedIds.size > 1) null else findDropTarget(recordId, centerX, centerY)
                         if (target?.id != hoverTargetId) {
                             setHoverTarget(hoverTargetId, false)
                             hoverTargetId = target?.id
@@ -927,7 +943,7 @@ class DesktopItemHost(
                         val source = currentRecord(recordId)
                         val target = hoverTargetId?.let(::currentRecord)
                         clearHoverAndGiveWay(recordId)
-                        if (source != null) finishDrag(source, view, target)
+                        if (source != null) { if (recordId in selectedIds && selectedIds.size > 1) finishSelectedDrag(source, view) else finishDrag(source, view, target) }
                         hoverTargetId = null
                     } else if (longPressed) {
                         // 长按期间没有产生位移，抬起时才弹菜单：拖动优先于菜单。
@@ -1106,6 +1122,23 @@ class DesktopItemHost(
         }
     }
 
+    private fun finishSelectedDrag(source: DesktopItemRecord, sourceView: View) {
+        val metrics = currentMetrics()
+        val destination = metrics.cellAt(sourceView.x - layer.paddingLeft, sourceView.y - layer.paddingTop)
+        val dx = metrics.colX(destination.col) - source.x
+        val dy = metrics.rowY(destination.row) - source.y
+        val records = store.load().filter { it.parentFolderId == null }
+        val moving = records.filter { it.id in selectedIds }
+        val occupied = records.filterNot { it.id in selectedIds }.map { it.x to it.y }.toSet()
+        val valid = moving.all { item ->
+            val x = item.x + dx
+            val y = item.y + dy
+            x >= 0 && y >= 0 && x + metrics.itemWidth <= layer.width - layer.paddingLeft - layer.paddingRight &&
+                y + metrics.itemHeight <= layer.height - layer.paddingTop - layer.paddingBottom && (x to y) !in occupied
+        }
+        if (valid) moving.forEach { store.move(it.id, it.x + dx, it.y + dy) }
+        refresh(animate = true)
+    }
     private fun finishDrag(source: DesktopItemRecord, sourceView: View, target: DesktopItemRecord?) {
         val metrics = currentMetrics()
         when {
@@ -1246,6 +1279,14 @@ class DesktopItemHost(
                 add(KotlinDesignActionMenu.Item(1, context.getString(if (isFile) R.string.desktop_file_reference_open else R.string.desktop_item_open), iconRes = R.drawable.ic_open_24) {
                     closeFolderOverlay { openRecord(record, record.parentFolderId?.let(itemViews::get) ?: anchor) }
                 })
+                if (!isFile && record.userId == android.os.Process.myUid() / 100_000) {
+                    add(KotlinDesignActionMenu.Item(8, "应用信息", iconRes = R.drawable.ic_open_24) {
+                        closeFolderOverlay { context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${record.packageName}"))) }
+                    })
+                    add(KotlinDesignActionMenu.Item(9, "卸载", iconRes = R.drawable.ic_delete_24, destructive = true) {
+                        closeFolderOverlay { context.startActivity(Intent(Intent.ACTION_DELETE, Uri.parse("package:${record.packageName}"))) }
+                    })
+                }
                 if (isFile) {
                     add(KotlinDesignActionMenu.Item(5, context.getString(R.string.desktop_file_reference_open_with), iconRes = R.drawable.ic_open_24) {
                         closeFolderOverlay { launchFile(requireNotNull(record.filePath), record.title, true) }

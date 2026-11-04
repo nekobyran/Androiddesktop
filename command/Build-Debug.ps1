@@ -5,7 +5,7 @@ param(
     [string]$OutputDirectory = 'D:\vibecoding\release\Androiddesktop\debug\desktop-upgrade',
     [string]$LogDirectory = '',
     [ValidateRange(1024, 3072)][int]$MaxHeapMiB = 3072,
-    [ValidateRange(1, 2)][int]$BuildProcessors = 2
+    [ValidateRange(1, 3)][int]$BuildProcessors = 3
 )
 
 $ErrorActionPreference = 'Stop'
@@ -93,7 +93,7 @@ function Invoke-GradleBuild {
 
 $gradle = Resolve-GradleCommand
 "GRADLE_COMMAND=$gradle"
-$baseArgs = @('-p', $root, '--max-workers=1', '--no-daemon', "-Dorg.gradle.jvmargs=-Xmx$($MaxHeapMiB)m -XX:ActiveProcessorCount=$BuildProcessors -Dfile.encoding=UTF-8 -Djava.io.tmpdir=D:/vibecoding/tmp/gradle-tmp", '-Pkotlin.compiler.execution.strategy=in-process', '--stacktrace')
+$baseArgs = @('-p', $root, "--max-workers=$BuildProcessors", '--no-daemon', "-Dorg.gradle.jvmargs=-Xmx$($MaxHeapMiB)m -XX:ActiveProcessorCount=$BuildProcessors -Dfile.encoding=UTF-8 -Djava.io.tmpdir=D:/vibecoding/tmp/gradle-tmp", '-Pkotlin.compiler.execution.strategy=in-process', '--stacktrace')
 if ($CompileOnly) { $baseArgs += ':app:compileDebugKotlin' }
 else { $baseArgs += ':app:assembleDebug' }
 if ($AndroidTests) {

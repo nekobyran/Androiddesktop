@@ -57,7 +57,8 @@ object KotlinDesignActionMenu {
         val enabled: Boolean = true,
         val destructive: Boolean = false,
         val shortcut: String? = null,
-        val onInvoke: () -> Unit,
+        val children: List<Item> = emptyList(),
+        val onInvoke: () -> Unit = {},
     )
 
     class Handle internal constructor(
@@ -201,7 +202,6 @@ object KotlinDesignActionMenu {
         val activity = anchor.context.findActivity()
             ?: error("KotlinDesignActionMenu requires an Activity-backed anchor")
         val root = activity.findViewById<ViewGroup>(android.R.id.content)
-        active?.dismissImmediately()
 
         val density = anchor.resources.displayMetrics.density
         fun dp(value: Float): Int = (value * density).roundToInt()
@@ -240,6 +240,7 @@ object KotlinDesignActionMenu {
         val aboveY = anchorTop - rootGap - fullHeight
         val growsUpward = belowY + fullHeight > root.height - edgeInset && aboveY >= edgeInset
         val y = if (growsUpward) aboveY else belowY.coerceAtMost((root.height - edgeInset - fullHeight).coerceAtLeast(edgeInset))
+        active?.dismissImmediately()
 
         val overlay = FrameLayout(activity).apply {
             isClickable = true
@@ -288,6 +289,7 @@ object KotlinDesignActionMenu {
                         item.destructive -> Material3Tokens.Error
                         else -> Material3Tokens.OnSurface
                     }
+                    val hasChildren = item.children.isNotEmpty()
                     val row = LinearLayout(activity).apply {
                         orientation = LinearLayout.HORIZONTAL
                         this.gravity = Gravity.CENTER_VERTICAL
@@ -296,7 +298,7 @@ object KotlinDesignActionMenu {
                         isClickable = item.enabled
                         isFocusable = item.enabled
                         isEnabled = item.enabled
-                        contentDescription = item.label
+                        contentDescription = if (hasChildren) "${item.label}，子菜单" else item.label
                         ViewCompat.setTooltipText(this, item.label)
                     }
                     row.addView(
@@ -323,7 +325,19 @@ object KotlinDesignActionMenu {
                         },
                         LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
                     )
-                    item.shortcut?.let { shortcut ->
+                    if (hasChildren) {
+                        row.addView(View(activity), LinearLayout.LayoutParams(dp(16f), 1))
+                        row.addView(
+                            TextView(activity).apply {
+                                text = "›"
+                                textSize = 20f
+                                setTextColor(Material3Tokens.OnSurfaceVariant)
+                                includeFontPadding = false
+                                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                            },
+                            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT),
+                        )
+                    } else item.shortcut?.let { shortcut ->
                         row.addView(View(activity), LinearLayout.LayoutParams(dp(16f), 1))
                         row.addView(
                             TextView(activity).apply {
@@ -358,7 +372,11 @@ object KotlinDesignActionMenu {
             rowViews[index].setOnClickListener {
                 if (!item.enabled) return@setOnClickListener
                 handle.dismiss()
-                item.onInvoke()
+                if (item.children.isNotEmpty()) {
+                    show(rowViews[index], item.children, Gravity.END)
+                } else {
+                    item.onInvoke()
+                }
             }
         }
         overlay.setOnClickListener { handle.dismiss() }
@@ -378,6 +396,10 @@ object KotlinDesignActionMenu {
             "show items=${items.size} x=$x y=$y width=$menuWidth height=$fullHeight upward=$growsUpward",
         )
         return handle
+    }
+
+    fun dismissActive() {
+        active?.dismissImmediately()
     }
 
     private sealed interface Node {

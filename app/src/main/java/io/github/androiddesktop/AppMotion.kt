@@ -173,6 +173,80 @@ object AppMotion {
             .start()
     }
 
+    fun showTopBarChrome(bar: View) {
+        cancel(bar)
+        if (reducedMotion(bar.context)) {
+            bar.alpha = 1f
+            bar.translationY = 0f
+            return
+        }
+        if (bar.visibility == View.VISIBLE && bar.alpha == 1f && bar.translationY == 0f) return
+        if (bar.alpha == 0f) bar.translationY = -dp(bar, 4).toFloat()
+        bar.animate()
+            .alpha(1f)
+            .translationY(0f)
+            .setDuration(MotionTokens.DmsShortMs)
+            .setInterpolator(MotionTokens.DmsEmphasizedDecel)
+            .start()
+    }
+
+    fun installTopBarStructureMotion(host: ViewGroup) {
+        if (reducedMotion(host.context) || host.layoutTransition != null) return
+        host.layoutTransition = android.animation.LayoutTransition().apply {
+            setDuration(android.animation.LayoutTransition.APPEARING, MotionTokens.DmsShortMs)
+            setDuration(android.animation.LayoutTransition.DISAPPEARING, MotionTokens.DmsShorterMs)
+            setDuration(android.animation.LayoutTransition.CHANGING, MotionTokens.DmsShortMs)
+            setInterpolator(android.animation.LayoutTransition.APPEARING, MotionTokens.DmsEmphasizedDecel)
+            setInterpolator(android.animation.LayoutTransition.DISAPPEARING, MotionTokens.DmsEmphasizedAccel)
+            setInterpolator(android.animation.LayoutTransition.CHANGING, MotionTokens.EaseInOut)
+        }
+    }
+
+    fun moveTopBarFocusIndicator(indicator: View, targetX: Float) {
+        cancel(indicator)
+        indicator.visibility = View.VISIBLE
+        if (reducedMotion(indicator.context)) {
+            indicator.translationX = targetX
+            indicator.alpha = 1f
+            return
+        }
+        if (indicator.alpha == 0f) indicator.translationX = targetX
+        val set = AnimatorSet().apply {
+            playTogether(
+                ObjectAnimator.ofFloat(indicator, View.TRANSLATION_X, indicator.translationX, targetX),
+                ObjectAnimator.ofFloat(indicator, View.ALPHA, indicator.alpha, 1f),
+            )
+            duration = MotionTokens.StateMs
+            interpolator = MotionTokens.EaseInOut
+        }
+        start(indicator, set)
+    }
+
+    fun hideTopBarFocusIndicator(indicator: View) {
+        cancel(indicator)
+        if (reducedMotion(indicator.context) || indicator.visibility != View.VISIBLE) {
+            indicator.alpha = 0f
+            indicator.visibility = View.GONE
+            return
+        }
+        val set = AnimatorSet().apply {
+            playTogether(ObjectAnimator.ofFloat(indicator, View.ALPHA, indicator.alpha, 0f))
+            duration = MotionTokens.DmsShorterMs
+            interpolator = MotionTokens.DmsEmphasizedAccel
+            addListener(object : AnimatorListenerAdapter() {
+                private var cancelled = false
+                override fun onAnimationCancel(animation: Animator) {
+                    cancelled = true
+                }
+
+                override fun onAnimationEnd(animation: Animator) {
+                    if (!cancelled) indicator.visibility = View.GONE
+                }
+            })
+        }
+        start(indicator, set)
+    }
+
     fun showPopover(view: View, fromBottomStart: Boolean = true, durationMs: Int = MotionTokens.PopoverMs.toInt()) {
         cancel(view)
         if (reducedMotion(view.context)) {
@@ -433,6 +507,8 @@ object AppMotion {
         running.remove(view)?.cancel()
         view.animate().cancel()
     }
+
+    fun isRunning(view: View): Boolean = running.containsKey(view)
 
     fun start(view: View, animator: Animator) {
         cancel(view)

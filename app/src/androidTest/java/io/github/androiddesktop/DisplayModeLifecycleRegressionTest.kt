@@ -209,30 +209,65 @@ class DisplayModeLifecycleRegressionTest {
 
     @Test
     fun hidingWindowsDoesNotReleaseVisibleWorkspaceFont() = withDesktop {
-        val originalPhoneFont = phoneFont()
-        ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java)).use {
+        fun trace(stage: String, response: String = "none") {
+            val font = runCatching { phoneFont().toString() }.getOrElse { "error:${it.javaClass.simpleName}" }
+            val lease = runCatching {
+                val value = context.contentResolver.call(Settings.Secure.CONTENT_URI, "GET_secure", "androiddesktop_font_lease_v1", Bundle())
+                    ?.getString("value")
+                if (value == null || value == "null") "null" else {
+                    val parts = value.split('|')
+                    if (parts.size == 2 && parts.all { it.toFloatOrNull()?.isFinite() == true }) value else "malformed"
+                }
+            }.getOrElse { "error:${it.javaClass.simpleName}" }
+            emitEvidence("FONT_LEASE stage=$stage uptime=${SystemClock.uptimeMillis()} pid=${android.os.Process.myPid()} " +
+                "lifecycle=no-test-activity font=$font lease=$lease core=$response")
+        }
+        trace("before-core")
+        run {
             val core = PrivilegedCoreClient(context)
             val deadline = SystemClock.uptimeMillis() + 20_000
             while (!core.ping(350).success && SystemClock.uptimeMillis() < deadline) Thread.sleep(100)
-            assertTrue("Authorized Shizuku core did not become ready", core.ping().success)
+            val ready = core.ping()
+            trace("core-ready", ready.response)
+            assertTrue("Authorized Shizuku core did not become ready", ready.success)
+            val released = core.setWorkspaceVisible(false, 1.35f)
+            trace("baseline-released", released.response)
+            assertTrue(released.success)
+            val originalPhoneFont = phoneFont()
             val displays = ArrayList<Int>()
             try {
-                assertTrue(core.setWorkspaceVisible(true, 1.35f).success)
+                val shown = core.setWorkspaceVisible(true, 1.35f)
+                trace("workspace-true", shown.response)
+                assertTrue(shown.success)
                 repeat(2) {
                     val created = core.createTrustedDisplay(640, 480, 160, 60)
+                    trace("display-create-$it", created.response)
                     assertTrue(created.response, created.success)
                     val display = requireNotNull(created.info).displayId
                     displays.add(display)
-                    assertTrue(core.setDisplayProfile(display, 160, 1.35f).success)
+                    val profile = core.setDisplayProfile(display, 160, 1.35f)
+                    trace("display-profile-$it", profile.response)
+                    assertTrue(profile.success)
                 }
-                for (display in displays) assertTrue(core.setDisplayVisible(display, false).success)
+                for (display in displays) {
+                    val hidden = core.setDisplayVisible(display, false)
+                    trace("display-hidden-$display", hidden.response)
+                    assertTrue(hidden.success)
+                }
                 assertEquals("A focus handoff or built-in window must not restore the phone font",
                     1.35f, phoneFont(), 0.001f)
-                assertTrue(core.setDisplayVisible(displays[1], true).success)
+                val visible = core.setDisplayVisible(displays[1], true)
+                trace("display-visible-${displays[1]}", visible.response)
+                assertTrue(visible.success)
                 assertEquals(1.35f, phoneFont(), 0.001f)
-                assertTrue(core.setWorkspaceVisible(false, 1.35f).success)
+                val hidden = core.setWorkspaceVisible(false, 1.35f)
+                trace("workspace-false", hidden.response)
+                assertTrue(hidden.success)
                 assertEquals("Leaving the workspace must restore the phone font",
                     originalPhoneFont, phoneFont(), 0.001f)
+            } catch (failure: AssertionError) {
+                trace("assertion-failed")
+                throw failure
             } finally {
                 for (display in displays) core.releaseTrustedDisplay(display)
                 core.setWorkspaceVisible(false, 1.35f)
@@ -610,7 +645,8 @@ class DisplayModeLifecycleRegressionTest {
         var focused: Int? = null
         while (SystemClock.uptimeMillis() < deadline) {
             scenario.onActivity { activity ->
-                focused = readField<NiriStyleWindowManager>(activity, "niriManager").snapshot().focusedColumn?.windowId
+                focused = readField<NiriStyleWindowManager>(activity, "niriManager").snapshot().focusedWindowId
+                    .takeIf { it >= 0 }
             }
             if (focused == windowId) {
                 emitEvidence("FOCUS_APPLIED stage=$stage windowId=$windowId")

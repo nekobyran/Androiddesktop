@@ -1,0 +1,243 @@
+package io.github.androiddesktop
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.IntentFilter
+import android.content.ContextWrapper
+import android.content.Intent
+import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
+import android.os.SystemClock
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewConfiguration
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import android.widget.TextView
+import androidx.core.content.ContextCompat
+import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import eightbitlab.com.blurview.BlurTarget
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.File
+import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.atomic.AtomicInteger
+
+@RunWith(AndroidJUnit4::class)
+class DesktopSelectionAndDropTest {
+    private val instrumentation = InstrumentationRegistry.getInstrumentation()
+
+    @Test fun emptyDesktopLongDragSelectsAndPreservesContextAndClick() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var desktop: FrameLayout
+            var selected: Set<String> = emptySet()
+            var contextClicks = 0
+            var clicks = 0
+            scenario.onActivity { activity ->
+                desktop = FrameLayout(activity).apply {
+                    setOnContextClickListener { contextClicks++; true }
+                    setOnClickListener { clicks++ }
+                    addView(View(activity), FrameLayout.LayoutParams(100, 100).apply { leftMargin = 100; topMargin = 100 })
+                }
+                activity.addContentView(desktop, ViewGroup.LayoutParams(500, 500))
+                val item = desktop.getChildAt(0)
+                DesktopSelectionController(desktop, { mapOf("one" to item) }, { true }) { selected = it }.apply {
+                    install(); install()
+                }
+            }
+            instrumentation.waitForIdleSync()
+            val down = SystemClock.uptimeMillis()
+            scenario.onActivity { send(it = desktop, down = down, action = MotionEvent.ACTION_DOWN, x = 20f, y = 20f) }
+            SystemClock.sleep(ViewConfiguration.getLongPressTimeout().toLong() + 100)
+            scenario.onActivity {
+                send(desktop, down, MotionEvent.ACTION_MOVE, 240f, 240f)
+                send(desktop, down, MotionEvent.ACTION_UP, 240f, 240f)
+                assertEquals(setOf("one"), selected)
+                assertTrue(desktop.performContextClick())
+                assertEquals(1, contextClicks)
+                val tap = SystemClock.uptimeMillis()
+                send(desktop, tap, MotionEvent.ACTION_DOWN, 20f, 20f)
+                send(desktop, tap, MotionEvent.ACTION_UP, 20f, 20f)
+                assertTrue(selected.isEmpty())
+                assertEquals(1, clicks)
+                (desktop.parent as ViewGroup).removeView(desktop)
+            }
+        }
+    }
+
+    @Test fun desktopProfileStartsEmptyAndMobileLongPressShowsActions() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var host: DesktopItemHost
+            lateinit var layer: FrameLayout
+            lateinit var store: DesktopItemStore
+            lateinit var app: DesktopApp
+            val prefix = "test-${UUID.randomUUID()}-"
+            val names = mutableSetOf<String>()
+            scenario.onActivity { activity ->
+                val isolated = object : ContextWrapper(activity.applicationContext) {
+                    override fun getApplicationContext(): Context = this
+                    override fun getSharedPreferences(name: String, mode: Int): android.content.SharedPreferences {
+                        names += prefix + name
+                        return super.getSharedPreferences(prefix + name, mode)
+                    }
+                }
+                store = DesktopItemStore(isolated)
+                app = DesktopApp("测试应用", activity.packageName, "T", "")
+                store.addApp(app, null, 12, 12)
+                layer = FrameLayout(activity)
+                activity.addContentView(layer, ViewGroup.LayoutParams(600, 600))
+                host = DesktopItemHost(activity, layer, layer, BlurTarget(activity), BlurTarget(activity), store,
+                    { listOf(app) }, { app }, { ColorDrawable(Color.BLUE) }, { _, _ -> }, { _, _, _ -> }, activity)
+                assertTrue(host.switchProfile(DesktopItemStore.PROFILE_DESKTOP))
+                assertTrue(store.load().isEmpty())
+                store.addFile(File(activity.filesDir, "test-file").path, "test-file", null, 12, 12)
+                assertTrue(host.switchProfile(DesktopItemStore.PROFILE_MOBILE))
+                assertEquals(app.packageName, store.load().single().packageName)
+                assertTrue(host.switchProfile(DesktopItemStore.PROFILE_DESKTOP))
+                assertEquals("test-file", store.load().single().title)
+                assertTrue(host.switchProfile(DesktopItemStore.PROFILE_MOBILE))
+            }
+            instrumentation.waitForIdleSync()
+            val down = SystemClock.uptimeMillis()
+            scenario.onActivity { send(layer.getChildAt(0), down, MotionEvent.ACTION_DOWN, 20f, 20f) }
+            SystemClock.sleep(ViewConfiguration.getLongPressTimeout().toLong() + 100)
+            scenario.onActivity { activity ->
+                send(layer.getChildAt(0), down, MotionEvent.ACTION_UP, 20f, 20f)
+                val root = activity.window.decorView as ViewGroup
+                assertTrue(findText(root, "应用信息"))
+                assertTrue(findText(root, "卸载"))
+                assertTrue(findText(root, activity.getString(R.string.desktop_item_remove)))
+                (layer.parent as ViewGroup).removeView(layer)
+                names.forEach { activity.deleteSharedPreferences(it) }
+            }
+        }
+    }
+
+    @Test fun fileDropReachesControlledPackageOnCoreDisplayAndReadsGrant() {
+        val context = instrumentation.targetContext
+        val core = PrivilegedCoreClient(context)
+        val created = core.createTrustedDisplay(800, 600, 160, 60)
+        assertTrue(created.response, created.success)
+        val displayId = requireNotNull(created.info).displayId
+        val testPackage = instrumentation.context.packageName
+        val received = CountDownLatch(1)
+        val secondReceived = CountDownLatch(1)
+        val receiveCount = AtomicInteger()
+        val result = AtomicReference<Intent>()
+        val secondDelivery = AtomicReference<Intent>()
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                if (receiveCount.getAndIncrement() == 0) {
+                    result.set(intent); received.countDown()
+                } else {
+                    secondDelivery.set(intent); secondReceived.countDown()
+                }
+            }
+        }
+        ContextCompat.registerReceiver(context, receiver,
+            IntentFilter(DropReceiveFixtureActivity.ACTION_RESULT), ContextCompat.RECEIVER_EXPORTED)
+        val directory = File(context.cacheDir, "file_manager_open/${UUID.randomUUID()}").apply { mkdirs() }
+        val file = File(directory, "test.txt").apply { writeText("controlled drop payload") }
+        try {
+            val launched = core.launch(displayId, testPackage, android.os.Process.myUid() / 100_000)
+            assertTrue(launched.response, launched.success)
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                lateinit var controller: DesktopFileDropController
+                val currentUserId = android.os.Process.myUid() / 100_000
+                val deniedLatch = CountDownLatch(1)
+                val deniedResult = AtomicReference<Result<android.net.Uri>>()
+                scenario.onActivity { activity ->
+                    controller = DesktopFileDropController(activity)
+                    controller.openInPackage(1, file, file.name, testPackage, displayId, currentUserId + 1) {
+                        deniedResult.set(it); deniedLatch.countDown()
+                    }
+                }
+                assertTrue(deniedLatch.await(15, TimeUnit.SECONDS))
+                assertEquals("该分身窗口尚不能接收文件", deniedResult.get().exceptionOrNull()?.message)
+                assertEquals(1L, received.count)
+                val done = CountDownLatch(1)
+                val outcome = AtomicReference<Result<android.net.Uri>>()
+                scenario.onActivity {
+                    controller.openInPackage(1, file, file.name, testPackage, displayId, currentUserId) {
+                        outcome.set(it); done.countDown()
+                    }
+                }
+                assertTrue(done.await(15, TimeUnit.SECONDS))
+                val uri = outcome.get().getOrThrow()
+                assertTrue("Test receiver did not receive the file on the core display", received.await(15, TimeUnit.SECONDS))
+                val delivered = requireNotNull(result.get())
+                assertNull(delivered.getStringExtra("error"))
+                assertEquals(displayId, delivered.getIntExtra("displayId", -1))
+                assertEquals("content", delivered.getStringExtra("scheme"))
+                assertEquals("controlled drop payload", delivered.getStringExtra("content"))
+                assertEquals("controlled drop payload", file.readText())
+                val uid = context.packageManager.getPackageUid(testPackage, 0)
+                assertEquals(android.content.pm.PackageManager.PERMISSION_GRANTED,
+                    context.checkUriPermission(uri, -1, uid, Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                val secondDone = CountDownLatch(1)
+                val secondResult = AtomicReference<Result<android.net.Uri>>()
+                scenario.onActivity {
+                    controller.openInPackage(3, file, file.name, testPackage, displayId, currentUserId) {
+                        secondResult.set(it); secondDone.countDown()
+                    }
+                }
+                assertTrue(secondDone.await(15, TimeUnit.SECONDS))
+                val secondUri = secondResult.get().getOrThrow()
+                assertTrue(secondReceived.await(15, TimeUnit.SECONDS))
+                assertNull(secondDelivery.get().getStringExtra("error"))
+                assertEquals(displayId, secondDelivery.get().getIntExtra("displayId", -1))
+                assertEquals("controlled drop payload", secondDelivery.get().getStringExtra("content"))
+                assertNotEquals(uri, secondUri)
+                file.writeText("updated source")
+                assertEquals("updated source", context.contentResolver.openInputStream(secondUri)!!.bufferedReader().use { it.readText() })
+                scenario.onActivity { controller.releaseWindow(1) }
+                assertEquals(android.content.pm.PackageManager.PERMISSION_DENIED,
+                    context.checkUriPermission(uri, -1, uid, Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                assertTrue(runCatching { context.contentResolver.openInputStream(uri) }.isFailure)
+                assertEquals(android.content.pm.PackageManager.PERMISSION_GRANTED,
+                    context.checkUriPermission(secondUri, -1, uid, Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                scenario.onActivity { controller.releaseWindow(3) }
+                assertEquals(android.content.pm.PackageManager.PERMISSION_DENIED,
+                    context.checkUriPermission(secondUri, -1, uid, Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                val failed = CountDownLatch(1)
+                val failure = AtomicReference<Result<android.net.Uri>>()
+                val failedUri = AtomicReference<android.net.Uri>()
+                scenario.onActivity {
+                    controller.grantObserver = { failedUri.set(it) }
+                    controller.openInPackage(2, file, file.name, testPackage, Int.MAX_VALUE, currentUserId) {
+                        failure.set(it); failed.countDown()
+                    }
+                }
+                assertTrue(failed.await(15, TimeUnit.SECONDS))
+                assertTrue(failure.get().isFailure)
+                assertNotNull(failedUri.get())
+                assertEquals(android.content.pm.PackageManager.PERMISSION_DENIED,
+                    context.checkUriPermission(failedUri.get(), -1, uid, Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                scenario.onActivity { controller.dispose() }
+            }
+        } finally {
+            context.unregisterReceiver(receiver)
+            file.delete()
+            directory.delete()
+            val released = core.releaseTrustedDisplay(displayId)
+            assertTrue(released.response, released.success)
+        }
+    }
+
+    private fun send(it: View, down: Long, action: Int, x: Float, y: Float) {
+        val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x, y, 0)
+        it.dispatchTouchEvent(event)
+        event.recycle()
+    }
+
+    private fun findText(view: View, text: String): Boolean {
+        if (view is TextView && view.text.toString() == text) return true
+        return view is ViewGroup && (0 until view.childCount).any { findText(view.getChildAt(it), text) }
+    }
+}

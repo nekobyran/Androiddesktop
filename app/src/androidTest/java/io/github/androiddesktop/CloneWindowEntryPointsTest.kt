@@ -232,7 +232,7 @@ class CloneWindowEntryPointsTest {
 
     private fun focusedIdentity(activity: MainActivity): String? {
         val manager = readField<NiriStyleWindowManager>(activity, "niriManager")
-        val focusedId = manager.snapshot().focusedColumn?.windowId ?: return null
+        val focusedId = manager.snapshot().focusedWindowId.takeIf { it >= 0 } ?: return null
         return windowApps(activity)[focusedId]?.instanceKey
     }
 

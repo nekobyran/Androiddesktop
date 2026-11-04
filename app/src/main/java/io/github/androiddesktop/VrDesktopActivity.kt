@@ -47,11 +47,11 @@ class VrDesktopActivity : Activity() {
         }
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
         corePlanner = ContainerCorePlanner(packageName)
-        niriManager = NiriStyleWindowManager(dp(18), dp(340), dp(330))
+        niriManager = NiriStyleWindowManager(dp(18))
         setContentView(buildVrShell())
         root.post {
             apps.take(3).forEach { app -> niriManager.addWindow(nextId++, app, Rect(0, 0, dp(340), dp(330)), openFloating = false) }
-            preview.setWorkspace(niriManager.snapshot())
+            preview.setWorkspace(layoutVrWorkspace())
             updateConsole(buildVrIntro())
         }
     }
@@ -132,9 +132,18 @@ class VrDesktopActivity : Activity() {
 
     private fun addVrPanel() {
         val app = apps[(nextId - 1) % apps.size]
-        val state = niriManager.addWindow(nextId++, app, Rect(0, 0, dp(340), dp(330)), openFloating = false)
-        preview.setWorkspace(state)
+        niriManager.addWindow(nextId++, app, Rect(0, 0, dp(340), dp(330)), openFloating = false)
+        preview.setWorkspace(layoutVrWorkspace())
         updateConsole("Added VR spatial panel: ${app.label}\n\n${niriManager.describe()}")
+    }
+
+    private fun layoutVrWorkspace(): NiriWorkspaceState {
+        val state = niriManager.snapshot()
+        return niriManager.layout(
+            state.windows.map { it.windowId }.toIntArray(),
+            preview.width.coerceAtLeast(1),
+            preview.height.coerceAtLeast(1),
+        )
     }
 
     private fun focusRelative(delta: Int) {

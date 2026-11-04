@@ -85,7 +85,12 @@ class FileManagerPanel(
     private lateinit var listView: RecyclerView
     private lateinit var listMessageHost: FrameLayout
     private val directoryAdapter = FileListAdapter()
+    private val archives by lazy {
+        ArchiveDialogs(activity, controller, dialogHost, onOpenFile, ::refresh, ::showOperationError)
+    }
     private lateinit var statusView: TextView
+    private lateinit var zipButton: MaterialButton
+    private var zipListingPath: String? = null
         private lateinit var upButton: MaterialButton
         private lateinit var backButton: MaterialButton
     private var currentPath = initialPath
@@ -120,6 +125,14 @@ class FileManagerPanel(
 
     fun openLocation(path: String) = navigate(path)
 
+    fun receiveDroppedFile(path: String) {
+        controller.resolveDroppedEntry(path) { result ->
+            if (!disposed) result.onSuccess { entry ->
+                if (entry.isDirectory) navigate(entry.path) else openFile(entry)
+            }.onFailure { showOperationError("接收文件失败", it) }
+        }
+    }
+
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         applyResponsiveLayout(View.MeasureSpec.getSize(widthMeasureSpec))
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
@@ -148,6 +161,7 @@ class FileManagerPanel(
     fun dispose() {
         if (disposed) return
         disposed = true
+        archives.dispose()
         searchRunnable?.let(mainHandler::removeCallbacks)
         controller.removeAccessListener(accessListener)
         onLocationChanged = null
@@ -181,6 +195,10 @@ class FileManagerPanel(
         })
 
         row.addView(actionButton("＋", "新建文件夹") { showCreateFolderDialog() }, LayoutParams(dp(48), LayoutParams.MATCH_PARENT))
+        zipButton = actionButton("ZIP", "创建 ZIP") {
+            zipListingPath?.let { archives.create(it, directoryAdapter.currentList) }
+        }.apply { isEnabled = false }
+        row.addView(zipButton, LayoutParams(dp(48), LayoutParams.MATCH_PARENT))
         row.addView(actionButton("↻", "刷新") { refresh() }, LayoutParams(dp(48), LayoutParams.MATCH_PARENT).apply { leftMargin = dp(2) })
 
         searchLayout = TextInputLayout(activity).apply {
@@ -393,6 +411,9 @@ class FileManagerPanel(
     private fun loadCurrent() {
         val query = searchInputOrNull()?.text?.toString().orEmpty().trim()
         val requestGeneration = ++generation
+        val requestPath = currentPath
+        zipListingPath = null
+        zipButton.isEnabled = false
         showLoading(if (query.isEmpty()) "正在读取目录…" else "正在搜索…")
         val callback: (Result<AndroidFileManagerController.DirectoryListing>) -> Unit = callback@{ result ->
             if (disposed || requestGeneration != generation) return@callback
@@ -401,7 +422,12 @@ class FileManagerPanel(
                 applicationDocumentsLocation = listing.applicationDocuments
                 updateAccessBar()
                 pathView.text = compactPath(currentPath)
-                renderListing(listing, query)
+                renderListing(listing, query) {
+                    if (!disposed && generation == requestGeneration && currentPath == requestPath) {
+                        zipListingPath = listing.path
+                        zipButton.isEnabled = true
+                    }
+                }
                 updateNavigationButtons()
             }.onFailure { error ->
                 renderError(error.message ?: error.javaClass.simpleName)
@@ -417,8 +443,8 @@ class FileManagerPanel(
         searchRunnable = Runnable { loadCurrent() }.also { mainHandler.postDelayed(it, SEARCH_DEBOUNCE_MS) }
     }
 
-    private fun renderListing(listing: AndroidFileManagerController.DirectoryListing, query: String) {
-        directoryAdapter.submitList(listing.entries)
+    private fun renderListing(listing: AndroidFileManagerController.DirectoryListing, query: String, onCommitted: () -> Unit) {
+        directoryAdapter.submitList(listing.entries) { onCommitted() }
         listMessageHost.removeAllViews()
         if (listing.entries.isEmpty()) {
             listMessageHost.addView(emptyState(if (query.isEmpty()) "此文件夹为空" else "没有匹配“$query”的项目"))
@@ -745,7 +771,8 @@ class FileManagerPanel(
         statusView.text = "正在准备打开 ${entry.name}…"
         controller.prepareForOpen(entry) { result ->
             result.onSuccess { file ->
-                onOpenFile(file, entry.name, choose)
+                if (!choose && entry.name.endsWith(".zip", ignoreCase = true)) archives.browse(file, currentPath)
+                else onOpenFile(file, entry.name, choose)
                 statusView.text = entry.name
             }.onFailure { showOperationError("打开失败", it) }
         }

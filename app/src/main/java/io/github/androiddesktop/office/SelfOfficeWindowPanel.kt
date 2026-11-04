@@ -42,8 +42,9 @@ class SelfOfficeWindowPanel(
     private val initial: OfficeSource?,
     private val onOpen: () -> Unit,
     private val onSaveAs: (SelfOfficeWindowPanel, File, String) -> Unit,
-    private val onSourceChanged: (OfficeSource) -> Unit = {},
+    private val onSourceChanged: (OfficeSource?, String) -> Unit = { _, _ -> },
     private val onPickImage: (SelfOfficeWindowPanel, (Uri?) -> Unit) -> Unit = { _, done -> done(null) },
+    private val initialImportCopy: Boolean = false,
 ) : FrameLayout(activity) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var uiReady = false
@@ -53,6 +54,7 @@ class SelfOfficeWindowPanel(
     private var pendingFlushId: Long? = null
     private var pendingClose: (() -> Unit)? = null
     private var pendingPick: PendingPick? = null
+    private var pendingDroppedSource: Pair<OfficeSource, Boolean>? = null
     private var flushSequence = 0L
     private val engine = SelfOfficeEngine(activity.applicationContext, EngineHost())
 
@@ -111,8 +113,8 @@ class SelfOfficeWindowPanel(
         override fun emitMessage(json: String, generation: Long) = handleMessage(json, generation)
         override fun saveAsRequested(file: File, title: String, generation: Long) =
             handleSaveAs(file, title, generation)
-        override fun sourceChanged(source: OfficeSource, generation: Long) =
-            handleSourceChanged(source, generation)
+        override fun sourceChanged(source: OfficeSource?, title: String, generation: Long) =
+            handleSourceChanged(source, title, generation)
         override fun saveFinished(success: Boolean, generation: Long) =
             handleSaveFinished(success, generation)
         override fun readClipboard(id: Any, generation: Long) = handleClipboardRead(id, generation)
@@ -124,14 +126,41 @@ class SelfOfficeWindowPanel(
             handlePickImage(id, selection, maxWidthPt, generation)
     }
 
-    fun open(value: OfficeSource) {
+    fun open(value: OfficeSource, importCopy: Boolean = false) {
         if (!disposed) {
             afterSave = null
             pendingFlushId = null
             pendingClose = null
             pendingPick = null
-            engine.open(value)
+            engine.open(value, importCopy)
         }
+    }
+
+    fun receiveDroppedFile(file: File, title: String = file.name, importCopy: Boolean = false) {
+        if (disposed) return
+        val source = OfficeSource(Uri.fromFile(file), title)
+        if (!SelfOfficeFormats.supports(source)) {
+            dialogs.showDesktopMaterialDialog(DesktopMaterialDialogSpec(
+                title = "当前不能编辑此文档",
+                message = SelfOfficeFormats.unsupportedMessage(source),
+                positiveAction = DesktopMaterialDialogAction("close", "关闭"),
+            ))
+            return
+        }
+        requestDroppedSource(source, importCopy)
+    }
+
+    private fun requestDroppedSource(source: OfficeSource, importCopy: Boolean) {
+        val accept = {
+            if (!uiReady) pendingDroppedSource = source to importCopy
+            else confirmClose { open(source, importCopy) }
+        }
+        if (importCopy) dialogs.showDesktopMaterialDialog(DesktopMaterialDialogSpec(
+            title = "另存为文档副本",
+            message = "此文件需要作为副本打开。保存时请选择文档副本的位置，原文件不会被覆盖。",
+            negativeAction = DesktopMaterialDialogAction("cancel", "取消"),
+            positiveAction = DesktopMaterialDialogAction("import", "打开副本") { accept() },
+        )) else accept()
     }
 
     fun create(format: String) {
@@ -219,8 +248,8 @@ class SelfOfficeWindowPanel(
             JSONObject()
                 .put("type", "scale")
                 .put("widthPx", webView.width)
-                .put("fontScale", resources.configuration.fontScale)
-                .put("density", resources.displayMetrics.density)
+                .put("fontScale", activity.resources.configuration.fontScale)
+                .put("density", activity.resources.displayMetrics.density)
                 .put("desktop", GlobalUiScale.mode(context) == DesktopDisplayMode.Desktop),
         )
     }
@@ -235,7 +264,14 @@ class SelfOfficeWindowPanel(
             if (disposed || !engine.isCurrent(generation)) return@post
             uiReady = true
             refreshDisplayProfile()
-            if (initial == null) emit(JSONObject().put("type", "home"))
+            val dropped = pendingDroppedSource
+            pendingDroppedSource = null
+            if (dropped != null) confirmClose { open(dropped.first, dropped.second) }
+            else if (initial == null) emit(JSONObject().put("type", "home"))
+            else if (initialImportCopy) {
+                emit(JSONObject().put("type", "home"))
+                requestDroppedSource(initial, true)
+            }
             else open(initial)
         }
     }
@@ -264,9 +300,9 @@ class SelfOfficeWindowPanel(
         }
     }
 
-    private fun handleSourceChanged(source: OfficeSource, generation: Long) {
+    private fun handleSourceChanged(source: OfficeSource?, title: String, generation: Long) {
         mainHandler.post {
-            if (!disposed && engine.isCurrent(generation)) onSourceChanged(source)
+            if (!disposed && engine.isCurrent(generation)) onSourceChanged(source, title)
         }
     }
 

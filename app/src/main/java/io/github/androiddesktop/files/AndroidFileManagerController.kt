@@ -376,6 +376,17 @@ class AndroidFileManagerController(private val activity: Activity) {
         }
     }
 
+    fun resolveDroppedEntry(path: String, callback: (Result<FileEntry>) -> Unit) {
+        ioExecutor.execute {
+            val result = runCatching {
+                val file = safeDirectFile(path)
+                if (!file.exists() || !file.canRead()) throw IOException("文件已移动或不可访问")
+                directEntry(file)
+            }
+            mainHandler.post { if (!disposed) callback(result) }
+        }
+    }
+
     fun refreshAccessState() {
         notifyAccess(restrictedAccessState())
     }

@@ -2,11 +2,19 @@ package io.github.androiddesktop
 
 import android.graphics.Rect
 import android.graphics.RectF
+import androidx.annotation.Keep
 
 /** Thin JNI bridge to deterministic desktop layout/paging/motion logic owned by Rust. */
 object DesktopCoreNative {
     init {
         System.loadLibrary("androiddesktop_core")
+    }
+
+    @JvmStatic external fun archiveCommand(request: String, progress: ArchiveProgress): String
+
+    @Keep
+    interface ArchiveProgress {
+        fun onProgress(done: Long, total: Long): Boolean
     }
 
     @JvmStatic external fun selfOfficeCreate(format: String): Long
@@ -71,15 +79,6 @@ object DesktopCoreNative {
         progress: Float,
         effect: Int,
     ): FloatArray
-
-    @JvmStatic
-    private external fun ruleLayout(
-        requestedWidths: IntArray,
-        focusIndex: Int,
-        workspaceWidth: Int,
-        workspaceHeight: Int,
-        gap: Int,
-    ): IntArray
 
     @JvmStatic
         external fun dockInteractionLayout(
@@ -410,15 +409,25 @@ object DesktopCoreNative {
     @JvmStatic
     external fun niriTransition(
         state: IntArray,
+        visibleIds: IntArray,
         action: Int,
         targetId: Int,
         arg0: Int,
         arg1: Int,
         arg2: Int,
         arg3: Int,
+        viewportWidth: Int,
+        viewportHeight: Int,
         gapPx: Int,
-        columnWidthPx: Int,
-        columnHeightPx: Int,
+    ): IntArray
+
+    @JvmStatic
+    external fun niriLayout(
+        state: IntArray,
+        visibleIds: IntArray,
+        viewportWidth: Int,
+        viewportHeight: Int,
+        gapPx: Int,
     ): IntArray
 
     @JvmStatic
@@ -599,20 +608,6 @@ object DesktopCoreNative {
         require(columns > 0 && rows > 0) { "Rust Dock minimize returned invalid mesh dimensions" }
         require(vertices.size == (columns + 1) * (rows + 1) * 2) { "Rust Dock minimize returned an invalid mesh payload" }
         return DockGenieMesh(columns, rows, vertices)
-    }
-
-    fun ruleRects(
-        requestedWidths: IntArray,
-        focusIndex: Int,
-        workspaceWidth: Int,
-        workspaceHeight: Int,
-        gap: Int,
-    ): List<Rect> {
-        val packed = ruleLayout(requestedWidths, focusIndex, workspaceWidth, workspaceHeight, gap)
-        require(packed.size == requestedWidths.size * 4) { "Rust rule layout returned an invalid rectangle payload" }
-        return packed.asList().chunked(4).map { values ->
-            Rect(values[0], values[1], values[2], values[3])
-        }
     }
 
     data class WindowSnapTarget(val kind: Int, val bounds: Rect)

@@ -54,6 +54,10 @@ class TabbedFileManagerPanel(
     }
     private val host = FrameLayout(activity)
 
+    fun receiveDroppedFile(path: String) {
+        slots.getOrNull(strip.selectedTabPosition)?.panel?.receiveDroppedFile(path)
+    }
+
     init {
         orientation = VERTICAL
         val row = LinearLayout(activity).apply {

@@ -60,7 +60,7 @@ class RootAuthorizationTest {
         val grantedPing = client.ping(1_500)
         assertTrue("授权后受信核心必须可 ping", grantedPing.success)
         assertTrue("受信核心必须允许 trusted display", grantedPing.response.contains("trustedDisplayAllowed=true"))
-        assertTrue("受信核心协议必须为 9", PrivilegedCoreClient.isCurrentProtocolResponse(grantedPing.response))
+        assertTrue("受信核心协议必须为 ${PrivilegedCoreClient.CORE_PROTOCOL_VERSION}", PrivilegedCoreClient.isCurrentProtocolResponse(grantedPing.response))
         val firstPid = pingPid(grantedPing.response)
 
         // app_process --nice-name 只改 argv/cmdline，comm 仍是 main；身份检查用 ps 的 NAME。
@@ -83,7 +83,7 @@ class RootAuthorizationTest {
         val restartedPing = client.ping(1_500)
         assertTrue("恢复后的受信核心必须可 ping", restartedPing.success)
         assertTrue("恢复后必须允许 trusted display", restartedPing.response.contains("trustedDisplayAllowed=true"))
-        assertTrue("恢复后协议必须为 9", PrivilegedCoreClient.isCurrentProtocolResponse(restartedPing.response))
+        assertTrue("恢复后协议必须为 ${PrivilegedCoreClient.CORE_PROTOCOL_VERSION}", PrivilegedCoreClient.isCurrentProtocolResponse(restartedPing.response))
         val secondPid = pingPid(restartedPing.response)
         assertNotEquals("免首次授权的恢复必须是一个新进程", firstPid, secondPid)
         assertTrue("恢复后授权偏好必须保留", RootCoreBridge.isAuthorized(context))
@@ -92,7 +92,7 @@ class RootAuthorizationTest {
             "AndroiddesktopRootTest",
             "ROOT_AUTH_OK appUid=${android.os.Process.myUid()} suUid=${suUid.second} " +
                 "firstPid=$firstPid secondPid=$secondPid authorized=true coreStarted=true " +
-                "protocol9=true trustedDisplayAllowed=true",
+                "protocol${PrivilegedCoreClient.CORE_PROTOCOL_VERSION}=true trustedDisplayAllowed=true",
         )
     }
 

@@ -1349,6 +1349,7 @@ impl OfficeSnapshot {
         }
         pending.as_file_mut().sync_all()?;
         pending
+            .into_temp_path()
             .persist(target)
             .map_err(|error| OfficeError::Io(error.error))?;
         Ok(())

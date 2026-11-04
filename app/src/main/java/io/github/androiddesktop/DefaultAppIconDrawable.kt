@@ -79,4 +79,15 @@ class DefaultAppIconDrawable(
 
     @Deprecated("Deprecated in Java")
     override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+
+    override fun getConstantState(): Drawable.ConstantState = State(label, glyph, packageName)
+
+    private class State(
+        private val label: String,
+        private val glyph: String,
+        private val packageName: String,
+    ) : Drawable.ConstantState() {
+        override fun newDrawable(): Drawable = DefaultAppIconDrawable(label, glyph, packageName)
+        override fun getChangingConfigurations(): Int = 0
+    }
 }

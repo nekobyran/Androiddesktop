@@ -1,0 +1,658 @@
+package io.github.androiddesktop
+
+import android.content.pm.ActivityInfo
+import android.graphics.Rect
+import android.os.Build
+import android.os.SystemClock
+import android.view.View
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import android.widget.PopupMenu
+import com.google.android.material.button.MaterialButton
+import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+@RunWith(AndroidJUnit4::class)
+class DesktopTopBarRuntimeTest {
+    private val instrumentation = InstrumentationRegistry.getInstrumentation()
+    private val apps = listOf(
+        DesktopApp("文件", "io.github.androiddesktop.internal.files", "", ""),
+        DesktopApp("浏览器", "io.github.androiddesktop.internal.browser", "", ""),
+        DesktopApp("设置", "io.github.androiddesktop.internal.settings", "", ""),
+    )
+
+    @Test
+    fun focusChangesReuseEntriesAndMoveTheIndicatorFromItsCurrentFrame() {
+        withDesktop { scenario ->
+            lateinit var activity: MainActivity
+            scenario.onActivity {
+                activity = it
+                it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+            }
+            await("landscape top bar") {
+                onMainValue {
+                    val root = rootLayer(activity)
+                    activity.resources.configuration.screenWidthDp >= 600 &&
+                        root.width > root.height
+                }
+            }
+            assumeTrue(
+                "This focus-row check needs at least 600dp of width",
+                onMainValue { activity.resources.configuration.screenWidthDp >= 600 },
+            )
+
+            onMain {
+                open(activity, apps[0])
+                open(activity, apps[1])
+                open(activity, apps[2])
+            }
+            val firstTag = "topbar-running-${apps[0].instanceKey}"
+            val secondTag = "topbar-running-${apps[1].instanceKey}"
+            val thirdTag = "topbar-running-${apps[2].instanceKey}"
+            lateinit var first: View
+            lateinit var second: View
+            lateinit var third: View
+            try {
+            await("all top-bar entries fully visible") {
+                onMainValue {
+                    first = rootLayer(activity).findViewWithTag(firstTag) ?: return@onMainValue false
+                    second = rootLayer(activity).findViewWithTag(secondTag) ?: return@onMainValue false
+                    third = rootLayer(activity).findViewWithTag(thirdTag) ?: return@onMainValue false
+                    first.parent as? ViewGroup ?: return@onMainValue false
+                    listOf(first, second, third).all {
+                        val visible = Rect()
+                        val location = IntArray(2)
+                        it.getLocationOnScreen(location)
+                        it.isShown && it.width > 0 && it.height > 0 && !it.isLayoutRequested &&
+                            it.getGlobalVisibleRect(visible) &&
+                            visible == Rect(location[0], location[1], location[0] + it.width, location[1] + it.height)
+                    }
+                }
+            }
+            } catch (failure: AssertionError) {
+                var diagnostics = ""
+                onMain {
+                    diagnostics = listOf(firstTag, secondTag, thirdTag).joinToString(" | ") { tag ->
+                        rootLayer(activity).findViewWithTag<View>(tag)?.let(::describeAncestors) ?: "$tag missing"
+                    }
+                }
+                throw AssertionError("Top-bar entries did not become fully visible: $diagnostics", failure)
+            }
+            onMain {
+                assertRunningIconFits(first)
+                assertRunningIconFits(second)
+                assertRunningIconFits(third)
+            }
+
+            onMain { assertTrue(first.performClick()) }
+            await("first entry focused") { onMainValue { focusedIdentity(activity) == apps[0].instanceKey } }
+            await("indicator settled on the first entry") {
+                onMainValue { focusIndicatorTargetMatches(activity, first) }
+            }
+            lateinit var indicator: View
+            var idleTranslation = 0f
+            onMain {
+                indicator = rootLayer(activity).findViewWithTag("topbar-focus-indicator")
+                    ?: error("focus indicator missing")
+                idleTranslation = indicator.translationX
+                assertSame(first, rootLayer(activity).findViewWithTag(firstTag))
+                assertSame(second, rootLayer(activity).findViewWithTag(secondTag))
+            }
+
+            SystemClock.sleep(1_200)
+            onMain {
+                assertSame("an unchanged ticker must reuse the first entry", first, rootLayer(activity).findViewWithTag(firstTag))
+                assertSame("an unchanged ticker must reuse the second entry", second, rootLayer(activity).findViewWithTag(secondTag))
+                assertEquals(idleTranslation, indicator.translationX, 0.5f)
+            }
+
+            var before = 0f
+            onMain { before = indicator.translationX }
+            var secondTarget = 0f
+            onMain { secondTarget = indicatorTargetX(second) }
+            onMain { assertTrue(second.performClick()) }
+            await("second entry focused") { onMainValue { focusedIdentity(activity) == apps[1].instanceKey } }
+            val reducedMotion = onMainValue { AppMotion.reducedMotion(activity) }
+            if (reducedMotion) {
+                await("indicator settles directly on the second entry") {
+                    onMainValue { focusIndicatorTargetMatches(activity, second) }
+                }
+                onMain {
+                    assertEquals(secondTarget, indicator.translationX, 0.5f)
+                }
+            } else {
+                var midpoint = 0f
+                var beforeReverse = 0f
+                var reverseFirstFrame = 0f
+                await("strict intermediate focus frame and reversal") {
+                    onMainValue {
+                        val x = indicator.translationX
+                        val isIntermediate = x > minOf(before, secondTarget) + 2f &&
+                            x < maxOf(before, secondTarget) - 2f
+                        if (isIntermediate) {
+                            midpoint = x
+                            beforeReverse = indicator.translationX
+                            assertTrue(first.performClick())
+                            reverseFirstFrame = indicator.translationX
+                        }
+                        isIntermediate
+                    }
+                }
+
+                assertEquals(midpoint, beforeReverse, 0.001f)
+                assertTrue(
+                    "Reversing focus reset the indicator instead of continuing from its current frame",
+                    abs(reverseFirstFrame - beforeReverse) < 1f,
+                )
+                assertTrue(
+                    "The first reversed frame jumped to an endpoint",
+                    reverseFirstFrame > minOf(before, secondTarget) + 2f &&
+                        reverseFirstFrame < maxOf(before, secondTarget) - 2f,
+                )
+                await("indicator returns from the interrupted frame") {
+                    onMainValue { focusIndicatorTargetMatches(activity, first) }
+                }
+            }
+            onMain {
+                assertSame("focus changes must not recreate the first entry", first, rootLayer(activity).findViewWithTag(firstTag))
+                assertSame("focus changes must not recreate the second entry", second, rootLayer(activity).findViewWithTag(secondTag))
+                if (reducedMotion) {
+                    assertEquals("切换到 文件", first.contentDescription.toString())
+                    assertEquals("浏览器，当前焦点", second.contentDescription.toString())
+                } else {
+                    assertEquals("文件，当前焦点", first.contentDescription.toString())
+                    assertEquals("切换到 浏览器", second.contentDescription.toString())
+                }
+            }
+        }
+    }
+
+    @Test
+    fun compactOverflowListsAndFocusesEveryHiddenRunningApp() {
+        withNarrowDisplay { withDesktop { scenario ->
+            lateinit var activity: MainActivity
+            scenario.onActivity {
+                activity = it
+                it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            }
+            var compactStatus = "not observed"
+            try {
+            await("compact top bar") {
+                onMainValue {
+                    val root = rootLayer(activity)
+                    val config = activity.resources.configuration
+                    val metrics = activity.resources.displayMetrics
+                    val bounds = activity.windowManager.currentWindowMetrics.bounds
+                    val profile = GlobalUiScale.profile(activity, DesktopDisplayMode.Desktop)
+                    compactStatus = "root=${root.width}x${root.height} dp=${config.screenWidthDp}x${config.screenHeightDp} " +
+                        "dpi=${config.densityDpi} pixels=${metrics.widthPixels}x${metrics.heightPixels} " +
+                        "window=$bounds profile=$profile"
+                    root.width > 0 && root.height > 0 && !root.isLayoutRequested &&
+                        activity.resources.configuration.screenWidthDp < 600
+                }
+            }
+            } catch (failure: AssertionError) {
+                throw AssertionError("Compact viewport did not settle: $compactStatus", failure)
+            }
+            assertTrue("Compact fixture must be below 600dp", onMainValue {
+                activity.resources.configuration.screenWidthDp < 600
+            })
+
+            onMain { apps.forEach { open(activity, it) } }
+            lateinit var overflow: View
+            var merged = false
+            var master = false
+            await("compact running overflow") {
+                onMainValue {
+                    val root = rootLayer(activity)
+                    val normal = root.findViewWithTag<View>("topbar-running-overflow")
+                    val systemMenu = findByDescription(root, "应用启动器与系统菜单")
+                    val combined = systemMenu ?: findByDescription(root, "应用启动器与运行应用")
+                    merged = normal?.isShown != true && combined?.isShown == true
+                    master = merged && systemMenu != null
+                    overflow = (if (merged) combined else normal) ?: return@onMainValue false
+                    overflow.isShown && overflow.width > 0 && overflow.height > 0 && !overflow.isLayoutRequested
+                }
+            }
+            lateinit var hidden: List<DesktopApp>
+            onMain {
+                assertGloballyUsable(overflow)
+                val root = rootLayer(activity)
+                hidden = runningApps(activity).filter { app ->
+                    root.findViewWithTag<View>("topbar-running-${app.instanceKey}")?.isShown != true
+                }
+                assertTrue("there must be hidden running apps", hidden.isNotEmpty())
+                runningApps(activity).filterNot { it in hidden }.forEach { app ->
+                    assertRunningIconFits(root.findViewWithTag("topbar-running-${app.instanceKey}"))
+                }
+            }
+
+            lateinit var popup: PopupMenu
+            onMain {
+                val description = overflow.contentDescription.toString()
+                if (!merged) {
+                    hidden.forEach { assertTrue("overflow must describe ${it.label}: $description", description.contains(it.label)) }
+                    assertTrue("overflow must state its action: $description", description.contains("打开应用选择"))
+                }
+                assertTrue(overflow.performClick())
+                val controller = readField<DesktopSystemUiController>(activity, "desktopSystemUi")
+                popup = readField(controller, "runningAppsMenu")
+                assertEquals("all hidden running apps must be listed", hidden.size + if (master) 3 else if (merged) 1 else 0, popup.menu.size())
+                (0 until popup.menu.size()).forEach { index ->
+                    val item = popup.menu.getItem(index)
+                    assertNotNull("menu item must be reachable", item.title)
+                    if (!merged && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        assertEquals("切换到 ${item.title}", item.contentDescription.toString())
+                    }
+                }
+            }
+
+            val selected = hidden.first()
+            val browserItem = popup.menu.findItemIndexByTitle(selected.label)
+            onMain {
+                assertTrue(
+                    "the hidden running app must be actionable",
+                    popup.menu.performIdentifierAction(browserItem, 0),
+                )
+            }
+            await("hidden app selected from overflow") {
+                onMainValue { focusedIdentity(activity) == selected.instanceKey }
+            }
+            onMain { popup.dismiss() }
+            hidden.drop(1).forEach { app ->
+                onMain {
+                    assertTrue(overflow.performClick())
+                    val controller = readField<DesktopSystemUiController>(activity, "desktopSystemUi")
+                    popup = readField(controller, "runningAppsMenu")
+                    assertTrue(popup.menu.performIdentifierAction(popup.menu.findItemIndexByTitle(app.label), 0))
+                }
+                await("hidden app ${app.label} selected from overflow") {
+                    onMainValue { focusedIdentity(activity) == app.instanceKey }
+                }
+                onMain { popup.dismiss() }
+            }
+            if (!merged) await("compact focus indicator reaches the overflow") {
+                onMainValue { focusIndicatorTargetMatches(activity, overflow) }
+            }
+        } }
+    }
+
+    @Test
+    fun safeNarrowBarKeepsClockAndControlsReachableAtLargeDesktopFont() {
+        val context = instrumentation.targetContext
+        val originalFont = GlobalUiScale.font(context, DesktopDisplayMode.Desktop)
+        GlobalUiScale.setFont(context, DesktopDisplayMode.Desktop, 200)
+        try {
+            withDesktop(seconds = true) { scenario ->
+                lateinit var activity: MainActivity
+                scenario.onActivity { activity = it }
+                onMain { apps.forEach { open(activity, it) } }
+                await("initial top bar") {
+                    onMainValue {
+                        val root = rootLayer(activity)
+                        val center = root.findViewWithTag<View>("topbar-center-pill")
+                        center?.isShown == true && center.width > 0 &&
+                            (findByDescription(root, "控制中心")?.isShown == true ||
+                                findByDescription(root, "应用启动器与系统菜单")?.isShown == true)
+                    }
+                }
+                var initialHeight = 0
+                var originalInset = 0
+                onMain {
+                    initialHeight = readField<View>(activity, "finderBar").minimumHeight
+                    originalInset = readField<Rect>(activity, "desktopSafeInsets").left
+                }
+                for (widthDp in listOf(320, 360)) {
+                    var targetWidth = 0
+                    onMain {
+                        val bar = readField<View>(activity, "finderBar")
+                        targetWidth = (widthDp * activity.resources.displayMetrics.density).roundToInt()
+                        bar.layoutParams = bar.layoutParams.apply { width = targetWidth }
+                        readField<Rect>(activity, "desktopSafeInsets").left = 127
+                        bar.setPadding(127, bar.paddingTop, 0, bar.paddingBottom)
+                    }
+                    assertTopBarAnimationFramesDoNotOverlap(activity, targetWidth)
+                    await("safe bar $widthDp dp") {
+                        onMainValue {
+                            val bar = readField<View>(activity, "finderBar")
+                            val center = rootLayer(activity).findViewWithTag<View>("topbar-center-pill")
+                            bar.width == targetWidth && !bar.isLayoutRequested && center != null &&
+                                center.width > 0 && !center.isLayoutRequested
+                        }
+                    }
+                    var masterMenu = false
+                    var downTime = 0L
+                    var touchX = 0f
+                    var touchY = 0f
+                    onMain {
+                        val bar = readField<View>(activity, "finderBar")
+                        val root = rootLayer(activity)
+                        val controller = readField<DesktopSystemUiController>(activity, "desktopSystemUi")
+                        val clock = readField<android.widget.TextView>(controller, "clockView")
+                        assertEquals(200, GlobalUiScale.font(context, DesktopDisplayMode.Desktop))
+                        assertEquals(GlobalUiScale.profile(context, DesktopDisplayMode.Desktop).fontScale,
+                            activity.resources.configuration.fontScale, 0.001f)
+                        assertTrue("clock text must fit its height", clock.lineHeight + clock.paddingTop + clock.paddingBottom <= clock.height)
+                        assertTrue("clock text must fit its width", clock.paint.measureText(clock.text.toString()) <=
+                            clock.width - clock.paddingLeft - clock.paddingRight)
+                        val clockLayout = clock.layout ?: error("clock layout missing")
+                        for (line in 0 until clockLayout.lineCount) {
+                            assertTrue("clock glyphs must not clip", clockLayout.getLineWidth(line) <=
+                                clock.width - clock.paddingLeft - clock.paddingRight)
+                            assertEquals("clock must not ellipsize", 0, clockLayout.getEllipsisCount(line))
+                        }
+                        val center = root.findViewWithTag<View>("topbar-center-pill") ?: error("clock missing")
+                        val launcher = findByDescription(root, "应用启动器与系统菜单")
+                            ?: findByDescription(root, "应用启动器与运行应用")
+                            ?: findByDescription(root, "应用启动器") ?: error("launcher missing")
+                        val control = findByDescription(root, "控制中心")?.takeIf { it.isShown }
+                        masterMenu = control == null
+                        val location = IntArray(2).also(bar::getLocationOnScreen)
+                        val safe = Rect(location[0] + bar.paddingLeft, location[1] + bar.paddingTop,
+                            location[0] + bar.width - bar.paddingRight, location[1] + bar.height)
+                        val rects = listOfNotNull(launcher, center, control).map { view ->
+                            val rect = Rect()
+                            assertTrue("${view.contentDescription} must be visible", view.getGlobalVisibleRect(rect))
+                            val viewLocation = IntArray(2).also(view::getLocationOnScreen)
+                            assertEquals("${view.contentDescription} must be fully visible",
+                                Rect(viewLocation[0], viewLocation[1], viewLocation[0] + view.width, viewLocation[1] + view.height), rect)
+                            assertTrue("$rect must be inside safe bar $safe", safe.contains(rect))
+                            rect
+                        }
+                        val overflow = root.findViewWithTag<View>("topbar-running-overflow")
+                        if (overflow?.isShown == true) {
+                            val visible = Rect()
+                            val pos = IntArray(2).also(overflow::getLocationOnScreen)
+                            assertTrue("running overflow must be visible", overflow.getGlobalVisibleRect(visible))
+                            assertEquals(Rect(pos[0], pos[1], pos[0] + overflow.width, pos[1] + overflow.height), visible)
+                            assertTrue("running overflow must be in safe bar", safe.contains(visible))
+                            assertFalse("running overflow overlaps clock", Rect.intersects(visible, rects[1]))
+                        }
+                        for (i in rects.indices) for (j in i + 1 until rects.size) {
+                            assertFalse("top bar sections overlap: ${rects[i]} / ${rects[j]}", Rect.intersects(rects[i], rects[j]))
+                        }
+                        val rootLocation = IntArray(2).also(root::getLocationOnScreen)
+                        val actionRect = if (control == null) rects[0] else rects[2]
+                        touchX = actionRect.centerX().toFloat() - rootLocation[0]
+                        touchY = actionRect.centerY().toFloat() - rootLocation[1]
+                        downTime = SystemClock.uptimeMillis()
+                        val down = android.view.MotionEvent.obtain(downTime, downTime, android.view.MotionEvent.ACTION_DOWN, touchX, touchY, 0)
+                        try {
+                            assertTrue("control center DOWN must reach its view", root.dispatchTouchEvent(down))
+                        } finally {
+                            down.recycle()
+                        }
+                    }
+                    SystemClock.sleep(80)
+                    onMain {
+                        val up = android.view.MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), android.view.MotionEvent.ACTION_UP, touchX, touchY, 0)
+                        try {
+                            assertTrue("control center UP must reach its view", rootLayer(activity).dispatchTouchEvent(up))
+                        } finally {
+                            up.recycle()
+                        }
+                    }
+                    if (masterMenu) {
+                        await("system menu shown after touch") {
+                            onMainValue {
+                                val controller = readField<DesktopSystemUiController>(activity, "desktopSystemUi")
+                                readField<PopupMenu?>(controller, "runningAppsMenu") != null
+                            }
+                        }
+                        onMain {
+                            val controller = readField<DesktopSystemUiController>(activity, "desktopSystemUi")
+                            val menu = readField<PopupMenu>(controller, "runningAppsMenu")
+                            assertNotNull(menu.menu.findItem(menu.menu.findItemIndexByTitle("通知中心")))
+                            assertTrue(menu.menu.performIdentifierAction(menu.menu.findItemIndexByTitle("控制中心"), 0))
+                            menu.dismiss()
+                        }
+                    }
+                    await("control center shown after touch") {
+                        onMainValue {
+                            val controller = readField<DesktopSystemUiController>(activity, "desktopSystemUi")
+                            readField<android.widget.PopupWindow?>(controller, "activePanelPopup")?.isShowing == true
+                        }
+                    }
+                    onMain {
+                        val controller = readField<DesktopSystemUiController>(activity, "desktopSystemUi")
+                        val popup = readField<android.widget.PopupWindow>(controller, "activePanelPopup")
+                        assertTrue(popup.isShowing)
+                        popup.dismiss()
+                    }
+                }
+                onMain {
+                    val bar = readField<View>(activity, "finderBar")
+                    bar.layoutParams = bar.layoutParams.apply { width = ViewGroup.LayoutParams.MATCH_PARENT }
+                    readField<Rect>(activity, "desktopSafeInsets").left = originalInset
+                    bar.setPadding(originalInset, bar.paddingTop, bar.paddingRight, bar.paddingBottom)
+                }
+                await("top bar height restored") {
+                    onMainValue { readField<View>(activity, "finderBar").minimumHeight == initialHeight }
+                }
+            }
+        } finally {
+            GlobalUiScale.setFont(context, DesktopDisplayMode.Desktop, originalFont)
+        }
+    }
+
+    private fun withNarrowDisplay(block: () -> Unit) {
+        fun shell(command: String): String = android.os.ParcelFileDescriptor.AutoCloseInputStream(
+            instrumentation.uiAutomation.executeShellCommand(command),
+        ).bufferedReader().use { it.readText() }
+        val originalSize = shell("wm size")
+        val originalDensity = shell("wm density")
+        val overrideSize = Regex("Override size:\\s*(\\d+x\\d+)").find(originalSize)?.groupValues?.get(1)
+        try {
+            val commandOutput = shell("wm size 400x400")
+            val actualSize = shell("wm size")
+            assertTrue("Narrow size command failed: output=$commandOutput size=$actualSize density=$originalDensity",
+                Regex("Override size:\\s*400x400").containsMatchIn(actualSize))
+            block()
+        } finally {
+            shell(if (overrideSize == null) "wm size reset" else "wm size $overrideSize")
+            assertEquals("Original display size must be restored", originalSize.trim(), shell("wm size").trim())
+            assertEquals("Display density must remain unchanged", originalDensity.trim(), shell("wm density").trim())
+        }
+    }
+
+    private fun withDesktop(seconds: Boolean? = null, block: (ActivityScenario<MainActivity>) -> Unit) {
+        val store = DesktopCustomizationStore(instrumentation.targetContext)
+        val original = store.load()
+        store.save(
+            original.copy(
+                displayMode = DesktopDisplayMode.Desktop,
+                windowMode = DesktopWindowMode.Rules,
+                autoHideDock = false,
+                finderEnabled = true,
+                finderShowSeconds = seconds ?: original.finderShowSeconds,
+                lockLandscape = false,
+            ),
+        )
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use(block)
+        } finally {
+            store.save(original)
+        }
+    }
+
+    private fun focusIndicatorTargetMatches(activity: MainActivity, target: View): Boolean {
+        val root = rootLayer(activity)
+        val indicator = root.findViewWithTag<View>("topbar-focus-indicator") ?: return false
+        return indicator.visibility == View.VISIBLE &&
+            indicator.alpha == 1f &&
+            abs(indicator.translationX - indicatorTargetX(target)) < 1f
+    }
+
+    private fun indicatorTargetX(target: View): Float {
+        val host = target.parent as? ViewGroup ?: error("focus target has no host")
+        return (host.left + target.left).toFloat()
+    }
+
+    private fun assertGloballyUsable(view: View) {
+        val visible = Rect()
+        assertTrue("overflow is absent from the visible window: ${describeAncestors(view)}", view.getGlobalVisibleRect(visible))
+        val location = IntArray(2)
+        view.getLocationOnScreen(location)
+        val centerX = location[0] + view.width / 2
+        val centerY = location[1] + view.height / 2
+        assertTrue("overflow center is clipped out of the window", visible.contains(centerX, centerY))
+        val minimumVisiblePx = (20f * view.resources.displayMetrics.density).roundToInt()
+        assertTrue(
+            "overflow is only ${visible.width()}x${visible.height()}px visible",
+            visible.width() >= minimumVisiblePx && visible.height() >= minimumVisiblePx,
+        )
+    }
+
+    private fun assertRunningIconFits(view: View) {
+        val button = view as MaterialButton
+        val visible = Rect()
+        assertTrue("running entry is not globally visible: ${describeAncestors(button)}", button.getGlobalVisibleRect(visible))
+        val location = IntArray(2)
+        button.getLocationOnScreen(location)
+        val full = Rect(location[0], location[1], location[0] + button.width, location[1] + button.height)
+        assertEquals("running entry must not be clipped: ${describeAncestors(button)}", full, visible)
+
+        val drawable = button.compoundDrawablesRelative[0] ?: error("running icon missing")
+        val bounds = drawable.bounds
+        assertTrue("running icon bounds must be nonempty: $bounds", bounds.width() > 0 && bounds.height() > 0)
+        val originX = if (button.layoutDirection == View.LAYOUT_DIRECTION_RTL) {
+            button.width - button.paddingRight - bounds.width()
+        } else {
+            button.paddingLeft
+        }
+        val left = originX + bounds.left
+        val right = left + bounds.width()
+        val top = button.paddingTop + (button.height - button.paddingTop - button.paddingBottom - bounds.height()) / 2 + bounds.top
+        val bottom = top + bounds.height()
+        assertTrue("running icon must fit inside entry: [$left,$top,$right,$bottom] / ${button.width}x${button.height}",
+            left >= 0 && right <= button.width && top >= 0 && bottom <= button.height)
+        assertTrue("running icon must be horizontally centered: [$left,$right] / ${button.width}",
+            abs((left + right) / 2f - button.width / 2f) <= 1f)
+    }
+
+    private fun describeAncestors(view: View): String {
+        val entries = mutableListOf<String>()
+        var current: View? = view
+        while (current != null) {
+            val rect = Rect()
+            val location = IntArray(2)
+            current.getLocationOnScreen(location)
+            val visible = current.getGlobalVisibleRect(rect)
+            entries += "${current.javaClass.simpleName}(tag=${current.tag},pos=${location[0]},${location[1]}," +
+                "size=${current.width}x${current.height},visible=$visible:$rect,alpha=${current.alpha}," +
+                "translation=${current.translationX},${current.translationY},layoutPending=${current.isLayoutRequested})"
+            current = current.parent as? View
+        }
+        return entries.joinToString(" -> ")
+    }
+
+    private fun focusedIdentity(activity: MainActivity): String? {
+        val manager = readField<NiriStyleWindowManager>(activity, "niriManager")
+        val focusedId = manager.snapshot().focusedWindowId.takeIf { it >= 0 } ?: return null
+        return readField<Map<Int, DesktopApp>>(activity, "windowApps")[focusedId]?.instanceKey
+    }
+
+    private fun runningApps(activity: MainActivity): List<DesktopApp> =
+        readField<Map<Int, DesktopApp>>(activity, "windowApps").values
+            .filter { it.packageName.isNotBlank() }
+            .distinctBy { it.instanceKey }
+
+    private fun open(activity: MainActivity, app: DesktopApp) {
+        MainActivity::class.java.getDeclaredMethod(
+            "openAppFromChrome",
+            DesktopApp::class.java,
+            View::class.java,
+        ).apply { isAccessible = true }.invoke(activity, app, null)
+    }
+
+    private fun rootLayer(activity: MainActivity): ViewGroup =
+        readField<FrameLayout>(activity, "rootLayer")
+
+    private fun findByDescription(view: View, description: String): View? {
+        if (view.contentDescription?.toString() == description) return view
+        if (view is ViewGroup) for (index in 0 until view.childCount) {
+            findByDescription(view.getChildAt(index), description)?.let { return it }
+        }
+        return null
+    }
+
+    private fun assertTopBarAnimationFramesDoNotOverlap(activity: MainActivity, targetWidth: Int) {
+        val done = java.util.concurrent.CountDownLatch(1)
+        val failures = mutableListOf<String>()
+        var sampled = 0
+        lateinit var listener: android.view.ViewTreeObserver.OnDrawListener
+        onMain {
+            val root = rootLayer(activity)
+            var remaining = 12
+            listener = android.view.ViewTreeObserver.OnDrawListener {
+                val bar = readField<View>(activity, "finderBar")
+                if (bar.width == targetWidth && bar.paddingLeft == 127) {
+                    val center = root.findViewWithTag<View>("topbar-center-pill")
+                    val master = findByDescription(root, "应用启动器与系统菜单")
+                    val launcher = master ?: findByDescription(root, "应用启动器与运行应用") ?: findByDescription(root, "应用启动器")
+                    val control = findByDescription(root, "控制中心")?.takeIf { it.isShown }
+                    val rects = listOfNotNull(launcher, center, control).map { view ->
+                        Rect().also { view.getGlobalVisibleRect(it) }
+                    }
+                    if (rects.size == (if (master != null) 2 else 3) && rects.all { !it.isEmpty }) sampled++
+                    else failures += "top bar section not visible during frame: $rects"
+                    if (rects.size >= 2 && (Rect.intersects(rects[0], rects[1]) || (rects.size == 3 && Rect.intersects(rects[1], rects[2])))) {
+                        failures += "overlap during frame: $rects"
+                    }
+                    if (--remaining == 0) done.countDown()
+                }
+                if (remaining > 0) root.postInvalidateOnAnimation()
+            }
+            root.viewTreeObserver.addOnDrawListener(listener)
+            root.postInvalidateOnAnimation()
+        }
+        try {
+            assertTrue("top bar frame sampling timed out", done.await(3, java.util.concurrent.TimeUnit.SECONDS))
+        } finally {
+            onMain {
+                val observer = rootLayer(activity).viewTreeObserver
+                if (observer.isAlive) observer.removeOnDrawListener(listener)
+            }
+        }
+        assertTrue("top bar sections were not sampled", sampled > 0)
+        assertTrue(failures.joinToString(), failures.isEmpty())
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun <T> readField(instance: Any, name: String): T =
+        instance.javaClass.getDeclaredField(name).apply { isAccessible = true }.get(instance) as T
+
+    private fun onMainValue(block: () -> Boolean): Boolean {
+        var result = false
+        instrumentation.runOnMainSync { result = block() }
+        return result
+    }
+
+    private fun onMain(block: () -> Unit) {
+        instrumentation.runOnMainSync(block)
+    }
+
+    private fun await(stage: String, condition: () -> Boolean) {
+        val deadline = SystemClock.uptimeMillis() + 6_000
+        while (SystemClock.uptimeMillis() < deadline) {
+            if (condition()) return
+            SystemClock.sleep(5)
+        }
+        throw AssertionError("Timed out: $stage")
+    }
+
+    private fun android.view.Menu.findItemIndexByTitle(title: String): Int =
+        (0 until size()).firstOrNull { getItem(it).title.toString() == title }
+            ?: error("menu item missing: $title")
+}

@@ -35,6 +35,7 @@ class BorderlessDesktopWindow(
     private val onBoundsChanged: (Int, Rect) -> Unit,
     private val onMoveFinished: (Int, Rect) -> Unit,
     private val onResizeFinished: (Int, Rect) -> Unit,
+    private val windowActionItems: (Int) -> List<KotlinDesignActionMenu.Item> = { emptyList() },
     private val dialogStyle: Boolean = false,
     private var title: String = "",
     private val icon: Drawable? = null,
@@ -247,6 +248,8 @@ class BorderlessDesktopWindow(
             gravity = Gravity.CENTER_VERTICAL
             isClickable = true
             isFocusable = true
+            contentDescription = "窗口标题与操作菜单"
+            setOnClickListener { showActionMenu(this) }
             setOnTouchListener { view, event -> handleTouch(view, event) }
             if (icon != null) {
                 addView(ImageView(context).apply {
@@ -343,13 +346,13 @@ class BorderlessDesktopWindow(
     }
 
     fun applyRuleBounds(bounds: Rect) {
-        val width = bounds.width().coerceAtLeast(minWidthPx)
-        val height = bounds.height().coerceAtLeast(minHeightPx)
+        val width = bounds.width()
+        val height = bounds.height()
         val params = (layoutParams as? FrameLayout.LayoutParams) ?: FrameLayout.LayoutParams(width, height)
         params.width = width
         params.height = height
         params.leftMargin = bounds.left
-        params.topMargin = bounds.top.coerceAtLeast(0)
+        params.topMargin = bounds.top
         layoutParams = params
     }
 
@@ -365,11 +368,15 @@ class BorderlessDesktopWindow(
     fun dismissActionMenu() {
         actionMenu?.dismiss()
         actionMenu = null
+        KotlinDesignActionMenu.dismissActive()
     }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
-        if (event.actionMasked == MotionEvent.ACTION_DOWN) onFocusRequested(windowId)
-        return super.dispatchTouchEvent(event)
+        val handled = super.dispatchTouchEvent(event)
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            post { if (isAttachedToWindow) onFocusRequested(windowId) }
+        }
+        return handled
     }
 
     override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
@@ -477,25 +484,26 @@ class BorderlessDesktopWindow(
         return false
     }
 
-    private fun showActionMenu() {
+    private fun showActionMenu(anchor: View = handle) {
         dismissActionMenu()
         val items = buildList {
-                        add(KotlinDesignActionMenu.Item(1, "最小化", iconRes = R.drawable.ic_minimize_24) {
+            addAll(windowActionItems(windowId))
+            add(KotlinDesignActionMenu.Item(1, "最小化", groupId = 10, iconRes = R.drawable.ic_minimize_24) {
                 android.util.Log.i("AndroiddesktopMotion", "action minimize windowId=$windowId")
                 onMinimizeRequested(this@BorderlessDesktopWindow.windowId)
             })
 
             if (!dialogStyle) {
-                add(KotlinDesignActionMenu.Item(2, if (fullscreen) "退出全屏" else "全屏", iconRes = R.drawable.ic_fullscreen_24) { onFullscreenRequested(this@BorderlessDesktopWindow.windowId) })
+                add(KotlinDesignActionMenu.Item(2, if (fullscreen) "退出全屏" else "全屏", groupId = 10, iconRes = R.drawable.ic_fullscreen_24) { onFullscreenRequested(this@BorderlessDesktopWindow.windowId) })
             }
-                        add(KotlinDesignActionMenu.Item(3, "关闭", iconRes = R.drawable.ic_close_24, destructive = true) {
+            add(KotlinDesignActionMenu.Item(3, "关闭", groupId = 11, iconRes = R.drawable.ic_close_24, destructive = true) {
                 android.util.Log.i("AndroiddesktopMotion", "action close windowId=$windowId")
                 onCloseRequested(this@BorderlessDesktopWindow.windowId)
             })
 
         }
         actionMenu = KotlinDesignActionMenu.show(
-            anchor = handle,
+            anchor = anchor,
             gravity = Gravity.CENTER_HORIZONTAL,
             items = items,
         )

@@ -45,6 +45,7 @@ import android.widget.FrameLayout
 import android.widget.GridLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.PopupMenu
 import android.widget.PopupWindow
 import android.widget.ScrollView
 import android.widget.TextView
@@ -55,6 +56,7 @@ import androidx.core.graphics.ColorUtils
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.core.view.doOnNextLayout
 
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.card.MaterialCardView
@@ -97,6 +99,7 @@ class DesktopSystemUiController(
         fun coreStatusLabel(): String
         fun coreStatusDescription(): String
         fun customization(): DesktopCustomization
+        fun onTopBarHeightChanged(bar: View)
         fun showLauncher(focusSearch: Boolean)
 
         fun showDesktop()
@@ -106,6 +109,7 @@ class DesktopSystemUiController(
         fun openWorkbench()
 
         fun openPerformance()
+        fun showDisplayOutput()
 
                 fun pickWallpaper()
         fun addDesktopWidget(type: DesktopWidgetType)
@@ -134,6 +138,18 @@ class DesktopSystemUiController(
         private var clockView: TextView? = null
         private var runningAppsHost: LinearLayout? = null
     private var runningAppsRegion: View? = null
+    private var runningAppsRail: FrameLayout? = null
+    private var runningAppsFocusIndicator: View? = null
+    private var runningAppsFocusLayoutListener: View.OnLayoutChangeListener? = null
+    private var runningAppsOverflowButton: TextView? = null
+    private var runningAppsMenu: PopupMenu? = null
+    private var runningAppButtons = LinkedHashMap<String, MaterialButton>()
+    private var compactRunningApps = false
+    private var visibleRunningLimit = MAX_TOP_BAR_RUNNING_APPS
+    private var runningAppsMerged = false
+    private var runningStructureGeneration = 0
+    private var mergedLauncherButton: View? = null
+    private var renderedRunningCount = 0
 
     private var notificationAppsHost: LinearLayout? = null
 
@@ -156,9 +172,12 @@ class DesktopSystemUiController(
     private var cpuView: TextView? = null
         private var centerRegion: FrameLayout? = null
     private var centerRegionWidthAnimator: ValueAnimator? = null
+    private var centerNaturalWidth = 0
+    private var centerAvailableWidth = 0
     private var lastCpuTotal: Long = 0L
     private var lastCpuIdle: Long = 0L
     private var lastTopBarAppsSignature = ""
+    private var lastTopBarFocusedIdentity: String? = null
     private var lastNotificationAppsSignature = ""
 
 
@@ -196,6 +215,10 @@ class DesktopSystemUiController(
         islandHideRunnable = null
         centerRegionWidthAnimator?.cancel()
         centerRegionWidthAnimator = null
+        runningAppsFocusLayoutListener?.let { runningAppsRail?.removeOnLayoutChangeListener(it) }
+        runningAppsFocusLayoutListener = null
+        runningAppsMenu?.dismiss()
+        runningAppsMenu = null
         activePanelPopup?.dismiss()
         activePanelPopup = null
         activePanelContainer = null
@@ -209,6 +232,7 @@ class DesktopSystemUiController(
         val compactPortrait =
             resourcesConfig.orientation == android.content.res.Configuration.ORIENTATION_PORTRAIT
         val compactChrome = compactPortrait || resourcesConfig.screenWidthDp < 900
+        compactRunningApps = resourcesConfig.screenWidthDp < 600
 
         val bar = FrameLayout(activity).apply {
             setPadding(dp(8), dp(4), dp(8), dp(4))
@@ -235,36 +259,72 @@ class DesktopSystemUiController(
             clipToPadding = true
             contentDescription = "系统栏左侧：应用与运行任务"
         }
+        // The compact capsule has no spare width while its contents change. Keep its measured
+        // width in sync with the running entries instead of clipping them during layout changes.
+        if (!compactRunningApps) AppMotion.installTopBarStructureMotion(leftCluster)
+        val launcherButton = topBarIconButton(R.drawable.ic_launchpad_rocket_24, "应用启动器", leftCapsuleOnColor) { callbacks.showLauncher(false) }
+        mergedLauncherButton = launcherButton
         val launcherWorkspace = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            addView(topBarIconButton(R.drawable.ic_launchpad_rocket_24, "应用启动器", leftCapsuleOnColor) { callbacks.showLauncher(false) })
+            addView(launcherButton)
             if (config.workbenchEnabled && !compactPortrait) {
                 addView(topBarIconButton(R.drawable.ic_workspace_24, "工作区概览", leftCapsuleOnColor) { callbacks.openWorkbench() })
             }
         }
         leftCluster.addView(launcherWorkspace, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
-        runningAppsHost = LinearLayout(activity).apply {
+        val runningHost = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             clipChildren = true
             clipToPadding = true
             contentDescription = "运行中的应用"
         }
-        if (!compactChrome) {
-            runningAppsRegion = runningAppsHost
-            leftCluster.addView(
-                runningAppsHost,
-                LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT).apply { marginStart = dp(6) },
+        runningAppsHost = runningHost
+        if (!compactRunningApps) AppMotion.installTopBarStructureMotion(runningHost)
+        runningAppButtons.clear()
+        runningAppsOverflowButton = null
+        val focusIndicator = View(activity).apply {
+            background = Material3Tokens.surface(
+                ColorUtils.setAlphaComponent(leftCapsuleOnColor, 36),
+                dp(12),
             )
-        } else {
-            runningAppsRegion = null
+            alpha = 0f
+            visibility = View.GONE
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            tag = "topbar-focus-indicator"
+        }
+        runningAppsFocusIndicator = focusIndicator
+        runningAppsRail = FrameLayout(activity).apply {
+            clipChildren = false
+            clipToPadding = false
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            tag = "topbar-running-region"
+            addView(
+                focusIndicator,
+                FrameLayout.LayoutParams(
+                    runningAppEntryWidthPx(),
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    Gravity.START or Gravity.CENTER_VERTICAL,
+                ),
+            )
+            addView(
+                runningHost,
+                FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT),
+            )
+        }.also { rail ->
+            runningAppsRegion = rail
+            leftCluster.addView(
+                rail,
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT).apply {
+                    marginStart = dp(TOP_BAR_BUTTON_SPACING_DP)
+                },
+            )
         }
 
-        // 顶栏采用“多段独立胶囊”：左侧应用胶囊、中央时钟胶囊、右侧状态/操作胶囊各自独立成面，
-        // 胶囊之间的空隙直接透出桌面（壁纸或启动台背景）。这里用「弹性空隙 + 固定空隙」的线性行排布，
-        // 不再把整行塞进同一个填充宽度的表面里（那会退化成一条通栏任务栏）。
+        // 顶栏保留左、操作、通知三段 Material 表面；三段共用底色、描边和间距，
+        // 中央时钟继续直接落在壁纸上，维持 niri 式轻量分组。
         val leftSlotHost = FrameLayout(activity).apply {
             clipChildren = true
             clipToPadding = true
@@ -283,7 +343,7 @@ class DesktopSystemUiController(
         clockView = label("--:--", 15f, true, Material3Tokens.OnSurface).apply {
             gravity = Gravity.CENTER
             contentDescription = "时间"
-            setPadding(dp(14), dp(6), dp(14), dp(6))
+            setPadding(dp(6), dp(6), dp(6), dp(6))
             background = Material3Tokens.ripple(Color.TRANSPARENT, dp(config.finderCornerRadiusDp))
             AppMotion.installPressFeedback(this)
             setOnClickListener { showDateTimePanel(this) }
@@ -291,7 +351,7 @@ class DesktopSystemUiController(
         // 中央时钟的宽度必须给足：WRAP_CONTENT 会按占位串 "--:--" 测量，随后 setText 换成
         // 真实时间时文字比内容区更宽而溢出，表现为"时钟偏右"。这里用固定宽度 + 居中，
         // 让任意时间格式（HH:mm / HH:mm:ss）都稳定居中。
-        centerLayer.addView(clockView, FrameLayout.LayoutParams(dp(CENTER_TIME_WIDTH_DP), dp(46), Gravity.CENTER))
+        centerLayer.addView(clockView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER))
         androidx.core.view.ViewCompat.postOnAnimationDelayed(centerLayer, {
             val cv = clockView
             if (cv != null) {
@@ -312,17 +372,24 @@ class DesktopSystemUiController(
             }
         }, 1500L)
         messageIslandView = buildIslandView().also { island ->
-            centerLayer.addView(island, FrameLayout.LayoutParams(dp(CENTER_ISLAND_WIDTH_DP), dp(46), Gravity.CENTER))
+            centerLayer.addView(island, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER))
         }
-        centerRegion = centerLayer
+        val centerPill = topBarRegion(centerLayer, config)
+        centerPill.tag = "topbar-center-pill"
+        centerLayer.layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        centerPill.contentDescription = "系统栏中央：时间与实时通知"
+        centerRegion = centerPill
+        val centerHeight = maxOf(capsuleHeightPx(), dp(48), clockView!!.lineHeight + clockView!!.paddingTop + clockView!!.paddingBottom)
+        bar.minimumHeight = maxOf(dp(TOP_BAR_MIN_HEIGHT_DP), centerHeight + dp(8))
 
         // 左端：应用胶囊（启动台 / 工作区 / 运行中的应用）。
         val capsuleHeight = capsuleHeightPx()
         val capsuleLp = { width: Int ->
             LinearLayout.LayoutParams(width, capsuleHeight).apply { gravity = Gravity.CENTER_VERTICAL }
         }
+        val leftSurface = topBarRegion(leftSlotHost, config)
         systemRow.addView(
-            topBarRegion(leftSlotHost, config, Material3Tokens.PrimaryContainer),
+            leftSurface,
             capsuleLp(ViewGroup.LayoutParams.WRAP_CONTENT),
         )
         // 左端胶囊之后放一个弹性空隙，把右侧整组胶囊推到最右。
@@ -364,78 +431,142 @@ class DesktopSystemUiController(
             soundView = null
         }
         controls.addView(topBarIconButton(R.drawable.ic_tune_24, "控制中心", controlsCapsuleOnColor) { anchor -> showControlCenter(anchor) })
+        val optionalControls = (0 until controls.childCount - 1).map { controls.getChildAt(it) }
         // 操作按钮单独成一枚胶囊，与右侧通知胶囊之间留出可见空隙。
-        systemRow.addView(fixedSpacer(TOP_BAR_CAPSULE_GAP_DP), LinearLayout.LayoutParams(dp(TOP_BAR_CAPSULE_GAP_DP), ViewGroup.LayoutParams.MATCH_PARENT))
-        systemRow.addView(topBarRegion(controls, config, Material3Tokens.SecondaryContainer), capsuleLp(ViewGroup.LayoutParams.WRAP_CONTENT))
+        val controlsGap = fixedSpacer(TOP_BAR_CAPSULE_GAP_DP)
+        systemRow.addView(controlsGap, LinearLayout.LayoutParams(dp(TOP_BAR_CAPSULE_GAP_DP), ViewGroup.LayoutParams.MATCH_PARENT))
+        val controlsSurface = topBarRegion(controls, config)
+        systemRow.addView(controlsSurface, capsuleLp(ViewGroup.LayoutParams.WRAP_CONTENT))
 
         // 右端最外侧：通知 / 托盘区。对照参考，它是与操作区分开的一枚独立胶囊。
-        systemRow.addView(fixedSpacer(TOP_BAR_CAPSULE_GAP_DP), LinearLayout.LayoutParams(dp(TOP_BAR_CAPSULE_GAP_DP), ViewGroup.LayoutParams.MATCH_PARENT))
-        systemRow.addView(topBarRegion(rightCluster, config, Material3Tokens.TertiaryContainer), capsuleLp(ViewGroup.LayoutParams.WRAP_CONTENT))
+        val notificationGap = fixedSpacer(TOP_BAR_CAPSULE_GAP_DP)
+        systemRow.addView(notificationGap, LinearLayout.LayoutParams(dp(TOP_BAR_CAPSULE_GAP_DP), ViewGroup.LayoutParams.MATCH_PARENT))
+        val notificationSurface = topBarRegion(rightCluster, config)
+        systemRow.addView(notificationSurface, capsuleLp(ViewGroup.LayoutParams.WRAP_CONTENT))
 
         bar.addView(
             systemRow,
-            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER).apply {
-                marginStart = dp(TOP_BAR_EDGE_INSET_DP)
-                marginEnd = dp(TOP_BAR_EDGE_INSET_DP)
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, bar.minimumHeight, Gravity.TOP).apply {
+                marginStart = dp(topBarEdgeInsetDp())
+                marginEnd = dp(topBarEdgeInsetDp())
             },
         )
 
-        // 中央时钟：对照 niri 参考，时钟是直接落在壁纸上的裸文字，不套胶囊背景。
-        // 它被放在 bar 的独立居中覆盖层里，而不是 systemRow 里——因为 systemRow 用
-        // 等权重弹性空隙时，中央块的"居中"只在左右两侧总宽相等时才成立；实测左右
-        // 胶囊宽度差别很大，时钟会明显偏左/偏右。这里用 FrameLayout 的 Gravity.CENTER
-        // 保证无论两端胶囊多宽，时钟都精确居中。
-        //
-        // 注意：bar 自身的左右 padding 由 MainActivity.applyDesktopSafeInsets() 覆写成
-        // desktopSafeInsets.left/right。FrameLayout 的子节点用 MATCH_PARENT 时宽度取的是
-        // 父的「内容区」（已扣 padding），Gravity.CENTER 也按内容区居中，于是时钟会跟着
-        // 安全区一起偏移——实测右侧 padding 为 0 而左侧为 127px 时，时钟整整偏右 64px。
-        // 参考里的时钟是相对整屏居中的，不该被安全区推开，所以这里用负 margin 把 bar 的
-        // 左右 padding 抵消掉，让覆盖层始终铺满 bar 的完整宽度。
+        // 中央文字尽量保持屏幕几何居中，并受左右胶囊和安全区的实际边界约束。
         val centerLp = FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            capsuleHeight,
-            Gravity.TOP or Gravity.CENTER_HORIZONTAL,
+            dp(CENTER_TIME_WIDTH_DP),
+            centerHeight,
+            Gravity.TOP or Gravity.LEFT,
         ).apply {
-            topMargin = dp(4) + (dp(TOP_BAR_MIN_HEIGHT_DP) - dp(4) * 2 - capsuleHeight).coerceAtLeast(0) / 2
+            topMargin = (bar.minimumHeight - centerHeight).coerceAtLeast(0) / 2
         }
-        syncCenterLayerInsets(bar, centerLayer, centerLp)
-        bar.addView(centerLayer, centerLp)
-        // bar 的 padding 是构建之后才被覆写的，这里在每次布局变化后重新同步一次负 margin，
-        // 保证时钟在任何 inset 组合下都相对整屏居中。
-        bar.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-            syncCenterLayerInsets(bar, centerLayer, centerLayer.layoutParams as? FrameLayout.LayoutParams)
+        bar.addView(centerPill, centerLp)
+        var updating = false
+        var masterMenu = false
+        val updateBudget = {
+            if (!updating && systemRow.width > 0) {
+                updating = true
+                val text = if (config.finderShowSeconds) "88:88:88" else "88:88"
+                val clock = clockView!!
+                val clockWidth = maxOf(dp(48), kotlin.math.ceil(clock.paint.measureText(text)).toInt() + clock.paddingLeft + clock.paddingRight + centerPill.paddingLeft + centerPill.paddingRight)
+                val entryWidth = runningAppEntryWidthPx() + dp(TOP_BAR_BUTTON_SPACING_DP)
+                val appCount = renderedRunningCount
+                val launcherWidth = capsuleHeight + dp(TOP_BAR_BUTTON_SPACING_DP)
+                val minimalLeft = launcherWidth + dp(topBarSurfacePaddingDp() * 2 + TOP_BAR_BUTTON_SPACING_DP)
+                val fullGap = dp(TOP_BAR_CAPSULE_GAP_DP)
+                val needsMaster = systemRow.width < minimalLeft + capsuleHeight + dp(topBarSurfacePaddingDp() * 2 + TOP_BAR_BUTTON_SPACING_DP) + clockWidth + fullGap * 4
+                val gap = if (needsMaster) dp(2) else fullGap
+                val baseControl = capsuleHeight + dp(topBarSurfacePaddingDp() * 2 + TOP_BAR_BUTTON_SPACING_DP) + gap * 2
+                val notificationWidth = capsuleHeight + dp(topBarSurfacePaddingDp() * 2 + TOP_BAR_BUTTON_SPACING_DP)
+                val twoRows = needsMaster && systemRow.width < minimalLeft + clockWidth + gap * 2
+                val firstRowHeight = if (twoRows) maxOf(dp(TOP_BAR_MIN_HEIGHT_DP), capsuleHeight + dp(8)) else maxOf(dp(TOP_BAR_MIN_HEIGHT_DP), centerHeight + dp(8))
+                val desiredHeight = if (twoRows) firstRowHeight + centerHeight + dp(4) else firstRowHeight
+                if (bar.minimumHeight != desiredHeight) {
+                    bar.minimumHeight = desiredHeight
+                    callbacks.onTopBarHeightChanged(bar)
+                }
+                if (systemRow.layoutParams.height != firstRowHeight) {
+                    systemRow.layoutParams = systemRow.layoutParams.apply { height = firstRowHeight }
+                }
+                controlsSurface.visibility = if (needsMaster) View.GONE else View.VISIBLE
+                controlsGap.visibility = if (needsMaster) View.GONE else View.VISIBLE
+                notificationGap.visibility = if (needsMaster) View.GONE else View.VISIBLE
+                val showWorkbench = !needsMaster && systemRow.width >= minimalLeft + launcherWidth + baseControl + clockWidth + minimumRunningWidth(appCount, entryWidth) + gap * 2
+                if (launcherWorkspace.childCount > 1) launcherWorkspace.getChildAt(1).visibility = if (showWorkbench) View.VISIBLE else View.GONE
+                val baseLeft = minimalLeft + if (showWorkbench && launcherWorkspace.childCount > 1) launcherWidth else 0
+                val separateNotification = !needsMaster && systemRow.width >= baseLeft + baseControl + notificationWidth + minimumRunningWidth(appCount, entryWidth) + clockWidth + gap * 2
+                notificationSurface.visibility = if (separateNotification) View.VISIBLE else View.GONE
+                val baseRight = if (needsMaster) 0 else baseControl + if (separateNotification) notificationWidth else 0
+                val fullOptional = optionalControls.size * (capsuleHeight + dp(TOP_BAR_BUTTON_SPACING_DP))
+                val minimumRunning = minimumRunningWidth(appCount, entryWidth)
+                val showOptional = !needsMaster && systemRow.width >= baseLeft + baseRight + fullOptional + minimumRunning + clockWidth + gap * 2
+                optionalControls.forEach { it.visibility = if (showOptional) View.VISIBLE else View.GONE }
+                val notifications = notificationAppsHost!!
+                val extraNotificationCount = (notifications.childCount - 1).coerceAtLeast(0)
+                val available = (systemRow.width - baseLeft - baseRight - (if (showOptional) fullOptional else 0) - clockWidth - gap * 2).coerceAtLeast(0)
+                val merged = needsMaster || (appCount > 0 && available < entryWidth)
+                if (merged != runningAppsMerged || masterMenu != needsMaster) {
+                    runningStructureGeneration++
+                    runningAppsMerged = merged
+                    masterMenu = needsMaster
+                    launcherButton.contentDescription = if (masterMenu) "应用启动器与系统菜单" else if (merged) "应用启动器与运行应用" else "应用启动器"
+                    launcherButton.setOnClickListener { anchor ->
+                        if (runningAppsMerged) showLauncherAndRunningAppsMenu(anchor, masterMenu) else callbacks.showLauncher(false)
+                    }
+                    updateMergedLauncherFocus(lastTopBarFocusedIdentity)
+                    runningAppsRegion?.visibility = if (appCount == 0 || merged) View.GONE else View.VISIBLE
+                }
+                val slots = available / entryWidth
+                val nextLimit = if (appCount <= minOf(slots, MAX_TOP_BAR_RUNNING_APPS)) appCount
+                    else (slots - 1).coerceIn(0, MAX_TOP_BAR_RUNNING_APPS)
+                val runningSlots = appCount.coerceAtMost(nextLimit) + if (appCount > nextLimit) 1 else 0
+                val showNotifications = available >= runningSlots * entryWidth + extraNotificationCount * (maxOf(dp(36), touchTargetPx()) + dp(1))
+                for (index in 1 until notifications.childCount) {
+                    notifications.getChildAt(index).visibility = if (showNotifications) View.VISIBLE else View.GONE
+                }
+                if (nextLimit != visibleRunningLimit) {
+                    visibleRunningLimit = nextLimit
+                    refreshRunningApps(force = true)
+                }
+                val rtl = systemRow.layoutDirection == View.LAYOUT_DIRECTION_RTL
+                val leftEdge = if (twoRows) systemRow.left else systemRow.left + (if (rtl && !needsMaster) controlsSurface.right else if (rtl) 0 else leftSurface.right) + gap
+                val rightEdge = if (twoRows) systemRow.right else systemRow.left + (if (rtl) leftSurface.left else if (needsMaster) systemRow.width else controlsSurface.left) - gap
+                val maxCenter = (rightEdge - leftEdge).coerceAtLeast(0)
+                val lp = centerPill.layoutParams as FrameLayout.LayoutParams
+                centerNaturalWidth = clockWidth
+                centerAvailableWidth = maxCenter
+                val wantedWidth = if (centerRegionWidthAnimator?.isRunning == true) lp.width else if (messageIslandView?.visibility == View.VISIBLE) minOf(dp(CENTER_ISLAND_WIDTH_DP), maxCenter) else clockWidth
+                val width = minOf(wantedWidth, maxCenter)
+                val idealLeft = (bar.width - width) / 2
+                val clampedLeft = idealLeft.coerceIn(leftEdge, maxOf(leftEdge, rightEdge - width)) - bar.paddingLeft
+                val top = if (twoRows) firstRowHeight else (firstRowHeight - centerHeight).coerceAtLeast(0) / 2
+                if (lp.width != width || lp.leftMargin != clampedLeft || lp.topMargin != top) {
+                    lp.width = width
+                    lp.leftMargin = clampedLeft
+                    lp.topMargin = top
+                    centerPill.layoutParams = lp
+                }
+                updating = false
+            }
         }
-        centerSlotHost = centerLayer
+        val budgetListener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updateBudget() }
+        bar.addOnLayoutChangeListener(budgetListener)
+        systemRow.addOnLayoutChangeListener(budgetListener)
+        leftSurface.addOnLayoutChangeListener(budgetListener)
+        controlsSurface.addOnLayoutChangeListener(budgetListener)
+        notificationSurface.addOnLayoutChangeListener(budgetListener)
+        centerPill.addOnLayoutChangeListener(budgetListener)
+        centerSlotHost = centerPill
 
         lastTopBarAppsSignature = ""
+        lastTopBarFocusedIdentity = null
         refreshRunningApps(force = true)
         handler.removeCallbacks(ticker)
         handler.post(ticker)
+        bar.alpha = 0f
+        bar.translationY = -dp(4).toFloat()
+        bar.post { if (!disposed) AppMotion.showTopBarChrome(bar) }
         return bar
-    }
-
-    /**
-     * 把 [centerLayer] 的左右外边距设为父容器 padding 的负值，抵消父容器的左右内缩。
-     *
-     * FrameLayout 给 MATCH_PARENT 子节点分配的宽度是父的「内容区」（已经扣掉 padding），
-     * 并且 Gravity.CENTER_HORIZONTAL 也是相对内容区居中。顶栏的左右 padding 会被
-     * MainActivity 覆写成 desktopSafeInsets.left/right（实测一侧 127px、另一侧 0），
-     * 于是时钟会整体偏右 64px。这里用负 margin 把覆盖层撑回父容器的完整宽度，
-     * 让它始终相对整屏居中。
-     */
-    private fun syncCenterLayerInsets(
-        parent: View,
-        layer: View,
-        lp: FrameLayout.LayoutParams?,
-    ) {
-        lp ?: return
-        val targetLeft = -parent.paddingLeft
-        val targetRight = -parent.paddingRight
-        if (lp.leftMargin == targetLeft && lp.rightMargin == targetRight) return
-        lp.leftMargin = targetLeft
-        lp.rightMargin = targetRight
-        layer.layoutParams = lp
     }
 
     /**
@@ -445,7 +576,6 @@ class DesktopSystemUiController(
     private fun topBarRegion(
         content: View,
         config: DesktopCustomization,
-        accent: Int? = null,
     ): FrameLayout {
         val blurEnabled = config.finderSurfaceStyle == DesktopSurfaceStyle.Gaussian ||
             config.finderSurfaceStyle == DesktopSurfaceStyle.Acrylic
@@ -460,16 +590,9 @@ class DesktopSystemUiController(
         val requestedAlpha = (255 * config.finderOpacityPercent / 100).coerceIn(235, 252)
         var materialColor = when (config.finderSurfaceStyle) {
             DesktopSurfaceStyle.Gaussian -> ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHigh, (requestedAlpha * 0.94f).toInt().coerceIn(0, 255))
-            DesktopSurfaceStyle.Acrylic -> ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHighest, (requestedAlpha * 0.96f).toInt().coerceIn(0, 255))
+            DesktopSurfaceStyle.Acrylic -> ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHigh, (requestedAlpha * 0.96f).toInt().coerceIn(0, 255))
             DesktopSurfaceStyle.Transparent -> Color.TRANSPARENT
             DesktopSurfaceStyle.Solid -> Material3Tokens.SurfaceContainerHigh
-        }
-        // 对照参考：每枚胶囊带自己的容器色（左侧偏紫、状态偏绿、文字药丸偏红等），
-        // 而不是整条统一底色。accent 由 Material3Tokens 的 *Container 令牌提供，
-        // 保持与主题一致；透明度随用户设置的不透明度百分比缩放。
-        if (accent != null) {
-            val accentAlpha = (requestedAlpha * 0.92f).toInt().coerceIn(0, 255)
-            materialColor = ColorUtils.setAlphaComponent(accent, accentAlpha)
         }
 
         val region: FrameLayout = if (blurEnabled) {
@@ -494,7 +617,12 @@ class DesktopSystemUiController(
             clipChildren = false
             clipToPadding = false
             elevation = dp(Material3Tokens.ElevationLevel2Dp).toFloat()
-            setPadding(dp(6), 0, dp(6), 0)
+            setPadding(
+                dp(topBarSurfacePaddingDp()),
+                0,
+                dp(topBarSurfacePaddingDp()),
+                0,
+            )
             outlineProvider = object : ViewOutlineProvider() {
                 override fun getOutline(view: View, outline: Outline) {
                     val requestedRadius = dp(shellRadiusDp).toFloat()
@@ -520,32 +648,240 @@ class DesktopSystemUiController(
     private fun refreshRunningApps(force: Boolean = false) {
         val apps = callbacks.runningApps()
         val focusedIdentity = callbacks.focusedAppIdentity()
-        val signature = apps.joinToString("|") { "${it.instanceKey}:${it.label}:${it.instanceKey == focusedIdentity}" }
-        if (!force && signature == lastTopBarAppsSignature) return
-        lastTopBarAppsSignature = signature
+        val signature = apps.joinToString("|") { "${it.instanceKey}:${it.label}" }
+        val appsChanged = force || signature != lastTopBarAppsSignature
+        val focusChanged = force || focusedIdentity != lastTopBarFocusedIdentity
+        if (!appsChanged && !focusChanged) return
 
         val host = runningAppsHost ?: return
-        runningAppsRegion?.visibility = if (apps.isEmpty()) View.GONE else View.VISIBLE
-
-        host.removeAllViews()
-        apps.take(MAX_TOP_BAR_RUNNING_APPS).forEach { item ->
-            host.addView(
-                topBarAppIconButton(item, item.instanceKey == focusedIdentity),
-                LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginStart = dp(2) },
-            )
+        if (appsChanged) {
+            renderedRunningCount = apps.size
+            val structureGeneration = ++runningStructureGeneration
+            lastTopBarAppsSignature = signature
+            runningAppsRegion?.visibility = if (apps.isEmpty() || runningAppsMerged) View.GONE else View.VISIBLE
+            val visibleCount = visibleRunningLimit
+            val visibleApps = apps.take(visibleCount)
+            val hiddenApps = apps.drop(visibleCount)
+            val visibleIds = visibleApps.mapTo(HashSet()) { it.instanceKey }
+            val animateCompact = compactRunningApps && !AppMotion.reducedMotion(activity) && host.isLaidOut
+            val oldPositions = if (animateCompact) runningAppButtons.mapValues { (_, button) ->
+                IntArray(2).also(button::getLocationOnScreen)[0]
+            } else emptyMap()
+            runningAppButtons.entries.filter { it.key !in visibleIds }.forEach { (_, button) ->
+                host.removeView(button)
+                if (animateCompact) {
+                    host.overlay.add(button)
+                    button.animate().alpha(0f).setDuration(MotionTokens.DmsShorterMs)
+                        .withEndAction { host.overlay.remove(button) }.start()
+                }
+            }
+            runningAppButtons.keys.retainAll(visibleIds)
+            visibleApps.forEachIndexed { index, app ->
+                val button = runningAppButtons[app.instanceKey] ?: topBarAppIconButton(app).also {
+                    runningAppButtons[app.instanceKey] = it
+                }
+                button.contentDescription = topBarAppDescription(app, app.instanceKey == focusedIdentity)
+                if (host.indexOfChild(button) != index) {
+                    (button.parent as? ViewGroup)?.removeView(button)
+                    host.addView(button, index, runningAppLayoutParams())
+                }
+            }
+            updateRunningAppsOverflow(host, hiddenApps, visibleApps.size)
+            if (animateCompact && oldPositions.keys != visibleIds) {
+                host.doOnNextLayout {
+                    if (disposed || structureGeneration != runningStructureGeneration || !host.isShown) return@doOnNextLayout
+                    runningAppButtons.forEach { (id, button) ->
+                        val oldX = oldPositions[id]
+                        if (oldX == null) button.alpha = 0f else {
+                            val x = IntArray(2).also(button::getLocationOnScreen)[0]
+                            button.translationX += (oldX - x).toFloat()
+                        }
+                        button.animate().alpha(1f).translationX(0f).setDuration(MotionTokens.DmsShortMs)
+                            .setInterpolator(MotionTokens.DmsEmphasizedDecel).start()
+                    }
+                }
+            }
         }
-        if (apps.size > MAX_TOP_BAR_RUNNING_APPS) {
+        if (focusChanged) lastTopBarFocusedIdentity = focusedIdentity
+        applyRunningAppsFocus(focusedIdentity, waitForLayout = appsChanged)
+    }
+
+    private fun runningAppLayoutParams() =
+        LinearLayout.LayoutParams(runningAppEntryWidthPx(), ViewGroup.LayoutParams.MATCH_PARENT).apply {
+            marginStart = dp(TOP_BAR_BUTTON_SPACING_DP)
+        }
+
+    private fun updateRunningAppsOverflow(
+        host: LinearLayout,
+        hiddenApps: List<DesktopApp>,
+        visibleCount: Int,
+    ) {
+        val overflow = runningAppsOverflowButton ?: label("", 10.5f, true, leftCapsuleOnColor).apply {
+            gravity = Gravity.CENTER
+            background = Material3Tokens.ripple(
+                ColorUtils.setAlphaComponent(leftCapsuleOnColor, 16),
+                dp(12),
+            )
+            tag = "topbar-running-overflow"
+            isFocusable = true
+            AppMotion.installPressFeedback(this)
+            expandTouchTargetToMinimum(TOP_BAR_BUTTON_HIT_DP)
+        }.also { runningAppsOverflowButton = it }
+        if (hiddenApps.isEmpty()) {
+            overflow.visibility = View.GONE
+            overflow.setOnClickListener(null)
+            return
+        }
+        overflow.text = "+${hiddenApps.size}"
+        val names = hiddenApps.joinToString("、") { it.label }
+        overflow.contentDescription = "还有 ${hiddenApps.size} 个运行应用：$names。打开应用选择"
+        overflow.visibility = View.VISIBLE
+        overflow.setOnClickListener { showRunningAppsMenu(it, hiddenApps) }
+        val targetIndex = visibleCount.coerceAtMost(host.childCount)
+        if (host.indexOfChild(overflow) != targetIndex) {
+            (overflow.parent as? ViewGroup)?.removeView(overflow)
             host.addView(
-                label("+${apps.size - MAX_TOP_BAR_RUNNING_APPS}", 10.5f, true, leftCapsuleOnColor).apply {
-                    gravity = Gravity.CENTER
-                    contentDescription = "还有 ${apps.size - MAX_TOP_BAR_RUNNING_APPS} 个运行应用"
-                    background = Material3Tokens.ripple(ColorUtils.setAlphaComponent(leftCapsuleOnColor, 16), dp(12))
-                    setOnClickListener { callbacks.openWorkbench() }
+                overflow,
+                targetIndex,
+                LinearLayout.LayoutParams(
+                    runningAppEntryWidthPx(),
+                    maxOf(dp(if (compactRunningApps) 28 else 34), touchTargetPx()),
+                ).apply {
+                    marginStart = dp(TOP_BAR_BUTTON_SPACING_DP)
                 },
-                LinearLayout.LayoutParams(dp(34), dp(34)).apply { marginStart = dp(2) },
             )
         }
     }
+
+    private fun showRunningAppsMenu(anchor: View, hiddenApps: List<DesktopApp>) {
+        runningAppsMenu?.dismiss()
+        runningAppsMenu = PopupMenu(activity, anchor).apply {
+            hiddenApps.forEachIndexed { index, app ->
+                val item = menu.add(android.view.Menu.NONE, index, index, topBarAppMenuLabel(app))
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    item.contentDescription = "切换到 ${app.label}"
+                }
+            }
+            setOnMenuItemClickListener { item ->
+                hiddenApps.getOrNull(item.itemId)?.let { app ->
+                    callbacks.focusRunningApp(app.instanceKey, anchor)
+                    refreshRunningApps()
+                }
+                true
+            }
+            setOnDismissListener { runningAppsMenu = null }
+            show()
+        }
+    }
+
+    private fun minimumRunningWidth(appCount: Int, entryWidth: Int): Int = if (appCount == 0) 0 else entryWidth
+
+    private fun showLauncherAndRunningAppsMenu(anchor: View, includeSystem: Boolean) {
+        runningAppsMenu?.dismiss()
+        val apps = callbacks.runningApps()
+        runningAppsMenu = PopupMenu(activity, anchor).apply {
+            menu.add(android.view.Menu.NONE, 0, 0, "应用启动器")
+            apps.forEachIndexed { index, app -> menu.add(android.view.Menu.NONE, index + 1, index + 1, topBarAppMenuLabel(app)) }
+            if (includeSystem) {
+                menu.add(android.view.Menu.NONE, apps.size + 1, apps.size + 1, "控制中心")
+                menu.add(android.view.Menu.NONE, apps.size + 2, apps.size + 2, "通知中心")
+            }
+            setOnMenuItemClickListener { item ->
+                if (item.itemId == 0) callbacks.showLauncher(false)
+                else when (item.itemId) {
+                    apps.size + 1 -> { if (includeSystem) showControlCenter(anchor) }
+                    apps.size + 2 -> { if (includeSystem) showNotificationCenter(anchor) }
+                    else -> apps.getOrNull(item.itemId - 1)?.let { callbacks.focusRunningApp(it.instanceKey, anchor) }
+                }
+                true
+            }
+            setOnDismissListener { runningAppsMenu = null }
+            show()
+        }
+    }
+
+    private fun topBarAppMenuLabel(app: DesktopApp): String {
+        val currentUserId = android.os.Process.myUid() / 100_000
+        return if (app.userId == currentUserId) app.label else "${app.label} · 用户 ${app.userId}"
+    }
+
+    private fun applyRunningAppsFocus(focusedIdentity: String?, waitForLayout: Boolean) {
+        updateMergedLauncherFocus(focusedIdentity)
+        val appsByIdentity = callbacks.runningApps().associateBy { it.instanceKey }
+        runningAppButtons.forEach { (identity, button) ->
+            val focused = identity == focusedIdentity
+            button.isSelected = focused
+            appsByIdentity[identity]?.let { button.contentDescription = topBarAppDescription(it, focused) }
+        }
+        val indicator = runningAppsFocusIndicator
+        val host = runningAppsHost
+        val rail = runningAppsRail
+        if (indicator == null || host == null || rail == null) return
+        runningAppsOverflowButton?.isSelected =
+            focusedIdentity != null && focusedIdentity !in runningAppButtons
+        runningAppsFocusLayoutListener?.let(rail::removeOnLayoutChangeListener)
+        runningAppsFocusLayoutListener = null
+
+        val positionIndicator = {
+            rail.post {
+                if (disposed) return@post
+                val target = focusTarget(focusedIdentity)
+                if (target == null) {
+                    AppMotion.hideTopBarFocusIndicator(indicator)
+                } else {
+                    AppMotion.moveTopBarFocusIndicator(indicator, (host.left + target.left).toFloat())
+                }
+            }
+        }
+        if (waitForLayout && rail.isLayoutRequested) {
+            val listener = object : View.OnLayoutChangeListener {
+                override fun onLayoutChange(
+                    view: View,
+                    left: Int,
+                    top: Int,
+                    right: Int,
+                    bottom: Int,
+                    oldLeft: Int,
+                    oldTop: Int,
+                    oldRight: Int,
+                    oldBottom: Int,
+                ) {
+                    if (runningAppsFocusLayoutListener !== this) return
+                    rail.removeOnLayoutChangeListener(this)
+                    runningAppsFocusLayoutListener = null
+                    positionIndicator()
+                }
+            }
+            runningAppsFocusLayoutListener = listener
+            rail.addOnLayoutChangeListener(listener)
+        } else {
+            positionIndicator()
+        }
+    }
+
+    private fun updateMergedLauncherFocus(focusedIdentity: String?) {
+        val launcher = mergedLauncherButton ?: return
+        val selected = runningAppsMerged && focusedIdentity != null
+        if (launcher.isSelected == selected) return
+        launcher.isSelected = selected
+        launcher.background = Material3Tokens.ripple(
+            if (selected) ColorUtils.setAlphaComponent(leftCapsuleOnColor, 36) else Color.TRANSPARENT,
+            capsuleHeightPx() / 2,
+        )
+    }
+
+    private fun focusTarget(focusedIdentity: String?): View? {
+        val host = runningAppsHost ?: return null
+        val target = focusedIdentity?.let {
+            runningAppButtons[it] ?: runningAppsOverflowButton?.takeIf { overflow ->
+                overflow.visibility == View.VISIBLE
+            }
+        }
+        return target?.takeIf { it.parent === host }
+    }
+
+    private fun topBarAppDescription(app: DesktopApp, focused: Boolean): String =
+        if (focused) "${app.label}，当前焦点" else "切换到 ${app.label}"
 
         private fun refreshNotificationAppIcons(entries: List<DesktopNotificationRepository.Entry>) {
         val host = notificationAppsHost ?: return
@@ -562,6 +898,7 @@ class DesktopSystemUiController(
                     runCatching { activity.packageManager.getApplicationIcon(entry.packageName) }.getOrNull()
                         ?: ContextCompat.getDrawable(activity, R.drawable.ic_notifications_24),
                     rightCapsuleOnColor,
+                    resources = activity.resources,
                 )
                 iconTint = null
                 iconSize = dp(21)
@@ -579,7 +916,7 @@ class DesktopSystemUiController(
                     val opened = entry.contentIntent?.let { pending -> runCatching { pending.send() }.isSuccess } == true
                     if (!opened) showNotificationCenter(this)
                 }
-            }, LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginStart = dp(1) })
+            }, LinearLayout.LayoutParams(maxOf(dp(36), touchTargetPx()), maxOf(dp(36), touchTargetPx())).apply { marginStart = dp(1) })
         }
     }
 
@@ -605,40 +942,42 @@ class DesktopSystemUiController(
         return (((deltaTotal - deltaIdle).coerceAtLeast(0L) * 100L) / deltaTotal).toInt().coerceIn(0, 100)
     }
 
-    private fun topBarAppIconButton(app: DesktopApp, focused: Boolean): MaterialButton = MaterialButton(activity).apply {
+    private fun topBarAppIconButton(app: DesktopApp): MaterialButton = MaterialButton(activity).apply {
         text = ""
-        // 纯色模式直接用左胶囊（PrimaryContainer）的内容色渲染渐变，避免 iconTint 把渐变重新压成单色。
+        // 应用图标保留自己的色彩；统一的 Material 表面只提供底衬与 focus 指示层。
         icon = callbacks.resolveAppIcon(app, leftCapsuleOnColor)
         iconTint = null
         iconSize = dp(22)
         iconPadding = 0
         insetTop = 0
         insetBottom = 0
+        setPadding(0, 0, 0, 0)
+        gravity = Gravity.CENTER
+        iconGravity = MaterialButton.ICON_GRAVITY_TEXT_START
         minWidth = 0
         minimumWidth = 0
         minimumHeight = 0
         cornerRadius = dp(12)
-        // 胶囊内部只用本层级的内容色做深浅变化：选中＝更实、未选中＝更淡。
-        backgroundTintList = ColorStateList.valueOf(
-            ColorUtils.setAlphaComponent(leftCapsuleOnColor, if (focused) 40 else 16),
-        )
-        contentDescription = if (focused) "${app.label}，当前焦点" else "切换到 ${app.label}"
+        backgroundTintList = ColorStateList.valueOf(Color.TRANSPARENT)
+        rippleColor = ColorStateList.valueOf(ColorUtils.setAlphaComponent(leftCapsuleOnColor, 24))
+        contentDescription = "切换到 ${app.label}"
         tag = "topbar-running-${app.instanceKey}"
         AppMotion.installPressFeedback(this)
-                setOnClickListener { callbacks.focusRunningApp(app.instanceKey, this) }
+        setOnClickListener {
+            callbacks.focusRunningApp(app.instanceKey, this)
+            refreshRunningApps()
+        }
 
     }
 
 
     /**
-     * 三枚胶囊的内容色。顶栏是「左=PrimaryContainer / 中=SurfaceContainerHigh（时钟与通知岛）/
-     * 操作=SecondaryContainer / 右=TertiaryContainer」的多层级面，按 Material 3 的配对规则，
-     * 每个容器里的图标、文字、底衬都必须取配对的内容色，否则三个胶囊的图标会全挤在同一个
-     * `OnSurface` 上，看起来只有底色在分层、内容没分层。
+     * 三段统一使用 SurfaceContainerHigh 后，所有图标都使用配对的 OnSurface，
+     * 通过间距、圆角和 focus 指示层区分层级。
      */
-    private val leftCapsuleOnColor: Int get() = Material3Tokens.OnPrimaryContainer
-    private val controlsCapsuleOnColor: Int get() = Material3Tokens.OnSecondaryContainer
-    private val rightCapsuleOnColor: Int get() = Material3Tokens.OnTertiaryContainer
+    private val leftCapsuleOnColor: Int get() = Material3Tokens.OnSurface
+    private val controlsCapsuleOnColor: Int get() = Material3Tokens.OnSurface
+    private val rightCapsuleOnColor: Int get() = Material3Tokens.OnSurface
 
     /**
      * 启动台火箭图标自带浅灰圆形底色，单色 tint 会把底色和火箭压成一整块，
@@ -650,17 +989,14 @@ class DesktopSystemUiController(
     /**
      * 顶栏图标按钮。
      *
-     * 用 FrameLayout + ImageView 手工组装，而不是 MaterialButton：MaterialButton 的
-     * inset / iconGravity / minWidth 会在细条胶囊（约 24~30dp 高）里把图标挤出背景、
-     * 造成"图标被遮挡/切一半"。这里显式把图标居中在圆形底上，几何完全可控。
+     * 保留现有 FrameLayout + ImageView 包装，让 Material 图标在细条胶囊中稳定居中；
+     * 外观改为透明底衬和统一 ripple，不再叠出多个装饰圆。
      *
      * 底为**正圆**：按钮宽度＝胶囊高度（[TOP_BAR_BUTTON_WIDTH_RATIO] = 1.0），
      * 圆角取高度的一半（半径＝高度/2），任意胶囊高度下都恰好是内切圆而非圆角矩形。
      * 点击区用 [expandTouchTargetToMinimum] 扩到 48dp，满足 Material 3 最小触达尺寸。
      *
-     * [contentColor] 是**所在容器的内容色**：按 Material 3 规则，容器 `X Container` 里的图标
-     * 必须用 `On X Container`，图标底衬取同一内容色的低透明度（同一层级内的深浅变化），
-     * 这样左/中/右三个胶囊各自的图标才是各自的层级色，而不是全顶栏一个 `OnSurface`。
+     * [contentColor] 是当前统一表面上的 OnSurface 内容色。
      */
     private fun topBarIconButton(
         iconRes: Int,
@@ -672,10 +1008,7 @@ class DesktopSystemUiController(
         val iconPx = (heightPx * 0.60f).toInt()
         val surfaceRadius = heightPx / 2
         val button = FrameLayout(activity).apply {
-            background = Material3Tokens.surface(
-                ColorUtils.setAlphaComponent(contentColor, 24),
-                surfaceRadius,
-            )
+            background = Material3Tokens.ripple(Color.TRANSPARENT, surfaceRadius)
             clipChildren = false
             clipToPadding = false
             contentDescription = description
@@ -723,10 +1056,7 @@ class DesktopSystemUiController(
         val iconPx = (heightPx * 0.52f).toInt()
         val surfaceRadius = heightPx / 2
         return FrameLayout(activity).apply {
-            background = Material3Tokens.surface(
-                ColorUtils.setAlphaComponent(contentColor, 24),
-                surfaceRadius,
-            )
+            background = Material3Tokens.ripple(Color.TRANSPARENT, surfaceRadius)
             clipChildren = false
             clipToPadding = false
             contentDescription = description
@@ -882,6 +1212,11 @@ class DesktopSystemUiController(
         islandLeadingIcon?.setImageDrawable(drawable)
     }
 
+    internal fun updateDesktopPointer(x: Float, y: Float) {
+        desktopPointerX = x
+        desktopPointerY = y
+    }
+
         fun installDesktopContextMenu(target: View) {
         target.setOnTouchListener { _, event ->
             when (event.actionMasked) {
@@ -983,10 +1318,10 @@ class DesktopSystemUiController(
 
     private fun animateCenterRegionWidth(expanded: Boolean) {
         val region = centerRegion ?: return
-        val collapsedWidth = dp(collapsedCenterWidthDp())
+        val collapsedWidth = centerNaturalWidth.takeIf { it > 0 } ?: dp(collapsedCenterWidthDp())
         val current = region.layoutParams?.width?.takeIf { it > 0 } ?: collapsedWidth
-        val widthBudget = (activity.resources.displayMetrics.widthPixels * 0.46f).toInt().coerceAtLeast(collapsedWidth)
-        val target = if (expanded) minOf(dp(CENTER_ISLAND_WIDTH_DP), widthBudget) else collapsedWidth
+        val widthBudget = centerAvailableWidth.takeIf { it > 0 } ?: collapsedWidth
+        val target = if (expanded) minOf(dp(CENTER_ISLAND_WIDTH_DP), widthBudget) else minOf(collapsedWidth, widthBudget)
         if (current == target) return
         centerRegionWidthAnimator?.cancel()
         if (AppMotion.reducedMotion(activity)) {
@@ -997,7 +1332,10 @@ class DesktopSystemUiController(
             duration = MotionTokens.DmsMediumMs
             interpolator = MotionTokens.DmsEmphasizedDecel
             addUpdateListener { animator ->
-                region.layoutParams = region.layoutParams.apply { width = animator.animatedValue as Int }
+                val nextWidth = animator.animatedValue as Int
+                if (region.layoutParams.width != nextWidth) {
+                    region.layoutParams = region.layoutParams.apply { width = nextWidth }
+                }
             }
             start()
         }
@@ -1025,6 +1363,7 @@ class DesktopSystemUiController(
                 runCatching { activity.packageManager.getApplicationIcon(entry.packageName) }.getOrNull()
                     ?: ContextCompat.getDrawable(activity, R.drawable.ic_notifications_24),
                 Material3Tokens.OnSurface,
+                resources = activity.resources,
             ),
         )
         islandMediaControls?.visibility = View.GONE
@@ -1067,6 +1406,7 @@ class DesktopSystemUiController(
                 runCatching { activity.packageManager.getApplicationIcon(controller.packageName) }.getOrNull()
                     ?: ContextCompat.getDrawable(activity, R.drawable.ic_music_note_24),
                 Material3Tokens.OnSurface,
+                resources = activity.resources,
             ),
         )
         islandMediaControls?.visibility = View.VISIBLE
@@ -1290,6 +1630,7 @@ class DesktopSystemUiController(
                                         runCatching { activity.packageManager.getApplicationIcon(entry.packageName) }.getOrNull()
                                             ?: ContextCompat.getDrawable(activity, R.drawable.ic_notifications_24),
                                         Material3Tokens.OnSurface,
+                                        resources = activity.resources,
                                     ),
                                 )
                                 scaleType = ImageView.ScaleType.FIT_CENTER
@@ -1355,7 +1696,13 @@ class DesktopSystemUiController(
             body.addView(label("音量", 11f, true, Material3Tokens.OnSurfaceVariant), marginTop(4))
             body.addView(volumeSlider(), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)))
             if (!Settings.System.canWrite(activity)) {
-                                                                body.addView(actionButton("允许修改系统设置以控制真实亮度") { handoffFromActivePanel { requestWriteSettings() } })
+                body.addView(actionButton("允许修改系统设置以控制真实亮度") { handoffFromActivePanel { requestWriteSettings() } }.apply {
+                    setSingleLine(false)
+                    maxLines = Int.MAX_VALUE
+                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        topMargin = dp(8)
+                    }
+                })
             }
 
             val tiles = GridLayout(activity).apply { columnCount = 2 }
@@ -1368,6 +1715,8 @@ class DesktopSystemUiController(
                 Triple("网络", R.drawable.ic_language_24, { handoffFromActivePanel { openInternetSettings() } }),
                 Triple("设置", R.drawable.ic_settings_24, { handoffFromActivePanel { callbacks.openSettings() } }),
                 Triple("工具", R.drawable.ic_terminal_24, { handoffFromActivePanel { callbacks.openTools() } }),
+                Triple("系统性能", R.drawable.ic_speed_24, { handoffFromActivePanel { callbacks.openPerformance() } }),
+                Triple("核心状态", R.drawable.ic_terminal_24, { handoffFromActivePanel { callbacks.openCoreSetup() } }),
             ).forEach { (name, iconRes, action) -> tiles.addView(controlTile(name, iconRes, action)) }
             body.addView(tiles, marginTop(10))
         }
@@ -1434,6 +1783,7 @@ class DesktopSystemUiController(
                 Material3ActionMenu.Item(7, "显示启动台    ${callbacks.shortcutLabel(DesktopShortcutAction.ToggleLauncher)}", groupId = 3) { callbacks.showLauncher(false) },
                 Material3ActionMenu.Item(8, "全局搜索    ${callbacks.shortcutLabel(DesktopShortcutAction.Search)}", groupId = 3) { callbacks.showLauncher(true) },
                 Material3ActionMenu.Item(9, "领航工作台", groupId = 4) { callbacks.openWorkbench() },
+                Material3ActionMenu.Item(11, "外接显示器…", groupId = 4) { callbacks.showDisplayOutput() },
                 Material3ActionMenu.Item(10, "系统设置…", groupId = 5) { callbacks.openSettings() },
             ),
         )
@@ -1601,7 +1951,7 @@ class DesktopSystemUiController(
         }
 
 
-    private fun actionButton(text: String, onClick: () -> Unit): View = MaterialButton(activity).apply {
+    private fun actionButton(text: String, onClick: () -> Unit): MaterialButton = MaterialButton(activity).apply {
         this.text = text
         isAllCaps = false
         minHeight = dp(48)
@@ -1719,6 +2069,17 @@ class DesktopSystemUiController(
 
         private fun dp(value: Int): Int = (value * activity.resources.displayMetrics.density).toInt()
 
+        private fun runningAppEntryWidthPx(): Int = maxOf(dp(if (compactRunningApps) 28 else 36), touchTargetPx())
+
+        private fun touchTargetPx(): Int =
+            if (activity.resources.configuration.touchscreen == android.content.res.Configuration.TOUCHSCREEN_FINGER) dp(TOP_BAR_BUTTON_HIT_DP) else 0
+
+        private fun topBarEdgeInsetDp(): Int =
+            if (compactRunningApps) COMPACT_TOP_BAR_EDGE_INSET_DP else TOP_BAR_EDGE_INSET_DP
+
+        private fun topBarSurfacePaddingDp(): Int =
+            if (compactRunningApps) COMPACT_TOP_BAR_SURFACE_PADDING_DP else TOP_BAR_SURFACE_PADDING_DP
+
         /**
          * 胶囊高度（px）：按屏幕短边的固定比例取，再夹到合理区间。
          * 用短边而非高度，保证横竖屏切换时顶栏粗细一致。
@@ -1729,18 +2090,24 @@ class DesktopSystemUiController(
             val targetDp = (shortSide * TOP_BAR_CAPSULE_HEIGHT_RATIO / metrics.density)
                 .toInt()
                 .coerceIn(TOP_BAR_CAPSULE_HEIGHT_MIN_DP, TOP_BAR_CAPSULE_HEIGHT_MAX_DP)
-            return dp(targetDp)
+            return maxOf(dp(targetDp), touchTargetPx())
         }
 
         private companion object {
                 const val BLUETOOTH_PERMISSION_REQUEST = 4208
                 const val TOP_BAR_MIN_HEIGHT_DP = 56
 
-        /** 顶栏各独立胶囊之间的可见空隙（dp）。 */
-        const val TOP_BAR_CAPSULE_GAP_DP = 10
+        /** 顶栏各 Material 表面之间的统一空隙（dp）。 */
+        const val TOP_BAR_CAPSULE_GAP_DP = 6
 
         /** 顶栏整行相对屏幕两端的留白（dp），保证两端胶囊不贴边。 */
-        const val TOP_BAR_EDGE_INSET_DP = 14
+        const val TOP_BAR_EDGE_INSET_DP = 12
+
+        /** 顶栏表面内部统一的水平内距（dp）。 */
+        const val TOP_BAR_SURFACE_PADDING_DP = 4
+
+        const val COMPACT_TOP_BAR_EDGE_INSET_DP = 8
+        const val COMPACT_TOP_BAR_SURFACE_PADDING_DP = 2
 
         /**
          * 顶栏胶囊高度占屏幕短边的比例。对照 niri/quickshell 参考条测得：
@@ -1768,8 +2135,8 @@ class DesktopSystemUiController(
         /** 胶囊内部按钮的圆角（dp）：保持 12dp 的圆角量级，仅用于非圆形入口的提示文案。 */
         const val TOP_BAR_BUTTON_CORNER_DP = 12
 
-        /** 胶囊内部相邻小按钮之间的间距（dp）：留出可见缝隙，避免按钮连成一整块。 */
-        const val TOP_BAR_BUTTON_SPACING_DP = 6
+        /** 统一表面内相邻按钮的紧凑间距（dp）。 */
+        const val TOP_BAR_BUTTON_SPACING_DP = 2
 
         /** 临时几何排查开关：true 时打印顶栏按钮实测尺寸到 logcat（tag AdTopBarGeom）。 */
         const val DEBUG_TOPBAR_GEOMETRY = true

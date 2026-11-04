@@ -74,6 +74,38 @@ class BuiltinMediaTest {
         }
 
     @Test
+    fun importedTextRequiresSaveAsAndCancelKeepsDraft() {
+        val original = File(folder, "imported-text.txt").apply { writeText("原文件") }
+        val copy = File(folder, "imported-text-copy.txt").apply { delete() }
+        var requested = 0
+        var closed = false
+        lateinit var panel: NativeTextEditorPanel
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity ->
+                panel = NativeTextEditorPanel(activity, activity, Uri.fromFile(original), original.name) { _, _ -> requested++ }
+                activity.addContentView(panel, ViewGroup.LayoutParams(-1, -1))
+                panel.requireSaveAs()
+            }
+            val editor = field<TextInputEditText>(panel, "editor")
+            await("imported text loaded") { onMain { editor.isEnabled && editor.text.toString() == "原文件" } }
+            onMainAction {
+                editor.text!!.append(" 草稿")
+                panel.save { closed = true }
+                assertEquals(1, requested)
+                panel.cancelSaveAs()
+                assertFalse(closed)
+                assertTrue(panel.hasUnsavedChanges)
+                panel.save { closed = true }
+                assertEquals(2, requested)
+                panel.completeSaveAs(Uri.fromFile(copy))
+            }
+            await("copy saved after retry") { copy.isFile && copy.readText() == "原文件 草稿" && onMain { closed } }
+            assertEquals("原文件", original.readText())
+            onMainAction { panel.dispose() }
+        }
+    }
+
+    @Test
     fun utf8EmojiTextFindReplaceSaveAsAndManagedDirtyClose() {
         val input = File(folder, "emoji-note.txt")
         val savedCopy = File(folder, "emoji-note-saved-as.txt")

@@ -16,7 +16,7 @@ import kotlin.system.exitProcess
  * Shizuku/Sui UserService entry point for the desktop privileged core.
  *
  * Shizuku launches this class as uid 2000 (ADB backend) or uid 0 (Sui/root backend).
- * The long-lived ShellCoreMain protocol remains unchanged, so display/session clients do not care
+ * The long-lived ShellCoreMain protocol is versioned, so display/session clients reject stale cores
  * whether the privileged process was started by Shizuku or by Androiddesktop's Wireless ADB bridge.
  */
 @Keep

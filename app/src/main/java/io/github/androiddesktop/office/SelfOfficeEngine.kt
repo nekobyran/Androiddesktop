@@ -42,7 +42,7 @@ internal class SelfOfficeEngine(
         fun requestCreate(format: String, generation: Long)
         fun emitMessage(json: String, generation: Long)
         fun saveAsRequested(file: File, title: String, generation: Long)
-        fun sourceChanged(source: OfficeSource, generation: Long)
+        fun sourceChanged(source: OfficeSource?, title: String, generation: Long)
         fun saveFinished(success: Boolean, generation: Long)
         fun readClipboard(id: Any, generation: Long)
         fun writeClipboard(text: String, generation: Long)
@@ -74,9 +74,9 @@ internal class SelfOfficeEngine(
     val hasUnsavedChanges: Boolean get() = unsaved.get()
     fun isCurrent(token: Long): Boolean = !disposed && token == generation.get()
 
-    fun open(value: OfficeSource) {
+    fun open(value: OfficeSource, importCopy: Boolean = false) {
         val token = generation.incrementAndGet()
-        submit(token) { openDocument(value, token) }
+        submit(token) { openDocument(value, token, importCopy) }
     }
 
     fun create(value: String) {
@@ -229,7 +229,7 @@ internal class SelfOfficeEngine(
         }
     }
 
-    private fun openDocument(value: OfficeSource, token: Long) {
+    private fun openDocument(value: OfficeSource, token: Long, importCopy: Boolean) {
         val extension = SelfOfficeFormats.extension(value)
             ?: throw IllegalArgumentException("只能打开 DOCX 或 ODT 文档")
         emit(loading("正在打开 ${value.title}…"), token)
@@ -251,7 +251,7 @@ internal class SelfOfficeEngine(
             candidate = null
             workingFile = candidateWorking
             installed = true
-            source = value
+            source = if (importCopy) null else value
             pendingExport = null
             pendingSourceWrite = false
             title = value.title
@@ -260,7 +260,8 @@ internal class SelfOfficeEngine(
             resetMediaDirectory()
             unsaved.set(false)
             previousWorking?.takeIf { it.absolutePath != candidateWorking.absolutePath }?.delete()
-            remember(value)
+            if (!importCopy) remember(value)
+            host.sourceChanged(source, title, token)
             emitDocument(info, token)
         } catch (error: Throwable) {
             candidate?.close()
@@ -294,6 +295,7 @@ internal class SelfOfficeEngine(
             resetMediaDirectory()
             unsaved.set(false)
             previousWorking?.delete()
+            host.sourceChanged(null, title, token)
             emitDocument(info, token)
         } catch (error: Throwable) {
             created?.close()
@@ -412,7 +414,7 @@ internal class SelfOfficeEngine(
                 throw error
             }
             unsaved.set(info.optBoolean("dirty", false))
-            host.sourceChanged(target, token)
+            host.sourceChanged(target, target.title, token)
             emit(saved(info, target.title), token)
             host.saveFinished(true, token)
         } finally {
@@ -456,7 +458,7 @@ internal class SelfOfficeEngine(
             export.delete()
             remember(savedSource)
             unsaved.set(info.optBoolean("dirty", false))
-            host.sourceChanged(savedSource, token)
+            host.sourceChanged(savedSource, targetTitle, token)
             emit(saved(info, targetTitle), token)
             host.saveFinished(true, token)
         } finally {

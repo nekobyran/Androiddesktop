@@ -9,6 +9,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -94,7 +95,7 @@ class DesktopSettingsPanel(
     init {
         orientation = VERTICAL
         setBackgroundColor(themeColor(com.google.android.material.R.attr.colorSurface, Material3Tokens.Surface))
-        addView(buildHeader(), LayoutParams(LayoutParams.MATCH_PARENT, dp(64)))
+        addView(buildHeader(), LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         addView(buildBody(), LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
     }
 
@@ -104,6 +105,7 @@ class DesktopSettingsPanel(
     }
 
     private fun buildHeader(): View = LinearLayout(context).apply {
+        minimumHeight = dp(64)
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         setPadding(dp(24), dp(8), dp(20), dp(8))
@@ -118,6 +120,7 @@ class DesktopSettingsPanel(
 
             text = "恢复默认"
             isAllCaps = false
+            maxLines = 2
             minHeight = dp(48)
             contentDescription = "恢复桌面设置默认值"
             backgroundTintList = ColorStateList.valueOf(themeColor(com.google.android.material.R.attr.colorSecondaryContainer, Material3Tokens.SecondaryContainer))
@@ -128,7 +131,7 @@ class DesktopSettingsPanel(
                 onCustomizationChanged(state)
                 renderCategory(selectedCategory, animate = true)
             }
-        }, LayoutParams(LayoutParams.WRAP_CONTENT, dp(48)))
+        }, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
     }
 
     private fun buildBody(): View = LinearLayout(context).apply {
@@ -326,6 +329,8 @@ class DesktopSettingsPanel(
         addView(materialColorHierarchyPreview())
     }
 
+    private var displaySummaryValue: TextView? = null
+
     private fun buildDisplayPage(parent: LinearLayout) = with(parent) {
                 addView(toggleRow("保持屏幕常亮", "桌面运行期间保持屏幕点亮", state.keepScreenOn) { update { copy(keepScreenOn = it) } })
         addView(toggleRow("自动隐藏系统顶栏", "隐藏 Android 状态栏；从屏幕边缘滑动可临时呼出", state.hideSystemStatusBar) { update { copy(hideSystemStatusBar = it) } })
@@ -339,14 +344,25 @@ class DesktopSettingsPanel(
                 GlobalUiScale.setScale(context, mode, value)
                 state = store.load()
                 onCustomizationChanged(state)
+                refreshDisplaySummary()
             })
             addView(choiceRow("$name 文字大小", (80..200 step 5).toList(), GlobalUiScale.font(context, mode), { "$it%" }) { value ->
                 GlobalUiScale.setFont(context, mode, value)
                 state = store.load()
                 onCustomizationChanged(state)
+                refreshDisplaySummary()
             })
         }
-        addView(infoRow("当前逻辑缩放", GlobalUiScale.summary(context)))
+        addView(infoRow("当前逻辑缩放", GlobalUiScale.summary(context)) { displaySummaryValue = it })
+    }
+
+    private fun refreshDisplaySummary() {
+        displaySummaryValue?.text = GlobalUiScale.summary(context)
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        refreshDisplaySummary()
     }
 
     private fun buildDesktopPage(parent: LinearLayout) = with(parent) {
@@ -894,8 +910,7 @@ class DesktopSettingsPanel(
         addView(toggleRow("关闭窗口最小化动画", "开启后直接隐藏，不播放收拢动画", !state.dockMinimizeAnimationEnabled) { update { copy(dockMinimizeAnimationEnabled = !it) } })
         addView(toggleRow("按住 Shift 键减慢最小化动画", "按住 Shift 时动画时长放慢到三分之一", state.dockMinimizeShiftSlow) { update { copy(dockMinimizeShiftSlow = it) } })
         addView(toggleRow("将窗口最小化至应用程序图标", "开启后最小化目标对齐应用图标而不是预览条", state.dockMinimizeToAppIcon) { update { copy(dockMinimizeToAppIcon = it) } })
-        addView(toggleRow("最小化时动态刷新窗口内容", "动画期间持续刷新窗口画面", state.dockMinimizeLiveRefresh) { update { copy(dockMinimizeLiveRefresh = it) } })
-        addView(infoRow("最小化动画截图方式", "UWP"))
+        addView(toggleRow("定时刷新后台预览", "轮流更新后台内置窗口的缩略图", state.dockMinimizeLiveRefresh) { update { copy(dockMinimizeLiveRefresh = it) } })
         addView(sliderRow("最小化窗口图标位置（右侧偏移）", state.dockMinimizeIconOffsetDp, 0, 320, " dp") { update { copy(dockMinimizeIconOffsetDp = it) } })
         addView(choiceRow("最小化窗口使用特效", DesktopDockMinimizeEffect.entries, state.dockMinimizeEffect, ::dockMinimizeEffectLabel) { update { copy(dockMinimizeEffect = it) } })
         addView(sliderRow("最小化窗口动画速度", state.dockMinimizeAnimationSpeedPercent, 25, 300, "%") { update { copy(dockMinimizeAnimationSpeedPercent = it) } })
@@ -991,7 +1006,7 @@ class DesktopSettingsPanel(
                     isFocusable = true
                     background = Material3Tokens.ripple(Color.TRANSPARENT, dp(14))
                     addView(ImageView(context).apply {
-                        setImageDrawable(MonochromeIconTint.of("pkg:$packageName", appInfo.second, onSurfaceVariant()))
+                        setImageDrawable(MonochromeIconTint.of("pkg:$packageName", appInfo.second, onSurfaceVariant(), resources = context.resources))
                         scaleType = ImageView.ScaleType.CENTER_INSIDE
                         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
                     }, LayoutParams(dp(36), dp(36)).apply { marginEnd = dp(10) })
@@ -1048,7 +1063,7 @@ class DesktopSettingsPanel(
                     cardElevation = 0f
                     setCardBackgroundColor(themeColor(com.google.android.material.R.attr.colorSurfaceContainer, Material3Tokens.SurfaceContainer))
                     addView(ImageView(context).apply {
-                        setImageDrawable(MonochromeIconTint.of("pkg:$pkg", icon, onSurfaceVariant()))
+                        setImageDrawable(MonochromeIconTint.of("pkg:$pkg", icon, onSurfaceVariant(), resources = context.resources))
                         scaleType = ImageView.ScaleType.FIT_CENTER
                         setPadding(dp(8), dp(8), dp(8), dp(8))
                     }, FrameLayout.LayoutParams(dp(44), dp(44)))
@@ -1320,14 +1335,13 @@ class DesktopSettingsPanel(
      * 名称与取值上下排列。早期版本用横向布局配固定 140dp 名称宽度，在窄面板里会把
      * 取值挤成逐字换行的竖排，行高暴涨到数千像素并顶飞后续所有设置分组。
      */
-    private fun infoRow(name: String, value: String): View = LinearLayout(context).apply {
+    private fun infoRow(name: String, value: String, bindValue: ((TextView) -> Unit)? = null): View = LinearLayout(context).apply {
         orientation = VERTICAL
         setPadding(0, dp(14), 0, dp(14))
         addView(label(name, 12f, true, onSurfaceVariant()), LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-        addView(
-            label(value, 12f, false, themeColor(androidx.appcompat.R.attr.colorPrimary, Material3Tokens.Primary)),
-            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = dp(2) },
-        )
+        val valueView = label(value, 12f, false, themeColor(androidx.appcompat.R.attr.colorPrimary, Material3Tokens.Primary))
+        addView(valueView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = dp(2) })
+        bindValue?.invoke(valueView)
     }
 
     private fun LinearLayout.addDivider() = Unit
@@ -1396,6 +1410,7 @@ class DesktopSettingsPanel(
         DesktopWindowTransitionStyle.OvershootScale -> "放大回落"
         DesktopWindowTransitionStyle.CenterReveal -> "中心矩形展开"
         DesktopWindowTransitionStyle.VerticalReveal -> "顶部向下渐显"
+        DesktopWindowTransitionStyle.Niri -> "Niri 居中缩放"
     }
 
     private fun windowRestoreLabel(value: DesktopWindowRestoreStyle): String = when (value) {

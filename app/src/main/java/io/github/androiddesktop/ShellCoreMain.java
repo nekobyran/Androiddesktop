@@ -425,7 +425,7 @@ public final class ShellCoreMain {
         final String operation = parts.length == 0 ? "" : parts[0];
         switch (operation) {
             case "ping":
-                return "OK shellUid=" + Process.myUid() + " pid=" + Process.myPid() + " protocol=12"
+                return "OK shellUid=" + Process.myUid() + " pid=" + Process.myPid() + " protocol=14"
                         + " trustedDisplayAllowed=" + canCreateTrustedDisplay();
 
             case "workspace-visibility": {
@@ -448,8 +448,8 @@ public final class ShellCoreMain {
                 final Integer height = parseInt(parts[2]);
                 final Integer density = parseInt(parts[3]);
                 final Integer fps = parseInt(parts[4]);
-                if (width == null || width < 320 || width > 4096) return "ERR invalid width";
-                if (height == null || height < 320 || height > 4096) return "ERR invalid height";
+                if (width == null || width < 160 || width > 4096) return "ERR invalid width";
+                if (height == null || height < 160 || height > 4096) return "ERR invalid height";
                 if (density == null || density < 80 || density > 1000) return "ERR invalid density";
                 if (fps == null || fps < 15 || fps > 120) return "ERR invalid fps";
                 synchronized (DISPLAY_SESSIONS) {
@@ -535,8 +535,8 @@ public final class ShellCoreMain {
                 final Integer fps = parseInt(parts[6]);
                 if (oldDisplayId == null) return "ERR invalid displayId";
                 if (pkg == null) return "ERR invalid package";
-                if (width == null || width < 320 || width > 4096) return "ERR invalid width";
-                if (height == null || height < 320 || height > 4096) return "ERR invalid height";
+                if (width == null || width < 160 || width > 4096) return "ERR invalid width";
+                if (height == null || height < 160 || height > 4096) return "ERR invalid height";
                 if (density == null || density < 80 || density > 1000) return "ERR invalid density";
                 if (fps == null || fps < 15 || fps > 120) return "ERR invalid fps";
                 final TrustedDisplaySession session;
@@ -665,6 +665,34 @@ public final class ShellCoreMain {
                 if (parent == null || parent < 0 || user == null || user <= 0 || pkg == null) return "ERR invalid clone rename";
                 return CloneProvisioner.rename(parent, user, pkg, parts[4]);
             }
+            case "file-launch": {
+                if (parts.length != 2) return "ERR invalid file-launch request";
+                try {
+                    final org.json.JSONObject data = new org.json.JSONObject(new String(
+                            android.util.Base64.decode(parts[1], android.util.Base64.URL_SAFE | android.util.Base64.NO_WRAP),
+                            StandardCharsets.UTF_8));
+                    final int displayId = data.getInt("displayId");
+                    final int userId = data.getInt("userId");
+                    final int sourceUserId = data.getInt("sourceUserId");
+                    final String pkg = validPackage(data.getString("package"));
+                    final ComponentName component = ComponentName.unflattenFromString(data.getString("component"));
+                    final String action = data.getString("action");
+                    final String mime = data.getString("mime");
+                    final android.net.Uri uri = android.net.Uri.parse(data.getString("uri"));
+                    final TrustedDisplaySession session = displaySession(displayId);
+                    if (userId < 0 || userId != sourceUserId || pkg == null || component == null
+                            || !pkg.equals(component.getPackageName()) || session == null || session.mirror
+                            || !(Intent.ACTION_SEND.equals(action) || Intent.ACTION_VIEW.equals(action))
+                            || !"content".equals(uri.getScheme()) || uri.getAuthority() == null
+                            || !uri.getAuthority().endsWith(".desktopdrop") || mime.isEmpty()) {
+                        return "ERR invalid file-launch request";
+                    }
+                    return ActivityTaskRouter.launchFileOnDisplay(displayId, pkg, userId, component, action, mime, uri);
+                } catch (Throwable error) {
+                    return "ERR file-launch " + error.getClass().getSimpleName();
+                }
+            }
+
             case "launch": {
                 if (parts.length != 4) return "ERR usage launch|displayId|package|userId";
                 final Integer displayId = parseInt(parts[1]);
@@ -1626,18 +1654,20 @@ public final class ShellCoreMain {
         }
         static synchronized void applyWorkspaceFontScale(float fontScale) throws Exception {
             if (!workspaceVisible) return;
-            // Resizing every frame must not rewrite Settings or reconfigure every Android task.
-            if (workspaceFontScale != null && Float.compare(workspaceFontScale, fontScale) == 0) return;
             final float current = persistentPhoneFontScale();
             if (savedSystemFontScale != null && workspaceFontScale != null && Float.compare(current, workspaceFontScale) != 0) {
                 savedSystemFontScale = current;
             }
+            // Resizing every frame must not rewrite unchanged Settings or reconfigure every task.
+            if (workspaceFontScale != null && Float.compare(workspaceFontScale, fontScale) == 0
+                    && Float.compare(current, workspaceFontScale) == 0) return;
             if (savedSystemFontScale == null) {
                 final String lease = CloneProvisioner.readSetting(0, "androiddesktop_font_lease_v1");
                 if (lease != null) {
                     final String[] values = lease.split("\\|");
-                    savedSystemFontScale = Float.parseFloat(values[0]);
                     workspaceFontScale = Float.parseFloat(values[1]);
+                    savedSystemFontScale = Float.compare(current, workspaceFontScale) == 0
+                            ? Float.parseFloat(values[0]) : current;
                 } else savedSystemFontScale = current;
             }
             CloneProvisioner.writeSetting(0, "androiddesktop_font_lease_v1", savedSystemFontScale + "|" + fontScale);
@@ -1747,6 +1777,36 @@ public final class ShellCoreMain {
 
             } catch (Throwable error) {
                 throw new ExceptionInInitializerError(error);
+            }
+        }
+
+        static String launchFileOnDisplay(int displayId, String packageName, int userId,
+                ComponentName component, String action, String mime, android.net.Uri uri) {
+            if (findTaskOnDisplay(displayId, packageName, userId) == null) return "ERR file-launch target task missing";
+            final Intent intent = new Intent(action).setComponent(component);
+            if (Intent.ACTION_SEND.equals(action)) {
+                intent.setType(mime);
+                intent.putExtra(Intent.EXTRA_STREAM, uri);
+            } else {
+                intent.setDataAndType(uri, mime);
+            }
+            intent.setClipData(android.content.ClipData.newRawUri("file", uri));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            final Bundle options = new Bundle();
+            options.putInt(KEY_LAUNCH_DISPLAY_ID, displayId);
+            try {
+                final int result = (Integer) START_ACTIVITY_AS_USER.invoke(ACTIVITY_TASK_MANAGER, null,
+                        processPackageName(), null, intent, null, null, null, 0, 0, null, options, userId);
+                if (result < 0) return "ERR file-launch result=" + result;
+                final long deadline = android.os.SystemClock.uptimeMillis() + 5_000;
+                do {
+                    final ActivityManager.RunningTaskInfo task = findTaskOnDisplay(displayId, packageName, userId);
+                    if (task != null && component.equals(task.topActivity)) return "OK file-launch displayId=" + displayId;
+                    android.os.SystemClock.sleep(50);
+                } while (android.os.SystemClock.uptimeMillis() < deadline);
+                return "ERR file-launch target activity not visible on display";
+            } catch (Throwable error) {
+                return "ERR file-launch " + error.getClass().getSimpleName();
             }
         }
 

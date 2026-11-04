@@ -16,6 +16,18 @@ enum class DesktopShortcutAction(@StringRes val titleRes: Int) {
     CloseWindow(R.string.shortcut_action_close),
     ToggleFloating(R.string.shortcut_action_toggle_floating),
     SwitchFloatingTilingFocus(R.string.shortcut_action_switch_layout_focus),
+    FocusUp(R.string.shortcut_action_focus_up),
+    FocusDown(R.string.shortcut_action_focus_down),
+    MoveUp(R.string.shortcut_action_move_up),
+    MoveDown(R.string.shortcut_action_move_down),
+    ColumnThird(R.string.shortcut_action_column_third),
+    ColumnHalf(R.string.shortcut_action_column_half),
+    ColumnTwoThirds(R.string.shortcut_action_column_two_thirds),
+    ColumnFull(R.string.shortcut_action_column_full),
+    HeightThird(R.string.shortcut_action_height_third),
+    HeightHalf(R.string.shortcut_action_height_half),
+    HeightTwoThirds(R.string.shortcut_action_height_two_thirds),
+    HeightFull(R.string.shortcut_action_height_full),
 }
 
 data class DesktopShortcut(

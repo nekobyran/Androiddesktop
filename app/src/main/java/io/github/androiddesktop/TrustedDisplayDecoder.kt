@@ -52,7 +52,7 @@ class TrustedDisplayDecoder(
         var decoder: MediaCodec? = null
         try {
             if (!running.get()) return@synchronized
-            check(width in 320..4096 && height in 320..4096) { "invalid trusted display size=${width}x$height" }
+            check(width in 160..4096 && height in 160..4096) { "invalid trusted display size=${width}x$height" }
             check(fps in 15..120) { "invalid trusted display fps=$fps" }
             check(surface.isValid) { "decoder target Surface is invalid" }
 

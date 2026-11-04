@@ -4,6 +4,12 @@ param(
 )
 $ErrorActionPreference='Stop'
 $root=(Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
+$protocolSource=Get-Content -Raw -LiteralPath (Join-Path $root 'app/src/main/java/io/github/androiddesktop/PrivilegedCoreClient.kt')
+$protocolMatches=[regex]::Matches($protocolSource,'(?m)^\s*const val CORE_PROTOCOL_VERSION\s*=\s*(\d+)\s*$')
+if($protocolMatches.Count -ne 1){throw 'Expected exactly one CORE_PROTOCOL_VERSION constant.'}
+$coreProtocol=[int]$protocolMatches[0].Groups[1].Value
+if($coreProtocol -le 0){throw 'CORE_PROTOCOL_VERSION must be positive.'}
+$protocolPattern="^OK .*pid=(\d+) protocol=$coreProtocol(?=\s|$)"
 $adb='D:/vibecoding/sdk/android/platform-tools/adb.exe'
 $output=Join-Path $root $OutputDirectory
 New-Item -ItemType Directory -Force -Path $output | Out-Null
@@ -29,7 +35,7 @@ $evidence=[Collections.Generic.List[string]]::new()
 try {
     foreach($preserveManual in @($false,$true)) {
         $ping=Core 'ping'
-        if($ping -notmatch '^OK .*pid=(\d+) protocol=10'){throw 'Authenticated owned core not available.'}
+        if($ping -notmatch $protocolPattern){throw 'Authenticated owned core not available.'}
         $coreProcess=[int]$Matches[1]
         $created=Core 'display-create|800|600|160|60'
         if($created -notmatch '^OK .*displayId=(\d+)'){throw $created}
