@@ -108,6 +108,21 @@ enum Command {
         reference: String,
         value: InputCell,
     },
+    SetCellInput {
+        sheet: String,
+        reference: String,
+        text: String,
+    },
+    PasteCells {
+        sheet: String,
+        reference: String,
+        text: String,
+    },
+    ClearCells {
+        sheet: String,
+        start: String,
+        end: String,
+    },
     Undo,
     Redo,
     Save,
@@ -172,6 +187,11 @@ enum Query {
     },
     Structure,
     Sheets,
+    ClipboardRange {
+        sheet: String,
+        start: String,
+        end: String,
+    },
     ComputedCells {
         sheet: String,
         start: String,
@@ -285,7 +305,7 @@ impl OpenedDocument {
             "canUndo":info.can_undo,"canRedo":info.can_redo,"revision":info.revision});
         if format == "xlsx" {
             result["caps"] = json!({"open":true,"save":true,"setCell":true,"computedCells":true,
-                "paste":false,"addSheet":false,"renameSheet":false,"formatCells":false,
+                "setCellInput":true,"paste":true,"clearCells":true,"clipboardRange":true,"addSheet":false,"renameSheet":false,"formatCells":false,
                 "undoRedo":true,"resolveStyle":false,"date":false,"errorValue":false,
                 "merge":false,"dimensions":false,"columnWidth":false});
         }
@@ -469,6 +489,70 @@ impl OpenedDocument {
                     .map_err(|error| error.to_string())?;
                 self.changed(false)
             }
+            Command::SetCellInput {
+                sheet,
+                reference,
+                text,
+            } => {
+                let address = CellAddress::parse(&reference).map_err(|e| e.to_string())?;
+                let value = parse_cell_input(&text)?;
+                self.sessions
+                    .set_cells(self.id, &sheet, vec![(address, value)])
+                    .map_err(|e| e.to_string())?;
+                let mut result = self.changed(false)?;
+                result["address"] = json!(address.to_string());
+                Ok(result)
+            }
+            Command::PasteCells {
+                sheet,
+                reference,
+                text,
+            } => {
+                let start = CellAddress::parse(&reference).map_err(|e| e.to_string())?;
+                let rows = parse_tsv(&text)?;
+                let mut values = Vec::new();
+                let mut last_row = start.row();
+                let mut last_column = start.column();
+                for (row, fields) in rows.into_iter().enumerate() {
+                    for (column, field) in fields.into_iter().enumerate() {
+                        let r = start
+                            .row()
+                            .checked_add(u32::try_from(row).map_err(|e| e.to_string())?)
+                            .ok_or("row overflow")?;
+                        let c = start
+                            .column()
+                            .checked_add(u32::try_from(column).map_err(|e| e.to_string())?)
+                            .ok_or("column overflow")?;
+                        let address = CellAddress::new(r, c).map_err(|e| e.to_string())?;
+                        values.push((address, parse_cell_input(&field)?));
+                        if values.len() > 1_000_000 {
+                            return Err("range exceeds the supported limit".into());
+                        }
+                        last_row = last_row.max(r);
+                        last_column = last_column.max(c);
+                    }
+                }
+                let count = values.len();
+                self.sessions
+                    .set_cells(self.id, &sheet, values)
+                    .map_err(|e| e.to_string())?;
+                let mut result = self.changed(false)?;
+                result["cellsWritten"] = json!(count);
+                result["start"] = json!(start.to_string());
+                result["end"] = json!(CellAddress::new(last_row, last_column)
+                    .map_err(|e| e.to_string())?
+                    .to_string());
+                Ok(result)
+            }
+            Command::ClearCells { sheet, start, end } => {
+                let count = self
+                    .sessions
+                    .clear_cells(self.id, &sheet, &start, &end)
+                    .map_err(|e| e.to_string())?;
+                let mut result = self.changed(false)?;
+                result["cleared"] = json!(count);
+                Ok(result)
+            }
             Command::Undo => {
                 let undone = self
                     .sessions
@@ -598,6 +682,45 @@ impl OpenedDocument {
                         "columnCount":16384,"usedRange":used})
                 }).collect::<Vec<_>>()}))
             }
+            (
+                Query::ClipboardRange { sheet, start, end },
+                OfficeSessionDocument::Workbook(book),
+            ) => {
+                let first = CellAddress::parse(&start).map_err(|e| e.to_string())?;
+                let last = CellAddress::parse(&end).map_err(|e| e.to_string())?;
+                if first.row() > last.row() || first.column() > last.column() {
+                    return Err("invalid range".into());
+                }
+                let count = u64::from(last.row() - first.row() + 1)
+                    * u64::from(last.column() - first.column() + 1);
+                if count > 1_000_000 {
+                    return Err("range exceeds the supported limit".into());
+                }
+                let cells = book
+                    .computed_cells(&sheet, &start, &end)
+                    .map_err(|e| e.to_string())?;
+                let displays: BTreeMap<_, _> = cells
+                    .into_iter()
+                    .map(|(address, _, value)| (address, display_result(value).0))
+                    .collect();
+                let mut rows = Vec::new();
+                for row in first.row()..=last.row() {
+                    let mut fields = Vec::new();
+                    for column in first.column()..=last.column() {
+                        let address = CellAddress::new(row, column).map_err(|e| e.to_string())?;
+                        fields.push(quote_tsv(
+                            displays.get(&address).map(String::as_str).unwrap_or(""),
+                        ));
+                    }
+                    rows.push(fields.join("\t"));
+                }
+                let revision = self
+                    .sessions
+                    .info(self.id)
+                    .map_err(|e| e.to_string())?
+                    .revision;
+                Ok(json!({"revision":revision,"text":rows.join("\n")}))
+            }
             (Query::ComputedCells { sheet, start, end }, OfficeSessionDocument::Workbook(book)) => {
                 let revision = self
                     .sessions
@@ -606,31 +729,8 @@ impl OpenedDocument {
                     .revision;
                 let cells: Vec<_> = book.computed_cells(&sheet, &start, &end)
                     .map_err(|error| error.to_string())?.into_iter().map(|(address, cell, result)| {
-                    let edit = match cell.value() {
-                        CellValue::Blank => String::new(),
-                        CellValue::Text(value) => value.clone(),
-                        CellValue::Number(value) => value.to_string(),
-                        CellValue::Boolean(value) => if *value { "TRUE" } else { "FALSE" }.to_owned(),
-                        CellValue::Formula(value) => format!("={}", value.trim_start_matches('=')),
-                    };
-                    let (display, error) = match result {
-                        Ok(value) => (match value {
-                            ComputedValue::Blank => String::new(),
-                            ComputedValue::Text(value) => value,
-                            ComputedValue::Number(value) => value.to_string(),
-                            ComputedValue::Boolean(value) => if value { "TRUE" } else { "FALSE" }.to_owned(),
-                        }, None),
-                        Err(error) => {
-                            let code = match &error {
-                                SpreadsheetError::DivisionByZero | SpreadsheetError::NoNumericValues => "#DIV/0!",
-                                SpreadsheetError::UnknownSheet(_) | SpreadsheetError::InvalidCellReference(_) => "#REF!",
-                                SpreadsheetError::UnsupportedFunction(_) => "#NAME?",
-                                SpreadsheetError::NonFiniteNumber => "#NUM!",
-                                _ => "#VALUE!",
-                            };
-                            (code.to_owned(), Some(json!({"code":code,"message":error.to_string()})))
-                        }
-                    };
+                    let edit = cell_edit_text(cell.value());
+                    let (display, error) = display_result(result);
                     json!({"address":address.to_string(),"row":address.row(),"column":address.column(),
                         "display":display,"editText":edit,"styleIndex":cell.style_index(),"error":error,
                         "style":{"fontFamily":"Calibri","fontSizePt":11,"bold":false,"italic":false,
@@ -669,6 +769,140 @@ impl OpenedDocument {
             _ => Err("query does not apply to this document format".into()),
         }
     }
+}
+
+fn parse_cell_input(text: &str) -> BridgeResult<CellValue> {
+    if let Some(value) = text.strip_prefix('\'') {
+        return Ok(CellValue::Text(value.to_owned()));
+    }
+    if text.is_empty() {
+        return Ok(CellValue::Blank);
+    }
+    let trimmed = text.trim();
+    if let Some(formula) = trimmed.strip_prefix('=') {
+        let formula = formula.trim();
+        if formula.is_empty() {
+            return Err("formula cannot be empty".into());
+        }
+        return Ok(CellValue::Formula(formula.to_owned()));
+    }
+    if trimmed.eq_ignore_ascii_case("true") {
+        return Ok(CellValue::Boolean(true));
+    }
+    if trimmed.eq_ignore_ascii_case("false") {
+        return Ok(CellValue::Boolean(false));
+    }
+    if let Ok(number) = trimmed.parse::<f64>() {
+        if !number.is_finite() {
+            return Err("number is not finite".into());
+        }
+        return Ok(CellValue::Number(number));
+    }
+    Ok(CellValue::Text(text.to_owned()))
+}
+
+fn cell_edit_text(value: &CellValue) -> String {
+    match value {
+        CellValue::Blank => String::new(),
+        CellValue::Text(text) => {
+            if !matches!(parse_cell_input(text), Ok(CellValue::Text(ref parsed)) if parsed == text)
+            {
+                format!("'{text}")
+            } else {
+                text.clone()
+            }
+        }
+        CellValue::Number(value) => value.to_string(),
+        CellValue::Boolean(value) => if *value { "TRUE" } else { "FALSE" }.to_owned(),
+        CellValue::Formula(value) => format!("={}", value.trim_start_matches('=')),
+    }
+}
+
+fn display_result(result: Result<ComputedValue, SpreadsheetError>) -> (String, Option<Value>) {
+    match result {
+        Ok(value) => (
+            match value {
+                ComputedValue::Blank => String::new(),
+                ComputedValue::Text(value) => value,
+                ComputedValue::Number(value) => value.to_string(),
+                ComputedValue::Boolean(value) => if value { "TRUE" } else { "FALSE" }.to_owned(),
+            },
+            None,
+        ),
+        Err(error) => {
+            let code = match &error {
+                SpreadsheetError::DivisionByZero | SpreadsheetError::NoNumericValues => "#DIV/0!",
+                SpreadsheetError::UnknownSheet(_) | SpreadsheetError::InvalidCellReference(_) => {
+                    "#REF!"
+                }
+                SpreadsheetError::UnsupportedFunction(_) => "#NAME?",
+                SpreadsheetError::NonFiniteNumber => "#NUM!",
+                _ => "#VALUE!",
+            };
+            (
+                code.to_owned(),
+                Some(json!({"code":code,"message":error.to_string()})),
+            )
+        }
+    }
+}
+
+fn quote_tsv(value: &str) -> String {
+    if value.contains(['\t', '\r', '\n', '"']) {
+        format!("\"{}\"", value.replace('"', "\"\""))
+    } else {
+        value.to_owned()
+    }
+}
+
+fn parse_tsv(text: &str) -> BridgeResult<Vec<Vec<String>>> {
+    let mut rows = Vec::new();
+    let mut row = Vec::new();
+    let mut field = String::new();
+    let mut chars = text.chars().peekable();
+    let mut quoted = false;
+    let mut closed = false;
+    while let Some(ch) = chars.next() {
+        if quoted {
+            if ch == '"' {
+                if chars.peek() == Some(&'"') {
+                    chars.next();
+                    field.push('"');
+                } else {
+                    quoted = false;
+                    closed = true;
+                }
+            } else {
+                field.push(ch);
+            }
+        } else {
+            match ch {
+                '"' if field.is_empty() && !closed => quoted = true,
+                '\t' => {
+                    row.push(std::mem::take(&mut field));
+                    closed = false;
+                }
+                '\r' | '\n' => {
+                    if ch == '\r' && chars.peek() == Some(&'\n') {
+                        chars.next();
+                    }
+                    row.push(std::mem::take(&mut field));
+                    rows.push(std::mem::take(&mut row));
+                    closed = false;
+                }
+                _ if closed || ch == '"' => return Err("invalid quoted TSV field".into()),
+                _ => field.push(ch),
+            }
+        }
+    }
+    if quoted {
+        return Err("unterminated quoted TSV field".into());
+    }
+    if !row.is_empty() || !field.is_empty() || closed || rows.is_empty() {
+        row.push(field);
+        rows.push(row);
+    }
+    Ok(rows)
 }
 
 fn selection_json(selection: &OfficeSelection) -> Value {
@@ -1314,6 +1548,223 @@ mod tests {
             assert_eq!(cell["display"], "#NUM!");
             assert_eq!(cell["error"]["code"], "#NUM!");
         }
+    }
+
+    #[test]
+    fn test_xlsx_bulk_set_cell_input_types_and_edit_text() {
+        let folder = tempdir().unwrap();
+        let path = folder.path().join("input.xlsx");
+        let bridge = OfficeBridge::default();
+        let id = bridge
+            .create_workbook(path.to_str().unwrap(), "Sheet1")
+            .unwrap();
+        let sheet = "xl/worksheets/sheet1.xml";
+        for (reference, text) in [
+            ("A1", "12.5"),
+            ("B1", "TRUE"),
+            ("C1", "=A1*2"),
+            ("D1", "'123"),
+            ("E1", "'=A1"),
+            ("F1", "'TRUE"),
+        ] {
+            bridge.execute(id, &json!({"action":"set_cell_input", "sheet":sheet, "reference":reference, "text":text}).to_string()).unwrap();
+        }
+        let cells = read(
+            &bridge,
+            id,
+            json!({"query":"cells", "sheet":"Sheet1", "start":"A1", "end":"F1"}),
+        );
+        assert_eq!(
+            cells["cells"][0]["value"],
+            json!({"kind":"number", "value":12.5})
+        );
+        assert_eq!(
+            cells["cells"][1]["value"],
+            json!({"kind":"boolean", "value":true})
+        );
+        assert_eq!(
+            cells["cells"][2]["value"],
+            json!({"kind":"formula", "value":"A1*2"})
+        );
+        assert_eq!(
+            cells["cells"][3]["value"],
+            json!({"kind":"text", "value":"123"})
+        );
+        assert_eq!(
+            cells["cells"][4]["value"],
+            json!({"kind":"text", "value":"=A1"})
+        );
+        assert_eq!(
+            cells["cells"][5]["value"],
+            json!({"kind":"text", "value":"TRUE"})
+        );
+        let computed = read(
+            &bridge,
+            id,
+            json!({"query":"computed_cells", "sheet":sheet, "start":"A1", "end":"F1"}),
+        );
+        let values = computed["cells"].as_array().unwrap();
+        assert_eq!(values[0]["display"], "12.5");
+        assert_eq!(values[1]["display"], "TRUE");
+        assert_eq!(values[2]["display"], "25");
+        assert_eq!(values[2]["editText"], "=A1*2");
+        assert_eq!(values[3]["editText"], "'123");
+        assert_eq!(values[4]["editText"], "'=A1");
+        assert_eq!(values[5]["editText"], "'TRUE");
+    }
+
+    #[test]
+    fn test_xlsx_bulk_paste_is_atomic_and_survives_undo_redo_save() {
+        let folder = tempdir().unwrap();
+        let path = folder.path().join("paste.xlsx");
+        let bridge = OfficeBridge::default();
+        let id = bridge
+            .create_workbook(path.to_str().unwrap(), "Sheet1")
+            .unwrap();
+        let sheet = "xl/worksheets/sheet1.xml";
+        bridge.execute(id, &json!({"action":"set_cell", "sheet":"Sheet1", "reference":"Z1", "value":{"kind":"text", "value":"outside"}}).to_string()).unwrap();
+        let before = read(&bridge, id, json!({"query":"info"}))["revision"]
+            .as_u64()
+            .unwrap();
+        let pasted: Value = serde_json::from_str(&bridge.execute(id, &json!({"action":"paste_cells", "sheet":sheet, "reference":"A1", "text":"2\t3\n=A1+B1\t4"}).to_string()).unwrap()).unwrap();
+        assert_eq!(pasted["revision"], before + 1);
+        assert_eq!(pasted["cellsWritten"], 4);
+        assert_eq!(pasted["start"], "A1");
+        assert_eq!(pasted["end"], "B2");
+        let computed = read(
+            &bridge,
+            id,
+            json!({"query":"computed_cells", "sheet":sheet, "start":"A1", "end":"B2"}),
+        );
+        assert_eq!(computed["cells"][2]["display"], "5");
+        bridge.execute(id, r#"{"action":"undo"}"#).unwrap();
+        let empty = read(
+            &bridge,
+            id,
+            json!({"query":"cells", "sheet":"Sheet1", "start":"A1", "end":"B2"}),
+        );
+        assert!(empty["cells"].as_array().unwrap().is_empty());
+        bridge.execute(id, r#"{"action":"redo"}"#).unwrap();
+        let restored = read(
+            &bridge,
+            id,
+            json!({"query":"computed_cells", "sheet":sheet, "start":"A1", "end":"B2"}),
+        );
+        assert_eq!(restored["cells"][2]["display"], "5");
+        let before_failure = read(&bridge, id, json!({"query":"info"}))["revision"]
+            .as_u64()
+            .unwrap();
+        assert!(bridge.execute(id, &json!({"action":"paste_cells", "sheet":sheet, "reference":"XFD1048576", "text":"1\t2"}).to_string()).is_err());
+        assert_eq!(
+            read(&bridge, id, json!({"query":"info"}))["revision"],
+            before_failure
+        );
+        let boundary = read(
+            &bridge,
+            id,
+            json!({"query":"cells", "sheet":"Sheet1", "start":"XFD1048576", "end":"XFD1048576"}),
+        );
+        assert!(boundary["cells"].as_array().unwrap().is_empty());
+        let unchanged = read(
+            &bridge,
+            id,
+            json!({"query":"computed_cells", "sheet":sheet, "start":"A1", "end":"B2"}),
+        );
+        assert_eq!(unchanged["cells"], restored["cells"]);
+        let outside_before_save = read(
+            &bridge,
+            id,
+            json!({"query":"cells", "sheet":"Sheet1", "start":"Z1", "end":"Z1"}),
+        );
+        assert_eq!(outside_before_save["cells"][0]["value"]["value"], "outside");
+        bridge.execute(id, &json!({"action":"paste_cells", "sheet":sheet, "reference":"D1", "text":"\"tab\tinside\"\t\"line\ninside\"\n\"say \"\"hi\"\"\"\tplain"}).to_string()).unwrap();
+        bridge.execute(id, r#"{"action":"save"}"#).unwrap();
+        bridge.close(id).unwrap();
+        let reopened = bridge.open(path.to_str().unwrap()).unwrap();
+        let quoted = read(
+            &bridge,
+            reopened,
+            json!({"query":"cells", "sheet":"Sheet1", "start":"D1", "end":"E2"}),
+        );
+        assert_eq!(quoted["cells"][0]["value"]["value"], "tab\tinside");
+        assert_eq!(quoted["cells"][1]["value"]["value"], "line\ninside");
+        assert_eq!(quoted["cells"][2]["value"]["value"], "say \"hi\"");
+        let after = read(
+            &bridge,
+            reopened,
+            json!({"query":"computed_cells", "sheet":sheet, "start":"A1", "end":"B2"}),
+        );
+        assert_eq!(after["cells"][2]["display"], "5");
+        let outside = read(
+            &bridge,
+            reopened,
+            json!({"query":"cells", "sheet":"Sheet1", "start":"Z1", "end":"Z1"}),
+        );
+        assert_eq!(outside["cells"][0]["value"]["value"], "outside");
+    }
+
+    #[test]
+    fn test_xlsx_bulk_clear_undo_and_clipboard_tsv_roundtrip() {
+        let folder = tempdir().unwrap();
+        let path = folder.path().join("clipboard.xlsx");
+        let bridge = OfficeBridge::default();
+        let id = bridge
+            .create_workbook(path.to_str().unwrap(), "Sheet1")
+            .unwrap();
+        let sheet = "xl/worksheets/sheet1.xml";
+        for (reference, value) in [
+            ("A1", "tab\tinside"),
+            ("B1", "line\ninside"),
+            ("A2", "say \"hi\""),
+            ("B2", "plain"),
+        ] {
+            bridge.execute(id, &json!({"action":"set_cell", "sheet":"Sheet1", "reference":reference, "value":{"kind":"text", "value":value}}).to_string()).unwrap();
+        }
+        let before = read(&bridge, id, json!({"query":"info"}))["revision"]
+            .as_u64()
+            .unwrap();
+        let clipboard = read(
+            &bridge,
+            id,
+            json!({"query":"clipboard_range", "sheet":sheet, "start":"A1", "end":"B2"}),
+        );
+        assert_eq!(clipboard["revision"], before);
+        assert_eq!(
+            clipboard["text"],
+            "\"tab\tinside\"\t\"line\ninside\"\n\"say \"\"hi\"\"\"\tplain"
+        );
+        let cleared: Value = serde_json::from_str(
+            &bridge
+                .execute(
+                    id,
+                    &json!({"action":"clear_cells", "sheet":sheet, "start":"A1", "end":"B2"})
+                        .to_string(),
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(cleared["revision"], before + 1);
+        assert_eq!(cleared["cleared"], 4);
+        let empty = read(
+            &bridge,
+            id,
+            json!({"query":"cells", "sheet":"Sheet1", "start":"A1", "end":"B2"}),
+        );
+        assert!(empty["cells"].as_array().unwrap().is_empty());
+        bridge.execute(id, r#"{"action":"undo"}"#).unwrap();
+        let restored = read(
+            &bridge,
+            id,
+            json!({"query":"clipboard_range", "sheet":sheet, "start":"A1", "end":"B2"}),
+        );
+        assert_eq!(restored["text"], clipboard["text"]);
+        bridge.execute(id, &json!({"action":"paste_cells", "sheet":sheet, "reference":"D4", "text":clipboard["text"]}).to_string()).unwrap();
+        let copied = read(
+            &bridge,
+            id,
+            json!({"query":"clipboard_range", "sheet":sheet, "start":"D4", "end":"E5"}),
+        );
+        assert_eq!(copied["text"], clipboard["text"]);
     }
 
     #[test]

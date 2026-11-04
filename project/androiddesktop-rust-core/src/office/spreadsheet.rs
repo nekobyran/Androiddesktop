@@ -244,6 +244,12 @@ pub struct Cell {
     style_index: Option<usize>,
 }
 
+pub(super) struct CellDelta {
+    pub address: CellAddress,
+    pub before: CellCheckpoint,
+    pub after: CellCheckpoint,
+}
+
 #[derive(Clone, PartialEq)]
 pub(super) struct CellCheckpoint {
     cell: Option<Cell>,
@@ -253,7 +259,7 @@ pub(super) struct CellCheckpoint {
 impl CellCheckpoint {
     pub(super) fn heap_bytes(&self) -> usize {
         match self.cell.as_ref().map(Cell::value) {
-            Some(CellValue::Text(text) | CellValue::Formula(text)) => text.len(),
+            Some(CellValue::Text(text) | CellValue::Formula(text)) => text.capacity(),
             _ => 0,
         }
     }
@@ -607,6 +613,94 @@ impl Spreadsheet {
         Ok(())
     }
 
+    pub(super) fn part_index(&self, part: &str) -> SpreadsheetResult<usize> {
+        self.sheets
+            .iter()
+            .position(|sheet| sheet.part_name == part)
+            .ok_or_else(|| SpreadsheetError::UnknownSheet(part.to_owned()))
+    }
+
+    pub(super) fn part_for_name(&self, name: &str) -> SpreadsheetResult<String> {
+        let index = self
+            .sheet_index(name)
+            .ok_or_else(|| SpreadsheetError::UnknownSheet(name.to_owned()))?;
+        Ok(self.sheets[index].part_name.clone())
+    }
+
+    pub(super) fn apply_cells(
+        &mut self,
+        part: &str,
+        values: Vec<(CellAddress, CellValue)>,
+    ) -> SpreadsheetResult<Vec<CellDelta>> {
+        let index = self.part_index(part)?;
+        let worksheet = &mut self.sheets[index];
+        let mut changes = Vec::with_capacity(values.len());
+        for (address, value) in values {
+            let before = CellCheckpoint {
+                cell: worksheet.cells.get(&address).cloned(),
+                updated: worksheet.updated_cells.contains(&address),
+            };
+            let style_index = worksheet.cells.get(&address).and_then(Cell::style_index);
+            if value == CellValue::Blank && style_index.is_none() {
+                worksheet.cells.remove(&address);
+            } else {
+                worksheet.cells.insert(address, Cell { value, style_index });
+            }
+            let after_cell = worksheet.cells.get(&address).cloned();
+            if before.cell != after_cell {
+                worksheet.updated_cells.insert(address);
+                worksheet.modified = true;
+                changes.push(CellDelta {
+                    address,
+                    before,
+                    after: CellCheckpoint {
+                        cell: after_cell,
+                        updated: true,
+                    },
+                });
+            }
+        }
+        Ok(changes)
+    }
+
+    pub(super) fn clear_values(
+        &self,
+        part: &str,
+        start: &str,
+        end: &str,
+    ) -> SpreadsheetResult<Vec<(CellAddress, CellValue)>> {
+        let index = self.part_index(part)?;
+        Ok(self.sheets[index]
+            .cells_in_range(start, end)?
+            .map(|(address, _)| (address, CellValue::Blank))
+            .collect())
+    }
+
+    pub(super) fn restore_cells(
+        &mut self,
+        part: &str,
+        cells: &[CellDelta],
+        forward: bool,
+    ) -> SpreadsheetResult<()> {
+        let index = self.part_index(part)?;
+        let worksheet = &mut self.sheets[index];
+        for delta in cells {
+            let checkpoint = if forward { &delta.after } else { &delta.before };
+            if let Some(cell) = &checkpoint.cell {
+                worksheet.cells.insert(delta.address, cell.clone());
+            } else {
+                worksheet.cells.remove(&delta.address);
+            }
+            if checkpoint.updated {
+                worksheet.updated_cells.insert(delta.address);
+            } else {
+                worksheet.updated_cells.remove(&delta.address);
+            }
+        }
+        worksheet.modified = true;
+        Ok(())
+    }
+
     pub(super) fn checkpoint_cell(
         &self,
         sheet: &str,
@@ -621,33 +715,6 @@ impl Spreadsheet {
             cell: worksheet.cells.get(&address).cloned(),
             updated: worksheet.updated_cells.contains(&address),
         })
-    }
-
-    pub(super) fn restore_cell(
-        &mut self,
-        sheet: &str,
-        reference: &str,
-        checkpoint: &CellCheckpoint,
-    ) -> SpreadsheetResult<()> {
-        let index = self
-            .sheet_index(sheet)
-            .ok_or_else(|| SpreadsheetError::UnknownSheet(sheet.into()))?;
-        let address = CellAddress::parse(reference)?;
-        let worksheet = &mut self.sheets[index];
-        if let Some(cell) = &checkpoint.cell {
-            worksheet.cells.insert(address, cell.clone());
-        } else {
-            worksheet.cells.remove(&address);
-        }
-        if checkpoint.updated {
-            worksheet.updated_cells.insert(address);
-        } else {
-            worksheet.updated_cells.remove(&address);
-        }
-        // Restoring history changes the sheet state, including when the restored
-        // address set is empty and rendering uses cached original_xml.
-        worksheet.modified = true;
-        Ok(())
     }
 }
 
@@ -1974,6 +2041,45 @@ mod tests {
             let expected = reference.replace('$', "").to_ascii_uppercase();
             assert_eq!(CellAddress::parse(reference)?.to_string(), expected);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn test_bulk_clear_save_reopen_and_restore_preserves_cell_markup() -> Result<(), Box<dyn Error>>
+    {
+        const SHEET: &str = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" s="2"><v>7</v></c></row><row r="20"><c r="Z20" cm="2"><v>9</v><extLst><ext uri="urn:test"><opaque>keep</opaque></ext></extLst></c></row></sheetData></worksheet>"#;
+        let folder = tempdir()?;
+        let source = folder.path().join("source.xlsx");
+        let cleared = folder.path().join("cleared.xlsx");
+        let restored = folder.path().join("restored.xlsx");
+        create_book(&source, SHEET, OTHER_SHEET)?;
+        let mut book = Spreadsheet::open(&source)?;
+        let part = "xl/worksheets/sheet1.xml";
+        let values = book.clear_values(part, "A1", "Z20")?;
+        let change = book.apply_cells(part, values)?;
+        book.save_to(&cleared)?;
+
+        let reopened = Spreadsheet::open(&cleared)?;
+        let sheet = reopened.sheet("Data").unwrap();
+        let cells: Vec<_> = sheet.cells().collect();
+        assert_eq!(cells.len(), 1);
+        assert_eq!(cells[0].0.to_string(), "A1");
+        assert_eq!(cells[0].1.value(), &CellValue::Blank);
+        assert_eq!(cells[0].1.style_index(), Some(2));
+        let xml = String::from_utf8(read_entry(&cleared, part)?)?;
+        assert!(xml.contains("cm=\"2\""));
+        assert!(xml.contains("<opaque>keep</opaque>"));
+
+        book.restore_cells(part, &change, false)?;
+        book.save_to(&restored)?;
+        let reopened = Spreadsheet::open(&restored)?;
+        let sheet = reopened.sheet("Data").unwrap();
+        assert_eq!(sheet.cell("A1")?.value(), &CellValue::Number(7.0));
+        assert_eq!(sheet.cell("A1")?.style_index(), Some(2));
+        assert_eq!(sheet.cell("Z20")?.value(), &CellValue::Number(9.0));
+        let xml = String::from_utf8(read_entry(&restored, part)?)?;
+        assert!(xml.contains("cm=\"2\""));
+        assert!(xml.contains("<opaque>keep</opaque>"));
         Ok(())
     }
 

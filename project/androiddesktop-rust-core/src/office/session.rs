@@ -1,8 +1,8 @@
 use super::history::{Change, History};
 use super::{
-    CellValue, ComputedValue, OfficeDocument, OfficeError, OfficeFormat, OfficeMediaExport,
-    OfficeResult, OfficeSelection, OfficeSelectionEdit, Spreadsheet, SpreadsheetError,
-    TextStylePatch,
+    CellAddress, CellValue, ComputedValue, OfficeDocument, OfficeError, OfficeFormat,
+    OfficeMediaExport, OfficeResult, OfficeSelection, OfficeSelectionEdit, Spreadsheet,
+    SpreadsheetError, TextStylePatch,
 };
 use std::collections::BTreeMap;
 use std::error::Error;
@@ -415,15 +415,62 @@ impl OfficeSessions {
         }
         let after = book.checkpoint_cell(sheet, reference)?;
         if before != after {
-            session.history.record(Change::Cell {
-                sheet: sheet.into(),
-                reference: reference.into(),
-                before,
-                after,
+            session.history.record(Change::Cells {
+                sheet: book.part_for_name(sheet)?,
+                cells: vec![super::spreadsheet::CellDelta {
+                    address: CellAddress::parse(reference)?,
+                    before,
+                    after,
+                }],
             });
         }
         session.sync_history();
         Ok(())
+    }
+
+    pub(super) fn set_cells(
+        &mut self,
+        id: u64,
+        part: &str,
+        values: Vec<(CellAddress, CellValue)>,
+    ) -> OfficeSessionResult<()> {
+        let session = self.session_mut(id)?;
+        let OfficeSessionDocument::Workbook(book) = &mut session.document else {
+            return Err(OfficeSessionError::WrongDocumentKind(id));
+        };
+        let cells = book.apply_cells(part, values)?;
+        if !cells.is_empty() {
+            session.history.record(Change::Cells {
+                sheet: part.to_owned(),
+                cells,
+            });
+        }
+        session.sync_history();
+        Ok(())
+    }
+
+    pub(super) fn clear_cells(
+        &mut self,
+        id: u64,
+        part: &str,
+        start: &str,
+        end: &str,
+    ) -> OfficeSessionResult<usize> {
+        let session = self.session_mut(id)?;
+        let OfficeSessionDocument::Workbook(book) = &mut session.document else {
+            return Err(OfficeSessionError::WrongDocumentKind(id));
+        };
+        let values = book.clear_values(part, start, end)?;
+        let cells = book.apply_cells(part, values)?;
+        let count = cells.len();
+        if !cells.is_empty() {
+            session.history.record(Change::Cells {
+                sheet: part.to_owned(),
+                cells,
+            });
+        }
+        session.sync_history();
+        Ok(count)
     }
 
     pub fn undo(&mut self, id: u64) -> OfficeSessionResult<bool> {
@@ -447,16 +494,8 @@ impl OfficeSessions {
             (Change::Text(change), OfficeSessionDocument::Text(document)) => {
                 document.restore_change(change, forward)?
             }
-            (
-                Change::Cell {
-                    sheet,
-                    reference,
-                    before,
-                    after,
-                },
-                OfficeSessionDocument::Workbook(book),
-            ) => {
-                book.restore_cell(sheet, reference, if forward { after } else { before })?;
+            (Change::Cells { sheet, cells }, OfficeSessionDocument::Workbook(book)) => {
+                book.restore_cells(sheet, cells, forward)?;
             }
             _ => return Err(OfficeSessionError::WrongDocumentKind(id)),
         }

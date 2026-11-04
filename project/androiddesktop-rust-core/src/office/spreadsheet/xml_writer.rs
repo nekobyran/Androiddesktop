@@ -35,18 +35,17 @@ pub(super) fn render_worksheet_xml(worksheet: &Worksheet) -> SpreadsheetResult<S
     let mut edits = Vec::new();
     let mut missing_by_row: BTreeMap<u32, Vec<CellAddress>> = BTreeMap::new();
     for address in &worksheet.updated_cells {
-        let cell = worksheet.cells.get(address).ok_or_else(|| {
-            SpreadsheetError::InvalidPackage(format!(
-                "updated cell {}!{address} is missing",
-                worksheet.name
-            ))
-        })?;
+        let blank = Cell {
+            value: CellValue::Blank,
+            style_index: None,
+        };
+        let cell = worksheet.cells.get(address).unwrap_or(&blank);
         if let Some(node) = cells.get(address) {
             edits.push(XmlEdit {
                 range: node.range(),
                 replacement: render_existing_cell(xml, *node, cell),
             });
-        } else {
+        } else if worksheet.cells.contains_key(address) {
             missing_by_row
                 .entry(address.row())
                 .or_default()

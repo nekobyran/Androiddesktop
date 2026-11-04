@@ -90,6 +90,7 @@ class OfficeFilePicker(private val activity: Activity, private val dialogs: Desk
         val nameField=TextInputLayout(activity).apply { hint="文件名"; addView(nameInput) }
         if (saveName != null) content.addView(nameField)
         navigate = { destination ->
+            handle.setActionEnabled("save", false)
             val version=++generation; progress.visibility=View.VISIBLE; status.text="正在读取…"
             controller.listDirectory(destination) { result -> if (!dismissed && version==generation) {
                 progress.visibility=View.GONE
@@ -98,6 +99,7 @@ class OfficeFilePicker(private val activity: Activity, private val dialogs: Desk
                     adapter.submitList(entries.filter { it.isDirectory || extensions.isEmpty() || it.name.substringAfterLast('.', "").lowercase() in extensions })
                     up.isEnabled=listing.parentPath != null
                     status.text=if (entries.isEmpty()) "文件夹为空" else "${entries.size} 项"
+                    handle.setActionEnabled("save", true)
                 }.onFailure { status.text="无法访问此位置：${it.message}" }
             } }
         }

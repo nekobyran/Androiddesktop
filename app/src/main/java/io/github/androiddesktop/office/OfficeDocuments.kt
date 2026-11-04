@@ -9,9 +9,16 @@ import java.io.File
 
 data class OfficeSource(val uri: Uri, val title: String)
 
+enum class OfficeFamily { Text, Spreadsheet }
+
 object SelfOfficeFormats {
-    val editableExtensions = setOf("docx", "odt")
-    const val supportedLabel = "DOCX、ODT"
+    val textExtensions = setOf("docx", "odt")
+    val spreadsheetExtensions = setOf("xlsx")
+    val editableExtensions = textExtensions + spreadsheetExtensions
+    const val supportedLabel = "DOCX、ODT、XLSX"
+
+    fun family(extension: String): OfficeFamily =
+        if (extension in spreadsheetExtensions) OfficeFamily.Spreadsheet else OfficeFamily.Text
 
     fun extension(source: OfficeSource): String? =
         sourceExtensions(source).firstOrNull { it in editableExtensions }
@@ -37,7 +44,7 @@ object SelfOfficeFormats {
     fun unsupportedMessage(source: OfficeSource): String {
         val extension = detectedExtension(source)
         val subject = extension?.let { ".${it.uppercase()} 文件" } ?: "此文件"
-        return "当前自研 Office 仅支持编辑 $supportedLabel 文本文档，不能打开$subject。文件未被修改。"
+        return "当前自研 Office 仅支持编辑 $supportedLabel 文件，不能打开$subject。文件未被修改。"
     }
 }
 

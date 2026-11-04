@@ -1,0 +1,327 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>表格</title>
+<style>
+  :root{--surface:#fbf8ff;--surface-low:#f2edf8;--surface-high:#e9e2f1;--ink:#211e27;--muted:#635d6c;--outline:#d7cfe0;--primary:#6750a4;--primary-container:#eaddff;--on-primary:#fff;--error:#ba1a1a;--ui-scale:1;--control:36px;--header-width:52px;--header-height:28px;color-scheme:light dark;font-family:Roboto,"Noto Sans CJK SC",sans-serif;font-size:calc(14px * var(--ui-scale))}
+  *{box-sizing:border-box}body{margin:0;background:var(--surface);color:var(--ink);overflow:hidden}button,input,select,textarea{font:inherit;color:inherit}button,input,select{min-height:var(--control);border:1px solid var(--outline);border-radius:9px;background:var(--surface)}button{display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:5px 11px;cursor:pointer;white-space:nowrap;transition:background 120ms}button:hover:not(:disabled){background:var(--surface-high)}button:disabled,select:disabled{opacity:.4;cursor:default}button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--primary);outline-offset:1px}button[aria-pressed=true]{background:var(--primary-container);color:var(--primary)}.primary{background:var(--primary);color:var(--on-primary);border-color:transparent}.primary:hover:not(:disabled){background:color-mix(in srgb,var(--primary) 85%,black)}.icon{width:var(--control);padding:5px}.icon svg{width:20px;height:20px}svg{fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}[hidden]{display:none!important}
+  .app{height:100vh;height:100dvh;display:flex;flex-direction:column;min-width:0;overflow-x:hidden;overflow-y:auto;overscroll-behavior-y:contain;scrollbar-width:thin}.header{display:flex;align-items:center;gap:10px;padding:8px 12px;border-bottom:1px solid var(--outline);flex:none}.brand{display:grid;place-items:center;width:30px;height:34px;border-radius:7px;background:var(--primary);color:var(--on-primary);font-size:19px}.title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}.save-state{color:var(--muted);font-size:.8rem;white-space:nowrap}.toolbar{display:flex;align-items:center;gap:5px;flex:none;overflow-x:auto;scrollbar-width:thin;padding:7px 12px;background:var(--surface-low);border-bottom:1px solid var(--outline)}.toolbar>*{flex:none}.separator{width:1px;height:24px;margin:0 4px;background:var(--outline)}select{padding:4px 24px 4px 8px;max-width:150px}.toolbar input[type=color]{width:var(--control);padding:6px}.formula-bar{display:flex;align-items:center;gap:5px;padding:6px 12px;flex:none;border-bottom:1px solid var(--outline)}.address{width:102px;min-width:74px;padding:5px 8px;font-variant-numeric:tabular-nums}.fx{font-family:serif;font-style:italic;color:var(--muted);padding:0 3px}.formula{flex:1;min-width:0;padding:5px 9px;border-radius:5px;font-size:.93rem}.formula:read-only{color:var(--muted)}.error{display:flex;align-items:center;gap:8px;padding:7px 12px;border-bottom:2px solid var(--error);color:var(--error);font-size:.86rem;flex:none}.error p{flex:1;margin:0;overflow-wrap:anywhere}.error button{min-height:28px}
+  .stage{flex:1;min-height:max(96px,calc(var(--header-height) * 2 + 20px));position:relative;overflow:hidden;outline:none;background:var(--surface-low);isolation:isolate}.stage:focus-visible{box-shadow:inset 0 0 0 2px var(--primary)}.scroller{position:absolute;left:var(--header-width);top:var(--header-height);right:0;bottom:0;overflow:scroll;overscroll-behavior:contain;touch-action:pan-x pan-y;scroll-behavior:auto;scrollbar-color:var(--muted) var(--surface-low)}.spacer{pointer-events:none}.grid{position:absolute;inset:0;pointer-events:none;z-index:1}.edit-layer{position:absolute;left:var(--header-width);top:var(--header-height);right:0;bottom:0;overflow:hidden;pointer-events:none;z-index:2}.cell-editor{position:absolute;resize:none;margin:0;border:2px solid var(--primary);border-radius:0;background:var(--surface);color:var(--ink);padding:3px 6px;outline:none;line-height:1.4;white-space:pre;overflow:auto;pointer-events:auto;box-shadow:0 2px 8px #0002;min-width:48px}.cell-editor:read-only{opacity:.75}.empty{position:absolute;inset:0;z-index:4;display:grid;place-content:center;padding:24px;text-align:center;background:var(--surface-low)}.empty-symbol{font-size:32px;font-weight:300;color:var(--primary);margin-bottom:12px}.empty h1{font-size:1.55rem;font-weight:600;margin:0 0 10px}.empty p{margin:0;color:var(--muted);line-height:1.7;max-width:360px}.empty .actions{display:flex;justify-content:center;gap:8px;margin-top:22px}.range-loading{position:absolute;right:20px;top:calc(var(--header-height) + 8px);z-index:3;padding:4px 9px;border-radius:6px;background:var(--surface-low);font-size:.8rem;color:var(--muted);pointer-events:none}.sheets{display:flex;align-items:center;gap:5px;padding:5px 10px;border-top:1px solid var(--outline);flex:none;background:var(--surface-low)}.tabs{display:flex;align-items:center;gap:4px;min-width:0;overflow-x:auto;flex:1;scrollbar-width:thin}.tab{max-width:180px;overflow:hidden;text-overflow:ellipsis;display:block;flex:none;border-color:transparent;background:transparent}.tab[aria-selected=true]{background:var(--surface);color:var(--primary);border-color:var(--outline);box-shadow:inset 0 -2px var(--primary);font-weight:600}.statusbar{display:flex;align-items:center;gap:10px;padding:5px 12px;min-height:28px;flex:none;border-top:1px solid var(--outline);font-size:.78rem;color:var(--muted)}.position{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.status{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}dialog{width:380px;max-width:calc(100vw - 24px);max-height:calc(100dvh - 24px);overflow:auto;padding:22px;border:1px solid var(--outline);border-radius:20px;color:var(--ink);background:var(--surface);box-shadow:0 12px 40px #0003}dialog::backdrop{background:#0005}dialog h2{margin:0 0 18px;font-size:1.2rem}dialog label{display:grid;gap:8px;color:var(--muted)}dialog input{width:100%;padding:8px;color:var(--ink)}dialog .actions{display:flex;justify-content:flex-end;gap:8px;margin-top:20px}.touch-ui{--control:48px}.touch-ui .formula-bar{padding-top:5px;padding-bottom:5px}.touch-ui .tab{min-height:44px}
+  @media(prefers-color-scheme:dark){:root{--surface:#1e1b23;--surface-low:#25212c;--surface-high:#302b38;--ink:#e8e0ef;--muted:#cac1d3;--outline:#4b4455;--primary:#d0bcff;--primary-container:#493270;--on-primary:#381e72;--error:#ffb4ab}}
+  @media(max-width:640px){.header{padding:6px 8px;gap:6px}.brand,.save-state{display:none}.toolbar{padding:5px 8px}.formula-bar{padding:5px 8px;gap:3px}.address{width:78px;font-size:.86rem}.fx{padding:0 1px}.formula-bar .icon{width:32px;flex:none}.sheets{padding:4px 7px}.statusbar{padding:5px 8px;gap:6px}.header button{padding:5px 9px}.error{padding:5px 8px}.empty{padding:18px}.empty h1{font-size:1.3rem}}
+  .header button{flex:none}.empty .actions{flex-wrap:wrap}.tab{transition:background 150ms,color 150ms,box-shadow 150ms}.error{animation:notice-in 160ms ease-out}.touch-ui .tab{min-height:48px}.touch-ui .formula-bar .icon{width:48px;min-width:48px}
+  @keyframes notice-in{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:translateY(0)}}
+  @media(max-width:640px){.touch-ui .address{width:64px;min-width:64px}.empty .actions button{max-width:100%}}
+  @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+</style>
+</head>
+<body>
+<svg aria-hidden="true" style="display:none"><defs>
+  <symbol id="i-undo" viewBox="0 0 24 24"><path d="m7 5-4 4 4 4M3 9h10a6 6 0 0 1 0 12"/></symbol>
+  <symbol id="i-redo" viewBox="0 0 24 24"><path d="m17 5 4 4-4 4M21 9H11a6 6 0 0 0 0 12"/></symbol>
+  <symbol id="i-save" viewBox="0 0 24 24"><path d="M4 4h13l3 3v13H4zM8 4v6h8V4M8 20v-6h8v6"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+</defs></svg>
+<div class="app">
+  <header class="header"><div class="brand" aria-hidden="true">表</div><div id="title" class="title">表格</div><span id="save-state" class="save-state">尚未打开</span><button id="open" disabled>打开</button><button id="save" class="primary" disabled><svg width="18" height="18"><use href="#i-save"/></svg>保存</button></header>
+  <nav class="toolbar" role="toolbar" aria-label="表格工具">
+    <button id="undo" class="icon" aria-label="撤销" title="撤销 Ctrl+Z" disabled><svg><use href="#i-undo"/></svg></button><button id="redo" class="icon" aria-label="重做" title="重做 Ctrl+Shift+Z" disabled><svg><use href="#i-redo"/></svg></button><span class="separator"></span>
+    <button id="edit" disabled>编辑单元格</button><button id="copy" disabled>复制</button><button id="paste" disabled>粘贴</button><span class="separator"></span>
+    <select id="font" aria-label="字体" data-cap="format" disabled><option value="" selected>字体</option><option value="Noto Sans CJK SC">思源黑体</option><option value="Noto Serif CJK SC">思源宋体</option><option value="sans-serif">无衬线字体</option><option value="serif">衬线字体</option><option value="monospace">等宽字体</option></select>
+    <select id="font-size" aria-label="字号（磅）" data-cap="format" disabled><option value="">字号</option><option>9</option><option>10</option><option>11</option><option>12</option><option>14</option><option>16</option><option>18</option><option>24</option><option>36</option></select>
+    <button class="icon" id="bold" data-style="bold" data-cap="format" aria-label="粗体" aria-pressed="false" disabled><b>B</b></button><button class="icon" id="italic" data-style="italic" data-cap="format" aria-label="斜体" aria-pressed="false" disabled><i>I</i></button><button class="icon" id="underline" data-style="underline" data-cap="format" aria-label="下划线" aria-pressed="false" disabled><u>U</u></button>
+    <select id="alignment" aria-label="水平对齐" data-cap="format" disabled><option value="">对齐</option><option value="left">左对齐</option><option value="center">居中</option><option value="right">右对齐</option></select>
+    <select id="number-format" aria-label="数字格式" data-cap="format" disabled><option value="">数字格式</option><option value="general">常规</option><option value="number">数值</option><option value="currency">货币</option><option value="percent">百分比</option><option value="date">日期</option><option value="text">文本</option></select>
+    <input id="text-color" type="color" value="#211e27" data-cap="format" aria-label="文字颜色" title="文字颜色" disabled><input id="fill-color" type="color" value="#ffffff" data-cap="format" aria-label="填充颜色" title="填充颜色" disabled><button id="clear" disabled>清除内容</button><button id="save-as" disabled>另存为</button>
+  </nav>
+  <div class="formula-bar"><input id="address" class="address" aria-label="定位单元格或区域" title="输入 A1 或 A1:D8，按 Enter 定位" value="" spellcheck="false" disabled><span class="fx" aria-hidden="true">fx</span><input id="formula" class="formula" aria-label="单元格内容或公式" placeholder="选择单元格" autocomplete="off" spellcheck="false" readonly><button id="cancel-edit" class="icon" aria-label="取消编辑" title="取消 Esc" disabled><svg><use href="#i-close"/></svg></button><button id="commit-edit" class="icon" aria-label="确认编辑" title="确认 Enter" disabled><svg><use href="#i-check"/></svg></button></div>
+  <section id="error" class="error" role="alert" hidden><p id="error-text"></p><button id="retry" hidden>重试</button><button id="dismiss-error" aria-label="关闭提示">关闭</button></section>
+  <main id="stage" class="stage" role="grid" aria-label="工作表，方向键移动，Enter 编辑，Shift 加方向键扩展选择" aria-activedescendant="active-cell" tabindex="0">
+    <div id="scroller" class="scroller"><div id="spacer" class="spacer"></div></div><canvas id="grid" class="grid" aria-hidden="true"></canvas><div id="edit-layer" class="edit-layer"><textarea id="cell-editor" class="cell-editor" aria-label="编辑单元格" autocomplete="off" spellcheck="false" tabindex="-1" hidden></textarea></div>
+    <div id="active-row" role="row" class="sr-only"><div id="active-cell" role="gridcell" aria-selected="true"></div></div><div id="range-loading" class="range-loading" role="status" hidden>正在读取…</div>
+    <section id="empty" class="empty"><div class="empty-symbol" aria-hidden="true">▦</div><h1 id="empty-title">尚未打开工作簿</h1><p id="empty-description">打开一份表格，继续整理与计算。</p><div class="actions"><button id="empty-open" class="primary" disabled>打开表格</button><button id="create" disabled>新建表格</button></div></section>
+  </main>
+  <nav class="sheets" aria-label="工作表"><button id="add-sheet" class="icon" aria-label="新增工作表" title="新增工作表" disabled>＋</button><div id="tabs" class="tabs" role="tablist" aria-label="工作表标签"></div><button id="rename-sheet" aria-label="重命名当前工作表" disabled>重命名</button></nav>
+  <footer class="statusbar"><span id="position" class="position">表格</span><span id="status" class="status" role="status" aria-live="polite">等待打开</span></footer>
+</div>
+<dialog id="sheet-dialog" aria-labelledby="sheet-dialog-title"><form id="sheet-form"><h2 id="sheet-dialog-title">重命名工作表</h2><label>工作表名称<input id="sheet-name" autocomplete="off" required></label><div class="actions"><button id="sheet-cancel" type="button">取消</button><button class="primary" type="submit">确定</button></div></form></dialog>
+<script>
+'use strict';
+// Viewport/canvas/editor separation references x-spreadsheet (MIT); implementation is independent.
+// Rust owns workbook values, formulas, styles, revision, history and saves. This file keeps UI state only.
+(() => {
+  const $ = id => document.getElementById(id), stage = $('stage'), scroller = $('scroller');
+  const canvas = $('grid'), ctx = canvas.getContext('2d'), input = $('cell-editor'), formula = $('formula');
+  const S = {documentId:null,sessionId:null,revision:0,info:null,caps:{},sheets:[],sheet:null,sequence:0,pending:new Map(),slots:new Map(),busy:false,loading:false,edit:null,composition:false,compositionTask:null,compositionTimer:0,active:{r:1,c:1},anchor:{r:1,c:1},head:{r:1,c:1},cells:new Map(),cache:null,viewKey:'',viewWanted:'',viewError:false,activeCell:null,clipboard:null,selectionVersion:0,frame:0,drag:null,touch:null,x:0,y:0,w:0,h:0,dpr:1,row:28,col:112,hw:52,hh:28,font:13,fontScale:1,desktop:true,colors:null,notice:'',dialogAction:null};
+  const clamp = (n,a,b) => Math.max(a,Math.min(b,n));
+  const currentSheet = () => S.sheets.find(s => s.id === S.sheet);
+  const has = name => S.caps[name] === true;
+  const live = () => S.info !== null && currentSheet() !== undefined;
+  const can = name => live() && has(name) && !S.busy && !S.loading;
+  const key = (r,c) => r+':'+c;
+  function columnName(c){let out='';for(;c;c=Math.floor((c-1)/26))out=String.fromCharCode(65+(c-1)%26)+out;return out;}
+  const address = p => columnName(p.c)+p.r;
+  function parseAddress(text){const m=/^\$?([A-Z]{1,3})\$?([1-9]\d*)$/i.exec(text.trim());if(!m)return null;let c=0;for(const ch of m[1].toUpperCase())c=c*26+ch.charCodeAt(0)-64;const r=Number(m[2]);return r<=1048576&&c<=16384?{r,c}:null;}
+  function selection(){return {r1:Math.min(S.anchor.r,S.head.r),c1:Math.min(S.anchor.c,S.head.c),r2:Math.max(S.anchor.r,S.head.r),c2:Math.max(S.anchor.c,S.head.c)};}
+  function rangeArgs(){const a=selection();return {sheet:currentSheet().id,start:address({r:a.r1,c:a.c1}),end:address({r:a.r2,c:a.c2})};}
+  const rangeLabel = () => {const a=selection(),first=address({r:a.r1,c:a.c1}),last=address({r:a.r2,c:a.c2});return first===last?first:first+':'+last;};
+  function post(message){if(!window.SelfOfficeHost?.postMessage)return false;window.SelfOfficeHost.postMessage(JSON.stringify(message));return true;}
+  function fail(message,retry=false){$('error-text').textContent=message;$('error').hidden=false;$('retry').hidden=!retry;}
+  function clearError(){$('error').hidden=true;}
+  function cancelRequests(){for(const p of S.pending.values())p.resolve(null);S.pending.clear();S.slots.clear();}
+  function request(type,payload={},slot=null){
+    if(slot&&S.slots.has(slot)){const old=S.slots.get(slot);S.pending.get(old)?.resolve(null);S.pending.delete(old);}
+    const id=++S.sequence, base={type,id,documentId:S.documentId,sessionId:S.sessionId,revision:S.revision,...payload};
+    return new Promise(resolve=>{S.pending.set(id,{resolve,type,revision:S.revision,slot});if(slot)S.slots.set(slot,id);if(!post(base)){S.pending.delete(id);if(slot)S.slots.delete(slot);resolve({error:{message:'当前无法连接工作簿。'}});}});
+  }
+  function query(query,slot){return request('query',{query},slot);}
+  function updateInfo(info){S.info=info;S.revision=info.revision;}
+  function invalidate(){S.cells.clear();S.cache=null;S.viewKey='';S.viewWanted='';S.viewError=false;S.activeCell=null;S.clipboard=null;}
+  async function mutate(type,payload={}){
+    if(!live()||S.busy)return false;
+    const session=S.sessionId;S.busy=true;S.notice=type==='save'||type==='save-as'?'正在保存…':'正在提交…';clearError();updateControls();
+    const reply=await request(type,payload);
+    if(session!==S.sessionId)return false;
+    S.busy=false;S.notice='';setTimeout(flushClose,0);
+    if(!reply){updateControls();return false;}
+    if(reply.cancelled){updateControls();return false;}
+    if(reply.error){fail(reply.error.message);updateControls();return false;}
+    updateInfo(reply.info);
+    if(reply.title){$('title').textContent=reply.title;document.title=reply.title;}
+    if(reply.sheets){const previous=S.sheet;S.sheets=reply.sheets;S.sheet=reply.activeSheetId||S.sheet;if(previous!==S.sheet){S.active={r:1,c:1};S.anchor={...S.active};S.head={...S.active};S.selectionVersion++;S.x=S.y=0;}renderTabs();configureExtent();setScroll(S.x,S.y);}
+    invalidate();updateControls();schedule();refreshActive();prepareClipboard();return true;
+  }
+  const command = command => mutate('command',{command});
+  function updateControls(){
+    const ready=live(), editable=can('editCell')&&loadedActive();
+    $('open').disabled=$('empty-open').disabled=!has('open')||S.busy||S.loading||!!S.edit;
+    $('create').disabled=!has('create')||S.busy||S.loading||!!S.edit;
+    $('save').disabled=!can('save');$('save-as').disabled=!can('saveAs');
+    $('undo').disabled=!can('undo')||!S.info?.canUndo;$('redo').disabled=!can('redo')||!S.info?.canRedo;
+    $('edit').disabled=!editable;$('copy').disabled=!can('clipboardWrite');$('paste').disabled=!can('paste')||!has('clipboardRead');
+    $('clear').disabled=!can('clearRange');$('add-sheet').disabled=!can('addSheet');$('rename-sheet').disabled=!can('renameSheet');
+    $('address').disabled=!ready||S.busy||S.loading;formula.readOnly=!editable;input.readOnly=!editable;
+    $('commit-edit').disabled=!S.edit||!editable;$('cancel-edit').disabled=!S.edit||S.busy;
+    document.querySelectorAll('[data-cap]').forEach(el=>{el.hidden=!has(el.dataset.cap);el.disabled=!can(el.dataset.cap);});
+    $('add-sheet').hidden=!has('addSheet');$('rename-sheet').hidden=!has('renameSheet');
+    $('save-state').textContent=!ready?'尚未打开':S.info.dirty?'有未保存更改':'无未保存更改';
+    $('status').textContent=S.loading?'正在打开…':S.notice||(S.edit?'正在编辑':!ready?'等待打开':S.info.dirty?'未保存':has('editCell')?'就绪':'只读');
+    stage.setAttribute('aria-busy',String(S.busy));
+  }
+  function loadedActive(){return !!S.activeCell||!!S.cache&&S.active.r>=S.cache.r1&&S.active.r<=S.cache.r2&&S.active.c>=S.cache.c1&&S.active.c<=S.cache.c2;}
+  function activeData(){return S.activeCell||S.cells.get(key(S.active.r,S.active.c))||null;}
+  function syncActive(){
+    const cell=activeData(), text=cell?.editText||'';
+    if(!S.edit&&document.activeElement!==formula)formula.value=text;
+    if(document.activeElement!==$('address'))$('address').value=live()?rangeLabel():'';
+    const a=selection();$('position').textContent=live()?`${currentSheet().name} · ${rangeLabel()}${a.r1!==a.r2||a.c1!==a.c2?' · '+(a.r2-a.r1+1)+' 行 × '+(a.c2-a.c1+1)+' 列':''}`:'表格';
+    $('active-row').setAttribute('aria-rowindex',S.active.r);$('active-cell').setAttribute('aria-colindex',S.active.c);
+    $('active-cell').textContent=address(S.active)+' '+(loadedActive()?(cell?.display||'空白'):'正在读取');
+    const style=cell?.style||{};
+    document.querySelectorAll('[data-style]').forEach(el=>el.setAttribute('aria-pressed',String(style[el.dataset.style]===true)));
+    for(const [id,field] of [['font','fontFamily'],['font-size','fontSizePt'],['alignment','align'],['number-format','numberFormat']])$(id).value=String(style[field]??'');
+    updateControls();
+  }
+  function renderTabs(){
+    const nodes=S.sheets.map(sheet=>{const b=document.createElement('button');b.className='tab';b.type='button';b.role='tab';b.textContent=sheet.name;b.title=sheet.name;b.dataset.sheet=sheet.id;b.setAttribute('aria-selected',String(sheet.id===S.sheet));b.tabIndex=sheet.id===S.sheet?0:-1;b.onclick=()=>{if(!S.loading)withCommitted(()=>switchSheet(sheet.id));};b.ondblclick=()=>{if(sheet.id===S.sheet)showSheetDialog('rename_sheet');};return b;});
+    $('tabs').replaceChildren(...nodes);
+  }
+  function switchSheet(id){if(S.sheet===id)return;S.sheet=id;S.active={r:1,c:1};S.anchor={...S.active};S.head={...S.active};S.selectionVersion++;S.x=S.y=0;invalidate();configureExtent();setScroll(0,0);renderTabs();syncActive();schedule();refreshActive();prepareClipboard();}
+  function configureExtent(){
+    const sheet=currentSheet();if(!sheet)return;
+    $('spacer').style.width=Math.min(8000000,sheet.columnCount*S.col)+'px';$('spacer').style.height=Math.min(8000000,sheet.rowCount*S.row)+'px';
+    stage.setAttribute('aria-rowcount',sheet.rowCount);stage.setAttribute('aria-colcount',sheet.columnCount);
+  }
+  function offsets(){const sheet=currentSheet();if(!sheet)return;const w=scroller.clientWidth,h=scroller.clientHeight;S.x=(scroller.scrollLeft/Math.max(1,scroller.scrollWidth-w))*Math.max(0,sheet.columnCount*S.col-w);S.y=(scroller.scrollTop/Math.max(1,scroller.scrollHeight-h))*Math.max(0,sheet.rowCount*S.row-h);}
+  function setScroll(x,y){const sheet=currentSheet();if(!sheet)return;const w=scroller.clientWidth,h=scroller.clientHeight;S.x=clamp(x,0,Math.max(0,sheet.columnCount*S.col-w));S.y=clamp(y,0,Math.max(0,sheet.rowCount*S.row-h));scroller.scrollLeft=S.x/Math.max(1,sheet.columnCount*S.col-w)*(scroller.scrollWidth-w);scroller.scrollTop=S.y/Math.max(1,sheet.rowCount*S.row-h)*(scroller.scrollHeight-h);offsets();schedule();}
+  function ensureVisible(p){const left=(p.c-1)*S.col,top=(p.r-1)*S.row,w=scroller.clientWidth,h=scroller.clientHeight;setScroll(left<S.x?left:left+S.col>S.x+w?left+S.col-w:S.x,top<S.y?top:top+S.row>S.y+h?top+S.row-h:S.y);}
+  function resize(){S.w=stage.clientWidth;S.h=stage.clientHeight;S.dpr=window.devicePixelRatio||1;canvas.width=Math.round(S.w*S.dpr);canvas.height=Math.round(S.h*S.dpr);canvas.style.width=S.w+'px';canvas.style.height=S.h+'px';$('edit-layer').style.right=(S.w-S.hw-scroller.clientWidth)+'px';$('edit-layer').style.bottom=(S.h-S.hh-scroller.clientHeight)+'px';readColors();offsets();schedule();}
+  function readColors(){const css=getComputedStyle(document.documentElement);S.colors={};for(const name of ['surface','surface-low','surface-high','ink','muted','outline','primary','primary-container'])S.colors[name]=css.getPropertyValue('--'+name).trim();}
+  function displayScale(m){
+    const oldRow=S.row,oldCol=S.col,row=S.y/oldRow,col=S.x/oldCol;
+    S.desktop=m.desktop!==false;S.fontScale=m.fontScale||1;S.font=(S.desktop?13:14)*S.fontScale;S.row=Math.max(S.desktop?28:36,Math.ceil(S.font*1.9));S.col=Math.max(112,Math.round(S.font*8.6));S.hh=S.row;S.hw=Math.max(52,Math.ceil(S.font*4));
+    document.body.classList.toggle('touch-ui',!S.desktop);const root=document.documentElement;root.style.setProperty('--ui-scale',S.fontScale);root.style.setProperty('--header-width',S.hw+'px');root.style.setProperty('--header-height',S.hh+'px');
+    if(m.widthPx>0&&m.density>0){
+      const scale=m.density/(window.devicePixelRatio||1),viewport=document.querySelector('meta[name=viewport]');
+      const content='width='+Math.round(m.widthPx/m.density)+',initial-scale='+scale+',minimum-scale='+scale+',maximum-scale='+scale+',user-scalable=no';
+      if(viewport.content!==content)viewport.content=content;
+    }
+    configureExtent();resize();setScroll(col*S.col,row*S.row);
+  }
+  function visible(){const sheet=currentSheet();return {r1:Math.floor(S.y/S.row)+1,c1:Math.floor(S.x/S.col)+1,r2:Math.min(sheet.rowCount,Math.ceil((S.y+scroller.clientHeight)/S.row)),c2:Math.min(sheet.columnCount,Math.ceil((S.x+scroller.clientWidth)/S.col))};}
+  function schedule(){if(!S.frame)S.frame=requestAnimationFrame(draw);}
+  function draw(){
+    S.frame=0;const C=S.colors;if(!C)return;
+    ctx.setTransform(S.dpr,0,0,S.dpr,0,0);ctx.clearRect(0,0,S.w,S.h);ctx.fillStyle=C['surface-low'];ctx.fillRect(0,0,S.w,S.h);
+    if(!live())return;
+    if(S.drag)dragFrame();
+    const v=visible(),right=S.hw+scroller.clientWidth,bottom=S.hh+scroller.clientHeight,a=selection();
+    ctx.save();ctx.beginPath();ctx.rect(S.hw,S.hh,scroller.clientWidth,scroller.clientHeight);ctx.clip();ctx.fillStyle=C.surface;ctx.fillRect(S.hw,S.hh,right,bottom);
+    ctx.textBaseline='middle';
+    for(let r=v.r1;r<=v.r2;r++)for(let c=v.c1;c<=v.c2;c++){
+      const x=S.hw+(c-1)*S.col-S.x,y=S.hh+(r-1)*S.row-S.y,cell=S.cells.get(key(r,c)),style=cell?.style||{};
+      if(style.fill){ctx.fillStyle=style.fill;ctx.fillRect(x,y,S.col,S.row);}
+      if(cell?.display){ctx.save();ctx.beginPath();ctx.rect(x+3,y+1,S.col-6,S.row-2);ctx.clip();ctx.fillStyle=style.color||C.ink;const size=style.fontSizePt?style.fontSizePt*4/3*S.fontScale:S.font;ctx.font=`${style.italic?'italic ':''}${style.bold?'600 ':''}${size}px ${style.fontFamily||'Roboto,"Noto Sans CJK SC",sans-serif'}`;const align=style.align==='center'||style.align==='right'?style.align:'left';ctx.textAlign=align;const tx=align==='right'?x+S.col-7:align==='center'?x+S.col/2:x+7;ctx.fillText(cell.display,tx,y+S.row/2);if(style.underline){const tw=Math.min(ctx.measureText(cell.display).width,S.col-14),lx=align==='right'?tx-tw:align==='center'?tx-tw/2:tx;ctx.strokeStyle=style.color||C.ink;ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(lx,y+S.row/2+size*.42);ctx.lineTo(lx+tw,y+S.row/2+size*.42);ctx.stroke();}ctx.restore();}
+    }
+    ctx.strokeStyle=C.outline;ctx.lineWidth=1/S.dpr;ctx.beginPath();
+    for(let r=v.r1;r<=v.r2+1;r++){const y=S.hh+(r-1)*S.row-S.y;ctx.moveTo(S.hw,y);ctx.lineTo(right,y);}for(let c=v.c1;c<=v.c2+1;c++){const x=S.hw+(c-1)*S.col-S.x;ctx.moveTo(x,S.hh);ctx.lineTo(x,bottom);}ctx.stroke();
+    const sx=S.hw+(a.c1-1)*S.col-S.x,sy=S.hh+(a.r1-1)*S.row-S.y,sw=(a.c2-a.c1+1)*S.col,sh=(a.r2-a.r1+1)*S.row;
+    ctx.globalAlpha=.11;ctx.fillStyle=C.primary;ctx.fillRect(sx,sy,sw,sh);ctx.globalAlpha=1;ctx.strokeStyle=C.primary;ctx.lineWidth=2;ctx.strokeRect(sx+1,sy+1,sw-2,sh-2);
+    ctx.lineWidth=2;ctx.strokeRect(S.hw+(S.active.c-1)*S.col-S.x+1,S.hh+(S.active.r-1)*S.row-S.y+1,S.col-2,S.row-2);ctx.restore();
+    ctx.font=`500 ${S.font-1}px Roboto,"Noto Sans CJK SC",sans-serif`;ctx.textAlign='center';ctx.textBaseline='middle';
+    ctx.save();ctx.beginPath();ctx.rect(S.hw,0,scroller.clientWidth,S.hh);ctx.clip();
+    for(let c=v.c1;c<=v.c2;c++){const x=S.hw+(c-1)*S.col-S.x;ctx.fillStyle=c>=a.c1&&c<=a.c2?C['primary-container']:C['surface-low'];ctx.fillRect(x,0,S.col,S.hh);ctx.fillStyle=c>=a.c1&&c<=a.c2?C.primary:C.muted;ctx.fillText(columnName(c),x+S.col/2,S.hh/2);ctx.strokeStyle=C.outline;ctx.lineWidth=1/S.dpr;ctx.strokeRect(x,0,S.col,S.hh);}ctx.restore();
+    ctx.save();ctx.beginPath();ctx.rect(0,S.hh,S.hw,scroller.clientHeight);ctx.clip();
+    for(let r=v.r1;r<=v.r2;r++){const y=S.hh+(r-1)*S.row-S.y;ctx.fillStyle=r>=a.r1&&r<=a.r2?C['primary-container']:C['surface-low'];ctx.fillRect(0,y,S.hw,S.row);ctx.fillStyle=r>=a.r1&&r<=a.r2?C.primary:C.muted;ctx.fillText(String(r),S.hw/2,y+S.row/2);ctx.strokeStyle=C.outline;ctx.lineWidth=1/S.dpr;ctx.strokeRect(0,y,S.hw,S.row);}ctx.restore();
+    ctx.fillStyle=C['surface-high'];ctx.fillRect(0,0,S.hw,S.hh);ctx.strokeStyle=C.outline;ctx.lineWidth=1;ctx.strokeRect(0,0,S.hw,S.hh);positionEditor();requestViewport(v);
+  }
+  async function requestViewport(v){
+    if(!has('computedRange'))return;
+    const sheet=currentSheet(),r={r1:Math.max(1,v.r1-3),c1:Math.max(1,v.c1-2),r2:Math.min(sheet.rowCount,v.r2+3),c2:Math.min(sheet.columnCount,v.c2+2)};
+    const wanted=[S.sheet,S.revision,r.r1,r.c1,r.r2,r.c2].join(':');S.viewWanted=wanted;
+    if(S.cache&&v.r1>=S.cache.r1&&v.c1>=S.cache.c1&&v.r2<=S.cache.r2&&v.c2<=S.cache.c2)return;
+    if(S.viewKey===wanted||S.viewError||S.slots.has('viewport'))return;S.viewKey=wanted;$('range-loading').hidden=false;
+    const reply=await query({query:'computed_cells',sheet:sheet.id,start:address({r:r.r1,c:r.c1}),end:address({r:r.r2,c:r.c2})},'viewport');
+    if(!reply){if(S.viewKey===wanted)S.viewKey='';schedule();return;}if(S.viewWanted!==wanted){S.viewKey='';$('range-loading').hidden=true;schedule();return;}$('range-loading').hidden=true;
+    if(reply.error){S.viewError=true;fail(reply.error.message,true);return;}
+    S.cells=new Map(reply.result.cells.map(cell=>[key(cell.row,cell.column),cell]));S.cache=r;syncActive();schedule();
+  }
+  async function refreshActive(){
+    if(!live()||!has('computedRange'))return;syncActive();if(loadedActive())return;
+    const version=S.selectionVersion,p={...S.active},sheet=S.sheet;
+    const reply=await query({query:'computed_cells',sheet:currentSheet().id,start:address(p),end:address(p)},'active');
+    if(!reply||version!==S.selectionVersion||sheet!==S.sheet)return;if(reply.error){fail(reply.error.message,true);return;}
+    S.activeCell=reply.result.cells[0]||{row:p.r,column:p.c,display:'',editText:'',style:{}};syncActive();
+  }
+  function select(p,extend=false,reveal=true){const sheet=currentSheet();if(!sheet)return;p={r:clamp(p.r,1,sheet.rowCount),c:clamp(p.c,1,sheet.columnCount)};if(!extend){S.active={...p};S.anchor={...p};}S.head=p;S.activeCell=null;S.selectionVersion++;S.clipboard=null;syncActive();if(reveal)ensureVisible(p);schedule();refreshActive();prepareClipboard();}
+  function positionEditor(){const p=S.edit?.cell||S.active,x=(p.c-1)*S.col-S.x,y=(p.r-1)*S.row-S.y;input.style.left=x+'px';input.style.top=y+'px';input.style.width=S.col+'px';input.style.height=S.row+'px';input.style.fontSize=S.font+'px';input.style.opacity=S.edit?'1':'0';input.style.pointerEvents=S.edit?'auto':'none';input.setAttribute('aria-label',address(p)+'，'+(S.edit?'编辑单元格':'方向键移动，直接输入编辑'));}
+  function focusGrid(){if(!live())return;input.hidden=false;positionEditor();input.focus({preventScroll:true});}
+  function beginEdit(text,source='cell'){
+    if(!can('editCell')||!loadedActive())return false;
+    if(!S.edit){S.edit={cell:{...S.active},sheet:currentSheet().id,original:activeData()?.editText||'',source};S.edit.text=text===undefined?S.edit.original:text;}
+    input.value=formula.value=S.edit.text;input.hidden=source!=='cell';positionEditor();updateControls();const target=source==='formula'?formula:input;target.focus({preventScroll:true});if(text===undefined)target.setSelectionRange(target.value.length,target.value.length);return true;
+  }
+  function discardEdit(){if(S.busy)return;S.edit=null;S.compositionTask=null;input.value='';formula.blur();syncActive();focusGrid();schedule();}
+  async function commitEdit(){
+    if(!S.edit)return true;if(S.composition)return false;if(S.busy)return false;
+    const draft=S.edit;if(draft.text===draft.original){discardEdit();return true;}
+    if(!can('editCell'))return false;
+    const ok=await command({action:'set_cell_input',sheet:draft.sheet,reference:address(draft.cell),text:draft.text});
+    if(ok&&S.edit===draft){S.edit=null;input.value='';syncActive();focusGrid();}return ok;
+  }
+  async function withCommitted(action){if(S.composition){S.compositionTask=()=>withCommitted(action);return;}if(await commitEdit())action();}
+  function inputChanged(el){if(!S.edit)return;S.edit.text=el.value;if(el!==formula)formula.value=el.value;if(el!==input)input.value=el.value;}
+  for(const el of [input,formula]){
+    el.addEventListener('compositionstart',()=>{if(!S.edit&&can('editCell')&&loadedActive()){S.edit={cell:{...S.active},sheet:currentSheet().id,original:activeData()?.editText||'',source:el===formula?'formula':'cell',text:el.value};input.hidden=el!==input;positionEditor();updateControls();}S.composition=true;clearTimeout(S.compositionTimer);});
+    el.addEventListener('compositionend',()=>{inputChanged(el);S.composition=false;clearTimeout(S.compositionTimer);S.compositionTimer=setTimeout(()=>{inputChanged(el);const next=S.compositionTask;S.compositionTask=null;next?.();setTimeout(flushClose,0);},0);});
+    el.addEventListener('input',()=>inputChanged(el));
+    el.addEventListener('keydown',e=>{if(!S.edit||e.isComposing||S.composition||e.keyCode===229)return;if(e.key==='Escape'){e.preventDefault();e.stopPropagation();discardEdit();}else if(e.key==='Enter'&&!(e.altKey&&el===input)||e.key==='Tab'){e.preventDefault();e.stopPropagation();const p={...S.active};if(e.key==='Tab')p.c+=e.shiftKey?-1:1;else p.r+=e.shiftKey?-1:1;withCommitted(()=>select(p));}else if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='s'){e.preventDefault();e.stopPropagation();save();}});
+  }
+  formula.addEventListener('focus',()=>{if(!S.edit&&can('editCell')&&loadedActive())beginEdit(undefined,'formula');});
+  input.addEventListener('blur',()=>{if(S.composition)S.compositionTask=()=>commitEdit();});
+  $('commit-edit').onclick=()=>withCommitted(focusGrid);$('cancel-edit').onclick=discardEdit;
+  $('edit').onclick=()=>beginEdit();
+  async function goToEnd(mod,extend){
+    const sheet=S.sheet,version=S.selectionVersion;
+    const reply=await query({query:'sheets'},'navigation');
+    if(!reply||sheet!==S.sheet||version!==S.selectionVersion||S.busy)return;
+    if(reply.error){fail(reply.error.message);return;}
+    S.sheets=reply.result.sheets;
+    const end=parseAddress(currentSheet().usedRange?.end||'A1');
+    select({r:mod?end.r:S.head.r,c:end.c},extend);
+  }
+  function navigate(e){
+    if(!live()||S.edit||S.busy||S.loading||e.isComposing)return;const p={...S.head},mod=e.ctrlKey||e.metaKey,sheet=currentSheet();let handled=true;
+    switch(e.key){case 'ArrowUp':p.r--;break;case 'ArrowDown':p.r++;break;case 'ArrowLeft':p.c--;break;case 'ArrowRight':p.c++;break;case 'Home':p.c=1;if(mod)p.r=1;break;case 'End':e.preventDefault();goToEnd(mod,e.shiftKey);return;case 'PageUp':p.r-=Math.max(1,Math.floor(scroller.clientHeight/S.row)-1);break;case 'PageDown':p.r+=Math.max(1,Math.floor(scroller.clientHeight/S.row)-1);break;case 'Tab':p.c+=e.shiftKey?-1:1;break;case 'Enter':case 'F2':e.preventDefault();beginEdit();return;case 'Delete':case 'Backspace':e.preventDefault();clearSelection();return;default:handled=false;}
+    if(handled){e.preventDefault();select(p,e.shiftKey&&e.key!=='Tab');}else if(!mod&&!e.altKey&&e.key.length===1){e.preventDefault();beginEdit(e.key);}
+  }
+  stage.addEventListener('keydown',navigate);
+  // One native textarea receives keyboard/IME input even before the first composed character.
+  stage.addEventListener('focus',focusGrid);
+  document.addEventListener('keydown',e=>{
+    if(e.isComposing||S.composition||!(e.ctrlKey||e.metaKey))return;const k=e.key.toLowerCase();
+    if(k==='s'){e.preventDefault();save();}else if((k==='z'||k==='y')&&!S.edit){e.preventDefault();history(k==='y'||e.shiftKey?'redo':'undo');}else if(k==='a'&&!S.edit&&(e.target===stage||e.target===input)){e.preventDefault();const sheet=currentSheet();if(sheet){S.anchor={r:1,c:1};S.active={r:1,c:1};select({r:sheet.rowCount,c:sheet.columnCount},true,false);}}});
+  $('address').addEventListener('keydown',e=>{if(e.key!=='Enter')return;e.preventDefault();const parts=$('address').value.split(':'),a=parseAddress(parts[0]),b=parseAddress(parts[1]||parts[0]),sheet=currentSheet();if(parts.length>2||!a||!b||!sheet||Math.max(a.r,b.r)>sheet.rowCount||Math.max(a.c,b.c)>sheet.columnCount){fail('请输入工作表范围内的位置，例如 A1 或 A1:D8。');return;}withCommitted(()=>{select(a);select(b,true);$('address').blur();syncActive();stage.focus();});});
+  function hit(x,y){const sheet=currentSheet();return {r:clamp(Math.floor((y-S.hh+S.y)/S.row)+1,1,sheet.rowCount),c:clamp(Math.floor((x-S.hw+S.x)/S.col)+1,1,sheet.columnCount)};}
+  function pointerSelection(x,y,extend=false){const sheet=currentSheet(),p=hit(x,y);if(x<S.hw&&y<S.hh){select({r:1,c:1},false,false);select({r:sheet.rowCount,c:sheet.columnCount},true,false);}else if(x<S.hw){select({r:p.r,c:1},extend,false);select({r:p.r,c:sheet.columnCount},true,false);}else if(y<S.hh){select({r:1,c:p.c},extend,false);select({r:sheet.rowCount,c:p.c},true,false);}else select(p,extend,false);}
+  stage.addEventListener('pointerdown',e=>{
+    if(!live()||e.button!==0||e.target===input||S.busy)return;
+    const rect=stage.getBoundingClientRect(),x=e.clientX-rect.left,y=e.clientY-rect.top;if(x>S.hw+scroller.clientWidth||y>S.hh+scroller.clientHeight)return;
+    if(e.pointerType==='touch'){S.touch={id:e.pointerId,x:e.clientX,y:e.clientY,rect};return;}
+    e.preventDefault();if(S.edit){withCommitted(()=>{pointerSelection(x,y,e.shiftKey);focusGrid();});return;}pointerSelection(x,y,e.shiftKey);focusGrid();S.drag={id:e.pointerId,rect,x,y,mode:x<S.hw?'row':y<S.hh?'column':'cell'};stage.setPointerCapture(e.pointerId);
+  });
+  stage.addEventListener('pointermove',e=>{if(S.drag?.id!==e.pointerId)return;S.drag.x=e.clientX-S.drag.rect.left;S.drag.y=e.clientY-S.drag.rect.top;schedule();});
+  function dragFrame(){const d=S.drag,w=S.hw+scroller.clientWidth,h=S.hh+scroller.clientHeight;let dx=0,dy=0;if(d.mode!=='row')dx=d.x<S.hw?-(S.hw-d.x)*.35:d.x>w?(d.x-w)*.35:0;if(d.mode!=='column')dy=d.y<S.hh?-(S.hh-d.y)*.35:d.y>h?(d.y-h)*.35:0;if(dx||dy)setScroll(S.x+dx,S.y+dy);const p=hit(clamp(d.x,S.hw,w-1),clamp(d.y,S.hh,h-1));if(d.mode==='row')p.c=currentSheet().columnCount;if(d.mode==='column')p.r=currentSheet().rowCount;if(p.r!==S.head.r||p.c!==S.head.c){S.head=p;S.selectionVersion++;S.clipboard=null;syncActive();}if(dx||dy)schedule();}
+  stage.addEventListener('pointerup',e=>{if(S.drag?.id===e.pointerId){S.drag.x=e.clientX-S.drag.rect.left;S.drag.y=e.clientY-S.drag.rect.top;dragFrame();S.drag=null;stage.releasePointerCapture(e.pointerId);prepareClipboard();schedule();}if(S.touch?.id===e.pointerId){const t=S.touch;S.touch=null;if(Math.hypot(e.clientX-t.x,e.clientY-t.y)<8)withCommitted(()=>{pointerSelection(e.clientX-t.rect.left,e.clientY-t.rect.top);if(S.desktop)focusGrid();});}});
+  stage.addEventListener('pointercancel',()=>{S.drag=null;S.touch=null;});
+  stage.addEventListener('lostpointercapture',()=>{S.drag=null;});
+  stage.addEventListener('dblclick',e=>{if(e.target!==input&&live())beginEdit();});
+  scroller.addEventListener('scroll',()=>{offsets();schedule();},{passive:true});
+  async function prepareClipboard(){
+    if(!live()||!has('copyRange')||S.drag)return;const area=selection();if((area.r2-area.r1+1)*(area.c2-area.c1+1)>10000)return;const version=S.selectionVersion,sheet=S.sheet;
+    const reply=await query({query:'clipboard_range',...rangeArgs()},'clipboard');
+    if(!reply||reply.error||version!==S.selectionVersion||sheet!==S.sheet)return;S.clipboard={text:reply.result.text,version};
+  }
+  function clipboardNotice(){const a=selection();return (a.r2-a.r1+1)*(a.c2-a.c1+1)>10000?'所选区域较大，请使用工具栏复制。':'所选区域正在准备复制，请稍后重试。';}
+  stage.addEventListener('copy',e=>{if(S.edit)return;e.preventDefault();if(S.clipboard?.version===S.selectionVersion)e.clipboardData.setData('text/plain',S.clipboard.text);else{fail(clipboardNotice());prepareClipboard();}});
+  stage.addEventListener('cut',e=>{if(S.edit)return;e.preventDefault();if(!can('clearRange'))return;if(S.clipboard?.version!==S.selectionVersion){fail(clipboardNotice());prepareClipboard();return;}e.clipboardData.setData('text/plain',S.clipboard.text);clearSelection();});
+  stage.addEventListener('paste',e=>{if(S.edit)return;e.preventDefault();if(can('paste'))command({action:'paste_cells',sheet:currentSheet().id,reference:address(S.active),text:e.clipboardData.getData('text/plain')});});
+  $('copy').onclick=()=>withCommitted(async()=>{if(!can('clipboardWrite'))return;const reply=await request('clipboard-write',{range:rangeArgs()},'clipboard-write');if(reply?.error)fail(reply.error.message);});
+  $('paste').onclick=()=>withCommitted(async()=>{if(!can('paste')||!has('clipboardRead'))return;const session=S.sessionId,sheet=S.sheet,reference=address(S.active),version=S.selectionVersion;const reply=await request('clipboard-read',{},'clipboard-read');if(!reply||session!==S.sessionId||sheet!==S.sheet||version!==S.selectionVersion)return;if(reply.error){fail(reply.error.message);return;}command({action:'paste_cells',sheet:currentSheet().id,reference,text:reply.result.text});});
+  function clearSelection(){if(can('clearRange'))withCommitted(()=>command({action:'clear_cells',...rangeArgs()}));}
+  $('clear').onclick=clearSelection;
+  function save(as=false){if(can(as?'saveAs':'save'))withCommitted(()=>mutate(as?'save-as':'save'));}
+  $('save').onclick=()=>save();$('save-as').onclick=()=>save(true);
+  function history(action){if(can(action)&&S.info[action==='undo'?'canUndo':'canRedo'])withCommitted(()=>command({action}));}
+  $('undo').onclick=()=>history('undo');$('redo').onclick=()=>history('redo');
+  function format(style){if(can('format'))withCommitted(()=>command({action:'format_cells',...rangeArgs(),style}));}
+  document.querySelectorAll('[data-style]').forEach(el=>el.onclick=()=>format({[el.dataset.style]:el.getAttribute('aria-pressed')!=='true'}));
+  for(const [id,field] of [['font','fontFamily'],['font-size','fontSizePt'],['alignment','align'],['number-format','numberFormat'],['text-color','color'],['fill-color','fill']])$(id).onchange=e=>{const value=e.target.value;if(value)format({[field]:field==='fontSizePt'?Number(value):value});};
+  function showSheetDialog(action){const cap=action==='add_sheet'?'addSheet':'renameSheet';if(!can(cap))return;withCommitted(()=>{S.dialogAction=action;$('sheet-dialog-title').textContent=action==='add_sheet'?'新增工作表':'重命名工作表';$('sheet-name').value=action==='add_sheet'?'':currentSheet().name;$('sheet-dialog').showModal();$('sheet-name').focus();$('sheet-name').select();});}
+  $('add-sheet').onclick=()=>showSheetDialog('add_sheet');$('rename-sheet').onclick=()=>showSheetDialog('rename_sheet');$('sheet-cancel').onclick=()=>$('sheet-dialog').close();
+  $('sheet-form').onsubmit=e=>{e.preventDefault();const commandBody={action:S.dialogAction,name:$('sheet-name').value};if(S.dialogAction==='rename_sheet')commandBody.sheet=currentSheet().id;$('sheet-dialog').close();command(commandBody);};
+  $('tabs').addEventListener('keydown',e=>{if(!['ArrowLeft','ArrowRight','Home','End'].includes(e.key))return;e.preventDefault();const index=S.sheets.findIndex(s=>s.id===S.sheet),next=e.key==='Home'?0:e.key==='End'?S.sheets.length-1:clamp(index+(e.key==='ArrowRight'?1:-1),0,S.sheets.length-1);withCommitted(()=>{switchSheet(S.sheets[next].id);$('tabs').children[next].focus();});});
+  function open(){if(has('open')&&!S.edit&&!S.busy&&!S.loading)post({type:'open',editor:'spreadsheet'});}
+  $('open').onclick=$('empty-open').onclick=open;$('create').onclick=()=>{if(has('create')&&!S.edit&&!S.busy)post({type:'create',format:'xlsx',editor:'spreadsheet'});};
+  $('dismiss-error').onclick=clearError;$('retry').onclick=()=>{clearError();S.viewKey='';S.viewError=false;schedule();refreshActive();};
+  let closeRequest=null;
+  async function flushClose(){
+    if(!closeRequest||S.busy||S.composition)return;
+    const request=closeRequest,session=S.sessionId;closeRequest=null;
+    const committed=await commitEdit();
+    if(session===S.sessionId)post({type:'close-ready',id:request.id,documentId:S.documentId,sessionId:S.sessionId,revision:S.revision,uncommitted:!committed||!!S.edit});
+  }
+  function installWorkbook(m){
+    closeRequest=null;
+    cancelRequests();S.sessionId=m.sessionId;S.documentId=m.documentId;S.caps=m.capabilities;S.sheets=m.sheets;S.sheet=m.activeSheetId||m.sheets[0]?.id;updateInfo(m.info);S.busy=false;S.loading=false;S.edit=null;S.composition=false;S.compositionTask=null;clearTimeout(S.compositionTimer);S.drag=null;S.touch=null;S.notice='';input.hidden=true;formula.value='';S.active={r:1,c:1};S.anchor={...S.active};S.head={...S.active};S.selectionVersion++;invalidate();clearError();$('sheet-dialog').close();$('title').textContent=m.title;document.title=m.title||'表格';$('empty').hidden=live();$('range-loading').hidden=true;configureExtent();setScroll(0,0);renderTabs();syncActive();resize();refreshActive();prepareClipboard();
+    if(!has('computedRange')){ $('empty').hidden=false;$('empty-title').textContent='暂时无法显示工作表';$('empty-description').textContent='请关闭后重新打开，或更新应用后再试。'; }
+  }
+  function receive(m){
+    if(m.type==='scale'){displayScale(m);return;}
+    if(m.type==='capabilities'){const matches=S.info===null?m.documentId===undefined&&m.sessionId===undefined:m.documentId===S.documentId&&m.sessionId===S.sessionId;if(matches){S.caps=m.capabilities;updateControls();}return;}
+    if(m.type==='workbook'){installWorkbook(m);return;}
+    if(m.type==='loading'){S.loading=true;updateControls();$('empty').hidden=false;$('empty-title').textContent='正在打开表格…';$('empty-description').textContent=m.message||'请稍候';return;}
+    if(m.type==='result'){
+      if(m.documentId!==S.documentId||m.sessionId!==S.sessionId)return;const pending=S.pending.get(m.id);if(!pending)return;
+      S.pending.delete(m.id);if(pending.slot&&S.slots.get(pending.slot)===m.id)S.slots.delete(pending.slot);
+      if(m.requestRevision!==pending.revision){pending.resolve(null);return;}
+      if(pending.type==='query'&&(m.revision!==S.revision||pending.revision!==S.revision)){pending.resolve(null);return;}
+      pending.resolve(m);return;
+    }
+    if(m.type==='error'&&(!m.sessionId||m.sessionId===S.sessionId)){S.loading=false;updateControls();fail(m.message);$('empty').hidden=live();$('empty-title').textContent='无法打开表格';$('empty-description').textContent='请重新打开工作簿。';return;}
+    if(m.type==='close-request'&&m.documentId===S.documentId&&m.sessionId===S.sessionId){closeRequest=m;document.activeElement?.blur();setTimeout(flushClose,0);}
+  }
+  window.SelfOfficeUi={receive};
+  let resolutionQuery;
+  function watchDpr(){resolutionQuery?.removeEventListener('change',dprChanged);resolutionQuery=matchMedia('(resolution: '+window.devicePixelRatio+'dppx)');resolutionQuery.addEventListener('change',dprChanged);}
+  function dprChanged(){watchDpr();resize();}
+  new ResizeObserver(resize).observe(stage);window.addEventListener('resize',resize);matchMedia('(prefers-color-scheme: dark)').addEventListener('change',()=>{readColors();schedule();});
+  watchDpr();readColors();resize();updateControls();post({type:'ready',editor:'spreadsheet',protocol:1});
+})();
+</script>
+</body>
+</html>

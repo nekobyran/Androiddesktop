@@ -45,6 +45,10 @@ class SelfOfficeWindowPanel(
     private val onSourceChanged: (OfficeSource?, String) -> Unit = { _, _ -> },
     private val onPickImage: (SelfOfficeWindowPanel, (Uri?) -> Unit) -> Unit = { _, done -> done(null) },
     private val initialImportCopy: Boolean = false,
+    val family: OfficeFamily = OfficeFamily.Text,
+    private val initialCreate: String? = null,
+    private val onOtherFamilyCreate: (String) -> Unit = {},
+    private val onOtherFamilyOpen: (OfficeSource) -> Unit = {},
 ) : FrameLayout(activity) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var uiReady = false
@@ -56,7 +60,9 @@ class SelfOfficeWindowPanel(
     private var pendingPick: PendingPick? = null
     private var pendingDroppedSource: Pair<OfficeSource, Boolean>? = null
     private var flushSequence = 0L
-    private val engine = SelfOfficeEngine(activity.applicationContext, EngineHost())
+    private val engine = SelfOfficeEngine(activity.applicationContext, EngineHost(), family)
+    private val editorAsset get() = if (family == OfficeFamily.Spreadsheet) "office/spreadsheet-editor.html" else EDITOR_ASSET
+    private val editorOrigin get() = "$EDITOR_SCHEME_HOST/${editorAsset.substringAfterLast('/')}"
 
     val hasUnsavedChanges: Boolean get() = engine.hasUnsavedChanges
 
@@ -96,7 +102,7 @@ class SelfOfficeWindowPanel(
             if (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop) refreshDisplayProfile()
         }
         addView(webView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
-        webView.loadUrl(EDITOR_ORIGIN)
+        webView.loadUrl(editorOrigin)
     }
 
     private inner class Bridge {
@@ -119,6 +125,8 @@ class SelfOfficeWindowPanel(
             handleSaveFinished(success, generation)
         override fun readClipboard(id: Any, generation: Long) = handleClipboardRead(id, generation)
         override fun writeClipboard(text: String, generation: Long) = handleClipboardWrite(text, generation)
+        override fun spreadsheetClipboardRead(request: JSONObject, generation: Long) = handleSpreadsheetClipboard(request, null, generation)
+        override fun spreadsheetClipboardWrite(text: String, request: JSONObject, generation: Long) = handleSpreadsheetClipboard(request, text, generation)
         override fun printDocument(generation: Long) = handlePrint(generation)
         override fun closeReady(id: Any, uncommitted: Boolean, generation: Long) =
             handleCloseReady(id, uncommitted, generation)
@@ -145,6 +153,10 @@ class SelfOfficeWindowPanel(
                 message = SelfOfficeFormats.unsupportedMessage(source),
                 positiveAction = DesktopMaterialDialogAction("close", "关闭"),
             ))
+            return
+        }
+        if (SelfOfficeFormats.family(requireNotNull(SelfOfficeFormats.extension(source))) != family) {
+            onOtherFamilyOpen(source)
             return
         }
         requestDroppedSource(source, importCopy)
@@ -193,7 +205,8 @@ class SelfOfficeWindowPanel(
             val id = ++flushSequence
             pendingFlushId = id
             pendingClose = close
-            emit(JSONObject().put("type", "flush").put("id", id))
+            if (family == OfficeFamily.Spreadsheet) engine.requestCloseFlush(id)
+            else emit(JSONObject().put("type", "flush").put("id", id))
             return
         }
         closeAfterFlush(close, uncommitted = false)
@@ -264,9 +277,11 @@ class SelfOfficeWindowPanel(
             if (disposed || !engine.isCurrent(generation)) return@post
             uiReady = true
             refreshDisplayProfile()
+            if (family == OfficeFamily.Spreadsheet) emit(JSONObject().put("type", "capabilities").put("capabilities", engine.spreadsheetCapabilities()))
             val dropped = pendingDroppedSource
             pendingDroppedSource = null
             if (dropped != null) confirmClose { open(dropped.first, dropped.second) }
+            else if (initialCreate != null) create(initialCreate)
             else if (initial == null) emit(JSONObject().put("type", "home"))
             else if (initialImportCopy) {
                 emit(JSONObject().put("type", "home"))
@@ -284,7 +299,10 @@ class SelfOfficeWindowPanel(
 
     private fun handleCreateRequest(format: String, generation: Long) {
         mainHandler.post {
-            if (!disposed && engine.isCurrent(generation)) confirmClose { create(format) }
+            if (!disposed && engine.isCurrent(generation)) {
+                if (SelfOfficeFormats.family(format) != family) onOtherFamilyCreate(format)
+                else confirmClose { create(format) }
+            }
         }
     }
 
@@ -330,6 +348,25 @@ class SelfOfficeWindowPanel(
             if (disposed || !engine.isCurrent(generation)) return@post
             val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             clipboard.setPrimaryClip(ClipData.newPlainText("AndroidDesktop Office", text))
+        }
+    }
+
+    private fun handleSpreadsheetClipboard(request: JSONObject, text: String?, generation: Long) {
+        mainHandler.post {
+            if (disposed || !engine.isCurrent(generation)) return@post
+            try {
+                val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                if (text != null) {
+                    clipboard.setPrimaryClip(ClipData.newPlainText("AndroidDesktop Office", text))
+                    engine.completeSpreadsheetClipboard(request, null)
+                } else {
+                    val value = clipboard.primaryClip?.takeIf { it.itemCount > 0 }
+                        ?.getItemAt(0)?.coerceToText(activity)?.toString().orEmpty()
+                    engine.completeSpreadsheetClipboard(request, value)
+                }
+            } catch (error: Exception) {
+                engine.completeSpreadsheetClipboard(request, null, error.message ?: "剪贴板不可用")
+            }
         }
     }
 
@@ -416,7 +453,7 @@ class SelfOfficeWindowPanel(
 
     /** Runs on the WebView request thread: only the editor document and its own media origin load. */
     private fun intercepted(url: Uri): WebResourceResponse {
-        if (url.toString() == EDITOR_ORIGIN) return editorResponse()
+        if (url.toString() == editorOrigin) return editorResponse()
         if (url.host == EDITOR_HOST && url.encodedPath.orEmpty().startsWith(MEDIA_PREFIX)) {
             val target = parseMedia(url) ?: return notFoundResponse()
             val payload = engine.openMedia(target.docId, target.resource) ?: return notFoundResponse()
@@ -445,7 +482,7 @@ class SelfOfficeWindowPanel(
                     "img-src data: $EDITOR_SCHEME_HOST; font-src data:; connect-src 'none'; " +
                     "frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'",
             ),
-            context.assets.open(EDITOR_ASSET),
+            context.assets.open(editorAsset),
         )
     } catch (_: IOException) {
         notFoundResponse()

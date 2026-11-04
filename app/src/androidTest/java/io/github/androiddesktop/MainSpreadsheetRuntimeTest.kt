@@ -1,0 +1,432 @@
+package io.github.androiddesktop
+
+import android.accessibilityservice.AccessibilityServiceInfo
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.graphics.Rect
+import android.net.Uri
+import android.os.Handler
+import android.os.SystemClock
+import android.util.AtomicFile
+import android.view.InputDevice
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
+import android.webkit.WebView
+import android.widget.TextView
+import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.google.android.material.textfield.MaterialAutoCompleteTextView
+import com.google.android.material.textfield.TextInputEditText
+import com.google.android.material.textfield.TextInputLayout
+import io.github.androiddesktop.office.OfficeDocuments
+import io.github.androiddesktop.office.OfficeSource
+import io.github.androiddesktop.office.SelfOfficeWindowPanel
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.File
+import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+
+@RunWith(AndroidJUnit4::class)
+class MainSpreadsheetRuntimeTest {
+    private val instrumentation = InstrumentationRegistry.getInstrumentation()
+    private var failureDiagnostic: (() -> String)? = null
+
+    @Test
+    fun spreadsheetViewportReturnsToBaselineAfterWindowResize() {
+        val context = instrumentation.targetContext
+        val store = DesktopCustomizationStore(context)
+        val original = store.load()
+        val scale = GlobalUiScale.scale(context, DesktopDisplayMode.Desktop)
+        val font = GlobalUiScale.font(context, DesktopDisplayMode.Desktop)
+        try {
+            GlobalUiScale.setScale(context, DesktopDisplayMode.Desktop, 100)
+            GlobalUiScale.setFont(context, DesktopDisplayMode.Desktop, 100)
+            store.save(original.copy(displayMode = DesktopDisplayMode.Desktop,
+                windowMode = DesktopWindowMode.Freeform, dockDirection = DesktopBarDirection.Bottom,
+                autoHideDock = true, lockLandscape = false))
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                lateinit var activity: MainActivity
+                scenario.onActivity { activity = it }
+                dismissRationale(activity)
+                val previous = onMainValue { panels(activity).keys.toSet() }
+                onMain {
+                    val app = MainActivity::class.java.getDeclaredMethod("spreadsheetApp").apply { isAccessible = true }.invoke(activity)
+                    MainActivity::class.java.getDeclaredMethod("openAppInDesktopWindow", DesktopApp::class.java,
+                        View::class.java, Boolean::class.javaPrimitiveType).apply { isAccessible = true }
+                        .invoke(activity, app, null, true)
+                }
+                var id = -1
+                lateinit var panel: SelfOfficeWindowPanel
+                lateinit var frame: BorderlessDesktopWindow
+                await("resize spreadsheet window") {
+                    onMainValue {
+                        val entry = panels(activity).entries.firstOrNull { it.key !in previous } ?: return@onMainValue false
+                        id = entry.key; panel = entry.value
+                        frame = field<Map<Int, View>>(activity, "columnViews")[id] as? BorderlessDesktopWindow ?: return@onMainValue false
+                        panel.isShown && panel.webView.width > 0 && frame.width > 0
+                    }
+                }
+                await("resize workbook creation available") { js(panel.webView, "!!document.querySelector('#create')&&!document.querySelector('#create').disabled") == "true" }
+                tapWeb(panel.webView, "#create")
+                await("resize workbook ready") { js(panel.webView, "!document.querySelector('#formula').readOnly") == "true" }
+                val inset = onMainValue { frame.width - panel.webView.width }
+                val height = onMainValue { frame.height }
+                fun resize(width: Int) {
+                    onMain { frame.applyWindowBounds(Rect(0, 0, width + inset, height)) }
+                    await("native WebView width $width") { onMainValue { panel.webView.width == width && frame.height == height } }
+                }
+                resize(1120)
+                tapWeb(panel.webView, "#formula")
+                val input = inputConnection(panel.webView)
+                onInputThread(input) { commitText("RESIZE", 1) }
+                await("resize formula input") { js(panel.webView, "document.querySelector('#formula').value") == JSONObject.quote("RESIZE") }
+                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_ENTER)
+                await("resize input committed and selection advanced") {
+                    js(panel.webView, "document.querySelector('#active-cell').textContent.startsWith('A2 ')&&document.querySelector('#commit-edit').disabled") == "true"
+                }
+                awaitCell(panel.webView, "A1", "RESIZE")
+                selectCell(panel.webView, "A2")
+                await("resize grid focused without active edit") {
+                    js(panel.webView, "document.activeElement===document.querySelector('#cell-editor')&&document.querySelector('#commit-edit').disabled") == "true"
+                }
+                val wide = stableViewport(panel.webView, "wide")
+                resize(675)
+                val narrow = stableViewport(panel.webView, "narrow")
+                resize(1120)
+                val restored = stableViewport(panel.webView, "restored")
+                assertEquals(1120, wide.getInt("nativeWidth"))
+                assertEquals(675, narrow.getInt("nativeWidth"))
+                assertEquals(1120, restored.getInt("nativeWidth"))
+                assertEquals("visual viewport scale must return to baseline", wide.getDouble("scale"), restored.getDouble("scale"), 0.02)
+                assertEquals("logical viewport must return to baseline", wide.getDouble("innerWidth"), restored.getDouble("innerWidth"), 2.0)
+                assertEquals("visual viewport width must return to baseline", wide.getDouble("visualWidth"), restored.getDouble("visualWidth"), 2.0)
+                assertEquals("DPR must remain stable", wide.getDouble("dpr"), restored.getDouble("dpr"), 0.02)
+                assertEquals("canvas width must return to baseline", wide.getDouble("canvasWidth"), restored.getDouble("canvasWidth"), 2.0)
+                assertEquals("viewport configuration must return to baseline", wide.getString("meta"), restored.getString("meta"))
+                for (edge in listOf("saveLeft", "saveTop", "saveRight", "saveBottom")) {
+                    assertEquals("save button $edge must return to baseline", wide.getDouble(edge), restored.getDouble(edge), 2.0)
+                }
+                assertTrue("save button must be visible at baseline", wide.getBoolean("saveVisible"))
+                assertTrue("save button must be visible after restore", restored.getBoolean("saveVisible"))
+            }
+        } finally {
+            store.save(original)
+            GlobalUiScale.setScale(context, DesktopDisplayMode.Desktop, scale)
+            GlobalUiScale.setFont(context, DesktopDisplayMode.Desktop, font)
+        }
+    }
+
+    @Test
+    fun workbookClipboardHistoryCompositionSaveAndReopen() {
+        val context = instrumentation.targetContext
+        val store = DesktopCustomizationStore(context)
+        val original = store.load()
+        val previousRecent = OfficeDocuments.recent(context)
+        val target = File(context.filesDir, "documents/sheet-${UUID.randomUUID()}.xlsx")
+        val uri = Uri.fromFile(target)
+        val marker = "组合输入猫咪"
+        try {
+            store.save(original.copy(displayMode = DesktopDisplayMode.Desktop,
+                windowMode = DesktopWindowMode.Rules, dockDirection = DesktopBarDirection.Bottom,
+                autoHideDock = true, lockLandscape = false))
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                lateinit var activity: MainActivity
+                scenario.onActivity { activity = it }
+                dismissRationale(activity)
+                val initial = onMainValue { panels(activity).keys.toSet() }
+                onMain {
+                    val app = MainActivity::class.java.getDeclaredMethod("spreadsheetApp").apply { isAccessible = true }.invoke(activity)
+                    MainActivity::class.java.getDeclaredMethod("openAppInDesktopWindow", DesktopApp::class.java,
+                        View::class.java, Boolean::class.javaPrimitiveType).apply { isAccessible = true }
+                        .invoke(activity, app, null, true)
+                }
+                var id = -1
+                lateinit var panel: SelfOfficeWindowPanel
+                await("spreadsheet window") {
+                    onMainValue {
+                        val entry = panels(activity).entries.firstOrNull { it.key !in initial } ?: return@onMainValue false
+                        id = entry.key; panel = entry.value
+                        panel.isShown && panel.webView.width > 0 && panel.webView.height > 0
+                    }
+                }
+                failureDiagnostic = { saveDiagnostic(activity, panel, target, id) }
+                await("new workbook button") { js(panel.webView, "!!document.querySelector('#create')&&!document.querySelector('#create').disabled") == "true" }
+                tapWeb(panel.webView, "#create")
+                await("workbook ready") { js(panel.webView, "!document.querySelector('#formula').readOnly&&!document.querySelector('#paste').disabled") == "true" }
+                assertEquals("true", js(panel.webView, "(()=>{const s=document.querySelector('#stage').getBoundingClientRect();const f=document.querySelector('#formula').getBoundingClientRect();return s.width>0&&s.height>0&&f.left>=0&&f.right<=innerWidth})()"))
+                onMain { (context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("spreadsheet test", "2\t3\n猫咪\t=A1+B1")) }
+                tapWeb(panel.webView, "#paste")
+                awaitCell(panel.webView, "A1", "2")
+                awaitCell(panel.webView, "B2", "5")
+                tapWeb(panel.webView, "#undo")
+                awaitCell(panel.webView, "B2", "空白")
+                tapWeb(panel.webView, "#redo")
+                awaitCell(panel.webView, "B2", "5")
+                tapWeb(panel.webView, "#save-as")
+                lateinit var dropdown: MaterialAutoCompleteTextView
+                await("save picker") {
+                    onMainValue {
+                        dropdown = descendants(field<View>(activity, "rootLayer"))
+                            .filterIsInstance<MaterialAutoCompleteTextView>().firstOrNull { it.contentDescription == "文档位置" }
+                            ?: return@onMainValue false
+                        dropdown.isShown
+                    }
+                }
+                chooseDropdown(dropdown, "应用文档")
+                lateinit var dialog: View
+                onMain {
+                    dialog = requireNotNull(findDescription(field(activity, "rootLayer"), "Material 3 弹窗：保存文件副本"))
+                    val layout = descendants(dialog).filterIsInstance<TextInputLayout>()
+                        .single { it.isShown && it.hint?.toString() == "文件名" }
+                    val name = requireNotNull(layout.editText as? TextInputEditText)
+                    name.setText(target.name)
+                    assertEquals(target.name, name.text.toString())
+                }
+                lateinit var save: View
+                await("save action") { onMainValue { save = findText(dialog, "保存") ?: return@onMainValue false; save.isShown && save.isEnabled } }
+                tap(save)
+                await("target file created in app documents") { target.isFile }
+                await("saved workbook is clean") { !onMainValue { panel.hasUnsavedChanges } }
+                await("save dialog removed") {
+                    onMainValue { findDescription(field(activity, "rootLayer"), "Material 3 弹窗：保存文件副本") == null }
+                }
+                await("spreadsheet owner focus restored") {
+                    onMainValue {
+                        field<NiriStyleWindowManager>(activity, "niriManager").isFocused(id) && field<Boolean>(panel, "foreground")
+                    }
+                }
+                onMain {
+                    assertTrue("spreadsheet window must regain focus", field<NiriStyleWindowManager>(activity, "niriManager").isFocused(id))
+                    assertTrue("spreadsheet panel must return to foreground", field<Boolean>(panel, "foreground"))
+                }
+                selectCell(panel.webView, "C1")
+                tapWeb(panel.webView, "#formula")
+                val connection = inputConnection(panel.webView)
+                onInputThread(connection) { setComposingText(marker, 1) }
+                await("composing draft") { js(panel.webView, "document.querySelector('#formula').value") == JSONObject.quote(marker) }
+                lateinit var close: View
+                await("close control") { onMainValue { close = findDescription(field<Map<Int, View>>(activity, "columnViews")[id] ?: return@onMainValue false, "关闭") ?: return@onMainValue false; close.isShown } }
+                tap(close)
+                lateinit var saveClose: View
+                await("close flush and confirmation") { onMainValue { saveClose = findText(field(activity, "rootLayer"), "保存并继续") ?: return@onMainValue false; saveClose.isShown } }
+                tap(saveClose)
+                await("window closed") { onMainValue { id !in panels(activity) } }
+                val beforeOpen = onMainValue { panels(activity).keys.toSet() }
+                onMain { activity.openOfficeDocument(uri, target.name) }
+                var reopenedId = -1
+                lateinit var reopened: SelfOfficeWindowPanel
+                await("saved workbook reopened") {
+                    onMainValue {
+                        val entry = panels(activity).entries.firstOrNull { it.key !in beforeOpen } ?: return@onMainValue false
+                        reopenedId = entry.key; reopened = entry.value
+                        failureDiagnostic = { saveDiagnostic(activity, reopened, target, reopenedId) }
+                        reopened.isShown && reopened.webView.width > 0
+                    }
+                }
+                failureDiagnostic = { saveDiagnostic(activity, reopened, target, reopenedId) }
+                await("reopened workbook ready") { js(reopened.webView, "!document.querySelector('#address').disabled") == "true" }
+                awaitCell(reopened.webView, "B2", "5")
+                awaitCell(reopened.webView, "A2", "猫咪")
+                awaitCell(reopened.webView, "C1", marker)
+                selectCell(reopened.webView, "B2")
+                await("formula retained") { js(reopened.webView, "document.querySelector('#formula').value") == JSONObject.quote("=A1+B1") }
+                val count = onMainValue { panels(activity).size }
+                onMain { activity.openOfficeDocument(uri, target.name) }
+                instrumentation.waitForIdleSync()
+                assertEquals("same URI must reuse the managed window", count, onMainValue { panels(activity).size })
+                assertTrue(onMainValue { reopenedId in panels(activity) })
+            }
+        } finally {
+            failureDiagnostic = null
+            store.save(original)
+            val current = OfficeDocuments.recent(context).filterNot { it.uri == uri }
+            val merged = current + previousRecent.filter { old -> current.none { it.uri == old.uri } }
+            val atomic = AtomicFile(File(context.filesDir, "office-recent.json"))
+            val output = atomic.startWrite()
+            try {
+                val json = JSONArray().apply { merged.forEach { put(JSONObject().put("uri", it.uri.toString()).put("title", it.title)) } }
+                output.write(json.toString().toByteArray(Charsets.UTF_8)); atomic.finishWrite(output)
+            } catch (error: Exception) { atomic.failWrite(output); throw error }
+            target.delete()
+        }
+    }
+
+    private fun panels(activity: MainActivity) = field<Map<Int, SelfOfficeWindowPanel>>(activity, "officePanels")
+    private fun stableViewport(web: WebView, stage: String): JSONObject {
+        var previous: JSONObject? = null
+        var result = JSONObject()
+        var stable = 0
+        await("two-frame stable viewport $stage") {
+            val frames = CountDownLatch(1)
+            onMain { web.postOnAnimation { web.postOnAnimation { frames.countDown() } } }
+            assertTrue("two frames for $stage", frames.await(10, TimeUnit.SECONDS))
+            val value = js(web, "(()=>{const v=visualViewport,b=document.querySelector('#save').getBoundingClientRect(),c=document.querySelector('#grid');return JSON.stringify({innerWidth, dpr:devicePixelRatio, scale:v.scale, visualWidth:v.width, meta:document.querySelector('meta[name=viewport]')?.content||'', canvasWidth:c.clientWidth, saveLeft:b.left, saveTop:b.top, saveRight:b.right, saveBottom:b.bottom, saveVisible:b.width>0&&b.height>0&&b.left>=v.offsetLeft&&b.top>=v.offsetTop&&b.right<=v.offsetLeft+v.width&&b.bottom<=v.offsetTop+v.height})})()")
+            val current = JSONObject(JSONObject("{\"v\":$value}").getString("v"))
+                .put("nativeWidth", onMainValue { web.width })
+            val old = previous
+            val same = old != null && old.getInt("nativeWidth") == current.getInt("nativeWidth") &&
+                old.getString("meta") == current.getString("meta") && old.getBoolean("saveVisible") == current.getBoolean("saveVisible") &&
+                listOf("innerWidth", "dpr", "scale", "visualWidth", "canvasWidth", "saveLeft", "saveTop", "saveRight", "saveBottom")
+                    .all { kotlin.math.abs(old.getDouble(it) - current.getDouble(it)) < 0.1 }
+            stable = if (same) stable + 1 else 1
+            previous = current
+            result = current
+            stable >= 2
+        }
+        android.util.Log.i("SpreadsheetResizeTest", "$stage $result")
+        return result
+    }
+    private fun saveDiagnostic(activity: MainActivity, panel: SelfOfficeWindowPanel, target: File, windowId: Int): String {
+        val web = runCatching {
+            js(panel.webView, "(()=>JSON.stringify({...Object.fromEntries(['error-text','status','title','save-state','position','active-cell'].map(id=>[id,(document.getElementById(id)?.textContent||'').slice(0,160)])),address:(document.getElementById('address')?.value||'').slice(0,80),activeElement:document.activeElement?.id||''}))()")
+        }.getOrElse { "unavailable:${it.javaClass.simpleName}" }
+        val native = runCatching {
+            onMainValue {
+                val root = field<View>(activity, "rootLayer")
+                val dialogs = descendants(root).filter { it.isShown && it.contentDescription?.toString()?.startsWith("Material 3 弹窗：") == true }
+                    .map { it.contentDescription.toString() }.take(5).toList()
+                val inputs = descendants(root).filterIsInstance<TextInputLayout>().filter { it.isShown }.map {
+                    val text = it.editText?.text?.toString().orEmpty()
+                    "hint=${it.hint};length=${text.length};testName=${text == target.name};error=${it.error != null}"
+                }.take(5).toList()
+                val engine = field<Any>(panel, "engine")
+                val source = field<OfficeSource?>(engine, "source")?.uri
+                val sourceState = when (source) {
+                    null -> "none"
+                    Uri.fromFile(target) -> source.toString()
+                    else -> "other-uri-redacted"
+                }
+                val manager = field<NiriStyleWindowManager>(activity, "niriManager")
+                val frame = field<Map<Int, View>>(activity, "columnViews")[windowId]
+                val frameState = frame?.let { "shown=${it.isShown},visibility=${it.visibility},alpha=${it.alpha},scale=${it.scaleX}/${it.scaleY}" } ?: "missing"
+                val closing = field<Set<Int>>(activity, "closingWindowIds")
+                "dialogs=$dialogs inputs=$inputs source=$sourceState dirty=${panel.hasUnsavedChanges} " +
+                    "targetWindow=$windowId focusedWindow=${manager.snapshot().focusedWindowId} targetFocused=${manager.isFocused(windowId)} " +
+                    "foreground=${field<Boolean>(panel, "foreground")} webShown=${panel.webView.isShown} " +
+                    "webHasFocus=${panel.webView.hasFocus()} webIsFocused=${panel.webView.isFocused} frame=[$frameState] closing=$closing"
+            }
+        }.getOrElse { "unavailable:${it.javaClass.simpleName}" }
+        val screenshot = runCatching {
+            val file = File(instrumentation.targetContext.cacheDir, "spreadsheet-diagnostic-${UUID.randomUUID()}.png")
+            val bitmap = requireNotNull(instrumentation.uiAutomation.takeScreenshot())
+            try { file.outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) } }
+            finally { bitmap.recycle() }
+            file.absolutePath
+        }.getOrElse { "unavailable:${it.javaClass.simpleName}" }
+        return "targetExists=${target.exists()} targetLength=${target.length()} web=$web native=$native screenshot=$screenshot"
+    }
+    private fun selectCell(web: WebView, address: String) {
+        // Navigation uses the public address control and its DOM events; native IME composition is exercised separately below.
+        tapWeb(web, "#address")
+        await("address control focused") { js(web, "document.activeElement===document.querySelector('#address')") == "true" }
+        assertEquals("true", js(web, "(()=>{const e=document.querySelector('#address');if(document.activeElement!==e||e.disabled)return false;Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(e,${JSONObject.quote(address)});e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',code:'Enter',bubbles:true,cancelable:true}));return true})()"))
+        await("selection $address") { js(web, "document.querySelector('#active-cell').textContent.startsWith(${JSONObject.quote(address + " ")})") == "true" }
+    }
+    private fun awaitCell(web: WebView, address: String, text: String) {
+        selectCell(web, address)
+        await("cell $address = $text") { js(web, "document.querySelector('#active-cell').textContent") == JSONObject.quote("$address $text") }
+    }
+    private fun inputConnection(web: WebView): InputConnection {
+        var connection: InputConnection? = null
+        await("WebView input connection") { onMain { web.requestFocus(); connection = web.onCreateInputConnection(EditorInfo()) }; connection != null }
+        return requireNotNull(connection)
+    }
+    private fun onInputThread(connection: InputConnection, block: InputConnection.() -> Unit) {
+        val done = CountDownLatch(1); val failure = AtomicReference<Throwable>()
+        val handler: Handler = requireNotNull(connection.handler)
+        handler.post { try { connection.block() } catch (error: Throwable) { failure.set(error) } finally { done.countDown() } }
+        assertTrue(done.await(10, TimeUnit.SECONDS)); failure.get()?.let { throw AssertionError(it) }
+    }
+    private fun tapWeb(web: WebView, selector: String) {
+        var previous: Rect? = null
+        var stable = 0
+        var bounds = Rect()
+        await("enabled and stable WebView target $selector") {
+            val value = js(web, "(()=>{const e=document.querySelector(${JSONObject.quote(selector)});if(!e||e.disabled)return null;e.scrollIntoView({block:'nearest',inline:'nearest'});const r=e.getBoundingClientRect(),x=(r.left+r.right)/2,y=(r.top+r.bottom)/2,t=document.elementFromPoint(x,y);if(r.width<=0||r.height<=0||r.left<0||r.top<0||r.right>innerWidth||r.bottom>innerHeight||!t||!(t===e||e.contains(t)))return null;return JSON.stringify({left:r.left,top:r.top,right:r.right,bottom:r.bottom,w:innerWidth,h:innerHeight})})()")
+            if (value == "null") { previous = null; stable = 0; return@await false }
+            val data = JSONObject(JSONObject("{\"v\":$value}").getString("v"))
+            val current = onMainValue {
+                if (!web.isShown || web.width <= 0 || web.height <= 0) return@onMainValue null
+                val point = IntArray(2).also(web::getLocationOnScreen)
+                Rect(point[0] + (data.getDouble("left") * web.width / data.getDouble("w")).toInt(),
+                    point[1] + (data.getDouble("top") * web.height / data.getDouble("h")).toInt(),
+                    point[0] + (data.getDouble("right") * web.width / data.getDouble("w")).toInt(),
+                    point[1] + (data.getDouble("bottom") * web.height / data.getDouble("h")).toInt())
+            }
+            if (current == null || current.isEmpty) { previous = null; stable = 0; return@await false }
+            stable = if (current == previous) stable + 1 else 1
+            previous = current
+            bounds = current
+            stable >= 2
+        }
+        assertTrue("enabled and stable $selector", stable >= 2 && !bounds.isEmpty)
+        tapPoint(bounds.exactCenterX(), bounds.exactCenterY())
+    }
+    private fun tap(view: View) {
+        var previous: Rect? = null
+        var stable = 0
+        var bounds = Rect()
+        await("enabled and stable native target") {
+            val current = onMainValue {
+                if (!view.isShown || !view.isEnabled || view.width <= 0 || view.height <= 0 || view.isLayoutRequested) return@onMainValue null
+                val point = IntArray(2).also(view::getLocationOnScreen)
+                Rect(point[0], point[1], point[0] + view.width, point[1] + view.height)
+            }
+            if (current == null) { previous = null; stable = 0; return@await false }
+            stable = if (current == previous) stable + 1 else 1
+            previous = current
+            bounds = current
+            stable >= 2
+        }
+        assertTrue("enabled and stable native target", stable >= 2 && !bounds.isEmpty)
+        tapPoint(bounds.exactCenterX(), bounds.exactCenterY())
+    }
+    private fun tapPoint(x: Float, y: Float) {
+        val down = SystemClock.uptimeMillis()
+        for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+            val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x, y, 0).apply { source = InputDevice.SOURCE_TOUCHSCREEN }
+            try { instrumentation.sendPointerSync(event) } finally { event.recycle() }
+            if (action == MotionEvent.ACTION_DOWN) SystemClock.sleep(80)
+        }
+    }
+    private fun chooseDropdown(view: MaterialAutoCompleteTextView, label: String) {
+        instrumentation.uiAutomation.serviceInfo = instrumentation.uiAutomation.serviceInfo.apply { flags = flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS }
+        onMain { view.showDropDown() }
+        var bounds = Rect()
+        await("location option") {
+            val option = instrumentation.uiAutomation.windows.asSequence().mapNotNull { it.root }
+                .flatMap { it.findAccessibilityNodeInfosByText(label).asSequence() }.firstOrNull { it.text?.toString() == label && it.isVisibleToUser }
+                ?: return@await false
+            bounds = Rect().also(option::getBoundsInScreen); true
+        }
+        tapPoint(bounds.exactCenterX(), bounds.exactCenterY())
+        await("location selected") { onMainValue { view.text.toString() == label && !view.isPopupShowing } }
+    }
+    private fun dismissRationale(activity: MainActivity) {
+        if (onMainValue { field<DesktopMaterialDialogHandle?>(activity, "pairingPermissionDialog") == null }) return
+        lateinit var button: View
+        await("notification rationale") { onMainValue { button = findText(field(activity, "rootLayer"), "暂不允许") ?: return@onMainValue false; button.isShown } }
+        tap(button)
+        await("rationale dismissed") { onMainValue { field<DesktopMaterialDialogHandle?>(activity, "pairingPermissionDialog") == null } }
+    }
+    private fun descendants(view: View): Sequence<View> = sequence { yield(view); if (view is ViewGroup) for (i in 0 until view.childCount) yieldAll(descendants(view.getChildAt(i))) }
+    private fun findText(root: View, text: String) = descendants(root).filterIsInstance<TextView>().firstOrNull { it.isShown && it.isClickable && it.text.toString() == text }
+    private fun findDescription(root: View, text: String) = descendants(root).firstOrNull { it.isShown && it.contentDescription?.toString() == text }
+    private fun js(web: WebView, script: String): String { val done=CountDownLatch(1); val result=AtomicReference(""); onMain { web.evaluateJavascript(script) { result.set(it); done.countDown() } }; assertTrue(done.await(10, TimeUnit.SECONDS)); return result.get() }
+    @Suppress("UNCHECKED_CAST") private fun <T> field(instance: Any, name: String): T = instance.javaClass.getDeclaredField(name).apply { isAccessible = true }.get(instance) as T
+    private fun onMain(block: () -> Unit) = instrumentation.runOnMainSync(block)
+    private fun <T> onMainValue(block: () -> T): T { val result=AtomicReference<T>(); onMain { result.set(block()) }; return result.get() }
+    private fun await(stage: String, condition: () -> Boolean) { val end=SystemClock.uptimeMillis()+15_000; while (SystemClock.uptimeMillis()<end) { if (condition()) return; SystemClock.sleep(20) }; val diagnostic = failureDiagnostic?.let { runCatching(it).getOrElse { error -> "diagnostic unavailable:${error.javaClass.simpleName}" } }; throw AssertionError("Timed out: $stage${diagnostic?.let { "; $it" } ?: ""}") }
+}

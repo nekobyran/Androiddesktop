@@ -35,6 +35,7 @@ internal class SelfOfficeMedia(
 internal class SelfOfficeEngine(
     private val context: Context,
     private val host: Host,
+    private val family: OfficeFamily = OfficeFamily.Text,
 ) : AutoCloseable {
     interface Host {
         fun uiReady(generation: Long)
@@ -46,6 +47,8 @@ internal class SelfOfficeEngine(
         fun saveFinished(success: Boolean, generation: Long)
         fun readClipboard(id: Any, generation: Long)
         fun writeClipboard(text: String, generation: Long)
+        fun spreadsheetClipboardRead(request: JSONObject, generation: Long)
+        fun spreadsheetClipboardWrite(text: String, request: JSONObject, generation: Long)
         fun printDocument(generation: Long)
         fun closeReady(id: Any, uncommitted: Boolean, generation: Long)
         fun pickImage(id: Any, selection: JSONObject, maxWidthPt: Double, generation: Long)
@@ -57,6 +60,11 @@ internal class SelfOfficeEngine(
         Thread(task, "SelfOfficeDocument").apply { isDaemon = true }
     }
 
+    @Volatile var spreadsheetDocumentId: String? = null
+        private set
+    @Volatile var spreadsheetSessionId: String? = null
+        private set
+    private var pendingSpreadsheetSave: JSONObject? = null
     private var document: SelfOfficeDocument? = null
     private var source: OfficeSource? = null
     private var workingFile: File? = null
@@ -89,6 +97,10 @@ internal class SelfOfficeEngine(
         val token = generation.get()
         submit(token) {
             val message = JSONObject(text)
+            if (family == OfficeFamily.Spreadsheet && message.optString("type") !in setOf("ready", "open", "create")) {
+                spreadsheetMessage(message, token)
+                return@submit
+            }
             when (message.optString("type")) {
                 "ready" -> host.uiReady(token)
                 "open" -> host.requestOpen(token)
@@ -128,6 +140,15 @@ internal class SelfOfficeEngine(
     fun save() {
         val token = generation.get()
         submit(token) { runSaveOperation(token) { save(token) } }
+    }
+
+    fun requestCloseFlush(id: Long) {
+        val token = generation.get()
+        submit(token) {
+            emit(JSONObject().put("type", "close-request").put("id", id)
+                .put("documentId", spreadsheetDocumentId ?: JSONObject.NULL)
+                .put("sessionId", spreadsheetSessionId ?: JSONObject.NULL), token)
+        }
     }
 
     fun completeExport(file: File, target: Uri) {
@@ -231,7 +252,8 @@ internal class SelfOfficeEngine(
 
     private fun openDocument(value: OfficeSource, token: Long, importCopy: Boolean) {
         val extension = SelfOfficeFormats.extension(value)
-            ?: throw IllegalArgumentException("只能打开 DOCX 或 ODT 文档")
+            ?: throw IllegalArgumentException(if (family == OfficeFamily.Spreadsheet) "只能打开 XLSX 表格" else "只能打开 DOCX 或 ODT 文档")
+        require(SelfOfficeFormats.family(extension) == family) { "文件类型与编辑器不匹配" }
         emit(loading("正在打开 ${value.title}…"), token)
         val candidateWorking = newOwnedFile("open", extension, context.filesDir)
         var candidate: SelfOfficeDocument? = null
@@ -240,8 +262,9 @@ internal class SelfOfficeEngine(
             copyUri(value.uri, candidateWorking)
             candidate = SelfOfficeDocument.open(candidateWorking)
             val info = candidate.query(infoQuery())
-            if (info.optString("format") !in SelfOfficeFormats.editableExtensions) {
-                throw IllegalArgumentException("只能打开 DOCX 或 ODT 文档")
+            val actualFormat = info.optString("format")
+            if (actualFormat !in SelfOfficeFormats.editableExtensions || SelfOfficeFormats.family(actualFormat) != family) {
+                throw IllegalArgumentException("文件内容与编辑器类型不匹配")
             }
             checkGeneration(token)
             val previousWorking = workingFile
@@ -271,13 +294,16 @@ internal class SelfOfficeEngine(
     }
 
     private fun createDocument(value: String, token: Long) {
-        if (value !in SelfOfficeFormats.editableExtensions) {
-            throw IllegalArgumentException("只支持新建 DOCX 或 ODT 文档")
+        if (value !in SelfOfficeFormats.editableExtensions || SelfOfficeFormats.family(value) != family) {
+            throw IllegalArgumentException(if (family == OfficeFamily.Spreadsheet) "只支持新建 XLSX 表格" else "只支持新建 DOCX 或 ODT 文档")
         }
-        emit(loading("正在新建${if (value == "odt") " ODT" else " DOCX"} 文档…"), token)
-        val candidate = SelfOfficeDocument.createText(value)
-        var created: SelfOfficeDocument? = candidate
+        emit(loading(if (family == OfficeFamily.Spreadsheet) "正在新建 XLSX 表格…" else "正在新建 ${value.uppercase()} 文档…"), token)
+        val newWorkbook = if (family == OfficeFamily.Spreadsheet) newOwnedFile("new", "xlsx", context.filesDir) else null
+        var created: SelfOfficeDocument? = null
+        var installed = false
         try {
+            val candidate = if (newWorkbook != null) SelfOfficeDocument.createWorkbook(newWorkbook, "Sheet1") else SelfOfficeDocument.createText(value)
+            created = candidate
             val info = candidate.query(infoQuery())
             checkGeneration(token)
             val previousWorking = workingFile
@@ -285,11 +311,12 @@ internal class SelfOfficeEngine(
             document?.close()
             document = candidate
             created = null
-            workingFile = null
+            workingFile = newWorkbook
+            installed = true
             source = null
             pendingExport = null
             pendingSourceWrite = false
-            title = "未命名文档.$value"
+            title = if (family == OfficeFamily.Spreadsheet) "未命名表格.xlsx" else "未命名文档.$value"
             format = value
             docId = info.optLong("id")
             resetMediaDirectory()
@@ -299,12 +326,23 @@ internal class SelfOfficeEngine(
             emitDocument(info, token)
         } catch (error: Throwable) {
             created?.close()
+            if (!installed) newWorkbook?.delete()
             throw error
         }
     }
 
     private fun emitDocument(info: JSONObject, token: Long) {
         val current = document ?: throw IllegalStateException("文档尚未打开")
+        if (family == OfficeFamily.Spreadsheet) {
+            val sheets = current.query(JSONObject().put("query", "sheets")).getJSONArray("sheets")
+            spreadsheetDocumentId = info.get("id").toString()
+            spreadsheetSessionId = UUID.randomUUID().toString()
+            emit(JSONObject().put("type", "workbook").put("documentId", spreadsheetDocumentId)
+                .put("sessionId", spreadsheetSessionId).put("title", title).put("info", info)
+                .put("activeSheetId", sheets.getJSONObject(0).getString("id"))
+                .put("sheets", sheets).put("capabilities", spreadsheetCapabilities(info)), token)
+            return
+        }
         val tree = queryStructure(current)
         var offset = 0
         var total = 0
@@ -335,6 +373,92 @@ internal class SelfOfficeEngine(
     /** Called only when the block tree changed or history moved, never for plain text edits. */
     private fun queryStructure(current: SelfOfficeDocument): JSONObject =
         current.query(JSONObject().put("query", "structure"))
+
+    fun spreadsheetCapabilities(info: JSONObject? = null): JSONObject {
+        val caps = info?.optJSONObject("caps")
+        return JSONObject().apply {
+            put("open", true).put("create", true).put("saveAs", true)
+            put("clipboardRead", true).put("clipboardWrite", caps?.optBoolean("clipboardRange") == true)
+            put("save", caps?.optBoolean("save") == true)
+            put("computedRange", caps?.optBoolean("computedCells") == true)
+            put("editCell", caps?.optBoolean("setCellInput") == true)
+            put("paste", caps?.optBoolean("paste") == true)
+            put("clearRange", caps?.optBoolean("clearCells") == true)
+            put("copyRange", caps?.optBoolean("clipboardRange") == true)
+            put("undo", caps?.optBoolean("undoRedo") == true).put("redo", caps?.optBoolean("undoRedo") == true)
+            put("addSheet", caps?.optBoolean("addSheet") == true)
+            put("renameSheet", caps?.optBoolean("renameSheet") == true)
+            put("format", caps?.optBoolean("formatCells") == true)
+        }
+    }
+
+    private fun sameSpreadsheetSession(message: JSONObject): Boolean =
+        (if (message.isNull("documentId")) null else message.optString("documentId")) == spreadsheetDocumentId &&
+            (if (message.isNull("sessionId")) null else message.optString("sessionId")) == spreadsheetSessionId
+
+    private fun spreadsheetMessage(message: JSONObject, token: Long) {
+        if (!sameSpreadsheetSession(message)) return
+        if (message.optString("type") == "close-ready") {
+            host.closeReady(message.get("id"), message.optBoolean("uncommitted"), token)
+            return
+        }
+        val current = document ?: return
+        try {
+            when (message.getString("type")) {
+                "command" -> {
+                    current.execute(message.getJSONObject("command"))
+                    val info = current.query(infoQuery())
+                    unsaved.set(pendingSourceWrite || info.optBoolean("dirty"))
+                    emit(spreadsheetResult(message, info).put("info", info), token)
+                }
+                "query" -> {
+                    val result = current.query(message.getJSONObject("query"))
+                    val info = current.query(infoQuery())
+                    emit(spreadsheetResult(message, info).put("result", result), token)
+                }
+                "save", "save-as" -> {
+                    pendingSpreadsheetSave = message
+                    runSaveOperation(token) { if (message.getString("type") == "save") save(token) else saveAs(token) }
+                }
+                "clipboard-read" -> host.spreadsheetClipboardRead(message, token)
+                "clipboard-write" -> {
+                    val range = JSONObject(message.getJSONObject("range").toString()).put("query", "clipboard_range")
+                    host.spreadsheetClipboardWrite(current.query(range).getString("text"), message, token)
+                }
+            }
+        } catch (error: Throwable) {
+            val info = current.query(infoQuery())
+            emit(spreadsheetResult(message, info).put("error", JSONObject().put("message", errorMessage(error))), token)
+        }
+    }
+
+    fun completeSpreadsheetClipboard(message: JSONObject, text: String?, error: String? = null) {
+        val token = generation.get()
+        submit(token) {
+            if (!sameSpreadsheetSession(message)) return@submit
+            val info = document?.query(infoQuery()) ?: return@submit
+            val response = spreadsheetResult(message, info)
+            if (error != null) response.put("error", JSONObject().put("message", error))
+            else response.put("result", if (text == null) JSONObject() else JSONObject().put("text", text))
+            emit(response, token)
+        }
+    }
+
+    private fun spreadsheetResult(request: JSONObject, info: JSONObject) = JSONObject()
+        .put("type", "result").put("id", request.get("id"))
+        .put("documentId", request.get("documentId")).put("sessionId", request.get("sessionId"))
+        .put("requestRevision", request.get("revision")).put("revision", info.get("revision"))
+
+    private fun finishSpreadsheetSave(info: JSONObject?, token: Long, cancelled: Boolean = false, error: String? = null) {
+        val request = pendingSpreadsheetSave ?: return
+        pendingSpreadsheetSave = null
+        val currentInfo = info ?: document?.query(infoQuery()) ?: return
+        val response = spreadsheetResult(request, currentInfo).put("info", currentInfo)
+        if (cancelled) response.put("cancelled", true)
+        if (error != null) response.put("error", JSONObject().put("message", error))
+        if (!cancelled && error == null) response.put("title", title)
+        emit(response, token)
+    }
 
     private fun command(message: JSONObject, token: Long) {
         val current = document ?: throw IllegalStateException("请先打开文档")
@@ -416,6 +540,7 @@ internal class SelfOfficeEngine(
             unsaved.set(info.optBoolean("dirty", false))
             host.sourceChanged(target, target.title, token)
             emit(saved(info, target.title), token)
+            finishSpreadsheetSave(info, token)
             host.saveFinished(true, token)
         } finally {
             staging.delete()
@@ -460,6 +585,7 @@ internal class SelfOfficeEngine(
             unsaved.set(info.optBoolean("dirty", false))
             host.sourceChanged(savedSource, targetTitle, token)
             emit(saved(info, targetTitle), token)
+            finishSpreadsheetSave(info, token)
             host.saveFinished(true, token)
         } finally {
             latest.delete()
@@ -473,6 +599,7 @@ internal class SelfOfficeEngine(
         pendingExport = null
         export.delete()
         unsaved.set(pendingSourceWrite || current?.query(infoQuery())?.optBoolean("dirty", false) == true)
+        finishSpreadsheetSave(current?.query(infoQuery()), token, cancelled = true)
         host.saveFinished(false, token)
     }
 
@@ -645,7 +772,9 @@ internal class SelfOfficeEngine(
             operation()
         } catch (error: Throwable) {
             host.saveFinished(false, token)
-            throw error
+            if (family == OfficeFamily.Spreadsheet && pendingSpreadsheetSave != null) {
+                finishSpreadsheetSave(null, token, error = errorMessage(error))
+            } else throw error
         }
     }
 

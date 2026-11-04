@@ -1,11 +1,12 @@
 # Androiddesktop
 
-Androiddesktop 是开发中的 Android 桌面工作区。Kotlin 处理 Android 界面与生命周期，Rust 负责窗口、桌面项目、配置及协议等核心规则。桌面模式使用独立 DPI、字号和标准窗口标题栏；移动模式保留独立缩放与图标网格。内置文件、浏览器、文档、图片、音乐、视频和文本应用由同一窗口系统管理。图片支持实际编辑与原图副本导出，视频支持基础剪辑与 MP4 导出。完整升级仍在推进，实际完成范围及运行证据以[验收记录](docs/desktop-upgrade/verification.md)为准。
+Androiddesktop 是开发中的 Android 桌面工作区。Kotlin 处理 Android 界面与生命周期，Rust 负责窗口、桌面项目、配置及协议等核心规则。桌面模式使用独立 DPI、字号和标准窗口标题栏；移动模式保留独立缩放与图标网格。内置文件、浏览器、文档、表格、图片、音乐、视频和文本应用由同一窗口系统管理。图片支持实际编辑与原图副本导出，视频支持基础剪辑与 MP4 导出。完整升级仍在推进，实际完成范围及运行证据以[验收记录](docs/desktop-upgrade/verification.md)为准。
 
 > 普通 Android 三方应用的跨显示器启动受系统权限限制。本项目使用用户授权的特权核心创建真实 `VirtualDisplay`：有对应权限时使用 trusted 显示，普通 shell 身份使用 public own-content 显示，向对应显示器转发输入和真实画面。当前控制与本机画面通道通过已认证的 Unix socket 连接。配置档数量、Root、无线调试和系统权限能力取决于设备实际授权。
 
 ## 当前结论
 
+- [0.3.48 正式构建](https://github.com/nekobyran/Androiddesktop/releases/tag/v0.3.48)接入自研 XLSX 表格窗口，支持输入、公式、TSV 粘贴、撤销重做、保存重开及同 URI 复用；修复对话框关闭后前台丢失、单元格首字裁切，以及真实窗口缩窄再恢复时的页面放大。Rust 267/267、三个针对性的 APK 用例通过，正式包完成中文和 1120→675→1120 真实拖边复核；ARM64 为 9,432,917 字节（约 9.43 MB）。[版本记录](docs/release-0.3.48.md)与[脱敏汇总](verification/release48-20261105/summary.json)说明范围。完整 Office/WPS、物理设备 CORE 和受控性能目标仍在进行。
 - [0.3.47 正式构建](https://github.com/nekobyran/Androiddesktop/releases/tag/v0.3.47)修复 Office 关闭前的输入法草稿提交，以及常显顶部 Dock 覆盖窗口标题；XLSX 核心新增稳定工作表 ID、稀疏批量计算和单格错误隔离。Rust 263/263、三项 APK 运行验证通过，正式 x64 包保数据更新并 COLD 666ms 启动；ARM64 约 9.35 MB。[版本记录](docs/release-0.3.47.md)说明验证范围；完整 Office/WPS、表格生产界面、CORE 与实体设备复测仍在进行。
 - [0.3.46 正式构建](https://github.com/nekobyran/Androiddesktop/releases/tag/v0.3.46)修正顶栏安全区、大字与 RTL 对齐，按窗口事件更新运行列表，并补齐弹层动画及 Material 对话框正文滚动。顶栏 4/4 通过、9 张新截图，正式 x64 包保数据安装与启动通过；每个 ABI 包为 7,581,450–10,215,146 字节，ARM64 约 9.32 MB。[版本记录](docs/release-0.3.46.md)包含完整证据范围；本轮未重验 CORE 就绪，完整 Office/WPS 与性能目标继续进行。
 - 已授权 APK 保存于 `resource/apk/VoyageOS_demo.apk`，静态分析脚本输出到 `resource/analysis/`。
@@ -180,6 +181,10 @@ XLSX 单元格写回参照 [Open XML SDK SpreadsheetML schema](https://github.co
 自研表格与图片创作继续核对 [python-docx 表格 XML](https://github.com/python-openxml/python-docx/blob/master/src/docx/oxml/table.py) 和 [图片 XML](https://github.com/python-openxml/python-docx/blob/master/src/docx/oxml/shape.py)（MIT）的元素顺序、关系和几何尺寸，接口与当前验收状态见[自研文档创作](docs/desktop-upgrade/self-office-authoring.md)。Dock 神奇效果的动态网格绘制核对 [AOSP View](https://github.com/aosp-mirror/platform_frameworks_base/blob/main/core/java/android/view/View.java) 与 [RenderProperties](https://github.com/aosp-mirror/platform_frameworks_base/blob/main/libs/hwui/RenderProperties.h)（Apache-2.0）的硬件图层缓存规则；每帧变化的网格直接使用硬件 Canvas，预览按目标控件像素捕获，窗口动画保留原快照尺寸。
 
 XLSX 批量视口的错误码与空工作表范围表达参考 [calamine `CellErrorType` 与 `Range`](https://github.com/tafia/calamine/blob/master/src/lib.rs#L135)（MIT），未新增依赖。
+
+XLSX TSV 引号、双引号转义及 CRLF 处理参考 [rust-csv 的 reader](https://github.com/BurntSushi/rust-csv/blob/master/csv-core/src/reader.rs) 与 [writer](https://github.com/BurntSushi/rust-csv/blob/master/csv-core/src/writer.rs)（MIT），未引入新依赖。
+
+表格界面的视口、Canvas 网格与活动输入框分层参考 [x-spreadsheet](https://github.com/myliang/x-spreadsheet)（MIT）；实现保留 Rust 单一工作簿状态与批量桥接，未打包该编辑器或新增前端依赖。
 
 ## License
 

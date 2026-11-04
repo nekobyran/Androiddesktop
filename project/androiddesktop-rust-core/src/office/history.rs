@@ -1,5 +1,5 @@
 use super::package::TextChange;
-use super::spreadsheet::CellCheckpoint;
+use super::spreadsheet::CellDelta;
 use std::collections::VecDeque;
 use std::mem::size_of;
 
@@ -8,11 +8,9 @@ const RETAINED_BYTES: usize = 8 * 1024 * 1024;
 
 pub(super) enum Change {
     Text(TextChange),
-    Cell {
+    Cells {
         sheet: String,
-        reference: String,
-        before: CellCheckpoint,
-        after: CellCheckpoint,
+        cells: Vec<CellDelta>,
     },
 }
 
@@ -28,12 +26,14 @@ impl Entry {
         let retained = size_of::<Self>()
             + match &change {
                 Change::Text(change) => change.retained_bytes() - size_of::<TextChange>(),
-                Change::Cell {
-                    sheet,
-                    reference,
-                    before,
-                    after,
-                } => sheet.len() + reference.len() + before.heap_bytes() + after.heap_bytes(),
+                Change::Cells { sheet, cells } => {
+                    sheet.capacity()
+                        + cells.capacity() * size_of::<CellDelta>()
+                        + cells
+                            .iter()
+                            .map(|cell| cell.before.heap_bytes() + cell.after.heap_bytes())
+                            .sum::<usize>()
+                }
             };
         Self {
             before,

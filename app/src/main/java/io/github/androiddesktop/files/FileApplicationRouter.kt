@@ -34,7 +34,7 @@ import java.util.Locale
 import java.util.concurrent.Executors
 
 enum class BuiltinFileApplication(val label: String) {
-    Office("文档"), Audio("音乐"), Video("视频"), Image("图片"), Text("文本");
+    Office("文档"), Spreadsheet("表格"), Audio("音乐"), Video("视频"), Image("图片"), Text("文本");
     val id get() = "builtin:${name.lowercase(Locale.ROOT)}"
 }
 
@@ -56,12 +56,14 @@ class FileApplicationRouter(
         fun extension(title: String) = title.substringAfterLast('.', "").lowercase(Locale.ROOT)
         fun mimeType(title: String): String = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension(title)) ?: "application/octet-stream"
         fun builtin(title: String, mimeType: String? = null): BuiltinFileApplication? {
-            if (extension(title) in officeExtensions) return BuiltinFileApplication.Office
+            if (extension(title) in SelfOfficeFormats.spreadsheetExtensions) return BuiltinFileApplication.Spreadsheet
+            if (extension(title) in SelfOfficeFormats.textExtensions) return BuiltinFileApplication.Office
             BuiltinMediaKind.detect(title, mimeType)?.let { return BuiltinFileApplication.valueOf(it.name) }
             // No usable suffix (for example an extension-less download): let the platform map the
             // provided MIME to an extension so Office documents such as PDF still resolve.
             val fromMime = mimeType?.let { MimeTypeMap.getSingleton().getExtensionFromMimeType(it) }.orEmpty()
-            if (fromMime in officeExtensions) return BuiltinFileApplication.Office
+            if (fromMime in SelfOfficeFormats.spreadsheetExtensions) return BuiltinFileApplication.Spreadsheet
+            if (fromMime in SelfOfficeFormats.textExtensions) return BuiltinFileApplication.Office
             return null
         }
     }

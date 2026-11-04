@@ -33,6 +33,7 @@ import android.os.Bundle
 import android.os.SystemClock
 import android.net.Uri
 import io.github.androiddesktop.office.OfficeSource
+import io.github.androiddesktop.office.OfficeFamily
 import io.github.androiddesktop.office.OfficeFilePicker
 import io.github.androiddesktop.office.SelfOfficeFormats
 import io.github.androiddesktop.office.SelfOfficeWindowPanel
@@ -317,6 +318,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     private val mediaPanels = linkedMapOf<Int, BuiltinMediaPanel>()
     private val pendingMediaSources = linkedMapOf<Int, Pair<Uri, String>>()
     private val pendingOfficeSources = linkedMapOf<Int, OfficeSource>()
+    private val pendingOfficeCreates = linkedMapOf<Int, String>()
     private val officeSourceKeys = linkedMapOf<Int, String>()
     private val officeFilePicker by lazy { OfficeFilePicker(this, this, fileManagerController) }
     private val pendingBrowserTabs = linkedMapOf<Int, BrowserTabTransfer>()
@@ -324,7 +326,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     private val fileManagerController by fileManagerControllerDelegate
     private val fileApplicationRouterDelegate = lazy {
         FileApplicationRouter(this, this) { application, uri, title ->
-            if (application == BuiltinFileApplication.Office) openOfficeDocument(uri, title)
+            if (application == BuiltinFileApplication.Office || application == BuiltinFileApplication.Spreadsheet) openOfficeDocument(uri, title)
             else openBuiltinMedia(BuiltinMediaKind.valueOf(application.name), uri, title)
         }
     }
@@ -333,6 +335,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
                 private val internalSettingsPackage = "io.github.androiddesktop.internal.settings"
     private val internalBrowserPackage = "io.github.androiddesktop.internal.browser"
     private val internalOfficePackage = "io.github.androiddesktop.internal.office"
+    private val internalSpreadsheetPackage = "io.github.androiddesktop.internal.spreadsheet"
     private val internalWirelessPackage = "io.github.androiddesktop.internal.wireless"
     private val internalDialogPackagePrefix = "io.github.androiddesktop.internal.dialog"
     /** Shared prefix for every hosted panel, including the media editors built as `internal.media.*`. */
@@ -875,8 +878,14 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
                                     val importCopy = isManagedImportCopy(Uri.fromFile(file))
                                     when {
                                         office != null -> {
-                                            office.receiveDroppedFile(file, source.title, importCopy)
-                                            focusColumn(id)
+                                            val dropped = OfficeSource(Uri.fromFile(file), source.title)
+                                            val extension = SelfOfficeFormats.extension(dropped)
+                                            if (extension != null && SelfOfficeFormats.family(extension) != office.family) {
+                                                openOfficeDocument(dropped.uri, dropped.title)
+                                            } else {
+                                                office.receiveDroppedFile(file, source.title, importCopy)
+                                                focusColumn(id)
+                                            }
                                         }
                                         mediaKind != null && BuiltinMediaKind.detect(source.title) == mediaKind -> {
                                             openBuiltinMedia(mediaKind, Uri.fromFile(file), source.title)
@@ -2606,7 +2615,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         launcherRepository.cloneApps().firstOrNull { it.instanceKey == identity }?.let { return it }
         val packageName = identity.substringBeforeLast('@')
         val userId = identity.substringAfterLast('@').toInt()
-        val builtin = listOf(settingsApp(), fileManagerApp(), browserApp(), officeApp()) + BuiltinMediaKind.entries.map(::mediaApp)
+        val builtin = listOf(settingsApp(), fileManagerApp(), browserApp(), officeApp(), spreadsheetApp()) + BuiltinMediaKind.entries.map(::mediaApp)
         builtin.firstOrNull { it.instanceKey == identity }?.let { return it }
         return runCatching {
             @Suppress("DEPRECATION")
@@ -3028,7 +3037,8 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
 
     private fun isBrowserApp(app: DesktopApp): Boolean = app.packageName == internalBrowserPackage
     private fun officeApp(): DesktopApp = DesktopApp("文档", internalOfficePackage, "▤", "自研本地 DOCX / ODT 文本编辑")
-    private fun isOfficeApp(app: DesktopApp): Boolean = app.packageName == internalOfficePackage
+    private fun spreadsheetApp(): DesktopApp = DesktopApp("表格", internalSpreadsheetPackage, "▦", "自研本地 XLSX 表格编辑")
+    private fun isOfficeApp(app: DesktopApp): Boolean = app.packageName == internalOfficePackage || app.packageName == internalSpreadsheetPackage
 
     /**
      * Every hosted tool lives in one package namespace: settings, files, browser, documents, the four
@@ -3063,7 +3073,8 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
             updateConsole("复用已打开的文档 · windowId=$existingWindowId · uri=$uri")
             return
         }
-        addWindow(officeApp().copy(label=title), DisplayMode.PlaceholderSurface, title, allowDuplicate=true, officeInitial=source)
+        val app = if (SelfOfficeFormats.family(requireNotNull(SelfOfficeFormats.extension(source))) == OfficeFamily.Spreadsheet) spreadsheetApp() else officeApp()
+        addWindow(app.copy(label=title), DisplayMode.PlaceholderSurface, title, allowDuplicate=true, officeInitial=source)
     }
     private fun mediaApp(kind: BuiltinMediaKind): DesktopApp = DesktopApp(
         label = when (kind) { BuiltinMediaKind.Audio -> "音乐"; BuiltinMediaKind.Video -> "视频"; BuiltinMediaKind.Image -> "图片"; BuiltinMediaKind.Text -> "文本" },
@@ -3102,7 +3113,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     }
 
     private fun withInternalLauncherApps(systemApps: List<DesktopApp>): List<DesktopApp> =
-        listOf(settingsApp(), fileManagerApp(), browserApp(), officeApp()) + BuiltinMediaKind.entries.map(::mediaApp) + systemApps + launcherRepository.cloneApps()
+        listOf(settingsApp(), fileManagerApp(), browserApp(), officeApp(), spreadsheetApp()) + BuiltinMediaKind.entries.map(::mediaApp) + systemApps + launcherRepository.cloneApps()
 
     private fun refreshLauncherApps(query: String = "") {
         launcherQuery = query
@@ -3991,6 +4002,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         launchOriginRect: RectF? = null,
         fileInitialTab: FileTabTransfer? = null,
         officeInitial: OfficeSource? = null,
+        officeCreate: String? = null,
         mediaInitial: Pair<Uri, String>? = null,
     ) {
 
@@ -4047,6 +4059,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
             if (!isManagedImportCopy(officeInitial.uri)) officeSourceKeys[id] = SelfOfficeFormats.sourceKey(officeInitial)
         }
         if (builtInMedia && mediaInitial != null) pendingMediaSources[id] = mediaInitial
+        if (builtInOffice && officeCreate != null) pendingOfficeCreates[id] = officeCreate
         val view = buildColumnView(window)
         attachManagedWindow(id, view, initialBounds)
 
@@ -4146,8 +4159,9 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
             )
         } else if (isOfficeApp(window.app)) {
             val source = pendingOfficeSources.remove(window.id)
+            val family = if (window.app.packageName == internalSpreadsheetPackage) OfficeFamily.Spreadsheet else OfficeFamily.Text
             val panel = SelfOfficeWindowPanel(this, this, source,
-                onOpen = { officeFilePicker.open("打开文档", SelfOfficeFormats.editableExtensions) { source -> openOfficeDocument(source.uri, source.title) } },
+                onOpen = { officeFilePicker.open("打开文档", if (family == OfficeFamily.Spreadsheet) SelfOfficeFormats.spreadsheetExtensions else SelfOfficeFormats.textExtensions) { source -> openOfficeDocument(source.uri, source.title) } },
                 onSaveAs = { editor, file, title ->
                     officeFilePicker.save(title, file.extension, cancelled={ editor.cancelExport(file) }) { target -> editor.completeExport(file, target) }
                 },
@@ -4161,7 +4175,11 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
                     else officeSourceKeys[window.id] = SelfOfficeFormats.sourceKey(source)
                     updateBuiltinWindowTitle(window.id, title)
                 },
-                initialImportCopy = source?.uri?.let(::isManagedImportCopy) == true)
+                initialImportCopy = source?.uri?.let(::isManagedImportCopy) == true,
+                family = family,
+                initialCreate = pendingOfficeCreates.remove(window.id),
+                onOtherFamilyCreate = { format -> addWindow(spreadsheetApp(), DisplayMode.PlaceholderSurface, "表格", allowDuplicate = true, officeCreate = format) },
+                onOtherFamilyOpen = { selected -> openOfficeDocument(selected.uri, selected.title) })
             officePanels[window.id] = panel
             surface.addView(panel, FrameLayout.LayoutParams(-1, -1))
         } else if (mediaKind(window.app) != null) {
@@ -4243,6 +4261,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     override fun showDesktopMaterialDialog(spec: DesktopMaterialDialogSpec): DesktopMaterialDialogHandle {
         val handle = DesktopMaterialDialogHandle()
         val content = buildDesktopMaterialDialogContent(this, spec, handle)
+        val ownerId = niriManager.snapshot().windows.firstOrNull { it.focused }?.windowId
         val id = windowSeq++
         val app = DesktopApp(
             label = spec.title.toString(),
@@ -4293,7 +4312,13 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
 
         attachManagedWindow(id, frame, finalBounds)
         spec.onDismiss?.let { desktopDialogDismissCallbacks[id] = it }
-        handle.bindDismiss { removeColumn(id) }
+        handle.bindDismiss {
+            if (niriManager.isFocused(id) && ownerId != null && ownerId !in minimizedWindowIds &&
+                ownerId !in closingWindowIds && columnViews[ownerId]?.visibility == View.VISIBLE) {
+                niriManager.focusWindow(ownerId)
+            }
+            removeColumn(id)
+        }
         refreshDockApps()
         applyWorkspaceState(state)
                 NiriWindowMotion.openWindow(frame, customization.windowOpenAnimation)
@@ -4621,6 +4646,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         mediaPanels.remove(id)?.dispose()
         pendingMediaSources.remove(id)
         pendingOfficeSources.remove(id)
+        pendingOfficeCreates.remove(id)
         pendingBrowserTabs.remove(id)
         embeddedSessions.remove(id)?.releaseSession()
 
@@ -6580,6 +6606,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         officePanels.clear()
         officeSourceKeys.clear()
         pendingOfficeSources.clear()
+        pendingOfficeCreates.clear()
         browserPanels.clear()
         pendingBrowserTabs.clear()
         settingsPanels.clear()
