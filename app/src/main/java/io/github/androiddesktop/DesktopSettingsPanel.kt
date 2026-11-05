@@ -684,7 +684,7 @@ class DesktopSettingsPanel(
             "Meta+←/→ 聚焦 · Meta+Ctrl+←/→ 重排 · Meta+V 浮动切换 · Meta+Shift+V 平铺/浮动焦点切换 · Meta+Shift+F 全屏 · Meta+Q 关闭",
         ))
         addView(infoRow("最小化", "Alt+M 最小化当前窗口"))
-        addView(infoRow("自由窗口", "窗口保持独立大小与位置，标题栏可拖动，边缘和角落可连续调整大小；浮动窗口始终显示在平铺窗口上方"))
+        addView(infoRow("自由窗口", "窗口保持独立大小与位置，标题栏可拖动，边缘和角落可连续调整大小；平铺和浮动窗口均可点击置顶，弹窗保持在上层"))
     }
 
     private fun buildLauncherSettings(parent: LinearLayout) = with(parent) {

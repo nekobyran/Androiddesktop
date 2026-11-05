@@ -6,7 +6,9 @@ import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.widget.FrameLayout
+import android.widget.TextView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -193,7 +195,7 @@ class NiriWorkspaceIntegrationTest {
     }
 
     @Test
-    fun floatingWindowIsAboveOverlappingTiledWindowAndReceivesTouch() {
+    fun touchingOverlappingWindowsRaisesFocusedWindowAndDeliversFirstTouch() {
         val store = DesktopCustomizationStore(context)
         val original = store.load()
         val onboarding = context.getSharedPreferences("androiddesktop.onboarding", Context.MODE_PRIVATE)
@@ -216,17 +218,35 @@ class NiriWorkspaceIntegrationTest {
                 val tiledUp = AtomicInteger()
                 val floatingDown = AtomicInteger()
                 val floatingUp = AtomicInteger()
-                scenario.onActivity { launched ->
-                    host = launched
-                    openBuiltIn(launched, settingsApp())
-                    openBuiltIn(launched, filesApp())
-                    val apps = windowApps(launched)
+                scenario.onActivity { host = it }
+                instrumentation.waitForIdleSync()
+                if (runOnMain { readField<DesktopMaterialDialogHandle?>(host, "pairingPermissionDialog") != null }) {
+                    lateinit var dismiss: View
+                    await("notification rationale button") {
+                        runOnMain {
+                            dismiss = findVisibleButton(readField(host, "rootLayer"), "暂不允许") ?: return@runOnMain false
+                            dismiss.isShown
+                        }
+                    }
+                    val position = runOnMain { requireNotNull(visibleScreenBounds(dismiss)) }
+                    tapScreen(Pair(position.exactCenterX(), position.exactCenterY()))
+                    await("notification rationale dismissed") {
+                        runOnMain {
+                            readField<DesktopMaterialDialogHandle?>(host, "pairingPermissionDialog") == null &&
+                                findVisibleButton(readField(host, "rootLayer"), "暂不允许") == null
+                        }
+                    }
+                }
+                scenario.onActivity { activity ->
+                    openBuiltIn(activity, settingsApp())
+                    openBuiltIn(activity, filesApp())
+                    val apps = windowApps(activity)
                     settingsId = apps.entries.first { it.value.packageName == settingsApp().packageName }.key
                     filesId = apps.entries.first { it.value.packageName == filesApp().packageName }.key
-                    settings = columnViews(launched).getValue(settingsId) as BorderlessDesktopWindow
-                    files = columnViews(launched).getValue(filesId) as BorderlessDesktopWindow
+                    settings = columnViews(activity).getValue(settingsId) as BorderlessDesktopWindow
+                    files = columnViews(activity).getValue(filesId) as BorderlessDesktopWindow
                 }
-                await("Niri windows did not measure") {
+                await("Niri windows measured") {
                     runOnMain {
                         val layer = readField<FrameLayout>(host, "windowLayer")
                         layer.width > 0 && layer.height > 0 && settings.width > 0 && files.width > 0
@@ -234,76 +254,133 @@ class NiriWorkspaceIntegrationTest {
                 }
                 scenario.onActivity { activity ->
                     val manager = niriManager(activity)
-                    val windowLayer = readField<FrameLayout>(activity, "windowLayer")
-
-                    manager.focusWindow(settingsId)
                     manager.toggleFloating(filesId)
-                    applyWorkspaceState(activity, manager.snapshot())
-                    manager.updateBounds(filesId, settings.currentBounds())
-                    applyWorkspaceState(activity, manager.snapshot())
-                    applyWorkspaceState(activity, manager.focusWindow(settingsId))
-                    assertEquals(settingsId, manager.snapshot().focusedWindowId)
-
-                    assertTrue(settings.currentBounds().intersect(files.currentBounds()))
-                    assertTrue(
-                        "Floating window must be later in child order",
-                        windowLayer.indexOfChild(files) > windowLayer.indexOfChild(settings),
-                    )
-                    assertTrue(
-                        "Floating elevation ${files.elevation} must exceed tiled elevation ${settings.elevation}",
-                        files.elevation > settings.elevation,
-                    )
-
-                    tiledProbe = touchProbe(tiledTouches, tiledDown, tiledUp)
-                    floatingProbe = touchProbe(floatingTouches, floatingDown, floatingUp)
-                    readField<FrameLayout>(settings, "contentHost").addView(
-                        tiledProbe,
-                        FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
-                    )
-                    readField<FrameLayout>(files, "contentHost").addView(
-                        floatingProbe,
-                        FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
-                    )
+                    manager.focusWindow(settingsId)
+                    applyWorkspaceState(activity, manager.setColumnWidth(NiriColumnWidth.Half))
                 }
-                await("Floating Z touch probes did not settle into visible overlap") {
+                await("tiled window visible before overlap") {
                     runOnMain {
-                        val overlap = visibleOverlap(tiledProbe, floatingProbe)
-                        val inset = (40 * host.resources.displayMetrics.density).toInt()
-                        listOf(settings, files).all {
-                            it.isShown && kotlin.math.abs(it.scaleX - 1f) < 0.01f &&
-                                kotlin.math.abs(it.scaleY - 1f) < 0.01f &&
-                                kotlin.math.abs(it.translationX) < 1f &&
-                                kotlin.math.abs(it.translationY) < 1f
-                        } && overlap != null && overlap.width() > inset * 2 && overlap.height() > inset * 2
+                        val rect = Rect()
+                        settings.isShown && settings.getGlobalVisibleRect(rect) &&
+                            rect.width() >= settings.width - 2 && rect.height() >= settings.height - 2 &&
+                            kotlin.math.abs(settings.scaleX - 1f) < 0.01f && kotlin.math.abs(settings.scaleY - 1f) < 0.01f
                     }
                 }
                 scenario.onActivity { activity ->
-                    val windowLayer = readField<FrameLayout>(activity, "windowLayer")
-                    val bounds = requireNotNull(visibleOverlap(tiledProbe, floatingProbe))
-                    val layerLocation = IntArray(2)
-                    windowLayer.getLocationInWindow(layerLocation)
-                    val downTime = SystemClock.uptimeMillis()
-                    val x = bounds.centerX().toFloat() - layerLocation[0]
-                    val y = bounds.centerY().toFloat() - layerLocation[1]
-                    MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, x, y, 0).also {
-                        assertTrue("Window layer must accept the overlapping touch down", windowLayer.dispatchTouchEvent(it))
-                        it.recycle()
-                    }
-                    MotionEvent.obtain(downTime, downTime + 32, MotionEvent.ACTION_UP, x, y, 0).also {
-                        assertTrue("Window layer must accept the overlapping touch up", windowLayer.dispatchTouchEvent(it))
-                        it.recycle()
+                    val manager = niriManager(activity)
+                    val layer = readField<FrameLayout>(activity, "windowLayer")
+                    val tiled = settings.currentBounds()
+                    val width = tiled.width()
+                    val left = if (tiled.right + width / 2 <= layer.width) tiled.left + width / 2
+                        else tiled.left - width / 2
+                    assertTrue("fixture needs room for partially overlapping windows", left >= 0 && left + width <= layer.width)
+                    manager.updateBounds(filesId, Rect(left, tiled.top, left + width, tiled.bottom))
+                    applyWorkspaceState(activity, manager.snapshot())
+                    tiledProbe = touchProbe(tiledTouches, tiledDown, tiledUp)
+                    floatingProbe = touchProbe(floatingTouches, floatingDown, floatingUp)
+                    readField<FrameLayout>(settings, "contentHost").addView(tiledProbe, FrameLayout.LayoutParams(-1, -1))
+                    readField<FrameLayout>(files, "contentHost").addView(floatingProbe, FrameLayout.LayoutParams(-1, -1))
+                }
+                await("overlap and both exposed probe areas settle") {
+                    runOnMain {
+                        val a = visibleScreenBounds(tiledProbe)
+                        val b = visibleScreenBounds(floatingProbe)
+                        listOf(settings, files).all {
+                            it.isShown && kotlin.math.abs(it.scaleX - 1f) < 0.01f &&
+                                kotlin.math.abs(it.scaleY - 1f) < 0.01f &&
+                                kotlin.math.abs(it.translationX) < 1f && kotlin.math.abs(it.translationY) < 1f
+                        } && a != null && b != null && Rect(a).intersect(b) &&
+                            exposedPoint(a, b) != null && exposedPoint(b, a) != null
                     }
                 }
-                await("Touching the floating window must focus it") {
-                    runOnMain { niriManager(host).snapshot().focusedWindowId == filesId }
+                val originalBounds = runOnMain { Pair(settings.currentBounds(), files.currentBounds()) }
+                fun point(first: View, second: View, overlap: Boolean): Pair<Float, Float> = runOnMain {
+                    val a = requireNotNull(visibleScreenBounds(first))
+                    val b = requireNotNull(visibleScreenBounds(second))
+                    if (overlap) {
+                        val common = Rect(a)
+                        assertTrue(common.intersect(b))
+                        Pair(common.exactCenterX(), common.exactCenterY())
+                    } else requireNotNull(exposedPoint(a, b))
                 }
-                instrumentation.waitForIdleSync()
-                assertEquals("Tiled content must not receive down", 0, tiledDown.get())
-                assertEquals("Tiled content must not receive up", 0, tiledUp.get())
-                assertEquals("Floating content must receive down", 1, floatingDown.get())
-                assertEquals("Floating content must receive up", 1, floatingUp.get())
-                assertEquals("Tiled content must not be clicked", 0, tiledTouches.get())
-                assertEquals("Floating content must be clicked", 1, floatingTouches.get())
+                fun expectBounds() = runOnMain {
+                    assertEquals("tiled bounds remain stable", originalBounds.first, settings.currentBounds())
+                    assertEquals("floating bounds remain stable", originalBounds.second, files.currentBounds())
+                }
+                fun expectTop(id: Int, top: View, other: View) = runOnMain {
+                    val layer = readField<FrameLayout>(host, "windowLayer")
+                    val state = niriManager(host).snapshot()
+                    val type = if (state.windows.first { it.windowId == id }.floating) "floating" else "tiled"
+                    val detail = "target=$id type=$type focused=${state.focusedWindowId} " +
+                        "childTop=${layer.indexOfChild(top)} childOther=${layer.indexOfChild(other)} " +
+                        "elevationTop=${top.elevation} elevationOther=${other.elevation} " +
+                        "tiledDown=${tiledDown.get()} tiledUp=${tiledUp.get()} " +
+                        "floatingDown=${floatingDown.get()} floatingUp=${floatingUp.get()}"
+                    assertEquals("touch must focus requested window: $detail", id, state.focusedWindowId)
+                    assertTrue("focused window must be later in child order: $detail", layer.indexOfChild(top) > layer.indexOfChild(other))
+                    assertTrue("focused window elevation must be higher: $detail", top.elevation > other.elevation)
+                }
+
+                val firstPoint = point(floatingProbe, tiledProbe, false)
+                tapScreen(firstPoint)
+                try {
+                    await("floating window focused") { runOnMain { niriManager(host).isFocused(filesId) } }
+                } catch (error: AssertionError) {
+                    val details = runCatching {
+                        runOnMain {
+                            val layer = readField<FrameLayout>(host, "windowLayer")
+                            fun probeState(view: View): String {
+                                val location = IntArray(2).also(view::getLocationOnScreen)
+                                val root = IntArray(2).also(view.rootView::getLocationOnScreen)
+                                val visible = Rect()
+                                val hasVisible = view.getGlobalVisibleRect(visible)
+                                return "location=${location.toList()} globalVisible=$hasVisible:$visible rootOffset=${root.toList()}"
+                            }
+                            val windows = niriManager(host).snapshot().windows.map { window ->
+                                val view = columnViews(host)[window.windowId]
+                                "id=${window.windowId} package=${window.app.packageName} floating=${window.floating} " +
+                                    "focused=${window.focused} childIndex=${view?.let(layer::indexOfChild)} " +
+                                    "elevation=${view?.elevation} visible=${view?.visibility} shown=${view?.isShown} bounds=${window.bounds}"
+                            }
+                            "point=$firstPoint tiled=[${probeState(tiledProbe)}] floating=[${probeState(floatingProbe)}] " +
+                                "tiledDown=${tiledDown.get()} tiledUp=${tiledUp.get()} " +
+                                "floatingDown=${floatingDown.get()} floatingUp=${floatingUp.get()} windows=$windows"
+                        }
+                    }.getOrElse { "diagnostic unavailable: ${it.javaClass.simpleName}" }
+                    val screenshot = runCatching { captureNiriEvidence(files, "first-focus-timeout.png") }
+                        .fold({ "niri50/first-focus-timeout.png" }, { "unavailable:${it.javaClass.simpleName}" })
+                    throw AssertionError("${error.message}; $details screenshot=$screenshot", error)
+                }
+                assertEquals(1, floatingDown.get()); assertEquals(1, floatingUp.get()); assertEquals(1, floatingTouches.get())
+                assertEquals(0, tiledDown.get()); assertEquals(0, tiledUp.get())
+                expectTop(filesId, files, settings)
+                expectBounds()
+
+                tapScreen(point(tiledProbe, floatingProbe, false))
+                await("tiled window focused") { runOnMain { niriManager(host).isFocused(settingsId) } }
+                assertEquals("first tiled down must reach content", 1, tiledDown.get())
+                assertEquals("first tiled up must reach content", 1, tiledUp.get())
+                assertEquals(1, tiledTouches.get())
+                expectTop(settingsId, settings, files)
+                expectBounds()
+                captureNiriEvidence(settings, "tiled-top.png")
+
+                tapScreen(point(tiledProbe, floatingProbe, true))
+                assertEquals("overlap goes to raised tiled content", 2, tiledDown.get())
+                assertEquals(2, tiledUp.get()); assertEquals(2, tiledTouches.get())
+                assertEquals(1, floatingDown.get()); assertEquals(1, floatingUp.get())
+                expectTop(settingsId, settings, files)
+                expectBounds()
+
+                tapScreen(point(floatingProbe, tiledProbe, false))
+                await("floating window focused again") { runOnMain { niriManager(host).isFocused(filesId) } }
+                expectTop(filesId, files, settings)
+                tapScreen(point(floatingProbe, tiledProbe, true))
+                assertEquals(3, floatingDown.get()); assertEquals(3, floatingUp.get()); assertEquals(3, floatingTouches.get())
+                assertEquals(2, tiledDown.get()); assertEquals(2, tiledUp.get())
+                expectTop(filesId, files, settings)
+                expectBounds()
+                captureNiriEvidence(files, "floating-top.png")
             }
         } finally {
             store.save(original)
@@ -583,11 +660,59 @@ class NiriWorkspaceIntegrationTest {
         setOnClickListener { clicks.incrementAndGet() }
     }
 
-    private fun visibleOverlap(first: View, second: View): Rect? {
-        val firstBounds = Rect()
-        val secondBounds = Rect()
-        if (!first.getGlobalVisibleRect(firstBounds) || !second.getGlobalVisibleRect(secondBounds)) return null
-        return firstBounds.takeIf { it.intersect(secondBounds) }
+    private fun visibleScreenBounds(view: View): Rect? {
+        val bounds = Rect()
+        if (!view.getGlobalVisibleRect(bounds)) return null
+        val root = IntArray(2).also(view.rootView::getLocationOnScreen)
+        return bounds.apply { offset(root[0], root[1]) }
+    }
+
+    private fun findVisibleButton(view: View, label: String): View? {
+        if (view is TextView && view.isShown && view.isClickable && view.text.toString() == label) return view
+        if (view is ViewGroup) {
+            for (index in 0 until view.childCount) {
+                findVisibleButton(view.getChildAt(index), label)?.let { return it }
+            }
+        }
+        return null
+    }
+
+    private fun exposedPoint(target: Rect, other: Rect): Pair<Float, Float>? {
+        val minSize = (24 * context.resources.displayMetrics.density).toInt().coerceAtLeast(1)
+        val strips = listOf(
+            Rect(target.left, target.top, minOf(target.right, other.left), target.bottom),
+            Rect(maxOf(target.left, other.right), target.top, target.right, target.bottom),
+            Rect(target.left, target.top, target.right, minOf(target.bottom, other.top)),
+            Rect(target.left, maxOf(target.top, other.bottom), target.right, target.bottom),
+        )
+        return strips.firstOrNull { it.width() >= minSize && it.height() >= minSize }
+            ?.let { Pair(it.exactCenterX(), it.exactCenterY()) }
+    }
+
+    private fun tapScreen(point: Pair<Float, Float>) {
+        val downTime = SystemClock.uptimeMillis()
+        for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+            val event = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, point.first, point.second, 0)
+            try { instrumentation.sendPointerSync(event) } finally { event.recycle() }
+            if (action == MotionEvent.ACTION_DOWN) SystemClock.sleep(80)
+        }
+        instrumentation.waitForIdleSync()
+    }
+
+    private fun captureNiriEvidence(view: View, name: String) {
+        val ready = AtomicInteger()
+        runOnMain { view.postOnAnimation { view.postOnAnimation { ready.incrementAndGet() } } }
+        await("two frames before $name") { ready.get() == 1 }
+        val directory = java.io.File(requireNotNull(context.getExternalFilesDir(null)), "niri50")
+        assertTrue("create niri evidence directory", directory.isDirectory || directory.mkdirs())
+        val bitmap = requireNotNull(instrumentation.uiAutomation.takeScreenshot())
+        try {
+            java.io.File(directory, name).outputStream().use {
+                assertTrue("write $name", bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+            }
+        } finally {
+            bitmap.recycle()
+        }
     }
 
     private fun shortcutEvent(shortcut: DesktopShortcut): KeyEvent {

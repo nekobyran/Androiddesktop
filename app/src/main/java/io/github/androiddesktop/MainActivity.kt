@@ -4703,7 +4703,11 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
             if (window.windowId in closingWindowIds) return@forEach
             val view = columnViews[window.windowId] ?: return@forEach
             if (view.visibility == View.VISIBLE) {
-                NiriWindowMotion.focusColumn(view, window.focused, window.floating)
+                NiriWindowMotion.focusColumn(
+                    view,
+                    window.focused,
+                    window.app.packageName.startsWith(internalDialogPackagePrefix),
+                )
                 (view as? BorderlessDesktopWindow)?.enforceVisualPolicy()
             }
         }
@@ -4779,10 +4783,10 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
             it.windowId !in minimizedWindowIds && it.windowId !in closingWindowIds &&
                 columnViews[it.windowId]?.visibility == View.VISIBLE
         }
-        val tiled = visible.filterNot { it.floating }
-        val floating = visible.filter { it.floating }
-        val ordered = (tiled.filterNot { it.focused } + tiled.filter { it.focused } +
-            floating.filterNot { it.focused } + floating.filter { it.focused })
+        val ordinary = visible.filterNot { it.app.packageName.startsWith(internalDialogPackagePrefix) }
+        val dialogs = visible.filter { it.app.packageName.startsWith(internalDialogPackagePrefix) }
+        val ordered = (ordinary.filterNot { it.focused } + ordinary.filter { it.focused } +
+            dialogs.filterNot { it.focused } + dialogs.filter { it.focused })
             .mapNotNull { columnViews[it.windowId] }
         val indices = ordered.map(windowLayer::indexOfChild)
         if (indices.zipWithNext().any { (a, b) -> a > b }) {

@@ -816,15 +816,14 @@ object NiriWindowMotion {
         return "$MINIMIZED_SNAPSHOT_IDENTITY_PREFIX$seq"
     }
 
-        fun focusColumn(view: View, focused: Boolean, floating: Boolean) {
+    fun focusColumn(view: View, focused: Boolean, modal: Boolean) {
         // Focus must never interrupt window movement or change its geometry.
         val elevationDp = when {
-            floating -> Material3Tokens.ElevationLevel5Dp + if (focused) 1 else 0
+            modal -> Material3Tokens.ElevationLevel5Dp + if (focused) 1 else 0
             focused -> Material3Tokens.ElevationLevel4Dp
             else -> Material3Tokens.ElevationLevel2Dp
         }
         view.elevation = dp(view, elevationDp).toFloat()
-
     }
 
         fun smoothScrollTo(scrollView: HorizontalScrollView, targetX: Int) {
