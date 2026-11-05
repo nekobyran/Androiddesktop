@@ -130,6 +130,13 @@ enum Command {
         end: String,
         style: super::spreadsheet::style_edit::StylePatch,
     },
+    SetSheetDimensions {
+        sheet: String,
+        #[serde(default)]
+        rows: Vec<super::spreadsheet::dimensions::DimensionPatch>,
+        #[serde(default)]
+        columns: Vec<super::spreadsheet::dimensions::DimensionPatch>,
+    },
     Undo,
     Redo,
     Save,
@@ -194,6 +201,22 @@ enum Query {
     },
     Structure,
     Sheets,
+    SheetDimensions {
+        sheet: String,
+    },
+    ViewportCells {
+        sheet: String,
+        rows: Vec<super::spreadsheet::dimensions::IndexRange>,
+        columns: Vec<super::spreadsheet::dimensions::IndexRange>,
+    },
+    DimensionContent {
+        sheet: String,
+        axis: super::spreadsheet::dimensions::Axis,
+        start: u32,
+        end: u32,
+        after: Option<super::spreadsheet::dimensions::Cursor>,
+        limit: Option<usize>,
+    },
     ClipboardRange {
         sheet: String,
         start: String,
@@ -314,7 +337,7 @@ impl OpenedDocument {
             result["caps"] = json!({"open":true,"save":true,"setCell":true,"computedCells":true,
                 "setCellInput":true,"paste":true,"clearCells":true,"clipboardRange":true,"addSheet":false,"renameSheet":false,"formatCells":true,
                 "undoRedo":true,"resolveStyle":false,"date":false,"errorValue":false,
-                "merge":false,"dimensions":false,"columnWidth":false});
+                "merge":false,"dimensions":true,"columnWidth":true});
         }
         Ok(result)
     }
@@ -568,6 +591,19 @@ impl OpenedDocument {
                 result["cleared"] = json!(count);
                 Ok(result)
             }
+            Command::SetSheetDimensions {
+                sheet,
+                rows,
+                columns,
+            } => {
+                let changed = self
+                    .sessions
+                    .set_sheet_dimensions(self.id, &sheet, &rows, &columns)
+                    .map_err(|e| e.to_string())?;
+                let mut result = self.changed(false)?;
+                result["changed"] = json!(changed);
+                Ok(result)
+            }
             Command::FormatCells {
                 sheet,
                 start,
@@ -711,6 +747,65 @@ impl OpenedDocument {
                         "columnCount":16384,"usedRange":used})
                 }).collect::<Vec<_>>()}))
             }
+            (Query::SheetDimensions { sheet }, OfficeSessionDocument::Workbook(book)) => {
+                let revision = self
+                    .sessions
+                    .info(self.id)
+                    .map_err(|e| e.to_string())?
+                    .revision;
+                book.dimensions_json(&sheet, revision)
+                    .map_err(|e| e.to_string())
+            }
+            (
+                Query::ViewportCells {
+                    sheet,
+                    rows,
+                    columns,
+                },
+                OfficeSessionDocument::Workbook(book),
+            ) => {
+                let revision = self
+                    .sessions
+                    .info(self.id)
+                    .map_err(|e| e.to_string())?
+                    .revision;
+                let cells = super::spreadsheet::dimensions::viewport(book, &sheet, &rows, &columns)
+                    .map_err(|e| e.to_string())?;
+                Ok(
+                    json!({"revision":revision,"sheet":sheet,"cells":cells.into_iter().map(|cell| computed_json(book,cell)).collect::<Vec<_>>()}),
+                )
+            }
+            (
+                Query::DimensionContent {
+                    sheet,
+                    axis,
+                    start,
+                    end,
+                    after,
+                    limit,
+                },
+                OfficeSessionDocument::Workbook(book),
+            ) => {
+                let revision = self
+                    .sessions
+                    .info(self.id)
+                    .map_err(|e| e.to_string())?
+                    .revision;
+                let (cells, next) = super::spreadsheet::dimensions::content(
+                    book,
+                    &sheet,
+                    &axis,
+                    start,
+                    end,
+                    after.as_ref(),
+                    limit.unwrap_or(512),
+                )
+                .map_err(|e| e.to_string())?;
+                let next = next.map(|(row, column)| json!({"row":row,"column":column}));
+                Ok(
+                    json!({"revision":revision,"sheet":sheet,"cells":cells.into_iter().map(|cell| computed_json(book,cell)).collect::<Vec<_>>(),"next":next}),
+                )
+            }
             (
                 Query::ClipboardRange { sheet, start, end },
                 OfficeSessionDocument::Workbook(book),
@@ -756,16 +851,12 @@ impl OpenedDocument {
                     .info(self.id)
                     .map_err(|error| error.to_string())?
                     .revision;
-                let cells: Vec<_> = book.computed_cells(&sheet, &start, &end)
-                    .map_err(|error| error.to_string())?.into_iter().map(|(address, cell, result)| {
-                    let edit = cell_edit_text(cell.value());
-                    let (display, error, align) = display_result(book, cell, result);
-                    let style = book.cell_style(cell.style_index());
-                    json!({"address":address.to_string(),"row":address.row(),"column":address.column(),
-                        "display":display,"editText":edit,"styleIndex":cell.style_index(),"error":error,
-                        "style":{"fontFamily":style.font_family,"fontSizePt":style.font_size_pt,"bold":style.bold,"italic":style.italic,
-                            "underline":style.underline,"align":align,"color":style.color,"fill":style.fill,"numberFormat":style.number_format}})
-                }).collect();
+                let cells: Vec<_> = book
+                    .computed_cells(&sheet, &start, &end)
+                    .map_err(|error| error.to_string())?
+                    .into_iter()
+                    .map(|cell| computed_json(book, cell))
+                    .collect();
                 Ok(json!({"sheet":sheet,"start":start,"end":end,"revision":revision,"cells":cells}))
             }
             (Query::Cells { sheet, start, end }, OfficeSessionDocument::Workbook(book)) => {
@@ -832,6 +923,17 @@ fn parse_cell_input(text: &str) -> BridgeResult<CellValue> {
         return Ok(CellValue::Number(number));
     }
     Ok(CellValue::Text(text.to_owned()))
+}
+
+fn computed_json(
+    book: &Spreadsheet,
+    (address, cell, result): super::spreadsheet::ComputedCell<'_>,
+) -> Value {
+    let edit = cell_edit_text(cell.value());
+    let (display, error, align) = display_result(book, cell, result);
+    let style = book.cell_style(cell.style_index());
+    json!({"address":address.to_string(),"row":address.row(),"column":address.column(),"display":display,"editText":edit,"styleIndex":cell.style_index(),"error":error,
+        "style":{"fontFamily":style.font_family,"fontSizePt":style.font_size_pt,"bold":style.bold,"italic":style.italic,"underline":style.underline,"align":align,"color":style.color,"fill":style.fill,"numberFormat":style.number_format}})
 }
 
 fn cell_edit_text(value: &CellValue) -> String {

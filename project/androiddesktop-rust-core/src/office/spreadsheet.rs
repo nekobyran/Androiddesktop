@@ -299,6 +299,7 @@ pub struct Worksheet {
     part_name: String,
     cells: BTreeMap<CellAddress, Cell>,
     original_xml: String,
+    dimensions: dimensions::Dimensions,
     updated_cells: BTreeSet<CellAddress>,
     modified: bool,
 }
@@ -477,11 +478,13 @@ impl Spreadsheet {
             }
             let xml = read_required_part(&mut archive, &part_name)?;
             let cells = parse_worksheet_cells(&name, &xml, &shared_strings, style_count)?;
+            let dimensions = dimensions::Dimensions::parse(&xml, styles_xml.as_deref())?;
             sheets.push(Worksheet {
                 name,
                 part_name,
                 cells,
                 original_xml: xml,
+                dimensions,
                 updated_cells: BTreeSet::new(),
                 modified: false,
             });
@@ -1982,6 +1985,8 @@ fn escape_xml(value: &str) -> String {
 
 #[cfg(test)]
 mod xml_tests;
+
+pub(super) mod dimensions;
 
 #[cfg(test)]
 mod tests {

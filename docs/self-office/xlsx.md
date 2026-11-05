@@ -1,5 +1,19 @@
 # 自研 XLSX 核心：新建、读取、编辑、公式与保存
 
+## 行列尺寸与网格投影（0.3.52）
+
+Rust 读取并保存默认行高、默认列宽、基础字符宽度、行列自定义尺寸和隐藏状态。`sheet_dimensions` 返回一基闭区间的有序稀疏区段；行高保持磅值，列宽保持 Excel 字符单位，Normal 字体来自工作簿样式。界面测量该字体的实际最大数字宽度，再投影到 CSS 像素，不把固定 20 px 行高或固定列宽写回文档。
+
+`set_sheet_dimensions` 一次提交 `rows`、`columns` 补丁，形成一条撤销记录。省略属性保持现状，尺寸 `null` 恢复继承，显式尺寸设置自定义标记；整轴操作优先修改默认值和已有覆盖。重叠列按文件顺序合并，后声明的属性覆盖先前值，未声明属性继续继承。写回保留样式、轮廓、扩展属性及子节点的有效命名空间。
+
+网格按可见行列区段查询、绘制和命中，方向键跳过隐藏区段；直接输入地址仍保留那个确切的逻辑位置。尺寸对话框允许输入行列序号，因此整轴隐藏后仍可恢复单行、单列或整轴。50–200% 工作表缩放独立于桌面/移动界面的 DPI 与文字设置，并保留滚动位置所在单元格及其内部比例。
+
+“适合内容”分页读取所选完整行或列中的实际单元格，以 Canvas 测量字体、显示文字和换行，生成一个批量尺寸操作。取消测量不提交尺寸。百万行隐藏区段不展开成百万个前端对象；过密的可见网格按原生查询上限分片，读取完后统一安装该修订的视口缓存。
+
+文件结构参考 ExcelJS [RowXform](https://github.com/exceljs/exceljs/blob/master/lib/xlsx/xform/sheet/row-xform.js) 和 [ColXform](https://github.com/exceljs/exceljs/blob/master/lib/xlsx/xform/sheet/col-xform.js)（MIT），重叠列属性参考 Apache POI [ColumnHelper](https://github.com/apache/poi/blob/trunk/poi-ooxml/src/main/java/org/apache/poi/xssf/usermodel/helpers/ColumnHelper.java)（Apache-2.0）；列宽单位和换算核对 Microsoft [Column.Width](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.spreadsheet.column.width)。未新增依赖或成品 Office 引擎。
+
+本段 Rust 用例采用真实 XLSX ZIP，覆盖尺寸批量历史、保存重开、稀疏视口、分页内容、整轴默认与重置、重叠列和未知子节点命名空间。Android 界面验证结果以对应版本记录为准。
+
 ## 单元格 XML 与命名空间保真（2026-10-27）
 
 已有单元格保留原始起始标签、命名空间声明和未知子元素，仅更新无命名空间的 `t` 类型属性以及 SpreadsheetML 命名空间内的直接 `f`、`v`、`is` 值节点。`r`、`s`、`cm`、`vm`、`ph`、外来同名属性、扩展 XML、实体和注释保持原字节；属性值中的 `>` 不会被误当作标签结束。`cm`、`vm` 保留已有元数据索引，不代表已实现元数据子包的编辑或求值。
@@ -114,12 +128,12 @@ book.save_to("/documents/example-edited.xlsx")?;
 
 - 只处理 XLSX；XLS、XLSM、XLSB、ODS 不在本段范围。
 - 公式仅实现上述五个函数和四则运算；日期函数、查找函数、文本函数、统计扩展、数组公式、动态数组、外部工作簿、命名范围和共享公式定义未实现。
-- 日期、时间、错误值单元格在读取时明确报错，不静默转换为数字或空值。
-- 样式只建模 `cellXfs` 索引，不解析字体、填充、边框和数字格式为可编辑对象；保存时依靠原 `styles.xml` 和索引保真。
+- 日期和错误类型已进入读取与显示路径；日期序列及常用数字格式由现有格式化器处理，未实现 Excel 的全部格式码。
+- 字体、字号、粗斜体、下划线、水平对齐、颜色、填充及六种常用数字格式可编辑；边框、条件格式和完整 Excel 样式语义尚未实现。
 - 公式保存为 `<f>`，不写缓存 `<v>`；应用需要显示计算值时调用 `evaluate_cell`。
 - 新单元格采用 `inlineStr`，不合并进共享字符串表。
 - 合并区、筛选、冻结窗格、图表、透视表、批注和条件格式未建模，但未修改 XML 会原样保留。
-- 文件会话和 JSON/JNI 已进入 Android APK 并有真机数据回归；生产编辑界面仍需接入自研模型、排版和选择坐标。
+- 文件会话、JSON/JNI 和生产表格窗口已接入自研模型；当前公式范围仍限于下文列出的运算符和五个函数，图表、打印及完整工作表结构操作继续开发。
 - 不宣称达到 WPS 级电子表格能力。
 
 ## 开源来源与许可

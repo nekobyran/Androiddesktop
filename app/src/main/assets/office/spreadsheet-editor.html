@@ -17,6 +17,9 @@
   @media(max-width:640px){.touch-ui .address{width:64px;min-width:64px}.empty .actions button{max-width:100%}}
   @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
 </style>
+<style>
+  #dimensions-dialog label{margin-top:14px}#dimensions-dialog select{width:100%;max-width:none}.dimension-range{display:grid;grid-template-columns:1fr 1fr;gap:12px}.dimension-tools{display:flex;flex-wrap:wrap;gap:8px;margin-top:18px}.dimension-hint{font-size:.85rem;line-height:1.5;color:var(--muted);min-height:1.5em}.dimension-hint.error-text{color:var(--error)}#zoom{font-size:.78rem;min-height:28px;padding-top:2px;padding-bottom:2px}
+</style>
 </head>
 <body>
 <svg aria-hidden="true" style="display:none"><defs>
@@ -36,7 +39,7 @@
     <button class="icon" id="bold" data-style="bold" data-cap="format" aria-label="粗体" aria-pressed="false" disabled><b>B</b></button><button class="icon" id="italic" data-style="italic" data-cap="format" aria-label="斜体" aria-pressed="false" disabled><i>I</i></button><button class="icon" id="underline" data-style="underline" data-cap="format" aria-label="下划线" aria-pressed="false" disabled><u>U</u></button>
     <select id="alignment" aria-label="水平对齐" data-cap="format" disabled><option value="">对齐</option><option value="left">左对齐</option><option value="center">居中</option><option value="right">右对齐</option></select>
     <select id="number-format" aria-label="数字格式" data-cap="format" disabled><option value="">数字格式</option><option value="general">常规</option><option value="number">数值</option><option value="currency">货币</option><option value="percent">百分比</option><option value="date">日期</option><option value="text">文本</option></select>
-    <input id="text-color" type="color" value="#211e27" data-cap="format" aria-label="文字颜色" title="文字颜色" disabled><input id="fill-color" type="color" value="#ffffff" data-cap="format" aria-label="填充颜色" title="填充颜色" disabled><button id="clear" disabled>清除内容</button><button id="save-as" disabled>另存为</button>
+    <input id="text-color" type="color" value="#211e27" data-cap="format" aria-label="文字颜色" title="文字颜色" disabled><input id="fill-color" type="color" value="#ffffff" data-cap="format" aria-label="填充颜色" title="填充颜色" disabled><button id="dimensions" data-cap="dimensions" disabled>行列尺寸</button><button id="clear" disabled>清除内容</button><button id="save-as" disabled>另存为</button>
   </nav>
   <div class="formula-bar"><input id="address" class="address" aria-label="定位单元格或区域" title="输入 A1 或 A1:D8，按 Enter 定位" value="" spellcheck="false" disabled><span class="fx" aria-hidden="true">fx</span><input id="formula" class="formula" aria-label="单元格内容或公式" placeholder="选择单元格" autocomplete="off" spellcheck="false" readonly><button id="cancel-edit" class="icon" aria-label="取消编辑" title="取消 Esc" disabled><svg><use href="#i-close"/></svg></button><button id="commit-edit" class="icon" aria-label="确认编辑" title="确认 Enter" disabled><svg><use href="#i-check"/></svg></button></div>
   <section id="error" class="error" role="alert" hidden><p id="error-text"></p><button id="retry" hidden>重试</button><button id="dismiss-error" aria-label="关闭提示">关闭</button></section>
@@ -46,9 +49,11 @@
     <section id="empty" class="empty"><div class="empty-symbol" aria-hidden="true">▦</div><h1 id="empty-title">尚未打开工作簿</h1><p id="empty-description">打开一份表格，继续整理与计算。</p><div class="actions"><button id="empty-open" class="primary" disabled>打开表格</button><button id="create" disabled>新建表格</button></div></section>
   </main>
   <nav class="sheets" aria-label="工作表"><button id="add-sheet" class="icon" aria-label="新增工作表" title="新增工作表" disabled>＋</button><div id="tabs" class="tabs" role="tablist" aria-label="工作表标签"></div><button id="rename-sheet" aria-label="重命名当前工作表" disabled>重命名</button></nav>
-  <footer class="statusbar"><span id="position" class="position">表格</span><span id="status" class="status" role="status" aria-live="polite">等待打开</span></footer>
+  <footer class="statusbar"><span id="position" class="position">表格</span><span id="status" class="status" role="status" aria-live="polite">等待打开</span><select id="zoom" aria-label="工作表缩放"><option value="0.5">50%</option><option value="0.75">75%</option><option value="1" selected>100%</option><option value="1.25">125%</option><option value="1.5">150%</option><option value="2">200%</option></select></footer>
 </div>
 <dialog id="sheet-dialog" aria-labelledby="sheet-dialog-title"><form id="sheet-form"><h2 id="sheet-dialog-title">重命名工作表</h2><label>工作表名称<input id="sheet-name" autocomplete="off" required></label><div class="actions"><button id="sheet-cancel" type="button">取消</button><button class="primary" type="submit">确定</button></div></form></dialog>
+<dialog id="dimensions-dialog" aria-labelledby="dimensions-title"><form id="dimensions-form"><h2 id="dimensions-title">行列尺寸</h2><label>调整对象<select id="dimension-axis"><option value="row">行</option><option value="column">列</option></select></label><div class="dimension-range"><label>起始序号<input id="dimension-start" type="number" min="1" step="1" required></label><label>结束序号<input id="dimension-end" type="number" min="1" step="1" required></label></div><label><span id="dimension-size-label">行高（磅）</span><input id="dimension-size" type="number" min="0.000001" max="409.5" step="any"></label><label>显示状态<select id="dimension-visibility"><option value="keep">保持当前状态</option><option value="visible">显示</option><option value="hidden">隐藏</option></select></label><p id="dimension-hint" class="dimension-hint" role="status"></p><div class="dimension-tools"><button id="dimension-autofit" type="button">适合内容</button><button id="dimension-reset" type="button">恢复默认尺寸</button></div><div class="actions"><button id="dimension-cancel" type="button">取消</button><button id="dimension-apply" class="primary" type="submit">应用</button></div></form></dialog>
+<script src="spreadsheet-geometry.js"></script>
 <script>
 'use strict';
 // Viewport/canvas/editor separation references x-spreadsheet (MIT); implementation is independent.
@@ -56,12 +61,13 @@
 (() => {
   const $ = id => document.getElementById(id), stage = $('stage'), scroller = $('scroller');
   const canvas = $('grid'), ctx = canvas.getContext('2d'), input = $('cell-editor'), formula = $('formula');
-  const S = {documentId:null,sessionId:null,revision:0,info:null,caps:{},sheets:[],sheet:null,sequence:0,pending:new Map(),slots:new Map(),busy:false,loading:false,edit:null,composition:false,compositionTask:null,compositionTimer:0,active:{r:1,c:1},anchor:{r:1,c:1},head:{r:1,c:1},cells:new Map(),cache:null,viewKey:'',viewWanted:'',viewError:false,activeCell:null,clipboard:null,selectionVersion:0,frame:0,drag:null,touch:null,x:0,y:0,w:0,h:0,dpr:1,row:28,col:112,hw:52,hh:28,font:13,fontScale:1,desktop:true,colors:null,notice:'',dialogAction:null};
+  const G=SelfOfficeGeometry;
+  const S = {documentId:null,sessionId:null,revision:0,info:null,caps:{},sheets:[],sheet:null,sequence:0,pending:new Map(),slots:new Map(),busy:false,loading:false,edit:null,composition:false,compositionTask:null,compositionTimer:0,active:{r:1,c:1},anchor:{r:1,c:1},head:{r:1,c:1},cells:new Map(),cache:null,viewKey:'',viewWanted:'',viewError:false,activeCell:null,clipboard:null,selectionVersion:0,frame:0,drag:null,touch:null,x:0,y:0,w:0,h:0,dpr:1,hw:52,hh:28,font:13,fontScale:1,desktop:true,colors:null,notice:'',dialogAction:null,dimensions:null,geometryReady:false,geometryLoading:false,rows:null,columns:null,mdw:7,zoom:1,textMetrics:new Map(),fit:null,dimensionSizeDirty:false};
   const clamp = (n,a,b) => Math.max(a,Math.min(b,n));
   const currentSheet = () => S.sheets.find(s => s.id === S.sheet);
   const has = name => S.caps[name] === true;
   const live = () => S.info !== null && currentSheet() !== undefined;
-  const can = name => live() && has(name) && !S.busy && !S.loading;
+  const can = name => live() && has(name) && S.geometryReady && !S.busy && !S.loading && !S.fit;
   const key = (r,c) => r+':'+c;
   function columnName(c){let out='';for(;c;c=Math.floor((c-1)/26))out=String.fromCharCode(65+(c-1)%26)+out;return out;}
   const address = p => columnName(p.c)+p.r;
@@ -80,9 +86,9 @@
   }
   function query(query,slot){return request('query',{query},slot);}
   function updateInfo(info){S.info=info;S.revision=info.revision;}
-  function invalidate(){S.cells.clear();S.cache=null;S.viewKey='';S.viewWanted='';S.viewError=false;S.activeCell=null;S.clipboard=null;}
+  function invalidate(){S.cells.clear();S.cache=null;S.viewKey='';S.viewWanted='';S.viewError=false;S.activeCell=null;S.clipboard=null;S.textMetrics.clear();}
   async function mutate(type,payload={}){
-    if(!live()||S.busy)return false;
+    if(!live()||S.busy||S.fit)return false;
     const session=S.sessionId;S.busy=true;S.notice=type==='save'||type==='save-as'?'正在保存…':'正在提交…';clearError();updateControls();
     const reply=await request(type,payload);
     if(session!==S.sessionId)return false;
@@ -92,27 +98,36 @@
     if(reply.error){fail(reply.error.message);updateControls();return false;}
     updateInfo(reply.info);
     if(reply.title){$('title').textContent=reply.title;document.title=reply.title;}
-    if(reply.sheets){const previous=S.sheet;S.sheets=reply.sheets;S.sheet=reply.activeSheetId||S.sheet;if(previous!==S.sheet){S.active={r:1,c:1};S.anchor={...S.active};S.head={...S.active};S.selectionVersion++;S.x=S.y=0;}renderTabs();configureExtent();setScroll(S.x,S.y);}
-    invalidate();updateControls();schedule();refreshActive();prepareClipboard();return true;
+    let changedSheet=false;
+    if(reply.sheets){const previous=S.sheet;S.sheets=reply.sheets;S.sheet=reply.activeSheetId||S.sheet;changedSheet=previous!==S.sheet;if(changedSheet){S.active={r:1,c:1};S.anchor={...S.active};S.head={...S.active};S.selectionVersion++;S.x=S.y=0;}renderTabs();}
+    invalidate();
+    if(changedSheet||type==='command'&&['set_sheet_dimensions','undo','redo'].includes(payload.command.action))await loadDimensions(!changedSheet);
+    updateControls();schedule();refreshActive();prepareClipboard();return true;
   }
   const command = command => mutate('command',{command});
   function updateControls(){
     const ready=live(), editable=can('editCell')&&loadedActive();
-    $('open').disabled=$('empty-open').disabled=!has('open')||S.busy||S.loading||!!S.edit;
-    $('create').disabled=!has('create')||S.busy||S.loading||!!S.edit;
+    $('open').disabled=$('empty-open').disabled=!has('open')||S.busy||S.loading||!!S.edit||!!S.fit;
+    $('create').disabled=!has('create')||S.busy||S.loading||!!S.edit||!!S.fit;
     $('save').disabled=!can('save');$('save-as').disabled=!can('saveAs');
     $('undo').disabled=!can('undo')||!S.info?.canUndo;$('redo').disabled=!can('redo')||!S.info?.canRedo;
     $('edit').disabled=!editable;$('copy').disabled=!can('clipboardWrite');$('paste').disabled=!can('paste')||!has('clipboardRead');
     $('clear').disabled=!can('clearRange');$('add-sheet').disabled=!can('addSheet');$('rename-sheet').disabled=!can('renameSheet');
-    $('address').disabled=!ready||S.busy||S.loading;formula.readOnly=!editable;input.readOnly=!editable;
+    $('address').disabled=!ready||!S.geometryReady||S.busy||S.loading||!!S.fit;formula.readOnly=!editable;input.readOnly=!editable;
+    $('edit').disabled=!editable||!cellVisible(S.active);$('zoom').disabled=!S.geometryReady||S.busy||!!S.fit||!!S.edit;
     $('commit-edit').disabled=!S.edit||!editable;$('cancel-edit').disabled=!S.edit||S.busy;
     document.querySelectorAll('[data-cap]').forEach(el=>{el.hidden=!has(el.dataset.cap);el.disabled=!can(el.dataset.cap);});
     $('add-sheet').hidden=!has('addSheet');$('rename-sheet').hidden=!has('renameSheet');
     $('save-state').textContent=!ready?'尚未打开':S.info.dirty?'有未保存更改':'无未保存更改';
-    $('status').textContent=S.loading?'正在打开…':S.notice||(S.edit?'正在编辑':!ready?'等待打开':S.info.dirty?'未保存':has('editCell')?'就绪':'只读');
-    stage.setAttribute('aria-busy',String(S.busy));
+    $('status').textContent=S.loading?'正在打开…':S.notice||(!S.geometryReady&&ready?'正在读取尺寸…':S.edit?'正在编辑':!ready?'等待打开':!cellVisible(S.active)?'所选行或列已隐藏':S.info.dirty?'未保存':has('editCell')?'就绪':'只读');
+    stage.setAttribute('aria-busy',String(S.busy||!!S.fit||S.geometryLoading));
+    for(const id of ['dimension-axis','dimension-start','dimension-end','dimension-size','dimension-visibility','dimension-autofit','dimension-reset','dimension-apply'])$(id).disabled=S.busy||!!S.fit;
+    $('dimension-cancel').disabled=S.busy;
+    $('tabs').querySelectorAll('button').forEach(button=>button.disabled=S.busy||!!S.fit);
   }
-  function loadedActive(){return !!S.activeCell||!!S.cache&&S.active.r>=S.cache.r1&&S.active.r<=S.cache.r2&&S.active.c>=S.cache.c1&&S.active.c<=S.cache.c2;}
+  const includesIndex=(ranges,index)=>ranges.some(range=>index>=range.start&&index<=range.end);
+  function loadedActive(){return !!S.activeCell||!!S.cache&&includesIndex(S.cache.rows,S.active.r)&&includesIndex(S.cache.columns,S.active.c);}
+  function cellVisible(p){return S.geometryReady&&S.rows.size(p.r)>0&&S.columns.size(p.c)>0;}
   function activeData(){return S.activeCell||S.cells.get(key(S.active.r,S.active.c))||null;}
   function showStyleValue(id,value,label=String(value??'')){
     const select=$(id),current=String(value??'');
@@ -141,65 +156,109 @@
     const nodes=S.sheets.map(sheet=>{const b=document.createElement('button');b.className='tab';b.type='button';b.role='tab';b.textContent=sheet.name;b.title=sheet.name;b.dataset.sheet=sheet.id;b.setAttribute('aria-selected',String(sheet.id===S.sheet));b.tabIndex=sheet.id===S.sheet?0:-1;b.onclick=()=>{if(!S.loading)withCommitted(()=>switchSheet(sheet.id));};b.ondblclick=()=>{if(sheet.id===S.sheet)showSheetDialog('rename_sheet');};return b;});
     $('tabs').replaceChildren(...nodes);
   }
-  function switchSheet(id){if(S.sheet===id)return;S.sheet=id;S.active={r:1,c:1};S.anchor={...S.active};S.head={...S.active};S.selectionVersion++;S.x=S.y=0;invalidate();configureExtent();setScroll(0,0);renderTabs();syncActive();schedule();refreshActive();prepareClipboard();}
+  function switchSheet(id){if(S.sheet===id||S.busy||S.fit)return;S.sheet=id;S.active={r:1,c:1};S.anchor={...S.active};S.head={...S.active};S.selectionVersion++;S.x=S.y=0;invalidate();S.geometryReady=false;renderTabs();syncActive();schedule();loadDimensions(false);}
+  function fontFor(style={},zoom=S.zoom){const normal=S.dimensions?.normalFont||{};return `${style.italic?'italic ':''}${style.bold?'700 ':''}${(style.fontSizePt||normal.fontSizePt||11)*4/3*zoom}px ${style.fontFamily||normal.fontFamily||'sans-serif'}`;}
+  function projectDimensions(){
+    const d=S.dimensions,normal=d.normalFont;ctx.font=fontFor(normal,1);
+    S.mdw=Math.max(1,Math.round(Math.max(...Array.from('0123456789',digit=>ctx.measureText(digit).width))));
+    const rowSize=height=>G.rowPixels(height??d.defaults.rowHeightPt,S.zoom);
+    const columnSize=width=>G.columnPixels(width??d.defaults.columnWidth,d.defaults.baseColumnWidth,S.mdw,S.zoom);
+    S.rows=new G.SheetAxis(d.rowCount,d.defaults.rowHidden?0:rowSize(),d.rows,span=>span.hidden?0:rowSize(span.heightPt));
+    S.columns=new G.SheetAxis(d.columnCount,columnSize(),d.columns,span=>span.hidden?0:columnSize(span.width));
+    S.textMetrics.clear();S.geometryReady=true;
+  }
+  async function loadDimensions(preserve=true){
+    if(!live()||!has('dimensions'))return false;
+    const sheet=S.sheet,session=S.sessionId,anchor=preserve&&S.geometryReady?{row:S.rows.anchor(S.y),column:S.columns.anchor(S.x)}:null;
+    S.geometryReady=false;S.geometryLoading=true;updateControls();$('range-loading').textContent='正在读取尺寸…';$('range-loading').hidden=false;schedule();
+    const reply=await query({query:'sheet_dimensions',sheet},'dimensions');
+    if(session!==S.sessionId||sheet!==S.sheet)return false;
+    S.geometryLoading=false;$('range-loading').hidden=true;
+    if(!reply||reply.error){if(reply?.error)fail(reply.error.message,true);updateControls();return false;}
+    S.dimensions=reply.result;projectDimensions();configureExtent();resize();
+    setScroll(anchor?S.columns.restore(anchor.column):0,anchor?S.rows.restore(anchor.row):0);
+    syncActive();refreshActive();prepareClipboard();return true;
+  }
   function configureExtent(){
     const sheet=currentSheet();if(!sheet)return;
-    $('spacer').style.width=Math.min(8000000,sheet.columnCount*S.col)+'px';$('spacer').style.height=Math.min(8000000,sheet.rowCount*S.row)+'px';
+    $('spacer').style.width=Math.min(8000000,S.columns?.total||0)+'px';$('spacer').style.height=Math.min(8000000,S.rows?.total||0)+'px';
     stage.setAttribute('aria-rowcount',sheet.rowCount);stage.setAttribute('aria-colcount',sheet.columnCount);
   }
-  function offsets(){const sheet=currentSheet();if(!sheet)return;const w=scroller.clientWidth,h=scroller.clientHeight;S.x=(scroller.scrollLeft/Math.max(1,scroller.scrollWidth-w))*Math.max(0,sheet.columnCount*S.col-w);S.y=(scroller.scrollTop/Math.max(1,scroller.scrollHeight-h))*Math.max(0,sheet.rowCount*S.row-h);}
-  function setScroll(x,y){const sheet=currentSheet();if(!sheet)return;const w=scroller.clientWidth,h=scroller.clientHeight;S.x=clamp(x,0,Math.max(0,sheet.columnCount*S.col-w));S.y=clamp(y,0,Math.max(0,sheet.rowCount*S.row-h));scroller.scrollLeft=S.x/Math.max(1,sheet.columnCount*S.col-w)*(scroller.scrollWidth-w);scroller.scrollTop=S.y/Math.max(1,sheet.rowCount*S.row-h)*(scroller.scrollHeight-h);offsets();schedule();}
-  function ensureVisible(p){const left=(p.c-1)*S.col,top=(p.r-1)*S.row,w=scroller.clientWidth,h=scroller.clientHeight;setScroll(left<S.x?left:left+S.col>S.x+w?left+S.col-w:S.x,top<S.y?top:top+S.row>S.y+h?top+S.row-h:S.y);}
+  function offsets(){if(!S.geometryReady)return;const w=scroller.clientWidth,h=scroller.clientHeight;S.x=scroller.scrollLeft/Math.max(1,scroller.scrollWidth-w)*Math.max(0,S.columns.total-w);S.y=scroller.scrollTop/Math.max(1,scroller.scrollHeight-h)*Math.max(0,S.rows.total-h);}
+  function setScroll(x,y){if(!S.geometryReady)return;const w=scroller.clientWidth,h=scroller.clientHeight;S.x=clamp(x,0,Math.max(0,S.columns.total-w));S.y=clamp(y,0,Math.max(0,S.rows.total-h));scroller.scrollLeft=S.x/Math.max(1,S.columns.total-w)*(scroller.scrollWidth-w);scroller.scrollTop=S.y/Math.max(1,S.rows.total-h)*(scroller.scrollHeight-h);offsets();schedule();}
+  function ensureVisible(p){if(!S.geometryReady)return;const left=S.columns.offset(p.c),top=S.rows.offset(p.r),cw=S.columns.size(p.c),rh=S.rows.size(p.r),w=scroller.clientWidth,h=scroller.clientHeight;setScroll(left<S.x?left:left+cw>S.x+w?left+cw-w:S.x,top<S.y?top:top+rh>S.y+h?top+rh-h:S.y);}
   function resize(){S.w=stage.clientWidth;S.h=stage.clientHeight;S.dpr=window.devicePixelRatio||1;canvas.width=Math.round(S.w*S.dpr);canvas.height=Math.round(S.h*S.dpr);canvas.style.width=S.w+'px';canvas.style.height=S.h+'px';$('edit-layer').style.right=(S.w-S.hw-scroller.clientWidth)+'px';$('edit-layer').style.bottom=(S.h-S.hh-scroller.clientHeight)+'px';readColors();offsets();schedule();}
   function readColors(){const css=getComputedStyle(document.documentElement);S.colors={};for(const name of ['surface','surface-low','surface-high','ink','muted','outline','primary','primary-container','sheet','sheet-ink','sheet-outline'])S.colors[name]=css.getPropertyValue('--'+name).trim();}
   function displayScale(m){
-    const oldRow=S.row,oldCol=S.col,row=S.y/oldRow,col=S.x/oldCol;
-    S.desktop=m.desktop!==false;S.fontScale=m.fontScale||1;S.font=(S.desktop?13:14)*S.fontScale;S.row=Math.max(S.desktop?28:36,Math.ceil(S.font*1.9));S.col=Math.max(112,Math.round(S.font*8.6));S.hh=S.row;S.hw=Math.max(52,Math.ceil(S.font*4));
+    const anchor=S.geometryReady?{row:S.rows.anchor(S.y),column:S.columns.anchor(S.x)}:null;
+    S.desktop=m.desktop!==false;S.fontScale=m.fontScale||1;S.font=(S.desktop?13:14)*S.fontScale;S.hh=Math.max(S.desktop?28:36,Math.ceil(S.font*1.9));S.hw=Math.max(52,Math.ceil(S.font*4));
     document.body.classList.toggle('touch-ui',!S.desktop);const root=document.documentElement;root.style.setProperty('--ui-scale',S.fontScale);root.style.setProperty('--header-width',S.hw+'px');root.style.setProperty('--header-height',S.hh+'px');
     if(m.widthPx>0&&m.density>0){
       const scale=m.density/(window.devicePixelRatio||1),viewport=document.querySelector('meta[name=viewport]');
       const content='width='+Math.round(m.widthPx/m.density)+',initial-scale='+scale+',minimum-scale='+scale+',maximum-scale='+scale+',user-scalable=no';
       if(viewport.content!==content)viewport.content=content;
     }
-    configureExtent();resize();setScroll(col*S.col,row*S.row);
+    configureExtent();resize();if(anchor)setScroll(S.columns.restore(anchor.column),S.rows.restore(anchor.row));
   }
-  function visible(){const sheet=currentSheet();return {r1:Math.floor(S.y/S.row)+1,c1:Math.floor(S.x/S.col)+1,r2:Math.min(sheet.rowCount,Math.ceil((S.y+scroller.clientHeight)/S.row)),c2:Math.min(sheet.columnCount,Math.ceil((S.x+scroller.clientWidth)/S.col))};}
+  function visible(){return {rows:S.rows.visible(S.y,scroller.clientHeight),columns:S.columns.visible(S.x,scroller.clientWidth)};}
+  function textMetrics(text,style={},zoom=S.zoom){
+    const font=fontFor(style,zoom),cacheKey=font+'\u0000'+text;
+    if(S.textMetrics.has(cacheKey))return S.textMetrics.get(cacheKey);
+    ctx.font=font;ctx.textBaseline='alphabetic';
+    const lines=String(text).split(/\r?\n/).map(text=>{const m=ctx.measureText(text||' ');return {text,width:m.width,ascent:Math.max(m.actualBoundingBoxAscent||0,m.fontBoundingBoxAscent||0),descent:Math.max(m.actualBoundingBoxDescent||0,m.fontBoundingBoxDescent||0)};});
+    const ascent=Math.max(...lines.map(line=>line.ascent)),descent=Math.max(...lines.map(line=>line.descent)),lineHeight=ascent+descent+2*zoom;
+    const result={font,lines,ascent,descent,lineHeight,height:lineHeight*lines.length-2*zoom,width:Math.max(...lines.map(line=>line.width))};
+    S.textMetrics.set(cacheKey,result);return result;
+  }
   function schedule(){if(!S.frame)S.frame=requestAnimationFrame(draw);}
   function draw(){
     S.frame=0;const C=S.colors;if(!C)return;
     ctx.setTransform(S.dpr,0,0,S.dpr,0,0);ctx.clearRect(0,0,S.w,S.h);ctx.fillStyle=C['surface-low'];ctx.fillRect(0,0,S.w,S.h);
-    if(!live())return;
+    if(!live()||!S.geometryReady)return;
     if(S.drag)dragFrame();
     const v=visible(),right=S.hw+scroller.clientWidth,bottom=S.hh+scroller.clientHeight,a=selection();
-    ctx.save();ctx.beginPath();ctx.rect(S.hw,S.hh,scroller.clientWidth,scroller.clientHeight);ctx.clip();ctx.fillStyle=C.sheet;ctx.fillRect(S.hw,S.hh,right,bottom);
-    ctx.textBaseline='middle';
-    for(let r=v.r1;r<=v.r2;r++)for(let c=v.c1;c<=v.c2;c++){
-      const x=S.hw+(c-1)*S.col-S.x,y=S.hh+(r-1)*S.row-S.y,cell=S.cells.get(key(r,c)),style=cell?.style||{};
-      if(style.fill){ctx.fillStyle=style.fill;ctx.fillRect(x,y,S.col,S.row);}
-      if(cell?.display){ctx.save();ctx.beginPath();ctx.rect(x+3,y+1,S.col-6,S.row-2);ctx.clip();ctx.fillStyle=style.color||C['sheet-ink'];const size=style.fontSizePt?style.fontSizePt*4/3*S.fontScale:S.font;ctx.font=`${style.italic?'italic ':''}${style.bold?'700 ':''}${size}px ${style.fontFamily||'Roboto,"Noto Sans CJK SC",sans-serif'}`;const align=style.align==='center'||style.align==='right'?style.align:'left';ctx.textAlign=align;const tx=align==='right'?x+S.col-7:align==='center'?x+S.col/2:x+7;ctx.fillText(cell.display,tx,y+S.row/2);if(style.underline){const tw=Math.min(ctx.measureText(cell.display).width,S.col-14),lx=align==='right'?tx-tw:align==='center'?tx-tw/2:tx;ctx.strokeStyle=style.color||C['sheet-ink'];ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(lx,y+S.row/2+size*.42);ctx.lineTo(lx+tw,y+S.row/2+size*.42);ctx.stroke();}ctx.restore();}
-    }
+    ctx.save();ctx.beginPath();ctx.rect(S.hw,S.hh,scroller.clientWidth,scroller.clientHeight);ctx.clip();ctx.fillStyle=C.sheet;ctx.fillRect(S.hw,S.hh,scroller.clientWidth,scroller.clientHeight);
+    const rows=new Map(v.rows.map(row=>[row.index,row])),columns=new Map(v.columns.map(column=>[column.index,column]));
+    const drawCell=cell=>{
+      const row=rows.get(cell.row),column=columns.get(cell.column);if(!row||!column)return;
+      const x=S.hw+column.offset-S.x,y=S.hh+row.offset-S.y,w=column.size,h=row.size,style=cell.style||{};
+      if(style.fill){ctx.fillStyle=style.fill;ctx.fillRect(x,y,w,h);}
+      if(!cell.display||w<6||h<3)return;
+      const metrics=textMetrics(cell.display,style);ctx.save();ctx.beginPath();ctx.rect(x+3,y+1,w-6,h-2);ctx.clip();ctx.fillStyle=style.color||C['sheet-ink'];ctx.font=metrics.font;ctx.textBaseline='alphabetic';
+      const align=style.align==='center'||style.align==='right'?style.align:'left',tx=align==='right'?x+w-7:align==='center'?x+w/2:x+7;ctx.textAlign=align;
+      metrics.lines.forEach((line,index)=>{const baseline=y+(h-metrics.height)/2+metrics.ascent+index*metrics.lineHeight;ctx.fillText(line.text,tx,baseline);if(style.underline){const width=Math.min(line.width,Math.max(0,w-14)),left=align==='right'?tx-width:align==='center'?tx-width/2:tx;ctx.strokeStyle=style.color||C['sheet-ink'];ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(left,baseline+2*S.zoom);ctx.lineTo(left+width,baseline+2*S.zoom);ctx.stroke();}});ctx.restore();
+    };
+    S.cells.forEach(drawCell);if(S.activeCell&&!S.cells.has(key(S.active.r,S.active.c)))drawCell(S.activeCell);
     ctx.strokeStyle=C['sheet-outline'];ctx.lineWidth=1/S.dpr;ctx.beginPath();
-    for(let r=v.r1;r<=v.r2+1;r++){const y=S.hh+(r-1)*S.row-S.y;ctx.moveTo(S.hw,y);ctx.lineTo(right,y);}for(let c=v.c1;c<=v.c2+1;c++){const x=S.hw+(c-1)*S.col-S.x;ctx.moveTo(x,S.hh);ctx.lineTo(x,bottom);}ctx.stroke();
-    const sx=S.hw+(a.c1-1)*S.col-S.x,sy=S.hh+(a.r1-1)*S.row-S.y,sw=(a.c2-a.c1+1)*S.col,sh=(a.r2-a.r1+1)*S.row;
-    ctx.globalAlpha=.11;ctx.fillStyle=C.primary;ctx.fillRect(sx,sy,sw,sh);ctx.globalAlpha=1;ctx.strokeStyle=C.primary;ctx.lineWidth=2;ctx.strokeRect(sx+1,sy+1,sw-2,sh-2);
-    ctx.lineWidth=2;ctx.strokeRect(S.hw+(S.active.c-1)*S.col-S.x+1,S.hh+(S.active.r-1)*S.row-S.y+1,S.col-2,S.row-2);ctx.restore();
+    for(const row of v.rows){const y=S.hh+row.offset-S.y;ctx.moveTo(S.hw,y);ctx.lineTo(right,y);ctx.moveTo(S.hw,y+row.size);ctx.lineTo(right,y+row.size);}for(const column of v.columns){const x=S.hw+column.offset-S.x;ctx.moveTo(x,S.hh);ctx.lineTo(x,bottom);ctx.moveTo(x+column.size,S.hh);ctx.lineTo(x+column.size,bottom);}ctx.stroke();
+    const sx=S.hw+S.columns.offset(a.c1)-S.x,sy=S.hh+S.rows.offset(a.r1)-S.y,sw=S.columns.offset(a.c2+1)-S.columns.offset(a.c1),sh=S.rows.offset(a.r2+1)-S.rows.offset(a.r1);
+    if(sw>0&&sh>0){ctx.globalAlpha=.11;ctx.fillStyle=C.primary;ctx.fillRect(sx,sy,sw,sh);ctx.globalAlpha=1;ctx.strokeStyle=C.primary;ctx.lineWidth=2;ctx.strokeRect(sx+1,sy+1,Math.max(0,sw-2),Math.max(0,sh-2));}
+    if(cellVisible(S.active)){ctx.strokeStyle=C.primary;ctx.lineWidth=2;ctx.strokeRect(S.hw+S.columns.offset(S.active.c)-S.x+1,S.hh+S.rows.offset(S.active.r)-S.y+1,Math.max(0,S.columns.size(S.active.c)-2),Math.max(0,S.rows.size(S.active.r)-2));}ctx.restore();
     ctx.font=`500 ${S.font-1}px Roboto,"Noto Sans CJK SC",sans-serif`;ctx.textAlign='center';ctx.textBaseline='middle';
     ctx.save();ctx.beginPath();ctx.rect(S.hw,0,scroller.clientWidth,S.hh);ctx.clip();
-    for(let c=v.c1;c<=v.c2;c++){const x=S.hw+(c-1)*S.col-S.x;ctx.fillStyle=c>=a.c1&&c<=a.c2?C['primary-container']:C['surface-low'];ctx.fillRect(x,0,S.col,S.hh);ctx.fillStyle=c>=a.c1&&c<=a.c2?C.primary:C.muted;ctx.fillText(columnName(c),x+S.col/2,S.hh/2);ctx.strokeStyle=C.outline;ctx.lineWidth=1/S.dpr;ctx.strokeRect(x,0,S.col,S.hh);}ctx.restore();
+    for(const column of v.columns){const c=column.index,x=S.hw+column.offset-S.x,w=column.size;ctx.fillStyle=c>=a.c1&&c<=a.c2?C['primary-container']:C['surface-low'];ctx.fillRect(x,0,w,S.hh);ctx.fillStyle=c>=a.c1&&c<=a.c2?C.primary:C.muted;if(w>20)ctx.fillText(columnName(c),x+w/2,S.hh/2);ctx.strokeStyle=C.outline;ctx.lineWidth=1/S.dpr;ctx.strokeRect(x,0,w,S.hh);}ctx.restore();
     ctx.save();ctx.beginPath();ctx.rect(0,S.hh,S.hw,scroller.clientHeight);ctx.clip();
-    for(let r=v.r1;r<=v.r2;r++){const y=S.hh+(r-1)*S.row-S.y;ctx.fillStyle=r>=a.r1&&r<=a.r2?C['primary-container']:C['surface-low'];ctx.fillRect(0,y,S.hw,S.row);ctx.fillStyle=r>=a.r1&&r<=a.r2?C.primary:C.muted;ctx.fillText(String(r),S.hw/2,y+S.row/2);ctx.strokeStyle=C.outline;ctx.lineWidth=1/S.dpr;ctx.strokeRect(0,y,S.hw,S.row);}ctx.restore();
+    for(const row of v.rows){const r=row.index,y=S.hh+row.offset-S.y,h=row.size;ctx.fillStyle=r>=a.r1&&r<=a.r2?C['primary-container']:C['surface-low'];ctx.fillRect(0,y,S.hw,h);ctx.fillStyle=r>=a.r1&&r<=a.r2?C.primary:C.muted;if(h>S.font)ctx.fillText(String(r),S.hw/2,y+h/2);ctx.strokeStyle=C.outline;ctx.lineWidth=1/S.dpr;ctx.strokeRect(0,y,S.hw,h);}ctx.restore();
     ctx.fillStyle=C['surface-high'];ctx.fillRect(0,0,S.hw,S.hh);ctx.strokeStyle=C.outline;ctx.lineWidth=1;ctx.strokeRect(0,0,S.hw,S.hh);positionEditor();requestViewport(v);
+    if(!v.rows.length||!v.columns.length){ctx.fillStyle=C.muted;ctx.textAlign='center';ctx.fillText('行或列已隐藏，可在“行列尺寸”中重新显示。',(S.hw+right)/2,(S.hh+bottom)/2);}
   }
   async function requestViewport(v){
-    if(!has('computedRange'))return;
-    const sheet=currentSheet(),r={r1:Math.max(1,v.r1-3),c1:Math.max(1,v.c1-2),r2:Math.min(sheet.rowCount,v.r2+3),c2:Math.min(sheet.columnCount,v.c2+2)};
-    const wanted=[S.sheet,S.revision,r.r1,r.c1,r.r2,r.c2].join(':');S.viewWanted=wanted;
-    if(S.cache&&v.r1>=S.cache.r1&&v.c1>=S.cache.c1&&v.r2<=S.cache.r2&&v.c2<=S.cache.c2)return;
+    if(!has('computedRange')||!S.geometryReady)return;
+    const sheet=currentSheet(),rows=G.ranges(S.rows.visible(S.y,scroller.clientHeight,3)),columns=G.ranges(S.columns.visible(S.x,scroller.clientWidth,2));
+    if(!rows.length||!columns.length){S.cells.clear();S.cache={rows,columns};return;}
+    const wanted=JSON.stringify([S.sheet,S.revision,rows,columns]);S.viewWanted=wanted;
+    if(S.cache&&v.rows.every(row=>includesIndex(S.cache.rows,row.index))&&v.columns.every(column=>includesIndex(S.cache.columns,column.index)))return;
     if(S.viewKey===wanted||S.viewError||S.slots.has('viewport'))return;S.viewKey=wanted;$('range-loading').hidden=false;
-    const reply=await query({query:'computed_cells',sheet:sheet.id,start:address({r:r.r1,c:r.c1}),end:address({r:r.r2,c:r.c2})},'viewport');
-    if(!reply){if(S.viewKey===wanted)S.viewKey='';schedule();return;}if(S.viewWanted!==wanted){S.viewKey='';$('range-loading').hidden=true;schedule();return;}$('range-loading').hidden=true;
-    if(reply.error){S.viewError=true;fail(reply.error.message,true);return;}
-    S.cells=new Map(reply.result.cells.map(cell=>[key(cell.row,cell.column),cell]));S.cache=r;syncActive();schedule();
+    $('range-loading').textContent='正在读取…';
+    // Native queries accept at most one million row/column intersections.
+    const cells=new Map(),batches=G.viewportBatches(rows,columns);
+    for(const part of batches){
+      const reply=await query({query:'viewport_cells',sheet:sheet.id,rows:part,columns},'viewport');
+      if(!reply){if(S.viewKey===wanted)S.viewKey='';schedule();return;}if(S.viewWanted!==wanted){S.viewKey='';$('range-loading').hidden=true;schedule();return;}
+      if(reply.error){$('range-loading').hidden=true;S.viewError=true;fail(reply.error.message,true);return;}
+      for(const cell of reply.result.cells)cells.set(key(cell.row,cell.column),cell);
+    }
+    $('range-loading').hidden=true;S.cells=cells;S.textMetrics.clear();S.cache={rows,columns};syncActive();schedule();
   }
   async function refreshActive(){
     if(!live()||!has('computedRange'))return;syncActive();if(loadedActive())return;
@@ -209,10 +268,14 @@
     S.activeCell=reply.result.cells[0]||{row:p.r,column:p.c,display:'',editText:'',style:{}};syncActive();
   }
   function select(p,extend=false,reveal=true){const sheet=currentSheet();if(!sheet)return;p={r:clamp(p.r,1,sheet.rowCount),c:clamp(p.c,1,sheet.columnCount)};if(!extend){S.active={...p};S.anchor={...p};}S.head=p;S.activeCell=null;S.selectionVersion++;S.clipboard=null;syncActive();if(reveal)ensureVisible(p);schedule();refreshActive();prepareClipboard();}
-  function positionEditor(){const p=S.edit?.cell||S.active,x=(p.c-1)*S.col-S.x,y=(p.r-1)*S.row-S.y;input.style.left=x+'px';input.style.top=y+'px';input.style.width=S.col+'px';input.style.height=S.row+'px';input.style.fontSize=S.font+'px';input.style.opacity=S.edit?'1':'0';input.style.pointerEvents=S.edit?'auto':'none';input.setAttribute('aria-label',address(p)+'，'+(S.edit?'编辑单元格':'方向键移动，直接输入编辑'));}
-  function focusGrid(){if(!live())return;input.hidden=false;positionEditor();input.focus({preventScroll:true});}
+  function positionEditor(){
+    const p=S.edit?.cell||S.active;input.hidden=!cellVisible(p)||S.edit?.source==='formula';if(input.hidden)return;
+    const style=activeData()?.style||{},metrics=textMetrics(S.edit?.text||' ',style),w=S.columns.size(p.c),h=S.rows.size(p.r);
+    input.style.left=(S.columns.offset(p.c)-S.x)+'px';input.style.top=(S.rows.offset(p.r)-S.y)+'px';input.style.width=w+'px';input.style.minWidth='0';input.style.height=h+'px';input.style.font=metrics.font;input.style.lineHeight=metrics.lineHeight+'px';input.style.paddingTop=Math.max(0,(h-metrics.height)/2-2)+'px';input.style.paddingBottom='0';input.style.textAlign=style.align||'left';input.style.opacity=S.edit?'1':'0';input.style.pointerEvents=S.edit?'auto':'none';input.setAttribute('aria-label',address(p)+'，'+(S.edit?'编辑单元格':'方向键移动，直接输入编辑'));
+  }
+  function focusGrid(){if(!live()||!S.geometryReady)return;positionEditor();if(input.hidden)stage.focus({preventScroll:true});else input.focus({preventScroll:true});}
   function beginEdit(text,source='cell'){
-    if(!can('editCell')||!loadedActive())return false;
+    if(!can('editCell')||!loadedActive()||source==='cell'&&!cellVisible(S.active))return false;
     if(!S.edit){S.edit={cell:{...S.active},sheet:currentSheet().id,original:activeData()?.editText||'',source};S.edit.text=text===undefined?S.edit.original:text;}
     input.value=formula.value=S.edit.text;input.hidden=source!=='cell';positionEditor();updateControls();const target=source==='formula'?formula:input;target.focus({preventScroll:true});if(text===undefined)target.setSelectionRange(target.value.length,target.value.length);return true;
   }
@@ -230,7 +293,7 @@
     el.addEventListener('compositionstart',()=>{if(!S.edit&&can('editCell')&&loadedActive()){S.edit={cell:{...S.active},sheet:currentSheet().id,original:activeData()?.editText||'',source:el===formula?'formula':'cell',text:el.value};input.hidden=el!==input;positionEditor();updateControls();}S.composition=true;clearTimeout(S.compositionTimer);});
     el.addEventListener('compositionend',()=>{inputChanged(el);S.composition=false;clearTimeout(S.compositionTimer);S.compositionTimer=setTimeout(()=>{inputChanged(el);const next=S.compositionTask;S.compositionTask=null;next?.();setTimeout(flushClose,0);},0);});
     el.addEventListener('input',()=>inputChanged(el));
-    el.addEventListener('keydown',e=>{if(!S.edit||e.isComposing||S.composition||e.keyCode===229)return;if(e.key==='Escape'){e.preventDefault();e.stopPropagation();discardEdit();}else if(e.key==='Enter'&&!(e.altKey&&el===input)||e.key==='Tab'){e.preventDefault();e.stopPropagation();const p={...S.active};if(e.key==='Tab')p.c+=e.shiftKey?-1:1;else p.r+=e.shiftKey?-1:1;withCommitted(()=>select(p));}else if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='s'){e.preventDefault();e.stopPropagation();save();}});
+    el.addEventListener('keydown',e=>{if(!S.edit||e.isComposing||S.composition||e.keyCode===229)return;if(e.key==='Escape'){e.preventDefault();e.stopPropagation();discardEdit();}else if(e.key==='Enter'&&!(e.altKey&&el===input)||e.key==='Tab'){e.preventDefault();e.stopPropagation();const p={...S.active},direction=e.shiftKey?-1:1;if(e.key==='Tab')p.c=S.columns.next(p.c,direction)??p.c;else p.r=S.rows.next(p.r,direction)??p.r;withCommitted(()=>select(p));}else if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='s'){e.preventDefault();e.stopPropagation();save();}});
   }
   formula.addEventListener('focus',()=>{if(!S.edit&&can('editCell')&&loadedActive())beginEdit(undefined,'formula');});
   input.addEventListener('blur',()=>{if(S.composition)S.compositionTask=()=>commitEdit();});
@@ -243,11 +306,11 @@
     if(reply.error){fail(reply.error.message);return;}
     S.sheets=reply.result.sheets;
     const end=parseAddress(currentSheet().usedRange?.end||'A1');
-    select({r:mod?end.r:S.head.r,c:end.c},extend);
+    select({r:mod?(S.rows.nearest(end.r,-1)??S.head.r):S.head.r,c:S.columns.nearest(end.c,-1)??S.head.c},extend);
   }
   function navigate(e){
-    if(!live()||S.edit||S.busy||S.loading||e.isComposing)return;const p={...S.head},mod=e.ctrlKey||e.metaKey,sheet=currentSheet();let handled=true;
-    switch(e.key){case 'ArrowUp':p.r--;break;case 'ArrowDown':p.r++;break;case 'ArrowLeft':p.c--;break;case 'ArrowRight':p.c++;break;case 'Home':p.c=1;if(mod)p.r=1;break;case 'End':e.preventDefault();goToEnd(mod,e.shiftKey);return;case 'PageUp':p.r-=Math.max(1,Math.floor(scroller.clientHeight/S.row)-1);break;case 'PageDown':p.r+=Math.max(1,Math.floor(scroller.clientHeight/S.row)-1);break;case 'Tab':p.c+=e.shiftKey?-1:1;break;case 'Enter':case 'F2':e.preventDefault();beginEdit();return;case 'Delete':case 'Backspace':e.preventDefault();clearSelection();return;default:handled=false;}
+    if(!live()||!S.geometryReady||S.edit||S.busy||S.loading||S.fit||e.isComposing)return;const p={...S.head},mod=e.ctrlKey||e.metaKey;let handled=true;
+    switch(e.key){case 'ArrowUp':p.r=S.rows.next(p.r,-1)??p.r;break;case 'ArrowDown':p.r=S.rows.next(p.r,1)??p.r;break;case 'ArrowLeft':p.c=S.columns.next(p.c,-1)??p.c;break;case 'ArrowRight':p.c=S.columns.next(p.c,1)??p.c;break;case 'Home':p.c=S.columns.nearest(1,1)??p.c;if(mod)p.r=S.rows.nearest(1,1)??p.r;break;case 'End':e.preventDefault();goToEnd(mod,e.shiftKey);return;case 'PageUp':p.r=S.rows.locate(S.rows.offset(p.r)-scroller.clientHeight)??p.r;break;case 'PageDown':p.r=S.rows.locate(S.rows.offset(p.r)+scroller.clientHeight)??p.r;break;case 'Tab':p.c=S.columns.next(p.c,e.shiftKey?-1:1)??p.c;break;case 'Enter':case 'F2':e.preventDefault();beginEdit();return;case 'Delete':case 'Backspace':e.preventDefault();clearSelection();return;default:handled=false;}
     if(handled){e.preventDefault();select(p,e.shiftKey&&e.key!=='Tab');}else if(!mod&&!e.altKey&&e.key.length===1){e.preventDefault();beginEdit(e.key);}
   }
   stage.addEventListener('keydown',navigate);
@@ -257,16 +320,16 @@
     if(e.isComposing||S.composition||!(e.ctrlKey||e.metaKey))return;const k=e.key.toLowerCase();
     if(k==='s'){e.preventDefault();save();}else if((k==='z'||k==='y')&&!S.edit){e.preventDefault();history(k==='y'||e.shiftKey?'redo':'undo');}else if(k==='a'&&!S.edit&&(e.target===stage||e.target===input)){e.preventDefault();const sheet=currentSheet();if(sheet){S.anchor={r:1,c:1};S.active={r:1,c:1};select({r:sheet.rowCount,c:sheet.columnCount},true,false);}}});
   $('address').addEventListener('keydown',e=>{if(e.key!=='Enter')return;e.preventDefault();const parts=$('address').value.split(':'),a=parseAddress(parts[0]),b=parseAddress(parts[1]||parts[0]),sheet=currentSheet();if(parts.length>2||!a||!b||!sheet||Math.max(a.r,b.r)>sheet.rowCount||Math.max(a.c,b.c)>sheet.columnCount){fail('请输入工作表范围内的位置，例如 A1 或 A1:D8。');return;}withCommitted(()=>{select(a);select(b,true);$('address').blur();syncActive();stage.focus();});});
-  function hit(x,y){const sheet=currentSheet();return {r:clamp(Math.floor((y-S.hh+S.y)/S.row)+1,1,sheet.rowCount),c:clamp(Math.floor((x-S.hw+S.x)/S.col)+1,1,sheet.columnCount)};}
-  function pointerSelection(x,y,extend=false){const sheet=currentSheet(),p=hit(x,y);if(x<S.hw&&y<S.hh){select({r:1,c:1},false,false);select({r:sheet.rowCount,c:sheet.columnCount},true,false);}else if(x<S.hw){select({r:p.r,c:1},extend,false);select({r:p.r,c:sheet.columnCount},true,false);}else if(y<S.hh){select({r:1,c:p.c},extend,false);select({r:sheet.rowCount,c:p.c},true,false);}else select(p,extend,false);}
+  function hit(x,y){const rowPixel=y-S.hh+S.y,columnPixel=x-S.hw+S.x;return {r:rowPixel>=0&&rowPixel<S.rows.total?S.rows.locate(rowPixel):null,c:columnPixel>=0&&columnPixel<S.columns.total?S.columns.locate(columnPixel):null};}
+  function pointerSelection(x,y,extend=false){const sheet=currentSheet(),p=hit(x,y);if(x<S.hw&&y<S.hh){select({r:1,c:1},false,false);select({r:sheet.rowCount,c:sheet.columnCount},true,false);}else if(x<S.hw&&p.r!==null){select({r:p.r,c:1},extend,false);select({r:p.r,c:sheet.columnCount},true,false);}else if(y<S.hh&&p.c!==null){select({r:1,c:p.c},extend,false);select({r:sheet.rowCount,c:p.c},true,false);}else if(p.r!==null&&p.c!==null)select(p,extend,false);else return false;return true;}
   stage.addEventListener('pointerdown',e=>{
-    if(!live()||e.button!==0||e.target===input||S.busy)return;
+    if(!live()||!S.geometryReady||e.button!==0||e.target===input||S.busy||S.fit)return;
     const rect=stage.getBoundingClientRect(),x=e.clientX-rect.left,y=e.clientY-rect.top;if(x>S.hw+scroller.clientWidth||y>S.hh+scroller.clientHeight)return;
     if(e.pointerType==='touch'){S.touch={id:e.pointerId,x:e.clientX,y:e.clientY,rect};return;}
-    e.preventDefault();if(S.edit){withCommitted(()=>{pointerSelection(x,y,e.shiftKey);focusGrid();});return;}pointerSelection(x,y,e.shiftKey);focusGrid();S.drag={id:e.pointerId,rect,x,y,mode:x<S.hw?'row':y<S.hh?'column':'cell'};stage.setPointerCapture(e.pointerId);
+    e.preventDefault();if(S.edit){withCommitted(()=>{pointerSelection(x,y,e.shiftKey);focusGrid();});return;}if(!pointerSelection(x,y,e.shiftKey))return;focusGrid();S.drag={id:e.pointerId,rect,x,y,mode:x<S.hw?'row':y<S.hh?'column':'cell'};stage.setPointerCapture(e.pointerId);
   });
   stage.addEventListener('pointermove',e=>{if(S.drag?.id!==e.pointerId)return;S.drag.x=e.clientX-S.drag.rect.left;S.drag.y=e.clientY-S.drag.rect.top;schedule();});
-  function dragFrame(){const d=S.drag,w=S.hw+scroller.clientWidth,h=S.hh+scroller.clientHeight;let dx=0,dy=0;if(d.mode!=='row')dx=d.x<S.hw?-(S.hw-d.x)*.35:d.x>w?(d.x-w)*.35:0;if(d.mode!=='column')dy=d.y<S.hh?-(S.hh-d.y)*.35:d.y>h?(d.y-h)*.35:0;if(dx||dy)setScroll(S.x+dx,S.y+dy);const p=hit(clamp(d.x,S.hw,w-1),clamp(d.y,S.hh,h-1));if(d.mode==='row')p.c=currentSheet().columnCount;if(d.mode==='column')p.r=currentSheet().rowCount;if(p.r!==S.head.r||p.c!==S.head.c){S.head=p;S.selectionVersion++;S.clipboard=null;syncActive();}if(dx||dy)schedule();}
+  function dragFrame(){const d=S.drag,w=S.hw+scroller.clientWidth,h=S.hh+scroller.clientHeight;let dx=0,dy=0;if(d.mode!=='row')dx=d.x<S.hw?-(S.hw-d.x)*.35:d.x>w?(d.x-w)*.35:0;if(d.mode!=='column')dy=d.y<S.hh?-(S.hh-d.y)*.35:d.y>h?(d.y-h)*.35:0;if(dx||dy)setScroll(S.x+dx,S.y+dy);const p=hit(clamp(d.x,S.hw,w-1),clamp(d.y,S.hh,h-1));if(d.mode==='row')p.c=currentSheet().columnCount;if(d.mode==='column')p.r=currentSheet().rowCount;if(p.r!==null&&p.c!==null&&(p.r!==S.head.r||p.c!==S.head.c)){S.head=p;S.selectionVersion++;S.clipboard=null;syncActive();}if(dx||dy)schedule();}
   stage.addEventListener('pointerup',e=>{if(S.drag?.id===e.pointerId){S.drag.x=e.clientX-S.drag.rect.left;S.drag.y=e.clientY-S.drag.rect.top;dragFrame();S.drag=null;stage.releasePointerCapture(e.pointerId);prepareClipboard();schedule();}if(S.touch?.id===e.pointerId){const t=S.touch;S.touch=null;if(Math.hypot(e.clientX-t.x,e.clientY-t.y)<8)withCommitted(()=>{pointerSelection(e.clientX-t.rect.left,e.clientY-t.rect.top);if(S.desktop)focusGrid();});}});
   stage.addEventListener('pointercancel',()=>{S.drag=null;S.touch=null;});
   stage.addEventListener('lostpointercapture',()=>{S.drag=null;});
@@ -292,24 +355,96 @@
   function format(style){if(can('format'))withCommitted(()=>command({action:'format_cells',...rangeArgs(),style}));}
   document.querySelectorAll('[data-style]').forEach(el=>el.onclick=()=>format({[el.dataset.style]:el.getAttribute('aria-pressed')!=='true'}));
   for(const [id,field] of [['font','fontFamily'],['font-size','fontSizePt'],['alignment','align'],['number-format','numberFormat'],['text-color','color'],['fill-color','fill']])$(id).onchange=e=>{const value=e.target.value;if(value)format({[field]:field==='fontSizePt'?Number(value):value});};
-  function showSheetDialog(action){const cap=action==='add_sheet'?'addSheet':'renameSheet';if(!can(cap))return;withCommitted(()=>{S.dialogAction=action;$('sheet-dialog-title').textContent=action==='add_sheet'?'新增工作表':'重命名工作表';$('sheet-name').value=action==='add_sheet'?'':currentSheet().name;$('sheet-dialog').showModal();$('sheet-name').focus();$('sheet-name').select();});}
+  function openDialog(dialog){dialog.showModal();const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches;dialog.animate(reduced?[{opacity:0},{opacity:1}]:[{opacity:0,transform:'translateY(8px) scale(.98)'},{opacity:1,transform:'none'}],{duration:160,easing:'cubic-bezier(.23,1,.32,1)'});}
+  function dimensionHint(text,error=false){$('dimension-hint').textContent=text;$('dimension-hint').classList.toggle('error-text',error);}
+  function dimensionRange(){
+    const axis=$('dimension-axis').value,start=Number($('dimension-start').value),end=Number($('dimension-end').value),count=axis==='row'?S.dimensions.rowCount:S.dimensions.columnCount;
+    if(!Number.isInteger(start)||!Number.isInteger(end)||start<1||end<start||end>count){dimensionHint(`请输入 1 至 ${count} 之间的起止序号。`,true);return null;}
+    return {axis,start,end,field:axis==='row'?'heightPt':'width'};
+  }
+  function dimensionFields(fromSelection=false){
+    const row=$('dimension-axis').value==='row',a=selection(),count=row?S.dimensions.rowCount:S.dimensions.columnCount;
+    for(const id of ['dimension-start','dimension-end'])$(id).max=count;
+    if(fromSelection){$('dimension-start').value=row?a.r1:a.c1;$('dimension-end').value=row?a.r2:a.c2;}
+    $('dimension-size-label').textContent=row?'行高（磅）':'列宽（字符）';$('dimension-size').max=row?409.5:255;
+    const range=dimensionRange();if(!range)return;
+    const spans=row?S.dimensions.rows:S.dimensions.columns,values=new Set();let next=range.start;
+    for(const span of spans){if(span.end<range.start)continue;if(span.start>range.end)break;if(span.start>next)values.add(null);values.add(span[range.field]);next=Math.min(range.end,span.end)+1;}
+    if(next<=range.end)values.add(null);
+    const value=values.size===1?[...values][0]:null;$('dimension-size').value=value===null?'':value;$('dimension-size').placeholder=values.size>1?'多种尺寸，留空保持':'默认尺寸，留空保持';S.dimensionSizeDirty=false;
+    dimensionHint(row?'行高使用磅；“适合内容”会测量完整行内的文字。':'列宽使用工作簿 Normal 字体的字符宽度；“适合内容”会测量完整列。');
+  }
+  function cancelFit(){
+    if(!S.fit)return;S.fit=null;S.notice='';const id=S.slots.get('dimension-fit');if(id){S.pending.get(id)?.resolve(null);S.pending.delete(id);S.slots.delete('dimension-fit');}updateControls();
+  }
+  function closeDimensions(){if(S.busy)return;cancelFit();$('dimensions-dialog').close();}
+  function visibilityPatch(){const value=$('dimension-visibility').value;return value==='keep'?{}:{hidden:value==='hidden'};}
+  async function applyDimensions(patches,range){
+    const ok=await command({action:'set_sheet_dimensions',sheet:S.sheet,[range.axis==='row'?'rows':'columns']:patches});if(ok)$('dimensions-dialog').close();
+  }
+  function submitDimensions(reset=false){
+    if(!can('dimensions'))return;const range=dimensionRange();if(!range)return;
+    const patch={start:range.start,end:range.end,...visibilityPatch()};
+    if(reset)patch[range.field]=null;
+    else if(S.dimensionSizeDirty&&$('dimension-size').value!==''){
+      const value=Number($('dimension-size').value),max=range.axis==='row'?409.5:255;
+      if(!Number.isFinite(value)||value<=0||value>max){dimensionHint(`尺寸必须大于 0 且不超过 ${max}。`,true);return;}patch[range.field]=value;
+    }
+    if(Object.keys(patch).length===2){dimensionHint('请填写尺寸或选择显示状态。');return;}applyDimensions([patch],range);
+  }
+  async function fitDimensions(){
+    if(!can('dimensions'))return;const range=dimensionRange();if(!range)return;
+    const token={session:S.sessionId,sheet:S.sheet};S.fit=token;S.notice='正在适合内容…';updateControls();dimensionHint('正在测量文字，可取消。');
+    const patches=[],columns=new Map(),visibility=visibilityPatch();let after=null,processed=0,currentRow=null,rowHeight=0;
+    const append=(start,end,value)=>{if(end<start)return;const last=patches[patches.length-1];if(last&&last.end+1===start&&last[range.field]===value)last.end=end;else patches.push({start,end,[range.field]:value,...visibility});};
+    let next=range.start;
+    const finishRow=()=>{if(currentRow===null)return;append(next,currentRow-1,null);append(currentRow,currentRow,rowHeight);next=currentRow+1;};
+    do{
+      const reply=await query({query:'dimension_content',sheet:token.sheet,axis:range.axis,start:range.start,end:range.end,after,limit:512},'dimension-fit');
+      if(S.fit!==token)return;
+      if(!reply||reply.error){S.fit=null;S.notice='';updateControls();dimensionHint(reply?.error?.message||'测量未完成，请重试。',true);return;}
+      for(const cell of reply.result.cells){
+        const metrics=textMetrics(cell.display||'',cell.style||{},1);
+        if(range.axis==='row'){
+          if(currentRow!==cell.row){finishRow();currentRow=cell.row;rowHeight=0;}
+          rowHeight=Math.max(rowHeight,Math.min(409.5,Math.ceil((metrics.height+8)*.75*20)/20));
+        }else columns.set(cell.column,Math.max(columns.get(cell.column)||0,metrics.width+14));
+      }
+      processed+=reply.result.cells.length;after=reply.result.next;dimensionHint(`已测量 ${processed} 个有内容的单元格…`);S.textMetrics.clear();
+    }while(after);
+    if(range.axis==='row'){finishRow();append(next,range.end,null);}
+    else{for(const [column,pixels] of [...columns].sort((a,b)=>a[0]-b[0])){append(next,column-1,null);append(column,column,G.columnWidthForPixels(pixels,S.mdw));next=column+1;}append(next,range.end,null);}
+    S.fit=null;S.notice='';updateControls();await applyDimensions(patches,range);
+  }
+  $('dimensions').onclick=()=>{if(can('dimensions'))withCommitted(()=>{$('dimension-visibility').value='keep';dimensionFields(true);openDialog($('dimensions-dialog'));$('dimension-size').focus();});};
+  $('dimension-axis').onchange=()=>dimensionFields(true);
+  for(const id of ['dimension-start','dimension-end'])$(id).onchange=()=>dimensionFields(false);
+  $('dimension-size').oninput=()=>{S.dimensionSizeDirty=true;};
+  $('dimensions-form').onsubmit=e=>{e.preventDefault();submitDimensions();};
+  $('dimension-reset').onclick=()=>submitDimensions(true);$('dimension-autofit').onclick=fitDimensions;$('dimension-cancel').onclick=closeDimensions;
+  $('dimensions-dialog').addEventListener('cancel',e=>{e.preventDefault();closeDimensions();});
+  $('zoom').onchange=()=>{
+    if(!S.geometryReady||S.busy||S.fit||S.edit)return;const row=S.rows.anchor(S.y),column=S.columns.anchor(S.x);S.zoom=Number($('zoom').value);projectDimensions();configureExtent();resize();setScroll(S.columns.restore(column),S.rows.restore(row));schedule();
+  };
+  function showSheetDialog(action){const cap=action==='add_sheet'?'addSheet':'renameSheet';if(!can(cap))return;withCommitted(()=>{S.dialogAction=action;$('sheet-dialog-title').textContent=action==='add_sheet'?'新增工作表':'重命名工作表';$('sheet-name').value=action==='add_sheet'?'':currentSheet().name;openDialog($('sheet-dialog'));$('sheet-name').focus();$('sheet-name').select();});}
   $('add-sheet').onclick=()=>showSheetDialog('add_sheet');$('rename-sheet').onclick=()=>showSheetDialog('rename_sheet');$('sheet-cancel').onclick=()=>$('sheet-dialog').close();
   $('sheet-form').onsubmit=e=>{e.preventDefault();const commandBody={action:S.dialogAction,name:$('sheet-name').value};if(S.dialogAction==='rename_sheet')commandBody.sheet=currentSheet().id;$('sheet-dialog').close();command(commandBody);};
   $('tabs').addEventListener('keydown',e=>{if(!['ArrowLeft','ArrowRight','Home','End'].includes(e.key))return;e.preventDefault();const index=S.sheets.findIndex(s=>s.id===S.sheet),next=e.key==='Home'?0:e.key==='End'?S.sheets.length-1:clamp(index+(e.key==='ArrowRight'?1:-1),0,S.sheets.length-1);withCommitted(()=>{switchSheet(S.sheets[next].id);$('tabs').children[next].focus();});});
-  function open(){if(has('open')&&!S.edit&&!S.busy&&!S.loading)post({type:'open',editor:'spreadsheet'});}
-  $('open').onclick=$('empty-open').onclick=open;$('create').onclick=()=>{if(has('create')&&!S.edit&&!S.busy)post({type:'create',format:'xlsx',editor:'spreadsheet'});};
-  $('dismiss-error').onclick=clearError;$('retry').onclick=()=>{clearError();S.viewKey='';S.viewError=false;schedule();refreshActive();};
+  function open(){if(has('open')&&!S.edit&&!S.busy&&!S.loading&&!S.fit)post({type:'open',editor:'spreadsheet'});}
+  $('open').onclick=$('empty-open').onclick=open;$('create').onclick=()=>{if(has('create')&&!S.edit&&!S.busy&&!S.fit)post({type:'create',format:'xlsx',editor:'spreadsheet'});};
+  $('dismiss-error').onclick=clearError;$('retry').onclick=()=>{clearError();if(!S.geometryReady){loadDimensions(false);return;}S.viewKey='';S.viewError=false;schedule();refreshActive();};
   let closeRequest=null;
   async function flushClose(){
     if(!closeRequest||S.busy||S.composition)return;
+    cancelFit();$('dimensions-dialog').close();
     const request=closeRequest,session=S.sessionId;closeRequest=null;
     const committed=await commitEdit();
     if(session===S.sessionId)post({type:'close-ready',id:request.id,documentId:S.documentId,sessionId:S.sessionId,revision:S.revision,uncommitted:!committed||!!S.edit});
   }
   function installWorkbook(m){
     closeRequest=null;
-    cancelRequests();S.sessionId=m.sessionId;S.documentId=m.documentId;S.caps=m.capabilities;S.sheets=m.sheets;S.sheet=m.activeSheetId||m.sheets[0]?.id;updateInfo(m.info);S.busy=false;S.loading=false;S.edit=null;S.composition=false;S.compositionTask=null;clearTimeout(S.compositionTimer);S.drag=null;S.touch=null;S.notice='';input.hidden=true;formula.value='';S.active={r:1,c:1};S.anchor={...S.active};S.head={...S.active};S.selectionVersion++;invalidate();clearError();$('sheet-dialog').close();$('title').textContent=m.title;document.title=m.title||'表格';$('empty').hidden=live();$('range-loading').hidden=true;configureExtent();setScroll(0,0);renderTabs();syncActive();resize();refreshActive();prepareClipboard();
-    if(!has('computedRange')){ $('empty').hidden=false;$('empty-title').textContent='暂时无法显示工作表';$('empty-description').textContent='请关闭后重新打开，或更新应用后再试。'; }
+    cancelFit();cancelRequests();S.sessionId=m.sessionId;S.documentId=m.documentId;S.caps=m.capabilities;S.sheets=m.sheets;S.sheet=m.activeSheetId||m.sheets[0]?.id;updateInfo(m.info);S.busy=false;S.loading=false;S.geometryReady=false;S.geometryLoading=false;S.dimensions=null;S.rows=null;S.columns=null;S.x=S.y=0;S.zoom=1;$('zoom').value='1';S.edit=null;S.composition=false;S.compositionTask=null;clearTimeout(S.compositionTimer);S.drag=null;S.touch=null;S.notice='';input.hidden=true;formula.value='';S.active={r:1,c:1};S.anchor={...S.active};S.head={...S.active};S.selectionVersion++;invalidate();clearError();$('sheet-dialog').close();$('dimensions-dialog').close();$('title').textContent=m.title;document.title=m.title||'表格';$('empty').hidden=live();$('range-loading').hidden=true;configureExtent();renderTabs();syncActive();resize();
+    if(!has('computedRange')||!has('dimensions')){ $('empty').hidden=false;$('empty-title').textContent='暂时无法显示工作表';$('empty-description').textContent='请关闭后重新打开，或更新应用后再试。'; }else loadDimensions(false);
   }
   function receive(m){
     if(m.type==='scale'){displayScale(m);return;}

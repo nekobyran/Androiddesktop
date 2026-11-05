@@ -411,6 +411,226 @@ class MainSpreadsheetRuntimeTest {
     }
 
     @Test
+    fun sheetDimensionsEditHitHistoryAndSaveReopen() {
+        val context = instrumentation.targetContext
+        val store = DesktopCustomizationStore(context)
+        val original = store.load()
+        val previousRecent = OfficeDocuments.recent(context)
+        val target = File(context.cacheDir, "dimensions-${UUID.randomUUID()}.xlsx")
+        val uri = Uri.fromFile(target)
+        try {
+            java.util.zip.ZipInputStream(instrumentation.context.assets.open("g3-styles-types.xlsx")).use { input ->
+                java.util.zip.ZipOutputStream(target.outputStream()).use { output ->
+                    while (true) {
+                        val entry = input.nextEntry ?: break
+                        output.putNextEntry(java.util.zip.ZipEntry(entry.name))
+                        if (entry.name == "xl/worksheets/sheet1.xml") {
+                            val xml = input.readBytes().toString(Charsets.UTF_8)
+                                .replace("<sheetData>", "<sheetFormatPr defaultRowHeight=\"15\"/><cols><col min=\"2\" max=\"2\" width=\"14\" customWidth=\"1\"/><col min=\"3\" max=\"3\" hidden=\"1\"/></cols><sheetData>")
+                                .replace("</sheetData>", "<row r=\"2\" ht=\"30\" customHeight=\"1\"><c r=\"A2\" t=\"inlineStr\"><is><t>Large text</t></is></c><c r=\"B2\" t=\"inlineStr\"><is><t>Before</t></is></c></row><row r=\"3\" hidden=\"1\"><c r=\"A3\" t=\"inlineStr\"><is><t>Hidden row</t></is></c></row></sheetData>")
+                            output.write(xml.toByteArray(Charsets.UTF_8))
+                        } else input.copyTo(output)
+                        output.closeEntry()
+                        input.closeEntry()
+                    }
+                }
+            }
+            store.save(original.copy(displayMode = DesktopDisplayMode.Desktop,
+                windowMode = DesktopWindowMode.Rules, dockDirection = DesktopBarDirection.Bottom,
+                autoHideDock = true, lockLandscape = false))
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                lateinit var activity: MainActivity
+                scenario.onActivity { activity = it }
+                dismissRationale(activity)
+                var previous = onMainValue { panels(activity).keys.toSet() }
+                fun open(): Pair<Int, SelfOfficeWindowPanel> {
+                    onMain { activity.openOfficeDocument(uri, target.name) }
+                    var id = -1
+                    lateinit var panel: SelfOfficeWindowPanel
+                    await("dimension workbook window") {
+                        onMainValue {
+                            val entry = panels(activity).entries.firstOrNull { it.key !in previous } ?: return@onMainValue false
+                            id = entry.key; panel = entry.value
+                            panel.isShown && panel.webView.width > 0 && panel.webView.height > 0
+                        }
+                    }
+                    failureDiagnostic = { saveDiagnostic(activity, panel, target, id) }
+                    await("dimension controls ready") { js(panel.webView, "!document.querySelector('#dimensions').disabled") == "true" }
+                    return id to panel
+                }
+                fun close(id: Int) {
+                    lateinit var button: View
+                    await("dimension workbook close") {
+                        onMainValue {
+                            val frame = field<Map<Int, View>>(activity, "columnViews")[id] ?: return@onMainValue false
+                            button = findDescription(frame, "关闭") ?: return@onMainValue false
+                            button.isShown
+                        }
+                    }
+                    tap(button)
+                    await("dimension workbook closed") { onMainValue { id !in panels(activity) } }
+                }
+                fun dimensions(panel: SelfOfficeWindowPanel): JSONObject {
+                    val engine = field<Any>(panel, "engine")
+                    return field<ExecutorService>(engine, "executor").submit<JSONObject> {
+                        field<SelfOfficeDocument>(engine, "document").query(JSONObject().put("query", "sheet_dimensions")
+                            .put("sheet", "xl/worksheets/sheet1.xml"))
+                    }.get(10, TimeUnit.SECONDS)
+                }
+                fun span(panel: SelfOfficeWindowPanel, axis: String, index: Int): JSONObject {
+                    val data = dimensions(panel)
+                    val spans = data.getJSONArray(axis)
+                    val found = (0 until spans.length()).map { spans.getJSONObject(it) }
+                        .firstOrNull { index in it.getInt("start")..it.getInt("end") }
+                    val defaults = data.getJSONObject("defaults")
+                    val row = axis == "rows"
+                    val size = if (row) "heightPt" else "width"
+                    val defaultSize = if (row) "rowHeightPt" else "columnWidth"
+                    return JSONObject().put("hidden", found?.optBoolean("hidden") ?: (row && defaults.optBoolean("rowHidden")))
+                        .put(size, if (found != null && !found.isNull(size)) found.get(size) else defaults.opt(defaultSize))
+                }
+                fun setControl(web: WebView, selector: String, value: String) {
+                    assertEquals("true", js(web, "(()=>{const e=document.querySelector(${JSONObject.quote(selector)});if(!e||e.disabled)return false;e.value=${JSONObject.quote(value)};e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}));return true})()"))
+                }
+                fun dialog(web: WebView, axis: String, index: Int, end: Int = index) {
+                    tapWeb(web, "#dimensions")
+                    await("dimension dialog open") { js(web, "document.querySelector('#dimensions-dialog').open") == "true" }
+                    setControl(web, "#dimension-axis", axis)
+                    setControl(web, "#dimension-start", index.toString())
+                    setControl(web, "#dimension-end", end.toString())
+                }
+                fun apply(web: WebView) {
+                    tapWeb(web, "#dimension-apply")
+                    await("dimension dialog closed") { js(web, "!document.querySelector('#dimensions-dialog').open") == "true" }
+                }
+                fun editorRect(web: WebView): JSONObject {
+                    tapWeb(web, "#edit")
+                    var previousGeometry = ""
+                    var stable = 0
+                    await("cell editor focus and stable geometry") {
+                        val geometry = js(web, "(()=>{const e=document.querySelector('#cell-editor'),r=e.getBoundingClientRect();return !e.hidden&&document.activeElement===e&&!document.querySelector('#commit-edit').disabled&&r.width>0&&r.height>0?JSON.stringify([r.left,r.top,r.width,r.height]):''})()")
+                        stable = if (geometry != "\"\"" && geometry == previousGeometry) stable + 1 else 0
+                        previousGeometry = geometry
+                        stable >= 1
+                    }
+                    val result = JSONObject(JSONObject("{\"v\":${js(web, "(()=>{const e=document.querySelector('#cell-editor'),r=e.getBoundingClientRect(),c=document.querySelector('#grid').getContext('2d');c.save();c.font=getComputedStyle(e).font;const m=c.measureText(e.value||' '),textHeight=(m.actualBoundingBoxAscent||0)+(m.actualBoundingBoxDescent||0);c.restore();return JSON.stringify({x:r.left+r.width/2,y:r.top+r.height/2,width:r.width,height:r.height,textHeight,w:innerWidth,h:innerHeight})})()")}}").getString("v"))
+                    instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_ESCAPE)
+                    await("cell editor closed and focus restored") {
+                        js(web, "(()=>{const e=document.querySelector('#cell-editor');return document.querySelector('#commit-edit').disabled&&getComputedStyle(e).opacity==='0'&&(document.activeElement===e||document.activeElement===document.querySelector('#stage'))})()") == "true"
+                    }
+                    return result
+                }
+
+                val (firstId, first) = open()
+                val web = first.webView
+                assertEquals(30.0, span(first, "rows", 2).getDouble("heightPt"), 0.01)
+                assertEquals(14.0, span(first, "columns", 2).getDouble("width"), 0.01)
+                assertTrue(span(first, "rows", 3).getBoolean("hidden"))
+                assertTrue(span(first, "columns", 3).getBoolean("hidden"))
+                awaitCell(web, "A2", "Large text")
+                setControl(web, "#font-size", "36")
+                await("large font applied") { js(web, "document.querySelector('#font-size').value==='36'") == "true" && onMainValue { first.hasUnsavedChanges } }
+                dialog(web, "row", 2)
+                setControl(web, "#dimension-size", "72")
+                apply(web)
+                await("manual row height") { span(first, "rows", 2).optDouble("heightPt") == 72.0 }
+                val manual = editorRect(web)
+                assertTrue("36pt text has sufficient manual row height", manual.getDouble("height") >= 96.0)
+                dialog(web, "row", 2)
+                tapWeb(web, "#dimension-autofit")
+                await("autofit complete") {
+                    js(web, "!document.querySelector('#dimensions-dialog').open&&document.querySelector('#stage').getAttribute('aria-busy')==='false'&&!document.querySelector('#dimensions').disabled") == "true" &&
+                        span(first, "rows", 2).optDouble("heightPt") != 72.0
+                }
+                val fitted = editorRect(web)
+                assertTrue("autofit accommodates actual text bounds", fitted.getDouble("height") >= fitted.getDouble("textHeight") + 8.0)
+                awaitCell(web, "B2", "Before")
+                val before = editorRect(web)
+                dialog(web, "column", 2)
+                setControl(web, "#dimension-size", "24")
+                apply(web)
+                await("column width applied") { span(first, "columns", 2).optDouble("width") == 24.0 }
+                val after = editorRect(web)
+                assertTrue("editor follows wider column", after.getDouble("width") > before.getDouble("width"))
+                val point = onMainValue {
+                    val location = IntArray(2).also(web::getLocationOnScreen)
+                    Pair(location[0] + (after.getDouble("x") * web.width / after.getDouble("w")).toFloat(),
+                        location[1] + (after.getDouble("y") * web.height / after.getDouble("h")).toFloat())
+                }
+                selectCell(web, "A1")
+                tapPoint(point.first, point.second)
+                await("wider B2 hit") { js(web, "document.querySelector('#active-cell').textContent.startsWith('B2 ')") == "true" }
+                tapWeb(web, "#edit")
+                onInputThread(inputConnection(web)) { commitText(" updated", 1) }
+                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_ENTER)
+                selectCell(web, "B2")
+                await("B2 IME edit") { js(web, "document.querySelector('#active-cell').textContent.includes('updated')") == "true" }
+                val toolbarSize = js(web, "getComputedStyle(document.querySelector('#dimensions')).fontSize")
+                setControl(web, "#zoom", "1.5")
+                await("sheet zoom applied") { js(web, "document.querySelector('#zoom').value==='1.5'") == "true" }
+                val zoomed = editorRect(web)
+                assertTrue("document zoom enlarges cells", zoomed.getDouble("width") > after.getDouble("width") * 1.4)
+                assertEquals("document zoom leaves UI font size", toolbarSize, js(web, "getComputedStyle(document.querySelector('#dimensions')).fontSize"))
+                setControl(web, "#zoom", "1")
+                dialog(web, "row", 3)
+                setControl(web, "#dimension-visibility", "visible")
+                apply(web)
+                await("hidden row shown") { !span(first, "rows", 3).getBoolean("hidden") }
+                dialog(web, "column", 3)
+                setControl(web, "#dimension-visibility", "visible")
+                apply(web)
+                await("hidden column shown") { !span(first, "columns", 3).getBoolean("hidden") }
+                tapWeb(web, "#undo")
+                await("column visibility undone") { span(first, "columns", 3).getBoolean("hidden") }
+                tapWeb(web, "#redo")
+                await("column visibility redone") { !span(first, "columns", 3).getBoolean("hidden") }
+                dialog(web, "row", 1, 1048576)
+                setControl(web, "#dimension-visibility", "hidden")
+                apply(web)
+                await("whole row axis hidden") {
+                    dimensions(first).getJSONObject("defaults").getBoolean("rowHidden") && span(first, "rows", 2).getBoolean("hidden")
+                }
+                dialog(web, "row", 2)
+                setControl(web, "#dimension-visibility", "visible")
+                apply(web)
+                await("row restored by editable index") {
+                    dimensions(first).getJSONObject("defaults").getBoolean("rowHidden") && !span(first, "rows", 2).getBoolean("hidden")
+                }
+                selectCell(web, "A2")
+                assertTrue("restored row can open editor", editorRect(web).getDouble("height") > 0.0)
+                dialog(web, "row", 1, 1048576)
+                setControl(web, "#dimension-visibility", "visible")
+                apply(web)
+                await("whole row axis restored") { !dimensions(first).getJSONObject("defaults").getBoolean("rowHidden") }
+                tapWeb(web, "#save")
+                await("dimensions saved") { !onMainValue { first.hasUnsavedChanges } }
+                close(firstId)
+                previous = onMainValue { panels(activity).keys.toSet() }
+                val (secondId, second) = open()
+                assertEquals(24.0, span(second, "columns", 2).getDouble("width"), 0.01)
+                assertTrue(span(second, "rows", 2).getDouble("heightPt") >= 36.0)
+                assertTrue(!span(second, "rows", 3).getBoolean("hidden"))
+                assertTrue(!span(second, "columns", 3).getBoolean("hidden"))
+                selectCell(second.webView, "B2")
+                await("IME edit reopened") { js(second.webView, "document.querySelector('#active-cell').textContent.includes('updated')") == "true" }
+                close(secondId)
+            }
+        } finally {
+            failureDiagnostic = null
+            store.save(original)
+            val current = OfficeDocuments.recent(context).filterNot { it.uri == uri }
+            val merged = current + previousRecent.filter { old -> current.none { it.uri == old.uri } }
+            val atomic = AtomicFile(File(context.filesDir, "office-recent.json"))
+            val output = atomic.startWrite()
+            try {
+                val json = JSONArray().apply { merged.forEach { put(JSONObject().put("uri", it.uri.toString()).put("title", it.title)) } }
+                output.write(json.toString().toByteArray(Charsets.UTF_8)); atomic.finishWrite(output)
+            } catch (error: Exception) { atomic.failWrite(output); throw error }
+            target.delete()
+        }
+    }
+
+    @Test
     fun externalStyledWorkbookKeepsTypesAndFillAfterEditAndReopen() {
         val context = instrumentation.targetContext
         val store = DesktopCustomizationStore(context)

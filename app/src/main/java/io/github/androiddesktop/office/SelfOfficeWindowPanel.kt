@@ -451,9 +451,20 @@ class SelfOfficeWindowPanel(
         ByteArrayInputStream(byteArrayOf()),
     )
 
-    /** Runs on the WebView request thread: only the editor document and its own media origin load. */
+    /** Runs on the WebView request thread: only the editor, its app-owned script and media load. */
     private fun intercepted(url: Uri): WebResourceResponse {
         if (url.toString() == editorOrigin) return editorResponse()
+        if (family == OfficeFamily.Spreadsheet && url.toString() == SPREADSHEET_GEOMETRY_URL) {
+            return try {
+                WebResourceResponse(
+                    "application/javascript", "UTF-8", 200, "OK",
+                    mapOf("Cache-Control" to "no-store"),
+                    context.assets.open("office/spreadsheet-geometry.js"),
+                )
+            } catch (_: IOException) {
+                notFoundResponse()
+            }
+        }
         if (url.host == EDITOR_HOST && url.encodedPath.orEmpty().startsWith(MEDIA_PREFIX)) {
             val target = parseMedia(url) ?: return notFoundResponse()
             val payload = engine.openMedia(target.docId, target.resource) ?: return notFoundResponse()
@@ -478,7 +489,7 @@ class SelfOfficeWindowPanel(
             mapOf(
                 "Cache-Control" to "no-store",
                 "Content-Security-Policy" to
-                    "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; " +
+                    "default-src 'none'; script-src 'unsafe-inline'${if (family == OfficeFamily.Spreadsheet) " $SPREADSHEET_GEOMETRY_URL" else ""}; style-src 'unsafe-inline'; " +
                     "img-src data: $EDITOR_SCHEME_HOST; font-src data:; connect-src 'none'; " +
                     "frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'",
             ),
@@ -521,6 +532,7 @@ class SelfOfficeWindowPanel(
         const val EDITOR_ASSET = "office/self-editor.html"
         const val EDITOR_HOST = "androiddesktop.office"
         const val EDITOR_SCHEME_HOST = "https://androiddesktop.office"
+        const val SPREADSHEET_GEOMETRY_URL = "$EDITOR_SCHEME_HOST/spreadsheet-geometry.js"
         const val MEDIA_PREFIX = "/media/"
         const val EDITOR_ORIGIN = "$EDITOR_SCHEME_HOST/self-editor.html"
     }

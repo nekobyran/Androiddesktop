@@ -11,7 +11,7 @@ pub(super) fn render_worksheet_xml(
     shared_strings: &[String],
 ) -> SpreadsheetResult<String> {
     if worksheet.updated_cells.is_empty() {
-        return Ok(worksheet.original_xml.clone());
+        return dimensions::render(&worksheet.original_xml, &worksheet.dimensions);
     }
     let xml = &worksheet.original_xml;
     let document = Document::parse(xml)?;
@@ -124,7 +124,7 @@ pub(super) fn render_worksheet_xml(
         rendered.replace_range(edit.range, &edit.replacement);
     }
     Document::parse(&rendered)?;
-    Ok(rendered)
+    dimensions::render(&rendered, &worksheet.dimensions)
 }
 
 // Input XML has already been parsed. Only an unquoted '>' terminates a tag.

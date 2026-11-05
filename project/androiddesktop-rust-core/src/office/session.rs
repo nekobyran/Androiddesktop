@@ -476,6 +476,29 @@ impl OfficeSessions {
         Ok(count)
     }
 
+    pub(super) fn set_sheet_dimensions(
+        &mut self,
+        id: u64,
+        part: &str,
+        rows: &[super::spreadsheet::dimensions::DimensionPatch],
+        columns: &[super::spreadsheet::dimensions::DimensionPatch],
+    ) -> OfficeSessionResult<bool> {
+        let session = self.session_mut(id)?;
+        let OfficeSessionDocument::Workbook(book) = &mut session.document else {
+            return Err(OfficeSessionError::WrongDocumentKind(id));
+        };
+        let delta = book.set_dimensions(part, rows, columns)?;
+        let changed = delta.is_some();
+        if let Some(delta) = delta {
+            session.history.record(Change::Dimensions {
+                sheet: part.to_owned(),
+                delta,
+            });
+        }
+        session.sync_history();
+        Ok(changed)
+    }
+
     pub(super) fn clear_cells(
         &mut self,
         id: u64,
@@ -523,6 +546,9 @@ impl OfficeSessions {
             }
             (Change::Cells { sheet, cells }, OfficeSessionDocument::Workbook(book)) => {
                 book.restore_cells(sheet, cells, forward)?;
+            }
+            (Change::Dimensions { sheet, delta }, OfficeSessionDocument::Workbook(book)) => {
+                book.restore_dimensions(sheet, delta, forward)?;
             }
             _ => return Err(OfficeSessionError::WrongDocumentKind(id)),
         }

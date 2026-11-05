@@ -57,6 +57,7 @@ class BorderlessDesktopWindow(
     private var handleStartTop = 0
     private var handleMoved = false
     private var resizeEdges = 0
+    private var pendingResizeEdges = 0
     private var resizeDownRawX = 0f
     private var resizeDownRawY = 0f
     private var resizeStartBounds = Rect()
@@ -335,11 +336,13 @@ class BorderlessDesktopWindow(
     }
 
         fun setFullscreenState(value: Boolean) {
+        if (fullscreen != value) pendingResizeEdges = 0
         fullscreen = value
         updateHandleDescription()
     }
 
     fun setFreeformEnabled(value: Boolean) {
+        if (freeformEnabled != value) pendingResizeEdges = 0
         freeformEnabled = value
         resizeEdges = 0
         updateHandleDescription()
@@ -372,7 +375,14 @@ class BorderlessDesktopWindow(
     }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_MOVE && pendingResizeEdges != 0 && resizeIntent(event)) {
+            // A scrolling child can disallow interception; a deliberate edge drag takes priority.
+            super.requestDisallowInterceptTouchEvent(false)
+        }
         val handled = super.dispatchTouchEvent(event)
+        if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+            pendingResizeEdges = 0
+        }
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
             post { if (isAttachedToWindow) onFocusRequested(windowId) }
         }
@@ -384,30 +394,37 @@ class BorderlessDesktopWindow(
 
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                val edges = detectResizeEdges(event.x, event.y)
-                                if (edges != 0) {
-                    NiriWindowMotion.cancelBounds(this)
-                    resizeEdges = edges
-                    Log.i("AndroiddesktopWindow", "resizeStart id=$windowId edges=$edges bounds=${currentBounds().flattenToString()} freeform=$freeformEnabled")
+                pendingResizeEdges = detectResizeEdges(event.x, event.y)
+                if (pendingResizeEdges != 0) {
                     resizeDownRawX = event.rawX
                     resizeDownRawY = event.rawY
                     resizeStartBounds = currentBounds()
-                    showResizeHud()
-                    dismissActionMenu()
-                    parent?.requestDisallowInterceptTouchEvent(true)
-                    return true
                 }
             }
+            MotionEvent.ACTION_MOVE -> if (pendingResizeEdges != 0 && resizeIntent(event)) {
+                beginResize(event)
+                return true
+            }
             MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_UP -> {
-                resizeEdges = 0
-                hideResizeHud()
+                pendingResizeEdges = 0
             }
         }
         return super.onInterceptTouchEvent(event)
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
-                if (resizeEdges == 0 || fullscreen) return super.onTouchEvent(event)
+        if (fullscreen) return super.onTouchEvent(event)
+        if (resizeEdges == 0 && pendingResizeEdges != 0) {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_MOVE -> if (resizeIntent(event)) {
+                    beginResize(event)
+                    return true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> pendingResizeEdges = 0
+            }
+            if (resizeEdges == 0) return true
+        }
+        if (resizeEdges == 0) return super.onTouchEvent(event)
 
         when (event.actionMasked) {
             MotionEvent.ACTION_MOVE -> {
@@ -427,6 +444,24 @@ class BorderlessDesktopWindow(
             }
         }
         return true
+    }
+
+    private fun resizeIntent(event: MotionEvent): Boolean {
+        val horizontal = pendingResizeEdges and (EDGE_LEFT or EDGE_RIGHT) != 0 && abs(event.rawX - resizeDownRawX) > touchSlop
+        val vertical = pendingResizeEdges and (EDGE_TOP or EDGE_BOTTOM) != 0 && abs(event.rawY - resizeDownRawY) > touchSlop
+        return horizontal || vertical
+    }
+
+    private fun beginResize(event: MotionEvent) {
+        NiriWindowMotion.cancelBounds(this)
+        resizeEdges = pendingResizeEdges
+        pendingResizeEdges = 0
+        Log.i("AndroiddesktopWindow", "resizeStart id=$windowId edges=$resizeEdges bounds=${resizeStartBounds.flattenToString()} freeform=$freeformEnabled")
+        showResizeHud()
+        dismissActionMenu()
+        parent?.requestDisallowInterceptTouchEvent(true)
+        resizeFromPointer(event.rawX, event.rawY)
+        updateResizeHud()
     }
 
     override fun onDetachedFromWindow() {

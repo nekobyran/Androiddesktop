@@ -27,6 +27,85 @@ class NiriWorkspaceIntegrationTest {
     private val context: Context get() = instrumentation.targetContext
 
     @Test
+    fun edgeButtonTapReachesChildAndNormalDragResizes() {
+        val downs = AtomicInteger()
+        val ups = AtomicInteger()
+        val cancels = AtomicInteger()
+        val clicks = AtomicInteger()
+        val finishes = AtomicInteger()
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var host: MainActivity
+            lateinit var frame: BorderlessDesktopWindow
+            lateinit var probe: View
+            scenario.onActivity { host = it }
+            dismissPairingPermissionDialog(host)
+            scenario.onActivity { activity ->
+                val density = activity.resources.displayMetrics.density
+                fun dp(value: Int) = (value * density).toInt()
+                val layer = FrameLayout(activity)
+                activity.addContentView(layer, ViewGroup.LayoutParams(-1, -1))
+                frame = BorderlessDesktopWindow(activity, 99999, { frame.setFullscreenState(false) }, {}, {}, {}, { _, _ -> }, { _, _ -> }, { _, _ -> finishes.incrementAndGet() })
+                layer.addView(frame, FrameLayout.LayoutParams(dp(360), dp(260)).apply {
+                    leftMargin = dp(60)
+                    topMargin = dp(60)
+                })
+                probe = View(activity).apply {
+                    isClickable = true
+                    setOnTouchListener { view, event ->
+                        when (event.actionMasked) {
+                            MotionEvent.ACTION_DOWN -> { downs.incrementAndGet(); view.parent.requestDisallowInterceptTouchEvent(true) }
+                            MotionEvent.ACTION_UP -> ups.incrementAndGet()
+                            MotionEvent.ACTION_CANCEL -> cancels.incrementAndGet()
+                        }
+                        false
+                    }
+                    setOnClickListener { clicks.incrementAndGet() }
+                }
+                readField<FrameLayout>(frame, "contentHost").addView(probe, FrameLayout.LayoutParams(dp(36), dp(48)).apply { topMargin = dp(80) })
+            }
+            await("edge probe visible") { runOnMain { probe.isShown && probe.width > 0 && frame.width > 0 } }
+            val point = runOnMain {
+                val location = IntArray(2).also(probe::getLocationOnScreen)
+                Pair(location[0] + 10f * probe.resources.displayMetrics.density, location[1] + probe.height / 2f)
+            }
+            val before = runOnMain { frame.currentBounds() }
+            tapScreen(point)
+            assertEquals(1, downs.get())
+            assertEquals(1, ups.get())
+            assertEquals(1, clicks.get())
+            assertEquals(before, runOnMain { frame.currentBounds() })
+
+            val downTime = SystemClock.uptimeMillis()
+            val endX = point.first - 35f * context.resources.displayMetrics.density
+            for ((action, x) in listOf(MotionEvent.ACTION_DOWN to point.first, MotionEvent.ACTION_MOVE to endX, MotionEvent.ACTION_UP to endX)) {
+                val event = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, x, point.second, 0)
+                try { instrumentation.sendPointerSync(event) } finally { event.recycle() }
+                if (action == MotionEvent.ACTION_DOWN) SystemClock.sleep(80)
+                if (action == MotionEvent.ACTION_MOVE) {
+                    await("resize applied before pointer up") { runOnMain { frame.currentBounds().left < before.left } }
+                }
+            }
+            instrumentation.waitForIdleSync()
+            val after = runOnMain { frame.currentBounds() }
+            assertEquals(2, downs.get())
+            assertEquals(1, ups.get())
+            assertEquals(1, cancels.get())
+            assertEquals(1, clicks.get())
+            assertEquals(1, finishes.get())
+            assertTrue("left edge must follow the drag", after.left < before.left && after.right == before.right)
+            val pointAfter = runOnMain {
+                val location = IntArray(2).also(probe::getLocationOnScreen)
+                Pair(location[0] + 10f * probe.resources.displayMetrics.density, location[1] + probe.height / 2f)
+            }
+            tapScreen(pointAfter)
+            assertEquals(3, downs.get())
+            assertEquals(2, ups.get())
+            assertEquals(2, clicks.get())
+            assertEquals(1, finishes.get())
+        }
+    }
+
+    @Test
     fun tiledRuleBoundsStayExactBelowTheFreeformMinimum() {
         lateinit var window: BorderlessDesktopWindow
         instrumentation.runOnMainSync {

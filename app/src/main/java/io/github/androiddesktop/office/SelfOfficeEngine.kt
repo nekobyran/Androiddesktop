@@ -389,6 +389,8 @@ internal class SelfOfficeEngine(
             put("addSheet", caps?.optBoolean("addSheet") == true)
             put("renameSheet", caps?.optBoolean("renameSheet") == true)
             put("format", caps?.optBoolean("formatCells") == true)
+            put("dimensions", caps?.optBoolean("dimensions") == true)
+            put("columnWidth", caps?.optBoolean("columnWidth") == true)
         }
     }
 
