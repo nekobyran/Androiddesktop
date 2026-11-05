@@ -1433,7 +1433,6 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         windowLayer = FrameLayout(this).apply {
             clipChildren = false
             clipToPadding = false
-            setPadding(dp(4), dp(4), dp(4), dp(4))
         }
         return windowLayer
     }
@@ -4359,6 +4358,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         windowLayer.addView(
             frame,
             FrameLayout.LayoutParams(initialBounds.width(), initialBounds.height()).apply {
+                gravity = Gravity.TOP or Gravity.LEFT
                 leftMargin = initialBounds.left
                 topMargin = initialBounds.top
             },

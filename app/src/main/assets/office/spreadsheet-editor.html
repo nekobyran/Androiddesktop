@@ -114,6 +114,14 @@
   }
   function loadedActive(){return !!S.activeCell||!!S.cache&&S.active.r>=S.cache.r1&&S.active.r<=S.cache.r2&&S.active.c>=S.cache.c1&&S.active.c<=S.cache.c2;}
   function activeData(){return S.activeCell||S.cells.get(key(S.active.r,S.active.c))||null;}
+  function showStyleValue(id,value,label=String(value??'')){
+    const select=$(id),current=String(value??'');
+    select.querySelector('[data-current-style]')?.remove();
+    if(current&&!Array.from(select.options).some(option=>option.value===current)){
+      const option=new Option(label,current);option.dataset.currentStyle='';option.disabled=true;select.add(option);
+    }
+    select.value=current;
+  }
   function syncActive(){
     const cell=activeData(), text=cell?.editText||'';
     if(!S.edit&&document.activeElement!==formula)formula.value=text;
@@ -123,7 +131,10 @@
     $('active-cell').textContent=address(S.active)+' '+(loadedActive()?(cell?.display||'空白'):'正在读取');
     const style=cell?.style||{};
     document.querySelectorAll('[data-style]').forEach(el=>el.setAttribute('aria-pressed',String(style[el.dataset.style]===true)));
-    for(const [id,field] of [['font','fontFamily'],['font-size','fontSizePt'],['alignment','align'],['number-format','numberFormat']])$(id).value=String(style[field]??'');
+    for(const [id,field] of [['font','fontFamily'],['font-size','fontSizePt'],['alignment','align']])showStyleValue(id,style[field],style[field]==='general'?'常规':String(style[field]??''));
+    const code=style.numberFormat||'',preset={'General':'general','0.00':'number','$#,##0.00':'currency','0.00%':'percent','yyyy-mm-dd':'date','@':'text'}[code];
+    showStyleValue('number-format',preset||code,code?`自定义：${code}`:'');
+    $('text-color').value=style.color||'#202124';$('fill-color').value=style.fill||'#ffffff';
     updateControls();
   }
   function renderTabs(){

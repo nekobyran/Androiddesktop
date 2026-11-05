@@ -185,12 +185,12 @@ class NiriWorkspaceIntegrationTest {
             widths.focusWindow(20)
             val resized = widths.setColumnWidth(width)
             val target = resized.windows.first { it.windowId == 20 }
-            val usable = 960 - 16
-            val expected = usable * width.numerator / width.denominator
-            assertTrue(
-                "width=$width expected=$expected actual=${target.bounds.width()}",
-                kotlin.math.abs(target.bounds.width() - expected) <= 1,
-            )
+            val expected = (960 - 8) * width.numerator / width.denominator - 8
+            assertEquals("width=$width", expected, target.bounds.width())
+            val ordered = resized.tiledWindows.sortedBy { it.columnSeq }
+            assertTrue("columns keep their gap for $width", ordered.zipWithNext().all { (left, right) ->
+                right.bounds.left - left.bounds.right == 8
+            })
         }
     }
 
@@ -219,24 +219,7 @@ class NiriWorkspaceIntegrationTest {
                 val floatingDown = AtomicInteger()
                 val floatingUp = AtomicInteger()
                 scenario.onActivity { host = it }
-                instrumentation.waitForIdleSync()
-                if (runOnMain { readField<DesktopMaterialDialogHandle?>(host, "pairingPermissionDialog") != null }) {
-                    lateinit var dismiss: View
-                    await("notification rationale button") {
-                        runOnMain {
-                            dismiss = findVisibleButton(readField(host, "rootLayer"), "暂不允许") ?: return@runOnMain false
-                            dismiss.isShown
-                        }
-                    }
-                    val position = runOnMain { requireNotNull(visibleScreenBounds(dismiss)) }
-                    tapScreen(Pair(position.exactCenterX(), position.exactCenterY()))
-                    await("notification rationale dismissed") {
-                        runOnMain {
-                            readField<DesktopMaterialDialogHandle?>(host, "pairingPermissionDialog") == null &&
-                                findVisibleButton(readField(host, "rootLayer"), "暂不允许") == null
-                        }
-                    }
-                }
+                dismissPairingPermissionDialog(host)
                 scenario.onActivity { activity ->
                     openBuiltIn(activity, settingsApp())
                     openBuiltIn(activity, filesApp())
@@ -462,6 +445,119 @@ class NiriWorkspaceIntegrationTest {
     }
 
     @Test
+    fun rightHalfWindowUsesPhysicalWorkspaceCoordinatesAfterRestoreInLtrAndRtl() {
+        val store = DesktopCustomizationStore(context)
+        val original = store.load()
+        val onboarding = context.getSharedPreferences("androiddesktop.onboarding", Context.MODE_PRIVATE)
+        val hadOnboarding = onboarding.contains("onboarding_complete_v1")
+        val oldOnboarding = onboarding.getBoolean("onboarding_complete_v1", false)
+        try {
+            store.save(original.copy(displayMode = DesktopDisplayMode.Desktop, windowMode = DesktopWindowMode.Rules,
+                dockMinimizeToDock = true, dockMinimizeFrameWait = 1))
+            assertTrue(onboarding.edit().putBoolean("onboarding_complete_v1", true).commit())
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                lateinit var host: MainActivity
+                lateinit var right: BorderlessDesktopWindow
+                lateinit var probe: View
+                var rightId = -1
+                val clicks = AtomicInteger()
+                val downs = AtomicInteger()
+                val ups = AtomicInteger()
+                scenario.onActivity { host = it }
+                dismissPairingPermissionDialog(host)
+                scenario.onActivity { activity ->
+                    openBuiltIn(activity, settingsApp())
+                    openBuiltIn(activity, filesApp())
+                    rightId = windowApps(activity).entries.first { it.value.packageName == filesApp().packageName }.key
+                    right = columnViews(activity).getValue(rightId) as BorderlessDesktopWindow
+                    probe = touchProbe(clicks, downs, ups)
+                    readField<FrameLayout>(right, "contentHost").addView(probe, FrameLayout.LayoutParams(-1, -1))
+                }
+                await("right half fixture measured") {
+                    runOnMain {
+                        val layer = readField<FrameLayout>(host, "windowLayer")
+                        layer.width > 0 && layer.height > 0 && right.width > 0 && right.height > 0
+                    }
+                }
+                scenario.onActivity { activity ->
+                    val manager = niriManager(activity)
+                    focusColumn(activity, rightId)
+                    applyWorkspaceState(activity, manager.setColumnWidth(NiriColumnWidth.Half))
+                }
+                fun awaitSettled() {
+                    await("right half settled") {
+                        runOnMain {
+                            val model = niriManager(host).snapshot().windows.first { it.windowId == rightId }.bounds
+                            right.isShown && right.width > 0 && right.height > 0 &&
+                                right.alpha == 1f && right.currentBounds() == model &&
+                                right.width == model.width() && right.height == model.height() &&
+                                kotlin.math.abs(right.scaleX - 1f) < 0.001f && kotlin.math.abs(right.scaleY - 1f) < 0.001f &&
+                                kotlin.math.abs(right.translationX) < 0.001f && kotlin.math.abs(right.translationY) < 0.001f &&
+                                rightId !in readField<Set<Int>>(host, "minimizedWindowIds")
+                        }
+                    }
+                    instrumentation.waitForIdleSync()
+                }
+                fun assertPhysicalBounds(direction: Int) = runOnMain {
+                    val layer = readField<FrameLayout>(host, "windowLayer")
+                    val state = niriManager(host).snapshot()
+                    val window = state.windows.first { it.windowId == rightId }
+                    val model = window.bounds
+                    val actual = right.currentBounds()
+                    val layerOrigin = IntArray(2).also(layer::getLocationOnScreen)
+                    val frameOrigin = IntArray(2).also(right::getLocationOnScreen)
+                    val visible = Rect()
+                    val expected = Rect(layerOrigin[0] + model.left, layerOrigin[1] + model.top,
+                        layerOrigin[0] + model.right, layerOrigin[1] + model.bottom)
+                    val rootOrigin = IntArray(2).also(right.rootView::getLocationOnScreen)
+                    assertFalse("right window is tiled", window.floating)
+                    assertTrue("right window follows another column", state.tiledWindows.any { it.columnSeq < window.columnSeq })
+                    assertEquals("right window uses half width", window.widthDenominator, window.widthNumerator * 2)
+                    assertEquals("model and frame bounds direction=$direction", model, actual)
+                    assertEquals("physical x origin direction=$direction", expected.left, frameOrigin[0])
+                    assertEquals("physical y origin direction=$direction", expected.top, frameOrigin[1])
+                    assertEquals("frame width direction=$direction", model.width(), right.width)
+                    assertEquals("frame height direction=$direction", model.height(), right.height)
+                    assertTrue("frame is visible direction=$direction", right.getGlobalVisibleRect(visible))
+                    visible.offset(rootOrigin[0], rootOrigin[1])
+                    assertEquals("whole frame visible direction=$direction", expected, visible)
+                }
+                for (direction in listOf(View.LAYOUT_DIRECTION_LTR, View.LAYOUT_DIRECTION_RTL)) {
+                    scenario.onActivity { activity ->
+                        readField<FrameLayout>(activity, "windowLayer").layoutDirection = direction
+                    }
+                    awaitSettled()
+                    assertPhysicalBounds(direction)
+                    repeat(2) { cycle ->
+                        scenario.onActivity { minimizeWindow(it, rightId) }
+                        await("window minimized $direction/$cycle") {
+                            runOnMain { rightId in readField<Set<Int>>(host, "minimizedWindowIds") && !right.isShown }
+                        }
+                        scenario.onActivity { focusColumn(it, rightId) }
+                        awaitSettled()
+                        assertPhysicalBounds(direction)
+                        val point = runOnMain {
+                            val bounds = requireNotNull(visibleScreenBounds(probe))
+                            Pair(bounds.exactCenterX(), bounds.exactCenterY())
+                        }
+                        val before = clicks.get()
+                        tapScreen(point)
+                        assertEquals("first touch down $direction/$cycle", before + 1, downs.get())
+                        assertEquals("first touch up $direction/$cycle", before + 1, ups.get())
+                        assertEquals("first touch click $direction/$cycle", before + 1, clicks.get())
+                    }
+                }
+            }
+        } finally {
+            store.save(original)
+            val edit = onboarding.edit()
+            if (hadOnboarding) edit.putBoolean("onboarding_complete_v1", oldOnboarding)
+            else edit.remove("onboarding_complete_v1")
+            assertTrue(edit.commit())
+        }
+    }
+
+    @Test
     fun minimizeThenRestoreAndCloseRemovesInvisibleFocusWithoutStaleRestore() {
         val store = DesktopCustomizationStore(context)
         val original = store.load()
@@ -675,6 +771,26 @@ class NiriWorkspaceIntegrationTest {
             }
         }
         return null
+    }
+
+    private fun dismissPairingPermissionDialog(host: MainActivity) {
+        instrumentation.waitForIdleSync()
+        if (runOnMain { readField<DesktopMaterialDialogHandle?>(host, "pairingPermissionDialog") == null }) return
+        lateinit var dismiss: View
+        await("notification rationale button") {
+            runOnMain {
+                dismiss = findVisibleButton(readField(host, "rootLayer"), "暂不允许") ?: return@runOnMain false
+                dismiss.isShown
+            }
+        }
+        val position = runOnMain { requireNotNull(visibleScreenBounds(dismiss)) }
+        tapScreen(Pair(position.exactCenterX(), position.exactCenterY()))
+        await("notification rationale dismissed") {
+            runOnMain {
+                readField<DesktopMaterialDialogHandle?>(host, "pairingPermissionDialog") == null &&
+                    findVisibleButton(readField(host, "rootLayer"), "暂不允许") == null
+            }
+        }
     }
 
     private fun exposedPoint(target: Rect, other: Rect): Pair<Float, Float>? {

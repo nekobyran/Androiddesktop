@@ -124,6 +124,12 @@ enum Command {
         start: String,
         end: String,
     },
+    FormatCells {
+        sheet: String,
+        start: String,
+        end: String,
+        style: super::spreadsheet::style_edit::StylePatch,
+    },
     Undo,
     Redo,
     Save,
@@ -306,7 +312,7 @@ impl OpenedDocument {
             "canUndo":info.can_undo,"canRedo":info.can_redo,"revision":info.revision});
         if format == "xlsx" {
             result["caps"] = json!({"open":true,"save":true,"setCell":true,"computedCells":true,
-                "setCellInput":true,"paste":true,"clearCells":true,"clipboardRange":true,"addSheet":false,"renameSheet":false,"formatCells":false,
+                "setCellInput":true,"paste":true,"clearCells":true,"clipboardRange":true,"addSheet":false,"renameSheet":false,"formatCells":true,
                 "undoRedo":true,"resolveStyle":false,"date":false,"errorValue":false,
                 "merge":false,"dimensions":false,"columnWidth":false});
         }
@@ -560,6 +566,20 @@ impl OpenedDocument {
                     .map_err(|e| e.to_string())?;
                 let mut result = self.changed(false)?;
                 result["cleared"] = json!(count);
+                Ok(result)
+            }
+            Command::FormatCells {
+                sheet,
+                start,
+                end,
+                style,
+            } => {
+                let count = self
+                    .sessions
+                    .format_cells(self.id, &sheet, &start, &end, &style)
+                    .map_err(|e| e.to_string())?;
+                let mut result = self.changed(false)?;
+                result["styled"] = json!(count);
                 Ok(result)
             }
             Command::Undo => {

@@ -266,6 +266,151 @@ class MainSpreadsheetRuntimeTest {
     }
 
     @Test
+    fun authoredRangeFormattingSurvivesHistoryAndReopen() {
+        val context = instrumentation.targetContext
+        val store = DesktopCustomizationStore(context)
+        val original = store.load()
+        val previousRecent = OfficeDocuments.recent(context)
+        val target = File(context.cacheDir, "format-author-${UUID.randomUUID()}.xlsx")
+        val uri = Uri.fromFile(target)
+        try {
+            instrumentation.context.assets.open("g3-styles-types.xlsx").use { input ->
+                target.outputStream().use { input.copyTo(it) }
+            }
+            store.save(original.copy(displayMode = DesktopDisplayMode.Desktop,
+                windowMode = DesktopWindowMode.Rules, dockDirection = DesktopBarDirection.Bottom,
+                autoHideDock = true, lockLandscape = false))
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                lateinit var activity: MainActivity
+                scenario.onActivity { activity = it }
+                dismissRationale(activity)
+                var previous = onMainValue { panels(activity).keys.toSet() }
+                fun open(): Pair<Int, SelfOfficeWindowPanel> {
+                    onMain { activity.openOfficeDocument(uri, target.name) }
+                    var id = -1
+                    lateinit var panel: SelfOfficeWindowPanel
+                    await("format workbook window") {
+                        onMainValue {
+                            val entry = panels(activity).entries.firstOrNull { it.key !in previous } ?: return@onMainValue false
+                            id = entry.key; panel = entry.value
+                            panel.isShown && panel.webView.width > 0 && panel.webView.height > 0
+                        }
+                    }
+                    failureDiagnostic = { saveDiagnostic(activity, panel, target, id) }
+                    await("format workbook ready") { js(panel.webView, "!document.querySelector('#address').disabled") == "true" }
+                    return id to panel
+                }
+                fun close(id: Int) {
+                    lateinit var button: View
+                    await("format workbook close") {
+                        onMainValue {
+                            val frame = field<Map<Int, View>>(activity, "columnViews")[id] ?: return@onMainValue false
+                            button = findDescription(frame, "关闭") ?: return@onMainValue false
+                            button.isShown
+                        }
+                    }
+                    tap(button)
+                    await("format workbook closed") { onMainValue { id !in panels(activity) } }
+                }
+                fun cell(panel: SelfOfficeWindowPanel, address: String): JSONObject {
+                    val engine = field<Any>(panel, "engine")
+                    return field<ExecutorService>(engine, "executor").submit<JSONObject> {
+                        field<SelfOfficeDocument>(engine, "document").query(JSONObject().put("query", "computed_cells")
+                            .put("sheet", "xl/worksheets/sheet1.xml").put("start", address).put("end", address))
+                            .getJSONArray("cells").getJSONObject(0)
+                    }.get(10, TimeUnit.SECONDS)
+                }
+                fun change(web: WebView, selector: String, value: String) {
+                    await("format control ready $selector") {
+                        js(web, "(()=>{const e=document.querySelector(${JSONObject.quote(selector)});return !!e&&!e.disabled})()") == "true"
+                    }
+                    assertEquals("true", js(web, "(()=>{const e=document.querySelector(${JSONObject.quote(selector)});if(!e||e.disabled)return false;e.value=${JSONObject.quote(value)};e.dispatchEvent(new Event('change',{bubbles:true}));return true})()"))
+                }
+                fun verify(panel: SelfOfficeWindowPanel, outsideStyle: String) {
+                    for (address in listOf("A2", "B2")) {
+                        val style = cell(panel, address).getJSONObject("style")
+                        assertEquals(16.0, style.getDouble("fontSizePt"), 0.01)
+                        assertEquals("#123456", style.getString("color").uppercase())
+                        assertEquals("#FF0000", style.getString("fill").uppercase())
+                        assertEquals("0.00%", style.getString("numberFormat"))
+                        assertTrue(style.getBoolean("bold"))
+                    }
+                    assertEquals(outsideStyle, cell(panel, "C2").getJSONObject("style").toString())
+                    awaitCell(panel.webView, "A2", "12.50%")
+                    await("format controls reflect selected cell") {
+                        js(panel.webView, "document.querySelector('#font-size').value==='16'&&document.querySelector('#text-color').value.toLowerCase()==='#123456'&&document.querySelector('#fill-color').value.toLowerCase()==='#ff0000'&&document.querySelector('#number-format').value==='percent'&&document.querySelector('#bold').getAttribute('aria-pressed')==='true'") == "true"
+                    }
+                    selectCell(panel.webView, "C2")
+                    await("authored fill drawn on canvas") {
+                        js(panel.webView, """(()=>{const c=document.querySelector('#grid'),r=c.getBoundingClientRect(),s=getComputedStyle(document.documentElement),x=parseFloat(s.getPropertyValue('--header-width'))+6,y=2*parseFloat(s.getPropertyValue('--header-height'))+5;return Array.from(c.getContext('2d').getImageData(Math.floor(x*c.width/r.width),Math.floor(y*c.height/r.height),1,1).data).join(',')})()""") == JSONObject.quote("255,0,0,255")
+                    }
+                }
+
+                val (firstId, first) = open()
+                val web = first.webView
+                for ((address, value) in listOf("A2" to "0.125", "B2" to "0.5", "C2" to "0.25")) {
+                    selectCell(web, address)
+                    tapWeb(web, "#formula")
+                    onInputThread(inputConnection(web)) { commitText(value, 1) }
+                    await("input $address") { js(web, "document.querySelector('#formula').value") == JSONObject.quote(value) }
+                    instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_ENTER)
+                    awaitCell(web, address, value)
+                }
+                val outsideStyle = cell(first, "C2").getJSONObject("style").toString()
+                tapWeb(web, "#address")
+                assertEquals("true", js(web, "(()=>{const e=document.querySelector('#address');if(document.activeElement!==e||e.disabled)return false;Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(e,'A2:B2');e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',code:'Enter',bubbles:true,cancelable:true}));return true})()"))
+                await("range selected") { js(web, "document.querySelector('#position').textContent.includes('A2:B2')") == "true" }
+                await("format controls enabled") { js(web, "[...document.querySelectorAll('[data-cap=format]')].every(e=>!e.disabled)") == "true" }
+                assertTrue("fixture A2 starts bold", cell(first, "A2").getJSONObject("style").getBoolean("bold"))
+                assertTrue("fixture B2 starts bold", cell(first, "B2").getJSONObject("style").getBoolean("bold"))
+                tapWeb(web, "#bold")
+                await("fixture bold cleared across range") {
+                    !cell(first, "A2").getJSONObject("style").optBoolean("bold") &&
+                        !cell(first, "B2").getJSONObject("style").optBoolean("bold")
+                }
+                change(web, "#font-size", "16")
+                await("font size applied") { cell(first, "A2").getJSONObject("style").optDouble("fontSizePt") == 16.0 }
+                change(web, "#text-color", "#123456")
+                await("text color applied") { cell(first, "A2").getJSONObject("style").optString("color").equals("#123456", true) }
+                change(web, "#fill-color", "#ff0000")
+                await("fill applied") { cell(first, "A2").getJSONObject("style").optString("fill").equals("#ff0000", true) }
+                change(web, "#number-format", "percent")
+                await("percent applied") { cell(first, "A2").getJSONObject("style").optString("numberFormat") == "0.00%" }
+                tapWeb(web, "#bold")
+                await("bold applied") { cell(first, "A2").getJSONObject("style").optBoolean("bold") }
+                tapWeb(web, "#undo")
+                await("bold undone") { !cell(first, "A2").getJSONObject("style").optBoolean("bold") }
+                tapWeb(web, "#redo")
+                await("bold redone") { cell(first, "A2").getJSONObject("style").optBoolean("bold") }
+                verify(first, outsideStyle)
+                selectCell(web, "A2")
+                android.util.Log.i("SpreadsheetFormatQA", "before-save ${saveDiagnostic(activity, first, target, firstId)}")
+                tapWeb(web, "#save")
+                await("authored format saved") { !onMainValue { first.hasUnsavedChanges } }
+                close(firstId)
+                previous = onMainValue { panels(activity).keys.toSet() }
+                val (secondId, second) = open()
+                verify(second, outsideStyle)
+                selectCell(second.webView, "A2")
+                android.util.Log.i("SpreadsheetFormatQA", "after-reopen ${saveDiagnostic(activity, second, target, secondId)}")
+                close(secondId)
+            }
+        } finally {
+            failureDiagnostic = null
+            store.save(original)
+            val current = OfficeDocuments.recent(context).filterNot { it.uri == uri }
+            val merged = current + previousRecent.filter { old -> current.none { it.uri == old.uri } }
+            val atomic = AtomicFile(File(context.filesDir, "office-recent.json"))
+            val output = atomic.startWrite()
+            try {
+                val json = JSONArray().apply { merged.forEach { put(JSONObject().put("uri", it.uri.toString()).put("title", it.title)) } }
+                output.write(json.toString().toByteArray(Charsets.UTF_8)); atomic.finishWrite(output)
+            } catch (error: Exception) { atomic.failWrite(output); throw error }
+            target.delete()
+        }
+    }
+
+    @Test
     fun externalStyledWorkbookKeepsTypesAndFillAfterEditAndReopen() {
         val context = instrumentation.targetContext
         val store = DesktopCustomizationStore(context)

@@ -6,7 +6,10 @@ struct XmlEdit {
     replacement: String,
 }
 
-pub(super) fn render_worksheet_xml(worksheet: &Worksheet) -> SpreadsheetResult<String> {
+pub(super) fn render_worksheet_xml(
+    worksheet: &Worksheet,
+    shared_strings: &[String],
+) -> SpreadsheetResult<String> {
     if worksheet.updated_cells.is_empty() {
         return Ok(worksheet.original_xml.clone());
     }
@@ -43,7 +46,7 @@ pub(super) fn render_worksheet_xml(worksheet: &Worksheet) -> SpreadsheetResult<S
         if let Some(node) = cells.get(address) {
             edits.push(XmlEdit {
                 range: node.range(),
-                replacement: render_existing_cell(xml, *node, cell),
+                replacement: render_existing_cell(xml, *node, cell, shared_strings)?,
             });
         } else if worksheet.cells.contains_key(address) {
             missing_by_row
@@ -214,30 +217,74 @@ fn insert_children(
     }
 }
 
-fn render_existing_cell(xml: &str, node: Node<'_, '_>, cell: &Cell) -> String {
+fn render_existing_cell(
+    xml: &str,
+    node: Node<'_, '_>,
+    cell: &Cell,
+    shared_strings: &[String],
+) -> SpreadsheetResult<String> {
     let start = node.range().start;
     let end = opening_end(xml, node);
     let empty = self_closing(xml, node);
     let mut opening = xml[start..end - if empty { 2 } else { 1 }].to_string();
+    let original_value = parse_cell_value(&node, shared_strings, "cell")?;
+    let style_attribute = node
+        .attributes()
+        .find(|attribute| attribute.namespace().is_none() && attribute.name() == "s");
+    if original_value == cell.value {
+        let mut original = xml[node.range()].to_owned();
+        if let Some(attribute) = style_attribute {
+            let range = attribute.range();
+            original.replace_range(
+                range.start - start..range.end - start,
+                &cell
+                    .style_index
+                    .map(|s| format!("s=\"{s}\""))
+                    .unwrap_or_default(),
+            );
+        } else if let Some(style) = cell.style_index {
+            original.insert_str(
+                end - start - if empty { 2 } else { 1 },
+                &format!(" s=\"{style}\""),
+            );
+        }
+        return Ok(original);
+    }
     let (kind, payload) = render_value(xml, node, &cell.value);
     let kind_attribute = node
         .attributes()
         .find(|attribute| attribute.namespace().is_none() && attribute.name() == "t");
+    let mut replacements = Vec::new();
     if let Some(attribute) = kind_attribute {
         let range = attribute.range();
-        opening.replace_range(
+        replacements.push((
             range.start - start..range.end - start,
-            &kind.map(|kind| format!("t=\"{kind}\"")).unwrap_or_default(),
-        );
+            kind.map(|kind| format!("t=\"{kind}\"")).unwrap_or_default(),
+        ));
     } else if let Some(kind) = kind {
         opening.push_str(&format!(" t=\"{kind}\""));
     }
+    if let Some(attribute) = style_attribute {
+        let range = attribute.range();
+        replacements.push((
+            range.start - start..range.end - start,
+            cell.style_index
+                .map(|s| format!("s=\"{s}\""))
+                .unwrap_or_default(),
+        ));
+    } else if let Some(style) = cell.style_index {
+        opening.push_str(&format!(" s=\"{style}\""));
+    }
+    replacements.sort_by_key(|item| std::cmp::Reverse(item.0.start));
+    for (range, value) in replacements {
+        opening.replace_range(range, &value);
+    }
     if empty {
-        return if payload.is_empty() {
+        return Ok(if payload.is_empty() {
             format!("{opening}/>")
         } else {
             format!("{opening}>{payload}</{}>", raw_qname(xml, node))
-        };
+        });
     }
 
     let closing = closing_start(xml, node);
@@ -264,7 +311,10 @@ fn render_existing_cell(xml: &str, node: Node<'_, '_>, cell: &Cell) -> String {
     if !inserted {
         body.insert_str(0, &payload);
     }
-    format!("{opening}>{body}{}", &xml[closing..node.range().end])
+    Ok(format!(
+        "{opening}>{body}{}",
+        &xml[closing..node.range().end]
+    ))
 }
 
 fn render_new_cell(xml: &str, parent: Node<'_, '_>, address: CellAddress, cell: &Cell) -> String {

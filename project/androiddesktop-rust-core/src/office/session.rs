@@ -452,6 +452,30 @@ impl OfficeSessions {
         Ok(())
     }
 
+    pub(super) fn format_cells(
+        &mut self,
+        id: u64,
+        part: &str,
+        start: &str,
+        end: &str,
+        style: &super::spreadsheet::style_edit::StylePatch,
+    ) -> OfficeSessionResult<usize> {
+        let session = self.session_mut(id)?;
+        let OfficeSessionDocument::Workbook(book) = &mut session.document else {
+            return Err(OfficeSessionError::WrongDocumentKind(id));
+        };
+        let cells = book.format_cells(part, start, end, style)?;
+        let count = cells.len();
+        if !cells.is_empty() {
+            session.history.record(Change::Cells {
+                sheet: part.to_owned(),
+                cells,
+            });
+        }
+        session.sync_history();
+        Ok(count)
+    }
+
     pub(super) fn clear_cells(
         &mut self,
         id: u64,

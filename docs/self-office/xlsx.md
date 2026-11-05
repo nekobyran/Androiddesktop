@@ -142,6 +142,14 @@ book.save_to("/documents/example-edited.xlsx")?;
 
 ## 验证
 
+### 选区格式创作
+
+`format_cells` 接收工作表 part ID、闭区间和样式补丁；支持字体、磅值字号、粗体、斜体、下划线、水平对齐、文字色、纯色填充及六种数字格式。数字格式映射为 `general` → `General`、`number` → `0.00`、`currency` → `$#,##0.00`、`percent` → `0.00%`、`date` → `yyyy-mm-dd`、`text` → `@`。一次范围操作形成一次历史记录；相同样式不增加修订，非法补丁或范围不修改工作簿。
+
+写入时按现有样式合并补丁并复用或追加样式记录，保留其他 XF、字体、填充和工作簿部件；纯样式修改保留单元格原有公式缓存、共享字符串及扩展内容。缺少样式部件的工作簿保存时建立样式部件和相应的关系、内容类型声明。格式操作的结构参考 [ExcelJS 样式表写入](https://github.com/exceljs/exceljs/blob/master/lib/xlsx/xform/style/styles-xform.js) 和 [XF 写入](https://github.com/exceljs/exceljs/blob/master/lib/xlsx/xform/style/style-xform.js)（MIT）；XF 子节点顺序依据 [Open XML SDK SpreadsheetML schema](https://github.com/dotnet/Open-XML-SDK/blob/main/data/schemas/schemas_openxmlformats_org_spreadsheetml_2006_main.json)（MIT）。
+
+2026-11-05 真实 ZIP 和 JSON 桥接测试覆盖混合样式、空白格、撤销重做、保存重开、六种数字格式、公式缓存、扩展节点及缺失样式部件的带前缀关系。Rust 1.97 `cargo fmt --all --check`、`cargo clippy --all-targets` 和完整 `cargo test` 均退出 0；完整测试为 **276/276**（库 252、集成 24）。Clippy 保留 7 项其他既有警告。本记录为 Rust 层证据，Android 实机交互验证另行记录。
+
 真实 XLSX 夹具在测试运行时由 `ZipWriter` 生成，覆盖：
 
 - workbook 关系、共享字符串 rich text、样式索引、文字/数值/布尔/公式单元格。

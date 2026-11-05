@@ -423,9 +423,11 @@ impl NiriState {
         let usable_width = (self.viewport_width - self.gap * 2).max(1);
         let mut world_x = self.gap;
         for column in columns {
-            let width = ((i64::from(usable_width) * i64::from(column.width_numerator))
-                / i64::from(column.width_denominator)) as i32;
-            let width = width.clamp(1, usable_width);
+            let width = ((i64::from(self.viewport_width - self.gap)
+                * i64::from(column.width_numerator))
+                / i64::from(column.width_denominator)
+                - i64::from(self.gap))
+            .clamp(1, i64::from(usable_width)) as i32;
             let row_count = column.rows.len() as i32;
             let usable_height =
                 (self.viewport_height - self.gap * 2 - self.gap * (row_count - 1)).max(1);
@@ -763,8 +765,9 @@ pub fn niri_transition(
                             .iter_mut()
                             .filter(|window| !window.floating && window.column_id == column_id)
                         {
-                            window.width_numerator = requested_width;
-                            window.width_denominator = usable_width;
+                            window.width_numerator = requested_width + state.gap;
+                            window.width_denominator =
+                                (state.viewport_width - state.gap).max(window.width_numerator);
                         }
                     }
                     let top_delta = i64::from(arg1) - i64::from(current.top);
@@ -1313,7 +1316,7 @@ mod tests {
             NiriRect {
                 left: 12,
                 top: 162,
-                right: 450,
+                right: 444,
                 bottom: 300
             }
         );
@@ -1337,7 +1340,7 @@ mod tests {
             NiriRect {
                 left: 12,
                 top: 12,
-                right: 540,
+                right: 534,
                 bottom: 150
             }
         );
@@ -1346,7 +1349,7 @@ mod tests {
             NiriRect {
                 left: 12,
                 top: 162,
-                right: 540,
+                right: 534,
                 bottom: 350
             }
         );
@@ -1355,11 +1358,11 @@ mod tests {
             NiriRect {
                 left: 12,
                 top: 362,
-                right: 540,
+                right: 534,
                 bottom: 588
             }
         );
-        assert_eq!(by_id(&relaid, 20).bounds.left, 552);
+        assert_eq!(by_id(&relaid, 20).bounds.left, 546);
     }
 
     #[test]
@@ -1424,10 +1427,10 @@ mod tests {
         let first = snapshot.windows.iter().find(|w| w.id == 10).unwrap();
         let second = snapshot.windows.iter().find(|w| w.id == 20).unwrap();
         let third = snapshot.windows.iter().find(|w| w.id == 30).unwrap();
-        let usable_width = VIEWPORT_WIDTH - GAP * 2;
+        let proportional_width = VIEWPORT_WIDTH - GAP;
         let usable_height = VIEWPORT_HEIGHT - GAP * 2 - GAP;
 
-        assert_eq!(first.bounds.width(), usable_width / 2);
+        assert_eq!(first.bounds.width(), proportional_width / 2 - GAP);
         assert_eq!(first.bounds.left, GAP);
         assert_eq!(first.bounds.top, GAP);
         assert_eq!(first.bounds.bottom + GAP, second.bounds.top);
@@ -1436,8 +1439,67 @@ mod tests {
             first.bounds.height() + second.bounds.height(),
             usable_height
         );
-        assert_eq!(third.bounds.width(), usable_width * 2 / 3);
+        assert_eq!(third.bounds.width(), proportional_width * 2 / 3 - GAP);
         assert_eq!(third.bounds.left, first.bounds.right + GAP);
+    }
+
+    #[test]
+    fn niri_fractional_columns_fit_gaps_and_restore_without_scroll() {
+        let cases: &[&[(i32, i32)]] = &[
+            &[(1, 2), (1, 2)],
+            &[(1, 3), (1, 3), (1, 3)],
+            &[(2, 3), (1, 3)],
+            &[(1, 1)],
+        ];
+        for widths in cases {
+            let mut state = empty();
+            for (index, &(numerator, denominator)) in widths.iter().enumerate() {
+                state = add(&state, 10 + index as i32, -1, numerator, denominator, 2);
+            }
+            let snapshot = niri_snapshot(&state).unwrap();
+            assert_eq!(snapshot.scroll_x, 0, "widths={widths:?}");
+            let mut previous_right = 0;
+            for (index, &(numerator, denominator)) in widths.iter().enumerate() {
+                let bounds = by_id(&state, 10 + index as i32).bounds;
+                let expected = (((VIEWPORT_WIDTH - GAP) * numerator / denominator) - GAP)
+                    .clamp(1, VIEWPORT_WIDTH - GAP * 2);
+                assert_eq!(bounds.width(), expected, "widths={widths:?}");
+                assert_eq!(bounds.left, previous_right + GAP, "widths={widths:?}");
+                previous_right = bounds.right;
+            }
+            assert_eq!(previous_right + GAP, VIEWPORT_WIDTH, "widths={widths:?}");
+        }
+
+        let first = add(&empty(), 10, -1, 1, 2, 2);
+        let mut state = add(&first, 20, -1, 1, 2, 2);
+        let left = by_id(&state, 10).bounds;
+        let right = by_id(&state, 20).bounds;
+        for _ in 0..2 {
+            state = niri_layout(&state, &[10], VIEWPORT_WIDTH, VIEWPORT_HEIGHT, GAP).unwrap();
+            state = niri_layout(&state, &[10, 20], VIEWPORT_WIDTH, VIEWPORT_HEIGHT, GAP).unwrap();
+            state = niri_transition(
+                &state,
+                &[10, 20],
+                NIRI_ACTION_FOCUS_WINDOW,
+                20,
+                0,
+                0,
+                0,
+                0,
+                VIEWPORT_WIDTH,
+                VIEWPORT_HEIGHT,
+                GAP,
+            )
+            .unwrap();
+            let snapshot = niri_snapshot(&state).unwrap();
+            assert_eq!(snapshot.focused_window_id, 20);
+            assert_eq!(snapshot.scroll_x, 0);
+            assert_eq!(by_id(&state, 10).bounds, left);
+            assert_eq!(by_id(&state, 20).bounds, right);
+            assert_eq!(left.left, GAP);
+            assert_eq!(left.right + GAP, right.left);
+            assert_eq!(right.right + GAP, VIEWPORT_WIDTH);
+        }
     }
 
     #[test]
@@ -1445,12 +1507,12 @@ mod tests {
         let state = add(&empty(), 10, -1, 1, 2, 2);
         let state = add(&state, 20, -1, 1, 2, 2);
         let state = add(&state, 30, -1, 1, 2, 2);
-        assert_eq!(niri_snapshot(&state).unwrap().scroll_x, 450);
+        assert_eq!(niri_snapshot(&state).unwrap().scroll_x, 432);
 
         let state = act(&state, &[10, 20, 30], NIRI_ACTION_FOCUS_LEFT);
         let snapshot = niri_snapshot(&state).unwrap();
         assert_eq!(snapshot.focused_window_id, 20);
-        assert_eq!(snapshot.scroll_x, 450);
+        assert_eq!(snapshot.scroll_x, 432);
         assert!(by_id(&state, 20).bounds.left - snapshot.scroll_x >= 0);
         assert!(by_id(&state, 20).bounds.right - snapshot.scroll_x <= VIEWPORT_WIDTH);
 

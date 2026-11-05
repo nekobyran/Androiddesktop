@@ -364,6 +364,11 @@ pub struct Spreadsheet {
     shared_strings: Vec<String>,
     style_count: usize,
     styles: Box<styles::Styles>,
+    styles_path: String,
+    styles_xml: Option<String>,
+    theme_xml: Option<String>,
+    styles_modified: bool,
+    styles_related: bool,
     date1904: bool,
 }
 
@@ -488,6 +493,11 @@ impl Spreadsheet {
             shared_strings,
             style_count,
             styles,
+            styles_path,
+            styles_xml,
+            theme_xml,
+            styles_modified: false,
+            styles_related: relationship_by_type(&relationships, "/styles").is_some(),
             date1904,
         })
     }
@@ -696,6 +706,95 @@ impl Spreadsheet {
                     },
                 });
             }
+        }
+        Ok(changes)
+    }
+
+    pub(super) fn format_cells(
+        &mut self,
+        part: &str,
+        start: &str,
+        end: &str,
+        patch: &style_edit::StylePatch,
+    ) -> SpreadsheetResult<Vec<CellDelta>> {
+        patch.validate()?;
+        let index = self.part_index(part)?;
+        let start = CellAddress::parse(start)?;
+        let end = CellAddress::parse(end)?;
+        if start.row > end.row || start.column > end.column {
+            return Err(SpreadsheetError::InvalidCellReference(format!(
+                "{start}:{end}"
+            )));
+        }
+        if u64::from(end.row - start.row + 1) * u64::from(end.column - start.column + 1)
+            > MAX_RANGE_CELLS
+        {
+            return Err(SpreadsheetError::RangeTooLarge);
+        }
+        let mut replacements = BTreeMap::new();
+        let mut xml = self
+            .styles_xml
+            .clone()
+            .unwrap_or_else(|| XLSX_STYLES.to_owned());
+        for row in start.row..=end.row {
+            for column in start.column..=end.column {
+                let address = CellAddress { row, column };
+                let old = self.sheets[index]
+                    .cells
+                    .get(&address)
+                    .and_then(Cell::style_index)
+                    .unwrap_or(0);
+                if let std::collections::btree_map::Entry::Vacant(entry) = replacements.entry(old) {
+                    let new = if patch.matches(self.styles.get(Some(old))) {
+                        old
+                    } else {
+                        style_edit::apply(&mut xml, old, patch)?
+                    };
+                    entry.insert(new);
+                }
+            }
+        }
+        let new_styles = styles::Styles::parse(Some(&xml), self.theme_xml.as_deref())?;
+        let worksheet = &mut self.sheets[index];
+        let mut changes = Vec::new();
+        for row in start.row..=end.row {
+            for column in start.column..=end.column {
+                let address = CellAddress { row, column };
+                let before = CellCheckpoint {
+                    cell: worksheet.cells.get(&address).cloned(),
+                    updated: worksheet.updated_cells.contains(&address),
+                };
+                let old = before
+                    .cell
+                    .as_ref()
+                    .and_then(Cell::style_index)
+                    .unwrap_or(0);
+                let new = replacements[&old];
+                if old == new {
+                    continue;
+                }
+                let cell = worksheet.cells.entry(address).or_insert(Cell {
+                    value: CellValue::Blank,
+                    style_index: None,
+                });
+                cell.style_index = Some(new);
+                worksheet.updated_cells.insert(address);
+                worksheet.modified = true;
+                changes.push(CellDelta {
+                    address,
+                    before,
+                    after: CellCheckpoint {
+                        cell: Some(cell.clone()),
+                        updated: true,
+                    },
+                });
+            }
+        }
+        if !changes.is_empty() {
+            self.style_count = new_styles.count();
+            *self.styles = new_styles;
+            self.styles_xml = Some(xml);
+            self.styles_modified = true;
         }
         Ok(changes)
     }
@@ -1770,12 +1869,45 @@ impl Spreadsheet {
         for worksheet in self.sheets.iter().filter(|worksheet| worksheet.modified) {
             replacements.insert(
                 worksheet.part_name.clone(),
-                xml_writer::render_worksheet_xml(worksheet)?,
+                xml_writer::render_worksheet_xml(worksheet, &self.shared_strings)?,
             );
         }
 
         let mut replacements_seen = BTreeSet::new();
         let mut source = ZipArchive::new(Cursor::new(self.package.as_ref()))?;
+        let mut new_style_part = false;
+        if self.styles_modified {
+            replacements.insert(self.styles_path.clone(), self.styles_xml.clone().unwrap());
+            new_style_part = source.by_name(&self.styles_path).is_err();
+            if !self.styles_related {
+                let rel_path = "xl/_rels/workbook.xml.rels";
+                let rels = read_required_part(&mut source, rel_path)?;
+                let doc = Document::parse(&rels)?;
+                let root = doc.root_element();
+                let mut n = 1;
+                while root
+                    .children()
+                    .any(|node| node.attribute("Id") == Some(format!("rId{n}").as_str()))
+                {
+                    n += 1;
+                }
+                let name = style_edit::root_child_name(&rels, "Relationship")?;
+                let entry = format!("<{name} Id=\"rId{n}\" Type=\"{RELATIONSHIP_NS}/styles\" Target=\"styles.xml\"/>");
+                replacements.insert(rel_path.into(), style_edit::append_root(&rels, &entry)?);
+                let types_path = "[Content_Types].xml";
+                let types = read_required_part(&mut source, types_path)?;
+                let types_doc = Document::parse(&types)?;
+                if !types_doc
+                    .descendants()
+                    .any(|node| node.attribute("PartName") == Some("/xl/styles.xml"))
+                {
+                    let name = style_edit::root_child_name(&types, "Override")?;
+                    let entry = format!("<{name} PartName=\"/xl/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml\"/>");
+                    replacements
+                        .insert(types_path.into(), style_edit::append_root(&types, &entry)?);
+                }
+            }
+        }
         let parent = target
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
@@ -1802,6 +1934,15 @@ impl Spreadsheet {
                     writer.raw_copy_file(entry)?;
                 }
             }
+            if new_style_part {
+                writer.start_file(
+                    &self.styles_path,
+                    SimpleFileOptions::default()
+                        .compression_method(zip::CompressionMethod::Deflated),
+                )?;
+                writer.write_all(replacements[&self.styles_path].as_bytes())?;
+                replacements_seen.insert(self.styles_path.clone());
+            }
             if let Some(missing) = replacements
                 .keys()
                 .find(|part| !replacements_seen.contains(*part))
@@ -1820,6 +1961,7 @@ impl Spreadsheet {
     }
 }
 
+pub(super) mod style_edit;
 mod styles;
 mod xml_writer;
 
@@ -2115,6 +2257,280 @@ mod tests {
         )?;
         assert_eq!(after["cells"][0]["style"], a["style"]);
         assert_eq!(after["cells"][1]["style"], result["cells"][1]["style"]);
+        Ok(())
+    }
+
+    #[test]
+    fn test_xlsx_format_range_history_and_zip_roundtrip() -> Result<(), Box<dyn Error>> {
+        use serde_json::json;
+        let folder = tempdir()?;
+        let source = folder.path().join("format-source.xlsx");
+        let saved = folder.path().join("format-saved.xlsx");
+        g3_style_fixture(
+            &source,
+            r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" s="1"><f>1+1</f><v>2</v><extLst><ext uri="keep"/></extLst></c><c r="B1" s="2"><v>4</v></c></row></sheetData></worksheet>"#,
+            false,
+        )?;
+        let bridge = super::super::bridge::OfficeBridge::default();
+        let id = bridge.open(source.to_str().unwrap())?;
+        let sheet = "xl/worksheets/sheet1.xml";
+        let query = json!({"query":"computed_cells","sheet":sheet,"start":"A1","end":"C1"});
+        let before = g3_query(&bridge, id, query.clone())?;
+        let revision = g3_query(&bridge, id, json!({"query":"info"}))?["revision"]
+            .as_u64()
+            .unwrap();
+        let command = json!({"action":"format_cells","sheet":sheet,"start":"A1","end":"C1","style":{"bold":false,"numberFormat":"number"}});
+        let reply: serde_json::Value =
+            serde_json::from_str(&bridge.execute(id, &command.to_string())?)?;
+        assert_eq!(reply["revision"], revision + 1);
+        let formatted = g3_query(&bridge, id, query.clone())?;
+        assert_eq!(formatted["cells"].as_array().unwrap().len(), 3);
+        assert_eq!(formatted["cells"][0]["style"]["bold"], false);
+        assert_eq!(formatted["cells"][0]["style"]["italic"], true);
+        assert_eq!(
+            formatted["cells"][0]["style"]["fill"],
+            before["cells"][0]["style"]["fill"]
+        );
+        assert_eq!(
+            formatted["cells"][1]["style"]["color"],
+            before["cells"][1]["style"]["color"]
+        );
+        assert_eq!(formatted["cells"][0]["style"]["numberFormat"], "0.00");
+        assert_eq!(formatted["cells"][1]["display"], "4.00");
+        bridge.execute(id, r#"{"action":"undo"}"#)?;
+        assert_eq!(
+            g3_query(&bridge, id, query.clone())?["cells"],
+            before["cells"]
+        );
+        bridge.execute(id, r#"{"action":"redo"}"#)?;
+        assert_eq!(
+            g3_query(&bridge, id, query.clone())?["cells"],
+            formatted["cells"]
+        );
+        let current_revision = g3_query(&bridge, id, json!({"query":"info"}))?["revision"]
+            .as_u64()
+            .unwrap();
+        bridge.execute(id, &command.to_string())?;
+        assert_eq!(
+            g3_query(&bridge, id, json!({"query":"info"}))?["revision"],
+            current_revision
+        );
+        assert!(bridge.execute(id, &json!({"action":"format_cells","sheet":sheet,"start":"A1","end":"XFE1","style":{"bold":true}}).to_string()).is_err());
+        assert!(bridge.execute(id, &json!({"action":"format_cells","sheet":sheet,"start":"A1","end":"C1","style":{"bold":true,"align":"invalid"}}).to_string()).is_err());
+        assert_eq!(
+            g3_query(&bridge, id, json!({"query":"info"}))?["revision"],
+            current_revision
+        );
+        bridge.execute(id, &json!({"action":"save_to","path":saved}).to_string())?;
+        let xml = String::from_utf8(read_entry(&saved, sheet)?)?;
+        assert!(xml.contains("<f>1+1</f><v>2</v><extLst><ext uri=\"keep\"/></extLst>"));
+        assert_eq!(
+            read_entry(&source, "customXml/item.bin")?,
+            read_entry(&saved, "customXml/item.bin")?
+        );
+        let reopened = bridge.open(saved.to_str().unwrap())?;
+        assert_eq!(
+            g3_query(&bridge, reopened, query)?["cells"],
+            formatted["cells"]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn test_xlsx_format_missing_styles_with_prefixed_package_namespaces(
+    ) -> Result<(), Box<dyn Error>> {
+        use serde_json::json;
+        let folder = tempdir()?;
+        let base = folder.path().join("base.xlsx");
+        let source = folder.path().join("no-styles.xlsx");
+        let saved = folder.path().join("with-styles.xlsx");
+        create_book(&base, OTHER_SHEET, OTHER_SHEET)?;
+        let mut input = ZipArchive::new(File::open(&base)?)?;
+        let mut output = ZipWriter::new(File::create(&source)?);
+        for index in 0..input.len() {
+            let entry = input.by_index(index)?;
+            let name = entry.name().to_owned();
+            match name.as_str() {
+                "xl/styles.xml" => {}
+                "[Content_Types].xml" => {
+                    zip_entry(&mut output, &name, br#"<ct:Types xmlns:ct="http://schemas.openxmlformats.org/package/2006/content-types"/>"#)?;
+                }
+                "xl/_rels/workbook.xml.rels" => {
+                    zip_entry(&mut output, &name, br#"<p:Relationships xmlns:p="http://schemas.openxmlformats.org/package/2006/relationships"><p:Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><p:Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/></p:Relationships>"#)?;
+                }
+                _ => {
+                    output.raw_copy_file(entry)?;
+                }
+            }
+        }
+        output.finish()?;
+        let bridge = super::super::bridge::OfficeBridge::default();
+        let id = bridge.open(source.to_str().unwrap())?;
+        let sheet = "xl/worksheets/sheet1.xml";
+        bridge.execute(id, &json!({"action":"format_cells","sheet":sheet,"start":"A1","end":"B1","style":{"bold":true,"numberFormat":"date"}}).to_string())?;
+        bridge.execute(id, &json!({"action":"save_to","path":saved}).to_string())?;
+        let rels = String::from_utf8(read_entry(&saved, "xl/_rels/workbook.xml.rels")?)?;
+        let doc = Document::parse(&rels)?;
+        assert!(doc
+            .descendants()
+            .any(|n| n.tag_name().name() == "Relationship"
+                && n.tag_name().namespace()
+                    == Some("http://schemas.openxmlformats.org/package/2006/relationships")
+                && n.attribute("Type").is_some_and(|v| v.ends_with("/styles"))));
+        let types = String::from_utf8(read_entry(&saved, "[Content_Types].xml")?)?;
+        let doc = Document::parse(&types)?;
+        assert!(doc.descendants().any(|n| n.tag_name().name() == "Override"
+            && n.tag_name().namespace()
+                == Some("http://schemas.openxmlformats.org/package/2006/content-types")
+            && n.attribute("PartName") == Some("/xl/styles.xml")));
+        let reopened = bridge.open(saved.to_str().unwrap())?;
+        let result = g3_query(
+            &bridge,
+            reopened,
+            json!({"query":"computed_cells","sheet":sheet,"start":"A1","end":"B1"}),
+        )?;
+        assert_eq!(result["cells"][0]["style"]["bold"], true);
+        assert_eq!(result["cells"][0]["style"]["numberFormat"], "yyyy-mm-dd");
+        assert_eq!(result["cells"][1]["style"]["bold"], true);
+        assert_eq!(
+            read_entry(&base, "customXml/item.bin")?,
+            read_entry(&saved, "customXml/item.bin")?
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn test_xlsx_format_preserves_xf_font_metadata_and_presets() -> Result<(), Box<dyn Error>> {
+        use serde_json::json;
+        let folder = tempdir()?;
+        let base = folder.path().join("base.xlsx");
+        let source = folder.path().join("rich-format.xlsx");
+        let saved = folder.path().join("rich-saved.xlsx");
+        create_book(
+            &base,
+            r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" s="1"><f>1+1</f><v>2</v></c><c r="B1"><v>12</v></c><c r="C1"><v>12</v></c><c r="D1"><v>12</v></c><c r="E1"><v>0.25</v></c><c r="F1"><v>61</v></c><c r="G1"><v>12</v></c></row></sheetData></worksheet>"#,
+            OTHER_SHEET,
+        )?;
+        let mut input = ZipArchive::new(File::open(&base)?)?;
+        let mut output = ZipWriter::new(File::create(&source)?);
+        for index in 0..input.len() {
+            let entry = input.by_index(index)?;
+            if entry.name() == "xl/styles.xml" {
+                zip_entry(&mut output, "xl/styles.xml", br#"<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="2"><font><name val="Calibri"/></font><font><name val="Arial" custom="name-keep"/><sz val="14" custom="size-keep"/><u val="single" custom="underline-keep"/><color theme="1" indexed="2" auto="1" tint="0.2" custom="color-keep"/><scheme val="minor"/></font><extLst><ext uri="fonts-keep"/></extLst></fonts><fills count="2"><fill/><fill custom="fill-keep"><patternFill patternType="solid"><fgColor rgb="FFCC0000"/></patternFill><extLst><ext uri="fill-keep"/></extLst></fill><extLst><ext uri="fills-keep"/></extLst></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="2"><xf fontId="0" fillId="0" borderId="0" numFmtId="0"/><xf fontId="1" fillId="1" borderId="0" numFmtId="0"><protection locked="1"/><extLst><ext uri="keep"/></extLst></xf><extLst><ext uri="xfs-keep"/></extLst></cellXfs></styleSheet>"#)?;
+            } else {
+                output.raw_copy_file(entry)?;
+            }
+        }
+        output.finish()?;
+        let bridge = super::super::bridge::OfficeBridge::default();
+        let id = bridge.open(source.to_str().unwrap())?;
+        let sheet = "xl/worksheets/sheet1.xml";
+        bridge.execute(id, &json!({"action":"format_cells","sheet":sheet,"start":"A1","end":"A1","style":{"fontFamily":"Noto Sans CJK SC","fontSizePt":16,"underline":false,"color":"#123456","fill":"#AABBCC","align":"center"}}).to_string())?;
+        for (reference, preset) in [
+            ("B1", "general"),
+            ("C1", "number"),
+            ("D1", "currency"),
+            ("E1", "percent"),
+            ("F1", "date"),
+            ("G1", "text"),
+        ] {
+            bridge.execute(id, &json!({"action":"format_cells","sheet":sheet,"start":reference,"end":reference,"style":{"numberFormat":preset}}).to_string())?;
+        }
+        bridge.execute(id, &json!({"action":"save_to","path":saved}).to_string())?;
+        let worksheet = String::from_utf8(read_entry(&saved, sheet)?)?;
+        let cells = Document::parse(&worksheet)?;
+        let style_index: usize = cells
+            .descendants()
+            .find(|n| n.attribute("r") == Some("A1") && n.tag_name().name() == "c")
+            .unwrap()
+            .attribute("s")
+            .unwrap()
+            .parse()?;
+        let xml = String::from_utf8(read_entry(&saved, "xl/styles.xml")?)?;
+        let styles = Document::parse(&xml)?;
+        let xfs = styles
+            .descendants()
+            .find(|n| {
+                n.has_tag_name((
+                    "http://schemas.openxmlformats.org/spreadsheetml/2006/main",
+                    "cellXfs",
+                ))
+            })
+            .unwrap();
+        let xf = xfs
+            .children()
+            .filter(|n| n.is_element() && n.tag_name().name() == "xf")
+            .nth(style_index)
+            .unwrap();
+        let children: Vec<_> = xf
+            .children()
+            .filter(|n| n.is_element())
+            .map(|n| n.tag_name().name())
+            .collect();
+        assert_eq!(children, ["alignment", "protection", "extLst"]);
+        let font_index: usize = xf.attribute("fontId").unwrap().parse()?;
+        let fonts = styles
+            .descendants()
+            .find(|n| n.tag_name().name() == "fonts")
+            .unwrap();
+        let font = fonts
+            .children()
+            .filter(|n| n.is_element() && n.tag_name().name() == "font")
+            .nth(font_index)
+            .unwrap();
+        let item = |name| {
+            font.children()
+                .find(|n| n.is_element() && n.tag_name().name() == name)
+                .unwrap()
+        };
+        assert_eq!(item("name").attribute("custom"), Some("name-keep"));
+        assert_eq!(item("sz").attribute("custom"), Some("size-keep"));
+        assert_eq!(item("u").attribute("custom"), Some("underline-keep"));
+        assert_eq!(item("u").attribute("val"), Some("none"));
+        let color = item("color");
+        assert_eq!(color.attribute("custom"), Some("color-keep"));
+        assert_eq!(color.attribute("rgb"), Some("FF123456"));
+        for name in ["theme", "indexed", "auto", "tint"] {
+            assert_eq!(color.attribute(name), None);
+        }
+        assert!(!font.children().any(|n| n.is_element()
+            && n.tag_name().name() == "scheme"
+            && n.attribute("val") != Some("none")));
+        let fill_index: usize = xf.attribute("fillId").unwrap().parse()?;
+        let fills = styles
+            .descendants()
+            .find(|n| n.tag_name().name() == "fills")
+            .unwrap();
+        let fill = fills
+            .children()
+            .filter(|n| n.is_element() && n.tag_name().name() == "fill")
+            .nth(fill_index)
+            .unwrap();
+        assert_eq!(fill.attribute("custom"), Some("fill-keep"));
+        assert!(fill
+            .descendants()
+            .any(|n| n.attribute("uri") == Some("fill-keep")));
+        assert!(fill
+            .descendants()
+            .any(|n| n.tag_name().name() == "fgColor" && n.attribute("rgb") == Some("FFAABBCC")));
+        assert!(worksheet.contains("<f>1+1</f><v>2</v>"));
+        let reopened = bridge.open(saved.to_str().unwrap())?;
+        let result = g3_query(
+            &bridge,
+            reopened,
+            json!({"query":"computed_cells","sheet":sheet,"start":"B1","end":"G1"}),
+        )?;
+        let cells = result["cells"].as_array().unwrap();
+        for (cell, expected) in
+            cells
+                .iter()
+                .zip(["General", "0.00", "$#,##0.00", "0.00%", "yyyy-mm-dd", "@"])
+        {
+            assert_eq!(cell["style"]["numberFormat"], expected);
+        }
+        assert_eq!(cells[1]["display"], "12.00");
+        assert_eq!(cells[3]["display"], "25.00%");
+        assert_eq!(cells[4]["display"], "1900-03-01");
         Ok(())
     }
 
