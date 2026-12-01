@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "name": "内置示例仓库",
+  "description": "离线示例；连接网络后可浏览官方应用目录",
+  "apps": [
+    {
+      "id": "sample.hello-web",
+      "name": "Hello Web",
+      "version": "1.0.0",
+      "description": "最小 Web 应用示例，用于验证 WebView 运行环境与应用市场安装流程。",
+      "category": "示例",
+      "tags": ["web", "hello", "demo"],
+      "entry": "index.html",
+      "url": "builtin://hello-web",
+      "size": 0,
+      "kind": "web",
+      "author": "Androiddesktop"
+    },
+    {
+      "id": "sample.markdown-notes",
+      "name": "Markdown 便签",
+      "version": "1.2.0",
+      "description": "本地离线的 Markdown 便签示例应用，全部逻辑运行在 WebView 内。",
+      "category": "工具",
+      "tags": ["web", "markdown", "notes"],
+      "entry": "index.html",
+      "url": "builtin://markdown-notes",
+      "size": 0,
+      "kind": "web",
+      "author": "Androiddesktop"
+    },
+    {
+      "id": "sample.pixel-clock",
+      "name": "像素时钟",
+      "version": "2.0.1",
+      "description": "全屏像素风时钟示例，演示多文件 web 应用包（html/css/js）。",
+      "category": "娱乐",
+      "tags": ["web", "clock", "pixel"],
+      "entry": "index.html",
+      "url": "builtin://pixel-clock",
+      "size": 0,
+      "kind": "web",
+      "author": "Androiddesktop"
+    },
+    {
+      "id": "sample.linux-api",
+      "name": "Linux 后端示例",
+      "version": "1.0.0",
+      "description": "离线可跑的 proot/Alpine linux-script 后端示例：容器内 busybox nc 常驻监听，/api/hello 返回后端实时生成的 JSON，端口按应用自动分配。",
+      "category": "示例",
+      "tags": ["web", "backend", "linux", "alpine", "demo"],
+      "entry": "index.html",
+      "url": "builtin://linux-api",
+      "size": 0,
+      "kind": "web",
+      "backend": { "type": "linux-script", "entry": "backend/server.sh", "port": 8080 },
+      "author": "Androiddesktop"
+    },
+    {
+      "id": "sample.routes-api",
+      "name": "内置路由后端示例",
+      "version": "1.0.0",
+      "description": "演示 backend/routes.json 后端：安装即离线运行 /api/hello，验证三种后端形态之一的 routes 模式。",
+      "category": "示例",
+      "tags": ["web", "backend", "routes", "demo"],
+      "entry": "index.html",
+      "url": "builtin://routes-api",
+      "size": 0,
+      "kind": "web",
+      "backend": { "type": "routes", "entry": "backend/routes.json" },
+      "author": "Androiddesktop"
+    }
+  ]
+}

@@ -208,6 +208,19 @@ function Tap($point, $name) {
         [string]$point.X, [string]$point.Y, '120') | Out-Null
 }
 
+function Focus-Window($doc, $label, $package, $name) {
+    $preview = if ($package) { @(PreviewFor $doc $package) } else { @() }
+    $focused = N $doc "$label$(U '\uFF0C\u5F53\u524D\u7126\u70B9')"
+    $switch = N $doc "$(U '\u5207\u6362\u5230') $label"
+    $running = if ($package) { N $doc "androiddesktop-dock-running-$package@0" } else { $null }
+    if ($preview.Count -eq 1) { Tap $preview[0].Point $name }
+    elseif ($null -ne $focused) { return }
+    elseif ($null -ne $switch) { Tap (C $switch) $name }
+    elseif ($null -ne $running) { Tap (C $running) $name }
+    else { throw "FOCUS_TARGET_MISSING: $label" }
+    Start-Sleep -Milliseconds 650
+}
+
 function Keys([int[]]$codes) {
     $args = @('shell', 'input', '-d', '0', 'keyevent') + @($codes | ForEach-Object { [string]$_ })
     Adb $args | Out-Null
@@ -436,21 +449,7 @@ function DisplayRefreshHz($text) {
 
 function Measure-Window($item, $expectedIdentity, $opened) {
     $doc = Host-Ui "measure-$($item.Key)-before"
-    $bar = Bar $doc $item.Label
-    $preview = @(PreviewFor $doc $item.Package)
-    $running = N $doc "androiddesktop-dock-running-$($item.Package)@0"
-    if ($preview.Count -gt 0 -or $null -ne $running -or $null -eq $bar -or $null -eq $bar.MinPoint) {
-        if ($preview.Count -eq 1) { Tap $preview[0].Point "focus-dock-$($item.Label)" }
-        elseif ($null -ne $running) { Tap (C $running) "focus-dock-$($item.Label)" }
-        else { throw "FOCUS_TARGET_MISSING: $($item.Label)" }
-        Start-Sleep -Milliseconds 650
-        $doc = Host-Ui "measure-$($item.Key)-revealed"
-        $bar = Bar $doc $item.Label
-    }
-    if ($null -eq $bar -or $null -eq $bar.MinPoint) { throw "MINIMIZE_BUTTON_MISSING: $($item.Label)" }
-    Tap $bar.TitlePoint "focus-$($item.Label)"
-    Start-Sleep -Milliseconds 450
-
+    Focus-Window $doc $item.Label $item.Package "focus-$($item.Label)"
     $doc = Host-Ui "measure-$($item.Key)-focused"
     $bar = Bar $doc $item.Label
     if ($null -eq $bar -or $null -eq $bar.MinPoint) { throw "MINIMIZE_BUTTON_LOST_AFTER_FOCUS: $($item.Label)" }
@@ -507,12 +506,8 @@ function Close-AllCreated([hashtable]$titles, [string[]]$previews) {
         }
         if ($null -ne $target) {
             $item = @($script:opened | Where-Object { $_.Label -eq $target.Label }) | Select-Object -First 1
-            $preview = if ($item) { @(PreviewFor $doc $item.Package) } else { @() }
-            $running = if ($item) { N $doc "androiddesktop-dock-running-$($item.Package)@0" } else { $null }
-            if ($preview.Count -eq 1) { Tap $preview[0].Point "cleanup-focus-$($target.Label)" }
-            elseif ($null -ne $running) { Tap (C $running) "cleanup-focus-$($target.Label)" }
-            else { Tap $target.TitlePoint "cleanup-focus-$($target.Label)" }
-            Start-Sleep -Milliseconds 350
+            $package = if ($item) { $item.Package } else { $null }
+            Focus-Window $doc $target.Label $package "cleanup-focus-$($target.Label)"
             $focused = Host-Ui "cleanup-focused-$i"
             $target = Bar $focused $target.Label
             if ($null -eq $target -or $null -eq $target.ClosePoint) { continue }

@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>浏览器</title>
+  <link rel="stylesheet" href="shell.css">
+  <link rel="stylesheet" href="browser.css">
+  <script src="ainavol-web-bridge-1.0.0.js" defer></script>
+  <script src="shell.js" defer></script>
+  <script src="browser.js" defer></script>
+</head>
+<body class="browser">
+  <main id="shell" class="shell">
+    <nav class="tab-strip" aria-label="浏览器标签页"><div id="browser-tabs" class="tabs"></div><button id="browser-new-tab" type="button" aria-label="新建标签页">＋</button></nav>
+    <header class="browser-toolbar">
+      <button id="back" type="button" aria-label="后退" disabled>‹</button>
+      <button id="browser-forward" type="button" aria-label="前进" disabled>›</button>
+      <button id="reload" type="button" aria-label="刷新" disabled>↻</button>
+      <button id="browser-home" type="button" aria-label="主页">⌂</button>
+      <form id="browser-address-form" class="address-form"><input id="browser-address" type="text" aria-label="搜索或输入网址" autocomplete="off" spellcheck="false"></form>
+      <button id="browser-menu-button" type="button" aria-label="浏览器菜单" aria-expanded="false">⋮</button>
+    </header>
+    <div id="browser-menu" class="browser-menu" hidden>
+      <button data-browser-command="browser.forward">前进</button>
+      <button data-browser-command="browser.home">打开主页</button>
+      <button data-browser-command="browser.window.new">新建窗口</button>
+      <button data-browser-command="browser.bookmark">收藏当前页面</button>
+      <button data-browser-command="browser.bookmarks">收藏夹</button>
+      <button data-browser-command="browser.history">历史记录</button>
+      <button data-browser-command="browser.downloads">下载</button>
+      <button data-browser-command="browser.find.open">查找页面内容</button>
+      <button data-browser-command="browser.share">发送到其他浏览器</button>
+    </div>
+    <div id="browser-find" class="browser-find" hidden><input id="browser-find-input" aria-label="查找页面内容"><span id="browser-find-count"></span><button id="browser-find-prev" aria-label="上一个匹配">‹</button><button id="browser-find-next" aria-label="下一个匹配">›</button><button id="browser-find-close" aria-label="关闭查找">×</button></div>
+    <div class="browser-actions"><button id="send" class="filled" type="button" disabled>发送到 hegimi</button><button id="plugins" type="button" disabled aria-controls="drawer">插件</button><button id="agent-result" type="button" hidden aria-controls="drawer">hegimi 结果</button></div>
+    <div id="progress" class="progress" hidden role="progressbar" aria-label="页面加载进度"><span id="progress-bar"></span></div>
+    <section id="drawer" class="drawer" hidden aria-labelledby="drawer-title"><div class="drawer-heading"><h2 id="drawer-title"></h2><button id="close-drawer" class="quiet" type="button">关闭</button></div><div id="drawer-body" class="drawer-body"></div></section>
+    <section id="browser-start" class="browser-start" hidden>
+      <h1 id="browser-engine-title"></h1><p>Androiddesktop 浏览器</p>
+      <form id="browser-home-form" class="home-search"><select id="browser-engine" aria-label="搜索引擎"></select><input id="browser-home-input" aria-label="搜索或输入网址" autocomplete="off" spellcheck="false"><button type="submit">搜索</button></form>
+      <div class="quick-links"><button data-url="https://www.bing.com">Bing</button><button data-url="https://github.com">GitHub</button><button data-url="https://www.wikipedia.org">Wikipedia</button></div>
+    </section>
+    <p id="notice" class="notice" role="status" hidden></p>
+    <div class="nonvisual" hidden><span id="title"></span><span id="url"></span><span id="status"></span><span id="permission-hint"></span><button id="desktop"></button><button id="log"></button><button id="register"></button><button id="install"></button></div>
+  </main>
+</body>
+</html>

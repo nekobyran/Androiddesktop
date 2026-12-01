@@ -415,6 +415,44 @@ void main() {
     expect(api.keyboardEvents, hasLength(2));
   });
 
+  testWidgets('disconnect drops local drag and accepts a new gesture', (
+    tester,
+  ) async {
+    final api = _RecordingRemoteApi();
+    final surfaceKey = await _pumpSurface(tester, api);
+    final origin = tester.getTopLeft(find.byKey(surfaceKey));
+    final pointer = TestPointer(20, PointerDeviceKind.mouse);
+    await tester.sendEventToBinding(
+      pointer.addPointer(location: origin + const Offset(100, 200)),
+    );
+    await tester.sendEventToBinding(
+      pointer.down(origin + const Offset(100, 200)),
+    );
+    await tester.pump();
+    expect(api.pointerEvents.last.phase, RemotePointerPhase.down);
+    final beforeDisconnect = api.pointerEvents.length;
+
+    surfaceKey.currentState!.resetAfterDisconnect();
+    await tester.pump();
+    await tester.sendEventToBinding(
+      pointer.move(origin + const Offset(120, 210)),
+    );
+    await tester.sendEventToBinding(pointer.up());
+    await tester.pump();
+    expect(api.pointerEvents, hasLength(beforeDisconnect));
+    expect(api.releaseCount, 0);
+
+    await tester.sendEventToBinding(
+      pointer.down(origin + const Offset(130, 210)),
+    );
+    await tester.sendEventToBinding(pointer.up());
+    await tester.pump();
+    expect(
+      api.pointerEvents.skip(beforeDisconnect).map((event) => event.phase),
+      [RemotePointerPhase.down, RemotePointerPhase.up],
+    );
+  });
+
   testWidgets('Alt+Shift exits capture and stops hover and wheel input', (
     tester,
   ) async {

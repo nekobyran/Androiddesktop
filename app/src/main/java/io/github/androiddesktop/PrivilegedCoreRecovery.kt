@@ -92,10 +92,12 @@ object PrivilegedCoreRecovery {
                 }
 
                 BACKEND_WIRELESS_ADB -> {
-                    val adb = AndroidAdbBridge.get(appContext).bootstrapCore(appContext.packageName, token)
+                    val bridge = AndroidAdbBridge.get(appContext)
+                    val adb = bridge.bootstrapCore(appContext.packageName, token)
                     val result = Result(
                         coreStarted = adb.coreStarted,
-                        directShellReady = adb.connected && !adb.coreStarted,
+                        directShellReady = adb.connected && !adb.coreStarted &&
+                            bridge.probeShell(2_500L).shellReady,
                         channel = "ADB",
                         permissionRequired = false,
                         message = adb.message,

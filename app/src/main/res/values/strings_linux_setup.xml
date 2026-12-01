@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="neko_linux_install">安装 ASL</string>
+    <string name="neko_linux_verify">验证 ASL</string>
+    <string name="neko_linux_installing">安装中…</string>
+    <string name="neko_linux_verifying">验证中…</string>
+    <string name="neko_linux_available">ASL 随应用提供 Alpine Linux，一键安装并验证。</string>
+    <string name="neko_linux_unsupported">ASL 支持 arm64-v8a 和 x86_64，当前架构不支持一键安装。</string>
+    <string name="neko_linux_ready">已安装 ASL，可验证运行状态。</string>
+    <string name="neko_linux_installing_detail">正在展开 ASL 随应用提供的 Alpine Linux…</string>
+    <string name="neko_linux_verifying_detail">正在容器中验证 ASL…</string>
+    <string name="neko_linux_success">ASL 验证成功：\n%1$s</string>
+    <string name="neko_linux_failure">ASL 安装或验证失败：\n%1$s</string>
+</resources>

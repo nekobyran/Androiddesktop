@@ -122,6 +122,14 @@ class RemoteInputSurfaceState extends State<RemoteInputSurface>
     await _releaseRemoteInput();
   }
 
+  void resetAfterDisconnect() {
+    _captured = false;
+    _pointerButtons.clear();
+    _hoverInside = false;
+    if (_focusNode.hasFocus) _focusNode.unfocus();
+    if (mounted) setState(() {});
+  }
+
   void requestFocus() {
     _focusNode.requestFocus();
   }

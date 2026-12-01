@@ -181,7 +181,9 @@ object AppMotion {
             return
         }
         if (bar.visibility == View.VISIBLE && bar.alpha == 1f && bar.translationY == 0f) return
-        if (bar.alpha == 0f) bar.translationY = 0f
+        if (bar.alpha == 0f && bar.translationY == 0f) {
+            bar.translationY = 8f * bar.resources.displayMetrics.density
+        }
         bar.animate()
             .alpha(1f)
             .translationY(0f)
@@ -389,7 +391,7 @@ object AppMotion {
         start(view, set)
     }
 
-    fun hideLaunchpad(view: View, onHidden: () -> Unit) {
+    fun hideLaunchpad(view: View, onCancelled: () -> Unit = {}, onHidden: () -> Unit) {
         cancel(view)
         if (reducedMotion(view.context)) {
             view.alpha = 0f
@@ -410,7 +412,10 @@ object AppMotion {
                 private var cancelled = false
                 override fun onAnimationCancel(animation: Animator) { cancelled = true }
                 override fun onAnimationEnd(animation: Animator) {
-                    if (cancelled) return
+                    if (cancelled) {
+                        onCancelled()
+                        return
+                    }
                     view.visibility = View.GONE
                     onHidden()
                 }

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="mobile_workbench_title">移动工作台</string>
+    <string name="mobile_workbench_hint">选择一个窗口</string>
+    <string name="mobile_workbench_return_desktop">返回桌面</string>
+    <string name="mobile_workbench_close">关闭</string>
+    <string name="mobile_workbench_selected">已选中</string>
+    <string name="mobile_workbench_empty">暂无运行窗口\n在桌面打开应用后再回到移动工作台</string>
+    <string name="mobile_workbench_loading">正在获取窗口画面…</string>
+    <string name="mobile_workbench_no_preview">暂无窗口预览</string>
+    <string name="mobile_workbench_unavailable">窗口已不可用，请返回桌面重试</string>
+</resources>

@@ -499,6 +499,53 @@ impl OfficeSessions {
         Ok(changed)
     }
 
+    pub(super) fn add_sheet(&mut self, id: u64, name: &str) -> OfficeSessionResult<String> {
+        let session = self.session_mut(id)?;
+        let OfficeSessionDocument::Workbook(book) = &mut session.document else {
+            return Err(OfficeSessionError::WrongDocumentKind(id));
+        };
+        let (part, delta) = book.add_sheet(name)?;
+        session.history.record(Change::Sheets { delta });
+        session.sync_history();
+        Ok(part)
+    }
+    pub(super) fn rename_sheet(
+        &mut self,
+        id: u64,
+        part: &str,
+        name: &str,
+    ) -> OfficeSessionResult<()> {
+        let session = self.session_mut(id)?;
+        let OfficeSessionDocument::Workbook(book) = &mut session.document else {
+            return Err(OfficeSessionError::WrongDocumentKind(id));
+        };
+        if let Some(delta) = book.rename_sheet(part, name)? {
+            session.history.record(Change::Sheets { delta });
+        }
+        session.sync_history();
+        Ok(())
+    }
+    pub(super) fn sheet_history(
+        &self,
+        id: u64,
+        forward: bool,
+    ) -> OfficeSessionResult<Option<Option<String>>> {
+        let history = &self.session(id)?.history;
+        let change = if forward {
+            history.redo_change()
+        } else {
+            history.undo_change()
+        };
+        Ok(match change {
+            Some(Change::Sheets { delta }) => Some(if forward {
+                delta.added_part().map(str::to_owned)
+            } else {
+                None
+            }),
+            _ => None,
+        })
+    }
+
     pub(super) fn clear_cells(
         &mut self,
         id: u64,
@@ -549,6 +596,9 @@ impl OfficeSessions {
             }
             (Change::Dimensions { sheet, delta }, OfficeSessionDocument::Workbook(book)) => {
                 book.restore_dimensions(sheet, delta, forward)?;
+            }
+            (Change::Sheets { delta }, OfficeSessionDocument::Workbook(book)) => {
+                delta.restore(book, forward)?;
             }
             _ => return Err(OfficeSessionError::WrongDocumentKind(id)),
         }

@@ -1,12 +1,14 @@
 package io.github.androiddesktop
 
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.pm.ResolveInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
+import android.graphics.ImageDecoder
 import android.graphics.Rect
-import android.graphics.drawable.AdaptiveIconDrawable
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.net.Uri
@@ -47,7 +49,9 @@ class LauncherAppRepository internal constructor(
     private val pm: PackageManager = context.packageManager
     private val overrides = context.getSharedPreferences("androiddesktop.launcher.overrides.v1", Context.MODE_PRIVATE)
     @Volatile private var cloneAppsCache: List<DesktopApp>? = null
+    private val iconEpochs = HashMap<String, Long>()
 
+    @Synchronized
     fun cloneApps(): List<DesktopApp> {
         cloneAppsCache?.let { return it }
         val state = overrides.getString("clone_catalog_v1", "[]").orEmpty()
@@ -99,34 +103,37 @@ class LauncherAppRepository internal constructor(
 
 
     fun reconcileAll(previous: Map<String, Record>): Snapshot {
-        val intent = android.content.Intent(android.content.Intent.ACTION_MAIN).addCategory(android.content.Intent.CATEGORY_LAUNCHER)
+        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         @Suppress("DEPRECATION")
         val resolved = pm.queryIntentActivities(intent, 0)
         val records = LinkedHashMap<String, Record>(resolved.size)
         for (info in resolved) {
-            val applicationInfo = info.activityInfo?.applicationInfo ?: continue
-            val packageName = applicationInfo.packageName?.trim().orEmpty()
-            if (packageName.isBlank() || packageName == context.packageName) continue
+            val record = launcherRecord(info) ?: continue
+            val packageName = record.packageName
             if (records.containsKey(packageName)) continue
-            val rawLabel = runCatching { info.loadLabel(pm).toString().trim() }
-                .getOrNull().orEmpty().ifBlank { packageName.substringAfterLast('.') }
-            val modified = applicationInfo.sourceDir?.let { File(it).lastModified() } ?: 0L
-            val record = Record(packageName, rawLabel, modified)
             records[packageName] = record
                         val previousRecord = previous[packageName]
-            if (iconOverride(packageName).isBlank() && DesktopCoreNative.launcherIconNeedsRefresh(
+            if (DesktopCoreNative.launcherIconNeedsRefresh(
                     hadPrevious = previousRecord != null,
                     previousModifiedMs = previousRecord?.sourceModifiedMs ?: 0L,
                     currentModifiedMs = record.sourceModifiedMs,
                     cachedIconExists = iconExists(packageName),
                 )) {
-                persistSystemIcon(packageName)
+                refreshSystemIcon(packageName)
             }
         }
         val removed = previous.keys - records.keys
         removed.forEach { packageName ->
-            deleteIcon(packageName)
-            clearOverrides(packageName)
+            // An installed app may temporarily lose or disable its launcher activity.
+            // Drop it from the visible snapshot without treating that as an uninstall.
+            @Suppress("DEPRECATION")
+            val installed = try {
+                pm.getApplicationInfo(packageName, 0)
+                true
+            } catch (_: PackageManager.NameNotFoundException) {
+                false
+            }
+            if (!installed) removePackage(packageName)
         }
         persistSnapshot(records.values)
         return Snapshot(records.values.map { it.toDesktopApp() }.sortedBy { it.label.lowercase() }, records)
@@ -134,12 +141,21 @@ class LauncherAppRepository internal constructor(
 
     fun resolvePackage(packageName: String): Record? {
         if (packageName.isBlank() || packageName == context.packageName) return null
-        val launchIntent = pm.getLaunchIntentForPackage(packageName) ?: return null
-        val applicationInfo = runCatching { pm.getApplicationInfo(packageName, 0) }.getOrNull() ?: return null
-        val label = runCatching { applicationInfo.loadLabel(pm).toString().trim() }
+        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(packageName)
+        @Suppress("DEPRECATION")
+        val info = pm.queryIntentActivities(intent, 0).firstOrNull {
+            it.activityInfo?.applicationInfo?.packageName == packageName
+        } ?: return null
+        return launcherRecord(info)
+    }
+
+    private fun launcherRecord(info: ResolveInfo): Record? {
+        val applicationInfo = info.activityInfo?.applicationInfo ?: return null
+        val packageName = applicationInfo.packageName?.trim().orEmpty()
+        if (packageName.isBlank() || packageName == context.packageName) return null
+        val label = runCatching { info.loadLabel(pm).toString().trim() }
             .getOrNull().orEmpty().ifBlank { packageName.substringAfterLast('.') }
         val modified = applicationInfo.sourceDir?.let { File(it).lastModified() } ?: 0L
-        if (launchIntent.component == null && launchIntent.resolveActivity(pm) == null) return null
         return Record(packageName, label, modified)
     }
 
@@ -147,33 +163,42 @@ class LauncherAppRepository internal constructor(
         persistSnapshot(records)
     }
 
-    fun loadCachedIcon(packageName: String): Drawable? {
+    fun loadCachedIcon(packageName: String, allowSystemFallback: Boolean = true): Drawable? {
         val overrideUri = iconOverride(packageName)
         if (overrideUri.isNotBlank()) {
             decodeUriDrawable(Uri.parse(overrideUri))?.let { return it }
         }
-        val liveIcon = runCatching { pm.getApplicationIcon(packageName) }.getOrNull()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && liveIcon is AdaptiveIconDrawable) {
-            deleteIcon(packageName)
-            return liveIcon
+        // 先读磁盘缓存：启动时绝大多数图标应直接命中缓存、零 PackageManager 调用，
+        // 这是「每次启动都慢」的根因修复——旧实现每次都先 getApplicationIcon，自适应图标
+        // 还永不落盘，于是每次启动都要为每个应用重新向系统取图标。
+        val epoch = withStorageLock { iconEpochs[packageName] ?: 0L }
+        val bytes = readAtomicIconBytes(iconFile(packageName))
+        // Decode outside STORAGE_LOCK so cached launch icons do not run globally serial.
+        val bitmap = bytes?.let { encoded ->
+            runCatching { BitmapFactory.decodeByteArray(encoded, 0, encoded.size) }.getOrNull()
         }
-        val file = iconFile(packageName)
-        val bitmap = withStorageLock {
-            if (file.isFile) BitmapFactory.decodeFile(file.absolutePath) else null
-        }
-        return bitmap?.let { BitmapDrawable(context.resources, it) }
+        if (bitmap != null) return BitmapDrawable(context.resources, bitmap)
+        if (!allowSystemFallback) return null
+        // 缓存缺失时才问系统，并立刻落盘，供下次启动秒开。
+        val liveIcon = runCatching { pm.getApplicationIcon(packageName) }.getOrNull() ?: return null
+        runCatching { persistDrawable(packageName, liveIcon, epoch) }
+        return liveIcon
     }
 
     fun refreshSystemIcon(packageName: String): Drawable? {
-        val overrideUri = iconOverride(packageName)
-        if (overrideUri.isNotBlank()) return decodeUriDrawable(Uri.parse(overrideUri))
-        val icon = runCatching { pm.getApplicationIcon(packageName) }.getOrNull() ?: return null
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && icon is AdaptiveIconDrawable) {
-            deleteIcon(packageName)
-        } else {
-            persistDrawable(icon, iconFile(packageName))
+        val epoch = withStorageLock {
+            val next = bumpIconEpochLocked(packageName)
+            // An explicit refresh must never leave the previous committed icon visible as the
+            // current version when PackageManager cannot produce a replacement.
+            AtomicFile(iconFile(packageName)).delete()
+            next
         }
-        return icon
+        val icon = runCatching { pm.getApplicationIcon(packageName) }.getOrNull() ?: return null
+        // 自适应图标同样可以画到 Bitmap：把它当普通图标一起落盘，避免它们永远没有磁盘缓存、
+        // 每次启动都得重新问系统（这正是部分图标加载慢/偶发失败的原因之一）。
+        runCatching { persistDrawable(packageName, icon, epoch) }
+        val overrideUri = iconOverride(packageName)
+        return if (overrideUri.isNotBlank()) decodeUriDrawable(Uri.parse(overrideUri)) ?: icon else icon
     }
 
     fun setLabelOverride(packageName: String, label: String) {
@@ -186,13 +211,38 @@ class LauncherAppRepository internal constructor(
 
     fun setIconOverride(packageName: String, uri: Uri?) {
         val key = iconKey(packageName)
-        if (uri == null) overrides.edit().remove(key).apply() else overrides.edit().putString(key, uri.toString()).apply()
+        if (uri == null) {
+            overrides.edit().remove(key).apply()
+            deleteIconOverride(packageName)
+        } else if (uri.scheme == "file") {
+            val drawable = decodeUriDrawable(uri) ?: throw java.io.IOException("无法解码应用图标")
+            writeAtomically(overrideIconFile(packageName), encodeDrawable(drawable))
+            val persisted = Uri.fromFile(overrideIconFile(packageName)).toString()
+            if (!overrides.edit().putString(key, persisted).commit()) {
+                throw java.io.IOException("无法保存应用图标配置")
+            }
+        } else {
+            overrides.edit().putString(key, uri.toString()).apply()
+        }
     }
 
     fun iconOverride(packageName: String): String = overrides.getString(iconKey(packageName), "").orEmpty().trim()
 
     fun clearOverrides(packageName: String) {
         overrides.edit().remove(labelKey(packageName)).remove(iconKey(packageName)).apply()
+        deleteIconOverride(packageName)
+    }
+
+    @Synchronized
+    fun removePackage(packageName: String) {
+        // Clones have separate identities but share the installed APK and its icon.
+        // Removing the current user's copy must not erase an icon still used by a clone.
+        if (cloneApps().any { it.packageName == packageName }) {
+            overrides.edit().remove(labelKey(packageName)).apply()
+        } else {
+            deleteIcon(packageName)
+            clearOverrides(packageName)
+        }
     }
 
     fun appWithOverrides(record: Record): DesktopApp = record.toDesktopApp()
@@ -220,21 +270,11 @@ class LauncherAppRepository internal constructor(
         writeAtomically(snapshotFile, state.toByteArray(Charsets.UTF_8))
     }
 
-
-    private fun persistSystemIcon(packageName: String) {
-        val icon = runCatching { pm.getApplicationIcon(packageName) }.getOrNull() ?: return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && icon is AdaptiveIconDrawable) {
-            deleteIcon(packageName)
-        } else {
-            persistDrawable(icon, iconFile(packageName))
-        }
-    }
-
-    private fun persistDrawable(drawable: Drawable, destination: File) {
+    private fun encodeDrawable(drawable: Drawable): ByteArray {
         val size = 144
         val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val oldBounds = Rect(drawable.bounds)
-        val bytes = try {
+        return try {
             val canvas = Canvas(bitmap)
             val inset = 8
             drawable.setBounds(inset, inset, size - inset, size - inset)
@@ -247,12 +287,29 @@ class LauncherAppRepository internal constructor(
             drawable.bounds = oldBounds
             bitmap.recycle()
         }
-        writeAtomically(destination, bytes)
+    }
+
+    private fun persistDrawable(packageName: String, drawable: Drawable, epoch: Long) {
+        val bytes = encodeDrawable(drawable)
+        withStorageLock {
+            if ((iconEpochs[packageName] ?: 0L) != epoch) return@withStorageLock
+            writeAtomicallyLocked(iconFile(packageName), bytes)
+        }
+    }
+
+    private fun readAtomicIconBytes(file: File): ByteArray? = withStorageLock {
+        // AtomicFile reads the committed base file and restores its backup when needed.
+        // It never treats a half-written ".new" file as a valid icon.
+        runCatching { AtomicFile(file).readFully() }.getOrNull()
     }
 
     private fun decodeUriDrawable(uri: Uri): Drawable? = runCatching {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            android.graphics.ImageDecoder.decodeDrawable(android.graphics.ImageDecoder.createSource(context.contentResolver, uri))
+            val source = ImageDecoder.createSource(context.contentResolver, uri)
+            ImageDecoder.decodeDrawable(source) { decoder, _, _ ->
+                // The override is rasterized by a software Canvas before it is cached.
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            }
         } else {
             context.contentResolver.openInputStream(uri)?.use { input ->
                 BitmapFactory.decodeStream(input)?.let { BitmapDrawable(context.resources, it) }
@@ -266,29 +323,45 @@ class LauncherAppRepository internal constructor(
     }
 
     private fun deleteIcon(packageName: String) {
-        val file = iconFile(packageName)
-        withStorageLock { AtomicFile(file).delete() }
+        withStorageLock {
+            bumpIconEpochLocked(packageName)
+            AtomicFile(iconFile(packageName)).delete()
+        }
+    }
+
+    private fun deleteIconOverride(packageName: String) {
+        withStorageLock { AtomicFile(overrideIconFile(packageName)).delete() }
     }
 
     private fun writeAtomically(destination: File, bytes: ByteArray) {
-        withStorageLock {
-            destination.parentFile?.mkdirs()
-            val atomicFile = AtomicFile(destination)
-            val output = atomicFile.startWrite()
-            try {
-                output.write(bytes)
-                output.flush()
-                atomicFile.finishWrite(output)
-            } catch (error: Throwable) {
-                atomicFile.failWrite(output)
-                throw error
-            }
+        withStorageLock { writeAtomicallyLocked(destination, bytes) }
+    }
+
+    private fun writeAtomicallyLocked(destination: File, bytes: ByteArray) {
+        destination.parentFile?.mkdirs()
+        val atomicFile = AtomicFile(destination)
+        val output = atomicFile.startWrite()
+        try {
+            output.write(bytes)
+            output.flush()
+            atomicFile.finishWrite(output)
+        } catch (error: Throwable) {
+            atomicFile.failWrite(output)
+            throw error
         }
+    }
+
+    private fun bumpIconEpochLocked(packageName: String): Long {
+        val next = (iconEpochs[packageName] ?: 0L) + 1L
+        iconEpochs[packageName] = next
+        return next
     }
 
     private fun <T> withStorageLock(block: () -> T): T = STORAGE_LOCK.withLock(block)
 
     private fun iconFile(packageName: String): File = File(iconDir, "$packageName.png")
+    private fun overrideIconFile(packageName: String): File =
+        File(iconDir.parentFile, "icon-overrides/$packageName.png")
     private fun labelKey(packageName: String) = "label:$packageName"
     private fun iconKey(packageName: String) = "icon:$packageName"
 

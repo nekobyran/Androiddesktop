@@ -13,11 +13,14 @@ mod browser_library;
 mod desktop_identity_migration;
 mod dock_windows;
 mod niri;
+mod window_resource;
+mod window_resource_jni;
 pub use desktop_identity_migration::{desktop_items_migrate_v1, workbench_migrate_v1};
 pub use dock_windows::dock_window_plan;
 mod display_profiles;
 pub mod office;
 mod office_jni;
+pub mod terminal_pty;
 
 mod desktop_app_widgets;
 pub use desktop_app_widgets::{
@@ -1085,7 +1088,7 @@ pub fn normalize_customization_int(setting: i32, value: i32) -> Result<i32, Stri
         CUSTOMIZATION_DOCK_MINIMIZE_ANIMATION_SPEED_PERCENT => 25..=300,
         CUSTOMIZATION_DOCK_MINIMIZE_FRAME_WAIT => 0..=6,
         CUSTOMIZATION_DOCK_MINIMIZE_ICON_OFFSET_DP => 0..=320,
-        CUSTOMIZATION_DESKTOP_COLUMNS | CUSTOMIZATION_DESKTOP_ROWS => 3..=12,
+        CUSTOMIZATION_DESKTOP_COLUMNS | CUSTOMIZATION_DESKTOP_ROWS => 3..=24,
         CUSTOMIZATION_LAUNCHER_ICON_SIZE_DP => 40..=124,
 
         _ => return Err(format!("unknown customization setting id: {setting}")),
@@ -1349,8 +1352,8 @@ pub fn shortcut_default(action: i32) -> Result<i64, String> {
         1 => shortcut_pack(43, false, false, false, true),
         2 => shortcut_pack(21, false, false, false, true),
         3 => shortcut_pack(22, false, false, false, true),
-        4 => shortcut_pack(21, true, false, false, true),
-        5 => shortcut_pack(22, true, false, false, true),
+        4 => shortcut_pack(21, true, false, false, false),
+        5 => shortcut_pack(22, true, false, false, false),
         6 => shortcut_pack(34, false, false, true, true),
         7 => shortcut_pack(41, false, true, false, false),
         8 => shortcut_pack(45, false, false, false, true),
@@ -4067,8 +4070,8 @@ pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_niriTrans
     gap_px: jint,
 ) -> jintArray {
     let result = (|| {
-        let packed = jni_dock_ints(&env, &state)?;
-        let visible = jni_dock_ints(&env, &visible_ids)?;
+        let packed = jni_read_int_array(&env, &state)?;
+        let visible = jni_read_int_array(&env, &visible_ids)?;
         niri::niri_transition(
             &packed,
             &visible,
@@ -4103,8 +4106,8 @@ pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_niriLayou
     gap_px: jint,
 ) -> jintArray {
     let result = (|| {
-        let packed = jni_dock_ints(&env, &state)?;
-        let visible = jni_dock_ints(&env, &visible_ids)?;
+        let packed = jni_read_int_array(&env, &state)?;
+        let visible = jni_read_int_array(&env, &visible_ids)?;
         niri::niri_layout(&packed, &visible, viewport_width, viewport_height, gap_px)
     })();
     match result {
@@ -4877,8 +4880,8 @@ pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_dockWindo
     to_icon: jboolean,
 ) -> jintArray {
     let result = (|| -> Result<Vec<i32>, String> {
-        let ids = jni_dock_ints(&env, &ids)?;
-        let flags = jni_dock_ints(&env, &flags)?;
+        let ids = jni_read_int_array(&env, &ids)?;
+        let flags = jni_read_int_array(&env, &flags)?;
         let identities = jni_string_array_arg(&mut env, &identities, "Dock identities")?;
         let pinned = jni_string_array_arg(&mut env, &pinned, "Dock pinned identities")?;
         dock_window_plan(
@@ -4898,7 +4901,7 @@ pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_dockWindo
         }
     }
 }
-fn jni_dock_ints(env: &JNIEnv, array: &JIntArray) -> Result<Vec<i32>, String> {
+fn jni_read_int_array(env: &JNIEnv, array: &JIntArray) -> Result<Vec<i32>, String> {
     let length = env.get_array_length(array).map_err(|e| e.to_string())?;
     let mut values = vec![0; length as usize];
     env.get_int_array_region(array, 0, &mut values)
@@ -5744,7 +5747,7 @@ mod tests {
         );
         assert_eq!(
             normalize_customization_int(CUSTOMIZATION_DESKTOP_COLUMNS, 99).unwrap(),
-            12
+            24
         );
         assert_eq!(
             normalize_customization_int(CUSTOMIZATION_DESKTOP_ROWS, 1).unwrap(),

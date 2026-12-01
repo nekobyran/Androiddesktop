@@ -1,0 +1,25 @@
+diff --git a/src/tracee/abi.h b/src/tracee/abi.h
+--- a/src/tracee/abi.h
++++ b/src/tracee/abi.h
+@@ -53,8 +53,10 @@
+ 		return ABI_2;
+ 
+ 	case 0x33:
++#ifndef ASW_PROOT_NO_X32
+ 		if (tracee->_regs[ORIGINAL].ds == 0x2B)
+ 			return ABI_3;
++#endif
+ 		/* Fall through.  */
+ 	default:
+ 		return ABI_DEFAULT;
+@@ -74,8 +76,10 @@
+ 		return true;
+ 
+ 	case 0x33:
++#ifndef ASW_PROOT_NO_X32
+ 		if (tracee->_regs[CURRENT].ds == 0x2B)
+ 			return true;
++#endif
+ 		/* Fall through.  */
+ 	default:
+ 		return false;

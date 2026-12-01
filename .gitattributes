@@ -1,3 +1,12 @@
 # Local core launch inputs are excluded from distributable source archives.
 /verification/shell-core/01-token.txt export-ignore
 /verification/shell-core/02-apk.txt export-ignore
+
+# Preserve the upstream license text, including line endings and spacing.
+/app/src/main/assets/licenses/junrar/LICENSE.txt -text -whitespace
+/app/src/main/assets/licenses/slf4j/LICENSE.txt -text -whitespace
+/app/src/main/assets/licenses/desugar_jdk_libs/*.txt -text -whitespace
+
+# Preserve the versioned AinaVol assets byte for byte.
+/app/src/main/assets/ainavol/ainavol-siwc-*.json -text
+/app/src/main/assets/neko-web-app/ainavol-web-bridge-*.js -text

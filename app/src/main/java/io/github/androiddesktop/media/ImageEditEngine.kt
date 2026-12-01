@@ -74,10 +74,39 @@ object ImageEditEngine {
     fun colorFilter(state: ImageEditState): ColorMatrixColorFilter {
         val c = state.contrast
         val offset = 128f * (1f - c) + state.brightness * 255f
-        return ColorMatrixColorFilter(ColorMatrix(floatArrayOf(
+        val matrix = ColorMatrix(floatArrayOf(
             c, 0f, 0f, 0f, offset, 0f, c, 0f, 0f, offset,
             0f, 0f, c, 0f, offset, 0f, 0f, 0f, 1f, 0f,
-        )))
+        ))
+        matrix.postConcat(ColorMatrix().apply { setSaturation(state.saturation) })
+        return ColorMatrixColorFilter(matrix)
+    }
+
+    /** Bilinear interpolation followed by a small four-neighbour unsharp mask; not AI reconstruction. */
+    fun sharpenInterpolation(bitmap: Bitmap, checkCancelled: () -> Unit = {}) {
+        val w = bitmap.width; val h = bitmap.height
+        if (w < 3 || h < 3) return
+        var previous = IntArray(w); var current = IntArray(w); var next = IntArray(w)
+        val output = IntArray(w)
+        bitmap.getPixels(previous, 0, w, 0, 0, w, 1)
+        bitmap.getPixels(current, 0, w, 0, 1, w, 1)
+        for (y in 1 until h - 1) {
+            if (y % 32 == 0) checkCancelled()
+            bitmap.getPixels(next, 0, w, 0, y + 1, w, 1)
+            output[0] = current[0]; output[w - 1] = current[w - 1]
+            for (x in 1 until w - 1) {
+                val center = current[x]
+                fun channel(shift: Int): Int {
+                    val c = center shr shift and 255
+                    val neighbours = (previous[x] shr shift and 255) + (next[x] shr shift and 255) +
+                        (current[x - 1] shr shift and 255) + (current[x + 1] shr shift and 255)
+                    return (c + (4 * c - neighbours) * 0.16f).roundToInt().coerceIn(0, 255)
+                }
+                output[x] = (center and -0x1000000) or (channel(16) shl 16) or (channel(8) shl 8) or channel(0)
+            }
+            bitmap.setPixels(output, 0, w, 0, y, w, 1)
+            val old = previous; previous = current; current = next; next = old
+        }
     }
 
     fun export(context: Context, source: Uri, state: ImageEditState, target: Uri,
@@ -118,7 +147,9 @@ object ImageEditEngine {
             ceil(sourceRect.right).toInt().coerceAtMost(info.width), ceil(sourceRect.bottom).toInt().coerceAtMost(info.height))
         val useRegion = info.mimeType in setOf("image/jpeg", "image/png", "image/webp")
         val decodedPixels = if (useRegion) region.width().toLong() * region.height() else info.width.toLong() * info.height
-        val requiredBytes = (decodedPixels + crop.width().toLong() * crop.height()) * 4L
+        val outputWidth = Math.multiplyExact(crop.width(), state.upscale)
+        val outputHeight = Math.multiplyExact(crop.height(), state.upscale)
+        val requiredBytes = (decodedPixels + outputWidth.toLong() * outputHeight) * 4L
         val runtime = Runtime.getRuntime()
         val available = runtime.maxMemory() - runtime.totalMemory() + runtime.freeMemory()
         require(requiredBytes < available * 3L / 4L) { "此原图编辑需要 ${requiredBytes / 1048576} MiB 内存；请缩小裁剪区域后导出" }
@@ -135,14 +166,16 @@ object ImageEditEngine {
         var temporary: File? = null
         try {
             checkCancelled()
-            output = Bitmap.createBitmap(crop.width(), crop.height(), Bitmap.Config.ARGB_8888)
+            output = Bitmap.createBitmap(outputWidth, outputHeight, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(output)
             if (format == Bitmap.CompressFormat.JPEG) canvas.drawColor(Color.WHITE)
             val localToOutput = Matrix()
             if (useRegion) localToOutput.setTranslate(region.left.toFloat(), region.top.toFloat())
             localToOutput.postConcat(matrix)
             localToOutput.postTranslate(-crop.left.toFloat(), -crop.top.toFloat())
+            localToOutput.postScale(state.upscale.toFloat(), state.upscale.toFloat())
             canvas.drawBitmap(decoded, localToOutput, Paint(Paint.FILTER_BITMAP_FLAG).apply { colorFilter = colorFilter(state) })
+            if (state.upscale > 1) sharpenInterpolation(output, ::checkCancelled)
             checkCancelled()
             val encodedFile = File.createTempFile(".image-edit-", ".tmp", requireNotNull(destination.parentFile))
             temporary = encodedFile
@@ -159,7 +192,7 @@ object ImageEditEngine {
             MediaSourceIdentity.requireDifferent(context, listOf(source), destination)
             cancellation.commit { Os.rename(encodedFile.absolutePath, destination.absolutePath) }
             temporary = null
-            return ImageExportResult(crop.width(), crop.height(), destination.length())
+            return ImageExportResult(outputWidth, outputHeight, destination.length())
         } finally {
             temporary?.delete()
             output?.recycle()

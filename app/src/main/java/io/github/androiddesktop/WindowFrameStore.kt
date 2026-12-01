@@ -8,7 +8,13 @@ import java.lang.ref.WeakReference
 
 /** Main-thread owner of bounded frames and every weak View binding that displays them. */
 internal class WindowFrameStore(private val budgetBytes: Int) {
-    private data class Binding(val image: WeakReference<ImageView>, val empty: WeakReference<View>?)
+    data class IconFallback(val bitmap: Bitmap?, val insetPx: Int)
+
+    private data class Binding(
+        val image: WeakReference<ImageView>,
+        val empty: WeakReference<View>?,
+        val fallback: IconFallback?,
+    )
     private val bindings = mutableMapOf<String, MutableList<Binding>>()
     private val frames = object : LruCache<String, Bitmap>(budgetBytes) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount
@@ -22,9 +28,9 @@ internal class WindowFrameStore(private val budgetBytes: Int) {
         frames.put(identity, frame)
         updateViews(identity, frames.get(identity))
     }
-    fun bind(identity: String, view: ImageView, empty: View? = null) {
+    fun bind(identity: String, view: ImageView, empty: View? = null, fallback: IconFallback? = null) {
         dropBinding(view)
-        val binding = Binding(WeakReference(view), empty?.let(::WeakReference))
+        val binding = Binding(WeakReference(view), empty?.let(::WeakReference), fallback)
         bindings.getOrPut(identity) { mutableListOf() }.add(binding)
         display(binding, frames.get(identity))
     }
@@ -58,7 +64,17 @@ internal class WindowFrameStore(private val budgetBytes: Int) {
 
     private fun display(binding: Binding, frame: Bitmap?) {
         val view = binding.image.get() ?: return
-        if (frame == null) view.setImageDrawable(null) else view.setImageBitmap(frame)
+        val fallback = binding.fallback
+        if (fallback != null) {
+            val inset = if (frame == null) fallback.insetPx else 0
+            view.scaleType = if (frame == null) ImageView.ScaleType.FIT_CENTER else ImageView.ScaleType.CENTER_CROP
+            view.setPadding(inset, inset, inset, inset)
+            view.setImageBitmap(frame ?: fallback.bitmap)
+        } else if (frame == null) {
+            view.setImageDrawable(null)
+        } else {
+            view.setImageBitmap(frame)
+        }
         binding.empty?.get()?.let { empty ->
             view.visibility = if (frame == null) View.GONE else View.VISIBLE
             empty.visibility = if (frame == null) View.VISIBLE else View.GONE

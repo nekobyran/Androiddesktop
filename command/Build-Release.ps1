@@ -1,12 +1,19 @@
 param(
     [ValidateRange(1024, 3072)][int]$MaxHeapMiB = 3072,
-    [ValidateRange(1, 7)][int]$BuildProcessors = 7
+    [ValidateRange(1, 7)][int]$BuildProcessors = 7,
+    # An explicit directory receives the versioned APK names used by the updater.
+    [string]$OutputDirectory,
+    [string]$LogDirectory,
+    [string]$JdkHome = 'H:\vibecoding\sdk\jdk-temurin21',
+    [string]$GradleExecutable = 'gradlew.bat',
+    [switch]$WithAndroidTest,
+    [switch]$VerifyLint
 )
 
 $ErrorActionPreference = 'Stop'
 
 $root = (Resolve-Path -Path (Join-Path $PSScriptRoot '..')).Path
-$env:JAVA_HOME = 'D:\vibecoding\sdk\jdk-temurin21'
+$env:JAVA_HOME = [IO.Path]::GetFullPath($JdkHome, $root)
 $env:ANDROID_HOME = 'D:\vibecoding\sdk\android'
 $env:ANDROID_SDK_ROOT = $env:ANDROID_HOME
 # Isolate this project's Gradle cache to avoid another project's cache journal lock.
@@ -34,19 +41,57 @@ cmd.exe /c "`"$vcvars`" >nul 2>&1 && set" | ForEach-Object {
     if ($_ -match '^([^=]+)=(.*)$') { [Environment]::SetEnvironmentVariable($Matches[1], $Matches[2]) }
 }
 
-$releaseDir = 'D:\vibecoding\release\Androiddesktop\release'
-$artifactDir = Join-Path $root 'artifacts'
+$versionedOutput = -not [string]::IsNullOrWhiteSpace($OutputDirectory)
+$releaseDir = if ($versionedOutput) { [IO.Path]::GetFullPath($OutputDirectory, $root) }
+    else { 'D:\vibecoding\release\Androiddesktop\release' }
+$artifactDir = if (!$versionedOutput) { Join-Path $root 'artifacts' }
+$logDir = if ($LogDirectory) { [IO.Path]::GetFullPath($LogDirectory, $root) }
+    else { Join-Path $root 'resource\analysis' }
 New-Item -ItemType Directory -Force -Path $releaseDir | Out-Null
-New-Item -ItemType Directory -Force -Path $artifactDir | Out-Null
+New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+if ($artifactDir) { New-Item -ItemType Directory -Force -Path $artifactDir | Out-Null }
 
-$gradle = Join-Path $root 'gradlew.bat'
+function Remove-ReleaseCandidate {
+    param(
+        [string]$Path,
+        [string]$AllowedDirectory
+    )
+
+    if ([string]::IsNullOrWhiteSpace($Path)) {
+        throw 'Refusing to delete an empty release candidate path.'
+    }
+    if (-not [System.IO.Path]::IsPathFullyQualified($Path)) {
+        throw "Refusing to delete a non-fully-qualified release candidate path: $Path"
+    }
+    if ([string]::IsNullOrWhiteSpace($AllowedDirectory) -or -not [System.IO.Path]::IsPathFullyQualified($AllowedDirectory)) {
+        throw "Refusing to delete with an invalid release root: $AllowedDirectory"
+    }
+
+    $canonicalPath = [System.IO.Path]::GetFullPath($Path)
+    $canonicalReleaseDir = [System.IO.Path]::GetFullPath($AllowedDirectory).TrimEnd(
+        [System.IO.Path]::DirectorySeparatorChar,
+        [System.IO.Path]::AltDirectorySeparatorChar
+    )
+    $canonicalParent = [System.IO.Path]::GetDirectoryName($canonicalPath)
+    if (-not [string]::Equals($canonicalParent, $canonicalReleaseDir, [System.StringComparison]::OrdinalIgnoreCase)) {
+        throw "Refusing to delete release candidate that is not a direct child of the release directory: $Path"
+    }
+
+    if (Test-Path -LiteralPath $canonicalPath -PathType Leaf) {
+        Remove-Item -LiteralPath $canonicalPath -Force
+    }
+}
+
+$gradle = [IO.Path]::GetFullPath($GradleExecutable, $root)
 if (!(Test-Path -Path $gradle)) { throw "Gradle wrapper missing: $gradle" }
 
 function Invoke-ExternalProcess {
     param(
         [Parameter(Mandatory = $true)][string]$FilePath,
         [Parameter(Mandatory = $true)][string[]]$Arguments,
-        [Parameter(Mandatory = $true)][string]$Label
+        [Parameter(Mandatory = $true)][string]$Label,
+        [hashtable]$Environment = @{},
+        [string]$LogPrefix
     )
 
     $joinedArgs = ($Arguments | ForEach-Object {
@@ -71,6 +116,7 @@ function Invoke-ExternalProcess {
     $psi.Environment['ANDROID_SDK_ROOT'] = $env:ANDROID_SDK_ROOT
     $psi.Environment['GRADLE_USER_HOME'] = $env:GRADLE_USER_HOME
     $psi.Environment['Path'] = $env:Path
+    foreach ($entry in $Environment.GetEnumerator()) { $psi.Environment[$entry.Key] = $entry.Value }
 
     $availableCores = (Get-Counter -Counter '\Processor(*)\% Processor Time' -MaxSamples 1).CounterSamples |
         Where-Object InstanceName -ne '_total' | Sort-Object CookedValue | Select-Object -First $BuildProcessors
@@ -85,6 +131,10 @@ function Invoke-ExternalProcess {
     $process.WaitForExit()
     $stdout = $stdoutTask.GetAwaiter().GetResult()
     $stderr = $stderrTask.GetAwaiter().GetResult()
+    if ($LogPrefix) {
+        $stdout | Set-Content -Encoding utf8 -LiteralPath "$LogPrefix.stdout.log"
+        $stderr | Set-Content -Encoding utf8 -LiteralPath "$LogPrefix.stderr.log"
+    }
     if ($process.ExitCode -ne 0) {
         $tail = (($stderr + "`n" + $stdout) -split "`r?`n" | Select-Object -Last 16) -join "`n"
         throw "$Label failed with exit code $($process.ExitCode).`n$tail"
@@ -106,10 +156,11 @@ try {
     }
     if (-not $releaseLockAcquired) { throw 'Timed out waiting for another Androiddesktop release build to finish.' }
 
-        $gradleJvmArgs = "-Dorg.gradle.jvmargs=-Xmx$($MaxHeapMiB)m -XX:ActiveProcessorCount=$BuildProcessors -Dfile.encoding=UTF-8 -Djava.io.tmpdir=D:/vibecoding/tmp/gradle-tmp"
-        $gradleResult = Invoke-ExternalProcess -FilePath $gradle -Arguments @('--offline', '-p', $root, "--max-workers=$BuildProcessors", '--no-daemon', $gradleJvmArgs, '-Pkotlin.compiler.execution.strategy=in-process', ':app:assembleRelease', '--stacktrace') -Label 'Gradle assembleRelease'
-    $gradleResult.Stdout | Set-Content -Encoding utf8 -Path (Join-Path $root 'resource\analysis\gradle-release.stdout.log')
-    $gradleResult.Stderr | Set-Content -Encoding utf8 -Path (Join-Path $root 'resource\analysis\gradle-release.stderr.log')
+    $gradleJvmArgs = "-Dorg.gradle.jvmargs=-Xmx$($MaxHeapMiB)m -XX:ActiveProcessorCount=$BuildProcessors -Dfile.encoding=UTF-8 -Djava.io.tmpdir=D:/vibecoding/tmp/gradle-tmp"
+    $gradleArgs = @('--offline', '-p', $root, "--max-workers=$BuildProcessors", '--no-daemon', "-Dorg.gradle.java.home=$env:JAVA_HOME", $gradleJvmArgs, '-Pkotlin.compiler.execution.strategy=in-process', ':app:assembleRelease', '--stacktrace')
+    if ($VerifyLint) { $gradleArgs += ':app:lintRelease' }
+    if ($WithAndroidTest) { $gradleArgs += ':app:assembleReleaseAndroidTest' }
+    Invoke-ExternalProcess -FilePath $gradle -Arguments $gradleArgs -Label 'Gradle release build' -LogPrefix (Join-Path $logDir 'gradle-release') | Out-Null
 
 # ABI splits: AGP emits one unsigned APK per ABI (app-<abi>-release-unsigned.apk).
 $unsignedDir = Join-Path $root 'app\build\outputs\apk\release'
@@ -126,18 +177,6 @@ $apksigner = Join-Path $env:ANDROID_HOME 'build-tools\36.1.0\apksigner.bat'
 $aapt = Join-Path $env:ANDROID_HOME 'build-tools\36.1.0\aapt.exe'
 foreach ($tool in @($zipalign, $apksigner, $aapt)) {
     if (!(Test-Path -Path $tool)) { throw "Required Android build tool missing: $tool" }
-}
-
-function Read-LocalProperties([string]$path) {
-    $map = @{}
-    foreach ($line in Get-Content -Path $path -Encoding utf8) {
-        $trimmed = $line.Trim()
-        if ($trimmed.Length -eq 0 -or $trimmed.StartsWith('#')) { continue }
-        $index = $trimmed.IndexOf('=')
-        if ($index -le 0) { continue }
-        $map[$trimmed.Substring(0, $index).Trim()] = $trimmed.Substring($index + 1).Trim()
-    }
-    return $map
 }
 
 function Wait-ForReadableFile([string]$path, [int]$timeoutSeconds = 30) {
@@ -161,41 +200,27 @@ function Wait-ForReadableFile([string]$path, [int]$timeoutSeconds = 30) {
 }
 
 
-$ks = $env:ANDROIDDESKTOP_KEYSTORE
-$ksAlias = $env:ANDROIDDESKTOP_KEY_ALIAS
-$ksPass = $env:ANDROIDDESKTOP_KEYSTORE_PASS
-$keyPass = $env:ANDROIDDESKTOP_KEY_PASS
-$usingEnv = -not [string]::IsNullOrWhiteSpace($ks) -and -not [string]::IsNullOrWhiteSpace($ksAlias) -and -not [string]::IsNullOrWhiteSpace($ksPass)
-
-if ($usingEnv) {
-    if ([string]::IsNullOrWhiteSpace($keyPass)) { $keyPass = $ksPass }
-} else {
-    $propertiesPath = Join-Path $root 'app\signing\release.local.properties'
-    if (!(Test-Path -Path $propertiesPath)) {
-        throw "Stable release signing is not initialized. Run .\command\Initialize-ReleaseSigning.ps1 once, back up the generated key/config securely, then rerun this build."
-    }
-    $properties = Read-LocalProperties $propertiesPath
-    foreach ($required in @('keystore', 'alias', 'storePassword', 'keyPassword')) {
-        if (!$properties.ContainsKey($required) -or [string]::IsNullOrWhiteSpace($properties[$required])) {
-            throw "Missing '$required' in $propertiesPath"
-        }
-    }
-    $ks = $properties['keystore']
-    if (![System.IO.Path]::IsPathRooted($ks)) { $ks = Join-Path $root $ks }
-    $ksAlias = $properties['alias']
-    $ksPass = $properties['storePassword']
-    $keyPass = $properties['keyPassword']
-}
-
-if (!(Test-Path -Path $ks)) { throw "Release keystore missing: $ks. Refusing to generate a replacement key." }
+. (Join-Path $PSScriptRoot 'Get-AndroidReleaseSigning.ps1')
+$signing = Get-AndroidReleaseSigning -ProjectRoot $root
 
 $candidates = @()
+$apkMetadata = if ($versionedOutput) {
+    Get-Content -Raw -LiteralPath (Join-Path $unsignedDir 'output-metadata.json') | ConvertFrom-Json
+}
 foreach ($split in $unsignedSplits) {
     $abi = 'universal'
     $match = [regex]::Match($split.BaseName, '^app-(.+)-release-unsigned$')
     if ($match.Success) { $abi = $match.Groups[1].Value }
+    $stem = if ($versionedOutput) {
+        $entry = $apkMetadata.elements | Where-Object outputFile -eq $split.Name
+        if (!$entry.versionName -or !$entry.versionCode) {
+            throw "Release metadata missing version for $($split.Name)."
+        }
+        "Androiddesktop-$($entry.versionName)-vc$($entry.versionCode)-$abi"
+    } else { "Androiddesktop-release-$abi" }
     $candidates += [pscustomobject]@{
         Abi       = $abi
+        Stem      = $stem
         Unsigned  = $split.FullName
         Aligned   = Join-Path $releaseDir "Androiddesktop-release-$abi-candidate-aligned.apk"
         Signed    = Join-Path $releaseDir "Androiddesktop-release-$abi-candidate.apk"
@@ -205,7 +230,7 @@ foreach ($split in $unsignedSplits) {
 }
 foreach ($candidate in $candidates) {
     foreach ($path in @($candidate.Aligned, $candidate.Signed, $candidate.Signature, $candidate.Badging)) {
-        if (Test-Path -Path $path) { Remove-Item -Path $path -Force }
+        Remove-ReleaseCandidate -Path $path -AllowedDirectory $releaseDir
     }
 }
 
@@ -215,10 +240,14 @@ try {
         Invoke-ExternalProcess -FilePath $zipalign -Arguments @('-p', '-f', '4', $candidate.Unsigned, $candidate.Aligned) -Label "zipalign $($candidate.Abi)" | Out-Null
 
         Invoke-ExternalProcess -FilePath $apksigner -Arguments @(
-            'sign', '--ks', $ks, '--ks-key-alias', $ksAlias,
-            '--ks-pass', "pass:$ksPass", '--key-pass', "pass:$keyPass",
+            'sign', '--ks', $signing.Keystore, '--ks-key-alias', $signing.Alias,
+            '--ks-pass', 'env:ANDROIDDESKTOP_SIGN_STORE_PASSWORD',
+            '--key-pass', 'env:ANDROIDDESKTOP_SIGN_KEY_PASSWORD',
             '--out', $candidate.Signed, $candidate.Aligned
-        ) -Label "apksigner sign $($candidate.Abi)" | Out-Null
+        ) -Label "apksigner sign $($candidate.Abi)" -Environment @{
+            ANDROIDDESKTOP_SIGN_STORE_PASSWORD = $signing.StorePassword
+            ANDROIDDESKTOP_SIGN_KEY_PASSWORD = $signing.KeyPassword
+        } | Out-Null
         Wait-ForReadableFile -path $candidate.Signed -timeoutSeconds 30
 
         $verifyResult = Invoke-ExternalProcess -FilePath $apksigner -Arguments @('verify', '--verbose', $candidate.Signed) -Label "apksigner verify $($candidate.Abi)"
@@ -232,24 +261,27 @@ try {
     # Until this point the previously stable release files remain untouched.
     $published = @()
     foreach ($candidate in $candidates) {
-        $finalApk = Join-Path $releaseDir "Androiddesktop-release-$($candidate.Abi).apk"
-        $finalSignature = Join-Path $releaseDir "Androiddesktop-release-$($candidate.Abi)-signature.txt"
-        $finalBadging = Join-Path $releaseDir "Androiddesktop-release-$($candidate.Abi)-badging.txt"
+        $finalApk = Join-Path $releaseDir "$($candidate.Stem).apk"
+        $finalSignature = Join-Path $releaseDir "$($candidate.Stem)-signature.txt"
+        $finalBadging = Join-Path $releaseDir "$($candidate.Stem)-badging.txt"
         Copy-Item -Path $candidate.Signed -Destination $finalApk -Force
         Copy-Item -Path $candidate.Signature -Destination $finalSignature -Force
         Copy-Item -Path $candidate.Badging -Destination $finalBadging -Force
 
-        Copy-Item -Path $finalApk -Destination (Join-Path $artifactDir "Androiddesktop-release-$($candidate.Abi).apk") -Force
-        Copy-Item -Path $finalSignature -Destination (Join-Path $artifactDir "Androiddesktop-release-$($candidate.Abi)-signature.txt") -Force
-        Copy-Item -Path $finalBadging -Destination (Join-Path $artifactDir "Androiddesktop-release-$($candidate.Abi)-badging.txt") -Force
+        if ($artifactDir) {
+            Copy-Item -LiteralPath $finalApk,$finalSignature,$finalBadging -Destination $artifactDir -Force
+        }
         $published += "$($candidate.Abi)=$((Get-Item -Path $finalApk).Length)"
     }
 
-    "RELEASE_OK splits=$($candidates.Count) [$(($published -join ' '))] signerSource=$(if($usingEnv){'environment'}else{'app/signing/release.local.properties'}) artifactDir=$artifactDir"
+    if ($WithAndroidTest) {
+        & (Join-Path $PSScriptRoot 'Sign-ReleaseAndroidTest.ps1') -JdkHome $env:JAVA_HOME -OutputDirectory (Join-Path $logDir 'androidTest')
+    }
+    "RELEASE_OK splits=$($candidates.Count) [$(($published -join ' '))] signerSource=$($signing.Source) outputDir=$releaseDir"
 } finally {
     foreach ($candidate in $candidates) {
         foreach ($path in @($candidate.Aligned, $candidate.Signed, $candidate.Signature, $candidate.Badging)) {
-            if (Test-Path -Path $path) { Remove-Item -Path $path -Force }
+            Remove-ReleaseCandidate -Path $path -AllowedDirectory $releaseDir
         }
     }
 }

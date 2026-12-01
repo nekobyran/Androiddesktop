@@ -4,6 +4,15 @@ build/
 app/build/
 local.properties
 
+# Gradle/AGP local caches (never commit; path lengths also exceed Windows limits)
+.ghin/
+.kc/
+.kotlin/
+.tmp/
+.tmp_lo_research/
+artifacts/
+verification/desktop-upgrade/build/
+
 # Local APK inputs and generated release artifacts
 resource/apk/*.apk
 resource/upstream/libreoffice-android/

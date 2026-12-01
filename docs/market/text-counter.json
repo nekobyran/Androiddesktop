@@ -1,0 +1,26 @@
+{
+  "id": "text-counter",
+  "name": "文本统计",
+  "version": "1.0.0",
+  "description": "统计文本字符、单词和行数。",
+  "html": "<section><h2>文本统计</h2><p>输入文本，即时查看字符、单词和行数。</p><textarea id=\"text\" rows=\"8\" style=\"width:100%;box-sizing:border-box\" aria-label=\"待统计文本\"></textarea><p id=\"result\" aria-live=\"polite\"></p></section>",
+  "script": "function count(text) { const s = String(text || \"\"); return { characters: Array.from(s).length, words: s.trim() ? s.trim().split(/\\s+/u).length : 0, lines: s ? s.split(/\\r\\n|\\r|\\n/).length : 0 }; }\nconst input = document.getElementById(\"text\"); const result = document.getElementById(\"result\"); function render() { const n = count(input.value); result.textContent = `字符 ${n.characters} · 单词 ${n.words} · 行 ${n.lines}`; } input.addEventListener(\"input\", render); render(); neko.registerTool(\"count_text\", args => count(args.text));",
+  "tools": [
+    {
+      "name": "count_text",
+      "description": "统计给定文本的 Unicode 字符数、以空白分隔的词数和行数。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "待统计的文本"
+          }
+        },
+        "required": [
+          "text"
+        ]
+      }
+    }
+  ]
+}

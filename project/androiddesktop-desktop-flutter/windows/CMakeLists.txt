@@ -78,7 +78,9 @@ set(REMOTE_CORE_MANIFEST "${CMAKE_CURRENT_SOURCE_DIR}/../../androiddesktop-remot
 if(DEFINED ENV{CARGO_TARGET_DIR})
   file(TO_CMAKE_PATH "$ENV{CARGO_TARGET_DIR}" REMOTE_CORE_TARGET_DIR)
 else()
-  set(REMOTE_CORE_TARGET_DIR "${CMAKE_BINARY_DIR}/androiddesktop-remote-rust-target")
+  # Direct `flutter build windows` must not put Cargo output in the Flutter
+  # build tree; use the same H: directory as command/Build-DesktopRemote.ps1.
+  set(REMOTE_CORE_TARGET_DIR "H:/vibecoding/Androiddesktoptarget/androiddesktop-remote-windows")
 endif()
 set(REMOTE_CORE_DLL "${REMOTE_CORE_TARGET_DIR}/release/androiddesktop_remote_core.dll")
 add_custom_target(androiddesktop_remote_core_build

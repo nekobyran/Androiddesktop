@@ -6,16 +6,24 @@ import 'package:flutter/services.dart';
 import 'package:flutter_design/flutter_design.dart' as design;
 
 import 'pages/home/home_page.dart';
+import 'pages/home/android_app_window.dart';
+import 'shared/platform/android_app_launcher.dart';
 import 'shared/platform/remote_core_bridge.dart';
 import 'shared/platform/windows_fullscreen_adapter.dart';
 import 'shared/startup_splash.dart';
 import 'shared/window_resize_blur.dart';
 
 class App extends StatefulWidget {
-  const App({super.key, this.remoteApi, this.fullscreenController});
+  const App({
+    super.key,
+    this.remoteApi,
+    this.fullscreenController,
+    this.appLaunch,
+  });
 
   final RemoteDesktopApi? remoteApi;
   final RemoteFullscreenController? fullscreenController;
+  final AndroidAppLaunch? appLaunch;
 
   @override
   State<App> createState() => _AppState();
@@ -117,7 +125,12 @@ class _AppState extends State<App> with SingleTickerProviderStateMixin {
           ),
         ),
       ),
-      home: HomePage(remoteApi: widget.remoteApi),
+      home: widget.appLaunch == null
+          ? HomePage(remoteApi: widget.remoteApi)
+          : AndroidAppWindow(
+              launch: widget.appLaunch!,
+              api: widget.remoteApi ?? const RemoteCoreBridge(),
+            ),
     );
   }
 }

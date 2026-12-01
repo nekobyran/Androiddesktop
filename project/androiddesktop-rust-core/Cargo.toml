@@ -10,9 +10,14 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 androiddesktop-pairing-core = { path = "../androiddesktop-pairing-core" }
 jni = { version = "0.21.1", default-features = false }
+libc = "0.2"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+bzip2 = "0.6.1"
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
+lzma-rust2 = { version = "0.25.0", default-features = false, features = ["std", "xz"] }
 roxmltree = "0.21.1"
+sevenz-rust2 = { version = "0.25.0", default-features = false, features = ["aes256", "bzip2", "deflate", "ppmd"] }
 tempfile = "3.13"
+tar = { version = "0.4.46", default-features = false }
 zip = { version = "2.4.2", default-features = false, features = ["deflate-flate2", "flate2"] }

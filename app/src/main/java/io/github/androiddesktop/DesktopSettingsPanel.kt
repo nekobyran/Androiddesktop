@@ -50,6 +50,7 @@ import com.google.android.material.slider.Slider
 import com.google.android.material.textfield.TextInputEditText
 import com.google.android.material.textfield.TextInputLayout
 import com.google.android.material.textfield.MaterialAutoCompleteTextView
+import java.io.File
 import java.util.Locale
 
 class DesktopSettingsPanel(
@@ -63,9 +64,16 @@ class DesktopSettingsPanel(
         private val onShortcutsChanged: () -> Unit,
     private val dialogHost: DesktopMaterialDialogHost,
     private val onManageFileApplications: () -> Unit,
+    /** 需求 15：数据包 web/ 入口用内置 WebView 打开（未接线时只在设置页提示路径）。 */
+    private val onOpenWebApp: ((String, String) -> Unit)? = null,
+    private val onPickAvatar: (((String) -> Unit) -> Unit)? = null,
+    private val mobileBuiltinApps: () -> List<DesktopApp> = { emptyList() },
+    private val onMobileBuiltinVisibilityChanged: () -> Unit = {},
+    private val onAddMobileBuiltin: (DesktopApp) -> Unit = {},
+    private val onInstallApk: ((File) -> Boolean)? = null,
 ) : LinearLayout(context) {
     private enum class Category(val menuId: Int, val label: String, val subtitle: String) {
-        Appearance(4100, "外观", "主题、壁纸与桌面视觉"),
+        Appearance(4100, "个性化", "主题、壁纸、桌面与栏位"),
         Display(4101, "显示", "毛玻璃、常亮、横屏、高帧率与界面大小"),
         Desktop(4102, "桌面", "工作台、桌面交互与窗口吸附"),
         Dock(4114, "Dock", "位置、材质、鼠标聚焦、缩放与分割线"),
@@ -73,7 +81,10 @@ class DesktopSettingsPanel(
         BottomBar(4116, "底栏", "Windows 风格任务栏与开始菜单"),
         Window(4117, "窗口", "规则 / 自由模式、技术路线与特权通道"),
         Launcher(4118, "启动台", "显示方式、排列、行列与模糊"),
+        MobileApps(4122, "自有应用", "显示或添加移动模式中的自有应用"),
         FileApplications(4119, "默认应用", "文件后缀与默认打开应用"),
+        Terminal(4121, "终端", "终端背景透明度、字号与模拟透明背景"),
+        Updates(4120, "软件详情", "版本、更新与项目信息"),
         Shortcuts(4113, "快捷键", "查看、修改和恢复桌面功能快捷键"),
         Battery(4103, "电池", "设备电量与配件状态"),
         Gamepad(4104, "手柄", "Android 输入设备与按键测试"),
@@ -83,6 +94,26 @@ class DesktopSettingsPanel(
     }
 
 
+    private val DEFAULT_API_DOCS_URL = "https://gist.githubusercontent.com/nekobyran/fbc0d621e4a5d9b0ccfe1f3b79a321a3/raw/NEKO-System-API.md"
+    private val personalCategories = listOf(Category.Appearance, Category.Display, Category.Desktop, Category.Dock,
+        Category.TopBar, Category.BottomBar, Category.Window, Category.Launcher, Category.Terminal, Category.MobileApps)
+    private var personalDetail: Category? = null
+    private val profilePrefs = context.getSharedPreferences("androiddesktop.profile", Context.MODE_PRIVATE)
+    private var profileName: TextView? = null
+    private var profileAvatar: ImageView? = null
+    private var awaitingRadioPermission = false
+    private val discoveredBluetooth = linkedMapOf<String, android.bluetooth.BluetoothDevice>()
+    private var bluetoothReceiverRegistered = false
+    private val bluetoothReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            @Suppress("DEPRECATION")
+            val device = intent.getParcelableExtra<android.bluetooth.BluetoothDevice>(android.bluetooth.BluetoothDevice.EXTRA_DEVICE)
+            if (device != null && intent.action == android.bluetooth.BluetoothDevice.ACTION_FOUND) {
+                runCatching { discoveredBluetooth[device.address] = device }
+                if (selectedCategory == Category.Bluetooth) renderCategory(Category.Bluetooth, false)
+            }
+        }
+    }
     private var state = store.load()
         private var selectedCategory = Category.Appearance
     // The category actually on screen and its page. `selectedCategory` is written by the nav
@@ -91,6 +122,49 @@ class DesktopSettingsPanel(
     private var renderedPage: ScrollView? = null
     private val contentHost = FrameLayout(context)
     private lateinit var navigation: NavigationView
+    private lateinit var navigationSide: LinearLayout
+    private lateinit var compactBack: View
+    private var compactDetailOpen = false
+    private val mobileVisibility = MobileBuiltinVisibility(context)
+
+    private fun compactSettings(): Boolean =
+        state.displayMode == DesktopDisplayMode.Android &&
+            resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
+
+    fun handleBack(): Boolean {
+        if (state.displayMode != DesktopDisplayMode.Android) return false
+        if (selectedCategory == Category.Appearance && personalDetail != null) {
+            personalDetail = null
+            renderedPage = null
+            renderCategory(Category.Appearance, animate = true)
+            return true
+        }
+        if (!compactSettings() || !compactDetailOpen) return false
+        compactDetailOpen = false
+        applyAdaptiveLayout(animate = true)
+        return true
+    }
+
+    private fun applyAdaptiveLayout(animate: Boolean = false) {
+        if (!::navigationSide.isInitialized || !::compactBack.isInitialized) return
+        val compact = compactSettings()
+        navigationSide.visibility = if (!compact || !compactDetailOpen) View.VISIBLE else View.GONE
+        contentHost.visibility = if (!compact || compactDetailOpen) View.VISIBLE else View.GONE
+        navigationSide.layoutParams = LayoutParams(if (compact) LayoutParams.MATCH_PARENT else dp(232), LayoutParams.MATCH_PARENT).apply {
+            if (!compact) rightMargin = dp(18)
+        }
+        contentHost.layoutParams = LayoutParams(if (compact) LayoutParams.MATCH_PARENT else 0, LayoutParams.MATCH_PARENT, if (compact) 0f else 1f)
+        compactBack.visibility = if (compact && compactDetailOpen) View.VISIBLE else View.GONE
+        if (animate && compact && !AppMotion.reducedMotion(context)) {
+            val target = if (compactDetailOpen) contentHost else navigationSide
+            target.animate().cancel()
+            target.alpha = 0f
+            target.translationX = width * if (compactDetailOpen) 0.16f else -0.16f
+            target.animate().alpha(1f).translationX(0f)
+                .setDuration(if (compactDetailOpen) 260L else 300L)
+                .setInterpolator(MotionTokens.EaseOut).start()
+        }
+    }
 
     init {
         orientation = VERTICAL
@@ -99,9 +173,112 @@ class DesktopSettingsPanel(
         addView(buildBody(), LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
     }
 
+    override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+        super.onWindowFocusChanged(hasWindowFocus)
+        if (hasWindowFocus && (awaitingRadioPermission || selectedCategory == Category.Wifi || selectedCategory == Category.Bluetooth)) {
+            awaitingRadioPermission = false
+            post { if (isAttachedToWindow) renderCategory(selectedCategory, false) }
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        if (bluetoothReceiverRegistered) {
+            context.unregisterReceiver(bluetoothReceiver)
+            bluetoothReceiverRegistered = false
+        }
+        super.onDetachedFromWindow()
+    }
+
     fun refreshFromStore() {
         state = store.load()
         renderCategory(selectedCategory, animate = false)
+        applyAdaptiveLayout()
+    }
+
+    private fun buildProfileHeader(): View = LinearLayout(context).apply {
+        orientation = HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(dp(8), dp(8), dp(8), dp(14))
+        val avatar = ImageView(context).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            background = Material3Tokens.surface(Material3Tokens.PrimaryContainer, dp(24))
+            clipToOutline = true
+            contentDescription = "更换头像"
+            isClickable = true
+            isFocusable = true
+            setOnClickListener {
+                val picker = onPickAvatar
+                if (picker == null) DesktopFeedback.show(this@DesktopSettingsPanel, "头像选择器不可用")
+                else picker { uri -> saveProfileAvatar(uri) }
+            }
+        }
+        profileAvatar = avatar
+        addView(avatar, LayoutParams(dp(48), dp(48)))
+        addView(LinearLayout(context).apply {
+            orientation = VERTICAL
+            setPadding(dp(10), 0, 0, 0)
+            isClickable = true
+            isFocusable = true
+            contentDescription = "编辑用户名"
+            val name = label(profilePrefs.getString("name", "用户").orEmpty(), 14f, true, onSurface())
+            profileName = name
+            addView(name)
+            addView(label(Build.MODEL, 11f, false, onSurfaceVariant()))
+            setOnClickListener { editProfileName() }
+        }, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        refreshProfileAvatar()
+    }
+
+    private fun editProfileName() {
+        val input = TextInputEditText(context).apply {
+            setSingleLine(true)
+            setText(profilePrefs.getString("name", "用户"))
+        }
+        com.google.android.material.dialog.MaterialAlertDialogBuilder(context)
+            .setTitle("编辑用户名")
+            .setView(input)
+            .setNegativeButton("取消", null)
+            .setPositiveButton("保存") { _, _ ->
+                val name = input.text?.toString()?.trim().orEmpty().ifEmpty { "用户" }
+                profilePrefs.edit().putString("name", name).apply()
+                profileName?.text = name
+            }.show()
+    }
+
+    private fun saveProfileAvatar(uri: String) {
+        Thread {
+            val result = runCatching {
+                val file = java.io.File(context.filesDir, "profile/avatar")
+                file.parentFile?.mkdirs()
+                val temp = java.io.File(file.parentFile, "avatar.tmp")
+                context.contentResolver.openInputStream(Uri.parse(uri)).use { stream ->
+                    requireNotNull(stream) { "无法读取图片" }
+                    temp.outputStream().use { stream.copyTo(it) }
+                }
+                val options = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                android.graphics.BitmapFactory.decodeFile(temp.absolutePath, options)
+                require(options.outWidth > 0 && options.outHeight > 0) { "图片格式无效" }
+                temp.copyTo(file, overwrite = true)
+                temp.delete()
+            }
+            post {
+                result.onSuccess { refreshProfileAvatar() }
+                    .onFailure { DesktopFeedback.show(this, "设置头像失败：${it.message}") }
+            }
+        }.start()
+    }
+
+    private fun refreshProfileAvatar() {
+        val file = java.io.File(context.filesDir, "profile/avatar")
+        val avatar = profileAvatar ?: return
+        if (file.isFile) {
+            avatar.setImageDrawable(null)
+            avatar.setImageURI(Uri.fromFile(file))
+        } else {
+            avatar.setImageResource(R.drawable.ic_person_24)
+            avatar.imageTintList = ColorStateList.valueOf(onSurface())
+        }
+        if (file.isFile) avatar.imageTintList = null
     }
 
     private fun buildHeader(): View = LinearLayout(context).apply {
@@ -109,29 +286,41 @@ class DesktopSettingsPanel(
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         setPadding(dp(24), dp(8), dp(20), dp(8))
+        compactBack = ImageView(context).apply {
+            setImageResource(R.drawable.ic_chevron_left_24)
+            imageTintList = ColorStateList.valueOf(onSurface())
+            background = Material3Tokens.ripple(Color.TRANSPARENT, dp(24))
+            contentDescription = "返回设置分类"
+            isClickable = true
+            isFocusable = true
+            visibility = View.GONE
+            setOnClickListener { handleBack() }
+        }
+        addView(compactBack, LayoutParams(dp(48), dp(48)))
         addView(ImageView(context).apply {
-            setImageResource(android.R.drawable.ic_menu_preferences)
+            setImageResource(R.drawable.ic_settings_24)
             imageTintList = ColorStateList.valueOf(onSurface())
             contentDescription = null
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }, LayoutParams(dp(32), dp(32)).apply { marginEnd = dp(10) })
         addView(title("设置"), LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-        addView(MaterialButton(context).apply {
-
-            text = "恢复默认"
-            isAllCaps = false
-            maxLines = 2
-            minHeight = dp(48)
-            contentDescription = "恢复桌面设置默认值"
-            backgroundTintList = ColorStateList.valueOf(themeColor(com.google.android.material.R.attr.colorSecondaryContainer, Material3Tokens.SecondaryContainer))
-            setTextColor(themeColor(com.google.android.material.R.attr.colorOnSecondaryContainer, Material3Tokens.OnSurface))
-                        setOnClickListener {
+        addView(
+            DesktopCapsuleControls.capsuleButton(
+                context = context,
+                iconRes = R.drawable.ic_restore_24,
+                description = "恢复桌面设置默认值",
+                heightPx = dp(48),
+                contentColor = onSurfaceVariant(),
+                widthRatio = 1f,
+                filled = false,
+            ) {
                 GlobalUiScale.reset(context)
                 state = store.reset()
                 onCustomizationChanged(state)
                 renderCategory(selectedCategory, animate = true)
-            }
-        }, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+            },
+            LayoutParams(dp(48), dp(48)),
+        )
     }
 
     private fun buildBody(): View = LinearLayout(context).apply {
@@ -149,7 +338,7 @@ class DesktopSettingsPanel(
             itemIconPadding = dp(14)
             itemVerticalPadding = dp(3)
             setPadding(dp(4), dp(8), dp(4), dp(8))
-            Category.entries.forEachIndexed { order, category ->
+            Category.entries.filter { it == Category.Appearance || it !in personalCategories }.forEachIndexed { order, category ->
                 menu.add(NAV_GROUP, category.menuId, order, category.label).apply {
                     isCheckable = true
                     setIcon(categoryIcon(category))
@@ -160,35 +349,100 @@ class DesktopSettingsPanel(
             setNavigationItemSelectedListener { item ->
                 val next = Category.entries.firstOrNull { it.menuId == item.itemId }
                     ?: return@setNavigationItemSelectedListener false
-                if (next != selectedCategory) {
+                val wasDetailOpen = compactDetailOpen
+                compactDetailOpen = true
+                if (next == Category.Appearance && next == selectedCategory && personalDetail != null) {
+                    personalDetail = null
+                    renderedPage = null
+                    renderCategory(next, animate = true)
+                } else if (next != selectedCategory) {
+                    personalDetail = null
                     val direction = if (next.ordinal >= selectedCategory.ordinal) 1 else -1
                     selectedCategory = next
                     item.isChecked = true
                     renderCategory(next, animate = true, direction = direction)
+                } else if (next == Category.Remote) {
+                    // Pairing rotates the code while the narrow navigation view hides this page.
+                    renderCategory(next, animate = false)
                 }
+                applyAdaptiveLayout(animate = !wasDetailOpen)
                 true
             }
         }
-        addView(navigation, LayoutParams(dp(224), LayoutParams.MATCH_PARENT).apply { rightMargin = dp(18) })
+        val side = LinearLayout(context).apply {
+            orientation = VERTICAL
+            setPadding(0, dp(6), 0, dp(6))
+        }
+        val searchField = MaterialSurfaceControls.inputField(
+            context = context,
+            hint = "搜索设置",
+            contentDescription = "搜索设置分类",
+            singleLine = true,
+        ).apply {
+            setStartIconDrawable(androidx.core.content.ContextCompat.getDrawable(context, R.drawable.ic_search_24))
+            setStartIconTintList(ColorStateList.valueOf(onSurfaceVariant()))
+        }
+        searchField.editText?.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: android.text.Editable?) = applyCategoryFilter(s?.toString().orEmpty())
+        })
+        side.addView(buildProfileHeader(), LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        side.addView(searchField, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) })
+        side.addView(navigation, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+        navigationSide = side
+        addView(side, LayoutParams(dp(232), LayoutParams.MATCH_PARENT).apply { rightMargin = dp(18) })
 
         contentHost.setBackgroundColor(Color.TRANSPARENT)
         addView(contentHost, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
         navigation.setCheckedItem(selectedCategory.menuId)
         renderCategory(selectedCategory, animate = false)
+        applyAdaptiveLayout()
+    }
+
+    /** 只过滤左侧分类入口，不改变任何设置项语义：清空搜索框即恢复全部分类。 */
+    private fun applyCategoryFilter(query: String) {
+        val keyword = query.trim()
+        val menu = navigation.menu
+        menu.clear()
+        Category.entries.filter { it == Category.Appearance || it !in personalCategories }.forEachIndexed { order, category ->
+            val matched = keyword.isEmpty() ||
+                category.label.contains(keyword, ignoreCase = true) ||
+                category.subtitle.contains(keyword, ignoreCase = true) ||
+                (category == Category.Appearance && personalCategories.any {
+                    it.label.contains(keyword, ignoreCase = true) || it.subtitle.contains(keyword, ignoreCase = true)
+                })
+            if (matched) {
+                menu.add(NAV_GROUP, category.menuId, order, category.label).apply {
+                    isCheckable = true
+                    setIcon(categoryIcon(category))
+                }
+            }
+        }
+        menu.setGroupCheckable(NAV_GROUP, true, true)
+        navigation.setCheckedItem(selectedCategory.menuId)
     }
 
     private fun renderCategory(category: Category, animate: Boolean, direction: Int = 1) {
+        if (selectedCategory == Category.Appearance && personalDetail == category && category != Category.Appearance) {
+            renderCategory(Category.Appearance, animate, direction)
+            return
+        }
         // Re-rendering the same category (for example after the Root grant) must not jump the page
         // back to the top: keep the scroll offset of the page that is currently visible.
         val restoreY = if (category == renderedCategory) renderedPage?.scrollY ?: 0 else 0
         val content = page(category)
         renderedCategory = category
         renderedPage = content
-        if (animate && contentHost.childCount > 0) {
-            AppMotion.swapContent(contentHost, content, direction)
-        } else {
+        // 分类切换统一 180ms 淡入淡出（MaterialSurfaceControls.crossFade），减少动效时直接落终态。
+        val replace = {
             contentHost.removeAllViews()
             contentHost.addView(content, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        }
+        if (animate && contentHost.childCount > 0 && !AppMotion.reducedMotion(context)) {
+            MaterialSurfaceControls.crossFade(contentHost, replace)
+        } else {
+            replace()
         }
         if (restoreY > 0) {
             content.doOnPreDraw { content.scrollTo(0, restoreY) }
@@ -201,12 +455,28 @@ class DesktopSettingsPanel(
         addView(LinearLayout(context).apply {
             orientation = VERTICAL
             setPadding(dp(24), dp(14), dp(24), dp(28))
-            addView(label(category.label, 22f, true, onSurface()))
-            addView(label(category.subtitle, 12f, false, onSurfaceVariant()), LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+            val detail = if (category == Category.Appearance) personalDetail else null
+            if (detail != null) addView(actionRow("返回个性化", "") {
+                personalDetail = null
+                renderedPage = null
+                renderCategory(Category.Appearance, animate = true)
+            })
+            val titleText = if (detail == Category.Appearance) "外观" else detail?.label ?: category.label
+            addView(label(titleText, 22f, true, onSurface()))
+            addView(label(detail?.subtitle ?: category.subtitle, 12f, false, onSurfaceVariant()), LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
                 topMargin = dp(4)
                 bottomMargin = dp(24)
             })
-            when (category) {
+            if (category == Category.Appearance && detail == null) {
+                personalCategories.filter { state.displayMode == DesktopDisplayMode.Android || it != Category.MobileApps }.forEach { item ->
+                    val name = if (item == Category.Appearance) "外观与壁纸" else item.label
+                    addView(actionRow(name, item.subtitle) {
+                        personalDetail = item
+                        renderedPage = null
+                        renderCategory(Category.Appearance, animate = true)
+                    })
+                }
+            } else when (detail ?: category) {
                 Category.Appearance -> buildAppearancePage(this)
                 Category.Display -> buildDisplayPage(this)
                 Category.Desktop -> buildDesktopPage(this)
@@ -215,7 +485,10 @@ class DesktopSettingsPanel(
                 Category.BottomBar -> buildBottomBarPage(this)
                 Category.Window -> buildWindowSettings(this)
                 Category.Launcher -> buildLauncherSettings(this)
+                Category.MobileApps -> buildMobileAppsSettings(this)
                 Category.FileApplications -> addView(actionRow("文件打开方式", "按后缀选择内置程序或已安装应用") { onManageFileApplications() })
+                Category.Terminal -> buildTerminalAppearancePage(this)
+                Category.Updates -> buildUpdatesPage(this)
                 Category.Shortcuts -> buildShortcutsPage(this)
                 Category.Battery -> buildBatteryPage(this)
                 Category.Gamepad -> buildGamepadPage(this)
@@ -306,7 +579,19 @@ class DesktopSettingsPanel(
         addView(sliderRow("壁纸渐隐切换", state.wallpaperCrossfadeMs, 120, 1500, " ms") {
             update { copy(wallpaperCrossfadeMs = it) }
         })
-        addView(infoRow("壁纸支持", "默认壁纸 · 指定轮换集合 · 昼夜独立集合 · 网络图片/API"))
+        addView(choiceRow("壁纸缩放方式", WallpaperScaleMode.entries, state.wallpaperScaleMode, ::wallpaperScaleModeLabel) {
+            update { copy(wallpaperScaleMode = it) }
+        })
+        addView(sliderRow("壁纸目标帧率", state.wallpaperTargetFps, 1, 120, " fps") {
+            update { copy(wallpaperTargetFps = it) }
+        })
+        addView(toggleRow("壁纸抗锯齿", "关闭后位图更锐利，边缘锯齿更明显", state.wallpaperAntiAlias) {
+            update { copy(wallpaperAntiAlias = it) }
+        })
+        addView(sliderRow("壁纸模糊半径", state.wallpaperBlurRadiusDp, 0, 40, " dp") {
+            update { copy(wallpaperBlurRadiusDp = it) }
+        })
+        addView(infoRow("壁纸支持", "默认壁纸 · 本地图片/视频/HTML · 指定轮换集合 · 昼夜独立集合 · 网络图片"))
         addView(infoRow("材质设置", "Dock、顶栏、底栏与启动台可在各自页面独立选择高斯、亚克力、透明或不透明"))
 
         addView(choiceRow("主题", DesktopThemeMode.entries, state.themeMode, ::themeLabel) {
@@ -319,8 +604,7 @@ class DesktopSettingsPanel(
         if (state.colorSource == DesktopColorSource.Custom) addView(customMonetPalette())
         addView(toggleRow(
             "全图标纯色模式",
-            "所有应用图标改画成 Material 层级色的单色字形：桌面、Dock、启动台取 Primary，" +
-                "顶栏三枚胶囊各取自己的 On…Container，通知中心与设置页取 OnSurface / OnSurfaceVariant",
+            "应用图标使用与自有图标相同的主题底色，保留原图形状和单色层次",
             state.monochromeIcons,
         ) { enabled ->
             update { copy(monochromeIcons = enabled) }
@@ -334,7 +618,9 @@ class DesktopSettingsPanel(
     private fun buildDisplayPage(parent: LinearLayout) = with(parent) {
                 addView(toggleRow("保持屏幕常亮", "桌面运行期间保持屏幕点亮", state.keepScreenOn) { update { copy(keepScreenOn = it) } })
         addView(toggleRow("自动隐藏系统顶栏", "隐藏 Android 状态栏；从屏幕边缘滑动可临时呼出", state.hideSystemStatusBar) { update { copy(hideSystemStatusBar = it) } })
-        addView(toggleRow("锁定横屏", "关闭后允许跟随设备方向", state.lockLandscape) { update { copy(lockLandscape = it) } })
+        if (state.displayMode == DesktopDisplayMode.Desktop) {
+            addView(toggleRow("锁定横屏", "关闭后允许跟随设备方向", state.lockLandscape) { update { copy(lockLandscape = it) } })
+        }
         addView(toggleRow("高帧率（90 / 120 Hz）", "优先选择设备支持的最高刷新率", state.highRefreshRate) { update { copy(highRefreshRate = it) } })
         addView(infoRow("独立显示参数", context.getString(R.string.display_profiles_help)))
         listOf(DesktopDisplayMode.Desktop, DesktopDisplayMode.Android).forEach { mode ->
@@ -363,6 +649,7 @@ class DesktopSettingsPanel(
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         refreshDisplaySummary()
+        applyAdaptiveLayout()
     }
 
     private fun buildDesktopPage(parent: LinearLayout) = with(parent) {
@@ -373,7 +660,7 @@ class DesktopSettingsPanel(
         addView(infoRow(
             "模式说明",
             if (state.displayMode == DesktopDisplayMode.Android) {
-                "Android 样式桌面：普通应用直接由 Android 启动，不依赖特权 CORE；内建设置/文件/浏览器仍在桌面内部打开。"
+                "移动模式：普通应用由 Android 启动，不依赖特权 CORE；自有应用以全屏方式打开。"
             } else {
                 "Desktop 桌面模式：应用进入桌面窗口路线，需要 Shizuku / Sui 或无线调试提供特权能力。"
             },
@@ -391,10 +678,12 @@ class DesktopSettingsPanel(
                 },
             ))
         }
-        addView(toggleRow("领航工作台", "顶栏工作台概览与窗口快速切换", state.workbenchEnabled) { update { copy(workbenchEnabled = it) } })
+        if (state.displayMode == DesktopDisplayMode.Desktop) {
+            addView(toggleRow("领航工作台", "顶栏工作台概览与窗口快速切换", state.workbenchEnabled) { update { copy(workbenchEnabled = it) } })
+        }
         buildDesktopGridSettings(this)
         addView(toggleRow("双击打开", "启动台项目需双击后启动", state.doubleClickOpen) { update { copy(doubleClickOpen = it) } })
-        addView(toggleRow("启用窗口吸附", "自由窗口拖到桌面边缘后吸附到半屏/全屏区域", state.windowSnappingEnabled) { update { copy(windowSnappingEnabled = it) } })
+        addView(toggleRow("启用窗口吸附", "通过窗口菜单将自由窗口贴到左侧或右侧半屏", state.windowSnappingEnabled) { update { copy(windowSnappingEnabled = it) } })
         addView(actionRow("应用小组件…", "选择已安装应用提供的桌面小组件；首次添加由系统弹窗授权") { onShowAppWidgetPicker() })
         addView(infoRow("独立设置", "Dock、顶栏、底栏、窗口与启动台均为左侧独立设置页"))
         addView(infoRow("快捷键", "请在左侧“快捷键”页面查看和修改全部桌面快捷键"))
@@ -405,17 +694,22 @@ class DesktopSettingsPanel(
         DesktopShortcutAction.entries.forEach { action ->
             addView(shortcutRow(action, current.getValue(action)))
         }
-        addView(MaterialButton(context).apply {
-            text = context.getString(R.string.settings_shortcuts_reset_all)
-            isAllCaps = false
-            minHeight = dp(48)
-            setOnClickListener {
+        addView(DesktopCapsuleControls.capsuleButton(
+            context = context,
+            iconRes = R.drawable.ic_restore_24,
+            description = context.getString(R.string.settings_shortcuts_reset_all),
+            heightPx = dp(48),
+            contentColor = onSurfaceVariant(),
+            widthRatio = 1f,
+            filled = false,
+        ) {
+            run {
                 shortcutStore.resetAll()
                 onShortcutsChanged()
                 DesktopFeedback.show(this@DesktopSettingsPanel, R.string.settings_shortcut_saved)
                 renderCategory(Category.Shortcuts, animate = false)
             }
-        }, LayoutParams(LayoutParams.WRAP_CONTENT, dp(48)).apply { topMargin = dp(16) })
+        }, LayoutParams(dp(48), dp(48)).apply { gravity = Gravity.END; topMargin = dp(16) })
     }
 
     private fun shortcutRow(action: DesktopShortcutAction, shortcut: DesktopShortcut): View =
@@ -423,8 +717,9 @@ class DesktopSettingsPanel(
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             minimumHeight = dp(56)
-            setPadding(dp(12), dp(6), dp(12), dp(6))
-            background = Material3Tokens.ripple(Material3Tokens.Surface, dp(12))
+            setPadding(dp(16), dp(8), dp(12), dp(8))
+            background = Material3Tokens.ripple(Material3Tokens.SurfaceContainerLow, dp(18))
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(6) }
             isClickable = true
             isFocusable = true
             contentDescription = "${context.getString(action.titleRes)} · ${shortcut.displayLabel()}"
@@ -566,25 +861,27 @@ class DesktopSettingsPanel(
             isFocusable = true
             contentDescription = "添加电量小组件 · 在桌面显示本机电量"
             background = Material3Tokens.ripple(Material3Tokens.SurfaceContainerHigh, dp(14))
-            addView(label("⊞", 17f, false, themeColor(androidx.appcompat.R.attr.colorPrimary, Material3Tokens.Primary)), LayoutParams(dp(28), LayoutParams.WRAP_CONTENT))
+            addView(ImageView(context).apply {
+                setImageResource(R.drawable.ic_add_24)
+                imageTintList = ColorStateList.valueOf(themeColor(androidx.appcompat.R.attr.colorPrimary, Material3Tokens.Primary))
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }, LayoutParams(dp(22), dp(22)))
             addView(LinearLayout(context).apply {
                 orientation = VERTICAL
                 addView(label("添加电量小组件", 13f, false, onSurface()))
                 addView(label("在桌面显示本机电量卡片，可拖动位置", 10.5f, false, onSurfaceVariant()), LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = dp(2) })
-            }, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-            addView(label("›", 19f, false, onSurfaceVariant()))
+            }, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(12) })
+            addView(ImageView(context).apply {
+                setImageResource(R.drawable.ic_chevron_right_24)
+                imageTintList = ColorStateList.valueOf(onSurfaceVariant())
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }, LayoutParams(dp(20), dp(20)))
             setOnClickListener { onAddDesktopWidget(DesktopWidgetType.Battery) }
         }, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = dp(14) })
 
-        addView(MaterialButton(context).apply {
-            text = "Android 电池设置"
-            isAllCaps = false
-            minHeight = dp(48)
-            setOnClickListener { context.startActivity(Intent(Settings.ACTION_BATTERY_SAVER_SETTINGS)) }
-        }, LayoutParams(LayoutParams.WRAP_CONTENT, dp(48)).apply {
-            gravity = Gravity.END
-            topMargin = dp(10)
-        })
+        addView(actionRow("Android 电池设置", "打开系统的电池与省电设置") {
+            context.startActivity(Intent(Settings.ACTION_BATTERY_SAVER_SETTINGS))
+        }, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10) })
     }
 
     private fun buildGamepadPage(parent: LinearLayout) = with(parent) {
@@ -610,31 +907,164 @@ class DesktopSettingsPanel(
 
     private fun buildWifiPage(parent: LinearLayout) = with(parent) {
         val manager = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
-        addView(infoRow("无线局域网", if (manager.isWifiEnabled) "已开启" else "已关闭"))
-        addView(infoRow("附近的网络", "Android 10+ 的扫描与连接由系统网络面板负责"))
-        addView(actionRow("扫描 / 打开系统网络设置", "进入系统互联网连接面板") {
-            val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY) else Intent(Settings.ACTION_WIFI_SETTINGS)
-            context.startActivity(intent)
+        addView(infoRow("无线局域网", DesktopRadioState.wifi(manager).label))
+        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        if (!granted) {
+            addView(radioPermissionRow("授予位置权限", "扫描附近的 Wi-Fi 网络需要位置权限。") {
+                awaitingRadioPermission = true
+                (context as? Activity)?.requestPermissions(
+                    arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION), 4209,
+                )
+            })
+        } else {
+            val networks = runCatching { manager.scanResults }.getOrNull().orEmpty()
+                .filter { it.SSID.isNotBlank() }.distinctBy { it.SSID }.sortedByDescending { it.level }
+            if (networks.isEmpty()) addView(infoRow("附近网络", "暂无扫描结果；请开启位置服务并刷新"))
+            networks.forEach { network ->
+                addView(actionRow(network.SSID, "信号 ${WifiManager.calculateSignalLevel(network.level, 5) + 1}/5 · 点击连接") {
+                    connectWifi(manager, network.SSID, network.capabilities.orEmpty())
+                })
+            }
+            addView(actionRow("刷新附近网络", "系统可能限制扫描频率") {
+                runCatching { manager.startScan() }
+                postDelayed({ if (isAttachedToWindow && selectedCategory == Category.Wifi) renderCategory(Category.Wifi, false) }, 1800)
+            })
+        }
+        addView(actionRow("系统网络设置", "查看系统保存的网络和连接状态") {
+            context.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS))
         })
     }
 
-    private fun buildBluetoothPage(parent: LinearLayout) = with(parent) {
-        val granted = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
-        val adapter = if (granted) runCatching { BluetoothAdapter.getDefaultAdapter() }.getOrNull() else null
-        addView(infoRow("蓝牙", when {
-            !granted -> "需要附近设备权限"
-            adapter?.isEnabled == true -> "已开启"
-            else -> "已关闭"
-        }))
-        addView(infoRow("已配对设备", if (granted) "${runCatching { adapter?.bondedDevices?.size ?: 0 }.getOrDefault(0)} 个" else "授权后可读取"))
-        if (!granted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            addView(actionRow("授予附近设备权限", "用于读取真实蓝牙开关与已配对设备状态") {
-                (context as? Activity)?.requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT), 4208)
-            })
+    private fun connectWifi(manager: WifiManager, ssid: String, capabilities: String) {
+        if (capabilities.contains("EAP", true) || capabilities.contains("WEP", true)) {
+            DesktopFeedback.show(this, "此网络需要在系统 Wi-Fi 设置中连接")
+            context.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS))
+            return
         }
-        addView(actionRow("打开系统蓝牙设置", "配对、连接和断开设备") {
+        val secured = capabilities.contains("PSK", true) || capabilities.contains("SAE", true)
+        val input = TextInputEditText(context).apply {
+            hint = "网络密码"
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        val dialog = com.google.android.material.dialog.MaterialAlertDialogBuilder(context)
+            .setTitle("连接 $ssid")
+            .setNegativeButton("取消", null)
+            .setPositiveButton("连接") { _, _ ->
+                val password = input.text?.toString().orEmpty()
+                val result = runCatching {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        val builder = android.net.wifi.WifiNetworkSuggestion.Builder().setSsid(ssid)
+                        if (secured) {
+                            if (capabilities.contains("SAE", true) && !capabilities.contains("PSK", true)) builder.setWpa3Passphrase(password)
+                            else builder.setWpa2Passphrase(password)
+                        }
+                        manager.addNetworkSuggestions(listOf(builder.build())) == WifiManager.STATUS_NETWORK_SUGGESTIONS_SUCCESS
+                    } else {
+                        @Suppress("DEPRECATION")
+                        val config = android.net.wifi.WifiConfiguration().apply {
+                            SSID = "\"$ssid\""
+                            if (secured) preSharedKey = "\"$password\"" else allowedKeyManagement.set(android.net.wifi.WifiConfiguration.KeyMgmt.NONE)
+                        }
+                        @Suppress("DEPRECATION")
+                        val id = manager.addNetwork(config)
+                        @Suppress("DEPRECATION")
+                        id >= 0 && manager.enableNetwork(id, true)
+                    }
+                }
+                DesktopFeedback.show(this, result.fold(
+                    { if (it) "已提交连接请求；如系统提示请允许连接" else "连接请求未被系统接受，请打开系统网络设置" },
+                    { "连接失败：${it.message}" },
+                ))
+            }
+        if (secured) dialog.setView(input)
+        dialog.show()
+    }
+
+    private fun buildBluetoothPage(parent: LinearLayout) = with(parent) {
+        var radio = DesktopRadioState.bluetooth(context)
+        val devices = LinearLayout(context).apply { orientation = VERTICAL }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
+        ) {
+            radio = DesktopRadioState.NearbyPermission
+        } else if (radio.checked != null) {
+            try {
+                val adapter = BluetoothAdapter.getDefaultAdapter()
+                if (adapter == null) {
+                    radio = DesktopRadioState.NoBluetooth
+                } else {
+                    val paired = adapter.bondedDevices.orEmpty().map { (it.name ?: "蓝牙设备") to it.address }.sortedBy { it.first }
+                    if (paired.isEmpty()) devices.addView(infoRow("已配对设备", "没有已配对设备"))
+                    for ((name, address) in paired) {
+                        devices.addView(actionRow(name, "$address · 点击在系统设置中连接") {
+                            context.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+                        })
+                    }
+                    if (radio == DesktopRadioState.On) {
+                        for (device in discoveredBluetooth.values) {
+                            if (device.bondState == android.bluetooth.BluetoothDevice.BOND_BONDED) continue
+                            devices.addView(actionRow(device.name ?: "未知设备", "${device.address} · 点击配对") {
+                                pairBluetoothDevice(device)
+                            })
+                        }
+                        devices.addView(actionRow("搜索附近蓝牙设备", "搜索后点击设备配对") { startBluetoothDiscovery(adapter) })
+                    }
+                }
+            } catch (_: SecurityException) {
+                devices.removeAllViews()
+                radio = DesktopRadioState.bluetooth(context)
+                if (radio != DesktopRadioState.NearbyPermission) {
+                    devices.addView(infoRow("蓝牙设备", "系统拒绝读取设备信息，请检查应用的附近设备权限。"))
+                }
+            }
+        }
+        addView(infoRow("蓝牙", radio.label))
+        if (radio == DesktopRadioState.NearbyPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            addView(radioPermissionRow("授予附近设备权限", "读取已配对的蓝牙设备需要附近设备权限。") {
+                awaitingRadioPermission = true
+                (context as? Activity)?.requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_SCAN), 4208)
+            })
+        } else if (devices.childCount > 0) addView(devices)
+        addView(actionRow("系统蓝牙设置", "连接或断开已配对设备") {
             context.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
         })
+    }
+
+    private fun pairBluetoothDevice(device: android.bluetooth.BluetoothDevice) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
+        ) {
+            renderCategory(Category.Bluetooth, false)
+            awaitingRadioPermission = true
+            (context as? Activity)?.requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT), 4208)
+            return
+        }
+        try {
+            val paired = device.createBond()
+            DesktopFeedback.show(this, if (paired) "已请求配对，请确认系统提示" else "无法发起配对，请使用系统蓝牙设置")
+        } catch (_: SecurityException) {
+            DesktopFeedback.show(this, "系统拒绝配对，请检查应用的附近设备权限。")
+            renderCategory(Category.Bluetooth, false)
+        }
+    }
+
+    private fun startBluetoothDiscovery(adapter: BluetoothAdapter) {
+        val permission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Manifest.permission.BLUETOOTH_SCAN else Manifest.permission.ACCESS_FINE_LOCATION
+        if (ContextCompat.checkSelfPermission(context, permission) != PackageManager.PERMISSION_GRANTED) {
+            awaitingRadioPermission = true
+            (context as? Activity)?.requestPermissions(arrayOf(permission), 4210)
+            return
+        }
+        if (!bluetoothReceiverRegistered) {
+            val filter = IntentFilter(android.bluetooth.BluetoothDevice.ACTION_FOUND)
+            if (Build.VERSION.SDK_INT >= 33) context.registerReceiver(bluetoothReceiver, filter, Context.RECEIVER_EXPORTED)
+            else context.registerReceiver(bluetoothReceiver, filter)
+            bluetoothReceiverRegistered = true
+        }
+        discoveredBluetooth.clear()
+        val started = runCatching { adapter.startDiscovery() }.getOrDefault(false)
+        DesktopFeedback.show(this, if (started) "正在搜索附近设备" else "搜索未启动，请检查蓝牙状态")
+        renderCategory(Category.Bluetooth, false)
     }
     private fun buildWindowSettings(parent: LinearLayout) = with(parent) {
                 addView(choiceRow("窗口管理方式", DesktopWindowMode.entries, state.windowMode, ::windowModeLabel) {
@@ -659,6 +1089,21 @@ class DesktopSettingsPanel(
         addView(sliderRow("标题栏高度", state.windowTitleBarHeightDp, 32, 72, " dp") { update { copy(windowTitleBarHeightDp = it) } }.apply {
             visibility = if (state.displayMode == DesktopDisplayMode.Desktop || state.windowChromeStyle == DesktopWindowChromeStyle.TitleBar) View.VISIBLE else View.GONE
         })
+        val titleBlurRadiusRow = sliderRow("标题栏模糊半径", state.windowTitleBarBlurRadiusDp, 4, 32, " dp") {
+            update { copy(windowTitleBarBlurRadiusDp = it) }
+        }.apply { visibility = if (state.windowTitleBarBlurEnabled) View.VISIBLE else View.GONE }
+        addView(toggleRow("应用窗口标题栏高斯模糊", "模糊标题栏下方靠近上沿的窗口内容", state.windowTitleBarBlurEnabled) { enabled ->
+            update { copy(windowTitleBarBlurEnabled = enabled) }
+            animateSettingsRowVisibility(titleBlurRadiusRow, enabled)
+        })
+        addView(titleBlurRadiusRow)
+        addView(toggleRow("应用窗口标题栏倒影", "将标题栏下方的窗口内容上下翻转后显示在标题栏", state.windowTitleBarReflectionEnabled) {
+            update { copy(windowTitleBarReflectionEnabled = it) }
+        })
+        addView(infoRow("窗口资源策略", "限帧作用于托管的 Android / Windows 窗口；最小化释放编码器仅作用于 Android 托管应用。"))
+        addView(sliderRow("托管窗口失焦帧率（5–60）", state.unfocusedWindowFps, 5, 60, " fps") { update { copy(unfocusedWindowFps = it) } })
+        addView(sliderRow("失焦多久后限帧（0–180）", state.unfocusedWindowDelaySeconds, 0, 180, " 秒") { update { copy(unfocusedWindowDelaySeconds = it) } })
+        addView(sliderRow("最小化后释放编码器（0–60）", state.minimizedWindowReleaseSeconds, 0, 60, " 秒") { update { copy(minimizedWindowReleaseSeconds = it) } })
         addView(infoRow("独立窗口", windowRouteUserSummary()))
         addView(choiceRow("特权通道", DesktopPrivilegeChannel.entries, state.privilegeChannel, ::privilegeChannelLabel) {
             update { copy(privilegeChannel = it) }
@@ -684,7 +1129,27 @@ class DesktopSettingsPanel(
             "Meta+←/→ 聚焦 · Meta+Ctrl+←/→ 重排 · Meta+V 浮动切换 · Meta+Shift+V 平铺/浮动焦点切换 · Meta+Shift+F 全屏 · Meta+Q 关闭",
         ))
         addView(infoRow("最小化", "Alt+M 最小化当前窗口"))
-        addView(infoRow("自由窗口", "窗口保持独立大小与位置，标题栏可拖动，边缘和角落可连续调整大小；平铺和浮动窗口均可点击置顶，弹窗保持在上层"))
+        addView(infoRow("自由窗口", if (state.displayMode == DesktopDisplayMode.Android) {
+            "移动模式中的自有应用全屏打开。"
+        } else {
+            "窗口保持独立大小与位置，标题栏可拖动；桌面模式通过全屏或布局改变尺寸；平铺和浮动窗口均可点击置顶，弹窗保持在上层"
+        }))
+    }
+
+    private fun buildMobileAppsSettings(parent: LinearLayout) = with(parent) {
+        addView(infoRow("默认应用", "hegimi 和设置始终显示；开启其他应用后可在抽屉中打开或添加到桌面。"))
+        mobileBuiltinApps().filterNot {
+            it.packageName == "io.github.androiddesktop.internal.settings" ||
+                it.packageName == "io.github.androiddesktop.internal.nekoagent"
+        }.forEach { app ->
+            val visible = mobileVisibility.isVisible(app.packageName)
+            addView(toggleRow(app.label, app.description, visible) { enabled ->
+                mobileVisibility.setVisible(app.packageName, enabled)
+                onMobileBuiltinVisibilityChanged()
+                renderCategory(Category.Appearance, animate = false)
+            })
+            if (visible) addView(actionRow("添加 " + app.label + " 到桌面", "") { onAddMobileBuiltin(app) })
+        }
     }
 
     private fun buildLauncherSettings(parent: LinearLayout) = with(parent) {
@@ -711,8 +1176,8 @@ class DesktopSettingsPanel(
 
     /** 移动模式桌面网格：与启动台网格互相独立，改动后桌面图标立即重新排布。 */
     private fun buildDesktopGridSettings(parent: LinearLayout) = with(parent) {
-        addView(sliderRow("桌面每行图标", state.desktopColumns, 3, 12, " 个") { update { copy(desktopColumns = it) } })
-        addView(sliderRow("桌面每屏行数", state.desktopRows, 3, 12, " 行") { update { copy(desktopRows = it) } })
+        addView(sliderRow("桌面每行图标", state.desktopColumns, 3, 24, " 个") { update { copy(desktopColumns = it) } })
+        addView(sliderRow("桌面每屏行数", state.desktopRows, 3, 24, " 行") { update { copy(desktopRows = it) } })
         addView(infoRow("桌面网格", "${state.desktopColumns} × ${state.desktopRows} = ${state.desktopColumns * state.desktopRows} 个图标/屏；改动后自动重排"))
     }
         private fun customMonetPalette(): View = LinearLayout(context).apply {
@@ -735,7 +1200,8 @@ class DesktopSettingsPanel(
                 minHeight = 0
                 insetTop = 0
                 insetBottom = 0
-                cornerRadius = dp(16)
+                // 52dp 种子色块：圆角取高度一半，呈现正圆色片而不是小圆角方块。
+                cornerRadius = dp(26)
                 backgroundTintList = ColorStateList.valueOf(seed)
                 strokeWidth = if (selected) dp(3) else dp(1)
                 strokeColor = ColorStateList.valueOf(if (selected) onSurface() else Material3Tokens.OutlineVariant)
@@ -752,22 +1218,25 @@ class DesktopSettingsPanel(
         }
         addView(grid, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
 
-        val field = TextInputLayout(context).apply {
-            hint = "自定义 HEX 种子色（#RRGGBB）"
-            boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_OUTLINE
-        }
-        val input = TextInputEditText(context).apply {
-            setSingleLine(true)
-            setText(formatSeed(state.customColorSeedArgb))
-            contentDescription = "自定义 Material 种子色"
-        }
-        field.addView(input, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        val field = MaterialSurfaceControls.inputField(
+            context = context,
+            hint = "自定义 HEX 种子色（#RRGGBB）",
+            contentDescription = "自定义 Material 种子色",
+            singleLine = true,
+        )
+        val input = field.editText as TextInputEditText
+        input.setText(formatSeed(state.customColorSeedArgb))
         addView(field, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = dp(12) })
-        addView(MaterialButton(context).apply {
-            text = "应用种子色"
-            isAllCaps = false
-            minHeight = dp(48)
-            setOnClickListener {
+        addView(DesktopCapsuleControls.capsuleButton(
+            context = context,
+            iconRes = R.drawable.ic_save_24,
+            description = "应用种子色",
+            heightPx = dp(48),
+            contentColor = onSurfaceVariant(),
+            widthRatio = 1f,
+            filled = false,
+        ) {
+            run {
                 val parsed = parseSeed(input.text?.toString().orEmpty())
                 if (parsed == null) {
                     field.error = "请输入 #RRGGBB 格式颜色"
@@ -776,7 +1245,7 @@ class DesktopSettingsPanel(
                     update { copy(colorSource = DesktopColorSource.Custom, customColorSeedArgb = parsed) }
                 }
             }
-        }, LayoutParams(LayoutParams.WRAP_CONTENT, dp(48)).apply { gravity = Gravity.END; topMargin = dp(8) })
+        }, LayoutParams(dp(48), dp(48)).apply { gravity = Gravity.END; topMargin = dp(8) })
     }
 
     private fun materialColorHierarchyPreview(): View = LinearLayout(context).apply {
@@ -821,26 +1290,29 @@ class DesktopSettingsPanel(
         orientation = VERTICAL
         setPadding(0, dp(10), 0, dp(12))
         addView(label("网络图片 / 图片 API", 12f, true, onSurfaceVariant()))
-        val field = TextInputLayout(context).apply {
-            hint = "https://…"
-            boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_OUTLINE
-        }
-        val input = TextInputEditText(context).apply {
-            setSingleLine(true)
-            setText(state.wallpaperUrl)
-            contentDescription = "网络壁纸 URL"
-        }
-        field.addView(input, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        val field = MaterialSurfaceControls.inputField(
+            context = context,
+            hint = "https://…",
+            contentDescription = "网络壁纸 URL",
+            singleLine = true,
+        )
+        val input = field.editText as TextInputEditText
+        input.setText(state.wallpaperUrl)
         addView(field, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
-        addView(MaterialButton(context).apply {
-            text = "应用网络壁纸"
-            isAllCaps = false
-            minHeight = dp(48)
-            setOnClickListener {
+        addView(DesktopCapsuleControls.capsuleButton(
+            context = context,
+            iconRes = R.drawable.ic_save_24,
+            description = "应用网络壁纸",
+            heightPx = dp(48),
+            contentColor = onSurfaceVariant(),
+            widthRatio = 1f,
+            filled = false,
+        ) {
+            run {
                 val url = input.text?.toString()?.trim().orEmpty()
                 update { copy(wallpaperMode = DesktopWallpaperMode.Remote, wallpaperUrl = url) }
             }
-        }, LayoutParams(LayoutParams.WRAP_CONTENT, dp(48)).apply { gravity = Gravity.END; topMargin = dp(8) })
+        }, LayoutParams(dp(48), dp(48)).apply { gravity = Gravity.END; topMargin = dp(8) })
     }
 
         private fun buildRemoteSettings(parent: LinearLayout) = with(parent) {
@@ -910,7 +1382,7 @@ class DesktopSettingsPanel(
         addView(toggleRow("关闭窗口最小化动画", "开启后直接隐藏，不播放收拢动画", !state.dockMinimizeAnimationEnabled) { update { copy(dockMinimizeAnimationEnabled = !it) } })
         addView(toggleRow("按住 Shift 键减慢最小化动画", "按住 Shift 时动画时长放慢到三分之一", state.dockMinimizeShiftSlow) { update { copy(dockMinimizeShiftSlow = it) } })
         addView(toggleRow("将窗口最小化至应用程序图标", "开启后最小化目标对齐应用图标而不是预览条", state.dockMinimizeToAppIcon) { update { copy(dockMinimizeToAppIcon = it) } })
-        addView(toggleRow("定时刷新后台预览", "轮流更新后台内置窗口的缩略图", state.dockMinimizeLiveRefresh) { update { copy(dockMinimizeLiveRefresh = it) } })
+        addView(toggleRow("定时刷新后台预览", "悬停后台内置窗口的 Dock 图标时，持续更新预览画面", state.dockMinimizeLiveRefresh) { update { copy(dockMinimizeLiveRefresh = it) } })
         addView(sliderRow("最小化窗口图标位置（右侧偏移）", state.dockMinimizeIconOffsetDp, 0, 320, " dp") { update { copy(dockMinimizeIconOffsetDp = it) } })
         addView(choiceRow("最小化窗口使用特效", DesktopDockMinimizeEffect.entries, state.dockMinimizeEffect, ::dockMinimizeEffectLabel) { update { copy(dockMinimizeEffect = it) } })
         addView(sliderRow("最小化窗口动画速度", state.dockMinimizeAnimationSpeedPercent, 25, 300, "%") { update { copy(dockMinimizeAnimationSpeedPercent = it) } })
@@ -934,9 +1406,23 @@ class DesktopSettingsPanel(
             update { copy(finderSurfaceStyle = style) }
             renderCategory(Category.TopBar, animate = false)
         })
+        addView(choiceRow("布局模式", DesktopTopBarLayoutStyle.entries, state.finderLayoutStyle, ::topBarLayoutLabel) { style ->
+            update { copy(finderLayoutStyle = style) }
+            renderCategory(Category.TopBar, animate = false)
+        })
         addView(toggleRow("显示顶栏", "DMS / niri 三段式顶栏", state.finderEnabled) { update { copy(finderEnabled = it) } })
         addView(sliderRow("高度", state.finderHeightDp, 48, 72, " dp") { update { copy(finderHeightDp = it) } })
-        addView(sliderRow("卡片圆角", state.finderCornerRadiusDp, 8, 32, " dp") { update { copy(finderCornerRadiusDp = it) } })
+        // 需求 14：顶栏透明度入口，同时影响顶栏本体与展开卡片（卡片由 cardSurfaceColor 取同源透明度）。
+        addView(sliderRow("透明度", state.finderOpacityPercent, 20, 100, "%") {
+            update { copy(finderOpacityPercent = it) }
+            renderCategory(Category.TopBar, animate = false)
+        })
+        addView(sliderRow("顶栏圆角", state.finderCornerRadiusDp, 8, 32, " dp") { update { copy(finderCornerRadiusDp = it) } })
+        addView(sliderRow("连接与卡片圆角", state.finderConnectedRadiusDp, 0, 40, " dp") { update { copy(finderConnectedRadiusDp = it) } })
+        if (state.finderLayoutStyle == DesktopTopBarLayoutStyle.TripleSection) {
+            addView(sliderRow("三段最小间距", state.finderSectionGapDp, 0, 32, " dp") { update { copy(finderSectionGapDp = it) } })
+            addView(sliderRow("三段左右内边距", state.finderSideInsetDp, 0, 32, " dp") { update { copy(finderSideInsetDp = it) } })
+        }
         addView(infoRow("背景", "三段胶囊卡片支持高斯、亚克力、透明与 Material 不透明层级色"))
         val blurRadiusRow = sliderRow("模糊半径", state.finderBlurRadiusDp, 4, 40, " dp") { update { copy(finderBlurRadiusDp = it) } }.apply {
             visibility = if (state.finderSurfaceStyle == DesktopSurfaceStyle.Gaussian || state.finderSurfaceStyle == DesktopSurfaceStyle.Acrylic) View.VISIBLE else View.GONE
@@ -1006,7 +1492,7 @@ class DesktopSettingsPanel(
                     isFocusable = true
                     background = Material3Tokens.ripple(Color.TRANSPARENT, dp(14))
                     addView(ImageView(context).apply {
-                        setImageDrawable(MonochromeIconTint.of("pkg:$packageName", appInfo.second, onSurfaceVariant(), resources = context.resources))
+                        setImageDrawable(MonochromeIconTint.appIcon("pkg:$packageName", appInfo.second, onSurfaceVariant(), resources = context.resources))
                         scaleType = ImageView.ScaleType.CENTER_INSIDE
                         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
                     }, LayoutParams(dp(36), dp(36)).apply { marginEnd = dp(10) })
@@ -1063,7 +1549,7 @@ class DesktopSettingsPanel(
                     cardElevation = 0f
                     setCardBackgroundColor(themeColor(com.google.android.material.R.attr.colorSurfaceContainer, Material3Tokens.SurfaceContainer))
                     addView(ImageView(context).apply {
-                        setImageDrawable(MonochromeIconTint.of("pkg:$pkg", icon, onSurfaceVariant(), resources = context.resources))
+                        setImageDrawable(MonochromeIconTint.appIcon("pkg:$pkg", icon, onSurfaceVariant(), resources = context.resources))
                         scaleType = ImageView.ScaleType.FIT_CENTER
                         setPadding(dp(8), dp(8), dp(8), dp(8))
                     }, FrameLayout.LayoutParams(dp(44), dp(44)))
@@ -1091,6 +1577,71 @@ class DesktopSettingsPanel(
         buildStartMenuSettings(this)
     }
 
+    /** 需求 18：终端外观设置（由 F 的 TerminalAppearance 消费）。 */
+    private fun buildTerminalAppearancePage(parent: LinearLayout) = with(parent) {
+        addView(sliderRow("背景不透明度", state.terminalBackgroundOpacity, 0, 100, "%") {
+            update { copy(terminalBackgroundOpacity = it) }
+        })
+        addView(sliderRow("终端字号", state.terminalFontSizeSp, 8, 28, " sp") {
+            update { copy(terminalFontSizeSp = it) }
+        })
+        addView(toggleRow("模拟透明背景", "开启后终端背景透出桌面壁纸", state.terminalTransparentBackground) {
+            update { copy(terminalTransparentBackground = it) }
+        })
+        addView(infoRow("生效方式", "修改后新打开的终端窗口使用新外观；已打开的窗口重新打开终端应用即可应用"))
+    }
+
+    /** 需求 15：数据包热更新（由子代理 E 的 DataPackSettingsView 提供，保留安装包更新兼容）。 */
+    private fun buildUpdatesPage(parent: LinearLayout) = with(parent) {
+        addView(DataPackSettingsView(
+            context = context,
+            updater = DataPackUpdater(context),
+            onMessage = { message -> DesktopFeedback.show(this, message) },
+            onOpenPackWeb = { entryPath ->
+                val name = entryPath.substringAfterLast('/').ifEmpty { "数据包 Web 应用" }
+                onOpenWebApp?.invoke("数据包 · $name", entryPath)
+            },
+            onInstallApk = onInstallApk,
+        ))
+        addView(actionRow("查看 API 文档", "使用官方文档，离线时查看随应用附带的版本") {
+            loadApiDocs(DEFAULT_API_DOCS_URL)
+        })
+    }
+
+    private fun loadApiDocs(url: String) {
+        DesktopFeedback.show(this, "正在获取 API 文档")
+        Thread {
+            val remote = if (url.isNotEmpty()) runCatching {
+                val connection = java.net.URL(url).openConnection() as java.net.HttpURLConnection
+                try {
+                    connection.connectTimeout = 10000
+                    connection.readTimeout = 15000
+                    require(connection.responseCode in 200..299) { "HTTP ${connection.responseCode}" }
+                    connection.inputStream.bufferedReader().use { it.readText() }
+                } finally { connection.disconnect() }
+            }.getOrNull() else null
+            val text = remote ?: runCatching {
+                val updated = DataPackUpdater(context).resolveAsset("docs/NEKO-System-API.md")
+                if (updated != null) updated.readText()
+                else context.assets.open("docs/NEKO-System-API.md").bufferedReader().use { it.readText() }
+            }.getOrElse { "API 文档不可用：${it.message}" }
+            post {
+                if (!isAttachedToWindow) return@post
+                val body = TextView(context).apply {
+                    this.text = text
+                    textSize = 14f
+                    setTextColor(onSurface())
+                    setPadding(dp(24), dp(12), dp(24), dp(24))
+                    setTextIsSelectable(true)
+                }
+                val scroll = ScrollView(context).apply { addView(body) }
+                com.google.android.material.dialog.MaterialAlertDialogBuilder(context)
+                    .setTitle(if (remote != null) "API 文档" else "API 文档（离线）")
+                    .setView(scroll).setPositiveButton("关闭", null).show()
+            }
+        }.start()
+    }
+
     private fun buildStartMenuSettings(parent: LinearLayout) = with(parent) {
         addView(choiceRow("样式", DesktopStartMenuStyle.entries, state.startMenuStyle, ::startMenuLabel) { update { copy(startMenuStyle = it) } })
         addView(infoRow("启用状态", if (state.bottomBarEnabled) "底栏已开启，开始菜单可用" else "底栏关闭时开始菜单不占用桌面"))
@@ -1103,8 +1654,15 @@ class DesktopSettingsPanel(
             renderCategory(Category.BottomBar, animate = false)
         })
         addView(toggleRow("启用底栏", "类 Windows 11 的居中任务栏", state.bottomBarEnabled) { update { copy(bottomBarEnabled = it) } })
+        addView(toggleRow(context.getString(R.string.bottom_bar_show_clock), context.getString(R.string.bottom_bar_show_clock_description), state.bottomBarShowClock) { update { copy(bottomBarShowClock = it) } })
+        addView(toggleRow(context.getString(R.string.bottom_bar_show_system), context.getString(R.string.bottom_bar_show_system_description), state.bottomBarShowSystemInfo) { update { copy(bottomBarShowSystemInfo = it) } })
+        addView(toggleRow(context.getString(R.string.bottom_bar_show_running), context.getString(R.string.bottom_bar_show_running_description), state.bottomBarShowRunningApps) { update { copy(bottomBarShowRunningApps = it) } })
+        addView(choiceRow("布局模式", DesktopBottomBarLayoutStyle.entries, state.bottomBarLayoutStyle, ::bottomBarLayoutLabel) {
+            update { copy(bottomBarLayoutStyle = it) }
+        })
         addView(choiceRow("方向", DesktopBarDirection.entries, state.bottomBarDirection, ::directionLabel) { update { copy(bottomBarDirection = it) } })
         addView(sliderRow("大小", state.bottomBarSizePercent, 75, 140, "%") { update { copy(bottomBarSizePercent = it) } })
+        addView(sliderRow("离屏幕底部间距", state.bottomBarBottomGapDp, 0, 64, " dp") { update { copy(bottomBarBottomGapDp = it) } })
         addView(sliderRow("透明度", state.bottomBarOpacityPercent, 20, 100, "%") { update { copy(bottomBarOpacityPercent = it) } }.apply {
             visibility = if (state.bottomBarSurfaceStyle == DesktopSurfaceStyle.Solid) View.GONE else View.VISIBLE
         })
@@ -1114,13 +1672,74 @@ class DesktopSettingsPanel(
     private fun List<String>.withMembership(value: String, enabled: Boolean): List<String> =
         if (enabled) (this + value).distinct() else filterNot { it == value }
 
-        private fun actionRow(name: String, supportingText: String, onClick: () -> Unit): View = MaterialButton(context).apply {
-        text = name
-        isAllCaps = false
-        minHeight = dp(56)
-        contentDescription = "$name · $supportingText"
-        setOnClickListener { onClick() }
+    private fun radioPermissionRow(name: String, reason: String, onClick: () -> Unit): View {
+        val explanation = label(reason, 12f, false, onSurface())
+        val action = MaterialButton(context).apply {
+            text = "授予权限"
+            contentDescription = name
+            textSize = 12f
+            minWidth = 0
+            minimumWidth = 0
+            minHeight = dp(48)
+            setPadding(dp(8), 0, dp(8), 0)
+            setOnClickListener { onClick() }
+        }
+        val bodyParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+        val buttonParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT)
+        return object : LinearLayout(context) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                val width = MeasureSpec.getSize(widthMeasureSpec) - paddingLeft - paddingRight
+                val buttonWidth = action.paint.measureText(action.text.toString()) + action.paddingLeft + action.paddingRight
+                val stacked = width < buttonWidth + dp(8) + explanation.textSize * 10
+                orientation = if (stacked) VERTICAL else HORIZONTAL
+                bodyParams.width = if (stacked) LayoutParams.MATCH_PARENT else 0
+                bodyParams.weight = if (stacked) 0f else 1f
+                buttonParams.marginStart = if (stacked) 0 else dp(8)
+                buttonParams.topMargin = if (stacked) dp(4) else 0
+                super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+            }
+        }.apply {
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+            background = Material3Tokens.surface(Material3Tokens.SurfaceContainerHigh, dp(18))
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(6) }
+            addView(explanation, bodyParams)
+            addView(action, buttonParams)
+        }
     }
+
+    /** 面板内的跳转/操作入口：图标 + 文案 + 尾部箭头，保持 Material 列表行的可读性。 */
+    private fun actionRow(name: String, supportingText: String, onClick: () -> Unit): View =
+        LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(64)
+            setPadding(dp(16), dp(10), dp(12), dp(10))
+            contentDescription = "$name · $supportingText"
+            background = Material3Tokens.ripple(Material3Tokens.SurfaceContainerHigh, dp(18))
+            isClickable = true
+            isFocusable = true
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(6) }
+            addView(ImageView(context).apply {
+                setImageResource(R.drawable.ic_open_24)
+                imageTintList = ColorStateList.valueOf(themeColor(androidx.appcompat.R.attr.colorPrimary, Material3Tokens.Primary))
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }, LayoutParams(dp(22), dp(22)))
+            addView(LinearLayout(context).apply {
+                orientation = VERTICAL
+                addView(label(name, 13f, false, onSurface()))
+                if (supportingText.isNotBlank()) {
+                    addView(label(supportingText, 10.5f, false, onSurfaceVariant()), LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = dp(2) })
+                }
+            }, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(12) })
+            addView(ImageView(context).apply {
+                setImageResource(R.drawable.ic_chevron_right_24)
+                imageTintList = ColorStateList.valueOf(onSurfaceVariant())
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }, LayoutParams(dp(20), dp(20)))
+            setOnClickListener { onClick() }
+            DesktopCapsuleControls.installPressFeedback(this)
+        }
 
 
     private fun scalePresetLabel(value: Int): String = when (value) {
@@ -1218,6 +1837,7 @@ class DesktopSettingsPanel(
         state = store.load().transform()
         store.save(state)
         onCustomizationChanged(state)
+        applyAdaptiveLayout()
     }
 
         private fun <T> choiceRow(
@@ -1242,6 +1862,11 @@ class DesktopSettingsPanel(
         val field = TextInputLayout(context, null, com.google.android.material.R.attr.textInputOutlinedExposedDropdownMenuStyle).apply {
             hint = name
             boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_OUTLINE
+            val corner = dp(MaterialSurfaceControls.CORNER_DP).toFloat()
+            setBoxCornerRadii(corner, corner, corner, corner)
+            boxStrokeColor = Material3Tokens.Outline
+            setBoxStrokeWidth(dp(1))
+            setBoxStrokeWidthFocused(dp(2))
             endIconMode = TextInputLayout.END_ICON_DROPDOWN_MENU
             addView(input, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         }
@@ -1256,7 +1881,9 @@ class DesktopSettingsPanel(
         onValueCommitted: (Int) -> Unit,
     ): View = LinearLayout(context).apply {
         orientation = VERTICAL
-        setPadding(0, dp(10), 0, dp(12))
+        setPadding(dp(16), dp(10), dp(16), dp(10))
+        background = Material3Tokens.surface(Material3Tokens.SurfaceContainerLow, dp(18))
+        layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(6) }
         val valueText = label("$name  $value$suffix", 12f, true, onSurfaceVariant())
         addView(valueText)
         val slider = Slider(context).apply {
@@ -1272,6 +1899,7 @@ class DesktopSettingsPanel(
                 override fun onStopTrackingTouch(slider: Slider) = onValueCommitted(slider.value.toInt())
             })
         }
+        DesktopCapsuleControls.styleCapsuleSlider(slider)
         addView(slider, LayoutParams(LayoutParams.MATCH_PARENT, dp(48)).apply { topMargin = dp(4) })
     }
 
@@ -1313,8 +1941,10 @@ class DesktopSettingsPanel(
         LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = dp(56)
-            setPadding(0, dp(7), 0, dp(7))
+            minimumHeight = dp(64)
+            setPadding(dp(16), dp(8), dp(8), dp(8))
+            background = Material3Tokens.surface(Material3Tokens.SurfaceContainerLow, dp(18))
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(6) }
             addView(LinearLayout(context).apply {
                 orientation = VERTICAL
                 addView(label(name, 13f, false, onSurface()))
@@ -1361,29 +1991,33 @@ class DesktopSettingsPanel(
     }
 
     private fun categoryIcon(category: Category): Int = when (category) {
-        Category.Appearance -> android.R.drawable.ic_menu_gallery
-        Category.Display -> android.R.drawable.ic_menu_view
-        Category.Desktop -> android.R.drawable.ic_menu_manage
-        Category.Dock -> android.R.drawable.ic_menu_directions
-        Category.TopBar -> android.R.drawable.ic_menu_info_details
-        Category.BottomBar -> android.R.drawable.ic_menu_more
-        Category.Window -> android.R.drawable.ic_menu_crop
-        Category.Launcher -> android.R.drawable.ic_menu_agenda
-        Category.FileApplications -> android.R.drawable.ic_menu_set_as
-        Category.Shortcuts -> android.R.drawable.ic_menu_preferences
-        Category.Battery -> android.R.drawable.ic_menu_recent_history
-        Category.Gamepad -> android.R.drawable.ic_menu_compass
-        Category.Wifi -> android.R.drawable.ic_menu_share
-        Category.Bluetooth -> android.R.drawable.ic_menu_send
-        Category.Remote -> android.R.drawable.ic_menu_upload
+        Category.Appearance -> R.drawable.ic_wallpaper_24
+        Category.Display -> R.drawable.ic_desktop_24
+        Category.Desktop -> R.drawable.ic_view_grid_24
+        Category.Dock -> R.drawable.ic_dock_24
+        Category.TopBar -> R.drawable.ic_tune_24
+        Category.BottomBar -> R.drawable.ic_material_apps_24
+        Category.Window -> R.drawable.ic_desktop_file_24
+        Category.Launcher -> R.drawable.ic_launchpad_apps_24
+        Category.MobileApps -> R.drawable.ic_apps_24
+        Category.FileApplications -> R.drawable.ic_folder_24
+        Category.Terminal -> R.drawable.ic_terminal_24
+        Category.Updates -> R.drawable.ic_update_24
+        Category.Shortcuts -> R.drawable.ic_keyboard_24
+        Category.Battery -> R.drawable.ic_battery_24
+        Category.Gamepad -> R.drawable.ic_gamepad_24
+        Category.Wifi -> R.drawable.ic_wifi_24
+        Category.Bluetooth -> R.drawable.ic_bluetooth_24
+        Category.Remote -> R.drawable.ic_wireless_debug
     }
     private fun navigationItemBackground(): StateListDrawable {
         val checked = GradientDrawable().apply {
-            cornerRadius = dp(18).toFloat()
+            // 导航项高度 48dp：圆角取一半，选中态是 Material 3 的胶囊指示器。
+            cornerRadius = dp(24).toFloat()
             setColor(themeColor(com.google.android.material.R.attr.colorSecondaryContainer, Material3Tokens.SecondaryContainer))
         }
         val normal = GradientDrawable().apply {
-            cornerRadius = dp(18).toFloat()
+            cornerRadius = dp(24).toFloat()
             setColor(Color.TRANSPARENT)
         }
         return StateListDrawable().apply {
@@ -1446,7 +2080,7 @@ class DesktopSettingsPanel(
      * details only added noise here.
      */
     private fun windowRouteUserSummary(): String =
-        "应用在独立窗口中打开，可自由移动、缩放、最小化；切到前台后窗口与内容会恢复。使用前需要先选择一种特权通道并完成授权。"
+        "应用在独立窗口中打开，可移动、最小化；仅移动模式可拖动四边或四角调整大小，桌面模式通过全屏或布局改变尺寸；切到前台后窗口与内容会恢复。使用前需要先选择一种特权通道并完成授权。"
 
     /** Where each privilege channel comes from and what the user must do to authorize it. */
     private fun privilegeChannelUserSummary(value: DesktopPrivilegeChannel): String = when (value) {
@@ -1516,6 +2150,24 @@ class DesktopSettingsPanel(
     private fun startMenuLabel(value: DesktopStartMenuStyle): String = when (value) {
         DesktopStartMenuStyle.Windows11 -> "Win11"
         DesktopStartMenuStyle.Tiles -> "磁贴"
+    }
+
+    private fun bottomBarLayoutLabel(value: DesktopBottomBarLayoutStyle): String = when (value) {
+        DesktopBottomBarLayoutStyle.FullWidth -> "全宽底栏"
+        DesktopBottomBarLayoutStyle.SingleIsland -> "单岛（悬浮）"
+        DesktopBottomBarLayoutStyle.DoubleIsland -> "左右双岛"
+        DesktopBottomBarLayoutStyle.TripleIsland -> "三岛（中小大）"
+    }
+
+    private fun topBarLayoutLabel(value: DesktopTopBarLayoutStyle): String = when (value) {
+        DesktopTopBarLayoutStyle.FullWidth -> "全宽（连续材质）"
+        DesktopTopBarLayoutStyle.TripleSection -> "三段式（左中右分离）"
+    }
+
+    private fun wallpaperScaleModeLabel(value: WallpaperScaleMode): String = when (value) {
+        WallpaperScaleMode.Crop -> "裁切铺满"
+        WallpaperScaleMode.Fit -> "完整适配"
+        WallpaperScaleMode.Stretch -> "拉伸铺满"
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()

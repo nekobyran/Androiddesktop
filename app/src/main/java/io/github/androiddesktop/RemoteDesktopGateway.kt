@@ -1,10 +1,13 @@
 package io.github.androiddesktop
 
 import android.content.Context
+import android.content.pm.LauncherApps
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.os.Build
 import android.os.SystemClock
+import android.os.UserManager
+import android.util.Base64
 import android.util.Log
 import android.view.KeyEvent
 
@@ -16,11 +19,17 @@ import java.net.InetAddress
 
 import java.net.ServerSocket
 import java.net.Socket
+import java.io.File
 import java.security.SecureRandom
 
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import org.json.JSONArray
+import org.json.JSONObject
 
 object RemoteDesktopGateway {
     private const val TAG = "AndroiddesktopRemote"
@@ -36,6 +45,7 @@ object RemoteDesktopGateway {
     private const val MAX_LINE_BYTES = 4096
     private const val MAX_PAIR_FAILURES = 5
     private const val PAIR_LOCK_MS = 60_000L
+    private const val APP_IDLE_RELEASE_MS = 15_000L
 
     /**
      * A stream handle is a single-use bearer ticket minted by display-create. It replaces the
@@ -56,7 +66,15 @@ object RemoteDesktopGateway {
     private val workers = Executors.newCachedThreadPool { runnable ->
         Thread(runnable, "Androiddesktop-remote-worker").apply { isDaemon = true }
     }
+    private val idleReleaser = Executors.newSingleThreadScheduledExecutor { runnable ->
+        Thread(runnable, "Androiddesktop-remote-idle-release").apply { isDaemon = true }
+    }
     private val streamProxies = ConcurrentHashMap<Int, StreamProxy>()
+    private class DesktopLaunch {
+        val ready = CountDownLatch(1)
+        @Volatile var onCorrectDisplay = false
+    }
+    private val desktopLaunches = ConcurrentHashMap<Int, DesktopLaunch>()
     private val secureRandom = SecureRandom()
     private val pairingLock = Any()
 
@@ -93,6 +111,10 @@ object RemoteDesktopGateway {
         }
 
         controlServer = server
+        runCatching {
+            val dir = appContext.getExternalFilesDir(null) ?: error("external files unavailable")
+            File(dir, "androiddesktop-remote.port").writeText("${server.localPort}\n")
+        }.onFailure { Log.w(TAG, "Unable to publish remote port", it) }
         registerMdns(server.localPort)
         workers.execute { acceptControlLoop(server) }
 
@@ -185,15 +207,25 @@ object RemoteDesktopGateway {
                 handleInputClient(client, input, output, parts)
                 return
             }
+            if (parts.firstOrNull() == CONTROL_PROTOCOL_PREFIX && parts.getOrNull(2) == "host-window") {
+                handleHostWindow(client, input, output, parts)
+                return
+            }
             if (parts.size == 3 && parts[1] == "stream") {
                 val token = parts[0]
                 val handle = parts[2]
-                val authenticated = pairingStore.authenticate(token) ?: return
+                val authenticated = pairingStore.authenticate(token) ?: run {
+                    Log.w(TAG, "video stream rejected: authentication failed")
+                    return
+                }
                 val proxy = streamProxies.values.firstOrNull { candidate ->
                     !candidate.isClosed &&
                         candidate.ownerClientId == authenticated.clientId &&
                         candidate.ownsHandle(handle)
-                } ?: return
+                } ?: run {
+                    Log.w(TAG, "video stream rejected: display session unavailable")
+                    return
+                }
             proxy.pipeTo(client, output)
                 return
             }
@@ -228,7 +260,135 @@ object RemoteDesktopGateway {
             "ping" -> "OK Androiddesktop model=${sanitizeField(Build.MODEL)} deviceId=${pairingStore.deviceId}"
             "display-create" -> createDisplay(command, authenticated.clientId)
             "display-release" -> releaseDisplay(command, authenticated.clientId)
+            "app-list" -> listApps(command)
+            "app-open" -> openApp(command, authenticated.clientId)
+            "app-resize" -> resizeApp(command, authenticated.clientId)
             else -> "ERR unknown command"
+        }
+    }
+
+    private fun listApps(parts: List<String>): String {
+        if (parts.size != 1) return "ERR usage app-list"
+        val apps = visibleApps()
+        val encoded = Base64.encodeToString(apps.toString().toByteArray(Charsets.UTF_8), Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+        return "OK appList data=$encoded"
+    }
+
+    private fun visibleApps(): JSONArray {
+        val launcher = appContext.getSystemService(LauncherApps::class.java)
+        val users = appContext.getSystemService(UserManager::class.java).userProfiles
+        val apps = JSONArray()
+        val seen = HashSet<String>()
+        for (user in users) {
+            for (activity in launcher.getActivityList(null, user)) {
+                val packageName = activity.componentName.packageName
+                val userId = activity.applicationInfo.uid / 100_000
+                if (!seen.add("$userId:$packageName")) continue
+                apps.put(JSONObject().put("package", packageName).put("user", userId).put("label", activity.label.toString()))
+            }
+        }
+        for (app in LauncherAppRepository(appContext).cloneApps()) {
+            if (seen.add("${app.userId}:${app.packageName}")) {
+                apps.put(JSONObject().put("package", app.packageName).put("user", app.userId).put("label", app.label))
+            }
+        }
+        return apps
+    }
+
+    private fun openApp(parts: List<String>, owner: String): String {
+        if (parts.size != 6) return "ERR usage app-open|width|height|fps|package|user"
+        val width = parts[1].toIntOrNull() ?: return "ERR invalid width"
+        val height = parts[2].toIntOrNull() ?: return "ERR invalid height"
+        val fps = parts[3].toIntOrNull() ?: return "ERR invalid fps"
+        val packageName = parts[4]
+        val userId = parts[5].toIntOrNull() ?: return "ERR invalid user"
+        if (!packageName.matches(Regex("[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)+")) || userId < 0) return "ERR invalid app"
+        val visible = visibleApps()
+        if ((0 until visible.length()).none {
+                val app = visible.getJSONObject(it)
+                app.getString("package") == packageName && app.getInt("user") == userId
+            }) return "ERR app not visible"
+        val core = PrivilegedCoreClient(appContext)
+        if (!core.ping(350).success) {
+            val recovery = PrivilegedCoreRecovery.recover(appContext, DesktopCustomizationStore(appContext).load().privilegeChannel, "remote-app-open")
+            if (!recovery.coreStarted) return "ERR core ${sanitizeError(recovery.message)}"
+        }
+        val created = core.createTrustedDisplay(width, height, (height * 160 / 720).coerceIn(80, 1000), fps, remote = true)
+        val info = created.info ?: return "ERR core ${sanitizeError(created.response)}"
+        val launched = core.launch(info.displayId, packageName, userId)
+        if (!launched.success) {
+            core.releaseTrustedDisplay(info.displayId)
+            return "ERR app-launch ${sanitizeError(launched.response)}"
+        }
+        val proxy = try {
+            StreamProxy(info.displayId, info.streamName, owner, core, packageName, info.fps, info.densityDpi)
+        } catch (error: Exception) {
+            core.releaseTrustedDisplay(info.displayId)
+            return "ERR stream-proxy ${sanitizeError(error.message.orEmpty())}"
+        }
+        streamProxies[info.displayId] = proxy
+        return "OK remoteDisplay displayId=${info.displayId} handle=${proxy.handle} width=${info.width}" +
+            " height=${info.height} fps=${info.fps} codec=${info.codec}"
+    }
+
+    private fun resizeApp(parts: List<String>, owner: String): String {
+        if (parts.size != 4) return "ERR usage app-resize|displayId|width|height"
+        val displayId = parts[1].toIntOrNull() ?: return "ERR invalid displayId"
+        val width = parts[2].toIntOrNull() ?: return "ERR invalid width"
+        val height = parts[3].toIntOrNull() ?: return "ERR invalid height"
+        val proxy = streamProxies[displayId] ?: return "ERR display session not found"
+        if (proxy.ownerClientId != owner) return "ERR display owner"
+        return proxy.resizeApp(width, height)
+    }
+
+    private fun handleHostWindow(client: Socket, input: BufferedInputStream, output: BufferedOutputStream, parts: List<String>) {
+        if (parts.size != 7) { writeLine(output, "ERR usage host-window|id|title|width|height"); return }
+        val owner = pairingStore.authenticate(parts[1])?.clientId ?: run { writeLine(output, "ERR auth"); return }
+        val id = parts[3]
+        val title = try { String(Base64.decode(parts[4], Base64.URL_SAFE), Charsets.UTF_8) } catch (_: IllegalArgumentException) {
+            writeLine(output, "ERR title"); return
+        }
+        val width = parts[5].toIntOrNull()
+        val height = parts[6].toIntOrNull()
+        if (id.isBlank() || width == null || height == null || width !in 1..8192 || height !in 1..8192) {
+            writeLine(output, "ERR window"); return
+        }
+        val session = RemoteHostWindows.register(id, title, width, height, owner) ?: run {
+            writeLine(output, "ERR window already registered"); return
+        }
+        try {
+            client.soTimeout = 0
+            writeLine(output, "OK host-window")
+            while (pairingStore.authenticate(parts[1])?.clientId == owner) {
+                val line = readLine(input, MAX_LINE_BYTES) ?: break
+                val request = line.split('|')
+                when (request[0]) {
+                    "poll" -> writeLine(output, when {
+                        request.size == 1 -> session.poll()
+                        request.size == 2 && request[1] == "cpu" -> session.poll(includeCpu = true)
+                        else -> "ERR usage poll"
+                    })
+                    "image" -> {
+                        val w = request.getOrNull(1)?.toIntOrNull()
+                        val h = request.getOrNull(2)?.toIntOrNull()
+                        val length = request.getOrNull(3)?.toIntOrNull()
+                        if (request.size != 4 || w == null || h == null || w !in 1..8192 || h !in 1..8192 || length == null || length !in 1..16_777_216) {
+                            writeLine(output, "ERR image"); break
+                        }
+                        val bytes = ByteArray(length)
+                        var offset = 0
+                        while (offset < length) {
+                            val count = input.read(bytes, offset, length - offset)
+                            if (count < 0) return
+                            offset += count
+                        }
+                        if (session.updateImage(w, h, bytes)) writeLine(output, "OK") else writeLine(output, "ERR image decode")
+                    }
+                    else -> writeLine(output, "ERR unknown command")
+                }
+            }
+        } finally {
+            RemoteHostWindows.unregister(session)
         }
     }
 
@@ -394,10 +554,15 @@ object RemoteDesktopGateway {
 
 
     private fun createDisplay(parts: List<String>, ownerClientId: String): String {
-        if (parts.size != 4) return "ERR usage display-create|width|height|fps"
+        if (parts.size !in 4..5 || (parts.size == 5 && parts[4] != "extend")) {
+            return "ERR usage display-create|width|height|fps[|extend]"
+        }
+        val extend = parts.size == 5
         val width = parts[1].toIntOrNull() ?: return "ERR invalid width"
         val height = parts[2].toIntOrNull() ?: return "ERR invalid height"
         val fps = parts[3].toIntOrNull() ?: return "ERR invalid fps"
+        val mode = if (extend) "extend" else "mirror"
+        Log.i(TAG, "display-create requested mode=$mode size=${width}x$height fps=$fps")
         val core = PrivilegedCoreClient(appContext)
         if (!core.ping(350).success) {
             val recovery = PrivilegedCoreRecovery.recover(
@@ -406,11 +571,33 @@ object RemoteDesktopGateway {
                 reason = "remote-display-create",
             )
             if (!recovery.coreStarted) {
+                Log.w(TAG, "display-create blocked mode=$mode coreReady=false permissionRequired=${recovery.permissionRequired} channel=${recovery.channel}")
                 return "ERR core ${sanitizeError(recovery.message)}"
             }
         }
-        val result = core.createMirrorDisplay(width, height, fps)
-        val info = result.info ?: return "ERR core ${sanitizeError(result.response)}"
+        val result = if (extend) {
+            core.createTrustedDisplay(width, height, (height * 160 / 720).coerceIn(80, 1000), fps, remote = true)
+        } else {
+            core.createMirrorDisplay(width, height, fps)
+        }
+        val info = result.info ?: run {
+            val category = when {
+                result.response.contains("missing DisplayManager.createVirtualDisplay mirror API") -> "mirror-api-unavailable"
+                result.response.contains("SecurityException") -> "permission-denied"
+                else -> "core-error"
+            }
+            Log.w(TAG, "display-create failed mode=$mode category=$category")
+            return "ERR core ${sanitizeError(result.response)}"
+        }
+
+        if (extend) {
+            val error = launchExtendedDesktop(info.displayId, core)
+            if (error != null) {
+                val released = core.releaseTrustedDisplay(info.displayId)
+                val cleanup = if (released.success) "" else " cleanup=${sanitizeError(released.response)}"
+                return "ERR extended-desktop ${sanitizeError(error)}$cleanup"
+            }
+        }
 
         val proxy = try {
             StreamProxy(info.displayId, info.streamName, ownerClientId, core)
@@ -419,12 +606,36 @@ object RemoteDesktopGateway {
             return "ERR stream-proxy ${sanitizeError(error.message.orEmpty())}"
         }
         streamProxies[info.displayId] = proxy
+        Log.i(TAG, "display-create ready mode=$mode displayId=${info.displayId} size=${info.width}x${info.height} fps=${info.fps}")
         return "OK remoteDisplay displayId=${info.displayId}" +
             " handle=${proxy.handle}" +
             " width=${info.width}" +
             " height=${info.height}" +
             " fps=${info.fps}" +
             " codec=${info.codec}"
+    }
+
+    private fun launchExtendedDesktop(displayId: Int, core: PrivilegedCoreClient): String? {
+        val pending = DesktopLaunch()
+        desktopLaunches[displayId] = pending
+        return try {
+            val started = core.launchRemoteDesktop(displayId, appContext.packageName)
+            if (!started.success) started.response
+            else if (!pending.ready.await(8, TimeUnit.SECONDS)) "desktop launch timed out"
+            else if (!pending.onCorrectDisplay) "desktop was not launched on requested display"
+            else null
+        } catch (error: Exception) {
+            error.message ?: error.javaClass.simpleName
+        } finally {
+            desktopLaunches.remove(displayId, pending)
+        }
+    }
+
+    internal fun extendedDesktopReady(expectedDisplayId: Int, actualDisplayId: Int): Boolean {
+        val pending = desktopLaunches[expectedDisplayId] ?: return false
+        pending.onCorrectDisplay = expectedDisplayId == actualDisplayId
+        pending.ready.countDown()
+        return pending.onCorrectDisplay
     }
 
     private fun releaseDisplay(parts: List<String>, ownerClientId: String): String {
@@ -476,6 +687,9 @@ object RemoteDesktopGateway {
         val coreStreamName: String,
         val ownerClientId: String,
         private val core: PrivilegedCoreClient,
+        private val appPackage: String? = null,
+        private val fps: Int = 0,
+        private val densityDpi: Int = 0,
     ) {
         private val closed = AtomicBoolean(false)
         val isClosed: Boolean
@@ -486,6 +700,8 @@ object RemoteDesktopGateway {
         private var activeClient: Socket? = null
         private val inputLock = Any()
         private var activeInputClient: Socket? = null
+        private var idleReleaseFuture: ScheduledFuture<*>? = null
+        private var idleReleaseGeneration = 0L
 
         /**
          * Session ticket minted by display-create. The loopback video port never leaves this
@@ -495,7 +711,22 @@ object RemoteDesktopGateway {
          */
         val handle: String = newHandle()
 
+        init {
+            if (appPackage != null) {
+                synchronized(lock) { scheduleIdleReleaseLocked() }
+            }
+        }
+
         fun ownsHandle(candidate: String): Boolean = !closed.get() && handle == candidate
+
+        fun resizeApp(width: Int, height: Int): String = synchronized(inputLock) {
+            if (closed.get()) return "ERR display session closed"
+            val packageName = appPackage ?: return "ERR app session required"
+            if (width !in 160..4096 || height !in 160..4096) return "ERR invalid size"
+            val result = core.resizeTrustedDisplay(displayId, packageName, width, height, densityDpi, fps)
+            val info = result.info ?: return "ERR core ${sanitizeError(result.response)}"
+            "OK appResize displayId=${info.displayId} width=${info.width} height=${info.height}"
+        }
 
         fun openInput(client: Socket): String = synchronized(inputLock) {
             if (closed.get()) return "ERR display session closed"
@@ -575,6 +806,7 @@ object RemoteDesktopGateway {
         }
 
         fun releaseDisplay(): String = synchronized(inputLock) {
+            synchronized(lock) { cancelIdleReleaseLocked() }
             if (closed.get()) return "ERR display session closed"
             val releasedInput = core.releaseInput(displayId)
             if (!releasedInput.success) return "ERR core ${sanitizeError(releasedInput.response)}"
@@ -591,19 +823,33 @@ object RemoteDesktopGateway {
          */
         fun pipeTo(client: Socket, output: BufferedOutputStream) {
             if (closed.get()) return
+            synchronized(lock) { cancelIdleReleaseLocked() }
+            Log.i(TAG, "video stream opening displayId=$displayId")
             // Takeover and release close this socket, so an idle screen needs no read polling.
-            val coreStream = core.openDisplayStream(coreStreamName, 0)
-            val previous: CoreLocalTransport.Connection?
-            synchronized(lock) {
-                if (closed.get()) {
-                    runCatching { coreStream.close() }
-                    return
+            val coreStream = try {
+                core.openDisplayStream(coreStreamName, 0)
+            } catch (error: Exception) {
+                Log.w(TAG, "video stream open failed displayId=$displayId error=${error.javaClass.simpleName}")
+                val releaseResult = releaseDisplay()
+                if (releaseResult.startsWith("OK")) streamProxies.remove(displayId, this)
+                else Log.w(TAG, "Failed to release display $displayId after stream open failure: $releaseResult")
+                throw error
+            }
+            val previous = synchronized(inputLock) {
+                synchronized(lock) {
+                    if (closed.get()) {
+                        runCatching { coreStream.close() }
+                        return
+                    }
+                    cancelIdleReleaseLocked()
+                    val previous = activeCoreStream
+                    activeCoreStream = coreStream
+                    activeClient = client
+                    previous
                 }
-                previous = activeCoreStream
-                activeCoreStream = coreStream
-                activeClient = client
             }
             runCatching { previous?.close() }
+            var forwardedBytes = 0L
             try {
                 client.soTimeout = 0
                 val coreInput = BufferedInputStream(coreStream.getInputStream())
@@ -611,12 +857,18 @@ object RemoteDesktopGateway {
                 while (!closed.get() && isActive(client)) {
                     val count = coreInput.read(buffer)
                     if (count < 0) break
+                    if (count == 0) continue
                     output.write(buffer, 0, count)
                     output.flush()
+                    if (forwardedBytes == 0L) Log.i(TAG, "video stream first bytes displayId=$displayId count=$count")
+                    forwardedBytes += count
                 }
-            } catch (_: Exception) {
-                // Client disconnected, proxy closed, or core stream ended.
+            } catch (error: Exception) {
+                if (!closed.get() && isActive(client)) {
+                    Log.w(TAG, "video stream interrupted displayId=$displayId error=${error.javaClass.simpleName} bytes=$forwardedBytes")
+                }
             } finally {
+                Log.i(TAG, "video stream ended displayId=$displayId bytes=$forwardedBytes")
                 synchronized(lock) {
                     if (activeCoreStream === coreStream) {
                         activeCoreStream = null
@@ -624,8 +876,45 @@ object RemoteDesktopGateway {
                     if (activeClient === client) {
                         activeClient = null
                     }
+                    scheduleIdleReleaseLocked()
                 }
                 runCatching { coreStream.close() }
+            }
+        }
+
+        private fun scheduleIdleReleaseLocked() {
+            // App-open displays have no explicit owner once the media socket drops, unlike
+            // mirror/extend displays. Release them after a reconnect grace period.
+            if (appPackage == null || closed.get() || activeCoreStream != null || activeClient != null) return
+            idleReleaseGeneration++
+            val generation = idleReleaseGeneration
+            idleReleaseFuture?.cancel(false)
+            idleReleaseFuture = idleReleaser.schedule({
+                releaseIfStillIdle(generation)
+            }, APP_IDLE_RELEASE_MS, TimeUnit.MILLISECONDS)
+        }
+
+        private fun cancelIdleReleaseLocked() {
+            idleReleaseGeneration++
+            idleReleaseFuture?.cancel(false)
+            idleReleaseFuture = null
+        }
+
+        private fun releaseIfStillIdle(generation: Long) {
+            synchronized(inputLock) {
+                synchronized(lock) {
+                    if (generation != idleReleaseGeneration || closed.get() ||
+                        activeCoreStream != null || activeClient != null
+                    ) return
+                    idleReleaseFuture = null
+                    idleReleaseGeneration++
+                }
+                val result = releaseDisplay()
+                if (result.startsWith("OK")) {
+                    streamProxies.remove(displayId, this)
+                } else {
+                    Log.w(TAG, "Failed to release idle app display $displayId: $result")
+                }
             }
         }
 
@@ -647,6 +936,7 @@ object RemoteDesktopGateway {
             val coreStream: CoreLocalTransport.Connection?
             val client: Socket?
             synchronized(lock) {
+                cancelIdleReleaseLocked()
                 coreStream = activeCoreStream
                 client = activeClient
                 activeCoreStream = null

@@ -1,15 +1,16 @@
 package io.github.androiddesktop
 
 import android.content.Context
-import android.graphics.Color
 import android.graphics.Bitmap
 import android.graphics.Rect
 import android.graphics.RectF
+import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.GradientDrawable
 import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
 import android.view.MotionEvent
+import android.widget.ImageView
 import com.google.android.material.button.MaterialButton
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -120,7 +121,7 @@ class DesktopDockRuntimeTest {
                         lp.leftMargin + window.translationX + lp.width * window.scaleX,
                         lp.topMargin + window.translationY + lp.height * window.scaleY)
                 }
-                fun apply(bounds: Rect) {
+                fun applyWindowBounds(bounds: Rect) {
                     window.layoutParams = (window.layoutParams as android.widget.FrameLayout.LayoutParams).apply {
                         leftMargin = bounds.left; topMargin = bounds.top; width = bounds.width(); height = bounds.height()
                     }
@@ -130,9 +131,9 @@ class DesktopDockRuntimeTest {
                 val before = visual()
                 assertEquals(10f, before.left, 0.5f)
                 assertEquals(20f, before.top, 0.5f)
-                NiriWindowMotion.animateBounds(window, initial, initial, ::apply)
+                NiriWindowMotion.animateBounds(window, initial, initial, apply = ::applyWindowBounds)
                 assertEquals(before.left, visual().left, 0.5f)
-                NiriWindowMotion.animateBounds(window, initial, target, ::apply)
+                NiriWindowMotion.animateBounds(window, initial, target, apply = ::applyWindowBounds)
                 val after = visual()
                 assertEquals(before.left, after.left, 0.5f)
                 assertEquals(before.top, after.top, 0.5f)
@@ -335,7 +336,7 @@ class DesktopDockRuntimeTest {
         } finally { store.save(original) }
     }
 
-    @Test fun migratedPinnedIdentityReusesItsIconAndBuiltinBackgroundHasPreview() {
+    @Test fun migratedPinnedIconIsReusedAndUnpinnedBuiltinStaysInTheRunningRow() {
         val prefs = instrumentation.targetContext.getSharedPreferences("androiddesktop.dock", Context.MODE_PRIVATE)
         val keys = listOf("pinned_packages_v1", "pinned_identities_v2")
         val original = keys.associateWith { if (prefs.contains(it)) prefs.getString(it, "") else null }
@@ -357,27 +358,24 @@ class DesktopDockRuntimeTest {
                     assertSame(pinnedIcon, map<String, View>(activity, "pinnedDockViews").getValue(browser.instanceKey))
                     val indicator = pinnedIcon.findViewWithTag<View>("dock-running-indicator")
                     assertEquals(View.VISIBLE, indicator.visibility)
-                    assertEquals(Color.BLACK, (indicator.background as GradientDrawable).color!!.defaultColor)
-                    assertTrue(map<String, View>(activity, "runningDockViews").isEmpty())
+                    assertEquals(Material3Tokens.Primary, (indicator.background as GradientDrawable).color!!.defaultColor)
+                    assertFalse(browser.instanceKey in map<String, View>(activity, "runningDockViews"))
                     open(activity, files)
                 }
                 instrumentation.waitForIdleSync()
                 scenario.onActivity { activity ->
-                    // Unpin the now-background browser: it belongs to previews, never an app icon row.
                     MainActivity::class.java.getDeclaredMethod("togglePinnedDockApp", DesktopApp::class.java).apply { isAccessible = true }.invoke(activity, browser)
-                    assertTrue(map<String, View>(activity, "runningDockViews").isEmpty())
-                    val ids = map<Int, DesktopApp>(activity, "windowApps").filterValues { it.instanceKey == browser.instanceKey }.keys
-                    assertTrue(ids.isNotEmpty())
-                    assertTrue(map<Int, View>(activity, "previewDockViews").keys.containsAll(ids))
-                    assertTrue(map<Int, View>(activity, "previewDockViews").keys.none { map<Int, DesktopApp>(activity, "windowApps")[it]?.instanceKey == files.instanceKey })
-                    val id = ids.first()
-                    val preview = map<Int, View>(activity, "previewDockViews").getValue(id)
+                    assertFalse(browser.instanceKey in map<String, View>(activity, "pinnedDockViews"))
+                    val running = map<String, View>(activity, "runningDockViews")
+                    val icon = running.getValue(browser.instanceKey)
+                    assertTrue(files.instanceKey in running)
+                    val windows = map<Int, DesktopApp>(activity, "windowApps")
+                    val id = windows.entries.single { it.value.instanceKey == browser.instanceKey }.key
+                    assertFalse(id in map<Int, View>(activity, "previewDockViews"))
                     MainActivity::class.java.getDeclaredMethod("updateBuiltinWindowTitle", Int::class.javaPrimitiveType, String::class.java)
                         .apply { isAccessible = true }.invoke(activity, id, "已重命名文档Ω🐱")
-                    assertSame("Renaming must reuse the preview View", preview, map<Int, View>(activity, "previewDockViews").getValue(id))
-                    if (android.os.Build.VERSION.SDK_INT >= 26) {
-                        assertEquals("已重命名文档Ω🐱", preview.tooltipText?.toString())
-                    }
+                    assertSame(icon, map<String, View>(activity, "runningDockViews").getValue(browser.instanceKey))
+                    assertEquals("已重命名文档Ω🐱", windows.getValue(id).label)
                 }
             }
         } finally {
@@ -385,6 +383,57 @@ class DesktopDockRuntimeTest {
             original.forEach { (key, value) -> if (value == null) edit.remove(key) else edit.putString(key, value) }
             assertTrue(edit.commit())
         }
+    }
+
+    @Test fun minimizeBeforeFirstLayoutShowsTheAppsIconAndClickRestoresTheSameWindow() {
+        val store = DesktopCustomizationStore(instrumentation.targetContext)
+        val original = store.load()
+        store.save(original.copy(displayMode = DesktopDisplayMode.Desktop, autoHideDock = false,
+            dockMinimizeToAppIcon = false, dockMinimizeAnimationEnabled = false))
+        try {
+            RemoteDesktopTestActivity.launch().use { scenario ->
+                val app = DesktopApp("文件", "io.github.androiddesktop.internal.files", "", "")
+                var id = -1
+                lateinit var frame: View
+                scenario.onActivity { activity ->
+                    open(activity, app)
+                    id = map<Int, DesktopApp>(activity, "windowApps").entries.single { it.value.instanceKey == app.instanceKey }.key
+                    frame = map<Int, View>(activity, "columnViews").getValue(id)
+                    assertEquals("The first frame must still be unmeasured", 0, frame.width)
+                    activity.javaClass.getDeclaredMethod("minimizeWindow", Int::class.javaPrimitiveType)
+                        .apply { isAccessible = true }.invoke(activity, id)
+                }
+                await("first-capture icon visible in Dock") {
+                    var ready = false
+                    scenario.onActivity { activity ->
+                        val tile = map<Int, View>(activity, "previewDockViews")[id]
+                        ready = tile != null && tile.isShown && tile.width > 0 && tile.alpha == 1f
+                    }
+                    ready
+                }
+                scenario.onActivity { activity ->
+                    val thumb = map<Int, ImageView>(activity, "dockMinimizedThumbs").getValue(id)
+                    val icon = map<String, Bitmap>(activity, "dockSharedIconBitmaps").getValue(app.instanceKey)
+                    assertSame(icon, (thumb.drawable as BitmapDrawable).bitmap)
+                    assertEquals(ImageView.ScaleType.FIT_CENTER, thumb.scaleType)
+                    assertEquals(thumb.paddingLeft, thumb.paddingRight)
+                    assertEquals(thumb.paddingTop, thumb.paddingBottom)
+                    assertEquals(View.GONE, frame.visibility)
+                }
+                val screenshot = requireNotNull(instrumentation.uiAutomation.takeScreenshot())
+                try {
+                    java.io.File(instrumentation.targetContext.getExternalFilesDir(null), "dock-first-capture-empty.png")
+                        .outputStream().use { assertTrue(screenshot.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+                } finally { screenshot.recycle() }
+                scenario.onActivity { activity ->
+                    val tile = map<Int, View>(activity, "previewDockViews").getValue(id)
+                    assertTrue(tile.performClick())
+                    assertSame(frame, map<Int, View>(activity, "columnViews").getValue(id))
+                    assertEquals(View.VISIBLE, frame.visibility)
+                    assertFalse(id in map<Int, View>(activity, "previewDockViews"))
+                }
+            }
+        } finally { store.save(original) }
     }
     private fun open(activity: MainActivity, app: DesktopApp) {
         MainActivity::class.java.getDeclaredMethod("openAppFromChrome", DesktopApp::class.java, View::class.java).apply { isAccessible = true }.invoke(activity, app, null)

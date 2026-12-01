@@ -20,8 +20,10 @@ import com.google.android.material.tabs.TabLayout
 import androidx.core.content.ContextCompat
 import androidx.core.view.doOnPreDraw
 import io.github.androiddesktop.AppMotion
+import io.github.androiddesktop.DesktopCapsuleControls
 import io.github.androiddesktop.DesktopMaterialDialogHost
 import io.github.androiddesktop.Material3Tokens
+import io.github.androiddesktop.MaterialSurfaceControls
 import io.github.androiddesktop.MotionTokens
 import io.github.androiddesktop.R
 import java.io.File
@@ -38,6 +40,7 @@ class TabbedFileManagerPanel(
     private val onCloseWindow: () -> Unit,
     private val onMessage: (String) -> Unit,
     private val onOpenFile: (File, String, Boolean) -> Unit,
+    private val selectionMode: FileManagerSelectionMode? = null,
 ) : LinearLayout(activity) {
     private data class Slot(val panel: FileManagerPanel, var tab: TabLayout.Tab, val label: TextView) {
         val chip: View get() = requireNotNull(tab.customView)
@@ -53,9 +56,38 @@ class TabbedFileManagerPanel(
         contentDescription = "androiddesktop-files-tabs"
     }
     private val host = FrameLayout(activity)
+    private lateinit var tabRow: LinearLayout
+    private var shortPickerLayout = false
+    private var ultraCompactPickerLayout = false
+    var onLocationChanged: ((String) -> Unit)? = null
+    val locationPath: String
+        get() = slots.getOrNull(strip.selectedTabPosition)?.panel?.locationPath ?: controller.sharedRoot.absolutePath
+
+    fun setShortPickerLayout(short: Boolean) {
+        if (shortPickerLayout == short) return
+        shortPickerLayout = short
+        slots.forEach { it.panel.setShortPickerLayout(short) }
+    }
+
+    fun setUltraCompactPickerLayout(compact: Boolean) {
+        if (selectionMode == null || ultraCompactPickerLayout == compact) return
+        ultraCompactPickerLayout = compact
+        tabRow.visibility = if (compact) View.GONE else View.VISIBLE
+        slots.forEach { it.panel.setUltraCompactPickerLayout(compact) }
+    }
+
+    fun openLocation(path: String) {
+        slots.getOrNull(strip.selectedTabPosition)?.panel?.openLocation(path)
+    }
 
     fun receiveDroppedFile(path: String) {
         slots.getOrNull(strip.selectedTabPosition)?.panel?.receiveDroppedFile(path)
+    }
+
+    /** 外部分发的压缩包在当前标签页内置浏览。 */
+    fun openArchive(file: File, initialDirectory: String? = null) {
+        val panel = slots.getOrNull(strip.selectedTabPosition)?.panel ?: return
+        if (initialDirectory.isNullOrBlank()) panel.openArchive(file) else panel.openArchive(file, initialDirectory)
     }
 
     init {
@@ -64,6 +96,7 @@ class TabbedFileManagerPanel(
             orientation = HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
             clipChildren = false; clipToPadding = false
         }
+        tabRow = row
         row.addView(strip, LayoutParams(0, dp(52), 1f))
         row.addView(iconButton(R.drawable.ic_add_24, R.string.files_new_tab) { addTab() }, LayoutParams(dp(48), dp(48)))
         addView(row, LayoutParams(-1, dp(52)))
@@ -78,7 +111,11 @@ class TabbedFileManagerPanel(
 
     private fun addTab(transferred: FileManagerPanel? = null) {
         val panel = transferred ?: FileManagerPanel(activity, controller, dialogHost, onMessage, onOpenFile,
-            initialPath = slots.getOrNull(strip.selectedTabPosition)?.panel?.locationPath ?: controller.sharedRoot.absolutePath)
+            initialPath = slots.getOrNull(strip.selectedTabPosition)?.panel?.locationPath ?: controller.sharedRoot.absolutePath,
+            selectionMode = selectionMode).apply {
+                setShortPickerLayout(shortPickerLayout)
+                setUltraCompactPickerLayout(ultraCompactPickerLayout)
+            }
         val tab = strip.newTab()
         val label = TextView(activity).apply {
             textSize = 12f; maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
@@ -90,11 +127,15 @@ class TabbedFileManagerPanel(
             addView(label, LayoutParams(dp(130), dp(48)))
             addView(iconButton(R.drawable.ic_close_24, R.string.files_close_tab) { close(slot) }, LayoutParams(dp(48), dp(48)))
             isClickable = true
+            background = Material3Tokens.ripple(Color.TRANSPARENT, dp(24))
             setOnClickListener { slot.tab.select() }
         }
         tab.customView = chip
         slots += slot
-        panel.onLocationChanged = { updateLabel(slot, it) }
+        panel.onLocationChanged = {
+            updateLabel(slot, it)
+            if (slots.getOrNull(strip.selectedTabPosition) === slot) onLocationChanged?.invoke(it)
+        }
         updateLabel(slot, panel.locationPath)
         installDrag(chip, slot)
         strip.addTab(tab, true)
@@ -107,14 +148,27 @@ class TabbedFileManagerPanel(
     }
 
     private fun updateLabel(slot: Slot, path: String) {
-        val name = if (path == controller.sharedRoot.absolutePath) activity.getString(R.string.files_this_device) else File(path).name
+        val name = when (path) {
+            controller.sharedRoot.absolutePath -> activity.getString(R.string.files_this_device)
+            controller.trashRoot.absolutePath -> "回收站"
+            else -> File(path).name
+        }
         slot.label.text = name
         slot.tab.contentDescription = activity.getString(R.string.files_tab_title, name)
         slot.tab.customView?.contentDescription = "androiddesktop-files-tab-$path"
     }
 
     private fun show(slot: Slot) {
-        AppMotion.swapContent(host, slot.panel)
+        // 标签页内容切换统一 180ms 渐隐，避免整块面板硬跳。
+        val panel = slot.panel
+        MaterialSurfaceControls.crossFade(host) {
+            (host.getChildAt(0) as? FileManagerPanel)?.onTabHidden()
+            (panel.parent as? ViewGroup)?.removeView(panel)
+            host.removeAllViews()
+            host.addView(panel, FrameLayout.LayoutParams(-1, -1))
+            panel.onTabShown()
+        }
+        onLocationChanged?.invoke(panel.locationPath)
     }
 
     private fun close(slot: Slot) {
@@ -216,7 +270,7 @@ class TabbedFileManagerPanel(
                         target.performClick()
                         return@setOnTouchListener true
                     }
-                    if (abs(dy) > dp(52) && abs(dy) > abs(dx) * 0.65f) {
+                    if (selectionMode == null && abs(dy) > dp(52) && abs(dy) > abs(dx) * 0.65f) {
                         val origin = chipScreenRect(slot)
                         settleNeighbors()
                         detach(slot, origin)
@@ -347,20 +401,20 @@ class TabbedFileManagerPanel(
         return super.dispatchKeyEvent(event)
     }
 
-    private fun iconButton(iconRes: Int, description: Int, action: () -> Unit) = MaterialButton(activity).apply {
-        text = ""
-        icon = ContextCompat.getDrawable(activity, iconRes)
-        iconTint = ColorStateList.valueOf(Material3Tokens.OnSurfaceVariant)
-        backgroundTintList = ColorStateList.valueOf(Color.TRANSPARENT)
-        rippleColor = ColorStateList.valueOf(androidx.core.graphics.ColorUtils.setAlphaComponent(Material3Tokens.Primary, 64))
-        iconGravity = MaterialButton.ICON_GRAVITY_TEXT_START
-        iconPadding = 0
-        iconSize = dp(20)
-        contentDescription = activity.getString(description)
-        isAllCaps = false
-        minWidth = 0; minimumWidth = 0; insetTop = 0; insetBottom = 0
-        setPadding(0, 0, 0, 0); cornerRadius = dp(24); setOnClickListener { action() }
-    }
+    /** 新建标签 / 关闭标签统一走 48dp 圆形纯图标按钮，与文件管理工具条同一视觉语言。 */
+    private fun iconButton(iconRes: Int, description: Int, action: () -> Unit): View =
+        DesktopCapsuleControls.capsuleButton(
+            context = activity,
+            iconRes = iconRes,
+            description = activity.getString(description),
+            heightPx = dp(48),
+            contentColor = Material3Tokens.OnSurfaceVariant,
+            widthRatio = 1f,
+            filled = false,
+            onClick = { action() },
+        ).apply {
+            if (android.os.Build.VERSION.SDK_INT >= 26) tooltipText = activity.getString(description)
+        }
     private fun dp(value: Int) = (value * resources.displayMetrics.density).roundToInt()
 }
 

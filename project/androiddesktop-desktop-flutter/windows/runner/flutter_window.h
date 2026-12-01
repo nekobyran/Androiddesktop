@@ -14,7 +14,8 @@
 
 class FlutterWindow : public Win32Window {
  public:
-  explicit FlutterWindow(const flutter::DartProject& project);
+  explicit FlutterWindow(const flutter::DartProject& project,
+                         bool android_app_mode = false);
   virtual ~FlutterWindow();
 
   bool IsFullScreen() const { return is_full_screen_; }
@@ -32,8 +33,16 @@ class FlutterWindow : public Win32Window {
   // first frame, so a raster stall can no longer leave an invisible process.
   static constexpr UINT_PTR kShowFallbackTimerId = 0xA17D;
   static constexpr UINT kShowFallbackTimeoutMs = 2500;
+  // Posted to this window after Dart confirms the Android app session (and
+  // USB forwarding) is released, so the HWND is destroyed on the message loop
+  // rather than inside the MethodChannel reply callback.
+  static constexpr UINT kDestroyAfterReleaseMessage = WM_APP + 0x42;
 
   void RevealWindow();
+  // Consumes a WM_CLOSE in app-only mode: asks Dart to release the remote
+  // session and USB device, then destroys this window once it answers.
+  void RequestNativeClose();
+  void FinishNativeClose();
 
   flutter::DartProject project_;
   std::unique_ptr<flutter::FlutterViewController> flutter_controller_;
@@ -41,7 +50,14 @@ class FlutterWindow : public Win32Window {
       resize_state_channel_;
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
       fullscreen_channel_;
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
+      android_app_close_channel_;
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
+      shortcut_channel_;
 
+  bool android_app_mode_ = false;
+  bool native_close_pending_ = false;
+  bool native_close_finished_ = false;
   bool is_full_screen_ = false;
   std::optional<bool> target_full_screen_;
   DWORD saved_window_style_ = 0;

@@ -46,6 +46,12 @@ class NativeImageViewerPanel(
     private val canvasView = ImageEditorSurface(activity).apply { contentDescription = title }
     private val status = statusLabel(activity)
     private val retry = materialAction(activity, activity.getString(R.string.media_retry)) { loadImage() }
+    /** 需求 10：非常见编码/容器（如 RAW、PSD）解码失败时，直接交给系统已安装应用。 */
+    private val systemOpen = materialAction(activity, "用系统应用打开") {
+        if (!openMediaWithSystemApp(activity, source, title)) {
+            status.text = "没有可用的系统应用打开此图片"
+        }
+    }
     private val layout = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
     private lateinit var saveButton: MaterialButton
     private lateinit var undoButton: MaterialButton
@@ -53,7 +59,13 @@ class NativeImageViewerPanel(
     private lateinit var cropButton: MaterialButton
     private lateinit var brightness: Slider
     private lateinit var contrast: Slider
+    private lateinit var saturation: Slider
+    private val previewControls = mutableListOf<View>()
+    private var controlsVisible = true
+    private lateinit var adjustments: LinearLayout
     private lateinit var aspectInput: MaterialAutoCompleteTextView
+    private lateinit var upscaleInput: MaterialAutoCompleteTextView
+    private var previewUpscale = 1
     private var syncingControls = false
     private var generation = 0
     private var disposed = false
@@ -74,7 +86,7 @@ class NativeImageViewerPanel(
         addView(layout, LayoutParams(-1, -1))
         val toolbar = toolStrip(activity)
         saveButton = materialAction(activity, activity.getString(R.string.image_editor_save_copy),
-            android.R.drawable.ic_menu_save) { if (exporting) cancelExport() else requestSaveCopy() }
+            io.github.androiddesktop.R.drawable.ic_save_24) { if (exporting) cancelExport() else requestSaveCopy() }
         toolbar.addView(saveButton)
         cropButton = icon(toolbar, R.string.image_editor_crop, R.drawable.ic_crop_24) {
             canvasView.cropMode = !canvasView.cropMode
@@ -83,8 +95,8 @@ class NativeImageViewerPanel(
                 if (canvasView.cropMode) R.string.image_editor_crop_done else R.string.image_editor_crop)
             refreshStatus()
         }.apply { isCheckable = true }
-        icon(toolbar, R.string.media_image_rotate_left, android.R.drawable.ic_menu_rotate) { rotate(-1) }
-        icon(toolbar, R.string.media_image_rotate_right, android.R.drawable.ic_menu_rotate) { rotate(1) }
+        icon(toolbar, R.string.media_image_rotate_left, io.github.androiddesktop.R.drawable.ic_rotate_24) { rotate(-1) }
+        icon(toolbar, R.string.media_image_rotate_right, io.github.androiddesktop.R.drawable.ic_rotate_24) { rotate(1) }
         icon(toolbar, R.string.image_editor_flip_horizontal, R.drawable.ic_flip_24) {
             commitEdit(liveState.mirrorHorizontal())
         }
@@ -94,11 +106,11 @@ class NativeImageViewerPanel(
         undoButton = icon(toolbar, R.string.image_editor_undo, R.drawable.ic_undo_24) { undo() }
         redoButton = icon(toolbar, R.string.image_editor_redo, R.drawable.ic_redo_24) { redo() }
         icon(toolbar, R.string.image_editor_reset, R.drawable.ic_refresh_24) { commitEdit(ImageEditState()) }
-        icon(toolbar, R.string.media_image_zoom_in, android.R.drawable.ic_menu_zoom) { canvasView.zoomBy(1.35f) }
-        icon(toolbar, R.string.media_image_zoom_out, android.R.drawable.ic_menu_zoom) { canvasView.zoomBy(1f / 1.35f) }
+        icon(toolbar, R.string.media_image_zoom_in, io.github.androiddesktop.R.drawable.ic_zoom_in_24) { canvasView.zoomBy(1.35f) }
+        icon(toolbar, R.string.media_image_zoom_out, io.github.androiddesktop.R.drawable.ic_zoom_out_24) { canvasView.zoomBy(1f / 1.35f) }
         icon(toolbar, R.string.image_editor_fit, R.drawable.ic_fullscreen_24) { canvasView.resetView() }
 
-        val adjustments = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
+        adjustments = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
         icon(toolbar, R.string.image_editor_brightness, R.drawable.ic_tune_24) {
             if (Build.VERSION.SDK_INT < 26 || ValueAnimator.areAnimatorsEnabled()) {
                 TransitionManager.beginDelayedTransition(layout, AutoTransition().apply { duration = 180 })
@@ -108,6 +120,7 @@ class NativeImageViewerPanel(
         layout.addView(HorizontalScrollView(activity).apply {
             isHorizontalScrollBarEnabled = false
             addView(toolbar)
+            previewControls += this
         }, LinearLayout.LayoutParams(-1, mediaDp(56)))
 
         val options = toolStrip(activity)
@@ -130,7 +143,7 @@ class NativeImageViewerPanel(
             exportExtension = if (it == 0) "png" else "jpg"
         }
         layout.addView(HorizontalScrollView(activity).apply {
-            isHorizontalScrollBarEnabled = false; addView(options, LayoutParams(-2, -2))
+            isHorizontalScrollBarEnabled = false; addView(options, LayoutParams(-2, -2)); previewControls += this
         }, LinearLayout.LayoutParams(-1, -2))
         brightness = adjustment(adjustments, R.string.image_editor_brightness, -1f, 1f, 0f) {
             liveEdit(liveState.copy(brightness = it))
@@ -138,11 +151,22 @@ class NativeImageViewerPanel(
         contrast = adjustment(adjustments, R.string.image_editor_contrast, 0f, 2f, 1f) {
             liveEdit(liveState.copy(contrast = it))
         }
+        upscaleInput = choice(adjustments, "插值放大", listOf("原尺寸", "2× 插值锐化")) { index ->
+            commitEdit(liveState.copy(upscale = if (index == 0) 1 else 2))
+        }
+        saturation = adjustment(adjustments, R.string.media_saturation, 0f, 2f, 1f) {
+            liveEdit(liveState.copy(saturation = it))
+        }
         layout.addView(adjustments)
         layout.addView(canvasView, LinearLayout.LayoutParams(-1, 0, 1f))
         layout.addView(status, LinearLayout.LayoutParams(-1, -2))
         layout.addView(retry, LinearLayout.LayoutParams(-1, mediaDp(48)))
         retry.visibility = View.GONE
+        layout.addView(systemOpen, LinearLayout.LayoutParams(-1, mediaDp(48)))
+        systemOpen.visibility = View.GONE
+        previewControls += status
+        canvasView.onPreviewTap = { setPreviewControlsVisible(!controlsVisible) }
+        canvasView.onPreviewLongPress = { setPreviewControlsVisible(true); adjustments.visibility = View.VISIBLE }
         canvasView.onTransformChanged = { refreshStatus() }
         canvasView.onEditChanged = { state, finished ->
             if (finished) commitEdit(state) else liveEdit(state)
@@ -170,8 +194,14 @@ class NativeImageViewerPanel(
             setOnItemClickListener { _, _, index, _ -> selected(index) }
         }
         parent.addView(TextInputLayout(activity).apply {
-            hint = label; endIconMode = TextInputLayout.END_ICON_DROPDOWN_MENU; addView(input)
-        }, LinearLayout.LayoutParams(mediaDp(145), -2).apply { marginEnd = mediaDp(8) })
+            hint = label
+            endIconMode = TextInputLayout.END_ICON_DROPDOWN_MENU
+            boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_OUTLINE
+            boxStrokeColor = Material3Tokens.Outline
+            val corner = mediaDp(io.github.androiddesktop.MaterialSurfaceControls.CORNER_DP).toFloat()
+            setBoxCornerRadii(corner, corner, corner, corner)
+            addView(input)
+        }, LinearLayout.LayoutParams(mediaDp(150), mediaDp(64)).apply { marginEnd = mediaDp(8) })
         return input
     }
 
@@ -217,14 +247,16 @@ class NativeImageViewerPanel(
     private fun showState() {
         canvasView.setEditState(liveState)
         syncingControls = true
-        brightness.value = liveState.brightness; contrast.value = liveState.contrast
+        brightness.value = liveState.brightness; contrast.value = liveState.contrast; saturation.value = liveState.saturation
         aspectInput.setText(when (liveState.cropAspect) {
             1f -> "1:1"
             4f / 3f -> "4:3"
             16f / 9f -> "16:9"
             else -> activity.getString(R.string.image_editor_free)
         }, false)
+        upscaleInput.setText(if (liveState.upscale == 1) "原尺寸" else "2× 插值锐化", false)
         syncingControls = false
+        if (previewUpscale != liveState.upscale && canvasView.image != null) loadImage()
         updateControls(); refreshStatus()
     }
 
@@ -238,6 +270,8 @@ class NativeImageViewerPanel(
     private fun loadImage() {
         if (disposed) return
         val epoch = ++generation
+        val previewScale = liveState.upscale
+        previewUpscale = previewScale
         val targetWidth = max(canvasView.width, 512).coerceAtMost(4096)
         val targetHeight = max(canvasView.height, 512).coerceAtMost(4096)
         decodedForWidth = canvasView.width; decodedForHeight = canvasView.height
@@ -249,21 +283,32 @@ class NativeImageViewerPanel(
                 val info = ImageEditEngine.readInfo(context, source)
                 var sample = 1
                 while (info.width / sample > targetWidth * 2 || info.height / sample > targetHeight * 2 ||
-                    info.width.toLong() * info.height / sample / sample > 6_000_000) sample *= 2
+                    info.width.toLong() * info.height / sample / sample > 6_000_000 / (previewScale * previewScale)) sample *= 2
                 val bitmap = context.contentResolver.openInputStream(source).use { stream ->
                     BitmapFactory.decodeStream(stream ?: throw FileNotFoundException(source.toString()), null,
                         BitmapFactory.Options().apply { inSampleSize = sample; inPreferredConfig = android.graphics.Bitmap.Config.ARGB_8888 })
                 } ?: throw IllegalArgumentException("无法解码图片")
-                bitmap to info
+                val preview = if (previewScale == 2) {
+                    val enlarged = android.graphics.Bitmap.createBitmap(bitmap.width * 2, bitmap.height * 2, android.graphics.Bitmap.Config.ARGB_8888)
+                    android.graphics.Canvas(enlarged).drawBitmap(bitmap, null,
+                        android.graphics.Rect(0, 0, enlarged.width, enlarged.height),
+                        android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG))
+                    bitmap.recycle()
+                    ImageEditEngine.sharpenInterpolation(enlarged) { if (Thread.currentThread().isInterrupted) throw CancellationException() }
+                    enlarged
+                } else bitmap
+                preview to info
             }
             main.post {
                 if (disposed || epoch != generation) { result.getOrNull()?.first?.recycle(); return@post }
                 result.onSuccess { (bitmap, info) ->
                     canvasView.setImage(bitmap, info)
-                    retry.visibility = View.GONE; updateControls(); refreshStatus()
+                    retry.visibility = View.GONE; systemOpen.visibility = View.GONE
+                    updateControls(); refreshStatus()
                 }.onFailure {
                     status.text = activity.getString(R.string.media_image_error) + "：" + it.localizedMessage
                     retry.visibility = View.VISIBLE
+                    systemOpen.visibility = View.VISIBLE
                 }
             }
         }
@@ -273,8 +318,8 @@ class NativeImageViewerPanel(
         val info = canvasView.sourceInfo
         if (exporting) { status.text = activity.getString(R.string.image_editor_exporting); return }
         status.text = if (info != null) {
-            val width = (info.editedWidth(liveState) * liveState.crop.width).toInt()
-            val height = (info.editedHeight(liveState) * liveState.crop.height).toInt()
+            val width = (info.editedWidth(liveState) * liveState.crop.width).toInt() * liveState.upscale
+            val height = (info.editedHeight(liveState) * liveState.crop.height).toInt() * liveState.upscale
             "$width × $height  ·  " + String.format(Locale.ROOT, "%.1f×", canvasView.zoom) + "  ·  " +
                 activity.getString(if (canvasView.cropMode) R.string.image_editor_crop_hint
                     else if (hasUnsavedChanges) R.string.image_editor_edited else R.string.media_image_gesture)
@@ -336,9 +381,25 @@ class NativeImageViewerPanel(
             }))
     }
 
+    private fun setPreviewControlsVisible(visible: Boolean) {
+        controlsVisible = visible
+        if (!visible) adjustments.visibility = View.GONE
+        previewControls.forEach { view ->
+            view.animate().cancel()
+            if (visible) view.visibility = View.VISIBLE
+            if (Build.VERSION.SDK_INT >= 26 && !ValueAnimator.areAnimatorsEnabled()) {
+                view.alpha = if (visible) 1f else 0f
+                if (!visible) view.visibility = View.GONE
+            } else view.animate().alpha(if (visible) 1f else 0f).setDuration(180).withEndAction {
+                if (!controlsVisible) view.visibility = View.GONE
+            }.start()
+        }
+    }
+
     override fun setForeground(value: Boolean) {
         if (disposed || foreground == value) return
         foreground = value
+        if (!value) setPreviewControlsVisible(false)
         if (!value) { removeCallbacks(requestedReload); generation++ }
         else if (canvasView.image == null) { removeCallbacks(requestedReload); postDelayed(requestedReload, 100) }
     }

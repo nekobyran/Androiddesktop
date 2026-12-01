@@ -262,6 +262,15 @@ object DesktopCoreNative {
         focusedWindowId: Int, pinnedIdentities: Array<String>, minimizeToAppIcon: Boolean): IntArray
 
     @JvmStatic
+    external fun windowResourcePlan(
+        windowIds: IntArray,
+        flags: IntArray,
+        recency: IntArray,
+        availableCpu: Int,
+        refreshFps: Int,
+    ): IntArray
+
+    @JvmStatic
     external fun browserLibraryEmptyState(): String
 
     @JvmStatic

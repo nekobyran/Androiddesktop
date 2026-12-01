@@ -13,7 +13,7 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class AppMotionInterruptionTest {
     @Test fun reopeningLaunchpadCancelsItsDismissAndPreservesCurrentFrame() =
-        verifyReopening(AppMotion::hideLaunchpad, AppMotion::showLaunchpad)
+        verifyReopening({ view, onHidden -> AppMotion.hideLaunchpad(view, onHidden = onHidden) }, AppMotion::showLaunchpad)
 
     @Test fun reopeningModalCancelsItsDismissAndPreservesCurrentFrame() =
         verifyReopening(AppMotion::hideModal, AppMotion::showModal)

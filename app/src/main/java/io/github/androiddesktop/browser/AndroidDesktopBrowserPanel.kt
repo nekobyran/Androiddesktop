@@ -50,16 +50,25 @@ import io.github.androiddesktop.MotionTokens
 import io.github.androiddesktop.UiDpiUpdater
 import io.github.androiddesktop.Material3Tokens
 import io.github.androiddesktop.KotlinDesignActionMenu
+import io.github.androiddesktop.NekoSharedPlugins
+import io.github.androiddesktop.NekoWebAppSource
+import io.github.androiddesktop.WebAppAutomation
+import io.github.androiddesktop.WebAppShellHost
+import io.github.androiddesktop.WebPageSelection
 
 import io.github.androiddesktop.R
+import io.github.androiddesktop.ShellCommandResult
+import org.json.JSONObject
+import org.json.JSONArray
 import java.util.Locale
+import java.util.UUID
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /**
- * Androiddesktop's native browser surface.
+ * Androiddesktop browser: trusted HTML controls with separately hosted page WebViews.
  *
- * Each [BrowserTab] owns exactly one Android system WebView. The new-tab page is a native Material
- * view and is never loaded through WebView. A detached tab transfers its live WebView to another
+ * Each [BrowserTab] owns one system WebView. A detached tab transfers its live WebView to another
  * panel in the same Activity. The receiving panel owns its callbacks and eventual destruction.
  */
 class AndroidDesktopBrowserPanel(
@@ -71,6 +80,13 @@ class AndroidDesktopBrowserPanel(
     private val onOpenNewWindow: () -> Unit,
     private val onCloseWindow: () -> Unit,
     private val onStatus: (String) -> Unit = {},
+    private val windowId: Int = -1,
+    private val onSendToAgent: (NekoWebAppSource) -> Result<Unit> = { Result.failure(IllegalStateException("hegimi 未连接")) },
+    private val onManagePlugins: () -> Result<Unit> = { Result.failure(IllegalStateException("插件管理不可用")) },
+    private val onPluginSearch: (String, (Result<JSONObject>) -> Unit) -> Unit = { _, done -> done(Result.failure(IllegalStateException("网页搜索不可用"))) },
+    private val onSourceInvalidated: (Int, String) -> Unit = { _, _ -> },
+    /** 需求 08：拖到第三方浏览器窗口时的宿主投送能力；未接线时退回全屏 ACTION_VIEW。 */
+    private val desktopDropHost: BrowserTabDropHost? = null,
 ) : LinearLayout(context) {
 
         private data class SearchEngine(
@@ -89,6 +105,10 @@ class AndroidDesktopBrowserPanel(
         var url: String = "",
         var isHome: Boolean = true,
         var favicon: Bitmap? = null,
+        var instanceId: String = UUID.randomUUID().toString(),
+        var origin: String? = null,
+        var pageRevision: Long = 0,
+        val agentResults: MutableList<JSONObject> = mutableListOf(),
     )
 
     /**
@@ -129,6 +149,8 @@ class AndroidDesktopBrowserPanel(
 
     private var tabSequence = 1L
     private val tabs = mutableListOf<BrowserTab>()
+    private val dropHighlight by lazy { BrowserDropHighlight(context) }
+    private var hoverDropHit: BrowserDropHit? = null
     private var activeTab: BrowserTab? = null
     private var windowForeground = true
     private var disposed = false
@@ -186,6 +208,18 @@ class AndroidDesktopBrowserPanel(
     private val webHost = FrameLayout(context).apply {
         setBackgroundColor(Material3Tokens.SurfaceContainerLowest)
     }
+    private val browserSurface = FrameLayout(context)
+    private val shell = WebAppShellHost(context, ::handleShellAction, "browser.html") {
+        displayedInstance = ""
+        publishBrowserState()
+    }
+    private var requestedShellHeight = 130
+    private var requestedViewportWidth = 0.0
+    private var drawerOpen = false
+    private var displayedInstance = ""
+    private val pluginChangeListener: () -> Unit = {
+        post { if (!disposed) shell.sendEvent("plugins.changed", JSONObject()) }
+    }
     private val progress = ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal).apply {
         max = 100
         progressTintList = ColorStateList.valueOf(Material3Tokens.Primary)
@@ -220,12 +254,18 @@ class AndroidDesktopBrowserPanel(
         orientation = VERTICAL
         setBackgroundColor(Material3Tokens.SurfaceContainerLowest)
 
-                addView(tabScroll, LayoutParams(LayoutParams.MATCH_PARENT, dp(54)))
         buildToolbar()
-        addView(toolbar, LayoutParams(LayoutParams.MATCH_PARENT, dp(60)))
-        addView(progress, LayoutParams(LayoutParams.MATCH_PARENT, dp(2)))
-        addView(findBar, LayoutParams(LayoutParams.MATCH_PARENT, dp(48)))
-        addView(webHost, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+        addView(browserSurface, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+        browserSurface.addView(webHost, FrameLayout.LayoutParams(-1, -1))
+        browserSurface.addView(shell.view, FrameLayout.LayoutParams(-1, dp(requestedShellHeight)))
+        shell.view.elevation = dp(2).toFloat()
+        shell.view.addOnLayoutChangeListener { _, left, _, right, _, oldLeft, _, oldRight, _ ->
+            if (right - left != oldRight - oldLeft) resizeShell(requestedShellHeight)
+        }
+        addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> resizeShell(requestedShellHeight) }
+        NekoSharedPlugins.addChangeListener(pluginChangeListener)
+        shell.bindSelection { activeTab?.let(::selectionFor) }
+        shell.start()
 
         addressInput.setOnEditorActionListener { _, actionId, event ->
             val go = actionId == EditorInfo.IME_ACTION_GO ||
@@ -243,6 +283,7 @@ class AndroidDesktopBrowserPanel(
         }
 
         val tab = createTab(showHome = initialTab?.isHome ?: true, activate = true, transfer = initialTab)
+        if (!tab.isHome) tab.origin = originOf(tab.url)
         renderTabs()
         showTab(tab)
     }
@@ -322,7 +363,6 @@ class AndroidDesktopBrowserPanel(
     @SuppressLint("SetJavaScriptEnabled")
     private fun createTab(showHome: Boolean, activate: Boolean, transfer: BrowserTabTransfer? = null): BrowserTab {
         val webView = transfer?.webView ?: WebView(context).apply {
-            setBackgroundColor(Material3Tokens.SurfaceContainerLowest)
             settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = true
@@ -359,7 +399,10 @@ class AndroidDesktopBrowserPanel(
     private fun bindTab(tab: BrowserTab) {
         tab.webView.apply {
             setFindListener { index, count, done ->
-                if (activeTab === tab && done) findCount.text = if (count == 0) "0/0" else "${index + 1}/$count"
+                if (activeTab === tab && done) {
+                    findCount.text = if (count == 0) "0/0" else "${index + 1}/$count"
+                    shell.sendEvent("browser.findCount", JSONObject().put("text", findCount.text.toString()))
+                }
             }
             setDownloadListener { url, userAgent, disposition, mime, _ ->
                 val request = BrowserDownloadRequest(url, userAgent, disposition, mime, CookieManager.getInstance().getCookie(url))
@@ -382,6 +425,10 @@ class AndroidDesktopBrowserPanel(
                 }
 
                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                    tab.pageRevision++
+                    val nextOrigin = originOf(url.orEmpty())
+                    if (tab.origin != null && tab.origin != nextOrigin) invalidateSource(tab)
+                    tab.origin = nextOrigin
                     tab.isHome = false
                     tab.url = url.orEmpty()
                     if (favicon != null) tab.favicon = favicon
@@ -404,6 +451,7 @@ class AndroidDesktopBrowserPanel(
                             if (!disposed) result.onFailure { onStatus("历史记录保存失败：${it.message}") }
                         }
                     }
+                    if (activeTab === tab) publishBrowserState()
                     onStatus("浏览器加载完成 · ${browserHost(tab.url)}")
                 }
             }
@@ -412,6 +460,7 @@ class AndroidDesktopBrowserPanel(
                     if (activeTab === tab && toolPanel == null) {
                         this@AndroidDesktopBrowserPanel.progress.progress = newProgress
                         this@AndroidDesktopBrowserPanel.progress.visibility = if (newProgress in 0..99) VISIBLE else GONE
+                        publishBrowserState()
                     }
                 }
 
@@ -433,7 +482,7 @@ class AndroidDesktopBrowserPanel(
                 override fun onCreateWindow(view: WebView?, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message?): Boolean {
                     val message = resultMsg ?: return false
                     val transport = message.obj as? WebView.WebViewTransport ?: return false
-                    val activate = windowForeground && toolPanel == null
+                    val activate = windowForeground && toolPanel == null && !drawerOpen
                     val child = createTab(showHome = false, activate = activate)
                     transport.webView = child.webView
                     message.sendToTarget()
@@ -574,6 +623,7 @@ class AndroidDesktopBrowserPanel(
             }
         }
         if (addTabButton.parent == null) tabRow.addView(addTabButton, LayoutParams(dp(48), dp(48)))
+        publishBrowserState()
     }
 
     private fun createTabChip(tab: BrowserTab): TabChip {
@@ -664,14 +714,27 @@ class AndroidDesktopBrowserPanel(
                     }
                     if (!dragging && abs(dx) <= slop && abs(dy) <= slop) return@setOnTouchListener true
                     dragging = true
-                    val left = originLeft + dx
+                    // 越出标签条左右边界后按阻尼收束，避免标签无限跟手。
+                    val rowWidth = tabScroll.width
+                    val dampedDx = BrowserTabDragCoordinator.dampedFollow(dx, rowWidth * 0.55f)
+                    val dampedDy = BrowserTabDragCoordinator.dampedVertical(dy, dp(96).toFloat())
+                    // 靠近某个槽位时做磁性吸附；目标槽位用其它标签的布局中心推算。
+                    val fromIndex = tabs.indexOf(tab)
+                    val slotLeft = snapSlotLeft(fromIndex, dampedDx)
+                    val snappedLeft = slotLeft?.let {
+                        BrowserTabDragCoordinator.magneticPull(originLeft + dampedDx, it, dp(26).toFloat())
+                    } ?: (originLeft + dampedDx)
+                    val left = snappedLeft
                     target.translationX = left - target.left
-                    target.translationY = dy
+                    target.translationY = dampedDy
                     target.alpha = 0.82f
                     val from = tabs.indexOf(tab)
                     val center = left + target.width / 2f
+                    // 用布局坐标（不含邻居的预位移）比较，避免预位移反过来影响目标槽位计算。
                     targetIndex = tabs.indices.count { index ->
-                        index != from && tabChips.getValue(tabs[index].id).view.let { center > it.left + it.width / 2f }
+                        index != from && tabChips.getValue(tabs[index].id).view.let {
+                            center > it.left + it.width / 2f
+                        }
                     }
                     val step = target.width + dp(5)
                     tabs.forEachIndexed { index, current ->
@@ -685,6 +748,7 @@ class AndroidDesktopBrowserPanel(
                         chip.animate().translationX(shift).setDuration(AppMotion.duration(context, 140))
                             .setInterpolator(MotionTokens.EaseOut).start()
                     }
+                    updateDropHighlight(event.rawX, event.rawY, target)
                     true
                 }
                 MotionEvent.ACTION_POINTER_UP -> {
@@ -702,7 +766,36 @@ class AndroidDesktopBrowserPanel(
                     if (activeId < 0) return@setOnTouchListener true
                     activeId = -1
                     if (!dragging) { target.performClick(); return@setOnTouchListener true }
-                    if (abs(target.translationY) > dp(52) && abs(target.translationY) > abs(target.translationX) * 0.65f) {
+                    // 横向大幅拖出，或标签中心已被拖出面板边界，即视为「拖给其他浏览器」；
+                    // 竖向拖出保留原有「新窗口」行为，两套手势因此不会互相抢判。
+                    val chipRect = chipScreenRect(target)
+                    val panelOrigin = IntArray(2).also { this@AndroidDesktopBrowserPanel.getLocationOnScreen(it) }
+                    val draggedOut = abs(target.translationX) > dp(150) ||
+                        BrowserTabDragCoordinator.isCrossBrowserDrop(
+                            chipCenterX = chipRect.centerX(),
+                            panelLeft = panelOrigin[0].toFloat(),
+                            panelRight = (panelOrigin[0] + width).toFloat(),
+                        )
+                    val dropHit = BrowserDropHitTest.hitTest(this, event.rawX, event.rawY, sourceWindowId())
+                    val crossBrowser = dropHit != null || (draggedOut && abs(target.translationX) >= abs(target.translationY))
+                    if (crossBrowser) {
+                        settleTabs()
+                        if (!tab.isHome && tab.url.startsWith("http")) {
+                            // 需求 08：先看落点下面是不是另一个浏览器类窗口；是就定向打开，
+                            // 不是（桌面空白处/非浏览器窗口）才维持原来的通用 ACTION_VIEW 行为。
+                            val hit = dropHit
+                            val handled = hit != null && openInDesktopBrowserWindow(hit, tab)
+                            if (hit != null) {
+                                dropHighlight.pulse()
+                                postDelayed({ dropHighlight.clear() }, 260)
+                            } else {
+                                dropHighlight.clear()
+                            }
+                            hoverDropHit = null
+                            if (!handled) detachToExternalBrowser(tab)
+                            if (handled) return@setOnTouchListener true
+                        } else onStatus("空白标签页没有可发送的网址")
+                    } else if (abs(target.translationY) > dp(52) && abs(target.translationY) > abs(target.translationX) * 0.65f) {
                         val origin = chipScreenRect(target)
                         settleTabs()
                         detachTab(tab) { origin }
@@ -713,6 +806,8 @@ class AndroidDesktopBrowserPanel(
                     target.removeCallbacks(armDrag)
                     activeId = -1
                     target.parent?.requestDisallowInterceptTouchEvent(false)
+                    hoverDropHit = null
+                    dropHighlight.cancel()
                     settleTabs()
                     true
                 }
@@ -724,9 +819,140 @@ class AndroidDesktopBrowserPanel(
     private fun settleTabs() {
         tabChips.values.forEach { entry ->
             AppMotion.cancel(entry.view)
+            // 吸附回弹用边界弹簧曲线，比 EaseOut 更有"被槽位吸住"的手感；
+            // 开启减弱动效时 AppMotion.duration 会归零，直接落位。
             entry.view.animate().translationX(0f).translationY(0f).alpha(1f)
-                .setDuration(AppMotion.duration(context, 180)).setInterpolator(MotionTokens.EaseOut).start()
+                .setDuration(AppMotion.duration(context, 240)).setInterpolator(MotionTokens.BoundarySpring).start()
         }
+    }
+
+    /** 根据阻尼后的水平位移推算目标槽位左边界，供磁性吸附对齐。 */
+    private fun snapSlotLeft(fromIndex: Int, dampedDx: Float): Float? {
+        if (tabs.isEmpty()) return null
+        val originChip = tabChips[tabs[fromIndex.coerceIn(0, tabs.lastIndex)].id]?.view ?: return null
+        val step = originChip.width + dp(5)
+        if (step <= 0) return null
+        val shift = (dampedDx / step).roundToInt()
+        val neighbourIndex = (fromIndex + shift).coerceIn(0, tabs.lastIndex)
+        // 仍在自身槽位时不吸附，避免标签被自己的原始位置吸住。
+        if (neighbourIndex == fromIndex) return null
+        val neighbour = tabChips[tabs[neighbourIndex].id]?.view ?: return null
+        return neighbour.left.toFloat()
+    }
+
+    /** 把当前标签的网址交给第三方浏览器（ACTION_VIEW），不销毁本标签。 */
+    private fun detachToExternalBrowser(tab: BrowserTab) {
+        val handlers = BrowserTabDragCoordinator.browserHandlers(context)
+        if (handlers.isEmpty()) {
+            BrowserTabDragCoordinator.openInBrowser(context, tab.url)
+            onStatus("已交给系统打开网页 · ${browserHost(tab.url)}")
+            return
+        }
+        if (handlers.size == 1) {
+            if (BrowserTabDragCoordinator.openInBrowser(context, tab.url, handlers.first())) {
+                onStatus("已在 ${handlers.first().label} 打开 · ${browserHost(tab.url)}")
+            } else onStatus("无法唤起 ${handlers.first().label}")
+            return
+        }
+        KotlinDesignActionMenu.show(
+            anchor = this,
+            items = handlers.mapIndexed { index, handler ->
+                KotlinDesignActionMenu.Item(index + 1, "在 ${handler.label} 中打开") {
+                    if (BrowserTabDragCoordinator.openInBrowser(context, tab.url, handler)) {
+                        onStatus("已在 ${handler.label} 打开 · ${browserHost(tab.url)}")
+                    } else onStatus("无法唤起 ${handler.label}")
+                }
+            },
+        )
+    }
+
+    /** 菜单项：把当前网页发送到其他浏览器（含系统选择器）。 */
+    private fun sharePageToBrowser() {
+        val tab = activeTab ?: return
+        if (tab.isHome || !tab.url.startsWith("http")) {
+            onStatus("当前标签页没有可发送的网址")
+            return
+        }
+        detachToExternalBrowser(tab)
+    }
+
+    /** 标签菜单：由 AndroidDesktopBrowserPanel 之外发起的“拖到其他浏览器”入口。 */
+    fun handOffActiveTabToOtherBrowser() = sharePageToBrowser()
+
+    /**
+     * 需求 08：别的窗口把标签拖到本窗口时，在当前面板里新开一个标签打开该网址。
+     * 本方法只操作自有标签，不触发外部应用。
+     */
+    fun openUrlInNewTab(url: String) {
+        if (disposed) return
+        val target = BrowserDropRouting.normalize(url)
+        closeTool()
+        closeFind()
+        val tab = createTab(showHome = false, activate = true)
+        tab.isHome = false
+        tab.url = target
+        renderTabs()
+        showTab(tab)
+        tab.webView.loadUrl(target)
+        tabScroll.post { tabScroll.fullScroll(HorizontalScrollView.FOCUS_RIGHT) }
+        onStatus("已接收拖入的网页 · ${browserHost(target)}")
+    }
+
+    /** Search using the selected engine without replacing existing tabs. */
+    fun searchInNewTab(query: String): String {
+        val marker = "neko search marker"
+        val url = resolveInput(marker).replace(Uri.encode(marker), Uri.encode(query))
+        openUrlInNewTab(url)
+        return url
+    }
+
+    /** 拖拽中实时高亮命中的目标窗口，松手前用户就能看到会落到哪个窗口。 */
+    private fun updateDropHighlight(screenX: Float, screenY: Float, chip: View) {
+        val farEnough = abs(chip.translationX) > dp(36) || abs(chip.translationY) > dp(36)
+        val hit = if (farEnough) {
+            BrowserDropHitTest.hitTest(this, screenX, screenY, sourceWindowId())
+        } else null
+        if (hit?.target?.windowId == hoverDropHit?.target?.windowId) return
+        hoverDropHit = hit
+        if (hit != null) dropHighlight.show(hit.frame) else dropHighlight.cancel()
+    }
+
+    private fun sourceWindowId(): Int? = BrowserDropHitTest.windowIdOf(this)
+
+    /**
+     * 落点目标窗口的定向打开：
+     *  - 自有浏览器窗口 → 直接在该面板新标签打开；
+     *  - 第三方浏览器窗口 → 先聚焦窗口，再由宿主在该窗口的显示器上投送（未接线时按包定向
+     *    ACTION_VIEW，至少保证目标浏览器被带到前台并收到网址）。
+     */
+    private fun openInDesktopBrowserWindow(hit: BrowserDropHit, tab: BrowserTab): Boolean {
+        val url = tab.url
+        BrowserDropHitTest.focusWindow(hit.frame)
+        hit.selfPanel?.let { target ->
+            target.openUrlInNewTab(url)
+            onStatus("已在新浏览器窗口打开 · ${browserHost(url)}")
+            return true
+        }
+        val target = hit.target
+        if (desktopDropHost?.openUrlInDesktopWindow(target, url) == true) {
+            onStatus("已在 ${target.label} 窗口打开 · ${browserHost(url)}")
+            return true
+        }
+        hit.embedded?.let { embedded ->
+            val intent = BrowserDropRouting.buildViewIntent(context, url, target.packageName)
+            if (intent == null) onStatus("无法在 ${target.label} 中打开该网页")
+            else embedded.launchBrowserUrl(intent) { delivered ->
+                if (!disposed) onStatus(if (delivered) "已向 ${target.label} 发送网页 · ${browserHost(url)}" else "无法在 ${target.label} 中打开该网页")
+            }
+            return true
+        }
+        val route = BrowserTabDragCoordinator.openInPackage(context, url, target.packageName, target.displayId)
+        if (route != null) {
+            onStatus(if (route == "system" || route == "send") "已交给系统打开网页 · ${browserHost(url)}" else "已向 ${target.label} 发送网页 · ${browserHost(url)}")
+            return true
+        }
+        onStatus("无法在 ${target.label} 中打开该网页")
+        return false
     }
 
     /** Commit after release so a leftward drag never removes Android's active touch target. */
@@ -795,6 +1021,7 @@ class AndroidDesktopBrowserPanel(
         val index = tabs.indexOf(tab)
         val wasActive = activeTab === tab
         tabs.remove(tab)
+        invalidateSource(tab)
         AppMotion.cancel(webHost)
         if (destroyWebView) destroyWebView(tab.webView)
         if (wasActive) {
@@ -815,14 +1042,65 @@ class AndroidDesktopBrowserPanel(
         addressInput.hint = searchEngine.homeHint
         progress.progress = tab.webView.progress
         progress.visibility = if (!tab.isHome && tab.webView.progress in 0..99) VISIBLE else GONE
+        webHost.visibility = if (tab.isHome) GONE else VISIBLE
+        publishBrowserState()
+        resizeShell(requestedShellHeight)
     }
 
     fun setForeground(foreground: Boolean) {
         windowForeground = foreground
+        if (foreground) {
+            shell.view.onResume()
+            shell.sendEvent("plugins.changed", JSONObject())
+        } else shell.view.onPause()
+        shell.sendEvent("browser.foreground", JSONObject().put("foreground", foreground))
         (toolPanel as? BrowserDownloadsPanel)?.setForeground(foreground)
         tabs.forEach { tab ->
             if (foreground && toolPanel == null && tab === activeTab && !tab.isHome) tab.webView.onResume() else tab.webView.onPause()
         }
+    }
+
+    /** Resume only the active page long enough for the workspace to capture its latest visual state. */
+    fun captureAgentPreview(capture: ((Bitmap?) -> Unit) -> Unit, done: (Bitmap?) -> Unit) {
+        val tab = activeTab
+        if (disposed || tab == null || tab.isHome || toolPanel != null || !tab.webView.isShown) {
+            capture(done)
+            return
+        }
+        val view = tab.webView
+        var finished = false
+        val timeout = Runnable {
+            if (!finished) {
+                finished = true
+                if (!disposed && (!windowForeground || activeTab !== tab || toolPanel != null)) view.onPause()
+                done(null)
+            }
+        }
+        view.onResume()
+        view.postDelayed(timeout, 2000)
+        view.postVisualStateCallback(0, object : WebView.VisualStateCallback() {
+            override fun onComplete(requestId: Long) {
+                view.postOnAnimation {
+                    view.postOnAnimation {
+                        if (!finished) {
+                            if (disposed || activeTab !== tab || !view.isShown) {
+                                view.removeCallbacks(timeout)
+                                finished = true
+                                if (!disposed && (!windowForeground || activeTab !== tab || toolPanel != null)) view.onPause()
+                                done(null)
+                            } else capture { frame ->
+                                if (finished) frame?.recycle() else {
+                                    finished = true
+                                    view.removeCallbacks(timeout)
+                                    if (!disposed && (!windowForeground || activeTab !== tab || toolPanel != null)) view.onPause()
+                                    done(frame)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        })
     }
 
     fun updateInactiveDisplayMetrics(previous: android.util.DisplayMetrics, current: android.util.DisplayMetrics) {
@@ -844,7 +1122,7 @@ class AndroidDesktopBrowserPanel(
                 event.isCtrlPressed && event.keyCode == KeyEvent.KEYCODE_T -> { openTab(); return true }
                 event.isCtrlPressed && event.keyCode == KeyEvent.KEYCODE_W -> { activeTab?.let(::closeTab); return true }
                 event.isCtrlPressed && event.keyCode == KeyEvent.KEYCODE_N -> { onOpenNewWindow(); return true }
-                event.isCtrlPressed && event.keyCode == KeyEvent.KEYCODE_L -> { closeTool(); addressInput.requestFocus(); addressInput.selectAll(); return true }
+                event.isCtrlPressed && event.keyCode == KeyEvent.KEYCODE_L -> { closeTool(); shell.sendEvent("browser.focusAddress", JSONObject()); return true }
                 event.isCtrlPressed && event.keyCode == KeyEvent.KEYCODE_TAB -> {
                     closeTool()
                     closeFind()
@@ -864,6 +1142,8 @@ class AndroidDesktopBrowserPanel(
 
     private fun showHome(tab: BrowserTab) {
         tab.webView.stopLoading()
+        if (!tab.isHome) invalidateSource(tab)
+        tab.origin = null
         tab.isHome = true
         tab.title = "新标签页"
         tab.url = ""
@@ -887,6 +1167,9 @@ class AndroidDesktopBrowserPanel(
 
     private fun navigate(url: String) {
         val tab = activeTab ?: return
+        val nextOrigin = originOf(url)
+        if (tab.origin != null && tab.origin != nextOrigin) invalidateSource(tab)
+        tab.origin = nextOrigin
         tab.isHome = false
         tab.url = url
         showTab(tab)
@@ -947,6 +1230,7 @@ class AndroidDesktopBrowserPanel(
                 KotlinDesignActionMenu.Item(22, "历史记录") { showLibrary(BrowserLibraryStore.COLLECTION_HISTORY) },
                 KotlinDesignActionMenu.Item(23, "下载") { showDownloads() },
                 KotlinDesignActionMenu.Item(24, "在页面中查找") { showFind() },
+                KotlinDesignActionMenu.Item(25, "在其他浏览器中打开") { sharePageToBrowser() },
                 KotlinDesignActionMenu.Item(4, "关闭当前标签页", iconRes = R.drawable.ic_browser_close_24, destructive = true) { activeTab?.let(::closeTab) },
             ),
         )
@@ -956,7 +1240,7 @@ class AndroidDesktopBrowserPanel(
         closeTool()
         if (activeTab?.isHome != false) return
         findBar.visibility = VISIBLE
-        findInput.requestFocus()
+        shell.sendEvent("browser.find", JSONObject().put("open", true))
         activeTab?.webView?.findAllAsync(findInput.text.toString())
     }
 
@@ -964,6 +1248,7 @@ class AndroidDesktopBrowserPanel(
         activeTab?.webView?.clearMatches()
         findBar.visibility = GONE
         findCount.text = ""
+        shell.sendEvent("browser.find", JSONObject().put("open", false))
     }
 
     private fun bookmarkPage() {
@@ -975,12 +1260,12 @@ class AndroidDesktopBrowserPanel(
     }
 
     private fun showLibrary(collection: Int) {
-        showTool(BrowserLibraryPanel(context, dialogHost, collection,
-            onOpen = { url, newTab -> closeTool(); if (newTab) openTab(); navigate(url) }, onClose = ::closeTool))
+        shell.sendEvent("browser.openLibrary", JSONObject().put("kind",
+            if (collection == BrowserLibraryStore.COLLECTION_BOOKMARKS) "bookmarks" else "history"))
     }
 
     private fun showDownloads() {
-        showTool(BrowserDownloadsPanel(context, onOpenDownloadedFile, ::closeTool, onStatus))
+        shell.sendEvent("browser.openDownloads", JSONObject())
     }
 
     private fun disposeTool() {
@@ -995,6 +1280,9 @@ class AndroidDesktopBrowserPanel(
         closeFind()
         disposeTool()
         toolPanel = panel
+        shell.view.visibility = GONE
+        webHost.visibility = VISIBLE
+        resizeShell(requestedShellHeight)
         tabScroll.visibility = GONE
         toolbar.visibility = GONE
         progress.visibility = GONE
@@ -1006,13 +1294,390 @@ class AndroidDesktopBrowserPanel(
     private fun closeTool() {
         if (toolPanel == null) return
         disposeTool()
+        shell.view.visibility = VISIBLE
         tabScroll.visibility = VISIBLE
         toolbar.visibility = VISIBLE
         activeTab?.let(::showTab)
     }
 
+    private fun publishBrowserState() {
+        if (disposed) return
+        val tab = activeTab ?: return
+        fun color(value: Int) = "#%06X".format(Locale.ROOT, value and 0xFFFFFF)
+        val theme = JSONObject()
+            .put("dark", ColorUtils.calculateLuminance(Material3Tokens.Surface) < 0.5)
+            .put("surface", color(Material3Tokens.Surface)).put("surfaceContainer", color(Material3Tokens.SurfaceContainer))
+            .put("surfaceContainerHigh", color(Material3Tokens.SurfaceContainerHigh))
+            .put("onSurface", color(Material3Tokens.OnSurface)).put("onSurfaceVariant", color(Material3Tokens.OnSurfaceVariant))
+            .put("primary", color(Material3Tokens.Primary)).put("onPrimary", color(Material3Tokens.OnPrimary))
+            .put("primaryContainer", color(Material3Tokens.PrimaryContainer)).put("onPrimaryContainer", color(Material3Tokens.OnPrimaryContainer))
+            .put("outline", color(Material3Tokens.Outline)).put("error", color(Material3Tokens.Error))
+        val tabList = JSONArray()
+        tabs.forEach { tabList.put(JSONObject().put("id", it.id).put("title", it.title).put("active", it === tab)) }
+        val engines = JSONArray()
+        searchEngines.forEach { engines.put(JSONObject().put("id", it.id).put("title", it.title)) }
+        shell.updateState(JSONObject().put("mode", "browser").put("instanceId", tab.instanceId)
+            .put("title", tab.title).put("url", tab.url).put("isHome", tab.isHome)
+            .put("canGoBack", !tab.isHome).put("canGoForward", !tab.isHome && tab.webView.canGoForward())
+            .put("canSend", !tab.isHome && tab.url.isNotBlank() && tab.webView.url == tab.url && tab.webView.progress == 100)
+            .put("progress", if (tab.isHome) 100 else tab.webView.progress)
+            .put("searchEngineId", searchEngine.id).put("searchEngineTitle", searchEngine.title)
+            .put("searchHint", searchEngine.homeHint).put("searchEngines", engines)
+            .put("homeDraft", tab.homeView.search.text?.toString().orEmpty())
+            .put("homeSelectionStart", tab.homeView.search.selectionStart).put("homeSelectionEnd", tab.homeView.search.selectionEnd)
+            .put("tabs", tabList)
+            .put("reducedMotion", AppMotion.reducedMotion(context)).put("theme", theme))
+        if (displayedInstance != tab.instanceId) {
+            displayedInstance = tab.instanceId
+            tab.agentResults.forEach { shell.sendEvent("web.agentResult", it) }
+        }
+    }
+
+    private fun resizeShell(heightCss: Int, viewportWidthCss: Double = requestedViewportWidth) {
+        if (!drawerOpen && activeTab?.isHome != true) {
+            requestedShellHeight = heightCss.coerceAtLeast(48)
+            if (viewportWidthCss.isFinite() && viewportWidthCss > 0) requestedViewportWidth = viewportWidthCss
+        } else if (viewportWidthCss.isFinite() && viewportWidthCss > 0) requestedViewportWidth = viewportWidthCss
+        val cssToPhysical = if (shell.view.width > 0 && requestedViewportWidth > 0)
+            shell.view.width / requestedViewportWidth else resources.displayMetrics.density.toDouble()
+        val total = browserSurface.height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
+        val minContent = minOf(dp(64), (total / 3).coerceAtLeast(1))
+        val next = kotlin.math.ceil(requestedShellHeight * cssToPhysical).toInt().coerceIn(0, (total - minContent).coerceAtLeast(0))
+        val contentLayout = webHost.layoutParams as? FrameLayout.LayoutParams ?: return
+        val margin = if (toolPanel != null) 0 else next
+        if (contentLayout.topMargin != margin) { contentLayout.topMargin = margin; webHost.layoutParams = contentLayout }
+        val shellLayout = shell.view.layoutParams as? FrameLayout.LayoutParams ?: return
+        val height = if (drawerOpen || activeTab?.isHome == true) LayoutParams.MATCH_PARENT else next
+        if (shellLayout.height != height) { shellLayout.height = height; shell.view.layoutParams = shellLayout }
+    }
+
+    private fun selectionFor(tab: BrowserTab): WebPageSelection? {
+        val url = tab.url
+        if (tab.isHome || url.isBlank() || tab.webView.url != url || tab.webView.progress != 100) return null
+        val revision = tab.pageRevision
+        val instance = tab.instanceId
+        return WebPageSelection(tab.webView) {
+            activeTab === tab && isCurrent(tab, instance) && tab.pageRevision == revision &&
+                tab.url == url && tab.webView.url == url
+        }
+    }
+
+    private fun handleShellAction(method: String, params: JSONObject, done: (Result<Any?>) -> Unit) {
+        fun fail(message: String) = done(Result.failure(IllegalStateException(message)))
+        fun ok() = done(Result.success(JSONObject()))
+        val tab = activeTab
+        when (method) {
+            "shell.resize" -> { resizeShell(params.optInt("height", 130), params.optDouble("viewportWidth", 0.0)); ok() }
+            "shell.drawer" -> {
+                drawerOpen = params.opt("open") as? Boolean ?: return fail("抽屉状态无效")
+                if (drawerOpen) shell.view.bringToFront()
+                resizeShell(requestedShellHeight); ok()
+            }
+            "web.back" -> { goBack(); ok() }
+            "web.reload" -> { if (tab == null) return fail("标签页已关闭"); if (tab.isHome) showHome(tab) else tab.webView.reload(); ok() }
+            "web.sendToAgent" -> {
+                val selected = tab ?: return fail("标签页已关闭")
+                val page = selectionFor(selected) ?: return fail("网页尚未加载完成")
+                val instance = selected.instanceId
+                val url = selected.url
+                shell.readSelection(page, params.optBoolean("pointer")) { result ->
+                    val selection = result.getOrElse {
+                        done(Result.failure(it))
+                        return@readSelection
+                    }
+                    onSendToAgent(NekoWebAppSource(windowId, instance, "浏览器 · ${selected.title}", url, selection)).fold(
+                        onSuccess = { done(Result.success(JSONObject().put("message", "已在 hegimi 创建未发送草稿"))) },
+                        onFailure = { done(Result.failure(it)) })
+                }
+            }
+            "plugins.list" -> {
+                val items = NekoSharedPlugins.list(context)
+                val summary = JSONArray()
+                for (i in 0 until items.length()) {
+                    val plugin = items.getJSONObject(i)
+                    summary.put(JSONObject().put("id", plugin.optString("id")).put("name", plugin.optString("name"))
+                        .put("version", plugin.optString("version")).put("tools", plugin.optJSONArray("tools") ?: JSONArray())
+                        .put("webSearch", plugin.optBoolean("webSearch")))
+                }
+                done(Result.success(summary))
+            }
+            "plugins.open" -> done(enabledPlugin(params.optString("id"))?.let { Result.success(it) }
+                ?: Result.failure(IllegalStateException("插件未启用或已移除")))
+            "plugins.manage" -> onManagePlugins().fold(onSuccess = { ok() }, onFailure = { done(Result.failure(it)) })
+            "plugins.search" -> {
+                val id = params.optString("id"); val query = params.optString("query").trim()
+                if (params.optString("callId").isBlank() || query.isBlank() || enabledPlugin(id)?.optBoolean("webSearch") != true)
+                    return fail("搜索请求无效或插件未获网页搜索权限")
+                onPluginSearch(query) { result ->
+                    if (disposed || enabledPlugin(id)?.optBoolean("webSearch") != true) fail("插件或浏览器窗口已失效")
+                    else result.fold(onSuccess = { done(Result.success(it)) }, onFailure = { done(Result.failure(it)) })
+                }
+            }
+            "browser.tab.new" -> { openTab(); ok() }
+            "browser.tab.select" -> {
+                val target = tabs.firstOrNull { it.id == params.optLong("id", -1) } ?: return fail("标签页不存在")
+                closeTool(); closeFind(); activeTab = target; showTab(target); renderTabs(); ok()
+            }
+            "browser.tab.close" -> { val target = tabs.firstOrNull { it.id == params.optLong("id", -1) } ?: return fail("标签页不存在"); closeTab(target); ok() }
+            "browser.tab.drag" -> { updateHtmlDropHighlight(params); ok() }
+            "browser.tab.cancel" -> { hoverDropHit = null; dropHighlight.cancel(); ok() }
+            "browser.tab.drop" -> { dropHtmlTab(params); ok() }
+            "browser.navigate" -> { val value = params.optString("value").trim(); if (value.isBlank()) return fail("请输入网址或搜索内容"); navigateFromInput(value); ok() }
+            "browser.forward" -> { tab?.webView?.takeIf { !tab.isHome && it.canGoForward() }?.goForward(); ok() }
+            "browser.home" -> { tab?.let(::showHome); ok() }
+            "browser.window.new" -> { onOpenNewWindow(); ok() }
+            "browser.bookmark" -> { bookmarkPage(); ok() }
+            "browser.bookmarks" -> { showLibrary(BrowserLibraryStore.COLLECTION_BOOKMARKS); ok() }
+            "browser.history" -> { showLibrary(BrowserLibraryStore.COLLECTION_HISTORY); ok() }
+            "browser.downloads" -> { showDownloads(); ok() }
+            "browser.share" -> { sharePageToBrowser(); ok() }
+            "browser.find.open" -> { showFind(); ok() }
+            "browser.find.close" -> { closeFind(); ok() }
+            "browser.find" -> { findInput.setText(params.optString("value")); ok() }
+            "browser.find.next" -> { tab?.webView?.findNext(params.optBoolean("forward", true)); ok() }
+            "browser.homeDraft" -> {
+                tab?.homeView?.search?.let { input ->
+                    val value = params.optString("value")
+                    input.setText(value)
+                    val start = params.optInt("start", value.length).coerceIn(0, value.length)
+                    val end = params.optInt("end", start).coerceIn(start, value.length)
+                    input.setSelection(start, end)
+                }
+                ok()
+            }
+            "browser.engine" -> {
+                searchEngine = searchEngines.firstOrNull { it.id == params.optInt("id", -1) } ?: return fail("搜索引擎不存在")
+                prefs.edit().putInt("search_engine_id", searchEngine.id).apply(); refreshSearchEngineUi(); publishBrowserState(); ok()
+            }
+            "browser.library.search" -> {
+                val collection = libraryCollection(params.optString("kind")) ?: return fail("记录类型无效")
+                val offset = params.optInt("offset", 0).coerceAtLeast(0)
+                val limit = params.optInt("limit", 50).coerceIn(1, 100)
+                BrowserLibraryStore.search(context, collection, params.optString("query"), offset, limit) { result ->
+                    result.fold(onSuccess = { page ->
+                        val entries = JSONArray()
+                        page.entries.forEach { entries.put(JSONObject().put("url", it.url).put("title", it.title).put("timestamp", it.timestamp)) }
+                        done(Result.success(JSONObject().put("total", page.total).put("offset", page.offset).put("entries", entries)))
+                    }, onFailure = { done(Result.failure(it)) })
+                }
+            }
+            "browser.library.open" -> {
+                val url = params.optString("url")
+                if (Uri.parse(url).scheme !in listOf("http", "https")) return fail("网址无效")
+                if (params.optBoolean("newTab")) openTab()
+                navigate(url); ok()
+            }
+            "browser.library.remove", "browser.library.clear" -> {
+                val collection = libraryCollection(params.optString("kind")) ?: return fail("记录类型无效")
+                val callback: (Result<Unit>) -> Unit = { result -> result.fold(onSuccess = { ok() }, onFailure = { done(Result.failure(it)) }) }
+                val bookmarks = collection == BrowserLibraryStore.COLLECTION_BOOKMARKS
+                if (method == "browser.library.clear") {
+                    if (bookmarks) BrowserLibraryStore.clearBookmarks(context, callback) else BrowserLibraryStore.clearHistory(context, callback)
+                } else {
+                    val url = params.optString("url")
+                    if (bookmarks) BrowserLibraryStore.removeBookmark(context, url, callback) else BrowserLibraryStore.removeHistory(context, url, callback)
+                }
+            }
+            "browser.library.edit" -> BrowserLibraryStore.editBookmark(context, params.optString("oldUrl"), params.optString("url").trim(),
+                params.optString("title").trim().ifBlank { "未命名" }, System.currentTimeMillis()) { result ->
+                result.fold(onSuccess = { ok() }, onFailure = { done(Result.failure(it)) })
+            }
+            "browser.downloads.list" -> BrowserDownloads.query(context) { result ->
+                result.fold(onSuccess = { records ->
+                    val list = JSONArray()
+                    records.forEach { record -> list.put(JSONObject().put("id", record.id).put("title", record.title)
+                        .put("fileName", record.fileName).put("status", record.status).put("reason", record.reason)
+                        .put("bytesDownloaded", record.bytesDownloaded).put("totalBytes", record.totalBytes).put("active", record.isActive)) }
+                    done(Result.success(list))
+                }, onFailure = { done(Result.failure(it)) })
+            }
+            "browser.downloads.open" -> BrowserDownloads.openFile(context, params.optLong("id", -1)) { result ->
+                result.fold(onSuccess = { file -> runCatching { onOpenDownloadedFile(file) }
+                    .fold(onSuccess = { ok() }, onFailure = { done(Result.failure(it)) }) }, onFailure = { done(Result.failure(it)) })
+            }
+            "browser.downloads.cancel" -> BrowserDownloads.cancel(context, params.optLong("id", -1)) { result ->
+                result.fold(onSuccess = { ok() }, onFailure = { done(Result.failure(it)) })
+            }
+            else -> fail("不支持的操作：$method")
+        }
+    }
+
+    private fun libraryCollection(kind: String): Int? = when (kind) {
+        "bookmarks" -> BrowserLibraryStore.COLLECTION_BOOKMARKS
+        "history" -> BrowserLibraryStore.COLLECTION_HISTORY
+        else -> null
+    }
+
+    private fun enabledPlugin(id: String): JSONObject? {
+        val list = NekoSharedPlugins.list(context)
+        for (i in 0 until list.length()) list.optJSONObject(i)?.let { if (it.optString("id") == id) return it }
+        return null
+    }
+
+    private fun htmlScreenPosition(params: JSONObject): Pair<Float, Float> {
+        val viewport = params.optDouble("viewportWidth", 0.0)
+        val scale = if (viewport.isFinite() && viewport > 0 && shell.view.width > 0) shell.view.width / viewport else resources.displayMetrics.density.toDouble()
+        val position = IntArray(2).also { shell.view.getLocationOnScreen(it) }
+        return (position[0] + params.optDouble("x", 0.0) * scale).toFloat() to
+            (position[1] + params.optDouble("y", 0.0) * scale).toFloat()
+    }
+
+    private fun updateHtmlDropHighlight(params: JSONObject) {
+        val (x, y) = htmlScreenPosition(params)
+        val hit = BrowserDropHitTest.hitTest(this, x, y, sourceWindowId())
+        if (hit?.target?.windowId == hoverDropHit?.target?.windowId) return
+        hoverDropHit = hit
+        if (hit == null) dropHighlight.cancel() else dropHighlight.show(hit.frame)
+    }
+
+    private fun dropHtmlTab(params: JSONObject) {
+        val tab = tabs.firstOrNull { it.id == params.optLong("id", -1) } ?: return
+        val (x, y) = htmlScreenPosition(params)
+        val viewport = params.optDouble("viewportWidth", 0.0)
+        val scale = if (viewport.isFinite() && viewport > 0 && shell.view.width > 0) shell.view.width / viewport else resources.displayMetrics.density.toDouble()
+        val dx = (params.optDouble("dx", 0.0) * scale).toFloat()
+        val dy = (params.optDouble("dy", 0.0) * scale).toFloat()
+        val hit = BrowserDropHitTest.hitTest(this, x, y, sourceWindowId())
+        val panelPosition = IntArray(2).also { getLocationOnScreen(it) }
+        val outside = BrowserTabDragCoordinator.isCrossBrowserDrop(x, panelPosition[0].toFloat(), (panelPosition[0] + width).toFloat())
+        hoverDropHit = null
+        if (hit != null) {
+            if (!tab.isHome && tab.url.startsWith("http") && openInDesktopBrowserWindow(hit, tab)) {
+                dropHighlight.pulse(); postDelayed({ dropHighlight.clear() }, 260)
+            } else { dropHighlight.cancel(); onStatus("空白标签页没有可发送的网址") }
+        } else if (outside && abs(dx) >= abs(dy)) {
+            dropHighlight.cancel()
+            if (!tab.isHome && tab.url.startsWith("http")) detachToExternalBrowser(tab) else onStatus("空白标签页没有可发送的网址")
+        } else if (abs(dy) > dp(52) && abs(dy) > abs(dx) * .65f) {
+            dropHighlight.cancel()
+            val origin = IntArray(2).also { shell.view.getLocationOnScreen(it) }
+            val left = (origin[0] + (params.optDouble("left") + params.optDouble("dx")) * scale).toFloat()
+            val top = (origin[1] + (params.optDouble("top") + params.optDouble("dy")) * scale).toFloat()
+            val rect = RectF(left, top, left + (params.optDouble("width") * scale).toFloat(), top + (params.optDouble("height") * scale).toFloat())
+            detachTab(tab) { rect }
+        } else {
+            dropHighlight.cancel()
+            val from = tabs.indexOf(tab)
+            val to = params.optInt("toIndex", from).coerceIn(0, tabs.lastIndex)
+            if (from != to) { tabs.removeAt(from); tabs.add(to, tab); renderTabs() }
+        }
+    }
+
+    private fun originOf(url: String): String {
+        val uri = Uri.parse(url)
+        val scheme = uri.scheme?.lowercase(Locale.ROOT).orEmpty()
+        val host = uri.host?.lowercase(Locale.ROOT) ?: return "$scheme:"
+        val port = if (uri.port == -1) (if (scheme == "https") 443 else if (scheme == "http") 80 else -1) else uri.port
+        return "$scheme://$host:$port"
+    }
+
+    private fun isCurrent(tab: BrowserTab, instance: String): Boolean =
+        !disposed && tabs.any { it === tab } && !tab.isHome && tab.instanceId == instance
+
+    private fun invalidateSource(tab: BrowserTab) {
+        val previous = tab.instanceId
+        tab.instanceId = UUID.randomUUID().toString()
+        tab.agentResults.clear()
+        onSourceInvalidated(windowId, previous)
+    }
+
+    /** Run only against the exact browser tab explicitly shared with this conversation. */
+    fun agentAction(expectedInstance: String, action: String, args: JSONObject, done: (JSONObject) -> Unit) {
+        val tab = tabs.firstOrNull { isCurrent(it, expectedInstance) }
+            ?: return done(JSONObject().put("ok", false).put("action", action).put("windowId", windowId).put("error", "浏览器标签已关闭或来源已改变"))
+        WebAppAutomation(tab.webView, windowId) { isCurrent(tab, it) }.execute(expectedInstance, action, args) { result ->
+            if (isCurrent(tab, expectedInstance)) agentResult(expectedInstance, JSONObject().put("title", "hegimi · $action")
+                .put("text", result.toString()).put("ok", result.optBoolean("ok")))
+            done(result)
+        }
+    }
+
+    fun agentResult(expectedInstance: String, result: JSONObject) {
+        val tab = tabs.firstOrNull { isCurrent(it, expectedInstance) } ?: return
+        tab.agentResults.add(result)
+        if (tab === activeTab) shell.sendEvent("web.agentResult", result)
+    }
+
+    fun handleBack(): Boolean {
+        if (!drawerOpen) return false
+        shell.sendEvent("shell.back", JSONObject())
+        return true
+    }
+
+    /** Current live tab metadata for the Agent workspace. */
+    fun agentWorkspacePage(): Pair<String, String> = activeTab?.let { it.title to it.url } ?: ("浏览器" to "")
+
+    /** Agent actions target this window's active tab, including while the window is minimized. */
+    fun agentAction(action: String, selector: String, value: String, done: (ShellCommandResult) -> Unit) {
+        val tab = activeTab
+        if (disposed || tab == null) {
+            done(ShellCommandResult(false, "错误：浏览器窗口已关闭")); return
+        }
+        if (action == "tabs") {
+            val result = org.json.JSONArray()
+            tabs.forEach { result.put(JSONObject().put("id", it.id).put("title", it.title).put("url", it.url).put("active", it === tab)) }
+            done(ShellCommandResult(true, result.toString())); return
+        }
+        if (action == "select_tab") {
+            val chosen = tabs.firstOrNull { it.id.toString() == value }
+            if (chosen == null) done(ShellCommandResult(false, "错误：标签不存在"))
+            else { closeTool(); activeTab = chosen; showTab(chosen); renderTabs(); done(ShellCommandResult(true, "已选择标签 ${chosen.id}")) }
+            return
+        }
+        if (action == "navigate") {
+            val uri = Uri.parse(value)
+            if (uri.scheme !in listOf("http", "https")) {
+                done(ShellCommandResult(false, "错误：仅支持 http/https 地址")); return
+            }
+            closeTool()
+            navigate(value)
+            done(ShellCommandResult(true, "已开始导航；页面加载后可使用 observe 查看")); return
+        }
+        if (tab.isHome) {
+            done(ShellCommandResult(false, "错误：当前为原生新标签页；请先导航到网页")); return
+        }
+        val selectorJson = JSONObject.quote(selector)
+        val valueJson = JSONObject.quote(value)
+        val body = when (action) {
+            "observe" -> """
+                const visible = e => { const r=e.getBoundingClientRect(), s=getComputedStyle(e); return r.width>0 && r.height>0 && s.visibility!=='hidden' && s.display!=='none'; };
+                const path = e => { if(e.id) return '#'+CSS.escape(e.id); const a=[]; while(e && e.nodeType===1 && e!==document.documentElement) { let n=e.localName, p=e.parentElement; if(p) n+=':nth-child('+(Array.prototype.indexOf.call(p.children,e)+1)+')'; a.unshift(n); e=p; } return a.join(' > '); };
+                const root = selector ? document.querySelector(selector) : document.body;
+                if(!root) throw Error('selector not found');
+                const nodes = Array.from(root.querySelectorAll('a,button,input,textarea,select,[role],h1,h2,h3')).filter(visible).slice(0,200).map(e => ({selector:path(e),tag:e.localName,role:e.getAttribute('role'),text:(e.innerText || e.getAttribute('aria-label') || e.getAttribute('placeholder') || '').trim().slice(0,300),value:e.type==='password' ? '[password]' : (e.value || '').slice(0,300),href:e.href || null}));
+                return {url:location.href,title:document.title,text:(root.innerText || '').slice(0,12000),elements:nodes};
+            """.trimIndent()
+            "click" -> "const e=document.querySelector(selector); if(!e) throw Error('selector not found'); e.scrollIntoView({block:'center'}); e.click(); return {clicked:true};"
+            "type" -> "const e=document.querySelector(selector); if(!e) throw Error('selector not found'); e.focus(); if(e.isContentEditable) { e.textContent=value; e.dispatchEvent(new Event('input',{bubbles:true})); return {typed:true}; } const p=e instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype; const d=Object.getOwnPropertyDescriptor(p,'value'); if(!d || !d.set) throw Error('element is not an input'); d.set.call(e,value); e.dispatchEvent(new Event('input',{bubbles:true})); e.dispatchEvent(new Event('change',{bubbles:true})); return {typed:true};"
+            "select" -> "const e=document.querySelector(selector); if(!(e instanceof HTMLSelectElement)) throw Error('selector is not a select'); e.value=value; e.dispatchEvent(new Event('input',{bubbles:true})); e.dispatchEvent(new Event('change',{bubbles:true})); return {value:e.value};"
+            "scroll" -> """
+                const target = selector ? document.querySelector(selector) : null;
+                if (selector && !target) throw Error('selector not found');
+                const delta = Number(value);
+                if (!Number.isFinite(delta)) throw Error('scroll value must be a number');
+                const current = () => target ? target.scrollTop : window.scrollY;
+                const before = current();
+                const options = {left: 0, top: delta, behavior: 'instant'};
+                if (target) target.scrollBy(options); else window.scrollBy(options);
+                const after = current();
+                return {scrolled: after - before, position: after};
+            """.trimIndent()
+            else -> { done(ShellCommandResult(false, "错误：不支持浏览器操作 $action")); return }
+        }
+        val script = "(function(){try{const selector=$selectorJson,value=$valueJson; $body }catch(e){return {error:String(e)};}})()"
+        tab.webView.evaluateJavascript(script) { raw ->
+            val result = runCatching { JSONObject(raw) }.getOrNull()
+            if (result?.has("error") == true) done(ShellCommandResult(false, "错误：${result.optString("error")}"))
+            else done(ShellCommandResult(true, raw ?: "null"))
+        }
+    }
+
     fun dispose() {
+        if (disposed) return
         disposed = true
+        NekoSharedPlugins.removeChangeListener(pluginChangeListener)
+        tabs.toList().forEach(::invalidateSource)
+        shell.dispose()
         disposeTool()
         AppMotion.cancel(webHost)
         tabs.toList().forEach { destroyWebView(it.webView) }

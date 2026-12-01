@@ -145,81 +145,89 @@ class DesktopSelectionAndDropTest {
         val directory = File(context.cacheDir, "file_manager_open/${UUID.randomUUID()}").apply { mkdirs() }
         val file = File(directory, "test.txt").apply { writeText("controlled drop payload") }
         try {
-            val launched = core.launch(displayId, testPackage, android.os.Process.myUid() / 100_000)
-            assertTrue(launched.response, launched.success)
-            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            RemoteDesktopTestActivity.launch().use { scenario ->
                 lateinit var controller: DesktopFileDropController
-                val currentUserId = android.os.Process.myUid() / 100_000
-                val deniedLatch = CountDownLatch(1)
-                val deniedResult = AtomicReference<Result<android.net.Uri>>()
-                scenario.onActivity { activity ->
-                    controller = DesktopFileDropController(activity)
-                    controller.openInPackage(1, file, file.name, testPackage, displayId, currentUserId + 1) {
-                        deniedResult.set(it); deniedLatch.countDown()
+                scenario.onActivity { controller = DesktopFileDropController(it) }
+                try {
+                    val currentUserId = android.os.Process.myUid() / 100_000
+                    val deniedLatch = CountDownLatch(1)
+                    val deniedResult = AtomicReference<Result<android.net.Uri>>()
+                    scenario.onActivity {
+                        controller.openInPackage(1, file, file.name, testPackage, displayId, currentUserId + 1) {
+                            deniedResult.set(it); deniedLatch.countDown()
+                        }
                     }
-                }
-                assertTrue(deniedLatch.await(15, TimeUnit.SECONDS))
-                assertEquals("该分身窗口尚不能接收文件", deniedResult.get().exceptionOrNull()?.message)
-                assertEquals(1L, received.count)
-                val done = CountDownLatch(1)
-                val outcome = AtomicReference<Result<android.net.Uri>>()
-                scenario.onActivity {
-                    controller.openInPackage(1, file, file.name, testPackage, displayId, currentUserId) {
-                        outcome.set(it); done.countDown()
+                    assertTrue(deniedLatch.await(15, TimeUnit.SECONDS))
+                    assertEquals("该分身窗口尚不能接收文件", deniedResult.get().exceptionOrNull()?.message)
+                    assertEquals(1L, received.count)
+                    val source = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                    val request = DesktopDocumentRequest(source, file.name, "application/x-neko-document-test", testPackage,
+                        android.content.ComponentName(testPackage, "io.github.androiddesktop.ControlledDocumentViewer"))
+                    val issued = mutableListOf<android.net.Uri>()
+                    controller.grantObserver = { issued.add(it) }
+                    val launch = controller.launchDocument(1, request, displayId, currentUserId)
+                    assertTrue(launch.response, launch.success)
+                    val uri = issued.single()
+                    assertTrue("Test receiver did not receive the file on the core display", received.await(15, TimeUnit.SECONDS))
+                    val delivered = requireNotNull(result.get())
+                    assertEquals(Intent.ACTION_VIEW, delivered.getStringExtra("action"))
+                    assertNull(delivered.getStringExtra("error"))
+                    assertEquals(displayId, delivered.getIntExtra("displayId", -1))
+                    assertEquals("content", delivered.getStringExtra("scheme"))
+                    assertEquals("controlled drop payload", delivered.getStringExtra("content"))
+                    assertEquals("controlled drop payload", file.readText())
+                    assertTrue(controller.launchDocument(1, request, displayId, currentUserId).success)
+                    assertEquals(listOf(uri), issued)
+                    val uid = context.packageManager.getPackageUid(testPackage, 0)
+                    assertEquals(android.content.pm.PackageManager.PERMISSION_GRANTED,
+                        context.checkUriPermission(uri, -1, uid, Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                    val secondDone = CountDownLatch(1)
+                    val secondResult = AtomicReference<Result<android.net.Uri>>()
+                    scenario.onMain {
+                        controller.openInPackage(3, request.copy(mimeType = "text/plain", component = null), displayId, currentUserId) {
+                            secondResult.set(it); secondDone.countDown()
+                        }
                     }
-                }
-                assertTrue(done.await(15, TimeUnit.SECONDS))
-                val uri = outcome.get().getOrThrow()
-                assertTrue("Test receiver did not receive the file on the core display", received.await(15, TimeUnit.SECONDS))
-                val delivered = requireNotNull(result.get())
-                assertNull(delivered.getStringExtra("error"))
-                assertEquals(displayId, delivered.getIntExtra("displayId", -1))
-                assertEquals("content", delivered.getStringExtra("scheme"))
-                assertEquals("controlled drop payload", delivered.getStringExtra("content"))
-                assertEquals("controlled drop payload", file.readText())
-                val uid = context.packageManager.getPackageUid(testPackage, 0)
-                assertEquals(android.content.pm.PackageManager.PERMISSION_GRANTED,
-                    context.checkUriPermission(uri, -1, uid, Intent.FLAG_GRANT_READ_URI_PERMISSION))
-                val secondDone = CountDownLatch(1)
-                val secondResult = AtomicReference<Result<android.net.Uri>>()
-                scenario.onActivity {
-                    controller.openInPackage(3, file, file.name, testPackage, displayId, currentUserId) {
-                        secondResult.set(it); secondDone.countDown()
+                    assertTrue(secondDone.await(15, TimeUnit.SECONDS))
+                    val secondUri = secondResult.get().getOrThrow()
+                    assertTrue(secondReceived.await(15, TimeUnit.SECONDS))
+                    assertNull(secondDelivery.get().getStringExtra("error"))
+                    assertEquals(Intent.ACTION_SEND, secondDelivery.get().getStringExtra("action"))
+                    assertEquals(displayId, secondDelivery.get().getIntExtra("displayId", -1))
+                    assertEquals("controlled drop payload", secondDelivery.get().getStringExtra("content"))
+                    assertNotEquals(uri, secondUri)
+                    file.writeText("updated source")
+                    assertEquals("updated source", context.contentResolver.openInputStream(secondUri)!!.bufferedReader().use { it.readText() })
+                    scenario.onMain { controller.releaseWindow(1) }
+                    assertEquals(android.content.pm.PackageManager.PERMISSION_DENIED,
+                        context.checkUriPermission(uri, -1, uid, Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                    assertTrue(runCatching { context.contentResolver.openInputStream(uri) }.isFailure)
+                    assertEquals(android.content.pm.PackageManager.PERMISSION_GRANTED,
+                        context.checkUriPermission(secondUri, -1, uid, Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                    assertEquals(android.content.pm.PackageManager.PERMISSION_GRANTED,
+                        context.checkUriPermission(source, -1, uid, Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                    scenario.onMain { controller.releaseWindow(3) }
+                    assertEquals(android.content.pm.PackageManager.PERMISSION_DENIED,
+                        context.checkUriPermission(secondUri, -1, uid, Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                    assertEquals(android.content.pm.PackageManager.PERMISSION_DENIED,
+                        context.checkUriPermission(source, -1, uid, Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                    val failed = CountDownLatch(1)
+                    val failure = AtomicReference<Result<android.net.Uri>>()
+                    val failedUri = AtomicReference<android.net.Uri>()
+                    scenario.onMain {
+                        controller.grantObserver = { failedUri.set(it) }
+                        controller.openInPackage(2, file, file.name, testPackage, Int.MAX_VALUE, currentUserId) {
+                            failure.set(it); failed.countDown()
+                        }
                     }
+                    assertTrue(failed.await(15, TimeUnit.SECONDS))
+                    assertTrue(failure.get().isFailure)
+                    assertNotNull(failedUri.get())
+                    assertEquals(android.content.pm.PackageManager.PERMISSION_DENIED,
+                        context.checkUriPermission(failedUri.get(), -1, uid, Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                } finally {
+                    controller.dispose()
                 }
-                assertTrue(secondDone.await(15, TimeUnit.SECONDS))
-                val secondUri = secondResult.get().getOrThrow()
-                assertTrue(secondReceived.await(15, TimeUnit.SECONDS))
-                assertNull(secondDelivery.get().getStringExtra("error"))
-                assertEquals(displayId, secondDelivery.get().getIntExtra("displayId", -1))
-                assertEquals("controlled drop payload", secondDelivery.get().getStringExtra("content"))
-                assertNotEquals(uri, secondUri)
-                file.writeText("updated source")
-                assertEquals("updated source", context.contentResolver.openInputStream(secondUri)!!.bufferedReader().use { it.readText() })
-                scenario.onActivity { controller.releaseWindow(1) }
-                assertEquals(android.content.pm.PackageManager.PERMISSION_DENIED,
-                    context.checkUriPermission(uri, -1, uid, Intent.FLAG_GRANT_READ_URI_PERMISSION))
-                assertTrue(runCatching { context.contentResolver.openInputStream(uri) }.isFailure)
-                assertEquals(android.content.pm.PackageManager.PERMISSION_GRANTED,
-                    context.checkUriPermission(secondUri, -1, uid, Intent.FLAG_GRANT_READ_URI_PERMISSION))
-                scenario.onActivity { controller.releaseWindow(3) }
-                assertEquals(android.content.pm.PackageManager.PERMISSION_DENIED,
-                    context.checkUriPermission(secondUri, -1, uid, Intent.FLAG_GRANT_READ_URI_PERMISSION))
-                val failed = CountDownLatch(1)
-                val failure = AtomicReference<Result<android.net.Uri>>()
-                val failedUri = AtomicReference<android.net.Uri>()
-                scenario.onActivity {
-                    controller.grantObserver = { failedUri.set(it) }
-                    controller.openInPackage(2, file, file.name, testPackage, Int.MAX_VALUE, currentUserId) {
-                        failure.set(it); failed.countDown()
-                    }
-                }
-                assertTrue(failed.await(15, TimeUnit.SECONDS))
-                assertTrue(failure.get().isFailure)
-                assertNotNull(failedUri.get())
-                assertEquals(android.content.pm.PackageManager.PERMISSION_DENIED,
-                    context.checkUriPermission(failedUri.get(), -1, uid, Intent.FLAG_GRANT_READ_URI_PERMISSION))
-                scenario.onActivity { controller.dispose() }
             }
         } finally {
             context.unregisterReceiver(receiver)

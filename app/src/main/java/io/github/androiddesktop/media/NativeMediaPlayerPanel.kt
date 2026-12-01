@@ -2,6 +2,16 @@ package io.github.androiddesktop.media
 
 import android.app.Activity
 import android.net.Uri
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.Paint
+import android.graphics.SurfaceTexture
+import android.os.Build
+import android.os.SystemClock
+import android.view.GestureDetector
+import android.view.MotionEvent
+import android.view.Surface
+import android.view.TextureView
 import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.View
@@ -9,11 +19,11 @@ import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.PopupMenu
 import android.widget.TextView
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.ColorInfo
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -21,6 +31,7 @@ import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.ui.PlayerView
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.slider.Slider
@@ -29,7 +40,13 @@ import io.github.androiddesktop.DesktopMaterialDialogHost
 import io.github.androiddesktop.DesktopMaterialDialogItem
 import io.github.androiddesktop.DesktopMaterialDialogSpec
 import io.github.androiddesktop.Material3Tokens
+import io.github.androiddesktop.MaterialSurfaceControls
 import io.github.androiddesktop.R
+import io.github.ivorisnoob.smoothmotion.media3.FrameInterpolationStatus
+import io.github.ivorisnoob.smoothmotion.media3.SmoothMotion
+import io.github.ivorisnoob.smoothmotion.media3.SmoothMotionConfig
+import io.github.ivorisnoob.smoothmotion.ui.bindSmoothMotion
+import io.github.ivorisnoob.smoothmotion.ui.unbindSmoothMotion
 import java.util.Locale
 import kotlin.math.max
 
@@ -84,6 +101,22 @@ class NativeMediaPlayerPanel(
     private var muted = false
     private var volumeBeforeMute = 1f
     private var tracking = false
+    private var resumeAfterScrub = false
+    private var scrubbingWithPlayer = false
+    private var scrubFrames: VideoScrubFramePreview? = null
+    private var scrubHandoffGeneration = 0L
+    private var cancelScrubHandoff: (() -> Unit)? = null
+    private var completeScrubHandoff: (() -> Unit)? = null
+    private val scrubOverlay = ImageView(activity).apply {
+        scaleType = ImageView.ScaleType.FIT_CENTER
+        setBackgroundColor(android.graphics.Color.BLACK)
+        visibility = View.GONE
+    }
+    private val previewControls = mutableListOf<View>()
+    private var controlsVisible = true
+    private var saturation = 1f
+    private var videoUpscale = false
+    private var frameRateSurface: Surface? = null
     private val ticker = object : Runnable {
         override fun run() {
             if (!disposed && foreground) {
@@ -100,8 +133,14 @@ class NativeMediaPlayerPanel(
                 .build()
             setAudioAttributes(attributes, true)
         }
+    private val smoothMotion = if (audioOnly) null else
+        SmoothMotion.create(activity, SmoothMotionConfig(enabled = false, maxFps = 60))
 
     init {
+        smoothMotion?.let {
+            player.setVideoEffects(if (it.isSupported) listOf(it.effect) else emptyList())
+            it.attach(player)
+        }
         setBackgroundColor(Material3Tokens.Surface)
         val column = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         playbackColumn = column
@@ -117,6 +156,7 @@ class NativeMediaPlayerPanel(
             setPadding(mediaDp(18), mediaDp(10), mediaDp(18), mediaDp(4))
         }
         column.addView(heading, LinearLayout.LayoutParams(-1, mediaDp(48)))
+        if (!audioOnly) previewControls += heading
 
         if (audioOnly) {
             val artwork = LinearLayout(activity).apply {
@@ -125,7 +165,7 @@ class NativeMediaPlayerPanel(
                 setBackgroundColor(Material3Tokens.SurfaceContainer)
             }
             val icon = ImageView(activity).apply {
-                setImageResource(android.R.drawable.ic_media_play)
+                setImageResource(io.github.androiddesktop.R.drawable.ic_play_arrow_24)
                 imageTintList = android.content.res.ColorStateList.valueOf(Material3Tokens.Primary)
                 contentDescription = activity.getString(R.string.media_player_audio)
             }
@@ -139,10 +179,21 @@ class NativeMediaPlayerPanel(
             column.addView(artwork, LinearLayout.LayoutParams(-1, 0, 1f))
         } else {
             playerView.player = player
+            smoothMotion?.let { playerView.bindSmoothMotion(it) }
+            playerView.addView(scrubOverlay, FrameLayout.LayoutParams(-1, -1))
             column.addView(playerView, LinearLayout.LayoutParams(-1, 0, 1f))
+            val gestures = GestureDetector(activity, object : GestureDetector.SimpleOnGestureListener() {
+                override fun onDown(e: MotionEvent) = true
+                override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+                    setPreviewControlsVisible(!controlsVisible); return true
+                }
+                override fun onLongPress(e: MotionEvent) { showPictureControls() }
+            })
+            playerView.setOnTouchListener { _, event -> gestures.onTouchEvent(event); true }
         }
 
         column.addView(status, LinearLayout.LayoutParams(-1, mediaDp(30)))
+        if (!audioOnly) previewControls += status
         column.addView(error, LinearLayout.LayoutParams(-1, LinearLayout.LayoutParams.WRAP_CONTENT))
         val progressRow = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -153,12 +204,16 @@ class NativeMediaPlayerPanel(
         progressRow.addView(seekSlider, LinearLayout.LayoutParams(0, mediaDp(48), 1f))
         progressRow.addView(duration, LinearLayout.LayoutParams(mediaDp(70), mediaDp(42)))
         column.addView(progressRow)
+        if (!audioOnly) previewControls += progressRow
 
         val controls = toolStrip(activity)
-        playButton = materialAction(activity, activity.getString(R.string.media_pause), android.R.drawable.ic_media_pause) {
+        playButton = materialIconAction(activity, activity.getString(R.string.media_pause), io.github.androiddesktop.R.drawable.ic_pause_24) {
             userWantsPlayback = !userWantsPlayback
             if (userWantsPlayback) {
-                if (player.playbackState == Player.STATE_ENDED) player.seekTo(0L)
+                if (player.playbackState == Player.STATE_ENDED) {
+                    clearScrubPreview()
+                    player.seekTo(0L)
+                }
                 if (foreground) player.play()
             } else {
                 player.pause()
@@ -166,36 +221,38 @@ class NativeMediaPlayerPanel(
             updateButtons()
         }
         controls.addView(playButton)
-        controls.addView(materialAction(activity, activity.getString(R.string.media_seek_back), android.R.drawable.ic_media_previous) {
+        controls.addView(materialIconAction(activity, activity.getString(R.string.media_seek_back), io.github.androiddesktop.R.drawable.ic_skip_previous_24) {
+            clearScrubPreview()
             player.seekTo(max(0L, player.currentPosition - 10_000L))
             updateProgress()
         })
-        controls.addView(materialAction(activity, activity.getString(R.string.media_seek_forward), android.R.drawable.ic_media_next) {
+        controls.addView(materialIconAction(activity, activity.getString(R.string.media_seek_forward), io.github.androiddesktop.R.drawable.ic_skip_next_24) {
+            clearScrubPreview()
             val maxPosition = player.duration.takeIf { it != C.TIME_UNSET && it > 0 }
             val target = player.currentPosition + 10_000L
             player.seekTo(if (maxPosition != null) target.coerceAtMost(maxPosition) else target)
             updateProgress()
         })
-        muteButton = materialAction(activity, activity.getString(R.string.media_mute), android.R.drawable.ic_lock_silent_mode) {
+        muteButton = materialIconAction(activity, activity.getString(R.string.media_mute), io.github.androiddesktop.R.drawable.ic_volume_off_24) {
             muted = !muted
             player.volume = if (muted) 0f else volumeBeforeMute
             updateButtons()
         }
         controls.addView(muteButton)
-        repeatButton = materialAction(activity, activity.getString(R.string.media_repeat_off), android.R.drawable.ic_menu_revert) {
+        repeatButton = materialIconAction(activity, activity.getString(R.string.media_repeat_off), io.github.androiddesktop.R.drawable.ic_repeat_24) {
             player.repeatMode = if (player.repeatMode == Player.REPEAT_MODE_OFF) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
             updateButtons()
         }
         controls.addView(repeatButton)
-        speedButton = materialAction(activity, activity.getString(R.string.media_speed) + " 1×", android.R.drawable.ic_menu_manage) {
+        speedButton = materialIconAction(activity, activity.getString(R.string.media_speed) + " 1×", io.github.androiddesktop.R.drawable.ic_speed_24) {
             showSpeedMenu()
         }
         controls.addView(speedButton)
-        tracksButton = materialAction(activity, activity.getString(R.string.media_tracks), android.R.drawable.ic_menu_sort_by_size) {
+        tracksButton = materialIconAction(activity, activity.getString(R.string.media_tracks), io.github.androiddesktop.R.drawable.ic_tune_24) {
             showTracks()
         }
         controls.addView(tracksButton)
-        if (!audioOnly) controls.addView(materialAction(activity, activity.getString(R.string.video_editor_edit), R.drawable.ic_edit_24) {
+        if (!audioOnly) controls.addView(materialIconAction(activity, activity.getString(R.string.video_editor_edit), R.drawable.ic_edit_24) {
             beginEditing()
         })
 
@@ -204,26 +261,47 @@ class NativeMediaPlayerPanel(
             addView(controls, LayoutParams(LayoutParams.WRAP_CONTENT, mediaDp(58)))
         }
         column.addView(scroll, LinearLayout.LayoutParams(-1, mediaDp(58)))
+        if (!audioOnly) previewControls += scroll
 
-                        val retry = materialAction(activity, activity.getString(R.string.media_retry)) {
+        // 需求 10：本机解码器不支持的容器/编码（如 RMVB、部分 WMA/APE）交给系统播放器兜底。
+        val systemOpen = materialAction(activity, "用系统应用打开") {
+            if (!openMediaWithSystemApp(activity, source, title)) error.text = "没有可用的系统应用打开此媒体"
+        }
+        systemOpen.visibility = View.GONE
+        column.addView(systemOpen, LinearLayout.LayoutParams(-1, mediaDp(48)))
+        val retry = materialAction(activity, activity.getString(R.string.media_retry)) {
             retryButton.visibility = View.GONE
             error.visibility = View.GONE
+            systemOpen.visibility = View.GONE
             player.prepare()
             if (userWantsPlayback && foreground) player.play()
         }
         retryButton = retry
         retry.visibility = View.GONE
-        column.addView(retry, LinearLayout.LayoutParams(-1, mediaDp(48)))
+        // 重试按钮放在系统兜底之前，主按钮仍是「重试」。
+        column.addView(retry, column.indexOfChild(systemOpen), LinearLayout.LayoutParams(-1, mediaDp(48)))
         seekSlider.addOnSliderTouchListener(object : Slider.OnSliderTouchListener {
-            override fun onStartTrackingTouch(slider: Slider) { tracking = true }
+            override fun onStartTrackingTouch(slider: Slider) {
+                tracking = true
+                resumeAfterScrub = player.playWhenReady
+                if (!audioOnly) {
+                    player.pause()
+                    requestScrubFrame((slider.value * 1000f).toLong())
+                }
+            }
             override fun onStopTrackingTouch(slider: Slider) {
-                tracking = false
-                player.seekTo((slider.value * 1000f).toLong())
+                finishScrub(resumePlayback = true)
                 updateProgress()
             }
         })
         seekSlider.addOnChangeListener { _, value, fromUser ->
-            if (fromUser) elapsed.text = formatTime((value * 1000f).toLong())
+            if (fromUser) {
+                val position = (value * 1000f).toLong()
+                elapsed.text = formatTime(position)
+                if (tracking && !audioOnly) {
+                    if (scrubbingWithPlayer) player.seekTo(position) else requestScrubFrame(position)
+                }
+            }
         }
 
         player.addListener(object : Player.Listener {
@@ -245,14 +323,23 @@ class NativeMediaPlayerPanel(
                 updateButtons()
             }
             override fun onPlayerError(failure: PlaybackException) {
+                clearScrubPreview()
+                tracking = false
+                if (scrubbingWithPlayer) player.setScrubbingModeEnabled(false)
+                scrubbingWithPlayer = false
+                resumeAfterScrub = false
                 error.text = activity.getString(R.string.media_player_error) + ": " + failure.errorCodeName +
                     "。 " + activity.getString(R.string.media_retry)
                                                 error.visibility = View.VISIBLE
                 retryButton.visibility = View.VISIBLE
+                systemOpen.visibility = View.VISIBLE
                 status.text = activity.getString(R.string.media_player_error)
             }
             override fun onTracksChanged(tracks: Tracks) {
                 tracksButton.isEnabled = tracks.groups.any { it.type == C.TRACK_TYPE_AUDIO || it.type == C.TRACK_TYPE_TEXT }
+            }
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                clearScrubPreview()
             }
         })
         status.text = activity.getString(R.string.media_loading)
@@ -269,16 +356,143 @@ class NativeMediaPlayerPanel(
         if (!disposed && foreground && videoEditor == null) post(ticker)
     }
 
+    private fun requestScrubFrame(positionMs: Long) {
+        val preview = scrubFrames ?: VideoScrubFramePreview(activity.applicationContext, source, scrubOverlay) {
+            if (tracking && foreground && !disposed) {
+                scrubbingWithPlayer = true
+                cancelPendingScrubHandoff()
+                scrubFrames?.cancel()
+                player.setScrubbingModeEnabled(true)
+                player.seekTo((seekSlider.value * 1000f).toLong())
+            }
+        }.also { scrubFrames = it }
+        val durationMs = player.duration
+        val targetMs = if (durationMs != C.TIME_UNSET && durationMs > 0) positionMs.coerceAtMost(durationMs - 1) else positionMs
+        preview.request(targetMs, minOf(640, playerView.width.coerceAtLeast(1)), minOf(640, playerView.height.coerceAtLeast(1)))
+    }
+
+    private fun finishScrub(resumePlayback: Boolean) {
+        if (!tracking) return
+        tracking = false
+        if (!audioOnly) {
+            if (scrubbingWithPlayer) player.setScrubbingModeEnabled(false)
+            scrubbingWithPlayer = false
+        }
+        val targetMs = (seekSlider.value * 1000f).toLong()
+        if (audioOnly) player.seekTo(targetMs) else seekWithScrubHandoff(targetMs)
+        if (resumePlayback && resumeAfterScrub && foreground && userWantsPlayback) player.play()
+        resumeAfterScrub = false
+    }
+
+    private fun cancelPendingScrubHandoff() {
+        scrubHandoffGeneration++
+        cancelScrubHandoff?.invoke()
+        cancelScrubHandoff = null
+        completeScrubHandoff = null
+    }
+
+    private fun clearScrubPreview() {
+        cancelPendingScrubHandoff()
+        scrubFrames?.cancel()
+    }
+
+    private fun seekWithScrubHandoff(targetMs: Long) {
+        val preview = scrubFrames
+        if (targetMs == player.currentPosition && cancelScrubHandoff != null) {
+            completeScrubHandoff?.invoke()
+            return
+        }
+        cancelPendingScrubHandoff()
+        val texture = playerView.videoSurfaceView as? TextureView
+        val previous = texture?.surfaceTextureListener
+        if (preview == null || scrubOverlay.visibility != View.VISIBLE || texture == null ||
+            previous == null || !texture.isAvailable || targetMs == player.currentPosition
+        ) {
+            preview?.cancel()
+            player.seekTo(targetMs)
+            return
+        }
+
+        val generation = scrubHandoffGeneration
+        var fenceMs: Long? = null
+        var renderedMs: Long? = null
+        var textureUpdatedMs: Long? = null
+        fun completeIfDisplayed() {
+            val fence = fenceMs ?: return
+            val rendered = renderedMs ?: return
+            val updated = textureUpdatedMs ?: return
+            if (!tracking && generation == scrubHandoffGeneration && rendered >= fence && updated >= rendered) {
+                cancelPendingScrubHandoff()
+                preview.cancel()
+            }
+        }
+        val analytics = object : AnalyticsListener {
+            override fun onRenderedFirstFrame(eventTime: AnalyticsListener.EventTime, output: Any, renderTimeMs: Long) {
+                if (generation != scrubHandoffGeneration) return
+                renderedMs = renderTimeMs
+                completeIfDisplayed()
+            }
+        }
+        val listener = object : TextureView.SurfaceTextureListener {
+            override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) =
+                previous.onSurfaceTextureAvailable(surface, width, height)
+            override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) =
+                previous.onSurfaceTextureSizeChanged(surface, width, height)
+            override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
+                clearScrubPreview()
+                return previous.onSurfaceTextureDestroyed(surface)
+            }
+            override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {
+                previous.onSurfaceTextureUpdated(surface)
+                if (generation == scrubHandoffGeneration) {
+                    textureUpdatedMs = SystemClock.elapsedRealtime()
+                    completeIfDisplayed()
+                }
+            }
+        }
+        val handoffTimeout = Runnable {
+            if (generation == scrubHandoffGeneration) {
+                cancelPendingScrubHandoff()
+                if (!tracking) preview.cancel()
+            }
+        }
+        cancelScrubHandoff = {
+            removeCallbacks(handoffTimeout)
+            player.removeAnalyticsListener(analytics)
+            if (texture.surfaceTextureListener === listener) texture.surfaceTextureListener = previous
+        }
+        completeScrubHandoff = ::completeIfDisplayed
+        texture.surfaceTextureListener = listener
+        player.addAnalyticsListener(analytics)
+        postDelayed(handoffTimeout, 2_000L)
+        player.seekTo(targetMs)
+        // Messages and seeks run in order on Media3's playback thread; old first-frame events
+        // must not complete a handoff for a newer drag.
+        player.createMessage { _, _ ->
+            val time = SystemClock.elapsedRealtime()
+            post {
+                if (generation == scrubHandoffGeneration) {
+                    fenceMs = time
+                    completeIfDisplayed()
+                }
+            }
+        }.send()
+    }
+
     fun beginEditing() {
         if (audioOnly || disposed || videoEditor != null) return
+        finishScrub(resumePlayback = false)
+        clearScrubPreview()
         playbackPositionBeforeEdit = player.currentPosition
-        player.pause(); player.stop(); playerView.player = null
+        player.pause(); player.stop(); playerView.unbindSmoothMotion(); playerView.player = null
         removeCallbacks(ticker)
-        playbackColumn.visibility = View.GONE
+        // 播放视图 ↔ 视频剪辑器用渐隐切换，避免整块画布硬跳。
+        MaterialSurfaceControls.crossFade(this) { playbackColumn.visibility = View.GONE }
         val editor = NativeVideoEditorPanel(activity, dialogs, source, title, onPickClip, onPickExportTarget) {
             videoEditor?.dispose(); videoEditor?.let { removeView(it) }; videoEditor = null
-            playbackColumn.visibility = View.VISIBLE
+            MaterialSurfaceControls.crossFade(this) { playbackColumn.visibility = View.VISIBLE }
             playerView.player = player
+            smoothMotion?.let { playerView.bindSmoothMotion(it) }
             player.setMediaItem(MediaItem.fromUri(source)); player.prepare(); player.seekTo(playbackPositionBeforeEdit)
             player.playWhenReady = foreground && userWantsPlayback
             startTicker()
@@ -308,25 +522,34 @@ class NativeMediaPlayerPanel(
 
     private fun updateButtons() {
         val playing = player.isPlaying
-        playButton.text = activity.getString(if (playing) R.string.media_pause else R.string.media_play)
-        playButton.setIconResource(if (playing) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play)
-        muteButton.text = activity.getString(if (muted) R.string.media_unmute else R.string.media_mute)
-        repeatButton.text = activity.getString(
-            if (player.repeatMode == Player.REPEAT_MODE_ONE) R.string.media_repeat_one else R.string.media_repeat_off
+        playButton.setIconResource(
+            if (playing) io.github.androiddesktop.R.drawable.ic_pause_24
+            else io.github.androiddesktop.R.drawable.ic_play_arrow_24
         )
-        speedButton.text = activity.getString(R.string.media_speed) + " " + player.playbackParameters.speed + "×"
+        updateIconLabel(playButton, activity.getString(if (playing) R.string.media_pause else R.string.media_play))
+        updateIconLabel(muteButton, activity.getString(if (muted) R.string.media_unmute else R.string.media_mute))
+        updateIconLabel(
+            repeatButton,
+            activity.getString(if (player.repeatMode == Player.REPEAT_MODE_ONE) R.string.media_repeat_one else R.string.media_repeat_off),
+        )
+        // 倍速仍是「图标 + 当前值」，把速度写进描述让 tooltip 能读到。
+        updateIconLabel(speedButton, activity.getString(R.string.media_speed) + " " + player.playbackParameters.speed + "×")
+    }
+
+    /** 纯图标按钮的可访问描述与 tooltip 同步，视觉上不再显示文字。 */
+    private fun updateIconLabel(button: MaterialButton, label: String) {
+        button.contentDescription = label
+        if (android.os.Build.VERSION.SDK_INT >= 26) button.tooltipText = label
     }
 
     private fun showSpeedMenu() {
-        val popup = PopupMenu(activity, speedButton)
         val speeds = floatArrayOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f, 3f)
-        speeds.forEachIndexed { index, speed -> popup.menu.add(0, index, index, speed.toString() + "×") }
-        popup.setOnMenuItemClickListener {
-            player.setPlaybackSpeed(speeds[it.itemId])
-            updateButtons()
-            true
-        }
-        popup.show()
+        io.github.androiddesktop.KotlinDesignActionMenu.show(speedButton, speeds.mapIndexed { index, speed ->
+            io.github.androiddesktop.KotlinDesignActionMenu.Item(index, "${speed}×") {
+                player.setPlaybackSpeed(speed)
+                updateButtons()
+            }
+        })
     }
 
     private fun showTracks() {
@@ -378,9 +601,127 @@ class NativeMediaPlayerPanel(
         player.trackSelectionParameters = builder.build()
     }
 
+    private fun setPreviewControlsVisible(visible: Boolean) {
+        if (audioOnly) return
+        controlsVisible = visible
+        previewControls.forEach { view ->
+            view.animate().cancel()
+            if (visible) view.visibility = View.VISIBLE
+            if (Build.VERSION.SDK_INT >= 26 && !android.animation.ValueAnimator.areAnimatorsEnabled()) {
+                view.alpha = if (visible) 1f else 0f
+                if (!visible) view.visibility = View.GONE
+            } else view.animate().alpha(if (visible) 1f else 0f).setDuration(180).withEndAction {
+                if (!controlsVisible) view.visibility = View.GONE
+            }.start()
+        }
+    }
+
+    private fun showPictureControls() {
+        setPreviewControlsVisible(true)
+        val content = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL; setPadding(mediaDp(16), 0, mediaDp(16), 0) }
+        content.addView(statusLabel(activity).apply { text = activity.getString(R.string.media_saturation) })
+        content.addView(Slider(activity).apply {
+            valueFrom = 0f; valueTo = 2f; value = saturation
+            contentDescription = activity.getString(R.string.media_saturation)
+            addOnChangeListener { _, value, user -> if (user) {
+                saturation = value
+                val texture = playerView.videoSurfaceView as? TextureView
+                val paint = Paint().apply { colorFilter = ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(value) }) }
+                texture?.setLayerType(View.LAYER_TYPE_HARDWARE, paint)
+                scrubOverlay.colorFilter = paint.colorFilter
+            } }
+        })
+        content.addView(statusLabel(activity).apply {
+            text = "显示刷新率偏好（设备可能忽略；不会插帧）"
+        })
+        val rates = floatArrayOf(0f, 24f, 30f, 60f)
+        val rateChoices = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+        rates.forEach { rate ->
+            rateChoices.addView(materialAction(activity, if (rate == 0f) "自动" else "${rate.toInt()} Hz") {
+                if (Build.VERSION.SDK_INT >= 30) {
+                    val texture = playerView.videoSurfaceView as? TextureView
+                    val surfaceTexture = texture?.surfaceTexture
+                    if (surfaceTexture != null) {
+                        frameRateSurface?.release()
+                        frameRateSurface = Surface(surfaceTexture).also {
+                            it.setFrameRate(rate, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
+                        }
+                    }
+                }
+            })
+        }
+        if (Build.VERSION.SDK_INT >= 30) content.addView(rateChoices)
+        val format = player.videoFormat
+        val width = format?.width ?: 0
+        val height = format?.height ?: 0
+        val canUpscale = width > 0 && height > 0 &&
+            maxOf(width, height) <= 1920 && minOf(width, height) <= 1080 &&
+            !ColorInfo.isTransferHdr(format?.colorInfo)
+        content.addView(com.google.android.material.materialswitch.MaterialSwitch(activity).apply {
+            text = "2× FSR EASU 空间放大（GPU）"
+            isChecked = videoUpscale
+            isEnabled = canUpscale || videoUpscale
+            setOnCheckedChangeListener { _, enabled ->
+                val position = player.currentPosition
+                val shouldPlay = userWantsPlayback && this@NativeMediaPlayerPanel.foreground
+                player.stop()
+                val effects = mutableListOf<androidx.media3.common.Effect>()
+                if (enabled) effects += FsrEasuEffect()
+                smoothMotion?.takeIf { it.isSupported }?.let { effects += it.effect }
+                player.setVideoEffects(effects)
+                videoUpscale = enabled
+                player.prepare()
+                player.seekTo(position)
+                player.playWhenReady = shouldPlay
+            }
+        })
+        content.addView(statusLabel(activity).apply {
+            text = "FSR EASU 2× 单帧放大，适用于 1080p 及以下的 SDR 视频。"
+        })
+        smoothMotion?.let { motion ->
+            content.addView(com.google.android.material.materialswitch.MaterialSwitch(activity).apply {
+                text = "实时视频插帧（GPU，最高 60 fps）"
+                isChecked = motion.enabled
+                isEnabled = motion.isSupported
+                setOnCheckedChangeListener { _, checked -> motion.enabled = checked }
+            })
+            content.addView(statusLabel(activity).apply {
+                val listener = object : SmoothMotion.Listener {
+                    override fun onStatusChanged(status: FrameInterpolationStatus) {
+                        text = when (status) {
+                            FrameInterpolationStatus.Disabled -> "插帧已关闭"
+                            FrameInterpolationStatus.NeedsRestart -> "需重新打开视频才能启用插帧"
+                            FrameInterpolationStatus.Measuring -> "正在检测视频帧率"
+                            is FrameInterpolationStatus.Active -> "插帧运行中：${status.sourceFps} → ${status.outputFps} fps"
+                            is FrameInterpolationStatus.NotNeeded -> "源视频已达 ${status.playingFps} fps，无需插帧"
+                            FrameInterpolationStatus.Live -> "直播视频暂不插帧"
+                            FrameInterpolationStatus.Hdr -> "HDR 视频暂不插帧"
+                            FrameInterpolationStatus.Hot -> "设备温度较高，暂停插帧"
+                            FrameInterpolationStatus.BatterySaver -> "省电模式下暂停插帧"
+                            FrameInterpolationStatus.CannotKeepUp -> "设备性能不足，暂停此视频的插帧"
+                            FrameInterpolationStatus.Unsupported -> "当前图形设备不支持插帧"
+                        }
+                    }
+                }
+                addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                    override fun onViewAttachedToWindow(view: View) { motion.addListener(listener) }
+                    override fun onViewDetachedFromWindow(view: View) { motion.removeListener(listener) }
+                })
+            })
+            content.addView(statusLabel(activity).apply {
+                text = "通过 GPU 估计运动并生成中间画面；受设备性能、画面和显示刷新率影响。"
+            })
+        }
+        dialogs.showDesktopMaterialDialog(DesktopMaterialDialogSpec(
+            title = "画面与播放", content = content,
+            positiveAction = DesktopMaterialDialogAction("close", activity.getString(R.string.media_close)),
+        ))
+    }
+
     override fun setForeground(value: Boolean) {
         if (disposed || foreground == value) return
         foreground = value
+        if (!value) setPreviewControlsVisible(false)
         videoEditor?.let {
             it.setForeground(value)
             return
@@ -390,6 +731,8 @@ class NativeMediaPlayerPanel(
             if (userWantsPlayback && player.playbackState != Player.STATE_ENDED) player.play()
             startTicker()
         } else {
+            if (!audioOnly) finishScrub(resumePlayback = false)
+            clearScrubPreview()
             removeCallbacks(ticker)
             player.pause()
             playerView.onPause()
@@ -400,11 +743,17 @@ class NativeMediaPlayerPanel(
 
     override fun dispose() {
         if (disposed) return
+        if (!audioOnly) finishScrub(resumePlayback = false)
+        clearScrubPreview()
         disposed = true
         videoEditor?.dispose(); videoEditor = null
         removeCallbacks(ticker)
         playerView.keepScreenOn = false
+        frameRateSurface?.release(); frameRateSurface = null
+        scrubFrames?.release(); scrubFrames = null
+        playerView.unbindSmoothMotion()
         playerView.player = null
+        smoothMotion?.release()
         player.release()
         removeAllViews()
     }

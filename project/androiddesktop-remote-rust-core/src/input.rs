@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -382,6 +383,7 @@ struct RuntimeState {
     next_ticket: u64,
     closed: bool,
     shutdown: bool,
+    reconnecting: bool,
 }
 
 impl RuntimeState {
@@ -393,11 +395,16 @@ impl RuntimeState {
             next_ticket: 1,
             closed: false,
             shutdown: false,
+            reconnecting: false,
         }
     }
 
     fn close(&mut self, reason: &str) {
         self.closed = true;
+        self.fail_pending(reason);
+    }
+
+    fn fail_pending(&mut self, reason: &str) {
         self.commands.clear();
         for release in self.releases.values_mut() {
             if matches!(release, ReleaseStatus::Pending) {
@@ -410,6 +417,7 @@ impl RuntimeState {
 struct RuntimeShared {
     state: Mutex<RuntimeState>,
     changed: Condvar,
+    media_disconnect_generation: Arc<AtomicU64>,
 }
 
 /// Input commands are accepted synchronously and delivered by one serial
@@ -422,11 +430,12 @@ pub struct InputRuntime {
 impl InputRuntime {
     pub fn start<F>(display_id: i32, connector: F) -> Self
     where
-        F: FnOnce() -> Result<Box<dyn InputTransport>, String> + Send + 'static,
+        F: FnMut() -> Result<Box<dyn InputTransport>, String> + Send + 'static,
     {
         let shared = Arc::new(RuntimeShared {
             state: Mutex::new(RuntimeState::new()),
             changed: Condvar::new(),
+            media_disconnect_generation: Arc::new(AtomicU64::new(0)),
         });
         let worker_shared = Arc::clone(&shared);
         let worker = thread::spawn(move || input_worker(display_id, worker_shared, connector));
@@ -444,6 +453,9 @@ impl InputRuntime {
         if state.closed {
             return Err("input session closed".to_owned());
         }
+        if state.reconnecting {
+            return Err("input session reconnecting".to_owned());
+        }
         append_command(&mut state.commands, InputCommand::Event(event));
         self.shared.changed.notify_all();
         Ok(())
@@ -453,6 +465,9 @@ impl InputRuntime {
         let mut state = self.shared.state.lock().unwrap();
         if state.closed {
             return Err("input session closed".to_owned());
+        }
+        if state.reconnecting {
+            return Err("input session reconnecting".to_owned());
         }
         let ticket = state.next_ticket;
         state.next_ticket += 1;
@@ -500,6 +515,10 @@ impl InputRuntime {
             })
             .unwrap();
         (state.errors.drain(..).collect(), state.closed)
+    }
+
+    pub(crate) fn media_disconnect_generation(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.shared.media_disconnect_generation)
     }
 
     pub fn shutdown(&self) -> Result<(), String> {
@@ -560,13 +579,22 @@ fn wire_command(
     }
 }
 
-fn execute_checked(transport: &mut dyn InputTransport, command: &str) -> Result<(), String> {
-    let response = transport.execute(command)?;
+enum InputFailure {
+    Connection(String),
+    Rejected(String),
+}
+
+fn execute_checked(transport: &mut dyn InputTransport, command: &str) -> Result<(), InputFailure> {
+    let response = transport
+        .execute(command)
+        .map_err(InputFailure::Connection)?;
     let response = response.trim();
     if response == "OK" || response.starts_with("OK ") {
         Ok(())
     } else {
-        Err(format!("remote rejected {command}: {response}"))
+        Err(InputFailure::Rejected(format!(
+            "remote rejected {command}: {response}"
+        )))
     }
 }
 
@@ -579,89 +607,147 @@ fn publish_input_failure(shared: &RuntimeShared, error: String) {
     shared.changed.notify_all();
 }
 
+fn publish_input_disconnect(shared: &RuntimeShared, error: String) {
+    let mut state = shared.state.lock().unwrap();
+    if !state.closed {
+        if !state.reconnecting {
+            state.errors.push_back(error.clone());
+            shared
+                .media_disconnect_generation
+                .fetch_add(1, Ordering::AcqRel);
+        }
+        state.reconnecting = true;
+        state.fail_pending(&error);
+    }
+    shared.changed.notify_all();
+}
+
+fn wait_to_reconnect(shared: &RuntimeShared) -> bool {
+    let state = shared.state.lock().unwrap();
+    let (state, _) = shared
+        .changed
+        .wait_timeout_while(state, Duration::from_secs(1), |state| !state.closed)
+        .unwrap();
+    !state.closed
+}
+
 enum WorkerAction {
     Command(InputCommand),
     Heartbeat,
 }
 
-fn input_worker<F>(display_id: i32, shared: Arc<RuntimeShared>, connector: F)
+fn input_worker<F>(display_id: i32, shared: Arc<RuntimeShared>, mut connector: F)
 where
-    F: FnOnce() -> Result<Box<dyn InputTransport>, String>,
+    F: FnMut() -> Result<Box<dyn InputTransport>, String>,
 {
-    if shared.state.lock().unwrap().shutdown {
-        return;
-    }
-    let mut transport = match connector() {
-        Ok(transport) => transport,
-        Err(error) => {
-            publish_input_failure(&shared, error);
+    'connect: loop {
+        if shared.state.lock().unwrap().shutdown {
             return;
         }
-    };
-    if shared.state.lock().unwrap().shutdown {
-        return;
-    }
-    if let Err(error) = execute_checked(transport.as_mut(), &format!("input-open|{display_id}")) {
-        publish_input_failure(&shared, error);
-        return;
-    }
-
-    let mut scheduler = InputScheduler::new(Instant::now());
-    let mut keyboard = KeyboardRepeatTracker::new();
-    loop {
-        let action = {
-            let mut state = shared.state.lock().unwrap();
-            loop {
+        let mut transport = match connector() {
+            Ok(transport) => transport,
+            Err(error) => {
+                publish_input_disconnect(&shared, error);
+                if wait_to_reconnect(&shared) {
+                    continue;
+                }
+                return;
+            }
+        };
+        if shared.state.lock().unwrap().shutdown {
+            return;
+        }
+        match execute_checked(transport.as_mut(), &format!("input-open|{display_id}")) {
+            Ok(()) => {
+                let mut state = shared.state.lock().unwrap();
                 if state.closed {
                     return;
                 }
-                match scheduler.select(!state.commands.is_empty(), Instant::now()) {
-                    InputWake::Heartbeat => break WorkerAction::Heartbeat,
-                    InputWake::Command => {
-                        break WorkerAction::Command(state.commands.pop_front().unwrap());
-                    }
-                    InputWake::Idle => {
-                        let remaining = scheduler
-                            .next_heartbeat
-                            .saturating_duration_since(Instant::now());
-                        let (next, _) = shared.changed.wait_timeout(state, remaining).unwrap();
-                        state = next;
-                    }
-                }
+                state.reconnecting = false;
+                shared.changed.notify_all();
             }
-        };
+            Err(InputFailure::Connection(error)) => {
+                publish_input_disconnect(&shared, error);
+                if wait_to_reconnect(&shared) {
+                    continue;
+                }
+                return;
+            }
+            Err(InputFailure::Rejected(error)) => {
+                publish_input_failure(&shared, error);
+                return;
+            }
+        }
 
-        let result = match action {
-            WorkerAction::Heartbeat => {
-                let result = execute_checked(transport.as_mut(), "ping");
-                if result.is_ok() {
-                    scheduler.heartbeat_sent(Instant::now());
-                }
-                result
-            }
-            WorkerAction::Command(InputCommand::Event(event)) => {
-                wire_command(display_id, event, &mut keyboard)
-                    .and_then(|command| execute_checked(transport.as_mut(), &command))
-            }
-            WorkerAction::Command(InputCommand::Release { ticket }) => {
-                let result =
-                    execute_checked(transport.as_mut(), &format!("release-input|{display_id}"));
-                if result.is_ok() {
-                    keyboard.clear();
-                    let mut state = shared.state.lock().unwrap();
-                    if !state.closed {
-                        state
-                            .releases
-                            .insert(ticket, ReleaseStatus::Finished(Ok(())));
-                        shared.changed.notify_all();
+        let mut scheduler = InputScheduler::new(Instant::now());
+        let mut keyboard = KeyboardRepeatTracker::new();
+        loop {
+            let action = {
+                let mut state = shared.state.lock().unwrap();
+                loop {
+                    if state.closed {
+                        return;
+                    }
+                    match scheduler.select(!state.commands.is_empty(), Instant::now()) {
+                        InputWake::Heartbeat => break WorkerAction::Heartbeat,
+                        InputWake::Command => {
+                            break WorkerAction::Command(state.commands.pop_front().unwrap());
+                        }
+                        InputWake::Idle => {
+                            let remaining = scheduler
+                                .next_heartbeat
+                                .saturating_duration_since(Instant::now());
+                            let (next, _) = shared.changed.wait_timeout(state, remaining).unwrap();
+                            state = next;
+                        }
                     }
                 }
-                result
+            };
+
+            let result = match action {
+                WorkerAction::Heartbeat => {
+                    let result = execute_checked(transport.as_mut(), "ping");
+                    if result.is_ok() {
+                        scheduler.heartbeat_sent(Instant::now());
+                    }
+                    result
+                }
+                WorkerAction::Command(InputCommand::Event(event)) => {
+                    wire_command(display_id, event, &mut keyboard)
+                        .map_err(InputFailure::Rejected)
+                        .and_then(|command| execute_checked(transport.as_mut(), &command))
+                }
+                WorkerAction::Command(InputCommand::Release { ticket }) => {
+                    let result =
+                        execute_checked(transport.as_mut(), &format!("release-input|{display_id}"));
+                    if result.is_ok() {
+                        keyboard.clear();
+                        let mut state = shared.state.lock().unwrap();
+                        if !state.closed {
+                            state
+                                .releases
+                                .insert(ticket, ReleaseStatus::Finished(Ok(())));
+                            shared.changed.notify_all();
+                        }
+                    }
+                    result
+                }
+            };
+            match result {
+                Ok(()) => {}
+                Err(InputFailure::Connection(error)) => {
+                    publish_input_disconnect(&shared, error);
+                    drop(transport);
+                    if wait_to_reconnect(&shared) {
+                        continue 'connect;
+                    }
+                    return;
+                }
+                Err(InputFailure::Rejected(error)) => {
+                    publish_input_failure(&shared, error);
+                    return;
+                }
             }
-        };
-        if let Err(error) = result {
-            publish_input_failure(&shared, error);
-            return;
         }
     }
 }
@@ -1421,7 +1507,6 @@ mod tests {
     #[derive(Clone, Copy)]
     enum FakeFailure {
         RemoteRejection(&'static str),
-        NetworkFailure(&'static str),
     }
 
     struct FakeTransportState {
@@ -1440,20 +1525,14 @@ mod tests {
             self.state.requests.lock().unwrap().push(command.to_owned());
             let _ = self.state.observed.send(command.to_owned());
 
-            let blocks_at_gate = command.starts_with("release-input|")
-                || matches!(
-                    self.state.failure,
-                    Some(FakeFailure::NetworkFailure(prefix)) if command.starts_with(prefix)
-                );
-            if blocks_at_gate && let Some(gate) = &self.state.release_gate {
+            if command.starts_with("release-input|")
+                && let Some(gate) = &self.state.release_gate
+            {
                 gate.wait();
             }
             match self.state.failure {
                 Some(FakeFailure::RemoteRejection(prefix)) if command.starts_with(prefix) => {
                     return Ok(format!("ERR injected remote rejection: {command}"));
-                }
-                Some(FakeFailure::NetworkFailure(prefix)) if command.starts_with(prefix) => {
-                    return Err(format!("injected network failure: {command}"));
                 }
                 _ => {}
             }
@@ -1483,7 +1562,7 @@ mod tests {
         let runtime = InputRuntime::start(7, move || {
             open_count.fetch_add(1, Ordering::AcqRel);
             Ok(Box::new(FakeTransport {
-                state: transport_state,
+                state: transport_state.clone(),
             }) as Box<dyn InputTransport>)
         });
         (Arc::new(runtime), state, observed_rx, opens)
@@ -1618,60 +1697,150 @@ mod tests {
     }
 
     #[test]
-    fn network_failure_closes_the_worker_without_replaying_queued_input() {
-        let gate = Arc::new(ReleaseGate::default());
-        let (runtime, state, observed, opens) = fake_runtime(
-            Some(FakeFailure::NetworkFailure("pointer|")),
-            Some(gate.clone()),
-        );
-        wait_for_prefix(&observed, "input-open|");
+    fn tcp_input_recovers_after_disconnect_without_replaying_events() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::{TcpListener, TcpStream};
 
+        struct TcpInput(BufReader<TcpStream>);
+        impl InputTransport for TcpInput {
+            fn execute(&mut self, command: &str) -> Result<String, String> {
+                self.0
+                    .get_mut()
+                    .write_all(format!("{command}\n").as_bytes())
+                    .map_err(|error| error.to_string())?;
+                let mut response = String::new();
+                if self
+                    .0
+                    .read_line(&mut response)
+                    .map_err(|error| error.to_string())?
+                    == 0
+                {
+                    return Err("input connection closed".to_owned());
+                }
+                Ok(response)
+            }
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let (events_tx, events_rx) = mpsc::channel();
+        let (disconnect_tx, disconnect_rx) = mpsc::channel();
+        let server = thread::spawn(move || {
+            let accept = || {
+                let deadline = Instant::now() + Duration::from_secs(6);
+                loop {
+                    match listener.accept() {
+                        Ok((socket, _)) => {
+                            socket.set_nonblocking(false).unwrap();
+                            return Some(socket);
+                        }
+                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                            if Instant::now() >= deadline {
+                                return None;
+                            }
+                            thread::sleep(Duration::from_millis(20));
+                        }
+                        Err(error) => panic!("accept failed: {error}"),
+                    }
+                }
+            };
+            let first = accept().unwrap();
+            first
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut first = BufReader::new(first);
+            let mut line = String::new();
+            first.read_line(&mut line).unwrap();
+            assert_eq!(line.trim(), "input-open|7");
+            first.get_mut().write_all(b"OK\n").unwrap();
+            events_tx.send("opened".to_owned()).unwrap();
+            line.clear();
+            first.read_line(&mut line).unwrap();
+            events_tx.send(line.trim().to_owned()).unwrap();
+            disconnect_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+            drop(first);
+            let Some(second) = accept() else { return };
+            second
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut second = BufReader::new(second);
+            line.clear();
+            second.read_line(&mut line).unwrap();
+            assert_eq!(line.trim(), "input-open|7");
+            second.get_mut().write_all(b"OK\n").unwrap();
+            events_tx.send("reopened".to_owned()).unwrap();
+            line.clear();
+            second.read_line(&mut line).unwrap();
+            events_tx.send(line.trim().to_owned()).unwrap();
+            second.get_mut().write_all(b"OK\n").unwrap();
+        });
+        let runtime = InputRuntime::start(7, move || {
+            let socket = TcpStream::connect(address).map_err(|error| error.to_string())?;
+            socket
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            Ok(Box::new(TcpInput(BufReader::new(socket))) as Box<dyn InputTransport>)
+        });
+        assert_eq!(
+            events_rx.recv_timeout(Duration::from_secs(3)).unwrap(),
+            "opened"
+        );
         runtime
             .enqueue(pointer_event(PointerPhase::Down, 1, 2, 1, 1, modifiers()))
             .unwrap();
-        wait_for_prefix(&observed, "pointer|");
+        assert!(
+            events_rx
+                .recv_timeout(Duration::from_secs(3))
+                .unwrap()
+                .contains("|DOWN|")
+        );
         runtime
             .enqueue(pointer_event(PointerPhase::Move, 3, 4, 1, 0, modifiers()))
             .unwrap();
-        gate.release();
+        let ticket = runtime.release_input().unwrap();
+        disconnect_tx.send(()).unwrap();
 
-        let (errors, closed) = runtime.input_errors(Duration::from_secs(1));
-        assert!(closed, "a network failure must close the input worker");
-        assert_eq!(
-            errors.len(),
-            1,
-            "the worker must report one failure: {errors:?}"
+        let (errors, closed) = runtime.input_errors(Duration::from_secs(3));
+        assert!(
+            !closed,
+            "a dropped socket must leave the input session recoverable: {errors:?}"
         );
-        assert!(errors[0].contains("injected"));
-
-        let recorded = requests(&state);
-        assert_eq!(
-            recorded
-                .iter()
-                .filter(|command| command.starts_with("pointer|"))
-                .count(),
-            1,
-            "side-effecting input must not be replayed: {recorded:?}"
-        );
-        assert_eq!(
-            recorded
-                .iter()
-                .filter(|command| command.starts_with("input-open|"))
-                .count(),
-            1,
-            "a failed input connection must not be reopened: {recorded:?}"
-        );
-        assert_eq!(opens.load(Ordering::Acquire), 1);
-
-        let (second_errors, still_closed) = runtime.input_errors(Duration::from_secs(1));
-        assert!(second_errors.is_empty(), "errors must drain exactly once");
-        assert!(still_closed);
+        assert!(!errors.is_empty(), "the failed input must be reported");
         assert!(
             runtime
-                .enqueue(pointer_event(PointerPhase::Up, 3, 4, 0, 1, modifiers(),))
-                .is_err(),
-            "a closed worker must reject new input"
+                .wait_input_release(ticket, Duration::from_secs(1))
+                .is_err()
+        );
+        assert_eq!(
+            events_rx.recv_timeout(Duration::from_secs(6)).unwrap(),
+            "reopened"
+        );
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            if runtime
+                .enqueue(InputEvent::Keyboard(keyboard_event(
+                    KeyboardPhase::Down,
+                    0x0007_0004,
+                    97,
+                    modifiers(),
+                )))
+                .is_ok()
+            {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "reconnected input did not become available"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+        let next = events_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert!(
+            next.starts_with("keyboard|"),
+            "queued input was replayed: {next}"
         );
         runtime.shutdown().unwrap();
+        server.join().unwrap();
     }
 }

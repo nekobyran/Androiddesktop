@@ -11,6 +11,10 @@ import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.card.MaterialCardView
 import kotlin.math.roundToInt
 
+internal interface LauncherCompactTile {
+    fun setCompactSpacing(compact: Boolean)
+}
+
 internal class LauncherCellGridLayout(context: Context) : GridLayout(context) {
     var cellRows: Int = 1
     var cellColumns: Int = 1
@@ -25,13 +29,19 @@ internal class LauncherCellGridLayout(context: Context) : GridLayout(context) {
         val columns = cellColumns.coerceAtLeast(1)
         val rows = cellRows.coerceAtLeast(1)
         val tileWidth = (usableWidth / columns - 2 * horizontalMargin).coerceAtLeast(0)
-        val tileHeight = (usableHeight / rows - 2 * verticalMargin).coerceAtLeast(0)
+        val rowHeight = (usableHeight / rows).coerceAtLeast(0)
+        val compact = rowHeight < (96 * resources.displayMetrics.density).roundToInt()
+        val margin = if (compact) minOf(verticalMargin, (2 * resources.displayMetrics.density).roundToInt()) else verticalMargin
+        val tileHeight = (rowHeight - 2 * margin).coerceAtLeast(0)
         for (i in 0 until childCount) {
             val child = getChildAt(i)
+            (child as? LauncherCompactTile)?.setCompactSpacing(compact)
             val lp = child.layoutParams as? LayoutParams
-            if (lp != null && (lp.width != tileWidth || lp.height != tileHeight)) {
+            if (lp != null && (lp.width != tileWidth || lp.height != tileHeight || lp.topMargin != margin || lp.bottomMargin != margin)) {
                 lp.width = tileWidth
                 lp.height = tileHeight
+                lp.topMargin = margin
+                lp.bottomMargin = margin
             }
         }
         super.onMeasure(widthSpec, heightSpec)

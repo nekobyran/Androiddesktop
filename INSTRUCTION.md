@@ -1,0 +1,52 @@
+# Androiddesktop 开发规范（图标 / 视觉）
+
+本文件约束所有后续开发。修改本工程前先阅读本文件；新增 UI 反例一律不接受。
+
+## 1. 图标使用规范
+
+### 1.1 内部功能性操作图标 = Material Icons
+
+- 所有内部功能性入口（顶栏、控制中心、设置面板、底栏、工作台、文件管理、媒体面板等）统一使用 `app/src/main/res/drawable/ic_*.xml` 中的 **Material Icons 矢量图**（24dp viewport，`android:fillColor="#FFFFFFFF"` 由 tint 覆盖）。
+- 新增图标命名统一为 `ic_<语义>_24.xml`，语义用英文小写下划线，禁止用中文或拼音命名。
+- 不允许在功能入口继续使用 `android.R.drawable.*` 旧系统图标（已在设置页导航替换完成）。历史存量文件按新需求逐步替换，新增代码禁止引入。
+- 图标着色一律走 tint，禁止把颜色写死进 path 的 `fillColor`（除占位白色）。
+
+### 1.2 自有应用图标 = SVG
+
+- 自有应用（内置工具 App、浏览器、文件、Office、媒体编辑器等）的应用图标使用 **SVG** 定义，并经 `SvgAppIconRenderer` 渲染为 Drawable。
+- 本规范只约束「用什么图、怎么配色、以谁为准」；SVG 解析与渲染实现由图标渲染模块负责，UI 层不重复实现。
+- 应用图标配色遵循 Material 3 动态色：底色/前景从主题色板取，随主题与莫奈取色变化，禁止固定硬编码品牌色造成亮暗主题下失衡。
+- 内部 UI 图标（第 1.1 节）和应用图标是两套体系：前者用 Material 矢量，后者用 SVG；不要在应用图标位置塞 Material 图标，反之亦然。
+
+### 1.3 配色随主题
+
+- 所有图标颜色从 `Material3Tokens`（`OnSurface` / `OnSurfaceVariant` / `Primary` 等）取，禁止绕过主题直接写 `Color.WHITE` 等常量。
+- 图标在不同 surfaceStyle（Gaussian / Acrylic / Transparent / Solid）下都要保证对比度；透明底场景用 `OnSurface` 系列。
+
+## 2. 胶囊与圆角规范（Material 3）
+
+- 胶囊控件（按钮、滑块轨道）圆角 = 组件高度的一半，得到两侧全圆的胶囊形；横向胶囊长宽比约 3:1，避免正圆或过度药丸。
+- 复用 Material 组件（`Slider`、`MaterialButton`、`MaterialCardView`）的既有能力，只调绘制参数，不为视觉 novelty 重造控件。
+- 复用封装见 `DesktopCapsuleControls`：胶囊按钮 `capsuleButton`、胶囊轨道 `styleCapsuleSlider`、展开/收起 `animateExpandIn` / `animateCollapseOut`。
+
+## 3. 动效规范
+
+- 按压反馈：100–160ms（取 120ms），缩放 `0.97`。
+- 常规展开/收起/卡片切换：150–250ms（取 200–210ms），统一 `MotionTokens.EaseOut`。
+- 减少动效（系统关闭动画）时直接落到终态，不播放过渡。
+
+## 4. 底栏布局模式
+
+- 底栏支持四种布局：`FullWidth` 全宽、`SingleIsland` 单岛、`DoubleIsland` 左右双岛、`TripleIsland` 左小岛+中间大岛+右小岛。
+- 布局生成统一走 `DesktopBottomBarVariants.build(...)`；底栏与屏幕底边默认间距由 `bottomBarBottomGapDp` 控制（默认 18dp）。
+
+## 5. 顶栏展开卡片
+
+- 顶栏展开使用 DMS v1.5.3 的 Connected 动效。卡片由 `DmsConnectedPopout` 绘制，紧贴主栏下沿，上沿以 23dp 内凹圆角接到主栏，下沿为 23dp 圆角。
+- 开合使用 DMS Material 变体的 150ms 时序，切换卡片时按位移和尺寸变化计算过渡时长。顶栏和卡片沿用当前 Material 3 配色。
+
+## 6. hegimi 与 AinaVol
+
+- AinaVol 是两项目共用框架的上游。hegimi 的共用 Agent 核心、协议和插件机制优先在 AinaVol 改进，Androiddesktop 按明确版本接入，并提供 Android 平台的窗口、权限和执行适配。
+- hegimi 新增功能按插件合同交付。内置官方插件与用户插件共用发现、授权、启停和隔离机制。
+- ChatGPT 账号连接、可用模型和剩余额度由内置官方插件提供。账号连接和模型调用使用服务授权的接口，不依赖下载或启动额外原生程序包。界面显示服务实际返回的额度及其来源，账号凭据由宿主保管。

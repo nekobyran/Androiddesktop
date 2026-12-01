@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_file_picker_locations">位置</string>
+    <string name="app_file_picker_up">上一级</string>
+    <string name="app_file_picker_refresh">刷新</string>
+    <string name="app_file_picker_type">类型</string>
+    <string name="app_file_picker_all_supported">全部支持的格式</string>
+    <string name="app_file_picker_cancel">取消</string>
+    <string name="app_file_picker_select">选择</string>
+    <string name="app_file_picker_clear">清空</string>
+    <string name="app_file_picker_save">保存</string>
+    <string name="app_file_picker_none">未选择文件</string>
+    <string name="app_file_picker_count">已选择 %1$d 个文件</string>
+    <string name="app_file_picker_wallpaper_title">选择本地壁纸</string>
+    <string name="app_file_picker_wallpaper_import_failed">无法导入壁纸：%1$s</string>
+    <string name="app_file_picker_name">文件名</string>
+    <string name="app_file_picker_loading">正在读取…</string>
+    <string name="app_file_picker_empty">此位置没有可显示的文件</string>
+    <string name="app_file_picker_inaccessible">当前目录不可访问\n%1$s</string>
+    <string name="app_file_picker_open_failed">无法打开：%1$s</string>
+    <string name="app_file_picker_invalid_name">请输入有效的文件名</string>
+    <string name="app_file_picker_required_extension">此文档只能另存为 .%1$s 文件</string>
+    <string name="app_file_picker_replace_title">替换已有文件？</string>
+    <string name="app_file_picker_replace">替换</string>
+    <string name="app_file_picker_folder">文件夹</string>
+    <string name="app_file_picker_file">文件</string>
+    <string name="app_file_picker_bytes">%1$d B</string>
+    <string name="app_file_picker_selected">%1$s，已选择</string>
+</resources>

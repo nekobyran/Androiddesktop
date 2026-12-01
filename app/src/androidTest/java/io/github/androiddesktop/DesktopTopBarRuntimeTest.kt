@@ -33,6 +33,151 @@ class DesktopTopBarRuntimeTest {
     )
 
     @Test
+    fun chromeSuppressionReversesFromCurrentFrameWithoutMovingWorkspace() = withDesktop { scenario ->
+        lateinit var activity: MainActivity
+        scenario.onActivity { activity = it }
+        fun setAnimationScale(value: String?) {
+            val command = if (value == null) "settings delete global animator_duration_scale"
+                else "settings put global animator_duration_scale $value"
+            android.os.ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand(command)).use { it.readBytes() }
+        }
+        val originalScale = android.provider.Settings.Global.getString(activity.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE)
+        try {
+        setAnimationScale("1")
+        await("system animations enabled") { !AppMotion.reducedMotion(activity) }
+        lateinit var bar: View
+        lateinit var workspace: View
+        await("top bar settled") { onMainValue {
+            bar = readField(activity, "finderBar")
+            workspace = readField(activity, "windowLayer")
+            bar.isShown && bar.alpha == 1f && bar.translationY == 0f && !workspace.isLayoutRequested
+        } }
+        val before = Rect()
+        onMain { before.set(workspace.left, workspace.top, workspace.right, workspace.bottom) }
+        val suppress = MainActivity::class.java.getDeclaredMethod("setDesktopChromeSuppressed", Boolean::class.javaPrimitiveType)
+            .apply { isAccessible = true }
+        onMain { suppress.invoke(activity, true) }
+        await("top bar intermediate hide frame") { onMainValue {
+            bar.alpha > 0f && bar.alpha < 1f && bar.translationY > 0f
+        } }
+        onMain {
+            val alpha = bar.alpha
+            val translation = bar.translationY
+            val barPosition = IntArray(2).also(bar::getLocationOnScreen)
+            val root = rootLayer(activity)
+            val rootPosition = IntArray(2).also(root::getLocationOnScreen)
+            val barBounds = Rect(barPosition[0], barPosition[1], barPosition[0] + bar.width, barPosition[1] + bar.height)
+            assertTrue(Rect(rootPosition[0], rootPosition[1], rootPosition[0] + root.width, rootPosition[1] + root.height).contains(barBounds))
+            suppress.invoke(activity, false)
+            assertEquals(alpha, bar.alpha, 0.001f)
+            assertEquals(translation, bar.translationY, 0.001f)
+        }
+        await("top bar restored") { onMainValue {
+            bar.isShown && bar.alpha == 1f && bar.translationY == 0f
+        } }
+        onMain {
+            assertEquals(before, Rect(workspace.left, workspace.top, workspace.right, workspace.bottom))
+            val visible = Rect()
+            assertTrue(globalVisibleRectOnScreen(bar, visible))
+            val root = rootLayer(activity)
+            val rootPosition = IntArray(2).also(root::getLocationOnScreen)
+            assertTrue(Rect(rootPosition[0], rootPosition[1], rootPosition[0] + root.width, rootPosition[1] + root.height).contains(visible))
+        }
+            setAnimationScale("0")
+            await("system animations disabled") { AppMotion.reducedMotion(activity) }
+            onMain {
+                suppress.invoke(activity, true)
+                assertEquals(View.INVISIBLE, bar.visibility)
+                suppress.invoke(activity, false)
+                assertEquals(View.VISIBLE, bar.visibility)
+                assertEquals(1f, bar.alpha, 0f)
+                assertEquals(0f, bar.translationY, 0f)
+                assertEquals(before, Rect(workspace.left, workspace.top, workspace.right, workspace.bottom))
+            }
+        } finally {
+            setAnimationScale(originalScale)
+            await("system animation scale restored") {
+                android.provider.Settings.Global.getString(activity.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE) == originalScale
+            }
+        }
+    }
+
+    @Test
+    fun launcherExitRevealsAnchoredWindowAndReopenCancelsWithoutGhost() = withDesktop { scenario ->
+        lateinit var activity: MainActivity
+        scenario.onActivity { activity = it }
+        val originalScale = android.provider.Settings.Global.getString(activity.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE)
+        fun setScale(value: String?) {
+            val command = if (value == null) "settings delete global animator_duration_scale"
+                else "settings put global animator_duration_scale $value"
+            android.os.ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand(command)).use { it.readBytes() }
+        }
+        try {
+        setScale("1")
+        await("anchored animations enabled") { !AppMotion.reducedMotion(activity) }
+        onMain {
+            val current = readField<DesktopCustomization>(activity, "customization")
+            MainActivity::class.java.getDeclaredMethod("applyDesktopCustomization", DesktopCustomization::class.java)
+                .apply { isAccessible = true }.invoke(activity, current.copy(launcherLayoutMode = DesktopLauncherLayoutMode.PagedGrid, doubleClickOpen = false))
+        }
+        val toggle = activity.javaClass.declaredMethods.first { it.name == "toggleLauncher" && it.parameterTypes.size == 1 }
+            .apply { isAccessible = true }
+        fun launch(packageName: String): View {
+            onMain { toggle.invoke(activity, true) }
+            lateinit var tile: View
+            await("launcher item $packageName") { onMainValue {
+                val launcher = readField<View>(activity, "launcherPanel")
+                val available = readField<List<DesktopApp>?>(activity, "launchableAppsCache") ?: return@onMainValue false
+                val app = available.firstOrNull { it.packageName == packageName } ?: return@onMainValue false
+                val search = readField<android.widget.EditText>(activity, "launcherSearchInput")
+                if (search.text.toString() != app.label) search.setText(app.label)
+                tile = findByDescription(launcher, "启动 ${app.label} · androiddesktop-launch-app-${app.packageName}") ?: return@onMainValue false
+                tile.isShown && tile.width > 0 && launcher.alpha > 0.99f
+            } }
+            val point = IntArray(2)
+            onMain { tile.getLocationOnScreen(point) }
+            val x = point[0] + tile.width / 2f
+            val y = point[1] + tile.height / 2f
+            val repeats = if (readField<DesktopCustomization>(activity, "customization").doubleClickOpen) 2 else 1
+            repeat(repeats) {
+                val downTime = SystemClock.uptimeMillis()
+                for (action in listOf(android.view.MotionEvent.ACTION_DOWN, android.view.MotionEvent.ACTION_UP)) {
+                    val event = android.view.MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, x, y, 0)
+                    try { instrumentation.sendPointerSync(event) } finally { event.recycle() }
+                    if (action == android.view.MotionEvent.ACTION_DOWN) SystemClock.sleep(80)
+                }
+            }
+            lateinit var frame: View
+            await("launched window $packageName") { onMainValue {
+                val entries = readField<Map<Int, DesktopApp>>(activity, "windowApps")
+                val id = entries.entries.firstOrNull { it.value.packageName == packageName }?.key ?: return@onMainValue false
+                frame = readField<Map<Int, View>>(activity, "columnViews")[id] ?: return@onMainValue false
+                true
+            } }
+            return frame
+        }
+        val first = launch("io.github.androiddesktop.internal.files")
+        await("anchored window visible after launcher exit") { onMainValue {
+            val launcher = readField<View>(activity, "launcherPanel")
+            first.alpha > 0f && first.scaleX < 0.9f &&
+                (abs(first.translationX) > 1f || abs(first.translationY) > 1f) && launcher.visibility != View.VISIBLE
+        } }
+        await("first window settled") { onMainValue { first.alpha == 1f && first.scaleX == 1f } }
+        val second = launch("io.github.androiddesktop.internal.settings")
+        onMain { toggle.invoke(activity, true) }
+        await("interrupted window has no transparent ghost") { onMainValue {
+            second.isShown && second.alpha == 1f && second.scaleX == 1f &&
+                readField<View>(activity, "launcherPanel").visibility == View.VISIBLE
+        } }
+        } finally {
+            setScale(originalScale)
+            await("anchored animation scale restored") {
+                android.provider.Settings.Global.getString(activity.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE) == originalScale
+            }
+        }
+    }
+
+    @Test
     fun focusChangesReuseEntriesAndMoveTheIndicatorFromItsCurrentFrame() {
         withDesktop { scenario ->
             lateinit var activity: MainActivity

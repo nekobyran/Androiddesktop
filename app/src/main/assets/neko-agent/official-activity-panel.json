@@ -1,0 +1,10 @@
+{
+  "id": "official-activity-panel",
+  "name": "工具活动面板",
+  "version": "1.0.0",
+  "description": "显示当前会话的工具活动摘要并打开工具列表",
+  "html": "<style>\nhtml,body { margin:0; padding:0; background:transparent; }\n.tool-summary { width:100%; display:flex; align-items:center; gap:9px; padding:9px 1px; border:0; border-radius:6px; background:transparent; color:var(--text); font:inherit; font-size:13px; font-weight:550; text-align:left; }\n.tool-summary:hover { background:color-mix(in srgb, var(--text) 6%, transparent); }\n.tool-summary svg { width:17px; height:17px; flex:none; fill:currentColor; }\n.summary-number { margin-inline-start:auto; color:var(--muted); }\n</style>\n<button class=\"tool-summary\" id=\"activity-open\" type=\"button\"><svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M20,4H4c-1.1,0 -2,0.9 -2,2v12c0,1.1 0.9,2 2,2h16c1.1,0 2,-0.9 2,-2V6c0,-1.1 -0.9,-2 -2,-2zM9.5,15.5 8.09,16.91 3.17,12l4.92,-4.91L9.5,8.5 5.99,12 9.5,15.5zM11,17v-2h6v2h-6z\"/></svg><span>工具活动</span><span class=\"summary-number\" id=\"activity-count\">0</span></button>",
+  "script": "const count = document.getElementById(\"activity-count\");\nneko.onActivityState((state) => { count.textContent = String(state.count); });\ndocument.getElementById(\"activity-open\").addEventListener(\"click\", () => neko.openActivityTools());",
+  "theme": {},
+  "tools": []
+}

@@ -631,6 +631,156 @@ class MainSpreadsheetRuntimeTest {
     }
 
     @Test
+    fun sheetAuthoringFlushesImeRewritesReferencesAndSurvivesHistoryAndReopen() {
+        val context = instrumentation.targetContext
+        val store = DesktopCustomizationStore(context)
+        val original = store.load()
+        val previousRecent = OfficeDocuments.recent(context)
+        val target = File(context.cacheDir, "sheet-author-${UUID.randomUUID()}.xlsx")
+        val uri = Uri.fromFile(target)
+        val renamed = "业绩 O'Brien"
+        val draft = "草稿猫咪"
+        try {
+            instrumentation.context.assets.open("g3-styles-types.xlsx").use { input ->
+                target.outputStream().use { input.copyTo(it) }
+            }
+            store.save(original.copy(displayMode = DesktopDisplayMode.Desktop,
+                windowMode = DesktopWindowMode.Rules, dockDirection = DesktopBarDirection.Bottom,
+                autoHideDock = true, lockLandscape = false))
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                lateinit var activity: MainActivity
+                scenario.onActivity { activity = it }
+                dismissRationale(activity)
+                var previous = onMainValue { panels(activity).keys.toSet() }
+                fun open(): Pair<Int, SelfOfficeWindowPanel> {
+                    onMain { activity.openOfficeDocument(uri, target.name) }
+                    var id = -1
+                    lateinit var panel: SelfOfficeWindowPanel
+                    await("sheet authoring window") {
+                        onMainValue {
+                            val entry = panels(activity).entries.firstOrNull { it.key !in previous } ?: return@onMainValue false
+                            id = entry.key; panel = entry.value
+                            panel.isShown && panel.webView.width > 0 && panel.webView.height > 0
+                        }
+                    }
+                    failureDiagnostic = { saveDiagnostic(activity, panel, target, id) }
+                    await("sheet authoring ready") {
+                        js(panel.webView, "!document.querySelector('#add-sheet').disabled&&!document.querySelector('#rename-sheet').disabled") == "true"
+                    }
+                    return id to panel
+                }
+                fun close(id: Int) {
+                    lateinit var button: View
+                    await("sheet authoring close") {
+                        onMainValue {
+                            val frame = field<Map<Int, View>>(activity, "columnViews")[id] ?: return@onMainValue false
+                            button = findDescription(frame, "关闭") ?: return@onMainValue false
+                            button.isShown
+                        }
+                    }
+                    tap(button)
+                    await("sheet authoring closed") { onMainValue { id !in panels(activity) } }
+                }
+                fun activeTab(web: WebView, name: String) {
+                    await("active sheet $name") {
+                        js(web, "document.querySelector('#tabs [aria-selected=true]')?.textContent===${JSONObject.quote(name)}&&document.querySelector('#stage').getAttribute('aria-busy')==='false'") == "true"
+                    }
+                }
+                fun nameDialog(web: WebView, button: String, name: String) {
+                    tapWeb(web, button)
+                    await("sheet name dialog") { js(web, "document.querySelector('#sheet-dialog').open&&document.activeElement===document.querySelector('#sheet-name')") == "true" }
+                    onInputThread(inputConnection(web)) {
+                        setComposingText(name, 1)
+                        finishComposingText()
+                    }
+                    await("sheet name entered") { js(web, "document.querySelector('#sheet-name').value") == JSONObject.quote(name) }
+                    tapWeb(web, "#sheet-form button.primary")
+                    await("sheet name dialog closed") { js(web, "!document.querySelector('#sheet-dialog').open") == "true" }
+                }
+                fun enter(web: WebView, address: String, value: String) {
+                    selectCell(web, address)
+                    tapWeb(web, "#formula")
+                    onInputThread(inputConnection(web)) { commitText(value, 1) }
+                    await("cell draft $address") { js(web, "document.querySelector('#formula').value") == JSONObject.quote(value) }
+                    instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_ENTER)
+                }
+                fun verifyReference(web: WebView) {
+                    activeTab(web, "Sheet1")
+                    awaitCell(web, "A2", draft)
+                    awaitCell(web, "B2", "8")
+                    await("renamed cross-sheet formula retained") {
+                        js(web, "document.querySelector('#formula').value") == JSONObject.quote("='业绩 O''Brien'!A1+1")
+                    }
+                }
+
+                val (firstId, first) = open()
+                val web = first.webView
+                selectCell(web, "A2")
+                tapWeb(web, "#formula")
+                onInputThread(inputConnection(web)) { setComposingText(draft, 1) }
+                await("uncommitted IME draft") { js(web, "document.querySelector('#formula').value") == JSONObject.quote(draft) }
+                nameDialog(web, "#add-sheet", "数据")
+                activeTab(web, "数据")
+                enter(web, "A1", "=Sheet1!B1+5")
+                awaitCell(web, "A1", "7")
+                tapWeb(web, "#tabs button:nth-child(1)")
+                activeTab(web, "Sheet1")
+                awaitCell(web, "A2", draft)
+                enter(web, "B2", "='数据'!A1+1")
+                awaitCell(web, "B2", "8")
+                tapWeb(web, "#tabs button:nth-child(2)")
+                activeTab(web, "数据")
+                nameDialog(web, "#rename-sheet", renamed)
+                activeTab(web, renamed)
+                tapWeb(web, "#tabs button:nth-child(1)")
+                verifyReference(web)
+
+                tapWeb(web, "#undo")
+                await("rename undone") { js(web, "[...document.querySelectorAll('#tabs button')].some(e=>e.textContent==='数据')") == "true" }
+                tapWeb(web, "#undo")
+                awaitCell(web, "B2", "空白")
+                tapWeb(web, "#tabs button:nth-child(2)")
+                activeTab(web, "数据")
+                tapWeb(web, "#undo")
+                awaitCell(web, "A1", "空白")
+                tapWeb(web, "#undo")
+                await("add undone and surviving tab active") {
+                    js(web, "document.querySelectorAll('#tabs button').length===1&&document.querySelector('#tabs [aria-selected=true]')?.textContent==='Sheet1'") == "true"
+                }
+                tapWeb(web, "#redo")
+                activeTab(web, "数据")
+                tapWeb(web, "#redo")
+                awaitCell(web, "A1", "7")
+                tapWeb(web, "#redo")
+                tapWeb(web, "#redo")
+                await("rename redone") { js(web, "[...document.querySelectorAll('#tabs button')].some(e=>e.textContent===${JSONObject.quote(renamed)})") == "true" }
+                tapWeb(web, "#tabs button:nth-child(1)")
+                verifyReference(web)
+                tapWeb(web, "#save")
+                await("sheet authoring saved") { !onMainValue { first.hasUnsavedChanges } }
+                close(firstId)
+                previous = onMainValue { panels(activity).keys.toSet() }
+                val (secondId, second) = open()
+                verifyReference(second.webView)
+                assertEquals("true", js(second.webView, "[...document.querySelectorAll('#tabs button')].some(e=>e.textContent===${JSONObject.quote(renamed)})"))
+                close(secondId)
+            }
+        } finally {
+            failureDiagnostic = null
+            store.save(original)
+            val current = OfficeDocuments.recent(context).filterNot { it.uri == uri }
+            val merged = current + previousRecent.filter { old -> current.none { it.uri == old.uri } }
+            val atomic = AtomicFile(File(context.filesDir, "office-recent.json"))
+            val output = atomic.startWrite()
+            try {
+                val json = JSONArray().apply { merged.forEach { put(JSONObject().put("uri", it.uri.toString()).put("title", it.title)) } }
+                output.write(json.toString().toByteArray(Charsets.UTF_8)); atomic.finishWrite(output)
+            } catch (error: Exception) { atomic.failWrite(output); throw error }
+            target.delete()
+        }
+    }
+
+    @Test
     fun externalStyledWorkbookKeepsTypesAndFillAfterEditAndReopen() {
         val context = instrumentation.targetContext
         val store = DesktopCustomizationStore(context)

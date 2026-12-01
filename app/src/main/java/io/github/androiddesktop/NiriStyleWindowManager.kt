@@ -170,7 +170,7 @@ class NiriStyleWindowManager(private val gapPx: Int) {
         ),
     )
 
-    fun move(direction: NiriDirection): NiriWorkspaceState = commit(
+    fun move(direction: NiriDirection, stepPx: Int = 50): NiriWorkspaceState = commit(
         nativeTransition(
             when (direction) {
                 NiriDirection.Left -> ACTION_MOVE_LEFT
@@ -178,6 +178,7 @@ class NiriStyleWindowManager(private val gapPx: Int) {
                 NiriDirection.Up -> ACTION_MOVE_UP
                 NiriDirection.Down -> ACTION_MOVE_DOWN
             },
+            arg0 = stepPx,
         ),
     )
 

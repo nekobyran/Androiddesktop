@@ -64,6 +64,9 @@ internal class ImageEditorSurface(context: Context) : View(context) {
             return true
         }
     })
+    var onPreviewTap: (() -> Unit)? = null
+    var onPreviewLongPress: (() -> Unit)? = null
+
     private val gestures = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
         override fun onDown(e: MotionEvent) = true
         override fun onScroll(e1: MotionEvent?, e2: MotionEvent, distanceX: Float, distanceY: Float): Boolean {
@@ -71,6 +74,8 @@ internal class ImageEditorSurface(context: Context) : View(context) {
             panX -= distanceX; panY -= distanceY; updateMatrix(); invalidate(); onTransformChanged?.invoke()
             return true
         }
+        override fun onSingleTapConfirmed(e: MotionEvent): Boolean { onPreviewTap?.invoke(); return true }
+        override fun onLongPress(e: MotionEvent) { onPreviewLongPress?.invoke() }
         override fun onDoubleTap(e: MotionEvent): Boolean {
             zoomAt(if (zoom > 1.5f) 1f else 2.5f, e.x, e.y)
             return true

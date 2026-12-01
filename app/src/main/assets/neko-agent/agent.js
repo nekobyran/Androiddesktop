@@ -1,0 +1,1232 @@
+import { installAgentProfiles } from "./agent-profiles.js";
+import { contextUsageText, installAgentSettings } from "./agent-settings.js";
+import { cancelPageFade, changePage, revealPage } from "./agent-motion.js";
+import "./agent-workspace.js";
+
+const $ = (id) => document.getElementById(id);
+const narrow = window.matchMedia("(max-width: 720px)");
+const floatingDetails = window.matchMedia("(max-width: 899px)");
+const themeKeys = {
+  rail: "--rail", sidebar: "--sidebar", surface: "--surface", panel: "--panel",
+  composer: "--composer", text: "--text", muted: "--muted", accent: "--accent",
+  accentText: "--accent-text", bubble: "--bubble", border: "--border",
+};
+const OFFICIAL_LINUX_PANEL_ID = "official-linux-panel";
+const OFFICIAL_ACTIVITY_PANEL_ID = "official-activity-panel";
+const OFFICIAL_CHATGPT_PANEL_ID = "official-chatgpt-account";
+const OFFICIAL_PANEL_KINDS = new Map([
+  [OFFICIAL_LINUX_PANEL_ID, "linux"],
+  [OFFICIAL_ACTIVITY_PANEL_ID, "activity"],
+  [OFFICIAL_CHATGPT_PANEL_ID, "chatgpt"],
+]);
+const OFFICIAL_PANEL_SLOTS = {
+  [OFFICIAL_LINUX_PANEL_ID]: "official-linux-slot",
+  [OFFICIAL_ACTIVITY_PANEL_ID]: "official-activity-slot",
+  [OFFICIAL_CHATGPT_PANEL_ID]: "official-chatgpt-slot",
+};
+const officialPanelKind = (plugin) => plugin?.official === true ? (OFFICIAL_PANEL_KINDS.get(plugin.id) || "") : "";
+const isOfficialPanel = (plugin) => officialPanelKind(plugin) !== "";
+const frames = new Map();
+// The active frame remains in service while a replacement initializes.
+const stagedFrames = new Map();
+const livePlugins = new Map();
+const failedPlugins = new Map();
+const activationReceipts = new Map();
+let pluginSyncSequence = 0;
+const messageKeys = [];
+const imageViews = new Map();
+const pendingImageViews = new Set();
+const drafts = new Map();
+const pendingSends = new Map();
+let sendSequence = 0;
+let native;
+let state;
+let sidebarOpen = !narrow.matches;
+let detailsOpen = !floatingDetails.matches;
+let activePlugin = "";
+let pluginExpanded = false;
+let renderedSession = "";
+let dialogKind = "";
+let lastFocus;
+let noticeTimer;
+
+function make(tag, className = "", text = "") {
+  const element = document.createElement(tag);
+  if (className) element.className = className;
+  if (text) element.textContent = text;
+  return element;
+}
+
+function icon(name) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  const use = document.createElementNS(ns, "use");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  use.setAttribute("href", `#i-${name}`);
+  svg.append(use);
+  return svg;
+}
+
+function button(text, callback, style = "small") {
+  const element = make("button", style, text);
+  element.type = "button";
+  element.addEventListener("click", callback);
+  return element;
+}
+
+function controls(...items) {
+  const row = make("div", "controls");
+  row.append(...items);
+  return row;
+}
+
+function field(label, input) {
+  const element = make("label", "field");
+  element.append(make("span", "", label), input);
+  return element;
+}
+
+function inputField(value = "", type = "text") {
+  const element = make("input");
+  element.type = type;
+  element.value = value;
+  return element;
+}
+
+function activeSession() {
+  return state?.sessions.find((session) => String(session.id) === String(state.sessionId));
+}
+
+function send(action, values = {}) {
+  if (!native) {
+    notice("hegimi 正在连接桌面服务。", true);
+    return;
+  }
+  native.postMessage(JSON.stringify({ action, ...values }));
+}
+
+window.addEventListener("message", (event) => {
+  if (native || event.source !== null || event.data !== "neko-agent" || event.ports.length !== 1) return;
+  native = event.ports[0];
+  native.onmessage = ({ data }) => {
+    const event = JSON.parse(data);
+    switch (event.event) {
+      case "state":
+        update(event);
+        break;
+      case "display-profile":
+        applyDisplayProfile(event);
+        break;
+      case "send-accepted":
+      case "send-rejected": {
+        const id = String(event.sessionId);
+        const draft = pendingSends.get(id);
+        if (draft?.requestId !== String(event.requestId)) break;
+        pendingSends.delete(id);
+        const accepted = event.event === "send-accepted";
+        if (id === String(state?.sessionId)) {
+          if (accepted && $("input").value === draft.text) $("input").value = "";
+          updateComposer();
+        } else if (accepted && drafts.get(id) === draft.text) drafts.delete(id);
+        break;
+      }
+      case "draft": {
+        const id = String(event.sessionId);
+        const current = id === String(state?.sessionId) ? $("input").value : (drafts.get(id) || "");
+        const text = [event.text.trimEnd(), current].filter(Boolean).join("\n\n");
+        drafts.set(id, text);
+        if (id === String(state?.sessionId)) {
+          $("input").value = text;
+          $("input").dispatchEvent(new Event("input", { bubbles: true }));
+          $("input").focus();
+        }
+        break;
+      }
+      case "notice":
+        notice(event.message, event.error);
+        break;
+      case "open-plugins":
+        showPlugins();
+        break;
+      case "plugin-call":
+        callPlugin(event);
+        break;
+      case "plugin-stage":
+        stagePlugin(event.requestId, event.plugin);
+        break;
+      case "plugin-activate":
+        activatePlugin(event.requestId, event.pluginId);
+        break;
+      case "plugin-sync-activate":
+        activateSynchronizedPlugin(event.requestId, event.pluginId);
+        break;
+      case "plugin-finalize":
+        finalizeActivation(event.requestId);
+        break;
+      case "plugin-cancel": {
+        const restored = restoreActivation(event.requestId, event.pluginId);
+        const staged = stagedFrames.get(event.pluginId);
+        const syncTimedOut = staged?.requestId === event.requestId && staged.mode === "sync";
+        if (staged?.requestId === event.requestId) {
+          if (syncTimedOut) failedPlugins.set(event.pluginId, staged.fingerprint);
+          destroyStaged(event.pluginId, staged);
+        }
+        if (!syncTimedOut && !restored && state) syncPlugins(state.plugins);
+        break;
+      }
+      case "plugin-search-result": {
+        const instance = frames.get(event.pluginId);
+        if (instance?.pending.has(event.callId)) instance.port.postMessage({ ...event, type: "search-result" });
+        break;
+      }
+      case "workspace-preview":
+        agentWorkspace.preview(event);
+        break;
+      case "image-view":
+        receiveImageView(event);
+        break;
+    }
+  };
+  send("ready");
+});
+
+function applyDisplayProfile(profile) {
+  document.documentElement.toggleAttribute("data-reduced-motion", profile.reducedMotion === true);
+  const density = Number(profile.density);
+  const width = Number(profile.widthPx);
+  if (!(density > 0 && width > 0)) return;
+  const viewport = document.querySelector('meta[name="viewport"]');
+  const scale = density / (window.devicePixelRatio || 1);
+  const content = `width=${Math.round(width / density)},initial-scale=${scale},minimum-scale=${scale},maximum-scale=${scale},user-scalable=no`;
+  if (viewport.content !== content) viewport.content = content;
+}
+
+function notice(message, error) {
+  const output = $("notice");
+  output.textContent = message;
+  output.classList.toggle("error", !!error);
+  output.hidden = false;
+  clearTimeout(noticeTimer);
+  noticeTimer = setTimeout(() => { output.hidden = true; }, 4800);
+}
+
+function applyLayout() {
+  $("sidebar").hidden = !sidebarOpen;
+  $("sidebar-scrim").hidden = !sidebarOpen || !narrow.matches;
+  $("history-button").setAttribute("aria-pressed", String(sidebarOpen));
+  $("history-button").setAttribute("aria-expanded", String(sidebarOpen));
+  $("sidebar-toggle").setAttribute("aria-expanded", String(sidebarOpen));
+  document.querySelector(".aw-chat-toggle")?.setAttribute("aria-expanded", String(sidebarOpen));
+  const inspector = $("inspector");
+  if (!detailsOpen) cancelPageFade(inspector);
+  inspector.hidden = !detailsOpen;
+  $("workbench").classList.toggle("details-open", detailsOpen);
+  const inWorkspace = !!activePlugin && detailsOpen && pluginExpanded;
+  $("workspace-scrim").hidden = !detailsOpen || !floatingDetails.matches || inWorkspace;
+  $("workbench").classList.toggle("plugin-expanded", inWorkspace);
+  $("inspector").classList.toggle("plugin-expanded", inWorkspace);
+  $("plugin-expand").setAttribute("aria-pressed", String(inWorkspace));
+  $("plugin-expand").setAttribute("aria-label", inWorkspace ? "将插件收回侧面" : "在工作区打开插件");
+  $("plugin-expand").title = $("plugin-expand").getAttribute("aria-label");
+  $("details-toggle").setAttribute("aria-expanded", String(detailsOpen));
+}
+
+function toggleSidebar() {
+  sidebarOpen = !sidebarOpen;
+  applyLayout();
+}
+
+function toggleDetails() {
+  agentWorkspace.close();
+  detailsOpen = !detailsOpen;
+  if (detailsOpen) selectPanel("");
+  else applyLayout();
+}
+
+function showDialog(kind, title, ...content) {
+  dialogKind = kind;
+  const dialog = $("dialog");
+  dialog.classList.remove("viewed-image-dialog");
+  dialog.classList.toggle("settings-dialog", kind === "settings");
+  $("dialog-title").textContent = title;
+  $("dialog-content").replaceChildren(...content);
+  if (dialog.open) return;
+  lastFocus = document.activeElement;
+  dialog.showModal();
+}
+
+function fill(text) {
+  const input = $("input");
+  input.value = text;
+  input.setSelectionRange(text.length, text.length);
+  input.scrollTop = 0;
+  updateComposer();
+}
+
+function messageNode(message) {
+  const { role, text } = message;
+  if (role === "image_views") return imageViewsNode(message, renderedSession);
+  const article = make("article", `message message-${role}`, text);
+  if (role === "user" && message.attachments?.length) article.append(imageViewsNode(message, renderedSession, "附带"));
+  return article;
+}
+
+function toolActivityNode(item, sessionId) {
+  const hasResult = item.messages.some((message) => message.role === "tool_result");
+  const label = `${hasResult ? "工具结果" : "运行工具"} · ${item.toolName || "命令"}`;
+  const detail = make("details", "message message-tool");
+  detail.dataset.activityId = `${sessionId}:${item.start}`;
+  const summary = make("summary");
+  const expand = icon("chevron");
+  expand.classList.add("expand");
+  summary.append(icon(hasResult ? "check" : "term"), make("span", "", label), expand);
+  const body = make("div", "tool-activity");
+  for (const message of item.messages) {
+    const result = message.role === "tool_result";
+    const title = result ? "原始输出" : message.toolArgs ? "请求" : "进度";
+    const section = make("section", `tool-part ${result ? "tool-part-result" : "tool-part-call"}`);
+    section.append(make("div", "tool-part-title", `${title} · ${message.toolName || "命令"}`));
+    if (message.toolArgs) section.append(make("pre", "tool-args", message.toolArgs));
+    if (message.text && (!message.toolArgs || !message.text.includes(message.toolArgs))) {
+      section.append(make("pre", "tool-output", message.text));
+    }
+    body.append(section);
+  }
+  detail.append(summary, body);
+  return detail;
+}
+
+function toolActivityItems(messages) {
+  const items = [];
+  let activity = null;
+  messages.forEach((message, start) => {
+    if (message.role === "tool") {
+      const beginsCall = !!message.toolArgs || /^调用\s/.test(message.text || "");
+      if (beginsCall || !activity || activity.toolName !== message.toolName) {
+        activity = { kind: "tool", start, messages: [message], toolName: message.toolName };
+        items.push(activity);
+      } else {
+        activity.messages.push(message);
+      }
+      return;
+    }
+    if (message.role === "tool_result") {
+      if (activity && activity.toolName === message.toolName) {
+        activity.messages.push(message);
+        activity = null;
+      } else {
+        items.push({ kind: "tool", start, messages: [message], toolName: message.toolName });
+      }
+      return;
+    }
+    activity = null;
+    items.push({ kind: "message", start, messages: [message] });
+  });
+  return items;
+}
+
+function paintImageView(tile, item) {
+  tile.replaceChildren();
+  if (item?.image) {
+    const image = make("img");
+    image.alt = tile.dataset.title || "已查看的图片";
+    image.src = item.image;
+    const open = button("", (event) => {
+      event.stopPropagation();
+      if (!tile.isConnected) return;
+      const full = make("img", "viewed-image-full");
+      full.alt = image.alt;
+      full.src = item.image;
+      showDialog("viewed-image", image.alt, full);
+      $("dialog").classList.add("viewed-image-dialog");
+    }, "viewed-image-open");
+    open.setAttribute("aria-label", `放大查看${image.alt}`);
+    open.append(image);
+    tile.append(open);
+  } else tile.append(make("span", "", item?.error || "正在加载图片…"));
+}
+
+function imageViewsNode(message, sessionId, verb = "查看了") {
+  const attachments = message.attachments || [];
+  const detail = make("details", "message message-viewed-images");
+  const summary = make("summary");
+  const expand = icon("chevron");
+  expand.classList.add("expand");
+  summary.append(icon("image"), make("span", "", `${verb} ${attachments.length} 张图片`), expand);
+  const list = make("div", "viewed-image-list");
+  for (const attachment of attachments) {
+    const tile = make("div", "viewed-image-tile");
+    tile.dataset.attachmentId = String(attachment.id);
+    tile.dataset.sessionId = sessionId;
+    tile.dataset.title = attachment.title || "图片";
+    list.append(tile);
+  }
+  detail.append(summary, list);
+  detail.addEventListener("toggle", () => {
+    if (!detail.open) return;
+    for (const tile of list.children) {
+      const id = tile.dataset.attachmentId;
+      const key = JSON.stringify([sessionId, id]);
+      const cached = imageViews.get(key);
+      paintImageView(tile, cached);
+      if (!cached && !pendingImageViews.has(key)) {
+        pendingImageViews.add(key);
+        send("load-image-view", { sessionId, attachmentId: id });
+      }
+    }
+  });
+  return detail;
+}
+
+function receiveImageView(event) {
+  const id = String(event.attachmentId);
+  const key = JSON.stringify([String(event.sessionId), id]);
+  if (!pendingImageViews.delete(key)) return;
+  const result = { image: /^data:image\//i.test(event.image || "") ? event.image : "", error: event.error || "图片不可用" };
+  imageViews.set(key, result);
+  for (const tile of document.querySelectorAll(".viewed-image-tile")) {
+    if (tile.dataset.sessionId === String(event.sessionId) && tile.dataset.attachmentId === id) paintImageView(tile, result);
+  }
+}
+
+function renderMessages(session) {
+  const transcript = $("transcript");
+  const container = $("messages");
+  const sourceMessages = session?.messages || [];
+  const messages = sourceMessages.flatMap((message, index) => {
+    const previous = sourceMessages[index - 1];
+    if (message.role !== "assistant" || previous?.role !== "tool_result") return [message];
+    const text = message.text || "";
+    if (text === previous.text) return [];
+    if ((previous.toolName === "window_list" && text === `当前窗口：\n${previous.text}`)
+      || (previous.toolName === "app_list" && text === `本机应用：\n${previous.text}`)) return [];
+    const lineBreak = text.indexOf("\n");
+    if (previous.toolName === "agent_install" && lineBreak > 0) {
+      const report = text.slice(0, lineBreak);
+      const installSummary = report === "安装完成：所有目标均已通过真实校验。"
+        || /^安装未全部成功（exit=-?\d+）：$/.test(report);
+      if (installSummary && text.slice(lineBreak + 1) === (previous.text || "").trim()) {
+        return [{ ...message, text: report }];
+      }
+    }
+    return [message];
+  });
+  const nextId = String(session?.id || "");
+  const switched = renderedSession !== nextId;
+  const animateSwitch = switched && !!renderedSession;
+  const atBottom = transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 80;
+  if (switched) {
+    if (dialogKind === "viewed-image") $("dialog").close();
+    renderedSession = nextId;
+    imageViews.clear();
+    pendingImageViews.clear();
+    messageKeys.length = 0;
+    container.replaceChildren();
+  }
+  const items = toolActivityItems(messages);
+  const keys = items.map((item) => `${item.kind}:${JSON.stringify(item.messages)}`);
+  const openActivities = new Set(
+    [...container.querySelectorAll("details.message-tool[open][data-activity-id]")]
+      .map((detail) => detail.dataset.activityId),
+  );
+  const focusedActivity = document.activeElement?.closest("summary")?.parentElement?.dataset.activityId;
+  let shared = 0;
+  while (shared < keys.length && keys[shared] === messageKeys[shared]) shared++;
+  while (container.children.length > shared) container.lastElementChild.remove();
+  messageKeys.length = shared;
+  for (let index = shared; index < keys.length; index++) {
+    const item = items[index];
+    const node = item.kind === "tool" ? toolActivityNode(item, nextId) : messageNode(item.messages[0]);
+    if (openActivities.has(node.dataset.activityId)) node.open = true;
+    container.append(node);
+    if (focusedActivity && focusedActivity === node.dataset.activityId) {
+      node.querySelector("summary").focus({ preventScroll: true });
+    }
+    messageKeys.push(keys[index]);
+  }
+  $("welcome").hidden = !state || messages.length !== 0;
+  if ((switched || atBottom) && shared < keys.length) transcript.scrollTop = transcript.scrollHeight;
+  if (animateSwitch) revealPage($("message-column"));
+}
+
+function switchConversation(id) {
+  const transcript = $("transcript");
+  if (id && id === String(state?.sessionId)) {
+    cancelPageFade(transcript);
+    return;
+  }
+  changePage(transcript, () => {
+    if (id) send("select-session", { id });
+    else send("new-session");
+  });
+}
+
+function renderSessions() {
+  const search = $("search").value.toLocaleLowerCase().trim();
+  const sessionList = $("session-list");
+  const entries = (state?.sessions || []).filter((session) => session.title.toLocaleLowerCase().includes(search));
+  const currentId = String(state?.sessionId ?? "");
+  const key = JSON.stringify([currentId, search, entries.map(({ id, title, subagent, busy }) => [id, title, subagent, busy])]);
+  if (sessionList.dataset.rendered === key) return;
+  sessionList.dataset.rendered = key;
+  const rows = entries.map((session) => {
+    const id = String(session.id);
+    const row = button("", () => {
+      switchConversation(id);
+      if (narrow.matches) toggleSidebar();
+    }, "session-row");
+    row.append(make("span", "", session.title));
+    if (session.subagent) row.classList.add("child-session-row");
+    if (currentId === id) row.setAttribute("aria-current", "true");
+    if (session.busy) {
+      const spinner = make("span", "session-running");
+      spinner.setAttribute("aria-label", "正在运行");
+      row.append(spinner);
+    }
+    return row;
+  });
+  if (search && !rows.length) rows.push(make("div", "session-empty", "没有匹配的会话"));
+  sessionList.replaceChildren(...rows);
+}
+
+function modelConnected(snapshot) {
+  return snapshot.config.chatgpt ? snapshot.chatgpt.connected :
+    !!(snapshot.config.endpoint && snapshot.config.model && snapshot.config.hasKey);
+}
+
+function updateComposer() {
+  const busy = !!state?.busy;
+  const session = activeSession();
+  const pending = session?.pendingImages || [];
+  const imagesAllowed = !!state && modelConnected(state) && state.config.imageInput === true;
+  const sessionId = String(state?.sessionId ?? "");
+  $("send").disabled = !state || busy || pendingSends.has(sessionId) || !!session?.pendingImageLoading
+    || (!pending.length && !$("input").value.trim()) || (pending.length > 0 && !imagesAllowed);
+  $("send").hidden = busy;
+  $("stop").hidden = !busy;
+  $("image-attach").hidden = !state || typeof state.config.imageInput !== "boolean";
+  $("image-attach").disabled = !imagesAllowed || busy || !!session?.pendingImageLoading || pending.length >= 4;
+  $("image-attach").title = !imagesAllowed ? "在模型设置里配置支持图片输入的模型" : pending.length >= 4 ? "每次可附带 4 张图片" : "添加图片";
+
+  const attachments = $("composer-attachments");
+  const key = JSON.stringify([sessionId, pending]);
+  if (attachments.dataset.rendered === key) return;
+  attachments.dataset.rendered = key;
+  attachments.hidden = !pending.length;
+  attachments.replaceChildren(...pending.map(({ id, title }) => {
+    const name = title || "图片";
+    const remove = button("", () => send("remove-user-image", { sessionId, attachmentId: String(id) }), "icon-button");
+    remove.setAttribute("aria-label", `移除 ${name}`);
+    remove.append(icon("close"));
+    const chip = make("div", "composer-attachment");
+    chip.append(icon("image"), make("span", "", name), remove);
+    return chip;
+  }));
+}
+
+function updateContextRing(usage) {
+  const ring = $("context-ring");
+  const used = usage?.used;
+  const limit = usage?.limit;
+  const hasRatio = Number.isFinite(used) && used > 0 && limit > 0;
+  const text = `上下文用量 · ${contextUsageText(usage)}`;
+  const fill = $("context-ring-use");
+  fill.toggleAttribute("hidden", !hasRatio);
+  if (hasRatio) fill.setAttribute("stroke-dasharray", `${Math.min(100, 100 * used / limit)} 100`);
+  ring.title = text;
+  ring.setAttribute("aria-label", text);
+}
+
+function update(next) {
+  const prev = state;
+  if (String(prev?.sessionId) !== String(next.sessionId)) {
+    if (prev?.sessionId) drafts.set(String(prev.sessionId), $("input").value);
+    $("input").value = drafts.get(String(next.sessionId)) || "";
+  }
+  state = next;
+  const session = activeSession();
+  const skill = next.skills.find((item) => item.id === session?.skillId);
+  $("title").textContent = session?.title || "新聊天";
+  $("active-skill").textContent = skill?.title || "技能";
+  const online = modelConnected(next);
+  $("model-label").textContent = online ? (next.config.model || "ChatGPT") : (next.config.chatgpt ? "ChatGPT（未连接）" : "配置模型");
+  document.querySelector(".connection-dot").classList.toggle("online", online);
+  updateContextRing(next.contextUsage);
+  renderSessions();
+  renderMessages(session);
+  updateComposer();
+  agentProfiles.render();
+  agentWorkspace.update(next);
+  if (JSON.stringify(next.plugins) !== JSON.stringify(prev?.plugins)) {
+    syncPlugins(next.plugins);
+    if (dialogKind === "plugins") showPlugins();
+  }
+  publishOfficialStates();
+  if (dialogKind === "settings") agentSettings.update(next, prev);
+  if (dialogKind === "skills" && JSON.stringify(next.skills) !== JSON.stringify(prev?.skills)) showSkills();
+  if (dialogKind === "mcp" && JSON.stringify(next.mcp) !== JSON.stringify(prev?.mcp)) showMcp();
+  if (dialogKind === "market" && (JSON.stringify(next.marketPlugins) !== JSON.stringify(prev?.marketPlugins) || next.marketStatus !== prev?.marketStatus)) showPluginMarket(false);
+}
+
+function rowTitle(title, subtitle, handler) {
+  const row = button("", handler, "row-title");
+  row.append(make("strong", "", title));
+  if (subtitle) row.append(make("small", "", subtitle));
+  return row;
+}
+
+function showSkills() {
+  if (!state) return;
+  const selected = activeSession()?.skillId;
+  const list = make("div", "list");
+  for (const item of state.skills) {
+    const row = make("div", "list-item");
+    row.append(rowTitle(item.title, `${item.official ? "官方" : "自定义"}${item.description ? ` · ${item.description}` : ""}`, () => showSkill(item)));
+    row.append(button(selected === item.id ? "停用" : "选用", () => {
+      send("select-skill", { id: selected === item.id ? "" : item.id });
+      $("dialog").close();
+    }));
+    list.append(row);
+  }
+  showDialog("skills", "技能库", list, controls(button("创建技能", () => editSkill(), "small primary")));
+}
+
+function showSkill(skill) {
+  const text = make("pre", "detail-code", skill.instructions);
+  const selected = activeSession()?.skillId === skill.id;
+  const items = [button("返回技能库", showSkills)];
+  if (!skill.official) {
+    items.push(button("编辑", () => editSkill(skill)), button("删除", () => {
+      confirmAction("删除技能", `删除「${skill.title}」？`, () => send("delete-skill", { id: skill.id }));
+    }, "small danger"));
+  }
+  items.push(button(selected ? "停用" : "选用", () => {
+    send("select-skill", { id: selected ? "" : skill.id });
+    $("dialog").close();
+  }, "small primary"));
+  showDialog("skill", skill.title, make("p", "muted", skill.description), text, controls(...items));
+}
+
+function editSkill(skill) {
+  const title = inputField(skill?.title);
+  const description = inputField(skill?.description);
+  const instructions = make("textarea");
+  instructions.value = skill?.instructions || "";
+  showDialog("edit-skill", skill ? "编辑技能" : "创建技能", field("名称", title), field("简介", description), field("使用说明", instructions), controls(
+    button("返回技能库", showSkills),
+    button("保存技能", () => {
+      if (!title.value.trim() || !instructions.value.trim()) {
+        notice("填写技能名称和使用说明。", true);
+        return;
+      }
+      send("save-skill", { id: skill?.id || "", title: title.value.trim(), description: description.value.trim(), instructions: instructions.value.trim() });
+      showSkills();
+    }, "small primary"),
+  ));
+}
+
+function showConfig() {
+  agentSettings.open("models");
+}
+
+function confirmAction(title, text, callback) {
+  showDialog("confirm", title, make("p", "", text), controls(button("取消", () => $("dialog").close()), button(title, () => {
+    callback();
+    $("dialog").close();
+  }, "small danger")));
+}
+
+function showSessionMenu() {
+  const session = activeSession();
+  const rows = [button("新聊天", () => { $("dialog").close(); switchConversation(); })];
+  if (session) {
+    rows.push(button("创建子代理对话", agentProfiles.showSpawn));
+    rows.push(button("重命名", () => {
+      const title = inputField(session.title);
+      showDialog("rename", "重命名会话", field("会话名称", title), controls(button("保存", () => {
+        if (!title.value.trim()) return;
+        send("rename-session", { id: String(session.id), title: title.value.trim() });
+        $("dialog").close();
+      }, "small primary")));
+    }));
+    const reply = session.messages.filter((message) => message.role === "assistant").at(-1);
+    if (reply) rows.push(button("复制最近回复", () => {
+      const selection = make("textarea");
+      selection.value = reply.text;
+      $("dialog-content").append(selection);
+      selection.select();
+      notice(document.execCommand("copy") ? "已复制回复" : "复制失败", false);
+      selection.remove();
+      $("dialog").close();
+    }));
+    rows.push(button("删除会话", () => confirmAction("删除会话", `删除「${session.title}」及其记录？`, () => {
+      send("delete-session", { id: String(session.id) });
+    }), "small danger"));
+  }
+  showDialog("session", "会话选项", controls(...rows));
+}
+
+function showTools() {
+  if (!state) return;
+  const list = make("div", "list");
+  for (const item of state.tools) {
+    const tool = item.function || item;
+    const row = make("details", "tool-definition");
+    row.append(make("summary", "", tool.name), make("p", "muted", tool.description));
+    if (tool.parameters) row.append(make("pre", "detail-code", JSON.stringify(tool.parameters, null, 2)));
+    if (tool.name.startsWith("plugin_") || tool.name.startsWith("mcp_") || tool.name.startsWith("agent_")) row.append(controls(button("填入调用", () => {
+      $("dialog").close();
+      fill(`/tool ${tool.name} {}`);
+    })));
+    list.append(row);
+  }
+  showDialog("tools", "Agent 工具", list, controls(button("MCP 服务器", showMcp)));
+}
+
+function showQuickActions() {
+  const items = [
+    ["配置运行环境", "安装 ASL Linux、OpenCode 和 ASW，并创建 PCL2 桌面应用"],
+    ["查看环境状态", "查看环境状态"], ["列出应用", "列出本机应用"],
+    ["列出窗口", "列出已打开的窗口"], ["窗口截图", "截取窗口 "],
+  ];
+  showDialog("quick", "快捷操作", controls(...items.map(([title, text]) => button(title, () => {
+    $("dialog").close();
+    fill(text);
+  }))));
+}
+
+const pluginTemplate = {
+  id: "text-stats",
+  name: "文字统计",
+  version: "1.0.0",
+  description: "统计文字和行数，提供独立的统计面板。",
+  theme: { accent: "#559994", bubble: "#245b58" },
+  html: '<label>输入文字 <textarea id="sample" rows="4"></textarea></label><output id="stats"></output>',
+  script: `function stats(text) {
+  return { characters: Array.from(text).length, lines: text ? text.split(/\\n/).length : 0 };
+}
+neko.registerTool("count", ({ text }) => stats(text || ""));
+const sample = document.getElementById("sample");
+sample.addEventListener("input", () => {
+  const { characters, lines } = stats(sample.value);
+  document.getElementById("stats").textContent = characters + " 个字符 · " + lines + " 行";
+});`,
+  tools: [{ name: "count", description: "统计字符和行数。", parameters: { type: "object", properties: { text: { type: "string" } }, required: ["text"] } }],
+};
+
+function showPlugins() {
+  if (!state) return;
+  const list = make("div", "list");
+  for (const plugin of state.plugins) {
+    const row = make("div", "list-item");
+    const detail = `${plugin.version} · ${plugin.description || (plugin.enabled ? "已启用" : "已停用")}`;
+    row.append(rowTitle(plugin.name, detail, () => showPlugin(plugin)));
+    row.append(button(plugin.enabled ? "停用" : "启用", () => send("toggle-plugin", { id: plugin.id, enabled: !plugin.enabled })));
+    list.append(row);
+  }
+  showDialog("plugins", "插件管理", state.plugins.length ? list : make("p", "muted", "尚未安装插件。"), controls(
+    button("从文件安装", () => send("pick-plugin"), "small primary"),
+    button("从链接安装", showPluginUrl),
+    button("创建插件", editPlugin),
+    button("插件市场", () => showPluginMarket(true)),
+  ));
+}
+
+function showPlugin(plugin) {
+  const entries = plugin.tools.map((tool) => plugin.official ? tool.name : `plugin_${plugin.id.replaceAll("-", "_")}_${tool.name}`);
+  const features = [];
+  if (plugin.html) features.push(isOfficialPanel(plugin) ? "运行状态侧栏" : "独立面板");
+  if (Object.keys(plugin.theme).length) features.push("工作台主题");
+  if (entries.length) features.push(`工具 ${entries.join("、")}`);
+  const actions = [button("返回插件列表", showPlugins)];
+  if (plugin.enabled && plugin.html && !isOfficialPanel(plugin)) actions.push(button("打开面板", () => {
+    $("dialog").close();
+    openPanel(plugin.id);
+  }, "small primary"));
+  if (plugin.canRollback) actions.push(button("恢复上一版本", () => {
+    send("rollback-plugin", { id: plugin.id }); showPlugins();
+  }));
+  if (!plugin.official) actions.push(button("卸载", () => confirmAction("卸载插件", `卸载「${plugin.name}」？`, () => {
+    send("remove-plugin", { id: plugin.id });
+  }), "small danger"));
+  showDialog("plugin", plugin.name, make("p", "muted", plugin.description), make("p", "", features.join("\n")), controls(...actions));
+}
+
+function showMcp() {
+  const list = make("div", "list");
+  for (const server of state.mcp || []) {
+    const row = make("div", "list-item");
+    row.append(rowTitle(server.id, `${server.url} · ${server.status}`, () => editMcp(server)));
+    row.append(button("检查", () => send("check-mcp", { id: server.id })), button("删除", () => send("remove-mcp", { id: server.id })));
+    list.append(row);
+  }
+  showDialog("mcp", "MCP 服务器", list, controls(button("添加服务器", () => editMcp()), button("返回工具", showTools)));
+}
+function editMcp(server) {
+  const id = inputField(server?.id || "");
+  const url = inputField(server?.url || "", "url");
+  const token = inputField("", "password");
+  token.placeholder = server?.hasToken ? "已保存，留空保留" : "可选，仅 HTTPS";
+  id.placeholder = "例如 local_tools"; url.placeholder = "https://example.com/mcp";
+  showDialog("edit-mcp", "配置 MCP 服务器", field("服务器 ID", id), field("Streamable HTTP 地址", url), field("Bearer 令牌", token), controls(
+    button("返回", showMcp), button("保存并检查", () => {
+      if (!id.value.trim() || !url.value.trim()) return;
+      send("save-mcp", { id: id.value.trim(), url: url.value.trim(), token: token.value.trim() }); showMcp();
+    }, "small primary")));
+}
+function showPluginMarket(load) {
+  const list = make("div", "list");
+  for (const plugin of state.marketPlugins || []) {
+    const row = make("div", "list-item");
+    row.append(rowTitle(plugin.name || plugin.id, [plugin.version, plugin.description, plugin.author].filter(Boolean).join(" · "), () => {}));
+    row.append(button("安装", () => send("install-market-plugin", { id: plugin.id, version: plugin.version, url: plugin.url })));
+    list.append(row);
+  }
+  showDialog("market", "插件市场", make("p", "muted", state.marketStatus || "与应用市场使用同一目录"), list,
+    controls(button("返回", showPlugins), button("刷新", () => send("load-plugin-market")), button("提交插件审核", () => send("submit-plugin"))));
+  if (load) send("load-plugin-market");
+}
+
+function showPluginUrl() {
+  const url = inputField("", "url");
+  url.placeholder = "https://…/plugin.zip";
+  showDialog("plugin-url", "从链接安装插件", field("HTTPS 下载地址", url), controls(button("返回", showPlugins), button("安装", () => {
+    if (!url.value.trim()) return;
+    send("install-plugin-url", { url: url.value.trim() });
+    showPlugins();
+  }, "small primary")));
+}
+
+function editPlugin() {
+  const textarea = make("textarea", "code-input");
+  textarea.value = JSON.stringify(pluginTemplate, null, 2);
+  textarea.rows = 12;
+  textarea.spellcheck = false;
+  showDialog("edit-plugin", "创建插件", field("插件 JSON", textarea), controls(button("返回", showPlugins), button("安装插件", () => {
+    let manifest;
+    try { manifest = JSON.parse(textarea.value); } catch (error) {
+      notice(`JSON 格式有误 · ${error.message}`, true);
+      return;
+    }
+    if (!manifest || Array.isArray(manifest) || typeof manifest !== "object") {
+      notice("插件清单应为一个 JSON 对象。", true);
+      return;
+    }
+    send("install-plugin-text", { package: manifest });
+    showPlugins();
+  }, "small primary")));
+}
+
+function destroyStaged(id, instance) {
+  if (stagedFrames.get(id) === instance) stagedFrames.delete(id);
+  clearTimeout(instance.timer);
+  for (const callId of instance.pending.keys()) send("plugin-result", { callId, result: "插件初始化失败或已取消" });
+  instance.port?.close();
+  instance.frame.remove();
+}
+
+function createFrame(plugin, fingerprint, requestId, mode) {
+  const officialKind = officialPanelKind(plugin);
+  const frameClass = officialKind === "linux" ? "official-linux-frame"
+    : officialKind === "activity" ? "official-activity-frame"
+    : officialKind === "chatgpt" ? "official-chatgpt-frame" : "plugin-frame";
+  const frame = make("iframe", frameClass);
+  frame.setAttribute("sandbox", "allow-scripts");
+  frame.setAttribute("referrerpolicy", "no-referrer");
+  frame.title = plugin.name;
+  frame.hidden = true;
+  frame.src = "plugin-frame.html";
+  const instance = { frame, fingerprint, plugin, requestId, mode, port: null, ready: false, pending: new Map(), timer: null };
+  const fail = (reason) => {
+    if (stagedFrames.get(plugin.id) !== instance) return;
+    failedPlugins.set(plugin.id, fingerprint);
+    destroyStaged(plugin.id, instance);
+    if (mode === "transaction") send("plugin-stage-result", { requestId, success: false, error: String(reason) });
+    else {
+      send("plugin-sync-result", { pluginId: plugin.id, requestId, success: false, error: String(reason) });
+      notice(`插件 ${plugin.name} 更新失败：${reason}`, true);
+    }
+  };
+  instance.timer = setTimeout(() => fail("初始化超时"), 20000);
+  frame.addEventListener("load", () => {
+    if (stagedFrames.get(plugin.id) !== instance) return;
+    const channel = new MessageChannel();
+    instance.port = channel.port1;
+    instance.port.onmessage = ({ data }) => {
+      const staged = stagedFrames.get(plugin.id) === instance;
+      const active = frames.get(plugin.id) === instance;
+      if (!staged && !active) return;
+      if (data.type === "ready" && staged) {
+        if (data.success !== true) return fail(data.error || "初始化失败");
+        clearTimeout(instance.timer);
+        instance.ready = true;
+        if (mode === "transaction") send("plugin-stage-result", { requestId, success: true });
+        else send("plugin-sync-ready", { pluginId: plugin.id, requestId });
+      } else if (active && data.type === "result" && instance.pending.delete(data.callId)) {
+        send("plugin-result", { callId: data.callId, result: typeof data.result === "string" ? data.result : "插件返回格式错误" });
+      } else if (active && data.type === "search" && instance.pending.has(data.callId)) {
+        send("plugin-search", { pluginId: plugin.id, callId: data.callId, requestId: data.requestId, query: data.query });
+      } else if (active && !activationReceipts.has(instance.requestId) && officialKind && data.type === "official-panel-action") {
+        if (officialKind === "linux" && data.action === "linux-setup") send("plugin-linux-setup");
+        else if (officialKind === "activity" && data.action === "open-tools") showTools();
+        else if (officialKind === "chatgpt" && typeof data.action === "string")
+          send("plugin-chatgpt-action", { operation: data.action, params: data.params });
+      } else if (active && officialKind && data.type === "official-panel-size" && Number.isFinite(data.height)) {
+        instance.frame.style.height = `${Math.max(40, Math.min(officialKind === "chatgpt" ? 600 : 220, Math.ceil(data.height)))}px`;
+      }
+    };
+    frame.contentWindow.postMessage({ type: "neko-plugin-init", html: plugin.html, script: plugin.script,
+      theme: plugin.theme, declaredTools: plugin.tools.map((tool) => tool.name),
+      officialPanel: !!officialKind, officialPanelKind: officialKind }, "*", [channel.port2]);
+  }, { once: true });
+  stagedFrames.set(plugin.id, instance);
+  (officialKind ? $(OFFICIAL_PANEL_SLOTS[plugin.id]) : $("plugin-panel")).append(frame);
+}
+
+function promoteStaged(id, instance) {
+  if (stagedFrames.get(id) !== instance || !instance.ready) return false;
+  const old = frames.get(id);
+  const oldPlugin = livePlugins.get(id);
+  const oldHidden = old?.frame.hidden;
+  const oldActive = activePlugin;
+  try {
+    if (old) old.frame.hidden = true;
+    if (instance.plugin.enabled) {
+      frames.set(id, instance);
+      livePlugins.set(id, instance.plugin);
+    } else {
+      frames.delete(id);
+      livePlugins.delete(id);
+    }
+    renderPluginUi();
+  } catch (error) {
+    if (old) {
+      frames.set(id, old);
+      old.frame.hidden = oldHidden;
+    } else frames.delete(id);
+    if (oldPlugin) livePlugins.set(id, oldPlugin);
+    else livePlugins.delete(id);
+    activePlugin = oldActive;
+    instance.frame.hidden = true;
+    try { renderPluginUi(); } catch (_) { /* Preserve the previous frame. */ }
+    throw error;
+  }
+  stagedFrames.delete(id);
+  clearTimeout(instance.timer);
+  activationReceipts.set(instance.requestId, { id, instance, old, oldPlugin, oldHidden, oldActive });
+  if (instance.plugin.enabled) {
+    for (const request of instance.pending.values()) instance.port.postMessage(request);
+  }
+  failedPlugins.delete(id);
+  return true;
+}
+
+function finalizeActivation(requestId) {
+  const receipt = activationReceipts.get(requestId);
+  if (!receipt) return;
+  activationReceipts.delete(requestId);
+  if (receipt.old) destroyFrame(receipt.id, receipt.old);
+  if (!receipt.instance.plugin.enabled) {
+    receipt.instance.port?.close();
+    receipt.instance.frame.remove();
+  }
+  publishOfficialStates();
+}
+
+function restoreActivation(requestId, id) {
+  const receipt = activationReceipts.get(requestId);
+  if (!receipt || receipt.id !== id) return false;
+  activationReceipts.delete(requestId);
+  const { instance, old, oldPlugin, oldHidden, oldActive } = receipt;
+  if (instance.plugin.enabled && frames.get(id) !== instance) return false;
+  if (!instance.plugin.enabled && frames.has(id)) return false;
+  if (old) {
+    frames.set(id, old);
+    old.frame.hidden = oldHidden;
+  } else frames.delete(id);
+  if (oldPlugin) livePlugins.set(id, oldPlugin);
+  else livePlugins.delete(id);
+  activePlugin = oldActive;
+  instance.port?.close();
+  instance.frame.remove();
+  renderPluginUi();
+  return true;
+}
+
+function stagePlugin(requestId, plugin) {
+  const previous = stagedFrames.get(plugin.id);
+  if (previous) cancelStaged(plugin.id, previous, "候选已被替换");
+  const fingerprint = JSON.stringify([plugin.version, plugin.name, plugin.description, plugin.html, plugin.script, plugin.theme, plugin.webSearch, plugin.tools]);
+  createFrame(plugin, fingerprint, requestId, "transaction");
+}
+
+function activatePlugin(requestId, id) {
+  const instance = stagedFrames.get(id);
+  let success = false;
+  let error = "候选已失效";
+  try { success = !!instance && instance.requestId === requestId && promoteStaged(id, instance); }
+  catch (failure) { error = `插件激活失败：${failure.message || failure}`; }
+  send("plugin-activate-result", { requestId, success, error: success ? "" : error });
+}
+
+function cancelStaged(id, instance, error) {
+  if (instance.mode === "sync") send("plugin-sync-result", { pluginId: id, requestId: instance.requestId, success: false, error });
+  else send("plugin-stage-result", { requestId: instance.requestId, success: false, error });
+  destroyStaged(id, instance);
+}
+
+function activateSynchronizedPlugin(requestId, id) {
+  const instance = stagedFrames.get(id);
+  let success = false;
+  let error = "候选已失效";
+  try { success = !!instance && instance.mode === "sync" && instance.requestId === requestId && promoteStaged(id, instance); }
+  catch (failure) {
+    error = `插件激活失败：${failure.message || failure}`;
+    if (instance && stagedFrames.get(id) === instance) {
+      failedPlugins.set(id, instance.fingerprint);
+      destroyStaged(id, instance);
+    }
+    notice(error, true);
+  }
+  send("plugin-sync-result", { pluginId: id, requestId, success, plugin: success ? instance.plugin : null,
+    error: success ? "" : error });
+}
+
+function syncPlugins(plugins) {
+  const enabled = plugins.filter((plugin) => plugin.enabled && (!plugin.official || isOfficialPanel(plugin)));
+  const desired = new Set(enabled.map((plugin) => plugin.id));
+  for (const [id, instance] of stagedFrames) if (!desired.has(id) && instance.mode === "sync") cancelStaged(id, instance, "插件已停用或删除");
+  for (const [id, instance] of frames) {
+    if (!desired.has(id)) {
+      destroyFrame(id, instance); livePlugins.delete(id); failedPlugins.delete(id);
+      send("plugin-runtime-remove", { pluginId: id });
+    }
+  }
+  for (const plugin of enabled) {
+    const fingerprint = JSON.stringify([plugin.version, plugin.name, plugin.description, plugin.html, plugin.script, plugin.theme, plugin.webSearch, plugin.tools]);
+    const old = frames.get(plugin.id);
+    const staged = stagedFrames.get(plugin.id);
+    if (old?.fingerprint === fingerprint) {
+      if (staged && staged.mode === "sync") cancelStaged(plugin.id, staged, "插件已恢复当前版本");
+      livePlugins.set(plugin.id, plugin);
+      continue;
+    }
+    if (staged?.mode === "transaction" || staged?.fingerprint === fingerprint || failedPlugins.get(plugin.id) === fingerprint) continue;
+    if (staged) cancelStaged(plugin.id, staged, "候选已被替换");
+    const requestId = `sync-${++pluginSyncSequence}`;
+    send("plugin-sync-start", { pluginId: plugin.id, requestId });
+    createFrame(plugin, fingerprint, requestId, "sync");
+  }
+  for (const id of failedPlugins.keys()) if (!desired.has(id)) failedPlugins.delete(id);
+  renderPluginUi();
+}
+
+function renderPluginUi() {
+  const installedOrder = new Map((state?.plugins || []).map((plugin, index) => [plugin.id, index]));
+  const enabled = Array.from(livePlugins.values()).sort((left, right) => {
+    const a = left.name.toLowerCase();
+    const b = right.name.toLowerCase();
+    return a < b ? -1 : a > b ? 1 : (installedOrder.get(left.id) ?? Infinity) - (installedOrder.get(right.id) ?? Infinity);
+  });
+  const theme = Object.assign({}, ...enabled.map((plugin) => plugin.theme));
+  for (const [key, token] of Object.entries(themeKeys)) {
+    const value = theme[key];
+    if (typeof value === "string" && /^#(?:[0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(value)) document.documentElement.style.setProperty(token, value);
+    else document.documentElement.style.removeProperty(token);
+  }
+  if (!enabled.some((plugin) => plugin.id === activePlugin && plugin.html)) activePlugin = "";
+  const panels = enabled.filter((plugin) => plugin.html && !isOfficialPanel(plugin));
+  const shortcut = (plugin) => {
+    const row = button("", () => openPanel(plugin.id), "plugin-shortcut");
+    row.dataset.plugin = plugin.id;
+    row.append(icon("plugin"), make("span", "", plugin.name));
+    return row;
+  };
+  $("plugin-shortcuts").replaceChildren(...panels.map(shortcut));
+  $("inspector-plugin-list").replaceChildren(...panels.map(shortcut));
+  $("sidebar-plugins").hidden = !panels.length;
+  $("inspector-plugins").hidden = !panels.length;
+  for (const [id, slot] of Object.entries(OFFICIAL_PANEL_SLOTS)) $(slot).hidden = !frames.has(id);
+  selectPanel(activePlugin, false);
+}
+
+function destroyFrame(id, instance) {
+  for (const callId of instance.pending.keys()) send("plugin-result", { callId, result: "插件已停用或更新" });
+  instance.port?.close();
+  instance.frame.remove();
+  if (frames.get(id) === instance) frames.delete(id);
+}
+
+function selectPanel(id, reveal = true) {
+  activePlugin = id;
+  const plugin = livePlugins.get(id);
+  $("inspector-title").textContent = plugin?.name || "Androiddesktop";
+  $("runtime-details").hidden = !!plugin;
+  $("plugin-panel").hidden = !plugin;
+  $("plugin-expand").hidden = !plugin;
+  if (!plugin) pluginExpanded = false;
+  for (const [key, instance] of frames) instance.frame.hidden = !isOfficialPanel(instance.plugin) && key !== id;
+  for (const row of document.querySelectorAll("[data-plugin]")) row.setAttribute("aria-current", String(row.dataset.plugin === id));
+  if (plugin && reveal) {
+    agentWorkspace.close();
+    detailsOpen = true;
+    if (narrow.matches) sidebarOpen = false;
+  }
+  applyLayout();
+}
+
+function openPanel(id) {
+  const inspector = $("inspector");
+  if (id === activePlugin) {
+    cancelPageFade(inspector);
+    selectPanel(id);
+    return;
+  }
+  changePage(inspector, () => {
+    selectPanel(id);
+    return inspector;
+  });
+}
+
+function publishOfficialState(pluginId, panelState) {
+  const instance = frames.get(pluginId);
+  if (!instance?.ready || !isOfficialPanel(instance.plugin) || !instance.port || !panelState) return;
+  const styles = getComputedStyle(document.documentElement);
+  const theme = {};
+  for (const key of ["surface", "panel", "text", "muted", "border", "accent", "accent-text", "error"]) theme[key] = styles.getPropertyValue(`--${key}`).trim();
+  instance.port.postMessage({ type: "official-panel-state", state: panelState, theme });
+}
+
+function publishOfficialStates() {
+  if (state?.linux) publishOfficialState(OFFICIAL_LINUX_PANEL_ID, state.linux);
+  if (!state) return;
+  publishOfficialState(OFFICIAL_CHATGPT_PANEL_ID, state.chatgpt);
+  const messages = activeSession()?.messages || [];
+  publishOfficialState(OFFICIAL_ACTIVITY_PANEL_ID, {
+    count: messages.filter((item) => item.role === "tool_result").length,
+  });
+}
+
+function callPlugin(event) {
+  const staging = stagedFrames.get(event.pluginId);
+  const instance = frames.get(event.pluginId) || (staging?.mode === "sync" ? staging : null);
+  if (!instance) {
+    send("plugin-result", { callId: event.callId, result: "插件未启用" });
+    return;
+  }
+  const request = { ...event, type: "tool" };
+  instance.pending.set(request.callId, request);
+  setTimeout(() => instance.pending.delete(request.callId), 61000);
+  if (instance.ready) instance.port.postMessage(request);
+}
+
+const panels = { skills: showSkills, config: showConfig, plugins: showPlugins, tools: showTools };
+document.addEventListener("click", (event) => {
+  const target = event.target.closest("button");
+  if (!target) return;
+  if (target.dataset.open) panels[target.dataset.open]();
+  if (target.dataset.fill) fill(target.dataset.fill);
+  if (target.dataset.action === "new-session") {
+    if (narrow.matches && sidebarOpen) toggleSidebar();
+    switchConversation();
+  } else if (target.dataset.action) send(target.dataset.action);
+});
+
+$("home").addEventListener("click", () => { openPanel(""); $("input").focus(); });
+$("history-button").addEventListener("click", toggleSidebar);
+$("sidebar-toggle").addEventListener("click", toggleSidebar);
+$("sidebar-scrim").addEventListener("click", toggleSidebar);
+$("workspace-scrim").addEventListener("click", toggleDetails);
+$("details-toggle").addEventListener("click", toggleDetails);
+$("plugin-expand").addEventListener("click", () => {
+  pluginExpanded = !pluginExpanded;
+  applyLayout();
+});
+$("inspector-close").addEventListener("click", () => {
+  if (activePlugin) openPanel("");
+  else toggleDetails();
+});
+$("session-menu").addEventListener("click", showSessionMenu);
+$("quick-actions").addEventListener("click", showQuickActions);
+$("image-attach").addEventListener("click", () => send("pick-user-image", { sessionId: String(state.sessionId) }));
+$("dialog-close").addEventListener("click", () => $("dialog").close());
+$("dialog").addEventListener("close", () => {
+  dialogKind = "";
+  $("dialog").classList.remove("viewed-image-dialog", "settings-dialog");
+  lastFocus?.focus();
+});
+$("search-button").addEventListener("click", () => {
+  $("search-box").hidden = !$("search-box").hidden;
+  if (!$("search-box").hidden) $("search").focus();
+  else { $("search").value = ""; renderSessions(); }
+});
+$("search").addEventListener("input", renderSessions);
+$("input").addEventListener("input", updateComposer);
+$("input").addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
+    event.preventDefault();
+    $("composer").requestSubmit();
+  }
+});
+$("composer").addEventListener("submit", (event) => {
+  event.preventDefault();
+  if (!state || state.busy || $("send").disabled) return;
+  const text = $("input").value;
+  const sessionId = String(state.sessionId);
+  const requestId = String(++sendSequence);
+  pendingSends.set(sessionId, { requestId, text });
+  send("send", { text: text.trim(), sessionId, requestId });
+  updateComposer();
+});
+const agentProfiles = installAgentProfiles({ $, make, button, controls, send, showDialog, getState: () => state, activeSession });
+const agentSettings = installAgentSettings({ make, icon, button, field, inputField, showDialog, notice, send, getState: () => state, actions: {
+  openChatgptAccount: () => {
+    const instance = frames.get(OFFICIAL_CHATGPT_PANEL_ID);
+    if (!instance?.ready) { notice("ChatGPT 账号插件未启用或尚未就绪", true); return; }
+    $("dialog").close();
+    agentWorkspace.close();
+    selectPanel("");
+    detailsOpen = true;
+    if (narrow.matches) sidebarOpen = false;
+    applyLayout();
+    const slot = $("official-chatgpt-slot");
+    slot.scrollIntoView({ block: "nearest" });
+    revealPage(slot);
+    instance.frame.focus();
+  },
+  profiles: agentProfiles.showSettings,
+  skills: showSkills,
+  plugins: showPlugins,
+  mcp: showMcp,
+} });
+const agentWorkspace = window.NekoWorkspace.create({
+  send,
+  switchConversation,
+  imageViewsNode,
+  spawn: agentProfiles.showSpawn,
+  sidebarToggle: toggleSidebar,
+  isSidebarOpen: () => sidebarOpen,
+  fill: (annotation) => {
+    const input = $("input");
+    input.value = [input.value.trimEnd(), annotation].filter(Boolean).join("\n\n");
+    if (floatingDetails.matches) agentWorkspace.close();
+    input.focus();
+    updateComposer();
+  },
+  onOpenChange: (open) => {
+    if (open && detailsOpen) {
+      detailsOpen = false;
+      applyLayout();
+    }
+  },
+});
+narrow.addEventListener("change", () => {
+  sidebarOpen = !narrow.matches;
+  applyLayout();
+});
+floatingDetails.addEventListener("change", (event) => {
+  if (event.matches && !activePlugin) detailsOpen = false;
+  applyLayout();
+});
+applyLayout();

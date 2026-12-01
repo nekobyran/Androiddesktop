@@ -9,7 +9,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $adb = 'D:/vibecoding/sdk/android/platform-tools/adb.exe'
-$java = 'D:/vibecoding/sdk/jdk-temurin21/bin'
+$java = 'H:/vibecoding/sdk/jdk-temurin21/bin'
 $androidJar = 'D:/vibecoding/sdk/android/platforms/android-36/android.jar'
 $env:JAVA_HOME = Split-Path -Parent $java
 $env:JAVA_TOOL_OPTIONS = '-Djava.io.tmpdir=D:/vibecoding/tmp/gradle-tmp -XX:ActiveProcessorCount=1'

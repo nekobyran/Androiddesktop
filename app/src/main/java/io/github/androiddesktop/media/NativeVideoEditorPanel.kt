@@ -103,7 +103,7 @@ class NativeVideoEditorPanel(
         val column = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         addView(column, LayoutParams(-1, -1))
         val tools = toolStrip(activity)
-        exportButton = materialAction(activity, activity.getString(R.string.video_editor_export), android.R.drawable.ic_menu_save) {
+        exportButton = materialAction(activity, activity.getString(R.string.video_editor_export), io.github.androiddesktop.R.drawable.ic_save_24) {
             if (isExporting) cancelExport() else requestExport()
         }
         tools.addView(exportButton)
@@ -130,7 +130,7 @@ class NativeVideoEditorPanel(
         action(tools, R.string.video_editor_delete, R.drawable.ic_delete_24) {
             project.selected?.let { clip -> mutate { it.remove(clip.id) } }
         }
-        action(tools, R.string.video_editor_rotate, android.R.drawable.ic_menu_rotate) { rotateSelected() }
+        action(tools, R.string.video_editor_rotate, io.github.androiddesktop.R.drawable.ic_rotate_24) { rotateSelected() }
         undoButton = action(tools, R.string.image_editor_undo, R.drawable.ic_undo_24) { undo() }
         redoButton = action(tools, R.string.image_editor_redo, R.drawable.ic_redo_24) { redo() }
         column.addView(HorizontalScrollView(activity).apply { isHorizontalScrollBarEnabled = false; addView(tools) },

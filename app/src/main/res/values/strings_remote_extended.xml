@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="remote_extended_title">NEKO 扩展桌面</string>
+    <string name="remote_extended_hint">选择应用在此屏幕打开；返回可重新选择应用。</string>
+    <string name="remote_extended_no_apps">没有可启动的应用</string>
+    <string name="remote_extended_launch_error">无法在扩展屏启动：%1$s</string>
+</resources>

@@ -3,7 +3,6 @@ package io.github.androiddesktop;
 import android.annotation.SuppressLint;
 import android.annotation.TargetApi;
 import android.app.ActivityManager;
-
 import android.content.AttributionSource;
 import android.content.ComponentName;
 import android.content.Context;
@@ -14,12 +13,8 @@ import android.content.pm.PackageManager;
 import android.graphics.Rect;
 import android.hardware.display.DisplayManager;
 import android.hardware.display.VirtualDisplay;
-import android.media.MediaCodec;
-import android.media.MediaCodecInfo;
-import android.media.MediaFormat;
 import android.os.Build;
 import android.os.Bundle;
-import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.IBinder;
 import android.os.Looper;
@@ -30,36 +25,31 @@ import android.view.InputDevice;
 import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
-import android.view.Surface;
-
-
 import java.io.BufferedReader;
-import java.io.DataOutputStream;
+import java.io.BufferedOutputStream;
+import java.io.FileDescriptor;
 import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.io.OutputStream;
 import java.io.OutputStreamWriter;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
-
 import android.net.LocalServerSocket;
 import android.net.LocalSocket;
-import java.io.DataInputStream;
-import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
-
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.regex.Pattern;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.ScheduledFuture;
 
 /**
  * Standalone shell-UID entry point for app_process.
@@ -70,8 +60,6 @@ import java.util.concurrent.ScheduledFuture;
  */
 public final class ShellCoreMain {
     private static String coreAuthToken;
-    private static final int MAX_DISPLAY_SESSIONS = 6;
-    private static final int MIRROR_SOURCE_DISPLAY_ID = 0;
     /**
      * A released virtual display keeps its framework display id reserved by the input and window
      * services until every window hosted on it is gone. Releasing the display while its tasks are
@@ -81,22 +69,19 @@ public final class ShellCoreMain {
      * for the display's tasks to disappear before the VirtualDisplay is released.
      */
     private static final long DISPLAY_TEARDOWN_WAIT_MS = 2_000L;
-    private static final int STREAM_MAGIC = 0x41445631; // "ADV1"
-    private static final int MAX_STREAM_PACKET_BYTES = 8 * 1024 * 1024;
     private static final String SHELL_PACKAGE = "com.android.shell";
     private static final String SYSTEM_PACKAGE = "android";
 
     private static final Pattern TOKEN_PATTERN = Pattern.compile("[A-Za-z0-9_-]{40,64}");
     private static final Pattern PACKAGE_PATTERN = Pattern.compile("[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)+");
-    private static final String ADD_TRUSTED_DISPLAY_PERMISSION = "android.permission.ADD_TRUSTED_DISPLAY";
+    private static final Pattern RELAY_STREAM_PATTERN = Pattern.compile("adesktop_stream_[0-9]+_[0-9]+");
+    private static final byte[] RELAY_READY = {'A', 'D', 'R', 'L'};
+    static final String ADD_TRUSTED_DISPLAY_PERMISSION = "android.permission.ADD_TRUSTED_DISPLAY";
 
     private static final Map<Integer, TrustedDisplaySession> DISPLAY_SESSIONS = new HashMap<>();
-    private static final ScheduledExecutorService IDLE_ENCODER_REAPER = Executors.newSingleThreadScheduledExecutor(runnable -> {
-        Thread thread = new Thread(runnable, "Androiddesktop-idle-encoder-reaper");
-        thread.setDaemon(true);
-        return thread;
-    });
-
+    // Legacy SurfaceControl mirrors have no framework display id. Reserve positive session ids
+    // separately so input can still be owned by a session while targeting physical display 0.
+    private static int nextLegacyMirrorSessionId = Integer.MAX_VALUE;
     /** Android users share the APK while Android owns their separate UID, files, and databases. */
     private static final class CloneProvisioner {
         private static final Object LOCK = new Object();
@@ -163,9 +148,18 @@ public final class ShellCoreMain {
                 final org.json.JSONArray records = new org.json.JSONArray();
                 for (int userId : ownedProfiles(parentUserId)) {
                     final org.json.JSONObject catalog = catalog(userId);
+                    final CommandResult packagesForUser = run("/system/bin/pm", "list", "packages", "--user", String.valueOf(userId));
+                    if (packagesForUser.exitCode != 0) {
+                        throw new IOException("cannot read installed packages for clone user " + userId + ": " + safe(packagesForUser.output));
+                    }
+                    final HashSet<String> installed = new HashSet<>();
+                    for (String line : packagesForUser.output.split("\\R")) {
+                        if (line.startsWith("package:")) installed.add(line.substring("package:".length()).trim());
+                    }
                     final java.util.Iterator<String> packages = catalog.keys();
                     while (packages.hasNext()) {
                         final String pkg = packages.next();
+                        if (!installed.contains(pkg)) continue;
                         records.put(new org.json.JSONObject().put("packageName", pkg).put("userId", userId).put("label", catalog.getString(pkg)));
                     }
                 }
@@ -305,6 +299,10 @@ public final class ShellCoreMain {
     }
 
     public static void main(String[] args) throws Exception {
+        if (args != null && args.length > 0 && "--relay".equals(args[0])) {
+            runRelay(args);
+            return;
+        }
         if (Looper.myLooper() == null) {
             if (Looper.getMainLooper() == null) {
                 Looper.prepareMainLooper();
@@ -333,6 +331,70 @@ public final class ShellCoreMain {
             }
         } finally {
             releaseAllDisplays();
+        }
+    }
+
+    /**
+     * Connects a trusted shell-side socket and exposes it as a raw ADB exec duplex. The kernel
+     * SO_PEERCRED check in connectTrusted runs before the ready marker, so an app that bound the
+     * abstract name first can never receive the core token.
+     */
+    private static void runRelay(String[] args) throws Exception {
+        final String name = args != null && args.length == 2 ? args[1] : null;
+        if (name == null || !(CoreLocalTransport.CONTROL_SOCKET.equals(name)
+                || RELAY_STREAM_PATTERN.matcher(name).matches())) {
+            throw new IllegalArgumentException("--relay requires the control or display socket name");
+        }
+        final CoreLocalTransport.Connection core = CoreLocalTransport.connectTrusted(name, 0);
+        final OutputStream stdout = new BufferedOutputStream(new FileOutputStream(FileDescriptor.out), 64 * 1024);
+        try {
+            stdout.write(RELAY_READY);
+            stdout.flush();
+            final java.util.concurrent.atomic.AtomicReference<Throwable> failure =
+                    new java.util.concurrent.atomic.AtomicReference<>();
+            final Thread downstream = new Thread(
+                    () -> relayCopy(core.getInputStream(), stdout, true, false, core, failure),
+                    "Androiddesktop-core-relay-down");
+            final Thread upstream = new Thread(
+                    () -> relayCopy(System.in, core.getOutputStream(), false, true, core, failure),
+                    "Androiddesktop-core-relay-up");
+            downstream.setDaemon(true);
+            upstream.setDaemon(true);
+            downstream.start();
+            upstream.start();
+            downstream.join();
+            runQuietly(core::close);
+            upstream.join(1_500L);
+            final Throwable error = failure.get();
+            if (error != null && !"Broken pipe".equals(error.getMessage())) {
+                throw new IOException("core relay failed: " + errorChain(error), error);
+            }
+        } finally {
+            try { stdout.flush(); } catch (IOException ignored) { }
+            runQuietly(core::close);
+        }
+    }
+
+    private static void relayCopy(
+            InputStream input, OutputStream output, boolean flushEachWrite,
+            boolean closeCoreOnEof,
+            CoreLocalTransport.Connection core,
+            java.util.concurrent.atomic.AtomicReference<Throwable> failure
+    ) {
+        final byte[] buffer = new byte[64 * 1024];
+        try {
+            while (true) {
+                final int count = input.read(buffer);
+                if (count < 0) break;
+                if (count == 0) continue;
+                output.write(buffer, 0, count);
+                if (flushEachWrite) output.flush();
+            }
+            output.flush();
+            if (closeCoreOnEof) runQuietly(core::close);
+        } catch (Throwable error) {
+            failure.compareAndSet(null, error);
+            runQuietly(core::close);
         }
     }
 
@@ -425,7 +487,7 @@ public final class ShellCoreMain {
         final String operation = parts.length == 0 ? "" : parts[0];
         switch (operation) {
             case "ping":
-                return "OK shellUid=" + Process.myUid() + " pid=" + Process.myPid() + " protocol=14"
+                return "OK shellUid=" + Process.myUid() + " pid=" + Process.myPid() + " protocol=21"
                         + " trustedDisplayAllowed=" + canCreateTrustedDisplay();
 
             case "workspace-visibility": {
@@ -443,7 +505,8 @@ public final class ShellCoreMain {
             }
 
             case "display-create": {
-                if (parts.length != 5) return "ERR usage display-create|width|height|density|fps";
+                if (parts.length != 5 && (parts.length != 6 || !"remote".equals(parts[5])))
+                    return "ERR usage display-create|width|height|density|fps[|remote]";
                 final Integer width = parseInt(parts[1]);
                 final Integer height = parseInt(parts[2]);
                 final Integer density = parseInt(parts[3]);
@@ -452,14 +515,9 @@ public final class ShellCoreMain {
                 if (height == null || height < 160 || height > 4096) return "ERR invalid height";
                 if (density == null || density < 80 || density > 1000) return "ERR invalid density";
                 if (fps == null || fps < 15 || fps > 120) return "ERR invalid fps";
-                synchronized (DISPLAY_SESSIONS) {
-                    if (DISPLAY_SESSIONS.size() >= MAX_DISPLAY_SESSIONS) {
-                        return "ERR trusted display session limit=" + MAX_DISPLAY_SESSIONS;
-                    }
-                }
                 TrustedDisplaySession session = null;
                 try {
-                    session = TrustedDisplaySession.create(width, height, density, fps);
+                    session = TrustedDisplaySession.create(width, height, density, fps, parts.length == 6);
                     synchronized (DISPLAY_SESSIONS) {
                         DISPLAY_SESSIONS.put(session.displayId, session);
                     }
@@ -483,11 +541,6 @@ public final class ShellCoreMain {
                 if (width == null || width < 320 || width > 4096) return "ERR invalid width";
                 if (height == null || height < 320 || height > 4096) return "ERR invalid height";
                 if (fps == null || fps < 15 || fps > 120) return "ERR invalid fps";
-                synchronized (DISPLAY_SESSIONS) {
-                    if (DISPLAY_SESSIONS.size() >= MAX_DISPLAY_SESSIONS) {
-                        return "ERR display session limit=" + MAX_DISPLAY_SESSIONS;
-                    }
-                }
                 TrustedDisplaySession mirror = null;
                 try {
                     mirror = TrustedDisplaySession.createMirror(width, height, fps);
@@ -525,7 +578,8 @@ public final class ShellCoreMain {
                     return "OK displayProfile displayId=" + displayId + " density=" + density + " fontScale=" + fontScale;
                 } catch (Throwable error) { return "ERR display-profile " + errorChain(error); }
             }
-            case "display-resize": {
+            case "display-resize":
+            case "display-resize-live": {
                 if (parts.length != 7) return "ERR usage display-resize|displayId|package|width|height|density|fps";
                 final Integer oldDisplayId = parseInt(parts[1]);
                 final String pkg = validPackage(parts[2]);
@@ -546,7 +600,8 @@ public final class ShellCoreMain {
                 if (session == null) return "ERR display session not found id=" + oldDisplayId;
                 if (session.mirror) return "ERR display resize unsupported for mirror id=" + oldDisplayId;
                 try {
-                    session.resize(width, height, density);
+                    if ("display-resize-live".equals(parts[0])) session.resizeLive(width, height, density);
+                    else session.resize(width, height, density);
                     return "OK trustedDisplay displayId=" + session.displayId
                             + " streamName=" + session.streamName
                             + " width=" + session.width
@@ -558,15 +613,30 @@ public final class ShellCoreMain {
                     return "ERR trusted-display-resize " + errorChain(error);
                 }
             }
+            case "display-frame-limit": {
+                if (parts.length != 3 && parts.length != 4) return "ERR usage display-frame-limit|displayId|fps[|workerCpuPercent]";
+                final Integer id = parseInt(parts[1]);
+                final Integer limit = parseInt(parts[2]);
+                final Integer cpuPercent = parts.length == 4 ? parseInt(parts[3]) : Integer.valueOf(100);
+                if (id == null || limit == null || limit < 1 || limit > 120) return "ERR invalid frame limit";
+                if (cpuPercent == null || cpuPercent < 1 || cpuPercent > 100) return "ERR invalid worker CPU percent";
+                final TrustedDisplaySession session;
+                synchronized (DISPLAY_SESSIONS) { session = DISPLAY_SESSIONS.get(id); }
+                if (session == null) return "ERR display session not found";
+                try { session.setFrameLimit(limit, cpuPercent); return session.stats(); }
+                catch (Exception error) { return "ERR display-frame-limit " + errorChain(error); }
+            }
             case "display-visibility": {
-                if (parts.length != 3) return "ERR usage display-visibility|displayId|visible";
+                if (parts.length != 3 && parts.length != 4) return "ERR usage display-visibility|displayId|visible[|releaseDelayMs]";
                 final Integer id = parseInt(parts[1]);
                 if (id == null || !("true".equals(parts[2]) || "false".equals(parts[2]))) return "ERR invalid display visibility";
                 final TrustedDisplaySession session;
                 synchronized (DISPLAY_SESSIONS) { session = DISPLAY_SESSIONS.get(id); }
                 if (session == null) return "ERR display session not found";
                 try {
-                    session.setVisible(Boolean.parseBoolean(parts[2]));
+                    final long delay = parts.length == 4 ? Long.parseLong(parts[3]) : 8_000L;
+                    if (delay < 0) return "ERR invalid release delay";
+                    session.setVisible(Boolean.parseBoolean(parts[2]), delay);
                     return session.stats();
                 } catch (Exception error) { return "ERR display-visibility " + errorChain(error); }
             }
@@ -576,6 +646,22 @@ public final class ShellCoreMain {
                 final TrustedDisplaySession session;
                 synchronized (DISPLAY_SESSIONS) { session = id == null ? null : DISPLAY_SESSIONS.get(id); }
                 return session == null ? "ERR display session not found" : session.stats();
+            }
+            case "display-capture": {
+                if (parts.length != 2) return "ERR usage display-capture|displayId";
+                final Integer id = parseInt(parts[1]);
+                final TrustedDisplaySession session = id == null ? null : displaySession(id);
+                if (session == null || session.mirror) return "ERR owned application display not found";
+                try { return "OK displayCapture displayId=" + id + " png=" + session.capturePng(); }
+                catch (Throwable error) { return "ERR display-capture " + errorChain(error); }
+            }
+            case "display-accessibility": {
+                if (parts.length != 2) return "ERR usage display-accessibility|displayId";
+                final Integer id = parseInt(parts[1]);
+                final TrustedDisplaySession session = id == null ? null : displaySession(id);
+                if (session == null || session.mirror) return "ERR owned application display not found";
+                try { return "OK " + session.accessibility(); }
+                catch (Throwable error) { return "ERR display-accessibility " + errorChain(error); }
             }
             case "display-release": {
 
@@ -665,8 +751,11 @@ public final class ShellCoreMain {
                 if (parent == null || parent < 0 || user == null || user <= 0 || pkg == null) return "ERR invalid clone rename";
                 return CloneProvisioner.rename(parent, user, pkg, parts[4]);
             }
-            case "file-launch": {
-                if (parts.length != 2) return "ERR invalid file-launch request";
+            case "file-launch":
+            case "browser-launch": {
+                final String contentCommand = parts[0];
+                final boolean browser = "browser-launch".equals(contentCommand);
+                if (parts.length != 2) return "ERR invalid " + contentCommand + " request";
                 try {
                     final org.json.JSONObject data = new org.json.JSONObject(new String(
                             android.util.Base64.decode(parts[1], android.util.Base64.URL_SAFE | android.util.Base64.NO_WRAP),
@@ -677,19 +766,49 @@ public final class ShellCoreMain {
                     final String pkg = validPackage(data.getString("package"));
                     final ComponentName component = ComponentName.unflattenFromString(data.getString("component"));
                     final String action = data.getString("action");
-                    final String mime = data.getString("mime");
+                    final String mime = data.optString("mime");
                     final android.net.Uri uri = android.net.Uri.parse(data.getString("uri"));
                     final TrustedDisplaySession session = displaySession(displayId);
                     if (userId < 0 || userId != sourceUserId || pkg == null || component == null
-                            || !pkg.equals(component.getPackageName()) || session == null || session.mirror
-                            || !(Intent.ACTION_SEND.equals(action) || Intent.ACTION_VIEW.equals(action))
-                            || !"content".equals(uri.getScheme()) || uri.getAuthority() == null
-                            || !uri.getAuthority().endsWith(".desktopdrop") || mime.isEmpty()) {
-                        return "ERR invalid file-launch request";
+                            || !pkg.equals(component.getPackageName()) || session == null || session.mirror || session.closed) {
+                        return "ERR invalid " + contentCommand + " target";
                     }
-                    return ActivityTaskRouter.launchFileOnDisplay(displayId, pkg, userId, component, action, mime, uri);
+                    final boolean allowed = browser
+                            ? Intent.ACTION_VIEW.equals(action) && uri.getHost() != null
+                                    && ("http".equals(uri.getScheme()) || "https".equals(uri.getScheme()))
+                            : (Intent.ACTION_SEND.equals(action) || Intent.ACTION_VIEW.equals(action))
+                                    && "content".equals(uri.getScheme()) && uri.getAuthority() != null
+                                    && uri.getAuthority().endsWith(".desktopdrop") && !mime.isEmpty();
+                    if (!allowed) return "ERR invalid " + contentCommand + " content";
+                    final Intent intent = new Intent(action).setComponent(component);
+                    if (Intent.ACTION_SEND.equals(action)) {
+                        intent.setType(mime);
+                        intent.putExtra(Intent.EXTRA_STREAM, uri);
+                    } else {
+                        intent.setDataAndType(uri, mime.isEmpty() ? null : mime);
+                    }
+                    if (!browser) intent.setClipData(android.content.ClipData.newRawUri("file", uri));
+                    return ActivityTaskRouter.launchContentOnDisplay(contentCommand, displayId, pkg, userId, intent);
                 } catch (Throwable error) {
-                    return "ERR file-launch " + error.getClass().getSimpleName();
+                    return "ERR " + contentCommand + " " + error.getClass().getSimpleName();
+                }
+            }
+
+            case "remote-desktop-launch": {
+                if (parts.length != 4) return "ERR usage remote-desktop-launch|displayId|hostPackage|userId";
+                final Integer displayId = parseInt(parts[1]);
+                final String pkg = validPackage(parts[2]);
+                final Integer userId = parseInt(parts[3]);
+                if (displayId == null || pkg == null || userId == null || userId < 0
+                        || !(pkg.equals("io.github.androiddesktop") || pkg.startsWith("io.github.androiddesktop."))) {
+                    return "ERR invalid remote desktop launch";
+                }
+                final TrustedDisplaySession session = displaySession(displayId);
+                if (session == null || session.mirror || session.closed) return "ERR trusted display not owned id=" + displayId;
+                try {
+                    return ActivityTaskRouter.launchRemoteDesktop(displayId, pkg, userId);
+                } catch (Throwable error) {
+                    return "ERR remote-desktop-launch " + errorChain(error);
                 }
             }
 
@@ -777,6 +896,10 @@ public final class ShellCoreMain {
                 final InputPoint point = session == null ? new InputPoint(x, y) : session.mapInput(x, y, false);
                 if (point == null) return "ERR tap outside mirrored content";
                 final int inputDisplayId = session == null ? displayId : session.inputSourceDisplayId;
+                if (session != null && !session.mirror) {
+                    try { return session.tap(point.x, point.y); }
+                    catch (Exception error) { return "ERR tap " + errorChain(error); }
+                }
                 final long now = android.os.SystemClock.uptimeMillis();
                 final String down = InputInjector.touch(inputDisplayId, MotionEvent.ACTION_DOWN, point.x, point.y, now, now);
                 if (!down.startsWith("OK")) return down;
@@ -918,697 +1041,102 @@ public final class ShellCoreMain {
         }
     }
 
-    private static final class TrustedDisplaySession implements AutoCloseable {
-        volatile int width;
-        volatile int height;
-        volatile int density;
-        volatile int codedWidth;
-        volatile int codedHeight;
-        final int fps;
-        final int displayId;
-        final boolean mirror;
-        final int inputSourceDisplayId;
-        final String streamName;
-        final boolean trusted;
-        volatile int sourceWidth;
-        volatile int sourceHeight;
-        volatile int sourceRotation;
-        volatile DisplayManager sourceDisplayManager;
-        volatile DisplayManager.DisplayListener sourceDisplayListener;
-        volatile HandlerThread sourceDisplayThread;
-        volatile boolean mirrorCaptureStale;
-        volatile MediaCodec encoder;
-        volatile Surface encoderSurface;
-        volatile VirtualDisplay virtualDisplay;
-        final LocalServerSocket streamServer;
-        final Thread acceptThread;
-        volatile Thread encodeThread;
-        volatile int encodeGeneration;
-        volatile boolean visible = true;
-        volatile long encodedFrames;
-        final Object renderLock = new Object();
-        ScheduledFuture<?> idleRelease;
-        final Object clientLock = new Object();
-        final List<EncodedPacket> codecConfig = new ArrayList<>();
-        volatile LocalSocket streamClient;
-        volatile DataOutputStream streamOutput;
-        volatile boolean closed;
+    /** UiAutomation reports windows by real display id; a missing tree is reported explicitly. */
+    static final class DisplayAccessibility {
+        private static final Object LOCK = new Object();
+        private static final int MAX_NODES = 300;
 
-        private TrustedDisplaySession(
-                int width,
-                int height,
-                int density,
-                int fps,
-                boolean mirror,
-                boolean trusted,
-                MediaCodec encoder,
-                Surface encoderSurface,
-                VirtualDisplay virtualDisplay,
-                LocalServerSocket streamServer
-        ) {
-            this.width = width;
-            this.height = height;
-            this.codedWidth = width;
-            this.codedHeight = height;
-            this.density = density;
-            this.fps = fps;
-            this.mirror = mirror;
-            this.trusted = trusted;
-            this.encoder = encoder;
-            this.encoderSurface = encoderSurface;
-            this.virtualDisplay = virtualDisplay;
-            this.displayId = virtualDisplay.getDisplay().getDisplayId();
-            this.inputSourceDisplayId = mirror ? MIRROR_SOURCE_DISPLAY_ID : displayId;
-            this.streamServer = streamServer;
-            this.streamName = streamServer.getLocalSocketAddress().getName();
-            this.acceptThread = new Thread(this::acceptLoop, "Androiddesktop-display-accept-" + displayId);
-            this.acceptThread.setDaemon(true);
-        }
-
-        static TrustedDisplaySession create(int width, int height, int density, int fps) throws Exception {
-            final int ownerUid = Process.myUid();
-            if (ownerUid != Process.SHELL_UID && ownerUid != Process.SYSTEM_UID && ownerUid != 0) {
-                throw new SecurityException("embedded display owner uid=" + ownerUid + " expectedShellSystemOrRoot");
-            }
-            final MediaCodec encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
-            Surface inputSurface = null;
-            VirtualDisplay display = null;
-            LocalServerSocket streamServer = null;
-            try {
-                final MediaFormat format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height);
-                final long pixelsPerSecond = (long) width * height * fps;
-                final int bitrate = (int) Math.max(1_500_000L, Math.min(16_000_000L, pixelsPerSecond / 5L));
-                format.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
-                format.setInteger(MediaFormat.KEY_BIT_RATE, bitrate);
-                format.setInteger(MediaFormat.KEY_FRAME_RATE, fps);
-                format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
-                format.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000L);
-                encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
-                inputSurface = encoder.createInputSurface();
-                encoder.start();
-
-                final boolean trusted = ShellContext.INSTANCE.checkPermission(
-                        ADD_TRUSTED_DISPLAY_PERMISSION, Process.myPid(), ownerUid)
-                        == PackageManager.PERMISSION_GRANTED;
-                final int flags = buildDisplayFlags(trusted);
-                display = displayManager().createVirtualDisplay(
-                        (trusted ? "Androiddesktop-trusted-" : "Androiddesktop-shell-")
-                                + Process.myPid() + "-" + System.nanoTime(),
-                        width,
-                        height,
-                        density,
-                        inputSurface,
-                        flags
-                );
-                                if (display == null) {
-                    throw new IllegalStateException("DisplayManager.createVirtualDisplay returned null flags=0x" + Integer.toHexString(flags));
-                }
-
-                streamServer = new LocalServerSocket("adesktop_stream_" + Process.myPid() + "_" + display.getDisplay().getDisplayId());
-                final TrustedDisplaySession session = new TrustedDisplaySession(
-                        width, height, density, fps, false, trusted, encoder, inputSurface, display, streamServer);
-                session.acceptThread.start();
-                session.startEncoding();
-                return session;
-            } catch (Throwable error) {
-                if (display != null) runQuietly(display::release);
-                if (inputSurface != null) runQuietly(inputSurface::release);
-                runQuietly(encoder::stop);
-                runQuietly(encoder::release);
-                if (streamServer != null) closeQuietly(streamServer);
-                throw error;
-            }
-        }
-
-        static TrustedDisplaySession createMirror(int width, int height, int fps) throws Exception {
-            final int ownerUid = Process.myUid();
-            if (ownerUid != Process.SHELL_UID && ownerUid != Process.SYSTEM_UID && ownerUid != 0) {
-                throw new SecurityException("mirror owner uid=" + ownerUid + " expectedShellSystemOrRoot");
-            }
-            final SourceDisplayInfo source = readSourceDisplayInfo(MIRROR_SOURCE_DISPLAY_ID);
-            final MediaCodec encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
-            Surface inputSurface = null;
-            VirtualDisplay display = null;
-            LocalServerSocket streamServer = null;
-            TrustedDisplaySession session = null;
-            try {
-                final MediaFormat format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height);
-                final long pixelsPerSecond = (long) width * height * fps;
-                final int bitrate = (int) Math.max(1_500_000L, Math.min(16_000_000L, pixelsPerSecond / 5L));
-                format.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
-                format.setInteger(MediaFormat.KEY_BIT_RATE, bitrate);
-                format.setInteger(MediaFormat.KEY_FRAME_RATE, fps);
-                format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
-                format.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000L);
-                encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
-                inputSurface = encoder.createInputSurface();
-                encoder.start();
-
-                display = createMirrorVirtualDisplay(width, height, inputSurface);
-
-                streamServer = new LocalServerSocket(
-                        "adesktop_stream_" + Process.myPid() + "_" + display.getDisplay().getDisplayId());
-                session = new TrustedDisplaySession(
-                        width, height, 1, fps, true, false, encoder, inputSurface, display, streamServer);
-                session.updateSourceInfo(source);
-                session.startSourceDisplayListener();
-                session.acceptThread.start();
-                session.startEncoding();
-                return session;
-            } catch (Throwable error) {
-                if (session != null) {
-                    session.close();
-                } else {
-                    if (display != null) runQuietly(display::release);
-                    if (inputSurface != null) runQuietly(inputSurface::release);
-                    runQuietly(encoder::stop);
-                    runQuietly(encoder::release);
-                    if (streamServer != null) closeQuietly(streamServer);
-                }
-                throw error;
-            }
-        }
-
-        private static DisplayManager displayManager() throws Exception {
-            final Constructor<DisplayManager> constructor = DisplayManager.class.getDeclaredConstructor(Context.class);
-            constructor.setAccessible(true);
-            return constructor.newInstance(ShellContext.INSTANCE);
-        }
-
-        private static boolean displayExists(int displayId) throws Exception {
-            return displayManager().getDisplay(displayId) != null;
-        }
-
-        private static final class SourceDisplayInfo {
-            final int width;
-            final int height;
-            final int rotation;
-
-            SourceDisplayInfo(int width, int height, int rotation) {
-                this.width = width;
-                this.height = height;
-                this.rotation = rotation;
-            }
-        }
-
-        private static SourceDisplayInfo readSourceDisplayInfo(int displayId) throws Exception {
-            final Class<?> globalClass = Class.forName("android.hardware.display.DisplayManagerGlobal");
-            final Method getInstance = globalClass.getDeclaredMethod("getInstance");
-            getInstance.setAccessible(true);
-            final Object manager = getInstance.invoke(null);
-            final Method getInfo = globalClass.getMethod("getDisplayInfo", int.class);
-            getInfo.setAccessible(true);
-            final Object info = getInfo.invoke(manager, displayId);
-            if (info == null) {
-                throw new IllegalStateException("mirror source display unavailable id=" + displayId);
-            }
-            final Class<?> infoClass = info.getClass();
-            final int width = infoClass.getDeclaredField("logicalWidth").getInt(info);
-            final int height = infoClass.getDeclaredField("logicalHeight").getInt(info);
-            final int rotation = infoClass.getDeclaredField("rotation").getInt(info);
-            if (width <= 0 || height <= 0) {
-                throw new IllegalStateException("mirror source size=" + width + "x" + height);
-            }
-            return new SourceDisplayInfo(width, height, rotation);
-        }
-
-        private boolean updateSourceInfo(SourceDisplayInfo info) {
-            final boolean changed = sourceWidth != info.width
-                    || sourceHeight != info.height
-                    || sourceRotation != info.rotation;
-            if (!changed) return false;
-            sourceWidth = info.width;
-            sourceHeight = info.height;
-            sourceRotation = info.rotation;
-            return true;
-        }
-
-        private static VirtualDisplay createMirrorVirtualDisplay(
-                int width,
-                int height,
-                Surface surface
-        ) throws Exception {
-            final Method method;
-            try {
-                method = DisplayManager.class.getMethod(
-                        "createVirtualDisplay", String.class, int.class, int.class, int.class, Surface.class);
-            } catch (NoSuchMethodException error) {
-                throw new UnsupportedOperationException(
-                        "missing DisplayManager.createVirtualDisplay mirror API", error);
-            }
-            method.setAccessible(true);
-            final VirtualDisplay display = (VirtualDisplay) method.invoke(
-                    null,
-                    "Androiddesktop-mirror-" + Process.myPid() + "-" + System.nanoTime(),
-                    width,
-                    height,
-                    MIRROR_SOURCE_DISPLAY_ID,
-                    surface
-            );
-            if (display == null) {
-                throw new IllegalStateException("mirror createVirtualDisplay returned null");
-            }
-            return display;
-        }
-
-        private void startSourceDisplayListener() throws Exception {
-            final HandlerThread thread = new HandlerThread("Androiddesktop-mirror-display-" + displayId);
-            thread.start();
-            sourceDisplayThread = thread;
-            final Handler handler = new Handler(thread.getLooper());
-            final DisplayManager manager = displayManager();
-            final DisplayManager.DisplayListener listener = new DisplayManager.DisplayListener() {
-                @Override public void onDisplayAdded(int changedDisplayId) {}
-                @Override public void onDisplayRemoved(int changedDisplayId) {}
-                @Override public void onDisplayChanged(int changedDisplayId) {
-                    if (changedDisplayId != MIRROR_SOURCE_DISPLAY_ID) return;
-                    try {
-                        final SourceDisplayInfo info = readSourceDisplayInfo(MIRROR_SOURCE_DISPLAY_ID);
-                        if (updateSourceInfo(info)) restartMirrorCapture();
-                    } catch (Throwable error) {
-                        System.err.println("mirror-source-listener display=0 " + errorChain(error));
-                    }
-                }
-            };
-            sourceDisplayManager = manager;
-            sourceDisplayListener = listener;
-            manager.registerDisplayListener(listener, handler);
-        }
-
-        private void stopSourceDisplayListener() {
-            final DisplayManager manager = sourceDisplayManager;
-            final DisplayManager.DisplayListener listener = sourceDisplayListener;
-            final HandlerThread thread = sourceDisplayThread;
-            sourceDisplayManager = null;
-            sourceDisplayListener = null;
-            sourceDisplayThread = null;
-            if (manager != null && listener != null) runQuietly(() -> manager.unregisterDisplayListener(listener));
-            if (thread != null) thread.quitSafely();
-        }
-
-        /**
-         * DisplayListener receives a geometry change after the mirroring compositor has already
-         * stopped presenting into the existing virtual display. Scrcpy handles the same transition
-         * by resetting the capture and reattaching its encoder surface. Keep the established
-         * 1280x720 video contract and the open stream socket: only recreate the mirror display
-         * that projects display 0 into that surface, then request a fresh keyframe.
-         * A geometry change while the session is hidden is deferred to setVisible(true), which
-         * restarts the capture instead of reattaching the stopped mirror.
-         */
-        private synchronized void restartMirrorCapture() throws Exception {
-            if (!mirror || closed) return;
-            final Surface surface = encoderSurface;
-            if (!visible || surface == null) {
-                mirrorCaptureStale = true;
-                return;
-            }
-            mirrorCaptureStale = true;
-            final VirtualDisplay previous = virtualDisplay;
-            if (previous != null) runQuietly(() -> previous.setSurface(null));
-            final VirtualDisplay next;
-            try {
-                next = createMirrorVirtualDisplay(width, height, surface);
-            } catch (Exception error) {
-                if (previous != null) runQuietly(() -> previous.setSurface(surface));
-                throw error;
-            }
-            virtualDisplay = next;
-            if (previous != null) runQuietly(previous::release);
-            mirrorCaptureStale = false;
-            requestSyncFrame();
-            System.out.println("mirror-capture-restarted display=" + displayId
-                    + " source=" + sourceWidth + "x" + sourceHeight
-                    + " rotation=" + sourceRotation
-                    + " video=" + width + "x" + height);
-        }
-
-        private static int buildDisplayFlags(boolean trusted) {
-            if (Build.VERSION.SDK_INT < 30) {
-                throw new UnsupportedOperationException("Shell-owned trusted VirtualDisplay requires Android 11+");
-            }
-            int flags = DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC
-                    | DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
-                    | DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION
-                    | requiredDisplayFlag("VIRTUAL_DISPLAY_FLAG_SUPPORTS_TOUCH")
-                    | requiredDisplayFlag("VIRTUAL_DISPLAY_FLAG_DESTROY_CONTENT_ON_REMOVAL");
-
-            if (trusted) {
-                flags |= requiredDisplayFlag("VIRTUAL_DISPLAY_FLAG_TRUSTED");
-            }
-            if (trusted && Build.VERSION.SDK_INT >= 33) {
-                flags |= requiredDisplayFlag("VIRTUAL_DISPLAY_FLAG_OWN_DISPLAY_GROUP")
-                        | requiredDisplayFlag("VIRTUAL_DISPLAY_FLAG_ALWAYS_UNLOCKED");
-                flags |= optionalDisplayFlag("VIRTUAL_DISPLAY_FLAG_TOUCH_FEEDBACK_DISABLED");
-            }
-            if (trusted && Build.VERSION.SDK_INT >= 34) {
-                flags |= requiredDisplayFlag("VIRTUAL_DISPLAY_FLAG_OWN_FOCUS")
-                        | requiredDisplayFlag("VIRTUAL_DISPLAY_FLAG_DEVICE_DISPLAY_GROUP");
-            }
-            return flags;
-        }
-
-        private static int requiredDisplayFlag(String fieldName) {
-            try {
-                final Field field = DisplayManager.class.getDeclaredField(fieldName);
-                field.setAccessible(true);
-                return field.getInt(null);
-            } catch (Throwable error) {
-                throw new UnsupportedOperationException("missing DisplayManager flag " + fieldName + ": " + errorChain(error), error);
-            }
-        }
-
-        private static int optionalDisplayFlag(String fieldName) {
-            try {
-                final Field field = DisplayManager.class.getDeclaredField(fieldName);
-                field.setAccessible(true);
-                return field.getInt(null);
-            } catch (Throwable ignored) {
-                return 0;
-            }
-        }
-
-        InputPoint mapInput(int videoX, int videoY, boolean clampToSourceEdge) {
-            if (!mirror) return new InputPoint(videoX, videoY);
-            final int sourceW = sourceWidth;
-            final int sourceH = sourceHeight;
-            if (sourceW <= 0 || sourceH <= 0) return null;
-            final float scale = Math.min((float) width / sourceW, (float) height / sourceH);
-            final float contentWidth = sourceW * scale;
-            final float contentHeight = sourceH * scale;
-            final float left = (width - contentWidth) / 2f;
-            final float top = (height - contentHeight) / 2f;
-            if (videoX < left || videoY < top
-                    || videoX > left + contentWidth || videoY > top + contentHeight) {
-                if (!clampToSourceEdge) return null;
-            }
-            final int sourceX = Math.round((videoX - left) / scale);
-            final int sourceY = Math.round((videoY - top) / scale);
-            return new InputPoint(
-                    Math.max(0, Math.min(sourceW - 1, sourceX)),
-                    Math.max(0, Math.min(sourceH - 1, sourceY)));
-        }
-
-        String mirrorResponse() {
-            return "OK displayMirror displayId=" + displayId
-                    + " streamName=" + streamName
-                    + " width=" + width
-                    + " height=" + height
-                    + " fps=" + fps
-                    + " codec=avc trusted=false"
-                    + " inputSourceDisplayId=" + inputSourceDisplayId
-                    + " sourceWidth=" + sourceWidth
-                    + " sourceHeight=" + sourceHeight
-                    + " sourceRotation=" + sourceRotation;
-        }
-
-        synchronized void resize(int width, int height, int density) throws Exception {
-            if (closed) throw new IllegalStateException("display session already closed id=" + displayId);
-            final boolean geometryChanged = width != this.width || height != this.height;
-            final boolean recreateEncoder = !mirror && geometryChanged && visible;
-            if (recreateEncoder && encoder != null) {
-                visible = false;
-                virtualDisplay.setSurface(null);
-                releaseIdleEncoder();
-            }
-            virtualDisplay.resize(width, height, density);
-            this.width = width;
-            this.height = height;
-            this.density = density;
-            if (!mirror) ActivityTaskRouter.applyDisplayConfiguration(displayId, density, fontScale);
-            if (recreateEncoder) {
-                setVisible(true);
-            } else {
-                requestSyncFrame();
-            }
-        }
-
-        private float fontScale = 1f;
-        synchronized void setProfile(int density, float fontScale) throws Exception {
-            if (mirror) throw new UnsupportedOperationException("display profile unsupported for mirror id=" + displayId);
-            ActivityTaskRouter.applyDisplayConfiguration(displayId, density, fontScale);
-            virtualDisplay.resize(width, height, density);
-            this.density = density;
-            this.fontScale = fontScale;
-            requestSyncFrame();
-        }
-
-        private void acceptLoop() {
-            while (!closed) {
+        // PrivateApiDetector checks targetSdk without evaluating the SDK guard below. This legacy
+        // shell-only path is restricted to Android 11–15; Android 16+ uses the public service API.
+        @SuppressLint("SoonBlockedPrivateApi")
+        static String observe(int displayId) throws Exception {
+            if (Build.VERSION.SDK_INT < 30) throw new UnsupportedOperationException("all-display accessibility requires Android 11+");
+            if (Build.VERSION.SDK_INT > 35) throw new UnsupportedOperationException("Android 16+ requires the user-enabled accessibility service");
+            synchronized (LOCK) {
+                HandlerThread thread = new HandlerThread("Androiddesktop-accessibility-observe");
+                thread.start();
+                android.app.UiAutomation automation = null;
+                boolean connected = false;
                 try {
-                    final LocalSocket client = streamServer.accept();
-                    client.setSoTimeout(1_500);
-                    try {
-                        String supplied = new DataInputStream(client.getInputStream()).readUTF();
-                        if (!constantTimeEquals(coreAuthToken, supplied)) { client.close(); continue; }
-                    } catch (IOException error) { client.close(); continue; }
-                    client.setSoTimeout(0);
-                    final DataOutputStream output = new DataOutputStream(client.getOutputStream());
-                    synchronized (clientLock) {
-                        closeClientLocked();
-                        streamClient = client;
-                        streamOutput = output;
-                        for (EncodedPacket packet : codecConfig) {
-                            writePacketLocked(output, packet.flags, packet.ptsUs, packet.data);
+                    Class<?> connectionClass = Class.forName("android.app.IUiAutomationConnection");
+                    Object connection = Class.forName("android.app.UiAutomationConnection").getDeclaredConstructor().newInstance();
+                    Constructor<?> constructor = android.app.UiAutomation.class.getDeclaredConstructor(Looper.class, connectionClass);
+                    constructor.setAccessible(true);
+                    automation = (android.app.UiAutomation) constructor.newInstance(thread.getLooper(), connection);
+                    Method connect = android.app.UiAutomation.class.getDeclaredMethod("connect", int.class);
+                    connect.setAccessible(true);
+                    connect.invoke(automation, android.app.UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES);
+                    connected = true;
+                    android.accessibilityservice.AccessibilityServiceInfo info = automation.getServiceInfo();
+                    info.flags |= android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+                            | android.accessibilityservice.AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS;
+                    automation.setServiceInfo(info);
+                    List<android.view.accessibility.AccessibilityWindowInfo> windows = automation.getWindowsOnAllDisplays().get(displayId);
+                    org.json.JSONArray nodes = new org.json.JSONArray();
+                    org.json.JSONArray windowInfo = new org.json.JSONArray();
+                    if (windows != null) for (android.view.accessibility.AccessibilityWindowInfo window : windows) {
+                        android.view.accessibility.AccessibilityNodeInfo root = window.getRoot();
+                        org.json.JSONObject item = new org.json.JSONObject();
+                        item.put("id", window.getId());
+                        item.put("type", window.getType());
+                        item.put("focused", window.isFocused());
+                        item.put("has_root", root != null);
+                        windowInfo.put(item);
+                        if (root != null) {
+                            try { appendNode(root, -1, window.getId(), nodes); }
+                            finally { root.recycle(); }
                         }
-                        requestSyncFrame();
                     }
-                } catch (IOException error) {
-                    if (!closed) System.err.println("trusted-display-accept display=" + displayId + " " + errorChain(error));
-                } catch (Throwable error) {
-                    if (!closed) System.err.println("trusted-display-accept display=" + displayId + " " + errorChain(error));
-                }
-            }
-        }
-
-        private void startEncoding() {
-            final MediaCodec codec = encoder;
-            final int generation;
-            synchronized (clientLock) {
-                generation = ++encodeGeneration;
-            }
-            encodeThread = new Thread(() -> encodeLoop(codec, generation), "Androiddesktop-display-encode-" + displayId);
-            encodeThread.setDaemon(true);
-            encodeThread.start();
-        }
-
-        synchronized void setVisible(boolean requested) throws Exception {
-            if (closed) throw new IllegalStateException("display session closed");
-            if (idleRelease != null) { idleRelease.cancel(false); idleRelease = null; }
-            if (!requested) {
-                visible = false;
-                virtualDisplay.setSurface(null);
-                synchronized (clientLock) { closeClientLocked(); }
-                idleRelease = IDLE_ENCODER_REAPER.schedule(this::releaseIdleEncoder, 8, TimeUnit.SECONDS);
-                return;
-            }
-            if (!mirror) ActivityTaskRouter.applyDisplayConfiguration(displayId, density, fontScale);
-            if (!visible && encoder != null && (codedWidth != width || codedHeight != height)) releaseIdleEncoder();
-            if (encoder == null) {
-                MediaCodec next = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
-                Surface nextSurface = null;
-                try {
-                    MediaFormat format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height);
-                    format.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
-                    format.setInteger(MediaFormat.KEY_BIT_RATE, (int) Math.max(1_500_000L, Math.min(16_000_000L, (long) width * height * fps / 5)));
-                    format.setInteger(MediaFormat.KEY_FRAME_RATE, fps);
-                    format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
-                    format.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000L);
-                    next.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
-                    nextSurface = next.createInputSurface();
-                    next.start();
-                    encoder = next;
-                    encoderSurface = nextSurface;
-                    codedWidth = width;
-                    codedHeight = height;
-                    startEncoding();
-                } catch (Exception error) {
-                    if (nextSurface != null) nextSurface.release();
-                    runQuietly(next::release);
-                    throw error;
-                }
-            }
-            visible = true;
-            if (mirror && mirrorCaptureStale) {
-                restartMirrorCapture();
-            } else {
-                virtualDisplay.setSurface(encoderSurface);
-            }
-            synchronized (renderLock) { renderLock.notifyAll(); }
-            requestSyncFrame();
-        }
-
-        private synchronized void releaseIdleEncoder() {
-            if (visible || closed || encoder == null) return;
-            synchronized (clientLock) {
-                encodeGeneration++;
-                codecConfig.clear();
-            }
-            synchronized (renderLock) { renderLock.notifyAll(); }
-            encodeThread.interrupt();
-            MediaCodec previous = encoder;
-            Surface previousSurface = encoderSurface;
-            encoder = null;
-            encoderSurface = null;
-            runQuietly(previous::stop);
-            runQuietly(previous::release);
-            runQuietly(previousSurface::release);
-            System.out.println("display-idle-reclaimed displayId=" + displayId + " taskRetained=true");
-        }
-
-        String stats() {
-            return "OK displayStats displayId=" + displayId
-                    + " logicalWidth=" + width + " logicalHeight=" + height
-                    + " codedWidth=" + codedWidth + " codedHeight=" + codedHeight
-                    + " visible=" + visible + " encoderLive=" + (encoder != null)
-                    + " encodedFrames=" + encodedFrames + " streamName=" + streamName
-                    + " mirror=" + mirror + " inputSourceDisplayId=" + inputSourceDisplayId
-                    + (mirror ? " sourceWidth=" + sourceWidth + " sourceHeight=" + sourceHeight
-                    + " sourceRotation=" + sourceRotation : "");
-        }
-
-        private void encodeLoop(MediaCodec codec, int generation) {
-            final MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
-            try {
-                while (!closed && generation == encodeGeneration) {
-                    synchronized (renderLock) {
-                        while (!closed && generation == encodeGeneration && !visible) renderLock.wait();
-                    }
-                    if (closed || generation != encodeGeneration) break;
-                    final int index = codec.dequeueOutputBuffer(info, 10_000L);
-                    if (generation != encodeGeneration) {
-                        if (index >= 0) codec.releaseOutputBuffer(index, false);
-                        break;
-                    }
-                    if (index >= 0) {
+                    return new org.json.JSONObject().put("display_id", displayId)
+                            .put("available", nodes.length() > 0)
+                            .put("reason", nodes.length() > 0 ? org.json.JSONObject.NULL : "no accessible interactive window on this display")
+                            .put("windows", windowInfo).put("nodes", nodes)
+                            .put("truncated", nodes.length() >= MAX_NODES).toString();
+                } finally {
+                    if (automation != null && connected) {
                         try {
-                            if (info.size > 0) {
-                                final ByteBuffer buffer = codec.getOutputBuffer(index);
-                                if (buffer == null) throw new IllegalStateException("encoder output buffer null index=" + index);
-                                buffer.position(info.offset);
-                                buffer.limit(info.offset + info.size);
-                                final byte[] data = new byte[info.size];
-                                buffer.get(data);
-                                if ((info.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) {
-                                    cacheCodecConfig(
-                                            new EncodedPacket(info.flags, info.presentationTimeUs, data), generation);
-                                }
-                                sendPacket(info.flags, info.presentationTimeUs, data, generation);
-                                if ((info.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0 &&
-                                        generation == encodeGeneration) {
-                                    encodedFrames++;
-                                }
-                            }
-                        } finally {
-                            codec.releaseOutputBuffer(index, false);
-                        }
-                    } else if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                        cacheCodecConfigFromFormat(codec.getOutputFormat(), generation);
+                            Method disconnect = android.app.UiAutomation.class.getDeclaredMethod("disconnect");
+                            disconnect.setAccessible(true);
+                            disconnect.invoke(automation);
+                        } catch (Exception ignored) { }
                     }
-                }
-            } catch (Throwable error) {
-                if (!closed && generation == encodeGeneration) System.err.println("trusted-display-encoder display=" + displayId + " " + errorChain(error));
-            }
-        }
-
-        private void cacheCodecConfigFromFormat(MediaFormat format, int generation) {
-            final List<EncodedPacket> packets = new ArrayList<>(2);
-            for (String key : new String[] {"csd-0", "csd-1"}) {
-                final ByteBuffer source = format.getByteBuffer(key);
-                if (source == null) continue;
-                final ByteBuffer copy = source.duplicate();
-                final byte[] data = new byte[copy.remaining()];
-                copy.get(data);
-                if (data.length > 0) packets.add(new EncodedPacket(MediaCodec.BUFFER_FLAG_CODEC_CONFIG, 0L, data));
-            }
-            if (packets.isEmpty()) return;
-            synchronized (clientLock) {
-                if (generation != encodeGeneration) return;
-                codecConfig.clear();
-                codecConfig.addAll(packets);
-                final DataOutputStream output = streamOutput;
-                if (output != null) {
-                    try {
-                        for (EncodedPacket packet : packets) writePacketLocked(output, packet.flags, packet.ptsUs, packet.data);
-                    } catch (IOException error) {
-                        closeClientLocked();
-                    }
+                    thread.quitSafely();
                 }
             }
         }
 
-        private void cacheCodecConfig(EncodedPacket packet, int generation) {
-            if (packet.data.length == 0) return;
-            synchronized (clientLock) {
-                if (generation != encodeGeneration) return;
-                codecConfig.clear();
-                codecConfig.add(packet);
+        private static void appendNode(android.view.accessibility.AccessibilityNodeInfo node, int parent,
+                                       int windowId, org.json.JSONArray nodes) throws Exception {
+            if (nodes.length() >= MAX_NODES) return;
+            final int index = nodes.length();
+            Rect bounds = new Rect();
+            node.getBoundsInScreen(bounds);
+            org.json.JSONObject item = new org.json.JSONObject()
+                    .put("index", index).put("parent", parent).put("window_id", windowId)
+                    .put("class", String.valueOf(node.getClassName()))
+                    .put("package", String.valueOf(node.getPackageName()))
+                    .put("resource_id", node.getViewIdResourceName())
+                    .put("bounds", new org.json.JSONObject().put("left", bounds.left).put("top", bounds.top)
+                            .put("right", bounds.right).put("bottom", bounds.bottom))
+                    .put("clickable", node.isClickable()).put("enabled", node.isEnabled())
+                    .put("focused", node.isFocused()).put("scrollable", node.isScrollable())
+                    .put("password", node.isPassword());
+            if (!node.isPassword()) {
+                if (node.getText() != null) item.put("text", node.getText().toString());
+                if (node.getContentDescription() != null) item.put("description", node.getContentDescription().toString());
             }
-        }
-
-        private void requestSyncFrame() {
-            final MediaCodec codec = encoder;
-            if (codec == null || !visible) return;
-            final Bundle parameters = new Bundle();
-            parameters.putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0);
-            codec.setParameters(parameters);
-        }
-
-        private void sendPacket(int flags, long ptsUs, byte[] data, int generation) {
-            if (data.length <= 0 || data.length > MAX_STREAM_PACKET_BYTES) return;
-            synchronized (clientLock) {
-                if (generation != encodeGeneration) return;
-                final DataOutputStream output = streamOutput;
-                if (output == null) return;
-                try {
-                    writePacketLocked(output, flags, ptsUs, data);
-                } catch (IOException error) {
-                    closeClientLocked();
-                }
+            nodes.put(item);
+            for (int i = 0; i < node.getChildCount() && nodes.length() < MAX_NODES; i++) {
+                android.view.accessibility.AccessibilityNodeInfo child = node.getChild(i);
+                if (child == null) continue;
+                try { appendNode(child, index, windowId, nodes); }
+                finally { child.recycle(); }
             }
-        }
-
-        private static void writePacketLocked(DataOutputStream output, int flags, long ptsUs, byte[] data) throws IOException {
-            output.writeInt(STREAM_MAGIC);
-            output.writeInt(flags);
-            output.writeLong(ptsUs);
-            output.writeInt(data.length);
-            output.write(data);
-            output.flush();
-        }
-
-        @Override
-        public synchronized void close() {
-            if (closed) return;
-            closed = true;
-            if (!mirror) ActivityTaskRouter.TASK_OWNERSHIP.forgetDisplay(displayId);
-            InputInjector.release(displayId, inputSourceDisplayId);
-            if (idleRelease != null) idleRelease.cancel(false);
-            synchronized (clientLock) { encodeGeneration++; }
-            synchronized (renderLock) { renderLock.notifyAll(); }
-            closeQuietly(streamServer);
-            synchronized (clientLock) {
-                closeClientLocked();
-            }
-            if (acceptThread != null) acceptThread.interrupt();
-            if (encodeThread != null) encodeThread.interrupt();
-            runQuietly(virtualDisplay::release);
-            if (encoder != null) { runQuietly(encoder::stop); runQuietly(encoder::release); }
-            if (encoderSurface != null) runQuietly(encoderSurface::release);
-            stopSourceDisplayListener();
-        }
-
-        private void closeClientLocked() {
-            final DataOutputStream output = streamOutput;
-            streamOutput = null;
-            if (output != null) runQuietly(output::close);
-            final LocalSocket client = streamClient;
-            streamClient = null;
-            if (client != null) closeQuietly(client);
         }
     }
 
         @SuppressLint({"PrivateApi", "BlockedPrivateApi"})
-    private static final class ActivityTaskRouter {
+    static final class ActivityTaskRouter {
         static String taskConfiguration(int displayId, String pkg, int userId) throws Exception {
             final ActivityManager.RunningTaskInfo task = findTaskOnDisplay(displayId, pkg, userId);
             if (task == null) return "ERR task missing";
@@ -1709,7 +1237,7 @@ public final class ShellCoreMain {
         private static final Method REMOVE_TASK;
         private static final Method SET_TASK_WINDOWING_MODE;
         private static final Method RESIZE_TASK;
-        private static final TaskDisplayOwnership TASK_OWNERSHIP;
+        static final TaskDisplayOwnership TASK_OWNERSHIP;
 
 
 
@@ -1780,34 +1308,41 @@ public final class ShellCoreMain {
             }
         }
 
-        static String launchFileOnDisplay(int displayId, String packageName, int userId,
-                ComponentName component, String action, String mime, android.net.Uri uri) {
-            if (findTaskOnDisplay(displayId, packageName, userId) == null) return "ERR file-launch target task missing";
-            final Intent intent = new Intent(action).setComponent(component);
-            if (Intent.ACTION_SEND.equals(action)) {
-                intent.setType(mime);
-                intent.putExtra(Intent.EXTRA_STREAM, uri);
-            } else {
-                intent.setDataAndType(uri, mime);
-            }
-            intent.setClipData(android.content.ClipData.newRawUri("file", uri));
+        static String launchContentOnDisplay(String command, int displayId, String packageName, int userId, Intent intent) {
+            if (findTaskOnDisplay(displayId, packageName, userId) == null) return "ERR " + command + " target task missing";
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             final Bundle options = new Bundle();
             options.putInt(KEY_LAUNCH_DISPLAY_ID, displayId);
             try {
                 final int result = (Integer) START_ACTIVITY_AS_USER.invoke(ACTIVITY_TASK_MANAGER, null,
                         processPackageName(), null, intent, null, null, null, 0, 0, null, options, userId);
-                if (result < 0) return "ERR file-launch result=" + result;
+                if (result < 0) return "ERR " + command + " result=" + result;
                 final long deadline = android.os.SystemClock.uptimeMillis() + 5_000;
                 do {
                     final ActivityManager.RunningTaskInfo task = findTaskOnDisplay(displayId, packageName, userId);
-                    if (task != null && component.equals(task.topActivity)) return "OK file-launch displayId=" + displayId;
+                    // A browser's exported dispatcher may hand the intent off to its tab activity.
+                    if (task != null && task.topActivity != null && packageName.equals(task.topActivity.getPackageName())) {
+                        return "OK " + command + " displayId=" + displayId;
+                    }
                     android.os.SystemClock.sleep(50);
                 } while (android.os.SystemClock.uptimeMillis() < deadline);
-                return "ERR file-launch target activity not visible on display";
+                return "ERR " + command + " target activity not visible on display";
             } catch (Throwable error) {
-                return "ERR file-launch " + error.getClass().getSimpleName();
+                return "ERR " + command + " " + error.getClass().getSimpleName();
             }
+        }
+
+        static String launchRemoteDesktop(int displayId, String packageName, int userId) throws Exception {
+            final Intent intent = new Intent().setComponent(new ComponentName(
+                    packageName, "io.github.androiddesktop.RemoteExtendedDesktopActivity"));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_MULTIPLE_TASK);
+            intent.putExtra("remote_display_id", displayId);
+            final Bundle options = new Bundle();
+            options.putInt(KEY_LAUNCH_DISPLAY_ID, displayId);
+            final int result = (Integer) START_ACTIVITY_AS_USER.invoke(ACTIVITY_TASK_MANAGER, null,
+                    processPackageName(), null, intent, null, null, null, 0, 0, null, options, userId);
+            return result < 0 ? "ERR remote-desktop-launch result=" + result
+                    : "OK remoteDesktopLaunch displayId=" + displayId + " result=" + result;
         }
 
         static String launchOnDisplay(int displayId, String packageName, int userId) {
@@ -2186,7 +1721,7 @@ public final class ShellCoreMain {
         }
     }
 
-    private static final class InputPoint {
+    static final class InputPoint {
         final int x;
         final int y;
 
@@ -2197,8 +1732,9 @@ public final class ShellCoreMain {
     }
 
     @SuppressLint({"PrivateApi", "BlockedPrivateApi"})
-    private static final class InputInjector {
+    static final class InputInjector {
         private static final int INJECT_ASYNC = 0;
+        private static final int INJECT_WAIT_FOR_FINISH = 2;
         private static final int MOUSE_BUTTON_MASK = MotionEvent.BUTTON_PRIMARY
                 | MotionEvent.BUTTON_SECONDARY
                 | MotionEvent.BUTTON_TERTIARY
@@ -2261,6 +1797,10 @@ public final class ShellCoreMain {
         }
 
         static String touch(int displayId, int action, int x, int y, long downTime, long eventTime) {
+            return touch(displayId, action, x, y, downTime, eventTime, false);
+        }
+
+        static String touch(int displayId, int action, int x, int y, long downTime, long eventTime, boolean waitForFinish) {
             final MotionEvent event = MotionEvent.obtain(
                     downTime,
                     eventTime,
@@ -2272,7 +1812,8 @@ public final class ShellCoreMain {
             try {
                 event.setSource(InputDevice.SOURCE_TOUCHSCREEN);
                 SET_DISPLAY_ID.invoke(event, displayId);
-                final Object injected = INJECT_INPUT_EVENT.invoke(INPUT_MANAGER, event, INJECT_ASYNC);
+                final Object injected = INJECT_INPUT_EVENT.invoke(INPUT_MANAGER, event,
+                        waitForFinish ? INJECT_WAIT_FOR_FINISH : INJECT_ASYNC);
                 return Boolean.TRUE.equals(injected) ? "OK touch" : "ERR touch injection rejected";
             } catch (Throwable error) {
                 return "ERR touch injection " + errorChain(error);
@@ -2601,21 +2142,7 @@ public final class ShellCoreMain {
             return "HOVER_EXIT";
         }
     }
-    private static final class EncodedPacket {
-        final int flags;
-        final long ptsUs;
-        final byte[] data;
-
-        EncodedPacket(int flags, long ptsUs, byte[] data) {
-            this.flags = flags;
-            this.ptsUs = ptsUs;
-            this.data = data;
-        }
-    }
-
-
-
-    private static final class ShellContext extends ContextWrapper {
+    static final class ShellContext extends ContextWrapper {
 
         static final ShellContext INSTANCE = new ShellContext(resolveBaseContext());
 
@@ -2708,6 +2235,22 @@ public final class ShellCoreMain {
         catch (Exception error) { System.err.println("phone-font-restore " + errorChain(error)); }
     }
 
+    static int allocateLegacyMirrorSessionId(DisplayManager manager) {
+        synchronized (DISPLAY_SESSIONS) {
+            while (nextLegacyMirrorSessionId > 0) {
+                final int candidate = nextLegacyMirrorSessionId--;
+                if (!DISPLAY_SESSIONS.containsKey(candidate) && manager.getDisplay(candidate) == null) {
+                    return candidate;
+                }
+            }
+        }
+        throw new IllegalStateException("legacy mirror session ids exhausted");
+    }
+
+    static boolean validStreamToken(String supplied) {
+        return constantTimeEquals(coreAuthToken, supplied);
+    }
+
     private static boolean constantTimeEquals(String expected, String actual) {
         final byte[] left = expected.getBytes(StandardCharsets.UTF_8);
         final byte[] right = actual.getBytes(StandardCharsets.UTF_8);
@@ -2748,7 +2291,7 @@ public final class ShellCoreMain {
             return null;
         }
     }
-    private static String errorChain(Throwable error) {
+    static String errorChain(Throwable error) {
         final StringBuilder text = new StringBuilder();
         Throwable current = error;
         int depth = 0;
@@ -2773,7 +2316,7 @@ public final class ShellCoreMain {
         return value.length() <= max ? value : value.substring(0, max);
     }
 
-    private static void closeQuietly(LocalServerSocket socket) {
+    static void closeQuietly(LocalServerSocket socket) {
         try {
             socket.close();
         } catch (Throwable ignored) {
@@ -2781,7 +2324,7 @@ public final class ShellCoreMain {
         }
     }
 
-    private static void closeQuietly(LocalSocket socket) {
+    static void closeQuietly(LocalSocket socket) {
         try {
             socket.close();
         } catch (Throwable ignored) {
@@ -2789,7 +2332,7 @@ public final class ShellCoreMain {
         }
     }
 
-    private static void runQuietly(ThrowingRunnable action) {
+    static void runQuietly(ThrowingRunnable action) {
         try {
             action.run();
         } catch (Throwable ignored) {
@@ -2797,7 +2340,7 @@ public final class ShellCoreMain {
         }
     }
 
-    private interface ThrowingRunnable {
+    interface ThrowingRunnable {
         void run() throws Exception;
     }
 }

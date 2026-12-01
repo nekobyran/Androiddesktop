@@ -72,9 +72,11 @@ object NiriWindowMotion {
     private const val PREVIEW_BUDGET_BYTES = 8 * 1024 * 1024
     private const val MINIMIZED_SNAPSHOT_IDENTITY_PREFIX = "niri-minimized:"
     private const val HOVER_PREVIEW_IDENTITY_PREFIX = "niri-hover:"
-    private const val HOVER_PREVIEW_IDENTITY = HOVER_PREVIEW_IDENTITY_PREFIX + "current"
     private val previewStore = WindowFrameStore(PREVIEW_BUDGET_BYTES)
-    private var hoverSource: WeakReference<View>? = null
+    private val hoverSnapshots = WeakHashMap<View, String>()
+    private data class HoverRequest(val source: WeakReference<View>, val generation: Int)
+    private val hoverRequests = WeakHashMap<ImageView, HoverRequest>()
+    private val previewGenerations = WeakHashMap<ImageView, Int>()
 
     /**
      * Temporary frames currently owned by a running Dock-genie morph. They are recorded apart from
@@ -334,14 +336,34 @@ object NiriWindowMotion {
         }
     }
 
-    fun animateBounds(view: View, from: Rect, to: Rect, apply: (Rect) -> Unit) {
-        if (activeBounds[view] == null && from == to && AppMotion.isRunning(view)) return
+    fun animateBounds(
+        view: View,
+        from: Rect,
+        to: Rect,
+        sourceOffsetX: Int = 0,
+        sourceOffsetY: Int = 0,
+        onFinished: (() -> Unit)? = null,
+        apply: (Rect) -> Unit,
+    ) {
+        if (onFinished == null && activeBounds[view] == null && from == to && AppMotion.isRunning(view)) return
         val opening = anchorOpenings[view]
-        if (opening != null && isCurrentOperation(view, opening.generation)) {
+        if (onFinished == null && opening != null && isCurrentOperation(view, opening.generation)) {
             retargetAnchorOpening(view, to, apply, opening)
             return
         }
+        val interruptedVisual = if (onFinished != null && activeBounds[view] == null && AppMotion.isRunning(view)) {
+            val base = layoutBounds(view)
+            val left = base.left + view.translationX + view.pivotX * (1f - view.scaleX)
+            val top = base.top + view.translationY + view.pivotY * (1f - view.scaleY)
+            VisualBounds(left, top, left + base.width() * view.scaleX, top + base.height() * view.scaleY)
+        } else null
+        if (onFinished != null) anchorOpenings.remove(view)
         AppMotion.cancel(view)
+        if (onFinished != null) {
+            view.clipBounds = null
+            view.alpha = 1f
+            view.rotationY = 0f
+        }
         val nowMs = SystemClock.uptimeMillis().toDouble()
         val timeScale = animationTimeScale(view)
         val previous = activeBounds.remove(view)
@@ -350,17 +372,19 @@ object NiriWindowMotion {
         val velocityScale = if (previous == null) 1.0 else previous.timeScale / timeScale
         previous?.animator?.cancel()
 
-        if (previous == null && from == to) {
+        if (previous == null && interruptedVisual == null && from == to && sourceOffsetX == 0 && sourceOffsetY == 0) {
             resetBoundsTransform(view)
             apply(Rect(to))
+            onFinished?.invoke()
             return
         }
         if (AppMotion.reducedMotion(view.context)) {
             resetBoundsTransform(view)
             apply(Rect(to))
+            onFinished?.invoke()
             return
         }
-        val visualFrom = previousVisual ?: VisualBounds.from(from)
+        val visualFrom = (previousVisual ?: interruptedVisual ?: VisualBounds.from(from)).offset(sourceOffsetX, sourceOffsetY)
         val layoutBefore = layoutBounds(view)
         val sizeChanges = layoutBefore.width() != to.width() || layoutBefore.height() != to.height()
         if (sizeChanges) apply(Rect(to))
@@ -371,6 +395,7 @@ object NiriWindowMotion {
             base = base,
             target = Rect(to),
             apply = apply,
+            onFinished = onFinished,
             timeScale = timeScale,
             x = DampedAxis(visualFrom.left.toDouble(), velocity.x, to.left.toDouble(), nowMs * timeScale),
             y = DampedAxis(visualFrom.top.toDouble(), velocity.y, to.top.toDouble(), nowMs * timeScale),
@@ -398,6 +423,7 @@ object NiriWindowMotion {
                     activeBounds.remove(view)
                     resetBoundsTransform(view)
                     apply(Rect(to))
+                    onFinished?.invoke()
                 }
             })
         }
@@ -420,6 +446,7 @@ object NiriWindowMotion {
         motion.applyAtReal(SystemClock.uptimeMillis().toDouble())
         motion.apply(motion.currentBounds().toRect())
         resetBoundsTransform(view)
+        motion.onFinished?.invoke()
     }
     /** Returns an anchor rectangle in [root]'s local coordinate space. */
     fun anchorRect(anchor: View, root: View): RectF? {
@@ -457,6 +484,7 @@ object NiriWindowMotion {
             bounds.animator?.cancel()
             bounds.apply(Rect(bounds.target))
             resetBoundsTransform(view)
+            bounds.onFinished?.invoke()
             val parent = view.parent
             view.postOnAnimation {
                 if (parent != null && view.parent === parent && view.visibility == View.VISIBLE &&
@@ -591,6 +619,7 @@ object NiriWindowMotion {
         effect: Int = 0,
         anchorOffsetPx: Int = 0,
         capturedFrame: Bitmap? = null,
+        captureAlreadyAttempted: Boolean = false,
         onMinimized: () -> Unit,
     ) {
         val generation = beginOperation(view)
@@ -637,7 +666,8 @@ object NiriWindowMotion {
                 onEnd = onMinimized,
             )
         }
-        if (capturedFrame != null) useSnapshot(capturedFrame) else captureLiveSnapshot(view, callback = ::useSnapshot)
+        if (capturedFrame != null || captureAlreadyAttempted) useSnapshot(capturedFrame)
+        else captureLiveSnapshot(view, callback = ::useSnapshot)
     }
 
     fun minimizePreviewScale(view: View, width: Int, height: Int): Float = minOf(
@@ -675,6 +705,7 @@ object NiriWindowMotion {
      * pins a frame the store no longer owns. Returns true when a minimized frame exists.
      */
     fun bindMinimizedPreview(view: View, target: ImageView): Boolean {
+        invalidatePreviewRequest(target)
         val identity = minimizedSnapshots[view] ?: run {
             previewStore.dropBinding(target)
             return false
@@ -689,26 +720,61 @@ object NiriWindowMotion {
         return true
     }
 
+    /** Keep the window's icon visible whenever its frame is missing or evicted. */
+    fun bindMinimizedPreview(view: View, target: ImageView, fallback: Bitmap?, iconInsetPx: Int): Boolean {
+        invalidatePreviewRequest(target)
+        val identity = minimizedSnapshots[view] ?: minimizedIdentity(view)
+        previewStore.bind(identity, target, fallback = WindowFrameStore.IconFallback(fallback, iconInsetPx))
+        return previewStore.get(identity) != null
+    }
+
     /**
      * Captures the live frame of a visible window into the preview budget and binds [target] to it.
      * [isCurrent] guards against a hover that moved to another window while the capture was pending;
-     * [onUnavailable] lets the caller show its app-icon fallback.
+     * [onUnavailable] lets a caller provide its own icon if the window has no usable frame.
      */
     fun captureHoverPreview(
         view: View,
         target: ImageView,
         isCurrent: () -> Boolean,
         onUnavailable: () -> Unit,
+    ) = captureHoverPreviewInternal(view, target, null, isCurrent, onUnavailable)
+
+    fun captureHoverPreview(
+        view: View,
+        target: ImageView,
+        fallback: Bitmap?,
+        iconInsetPx: Int,
+        isCurrent: () -> Boolean,
+    ) = captureHoverPreviewInternal(
+        view, target, WindowFrameStore.IconFallback(fallback, iconInsetPx), isCurrent, null,
+    )
+
+    private fun captureHoverPreviewInternal(
+        view: View,
+        target: ImageView,
+        fallback: WindowFrameStore.IconFallback?,
+        isCurrent: () -> Boolean,
+        onUnavailable: (() -> Unit)?,
     ) {
-        captureLiveSnapshot(view, previewTargetScale(view, target)) { frame ->
-            if (frame == null || !isCurrent()) {
+        if (hoverRequests[target]?.source?.get() === view) return
+        val generation = invalidatePreviewRequest(target)
+        hoverRequests[target] = HoverRequest(WeakReference(view), generation)
+        val identity = hoverSnapshots.getOrPut(view) { previewIdentity(view, HOVER_PREVIEW_IDENTITY_PREFIX) }
+        val captureScale = previewTargetScale(view, target, ImageView.ScaleType.CENTER_CROP)
+        previewStore.bind(identity, target, fallback = fallback)
+        captureLiveSnapshot(view, captureScale) { frame ->
+            val currentRequest = hoverRequests[target]
+            if (currentRequest == null || currentRequest.generation != generation ||
+                currentRequest.source.get() !== view || !isCurrent()
+            ) {
+                if (currentRequest?.generation == generation) hoverRequests.remove(target)
                 frame?.recycle()
-                if (isCurrent()) onUnavailable()
                 return@captureLiveSnapshot
             }
-            hoverSource = WeakReference(view)
-            previewStore.put(HOVER_PREVIEW_IDENTITY, frame)
-            previewStore.bind(HOVER_PREVIEW_IDENTITY, target)
+            hoverRequests.remove(target)
+            if (frame != null) previewStore.put(identity, frame)
+            if (onUnavailable != null && previewStore.get(identity) == null) onUnavailable()
         }
     }
 
@@ -776,15 +842,17 @@ object NiriWindowMotion {
     fun discardSnapshot(view: View) {
         beginOperation(view)
         minimizedEffects.remove(view)
-        minimizedSnapshots.remove(view)?.let { previewStore.remove(it) }
-        if (hoverSource?.get() === view) {
-            previewStore.remove(HOVER_PREVIEW_IDENTITY)
-            hoverSource = null
-        }
+        val minimizedIdentity = minimizedSnapshots.remove(view)
+            ?: previewIdentitySeq[view]?.let { MINIMIZED_SNAPSHOT_IDENTITY_PREFIX + it }
+        minimizedIdentity?.let { previewStore.remove(it) }
+        hoverSnapshots.remove(view)?.let { previewStore.remove(it) }
+        hoverRequests.entries.filter { it.value.source.get() === view }.map { it.key }
+            .forEach { invalidatePreviewRequest(it) }
     }
 
     /** Software draw keeps background builtin previews free of overlapping foreground windows. */
     fun bindWindowPreview(view: View, target: ImageView): Boolean {
+        invalidatePreviewRequest(target)
         val identity = minimizedSnapshots[view] ?: minimizedIdentity(view)
         if (view.visibility == View.VISIBLE && findEmbeddedSurface(view) == null) {
             val frame = captureViewSnapshot(view, previewTargetScale(view, target)) ?: return false
@@ -796,25 +864,58 @@ object NiriWindowMotion {
         return true
     }
 
-    fun unbindPreview(target: ImageView) { previewStore.dropBinding(target) }
+    fun unbindPreview(target: ImageView) {
+        invalidatePreviewRequest(target)
+        previewStore.dropBinding(target)
+    }
+
+    private fun invalidatePreviewRequest(target: ImageView): Int {
+        val next = (previewGenerations[target] ?: 0) + 1
+        previewGenerations[target] = next
+        hoverRequests.remove(target)
+        return next
+    }
+    /**
+     * 需求 01：抓取窗口当前可见画面，作为冻结时的静态帧。走与 Dock 预览相同的
+     * captureLiveSnapshot 路径（内嵌 Surface 用 PixelCopy，普通窗口用软件绘制），
+     * 失败时返回 null 由控制器跳过本轮。
+     */
+    fun captureIdleFreezeFrame(view: View, callback: (Bitmap?) -> Unit) {
+        if (view.width <= 0 || view.height <= 0) { callback(null); return }
+        val embedded = findEmbeddedSurface(view)
+        if (embedded != null && !embedded.hasConfirmedSurface()) { callback(null); return }
+        val longest = maxOf(view.width, view.height).coerceAtLeast(1)
+        val scale = minOf(1f, SNAPSHOT_MAX_EDGE_PX.toFloat() / longest)
+        captureLiveSnapshot(view, scale, liveOnly = true, callback = callback)
+    }
+
+    /**
+     * 需求 18：`neko window screenshot` 用的整窗截图。
+     * 与冻结/预览同一条抓帧链路（内嵌 Surface 走 PixelCopy，普通窗口软件绘制），
+     * 但保留原始分辨率，避免 SurfaceView 窗口截出空白图。
+     */
+    fun captureWindowScreenshot(view: View, callback: (Bitmap?) -> Unit) {
+        if (view.width <= 0 || view.height <= 0) { callback(null); return }
+        captureLiveSnapshot(view, 1f, fullResolution = true, callback = callback)
+    }
+
     fun trimPreviews() { previewStore.trim() }
     fun clearPreviews(cancelAnimations: Boolean = false) {
         if (cancelAnimations) operationGeneration.keys.toList().forEach { beginOperation(it) }
         previewStore.clear()
-        hoverSource = null
+        hoverRequests.clear()
+        hoverSnapshots.clear()
         minimizedSnapshots.clear()
         minimizedEffects.clear()
     }
 
-    private var minimizedIdentityCounter = 0
-    private val minimizedIdentitySeq = WeakHashMap<View, Int>()
+    private var previewIdentityCounter = 0L
+    private val previewIdentitySeq = WeakHashMap<View, Long>()
 
-    private fun minimizedIdentity(view: View): String {
-        val tag = view.tag
-        if (tag is Int) return "$MINIMIZED_SNAPSHOT_IDENTITY_PREFIX$tag"
-        val seq = minimizedIdentitySeq.getOrPut(view) { ++minimizedIdentityCounter }
-        return "$MINIMIZED_SNAPSHOT_IDENTITY_PREFIX$seq"
-    }
+    private fun minimizedIdentity(view: View): String = previewIdentity(view, MINIMIZED_SNAPSHOT_IDENTITY_PREFIX)
+
+    private fun previewIdentity(view: View, prefix: String): String =
+        prefix + previewIdentitySeq.getOrPut(view) { ++previewIdentityCounter }
 
     fun focusColumn(view: View, focused: Boolean, modal: Boolean) {
         // Focus must never interrupt window movement or change its geometry.
@@ -943,19 +1044,25 @@ object NiriWindowMotion {
      * otherwise the long edge governs. Padding shrinks the drawable area. The result never exceeds
      * the animation source cap. An unmeasured target uses its declared layout size, else the cap.
      */
-    private fun previewTargetScale(view: View, target: ImageView): Float {
+    private fun previewTargetScale(
+        view: View,
+        target: ImageView,
+        frameScaleType: ImageView.ScaleType? = null,
+    ): Float {
         val sourceWidth = view.width.coerceAtLeast(1)
         val sourceHeight = view.height.coerceAtLeast(1)
         val params = target.layoutParams
         val layoutWidth = if (target.width > 0) target.width else params?.width ?: 0
         val layoutHeight = if (target.height > 0) target.height else params?.height ?: 0
-        val targetWidth = (layoutWidth - target.paddingLeft - target.paddingRight).coerceAtLeast(1)
-        val targetHeight = (layoutHeight - target.paddingTop - target.paddingBottom).coerceAtLeast(1)
+        val horizontalPadding = if (frameScaleType == null) target.paddingLeft + target.paddingRight else 0
+        val verticalPadding = if (frameScaleType == null) target.paddingTop + target.paddingBottom else 0
+        val targetWidth = (layoutWidth - horizontalPadding).coerceAtLeast(1)
+        val targetHeight = (layoutHeight - verticalPadding).coerceAtLeast(1)
         val sourceCap = snapshotScale(view)
         if (layoutWidth <= 0 || layoutHeight <= 0) return sourceCap
         val widthScale = targetWidth.toFloat() / sourceWidth
         val heightScale = targetHeight.toFloat() / sourceHeight
-        val needed = when (target.scaleType) {
+        val needed = when (frameScaleType ?: target.scaleType) {
             ImageView.ScaleType.CENTER_CROP -> maxOf(widthScale, heightScale)
             ImageView.ScaleType.CENTER_INSIDE -> minOf(widthScale, heightScale)
             ImageView.ScaleType.FIT_CENTER,
@@ -970,13 +1077,15 @@ object NiriWindowMotion {
     private fun captureLiveSnapshot(
         view: View,
         scale: Float = snapshotScale(view),
+        fullResolution: Boolean = false,
+        liveOnly: Boolean = false,
         callback: (Bitmap?) -> Unit,
     ) {
         if (view.width <= 0 || view.height <= 0) {
             callback(null)
             return
         }
-        val embedded = findEmbeddedSurface(view)
+        val embedded = findEmbeddedSurface(view)?.takeIf { it.visibility == View.VISIBLE }
         if (embedded == null) {
             callback(captureViewSnapshot(view, scale))
             return
@@ -993,7 +1102,7 @@ object NiriWindowMotion {
         val contentBounds = Rect(left, top, left + contentWidth, top + contentHeight)
         val appWidth = (contentWidth * scale).toInt().coerceAtLeast(1)
         val appHeight = (contentHeight * scale).toInt().coerceAtLeast(1)
-        embedded.capturePreviewPixels(appWidth, appHeight) { pixels ->
+        embedded.capturePreviewPixels(appWidth, appHeight, fullResolution = fullResolution, liveOnly = liveOnly) { pixels ->
             val currentWindowLocation = IntArray(2).also(view::getLocationInWindow)
             val currentContentLocation = IntArray(2).also(embedded::getLocationInWindow)
             if (view.width != windowWidth || view.height != windowHeight ||
@@ -1007,7 +1116,7 @@ object NiriWindowMotion {
                 return@capturePreviewPixels
             }
             if (pixels == null) {
-                callback(if (embedded.hasVisibleUnconfirmedLaunchPlaceholder()) captureViewSnapshot(view, scale) else null)
+                callback(null)
                 return@capturePreviewPixels
             }
             val bitmap = requireNotNull(captureViewSnapshot(view, scale))
@@ -1132,6 +1241,8 @@ object NiriWindowMotion {
         val right: Float,
         val bottom: Float,
     ) {
+        fun offset(dx: Int, dy: Int) = VisualBounds(left + dx, top + dy, right + dx, bottom + dy)
+
         fun toRect(): Rect = Rect(
             left.roundToInt(),
             top.roundToInt(),
@@ -1211,6 +1322,7 @@ object NiriWindowMotion {
         private val base: Rect,
         val target: Rect,
         val apply: (Rect) -> Unit,
+        val onFinished: (() -> Unit)?,
         val timeScale: Double,
         private val x: DampedAxis,
         private val y: DampedAxis,

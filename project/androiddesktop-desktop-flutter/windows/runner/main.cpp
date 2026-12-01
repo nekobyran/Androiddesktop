@@ -36,6 +36,13 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   std::vector<std::string> command_line_arguments =
       GetCommandLineArguments();
 
+  // A shortcut launched with `--android-app ...` is a standalone single-app
+  // window. Its WM_CLOSE must not tear the process down before Dart has
+  // released the remote Android session (and USB forwarding); FlutterWindow
+  // intercepts it and defers DestroyWindow until Dart confirms cleanup.
+  const bool android_app_mode = !command_line_arguments.empty() &&
+                                command_line_arguments.front() == "--android-app";
+
   project.set_dart_entrypoint_arguments(std::move(command_line_arguments));
 
   constexpr unsigned int kDefaultWindowWidth = 1301;
@@ -62,7 +69,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
       kDefaultWindowHeight < available_height ? kDefaultWindowHeight
                                               : available_height;
 
-  FlutterWindow window(project);
+  FlutterWindow window(project, android_app_mode);
   // Keep aligned with AppUiTokens and the clamped, centered 1301x855dp desktop
   // default.
   Win32Window::Point origin((available_width - width) / 2,

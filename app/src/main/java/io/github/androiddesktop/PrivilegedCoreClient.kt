@@ -48,7 +48,7 @@ class PrivilegedCoreClient(context: Context) {
     }
 
 
-    fun createTrustedDisplay(width: Int, height: Int, densityDpi: Int, fps: Int): TrustedDisplayCreateResult {
+    fun createTrustedDisplay(width: Int, height: Int, densityDpi: Int, fps: Int, remote: Boolean = false): TrustedDisplayCreateResult {
         require(width in 160..4096) { "invalid trusted display width=$width" }
         require(height in 160..4096) { "invalid trusted display height=$height" }
         require(densityDpi in 80..1000) { "invalid trusted display density=$densityDpi" }
@@ -57,7 +57,7 @@ class PrivilegedCoreClient(context: Context) {
         if (!reclaim.success) {
             return TrustedDisplayCreateResult(false, null, "trusted display orphan reclaim failed: ${reclaim.response}")
         }
-        val command = "display-create|$width|$height|$densityDpi|$fps"
+        val command = "display-create|$width|$height|$densityDpi|$fps" + if (remote) "|remote" else ""
         val raw = request(
             command,
             readTimeoutMs = 10_000,
@@ -86,6 +86,7 @@ class PrivilegedCoreClient(context: Context) {
         height: Int,
         densityDpi: Int,
         fps: Int,
+        live: Boolean = false,
     ): TrustedDisplayCreateResult {
         require(displayId >= 0) { "invalid displayId=$displayId" }
         require(width in 160..4096) { "invalid trusted display width=$width" }
@@ -93,7 +94,7 @@ class PrivilegedCoreClient(context: Context) {
         require(densityDpi in 80..1000) { "invalid trusted display density=$densityDpi" }
         require(fps in 15..120) { "invalid trusted display fps=$fps" }
         val raw = request(
-            "display-resize|$displayId|${sanitizePackage(packageName)}|$width|$height|$densityDpi|$fps",
+            "${if (live) "display-resize-live" else "display-resize"}|$displayId|${sanitizePackage(packageName)}|$width|$height|$densityDpi|$fps",
             readTimeoutMs = 12_000,
         )
         if (!raw.success) return TrustedDisplayCreateResult(false, null, raw.response)
@@ -103,8 +104,30 @@ class PrivilegedCoreClient(context: Context) {
     fun openDisplayStream(streamName: String, readTimeoutMs: Int): CoreLocalTransport.Connection =
         CoreLocalTransport.connectStream(streamName, authToken, readTimeoutMs)
 
-    fun setDisplayVisible(displayId: Int, visible: Boolean): Result =
-        request("display-visibility|$displayId|$visible", readTimeoutMs = 8_000)
+    fun setDisplayVisible(displayId: Int, visible: Boolean, releaseDelayMs: Long = 8_000L): Result =
+        request("display-visibility|$displayId|$visible|${releaseDelayMs.coerceAtLeast(0L)}", readTimeoutMs = 8_000)
+
+    fun setDisplayFrameLimit(displayId: Int, fps: Int, workerCpuPercent: Int = 100): Result =
+        request("display-frame-limit|$displayId|$fps|$workerCpuPercent", readTimeoutMs = 8_000)
+
+    fun displayStats(displayId: Int): Result = request("display-stats|$displayId", readTimeoutMs = 3_500)
+
+    fun displayAccessibility(displayId: Int): Result =
+        request("display-accessibility|$displayId", readTimeoutMs = 20_000)
+
+    data class DisplayCapture(val bitmap: android.graphics.Bitmap?, val response: String)
+
+    fun captureDisplay(displayId: Int): DisplayCapture {
+        val result = request("display-capture|$displayId", readTimeoutMs = 12_000)
+        if (!result.success) return DisplayCapture(null, result.response)
+        return runCatching {
+            val encoded = result.response.substringAfter(" png=", "")
+            require(encoded.isNotEmpty()) { "core returned no image" }
+            val bytes = android.util.Base64.decode(encoded, android.util.Base64.DEFAULT)
+            val bitmap = requireNotNull(android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size))
+            DisplayCapture(bitmap, "displayId=$displayId source=live")
+        }.getOrElse { DisplayCapture(null, "capture decode failed: ${it.message}") }
+    }
 
     fun setWorkspaceVisible(visible: Boolean, fontScale: Float): Result =
         request("workspace-visibility|$visible|$fontScale", readTimeoutMs = 3_000)
@@ -130,8 +153,19 @@ class PrivilegedCoreClient(context: Context) {
             readTimeoutMs = 10_000,
         )
 
-    fun launchFileOnDisplay(displayId: Int, packageName: String, userId: Int, intent: android.content.Intent): Result {
-        val uri = requireNotNull(intent.clipData?.getItemAt(0)?.uri)
+    fun launchRemoteDesktop(displayId: Int, hostPackage: String, userId: Int = android.os.Process.myUid() / 100_000): Result =
+        request("remote-desktop-launch|$displayId|${sanitizePackage(hostPackage)}|$userId", readTimeoutMs = 10_000)
+
+    fun launchFileOnDisplay(displayId: Int, packageName: String, userId: Int, intent: android.content.Intent): Result =
+        launchContentOnDisplay("file-launch", displayId, packageName, userId, intent, requireNotNull(intent.clipData?.getItemAt(0)?.uri))
+
+    internal fun launchBrowserOnDisplay(displayId: Int, packageName: String, userId: Int, intent: android.content.Intent): Result =
+        launchContentOnDisplay("browser-launch", displayId, packageName, userId, intent, requireNotNull(intent.data))
+
+    private fun launchContentOnDisplay(
+        command: String, displayId: Int, packageName: String, userId: Int,
+        intent: android.content.Intent, uri: android.net.Uri,
+    ): Result {
         val component = requireNotNull(intent.component)
         val json = org.json.JSONObject()
             .put("displayId", displayId).put("userId", userId)
@@ -140,7 +174,7 @@ class PrivilegedCoreClient(context: Context) {
             .put("action", intent.action).put("mime", intent.type).put("uri", uri.toString())
         val encoded = android.util.Base64.encodeToString(json.toString().toByteArray(Charsets.UTF_8),
             android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP)
-        return request("file-launch|$encoded", readTimeoutMs = 10_000)
+        return request("$command|$encoded", readTimeoutMs = 10_000)
     }
 
     data class CloneCreateResult(val userId: Int?, val response: String)
@@ -186,7 +220,7 @@ class PrivilegedCoreClient(context: Context) {
         )
 
     fun tap(displayId: Int, x: Int, y: Int): Result =
-        requestInput("tap|$displayId|${x.coerceAtLeast(0)}|${y.coerceAtLeast(0)}")
+        request("tap|$displayId|${x.coerceAtLeast(0)}|${y.coerceAtLeast(0)}", readTimeoutMs = 8_000)
 
     fun touch(
         displayId: Int,
@@ -445,7 +479,7 @@ class PrivilegedCoreClient(context: Context) {
         @Volatile private var orphanSessionsReclaimed = false
         private var processInputChannel: InputChannel? = null
 
-        const val CORE_PROTOCOL_VERSION = 14
+        const val CORE_PROTOCOL_VERSION = 21
 
         fun isCurrentProtocolResponse(value: String): Boolean =
             value.startsWith("OK") && value.split(' ').contains("protocol=$CORE_PROTOCOL_VERSION")

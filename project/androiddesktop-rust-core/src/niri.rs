@@ -949,10 +949,36 @@ pub fn niri_transition(
                 state.focused_window_id = focused.id;
             }
         }
-        NIRI_ACTION_MOVE_LEFT
-        | NIRI_ACTION_MOVE_RIGHT
-        | NIRI_ACTION_CONSUME_LEFT
-        | NIRI_ACTION_CONSUME_RIGHT => {
+        // Niri keeps directional moves separate from consume/expel and resizing:
+        // https://github.com/niri-wm/niri/blob/main/src/layout/scrolling.rs
+        // https://github.com/niri-wm/niri/blob/main/src/layout/floating.rs
+        NIRI_ACTION_MOVE_LEFT | NIRI_ACTION_MOVE_RIGHT => {
+            let Some(focused_index) = state.window_index(0) else {
+                return Ok(state.encode());
+            };
+            let focused = state.windows[focused_index].clone();
+            let delta = if action == NIRI_ACTION_MOVE_LEFT { -1 } else { 1 };
+            if focused.floating {
+                let max_left = (state.viewport_width - focused.bounds.width()).max(0);
+                let left = (focused.bounds.left + delta * arg0).clamp(0, max_left);
+                let offset = left - focused.bounds.left;
+                state.windows[focused_index].bounds.left += offset;
+                state.windows[focused_index].bounds.right += offset;
+            } else {
+                let columns = state.columns(&visible);
+                if let Some(neighbor) = adjacent_column(&columns, &focused, delta) {
+                    let target = &columns[neighbor];
+                    for window in state.windows.iter_mut().filter(|window| !window.floating) {
+                        if window.column_id == focused.column_id {
+                            window.column_sequence = target.sequence;
+                        } else if window.column_id == target.id {
+                            window.column_sequence = focused.column_sequence;
+                        }
+                    }
+                }
+            }
+        }
+        NIRI_ACTION_CONSUME_LEFT | NIRI_ACTION_CONSUME_RIGHT => {
             let Some(focused_index) = state.window_index(0) else {
                 return Ok(state.encode());
             };
@@ -961,90 +987,25 @@ pub fn niri_transition(
                 return Ok(state.encode());
             }
             let columns = state.columns(&visible);
-            let delta = if matches!(action, NIRI_ACTION_MOVE_LEFT | NIRI_ACTION_CONSUME_LEFT) {
-                -1
-            } else {
-                1
-            };
-            let neighbor = adjacent_column(&columns, &focused, delta);
-            if matches!(action, NIRI_ACTION_CONSUME_LEFT | NIRI_ACTION_CONSUME_RIGHT) {
-                if let Some(neighbor) = neighbor {
-                    let source = &columns[neighbor];
-                    normalize_column_weights(&mut state, focused.column_id);
-                    normalize_column_weights(&mut state, source.id);
-                    let next_row = state
-                        .windows
-                        .iter()
-                        .filter(|window| !window.floating && window.column_id == focused.column_id)
-                        .map(|window| window.row_index + 1)
-                        .max()
-                        .unwrap_or(0);
-                    for (offset, index) in source.rows.iter().copied().enumerate() {
-                        state.windows[index].column_id = focused.column_id;
-                        state.windows[index].column_sequence = focused.column_sequence;
-                        state.windows[index].row_index = next_row + offset as i32;
-                        state.windows[index].full_height = false;
-                    }
-                }
-            } else if focused.full_height {
-                let insertion_sequence = neighbor
-                    .map(|index| {
-                        columns[index].sequence
-                            + if action == NIRI_ACTION_MOVE_LEFT {
-                                0
-                            } else {
-                                1
-                            }
-                    })
-                    .unwrap_or(focused.column_sequence);
-                for window in state.windows.iter_mut().filter(|window| !window.floating) {
-                    if window.column_id != focused.column_id
-                        && window.column_sequence >= insertion_sequence
-                    {
-                        window.column_sequence += 1;
-                    }
-                }
-                state.windows[focused_index].column_sequence = insertion_sequence;
-            } else if let Some(neighbor) = neighbor {
-                let target = &columns[neighbor];
+            let delta = if action == NIRI_ACTION_CONSUME_LEFT { -1 } else { 1 };
+            if let Some(neighbor) = adjacent_column(&columns, &focused, delta) {
+                let source = &columns[neighbor];
                 normalize_column_weights(&mut state, focused.column_id);
-                normalize_column_weights(&mut state, target.id);
-                let target_index = nearest_row(target, &state.windows, focused.row_index);
-                let target_row = state.windows[target_index].row_index;
-                for window in state.windows.iter_mut().filter(|window| !window.floating) {
-                    if window.column_id == target.id && window.row_index >= target_row {
-                        window.row_index += 1;
-                    }
-                }
-                state.windows[focused_index].column_id = target.id;
-                state.windows[focused_index].column_sequence = target.sequence;
-                state.windows[focused_index].row_index = target_row;
-                state.windows[focused_index].width_numerator = target.width_numerator;
-                state.windows[focused_index].width_denominator = target.width_denominator;
-            } else {
-                let insertion_sequence = focused.column_sequence;
-                let column_id = state
+                normalize_column_weights(&mut state, source.id);
+                let next_row = state
                     .windows
                     .iter()
-                    .map(|window| window.column_id)
+                    .filter(|window| !window.floating && window.column_id == focused.column_id)
+                    .map(|window| window.row_index + 1)
                     .max()
-                    .unwrap_or(-1)
-                    .saturating_add(1);
-                let sequence = if action == NIRI_ACTION_MOVE_LEFT {
-                    insertion_sequence
-                } else {
-                    insertion_sequence + 1
-                };
-                for window in state.windows.iter_mut().filter(|window| !window.floating) {
-                    if window.column_id != focused.column_id && window.column_sequence >= sequence {
-                        window.column_sequence += 1;
-                    }
+                    .unwrap_or(0);
+                for (offset, index) in source.rows.iter().copied().enumerate() {
+                    state.windows[index].column_id = focused.column_id;
+                    state.windows[index].column_sequence = focused.column_sequence;
+                    state.windows[index].row_index = next_row + offset as i32;
+                    state.windows[index].full_height = false;
                 }
-                state.windows[focused_index].column_id = column_id;
-                state.windows[focused_index].column_sequence = sequence;
-                state.windows[focused_index].row_index = 0;
             }
-            state.focused_window_id = focused.id;
         }
         NIRI_ACTION_SET_COLUMN_WIDTH => {
             if !valid_width_fraction(arg0, arg1) || arg0 <= 0 {
@@ -1566,13 +1527,21 @@ mod tests {
 
         let moved = act(&state, &visible, NIRI_ACTION_MOVE_UP);
         assert_eq!(by_id(&moved, 20).row_index, 0);
+        let before = moved.clone();
         let moved = act(&moved, &visible, NIRI_ACTION_MOVE_LEFT);
-        assert_eq!(by_id(&moved, 20).column_id, 0);
+        assert_ne!(by_id(&moved, 20).column_id, by_id(&moved, 10).column_id);
+        assert!(by_id(&moved, 20).bounds.left < by_id(&moved, 10).bounds.left);
         assert_eq!(niri_snapshot(&moved).unwrap().focused_window_id, 20);
-        let share = (VIEWPORT_HEIGHT - GAP * 4) / 3;
+        assert_eq!(niri_snapshot(&moved).unwrap().windows.len(), 3);
         for id in [10, 11, 20] {
-            assert!((by_id(&moved, id).bounds.height() - share).abs() <= 1);
+            assert_eq!(by_id(&moved, id).bounds.width(), by_id(&before, id).bounds.width());
+            assert_eq!(by_id(&moved, id).bounds.height(), by_id(&before, id).bounds.height());
         }
+        let restored = act(&moved, &visible, NIRI_ACTION_MOVE_RIGHT);
+        for id in [10, 11, 20] {
+            assert_eq!(by_id(&restored, id).bounds, by_id(&before, id).bounds);
+        }
+        let share = (VIEWPORT_HEIGHT - GAP * 4) / 3;
 
         let state = add(&empty(), 10, -1, 1, 2, 2);
         let state = add(&state, 20, -1, 1, 2, 2);
@@ -1962,7 +1931,27 @@ mod tests {
     }
 
     #[test]
+    fn niri_floating_horizontal_move_preserves_size_and_focus() {
+        let state = add(&empty(), 10, -1, 1, 2, 2);
+        let visible = [10];
+        let state = act(&state, &visible, NIRI_ACTION_TOGGLE_FLOATING);
+        let before = by_id(&state, 10).bounds;
+        let moved = niri_transition(
+            &state, &visible, NIRI_ACTION_MOVE_RIGHT, 0, 50, 0, 0, 0,
+            VIEWPORT_WIDTH, VIEWPORT_HEIGHT, GAP,
+        ).unwrap();
+        let after = by_id(&moved, 10).bounds;
+        assert_eq!(after.left, before.left + 50);
+        assert_eq!(after.width(), before.width());
+        assert_eq!(after.height(), before.height());
+        assert_eq!(niri_snapshot(&moved).unwrap().focused_window_id, 10);
+        assert_eq!(niri_snapshot(&moved).unwrap().windows.len(), 1);
+    }
+
+    #[test]
     fn shortcut_defaults_keep_existing_values_and_add_niri_directions_and_sizes() {
+        assert_eq!(shortcut_default(4).unwrap(), shortcut_pack(21, true, false, false, false));
+        assert_eq!(shortcut_default(5).unwrap(), shortcut_pack(22, true, false, false, false));
         assert_eq!(
             shortcut_default(0).unwrap(),
             shortcut_pack(32, false, false, false, true)

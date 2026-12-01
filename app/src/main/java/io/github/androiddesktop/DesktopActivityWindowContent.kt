@@ -1,0 +1,904 @@
+package io.github.androiddesktop
+
+import android.graphics.Rect
+import android.graphics.RectF
+import android.os.SystemClock
+import android.net.Uri
+import io.github.androiddesktop.office.OfficeSource
+import io.github.androiddesktop.office.OfficeFamily
+import io.github.androiddesktop.office.SelfOfficeFormats
+import io.github.androiddesktop.office.SelfOfficeWindowPanel
+import io.github.androiddesktop.files.FileFormatRegistry
+import io.github.androiddesktop.media.BuiltinMediaKind
+import io.github.androiddesktop.media.BuiltinMediaPanels
+import io.github.androiddesktop.media.MediaStartPanel
+import io.github.androiddesktop.media.NativeTextEditorPanel
+import android.util.Log
+import android.view.Gravity
+import android.view.View
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import io.github.androiddesktop.browser.AndroidDesktopBrowserPanel
+import io.github.androiddesktop.browser.BrowserTabTransfer
+import io.github.androiddesktop.files.TabbedFileManagerPanel
+import io.github.androiddesktop.files.FileTabTransfer
+import io.github.androiddesktop.ide.IdePanel
+import org.json.JSONObject
+
+
+internal fun MainActivity.DesktopHost.addWindow(
+    requestedApp: DesktopApp,
+    mode: DisplayMode,
+    note: String,
+    allowDuplicate: Boolean = false,
+    browserInitialTab: BrowserTabTransfer? = null,
+    launchOriginRect: RectF? = null,
+    fileInitialTab: FileTabTransfer? = null,
+    officeInitial: OfficeSource? = null,
+    officeCreate: String? = null,
+    mediaInitial: Pair<Uri, String>? = null,
+    webAppEntry: String? = null,
+    initialDocument: DesktopDocumentRequest? = null,
+) {
+    with(hostActivity) {
+        val app = if (officeInitial == null && officeCreate == null && mediaInitial == null) {
+            builtinDisplayApp(requestedApp)
+        } else requestedApp
+        if (app.packageName.isBlank()) return
+        val builtInFiles = isFileManagerApp(app)
+        val builtInSettings = isSettingsApp(app)
+        val builtInBrowser = isBrowserApp(app)
+        val builtInOffice = isOfficeApp(app)
+        val builtInMedia = mediaKind(app) != null
+        // The per-tool flags above select the panel; this one decides hosted-window versus external
+        // app. Keeping them separate means a tool added later is hosted by prefix without also
+        // needing a line in a hand-written list.
+        val builtIn = isHostedToolApp(app)
+        if (!builtIn) lastTargetPackage = app.packageName
+
+        val existingWindowId = if (allowDuplicate) {
+            null
+        } else {
+            val openWindows = buildString {
+                windowApps.forEach { (id, existingApp) ->
+                    if (columnViews.containsKey(id) && id !in closingWindowIds) {
+                        append(id).append('\t').append(existingApp.instanceKey).append('\n')
+                    }
+                }
+            }
+            DesktopCoreNative.desktopSingleInstanceWindowId(app.instanceKey, openWindows).takeIf { it > 0 }
+        }
+        if (existingWindowId != null) {
+            focusColumn(existingWindowId)
+            toggleLauncher(false)
+            updateConsole("复用已打开应用 · package=${app.packageName} · windowId=$existingWindowId")
+            return
+        }
+
+
+        val id = windowSeq++
+        val cascadeIndex = columnViews.size
+        val initialBounds = defaultInitialFloatingBounds(app, cascadeIndex)
+        val state = niriManager.addWindow(
+            id = id,
+            app = app,
+            initialFloatingBounds = initialBounds,
+            openFloating = customization.windowMode == DesktopWindowMode.Freeform,
+            // Agent 要在一列里同时放下会话列表、对话和右侧工作区；只它默认占满规则列，
+            // 其他应用仍从 Half 起步，Freeform 与用户手动调整的列宽不受影响。
+            width = when {
+                customization.windowMode != DesktopWindowMode.Rules -> null
+                isAgentApp(app) -> NiriColumnWidth.Full
+                else -> NiriColumnWidth.Half
+            },
+        )
+        val effectiveMode = if (builtIn) DisplayMode.PlaceholderSurface else mode
+        val window = DesktopWindow(id, app, Rect(initialBounds), effectiveMode, note)
+                desktopWindows[id] = window
+        windowApps[id] = app
+        if (builtInBrowser && browserInitialTab != null) pendingBrowserTabs[id] = browserInitialTab
+        if (builtInFiles && fileInitialTab != null) pendingFileTabs[id] = fileInitialTab
+        if (builtInOffice && officeInitial != null) {
+            pendingOfficeSources[id] = officeInitial
+            if (!isManagedImportCopy(officeInitial.uri)) officeSourceKeys[id] = SelfOfficeFormats.sourceKey(officeInitial)
+        }
+        if (builtInMedia && mediaInitial != null) pendingMediaSources[id] = mediaInitial
+        if (builtInOffice && officeCreate != null) pendingOfficeCreates[id] = officeCreate
+        // 需求 16：本地 Web 应用入口必须挂在 addWindow 真正分配的 id 上。
+        if (webAppEntry != null) pendingWebAppEntries[id] = webAppEntry
+        val view = buildColumnView(window, initialDocument)
+        attachManagedWindow(id, view, initialBounds)
+        if (builtIn && customization.displayMode == DesktopDisplayMode.Android) {
+            setMobileHostedFullscreen(id, view, true)
+        }
+
+        refreshDockApps()
+        // Opening motion cancels bounds motion, so settle this new frame before animating its entrance.
+        applyWorkspaceState(state, openingWindowId = id)
+        animateWindowOpen(view, launchOriginRect)
+
+        updateConsole(
+            when {
+                builtInSettings -> "== 设置 ==\nwindowId=$id\nDock / DockFinder / Start menu / taskbar customization\n\n${niriManager.describe()}"
+                                builtInFiles -> "== 文件管理器 ==\nwindowId=$id\nAndroid/data backend=Shizuku/Sui restricted user-service\n\n${niriManager.describe()}"
+                builtInBrowser -> "== 浏览器 ==\nwindowId=$id\nAndroid system WebView · native home · isolated tabs\n\n${niriManager.describe()}"
+                else -> corePlanner.sessionBlueprint(app.packageName, initialBounds) + "\n" + niriManager.describe()
+            }
+        )
+    }
+}
+
+/**
+ * 需求 17：给内嵌应用挂上键位映射覆盖层。
+ *
+ * 覆盖层坐标是相对窗口内容区的归一化比例；注入时换算成该 display 的像素坐标，
+ * 走 PrivilegedCoreClient 的 tap/touch/key 通道（与 neko window tap 同一条链路）。
+ */
+private fun MainActivity.DesktopHost.attachKeymapOverlay(surface: FrameLayout, windowId: Int, packageName: String) {
+    with(hostActivity) {
+        val profile = runCatching { KeymapStore.load(this, packageName) }.getOrNull() ?: return
+        if (!profile.enabled || profile.controls.isEmpty()) return
+        val overlay = KeymapOverlayView(this, profile)
+        val core = PrivilegedCoreClient(applicationContext)
+        overlay.attach(object : KeymapOverlayView.Injector {
+            private var downAt = 0L
+            private fun displayId(): Int? = embeddedSessions[windowId]?.currentState?.displayId
+            override fun tap(x: Int, y: Int) {
+                displayId()?.let { id -> runCatching { core.tap(id, x, y) } }
+            }
+            override fun touch(down: Boolean, x: Int, y: Int) {
+                val id = displayId() ?: return
+                val now = android.os.SystemClock.uptimeMillis()
+                if (down) downAt = now
+                val action = if (down) 0 else 1
+                runCatching { core.touch(id, action, x, y, downAt.coerceAtLeast(now - 16), now) }
+            }
+            override fun swipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Int) {
+                val id = displayId() ?: return
+                Thread({
+                    val start = android.os.SystemClock.uptimeMillis()
+                    runCatching { core.touch(id, 0, x1, y1, start, start) }
+                    val steps = 6
+                    for (i in 1..steps) {
+                        val t = android.os.SystemClock.uptimeMillis()
+                        val x = x1 + (x2 - x1) * i / steps
+                        val y = y1 + (y2 - y1) * i / steps
+                        runCatching { core.touch(id, 2, x, y, start, t) }
+                        Thread.sleep((durationMs / steps).toLong().coerceAtLeast(8L))
+                    }
+                    val end = android.os.SystemClock.uptimeMillis()
+                    runCatching { core.touch(id, 1, x2, y2, start, end) }
+                }, "neko-keymap-swipe").apply { isDaemon = true; start() }
+            }
+            override fun key(keyCode: Int, down: Boolean) {
+                val id = displayId() ?: return
+                val now = android.os.SystemClock.uptimeMillis()
+                runCatching { core.keyEvent(id, if (down) 0 else 1, keyCode, now, now, 0, 0) }
+            }
+        })
+        surface.addView(
+            overlay,
+            FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
+        )
+        overlay.bringToFront()
+    }
+}
+
+private fun MainActivity.DesktopHost.buildColumnView(window: DesktopWindow, initialDocument: DesktopDocumentRequest?): BorderlessDesktopWindow {
+    with(hostActivity) {
+        val surface = FrameLayout(this).apply {
+            background = Material3Tokens.surface(Material3Tokens.Surface, dp(18))
+            clipToOutline = true
+        }
+                val targetPackage = window.app.packageName.trim()
+        if (isSettingsApp(window.app)) {
+            val panel = DesktopSettingsPanel(
+                context = this,
+                store = customizationStore,
+                                onCustomizationChanged = { updated -> applyDesktopCustomization(updated) },
+                                onPickWallpaper = { pickDesktopWallpaper() },
+                onAddDesktopWidget = { type -> desktopWidgetHost.add(type) },
+                onShowAppWidgetPicker = { desktopAppWidgetController?.showPicker() },
+                shortcutStore = shortcutStore,
+                onShortcutsChanged = {
+                    shortcuts = shortcutStore.load()
+                    rebuildDesktopChrome()
+                },
+                dialogHost = this,
+                onManageFileApplications = { fileApplicationRouter.showSettings() },
+                onOpenWebApp = { name, entry -> openWebAppWindow(name, entry) },
+                onPickAvatar = { deliver ->
+                    officeFilePicker.open("选择头像", BuiltinMediaKind.Image.extensions) { image -> deliver(image.uri.toString()) }
+                },
+                mobileBuiltinApps = ::builtinDesktopApps,
+                onMobileBuiltinVisibilityChanged = ::refreshMobileBuiltinVisibility,
+                onAddMobileBuiltin = ::addLauncherAppToDesktop,
+                onInstallApk = ::installDesktopApkIfDesktop,
+            )
+            settingsPanels[window.id] = panel
+            surface.addView(
+                panel,
+                FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
+            )
+        } else if (isFileManagerApp(window.app)) {
+            val panel = TabbedFileManagerPanel(
+                activity = this,
+                controller = fileManagerController,
+                dialogHost = this,
+                initialTab = pendingFileTabs.remove(window.id),
+                onDetachTab = { transfer ->
+                    addWindow(requestedApp = fileManagerApp(), mode = DisplayMode.PlaceholderSurface,
+                        note = "文件标签拖出窗口", allowDuplicate = true, fileInitialTab = transfer,
+                        launchOriginRect = launchOriginInRoot(transfer.launchOriginRect))
+                },
+                onCloseWindow = { removeColumn(window.id) },
+                onMessage = { message -> updateConsole(message) },
+                onOpenFile = ::openFileDocument,
+            )
+            fileManagerPanels[window.id] = panel
+            surface.addView(
+                panel,
+                FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
+            )
+                } else if (isBrowserApp(window.app)) {
+            val panel = AndroidDesktopBrowserPanel(
+                context = this,
+                dialogHost = this,
+                windowId = window.id,
+                onSendToAgent = { source -> withWebAgent { it.showWebAppDraft(source) } },
+                onManagePlugins = { withWebAgent { it.showPluginManager() } },
+                onPluginSearch = ::searchWebForPlugin,
+                onSourceInvalidated = { id, instance ->
+                    agentPanels.values.toList().forEach { it.invalidateWebAppSource(id, instance) }
+                },
+                onOpenDownloadedFile = { file -> fileApplicationRouter.open(file.uri, file.fileName, file.mimeType) },
+                initialTab = pendingBrowserTabs.remove(window.id),
+                onDetachTab = { snapshot ->
+                    addWindow(
+                        requestedApp = browserApp(),
+                        mode = DisplayMode.PlaceholderSurface,
+                        note = "浏览器标签拖出窗口",
+                        allowDuplicate = true,
+                        browserInitialTab = snapshot,
+                        launchOriginRect = launchOriginInRoot(snapshot.launchOriginRect),
+                    )
+                },
+                onOpenNewWindow = {
+                    addWindow(
+                        requestedApp = browserApp(),
+                        mode = DisplayMode.PlaceholderSurface,
+                        note = "浏览器新窗口",
+                        allowDuplicate = true,
+                    )
+                },
+                onCloseWindow = { removeColumn(window.id) },
+                onStatus = { message -> updateConsole(message) },
+            )
+            browserPanels[window.id] = panel
+            surface.addView(
+                panel,
+                FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
+            )
+        } else if (isOfficeApp(window.app)) {
+            val source = pendingOfficeSources.remove(window.id)
+            val family = if (window.app.packageName == internalSpreadsheetPackage) OfficeFamily.Spreadsheet else OfficeFamily.Text
+            val panel = SelfOfficeWindowPanel(this, this, source,
+                onOpen = { officeFilePicker.open("打开文档", if (family == OfficeFamily.Spreadsheet) SelfOfficeFormats.spreadsheetExtensions else SelfOfficeFormats.textExtensions) { source -> openOfficeDocument(source.uri, source.title) } },
+                onSaveAs = { editor, file, title ->
+                    officeFilePicker.save(title, file.extension, cancelled={ editor.cancelExport(file) }) { target -> editor.completeExport(file, target) }
+                },
+                onPickImage = { _, done -> officeFilePicker.open(
+                    "插入图片",
+                    setOf("png", "jpg", "jpeg", "webp", "gif", "bmp", "svg"),
+                    cancelled = { done(null) },
+                ) { source -> done(source.uri) } },
+                onSourceChanged = { source, title ->
+                    if (source == null) officeSourceKeys.remove(window.id)
+                    else officeSourceKeys[window.id] = SelfOfficeFormats.sourceKey(source)
+                    updateBuiltinWindowTitle(window.id, title)
+                },
+                initialImportCopy = source?.uri?.let(::isManagedImportCopy) == true,
+                family = family,
+                initialCreate = pendingOfficeCreates.remove(window.id),
+                onOtherFamilyCreate = { format -> addWindow(spreadsheetApp(), DisplayMode.PlaceholderSurface, "表格", allowDuplicate = true, officeCreate = format) },
+                onOtherFamilyOpen = { selected -> openOfficeDocument(selected.uri, selected.title) })
+            officePanels[window.id] = panel
+            surface.addView(panel, FrameLayout.LayoutParams(-1, -1))
+        } else if (mediaKind(window.app) != null) {
+            val kind = requireNotNull(mediaKind(window.app))
+            val source = pendingMediaSources.remove(window.id)
+            val panel = if (source == null) MediaStartPanel(
+                this,
+                kind,
+                window.app.label,
+                onOpen = {
+                    // 需求 09：文本应用同时可选 Office/PDF，文本进文本编辑器，其余交给统一文件路由。
+                    val document = kind == BuiltinMediaKind.Text
+                    val extensions = if (document) kind.extensions + FileFormatRegistry.readableDocumentExtensions else kind.extensions
+                    officeFilePicker.open("打开${mediaApp(kind).label}", extensions) { selected ->
+                        if (document && FileFormatRegistry.extension(selected.title) !in kind.extensions) {
+                            fileApplicationRouter.open(selected.uri, selected.title)
+                        } else {
+                            openBuiltinMedia(kind, selected.uri, selected.title)
+                        }
+                    }
+                },
+            ) else BuiltinMediaPanels.create(this, this, source.first, source.second, kind,
+                onSaveAs = { editor, name -> officeFilePicker.save(name, cancelled={ editor.cancelSaveAs() }) { target -> editor.completeSaveAs(target) } },
+                onSaveImageCopy = { editor, name ->
+                    officeFilePicker.save(name, cancelled={ editor.cancelSaveCopySelection() }) { target -> editor.completeSaveCopy(target) }
+                },
+                onPickVideoClip = { selected ->
+                    officeFilePicker.open(getString(R.string.media_pick_video_clip), BuiltinMediaKind.Video.extensions) { clip ->
+                        selected(clip.uri, clip.title)
+                    }
+                },
+                onPickVideoExportTarget = { name, selected ->
+                    officeFilePicker.save(name, cancelled={
+                        (mediaPanels[window.id] as? io.github.androiddesktop.media.NativeMediaPlayerPanel)?.cancelExportSelection()
+                    }, selected=selected)
+                })
+            if (panel is NativeTextEditorPanel) {
+                panel.onSourceChanged = { title -> updateBuiltinWindowTitle(window.id, title) }
+                if (source != null && isManagedImportCopy(source.first)) panel.requireSaveAs()
+            }
+            mediaPanels[window.id] = panel
+            surface.addView(panel, FrameLayout.LayoutParams(-1, -1))
+        } else if (targetPackage == capturePackage) {
+            surface.addView(DesktopCapturePanel(
+                this,
+                rootLayer,
+                windows = {
+                    columnViews.entries.asSequence().filter { it.key !in minimizedWindowIds && it.key !in closingWindowIds && it.value.visibility == View.VISIBLE }
+                        .sortedWith(compareBy<Map.Entry<Int, View>> { it.value.z }.thenBy { windowLayer.indexOfChild(it.value) })
+                        .map { (id, view) -> DesktopCapturePanel.WindowTarget(id, windowApps[id]?.label.orEmpty(), view) }.toList()
+                },
+                onRecordingTargetChanged = ::onRecordingWindowChanged,
+            ), FrameLayout.LayoutParams(-1, -1))
+        } else if (targetPackage == aswPackage) {
+            surface.addView(AswPanel(this, aswRuntime, onOpen = ::openAswSession,
+                onRegister = { app -> registerAswApp(app) },
+                onPickInstaller = { deliver ->
+                    officeFilePicker.open("选择 Windows 安装文件", setOf("exe", "msi")) { source ->
+                        deliver(source.uri)
+                    }
+                }), FrameLayout.LayoutParams(-1, -1))
+        } else if (targetPackage == aswWindowPackage) {
+            val session = requireNotNull(pendingAswSessions.remove(window.id))
+            aswSessions[window.id] = session
+            session.onExit { if (!isFinishing && !isDestroyed && window.id in columnViews && window.id !in closingWindowIds) removeColumn(window.id) }
+            val view = AswRfbView(this, session)
+            aswViews[window.id] = view
+            surface.addView(view, FrameLayout.LayoutParams(-1, -1))
+        } else if (targetPackage == remoteHostPackage) {
+            surface.addView(RemoteHostPanel(this, ::openRemoteWindow), FrameLayout.LayoutParams(-1, -1))
+        } else if (targetPackage == remoteWindowPackage) {
+            val remote = requireNotNull(pendingRemoteWindows.remove(window.id))
+            val view = RemoteHostWindowView(this, remote.id)
+            remoteHostViews[window.id] = view
+            surface.addView(view, FrameLayout.LayoutParams(-1, -1))
+        } else if (isMarketApp(window.app)) {
+            // 需求 16：自有应用市场（静态仓库 index.json → 本地解析 → 一键安装）。
+            val panel = AppMarketPanel(
+                context = this,
+                onStatus = { message -> updateConsole(message) },
+                onOpenWebApp = { name, entry -> openWebAppWindow(name, entry) },
+                onInstallApk = ::installDesktopApkIfDesktop,
+                onOpenAndroidApp = ::openInstalledMarketApp,
+                // 需求 16：市场“已安装”区可把 Web 应用真正添加到桌面。
+                onRequestRegisterDesktopApp = { name, entryPath ->
+                    val added = if (isDesktopItemHostInitialized) {
+                        desktopItemHost.addFileReference(entryPath, name)
+                    } else false
+                    DesktopFeedback.show(
+                        rootLayer,
+                        if (added) "已添加到桌面：$name" else "添加到桌面失败：桌面网格已满",
+                    )
+                },
+            )
+            marketPanels[window.id] = panel
+            surface.addView(panel, FrameLayout.LayoutParams(-1, -1))
+        } else if (isTerminalApp(window.app)) {
+            // 需求 18：独立命令行 / 终端应用。
+            val panel = TerminalPanel(
+                context = this,
+                bus = shellCommandBus,
+                initialAppearance = customization.terminalAppearance(),
+            )
+            terminalPanels[window.id] = panel
+            surface.addView(panel, FrameLayout.LayoutParams(-1, -1))
+            // 需求 18：进入终端窗口时就按当前外观决定底板是否透明。
+            panel.applyWindowChrome(surface)
+        } else if (isAgentApp(window.app)) {
+            // 需求 19：NEKO AGENT 智能体应用（工具链复用终端命令总线）。
+            val panel = NekoAgentPanel(
+                context = this,
+                bus = shellCommandBus,
+                configStore = NekoAgentConfigStore(this),
+                workspace = agentWorkspace,
+                onStatus = { message -> updateConsole(message) },
+                onPickImage = { deliver ->
+                    officeFilePicker.open("选择图片", BuiltinMediaKind.Image.extensions,
+                        cancelled = { deliver(null, null) }) { image -> deliver(image.uri, image.title) }
+                },
+                onPickPlugin = { deliver ->
+                    runCatching {
+                        officeFilePicker.open("选择插件", setOf("json", "zip")) { source ->
+                            deliver(source.uri)
+                        }
+                    }.onFailure {
+                        updateConsole("无法打开插件文件选择器：${it.message}")
+                    }
+                },
+                onPickChatgptAuth = { deliver ->
+                    officeFilePicker.open("选择 ChatGPT 授权文件", setOf("json")) { source -> deliver(source.uri) }
+                },
+                onWebAppAction = { webId, instance, action, args, done ->
+                    runOnUiThread {
+                        val web = webAppPanels[webId]
+                        val browser = browserPanels[webId]
+                        when {
+                            webId !in closingWindowIds && web != null && web.instanceId == instance ->
+                                web.agentAction(instance, action, args, done)
+                            webId !in closingWindowIds && web == null && browser != null ->
+                                browser.agentAction(instance, action, args, done)
+                            else -> done(JSONObject().put("ok", false).put("action", action)
+                                .put("windowId", webId).put("error", "Web 窗口已关闭或来源已改变"))
+                        }
+                    }
+                },
+                onWebAppAgentResult = { webId, instance, result ->
+                    runOnUiThread {
+                        if (webId !in closingWindowIds) {
+                            webAppPanels[webId]?.agentResult(instance, result)
+                            browserPanels[webId]?.agentResult(instance, result)
+                        }
+                    }
+                },
+            )
+            agentPanels[window.id] = panel
+            surface.addView(panel, FrameLayout.LayoutParams(-1, -1))
+        } else if (targetPackage == internalIdePackage) {
+            val panel = IdePanel(
+                this, shellCommandBus, ::openWebAppWindow, ::openIdePermissionSettings, ::openIdeAgent,
+                onInstallApk = ::installDesktopApkIfDesktop,
+            )
+            idePanels[window.id] = panel
+            surface.addView(panel, FrameLayout.LayoutParams(-1, -1))
+        } else if (window.app.packageName == internalWebAppPackage) {
+            // 需求 16：本地 Web 应用运行时。入口路径在 addWindow 后已缓存。
+            val entry = pendingWebAppEntries.remove(window.id).orEmpty()
+            val panel = WebAppRuntimePanel(
+                context = this,
+                windowId = window.id,
+                isMobile = { customization.displayMode == DesktopDisplayMode.Android },
+                onStatus = { message -> updateConsole(message) },
+                onRequestRegisterDesktopApp = { name, entryPath ->
+                    // 需求 16：真正写入桌面快捷方式，而不是只弹一个“已注册”的假提示。
+                    val added = if (isDesktopItemHostInitialized) {
+                        desktopItemHost.addFileReference(entryPath, name)
+                    } else false
+                    DesktopFeedback.show(
+                        rootLayer,
+                        if (added) "已添加到桌面：$name" else "添加到桌面失败：桌面网格已满",
+                    )
+                    added
+                },
+                onReturnToDesktop = { removeColumn(window.id) },
+                onSendToAgent = { source -> withWebAgent { it.showWebAppDraft(source) } },
+                onManagePlugins = { withWebAgent { it.showPluginManager() } },
+                onPluginSearch = ::searchWebForPlugin,
+                onSourceInvalidated = { id, instance ->
+                    agentPanels.values.toList().forEach { it.invalidateWebAppSource(id, instance) }
+                },
+            )
+            // 需求 16：按应用清单里声明的 backend 启动真实后端（routes / linux-script）。
+            val backendSpec = runCatching { AppMarketRepository(this).backendForEntry(entry) }
+                .getOrDefault(AppBackendSpec.none())
+            panel.loadLocalApp(window.app.label, entry, backendSpec)
+            webAppPanels[window.id] = panel
+            surface.addView(panel, FrameLayout.LayoutParams(-1, -1))
+        } else if (targetPackage.isNotEmpty()) {
+            val route = effectiveWindowRoute()
+            var launchFailurePresented = false
+            val displayProfile = GlobalUiScale.profile(platformContext, customization.displayMode)
+            val embedded = EmbeddedAppSurfaceView(
+                this, targetPackage, route, customization.privilegeChannel, window.app.userId,
+                initialDensityDpi = displayProfile.densityDpi,
+                initialFontScale = displayProfile.fontScale,
+                initialLaunch = initialDocument?.let { request ->
+                    { displayId: Int -> desktopFileDropController.launchDocument(window.id, request, displayId, window.app.userId) }
+                },
+            ) { state ->
+                Log.i("AndroiddesktopRoute", "embedded windowId=${window.id} target=$targetPackage route=$route displayId=${state.displayId ?: -1} core=${state.coreConnected} launched=${state.launched} terminal=${state.terminalFailure} message=${state.message.take(480)}")
+                if (state.launched && isLauncherPanelInitialized && launcherPanel.visibility == View.VISIBLE) {
+                    toggleLauncher(false)
+                }
+                if (state.terminalFailure && !launchFailurePresented) {
+                    autoCopyCoreFailure(state.message, force = true)
+                    if (!state.coreConnected) {
+                        windowLayer.post {
+                            if (desktopWindows.containsKey(window.id) && !isFinishing && !isDestroyed) {
+                                toggleWirelessGuide(true)
+                                wirelessGuidePanel?.setRequiredSetup(true)
+                                wirelessGuidePanel?.refreshStatus()
+                            }
+                        }
+                    } else {
+                        launchFailurePresented = true
+                        windowLayer.post {
+                            if (desktopWindows.containsKey(window.id)) removeColumn(window.id)
+                            showAppLaunchFailureDialog(window.app)
+                        }
+                    }
+                }
+                wirelessGuidePanel?.refreshStatus()
+            }
+            embeddedSessions[window.id] = embedded
+            surface.addView(
+                embedded,
+                FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
+            )
+            // 需求 17：该应用配置过键位映射时，在内容之上叠一层可自定义的虚拟按键。
+            attachKeymapOverlay(surface, window.id, targetPackage)
+        } else {
+            val body = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+            }
+            body.addView(iconView(window.app, 62))
+            body.addView(text("请输入有效包名后再创建窗口", 12f, color = Material3Tokens.Warning))
+            surface.addView(
+                body,
+                FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+            )
+        }
+        return createManagedWindow(window.id, surface)
+    }
+}
+
+internal fun MainActivity.DesktopHost.showDesktopMaterialDialog(spec: DesktopMaterialDialogSpec): DesktopMaterialDialogHandle {
+    with(hostActivity) {
+        val handle = DesktopMaterialDialogHandle()
+        val content = buildDesktopMaterialDialogContent(this, spec, handle)
+        val ownerId = niriManager.snapshot().windows.firstOrNull { it.focused }?.windowId
+        val id = windowSeq++
+        val followsFilePicker = spec.compactFullscreen || (ownerId != null && ownerId in filePickerDialogs)
+        if (followsFilePicker) filePickerDialogs += id
+        val app = DesktopApp(
+            label = spec.title.toString(),
+            packageName = "$internalDialogPackagePrefix.$id",
+            glyph = "▣",
+            description = "Material 3 弹窗窗口",
+        )
+        val parentWidth = windowLayer.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
+        val parentHeight = windowLayer.height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
+        val fillCompact = spec.compactFullscreen && (parentWidth < dp(720) || parentHeight < dp(620))
+        val titleBarHeight = if (spec.compactFullscreen && !fillCompact &&
+            customization.windowChromeStyle == DesktopWindowChromeStyle.TitleBar) {
+            dp(customization.windowTitleBarHeightDp.coerceIn(32, 72))
+        } else 0
+        val finalBounds = DesktopCoreNative.defaultCenteredWindowBounds(
+            parentWidth = parentWidth,
+            parentHeight = parentHeight,
+            inset = if (fillCompact) 0 else if (spec.compactFullscreen) dp(24) else dp(12),
+            preferredWidth = if (fillCompact) parentWidth else dp(spec.preferredWidthDp),
+            preferredHeight = if (fillCompact) parentHeight else dp(spec.preferredHeightDp) + titleBarHeight,
+            cascadeIndex = if (spec.compactFullscreen) 0 else columnViews.size,
+            cascadeStep = dp(10),
+        )
+        spec.onHostSize?.invoke(parentWidth, parentHeight, finalBounds.width(), finalBounds.height())
+        val state = niriManager.addWindow(
+            id = id,
+            app = app,
+            initialFloatingBounds = finalBounds,
+            openFloating = true,
+        )
+        desktopWindows[id] = DesktopWindow(id, app, Rect(finalBounds), DisplayMode.PlaceholderSurface, "Material 3 弹窗窗口")
+        windowApps[id] = app
+
+        val frame = BorderlessDesktopWindow(
+            context = this,
+            windowId = id,
+            onFocusRequested = { focusColumn(it) },
+            onMinimizeRequested = { minimizeWindow(it) },
+            onFullscreenRequested = { },
+            onCloseRequested = { handle.dismiss() },
+            onBoundsChanged = { windowId, bounds ->
+                desktopWindows[windowId]?.bounds?.set(bounds)
+                niriManager.updateBounds(windowId, bounds)
+            },
+            onMoveFinished = { _, _ -> },
+            onResizeFinished = { _, _ -> },
+            dialogStyle = true,
+            title = app.label,
+            icon = resolveLauncherIconFast(app),
+            chromeStyle = if (fillCompact) DesktopWindowChromeStyle.Handle else customization.windowChromeStyle,
+            titleBarHeightDp = customization.windowTitleBarHeightDp,
+            edgeResizeAllowed = ::edgeResizeAllowed,
+        ).apply {
+            tag = id
+            if (fillCompact) {
+                clipToOutline = false
+                setBackgroundColor(Material3Tokens.Surface)
+            }
+            setContent(content)
+            if (followsFilePicker) setDialogChromeVisible(!compactPickerExpanded)
+        }
+
+        attachManagedWindow(id, frame, finalBounds)
+        if (spec.compactFullscreen) {
+            val workspace = windowLayer
+            val workspaceListener = View.OnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+                if (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop) {
+                    workspace.post {
+                        if (columnViews[id] !== frame || frame.parent !== workspace) return@post
+                        val width = workspace.width
+                        val height = workspace.height
+                        if (width <= 0 || height <= 0) return@post
+                        val compact = width < dp(720) || height < dp(620)
+                        val bounds = if (compact) Rect(0, 0, width, height) else DesktopCoreNative.defaultCenteredWindowBounds(
+                            parentWidth = width,
+                            parentHeight = height,
+                            inset = dp(24),
+                            preferredWidth = dp(spec.preferredWidthDp),
+                            preferredHeight = dp(spec.preferredHeightDp) + titleBarHeight,
+                            cascadeIndex = 0,
+                            cascadeStep = dp(10),
+                        )
+                        desktopWindows[id]?.bounds?.set(bounds)
+                        niriManager.updateBounds(id, bounds)
+                        if (!NiriWindowMotion.retargetOpeningBounds(frame, bounds) { frame.applyWindowBounds(it, notify = false) }) {
+                            frame.applyWindowBounds(bounds, notify = false)
+                        }
+                        spec.onHostSize?.invoke(width, height, bounds.width(), bounds.height())
+                    }
+                }
+            }
+            workspace.addOnLayoutChangeListener(workspaceListener)
+            frame.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(view: View) = Unit
+                override fun onViewDetachedFromWindow(view: View) {
+                    workspace.removeOnLayoutChangeListener(workspaceListener)
+                    view.removeOnAttachStateChangeListener(this)
+                }
+            })
+        }
+        spec.onDismiss?.let { desktopDialogDismissCallbacks[id] = it }
+        spec.onDismissRequested?.let { desktopDialogDismissRequestedCallbacks[id] = it }
+        spec.onKey?.let { onKey -> desktopDialogKeyCallbacks[id] = { keyCode, event -> onKey(handle, keyCode, event) } }
+        handle.bindDismiss {
+            if (niriManager.isFocused(id) && ownerId != null && ownerId !in minimizedWindowIds &&
+                ownerId !in closingWindowIds && columnViews[ownerId]?.visibility == View.VISIBLE) {
+                niriManager.focusWindow(ownerId)
+            }
+            removeColumn(id)
+        }
+        refreshDockApps()
+        applyWorkspaceState(state)
+                NiriWindowMotion.openWindow(frame, customization.windowOpenAnimation)
+        return handle
+    }
+}
+
+internal fun MainActivity.DesktopHost.createManagedWindow(id: Int, content: View): BorderlessDesktopWindow = with(hostActivity) {
+    BorderlessDesktopWindow(
+        context = this,
+        windowId = id,
+        onFocusRequested = { focusColumn(it) },
+        onMinimizeRequested = { minimizeWindow(it) },
+        onFullscreenRequested = { toggleFullscreenWindow(it) },
+        onCloseRequested = {
+            if (it == wirelessGuideWindowId) coreGuideDismissedByUser = true
+            removeColumn(it)
+        },
+        onBoundsChanged = { windowId, bounds ->
+            desktopWindows[windowId]?.bounds?.set(bounds)
+            if (niriManager.snapshot().windows.firstOrNull { it.windowId == windowId }?.floating == true) {
+                niriManager.updateBounds(windowId, bounds)
+            }
+
+                },
+        onMoveFinished = { _, _ -> },
+        onResizeFinished = { windowId, bounds ->
+            remoteHostViews[windowId]?.let { remote ->
+                val frame = columnViews[windowId] as? BorderlessDesktopWindow
+                val chromeHeight = frame?.contentTopInsetPx() ?: 0
+                remote.requestRemoteResize(bounds.width(), (bounds.height() - chromeHeight).coerceAtLeast(1), finished = true)
+            }
+            finishWindowResize(windowId)
+        },
+        onUserResize = { windowId, width, height -> remoteHostViews[windowId]?.requestRemoteResize(width, height) },
+        edgeResizeAllowed = ::edgeResizeAllowed,
+        windowActionItems = ::buildWindowActionItems,
+        title = windowApps[id]?.label.orEmpty(),
+        icon = windowApps[id]?.let(::resolveLauncherIconFast),
+        chromeStyle = if (desktopWindowModeActive()) DesktopWindowChromeStyle.TitleBar else customization.windowChromeStyle,
+        titleBarHeightDp = customization.windowTitleBarHeightDp,
+        integratedControls = windowApps[id]?.let(::isHostedToolApp) == true && id !in aswViews && id !in remoteHostViews,
+        integratedControlsInset = desktopWindowModeActive() &&
+            windowApps[id]?.let { isAgentApp(it) || isIdeApp(it) || isFileManagerApp(it) } == true,
+        immersiveControls = windowApps[id]?.let(::mediaKind) in setOf(BuiltinMediaKind.Image, BuiltinMediaKind.Video),
+    ).apply {
+        tag = id
+        setContent(content)
+        setTitleBarEffects(
+            customization.windowTitleBarBlurEnabled,
+            customization.windowTitleBarBlurRadiusDp,
+            customization.windowTitleBarReflectionEnabled,
+        )
+    }
+}
+
+private fun MainActivity.DesktopHost.setMobileHostedFullscreen(id: Int, frame: BorderlessDesktopWindow, enabled: Boolean) {
+    with(hostActivity) {
+        if (enabled) {
+            if (id !in mobileHostedWasFullscreen) {
+                mobileHostedWasFullscreen[id] = frame.fullscreen
+                if (!frame.fullscreen) mobileHostedRestoreBounds[id] = frame.currentBounds()
+            }
+            frame.setMobileFullscreenMode(true)
+            frame.setFullscreenState(true)
+            if (windowLayer.width > 0 && windowLayer.height > 0) {
+                frame.applyWindowBounds(Rect(0, 0, windowLayer.width, windowLayer.height), notify = false)
+            }
+        } else {
+            val wasFullscreen = mobileHostedWasFullscreen.remove(id) ?: return
+            frame.setMobileFullscreenMode(false)
+            frame.setFullscreenState(wasFullscreen)
+            mobileHostedRestoreBounds.remove(id)?.let { frame.applyWindowBounds(it, notify = false) }
+        }
+    }
+}
+
+internal fun MainActivity.DesktopHost.updateMobileHostedWindows(enabled: Boolean) {
+    with(hostActivity) {
+        columnViews.forEach { (id, view) ->
+            val app = windowApps[id]
+            if (app != null && isHostedToolApp(app) && !app.packageName.startsWith(internalDialogPackagePrefix)) {
+                (view as? BorderlessDesktopWindow)?.let { setMobileHostedFullscreen(id, it, enabled) }
+            }
+        }
+        windowLayer.post {
+            refitFullscreenWindows()
+            refreshFullscreenFront(force = true)
+        }
+    }
+}
+
+internal fun MainActivity.DesktopHost.attachManagedWindow(id: Int, frame: BorderlessDesktopWindow, initialBounds: Rect) {
+    with(hostActivity) {
+        columnViews[id] = frame
+        windowLayer.addView(
+            frame,
+            FrameLayout.LayoutParams(initialBounds.width(), initialBounds.height()).apply {
+                gravity = Gravity.TOP or Gravity.LEFT
+                leftMargin = initialBounds.left
+                topMargin = initialBounds.top
+            },
+        )
+        frame.applyWindowBounds(initialBounds, notify = false)
+        WorkbenchBridge.windowsChanged()
+    }
+}
+
+private fun MainActivity.DesktopHost.defaultInitialFloatingBounds(app: DesktopApp, index: Int): Rect = with(hostActivity) {
+    when {
+        isSettingsApp(app) -> DesktopCoreNative.defaultCenteredWindowBounds(
+            parentWidth = windowLayer.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels,
+            parentHeight = windowLayer.height.takeIf { it > 0 }
+                ?: (resources.displayMetrics.heightPixels - dp(layoutMetrics.dockHeightDp + 64)).coerceAtLeast(dp(240)),
+            inset = dp(8),
+            preferredWidth = dp(if (layoutMetrics.compactPhone) 760 else 900),
+            preferredHeight = dp(if (layoutMetrics.compactPhone) 440 else 560),
+            cascadeIndex = index,
+            cascadeStep = dp(12),
+        )
+                isFileManagerApp(app) -> defaultFileManagerWindowBounds(index)
+        isBrowserApp(app) -> DesktopCoreNative.defaultCenteredWindowBounds(
+            parentWidth = windowLayer.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels,
+            parentHeight = windowLayer.height.takeIf { it > 0 }
+                ?: (resources.displayMetrics.heightPixels - dp(layoutMetrics.dockHeightDp + 64)).coerceAtLeast(dp(300)),
+            inset = dp(8),
+            preferredWidth = dp(if (layoutMetrics.compactPhone) 860 else 1060),
+            preferredHeight = dp(if (layoutMetrics.compactPhone) 500 else 640),
+            cascadeIndex = index,
+            cascadeStep = dp(12),
+        )
+        isOfficeApp(app) -> DesktopCoreNative.defaultCenteredWindowBounds(
+            parentWidth = windowLayer.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels,
+            parentHeight = windowLayer.height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels,
+            inset = dp(12),
+            preferredWidth = dp(1120),
+            preferredHeight = dp(760),
+            cascadeIndex = index,
+            cascadeStep = dp(12),
+        )
+        mediaKind(app) != null -> DesktopCoreNative.defaultCenteredWindowBounds(
+            parentWidth = windowLayer.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels,
+            parentHeight = windowLayer.height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels,
+            inset = dp(12), preferredWidth = dp(960), preferredHeight = dp(660), cascadeIndex = index, cascadeStep = dp(12),
+        )
+        // 需求 19：NEKO AGENT 需要多栏布局，默认宽度给足 1120–1360dp（实际仍受屏幕/工作区约束）。
+        isAgentApp(app) -> DesktopCoreNative.defaultCenteredWindowBounds(
+            parentWidth = windowLayer.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels,
+            parentHeight = windowLayer.height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels,
+            inset = dp(10),
+            preferredWidth = dp(if (layoutMetrics.compactPhone) 1120 else 1280),
+            preferredHeight = dp(if (layoutMetrics.compactPhone) 520 else 720),
+            cascadeIndex = index,
+            cascadeStep = dp(12),
+        )
+        // 需求 16 / 18：应用市场、终端使用居中大窗。
+        isMarketApp(app) || isTerminalApp(app) -> DesktopCoreNative.defaultCenteredWindowBounds(
+            parentWidth = windowLayer.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels,
+            parentHeight = windowLayer.height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels,
+            inset = dp(10),
+            preferredWidth = dp(if (layoutMetrics.compactPhone) 820 else 1020),
+            preferredHeight = dp(if (layoutMetrics.compactPhone) 480 else 660),
+            cascadeIndex = index,
+            cascadeStep = dp(12),
+        )
+        else -> defaultLandscapeWindowBounds(index)
+    }
+}
+
+internal fun MainActivity.DesktopHost.defaultLandscapeWindowBounds(index: Int): Rect {
+    with(hostActivity) {
+        val parentWidth = windowLayer.width.takeIf { it > 0 }
+            ?: resources.displayMetrics.widthPixels
+        val parentHeight = windowLayer.height.takeIf { it > 0 }
+            ?: (resources.displayMetrics.heightPixels - dp(layoutMetrics.dockHeightDp + 64)).coerceAtLeast(dp(180))
+        return DesktopCoreNative.defaultLandscapeWindowBounds(
+            parentWidth = parentWidth,
+            parentHeight = parentHeight,
+            inset = dp(8),
+            preferredHeight = dp(if (layoutMetrics.compactPhone) 280 else 360),
+            cascadeIndex = index,
+            cascadeStep = dp(14),
+        )
+    }
+}
+
+private fun MainActivity.DesktopHost.finishWindowResize(id: Int) {
+    with(hostActivity) {
+        if (customization.windowMode != DesktopWindowMode.Rules) return
+        val frame = columnViews[id] as? BorderlessDesktopWindow ?: return
+        if (frame.fullscreen) return
+        if (niriManager.snapshot().windows.firstOrNull { it.windowId == id }?.floating == false) {
+            niriManager.updateBounds(id, frame.currentBounds())
+        }
+        applyWindowManagementMode(animated = true)
+    }
+}
+
+internal fun MainActivity.DesktopHost.snapWindowToHalf(id: Int, left: Boolean) {
+    with(hostActivity) {
+        if (!customization.windowSnappingEnabled || customization.windowMode != DesktopWindowMode.Freeform) return
+        val frame = columnViews[id] as? BorderlessDesktopWindow ?: return
+        val parentWidth = windowLayer.width.takeIf { it > 0 } ?: return
+        val parentHeight = windowLayer.height.takeIf { it > 0 } ?: return
+        val middle = parentWidth / 2
+        frame.setFullscreenState(false)
+        fullscreenRestoreBounds.remove(id)
+        frame.applyWindowBounds(Rect(if (left) 0 else middle, 0, if (left) middle else parentWidth, parentHeight))
+        refreshFullscreenFront()
+    }
+}
+
+private fun MainActivity.DesktopHost.defaultFileManagerWindowBounds(index: Int): Rect {
+    with(hostActivity) {
+        val parentWidth = windowLayer.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
+        val parentHeight = windowLayer.height.takeIf { it > 0 }
+            ?: (resources.displayMetrics.heightPixels - dp(layoutMetrics.dockHeightDp + 64)).coerceAtLeast(dp(220))
+        return DesktopCoreNative.defaultCenteredWindowBounds(
+            parentWidth = parentWidth,
+            parentHeight = parentHeight,
+            inset = dp(8),
+            preferredWidth = dp(if (layoutMetrics.compactPhone) 680 else 780),
+            preferredHeight = dp(if (layoutMetrics.compactPhone) 390 else 470),
+            cascadeIndex = index,
+            cascadeStep = dp(12),
+        )
+    }
+}

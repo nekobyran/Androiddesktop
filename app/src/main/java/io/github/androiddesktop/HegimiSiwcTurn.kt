@@ -1,0 +1,235 @@
+package io.github.androiddesktop
+
+import android.util.Base64
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+
+/** ChatGPT-plan Responses SSE with the same namespaced tool dialect as AinaVol. */
+internal class HegimiSiwcTurn(
+    private val account: HegimiSiwcAccount,
+    private val bus: ShellCommandBus,
+    private val extensions: AgentEngine.ExtensionTools?,
+    private val readImage: (String) -> AgentEngine.ImageView,
+    private val config: AgentEngine.Config,
+    private val onUsage: (AgentEngine.ContextUsage) -> Unit,
+    private val emit: (AgentEngine.Step) -> Unit,
+) {
+    private val steps = ArrayList<AgentEngine.Step>()
+    private val spec = account.config()
+    private val responseSpec = spec.getJSONObject("responses")
+    private val namespace = responseSpec.getJSONObject("namespace").getString("name")
+
+    private fun record(step: AgentEngine.Step) { steps.add(step); emit(step) }
+    private fun result(reply: String = "", error: String? = null) = AgentEngine.Result(reply, steps.toList(), error)
+
+    fun run(history: List<AgentEngine.Step>, userMessage: String, instructions: String,
+        images: List<AgentEngine.ImageView> = emptyList()): AgentEngine.Result {
+        if (!account.pluginEnabled()) return result(error = "请先启用 ChatGPT 账号插件。")
+        if (!account.isConnected()) return result(error = "请先连接 ChatGPT 并授权使用 ChatGPT 计划。")
+        if (config.model.isBlank() || config.model != account.selectedModel())
+            return result(error = "请先从当前 ChatGPT 账号刷新并选择模型。")
+        val input = JSONArray()
+        history.filter { it.role == "user" || it.role == "assistant" }.forEach { item ->
+            input.put(message(item.role, item.text, if (config.imageInput && item.role == "user") item.images else emptyList()))
+        }
+        input.put(message("user", userMessage, images))
+        val tools = toolDefinitions()
+        val allowedTools = (0 until tools.length()).map { tools.getJSONObject(it).getString("name") }.toSet()
+        val completedCalls = HashSet<String>()
+        try {
+            repeat(12) {
+                if (Thread.currentThread().isInterrupted) throw InterruptedException()
+                val request = JSONObject().put("model", config.model).put("instructions", instructions)
+                    .put("input", input).put("store", responseSpec.getBoolean("store"))
+                    .put("stream", responseSpec.getBoolean("stream"))
+                    .put("include", JSONArray().put("reasoning.encrypted_content"))
+                if (tools.length() > 0) request.put("tools", JSONArray().put(JSONObject()
+                    .put("type", "namespace").put("name", namespace)
+                    .put("description", responseSpec.getJSONObject("namespace").getString("description"))
+                    .put("tools", tools)))
+                val response = execute(request)
+                account.clearResponseError()
+                response.optJSONObject("usage")?.let { usage ->
+                    val used = (usage.opt("total_tokens") as? Number)?.toLong()
+                    if (used != null) onUsage(AgentEngine.ContextUsage(used))
+                }
+                val output = response.getJSONArray("output")
+                val calls = ArrayList<JSONObject>()
+                val texts = ArrayList<String>()
+                for (i in 0 until output.length()) {
+                    val item = output.getJSONObject(i)
+                    when (item.optString("type")) {
+                        "message" -> {
+                            val content = item.optJSONArray("content") ?: JSONArray()
+                            val text = (0 until content.length()).mapNotNull { index ->
+                                content.optJSONObject(index)?.takeIf { it.optString("type") == "output_text" }
+                                    ?.optString("text")?.takeIf { it.isNotBlank() }
+                            }.joinToString("")
+                            if (text.isNotBlank()) { texts.add(text); record(AgentEngine.Step("assistant", text)) }
+                        }
+                        "function_call" -> {
+                            check(item.optString("namespace") == namespace) { "工具命名空间不匹配" }
+                            calls.add(item)
+                        }
+                    }
+                    input.put(item)
+                }
+                if (calls.isEmpty()) {
+                    val text = texts.joinToString("\n")
+                    return if (text.isNotBlank()) result(text) else result(error = "模型未返回文本。")
+                }
+                for (call in calls) {
+                    if (Thread.currentThread().isInterrupted) throw InterruptedException()
+                    val name = call.getString("name")
+                    val callId = call.getString("call_id")
+                    check(callId.isNotBlank() && completedCalls.add(callId)) { "工具调用标识重复或为空" }
+                    val arguments = call.optString("arguments", "{}")
+                    record(AgentEngine.Step("tool", "调用 " + name, name, arguments))
+                    val args = try { JSONObject(arguments) } catch (_: Exception) { null }
+                    val viewed = ArrayList<AgentEngine.ImageView>()
+                    val value = when {
+                        name !in allowedTools -> "错误：工具未声明或未启用"
+                        args == null -> "错误：工具参数格式无效"
+                        else -> invoke(name, args, viewed)
+                    }
+                    record(AgentEngine.Step("tool_result", value, name))
+                    input.put(JSONObject().put("type", "function_call_output").put("namespace", namespace)
+                        .put("call_id", callId).put("output", value))
+                    if (viewed.isNotEmpty()) {
+                        record(AgentEngine.Step("image_views", "查看了 " + viewed.size + " 张图片", images = viewed))
+                        input.put(message("user", "以下是刚才请求查看的图片。", viewed))
+                    }
+                }
+            }
+            return result(error = "已达到工具调用轮数上限。")
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            return result(error = "已停止 ChatGPT 对话。")
+        } catch (error: SiwcResponseFailure) {
+            account.reportResponseError(error.code, error.message ?: "请求失败")
+            return result(error = error.message ?: "ChatGPT 请求失败。")
+        } catch (error: Exception) {
+            return result(error = "ChatGPT 对话失败：" + (error.message ?: "未知错误"))
+        }
+    }
+
+    private fun message(role: String, text: String, images: List<AgentEngine.ImageView>): JSONObject {
+        val content = JSONArray()
+        if (text.isNotBlank()) content.put(JSONObject().put("type", if (role == "assistant") "output_text" else "input_text").put("text", text))
+        images.forEach { image ->
+            content.put(JSONObject().put("type", "input_text").put("text", image.title))
+            content.put(JSONObject().put("type", "input_image")
+                .put("image_url", "data:image/jpeg;base64," + Base64.encodeToString(image.bytes, Base64.NO_WRAP)))
+        }
+        return JSONObject().put("type", "message").put("role", role).put("content", content)
+    }
+
+    private fun toolDefinitions(): JSONArray {
+        val result = JSONArray()
+        AgentToolBridge.tools.forEach { tool ->
+            if ((config.imageInput || tool.name != "view_images") && extensions?.nativeEnabled(tool.name) != false)
+                result.put(JSONObject().put("type", "function").put("name", tool.name)
+                    .put("description", tool.description).put("parameters", tool.parameters).put("strict", false))
+        }
+        extensions?.definitions()?.let { items ->
+            for (i in 0 until items.length()) {
+                val function = items.optJSONObject(i)?.optJSONObject("function") ?: continue
+                result.put(JSONObject().put("type", "function").put("name", function.getString("name"))
+                    .put("description", function.optString("description"))
+                    .put("parameters", function.getJSONObject("parameters")).put("strict", false))
+            }
+        }
+        return result
+    }
+
+    private fun invoke(name: String, args: JSONObject, viewed: MutableList<AgentEngine.ImageView>): String {
+        if (AgentToolBridge.findTool(name) != null && extensions?.nativeEnabled(name) == false)
+            return "错误：所属官方插件已停用"
+        if (name == "view_images") {
+            if (!config.imageInput) return "错误：当前模型未启用图片输入"
+            val paths = args.optJSONArray("paths") ?: return "错误：paths 必须包含 1 至 4 个图片路径"
+            if (paths.length() !in 1..4) return "错误：paths 必须包含 1 至 4 个图片路径"
+            val failures = ArrayList<String>()
+            for (i in 0 until paths.length()) {
+                try { viewed.add(readImage(paths.getString(i))) }
+                catch (_: Exception) { failures.add("图片 " + (i + 1) + " 无法读取") }
+            }
+            return "已加载 " + viewed.size + " 张图片。" + if (failures.isEmpty()) "" else " " + failures.joinToString("；")
+        }
+        return if (AgentToolBridge.findTool(name) != null) AgentToolBridge.invoke(bus, name, args) { progress ->
+            record(AgentEngine.Step("tool", progress, name))
+        } else extensions?.invoke(name, args) ?: "错误：未知工具 " + name
+    }
+
+    private fun execute(body: JSONObject): JSONObject {
+        val conn = URL(spec.getString("responses_endpoint")).openConnection() as HttpURLConnection
+        try {
+            conn.instanceFollowRedirects = false
+            conn.requestMethod = "POST"; conn.connectTimeout = 20_000; conn.readTimeout = 120_000; conn.doOutput = true
+            account.authorizeRequest(conn)
+            conn.setRequestProperty("Content-Type", "application/json")
+            conn.setRequestProperty("Accept", "text/event-stream")
+            conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+            val status = conn.responseCode
+            val requestId = conn.getHeaderField("x-request-id").orEmpty()
+            if (status !in 200..299) {
+                val raw = conn.errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText().take(16_384) }.orEmpty()
+                val parsed = runCatching { JSONObject(raw) }.getOrNull()
+                val error = parsed?.optJSONObject("error")
+                val code = error?.optString("code").orEmpty()
+                val param = error?.optString("param").orEmpty()
+                val detail = parsed?.opt("detail")?.takeIf { it is String }?.toString().orEmpty().take(500)
+                val message = "ChatGPT 请求失败（HTTP " + status + ")" +
+                    (if (code.isBlank()) "" else " · " + code) +
+                    (if (param.isBlank()) "" else " · " + param) +
+                    (if (detail.isBlank()) "" else " · " + detail) +
+                    (if (requestId.isBlank()) "" else " · 请求 " + requestId)
+                throw SiwcResponseFailure(code, message)
+            }
+            val reader = conn.inputStream.bufferedReader(Charsets.UTF_8)
+            val data = StringBuilder()
+            var completed: JSONObject? = null
+            fun event() {
+                if (data.isEmpty()) return
+                val event = JSONObject(data.toString())
+                data.setLength(0)
+                when (event.optString("type")) {
+                    "response.completed" -> {
+                        val response = event.getJSONObject("response")
+                        check(response.optString("status") == "completed") { "响应未完成" }
+                        completed = response
+                    }
+                    "response.failed", "response.incomplete", "error" -> {
+                        val response = event.optJSONObject("response")
+                        val error = response?.optJSONObject("error") ?: event.optJSONObject("error")
+                        val code = error?.optString("code").orEmpty()
+                        val param = error?.optString("param").orEmpty()
+                        val reason = response?.optJSONObject("incomplete_details")?.optString("reason").orEmpty()
+                        throw SiwcResponseFailure(code, "ChatGPT 响应未完成" +
+                            (if (code.isBlank()) "" else " · " + code) +
+                            (if (param.isBlank()) "" else " · " + param) +
+                            (if (reason.isBlank()) "" else " · " + reason) +
+                            (if (requestId.isBlank()) "" else " · 请求 " + requestId))
+                    }
+                }
+            }
+            reader.use {
+                while (completed == null) {
+                    if (Thread.currentThread().isInterrupted) throw InterruptedException()
+                    val line = it.readLine() ?: break
+                    if (line.isEmpty()) event()
+                    else if (line.startsWith("data:")) {
+                        if (data.isNotEmpty()) data.append('\n')
+                        data.append(line.substring(5).trimStart())
+                    }
+                }
+            }
+            if (completed == null && data.isNotEmpty()) event()
+            return completed ?: throw SiwcResponseFailure("stream_incomplete", "连接结束但未收到 response.completed。")
+        } finally { account.finishRequest(conn); conn.disconnect() }
+    }
+
+    private class SiwcResponseFailure(val code: String, message: String) : Exception(message)
+}

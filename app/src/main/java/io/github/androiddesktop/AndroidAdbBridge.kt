@@ -21,11 +21,12 @@ import android.sun.security.x509.X509CertInfo
 import io.github.muntashirakon.adb.AbsAdbConnectionManager
 import io.github.muntashirakon.adb.AdbStream
 import io.github.muntashirakon.adb.android.AdbMdns
-import io.github.muntashirakon.adb.android.AndroidUtils
 import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
 import java.net.InetAddress
 import java.security.KeyFactory
 import java.security.KeyPairGenerator
@@ -86,6 +87,10 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
     private val bootstrapLock = Any()
     @Volatile private var lastCoreBootstrapStage: String = "idle"
     @Volatile private var lastCoreBootstrapDetail: String = ""
+    @Volatile private var wirelessCoreRelayInstalled = false
+    @Volatile private var wirelessCoreClasspathPath: String? = null
+    @Volatile private var wirelessCoreRuntimePath: String? = null
+    private val wirelessCoreRelayOpenLock = Any()
 
     fun coreBootstrapDiagnostic(): String =
         "stage=$lastCoreBootstrapStage detail=${lastCoreBootstrapDetail.ifBlank { "none" }.take(600)}"
@@ -95,9 +100,9 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
         val endpoint = AtomicReference<PairingEndpoint?>(null)
         val latch = CountDownLatch(1)
         val mdns = AdbMdns(appContext, AdbMdns.SERVICE_TYPE_TLS_PAIRING) { address: InetAddress?, port: Int ->
-            val host = address?.hostAddress?.takeIf { it.isNotBlank() }
-                ?: runCatching { AndroidUtils.getHostIpAddress(appContext) }.getOrNull()
-                ?: "127.0.0.1"
+            // Keep the resolved mDNS address when present; a port without an address
+            // still belongs to this device's adbd, so fall back to loopback.
+            val host = address?.hostAddress?.takeIf { it.isNotBlank() } ?: LOCAL_PAIRING_HOST
             if (port in 1..65535) {
                 endpoint.set(PairingEndpoint(host, port))
                 latch.countDown()
@@ -117,12 +122,10 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
             return PairingResult(false, false, null, "无线调试内置配对需要 Android 11 或更高版本")
         }
         val endpoint = when {
-            explicitPort != null && explicitPort in 1..65535 -> {
-                val host = cachedPairingEndpoint?.host
-                    ?: runCatching { AndroidUtils.getHostIpAddress(appContext) }.getOrNull()
-                    ?: "127.0.0.1"
-                PairingEndpoint(host, explicitPort)
-            }
+            // The port shown by the system pairing dialog belongs to this device, so the
+            // manual path must pair over loopback rather than an interface or host IP.
+            explicitPort != null && explicitPort in 1..65535 ->
+                PairingEndpoint(LOCAL_PAIRING_HOST, explicitPort)
             else -> cachedPairingEndpoint ?: discoverPairingEndpoint()
         } ?: return PairingResult(false, false, null, "没有发现 _adb-tls-pairing._tcp 服务；请保持“使用配对码配对设备”弹窗打开")
         return pair(pairingCode, endpoint)
@@ -146,9 +149,11 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
             if (!paired) {
                 PairingResult(false, false, endpoint, "adbd 拒绝了本次配对，请重新生成配对码后重试")
             } else {
-                val connected = manager.isConnected || runCatching {
-                    manager.autoConnect(appContext, 8_000L)
-                }.getOrDefault(false) || manager.isConnected
+                // Resolve the post-pair transport through the device-local TLS
+                // connect service only; bootstrap performs the verified shell gate.
+                val connected = manager.isConnected ||
+                    runCatching { connectLocalTls(manager, 4_000L) }.getOrDefault(false) ||
+                    manager.isConnected
                 PairingResult(true, connected, endpoint, if (connected) "配对成功，已连接本机 adbd" else "配对成功，正在等待无线调试连接服务")
             }
         }.getOrElse { error ->
@@ -159,27 +164,145 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
 
     fun connect(timeoutMs: Long = 8_000L): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return false
+        val boundedTimeoutMs = timeoutMs.coerceIn(1_000L, 15_000L)
+        val manager = AndroidAdbConnectionManager.getInstance(appContext)
+        // AbsAdbConnectionManager defaults to an unbounded socket/ADB wait.
+        // Discovery and handshake must fit inside the caller's bootstrap budget.
+        manager.setTimeout(boundedTimeoutMs, TimeUnit.MILLISECONDS)
         val connected = runCatching {
-            val manager = AndroidAdbConnectionManager.getInstance(appContext)
             manager.isConnected ||
-                connectLegacyDeviceTcp(manager) ||
-                manager.autoConnect(appContext, timeoutMs) ||
+                connectLocalTls(manager, boundedTimeoutMs) ||
                 connectDebugEmulatorTcp(manager) ||
                 manager.isConnected
         }.getOrDefault(false)
         return connected
     }
 
-    private fun connectLegacyDeviceTcp(manager: AndroidAdbConnectionManager): Boolean {
-        val host = runCatching { AndroidUtils.getHostIpAddress(appContext) }
-            .getOrNull()
-            ?.trim()
-            ?.takeIf { it.isNotBlank() && it != "127.0.0.1" }
-            ?: return false
-        lastCoreBootstrapStage = "legacy-tcp-connect"
-        lastCoreBootstrapDetail = "probing local device adbd at $host:5555"
-        return runCatching { manager.connect(host, 5555) }.getOrDefault(false) || manager.isConnected
+    /**
+     * Android 11+ advertises two wireless services. autoConnect races _adb._tcp
+     * (legacy plain 5555) against _adb-tls-connect._tcp and lets the first reply
+     * win, which can burn the bootstrap budget on the wrong transport. The
+     * current device's TLS connect service is always local, so follow Shizuku:
+     * discover only _adb-tls-connect._tcp, then connect through 127.0.0.1.
+     * AdbMdns.onServiceResolved only reports hosts matching a local interface
+     * address and a locally bound port, so its resolved host can be ignored.
+     */
+    private fun connectLocalTls(manager: AndroidAdbConnectionManager, timeoutMs: Long): Boolean {
+        manager.setTimeout(timeoutMs.coerceIn(1_000L, 10_000L), TimeUnit.MILLISECONDS)
+        val port = AtomicReference<Int?>(null)
+        val latch = CountDownLatch(1)
+        val mdns = AdbMdns(appContext, AdbMdns.SERVICE_TYPE_TLS_CONNECT) { _: InetAddress?, discovered: Int ->
+            if (discovered in 1..65535) {
+                port.set(discovered)
+                latch.countDown()
+            }
+        }
+        val discoveredPort = try {
+            mdns.start()
+            if (latch.await(timeoutMs.coerceIn(1_000L, 10_000L), TimeUnit.MILLISECONDS)) port.get() else null
+        } finally {
+            runCatching { mdns.stop() }
+        } ?: return false
+        lastCoreBootstrapStage = "tls-connect"
+        lastCoreBootstrapDetail = "connecting loopback adb-tls-connect port $discoveredPort"
+        val connected = runCatching { manager.connect(LOCAL_PAIRING_HOST, discoveredPort) }.getOrDefault(false) || manager.isConnected
+        return connected
     }
+
+    /**
+     * The app cannot connect a shell-labelled abstract socket directly. A short-lived shell-UID
+     * relay runs through the already authorized local adbd, calls connectTrusted (SO_PEERCRED),
+     * writes the binary ready marker, and only then does the app send the core token.
+     */
+    private fun installWirelessCoreRelayBroker() {
+        if (wirelessCoreRelayInstalled) return
+        synchronized(wirelessCoreRelayOpenLock) {
+            if (wirelessCoreRelayInstalled) return
+            CoreLocalTransport.setStreamBroker(object : CoreLocalTransport.StreamBroker {
+                override fun isActive(): Boolean =
+                    AndroidAdbConnectionManager.getInstance(appContext).isConnected
+
+                override fun connect(name: String, readTimeoutMs: Int): CoreLocalTransport.Connection {
+                    if (name != CoreLocalTransport.CONTROL_SOCKET && !CORE_STREAM_NAME.matches(name)) {
+                        throw IOException("wireless core socket rejected: $name")
+                    }
+                    val active = AndroidAdbConnectionManager.getInstance(appContext)
+                    if (!active.isConnected) throw IOException("wireless ADB transport is not connected")
+                    val stream = openWirelessCoreRelay(active, name)
+                    try {
+                        val duplex = AdbRelayDuplex(stream)
+                        awaitRelayReady(duplex)
+                        return CoreLocalTransport.connectDuplex(duplex, readTimeoutMs)
+                    } catch (error: Throwable) {
+                        runCatching { stream.close() }
+                        throw if (error is IOException) error
+                        else IOException("wireless core relay failed: ${error.javaClass.simpleName}", error)
+                    }
+                }
+            })
+            wirelessCoreRelayInstalled = true
+        }
+    }
+
+    private fun openWirelessCoreRelay(
+        manager: AndroidAdbConnectionManager,
+        name: String,
+    ): AdbStream {
+        val command = buildString {
+            val classpath = wirelessCoreClasspathPath
+                ?: throw IOException("wireless core relay has no verified classpath")
+            val runtime = wirelessCoreRuntimePath
+                ?: throw IOException("wireless core relay has no verified app_process runtime")
+            append("CLASSPATH=").append(shellQuote(classpath))
+            append(" ANDROID_DATA=/data ANDROID_ROOT=/system exec ").append(shellQuote(runtime))
+            append(" /system/bin")
+            append(" --nice-name=adesktop_core_relay io.github.androiddesktop.ShellCoreMain")
+            append(" --relay ").append(shellQuote(name))
+        }
+        val future = RELAY_OPEN_EXECUTOR.submit<AdbStream> {
+            synchronized(RELAY_OPEN_LOCK) { manager.openStream("exec:$command") }
+        }
+        return try {
+            future.get(RELAY_OPEN_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        } catch (timeout: TimeoutException) {
+            runCatching { manager.disconnect() }
+            future.cancel(true)
+            throw IOException("wireless core relay start timed out", timeout)
+        } catch (interrupted: InterruptedException) {
+            Thread.currentThread().interrupt()
+            runCatching { manager.disconnect() }
+            future.cancel(true)
+            throw IOException("wireless core relay start interrupted", interrupted)
+        } catch (execution: ExecutionException) {
+            val cause = execution.cause ?: execution
+            if (cause is IOException) throw cause
+            throw IOException("wireless core relay start failed: ${cause.javaClass.simpleName}", cause)
+        }
+    }
+
+    private fun awaitRelayReady(duplex: AdbRelayDuplex) {
+        val ready = ByteArray(RELAY_READY_MARKER.size)
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(RELAY_READY_TIMEOUT_MS)
+        var offset = 0
+        while (offset < ready.size) {
+            val available = runCatching { duplex.available() }.getOrDefault(0)
+            val read = if (available > 0 || duplex.isClosed()) {
+                duplex.getInputStream().read(ready, offset, minOf(ready.size - offset, maxOf(available, 1)))
+            } else {
+                if (System.nanoTime() >= deadline) {
+                    throw IOException("wireless core relay ready timed out")
+                }
+                Thread.sleep(5L)
+                continue
+            }
+            if (read < 0) throw IOException("wireless core relay closed before ready")
+            offset += read
+        }
+        if (!ready.contentEquals(RELAY_READY_MARKER)) {
+            throw IOException("wireless core relay returned an invalid ready marker")
+        }
+    }
+
     private fun connectDebugEmulatorTcp(manager: AndroidAdbConnectionManager): Boolean {
         val debuggable = appContext.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
         val emulator = Build.FINGERPRINT.startsWith("generic", ignoreCase = true) ||
@@ -256,7 +379,7 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
         }
         lastCoreBootstrapStage = "probe-shell"
         lastCoreBootstrapDetail = "verifying current Wireless ADB shell uid"
-        if (!connect(4_000L)) {
+        if (!connect(8_000L)) {
             return BootstrapResult(false, false, "无线 ADB transport 未连接；如果此前配对过，请确认系统无线调试当前已开启。配对历史不代表当前 transport 可用")
         }
         val shell = runCatching { BootstrapShellSession() }.getOrElse { error ->
@@ -394,6 +517,9 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
                     )
                     val startOutput = DesktopCoreNative.adbFirstPid(runCatching { shell.runChecked(detachedStart).output }.getOrDefault(""))
                         .takeIf { it > 0 }?.toString().orEmpty()
+                    wirelessCoreClasspathPath = coreClasspathPath
+                    wirelessCoreRuntimePath = runtime
+                    installWirelessCoreRelayBroker()
 
                     val runtimeReadyDeadlineNanos = minOf(
                         deadlineNanos,
@@ -650,11 +776,49 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
         ShellCommandResult(false, "${error.javaClass.simpleName}: ${error.message}")
     }
 
+    fun isConnected(): Boolean = AndroidAdbConnectionManager.getInstance(appContext).isConnected
+
+    /** Only the device-local, already authorized transport is exposed here. */
+    fun connectedDeviceState(): ShellCommandResult {
+        if (!isConnected()) return ShellCommandResult(false, "ADB 未连接；请先完成无线调试配对并连接")
+        val probe = runShellChecked("true")
+        return if (probe.success) ShellCommandResult(true, "device") else probe
+    }
+
+    fun connectedDevices(): ShellCommandResult {
+        if (!isConnected()) return ShellCommandResult(true, "List of devices attached\n")
+        val serial = runShellChecked("getprop ro.serialno")
+        if (!serial.success) return ShellCommandResult(false, serial.output)
+        val label = serial.output.takeUnless { it.isBlank() || it == "OK" } ?: "(local-adbd)"
+        return ShellCommandResult(true, "List of devices attached\n$label\tdevice")
+    }
+
+    fun transferFile(push: Boolean, localPath: String, remotePath: String): ShellCommandResult = runCatching {
+        val manager = AndroidAdbConnectionManager.getInstance(appContext)
+        check(manager.isConnected) { "ADB 未连接；请先完成无线调试配对并连接" }
+        require(remotePath.isNotBlank()) { "远端路径不能为空" }
+        val local = File(localPath)
+        manager.openStream("sync:").use { stream ->
+            val sync = AdbFileSync(stream.openInputStream(), stream.openOutputStream().buffered(4096))
+            if (push) {
+                val mode = sync.stat(remotePath)
+                val target = if ((mode and 0xf000) == 0x4000) remotePath.trimEnd('/') + "/" + local.name else remotePath
+                require(local.canonicalFile != File(target).canonicalFile) { "本机源文件与远端目标是同一路径" }
+                val bytes = sync.push(local, target)
+                ShellCommandResult(true, "$localPath -> $target: $bytes bytes pushed")
+            } else {
+                val target = if (local.isDirectory) File(local, remotePath.trimEnd('/').substringAfterLast('/')) else local
+                val bytes = sync.pull(remotePath, target)
+                ShellCommandResult(true, "$remotePath -> ${target.path}: $bytes bytes pulled")
+            }
+        }
+    }.getOrElse { error -> ShellCommandResult(false, "ADB 文件传输失败：${error.message ?: error.javaClass.simpleName}") }
+
     fun runShellChecked(command: String, timeoutMs: Long = SHELL_COMMAND_TIMEOUT_MS): ShellCommandResult {
 
         val marker = "__ANDROIDDESKTOP_RC__"
         return runCatching {
-            val raw = runAdbCommand("shell:", "$command; rc=\$?; printf '\\n$marker%s\\n' \"\$rc\"", timeoutMs, marker)
+            val raw = runAdbCommand("shell:", "(\n$command\n); rc=\$?; printf '\\n$marker%s\\n' \"\$rc\"", timeoutMs, marker)
             val markerIndex = raw.lastIndexOf(marker)
             if (markerIndex < 0) {
                 ShellCommandResult(false, raw.ifBlank { "shell 未返回退出码" })
@@ -745,8 +909,9 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
     }
 
         companion object {
+        private const val LOCAL_PAIRING_HOST = "127.0.0.1"
         private val ADB_COMMAND_LOCK = Any()
-                private const val CORE_BOOTSTRAP_TIMEOUT_MS = 15_000L
+                private const val CORE_BOOTSTRAP_TIMEOUT_MS = 45_000L
         private const val CORE_RUNTIME_READY_GRACE_MS = 2_500L
         private const val CORE_RUNTIME_PING_TIMEOUT_MS = 350
         private const val CORE_RUNTIME_POLL_INTERVAL_MS = 150L
@@ -763,6 +928,14 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
         private const val CORE_LOG_PATH = "/data/local/tmp/androiddesktop-core.log"
         private const val CORE_DEX_PATH = "/data/local/tmp/androiddesktop-shell-core.dex"
         private const val CORE_ENTRY_DESCRIPTOR = "Lio/github/androiddesktop/ShellCoreMain;"
+        private val CORE_STREAM_NAME = Regex("adesktop_stream_[0-9]+_[0-9]+")
+        private val RELAY_READY_MARKER = byteArrayOf(0x41, 0x44, 0x52, 0x4C)
+        private const val RELAY_OPEN_TIMEOUT_MS = 6_000L
+        private const val RELAY_READY_TIMEOUT_MS = 10_000L
+        private val RELAY_OPEN_LOCK = Any()
+        private val RELAY_OPEN_EXECUTOR = Executors.newCachedThreadPool { runnable ->
+            Thread(runnable, "Androiddesktop-core-relay-open").apply { isDaemon = true }
+        }
 
         @Volatile
         private var instance: AndroidAdbBridge? = null
@@ -770,6 +943,52 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
         fun get(context: Context): AndroidAdbBridge = instance ?: synchronized(this) {
             instance ?: AndroidAdbBridge(context.applicationContext).also { instance = it }
         }
+    }
+}
+
+private class AdbRelayDuplex(private val stream: AdbStream) : CoreLocalTransport.Duplex {
+    private val relayInput = object : InputStream() {
+        override fun read(): Int {
+            val one = ByteArray(1)
+            val count = read(one, 0, 1)
+            return if (count < 0) -1 else one[0].toInt() and 0xff
+        }
+
+        override fun read(data: ByteArray, offset: Int, count: Int): Int {
+            if (count == 0) return 0
+            return try {
+                stream.read(data, offset, count)
+            } catch (error: IOException) {
+                if (stream.isClosed) -1 else throw error
+            }
+        }
+
+        override fun available(): Int = try {
+            stream.available()
+        } catch (error: IOException) {
+            0
+        }
+    }
+    private val relayOutput = object : OutputStream() {
+        override fun write(value: Int) {
+            stream.write(byteArrayOf(value.toByte()), 0, 1)
+        }
+
+        override fun write(data: ByteArray, offset: Int, count: Int) {
+            if (count > 0) stream.write(data, offset, count)
+        }
+
+        override fun flush() {
+            stream.flush()
+        }
+    }
+
+    override fun getInputStream(): InputStream = relayInput
+    override fun getOutputStream(): OutputStream = relayOutput
+    override fun available(): Int = relayInput.available()
+    override fun isClosed(): Boolean = stream.isClosed
+    override fun close() {
+        stream.close()
     }
 }
 

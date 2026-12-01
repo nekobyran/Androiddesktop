@@ -1,5 +1,6 @@
 use super::package::TextChange;
 use super::spreadsheet::dimensions::DimensionDelta;
+use super::spreadsheet::sheets::SheetDelta;
 use super::spreadsheet::CellDelta;
 use std::collections::VecDeque;
 use std::mem::size_of;
@@ -16,6 +17,9 @@ pub(super) enum Change {
     Dimensions {
         sheet: String,
         delta: DimensionDelta,
+    },
+    Sheets {
+        delta: SheetDelta,
     },
 }
 
@@ -40,6 +44,7 @@ impl Entry {
                             .sum::<usize>()
                 }
                 Change::Dimensions { sheet, delta } => sheet.capacity() + delta.heap_bytes(),
+                Change::Sheets { delta } => delta.heap_bytes(),
             };
         Self {
             before,

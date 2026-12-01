@@ -1,0 +1,6 @@
+.profile-select { max-width: 132px; flex: 0 1 auto; border: 0; border-radius: 999px; background: transparent; color: var(--text); font: inherit; font-size: 12px; cursor: pointer; }
+.profile-select:disabled { cursor: default; opacity: .7; }
+.profile-select:focus-visible, .profile-picker:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.profile-picker { width: 100%; min-width: 0; padding: 8px 9px; border: 1px solid var(--border); border-radius: 8px; color: var(--text); background: var(--surface); }
+.profile-markdown { min-height: 180px !important; max-height: min(45vh, 420px); }
+@media (max-width: 480px) { .profile-select { max-width: 76px; } }

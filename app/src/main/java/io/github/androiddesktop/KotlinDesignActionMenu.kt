@@ -13,7 +13,6 @@ import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.animation.LinearInterpolator
-import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ImageView
@@ -31,22 +30,14 @@ import kotlin.math.roundToInt
 /**
  * Classic-View port of KotlinDesign's AppAdaptiveActionMenu.
  *
- * Geometry and motion intentionally follow the KotlinDesign control: 500 ms open, 150 ms close,
- * trigger-relative placement with screen-edge flipping, 14 dp menu radius, 12 dp item radius,
- * 36 dp rows, and staggered item fades. Androiddesktop keeps a single action-menu primitive so
+ * Trigger-relative placement with screen-edge flipping, 14 dp menu radius, 12 dp item radius,
+ * 36 dp rows, and a shared fade for opening and closing. Androiddesktop keeps a single action-menu primitive so
  * desktop, window, launcher, browser, file and widget actions cannot drift into platform PopupMenu
  * behavior again.
  */
 object KotlinDesignActionMenu {
-    private const val OpenMs = 500L
+    private const val OpenMs = 180L
     private const val CloseMs = 150L
-    private const val OpenFadeMs = 50f
-    private const val ItemFadeInFraction = 0.5f
-    private const val ItemFadeOutFraction = 1f / 3f
-    private const val ItemFadeOutDelayFraction = 1f / 3f
-
-    private val panelOpenEasing = PathInterpolator(0.3f, 0f, 0f, 1f)
-    private val emphasizedAccelerate = PathInterpolator(0.3f, 0f, 0.8f, 0.15f)
     private var active: Handle? = null
 
     data class Item(
@@ -66,8 +57,6 @@ object KotlinDesignActionMenu {
         private val overlay: FrameLayout,
         private val panel: LinearLayout,
         private val rows: List<View>,
-        private val fullHeightPx: Int,
-        private val growsUpward: Boolean,
         private val anchor: View,
     ) {
         private var progress = 0f
@@ -108,7 +97,7 @@ object KotlinDesignActionMenu {
                 interpolator = LinearInterpolator()
                 addUpdateListener { value ->
                     progress = value.animatedValue as Float
-                    applyFrame(progress, closing = true)
+                    applyFrame(progress)
                 }
                 addListener(object : AnimatorListenerAdapter() {
                     private var cancelled = false
@@ -127,17 +116,17 @@ object KotlinDesignActionMenu {
         internal fun show() {
             if (AppMotion.reducedMotion(panel.context)) {
                 progress = 1f
-                applyFrame(1f, closing = false)
+                applyFrame(1f)
                 return
             }
             progress = 0f
-            applyFrame(0f, closing = false)
+            applyFrame(0f)
             animator = ValueAnimator.ofFloat(0f, 1f).apply {
                 duration = OpenMs
                 interpolator = LinearInterpolator()
                 addUpdateListener { value ->
                     progress = value.animatedValue as Float
-                    applyFrame(progress, closing = false)
+                    applyFrame(progress)
                 }
                 start()
             }
@@ -149,34 +138,9 @@ object KotlinDesignActionMenu {
             removeNow()
         }
 
-        private fun applyFrame(value: Float, closing: Boolean) {
-            val controller = value.coerceIn(0f, 1f)
-            val heightFactor = if (closing) {
-                if (controller <= 0f) {
-                    0f
-                } else {
-                    0.35f + 0.65f * reverseEmphasizedAccelerate(controller)
-                }
-            } else {
-                panelOpenEasing.getInterpolation(controller)
-            }
-            val height = (fullHeightPx * heightFactor.coerceIn(0f, 1f)).roundToInt().coerceAtLeast(1)
-            val params = panel.layoutParams as FrameLayout.LayoutParams
-            if (params.height != height) {
-                params.height = height
-                panel.layoutParams = params
-            }
-            panel.translationY = if (growsUpward) (fullHeightPx - height).toFloat() else 0f
-            panel.alpha = if (closing) {
-                val fadeEnd = 1f / 3f
-                if (controller >= fadeEnd) 1f else (controller / fadeEnd).coerceIn(0f, 1f)
-            } else {
-                val fadeEnd = OpenFadeMs / OpenMs.toFloat()
-                if (controller >= fadeEnd) 1f else (controller / fadeEnd).coerceIn(0f, 1f)
-            }
-            rows.forEachIndexed { index, row ->
-                row.alpha = itemAlpha(index, rows.size, controller, closing)
-            }
+        private fun applyFrame(value: Float) {
+            panel.alpha = value.coerceIn(0f, 1f)
+            rows.forEach { it.alpha = 1f }
         }
 
         private fun removeNow() {
@@ -366,7 +330,7 @@ object KotlinDesignActionMenu {
             },
         )
 
-        val handle = Handle(root, overlay, panel, rowViews, fullHeight, growsUpward, anchor)
+        val handle = Handle(root, overlay, panel, rowViews, anchor)
         nodes.forEachIndexed { index, node ->
             val item = (node as? Node.Action)?.item ?: return@forEachIndexed
             rowViews[index].setOnClickListener {
@@ -421,24 +385,6 @@ object KotlinDesignActionMenu {
             dp(56f) + iconSpace + paint.measureText(label)
         }
         return widest.coerceIn(minOf(dp(176f), maxWidth), maxWidth).roundToInt()
-    }
-
-    private fun reverseEmphasizedAccelerate(progress: Float): Float =
-        1f - emphasizedAccelerate.getInterpolation(1f - progress.coerceIn(0f, 1f))
-
-    private fun itemAlpha(index: Int, count: Int, progress: Float, closing: Boolean): Float {
-        if (count <= 1) return progress.coerceIn(0f, 1f)
-        val duration = if (closing) ItemFadeOutFraction else ItemFadeInFraction
-        val finalOffset = if (closing) {
-            1f - ItemFadeOutFraction - ItemFadeOutDelayFraction
-        } else {
-            1f - ItemFadeInFraction
-        }
-        val gap = finalOffset / (count - 1).toFloat()
-        val start = gap * index
-        val end = start + duration
-        if (end <= start) return if (progress >= end) 1f else 0f
-        return ((progress - start) / (end - start)).coerceIn(0f, 1f)
     }
 
     private tailrec fun Context.findActivity(): Activity? = when (this) {

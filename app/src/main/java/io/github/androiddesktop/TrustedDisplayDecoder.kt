@@ -7,10 +7,12 @@ import android.media.MediaFormat
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.view.Surface
 
 import java.io.DataInputStream
+import java.io.ByteArrayOutputStream
 import java.io.EOFException
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -21,6 +23,8 @@ class TrustedDisplayDecoder(
     private val width: Int,
     private val height: Int,
     private val fps: Int,
+    private val maxWidth: Int = width,
+    private val maxHeight: Int = height,
     private val surface: Surface,
     private val codecOwnership: Any,
     private val onConnected: () -> Unit,
@@ -31,8 +35,11 @@ class TrustedDisplayDecoder(
     private val running = AtomicBoolean(false)
     @Volatile private var socket: CoreLocalTransport.Connection? = null
     @Volatile private var worker: Thread? = null
+    private val frameBudget = FrameCpuBudget()
 
     val isRunning: Boolean get() = running.get()
+
+    internal fun setWorkerCpuPercent(percent: Int) = frameBudget.setPercent(percent)
 
     fun start() {
         check(running.compareAndSet(false, true)) { "TrustedDisplayDecoder already started" }
@@ -60,14 +67,20 @@ class TrustedDisplayDecoder(
             socket = connection
             if (!running.get()) return@synchronized
 
-            val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
-                setInteger(MediaFormat.KEY_FRAME_RATE, fps)
-            }
-            decoder = createStartedDecoder(format)
+            decoder = createStartedDecoder()
             val firstFrameReported = AtomicBoolean(false)
-            decoder.setOnFrameRenderedListener({ _, _, _ ->
-                if (running.get() && firstFrameReported.compareAndSet(false, true)) onFrameRendered()
-            }, Handler(Looper.getMainLooper()))
+            var lastFrameNoticeMs = 0L
+            fun listen(codec: MediaCodec) {
+                codec.setOnFrameRenderedListener({ _, _, _ ->
+                    val now = SystemClock.uptimeMillis()
+                    if (running.get() && (firstFrameReported.compareAndSet(false, true) ||
+                            now - lastFrameNoticeMs >= FRAME_CACHE_REFRESH_MS)) {
+                        lastFrameNoticeMs = now
+                        onFrameRendered()
+                    }
+                }, Handler(Looper.getMainLooper()))
+            }
+            listen(decoder)
             if (running.get()) onConnected()
 
 
@@ -75,7 +88,11 @@ class TrustedDisplayDecoder(
             val outputInfo = MediaCodec.BufferInfo()
             var payload = ByteArray(0)
             var firstOutputReported = false
+            var videoReceived = false
+            val pendingConfig = ByteArrayOutputStream()
             while (running.get()) {
+                frameBudget.awaitNextWork()
+                frameBudget.beginWork()
                 val magic = try {
                     input.readInt()
                 } catch (eof: EOFException) {
@@ -88,11 +105,39 @@ class TrustedDisplayDecoder(
                 check(size in 1..MAX_PACKET_BYTES) { "invalid trusted display packet size=$size" }
                 if (payload.size < size) payload = ByteArray(size)
                 input.readFully(payload, 0, size)
-                val outputAvailable = queueInput(decoder, payload, size, ptsUs, flags, outputInfo)
+                if (flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) {
+                    pendingConfig.write(payload, 0, size)
+                    frameBudget.finishWork()
+                    continue
+                }
+                var activeDecoder = decoder ?: error("trusted display decoder not initialized")
+                var inputPayload = payload
+                var inputSize = size
+                if (pendingConfig.size() > 0 && flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0) {
+                    if (supportsAdaptivePlayback(activeDecoder)) {
+                        pendingConfig.write(payload, 0, size)
+                        inputPayload = pendingConfig.toByteArray()
+                        inputSize = inputPayload.size
+                    } else {
+                        if (videoReceived) {
+                            activeDecoder.stop()
+                            activeDecoder.release()
+                            activeDecoder = createStartedDecoder()
+                            decoder = activeDecoder
+                            listen(activeDecoder)
+                        }
+                        val config = pendingConfig.toByteArray()
+                        queueInput(activeDecoder, config, config.size, ptsUs, MediaCodec.BUFFER_FLAG_CODEC_CONFIG, outputInfo)
+                    }
+                    pendingConfig.reset()
+                }
+                val outputAvailable = queueInput(activeDecoder, inputPayload, inputSize, ptsUs, flags, outputInfo)
+                videoReceived = true
                 if (outputAvailable && !firstOutputReported) {
                     firstOutputReported = true
                     onOutputAvailable()
                 }
+                frameBudget.finishWork()
             }
         } catch (error: Throwable) {
             if (running.get()) {
@@ -111,11 +156,16 @@ class TrustedDisplayDecoder(
         }
     }
 
-        private fun createStartedDecoder(format: MediaFormat): MediaCodec {
+        private fun createStartedDecoder(): MediaCodec {
+        fun formatFor(codec: MediaCodec): MediaFormat =
+            MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
+                setInteger(MediaFormat.KEY_FRAME_RATE, fps)
+                configureAdaptiveBounds(codec, this)
+            }
         val primary = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
         val primaryName = primary.name
         try {
-            primary.configure(format, surface, null, 0)
+            primary.configure(formatFor(primary), surface, null, 0)
             primary.start()
             return primary
         } catch (error: MediaCodec.CodecException) {
@@ -125,7 +175,7 @@ class TrustedDisplayDecoder(
             val softwareName = findSoftwareAvcDecoderName(primaryName) ?: throw error
             val software = MediaCodec.createByCodecName(softwareName)
             try {
-                software.configure(format, surface, null, 0)
+                software.configure(formatFor(software), surface, null, 0)
                 software.start()
                 Log.w(TAG, "AVC decoder resource exhausted on $primaryName; using software decoder $softwareName")
                 return software
@@ -137,6 +187,19 @@ class TrustedDisplayDecoder(
         } catch (error: Throwable) {
             runCatching { primary.release() }
             throw error
+        }
+    }
+
+    private fun supportsAdaptivePlayback(codec: MediaCodec): Boolean {
+        val capabilities = codec.codecInfo.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC)
+        return capabilities.isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_AdaptivePlayback) &&
+            capabilities.videoCapabilities.isSizeSupported(maxWidth, maxHeight)
+    }
+
+    private fun configureAdaptiveBounds(codec: MediaCodec, format: MediaFormat) {
+        if (supportsAdaptivePlayback(codec)) {
+            format.setInteger(MediaFormat.KEY_MAX_WIDTH, maxWidth)
+            format.setInteger(MediaFormat.KEY_MAX_HEIGHT, maxHeight)
         }
     }
 
@@ -209,6 +272,7 @@ class TrustedDisplayDecoder(
 
         const val STREAM_MAGIC = 0x41445631
         const val CODEC_TIMEOUT_US = 10_000L
+        const val FRAME_CACHE_REFRESH_MS = 2_000L
         const val MAX_PACKET_BYTES = 8 * 1024 * 1024
     }
 }

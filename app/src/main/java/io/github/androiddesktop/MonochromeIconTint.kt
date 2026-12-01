@@ -26,6 +26,9 @@ import kotlin.math.abs
  *  - 顶栏通知胶囊（TertiaryContainer）内的图标 → `OnTertiaryContainer`；
  *  - 设置页、面板等 Surface 面上的入口图标 → `OnSurfaceVariant`。
  *
+ * 自有 SVG 应用图标（[SvgAppIconRenderer]）已自带 PrimaryContainer / OnPrimaryContainer 动态配色，
+ * 直接返回独立实例。其他应用在 [appIcon] 中使用相同的主题底板和图标边界。
+ *
  * 取形分三步，逐级退化，保证任何图标都能落到纯层级色上：
  *  1. 自适应图标的前景 alpha 本身就是字形时直接使用；透明背景的普通图标也在后续兜底中复用。
  *  2. 统计不透明像素里出现最多的颜色作为底色，与底色差异明显的像素就是字形本身。
@@ -37,7 +40,7 @@ import kotlin.math.abs
  * 再铺一条由层级色向浅色/深色延伸的对角渐变，亮像素落向亮端、暗像素落向暗端。图标原本的明暗层次、
  * 描边粗细和抗锯齿边缘因此保留，观感是一枚有体积感的 Material 单色图标，而不是一张剪影。
  *
- * 结果按 `颜色|源图标识|缓存键` 缓存。键里带源 drawable 的身份：同一个包名会先给出占位图标、
+ * 结果按字形色、底板色、源图身份和调用键缓存。键里带源 drawable 的身份：同一个包名会先给出占位图标、
  * 异步加载完成后再换成真图标，只按包名做键会把占位图标的字形串给真图标。缓存项同时持有源引用，
  * 保证身份标识在条目存活期间不会被复用。开关关闭时零成本直通。
  */
@@ -116,18 +119,27 @@ object MonochromeIconTint {
      * [source] 为 null 时原样返回，方便直接包在 `runCatching { … }.getOrNull()` 结果外面。
      * 缓存保留 ConstantState/Bitmap，每个消费 View 使用独立的可复制图标实例。
      */
+    fun appIcon(
+        key: String,
+        source: Drawable?,
+        color: Int = Material3Tokens.OnPrimaryContainer,
+        resources: android.content.res.Resources? = null,
+    ): Drawable? = of(key, source, color, resources, Material3Tokens.PrimaryContainer)
+
     fun of(
         key: String,
         source: Drawable?,
         color: Int = Material3Tokens.Primary,
         resources: android.content.res.Resources? = null,
+        backplateColor: Int? = null,
     ): Drawable? {
         if (source == null) return null
-        if (!enabled) return copyOf(source, resources)
-        val cacheKey = "${Integer.toHexString(color)}|${System.identityHashCode(source)}|$key"
+        // 自有 SVG 应用图标已按统一主题色绘制，跳过二次染色；仍复制独立实例供各 View 使用。
+        if (!enabled || SvgAppIconRenderer.isThemedIcon(source)) return copyOf(source, resources)
+        val cacheKey = "$color|$backplateColor|${System.identityHashCode(source)}|$key"
         val hit = cache.get(cacheKey)?.takeIf { it.source === source }
         val glyph = hit?.drawable
-            ?: render(source, color)?.also { cache.put(cacheKey, Glyph(source, it)) }
+            ?: render(source, color, backplateColor)?.also { cache.put(cacheKey, Glyph(source, it)) }
         return copyOf(glyph ?: source, resources)
     }
 
@@ -135,7 +147,7 @@ object MonochromeIconTint {
     private fun copyOf(prototype: Drawable, resources: android.content.res.Resources?): Drawable =
         prototype.constantState?.newDrawable(resources)?.mutate() ?: prototype
 
-    private fun render(source: Drawable, color: Int): Drawable? = runCatching {
+    private fun render(source: Drawable, color: Int, backplateColor: Int?): Drawable? = runCatching {
         val layer = glyphLayer(source)
         val mask = Bitmap.createBitmap(GlyphPixels, GlyphPixels, Bitmap.Config.ARGB_8888)
         val previousBounds = Rect(layer.drawable.bounds)
@@ -153,8 +165,35 @@ object MonochromeIconTint {
         } else {
             tileBitmap(color)
         }
-        BitmapDrawable(null, out)
+        if (backplateColor == null) return@runCatching BitmapDrawable(null, out)
+
+        val bitmap = Bitmap.createBitmap(GlyphPixels, GlyphPixels, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        val tile = Rect(0, 0, GlyphPixels, GlyphPixels)
+        val plate = SvgAppIconRenderer.drawBackplate(canvas, tile, backplateColor, Paint(Paint.ANTI_ALIAS_FLAG))
+        val ink = glyph?.let(::glyphBounds)?.takeUnless { it.isEmpty } ?: tile
+        val glyphSide = GlyphPixels * (1f - 2f * SvgAppIconRenderer.GlyphInsetFraction)
+        val scale = glyphSide / maxOf(ink.width(), ink.height())
+        val halfWidth = ink.width() * scale / 2f
+        val halfHeight = ink.height() * scale / 2f
+        canvas.drawBitmap(out, ink, RectF(
+            plate.centerX() - halfWidth, plate.centerY() - halfHeight,
+            plate.centerX() + halfWidth, plate.centerY() + halfHeight,
+        ), Paint(Paint.FILTER_BITMAP_FLAG))
+        out.recycle()
+        BitmapDrawable(null, bitmap)
     }.getOrNull()
+
+    private fun glyphBounds(pixels: IntArray): Rect {
+        val bounds = Rect()
+        for (index in pixels.indices) {
+            if ((pixels[index] ushr 24) < AlphaPixelThreshold) continue
+            val x = index % GlyphPixels
+            val y = index / GlyphPixels
+            bounds.union(x, y, x + 1, y + 1)
+        }
+        return bounds
+    }
 
     /** 自适应图标取 `foreground` 图层：它的 alpha 就是应用自己的字形，比整张合成图干净得多。 */
     private fun glyphLayer(source: Drawable): SourceLayer = when {

@@ -408,10 +408,13 @@ internal class SelfOfficeEngine(
         try {
             when (message.getString("type")) {
                 "command" -> {
-                    current.execute(message.getJSONObject("command"))
+                    val result = current.execute(message.getJSONObject("command"))
                     val info = current.query(infoQuery())
                     unsaved.set(pendingSourceWrite || info.optBoolean("dirty"))
-                    emit(spreadsheetResult(message, info).put("info", info), token)
+                    val response = spreadsheetResult(message, info).put("info", info)
+                    if (result.has("sheets")) response.put("sheets", result.get("sheets"))
+                    if (result.has("activeSheetId")) response.put("activeSheetId", result.get("activeSheetId"))
+                    emit(response, token)
                 }
                 "query" -> {
                     val result = current.query(message.getJSONObject("query"))

@@ -2,13 +2,10 @@ package io.github.androiddesktop
 
 import android.content.Context
 import androidx.core.graphics.ColorUtils
-import androidx.core.content.ContextCompat
-import android.graphics.RenderEffect
 import android.graphics.Rect
-import android.graphics.Shader
+import android.graphics.PointF
 import android.graphics.drawable.Drawable
 import android.graphics.Color
-import android.os.Build
 import android.view.Gravity
 import android.util.Log
 import android.view.MotionEvent
@@ -41,14 +38,34 @@ class BorderlessDesktopWindow(
     private val icon: Drawable? = null,
     private val chromeStyle: DesktopWindowChromeStyle = DesktopWindowChromeStyle.Handle,
     private val titleBarHeightDp: Int = 44,
+    private val integratedControls: Boolean = false,
+    private val integratedControlsInset: Boolean = false,
+    private val immersiveControls: Boolean = false,
+    private val onUserResize: (Int, Int, Int) -> Unit = { _, _, _ -> },
+    private val edgeResizeAllowed: () -> Boolean = { true },
 ) : FrameLayout(context) {
     private val density get() = resources.displayMetrics.density
     private val edgeHitPx get() = dp(20)
     private val minWidthPx get() = dp(280)
     private val minHeightPx get() = dp(170)
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
-    private val contentHost = FrameLayout(context)
+    private val contentHost = WindowEffectContent(context)
+    /** 36dp 窗控胶囊上下各留 5dp，会话栏和工作区从胶囊下方开始。 */
+    private val chromeHeightPx = when {
+        integratedControls && integratedControlsInset -> dp(titleBarHeightDp.coerceIn(46, 72))
+        !integratedControls && chromeStyle == DesktopWindowChromeStyle.TitleBar ->
+            dp(titleBarHeightDp.coerceIn(32, 72))
+        else -> 0
+    }
+    fun contentTopInsetPx(): Int = if (mobileFullscreenActive || !dialogChromeVisible) 0 else chromeHeightPx
+    private var mobileFullscreenActive = false
+    private var dialogChromeVisible = true
     private val handle = FrameLayout(context)
+    private var titleBar: View? = null
+    private var titleEffects: WindowTitleEffects? = null
+    private var windowControls: LinearLayout? = null
+    private var fullscreenButton: ImageButton? = null
+    private var controlsFocused = true
     private var titleLabel: TextView? = null
         private var actionMenu: KotlinDesignActionMenu.Handle? = null
     private var handleDownRawX = 0f
@@ -62,7 +79,6 @@ class BorderlessDesktopWindow(
     private var resizeDownRawY = 0f
     private var resizeStartBounds = Rect()
     private val resizeHud = FrameLayout(context)
-    private val resizeHudIcon = ImageView(context)
     private val resizeHudSize = TextView(context)
     private var resizeHudVisible = false
 
@@ -94,11 +110,27 @@ class BorderlessDesktopWindow(
         }
         clipToOutline = true
 
-        val chromeHeight = if (chromeStyle == DesktopWindowChromeStyle.TitleBar) dp(titleBarHeightDp.coerceIn(32, 72)) else 0
+        val chromeHeight = chromeHeightPx
         addView(contentHost, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT).apply { topMargin = chromeHeight })
 
-        if (chromeStyle == DesktopWindowChromeStyle.TitleBar) {
-            addView(buildTitleBar(chromeHeight), LayoutParams(LayoutParams.MATCH_PARENT, chromeHeight, Gravity.TOP))
+        if (chromeHeight > 0 && !dialogStyle) {
+            titleEffects = WindowTitleEffects(context, contentHost).also {
+                // RenderEffect can extend beyond its view's drawing bounds. Clip the finished
+                // effect at the title strip so it cannot cover the application's content.
+                val clippedTitle = FrameLayout(context).apply {
+                    clipChildren = true
+                    clipToPadding = true
+                    outlineProvider = android.view.ViewOutlineProvider.BOUNDS
+                    clipToOutline = true
+                    addView(it, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+                }
+                addView(clippedTitle, LayoutParams(LayoutParams.MATCH_PARENT, chromeHeight, Gravity.TOP))
+            }
+        }
+        if (chromeHeight > 0 && !integratedControls) {
+            titleBar = buildTitleBar(chromeHeight).also {
+                addView(it, LayoutParams(LayoutParams.MATCH_PARENT, chromeHeight, Gravity.TOP))
+            }
         }
 
         val pill = View(context).apply {
@@ -112,45 +144,38 @@ class BorderlessDesktopWindow(
             setOnClickListener { showActionMenu() }
             setOnTouchListener { view, event -> handleTouch(view, event) }
         }
-        if (chromeStyle == DesktopWindowChromeStyle.Handle) {
+        if (chromeHeight == 0 || integratedControls) {
             addView(
                 handle,
                 LayoutParams(dp(96), dp(24), Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
-                    topMargin = dp(4)
+                    topMargin = if (chromeHeight > 0) (chromeHeight - dp(24)) / 2 else dp(4)
                 }
             )
+        }
+        if (integratedControls) {
+            val controls = LinearLayout(context).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                background = Material3Tokens.surface(Material3Tokens.SurfaceContainerHigh, dp(18))
+                addWindowButtons()
+            }
+            windowControls = controls
+            addView(controls, LayoutParams(LayoutParams.WRAP_CONTENT, dp(36), Gravity.TOP or Gravity.END).apply {
+                topMargin = if (chromeHeight > 0) (chromeHeight - dp(36)) / 2 else dp(5)
+                marginEnd = dp(6)
+            })
         }
         buildResizeHud()
     }
 
-    /**
-     * 拖边缘缩放时的窗口浮层：画面先盖一层毛玻璃质感，中心是应用图标，右下角是当前像素尺寸。
-     *
-     * 内嵌窗口的内容是 SurfaceView，SurfaceView 的画面由 SurfaceFlinger 合成在窗口下面，
-     * 挂在父视图上的 RenderEffect 糊不到它，所以这里用一层近乎不透明的 scrim 盖住中间排版过程；
-     * 普通 View 内容（设置、文件管理、浏览器）则同时吃到 RenderEffect 的真模糊。
-     */
+    /** Shows dimensions while resizing. */
     private fun buildResizeHud() {
         resizeHud.apply {
             visibility = View.GONE
             alpha = 0f
             isClickable = false
             isFocusable = false
-            background = Material3Tokens.surface(
-                ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHighest, ResizeHudScrimAlpha),
-                dp(18),
-            )
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
-        resizeHudIcon.apply {
-            setImageDrawable(icon ?: ContextCompat.getDrawable(context, R.drawable.ic_material_apps_24))
-            if (icon == null) {
-                imageTintList = android.content.res.ColorStateList.valueOf(Material3Tokens.Primary)
-            }
-            scaleType = ImageView.ScaleType.FIT_CENTER
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        }
-        resizeHud.addView(resizeHudIcon, LayoutParams(dp(72), dp(72), Gravity.CENTER))
         resizeHudSize.apply {
             setTextColor(Material3Tokens.OnSurface)
             textSize = 12f
@@ -178,7 +203,6 @@ class BorderlessDesktopWindow(
         }
         resizeHudVisible = true
         updateResizeHud()
-        applyContentBlur(dp(ResizeBlurRadiusDp).toFloat())
         resizeHud.apply {
             visibility = View.VISIBLE
             animate().cancel()
@@ -186,17 +210,6 @@ class BorderlessDesktopWindow(
                 .alpha(1f)
                 .setDuration(AppMotion.duration(context, ResizeHudFadeInMs))
                 .setInterpolator(MotionTokens.EaseOut)
-                .start()
-        }
-        resizeHudIcon.apply {
-            animate().cancel()
-            scaleX = ResizeIconStartScale
-            scaleY = ResizeIconStartScale
-            animate()
-                .scaleX(1f)
-                .scaleY(1f)
-                .setDuration(AppMotion.duration(context, ResizeIconScaleMs))
-                .setInterpolator(MotionTokens.DmsEmphasizedDecel)
                 .start()
         }
     }
@@ -210,7 +223,6 @@ class BorderlessDesktopWindow(
     private fun hideResizeHud() {
         if (!resizeHudVisible) return
         resizeHudVisible = false
-        applyContentBlur(0f)
         resizeHud.animate().cancel()
         resizeHud.animate()
             .alpha(0f)
@@ -218,18 +230,6 @@ class BorderlessDesktopWindow(
             .setInterpolator(MotionTokens.EaseOut)
             .withEndAction { if (!resizeHudVisible) resizeHud.visibility = View.GONE }
             .start()
-    }
-
-    /** 真模糊只对普通 View 内容有效；SurfaceView 由上面那层 scrim 负责挡住中间排版帧。 */
-    private fun applyContentBlur(radiusPx: Float) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
-        contentHost.setRenderEffect(
-            if (radiusPx <= 0f) {
-                null
-            } else {
-                RenderEffect.createBlurEffect(radiusPx, radiusPx, Shader.TileMode.CLAMP)
-            },
-        )
     }
 
     private fun buildTitleBar(heightPx: Int): View = LinearLayout(context).apply {
@@ -270,7 +270,10 @@ class BorderlessDesktopWindow(
             }, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
         }
         addView(titleArea, LinearLayout.LayoutParams(0, heightPx, 1f))
+        addWindowButtons()
+    }
 
+    private fun LinearLayout.addWindowButtons() {
         fun action(iconRes: Int, description: String, destructive: Boolean = false, click: () -> Unit): ImageButton =
             ImageButton(context).apply {
                 setImageResource(iconRes)
@@ -284,7 +287,9 @@ class BorderlessDesktopWindow(
             }
         addView(action(R.drawable.ic_minimize_24, "最小化") { onMinimizeRequested(this@BorderlessDesktopWindow.windowId) }, LinearLayout.LayoutParams(dp(36), dp(36)))
         if (!dialogStyle) {
-            addView(action(R.drawable.ic_fullscreen_24, if (fullscreen) "退出全屏" else "全屏") { onFullscreenRequested(this@BorderlessDesktopWindow.windowId) }, LinearLayout.LayoutParams(dp(36), dp(36)))
+            val button = action(R.drawable.ic_fullscreen_24, "全屏") { onFullscreenRequested(this@BorderlessDesktopWindow.windowId) }
+            fullscreenButton = button
+            addView(button, LinearLayout.LayoutParams(dp(36), dp(36)))
         }
         addView(action(R.drawable.ic_close_24, "关闭", destructive = true) { onCloseRequested(this@BorderlessDesktopWindow.windowId) }, LinearLayout.LayoutParams(dp(36), dp(36)))
     }
@@ -293,10 +298,72 @@ class BorderlessDesktopWindow(
         translationZ = 0f
         stateListAnimator = null
     }
+
+    fun setTitleBarEffects(blurEnabled: Boolean, blurRadiusDp: Int, reflectionEnabled: Boolean) {
+        val effects = titleEffects ?: return
+        val enabled = blurEnabled || reflectionEnabled
+        effects.setEffects(blurEnabled, blurRadiusDp, reflectionEnabled)
+        effects.visibility = if (enabled && !mobileFullscreenActive) View.VISIBLE else View.GONE
+        titleBar?.background = Material3Tokens.surface(
+            if (enabled) Color.TRANSPARENT else Material3Tokens.SurfaceContainerHigh,
+            dp(16), Material3Tokens.OutlineVariant, 1,
+        )
+    }
+
     fun setContent(content: View) {
         (content.parent as? ViewGroup)?.removeView(content)
         contentHost.removeAllViews()
         contentHost.addView(content, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        titleEffects?.contentReplaced()
+    }
+
+    /** 需求 17：在应用内容之上再叠一层（例如键位映射覆盖层），不影响 setContent 的清理。 */
+    private var contentOverlay: View? = null
+
+    fun setContentOverlay(view: View?) {
+        contentOverlay?.let { contentHost.removeView(it) }
+        contentOverlay = view
+        if (view != null) {
+            (view.parent as? ViewGroup)?.removeView(view)
+            contentHost.addView(view, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+            view.bringToFront()
+        }
+    }
+
+    fun currentContentOverlay(): View? = contentOverlay
+
+    /**
+     * 把窗口内容坐标系（应用自身内容左上角为原点）的点击换算成窗口 View 本地坐标。
+     *
+     * 只补偿本窗口壳层的偏移：标题栏 chromeHeight 与 contentHost 的 padding。
+     * 内嵌 SurfaceView 由应用自身按缩放居中产生的 letterbox（黑边）无法跨进程感知，
+     * 应用内部自有坐标体系仍由应用自身负责。
+     */
+    fun contentPointToLocal(x: Int, y: Int): PointF =
+        PointF(x + contentHost.paddingLeft.toFloat(), chromeHeightPx + contentHost.paddingTop + y.toFloat())
+
+    /** 需求 01：冻结时盖在内容层上的最后一帧静态图（仅遮住内容，不动标题栏/操作手柄）。 */
+    private var freezeOverlay: ImageView? = null
+
+    fun showFreezeOverlay(frame: android.graphics.Bitmap) {
+        val overlay = freezeOverlay ?: ImageView(context).apply {
+            scaleType = ImageView.ScaleType.FIT_XY
+            isClickable = false
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            contentHost.addView(this, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+            freezeOverlay = this
+        }
+        overlay.setImageBitmap(frame)
+        overlay.visibility = View.VISIBLE
+        overlay.bringToFront()
+        titleEffects?.setSurfaceSamplingAllowed(false)
+    }
+
+    fun clearFreezeOverlay() {
+        val overlay = freezeOverlay ?: return
+        overlay.setImageDrawable(null)
+        overlay.visibility = View.GONE
+        titleEffects?.setSurfaceSamplingAllowed(true)
     }
 
     fun updateTitle(value: String) {
@@ -304,7 +371,7 @@ class BorderlessDesktopWindow(
         titleLabel?.text = value.ifBlank { "Androiddesktop" }
     }
 
-    fun applyWindowBounds(bounds: Rect, notify: Boolean = true) {
+    fun constrainedWindowBounds(bounds: Rect): Rect {
         val parentWidth = (parent as? View)?.width ?: 0
         val parentHeight = (parent as? View)?.height ?: 0
         val width = bounds.width().coerceAtLeast(minWidthPx).let {
@@ -317,11 +384,27 @@ class BorderlessDesktopWindow(
         val maxTop = (parentHeight - height).coerceAtLeast(0)
         val left = if (parentWidth > 0) bounds.left.coerceIn(0, maxLeft) else bounds.left.coerceAtLeast(0)
         val top = if (parentHeight > 0) bounds.top.coerceIn(0, maxTop) else bounds.top.coerceAtLeast(0)
-        val params = (layoutParams as? FrameLayout.LayoutParams) ?: FrameLayout.LayoutParams(width, height)
-        params.width = width
-        params.height = height
-        params.leftMargin = left
-        params.topMargin = top
+        return Rect(left, top, left + width, top + height)
+    }
+
+    fun applyWindowBounds(bounds: Rect, notify: Boolean = true) {
+        val constrained = constrainedWindowBounds(bounds)
+        val params = (layoutParams as? FrameLayout.LayoutParams)
+            ?: FrameLayout.LayoutParams(constrained.width(), constrained.height())
+        params.width = constrained.width()
+        params.height = constrained.height()
+        params.leftMargin = constrained.left
+        params.topMargin = constrained.top
+        layoutParams = params
+        if (notify) notifyBoundsChanged()
+    }
+
+    fun applyWindowPosition(left: Int, top: Int, notify: Boolean = true) {
+        val params = layoutParams as? FrameLayout.LayoutParams ?: return
+        val parentView = parent as? View ?: return
+        val bounds = currentBounds()
+        params.leftMargin = left.coerceIn(0, (parentView.width - bounds.width()).coerceAtLeast(0))
+        params.topMargin = top.coerceIn(0, (parentView.height - bounds.height()).coerceAtLeast(0))
         layoutParams = params
         if (notify) notifyBoundsChanged()
     }
@@ -336,9 +419,56 @@ class BorderlessDesktopWindow(
     }
 
         fun setFullscreenState(value: Boolean) {
-        if (fullscreen != value) pendingResizeEdges = 0
+        if (fullscreen == value) return
+        pendingResizeEdges = 0
         fullscreen = value
+        fullscreenButton?.contentDescription = if (value) "退出全屏" else "全屏"
+        updateImmersiveControls()
         updateHandleDescription()
+    }
+
+    fun setWindowControlsFocused(focused: Boolean) {
+        if (controlsFocused == focused) return
+        controlsFocused = focused
+        updateImmersiveControls()
+    }
+
+    fun setMobileFullscreenMode(value: Boolean) {
+        mobileFullscreenActive = value
+        titleBar?.visibility = if (value) View.GONE else View.VISIBLE
+        titleEffects?.let { it.visibility = if (!value && it.hasEffects()) View.VISIBLE else View.GONE }
+        val params = contentHost.layoutParams as LayoutParams
+        params.topMargin = if (value) 0 else chromeHeightPx
+        contentHost.layoutParams = params
+        (contentHost.getChildAt(0) as? ViewGroup)?.clipToOutline = !value
+        clipToOutline = !value
+        updateImmersiveControls()
+    }
+
+    fun setDialogChromeVisible(visible: Boolean) {
+        if (!dialogStyle || dialogChromeVisible == visible) return
+        dialogChromeVisible = visible
+        titleBar?.visibility = if (visible) View.VISIBLE else View.GONE
+        val params = contentHost.layoutParams as LayoutParams
+        params.topMargin = contentTopInsetPx()
+        contentHost.layoutParams = params
+        updateImmersiveControls()
+    }
+
+    private fun updateImmersiveControls(peek: Boolean = false) {
+        if (mobileFullscreenActive || !dialogChromeVisible) {
+            windowControls?.visibility = View.GONE
+            handle.visibility = View.GONE
+            return
+        }
+        if (!immersiveControls) {
+            windowControls?.visibility = View.VISIBLE
+            handle.visibility = View.VISIBLE
+            return
+        }
+        val show = controlsFocused && (!fullscreen || peek)
+        windowControls?.visibility = if (show) View.VISIBLE else View.INVISIBLE
+        handle.visibility = if (show) View.VISIBLE else View.INVISIBLE
     }
 
     fun setFreeformEnabled(value: Boolean) {
@@ -375,6 +505,9 @@ class BorderlessDesktopWindow(
     }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (immersiveControls && fullscreen && event.actionMasked == MotionEvent.ACTION_DOWN) {
+            updateImmersiveControls(peek = event.y <= dp(44))
+        }
         if (event.actionMasked == MotionEvent.ACTION_MOVE && pendingResizeEdges != 0 && resizeIntent(event)) {
             // A scrolling child can disallow interception; a deliberate edge drag takes priority.
             super.requestDisallowInterceptTouchEvent(false)
@@ -389,8 +522,20 @@ class BorderlessDesktopWindow(
         return handled
     }
 
+    override fun dispatchHoverEvent(event: MotionEvent): Boolean {
+        if (immersiveControls && fullscreen) {
+            updateImmersiveControls(peek = event.actionMasked != MotionEvent.ACTION_HOVER_EXIT && event.y <= dp(44))
+        }
+        return super.dispatchHoverEvent(event)
+    }
+
     override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
                 if (fullscreen) return super.onInterceptTouchEvent(event)
+        if (!edgeResizeAllowed()) {
+            // 桌面显示模式不接受边缘拖动改尺寸，也不能在 ACTION_DOWN 抢占子 View 的点击/滚动。
+            pendingResizeEdges = 0
+            return super.onInterceptTouchEvent(event)
+        }
 
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
@@ -414,6 +559,10 @@ class BorderlessDesktopWindow(
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (fullscreen) return super.onTouchEvent(event)
+        if (!edgeResizeAllowed() && resizeEdges == 0) {
+            pendingResizeEdges = 0
+            return super.onTouchEvent(event)
+        }
         if (resizeEdges == 0 && pendingResizeEdges != 0) {
             when (event.actionMasked) {
                 MotionEvent.ACTION_MOVE -> if (resizeIntent(event)) {
@@ -467,8 +616,6 @@ class BorderlessDesktopWindow(
     override fun onDetachedFromWindow() {
         dismissActionMenu()
         resizeHud.animate().cancel()
-        resizeHudIcon.animate().cancel()
-        applyContentBlur(0f)
         super.onDetachedFromWindow()
     }
 
@@ -478,6 +625,7 @@ class BorderlessDesktopWindow(
                 dismissActionMenu()
                 NiriWindowMotion.cancelBounds(this)
                 onFocusRequested(windowId)
+                view.requestFocus()
                 val bounds = currentBounds()
                 handleDownRawX = event.rawX
                 handleDownRawY = event.rawY
@@ -494,10 +642,9 @@ class BorderlessDesktopWindow(
                 val dy = event.rawY - handleDownRawY
                 if (!handleMoved && (abs(dx) > touchSlop || abs(dy) > touchSlop)) handleMoved = true
                 if (handleMoved) {
-                    val current = currentBounds()
                     val left = handleStartLeft + dx.roundToInt()
                     val top = handleStartTop + dy.roundToInt()
-                    applyWindowBounds(Rect(left, top, left + current.width(), top + current.height()))
+                    applyWindowPosition(left, top)
                 }
                 return true
             }
@@ -587,6 +734,7 @@ class BorderlessDesktopWindow(
             else bottom = (top + minHeightPx).coerceAtMost(parentView.height)
         }
         applyWindowBounds(Rect(left, top, right, bottom))
+        onUserResize(windowId, right - left, (bottom - top - chromeHeightPx).coerceAtLeast(1))
     }
 
     private fun notifyBoundsChanged() = onBoundsChanged(windowId, currentBounds())
@@ -598,16 +746,10 @@ class BorderlessDesktopWindow(
         const val EDGE_RIGHT = 1 shl 2
         const val EDGE_BOTTOM = 1 shl 3
 
-        /** 缩放浮层的毛玻璃 scrim 与尺寸读数底色透明度（0-255）。 */
-        const val ResizeHudScrimAlpha = 226
+        /** 尺寸读数底色透明度（0-255）。 */
         const val ResizeHudBadgeAlpha = 236
-
-        /** 普通 View 内容在缩放期间吃到的高斯半径（dp）。 */
-        const val ResizeBlurRadiusDp = 12
 
         const val ResizeHudFadeInMs = 110L
         const val ResizeHudFadeOutMs = 170L
-        const val ResizeIconScaleMs = 240L
-        const val ResizeIconStartScale = 0.82f
     }
 }

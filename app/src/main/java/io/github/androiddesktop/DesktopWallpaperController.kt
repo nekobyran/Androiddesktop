@@ -35,12 +35,25 @@ class DesktopWallpaperController(
     private var front = primary
     private var back = secondary
     private var state = DesktopCustomization.Default
+    private var renderSettings = WallpaperRenderSettings.Default
+    private var resumed = false
+    /** 视频/HTML 壁纸是独立展示层，与图片层互斥，切走时立即释放解码器或 WebView 时钟。 */
+    private var videoWallpaper: DesktopVideoWallpaperView? = null
+    private var htmlWallpaper: DesktopHtmlWallpaperView? = null
     private val executor: ExecutorService = Executors.newSingleThreadExecutor { task ->
         Thread(task, "AndroiddesktopWallpaper").apply { isDaemon = true }
     }
             private val requestGeneration = AtomicLong(0L)
     private val renderGeneration = AtomicLong(0L)
     private val remoteCache = File(context.filesDir, "wallpaper/remote-last.img")
+    /** 数据包壁纸覆盖来源：filesDir/datapacks/versions/<version>/wallpaper/default.*。 */
+    private val dataPacks = DataPackUpdater(context)
+    /** 已解码的数据包壁纸位图缓存，key 由文件路径 + 大小 + mtime 组成，版本切换后自动失效。 */
+    private var packWallpaperKey: String? = null
+    private var packWallpaperBitmap: Bitmap? = null
+    private var packWallpaperLoadingKey: String? = null
+    /** 解码失败过的 key：同一坏图不重复排队解码，直到文件变化（key 变化）。 */
+    private var packWallpaperFailedKey: String? = null
     private val remoteRefreshRunnable = Runnable {
         loadRemote(requestGeneration.incrementAndGet())
     }
@@ -55,18 +68,30 @@ class DesktopWallpaperController(
         host.addView(secondary, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
     }
 
-            fun apply(customization: DesktopCustomization) {
+    /**
+     * 应用壁纸配置。[renderSettings] 由调用方从 DesktopCustomization 组装；
+     * 缺省时沿用默认渲染参数，保证旧调用点（只传 customization）继续编译。
+     */
+    fun apply(
+        customization: DesktopCustomization,
+        renderSettings: WallpaperRenderSettings = WallpaperRenderSettings.Default,
+    ) {
         state = customization
+        this.renderSettings = renderSettings.sanitized()
         host.removeCallbacks(remoteRefreshRunnable)
         host.removeCallbacks(localRotationRunnable)
         val generation = requestGeneration.incrementAndGet()
         when (customization.wallpaperMode) {
-            DesktopWallpaperMode.BuiltIn -> showDrawable(builtInWallpaper(), customization.wallpaperCrossfadeMs)
+            DesktopWallpaperMode.BuiltIn -> {
+                releaseRichWallpaper()
+                showDrawable(builtInWallpaper(), customization.wallpaperCrossfadeMs)
+            }
             DesktopWallpaperMode.Local -> {
                 loadLocalSelection(generation)
                 scheduleLocalRotation()
             }
             DesktopWallpaperMode.Remote -> {
+                releaseRichWallpaper()
                 loadRemoteCache(generation)
                 loadRemote(generation)
             }
@@ -77,7 +102,65 @@ class DesktopWallpaperController(
         host.removeCallbacks(remoteRefreshRunnable)
         host.removeCallbacks(localRotationRunnable)
         requestGeneration.incrementAndGet()
+        releaseRichWallpaper()
         executor.shutdownNow()
+    }
+
+    /** 渲染参数变更时全量下发：图片层直接重套，视频/HTML 走各自 setRenderSettings。 */
+    fun setRenderSettings(renderSettings: WallpaperRenderSettings) {
+        val normalized = renderSettings.sanitized()
+        if (normalized == this.renderSettings) return
+        this.renderSettings = normalized
+        normalized.applyToView(front)
+        normalized.applyToView(back)
+        videoWallpaper?.setRenderSettings(normalized)
+        htmlWallpaper?.setRenderSettings(normalized)
+    }
+
+    /** 桌面可见时恢复视频/HTML 壁纸（图片壁纸无需 resume）。 */
+    fun onResume() {
+        resumed = true
+        videoWallpaper?.play()
+        htmlWallpaper?.play()
+    }
+
+    /** 桌面不可见（切换应用、锁屏、Activity onPause）时立即释放解码器与 WebView 时钟。 */
+    fun onPause() {
+        resumed = false
+        videoWallpaper?.pause()
+        htmlWallpaper?.pause()
+    }
+
+    private fun hideImageLayers() {
+        front.animate().cancel()
+        back.animate().cancel()
+        front.alpha = 0f
+        back.alpha = 0f
+        front.setImageDrawable(null)
+        back.setImageDrawable(null)
+    }
+
+    private fun releaseVideoWallpaper() {
+        val video = videoWallpaper ?: return
+        videoWallpaper = null
+        video.pause()
+        video.dispose()
+        host.removeView(video)
+    }
+
+    private fun releaseHtmlWallpaper() {
+        val html = htmlWallpaper ?: return
+        htmlWallpaper = null
+        html.pause()
+        html.dispose()
+        host.removeView(html)
+    }
+
+    /** 切到图片/内置/远程壁纸或退出时统一清掉视频与 HTML 层。 */
+    private fun releaseRichWallpaper() {
+        releaseVideoWallpaper()
+        releaseHtmlWallpaper()
+        front.alpha = 1f
     }
 
         private fun wallpaperView(): ImageView = ImageView(context).apply {
@@ -87,7 +170,91 @@ class DesktopWallpaperController(
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
     }
 
-    private fun builtInWallpaper(): Drawable = requireNotNull(context.getDrawable(R.drawable.default_wallpaper))
+    /**
+     * 内置壁纸入口：数据包提供覆盖图时优先使用，否则回退 APK 内置 default_wallpaper。
+     * 解码放在单线程 executor 上，命中缓存时直接返回，避免主线程读大图。
+     */
+    private fun builtInWallpaper(): Drawable =
+        packagedWallpaper() ?: requireNotNull(context.getDrawable(R.drawable.default_wallpaper))
+
+    /**
+     * 读取数据包壁纸覆盖 wallpaper/default.png|jpg|webp。
+     * 首次未命中缓存时返回 null（调用方先回退内置壁纸）并在后台解码，
+     * 解码完成后若仍处内置壁纸模式则立即用新图做一次交叉淡入。
+     */
+    private fun packagedWallpaper(): Drawable? {
+        val file = packWallpaperFile() ?: return null
+        val key = packWallpaperKeyOf(file) ?: return null
+        // 每次新建 BitmapDrawable，避免同一 Drawable 实例被两张 ImageView（交叉淡入）共享。
+        if (packWallpaperKey == key) return packWallpaperBitmap?.let { BitmapDrawable(context.resources, it) }
+        if (packWallpaperFailedKey == key) return null
+        if (packWallpaperLoadingKey != key) {
+            packWallpaperLoadingKey = key
+            executor.execute {
+                val bitmap = runCatching { decodePackBitmap(file) }
+                    .onFailure { Log.w(TAG, "Data pack wallpaper decode failed: ${file.absolutePath}", it) }
+                    .getOrNull()
+                val drawable = bitmap?.let { BitmapDrawable(context.resources, it) }
+                // 在后台线程校验覆盖文件是否已被切版本替换，避免主线程做文件 IO。
+                val stillCurrent = drawable != null && packWallpaperKeyOf(packWallpaperFile()) == key
+                host.post {
+                    // 成功才写位图缓存；失败记 failedKey，同一坏图不反复重试（文件变化后 key 变化会重试）。
+                    if (drawable != null) {
+                        packWallpaperKey = key
+                        packWallpaperBitmap = bitmap
+                        packWallpaperFailedKey = null
+                    } else {
+                        packWallpaperFailedKey = key
+                    }
+                    if (packWallpaperLoadingKey == key) packWallpaperLoadingKey = null
+                    // 用“当前生效覆盖文件是否仍是这张图”替代 generation 判断：切版本后旧图不会误显示。
+                    if (stillCurrent && drawable != null) {
+                        when {
+                            state.wallpaperMode == DesktopWallpaperMode.BuiltIn ->
+                                showDrawable(drawable, state.wallpaperCrossfadeMs)
+                            state.wallpaperMode == DesktopWallpaperMode.Local && localSelectionIsBuiltIn() ->
+                                showDrawable(drawable, state.wallpaperCrossfadeMs)
+                        }
+                    }
+                }
+            }
+        }
+        return null
+    }
+
+    /** 当前生效版本里存在的壁纸覆盖文件（png 优先，其次 jpg / webp）。 */
+    private fun packWallpaperFile(): File? =
+        PACK_WALLPAPER_PATHS.firstNotNullOfOrNull { dataPacks.activeOverrideFor(it) }
+
+    /** 缓存 key：路径 + 大小 + mtime，切版本或替换同名文件都会失效。 */
+    private fun packWallpaperKeyOf(file: File?): String? =
+        file?.let { "${it.absolutePath}:${it.length()}:${it.lastModified()}" }
+
+    /** 数据包壁纸解码：先探尺寸再按 2 的幂降采样到 2560px 以内，避免超大图在主界面 OOM。 */
+    private fun decodePackBitmap(file: File): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        var sample = 1
+        while (maxOf(bounds.outWidth, bounds.outHeight) / sample > MAX_PACK_WALLPAPER_EDGE) sample *= 2
+        return BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })
+    }
+
+    /** 本地壁纸当前轮次是否选中的是内置壁纸（此时才应被数据包覆盖图替换）。 */
+    private fun localSelectionIsBuiltIn(): Boolean {
+        val (candidates, _) = currentLocalCandidates()
+        val epochMinute = System.currentTimeMillis() / MILLIS_PER_MINUTE
+        val index = if (state.wallpaperRotationEnabled && candidates.size > 1) {
+            DesktopCoreNative.wallpaperRotationIndex(
+                itemCount = candidates.size,
+                intervalMinutes = state.wallpaperRefreshMinutes,
+                epochMinute = epochMinute,
+            )
+        } else {
+            0
+        }
+        return candidates[index.coerceIn(0, candidates.lastIndex)] == BUILT_IN_WALLPAPER_ID
+    }
+
     private fun loadLocalSelection(generation: Long) {
         val (candidates, period) = currentLocalCandidates()
         val epochMinute = System.currentTimeMillis() / MILLIS_PER_MINUTE
@@ -107,11 +274,26 @@ class DesktopWallpaperController(
         )
         if (selectedId == BUILT_IN_WALLPAPER_ID) {
             if (generation == requestGeneration.get() && state.wallpaperMode == DesktopWallpaperMode.Local) {
+                releaseRichWallpaper()
                 showDrawable(builtInWallpaper(), state.wallpaperCrossfadeMs)
             }
             return
         }
         val uri = Uri.parse(selectedId)
+        // SAF 返回的 content:// 往往没有扩展名，必须优先用 MIME 判定，否则视频 / HTML 会被当成图片。
+        val mimeType = runCatching { context.contentResolver.getType(uri) }.getOrNull()
+        when (WallpaperSourceKind.of(selectedId, mimeType)) {
+            WallpaperSourceKind.Video -> {
+                showVideoWallpaper(selectedId, uri, generation)
+                return
+            }
+            WallpaperSourceKind.Html -> {
+                showHtmlWallpaper(selectedId, uri, generation)
+                return
+            }
+            WallpaperSourceKind.Image -> Unit
+        }
+        releaseRichWallpaper()
         executor.execute {
             val drawable = runCatching { decodeUri(uri) }
                 .onFailure { Log.w(TAG, "Local wallpaper decode failed", it) }
@@ -122,6 +304,49 @@ class DesktopWallpaperController(
                 }
             }
         }
+    }
+
+    /** 视频壁纸：建立/复用 TextureView 播放器，立即释放图片层。 */
+    private fun showVideoWallpaper(selectedId: String, uri: Uri, generation: Long) {
+        if (generation != requestGeneration.get() || state.wallpaperMode != DesktopWallpaperMode.Local) return
+        hideImageLayers()
+        releaseHtmlWallpaper()
+        val video = videoWallpaper ?: DesktopVideoWallpaperView(context).also { created ->
+            host.addView(
+                created,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                ),
+            )
+            videoWallpaper = created
+        }
+        video.visibility = View.VISIBLE
+        video.setSource(uri, renderSettings, muted = true)
+        if (resumed) video.play() else video.pause()
+        Log.i(TAG, "video wallpaper selected id=$selectedId")
+    }
+
+    /** HTML 壁纸：透明 WebView 铺满，暂停视频与图片层。 */
+    private fun showHtmlWallpaper(selectedId: String, uri: Uri, generation: Long) {
+        if (generation != requestGeneration.get() || state.wallpaperMode != DesktopWallpaperMode.Local) return
+        releaseVideoWallpaper()
+        hideImageLayers()
+        val html = htmlWallpaper ?: DesktopHtmlWallpaperView(context).also { created ->
+            host.addView(
+                created,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                ),
+            )
+            htmlWallpaper = created
+        }
+        html.visibility = View.VISIBLE
+        html.setSource(uri)
+        html.setRenderSettings(renderSettings)
+        if (resumed) html.play() else html.pause()
+        Log.i(TAG, "html wallpaper selected id=$selectedId")
     }
 
     private fun currentLocalCandidates(): Pair<List<String>, Int> {
@@ -294,12 +519,18 @@ class DesktopWallpaperController(
                 private fun showDrawable(drawable: Drawable, durationMs: Int) {
         host.visibility = View.VISIBLE
         host.alpha = 1f
+        // 图片层接管时，视频/HTML 层必须退出，避免两套渲染叠加。
+        if (videoWallpaper != null) releaseVideoWallpaper()
+        if (htmlWallpaper != null) releaseHtmlWallpaper()
         val transition = renderGeneration.incrementAndGet()
         back.animate().cancel()
         front.animate().cancel()
+        renderSettings.applyToView(front)
+        renderSettings.applyToView(back)
 
         if (front.drawable == null) {
             front.setImageDrawable(drawable)
+            renderSettings.applyToView(front) // 位图落地后再套 antiAlias（paint 需在 drawable 上）
             front.alpha = 1f
             back.setImageDrawable(null)
             back.alpha = 0f
@@ -307,6 +538,7 @@ class DesktopWallpaperController(
             val outgoing = front
             val incoming = back
             incoming.setImageDrawable(drawable)
+            renderSettings.applyToView(incoming)
             incoming.alpha = 0f
             val duration = if (AppMotion.reducedMotion(context)) 0L else durationMs.coerceIn(120, 1500).toLong()
             incoming.animate().alpha(1f).setDuration(duration).start()
@@ -333,5 +565,44 @@ class DesktopWallpaperController(
                 const val MAX_REMOTE_BYTES = 24 * 1024 * 1024
         const val MONET_SAMPLE_SIZE = 48
         const val MILLIS_PER_MINUTE = 60_000L
+        const val MAX_PACK_WALLPAPER_EDGE = 2560
+        val PACK_WALLPAPER_PATHS = listOf(
+            "wallpaper/default.png",
+            "wallpaper/default.jpg",
+            "wallpaper/default.webp",
+        )
+    }
+}
+
+/** 本地壁纸源类型：按 URI 扩展名（或 MIME 片段）判定，远程图片仍走图片分支。 */
+enum class WallpaperSourceKind {
+    Image,
+    Video,
+    Html,
+    ;
+
+    companion object {
+        private val VIDEO_EXT = setOf("mp4", "webm", "mkv", "mov", "m4v", "3gp", "avi")
+        private val HTML_EXT = setOf("html", "htm", "xhtml")
+
+        /**
+         * 判定壁纸来源。
+         *
+         * SAF(OpenMultipleDocuments) 选出的 `content://.../document/video:123` 这类 URI 通常没有文件扩展名，
+         * 仅靠扩展名会一律落到 Image 分支，导致视频 / HTML 壁纸「选了但不动」。因此优先用
+         * ContentResolver 提供的 MIME 类型判定，MIME 缺失时才回退扩展名。
+         */
+        fun of(uri: String, mimeType: String? = null): WallpaperSourceKind {
+            val mime = mimeType?.lowercase(java.util.Locale.ROOT).orEmpty()
+            if (mime.startsWith("video/")) return Video
+            if (mime.startsWith("text/html") || mime.startsWith("application/xhtml")) return Html
+            val path = uri.substringBefore('#').substringBefore('?')
+            val extension = path.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT)
+            return when {
+                extension in VIDEO_EXT -> Video
+                extension in HTML_EXT -> Html
+                else -> Image
+            }
+        }
     }
 }

@@ -35,7 +35,9 @@ class DisplayModeLifecycleRegressionTest {
             scenario.onActivity { activity ->
                 val before = Configuration(activity.resources.configuration)
                 activity.onboardingSelectDisplayMode(DesktopDisplayMode.Desktop)
-                assertEquals(DesktopDisplayMode.Desktop, DesktopCustomizationStore(activity).displayMode())
+                assertEquals(DesktopDisplayMode.Desktop, activity.onboardingSelectedMode)
+                assertEquals("Selecting a draft must not persist it", DesktopDisplayMode.Android,
+                    DesktopCustomizationStore(activity).displayMode())
                 MainActivity::class.java.getDeclaredMethod("rebuildDesktopChrome")
                     .apply { isAccessible = true }.invoke(activity)
                 val state = MainActivity::class.java.getDeclaredField("customization").apply { isAccessible = true }
@@ -43,6 +45,10 @@ class DisplayModeLifecycleRegressionTest {
                     DesktopDisplayMode.Android, (state.get(activity) as DesktopCustomization).displayMode)
                 assertEquals(before.densityDpi, activity.resources.configuration.densityDpi)
                 assertEquals(before.fontScale, activity.resources.configuration.fontScale, 0.001f)
+                assertEquals(DesktopDisplayMode.Android, DesktopCustomizationStore(activity).displayMode())
+                activity.onboardingMarkComplete()
+                assertEquals("Finishing must persist the selected mode", DesktopDisplayMode.Desktop,
+                    DesktopCustomizationStore(activity).displayMode())
             }
         }
     }

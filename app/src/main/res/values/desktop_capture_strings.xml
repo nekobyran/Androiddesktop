@@ -1,0 +1,15 @@
+<resources>
+    <string name="desktop_capture_title">截图与录屏</string>
+    <string name="desktop_capture_area">选择区域截图</string>
+    <string name="desktop_capture_window">录制窗口</string>
+    <string name="desktop_capture_start">开始录制</string>
+    <string name="desktop_capture_stop">停止录制</string>
+    <string name="desktop_capture_recording">正在录制：%1$s</string>
+    <string name="desktop_capture_no_window">没有可录制的窗口</string>
+    <string name="desktop_capture_window_closed">窗口已关闭，正在保存录屏</string>
+    <string name="desktop_capture_saved">已保存到设备媒体库</string>
+    <string name="desktop_capture_failed">保存失败：%1$s</string>
+    <string name="desktop_capture_drag_hint">拖动选择截图区域</string>
+    <string name="desktop_capture_refresh">刷新窗口列表</string>
+    <string name="desktop_capture_frame_unavailable">无法获取窗口画面</string>
+</resources>

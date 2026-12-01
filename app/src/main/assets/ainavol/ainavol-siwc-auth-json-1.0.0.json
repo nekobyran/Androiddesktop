@@ -1,0 +1,17 @@
+{
+  "license": "SPDX-License-Identifier: MIT; AinaVol project",
+  "version": "1.0.0",
+  "auth_mode": "siwc",
+  "max_bytes": 131072,
+  "client_id_field": "client_id",
+  "token_groups": ["tokens", "token_response"],
+  "required_scopes": ["resource.invoke", "chatgpt.tokens.use.direct"],
+  "expiry_field": "expires_at",
+  "expiry_unit": "unix-seconds-or-milliseconds",
+  "sources": [
+    "https://developers.openai.com/siwc/token-sharing-open-source/sign-in",
+    "https://developers.openai.com/siwc/token-sharing-open-source/profiles-and-sessions",
+    "https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference",
+    "https://developers.openai.com/codex/auth"
+  ]
+}

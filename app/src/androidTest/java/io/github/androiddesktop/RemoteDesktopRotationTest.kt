@@ -11,7 +11,6 @@ import android.view.Surface
 import android.view.Display
 import android.view.TextureView
 import android.widget.FrameLayout
-import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertEquals
@@ -30,7 +29,7 @@ class RemoteDesktopRotationTest {
     @Test
     fun mirrorReceivesNewFramesAfterMainDisplayRotation() {
         val client = PrivilegedCoreClient(instrumentation.targetContext)
-        val ping = client.ping()
+        val ping = RemoteDesktopTestActivity.awaitCore(client)
         assertTrue(ping.response, ping.success)
 
         var probe: RotationProbeView? = null
@@ -40,7 +39,7 @@ class RemoteDesktopRotationTest {
         var display: PrivilegedCoreClient.TrustedDisplayInfo? = null
 
         try {
-            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            RemoteDesktopTestActivity.launch().use { scenario ->
                 scenario.onActivity { activity ->
                     val candidate = RotationProbeView(activity)
                     probe = candidate
@@ -83,6 +82,7 @@ class RemoteDesktopRotationTest {
                 }
 
                 val decoderError = AtomicReference<String?>()
+                val codecOwnership = Any()
                 val activeDecoder = TrustedDisplayDecoder(
                     streamName = mirror.streamName,
                     connectStream = { client.openDisplayStream(mirror.streamName, 0) },
@@ -90,7 +90,7 @@ class RemoteDesktopRotationTest {
                     height = mirror.height,
                     fps = mirror.fps,
                     surface = requireNotNull(decoderSurface),
-                    codecOwnership = Any(),
+                    codecOwnership = codecOwnership,
                     onConnected = {},
                     onOutputAvailable = {},
                     onFrameRendered = {},
@@ -124,6 +124,39 @@ class RemoteDesktopRotationTest {
                     awaitDecodedColor(activePreview, decoderError, Color.GREEN)
                     val hold = arguments.getString("rotationExternalHoldMs")?.toLong() ?: 0L
                     if (hold > 0L) SystemClock.sleep(hold)
+                } finally {
+                    scenario.onActivity { activity ->
+                        activity.requestedOrientation = activityOrientation
+                    }
+                }
+
+                awaitCondition("main display rotation must return to $initialRotation") {
+                    mainDisplayRotation() == initialRotation
+                }
+                activeDecoder.stop()
+                synchronized(codecOwnership) {}
+                val hidden = client.setDisplayVisible(mirror.displayId, false, releaseDelayMs = 0)
+                assertTrue(hidden.response, hidden.success)
+                awaitCondition("hidden mirror encoder must be released") {
+                    client.displayStats(mirror.displayId).response.contains("encoderLive=false")
+                }
+
+                scenario.onActivity { activity ->
+                    activityOrientation = activity.requestedOrientation
+                    activity.requestedOrientation = if (
+                        activity.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+                    ) ActivityInfo.SCREEN_ORIENTATION_PORTRAIT else ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                }
+                try {
+                    awaitCondition("hidden main display rotation must change from $initialRotation") {
+                        mainDisplayRotation() != initialRotation
+                    }
+                    setProbeColor(probe, Color.MAGENTA)
+                    val resumed = client.setDisplayVisible(mirror.displayId, true)
+                    assertTrue(resumed.response, resumed.success)
+                    decoderError.set(null)
+                    activeDecoder.start()
+                    awaitDecodedColor(activePreview, decoderError, Color.MAGENTA)
                 } finally {
                     scenario.onActivity { activity ->
                         activity.requestedOrientation = activityOrientation

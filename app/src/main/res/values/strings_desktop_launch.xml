@@ -1,0 +1,5 @@
+<resources>
+    <string name="desktop_windows_launch_title">正在启动 Windows 应用</string>
+    <string name="desktop_windows_launch_waiting">正在准备运行环境和应用依赖，首次启动可能需要较长时间。隐藏提示不会中断准备。</string>
+    <string name="desktop_windows_launch_hide">隐藏</string>
+</resources>

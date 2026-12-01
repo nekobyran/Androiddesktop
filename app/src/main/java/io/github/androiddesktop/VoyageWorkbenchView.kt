@@ -3,6 +3,7 @@ package io.github.androiddesktop
 import android.content.Context
 import android.graphics.Color
 import android.graphics.Outline
+import android.graphics.Rect
 import android.graphics.drawable.Drawable
 import android.text.TextUtils
 import android.view.Gravity
@@ -24,6 +25,7 @@ import com.google.android.material.button.MaterialButton
 import eightbitlab.com.blurview.BlurTarget
 import eightbitlab.com.blurview.BlurView
 import java.util.Locale
+import kotlin.math.roundToInt
 
 /**
  * Full-screen VoyageOS-style workbench presentation.
@@ -41,6 +43,10 @@ class VoyageWorkbenchView(
         private val privilegeChannel: () -> DesktopPrivilegeChannel,
     private val onSessionState: (DesktopApp, EmbeddedAppSurfaceView.State) -> Unit,
     private val onOpenStateChanged: (Boolean) -> Unit,
+    /** 移动模式窗口数据源（窗口 id/标题/图标/缩略图），由主代理接到 niriManager.snapshot()。 */
+    private val mobileWindows: () -> List<WorkbenchMobileModeView.MobileWindow> = { emptyList() },
+    /** 移动模式点击缩略图的切换请求，由主代理接到 focusColumn/窗口位置互换。 */
+    private val onMobileSwitch: (WorkbenchMobileModeView.SwitchRequest) -> Unit = {},
 ) : FrameLayout(context) {
 
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -50,9 +56,16 @@ class VoyageWorkbenchView(
     private val contentHost: FrameLayout
     private val railApps: LinearLayout
     private val railCard: BlurView
+
+    /** buildRailCard 的完整产物，避免构造期按子 View 下标反查 ScrollView。 */
+    private class RailViews(val card: BlurView, val scroll: ScrollView, val apps: LinearLayout)
+
     private var picker: View? = null
     private var activeSession: EmbeddedAppSurfaceView? = null
     private var activeIdentity: String = ""
+    /** 第二种模式：移动模式。与「领航工作台」主卡互斥，作为本视图内的独立子层。 */
+    private var mobileMode: WorkbenchMobileModeView? = null
+    private var mobileActive = false
 
     init {
         isClickable = true
@@ -66,11 +79,17 @@ class VoyageWorkbenchView(
         mainCard = buildMainCard()
         addView(mainCard, mainLayoutParams())
 
-        railCard = buildRailCard()
+        val rail = buildRailCard()
+        railCard = rail.card
         addView(railCard, railLayoutParams())
 
         contentHost = mainCard.getChildAt(0) as FrameLayout
-        railApps = ((railCard.getChildAt(0) as LinearLayout).getChildAt(1) as ScrollView).getChildAt(0) as LinearLayout
+        railApps = rail.apps
+        rail.scroll.apply {
+            isFillViewport = false
+            overScrollMode = OVER_SCROLL_NEVER
+            isVerticalScrollBarEnabled = false
+        }
         renderRail()
         restoreSelection()
     }
@@ -79,6 +98,10 @@ class VoyageWorkbenchView(
         if (visibility == View.VISIBLE) return
         visibility = View.VISIBLE
         onOpenStateChanged(true)
+        if (!mobileActive) {
+            mainCard.visibility = View.VISIBLE
+            railCard.visibility = View.VISIBLE
+        }
         alpha = 0f
         mainCard.translationY = dp(18).toFloat()
         mainCard.scaleX = 0.985f
@@ -106,6 +129,10 @@ class VoyageWorkbenchView(
 
     fun close() {
         if (visibility != View.VISIBLE) return
+        if (mobileActive) {
+            mobileActive = false
+            mobileMode?.close()
+        }
         dismissPicker()
         clearSelection()
         releaseActiveSession()
@@ -136,13 +163,80 @@ class VoyageWorkbenchView(
                 mainCard.translationY = 0f
                 mainCard.scaleX = 1f
                 mainCard.scaleY = 1f
+                mainCard.visibility = View.VISIBLE
                 railCard.translationX = 0f
                 railCard.alpha = 1f
+                railCard.visibility = View.VISIBLE
             }
             .start()
     }
 
     fun isOpen(): Boolean = visibility == View.VISIBLE
+
+    // ---- 第二种模式：移动模式 ----
+
+    fun isMobileModeActive(): Boolean = mobileActive
+
+    /** 打开移动模式（工作台的独立应用形态）；主卡与侧栏暂时让位。 */
+    fun openMobileMode() {
+        mobileActive = true
+        if (visibility != View.VISIBLE) open()
+        val mode = ensureMobileMode()
+        dismissPicker()
+        mainCard.animate().cancel()
+        railCard.animate().cancel()
+        mainCard.visibility = View.GONE
+        railCard.visibility = View.GONE
+        mode.setWindows(mobileWindows())
+        mode.open()
+        mode.bringToFront()
+    }
+
+    /** 关闭移动模式，回到领航工作台主卡；若本视图此前未打开则直接整体收起。 */
+    fun closeMobileMode() {
+        if (!mobileActive) return
+        mobileActive = false
+        val mode = mobileMode ?: return
+        mode.close()
+        mainCard.visibility = View.VISIBLE
+        railCard.visibility = View.VISIBLE
+        mainCard.alpha = 1f
+        railCard.alpha = 1f
+        renderRail()
+    }
+
+    /** 刷新移动模式窗口缩略图；仅在该模式激活时生效。 */
+    fun refreshMobileWindows() {
+        if (!mobileActive) return
+        mobileMode?.setWindows(mobileWindows())
+    }
+
+    /** 移动模式主显示区矩形（相对移动模式视图原点，即全屏工作台坐标）；未创建或未布局时返回 null。 */
+    fun mobileModeMainRect(): Rect? {
+        val view = mobileMode ?: return null
+        if (!mobileActive || view.width <= 0 || view.height <= 0) return null
+        val rect = view.mainAreaRect()
+        if (rect.width() <= 1f || rect.height() <= 1f) return null
+        return Rect(
+            rect.left.roundToInt(),
+            rect.top.roundToInt(),
+            rect.right.roundToInt(),
+            rect.bottom.roundToInt(),
+        )
+    }
+
+    private fun ensureMobileMode(): WorkbenchMobileModeView {
+        mobileMode?.let { return it }
+        return WorkbenchMobileModeView(context).also { created ->
+            created.setOnSwitchListener { request -> onMobileSwitch(request) }
+            created.setOnCloseListener { closeMobileMode() }
+            addView(
+                created,
+                LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
+            )
+            mobileMode = created
+        }
+    }
 
         fun refreshIcons() {
         if (visibility != View.VISIBLE) return
@@ -152,6 +246,9 @@ class VoyageWorkbenchView(
     fun release() {
         dismissPicker()
         releaseActiveSession()
+        mobileMode?.release()
+        mobileMode = null
+        mobileActive = false
     }
 
     private fun buildMainCard(): BlurView {
@@ -170,7 +267,7 @@ class VoyageWorkbenchView(
         }
     }
 
-    private fun buildRailCard(): BlurView {
+    private fun buildRailCard(): RailViews {
         val column = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
@@ -181,17 +278,19 @@ class VoyageWorkbenchView(
             iconButton(R.drawable.ic_close_24, context.getString(R.string.workbench_close)) { close() },
             LinearLayout.LayoutParams(dp(52), dp(52)).apply { bottomMargin = dp(6) },
         )
+        // 需求 11：工作台内的第二种模式入口（移动模式）；移动模式主卡让位后仍可从侧栏返回。
+        column.addView(
+            iconButton(R.drawable.ic_smartphone_24, "移动模式") { openMobileMode() },
+            LinearLayout.LayoutParams(dp(52), dp(52)).apply { bottomMargin = dp(6) },
+        )
 
-        val scroll = ScrollView(context).apply {
-            isFillViewport = false
-            overScrollMode = OVER_SCROLL_NEVER
-            isVerticalScrollBarEnabled = false
+        val scroll = ScrollView(context)
+        val apps = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
         }
         scroll.addView(
-            LinearLayout(context).apply {
-                orientation = LinearLayout.VERTICAL
-                gravity = Gravity.CENTER_HORIZONTAL
-            },
+            apps,
             FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
         )
         column.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
@@ -201,7 +300,7 @@ class VoyageWorkbenchView(
             LinearLayout.LayoutParams(dp(52), dp(52)).apply { topMargin = dp(8) },
         )
 
-        return BlurView(context).apply {
+        val card = BlurView(context).apply {
             clipRounded(this, 28)
             setupWith(blurTarget)
                 .setBlurRadius(24f)
@@ -215,6 +314,7 @@ class VoyageWorkbenchView(
             )
             addView(column, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         }
+        return RailViews(card, scroll, apps)
     }
 
     private fun renderRail() {
@@ -505,6 +605,7 @@ class VoyageWorkbenchView(
                     setTextColor(ColorUtils.setAlphaComponent(Material3Tokens.OnSurfaceVariant, 210))
                     gravity = Gravity.CENTER
                 },
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT),
             )
         }
         host.addView(empty, LayoutParams(LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
@@ -606,9 +707,12 @@ class VoyageWorkbenchView(
         MaterialButton(context).apply {
             text = ""
             icon = ContextCompat.getDrawable(context, iconRes)
-            iconTint = android.content.res.ColorStateList.valueOf(Material3Tokens.OnSurface)
+            backgroundTintList = android.content.res.ColorStateList.valueOf(Material3Tokens.Primary)
+            iconTint = android.content.res.ColorStateList.valueOf(Material3Tokens.OnPrimary)
+            iconGravity = MaterialButton.ICON_GRAVITY_TEXT_START
+            gravity = Gravity.CENTER
             iconPadding = 0
-            
+
             insetTop = 0
             insetBottom = 0
             minWidth = 0

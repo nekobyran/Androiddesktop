@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ide_apk_accessibility_services">声明的无障碍服务：\n%1$s\n需用户在系统设置中为此应用单独启用；能否使用以安装后的系统识别为准。</string>
+</resources>

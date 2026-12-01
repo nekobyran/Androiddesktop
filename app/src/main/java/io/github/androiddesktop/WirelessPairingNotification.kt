@@ -210,7 +210,14 @@ class WirelessPairingReplyReceiver : BroadcastReceiver() {
                                 }
                 val persistentCoreReady = bootstrap?.coreStarted == true
 
-                val adbShellReady = pairing.connected || bootstrap?.connected == true
+                // A connected TLS transport is not shell readiness: bootstrap only
+                // accepts uid=2000, so re-check that gate before claiming ADB-ready.
+                val verifiedShell = if (!persistentCoreReady && bootstrap?.connected == true) {
+                    runCatching { bridge.probeShell(2_500L) }.getOrNull()
+                } else {
+                    null
+                }
+                val adbShellReady = persistentCoreReady || verifiedShell?.shellReady == true
                 val message = when {
                     persistentCoreReady -> bootstrap?.message ?: "shell core 已认证并运行"
                     adbShellReady -> "无线 ADB 已配对并连接，但持久 core 启动失败。${bootstrap?.message.orEmpty()}"

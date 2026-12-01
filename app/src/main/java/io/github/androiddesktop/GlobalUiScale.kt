@@ -10,9 +10,13 @@ import kotlin.math.roundToInt
 object GlobalUiScale {
     const val StepPercent = 5
     const val SystemPercent = 100
-    const val DefaultPercent = 80
+    const val DefaultPercent = 100
+    /** Windows 桌面默认 200%；系统 100% 作为独立预设保留。 */
+    const val DesktopDefaultPercent = 200
     private const val PrefsName = "androiddesktop_ui"
     private const val MobileScale = "mobile_scale_percent"
+    private const val MobileScaleExplicit = "mobile_scale_explicit"
+    private const val MobileScaleMigrated = "mobile_scale_default_100"
     private const val DesktopScale = "desktop_scale_percent"
     private const val MobileFont = "mobile_font_percent"
     private const val DesktopFont = "desktop_font_percent"
@@ -22,12 +26,12 @@ object GlobalUiScale {
 
     fun mode(context: Context): DesktopDisplayMode = DesktopCustomizationStore(context).displayMode()
     fun range(context: Context): IntRange = if (mode(context) == DesktopDisplayMode.Desktop) 75..250 else 50..125
-    fun defaultPercent(context: Context): Int = if (mode(context) == DesktopDisplayMode.Desktop) 100 else DefaultPercent
+    fun defaultPercent(context: Context): Int = defaultScale(mode(context))
     fun percent(context: Context): Int = scale(context, mode(context))
     fun scale(context: Context, mode: DesktopDisplayMode): Int {
         initializeProfiles(context)
         val key = if (mode == DesktopDisplayMode.Desktop) DesktopScale else MobileScale
-        val value = context.getSharedPreferences(PrefsName, 0).getInt(key, if (mode == DesktopDisplayMode.Desktop) 100 else DefaultPercent)
+        val value = context.getSharedPreferences(PrefsName, 0).getInt(key, defaultScale(mode))
         return DesktopCoreNative.normalizeDisplayScale(mode == DesktopDisplayMode.Desktop, value)
     }
     fun font(context: Context, mode: DesktopDisplayMode): Int {
@@ -39,7 +43,11 @@ object GlobalUiScale {
     fun setScale(context: Context, mode: DesktopDisplayMode, value: Int): Int {
         initializeProfiles(context)
         val normalized = DesktopCoreNative.normalizeDisplayScale(mode == DesktopDisplayMode.Desktop, value)
-        context.getSharedPreferences(PrefsName, 0).edit().putInt(if (mode == DesktopDisplayMode.Desktop) DesktopScale else MobileScale, normalized).apply()
+        context.getSharedPreferences(PrefsName, 0).edit().apply {
+            putInt(if (mode == DesktopDisplayMode.Desktop) DesktopScale else MobileScale, normalized)
+            if (mode == DesktopDisplayMode.Android) putBoolean(MobileScaleExplicit, true)
+            apply()
+        }
         return normalized
     }
     fun setFont(context: Context, mode: DesktopDisplayMode, value: Int): Int {
@@ -49,8 +57,11 @@ object GlobalUiScale {
         return normalized
     }
     fun reset(context: Context) {
-        context.getSharedPreferences(PrefsName, 0).edit().putInt(DesktopScale, 100).putInt(DesktopFont, 100)
-            .putInt(MobileScale, DefaultPercent).putInt(MobileFont, 100).remove("global_scale_percent").apply()
+        context.getSharedPreferences(PrefsName, 0).edit().putInt(DesktopScale, defaultScale(DesktopDisplayMode.Desktop))
+            .putInt(DesktopFont, 100).putInt(MobileScale, defaultScale(DesktopDisplayMode.Android))
+            .putInt(MobileFont, 100)
+            .putBoolean(MobileScaleExplicit, false).putBoolean(MobileScaleMigrated, true)
+            .remove("global_scale_percent").apply()
     }
     fun profile(platform: Context, mode: DesktopDisplayMode = mode(platform)): Profile {
         val source = platform.resources.configuration
@@ -82,13 +93,25 @@ object GlobalUiScale {
         val title = if (mode(context) == DesktopDisplayMode.Desktop) "Windows 桌面" else "移动"
         return "$title ${percent(context)}% · ${config.densityDpi} dpi · 文字 ${font(context, mode(context))}% · ${config.screenWidthDp}×${config.screenHeightDp} dp"
     }
+    private fun defaultScale(mode: DesktopDisplayMode): Int =
+        if (mode == DesktopDisplayMode.Desktop) DesktopDefaultPercent else DefaultPercent
+
     private fun initializeProfiles(context: Context) {
         val prefs = context.getSharedPreferences(PrefsName, 0)
-        if (prefs.contains(MobileScale)) return
-        // Consume the old user preference once; subsequent reads use only the two current profiles.
-        val oldMobileScale = prefs.getInt("global_scale_percent", DefaultPercent)
-        prefs.edit().putInt(MobileScale, DesktopCoreNative.normalizeDisplayScale(false, oldMobileScale))
-            .putInt(DesktopScale, 100).putInt(MobileFont, 100).putInt(DesktopFont, 100)
-            .remove("global_scale_percent").apply()
+        if (!prefs.contains(MobileScale)) {
+            val oldMobileScale = prefs.getInt("global_scale_percent", DefaultPercent)
+            prefs.edit().putInt(MobileScale, DesktopCoreNative.normalizeDisplayScale(false, oldMobileScale))
+                .putInt(DesktopScale, defaultScale(DesktopDisplayMode.Desktop))
+                .putInt(MobileFont, 100).putInt(DesktopFont, 100)
+                .remove("global_scale_percent").apply()
+        }
+        if (!prefs.getBoolean(MobileScaleMigrated, false)) {
+            val editor = prefs.edit().putBoolean(MobileScaleMigrated, true)
+            if (prefs.getInt(MobileScale, DefaultPercent) == 80 &&
+                !prefs.getBoolean(MobileScaleExplicit, false)) {
+                editor.putInt(MobileScale, DefaultPercent)
+            }
+            editor.apply()
+        }
     }
 }

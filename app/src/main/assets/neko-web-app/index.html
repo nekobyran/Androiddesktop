@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>Web 应用</title>
+  <link rel="stylesheet" href="shell.css">
+  <script src="ainavol-web-bridge-1.0.0.js" defer></script>
+  <script src="shell.js" defer></script>
+</head>
+<body>
+  <main id="shell" class="shell">
+    <header class="header">
+      <div class="identity">
+        <h1 id="title">Web 应用</h1>
+        <p id="url" class="address"></p>
+      </div>
+      <div class="primary-actions" aria-label="应用操作">
+        <button id="back" class="quiet" type="button" disabled>返回</button>
+        <button id="send" class="filled" type="button" disabled>发送到 hegimi</button>
+      </div>
+    </header>
+    <div class="actions" role="group" aria-label="Web 应用工具">
+      <button id="desktop" type="button" hidden>返回桌面</button>
+      <button id="reload" type="button" disabled>重启</button>
+      <button id="log" type="button" disabled aria-controls="drawer">日志</button>
+      <button id="register" type="button" disabled>注册到桌面</button>
+      <button id="install" type="button" hidden>安装容器</button>
+      <button id="plugins" type="button" disabled aria-controls="drawer" aria-expanded="false">插件</button>
+      <button id="agent-result" type="button" hidden aria-controls="drawer">hegimi 结果</button>
+    </div>
+    <div class="status-row">
+      <span id="status-dot" class="status-dot" aria-hidden="true"></span>
+      <span id="status" class="status" role="status">正在连接</span>
+    </div>
+    <p id="permission-hint" class="permission-hint" hidden></p>
+    <div id="progress" class="progress" hidden role="progressbar" aria-label="页面加载进度" aria-valuemin="0" aria-valuemax="100"><span id="progress-bar"></span></div>
+    <section id="drawer" class="drawer" hidden aria-labelledby="drawer-title">
+      <div class="drawer-heading">
+        <h2 id="drawer-title"></h2>
+        <button id="close-drawer" class="quiet" type="button" aria-label="关闭面板">关闭</button>
+      </div>
+      <div id="drawer-body" class="drawer-body"></div>
+    </section>
+    <p id="notice" class="notice" role="status" hidden></p>
+  </main>
+</body>
+</html>

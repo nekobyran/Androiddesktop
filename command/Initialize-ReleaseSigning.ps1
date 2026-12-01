@@ -1,9 +1,9 @@
 $ErrorActionPreference = 'Stop'
 
 $root = (Resolve-Path -Path (Join-Path $PSScriptRoot '..')).Path
-# 与 Build-Release.ps1 / upload.ps1 保持一致：D:\vibecoding\sdk\jdk 是 JetBrains Runtime，
+# 与 Build-Release.ps1 / upload.ps1 保持一致：H:\vibecoding\sdk\jdk 是 JetBrains Runtime，
 # 它的 File.canWrite() 恒为 false，会让任何 Gradle 调用判定工程目录不可写，统一改用 Temurin。
-$javaHome = 'D:\vibecoding\sdk\jdk-temurin21'
+$javaHome = 'H:\vibecoding\sdk\jdk-temurin21'
 $keytool = Join-Path $javaHome 'bin\keytool.exe'
 if (!(Test-Path -Path $keytool)) { throw "keytool missing: $keytool" }
 

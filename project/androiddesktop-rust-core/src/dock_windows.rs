@@ -13,62 +13,44 @@ pub fn dock_window_plan(
         return Err("Dock window arrays must have equal lengths".into());
     }
     let pinned_set: HashSet<&str> = pinned.iter().map(String::as_str).collect();
-    let foreground = ids.iter().enumerate().find_map(|(i, id)| {
-        (*id == focused && flags[i] & 2 == 0).then_some(identities[i].as_str())
-    });
-    let mut groups: HashMap<&str, (i32, Option<i32>)> = HashMap::new();
-    for (i, id) in ids.iter().enumerate() {
-        let group = groups.entry(identities[i].as_str()).or_insert((*id, None));
-        group.0 = *id;
-        if flags[i] & 2 != 0 {
-            group.1 = Some(*id);
-        }
-    }
-    let targets: Vec<i32> = pinned
-        .iter()
-        .map(|key| {
-            groups.get(key.as_str()).map_or(-1, |group| {
-                if to_icon {
-                    group.1.unwrap_or(group.0)
-                } else {
-                    group.0
-                }
-            })
-        })
-        .collect();
-    let mut running = Vec::new();
+    let mut targets = HashMap::new();
+    let mut running_apps = Vec::new();
     let mut previews = Vec::new();
-    let mut seen = HashSet::new();
-    for (i, id) in ids.iter().enumerate() {
-        let key = identities[i].as_str();
-        let builtin = flags[i] & 1 != 0;
-        let minimized = flags[i] & 2 != 0;
-        if !to_icon && minimized {
-            previews.push(*id);
+    for ((&id, identity), &flags) in ids.iter().zip(identities).zip(flags) {
+        let key = identity.as_str();
+        let minimized = flags & 2 != 0;
+        if minimized && !to_icon {
+            previews.push(id);
         }
-        if pinned_set.contains(key) {
-            continue;
-        }
-        if builtin {
-            if (*id != focused || minimized) && (to_icon || !minimized) {
-                previews.push(*id);
+        // Equal priorities choose the most recently opened window of this app.
+        let priority = if id == focused && !minimized {
+            2
+        } else if to_icon && minimized {
+            1
+        } else {
+            0
+        };
+        let target = targets.entry(key).or_insert_with(|| {
+            if !pinned_set.contains(key) {
+                running_apps.push(key);
             }
-        } else if foreground != Some(key) && seen.insert(key) {
-            let group = groups[key];
-            running.push(if to_icon {
-                group.1.unwrap_or(group.0)
-            } else {
-                group.0
-            });
+            (priority, id)
+        });
+        if priority >= target.0 {
+            *target = (priority, id);
         }
     }
     let mut packed = vec![
-        targets.len() as i32,
-        running.len() as i32,
+        pinned.len() as i32,
+        running_apps.len() as i32,
         previews.len() as i32,
     ];
-    packed.extend(targets);
-    packed.extend(running);
+    packed.extend(
+        pinned
+            .iter()
+            .map(|key| targets.get(key.as_str()).map_or(-1, |&(_, id)| id)),
+    );
+    packed.extend(running_apps.iter().map(|key| targets[key].1));
     packed.extend(previews);
     Ok(packed)
 }

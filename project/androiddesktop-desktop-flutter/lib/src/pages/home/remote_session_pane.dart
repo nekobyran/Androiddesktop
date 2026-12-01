@@ -8,6 +8,7 @@ import 'package:media_kit_video/media_kit_video.dart';
 import '../../shared/platform/remote_core_bridge.dart';
 import '../../shared/platform/windows_fullscreen_adapter.dart';
 import 'remote_input_surface.dart';
+import 'remote_live_stream.dart';
 
 class RemoteSessionPane extends StatefulWidget {
   const RemoteSessionPane({
@@ -18,6 +19,7 @@ class RemoteSessionPane extends StatefulWidget {
     required this.onError,
     this.fullscreenAdapter,
     this.videoBuilder,
+    this.onViewportChanged,
   });
 
   final RemoteSessionView session;
@@ -26,14 +28,18 @@ class RemoteSessionPane extends StatefulWidget {
   final ValueChanged<Object> onError;
   final WindowsFullscreenAdapter? fullscreenAdapter;
   final WidgetBuilder? videoBuilder;
+  final ValueChanged<Size>? onViewportChanged;
 
   @override
   State<RemoteSessionPane> createState() => RemoteSessionPaneState();
 }
 
 class RemoteSessionPaneState extends State<RemoteSessionPane> {
+  static const Duration _videoTextureTimeout = Duration(seconds: 8);
+
   Player? _player;
   VideoController? _videoController;
+  RemoteLiveStream? _liveStream;
   final List<StreamSubscription<dynamic>> _playerSubscriptions = [];
   final GlobalKey<RemoteInputSurfaceState> _surfaceKey =
       GlobalKey<RemoteInputSurfaceState>();
@@ -60,19 +66,32 @@ class RemoteSessionPaneState extends State<RemoteSessionPane> {
       );
       _player = player;
       _videoController = VideoController(player);
-      _playerSubscriptions.add(player.stream.error.listen(widget.onError));
-      unawaited(
-        _openRemoteStream().catchError((Object error) {
-          widget.onError(error);
-        }),
+      unawaited(_reportVideoTextureInit(_videoController!));
+      final stream = RemoteLiveStream(
+        open: _openRemoteStream,
+        onError: (error) => widget.onError(error),
       );
+      _liveStream = stream;
+      _playerSubscriptions.add(
+        player.stream.error.listen(stream.onPlayerError),
+      );
+      _playerSubscriptions.add(
+        player.stream.position.listen(stream.onPosition),
+      );
+      _playerSubscriptions.add(
+        player.stream.completed.listen(stream.onCompleted),
+      );
+      stream.load(widget.session.mediaUri);
     }
     _inputErrorSubscription = widget.api
         .watchInputErrors(widget.session.id)
-        .listen(
-          widget.onError,
-          onError: (Object error) => widget.onError(error),
-        );
+        .listen(_onInputError, onError: _onInputError);
+  }
+
+  void _onInputError(Object error) {
+    _surfaceKey.currentState?.resetAfterDisconnect();
+    _fullscreenSurfaceKey.currentState?.resetAfterDisconnect();
+    widget.onError(error);
   }
 
   @override
@@ -81,13 +100,57 @@ class RemoteSessionPaneState extends State<RemoteSessionPane> {
     _fullscreenPresentation = RemoteFullscreenScope.maybeOf(context);
   }
 
+  @override
+  void didUpdateWidget(covariant RemoteSessionPane oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.videoBuilder != null ||
+        widget.session.mediaUri == oldWidget.session.mediaUri) {
+      return;
+    }
+    // A new relay URI means the core restarted the stream; resize keeps the
+    // same URI and is carried by mpv without a reload.
+    _liveStream?.load(widget.session.mediaUri);
+  }
+
   /// Opens the MPEG-TS relay that the core already published for this session.
-  Future<void> _openRemoteStream() async {
+  ///
+  /// Native playback uses libmpv's replace command to avoid a temporary playlist
+  /// and to ensure a new relay URI replaces the previous stream.
+  Future<void> _openRemoteStream(String uri) async {
     final player = _player;
-    if (player == null) return;
-    await player.add(Media(widget.session.mediaUri));
-    await player.jump(0);
+    if (player == null || _closing) return;
+    final platform = player.platform;
+    if (platform is! NativePlayer) {
+      await player.open(Media(uri));
+      return;
+    }
+    if (widget.session.displayMode == RemoteDisplayMode.app) {
+      await _applyLiveLatencyProfile(player);
+    }
+    await platform.command(['loadfile', uri, 'replace']);
     await player.play();
+  }
+
+  /// Keeps the app window's mpv from buffering the live relay before it shows
+  /// the first frame. Mirror and extend keep the default cache.
+  Future<void> _applyLiveLatencyProfile(Player player) async {
+    final platform = player.platform;
+    if (platform is! NativePlayer) return;
+    try {
+      await platform.setProperty('cache', 'no');
+    } catch (_) {
+      // Low-latency tuning is optional; playback must still proceed.
+    }
+  }
+
+  /// Reports a texture-registration failure or timeout through the existing
+  /// error handler; otherwise loadfile/play wait on the controller forever.
+  Future<void> _reportVideoTextureInit(VideoController controller) async {
+    try {
+      await controller.platform.future.timeout(_videoTextureTimeout);
+    } catch (error) {
+      if (mounted) widget.onError(error);
+    }
   }
 
   /// Programmatically triggers fullscreen entry.
@@ -106,6 +169,7 @@ class RemoteSessionPaneState extends State<RemoteSessionPane> {
     _fullscreenOpen = false;
     _releaseFullscreenPresentation();
     if (restoreNative) unawaited(_restoreNativeAfterDispose());
+    _liveStream?.dispose();
     for (final subscription in _playerSubscriptions) {
       unawaited(subscription.cancel());
     }
@@ -129,7 +193,12 @@ class RemoteSessionPaneState extends State<RemoteSessionPane> {
         AppMasterDetailPaneHeader(
           safeAreaTop: false,
           title: session.deviceName,
-          subtitle: '${session.width}×${session.height} · ${session.fps} FPS',
+          subtitle:
+              '${switch (session.displayMode) {
+                RemoteDisplayMode.mirror => '镜像',
+                RemoteDisplayMode.extend => '独立扩展',
+                RemoteDisplayMode.app => '应用',
+              }} · ${session.width}×${session.height} · ${session.fps} FPS',
           leading: Icon(Icons.smartphone_rounded, color: scheme.primary),
           actions: [
             _buildMuteButton(),
@@ -176,13 +245,27 @@ class RemoteSessionPaneState extends State<RemoteSessionPane> {
                 )
               : const SizedBox());
 
-    return RemoteInputSurface(
+    final surface = RemoteInputSurface(
       key: surfaceKey,
       session: widget.session,
       api: widget.api,
       autofocus: autofocus,
       onError: widget.onError,
       child: ColoredBox(color: Colors.black, child: videoWidget),
+    );
+    if (widget.onViewportChanged == null) return surface;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final ratio = MediaQuery.devicePixelRatioOf(context);
+        final size = Size(
+          constraints.maxWidth * ratio,
+          constraints.maxHeight * ratio,
+        );
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) widget.onViewportChanged?.call(size);
+        });
+        return surface;
+      },
     );
   }
 

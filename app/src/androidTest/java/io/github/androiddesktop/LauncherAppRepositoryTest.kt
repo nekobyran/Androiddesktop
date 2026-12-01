@@ -23,6 +23,34 @@ class LauncherAppRepositoryTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
 
     @Test
+    fun packageRefreshKeepsTheLauncherActivityLabelUsedByReconcile() {
+        val testContext = InstrumentationRegistry.getInstrumentation().context
+        val fixturePackage = testContext.packageName
+        val root = File(context.cacheDir, "launcher-activity-label-${System.nanoTime()}")
+        check(!root.exists() && root.mkdirs())
+        try {
+            val pm = context.packageManager
+            val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(fixturePackage)
+            @Suppress("DEPRECATION")
+            val fixture = pm.queryIntentActivities(intent, 0).first()
+            val expectedLabel = fixture.loadLabel(pm).toString()
+            val applicationLabel = fixture.activityInfo.applicationInfo.loadLabel(pm).toString()
+            assertEquals("File drop test fixture", expectedLabel)
+            assertTrue("The fixture must distinguish Activity and application labels", expectedLabel != applicationLabel)
+
+            val repository = repository(root)
+            val reconciled = requireNotNull(repository.reconcileAll(emptyMap()).records[fixturePackage])
+            val refreshed = requireNotNull(repository.resolvePackage(fixturePackage))
+            assertEquals(expectedLabel, reconciled.label)
+            assertEquals("A package update must keep the same launcher label", reconciled, refreshed)
+        } finally {
+            val verified = root.canonicalFile
+            check(verified.name.startsWith("launcher-activity-label-") && verified.parentFile == context.cacheDir.canonicalFile)
+            check(verified.isDirectory && verified.deleteRecursively())
+        }
+    }
+
+    @Test
     fun reconcileKeepsCustomIconOverrideWithoutTouchingSystemCache() {
         val root = testRoot("custom-icon")
         val repository = repository(root)

@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="bottom_bar_show_clock">显示时钟</string>
+    <string name="bottom_bar_show_clock_description">在底栏显示时间，点击查看日期</string>
+    <string name="bottom_bar_show_system">显示系统信息</string>
+    <string name="bottom_bar_show_system_description">在底栏显示电量和网络状态</string>
+    <string name="bottom_bar_show_running">显示运行应用</string>
+    <string name="bottom_bar_show_running_description">显示实际桌面窗口，点击切换或恢复</string>
+    <string name="bottom_bar_clock_description">时间，打开日期和时间</string>
+    <string name="bottom_bar_system_description">系统信息，打开电量和网络状态</string>
+    <string name="bottom_bar_date_time">日期和时间</string>
+    <string name="bottom_bar_system_info">系统信息</string>
+    <string name="bottom_bar_date_time_settings">日期和时间设置</string>
+    <string name="bottom_bar_network_settings">网络设置</string>
+    <string name="bottom_bar_network_disconnected">网络未连接</string>
+    <string name="bottom_bar_network_wifi">Wi-Fi</string>
+    <string name="bottom_bar_network_cellular">移动网络</string>
+    <string name="bottom_bar_network_ethernet">以太网</string>
+    <string name="bottom_bar_network_vpn">VPN</string>
+    <string name="bottom_bar_network_connected">网络已连接</string>
+    <string name="bottom_bar_status_format">%1$s\n%2$s</string>
+    <string name="bottom_bar_window_preview">%1$s 窗口预览，点击切换</string>
+</resources>

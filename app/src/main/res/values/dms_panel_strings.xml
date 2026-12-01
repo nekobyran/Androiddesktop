@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- DMS 控制中心 / DankDash 组件文案（视觉移植自 DMS v1.5.3，MIT License, Avenge Media LLC） -->
+<resources>
+    <string name="dms_uptime_prefix">已运行</string>
+    <string name="dms_uptime_days">%1$d 天</string>
+    <string name="dms_uptime_hours">%1$d 小时</string>
+    <string name="dms_uptime_minutes">%1$d 分</string>
+
+    <string name="dms_cc_brightness">亮度</string>
+    <string name="dms_cc_volume">音量</string>
+
+    <string name="dms_clock_date_pattern">M月d日 EEE</string>
+
+    <string name="dms_calendar_prev_month">上个月</string>
+    <string name="dms_calendar_next_month">下个月</string>
+    <string name="dms_calendar_go_today">回到今天</string>
+    <string name="dms_calendar_selected_today">%1$s · 今天</string>
+    <string name="dms_calendar_date_pattern">M月d日 EEEE</string>
+    <string name="dms_calendar_cell_pattern">yyyy年M月d日 EEEE</string>
+</resources>

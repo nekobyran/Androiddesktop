@@ -1,8 +1,14 @@
+use bzip2::read::MultiBzDecoder;
+use flate2::read::MultiGzDecoder;
 use jni::objects::{JClass, JObject, JString, JValue};
 use jni::sys::jstring;
 use jni::JNIEnv;
+use lzma_rust2::XzReader;
 use serde::Serialize;
-use serde_json::{json, Value};
+use serde_json::Value;
+use sevenz_rust2::{
+    Archive as SevenZArchive, BlockDecoder as SevenZBlockDecoder, Error as SevenZError, Password,
+};
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{Read, Write};
@@ -14,6 +20,29 @@ struct Entry {
     name: String,
     directory: bool,
     size: u64,
+}
+
+#[derive(Serialize)]
+struct Listing {
+    entries: Vec<Entry>,
+    #[serde(skip_serializing_if = "is_false")]
+    encrypted: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    solid: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+impl Listing {
+    fn new(entries: Vec<Entry>) -> Self {
+        Self {
+            entries,
+            encrypted: false,
+            solid: false,
+        }
+    }
 }
 
 type ArchiveResult<T> = Result<T, String>;
@@ -34,7 +63,26 @@ impl PendingFile {
     fn persist_noclobber(self, target: &Path) -> std::io::Result<()> {
         let Self { file, path } = self;
         drop(file);
-        path.persist_noclobber(target).map_err(|error| error.error)
+        match path.persist_noclobber(target) {
+            Ok(()) => Ok(()),
+            #[cfg(target_os = "android")]
+            Err(error) if error.error.kind() == std::io::ErrorKind::PermissionDenied => {
+                // Android 15 shared-storage FUSE rejects RENAME_NOREPLACE and hard links.
+                let mut source = File::open(&error.path)?;
+                let mut destination = fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(target)?;
+                let result = std::io::copy(&mut source, &mut destination);
+                drop(destination);
+                if let Err(error) = result {
+                    let _ = fs::remove_file(target);
+                    return Err(error);
+                }
+                Ok(())
+            }
+            Err(error) => Err(error.error),
+        }
     }
 }
 
@@ -51,7 +99,7 @@ fn checked_progress(progress: &mut Progress<'_>, done: u64, total: u64) -> Archi
 }
 
 fn copy_progress(
-    reader: &mut impl Read,
+    reader: &mut (impl Read + ?Sized),
     writer: &mut impl Write,
     done: &mut u64,
     total: u64,
@@ -201,7 +249,7 @@ fn open_archive(path: &Path) -> ArchiveResult<ZipArchive<File>> {
     ZipArchive::new(File::open(path).map_err(error)?).map_err(error)
 }
 
-fn list(path: &Path, progress: &mut Progress<'_>) -> ArchiveResult<Vec<Entry>> {
+fn list_zip(path: &Path, progress: &mut Progress<'_>) -> ArchiveResult<Vec<Entry>> {
     let mut archive = open_archive(path)?;
     let mut entries = Vec::new();
     for index in 0..archive.len() {
@@ -262,7 +310,7 @@ fn ensure_directories(root: &Path, relative: &Path) -> ArchiveResult<()> {
     Ok(())
 }
 
-fn extract(
+fn extract_zip(
     path: &Path,
     destination: &Path,
     selected: Option<&str>,
@@ -338,6 +386,658 @@ fn extract(
     Ok(())
 }
 
+fn sevenz_error(error: SevenZError) -> String {
+    use SevenZError::*;
+    match error {
+        PasswordRequired => "压缩包已加密，需要密码".into(),
+        MaybeBadPassword(_) => "密码错误或加密数据已损坏".into(),
+        BadSignature(_) => "不是有效的 7z 压缩包".into(),
+        UnsupportedVersion { major, minor } => {
+            format!("不支持的 7z 版本：{major}.{minor}")
+        }
+        UnsupportedCompressionMethod(method) => {
+            format!("7z 使用了暂不支持的压缩算法：{method}")
+        }
+        Unsupported(message) => format!("7z 暂不支持：{message}"),
+        ChecksumVerificationFailed => "7z 数据校验失败，压缩包可能已损坏".into(),
+        NextHeaderCrcMismatch => "7z 目录头校验失败，压缩包可能已损坏".into(),
+        ExternalUnsupported => "7z 使用了外部数据头，内置暂不支持".into(),
+        FileNotFound => "7z 中找不到所选文件".into(),
+        MaxMemLimited { .. } => "7z 所需内存超出限制".into(),
+        Io(cause, _) if cause.kind() == std::io::ErrorKind::UnexpectedEof => {
+            "7z 数据不完整，可能为分卷压缩包或文件已损坏；内置暂不支持分卷".into()
+        }
+        Io(cause, _) => format!("读取 7z 失败：{cause}"),
+        FileOpen(cause, path) => format!("无法打开 7z：{path}（{cause}）"),
+        Other(message) if message.contains("next header offset out of range") => {
+            "7z 数据不完整，可能为分卷压缩包或文件已损坏；内置暂不支持分卷".into()
+        }
+        Other(message) => message.into_owned(),
+        _ => format!("7z 读取失败：{error}"),
+    }
+}
+
+fn sevenz_other(message: String) -> SevenZError {
+    SevenZError::Other(message.into())
+}
+
+fn sevenz_volume_suffix(name: &str) -> Option<&str> {
+    let index = name.rfind(".7z.")?;
+    let suffix = &name[index + 4..];
+    (suffix.len() == 3 && suffix.bytes().all(|byte| byte.is_ascii_digit())).then_some(suffix)
+}
+
+fn reject_sevenz_volume(path: &Path) -> ArchiveResult<()> {
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if let Some(volume) = sevenz_volume_suffix(&name) {
+        return Err(format!(
+            "检测到 7z 分卷压缩包（.7z.{volume}），内置暂不支持分卷；请先合并分卷或交给系统解压应用"
+        ));
+    }
+    Ok(())
+}
+
+fn sevenz_symlink(item: &sevenz_rust2::ArchiveEntry) -> bool {
+    item.has_windows_attributes
+        && (item.windows_attributes >> 16) & 0o170000 == 0o120000
+}
+
+/// 7z 目录头与解压字典/模型的单项内存上限，避免 32 位或低内存设备 OOM。
+const SEVENZ_MEMORY_LIMIT_KB: usize = 256 * 1024;
+
+struct SevenZSource {
+    file: File,
+    archive: SevenZArchive,
+    password: Password,
+}
+
+fn open_sevenz(path: &Path, password: &str) -> ArchiveResult<SevenZSource> {
+    let mut file = File::open(path).map_err(error)?;
+    let password = Password::from(password);
+    let archive = SevenZArchive::read_with_memory_limit(
+        &mut file,
+        &password,
+        SEVENZ_MEMORY_LIMIT_KB,
+    )
+    .map_err(sevenz_error)?;
+    Ok(SevenZSource {
+        file,
+        archive,
+        password,
+    })
+}
+
+fn write_sevenz_entry(
+    root: &Path,
+    relative: &Path,
+    data: &mut dyn Read,
+    done: &mut u64,
+    total: u64,
+    progress: &mut Progress<'_>,
+) -> ArchiveResult<()> {
+    let parent = relative.parent().unwrap_or_else(|| Path::new(""));
+    ensure_directories(root, parent)?;
+    check_path(root, relative, false)?;
+    let mut pending = PendingFile::new_in(&root.join(parent)).map_err(error)?;
+    copy_progress(data, &mut pending.file, &mut *done, total, &mut *progress)
+        .map_err(|cause| format!("{cause}；已完成的解压文件会保留"))?;
+    checked_progress(&mut *progress, *done, total)?;
+    pending
+        .persist_noclobber(&root.join(relative))
+        .map_err(|cause| format!("无法写入目标（可能已存在）：{cause}；已完成的解压文件会保留"))
+}
+
+fn write_sevenz_stream_entry(
+    item: &sevenz_rust2::ArchiveEntry,
+    data: &mut dyn Read,
+    names: &BTreeMap<PathBuf, bool>,
+    root: &Path,
+    done: &mut u64,
+    total: u64,
+    progress: &mut Progress<'_>,
+) -> Result<bool, SevenZError> {
+    checked_progress(&mut *progress, *done, total).map_err(sevenz_other)?;
+    if !item.has_stream {
+        return Ok(false);
+    }
+    let Some(relative) = tar_name(&item.name).map_err(sevenz_other)? else {
+        return Ok(false);
+    };
+    let Some(directory) = names.get(&relative).copied() else {
+        // A solid block must be decoded up to the selected entry; allow cancellation
+        // while consuming preceding entries without counting them as output.
+        let mut buffer = [0u8; 65536];
+        while data
+            .read(&mut buffer)
+            .map_err(SevenZError::from)?
+            != 0
+        {
+            checked_progress(&mut *progress, *done, total).map_err(sevenz_other)?;
+        }
+        return Ok(false);
+    };
+    if directory {
+        ensure_directories(root, &relative).map_err(sevenz_other)?;
+        return Ok(false);
+    }
+    write_sevenz_entry(root, &relative, data, &mut *done, total, &mut *progress)
+        .map_err(sevenz_other)?;
+    Ok(true)
+}
+
+fn list_sevenz(
+    path: &Path,
+    password: &str,
+    progress: &mut Progress<'_>,
+) -> ArchiveResult<(Vec<Entry>, bool, bool)> {
+    reject_sevenz_volume(path)?;
+    checked_progress(progress, 0, 0)?;
+    let SevenZSource { archive, .. } = open_sevenz(path, password)?;
+    let mut entries = Vec::with_capacity(archive.files.len());
+    let mut encrypted = !password.is_empty();
+    for (index, item) in archive.files.iter().enumerate() {
+        checked_progress(progress, 0, 0)?;
+        if item.is_anti_item {
+            return Err("7z 包含删除标记条目，暂不支持".into());
+        }
+        if sevenz_symlink(item) {
+            return Err("7z 包含符号链接".into());
+        }
+        let Some(relative) = tar_name(&item.name)? else {
+            if item.is_directory {
+                continue;
+            }
+            return Err("7z 包含空文件名".into());
+        };
+        let mut name = relative
+            .to_str()
+            .ok_or("7z 文件名不是有效的 UTF-8")?
+            .replace('\\', "/");
+        if item.is_directory {
+            name.push('/');
+        }
+        encrypted |= archive.is_file_encrypted(index);
+        entries.push(Entry {
+            name,
+            directory: item.is_directory,
+            size: item.size,
+        });
+    }
+    Ok((entries, encrypted, archive.is_solid))
+}
+
+fn extract_sevenz(
+    path: &Path,
+    destination: &Path,
+    selected: Option<&str>,
+    password: &str,
+    progress: &mut Progress<'_>,
+) -> ArchiveResult<()> {
+    reject_sevenz_volume(path)?;
+    checked_progress(progress, 0, 0)?;
+    let root = destination.canonicalize().map_err(error)?;
+    if !root.is_dir() {
+        return Err("解压目标不是目录".into());
+    }
+    let SevenZSource {
+        mut file,
+        archive,
+        password,
+    } = open_sevenz(path, password)?;
+    let selected = selected.map(|name| name.trim_end_matches('/').to_owned());
+    let mut names = BTreeMap::<PathBuf, bool>::new();
+    let mut total = 0u64;
+    let mut selected_index = None;
+    for (index, item) in archive.files.iter().enumerate() {
+        checked_progress(progress, 0, 0)?;
+        if item.is_anti_item {
+            return Err("7z 包含删除标记条目，暂不支持".into());
+        }
+        if sevenz_symlink(item) {
+            return Err("7z 包含符号链接".into());
+        }
+        let Some(relative) = tar_name(&item.name)? else {
+            if item.is_directory {
+                continue;
+            }
+            return Err("7z 包含空文件名".into());
+        };
+        let name = relative
+            .to_str()
+            .ok_or("7z 文件名不是有效的 UTF-8")?
+            .replace('\\', "/");
+        if selected.as_deref().is_some_and(|selected| selected != name.as_str()) {
+            continue;
+        }
+        if selected.is_some() {
+            selected_index = Some(index);
+        }
+        if names.insert(relative.clone(), item.is_directory).is_some() {
+            return Err(format!("7z 包含重复路径：{}", relative.display()));
+        }
+        check_path(&root, &relative, item.is_directory)?;
+        if !item.is_directory {
+            total = total.saturating_add(item.size);
+        }
+    }
+    if selected.is_some() && names.is_empty() {
+        return Err("7z 中找不到所选文件".into());
+    }
+    for name in names.keys() {
+        for ancestor in name
+            .ancestors()
+            .skip(1)
+            .filter(|part| !part.as_os_str().is_empty())
+        {
+            if names.get(ancestor) == Some(&false) {
+                return Err("7z 中的文件与目录路径冲突".into());
+            }
+        }
+    }
+    checked_progress(progress, 0, total)?;
+    let mut done = 0u64;
+    if let Some(index) = selected_index {
+        let item = &archive.files[index];
+        let Some(relative) = tar_name(&item.name)? else {
+            return Err("7z 包含空文件名".into());
+        };
+        if item.is_directory {
+            ensure_directories(&root, &relative)?;
+            return Ok(());
+        }
+        if !item.has_stream {
+            let mut empty = std::io::empty();
+            write_sevenz_entry(&root, &relative, &mut empty, &mut done, total, progress)?;
+            return Ok(());
+        }
+    }
+    let mut wrote_selected = false;
+    let mut write_entry = |item: &sevenz_rust2::ArchiveEntry, data: &mut dyn Read| {
+        let wrote = write_sevenz_stream_entry(
+            item,
+            data,
+            &names,
+            &root,
+            &mut done,
+            total,
+            progress,
+        )?;
+        if wrote {
+            wrote_selected = true;
+            Ok(selected.is_none())
+        } else {
+            Ok(true)
+        }
+    };
+    if let Some(index) = selected_index {
+        let block_index = archive.stream_map.file_block_index[index].ok_or("7z 条目缺少数据块")?;
+        SevenZBlockDecoder::new_with_memory_limit(
+            1,
+            SEVENZ_MEMORY_LIMIT_KB,
+            block_index,
+            &archive,
+            &password,
+            &mut file,
+        )
+        .for_each_entries(&mut write_entry)
+        .map_err(sevenz_error)?;
+        drop(write_entry);
+        if !wrote_selected {
+            return Err("7z 中找不到所选文件".into());
+        }
+        return Ok(());
+    }
+    for block_index in 0..archive.blocks.len() {
+        SevenZBlockDecoder::new_with_memory_limit(
+            1,
+            SEVENZ_MEMORY_LIMIT_KB,
+            block_index,
+            &archive,
+            &password,
+            &mut file,
+        )
+        .for_each_entries(&mut write_entry)
+        .map_err(sevenz_error)?;
+    }
+    drop(write_entry);
+    for item in &archive.files {
+        if item.has_stream {
+            continue;
+        }
+        let Some(relative) = tar_name(&item.name)? else {
+            if item.is_directory {
+                continue;
+            }
+            return Err("7z 包含空文件名".into());
+        };
+        let Some(directory) = names.get(&relative).copied() else {
+            continue;
+        };
+        if directory {
+            ensure_directories(&root, &relative)?;
+        } else {
+            let mut empty = std::io::empty();
+            write_sevenz_entry(&root, &relative, &mut empty, &mut done, total, progress)?;
+        }
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum Compression {
+    Gzip,
+    Bzip2,
+    Xz,
+}
+
+impl Compression {
+    fn suffix(self) -> &'static str {
+        match self {
+            Self::Gzip => ".gz",
+            Self::Bzip2 => ".bz2",
+            Self::Xz => ".xz",
+        }
+    }
+
+    fn reader(self, file: File) -> Box<dyn Read> {
+        match self {
+            Self::Gzip => Box::new(MultiGzDecoder::new(file)),
+            Self::Bzip2 => Box::new(MultiBzDecoder::new(file)),
+            Self::Xz => Box::new(XzReader::new_mem_limit(
+                file,
+                true,
+                XZ_MEMORY_LIMIT_KB,
+            )),
+        }
+    }
+}
+
+/// XZ 每个块按字典和 LZMA2 解码器估算的上限；XzReader 在分配前检查。
+const XZ_MEMORY_LIMIT_KB: u32 = 256 * 1024;
+
+#[derive(Clone, Copy)]
+enum StreamFormat {
+    Tar(Option<Compression>),
+    Single(Compression),
+}
+
+#[derive(Clone, Copy)]
+enum Format {
+    Zip,
+    Stream(StreamFormat),
+    SevenZ,
+}
+
+fn format(path: &Path) -> ArchiveResult<Format> {
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or("文件名无效")?
+        .to_ascii_lowercase();
+    if name.ends_with(".tar.gz") || name.ends_with(".tgz") {
+        Ok(Format::Stream(StreamFormat::Tar(Some(Compression::Gzip))))
+    } else if name.ends_with(".tar.bz2") || name.ends_with(".tbz") || name.ends_with(".tbz2") {
+        Ok(Format::Stream(StreamFormat::Tar(Some(Compression::Bzip2))))
+    } else if name.ends_with(".tar.xz") || name.ends_with(".txz") {
+        Ok(Format::Stream(StreamFormat::Tar(Some(Compression::Xz))))
+    } else if name.ends_with(".tar") {
+        Ok(Format::Stream(StreamFormat::Tar(None)))
+    } else if name.ends_with(".gz") {
+        Ok(Format::Stream(StreamFormat::Single(Compression::Gzip)))
+    } else if name.ends_with(".bz2") {
+        Ok(Format::Stream(StreamFormat::Single(Compression::Bzip2)))
+    } else if name.ends_with(".xz") {
+        Ok(Format::Stream(StreamFormat::Single(Compression::Xz)))
+    } else if name.ends_with(".7z") || sevenz_volume_suffix(&name).is_some() {
+        Ok(Format::SevenZ)
+    } else if [".zip", ".zipx", ".jar", ".war", ".cbz"]
+        .iter()
+        .any(|suffix| name.ends_with(suffix))
+    {
+        Ok(Format::Zip)
+    } else {
+        Err("不支持此压缩格式".into())
+    }
+}
+
+fn tar_reader(path: &Path, compression: Option<Compression>) -> ArchiveResult<Box<dyn Read>> {
+    let file = File::open(path).map_err(error)?;
+    Ok(match compression {
+        Some(compression) => compression.reader(file),
+        None => Box::new(file),
+    })
+}
+
+// TAR writers commonly prepend './'; normalize it but reject all parent traversal.
+fn tar_name(name: &str) -> ArchiveResult<Option<PathBuf>> {
+    if name.starts_with('/') || name.contains('\\') {
+        return Err(format!("压缩包包含无效路径：{name}"));
+    }
+    let mut result = PathBuf::new();
+    for part in name.split('/') {
+        match part {
+            "" | "." => (),
+            ".." => return Err(format!("压缩包包含无效路径：{name}")),
+            _ => {
+                if !matches!(
+                    Path::new(part).components().next(),
+                    Some(Component::Normal(_))
+                ) {
+                    return Err(format!("压缩包包含无效路径：{name}"));
+                }
+                result.push(part);
+            }
+        }
+    }
+    if result.as_os_str().is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(result))
+    }
+}
+
+fn tar_entries(
+    path: &Path,
+    compression: Option<Compression>,
+    progress: &mut Progress<'_>,
+) -> ArchiveResult<Vec<Entry>> {
+    let mut archive = tar::Archive::new(tar_reader(path, compression)?);
+    let mut result = Vec::new();
+    for item in archive.entries().map_err(error)? {
+        checked_progress(progress, 0, 0)?;
+        let item = item.map_err(error)?;
+        let kind = item.header().entry_type();
+        if !kind.is_file() && !kind.is_dir() {
+            return Err("TAR 包含链接或不支持的文件类型".into());
+        }
+        let raw = item.path_bytes();
+        let raw = std::str::from_utf8(&raw).map_err(error)?;
+        let Some(relative) = tar_name(raw)? else {
+            if kind.is_dir() {
+                continue;
+            }
+            return Err("TAR 包含空文件名".into());
+        };
+        let mut name = relative
+            .to_str()
+            .ok_or("TAR 文件名不是有效的 UTF-8")?
+            .replace('\\', "/");
+        if kind.is_dir() {
+            name.push('/');
+        }
+        result.push(Entry {
+            name,
+            directory: kind.is_dir(),
+            size: item.size(),
+        });
+    }
+    if compression.is_some() {
+        let mut reader = archive.into_inner();
+        copy_progress(&mut reader, &mut std::io::sink(), &mut 0, 0, progress)?;
+    }
+    Ok(result)
+}
+
+fn single_stream_name(path: &Path, compression: Compression) -> ArchiveResult<String> {
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or("文件名无效")?;
+    let name = name
+        .get(..name.len().saturating_sub(compression.suffix().len()))
+        .ok_or("文件名无效")?;
+    if name.is_empty() || name == "." || name == ".." || name.contains('\\') {
+        return Err("压缩流文件名无效".into());
+    }
+    Ok(name.to_owned())
+}
+
+fn list_single_stream(
+    path: &Path,
+    compression: Compression,
+    progress: &mut Progress<'_>,
+) -> ArchiveResult<Vec<Entry>> {
+    checked_progress(progress, 0, 0)?;
+    let mut reader = compression.reader(File::open(path).map_err(error)?);
+    let mut size = 0;
+    copy_progress(&mut reader, &mut std::io::sink(), &mut size, 0, progress)?;
+    Ok(vec![Entry {
+        name: single_stream_name(path, compression)?,
+        directory: false,
+        size,
+    }])
+}
+
+fn list(
+    path: &Path,
+    password: &str,
+    progress: &mut Progress<'_>,
+) -> ArchiveResult<Listing> {
+    match format(path)? {
+        Format::Zip => Ok(Listing::new(list_zip(path, progress)?)),
+        Format::Stream(StreamFormat::Tar(compression)) => {
+            Ok(Listing::new(tar_entries(path, compression, progress)?))
+        }
+        Format::Stream(StreamFormat::Single(compression)) => {
+            Ok(Listing::new(list_single_stream(path, compression, progress)?))
+        }
+        Format::SevenZ => {
+            let (entries, encrypted, solid) = list_sevenz(path, password, progress)?;
+            Ok(Listing {
+                entries,
+                encrypted,
+                solid,
+            })
+        }
+    }
+}
+
+fn extract_streams(
+    path: &Path,
+    destination: &Path,
+    selected: Option<&str>,
+    stream: StreamFormat,
+    progress: &mut Progress<'_>,
+) -> ArchiveResult<()> {
+    let root = destination.canonicalize().map_err(error)?;
+    if !root.is_dir() {
+        return Err("解压目标不是目录".into());
+    }
+    let entries = match stream {
+        StreamFormat::Tar(compression) => tar_entries(path, compression, progress)?,
+        StreamFormat::Single(compression) => list_single_stream(path, compression, progress)?,
+    };
+    let mut names = BTreeMap::new();
+    let mut total = 0u64;
+    for item in &entries {
+        if selected.is_some_and(|name| name != item.name) {
+            continue;
+        }
+        let relative = PathBuf::from(item.name.trim_end_matches('/'));
+        if names.insert(relative.clone(), item.directory).is_some() {
+            return Err(format!("压缩包包含重复路径：{}", relative.display()));
+        }
+        check_path(&root, &relative, item.directory)?;
+        if !item.directory {
+            total = total.saturating_add(item.size);
+        }
+    }
+    if selected.is_some() && names.is_empty() {
+        return Err("压缩包中找不到所选文件".into());
+    }
+    for name in names.keys() {
+        for ancestor in name
+            .ancestors()
+            .skip(1)
+            .filter(|part| !part.as_os_str().is_empty())
+        {
+            if names.get(ancestor) == Some(&false) {
+                return Err("压缩包中的文件与目录路径冲突".into());
+            }
+        }
+    }
+    checked_progress(progress, 0, total)?;
+    let mut done = 0;
+    let mut write_entry =
+        |relative: &Path, directory: bool, reader: &mut dyn Read| -> ArchiveResult<()> {
+            checked_progress(progress, done, total)?;
+            if directory {
+                return ensure_directories(&root, relative);
+            }
+            let parent = relative.parent().unwrap_or_else(|| Path::new(""));
+            ensure_directories(&root, parent)?;
+            check_path(&root, relative, false)?;
+            let mut pending = PendingFile::new_in(&root.join(parent)).map_err(error)?;
+            copy_progress(reader, &mut pending.file, &mut done, total, progress)
+                .map_err(|e| format!("{e}；已完成的解压文件会保留"))?;
+            checked_progress(progress, done, total)?;
+            pending
+                .persist_noclobber(&root.join(relative))
+                .map_err(|e| format!("无法写入目标（可能已存在）：{e}；已完成的解压文件会保留"))
+        };
+    match stream {
+        StreamFormat::Tar(compression) => {
+            let mut archive = tar::Archive::new(tar_reader(path, compression)?);
+            for item in archive.entries().map_err(error)? {
+                let mut item = item.map_err(error)?;
+                let raw = item.path_bytes();
+                let Some(relative) = tar_name(std::str::from_utf8(&raw).map_err(error)?)? else {
+                    continue;
+                };
+                drop(raw);
+                if let Some(directory) = names.get(&relative) {
+                    write_entry(&relative, *directory, &mut item)?;
+                }
+            }
+        }
+        StreamFormat::Single(compression) => {
+            if let Some((relative, directory)) = names.iter().next() {
+                let mut reader = compression.reader(File::open(path).map_err(error)?);
+                write_entry(relative, *directory, &mut reader)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn extract(
+    path: &Path,
+    destination: &Path,
+    selected: Option<&str>,
+    password: &str,
+    progress: &mut Progress<'_>,
+) -> ArchiveResult<()> {
+    match format(path)? {
+        Format::Zip => extract_zip(path, destination, selected, progress),
+        Format::Stream(stream) => extract_streams(path, destination, selected, stream, progress),
+        Format::SevenZ => extract_sevenz(path, destination, selected, password, progress),
+    }
+}
+
 fn command(request: &str, progress: &mut Progress<'_>) -> ArchiveResult<String> {
     let request: Value = serde_json::from_str(request).map_err(error)?;
     let field = |key: &str| {
@@ -349,10 +1049,9 @@ fn command(request: &str, progress: &mut Progress<'_>) -> ArchiveResult<String> 
     match field("action")? {
         "list" => {
             checked_progress(progress, 0, 0)?;
-            serde_json::to_string(
-                &json!({"entries": list(Path::new(field("archive")?), progress)?}),
-            )
-            .map_err(error)
+            let password = request.get("password").and_then(Value::as_str).unwrap_or("");
+            serde_json::to_string(&list(Path::new(field("archive")?), password, progress)?)
+                .map_err(error)
         }
         "create" => {
             let sources = request
@@ -370,15 +1069,17 @@ fn command(request: &str, progress: &mut Progress<'_>) -> ArchiveResult<String> 
             Ok("{}".into())
         }
         "extract" => {
+            let password = request.get("password").and_then(Value::as_str).unwrap_or("");
             extract(
                 Path::new(field("archive")?),
                 Path::new(field("destination")?),
                 request.get("entry").and_then(Value::as_str),
+                password,
                 progress,
             )?;
             Ok("{}".into())
         }
-        _ => Err("未知 ZIP 操作".into()),
+        _ => Err("未知压缩包操作".into()),
     }
 }
 
@@ -412,7 +1113,184 @@ pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_archiveCo
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     use std::io::Write;
+
+    #[test]
+    fn test_tar_bzip2_and_single_stream_extract() {
+        let temp = tempfile::tempdir().unwrap();
+        let tar_path = temp.path().join("sample.tar");
+        let mut builder = tar::Builder::new(File::create(&tar_path).unwrap());
+        for (name, content) in [
+            ("folder/hello.txt", "hello"),
+            ("folder/world.txt", "world"),
+        ] {
+            let content = content.as_bytes();
+            let mut header = tar::Header::new_gnu();
+            header.set_size(content.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            builder.append_data(&mut header, name, content).unwrap();
+        }
+        builder.finish().unwrap();
+        drop(builder);
+
+        let tar_gz = temp.path().join("sample.tar.gz");
+        let mut encoder = flate2::write::GzEncoder::new(
+            File::create(&tar_gz).unwrap(),
+            flate2::Compression::default(),
+        );
+        std::io::copy(&mut File::open(&tar_path).unwrap(), &mut encoder).unwrap();
+        encoder.finish().unwrap();
+
+        let tar_bz2 = temp.path().join("sample.tar.bz2");
+        let mut encoder = bzip2::write::BzEncoder::new(
+            File::create(&tar_bz2).unwrap(),
+            bzip2::Compression::default(),
+        );
+        std::io::copy(&mut File::open(&tar_path).unwrap(), &mut encoder).unwrap();
+        encoder.finish().unwrap();
+
+        for (index, path) in [&tar_path, &tar_gz, &tar_bz2].iter().enumerate() {
+            let entries = list(path, "", &mut |_, _| true).unwrap().entries;
+            assert_eq!(entries.len(), 2);
+            assert_eq!(entries[1].name, "folder/world.txt");
+            let output = temp.path().join(format!("tar-out{index}"));
+            fs::create_dir(&output).unwrap();
+            extract(path, &output, None, "", &mut |_, _| true).unwrap();
+            assert_eq!(fs::read(output.join("folder/hello.txt")).unwrap(), b"hello");
+            assert_eq!(fs::read(output.join("folder/world.txt")).unwrap(), b"world");
+        }
+
+        for extension in ["tbz", "tbz2"] {
+            let alias = temp.path().join(format!("sample.{extension}"));
+            fs::copy(&tar_bz2, &alias).unwrap();
+            assert_eq!(list(&alias, "", &mut |_, _| true).unwrap().entries.len(), 2);
+        }
+        let selected = temp.path().join("selected");
+        fs::create_dir(&selected).unwrap();
+        extract(
+            &tar_bz2,
+            &selected,
+            Some("folder/world.txt"),
+            "",
+            &mut |_, _| true,
+        )
+        .unwrap();
+        assert_eq!(fs::read(selected.join("folder/world.txt")).unwrap(), b"world");
+        assert!(!selected.join("folder/hello.txt").exists());
+
+        let gz = temp.path().join("single.txt.GZ");
+        let mut encoder = flate2::write::GzEncoder::new(
+            File::create(&gz).unwrap(),
+            flate2::Compression::default(),
+        );
+        encoder.write_all(b"hello").unwrap();
+        encoder.finish().unwrap();
+
+        let bz2 = temp.path().join("single.txt.bz2");
+        let mut encoder = bzip2::write::BzEncoder::new(
+            File::create(&bz2).unwrap(),
+            bzip2::Compression::default(),
+        );
+        encoder.write_all(b"hello").unwrap();
+        encoder.finish().unwrap();
+
+        for (index, path) in [&gz, &bz2].iter().enumerate() {
+            let entries = list(path, "", &mut |_, _| true).unwrap().entries;
+            assert_eq!(entries[0].name, "single.txt");
+            assert_eq!(entries[0].size, 5);
+            let output = temp.path().join(format!("stream-out{index}"));
+            fs::create_dir(&output).unwrap();
+            extract(path, &output, Some("single.txt"), "", &mut |_, _| true).unwrap();
+            assert_eq!(fs::read(output.join("single.txt")).unwrap(), b"hello");
+            assert!(extract(path, &output, None, "", &mut |_, _| true).is_err());
+        }
+    }
+
+    #[test]
+    fn test_tar_xz_and_single_xz_extract() {
+        const TAR_XZ: &[u8] = &[
+            0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00, 0x00, 0x04, 0xe6, 0xd6, 0xb4, 0x46,
+            0x02, 0x00, 0x21, 0x01, 0x16, 0x00, 0x00, 0x00, 0x74, 0x2f, 0xe5, 0xa3,
+            0xe0, 0x27, 0xff, 0x00, 0x75, 0x5d, 0x00, 0x33, 0x1b, 0xc9, 0xcd, 0x8a,
+            0xa9, 0x60, 0x42, 0xbd, 0x13, 0xdb, 0x61, 0xe3, 0x78, 0xd8, 0xee, 0xce,
+            0x83, 0x48, 0xeb, 0xc0, 0x6a, 0x17, 0x4a, 0xc5, 0xa1, 0x88, 0xa8, 0x1a,
+            0x4a, 0xcc, 0x9d, 0x9b, 0x70, 0x48, 0x04, 0x6a, 0xa7, 0x1e, 0x22, 0xfa,
+            0x93, 0x1e, 0xbe, 0xbb, 0x46, 0x74, 0x5e, 0xa6, 0x25, 0x55, 0x62, 0xf8,
+            0x6a, 0x79, 0x79, 0xcd, 0x2d, 0xa9, 0xaa, 0x31, 0x7e, 0xed, 0x4b, 0x93,
+            0x30, 0xb4, 0xb1, 0x6a, 0x8d, 0x7a, 0x25, 0x70, 0x9b, 0x99, 0xd4, 0xb4,
+            0xfb, 0x41, 0x73, 0xc0, 0xaa, 0xc2, 0x69, 0xb2, 0x0e, 0x9b, 0xf4, 0x05,
+            0x2f, 0x00, 0x19, 0x12, 0x20, 0x64, 0xa9, 0xcd, 0xf4, 0x16, 0xba, 0x62,
+            0x42, 0x01, 0x77, 0x36, 0x2d, 0x63, 0xae, 0x40, 0xbb, 0xdb, 0xf7, 0xc0,
+            0xf7, 0xfb, 0x57, 0x00, 0x00, 0x00, 0x00, 0x00, 0xd4, 0x1d, 0x48, 0x75,
+            0xea, 0xe9, 0xb8, 0x2c, 0x00, 0x01, 0x91, 0x01, 0x80, 0x50, 0x00, 0x00,
+            0x00, 0xa0, 0xea, 0xa9, 0xb1, 0xc4, 0x67, 0xfb, 0x02, 0x00, 0x00, 0x00,
+            0x00, 0x04, 0x59, 0x5a,
+        ];
+        const SINGLE_XZ: &[u8] = &[
+            0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00, 0x00, 0x04, 0xe6, 0xd6, 0xb4, 0x46,
+            0x02, 0x00, 0x21, 0x01, 0x16, 0x00, 0x00, 0x00, 0x74, 0x2f, 0xe5, 0xa3,
+            0x01, 0x00, 0x04, 0x68, 0x65, 0x6c, 0x6c, 0x6f, 0x00, 0x00, 0x00, 0x00,
+            0xb1, 0x37, 0xb9, 0xdb, 0xe5, 0xda, 0x1e, 0x9b, 0x00, 0x01, 0x1d, 0x05,
+            0xb8, 0x2d, 0x80, 0xaf, 0x1f, 0xb6, 0xf3, 0x7d, 0x01, 0x00, 0x00, 0x00,
+            0x00, 0x04, 0x59, 0x5a,
+        ];
+        let temp = tempfile::tempdir().unwrap();
+        let tar_xz = temp.path().join("sample.tar.xz");
+        fs::write(&tar_xz, TAR_XZ).unwrap();
+        let entries = list(&tar_xz, "", &mut |_, _| true).unwrap().entries;
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[1].name, "folder/world.txt");
+        let output = temp.path().join("tar-xz-out");
+        fs::create_dir(&output).unwrap();
+        extract(&tar_xz, &output, None, "", &mut |_, _| true).unwrap();
+        assert_eq!(fs::read(output.join("folder/hello.txt")).unwrap(), b"hello");
+        assert_eq!(fs::read(output.join("folder/world.txt")).unwrap(), b"world");
+
+        let txz = temp.path().join("sample.txz");
+        fs::copy(&tar_xz, &txz).unwrap();
+        let txz_output = temp.path().join("txz-out");
+        fs::create_dir(&txz_output).unwrap();
+        extract(&txz, &txz_output, None, "", &mut |_, _| true).unwrap();
+        assert_eq!(fs::read(txz_output.join("folder/hello.txt")).unwrap(), b"hello");
+
+        let xz = temp.path().join("single.txt.XZ");
+        fs::write(&xz, SINGLE_XZ).unwrap();
+        let entries = list(&xz, "", &mut |_, _| true).unwrap().entries;
+        assert_eq!(entries[0].name, "single.txt");
+        assert_eq!(entries[0].size, 5);
+        let single_output = temp.path().join("single-xz-out");
+        fs::create_dir(&single_output).unwrap();
+        extract(&xz, &single_output, Some("single.txt"), "", &mut |_, _| true).unwrap();
+        assert_eq!(fs::read(single_output.join("single.txt")).unwrap(), b"hello");
+        assert!(extract(&xz, &single_output, None, "", &mut |_, _| true).is_err());
+    }
+
+    #[test]
+    fn test_tar_rejects_traversal_and_symlinks() {
+        let temp = tempfile::tempdir().unwrap();
+        for (index, kind) in [tar::EntryType::Regular, tar::EntryType::Symlink]
+            .iter()
+            .enumerate()
+        {
+            let path = temp.path().join(format!("bad{index}.tar"));
+            let mut builder = tar::Builder::new(File::create(&path).unwrap());
+            let mut header = tar::Header::new_gnu();
+            header.set_entry_type(*kind);
+            header.set_size(0);
+            header.set_mode(0o644);
+            let name = if index == 0 { "../outside" } else { "link" };
+            header.as_mut_bytes()[..name.len()].copy_from_slice(name.as_bytes());
+            header.set_cksum();
+            builder.append(&header, std::io::empty()).unwrap();
+            builder.finish().unwrap();
+            drop(builder);
+            assert!(list(&path, "", &mut |_, _| true).is_err());
+            assert!(extract(&path, temp.path(), None, "", &mut |_, _| true).is_err());
+        }
+        assert!(!temp.path().join("outside").exists());
+    }
 
     fn scan_fixture(root: &Path) -> PathBuf {
         let source = root.join("folder");
@@ -465,7 +1343,7 @@ mod tests {
         let output = temp.path().join("output");
         std::fs::create_dir(&output).unwrap();
         let mut scans = 0;
-        assert!(extract(&archive, &output, None, &mut |_, total| {
+        assert!(extract(&archive, &output, None, "", &mut |_, total| {
             if total == 0 {
                 scans += 1;
                 scans < 3
@@ -485,7 +1363,7 @@ mod tests {
         create(&[source], &archive, &mut |_, _| true).unwrap();
         let output = temp.path().join("output");
         std::fs::create_dir(&output).unwrap();
-        assert!(extract(&archive, &output, None, &mut |done, total| {
+        assert!(extract(&archive, &output, None, "", &mut |done, total| {
             total == 0 || done <= 4
         })
         .is_err());
@@ -515,16 +1393,16 @@ mod tests {
         std::fs::write(source.join("hello.txt"), b"hello").unwrap();
         let archive = temp.path().join("archive.zip");
         create(&[source], &archive, &mut |_, _| true).unwrap();
-        let entries = list(&archive, &mut |_, _| true).unwrap();
+        let entries = list(&archive, "", &mut |_, _| true).unwrap().entries;
         assert!(entries.iter().any(|entry| entry.name == "folder/hello.txt"));
         let output = temp.path().join("output");
         std::fs::create_dir(&output).unwrap();
-        extract(&archive, &output, None, &mut |_, _| true).unwrap();
+        extract(&archive, &output, None, "", &mut |_, _| true).unwrap();
         assert_eq!(
             std::fs::read(output.join("folder/hello.txt")).unwrap(),
             b"hello"
         );
-        assert!(extract(&archive, &output, None, &mut |_, _| true).is_err());
+        assert!(extract(&archive, &output, None, "", &mut |_, _| true).is_err());
     }
 
     #[test]
@@ -539,7 +1417,7 @@ mod tests {
         writer.finish().unwrap();
         let output = temp.path().join("output");
         std::fs::create_dir(&output).unwrap();
-        assert!(extract(&archive, &output, None, &mut |_, _| true).is_err());
+        assert!(extract(&archive, &output, None, "", &mut |_, _| true).is_err());
         assert!(!temp.path().join("outside.txt").exists());
         let source = temp.path().join("source.txt");
         std::fs::write(&source, b"data").unwrap();

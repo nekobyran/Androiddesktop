@@ -99,7 +99,15 @@
     updateInfo(reply.info);
     if(reply.title){$('title').textContent=reply.title;document.title=reply.title;}
     let changedSheet=false;
-    if(reply.sheets){const previous=S.sheet;S.sheets=reply.sheets;S.sheet=reply.activeSheetId||S.sheet;changedSheet=previous!==S.sheet;if(changedSheet){S.active={r:1,c:1};S.anchor={...S.active};S.head={...S.active};S.selectionVersion++;S.x=S.y=0;}renderTabs();}
+    if(reply.sheets){
+      const previous=S.sheet,previousIndex=S.sheets.findIndex(sheet=>sheet.id===previous);
+      const tabsChanged=S.sheets.length!==reply.sheets.length||S.sheets.some((sheet,index)=>sheet.id!==reply.sheets[index].id||sheet.name!==reply.sheets[index].name);
+      S.sheets=reply.sheets;const requested=reply.activeSheetId||previous;
+      S.sheet=S.sheets.find(sheet=>sheet.id===requested)?.id||S.sheets[Math.min(Math.max(previousIndex,0),S.sheets.length-1)]?.id;
+      changedSheet=previous!==S.sheet;
+      if(changedSheet){S.active={r:1,c:1};S.anchor={...S.active};S.head={...S.active};S.selectionVersion++;S.x=S.y=0;}
+      if(tabsChanged||changedSheet)renderTabs();
+    }
     invalidate();
     if(changedSheet||type==='command'&&['set_sheet_dimensions','undo','redo'].includes(payload.command.action))await loadDimensions(!changedSheet);
     updateControls();schedule();refreshActive();prepareClipboard();return true;

@@ -1,0 +1,72 @@
+{
+  "license": "SPDX-License-Identifier: MIT; AinaVol project",
+  "schema_version": 1,
+  "version": "1.0.0",
+  "issuer": "https://auth.openai.com",
+  "authorization_endpoint": "https://auth.openai.com/api/accounts/authorize",
+  "token_endpoint": "https://auth.openai.com/api/accounts/oauth/token",
+  "openid_configuration": "https://auth.openai.com/.well-known/openid-configuration",
+  "jwks_uri": "https://auth.openai.com/.well-known/jwks.json",
+  "client_mode": "public",
+  "client_secret_required": false,
+  "initial_client_id": "dynamic_agent_client",
+  "redirect_uri": {
+    "scheme": "http",
+    "host": "127.0.0.1",
+    "path": "/auth/callback"
+  },
+  "response_type": "code",
+  "pkce_method": "S256",
+  "resource": "https://api.openai.com/v1",
+  "scopes": [
+    "openid",
+    "profile",
+    "email",
+    "offline_access",
+    "resource.invoke",
+    "chatgpt.tokens.use.direct"
+  ],
+  "models_endpoint": "https://api.openai.com/v1/models",
+  "model_catalog": {
+    "items_field": "models",
+    "visibility_field": "visibility",
+    "visible_value": "list",
+    "id_field": "slug",
+    "label_field": "display_name"
+  },
+  "responses_endpoint": "https://api.openai.com/v1/responses",
+  "usage_url": "https://chatgpt.com/settings/usage",
+  "responses": {
+    "store": false,
+    "stream": true,
+    "system_role": "developer",
+    "namespace": {
+      "name": "ainavol",
+      "description": "AinaVol application tools"
+    },
+    "unsupported_fields": [
+      "background",
+      "conversation",
+      "max_output_tokens",
+      "max_tool_calls",
+      "metadata",
+      "moderation",
+      "multi_agent",
+      "previous_response_id",
+      "prompt",
+      "prompt_cache_retention",
+      "safety_identifier",
+      "temperature",
+      "top_logprobs",
+      "top_p",
+      "truncation",
+      "user"
+    ]
+  },
+  "sources": [
+    "https://developers.openai.com/siwc/token-sharing-open-source/sign-in",
+    "https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference",
+    "https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations",
+    "https://developers.openai.com/api/docs/guides/function-calling"
+  ]
+}

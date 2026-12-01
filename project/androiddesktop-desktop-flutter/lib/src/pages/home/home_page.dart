@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_design/flutter_design.dart';
 
 import '../../shared/platform/remote_core_bridge.dart';
+import 'device_tools.dart';
 import 'remote_session_pane.dart';
 
 class HomePage extends StatefulWidget {
@@ -29,7 +30,13 @@ class _HomePageState extends State<HomePage> {
   final Set<String> _busyDeviceIds = {};
   final Map<String, String> _connectionErrors = {};
   final Set<String> _manuallyDisconnectedDeviceIds = {};
+  final Set<String> _usbDeviceIds = {};
+  final Map<String, String> _usbSerials = {};
+  final Map<String, RemoteDeviceView> _usbDevices = {};
   bool _directConnectBusy = false;
+  bool _usbConnecting = false;
+  RemoteDisplayMode _displayMode = RemoteDisplayMode.mirror;
+  bool _fullHd = true;
   String? _discoveryError;
 
   @override
@@ -72,12 +79,27 @@ class _HomePageState extends State<HomePage> {
     _discoveryLifecycle.dispose();
     _discoverySubscription?.cancel();
     for (final session in _sessions) {
-      unawaited(_api.closeSession(session.id));
+      unawaited(_disposeSession(session));
     }
     if (_ownsToastController) {
       _toastController.dispose();
     }
     super.dispose();
+  }
+
+  Future<void> _disposeSession(RemoteSessionView session) async {
+    await _api.closeSession(session.id);
+    await _disconnectUsb(session.deviceId);
+  }
+
+  Future<void> _disconnectUsb(String deviceId) async {
+    final api = _api;
+    if (api is RemoteUsbApi && _usbDeviceIds.contains(deviceId)) {
+      await (api as RemoteUsbApi).disconnectUsb(deviceId);
+      _usbDeviceIds.remove(deviceId);
+      _usbSerials.remove(deviceId);
+      _usbDevices.remove(deviceId);
+    }
   }
 
   @override
@@ -102,8 +124,16 @@ class _HomePageState extends State<HomePage> {
             connectionErrors: _connectionErrors,
             directConnectBusy: _directConnectBusy,
             discoveryError: _discoveryError,
+            usbConnecting: _usbConnecting,
+            displayMode: _displayMode,
+            fullHd: _fullHd,
             onConnect: _connectFromUser,
+            onTools: _showDeviceTools,
             onDirectConnect: _connectDirectEndpoint,
+            onUsbConnect: _connectUsb,
+            onDisplayModeChanged: (value) =>
+                setState(() => _displayMode = value),
+            onQualityChanged: (value) => setState(() => _fullHd = value),
           ),
           detail: _SessionWorkspace(
             sessions: _sessions,
@@ -120,13 +150,17 @@ class _HomePageState extends State<HomePage> {
     if (!mounted) return;
     final autoConnect = devices.where(
       (device) =>
+          !_usbConnecting &&
           device.paired &&
           !_manuallyDisconnectedDeviceIds.contains(device.id) &&
           !_busyDeviceIds.contains(device.id) &&
           !_sessions.any((session) => session.deviceId == device.id),
     );
     setState(() {
-      _devices = devices;
+      _devices = [
+        ...devices.where((device) => !_usbDevices.containsKey(device.id)),
+        ..._usbDevices.values,
+      ];
       _discoveryError = null;
     });
     for (final device in autoConnect) {
@@ -139,6 +173,127 @@ class _HomePageState extends State<HomePage> {
     setState(() {
       _discoveryError = error.toString();
     });
+  }
+
+  Future<void> _connectUsb() async {
+    final api = _api;
+    if (api is! RemoteUsbApi || _usbConnecting) return;
+    final usbApi = api as RemoteUsbApi;
+    if (_busyDeviceIds.isNotEmpty) {
+      _showMessage('设备正在连接，请稍后重试 USB 连接');
+      return;
+    }
+    setState(() => _usbConnecting = true);
+    try {
+      var devices = usbApi.listUsbDevices();
+      final serial = await showAppMaterialDialog<String>(
+        context,
+        builder: (dialogContext) => StatefulBuilder(
+          builder: (context, setDialogState) => AlertDialog(
+            title: const Text('USB 连接'),
+            content: SizedBox(
+              width: 420,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text('首次连接请在 Android 设备启用 USB 调试，并在设备上允许此电脑调试。'),
+                  const SizedBox(height: 12),
+                  FutureBuilder<List<RemoteUsbDeviceView>>(
+                    future: devices,
+                    builder: (context, snapshot) {
+                      if (snapshot.connectionState != ConnectionState.done) {
+                        return const Center(child: CircularProgressIndicator());
+                      }
+                      if (snapshot.hasError)
+                        return Text('读取 USB 设备失败：${snapshot.error}');
+                      final items =
+                          snapshot.data ?? const <RemoteUsbDeviceView>[];
+                      if (items.isEmpty)
+                        return const Text('未发现 USB 设备，请连接设备后刷新。');
+                      return ConstrainedBox(
+                        constraints: const BoxConstraints(maxHeight: 300),
+                        child: ListView(
+                          shrinkWrap: true,
+                          children: [
+                            for (final device in items)
+                              ListTile(
+                                leading: const Icon(Icons.usb_rounded),
+                                title: Text(device.name),
+                                subtitle: Text(
+                                  device.state == 'unauthorized'
+                                      ? '${device.serial} · 未授权，请在设备上允许调试'
+                                      : '${device.serial} · ${device.state}',
+                                ),
+                                enabled: device.state == 'device',
+                                onTap: () => Navigator.of(
+                                  dialogContext,
+                                ).pop(device.serial),
+                              ),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(dialogContext).pop(),
+                child: const Text('取消'),
+              ),
+              TextButton(
+                onPressed: () =>
+                    setDialogState(() => devices = usbApi.listUsbDevices()),
+                child: const Text('刷新'),
+              ),
+            ],
+          ),
+        ),
+      );
+      if (serial == null || !mounted) return;
+      final device = await usbApi.connectUsb(serial);
+      if (!mounted) {
+        await usbApi.disconnectUsb(device.id);
+        return;
+      }
+      _usbDeviceIds.add(device.id);
+      _usbSerials[device.id] = serial;
+      _usbDevices[device.id] = device;
+      setState(
+        () => _devices = [
+          ..._devices.where((value) => value.id != device.id),
+          device,
+        ],
+      );
+      try {
+        if (_busyDeviceIds.contains(device.id)) {
+          _showMessage('设备正在连接，请稍后重试 USB 连接');
+          return;
+        }
+        final current = _sessions
+            .where((value) => value.deviceId == device.id)
+            .firstOrNull;
+        if (current != null) {
+          await _api.closeSession(current.id);
+          if (!mounted) return;
+          setState(
+            () => _sessions.removeWhere((value) => value.id == current.id),
+          );
+        }
+        await _connectFromUser(device);
+      } finally {
+        if (!_sessions.any((session) => session.deviceId == device.id)) {
+          _manuallyDisconnectedDeviceIds.add(device.id);
+          await _disconnectUsb(device.id);
+        }
+      }
+    } catch (error) {
+      if (mounted) _showError(error);
+    } finally {
+      if (mounted) setState(() => _usbConnecting = false);
+    }
   }
 
   Future<void> _connectDirectEndpoint() async {
@@ -226,10 +381,14 @@ class _HomePageState extends State<HomePage> {
     final code = await _askForPairingCode(device);
     if (code == null || !mounted) return;
     setState(() => _busyDeviceIds.add(device.id));
+    late final RemoteDeviceView pairedDevice;
     try {
-      final pairedDevice = await _api.pair(device.id, code);
+      pairedDevice = await _api.pair(device.id, code);
       if (!mounted) return;
       setState(() {
+        if (_usbDevices.containsKey(pairedDevice.id)) {
+          _usbDevices[pairedDevice.id] = pairedDevice;
+        }
         _devices = _devices
             .map(
               (current) =>
@@ -246,10 +405,7 @@ class _HomePageState extends State<HomePage> {
         setState(() => _busyDeviceIds.remove(device.id));
       }
     }
-    final pairedDevice = _devices
-        .where((value) => value.id == device.id)
-        .firstOrNull;
-    if (pairedDevice != null && pairedDevice.paired) {
+    if (pairedDevice.paired) {
       await _openPairedDevice(pairedDevice, automatic: false);
     }
   }
@@ -330,7 +486,18 @@ class _HomePageState extends State<HomePage> {
     if (!automatic) _manuallyDisconnectedDeviceIds.remove(device.id);
     setState(() => _busyDeviceIds.add(device.id));
     try {
-      final session = await _api.openSession(device.id);
+      final api = _api;
+      final options = RemoteSessionOptions(
+        displayMode: _displayMode,
+        width: _fullHd ? 1920 : 1280,
+        height: _fullHd ? 1080 : 720,
+      );
+      final session = api is RemoteSessionOptionsApi
+          ? await (api as RemoteSessionOptionsApi).openSessionWithOptions(
+              device.id,
+              options,
+            )
+          : await api.openSession(device.id);
       if (!mounted) {
         await _api.closeSession(session.id);
         return;
@@ -363,6 +530,7 @@ class _HomePageState extends State<HomePage> {
         _manuallyDisconnectedDeviceIds.add(session.deviceId);
         _sessions.removeWhere((value) => value.id == session.id);
       });
+      await _disconnectUsb(session.deviceId);
     } catch (error) {
       if (mounted) _showError(error);
     }
@@ -373,6 +541,20 @@ class _HomePageState extends State<HomePage> {
   }
 
   void _showError(Object error) => _showMessage(error.toString());
+
+  void _showDeviceTools(RemoteDeviceView device, int tab) {
+    final api = _api;
+    if (api is! RemoteAppApi) return;
+    showAppMaterialDialog<void>(
+      context,
+      builder: (_) => DeviceToolsDialog(
+        device: device,
+        api: api as RemoteAppApi,
+        usbSerial: _usbSerials[device.id],
+        initialTab: tab,
+      ),
+    );
+  }
 }
 
 class _DevicePane extends StatelessWidget {
@@ -383,8 +565,15 @@ class _DevicePane extends StatelessWidget {
     required this.connectionErrors,
     required this.directConnectBusy,
     required this.discoveryError,
+    required this.usbConnecting,
+    required this.displayMode,
+    required this.fullHd,
     required this.onConnect,
+    required this.onTools,
     required this.onDirectConnect,
+    required this.onUsbConnect,
+    required this.onDisplayModeChanged,
+    required this.onQualityChanged,
   });
 
   final List<RemoteDeviceView> devices;
@@ -393,8 +582,15 @@ class _DevicePane extends StatelessWidget {
   final Map<String, String> connectionErrors;
   final bool directConnectBusy;
   final String? discoveryError;
+  final bool usbConnecting;
+  final RemoteDisplayMode displayMode;
+  final bool fullHd;
   final ValueChanged<RemoteDeviceView> onConnect;
+  final void Function(RemoteDeviceView, int) onTools;
   final VoidCallback onDirectConnect;
+  final VoidCallback onUsbConnect;
+  final ValueChanged<RemoteDisplayMode> onDisplayModeChanged;
+  final ValueChanged<bool> onQualityChanged;
 
   @override
   Widget build(BuildContext context) {
@@ -409,6 +605,11 @@ class _DevicePane extends StatelessWidget {
           leading: Icon(Icons.devices_rounded, color: scheme.primary),
           actions: [
             IconButton(
+              tooltip: usbConnecting ? '正在连接 USB' : 'USB 连接',
+              onPressed: usbConnecting ? null : onUsbConnect,
+              icon: const Icon(Icons.usb_rounded),
+            ),
+            IconButton(
               tooltip: directConnectBusy ? '正在直连' : '直连设备',
               onPressed: directConnectBusy ? null : onDirectConnect,
               icon: directConnectBusy
@@ -420,6 +621,44 @@ class _DevicePane extends StatelessWidget {
                   : const Icon(Icons.add_link_rounded),
             ),
           ],
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text('显示模式', style: theme.textTheme.labelMedium),
+              const SizedBox(height: 6),
+              SegmentedButton<RemoteDisplayMode>(
+                segments: const [
+                  ButtonSegment(
+                    value: RemoteDisplayMode.mirror,
+                    label: Text('镜像'),
+                  ),
+                  ButtonSegment(
+                    value: RemoteDisplayMode.extend,
+                    label: Text('扩展'),
+                  ),
+                ],
+                selected: {displayMode},
+                onSelectionChanged: (value) =>
+                    onDisplayModeChanged(value.first),
+              ),
+              const SizedBox(height: 12),
+              Text('画质 · 60 FPS', style: theme.textTheme.labelMedium),
+              const SizedBox(height: 6),
+              SegmentedButton<bool>(
+                segments: const [
+                  ButtonSegment(value: true, label: Text('1080p')),
+                  ButtonSegment(value: false, label: Text('720p')),
+                ],
+                selected: {fullHd},
+                onSelectionChanged: (value) => onQualityChanged(value.first),
+              ),
+              const SizedBox(height: 4),
+              Text('更改在下次连接时生效', style: theme.textTheme.bodySmall),
+            ],
+          ),
         ),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -514,22 +753,42 @@ class _DevicePane extends StatelessWidget {
                               height: 24,
                               child: CircularProgressIndicator(strokeWidth: 2),
                             )
-                          : IconButton(
-                              tooltip: connected
-                                  ? '已连接'
-                                  : device.paired
-                                  ? '连接'
-                                  : '输入 6 位码永久配对',
-                              onPressed: connected
-                                  ? null
-                                  : () => onConnect(device),
-                              icon: Icon(
-                                connected
-                                    ? Icons.check_circle_rounded
-                                    : device.paired
-                                    ? Icons.link_rounded
-                                    : Icons.pin_rounded,
-                              ),
+                          : Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                if (device.paired)
+                                  PopupMenuButton<int>(
+                                    tooltip: '设备操作',
+                                    onSelected: (tab) => onTools(device, tab),
+                                    itemBuilder: (_) => const [
+                                      PopupMenuItem(
+                                        value: 0,
+                                        child: Text('Android 应用'),
+                                      ),
+                                      PopupMenuItem(
+                                        value: 1,
+                                        child: Text('共享本机窗口'),
+                                      ),
+                                    ],
+                                  ),
+                                IconButton(
+                                  tooltip: connected
+                                      ? '已连接'
+                                      : device.paired
+                                      ? '连接'
+                                      : '输入 6 位码永久配对',
+                                  onPressed: connected
+                                      ? null
+                                      : () => onConnect(device),
+                                  icon: Icon(
+                                    connected
+                                        ? Icons.check_circle_rounded
+                                        : device.paired
+                                        ? Icons.link_rounded
+                                        : Icons.pin_rounded,
+                                  ),
+                                ),
+                              ],
                             ),
                     );
                   },

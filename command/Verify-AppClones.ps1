@@ -10,7 +10,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $adb = 'D:/vibecoding/sdk/android/platform-tools/adb.exe'
-$java = 'D:/vibecoding/sdk/jdk-temurin21/bin'
+$java = 'H:/vibecoding/sdk/jdk-temurin21/bin'
 $androidJar = 'D:/vibecoding/sdk/android/platforms/android-36/android.jar'
 $d8 = 'D:/vibecoding/sdk/android/build-tools/36.1.0/d8.bat'
 $env:JAVA_HOME = Split-Path -Parent $java

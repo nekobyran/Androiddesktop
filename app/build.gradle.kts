@@ -15,8 +15,8 @@ android {
                 applicationId = "io.github.androiddesktop"
         minSdk = 24
         targetSdk = 36
-        versionCode = 56
-        versionName = "0.3.52"
+        versionCode = 106
+        versionName = "0.0.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -25,7 +25,8 @@ android {
 
     buildTypes {
         debug {
-            applicationIdSuffix = ".dev"
+            // 默认 .dev；-PnekoAppIdSuffix=.qa2 可让验证包换一个全新包名，避开设备上残留的坏包记录。
+            applicationIdSuffix = providers.gradleProperty("nekoAppIdSuffix").getOrElse(".dev")
             versionNameSuffix = "-dev"
         }
         release {
@@ -54,6 +55,13 @@ android {
     }
 
     packaging {
+        // 需求 18：jniLibs 里的 libproot.so 是可执行文件，必须以传统方式解压到
+        // nativeLibraryDir 才能被 chmod/执行（extractNativeLibs=false 时它只留在 APK 内）。
+        jniLibs {
+            useLegacyPackaging = true
+            // proot 是可执行 ELF，不是真 .so；避免 AGP strip 把它改坏。
+            keepDebugSymbols += "**/libproot.so"
+        }
         resources {
             excludes += setOf(
                 "META-INF/*.kotlin_module",
@@ -85,6 +93,7 @@ android {
     }
 
     compileOptions {
+        isCoreLibraryDesugaringEnabled = true
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
@@ -100,15 +109,56 @@ android {
 
         sourceSets.getByName("main").jniLibs.srcDir(layout.buildDirectory.dir("generated/rustJniLibs"))
     sourceSets.getByName("main").jniLibs.srcDir(layout.buildDirectory.dir("generated/remotePairingJniLibs"))
+}
 
+abstract class GenerateIdeWrapperAsset : DefaultTask() {
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val wrapper: RegularFileProperty
+
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val legacyWrapper: RegularFileProperty
+
+    @get:OutputDirectory
+    abstract val outputDirectory: DirectoryProperty
+
+    @TaskAction
+    fun copyWrapper() {
+        wrapper.get().asFile.copyTo(
+            outputDirectory.file("ide/gradle-wrapper.jar").get().asFile,
+            overwrite = true,
+        )
+        legacyWrapper.get().asFile.copyTo(
+            outputDirectory.file("ide/legacy-gradle-wrapper.jar").get().asFile,
+            overwrite = true,
+        )
+    }
+}
+
+androidComponents {
+    onVariants { variant ->
+        val variantName = variant.name.replaceFirstChar { it.uppercaseChar() }
+        val asset = tasks.register<GenerateIdeWrapperAsset>("generate${variantName}IdeWrapperAsset") {
+            // Gradle v8.14.3, Apache-2.0. The launcher includes the upstream license.
+            wrapper.set(layout.projectDirectory.file("ide/gradle-wrapper-8.14.3.jar"))
+            legacyWrapper.set(rootProject.layout.projectDirectory.file("gradle/wrapper/gradle-wrapper.jar"))
+        }
+        // See android/gradle-recipes, addGeneratedSourceFolder (Apache-2.0).
+        variant.sources.assets?.addGeneratedSourceDirectory(asset, GenerateIdeWrapperAsset::outputDirectory)
+    }
 }
 
 dependencies {
-    val media3Version = "1.9.1"
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.5")
+    implementation("com.github.junrar:junrar:8.1.2")
+    val media3Version = "1.11.0"
     implementation("androidx.media3:media3-exoplayer:$media3Version")
     implementation("androidx.media3:media3-ui:$media3Version")
     implementation("androidx.media3:media3-transformer:$media3Version")
     implementation("androidx.media3:media3-effect:$media3Version")
+    implementation("com.github.Ivorisnoob.smoothmotion-android:smoothmotion-media3:0.1.0")
+    implementation("com.github.Ivorisnoob.smoothmotion-android:smoothmotion-ui:0.1.0")
     implementation("androidx.exifinterface:exifinterface:1.4.2")
     val shizukuVersion = "13.1.5"
     implementation("dev.rikka.shizuku:api:$shizukuVersion")

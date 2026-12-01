@@ -1,0 +1,161 @@
+package io.github.androiddesktop
+
+import android.graphics.Rect
+import android.os.SystemClock
+import android.text.InputType
+import android.text.method.PasswordTransformationMethod
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.SurfaceView
+import android.view.View
+import android.view.ViewGroup
+import android.view.inputmethod.EditorInfo
+import android.widget.TextView
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** Native View inspection and input for windows owned by this process. Call on the UI thread. */
+object DesktopWindowAutomation {
+    private const val MAX_NODES = 400
+    private const val MAX_DEPTH = 18
+    private const val MAX_TEXT = 500
+
+    /** Bounds are local to [view]; supplied state describes the owner's window lifecycle. */
+    fun observe(view: View, state: JSONObject): ShellCommandResult {
+        val nodes = JSONArray()
+        var truncated = false
+        fun visit(node: View, parent: Int, depth: Int) {
+            if (nodes.length() >= MAX_NODES || depth > MAX_DEPTH) {
+                truncated = true
+                return
+            }
+            val rect = Rect(0, 0, node.width, node.height)
+            if (node !== view && view is ViewGroup) view.offsetDescendantRectToMyCoords(node, rect)
+            val password = isPassword(node)
+            val item = JSONObject()
+                .put("index", nodes.length())
+                .put("parent", parent)
+                .put("class", node.javaClass.name)
+                .put("bounds", JSONObject().put("left", rect.left).put("top", rect.top)
+                    .put("right", rect.right).put("bottom", rect.bottom))
+                .put("visible", node.isShown)
+                .put("visibility", when (node.visibility) { View.VISIBLE -> "visible"; View.INVISIBLE -> "invisible"; else -> "gone" })
+                .put("enabled", node.isEnabled)
+                .put("clickable", node.isClickable)
+                .put("focusable", node.isFocusable)
+                .put("focused", node.isFocused)
+                .put("password", password)
+            if (node.id != View.NO_ID) {
+                val id = runCatching { node.resources.getResourceName(node.id) }.getOrNull()
+                if (id != null) item.put("id", id)
+            }
+            if (node is SurfaceView) item.put("surface", "external pixels and descendants are not available through this View tree")
+            if (!password) {
+                node.contentDescription?.toString()?.takeIf { it.isNotBlank() }
+                    ?.let { item.put("description", it.take(MAX_TEXT)) }
+                if (node is TextView) {
+                    node.text?.toString()?.takeIf { it.isNotBlank() }?.let { item.put("text", it.take(MAX_TEXT)) }
+                    node.hint?.toString()?.takeIf { it.isNotBlank() }?.let { item.put("hint", it.take(MAX_TEXT)) }
+                }
+            }
+            val index = nodes.length()
+            nodes.put(item)
+            if (node is ViewGroup) {
+                for (i in 0 until node.childCount) {
+                    if (nodes.length() >= MAX_NODES) { truncated = true; break }
+                    visit(node.getChildAt(i), index, depth + 1)
+                }
+            }
+        }
+        visit(view, -1, 0)
+        return ShellCommandResult(true, JSONObject().put("state", state).put("coordinate_space", "view_local")
+            .put("nodes", nodes).put("truncated", truncated).toString())
+    }
+
+    /** Coordinates are in the window content space. The owner is not focused or restored here. */
+    fun interact(frame: BorderlessDesktopWindow, action: String, args: JSONObject): ShellCommandResult =
+        when (action.lowercase()) {
+            "text" -> inputText(frame, args.optString("text"))
+            "key" -> key(frame, args.optString("key"))
+            "tap", "swipe" -> touch(frame, action.lowercase(), args)
+            else -> ShellCommandResult(false, "错误：不支持窗口操作 $action")
+        }
+
+    private fun isPassword(view: View): Boolean = view is TextView &&
+        (view.transformationMethod is PasswordTransformationMethod || isPasswordInput(view.inputType))
+
+    private fun isPasswordInput(type: Int): Boolean {
+        val variation = type and InputType.TYPE_MASK_VARIATION
+        return when (type and InputType.TYPE_MASK_CLASS) {
+            InputType.TYPE_CLASS_TEXT -> variation == InputType.TYPE_TEXT_VARIATION_PASSWORD ||
+                variation == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD ||
+                variation == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD
+            InputType.TYPE_CLASS_NUMBER -> variation == InputType.TYPE_NUMBER_VARIATION_PASSWORD
+            else -> false
+        }
+    }
+
+    private fun inputText(frame: BorderlessDesktopWindow, text: String): ShellCommandResult {
+        val target = frame.findFocus() ?: return ShellCommandResult(false, "错误：窗口内没有已聚焦的输入控件")
+        if (isPassword(target)) return ShellCommandResult(false, "错误：不能向密码字段输入")
+        val editor = EditorInfo()
+        val connection = target.onCreateInputConnection(editor)
+            ?: return ShellCommandResult(false, "错误：已聚焦控件不提供输入接口")
+        if (isPasswordInput(editor.inputType)) return ShellCommandResult(false, "错误：不能向密码字段输入")
+        val accepted = connection.commitText(text, 1)
+        return ShellCommandResult(accepted, JSONObject().put("dispatched", true).put("accepted", accepted).toString())
+    }
+
+    private fun key(frame: BorderlessDesktopWindow, rawKey: String): ShellCommandResult {
+        val target = frame.findFocus() ?: return ShellCommandResult(false, "错误：窗口内没有已聚焦控件")
+        if (isPassword(target)) return ShellCommandResult(false, "错误：不能向密码字段发送按键")
+        val normalized = rawKey.uppercase().let { if (it.startsWith("KEYCODE_")) it else "KEYCODE_$it" }
+        val code = rawKey.toIntOrNull() ?: KeyEvent.keyCodeFromString(normalized)
+        if (code == KeyEvent.KEYCODE_UNKNOWN) return ShellCommandResult(false, "错误：未知按键 $rawKey")
+        val now = SystemClock.uptimeMillis()
+        val down = target.dispatchKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, code, 0))
+        val up = target.dispatchKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, code, 0))
+        return ShellCommandResult(down || up, JSONObject().put("dispatched", true)
+            .put("down_handled", down).put("up_handled", up).toString())
+    }
+
+    private fun touch(frame: BorderlessDesktopWindow, action: String, args: JSONObject): ShellCommandResult {
+        if (!args.has("x") || !args.has("y")) return ShellCommandResult(false, "错误：需要内容坐标 x 和 y")
+        if (action == "swipe" && (!args.has("end_x") || !args.has("end_y"))) {
+            return ShellCommandResult(false, "错误：滑动需要 end_x 和 end_y")
+        }
+        // The first child is BorderlessDesktopWindow's contentHost. Dispatching via frame itself
+        // calls its onFocusRequested callback even for background windows.
+        val content = frame.getChildAt(0) as? ViewGroup ?: return ShellCommandResult(false, "错误：窗口内容不可用")
+        val start = frame.contentPointToLocal(args.optInt("x"), args.optInt("y"))
+        val end = if (action == "tap") start else frame.contentPointToLocal(args.optInt("end_x"), args.optInt("end_y"))
+        val sx = start.x - content.left
+        val sy = start.y - content.top
+        val ex = end.x - content.left
+        val ey = end.y - content.top
+        if (sx < 0 || sy < 0 || sx >= content.width || sy >= content.height ||
+            ex < 0 || ey < 0 || ex >= content.width || ey >= content.height) {
+            return ShellCommandResult(false, "错误：坐标超出窗口内容")
+        }
+        val duration = if (action == "tap") 40L else args.optLong("duration_ms", 300L).coerceIn(1L, 2000L)
+        val endTime = SystemClock.uptimeMillis()
+        val downTime = (endTime - duration).coerceAtLeast(0L)
+        fun dispatch(kind: Int, time: Long, x: Float, y: Float): Boolean {
+            val event = MotionEvent.obtain(downTime, time, kind, x, y, 0)
+            return try { content.dispatchTouchEvent(event) } finally { event.recycle() }
+        }
+        val down = dispatch(MotionEvent.ACTION_DOWN, downTime, sx, sy)
+        var moves = 0
+        if (action == "swipe") {
+            for (step in 1..8) {
+                val fraction = step / 9f
+                if (dispatch(MotionEvent.ACTION_MOVE, downTime + (duration * fraction).toLong(),
+                        sx + (ex - sx) * fraction, sy + (ey - sy) * fraction)) moves++
+            }
+        }
+        val up = dispatch(MotionEvent.ACTION_UP, endTime, ex, ey)
+        val result = JSONObject().put("dispatched", true).put("down_handled", down).put("up_handled", up)
+        if (action == "swipe") result.put("moves_handled", moves).put("timing", "simulated timestamps; dispatched immediately")
+        return ShellCommandResult(down || up || moves > 0, result.toString())
+    }
+}

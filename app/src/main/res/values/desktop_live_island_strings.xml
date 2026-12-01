@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="live_island_a11y_notification">%1$s 通知：%2$s。点按切换或打开，左右滑动切换，向上滑动关闭，长按打开通知中心</string>
+    <string name="live_island_a11y_media">媒体：%1$s。点按切换或打开，左右滑动切换，向上滑动收起，长按打开播放器或通知中心</string>
+    <string name="live_island_close">关闭</string>
+    <string name="live_island_back">返回上一项</string>
+    <string name="live_island_notification_center">通知中心</string>
+    <string name="live_island_open_notification">打开通知</string>
+    <string name="live_island_open_player">打开播放器</string>
+    <string name="live_island_previous">上一曲</string>
+    <string name="live_island_next">下一曲</string>
+    <string name="live_island_previous_item">上一项</string>
+    <string name="live_island_next_item">下一项</string>
+    <string name="live_island_play">播放</string>
+    <string name="live_island_pause">暂停</string>
+    <string name="live_island_now">刚刚</string>
+    <string name="live_island_minutes_ago">%1$d 分钟前</string>
+    <string name="live_island_hours_ago">%1$d 小时前</string>
+    <string name="live_island_days_ago">%1$d 天前</string>
+    <string name="live_island_page">%1$d / %2$d</string>
+    <string name="live_island_media_playing">正在播放</string>
+    <string name="live_island_media_paused">已暂停</string>
+    <string name="live_island_source">来源：%1$s</string>
+    <string name="live_island_seek">播放进度</string>
+    <string name="live_island_seek_position">%1$s / %2$s</string>
+    <string name="live_island_back_to_notification">回到最近通知</string>
+    <string name="live_island_swipe_hint">向上滑动顶部关闭</string>
+    <string name="live_island_group">同组通知</string>
+    <string name="live_island_ongoing">持续通知</string>
+    <string name="live_island_action_unavailable">此通知操作暂不可用</string>
+    <string name="live_island_open_failed">无法打开通知</string>
+    <string name="live_island_artwork">专辑封面</string>
+</resources>

@@ -361,6 +361,7 @@ impl Worksheet {
 #[derive(Debug)]
 pub struct Spreadsheet {
     package: Arc<[u8]>,
+    part_edits: BTreeMap<String, String>,
     sheets: Vec<Worksheet>,
     shared_strings: Vec<String>,
     style_count: usize,
@@ -492,6 +493,7 @@ impl Spreadsheet {
 
         Ok(Self {
             package,
+            part_edits: BTreeMap::new(),
             sheets,
             shared_strings,
             style_count,
@@ -1865,105 +1867,6 @@ fn finite_number(value: f64) -> SpreadsheetResult<RuntimeValue> {
     Ok(RuntimeValue::Scalar(ComputedValue::Number(value)))
 }
 
-impl Spreadsheet {
-    pub fn save_to(&self, path: impl AsRef<Path>) -> SpreadsheetResult<()> {
-        let target = path.as_ref();
-        let mut replacements = HashMap::new();
-        for worksheet in self.sheets.iter().filter(|worksheet| worksheet.modified) {
-            replacements.insert(
-                worksheet.part_name.clone(),
-                xml_writer::render_worksheet_xml(worksheet, &self.shared_strings)?,
-            );
-        }
-
-        let mut replacements_seen = BTreeSet::new();
-        let mut source = ZipArchive::new(Cursor::new(self.package.as_ref()))?;
-        let mut new_style_part = false;
-        if self.styles_modified {
-            replacements.insert(self.styles_path.clone(), self.styles_xml.clone().unwrap());
-            new_style_part = source.by_name(&self.styles_path).is_err();
-            if !self.styles_related {
-                let rel_path = "xl/_rels/workbook.xml.rels";
-                let rels = read_required_part(&mut source, rel_path)?;
-                let doc = Document::parse(&rels)?;
-                let root = doc.root_element();
-                let mut n = 1;
-                while root
-                    .children()
-                    .any(|node| node.attribute("Id") == Some(format!("rId{n}").as_str()))
-                {
-                    n += 1;
-                }
-                let name = style_edit::root_child_name(&rels, "Relationship")?;
-                let entry = format!("<{name} Id=\"rId{n}\" Type=\"{RELATIONSHIP_NS}/styles\" Target=\"styles.xml\"/>");
-                replacements.insert(rel_path.into(), style_edit::append_root(&rels, &entry)?);
-                let types_path = "[Content_Types].xml";
-                let types = read_required_part(&mut source, types_path)?;
-                let types_doc = Document::parse(&types)?;
-                if !types_doc
-                    .descendants()
-                    .any(|node| node.attribute("PartName") == Some("/xl/styles.xml"))
-                {
-                    let name = style_edit::root_child_name(&types, "Override")?;
-                    let entry = format!("<{name} PartName=\"/xl/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml\"/>");
-                    replacements
-                        .insert(types_path.into(), style_edit::append_root(&types, &entry)?);
-                }
-            }
-        }
-        let parent = target
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
-        let mut pending = NamedTempFile::new_in(parent)?;
-        {
-            let mut writer = ZipWriter::new(pending.as_file_mut());
-            for index in 0..source.len() {
-                let entry = source.by_index(index)?;
-                let member_name = entry.name().to_string();
-                if let Some(xml) = replacements.get(&member_name) {
-                    let mut options =
-                        SimpleFileOptions::default().compression_method(entry.compression());
-                    if let Some(timestamp) = entry.last_modified() {
-                        options = options.last_modified_time(timestamp);
-                    }
-                    if let Some(mode) = entry.unix_mode() {
-                        options = options.unix_permissions(mode);
-                    }
-                    writer.start_file(&member_name, options)?;
-                    writer.write_all(xml.as_bytes())?;
-                    replacements_seen.insert(member_name);
-                } else {
-                    writer.raw_copy_file(entry)?;
-                }
-            }
-            if new_style_part {
-                writer.start_file(
-                    &self.styles_path,
-                    SimpleFileOptions::default()
-                        .compression_method(zip::CompressionMethod::Deflated),
-                )?;
-                writer.write_all(replacements[&self.styles_path].as_bytes())?;
-                replacements_seen.insert(self.styles_path.clone());
-            }
-            if let Some(missing) = replacements
-                .keys()
-                .find(|part| !replacements_seen.contains(*part))
-            {
-                return Err(SpreadsheetError::MissingPart(missing.clone()));
-            }
-            writer.finish()?;
-        }
-        drop(source);
-        pending.as_file_mut().sync_all()?;
-        pending
-            .into_temp_path()
-            .persist(target)
-            .map_err(|error| SpreadsheetError::Io(error.error))?;
-        Ok(())
-    }
-}
-
 pub(super) mod style_edit;
 mod styles;
 mod xml_writer;
@@ -1987,6 +1890,8 @@ fn escape_xml(value: &str) -> String {
 mod xml_tests;
 
 pub(super) mod dimensions;
+mod package_writer;
+pub(super) mod sheets;
 
 #[cfg(test)]
 mod tests {

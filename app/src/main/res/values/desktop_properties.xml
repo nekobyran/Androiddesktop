@@ -1,0 +1,22 @@
+<resources>
+    <string name="desktop_properties_title">属性</string>
+    <string name="desktop_properties_name">名称</string>
+    <string name="desktop_properties_change_icon">更换图标</string>
+    <string name="desktop_properties_location">位置</string>
+    <string name="desktop_properties_private_location">系统私有位置</string>
+    <string name="desktop_properties_documents_location">应用文档位置</string>
+    <string name="desktop_properties_shared_location">共享数据位置</string>
+    <string name="desktop_properties_open_documents">打开应用文档</string>
+    <string name="desktop_properties_open_asw_drive">打开 ASW C 盘</string>
+    <string name="desktop_properties_asw_hint">名称和图标只影响此 Windows 应用桌面快捷方式。</string>
+    <string name="desktop_properties_other_user_hint">其他用户的共享数据目录能否访问取决于所选通道及其权限。</string>
+    <string name="desktop_properties_open_location">在文件管理器中打开</string>
+    <string name="desktop_properties_shared_data">打开共享数据目录</string>
+    <string name="desktop_properties_file_hint">桌面项目是源文件的引用。修改名称会重命名源文件，并更新桌面引用。</string>
+    <string name="desktop_properties_app_hint">名称和图标只影响此桌面项目。</string>
+    <string name="desktop_properties_private_hint">系统私有数据目录受 Android 应用隔离保护，仅供显示；文件管理器不提供访问。</string>
+    <string name="desktop_properties_size">文件大小：%1$s</string>
+    <string name="desktop_properties_apk_size">应用 APK 大小：%1$s（不含应用数据）</string>
+    <string name="desktop_properties_unavailable">不可用</string>
+    <string name="desktop_properties_invalid_name">请输入有效名称</string>
+</resources>

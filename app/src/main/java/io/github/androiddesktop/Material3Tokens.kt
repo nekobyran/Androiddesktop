@@ -26,6 +26,9 @@ object Material3Tokens {
     const val ElevationLevel4Dp = 8
     const val ElevationLevel5Dp = 12
 
+    /** 数据包注入的强调色（ARGB）；为 null 时完全走 Material 动态色。 */
+    @Volatile private var packAccentArgb: Int? = null
+
 
         @Volatile var Background: Int = 0xFF1C1B1F.toInt()
         private set
@@ -93,6 +96,42 @@ object Material3Tokens {
         OutlineVariant = MaterialColors.getColor(context, com.google.android.material.R.attr.colorOutlineVariant, OutlineVariant)
         Error = MaterialColors.getColor(context, android.R.attr.colorError, Error)
         Warning = MaterialColors.getColor(context, com.google.android.material.R.attr.colorErrorContainer, Warning)
+        applyPackAccentOverrides()
+    }
+
+    /**
+     * 读取数据包 config/app.json 的可选强调色：顶层 "accentColor" 或 "theme": {"accent": "#RRGGBB"}。
+     * 没有数据包、字段缺失或格式错误时返回 null，调用方保持系统动态色。
+     */
+    fun readPackAccent(context: Context): Int? {
+        val config = DataPackUpdater(context).readConfig() ?: return null
+        val raw = config.optString("accentColor").trim()
+            .ifEmpty { config.optJSONObject("theme")?.optString("accent")?.trim().orEmpty() }
+        return parseArgb(raw)
+    }
+
+    /** 注入数据包强调色；传 null 表示恢复主题原始色彩。 */
+    fun applyPackAccent(argb: Int?) {
+        packAccentArgb = argb
+        applyPackAccentOverrides()
+    }
+
+    /** 用强调色派生 Primary / OnPrimary / PrimaryContainer / OnPrimaryContainer 四个语义角色。 */
+    private fun applyPackAccentOverrides() {
+        val accent = packAccentArgb ?: return
+        Primary = accent
+        OnPrimary = if (ColorUtils.calculateLuminance(accent) > 0.5) 0xFF1C1B1F.toInt() else 0xFFFFFFFF.toInt()
+        PrimaryContainer = ColorUtils.blendARGB(SurfaceContainerHigh, accent, 0.42f)
+        OnPrimaryContainer = ColorUtils.blendARGB(accent, Color.WHITE, 0.78f)
+    }
+
+    private fun parseArgb(raw: String): Int? {
+        val hex = raw.removePrefix("#").trim()
+        return when (hex.length) {
+            6 -> runCatching { 0xFF000000.toInt() or hex.toLong(16).toInt() }.getOrNull()
+            8 -> runCatching { hex.toLong(16).toInt() }.getOrNull()
+            else -> null
+        }
     }
 
     fun surface(color: Int, radiusDp: Int, strokeColor: Int? = null, strokeDp: Int = 1): GradientDrawable =

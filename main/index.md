@@ -3,8 +3,8 @@
 ## 关键路径
 
 - 工程根目录：`D:\vibecoding\project\Androiddesktop`
-- Release APK：`D:\vibecoding\release\Androiddesktop\release\Androiddesktop-release.apk`
-- Debug APK：`D:\vibecoding\release\Androiddesktop\debug\Androiddesktop-debug.apk`
+- 首版 APK（按 ABI 分包）：`release/androiddesktop-android/android/release/v0.0.1/Androiddesktop-0.0.1-vc<构建号>-<ABI>.apk`。构建时使用 `command/Build-Release.ps1 -OutputDirectory` 指定该目录。
+- Debug APK（按 ABI 分包）：`D:\vibecoding\release\Androiddesktop\debug\desktop-upgrade\Androiddesktop-debug-<ABI>.apk`（可通过构建脚本参数更改目录）；这是尚未迁移至工作区 `release/` 的旧全局默认路径。
 - APK 静态分析输出：`resource\analysis\`
 
 ## 当前产品定位
@@ -48,7 +48,7 @@ Androiddesktop 是一个 clean-room Android 桌面容器原型。正常 2D 桌�
 - `command/Build-Debug.ps1`：构建 debug APK。
 - `command/Verify-Project.ps1`：分析原 APK 并验证当前 release APK。
 - `command/Analyze-Apk.ps1`：授权 APK 的 Manifest/权限/字符串证据分析。
-- `command/Publish-GitHubRelease.ps1`：把当前 release APK 发布/覆盖到 GitHub Releases。
+- `command/Publish-GitHubRelease.ps1`：将四种 ABI 的签名 APK 和更新资源发布到 GitHub Releases。通过 `-TargetCommitish` 指定构建所用的源码提交。
 - `command/Run-HuaweiForwardingTest.ps1`：华为真机验证默认横屏、无线导引、两个系统 App freeform 多窗口转发显示、bounds resize 和 dumpsys/screenshot 证据。
 
 ## Androiddesktop Remote 桌面控制端

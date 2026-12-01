@@ -9,11 +9,12 @@ Set-StrictMode -Version Latest
 $workspace = Split-Path -Parent $PSScriptRoot
 $core = Join-Path $workspace 'project\androiddesktop-pairing-jni-rust-core'
 $outRoot = Join-Path $workspace 'app\build\generated\remotePairingJniLibs'
-$targetRoot = if (Test-Path -LiteralPath 'H:\vibecoding\sdk') {
-    'H:\vibecoding\sdk\cargo-target\androiddesktop-pairing-jni'
+$targetBase = if ([string]::IsNullOrWhiteSpace($env:ANDROIDDESKTOP_CARGO_TARGET_ROOT)) {
+    'H:\vibecoding\Androiddesktoptarget'
 } else {
-    'D:\vibecoding\sdk\cargo-target\androiddesktop-pairing-jni'
+    [IO.Path]::GetFullPath($env:ANDROIDDESKTOP_CARGO_TARGET_ROOT)
 }
+$targetRoot = Join-Path $targetBase 'androiddesktop-pairing-jni'
 $ndk = 'D:\vibecoding\sdk\android\ndk\29.0.14206865'
 $toolBin = Join-Path $ndk 'toolchains\llvm\prebuilt\windows-x86_64\bin'
 

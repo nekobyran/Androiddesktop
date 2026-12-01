@@ -10,9 +10,9 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -Path (Join-Path $PSScriptRoot '..')).Path
-# D:\vibecoding\sdk\jdk 是 JetBrains Runtime：它报 File.canWrite()=false（任何路径都会），
+# H:\vibecoding\sdk\jdk 是 JetBrains Runtime：它报 File.canWrite()=false（任何路径都会），
 # Gradle 的 DefaultSettingsLoader.validate 据此判定工程目录不可写而直接失败，必须用 Temurin。
-$env:JAVA_HOME = 'D:\vibecoding\sdk\jdk-temurin21'
+$env:JAVA_HOME = 'H:\vibecoding\sdk\jdk-temurin21'
 $env:ANDROID_HOME = 'D:\vibecoding\sdk\android'
 $env:ANDROID_SDK_ROOT = $env:ANDROID_HOME
 # Isolate this project's Gradle cache to avoid another project's cache journal lock.

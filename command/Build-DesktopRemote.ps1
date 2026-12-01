@@ -23,13 +23,14 @@ if (-not (Test-Path -LiteralPath (Join-Path $rustBin 'cargo.exe') -PathType Leaf
     throw "Pinned cargo missing: $rustBin"
 }
 $env:PATH = @($rustBin, $env:PATH) -join ';'
-$env:CARGO_TARGET_DIR = Join-Path $SdkRoot 'cargo-target\androiddesktop-remote-windows'
+$env:CARGO_TARGET_DIR = 'H:\vibecoding\Androiddesktoptarget\androiddesktop-remote-windows'
 $env:CARGO_BUILD_JOBS = '1'
 $env:CMAKE_BUILD_PARALLEL_LEVEL = '2'
 
 $workspaceRoot = Split-Path -Parent $PSScriptRoot
 $sourceRoot = Join-Path $workspaceRoot 'project\androiddesktop-desktop-flutter'
 $workspaceProjectsRoot = Split-Path -Parent $workspaceRoot
+$workspaceLayoutRoot = Split-Path -Parent $workspaceProjectsRoot
 $releaseRoot = Join-Path $workspaceRoot 'release\androiddesktop-desktop-flutter\windows\release'
 
 if (-not (Test-Path -LiteralPath $sourceRoot -PathType Container)) {
@@ -116,15 +117,17 @@ if (-not $drive) { throw 'No temporary drive letter is available for the Windows
 $originalLocation = Get-Location
 $mapped = $false
 try {
-    # Keep the external flutter_design path dependency resolvable while still
-    # shortening the build tree. Mapping only the repository's project folder
-    # would make ../../../flutter-design escape the substituted drive root.
-    & subst $drive $workspaceProjectsRoot
-    if ($LASTEXITCODE -ne 0) { throw "subst failed for $drive -> $workspaceProjectsRoot" }
+    # Map the common project and SDK parent so the pinned flutter_design path
+    # remains resolvable from the shortened build tree.
+    & subst $drive $workspaceLayoutRoot
+    if ($LASTEXITCODE -ne 0) { throw "subst failed for $drive -> $workspaceLayoutRoot" }
     $mapped = $true
 
-    $sourceRelativePath = [IO.Path]::GetRelativePath($workspaceProjectsRoot, $sourceRoot)
+    $sourceRelativePath = [IO.Path]::GetRelativePath($workspaceLayoutRoot, $sourceRoot)
     Set-Location (Join-Path "$drive\" $sourceRelativePath)
+    # Flutter refreshes plugin metadata and links before CMake reads them.
+    & flutter pub get
+    if ($LASTEXITCODE -ne 0) { throw 'Flutter package setup failed.' }
     if (Test-Path -LiteralPath (Join-Path $SdkRoot 'program-files-x86') -PathType Container) {
         # Portable VS needs both location and version; start a fresh configure so
         # an earlier path-only instance is never changed inside an initialized cache.
@@ -153,23 +156,24 @@ $clientExecutable = Join-Path $bundleRoot 'androiddesktop_remote.exe'
 if (-not (Test-Path -LiteralPath $clientExecutable -PathType Leaf)) {
     throw "Windows $configurationName bundle is incomplete: $bundleRoot"
 }
+$platformToolsSource = Join-Path $SdkRoot 'android\platform-tools'
+$platformToolsBundle = Join-Path $bundleRoot 'platform-tools'
+New-Item -ItemType Directory -Path $platformToolsBundle -Force | Out-Null
+foreach ($file in @('adb.exe', 'AdbWinApi.dll', 'AdbWinUsbApi.dll', 'NOTICE.txt')) {
+    Copy-Item -LiteralPath (Join-Path $platformToolsSource $file) -Destination $platformToolsBundle -Force
+}
+$licenseSource = Join-Path $workspaceRoot 'project/androiddesktop-remote-rust-core/licenses'
+$licenseBundle = Join-Path $bundleRoot 'licenses'
+New-Item -ItemType Directory -Path $licenseBundle -Force | Out-Null
+foreach ($notice in @('cpu-time-MIT.txt', 'winapi-MIT.txt')) {
+    Copy-Item -LiteralPath (Join-Path $licenseSource $notice) -Destination $licenseBundle -Force
+}
 if ($Configuration -eq 'debug' -and (Test-Path -LiteralPath (Join-Path $SdkRoot 'program-files-x86') -PathType Container)) {
     # The portable SDK's debug UCRT is not installed in System32. Keep it app-local
     # for developer builds; release bundles use the system release runtime.
     $debugUcrt = Join-Path $env:WindowsSdkDir "bin\$env:WindowsTargetPlatformVersion\x64\ucrt\ucrtbased.dll"
     Copy-Item -LiteralPath $debugUcrt -Destination $bundleRoot -Force
 }
-$shortcutDirectory = [IO.Path]::GetFullPath($DesktopShortcutDirectory)
-New-Item -ItemType Directory -Path $shortcutDirectory -Force | Out-Null
-$shortcutPath = Join-Path $shortcutDirectory 'Androiddesktop Remote.lnk'
-$shortcutShell = New-Object -ComObject WScript.Shell
-$shortcut = $shortcutShell.CreateShortcut($shortcutPath)
-$shortcut.TargetPath = $clientExecutable
-$shortcut.WorkingDirectory = $bundleRoot
-$shortcut.IconLocation = $clientExecutable
-$shortcut.Save()
-Write-Output "Desktop shortcut: $shortcutPath"
-
 if ($Package) {
     if ($Configuration -ne 'release') { throw '-Package requires -Configuration release.' }
     $bundleRoot = Join-Path $sourceRoot 'build\windows\x64\runner\Release'
@@ -187,3 +191,14 @@ if ($Package) {
     Write-Output "Release package: $zipPath"
     Write-Output "Package bytes: $((Get-Item -LiteralPath $zipPath).Length)"
 }
+
+$shortcutDirectory = [IO.Path]::GetFullPath($DesktopShortcutDirectory)
+New-Item -ItemType Directory -Path $shortcutDirectory -Force | Out-Null
+$shortcutPath = Join-Path $shortcutDirectory 'Androiddesktop Remote.lnk'
+$shortcutShell = New-Object -ComObject WScript.Shell
+$shortcut = $shortcutShell.CreateShortcut($shortcutPath)
+$shortcut.TargetPath = $clientExecutable
+$shortcut.WorkingDirectory = $bundleRoot
+$shortcut.IconLocation = $clientExecutable
+$shortcut.Save()
+Write-Output "Desktop shortcut: $shortcutPath"

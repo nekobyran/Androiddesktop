@@ -61,3 +61,5 @@ The Xcode Runner build phase builds the Rust core for the active Apple architect
 ## Open source references
 
 - [leanflutter/window_manager](https://github.com/leanflutter/window_manager) (MIT): Windows native borderless fullscreen switching workflow, `WINDOWPLACEMENT` style preservation and restoration, monitor-relative `WM_GETMINMAXINFO` coordinates, and DPI change boundary maintenance.
+- [once_cell](https://github.com/matklad/once_cell/tree/v1.21.4) (MIT OR Apache-2.0): fallible initialization that caches successful pairing-store state while allowing failed initialization to be retried.
+- [Dart SDK](https://github.com/dart-lang/sdk) (BSD-3-Clause): stream error events preserve the discovery subscription for subsequent results.

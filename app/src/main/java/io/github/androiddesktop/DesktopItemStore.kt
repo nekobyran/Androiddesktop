@@ -11,11 +11,16 @@ import android.net.Uri
 import android.provider.Settings
 import io.github.androiddesktop.files.DesktopFileDrag
 import android.graphics.Color
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.RectF
 import android.graphics.RenderEffect
 import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
+import android.graphics.drawable.BitmapDrawable
+import android.util.AtomicFile
+import android.util.LruCache
 import android.os.Build
 import android.view.GestureDetector
 import android.view.Gravity
@@ -39,6 +44,7 @@ import eightbitlab.com.blurview.BlurTarget
 
 
 import java.util.UUID
+import java.util.WeakHashMap
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
@@ -130,12 +136,13 @@ class DesktopItemStore(context: Context, profile: String = PROFILE_MOBILE) {
             prefs.edit().putBoolean(KEY_ADOPTED, true).commit()
             return false
         }
-        check(
-            prefs.edit()
-                .putBoolean(KEY_ADOPTED, true)
-                .putString(KEY_ITEMS, source)
-                .commit()
-        ) { "Failed to persist desktop items" }
+        val editor = prefs.edit().putBoolean(KEY_ADOPTED, true).putString(KEY_ITEMS, source)
+        other.load().forEach { record ->
+            if (other.prefs.getBoolean(customTitleKey(record.id), false)) {
+                editor.putBoolean(customTitleKey(record.id), true)
+            }
+        }
+        check(editor.commit()) { "Failed to persist desktop items" }
         return true
     }
 
@@ -184,10 +191,11 @@ class DesktopItemStore(context: Context, profile: String = PROFILE_MOBILE) {
         return folderId
     }
 
-    fun addApp(app: DesktopApp, parentFolderId: String?, x: Int, y: Int) {
+    fun addApp(app: DesktopApp, parentFolderId: String?, x: Int, y: Int): String {
+        val id = UUID.randomUUID().toString()
         transition(
             action = ACTION_ADD_APP,
-            id = UUID.randomUUID().toString(),
+            id = id,
             title = app.label,
             packageName = app.packageName,
             userId = app.userId,
@@ -195,6 +203,7 @@ class DesktopItemStore(context: Context, profile: String = PROFILE_MOBILE) {
             value0 = x,
             value1 = y,
         )
+        return id
     }
 
     fun addFile(path: String, title: String, parentFolderId: String?, x: Int, y: Int): String {
@@ -213,7 +222,99 @@ class DesktopItemStore(context: Context, profile: String = PROFILE_MOBILE) {
         return id
     }
 
-    fun rename(id: String, title: String) = transition(ACTION_RENAME, id = id, title = title)
+    fun rename(id: String, title: String) {
+        transition(ACTION_RENAME, id = id, title = title)
+        check(prefs.edit().putBoolean(customTitleKey(id), true).commit())
+    }
+
+    /** Only matching automatic app shortcuts follow a new application label. */
+    fun renameFollowingApp(packageName: String, userId: Int, oldLabel: String, newLabel: String) {
+        if (oldLabel == newLabel) return
+        load().filter { record ->
+            record.kind == DesktopItemKind.App && record.packageName == packageName &&
+                record.userId == userId && record.title == oldLabel &&
+                !prefs.getBoolean(customTitleKey(record.id), false)
+        }.forEach { record -> transition(ACTION_RENAME, id = record.id, title = newLabel) }
+    }
+
+    private val iconCache = object : LruCache<String, Bitmap>(8 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
+    }
+
+    private fun iconFile(id: String, targetProfile: String) =
+        java.io.File(appContext.filesDir, "desktop/icons/$targetProfile/$id.png")
+
+    private fun hasIcon(id: String, targetProfile: String): Boolean {
+        val path = iconFile(id, targetProfile)
+        return path.isFile || java.io.File(path.path + ".bak").isFile
+    }
+
+    fun hasIcon(id: String): Boolean = hasIcon(id, profile)
+
+    fun iconDrawable(id: String, targetProfile: String = profile): Drawable? {
+        val key = "$targetProfile/$id"
+        val bitmap = iconCache.get(key) ?: (if (hasIcon(id, targetProfile)) runCatching {
+            AtomicFile(iconFile(id, targetProfile)).openRead().use { BitmapFactory.decodeStream(it) }
+        }.getOrNull() else null)?.also {
+            iconCache.put(key, it)
+        } ?: return null
+        return BitmapDrawable(appContext.resources, bitmap)
+    }
+
+    fun saveIcon(id: String, uri: Uri, targetProfile: String = profile): Drawable {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        appContext.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        require(bounds.outWidth > 0 && bounds.outHeight > 0) { "无法读取图片" }
+        var sample = 1
+        while (max(bounds.outWidth, bounds.outHeight) / sample > 512) sample *= 2
+        val source = appContext.contentResolver.openInputStream(uri)?.use {
+            BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample })
+        } ?: throw java.io.IOException("无法读取图片")
+        return saveIcon(id, source, targetProfile)
+    }
+
+    /** 外部来源（如从 EXE 提取的图标）直接写位图；是否覆盖已有图标由调用方决定。 */
+    fun saveIcon(id: String, source: Bitmap, targetProfile: String = profile): Drawable {
+        val largest = max(source.width, source.height)
+        val bitmap = if (largest > 256) Bitmap.createScaledBitmap(
+            source,
+            (source.width * 256L / largest).toInt().coerceAtLeast(1),
+            (source.height * 256L / largest).toInt().coerceAtLeast(1),
+            true,
+        ) else source
+        if (bitmap !== source) source.recycle()
+        val path = iconFile(id, targetProfile)
+        check(path.parentFile?.isDirectory == true || path.parentFile?.mkdirs() == true) { "无法创建图标目录" }
+        val file = AtomicFile(path)
+        val output = file.startWrite()
+        try {
+            check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) { "无法保存图标" }
+            file.finishWrite(output)
+        } catch (error: Exception) {
+            file.failWrite(output)
+            throw error
+        }
+        iconCache.put("$targetProfile/$id", bitmap)
+        return BitmapDrawable(appContext.resources, bitmap)
+    }
+
+    fun retargetFile(oldPath: String, newPath: String, editedId: String, newTitle: String) {
+        val oldName = java.io.File(oldPath).name
+        for (targetProfile in listOf(PROFILE_MOBILE, PROFILE_DESKTOP)) {
+            val targetPrefs = appContext.getSharedPreferences(prefsNameFor(targetProfile), Context.MODE_PRIVATE)
+            val raw = targetPrefs.getString(KEY_ITEMS, null) ?: continue
+            val items = org.json.JSONArray(raw)
+            var changed = false
+            for (i in 0 until items.length()) {
+                val item = items.getJSONObject(i)
+                if (item.optString("filePath") != oldPath) continue
+                item.put("filePath", newPath)
+                if (item.optString("id") == editedId || item.optString("title") == oldName) item.put("title", newTitle)
+                changed = true
+            }
+            if (changed) check(targetPrefs.edit().putString(KEY_ITEMS, items.toString()).commit())
+        }
+    }
 
     fun move(id: String, x: Int, y: Int) = transition(ACTION_MOVE, id = id, value0 = x, value1 = y)
 
@@ -295,6 +396,8 @@ class DesktopItemStore(context: Context, profile: String = PROFILE_MOBILE) {
         /** 桌面模式的桌面；与移动模式完全分开存储。 */
         const val PROFILE_DESKTOP = "desktop"
 
+        private fun customTitleKey(id: String) = "custom_title:$id"
+
         private fun prefsNameFor(profile: String): String =
             if (profile == PROFILE_MOBILE) PREFS_NAME else "$PREFS_NAME.$profile"
 
@@ -329,12 +432,30 @@ class DesktopItemHost(
     private val launchApp: (DesktopApp, View) -> Unit,
     private val launchFile: (String, String, Boolean) -> Unit,
     private val dialogHost: DesktopMaterialDialogHost,
+    private val onProperties: (DesktopItemRecord) -> Unit = {},
+    /** 需求 06：拖到桌面应用图标上时，用该应用打开被拖入的文件。 */
+    private val launchFileWithApp: (path: String, title: String, packageName: String) -> Unit = { _, _, _ -> },
+    /**
+     * 需求 06：文件被拖到桌面「应用」磁贴上时的落点回调。
+     * 宿主接线到 DesktopFileDropController.openWithPackage；为 null 时回退 [launchFileWithApp] 的既有行为。
+     * 参数顺序为 (filePath, packageName, title)。
+     */
+    private val onFileDroppedOnApp: ((filePath: String, packageName: String, title: String) -> Unit)? = null,
+    /**
+     * 需求 06：「打开方式」菜单（id=5）回调，宿主接线到 DesktopFileDropController.openWithChooser。
+     * 为 null 时保持原有 launchFile(path, title, choose = true) 行为。
+     */
+    private val onOpenWithChooser: ((filePath: String, title: String) -> Unit)? = null,
     /**
      * 移动模式桌面网格的列数与行数。默认 6 × 6，可在设置面板里改。
      * 只影响桌面图标层的排布，与启动台（Launchpad）的网格互相独立。
      */
     private val gridColumns: () -> Int = { DEFAULT_GRID_COLUMNS },
     private val gridRows: () -> Int = { DEFAULT_GRID_ROWS },
+    private val visibleItem: (DesktopItemRecord) -> Boolean = { true },
+    private val mobileDrag: () -> Boolean = { false },
+    /** 桌面回收站（需求 05）。默认自建一个，宿主可注入共享实例。 */
+    private val recycleBin: RecycleBinStore = RecycleBinStore(context),
 ) {
     private val preferredGap = dp(8)
     private val gridPadding = dp(12)
@@ -344,7 +465,9 @@ class DesktopItemHost(
         val width = layer.width.takeIf { it > 0 } ?: dp(900)
         val height = layer.height.takeIf { it > 0 } ?: dp(600)
         val columns = gridColumns().coerceIn(MIN_GRID_SIDE, MAX_GRID_SIDE)
-        val rows = gridRows().coerceIn(MIN_GRID_SIDE, MAX_GRID_SIDE)
+        val requestedRows = gridRows().coerceIn(MIN_GRID_SIDE, MAX_GRID_SIDE)
+        val rootCount = if (mobileDrag()) store.load().count { it.parentFolderId == null } else 0
+        val rows = max(requestedRows, (rootCount + columns - 1) / columns)
         // 层自身的 padding 是给桌面顶栏/系统栏让位的，可用区必须扣掉，否则最后一行会被顶出去。
         val usableWidth = (width - layer.paddingLeft - layer.paddingRight - gridPadding * 2)
             .coerceAtLeast(columns)
@@ -385,6 +508,7 @@ class DesktopItemHost(
         if (!store.useProfile(profile)) return false
         // 桌面档保持独立并默认为空；仅移动档沿用首次迁移行为。
         selectedIds = emptySet()
+        mobileRecycleBinDragActive = false
         if (profile != DesktopItemStore.PROFILE_DESKTOP && store.adoptItemsFrom(DesktopItemStore(layer.context, previousProfile))) {
             android.util.Log.i(
                 "AndroiddesktopDesktopItems",
@@ -411,6 +535,7 @@ class DesktopItemHost(
     internal fun onLayerSizeChanged(width: Int, height: Int) {
         if (width <= 0 || height <= 0) return
         reflowIfMetricsChanged()
+        if (recycleBinView != null) syncRecycleBinIcon()
     }
 
     /**
@@ -419,7 +544,11 @@ class DesktopItemHost(
      */
     internal fun onChromeInsetsChanged() {
         if (layer.width <= 0 || layer.height <= 0) return
+        val signature = gridSignature(currentMetrics())
+        val gridWillReflow = !gridAppliedAtSize || signature != lastGridSignature
         reflowIfMetricsChanged()
+        // 网格步长没变时 applyGrid 不会跑，回收站仍要按新 padding 重新钳位。
+        if (!gridWillReflow) syncRecycleBinIcon()
     }
 
     /**
@@ -441,10 +570,12 @@ class DesktopItemHost(
      */
     fun refreshIcons() {
         store.load().forEach { record ->
-            if (record.kind != DesktopItemKind.App) return@forEach
+            if (record.kind == DesktopItemKind.Folder) return@forEach
             val view = itemViews[record.id] ?: return@forEach
             val image = (view as? ViewGroup)?.getChildAt(0) as? ImageView ?: return@forEach
-            val drawable = iconFor(record) ?: return@forEach
+            val custom = customIcon(record)
+            val drawable = custom ?: if (record.kind == DesktopItemKind.App) iconFor(record) else return@forEach
+            if (custom != null) image.imageTintList = null
             if (image.drawable !== drawable) image.setImageDrawable(drawable)
         }
         // 打开中的文件夹面板同样要换成真实图标，否则里面会一直停在字母占位图。
@@ -463,7 +594,9 @@ class DesktopItemHost(
      * 让异步图标加载照常被触发（占位图随后会被真实图标替换），而不是永久停在字母占位图上。
      */
     private fun iconFor(record: DesktopItemRecord): Drawable? =
-        iconFor(record.packageName, record.userId, record.title)
+        customIcon(record) ?: iconFor(record.packageName, record.userId, record.title)
+
+    private fun customIcon(record: DesktopItemRecord): Drawable? = store.iconDrawable(record.id)
 
     private fun iconFor(packageName: String, userId: Int, label: String): Drawable? {
         if (packageName.isBlank()) return null
@@ -476,6 +609,11 @@ class DesktopItemHost(
     private fun buildLeafIcon(record: DesktopItemRecord): ImageView = ImageView(context).apply {
         scaleType = ImageView.ScaleType.FIT_CENTER
         contentDescription = null
+        val custom = customIcon(record)
+        if (custom != null) {
+            setImageDrawable(custom)
+            return@apply
+        }
         when (record.kind) {
             DesktopItemKind.App -> setImageDrawable(
                 iconFor(record)
@@ -493,6 +631,89 @@ class DesktopItemHost(
     private var selectedIds: Set<String> = emptySet()
     fun selectionViews(): Map<String, View> = itemViews
     fun setSelectedItems(ids: Set<String>) { selectedIds = ids }
+
+    /** 桌面回收站图标视图；常驻右下角，作为批量拖放落点。 */
+    private var recycleBinView: View? = null
+    private var mobileRecycleBinDragActive = false
+
+    fun setMobileRecycleBinVisible(visible: Boolean) {
+        if (!mobileDrag()) return
+        mobileRecycleBinDragActive = visible
+        recycleBinView?.visibility = if (visible) View.VISIBLE else View.INVISIBLE
+        if (visible) recycleBinView?.bringToFront()
+    }
+
+    /** 回收站图标是否仍常驻在桌面（供外部拖放命中判断）。 */
+    fun recycleBinAnchor(): View? = recycleBinView
+
+    /** 桌面文件长按拖到可见回收站时，仅移除原桌面引用。 */
+    fun moveDesktopFileToRecycleBinIfHit(
+        recordId: String,
+        path: String,
+        rawX: Float,
+        rawY: Float,
+    ): Boolean {
+        val bin = recycleBinView ?: return false
+        if (bin.alpha <= 0f || !isOverRecycleBin(bin, rawX, rawY)) return false
+        val record = store.load().firstOrNull {
+            it.id == recordId && it.kind == DesktopItemKind.File && it.filePath == path
+        } ?: return false
+        moveToRecycleBin(listOf(record))
+        return true
+    }
+
+    /** 把一组桌面条目移入回收站（仅移除桌面引用，不删源文件）。文件夹会连子孙一起收走。 */
+    fun moveToRecycleBin(records: List<DesktopItemRecord>) {
+        if (records.isEmpty()) return
+        val all = store.load()
+        val byId = all.associateBy { it.id }
+        val expanded = linkedMapOf<String, DesktopItemRecord>()
+        records.forEach { record ->
+            if (record.kind == DesktopItemKind.Folder) {
+                desktopFolderSubtree(all, record.id).forEach { expanded[it.id] = it }
+            } else {
+                byId[record.id]?.let { expanded[it.id] = it }
+            }
+        }
+        if (expanded.isEmpty()) return
+        recycleBin.addRecords(expanded.values)
+        // 先移除叶子条目，再按由深到浅删除文件夹记录；Rust 的 removeItem 不接受 Folder。
+        val expandedList = expanded.values.toList()
+        expandedList.filter { it.kind != DesktopItemKind.Folder }.forEach { store.removeItem(it.id) }
+        expandedList
+            .filter { it.kind == DesktopItemKind.Folder }
+            .sortedByDescending { desktopDepth(expandedList, it) }
+            .forEach { store.deleteFolder(it.id) }
+        refresh(animate = true)
+        DesktopFeedback.show(overlayLayer, "已移入回收站 · ${expanded.size} 项")
+    }
+
+    /** [folderId] 及其在桌面上的全部子孙条目。 */
+    private fun desktopFolderSubtree(records: List<DesktopItemRecord>, folderId: String): List<DesktopItemRecord> {
+        val ids = linkedSetOf(folderId)
+        var frontier = listOf(folderId)
+        while (frontier.isNotEmpty()) {
+            val children = records.filter { record ->
+                val parent = record.parentFolderId
+                parent != null && parent in frontier
+            }
+            frontier = children.map { it.id }.filter { ids.add(it) }
+        }
+        return records.filter { it.id in ids }
+    }
+
+    /** 桌面记录在子树里的深度，用于按由深到浅移除文件夹。 */
+    private fun desktopDepth(entries: List<DesktopItemRecord>, entry: DesktopItemRecord): Int {
+        val byId = entries.associateBy { it.id }
+        var depth = 0
+        var current = entry.parentFolderId
+        val seen = hashSetOf<String>()
+        while (current != null && seen.add(current)) {
+            depth++
+            current = byId[current]?.parentFolderId
+        }
+        return depth
+    }
 
     private var activeFolderOverlay: FrameLayout? = null
     private var activeFolderScrim: View? = null
@@ -515,15 +736,18 @@ class DesktopItemHost(
     private var lastLayoutSignature = 0
     private var refreshGeneration = 0
     private val reflowAnimations = mutableMapOf<View, Animator>()
+    private val interruptedMobileReflows = WeakHashMap<View, Int>()
 
     fun refresh(animate: Boolean = true, popId: String? = null) {
         val generation = ++refreshGeneration
-        val records = store.load()
+        val records = store.load().filter(visibleItem)
         val roots = records.filter { it.parentFolderId == null }
         val metrics = currentMetrics()
         // 格子尺寸变了就必须重建图标视图：refresh() 平时只改外框 LayoutParams，
         // 里面那个 ImageView 还留着按旧格子算出的尺寸，顶栏/Dock 让位后图标会溢出格子、压掉标签。
-        val layoutSignature = metrics.itemWidth * 1000 + metrics.itemHeight + iconSidePx(metrics, labelLineCount(metrics)) * 1000000
+        val layoutSignature = 31 * (metrics.itemWidth * 1000 + metrics.itemHeight +
+            iconSidePx(metrics, labelLineCount(metrics)) * 1000000 + (if (mobileDrag()) 1 else 0)) +
+            (if (mobileDrag()) 0 else context.resources.displayMetrics.scaledDensity.toBits())
         val rebuildAll = layoutSignature != lastLayoutSignature
         lastLayoutSignature = layoutSignature
         val oldPositions = itemViews.mapValues { (_, view) ->
@@ -541,7 +765,8 @@ class DesktopItemHost(
 
         roots.forEach { record ->
             val prior = itemViews[record.id]
-            val needsFreshFolderPreview = record.kind == DesktopItemKind.Folder || rebuildAll
+            val needsFreshFolderPreview = record.kind == DesktopItemKind.Folder || rebuildAll ||
+                (!mobileDrag() && prior != null && prior.contentDescription != record.title)
             val view = if (prior == null || needsFreshFolderPreview) {
                 if (prior != null) {
                     unregisterFolderIcons(prior)
@@ -575,7 +800,8 @@ class DesktopItemHost(
                 // Apply FLIP only after layout has committed the new margins. Several refreshes in
                 // one frame must share the last drawn position, never accumulate unlaid-out deltas.
                 view.doOnPreDraw {
-                    if (generation != refreshGeneration || itemViews[record.id] !== view) return@doOnPreDraw
+                    if (generation != refreshGeneration || itemViews[record.id] !== view ||
+                        interruptedMobileReflows[view] == generation) return@doOnPreDraw
                     val dx = old.first - view.left
                     val dy = old.second - view.top
                     view.translationX = dx
@@ -605,6 +831,339 @@ class DesktopItemHost(
             }
             if (popId == record.id) popItem(view)
         }
+        syncRecycleBinIcon()
+    }
+
+    /**
+     * 桌面回收站图标常驻右下角（需求 05）。它不属于 store 记录，因此不受网格吸附；
+     * 作为批量拖放的落点，配合 [moveToRecycleBin] 把框选的项目批量收入回收站。
+     */
+    private fun syncRecycleBinIcon() {
+        val metrics = currentMetrics()
+        val iconSide = iconSidePx(metrics, labelLineCount(metrics))
+        val existing = recycleBinView
+        val view = existing ?: buildRecycleBinIcon(iconSide).also { created ->
+            recycleBinView = created
+            layer.addView(created, FrameLayout.LayoutParams(iconSide, iconSide))
+        }
+        val margin = dp(14)
+        val params = view.layoutParams as FrameLayout.LayoutParams
+        params.width = iconSide
+        params.height = iconSide
+        val image = (view as FrameLayout).getChildAt(0) as ImageView
+        image.layoutParams = FrameLayout.LayoutParams(iconSide, iconSide, Gravity.CENTER)
+        // 层还没测量出宽高时不要落位：否则会把已保存的位置误钳到左上角并覆盖掉。
+        if (layer.width > 0 && layer.height > 0) {
+            val minLeft = layer.paddingLeft + margin
+            val minTop = layer.paddingTop + margin
+            val maxLeft = (layer.width - layer.paddingRight - iconSide - margin).coerceAtLeast(minLeft)
+            val maxTop = (layer.height - layer.paddingBottom - iconSide - margin).coerceAtLeast(minTop)
+            val saved = recycleBin.iconPosition()
+            // 没有保存过就沿用默认右下角；窗口尺寸变化后把越界位置钳回可视区，而不是丢弃。
+            val targetLeft = saved?.first?.coerceIn(minLeft, maxLeft) ?: maxLeft
+            val targetTop = saved?.second?.coerceIn(minTop, maxTop) ?: maxTop
+            // 保存的是层内绝对坐标；FrameLayout 会在 padding 之后再加 margin，这里必须减掉 padding。
+            params.leftMargin = targetLeft - layer.paddingLeft
+            params.topMargin = targetTop - layer.paddingTop
+            if (saved != null && (saved.first != targetLeft || saved.second != targetTop)) {
+                recycleBin.saveIconPosition(targetLeft, targetTop)
+            }
+        } else {
+            // 首次挂载、尺寸未知时先放安全边距处，等 onLayerSizeChanged 再落位。
+            params.leftMargin = margin
+            params.topMargin = margin
+        }
+        view.layoutParams = params
+        view.visibility = if (mobileDrag() && !mobileRecycleBinDragActive) View.INVISIBLE else View.VISIBLE
+        view.bringToFront()
+    }
+
+    private fun buildRecycleBinIcon(side: Int): View = FrameLayout(context).apply {
+        contentDescription = "回收站"
+        tag = RecycleBinStore.ICON_ID
+        elevation = dp(4).toFloat()
+        addView(ImageView(context).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setImageDrawable(SvgAppIconRenderer.recycleBinDrawable())
+            contentDescription = "回收站"
+        }, FrameLayout.LayoutParams(side, side, Gravity.CENTER))
+
+        // 手势：位移超过 touchSlop 才算拖动；单击/长按仍打开面板，拖动松手不触发点击。
+        val icon = this
+        val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+        val margin = dp(14)
+        val baseElevation = dp(4).toFloat()
+        val dragScale = 1.06f
+        var dragging = false
+        var dragged = false
+        var longPressed = false
+        var downRawX = 0f
+        var downRawY = 0f
+        var startX = 0f
+        var startY = 0f
+        // 长按到时打开面板；拖动会取消这个待执行任务。
+        val longPressRunnable = Runnable {
+            if (!dragging && !dragged) {
+                longPressed = true
+                icon.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                showRecycleBinPanel()
+            }
+        }
+        val settle = {
+            icon.animate().scaleX(1f).scaleY(1f)
+                .setDuration(AppMotion.duration(context, MotionTokens.PressMs))
+                .setInterpolator(MotionTokens.EaseOut).start()
+            icon.elevation = baseElevation
+        }
+        // 保留 click 语义（无障碍/键盘可触发），触摸路径用 performClick() 走同一条入口。
+        icon.setOnClickListener { showRecycleBinPanel() }
+        icon.setOnTouchListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    dragging = false
+                    dragged = false
+                    longPressed = false
+                    downRawX = event.rawX
+                    downRawY = event.rawY
+                    startX = icon.x
+                    startY = icon.y
+                    icon.animate().scaleX(MotionTokens.PressScale).scaleY(MotionTokens.PressScale)
+                        .setDuration(AppMotion.duration(context, MotionTokens.PressMs))
+                        .setInterpolator(MotionTokens.EaseOut).start()
+                    icon.postDelayed(longPressRunnable, ViewConfiguration.getLongPressTimeout().toLong())
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = event.rawX - downRawX
+                    val dy = event.rawY - downRawY
+                    if (!dragging && !longPressed && hypot(dx, dy) >= touchSlop) {
+                        // 进入拖动前先抢占父层事件，避免桌面框选/上下文菜单抢走这串手势。
+                        parent?.requestDisallowInterceptTouchEvent(true)
+                        dragging = true
+                        dragged = true
+                        icon.removeCallbacks(longPressRunnable)
+                        icon.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        icon.bringToFront()
+                        icon.animate().scaleX(dragScale).scaleY(dragScale)
+                            .setDuration(AppMotion.duration(context, MotionTokens.PressMs))
+                            .setInterpolator(MotionTokens.EaseOut).start()
+                        icon.elevation = baseElevation + dp(6)
+                    }
+                    if (dragging) {
+                        // 放大以中心为基准，可视范围每边多出 width*(scale-1)/2，一并计入钳制。
+                        val lift = (dragScale - 1f) / 2f
+                        val bleedX = icon.width * lift
+                        val bleedY = icon.height * lift
+                        val minX = (layer.paddingLeft + margin + bleedX).toFloat()
+                        val minY = (layer.paddingTop + margin + bleedY).toFloat()
+                        val maxX = (layer.width - layer.paddingRight - icon.width - margin - bleedX)
+                            .coerceAtLeast(minX)
+                        val maxY = (layer.height - layer.paddingBottom - icon.height - margin - bleedY)
+                            .coerceAtLeast(minY)
+                        val targetX = (startX + dx).coerceIn(minX, maxX)
+                        val targetY = (startY + dy).coerceIn(minY, maxY)
+                        icon.translationX = targetX - icon.left
+                        icon.translationY = targetY - icon.top
+                    }
+                }
+                MotionEvent.ACTION_UP -> {
+                    icon.removeCallbacks(longPressRunnable)
+                    if (dragging) {
+                        val finalLeft = icon.left + icon.translationX.roundToInt()
+                        val finalTop = icon.top + icon.translationY.roundToInt()
+                        // 落位后下一帧绘制前清零位移，避免松手瞬间跳一下。
+                        val params = icon.layoutParams as FrameLayout.LayoutParams
+                        params.leftMargin = finalLeft - layer.paddingLeft
+                        params.topMargin = finalTop - layer.paddingTop
+                        icon.layoutParams = params
+                        icon.doOnPreDraw { icon.translationX = 0f; icon.translationY = 0f }
+                        recycleBin.saveIconPosition(finalLeft, finalTop)
+                        settle()
+                        dragging = false
+                    } else {
+                        settle()
+                        // 没有产生拖动的抬手才算点击；长按已经打开过面板，不再重复。
+                        if (!longPressed) icon.performClick()
+                    }
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    icon.removeCallbacks(longPressRunnable)
+                    if (dragging) {
+                        icon.translationX = 0f
+                        icon.translationY = 0f
+                    }
+                    dragging = false
+                    settle()
+                }
+            }
+            true
+        }
+    }
+
+    private fun showRecycleBinPanel() {
+        val entries = recycleBin.load()
+        if (entries.isEmpty()) {
+            DesktopFeedback.show(overlayLayer, "回收站是空的")
+            return
+        }
+        // 只列出顶层条目：文件夹的子孙跟随文件夹整体还原/删除，不单独出现在列表里。
+        val entryIds = entries.mapTo(hashSetOf<String>()) { it.id }
+        val topLevel = entries.filter { entry ->
+            val parent = entry.parentFolderId
+            parent == null || parent !in entryIds
+        }
+        val items = topLevel
+            .sortedByDescending { it.deletedAt }
+            .map { entry ->
+                val kindLabel = when (entry.kind) {
+                    DesktopItemKind.File -> "文件快捷方式"
+                    DesktopItemKind.Folder -> "文件夹"
+                    DesktopItemKind.App -> "应用快捷方式"
+                }
+                DesktopMaterialDialogItem(
+                    label = "${entry.title}  ·  $kindLabel",
+                    onClick = { showRecycleEntryActions(entry) },
+                )
+            } + DesktopMaterialDialogItem(
+                label = "清空回收站（${entries.size} 项）",
+                onClick = { confirmEmptyRecycleBin() },
+            )
+        dialogHost.showDesktopMaterialDialog(
+            DesktopMaterialDialogSpec(
+                title = "回收站",
+                message = "删除的桌面项目在这里暂存；源文件不会被删除，除非是本应用导入的受管副本。",
+                items = items,
+                negativeAction = DesktopMaterialDialogAction("close", "关闭"),
+                preferredHeightDp = 460,
+            )
+        )
+    }
+
+    /** 回收站单项操作：还原回桌面，或永久删除。 */
+    private fun showRecycleEntryActions(entry: RecycleBinStore.Entry) {
+        dialogHost.showDesktopMaterialDialog(
+            DesktopMaterialDialogSpec(
+                title = entry.title,
+                message = if (entry.kind == DesktopItemKind.Folder) {
+                    "还原会把文件夹及其中的全部项目完整放回桌面（源文件始终不受影响）。"
+                } else {
+                    "还原会把快捷方式放回桌面（源文件始终不受影响）。"
+                },
+                items = listOf(
+                    DesktopMaterialDialogItem("还原到桌面", onClick = { restoreFromBin(entry) }),
+                    DesktopMaterialDialogItem("永久删除此项", onClick = { permanentlyDeleteFromBin(entry) }),
+                ),
+                negativeAction = DesktopMaterialDialogAction("cancel", "取消"),
+                preferredHeightDp = 320,
+            )
+        )
+    }
+
+    /** 从回收站还原一条记录到桌面（重新生成桌面快捷方式）。文件夹会连同回收站内的子孙一起还原。 */
+    private fun restoreFromBin(entry: RecycleBinStore.Entry) {
+        // 文件夹本身是根项，只受根网格限制；子孙在文件夹内不受网格限制。
+        // 桌面已满时不还原、也不从回收站移除，避免项目凭空消失。
+        val position = nextRootPosition() ?: return
+        val restoredIds = mutableListOf(entry.id)
+        when (entry.kind) {
+            DesktopItemKind.App -> restoreBinApp(entry, null, position.first, position.second)
+            DesktopItemKind.File -> {
+                val path = entry.filePath ?: return DesktopFeedback.show(overlayLayer, "源文件已失效，无法还原")
+                store.addFile(path, entry.title, null, position.first, position.second)
+            }
+            DesktopItemKind.Folder -> {
+                // 先创建文件夹拿到新 id（文件夹只能位于根层），再把子孙逐层挂到新 id 下。
+                val newFolderId = store.addFolder(entry.title, position.first, position.second)
+                val descendants = recycleBin.subtreeEntries(entry.id).filter { it.id != entry.id }
+                val idMap = mutableMapOf(entry.id to newFolderId)
+                descendants.sortedBy { binDepth(descendants, it) }.forEach { child ->
+                    val parentId = child.parentFolderId?.let { idMap[it] } ?: newFolderId
+                    // 单个子项失败（例如桌面上已有同源条目）时保留在回收站，不阻断其余还原。
+                    val newId = runCatching {
+                        when (child.kind) {
+                            DesktopItemKind.App -> restoreBinApp(child, parentId, 0, 0)
+                            DesktopItemKind.File -> child.filePath?.let {
+                                store.addFile(it, child.title, parentId, 0, 0)
+                            }
+                            // 数据模型不支持文件夹嵌套：子文件夹按根项还原到空格子，无空格则跳过。
+                            DesktopItemKind.Folder -> nextRootPosition()?.let { spot ->
+                                store.addFolder(child.title, spot.first, spot.second)
+                            }
+                        }
+                    }.getOrNull()
+                    if (newId != null) {
+                        idMap[child.id] = newId
+                        restoredIds += child.id
+                    }
+                }
+            }
+        }
+        recycleBin.removeEntries(restoredIds)
+        refresh(animate = true)
+        DesktopFeedback.show(overlayLayer, "已还原到桌面")
+    }
+
+    /** 还原一个应用条目；返回新桌面条目 id。 */
+    private fun restoreBinApp(entry: RecycleBinStore.Entry, parentFolderId: String?, x: Int, y: Int): String {
+        val app = resolveApp(instanceKeyFor(entry.packageName, entry.userId))
+            ?: DesktopApp(entry.title, entry.packageName, entry.title.take(1), "", entry.userId)
+        return store.addApp(app, parentFolderId, x, y)
+    }
+
+    /** 在回收站子树里按 parentFolderId 向上计数，用于保证父级先于子级还原。 */
+    private fun binDepth(entries: List<RecycleBinStore.Entry>, entry: RecycleBinStore.Entry): Int {
+        val byId = entries.associateBy { it.id }
+        var depth = 0
+        var current = entry.parentFolderId
+        val seen = hashSetOf<String>()
+        while (current != null && seen.add(current)) {
+            depth++
+            current = byId[current]?.parentFolderId
+        }
+        return depth
+    }
+
+    private fun permanentlyDeleteFromBin(entry: RecycleBinStore.Entry) {
+        // 文件夹要按整棵子树判断：只要其中含有受管副本，就必须二次确认后连带删除。
+        val managed = recycleBin.isManagedCopy(entry.filePath) ||
+            (entry.kind == DesktopItemKind.Folder &&
+                recycleBin.subtreeEntries(entry.id).any { it.kind == DesktopItemKind.File && recycleBin.isManagedCopy(it.filePath) })
+        if (!managed) {
+            recycleBin.permanentlyDelete(entry.id, deleteSource = false)
+            refresh(animate = false)
+            return
+        }
+        // 受管副本：二次确认后才真正删除底层文件。
+        dialogHost.showDesktopMaterialDialog(
+            DesktopMaterialDialogSpec(
+                title = "永久删除 ${entry.title}",
+                message = if (entry.kind == DesktopItemKind.Folder) {
+                    "文件夹内有本应用导入的受管副本，永久删除会同时删除这些底层文件，无法恢复。"
+                } else {
+                    "该文件是本应用导入的受管副本，永久删除会同时删除底层文件，无法恢复。"
+                },
+                negativeAction = DesktopMaterialDialogAction("cancel", "取消"),
+                positiveAction = DesktopMaterialDialogAction("delete", "永久删除") {
+                    recycleBin.permanentlyDelete(entry.id, deleteSource = true)
+                    refresh(animate = false)
+                },
+                preferredHeightDp = 260,
+            )
+        )
+    }
+
+    private fun confirmEmptyRecycleBin() {
+        dialogHost.showDesktopMaterialDialog(
+            DesktopMaterialDialogSpec(
+                title = "清空回收站",
+                message = "将永久移除回收站内的全部项目。普通源文件不受影响；本应用导入的受管副本会被删除。",
+                negativeAction = DesktopMaterialDialogAction("cancel", "取消"),
+                positiveAction = DesktopMaterialDialogAction("delete", "清空") {
+                    val deleted = recycleBin.empty(deleteManagedCopies = true)
+                    DesktopFeedback.show(overlayLayer, if (deleted > 0) "回收站已清空，删除受管副本 $deleted 个" else "回收站已清空")
+                },
+                preferredHeightDp = 260,
+            )
+        )
     }
 
     fun createFolder() {
@@ -637,6 +1196,59 @@ class DesktopItemHost(
 
     fun addAppToDesktop() = showAppPicker(parentFolderId = null)
 
+    fun acceptAppDrop(app: DesktopApp, layerX: Float, layerY: Float) {
+        val metrics = currentMetrics()
+        val existing = store.load().firstOrNull {
+            it.parentFolderId == null && it.kind == DesktopItemKind.App &&
+                it.packageName == app.packageName && it.userId == app.userId
+        }
+        val preferred = metrics.cellAt(
+            layerX - layer.paddingLeft - metrics.itemWidth / 2f,
+            layerY - layer.paddingTop - metrics.itemHeight / 2f,
+        )
+        val position = freeRootPosition(metrics, preferred, existing?.id)
+        if (position == null) {
+            DesktopFeedback.show(overlayLayer, R.string.desktop_grid_full, longDuration = true)
+            return
+        }
+        val id = if (existing == null) store.addApp(app, null, position.first, position.second)
+            else existing.id.also { store.move(it, position.first, position.second) }
+        refresh(animate = false)
+        itemViews[id]?.let { view ->
+            view.doOnPreDraw {
+                val endX = (position.first + layer.paddingLeft).toFloat()
+                val endY = (position.second + layer.paddingTop).toFloat()
+                view.x = layerX - view.width / 2f
+                view.y = layerY - view.height / 2f
+                settleItem(view, endX, endY)
+            }
+        }
+    }
+
+    /** 需求 16：把一个已落盘的 Web 应用入口注册成桌面文件式快捷方式。 */
+    fun addFileReference(path: String, title: String): Boolean = addFileReferenceItem(path, title, moveExisting = true) != null
+
+    /** ASW 重复注册：同路径已有项时原格返回，不移动；满格也能拿到 id 供异步补图标。 */
+    fun addAswFileReference(path: String, title: String): String? = addFileReferenceItem(path, title, moveExisting = false)
+
+    private fun addFileReferenceItem(path: String, title: String, moveExisting: Boolean): String? {
+        if (path.isBlank()) return null
+        val existing = store.load().firstOrNull {
+            it.kind == DesktopItemKind.File && it.filePath == path && it.parentFolderId == null
+        }
+        if (existing != null && !moveExisting) return existing.id
+        val metrics = currentMetrics()
+        val preferred = metrics.cellAt(
+            layer.paddingLeft + metrics.itemWidth / 2f,
+            layer.paddingTop + metrics.itemHeight / 2f,
+        )
+        val position = freeRootPosition(metrics, preferred) ?: return null
+        val id = if (existing == null) store.addFile(path, title, null, position.first, position.second)
+            else existing.id.also { store.move(it, position.first, position.second) }
+        refresh(popId = id)
+        return id
+    }
+
     /** Native file drags carry layer coordinates, while persisted positions are inside its padding. */
     fun acceptFileDrop(path: String, title: String, layerX: Float, layerY: Float) {
         val records = store.load()
@@ -646,6 +1258,11 @@ class DesktopItemHost(
                 val radius = max(dp(54).toFloat(), min(view.width, view.height) * 0.7f)
                 if (distance <= radius) record to distance else null
             } }.minByOrNull { it.second }?.first
+        // 需求 06：落点是应用图标时，交给该应用打开文件（而不是并入文件夹）。
+        if (target?.kind == DesktopItemKind.App) {
+            openFileWithApp(path, title, target)
+            return
+        }
         val parent = target?.takeIf { it.kind == DesktopItemKind.Folder }?.id
         val existing = records.firstOrNull {
             it.kind == DesktopItemKind.File && it.filePath == path && it.parentFolderId == parent
@@ -683,6 +1300,21 @@ class DesktopItemHost(
     }
 
     /**
+     * 需求 06：把桌面文件交给目标应用图标打开。
+     * 优先走宿主注入的 [onFileDroppedOnApp]（接线到 DesktopFileDropController.openWithPackage），
+     * 未接线时回退既有的 [launchFileWithApp] 行为，保持兼容。
+     */
+    private fun openFileWithApp(path: String, title: String, target: DesktopItemRecord) {
+        if (target.userId != android.os.Process.myUid() / 100_000) {
+            DesktopFeedback.show(overlayLayer, "该资料夹的应用尚不能接收此文件")
+            return
+        }
+        val packageName = target.packageName
+        val dropped = onFileDroppedOnApp
+        if (dropped != null) dropped(path, packageName, title) else launchFileWithApp(path, title, packageName)
+    }
+
+    /**
      * 首次运行时把可用应用铺到桌面上，让移动模式一进来就是「图标摆在桌面上」的常规形态。
      * 只铺当前屏幕放得下的数量，之后由用户自行增删或整理。
      */
@@ -705,6 +1337,27 @@ class DesktopItemHost(
         }
         refresh(animate = false)
         return true
+    }
+
+    fun ensureMobileDefaults(apps: List<DesktopApp>) {
+        var reflow = false
+        apps.forEach { app ->
+            val present = store.load().any {
+                it.parentFolderId == null && it.kind == DesktopItemKind.App &&
+                    it.packageName == app.packageName && it.userId == app.userId
+            }
+            if (!present) {
+                val grid = currentMetrics()
+                val position = freeRootPosition(grid, GridCell(0, 0))
+                if (position == null) {
+                    store.addApp(app, null, grid.x(grid.columns * grid.rows), grid.y(grid.columns * grid.rows))
+                    reflow = true
+                } else {
+                    store.addApp(app, null, position.first, position.second)
+                }
+            }
+        }
+        if (reflow) applyGrid() else refresh(animate = false)
     }
 
     private data class GridCell(val col: Int, val row: Int)
@@ -741,37 +1394,75 @@ class DesktopItemHost(
     fun arrange() = applyGrid()
 
     private fun buildRootItem(record: DesktopItemRecord): View {
-        val container = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            isClickable = true
-            isFocusable = true
-            isLongClickable = true
-            setPadding(dp(6), dp(2), dp(6), dp(2))
-            background = Material3Tokens.ripple(Color.TRANSPARENT, dp(16))
-            contentDescription = record.title
-            tag = record.id
-        }
-
         val metrics = currentMetrics()
-        val labelLines = labelLineCount(metrics)
-        val iconSide = iconSidePx(metrics, labelLines)
-        val iconView = if (record.kind == DesktopItemKind.Folder) {
-            buildFolderPreview(record, iconSide)
-        } else {
-            buildLeafIcon(record)
-        }
-        container.addView(iconView, LinearLayout.LayoutParams(iconSide, iconSide))
-        container.addView(TextView(context).apply {
+        val mobile = mobileDrag()
+        val horizontalPadding = if (mobile) dp(6) else minOf(dp(6), (metrics.itemWidth - 1).coerceAtLeast(0) / 2)
+        val verticalPadding = if (mobile) dp(2) else minOf(dp(2), (metrics.itemHeight - 1).coerceAtLeast(0) / 2)
+        val innerWidth = (metrics.itemWidth - horizontalPadding * 2).coerceAtLeast(1)
+        val innerHeight = (metrics.itemHeight - verticalPadding * 2).coerceAtLeast(1)
+        val label = TextView(context).apply {
             text = record.title
             textSize = 11f
-            maxLines = labelLines
             ellipsize = android.text.TextUtils.TruncateAt.END
             gravity = Gravity.CENTER
             includeFontPadding = false
             setTextColor(Material3Tokens.OnSurface)
             typeface = Typeface.DEFAULT_BOLD
-        }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+            if (mobile) setShadowLayer(dp(2).toFloat(), 0f, dp(1).toFloat(), ColorUtils.setAlphaComponent(Color.BLACK, 180))
+        }
+        label.maxLines = 1
+        label.measure(View.MeasureSpec.makeMeasureSpec(innerWidth, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+        val lineHeight = label.measuredHeight.coerceAtLeast(1)
+        val compact = !mobile && innerHeight < lineHeight + dp(20)
+        val labelLines = when {
+            mobile -> labelLineCount(metrics)
+            compact || innerHeight < lineHeight * 2 + dp(20) -> 1
+            else -> labelLineCount(metrics)
+        }
+        label.maxLines = labelLines
+        if (!mobile && innerHeight < lineHeight) {
+            label.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX,
+                (label.textSize * innerHeight / lineHeight * 0.9f).coerceAtLeast(0.1f))
+        }
+        val compactGap = if (compact) minOf(dp(4), (innerWidth - 1).coerceAtLeast(0)) else 0
+        val iconSide = when {
+            mobile -> iconSidePx(metrics, labelLines)
+            compact -> {
+                val labelWidth = minOf(innerWidth, maxOf(dp(24), lineHeight))
+                minOf(dp(24), innerHeight, (innerWidth - labelWidth - compactGap).coerceAtLeast(0))
+            }
+            else -> minOf(iconSidePx(metrics, labelLines), innerWidth,
+                (innerHeight - lineHeight * labelLines).coerceAtLeast(0))
+        }
+        val container = LinearLayout(context).apply {
+            orientation = if (compact) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+            gravity = if (mobile) (Gravity.TOP or Gravity.CENTER_HORIZONTAL) else Gravity.CENTER
+            isClickable = true
+            isFocusable = true
+            isLongClickable = true
+            setPadding(horizontalPadding, verticalPadding, horizontalPadding, verticalPadding)
+            background = Material3Tokens.ripple(Color.TRANSPARENT, dp(16))
+            contentDescription = record.title
+            tag = record.id
+        }
+
+        val iconView = if (record.kind == DesktopItemKind.Folder) {
+            buildFolderPreview(record, iconSide)
+        } else {
+            buildLeafIcon(record)
+        }
+        container.addView(iconView, LinearLayout.LayoutParams(iconSide, iconSide).apply {
+            if (compact && iconSide > 0) marginEnd = compactGap
+        })
+        if (compact) label.gravity = Gravity.CENTER_VERTICAL or Gravity.START
+        container.addView(label, if (mobile) {
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(4)
+            }
+        } else if (compact) {
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f)
+        } else LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
 
         installGestures(container, record.id)
         container.setOnContextClickListener {
@@ -815,7 +1506,7 @@ class DesktopItemHost(
             clipToOutline = true
         }
         val children = store.load().filter {
-            it.parentFolderId == folder.id && it.kind != DesktopItemKind.Folder
+            it.parentFolderId == folder.id && it.kind != DesktopItemKind.Folder && visibleItem(it)
         }.take(4)
         if (children.isEmpty()) {
             val glyph = (side * 34 / 56).coerceAtLeast(dp(12))
@@ -832,7 +1523,7 @@ class DesktopItemHost(
             val start = (side - total) / 2
             children.forEachIndexed { index, child ->
                 val image = buildLeafIcon(child).apply { contentDescription = child.title }
-                if (child.kind == DesktopItemKind.App) folderIconViews[image] = instanceKeyFor(child.packageName, child.userId)
+                if (child.kind == DesktopItemKind.App && !store.hasIcon(child.id)) folderIconViews[image] = instanceKeyFor(child.packageName, child.userId)
                 preview.addView(
                     image,
                     FrameLayout.LayoutParams(size, size).apply {
@@ -884,6 +1575,15 @@ class DesktopItemHost(
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     reflowAnimations.remove(view)?.cancel()
+                    if (mobileDrag()) {
+                        // Keep the current visual position when an unfinished landing is grabbed again.
+                        view.animate().cancel()
+                        interruptedMobileReflows[view] = refreshGeneration
+                        currentRecord(recordId)?.let { current ->
+                            rebaseMobileItem(view, current.x + layer.paddingLeft, current.y + layer.paddingTop)
+                        }
+                        view.alpha = 1f
+                    }
                     dragged = false
                     nativeFileDrag = false
                     longPressed = false
@@ -902,11 +1602,19 @@ class DesktopItemHost(
                     if (!dragged && !nativeFileDrag && longPressed && hypot(dx, dy) >= touchSlop) {
                         val file = currentRecord(recordId)?.takeIf { it.kind == DesktopItemKind.File && selectedIds.size <= 1 }
                         if (file != null) {
-                            nativeFileDrag = DesktopFileDrag(requireNotNull(file.filePath), file.title).startFrom(view)
-                            if (nativeFileDrag) return@setOnTouchListener true
+                            nativeFileDrag = DesktopFileDrag(
+                                path = requireNotNull(file.filePath),
+                                title = file.title,
+                                desktopRecordId = file.id,
+                            ).startFrom(view)
+                            if (nativeFileDrag) {
+                                setMobileRecycleBinVisible(true)
+                                return@setOnTouchListener true
+                            }
                         }
                     }
-                    if (!dragged && !nativeFileDrag && hypot(dx, dy) >= touchSlop) {
+                    if (!dragged && !nativeFileDrag && (!mobileDrag() || longPressed) &&
+                        hypot(dx, dy) >= touchSlop) {
                         dragged = true
                         beginDrag(view, recordId)
                     }
@@ -943,27 +1651,54 @@ class DesktopItemHost(
                         val source = currentRecord(recordId)
                         val target = hoverTargetId?.let(::currentRecord)
                         clearHoverAndGiveWay(recordId)
-                        if (source != null) { if (recordId in selectedIds && selectedIds.size > 1) finishSelectedDrag(source, view) else finishDrag(source, view, target) }
+                        if (source != null) {
+                            val bin = recycleBinView
+                            if (bin != null && isOverRecycleBin(bin, event.rawX, event.rawY)) {
+                                val moving = if (recordId in selectedIds && selectedIds.size > 1) {
+                                    store.load().filter { it.parentFolderId == null && it.id in selectedIds }
+                                } else {
+                                    listOf(source)
+                                }
+                                clearHoverAndGiveWay(recordId)
+                                hoverTargetId = null
+                                moveToRecycleBin(moving)
+                            } else if (recordId in selectedIds && selectedIds.size > 1) {
+                                finishSelectedDrag(source, view)
+                            } else {
+                                finishDrag(source, view, target)
+                            }
+                        }
                         hoverTargetId = null
                     } else if (longPressed) {
                         // 长按期间没有产生位移，抬起时才弹菜单：拖动优先于菜单。
+                        if (mobileDrag()) settleMobileItemAtSavedPosition(view, recordId)
                         currentRecord(recordId)?.let { showItemMenu(it, view) }
                     } else {
-                        view.animate().scaleX(1f).scaleY(1f)
-                            .setDuration(AppMotion.duration(context, MotionTokens.PressMs))
-                            .setInterpolator(MotionTokens.EaseOut).start()
+                        if (mobileDrag()) {
+                            settleMobileItemAtSavedPosition(view, recordId)
+                        } else {
+                            view.animate().scaleX(1f).scaleY(1f)
+                                .setDuration(AppMotion.duration(context, MotionTokens.PressMs))
+                                .setInterpolator(MotionTokens.EaseOut).start()
+                        }
                     }
                     if (dragged || dragBlur) {
                         restoreItems(view)
                         detachDragBlur()
                     }
+                    if (!nativeFileDrag) setMobileRecycleBinVisible(false)
                 }
                 MotionEvent.ACTION_CANCEL -> {
-                    clearHoverAndGiveWay(recordId)
+                    if (dragged || !mobileDrag()) clearHoverAndGiveWay(recordId)
                     currentRecord(recordId)?.let { current ->
-                        view.animate().x(current.x.toFloat()).y(current.y.toFloat()).scaleX(1f).scaleY(1f)
-                            .setDuration(AppMotion.duration(context, MotionTokens.StateMs))
-                            .setInterpolator(MotionTokens.EaseOut).start()
+                        if (mobileDrag()) {
+                            view.elevation = 0f
+                            settleItem(view, (current.x + layer.paddingLeft).toFloat(), (current.y + layer.paddingTop).toFloat())
+                        } else {
+                            view.animate().x(current.x.toFloat()).y(current.y.toFloat()).scaleX(1f).scaleY(1f)
+                                .setDuration(AppMotion.duration(context, MotionTokens.StateMs))
+                                .setInterpolator(MotionTokens.EaseOut).start()
+                        }
                     }
                     if (dragged || dragBlur) {
                         restoreItems(view)
@@ -971,6 +1706,7 @@ class DesktopItemHost(
                     }
                     dragged = false
                     hoverTargetId = null
+                    if (!nativeFileDrag) setMobileRecycleBinVisible(false)
                 }
             }
             val handled = detector.onTouchEvent(event)
@@ -979,11 +1715,26 @@ class DesktopItemHost(
     }
 
     private fun beginDrag(view: View, recordId: String) {
+        if (mobileDrag()) {
+            // Give-way translations must be relative to each item's saved grid cell, even if a
+            // previous reflow is still running when the next drag begins.
+            val records = store.load().associateBy { it.id }
+            itemViews.forEach { (id, item) ->
+                if (item === view) return@forEach
+                reflowAnimations.remove(item)?.cancel()
+                item.animate().cancel()
+                interruptedMobileReflows[item] = refreshGeneration
+                records[id]?.let { current ->
+                    rebaseMobileItem(item, current.x + layer.paddingLeft, current.y + layer.paddingTop)
+                }
+            }
+        }
+        setMobileRecycleBinVisible(true)
         view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
         view.bringToFront()
         view.elevation = dp(10).toFloat()
         view.animate().scaleX(dragLiftScale).scaleY(dragLiftScale)
-            .setDuration(AppMotion.duration(context, MotionTokens.StateMs))
+            .setDuration(AppMotion.duration(context, if (mobileDrag()) 150L else MotionTokens.StateMs))
             .setInterpolator(MotionTokens.EaseOut).start()
         attachDragBlur()
         recedeOtherItems(view)
@@ -1055,6 +1806,15 @@ class DesktopItemHost(
 
     /** instanceKey (`package@userId`) 的 userId 部分；键一律由 desktopAppIdentity 生成。 */
     private fun userIdOf(instanceKey: String): Int = instanceKey.substringAfterLast('@').toInt()
+
+    /** 松手点是否落在回收站图标上（按屏幕坐标比较可视区域）。 */
+    private fun isOverRecycleBin(bin: View, rawX: Float, rawY: Float): Boolean {
+        if (!bin.isShown || bin.width <= 0) return false
+        val location = IntArray(2).also(bin::getLocationOnScreen)
+        val pad = dp(10)
+        return rawX >= location[0] - pad && rawX <= location[0] + bin.width + pad &&
+            rawY >= location[1] - pad && rawY <= location[1] + bin.height + pad
+    }
 
     private fun findDropTarget(sourceId: String, centerX: Float, centerY: Float): DesktopItemRecord? {
         val source = currentRecord(sourceId) ?: return null
@@ -1178,17 +1938,58 @@ class DesktopItemHost(
             target.kind == DesktopItemKind.Folder -> {
                 animateIntoTarget(source, sourceView, target, merge = false)
             }
+            // 需求 06：文件拖到应用图标上 → 用该应用打开；图标回到原位，不改变桌面布局。
+            target.kind == DesktopItemKind.App && source.kind == DesktopItemKind.File -> {
+                source.filePath?.let { path -> openFileWithApp(path, source.title, target) }
+                sourceView.elevation = 0f
+                settleItem(sourceView, (source.x + layer.paddingLeft).toFloat(), (source.y + layer.paddingTop).toFloat())
+            }
             target.kind == DesktopItemKind.App || target.kind == DesktopItemKind.File -> {
                 animateIntoTarget(source, sourceView, target, merge = true)
             }
         }
     }
 
+    /** Keep the visual position while changing the layout origin to the saved mobile grid cell. */
+    private fun rebaseMobileItem(view: View, left: Int, top: Int) {
+        val visualX = view.x
+        val visualY = view.y
+        val params = view.layoutParams as FrameLayout.LayoutParams
+        val leftMargin = left - layer.paddingLeft
+        val topMargin = top - layer.paddingTop
+        if (params.leftMargin != leftMargin || params.topMargin != topMargin) {
+            params.leftMargin = leftMargin
+            params.topMargin = topMargin
+            view.layoutParams = params
+        }
+        view.offsetLeftAndRight(left - view.left)
+        view.offsetTopAndBottom(top - view.top)
+        view.x = visualX
+        view.y = visualY
+    }
+
+    private fun settleMobileItemAtSavedPosition(view: View, recordId: String) {
+        val current = currentRecord(recordId) ?: return
+        settleItem(view, (current.x + layer.paddingLeft).toFloat(), (current.y + layer.paddingTop).toFloat())
+    }
+
     /** 松手落位：图标平移到吸附格并复位缩放。 */
     private fun settleItem(view: View, x: Float, y: Float) {
+        val mobile = mobileDrag()
+        if (mobile) {
+            reflowAnimations.remove(view)?.cancel()
+            view.animate().cancel()
+            interruptedMobileReflows[view] = refreshGeneration
+            rebaseMobileItem(view, x.roundToInt(), y.roundToInt())
+        }
+        val distance = (hypot(x - view.x, y - view.y) / 800f).coerceIn(0f, 1f)
+        val remaining = 1f - distance
+        val duration = if (mobile) (500f * (1f - remaining * remaining * remaining)).toLong().coerceAtLeast(100L)
+            else MotionTokens.StateMs
         view.animate().x(x).y(y).scaleX(1f).scaleY(1f)
-            .setDuration(AppMotion.duration(context, MotionTokens.StateMs))
-            .setInterpolator(MotionTokens.EaseOut).start()
+            .setDuration(AppMotion.duration(context, duration))
+            .setInterpolator(if (mobile) android.view.animation.DecelerateInterpolator(1.5f) else MotionTokens.EaseOut)
+            .start()
     }
 
     private fun animateIntoTarget(source: DesktopItemRecord, sourceView: View, target: DesktopItemRecord, merge: Boolean) {
@@ -1214,6 +2015,13 @@ class DesktopItemHost(
                 refresh(popId = target.id)
                 android.util.Log.i("AndroiddesktopDesktopItems", "moveIntoFolder source=${source.id} folder=${target.id}")
             }
+        }
+        // Launcher3 handles cancellation separately from an accepted drop. Once mobile UP has
+        // accepted this target, commit before the next gesture can interrupt a visual animation.
+        // https://github.com/LawnchairLauncher/lawnchair/blob/16-dev/src/com/android/launcher3/dragndrop/DragController.java
+        if (mobileDrag()) {
+            commit()
+            return
         }
         if (AppMotion.reducedMotion(context)) {
             commit()
@@ -1289,12 +2097,21 @@ class DesktopItemHost(
                 }
                 if (isFile) {
                     add(KotlinDesignActionMenu.Item(5, context.getString(R.string.desktop_file_reference_open_with), iconRes = R.drawable.ic_open_24) {
-                        closeFolderOverlay { launchFile(requireNotNull(record.filePath), record.title, true) }
+                        closeFolderOverlay {
+                            // 需求 06：「打开方式」优先交给系统 chooser；未接线时回退原有 launchFile(choose = true)。
+                            val path = requireNotNull(record.filePath)
+                            val chooser = onOpenWithChooser
+                            if (chooser != null) chooser(path, record.title)
+                            else launchFile(path, record.title, true)
+                        }
                     })
                     add(KotlinDesignActionMenu.Item(6, context.getString(R.string.desktop_file_reference_rename), iconRes = R.drawable.ic_edit_24) {
                         closeFolderOverlay { renameItem(record) }
                     })
                 }
+                add(KotlinDesignActionMenu.Item(10, context.getString(R.string.desktop_properties_title), iconRes = R.drawable.ic_info_24) {
+                    closeFolderOverlay { onProperties(record) }
+                })
                 add(KotlinDesignActionMenu.Item(2, context.getString(R.string.desktop_item_move_to_folder), iconRes = R.drawable.ic_folder_24) {
                     closeFolderOverlay { chooseFolderFor(record) }
                 })
@@ -1305,8 +2122,8 @@ class DesktopItemHost(
                 }
                 add(KotlinDesignActionMenu.Item(3, context.getString(if (isFile) R.string.desktop_file_reference_remove else R.string.desktop_item_remove), iconRes = R.drawable.ic_delete_24, destructive = true) {
                     closeFolderOverlay {
-                        store.removeItem(record.id)
-                        refresh(animate = true)
+                        // 需求 05：删除快捷方式只是移入回收站，源文件继续留在文件系统里。
+                        moveToRecycleBin(listOf(record))
                     }
                 })
             }
@@ -1320,7 +2137,7 @@ class DesktopItemHost(
      */
     private fun buildFolderChildTile(child: DesktopItemRecord, folderId: String): View {
         val image = buildLeafIcon(child).apply { contentDescription = child.title }
-        if (child.kind == DesktopItemKind.App) folderIconViews[image] = instanceKeyFor(child.packageName, child.userId)
+        if (child.kind == DesktopItemKind.App && !store.hasIcon(child.id)) folderIconViews[image] = instanceKeyFor(child.packageName, child.userId)
         val tile = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
@@ -1350,7 +2167,7 @@ class DesktopItemHost(
     private fun showFolder(folder: DesktopItemRecord, anchor: View? = itemViews[folder.id]) {
         closeFolderOverlay(immediate = true)
         val currentFolder = currentRecord(folder.id)?.takeIf { it.kind == DesktopItemKind.Folder } ?: return
-        val children = store.load().filter { it.parentFolderId == currentFolder.id && it.kind != DesktopItemKind.Folder }
+        val children = store.load().filter { it.parentFolderId == currentFolder.id && it.kind != DesktopItemKind.Folder && visibleItem(it) }
         val container = FrameLayout(context).apply {
             isClickable = true
             isFocusable = true
@@ -1404,7 +2221,7 @@ class DesktopItemHost(
         }, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48), Gravity.CENTER))
         titleRow.addView(ImageView(context).apply {
             scaleType = ImageView.ScaleType.CENTER_INSIDE
-            setImageDrawable(AppCompatResources.getDrawable(context, android.R.drawable.ic_menu_close_clear_cancel))
+            setImageDrawable(AppCompatResources.getDrawable(context, R.drawable.ic_close_24))
             imageTintList = android.content.res.ColorStateList.valueOf(Material3Tokens.OnSurfaceVariant)
             background = Material3Tokens.ripple(Color.TRANSPARENT, dp(24))
             contentDescription = context.getString(android.R.string.cancel)
@@ -1684,7 +2501,7 @@ class DesktopItemHost(
     }
 
     private fun chooseChildToMoveOut(folder: DesktopItemRecord) {
-        val children = store.load().filter { it.parentFolderId == folder.id && it.kind != DesktopItemKind.Folder }
+        val children = store.load().filter { it.parentFolderId == folder.id && it.kind != DesktopItemKind.Folder && visibleItem(it) }
         if (children.isEmpty()) {
             DesktopFeedback.show(overlayLayer, R.string.desktop_folder_empty)
             return
@@ -1732,18 +2549,11 @@ class DesktopItemHost(
         dialogHost.showDesktopMaterialDialog(
             DesktopMaterialDialogSpec(
                 title = context.getString(R.string.desktop_item_delete_folder),
-                message = context.getString(R.string.desktop_folder_delete_confirm),
+                message = "文件夹及其中的项目会一起移入回收站，可随时从回收站完整还原；源文件不受影响。",
                 negativeAction = DesktopMaterialDialogAction("cancel", context.getString(android.R.string.cancel)),
                 positiveAction = DesktopMaterialDialogAction("delete", context.getString(R.string.desktop_item_delete_folder)) {
-                    val records = store.load()
-                    val roots = records.filter { it.parentFolderId == null && it.id != folder.id }
-                    val released = records.filter { child -> child.parentFolderId == folder.id && roots.none { root -> sameLeafIdentity(root, child) } }
-                    val metrics = currentMetrics()
-                    if (roots.size + released.size > metrics.columns * metrics.rows) {
-                        DesktopFeedback.show(overlayLayer, R.string.desktop_grid_full, longDuration = true)
-                        return@DesktopMaterialDialogAction
-                    }
-                    store.deleteFolder(folder.id)
+                    // 需求 05：删除文件夹走回收站，整棵子树一起收走，不永久删除。
+                    moveToRecycleBin(listOf(folder))
                     arrange()
                 },
                 preferredHeightDp = 270,
@@ -1794,6 +2604,6 @@ class DesktopItemHost(
 
         /** 与设置面板滑块范围保持一致，避免用户配置越界后网格算出 0 尺寸。 */
         const val MIN_GRID_SIDE = 3
-        const val MAX_GRID_SIDE = 12
+        const val MAX_GRID_SIDE = 24
     }
 }

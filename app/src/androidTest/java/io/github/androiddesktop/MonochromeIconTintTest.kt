@@ -71,6 +71,20 @@ class MonochromeIconTintTest {
     }
 
     @Test
+    fun themedAppIconSharesTheBuiltinBackplate() {
+        val source = BitmapDrawable(null, singleColorGlyph(Color.WHITE))
+        val themed = MonochromeIconTint.appIcon("test:themed-backplate", source) as BitmapDrawable
+        val builtin = Bitmap.createBitmap(128, 128, Bitmap.Config.ARGB_8888)
+        SvgAppIconRenderer.launcherDrawable().apply {
+            setBounds(0, 0, 128, 128)
+            draw(Canvas(builtin))
+        }
+        assertEquals(Material3Tokens.PrimaryContainer, themed.bitmap.getPixel(64, 16))
+        assertEquals(builtin.getPixel(64, 16), themed.bitmap.getPixel(64, 16))
+        assertEquals(0, themed.bitmap.getPixel(1, 1))
+    }
+
+    @Test
     fun flatLegacyTileStaysOpaqueInsteadOfFadingAway() {
         val source = Bitmap.createBitmap(128, 128, Bitmap.Config.ARGB_8888)
         Canvas(source).drawRoundRect(

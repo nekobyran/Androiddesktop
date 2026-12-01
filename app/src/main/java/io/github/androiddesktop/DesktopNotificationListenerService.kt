@@ -1,7 +1,9 @@
 package io.github.androiddesktop
 
+import android.app.Notification
 import android.app.PendingIntent
 import android.content.pm.PackageManager
+import android.graphics.drawable.Icon
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
@@ -22,6 +24,17 @@ object DesktopNotificationRepository {
 
         val contentIntent: PendingIntent?,
 
+        val subText: String = "",
+        val bigText: String = "",
+        val groupKey: String? = null,
+        val isGroupSummary: Boolean = false,
+        val progressMax: Int = 0,
+        val progress: Int = 0,
+        val progressIndeterminate: Boolean = false,
+        val largeIcon: Icon? = null,
+        val actions: List<Notification.Action> = emptyList(),
+        val isOngoing: Boolean = false,
+        val isMediaNotification: Boolean = false,
     )
 
         private val entries = ConcurrentHashMap<String, Entry>()
@@ -43,6 +56,13 @@ object DesktopNotificationRepository {
         val extras = notification.extras
         val title = extras.getCharSequence(android.app.Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
         val text = extras.getCharSequence(android.app.Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
+        val bigText = extras.getCharSequence(android.app.Notification.EXTRA_BIG_TEXT)?.toString()?.trim().orEmpty()
+        val subText = extras.getCharSequence(android.app.Notification.EXTRA_SUB_TEXT)?.toString()?.trim().orEmpty()
+        val progressMax = extras.getInt(android.app.Notification.EXTRA_PROGRESS_MAX, 0)
+        val progress = extras.getInt(android.app.Notification.EXTRA_PROGRESS, 0)
+        val progressIndeterminate =
+            extras.getBoolean(android.app.Notification.EXTRA_PROGRESS_INDETERMINATE, false)
+        val largeIcon = notification.getLargeIcon()
         val appLabel = runCatching {
             val info = packageManager.getApplicationInfo(value.packageName, 0)
             packageManager.getApplicationLabel(info).toString().trim()
@@ -60,6 +80,18 @@ object DesktopNotificationRepository {
 
             contentIntent = notification.contentIntent,
 
+            subText = subText,
+            bigText = bigText,
+            groupKey = value.groupKey ?: notification.group?.let { "${value.packageName}|$it" },
+            isGroupSummary = (notification.flags and android.app.Notification.FLAG_GROUP_SUMMARY) != 0,
+            progressMax = progressMax,
+            progress = progress,
+            progressIndeterminate = progressIndeterminate,
+            largeIcon = largeIcon,
+            actions = notification.actions?.toList().orEmpty(),
+            isOngoing = (notification.flags and android.app.Notification.FLAG_ONGOING_EVENT) != 0,
+            isMediaNotification = notification.category == Notification.CATEGORY_TRANSPORT ||
+                extras.containsKey(Notification.EXTRA_MEDIA_SESSION),
         )
     }
 

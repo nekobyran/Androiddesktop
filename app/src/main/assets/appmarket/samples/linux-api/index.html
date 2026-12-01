@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Linux 后端示例</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center;
+         background: radial-gradient(120% 90% at 20% 0%, #1d2233 0%, #0d0f16 60%);
+         color: #e7e4ef; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { width: min(560px, 92vw); padding: 22px 24px 20px; border-radius: 22px;
+         background: rgba(31, 34, 46, .82); border: 1px solid rgba(255,255,255,.08); }
+  h1 { margin: 0 0 6px; font-size: 19px; letter-spacing: .2px; }
+  .sub { font-size: 12px; color: #a6a1b6; line-height: 1.6; }
+  .state { margin: 14px 0 10px; font-size: 12.5px; font-weight: 600; color: #8ff0c4; }
+  .state.bad { color: #ffb4ab; }
+  pre { margin: 0; padding: 12px 14px; border-radius: 14px; background: #15171f;
+        border: 1px solid rgba(255,255,255,.06); font-size: 12px; line-height: 1.6;
+        white-space: pre-wrap; word-break: break-all; }
+  .row { display: flex; gap: 10px; align-items: center; margin-top: 14px; }
+  button { padding: 9px 16px; border: 0; border-radius: 14px; font-size: 12.5px;
+           font-weight: 600; background: #cfc0ff; color: #2b2050; }
+  .hint { font-size: 11px; color: #9c96ad; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Linux 后端示例</h1>
+  <div class="sub">页面由 WebView 承载，<code>/api/hello</code> 由容器内 proot + Alpine 里的
+    busybox nc 后端进程实时生成，不联网、不依赖外部包。</div>
+  <div class="state" id="state">正在等待后端进程…</div>
+  <pre id="out">{}</pre>
+  <div class="row">
+    <button id="retry">再请求一次</button>
+    <span class="hint" id="hint">每个响应都带各自的 pid / 计数 / 时间戳</span>
+  </div>
+</main>
+<script>
+  var stateEl = document.getElementById('state');
+  var outEl = document.getElementById('out');
+  var tries = 0;
+
+  function show(ok, text, json) {
+    stateEl.textContent = text;
+    stateEl.className = ok ? 'state' : 'state bad';
+    outEl.textContent = json;
+  }
+
+  function poll() {
+    fetch('/api/hello?from=page', { cache: 'no-store' })
+      .then(function (r) {
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r.text();
+      })
+      .then(function (text) {
+        var data = {};
+        try { data = JSON.parse(text); } catch (e) { data = {}; }
+        if (data && data.ok) {
+          show(true, '后端运行中 · pid ' + data.pid + ' · 第 ' + data.requests + ' 次响应',
+               JSON.stringify(data, null, 2));
+          return;
+        }
+        throw new Error('响应不是后端 JSON');
+      })
+      .catch(function (err) {
+        tries += 1;
+        if (tries <= 120) {
+          show(false, '等待后端启动…（' + tries + '）', err + '');
+          setTimeout(poll, 500);
+        } else {
+          show(false, '后端没有响应：' + err, outEl.textContent);
+        }
+      });
+  }
+
+  document.getElementById('retry').addEventListener('click', function () {
+    tries = 0;
+    show(false, '再次请求 /api/hello …', outEl.textContent);
+    poll();
+  });
+
+  poll();
+</script>
+</body>
+</html>

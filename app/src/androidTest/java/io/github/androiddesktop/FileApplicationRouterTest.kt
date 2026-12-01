@@ -20,6 +20,7 @@ import com.google.android.material.textfield.MaterialAutoCompleteTextView
 import com.google.android.material.textfield.TextInputEditText
 import io.github.androiddesktop.files.FileApplicationRouter
 import io.github.androiddesktop.files.AndroidFileManagerController
+import io.github.androiddesktop.files.FileManagerPanel
 import io.github.androiddesktop.media.BuiltinMediaPanel
 import io.github.androiddesktop.office.OfficeFilePicker
 import io.github.androiddesktop.office.SelfOfficeDocument
@@ -57,9 +58,9 @@ class FileApplicationRouterTest {
                     it.openOfficeDocument(selected.uri, selected.title)
                 }
             }
-            val location = onMainValue { findDropdown(activity, "文档位置") }
-            await("document picker settled") { onMain { settled(location) } }
-            chooseDropdown(location, "应用文档")
+            val manager = onMainValue { windows(activity).values.asSequence().flatMap(::descendants)
+                .filterIsInstance<FileManagerPanel>().first { it.isShown } }
+            onMainAction { manager.openLocation(controller.documentsRoot.absolutePath) }
             @Suppress("UNCHECKED_CAST")
             fun entries() = windows(activity).values.asSequence().flatMap(::descendants).filterIsInstance<RecyclerView>()
                 .first().adapter as ListAdapter<AndroidFileManagerController.FileEntry, *>
@@ -71,10 +72,17 @@ class FileApplicationRouterTest {
                 list.scrollToPosition(entries().currentList.indexOfFirst { it.name == created.name })
             }
             await("durable Word appears in the document location") {
-                onMain { windows(activity).values.any { findButton(it, created.name) != null } }
+                onMain { windows(activity).values.asSequence().flatMap(::descendants).filterIsInstance<RecyclerView>()
+                    .first().findViewHolderForAdapterPosition(entries().currentList.indexOfFirst { it.name == created.name }) != null }
             }
             screenshot("application-documents.png")
-            onMainAction { click(activity, created.name) }
+            onMainAction {
+                val list = windows(activity).values.asSequence().flatMap(::descendants).filterIsInstance<RecyclerView>().first()
+                val row = requireNotNull(list.findViewHolderForAdapterPosition(entries().currentList.indexOfFirst { it.name == created.name }))
+                row.itemView.performClick()
+                assertTrue("selection must wait for confirmation", office(activity).isEmpty())
+                click(activity, activity.getString(R.string.app_file_picker_select))
+            }
             await("picked Word opens a managed native editor") { onMain { office(activity).size == 1 } }
             val panel = onMainValue { office(activity).values.single() }
             await("picked native Word document ready") {

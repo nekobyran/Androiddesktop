@@ -1,0 +1,1144 @@
+package io.github.androiddesktop
+
+import android.app.Activity
+import android.content.Context
+import android.content.res.Configuration
+import android.content.pm.ActivityInfo
+import android.graphics.Rect
+import android.graphics.RenderEffect
+import android.graphics.Shader
+import android.os.Build
+import android.net.Uri
+import io.github.androiddesktop.office.OfficeSource
+import io.github.androiddesktop.office.SelfOfficeFormats
+import io.github.androiddesktop.media.BuiltinMediaKind
+import android.util.Log
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import eightbitlab.com.blurview.BlurTarget
+import eightbitlab.com.blurview.CroppedBlurView as BlurView
+import io.github.androiddesktop.files.AndroidFileManagerController
+import io.github.androiddesktop.files.DesktopFileDrag
+import java.util.Locale
+import kotlin.math.roundToInt
+
+
+internal class DesktopActivityShellState {
+    /** 只包住壁纸的模糊目标。拖动图标时模糊它，图标层不在其中，因此被拖动的那一枚仍然清晰。 */
+    lateinit var wallpaperBlurTarget: BlurTarget
+    var wallpaperThemeRecreatePosted = false
+    var wallpaperPickerGeneration = 0
+}
+
+/** 调试目标只消费一次：启动后自动打开一次，后续点击桌面图标不再被它抢前台。 */
+internal fun MainActivity.DesktopHost.debugWindowRouteTarget(): String? {
+    with(hostActivity) {
+        if (!debugRoutePending) return null
+        debugRoutePending = false
+        return DebugWindowRouteOverride.targetPackage.also { DebugWindowRouteOverride.targetPackage = null }
+    }
+}
+
+internal fun MainActivity.DesktopHost.effectiveWindowRoute(): DesktopWindowRoute = with(hostActivity) { DebugWindowRouteOverride.route ?: customization.windowRoute }
+
+internal fun MainActivity.DesktopHost.buildDesktopShell(): View {
+    with(shellLayoutState) {
+        with(hostActivity) {
+                    val root = FrameLayout(this).apply {
+                ViewCompat.setOnApplyWindowInsetsListener(this) { view, insets ->
+                    val safe = insets.getInsets(
+                        WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+                    )
+                    if (
+                        desktopSafeInsets.left != safe.left ||
+                        desktopSafeInsets.top != safe.top ||
+                        desktopSafeInsets.right != safe.right ||
+                        desktopSafeInsets.bottom != safe.bottom
+                    ) {
+                        desktopSafeInsets.set(safe.left, safe.top, safe.right, safe.bottom)
+                        applyDesktopSafeInsets()
+                    }
+                    // The physical desktop surface must remain edge-to-edge. Insets are
+                    // distributed only to interactive/content layers below.
+                    view.setPadding(0, 0, 0, 0)
+                    insets
+                }
+            }
+            ViewCompat.requestApplyInsets(root)
+
+
+            rootLayer = root
+            appliedUiMetrics.setTo(resources.displayMetrics)
+            appliedUiFontScale = resources.configuration.fontScale
+            appliedShellConfiguration = Configuration(resources.configuration)
+            desktopBlurTarget = BlurTarget(this).apply {
+                clipChildren = false
+                clipToPadding = false
+            }
+            root.addView(
+                desktopBlurTarget,
+                FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
+            )
+            // 壁纸单独占一个 BlurTarget：拖动图标时只模糊壁纸这一层，图标层在它之外，被拖动的那一枚因此保持清晰。
+            // 任何 BlurView 都不能落在它自己模糊的 BlurTarget 里 —— BlurTarget 会把自己的整棵子树录进
+            // renderNode，自引用会让 HWUI 的 prepareTreeImpl 无限递归，RenderThread 直接栈溢出 SIGSEGV。
+            wallpaperBlurTarget = BlurTarget(this).apply {
+                clipChildren = false
+                clipToPadding = false
+            }
+            desktopBlurTarget.addView(
+                wallpaperBlurTarget,
+                FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
+            )
+            // 壁纸只能有一份：DesktopWallpaperController 自己就会把 default_wallpaper 画进 wallpaperHost。
+            // 这里以前还额外挂了一张 default_wallpaper 的 ImageView，等于同一张壁纸叠了两层，
+            // 换成自定义壁纸时下面那张内置壁纸会透出来。
+            wallpaperHost = FrameLayout(this)
+            wallpaperBlurTarget.addView(
+                wallpaperHost,
+                FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
+            )
+            wallpaperController = DesktopWallpaperController(this, wallpaperHost, ::onWallpaperMonetSeedChanged)
+            wallpaperController.apply(customization, customization.wallpaperRenderSettings())
+            val main = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(
+                    dp(layoutMetrics.outerHorizontalDp),
+                    dp(layoutMetrics.outerVerticalDp),
+                    dp(layoutMetrics.outerHorizontalDp),
+                    dp(layoutMetrics.outerVerticalDp)
+                )
+            }
+            shellContent = main
+
+            desktopBlurTarget.addView(main, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+            customization = customizationStore.load()
+            // 纯色模式必须在解析任何图标之前生效，否则首帧还是彩色图标。
+            MonochromeIconTint.setEnabled(customization.monochromeIcons)
+
+            desktopLayer = MobileHomeGestureLayout(
+                context = this,
+                enabled = ::mobileHomeGestureAllowed,
+                onStart = ::beginMobileDrawerGesture,
+                onProgress = ::setMobileDrawerProgress,
+                onEnd = ::finishMobileDrawerGesture,
+            ).apply {
+                isClickable = customization.displayMode == DesktopDisplayMode.Android
+                // The desktop is the wallpaper/workspace itself, not a giant card.
+                // Window surfaces provide their own hierarchy and elevation.
+                clipToPadding = false
+                setPadding(0, 0, 0, 0)
+            }
+                    main.addView(desktopLayer, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f).apply {
+                topMargin = dp(desktopLayerVerticalMarginDp)
+                bottomMargin = dp(desktopLayerVerticalMarginDp)
+            })
+                                    desktopItemLayer = FrameLayout(this).apply {
+                clipChildren = false
+                clipToPadding = false
+                addOnLayoutChangeListener { _, left, top, right, bottom, _, _, _, _ ->
+                    if (isDesktopItemHostInitialized) {
+                        desktopItemHost.onLayerSizeChanged(right - left, bottom - top)
+                    }
+                }
+            }
+            desktopLayer.addView(
+                desktopItemLayer,
+                FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
+            )
+            desktopItemHost = DesktopItemHost(
+                context = this,
+                layer = desktopItemLayer,
+                overlayLayer = rootLayer,
+                blurTarget = desktopBlurTarget,
+                wallpaperBlurTarget = wallpaperBlurTarget,
+                store = desktopItemStore,
+                availableApps = {
+                    val fallback = if (customization.displayMode == DesktopDisplayMode.Android) {
+                        listOf(settingsApp(), agentApp())
+                    } else listOf(settingsApp(), fileManagerApp())
+                    (launchableAppsCache ?: fallback).filter(::mobileAppVisible)
+                },
+                // The host passes the joined identity straight through, so a desktop entry keeps the
+                // exact package@userId it was created for instead of collapsing to the current user.
+                resolveApp = ::resolveAppIdentity,
+                resolveIcon = ::resolveLauncherIconFast,
+                launchApp = { app, anchor -> openAppFromChrome(app, anchor) },
+                launchFile = { path, _, choose ->
+                    val webShortcut = if (choose) null else WebAppShortcutResolver.resolve(this, path)
+                    when {
+                        webShortcut != null -> webShortcut.onSuccess { app ->
+                            val record = desktopItemStore.load().firstOrNull {
+                                it.kind == DesktopItemKind.File && it.filePath == path
+                            }
+                            val anchor = record?.let { desktopItemHost.selectionViews()[it.parentFolderId ?: it.id] }
+                            val origin = anchor?.takeIf { it.isAttachedToWindow && it.isShown }
+                                ?.let { NiriWindowMotion.anchorRect(it, rootLayer) }
+                            openWebAppWindow(app.name, app.entry, origin)
+                        }.onFailure(::showDesktopFileError)
+                        path.startsWith("/asw/") && !choose -> openAswPath(path)
+                        else -> fileManagerController.resolveDesktopReference(path) { result ->
+                            result.onSuccess { file -> openFileDocument(file, file.name, choose) }
+                                .onFailure(::showDesktopFileError)
+                        }
+                    }
+                },
+                // 需求 06：把文件拖到桌面应用图标上时，按包名用该应用打开。
+                launchFileWithApp = { path, title, packageName ->
+                    fileManagerController.resolveDesktopReference(path) { result ->
+                        result.onSuccess { file ->
+                            // 内部工具（文件管理器/媒体等）不是真实安装包，没有可解析的 Activity；
+                            // 交给文件路由器按格式分派内置面板。
+                            if (packageName.startsWith(internalToolPackagePrefix)) {
+                                openFileDocument(file, title)
+                            } else {
+                                desktopFileDropController.openWithPackage(file, title, packageName)
+                                    .onFailure { showDesktopFileError(it) }
+                            }
+                        }.onFailure { showDesktopFileError(it) }
+                    }
+                },
+                // 需求 06：文件拖到桌面应用图标上，按目标包名打开（含内部工具分派）。
+                onFileDroppedOnApp = { path, packageName, title ->
+                    fileManagerController.resolveDesktopReference(path) { result ->
+                        result.onSuccess { file ->
+                            if (packageName.startsWith(internalToolPackagePrefix)) {
+                                openFileDocument(file, title)
+                            } else {
+                                desktopFileDropController.openWithPackage(file, title, packageName)
+                                    .onFailure { showDesktopFileError(it) }
+                            }
+                        }.onFailure { showDesktopFileError(it) }
+                    }
+                },
+                // 需求 06：桌面文件菜单「打开方式」直接走系统选择器。
+                onOpenWithChooser = { path, title ->
+                    fileManagerController.resolveDesktopReference(path) { result ->
+                        result.onSuccess { file -> desktopFileDropController.openWithChooser(file, title) }
+                            .onFailure { showDesktopFileError(it) }
+                    }
+                },
+                dialogHost = this,
+                onProperties = ::showDesktopItemProperties,
+                gridColumns = { customization.desktopColumns },
+                gridRows = { customization.desktopRows },
+                visibleItem = { record ->
+                    customization.displayMode != DesktopDisplayMode.Android ||
+                        record.kind != DesktopItemKind.App ||
+                        !record.packageName.startsWith(internalToolPackagePrefix) ||
+                        mobileBuiltinVisibility.isVisible(record.packageName)
+                },
+                mobileDrag = { customization.displayMode == DesktopDisplayMode.Android },
+            ).also {
+                // 移动模式与桌面模式的桌面分开存储：先切到当前模式对应的那档，再渲染。
+                it.switchProfile(desktopItemProfile(customization.displayMode))
+                it.refresh()
+                // 移动档的默认应用在预绘制时添加。
+                seedMobileItemsOnce()
+            }
+            seedOnboardingDesktopIfPending()
+            desktopLayer.setOnDragListener { _, event ->
+                val drag = event.localState as? MobileDrawerDrag ?: return@setOnDragListener false
+                when (event.action) {
+                    android.view.DragEvent.ACTION_DRAG_STARTED -> true
+                    android.view.DragEvent.ACTION_DROP -> {
+                        desktopItemHost.acceptAppDrop(drag.app, event.x, event.y)
+                        true
+                    }
+                    else -> true
+                }
+            }
+            installDesktopFileDrop()
+            // 需求 11：独立任务里的移动模式需要读取本 Activity 的实时窗口快照。
+            WorkbenchBridge.register(
+                provider = ::buildMobileWindows,
+                handler = ::onMobileSwitchRequest,
+                onChanged = { voyageWorkbench?.refreshMobileWindows() },
+            )
+            // 需求 15：数据包切换后首次进入新进程，清掉"重启生效"提示。
+            runCatching { DataPackUpdater(this).consumeRestartHint() }
+
+                            desktopWidgetLayer = FrameLayout(this).apply {
+                clipChildren = false
+                clipToPadding = false
+            }
+            desktopLayer.addView(
+                desktopWidgetLayer,
+                FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
+            )
+            desktopWidgetHost = DesktopWidgetHost(this, desktopWidgetLayer).also { it.restore() }
+            desktopAppWidgetController = DesktopAppWidgetController(this, desktopWidgetLayer, this).also { it.restore() }
+            desktopLayer.addView(buildWindowWorkspace(), FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            ))
+            desktopLayer.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+                if (left != oldLeft || top != oldTop || right != oldRight || bottom != oldBottom) {
+                    applyDesktopItemChromeInsets()
+                }
+            }
+                                    rebuildDesktopChrome()
+
+            // Heavy hidden surfaces are created on first use. This keeps startup
+            // focused on the visible desktop and measurably reduces the initial
+            // view tree / package-icon work.
+                                    return root
+        }
+    }
+}
+
+private fun MainActivity.DesktopHost.installDesktopFileDrop() {
+    with(hostActivity) {
+        val desktopOrigin = IntArray(2)
+        val dragOrigin = IntArray(2)
+        val coveredBounds = Rect()
+        var revealedSource: View? = null
+        // A top-level drag target keeps editable fields in a covering file window from taking the
+        // native drag before it reaches the desktop. It has no touch or accessibility actions.
+        val dragTarget = View(this).apply { importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }
+        rootLayer.addView(dragTarget, FrameLayout.LayoutParams(-1, -1))
+        dragTarget.setOnDragListener { target, event ->
+            val source = event.localState as? DesktopFileDrag ?: return@setOnDragListener false
+            when (event.action) {
+                android.view.DragEvent.ACTION_DRAG_STARTED -> {
+                    if (event.clipDescription?.hasMimeType(DesktopFileDrag.MIME_TYPE) != true) return@setOnDragListener false
+                    if (source.desktopRecordId != null) desktopItemHost.setMobileRecycleBinVisible(true)
+                    val frame = source.sourceWindowId?.let(columnViews::get)
+                    if (frame != null && frame.width >= target.width * 0.8f && frame.height >= target.height * 0.75f) {
+                        revealedSource = frame
+                        frame.animate().alpha(0.08f).setDuration(AppMotion.duration(this, 120))
+                            .setInterpolator(MotionTokens.EaseOut).start()
+                    }
+                    target.post { target.bringToFront() }
+                    Log.i("AndroiddesktopDesktopFiles", "dragStart sourceWindow=${source.sourceWindowId} revealed=${revealedSource != null}")
+                    true
+                }
+                android.view.DragEvent.ACTION_DROP -> {
+                    desktopItemLayer.getLocationOnScreen(desktopOrigin)
+                    target.getLocationOnScreen(dragOrigin)
+                    val x = event.x + dragOrigin[0] - desktopOrigin[0]
+                    val y = event.y + dragOrigin[1] - desktopOrigin[1]
+                    val screenX = (dragOrigin[0] + event.x).roundToInt()
+                    val screenY = (dragOrigin[1] + event.y).roundToInt()
+                    val targetWindow = columnViews.entries.filter { (_, frame) ->
+                        frame !== revealedSource && frame.isShown &&
+                            frame.getGlobalVisibleRect(coveredBounds) && coveredBounds.contains(screenX, screenY)
+                    }.maxWithOrNull(compareBy({ it.value.z }, { windowLayer.indexOfChild(it.value) }))
+                    if (targetWindow != null) {
+                        val id = targetWindow.key
+                        val app = windowApps[id]
+                        val displayId = embeddedSessions[id]?.currentState?.displayId
+                        val filePanel = fileManagerPanels[id]
+                        if (filePanel != null) {
+                            filePanel.receiveDroppedFile(source.path)
+                            focusColumn(id)
+                        } else if (app == null || (isHostedToolApp(app) && officePanels[id] == null && mediaPanels[id] == null) ||
+                            (!isHostedToolApp(app) && (displayId == null || displayId <= 0))) {
+                            showDesktopFileError(IllegalStateException("此窗口不支持接收拖放文件"))
+                        } else {
+                            val entry = AndroidFileManagerController.FileEntry(
+                                path = source.path, name = source.title, isDirectory = false,
+                                size = null, modifiedAt = null, hidden = false, readOnly = true,
+                            )
+                            fileManagerController.prepareForOpen(entry) { result ->
+                                if (isFinishing || isDestroyed || id in closingWindowIds || !columnViews.containsKey(id)) return@prepareForOpen
+                                result.onSuccess { file ->
+                                    val office = officePanels[id]
+                                    val mediaKind = mediaKind(app)
+                                    val importCopy = isManagedImportCopy(Uri.fromFile(file))
+                                    when {
+                                        office != null -> {
+                                            val dropped = OfficeSource(Uri.fromFile(file), source.title)
+                                            val extension = SelfOfficeFormats.extension(dropped)
+                                            if (extension != null && SelfOfficeFormats.family(extension) != office.family) {
+                                                openOfficeDocument(dropped.uri, dropped.title)
+                                            } else {
+                                                office.receiveDroppedFile(file, source.title, importCopy)
+                                                focusColumn(id)
+                                            }
+                                        }
+                                        mediaKind != null && BuiltinMediaKind.detect(source.title) == mediaKind -> {
+                                            openBuiltinMedia(mediaKind, Uri.fromFile(file), source.title)
+                                        }
+                                        mediaKind != null -> showDesktopFileError(IllegalArgumentException("文件类型与目标应用不匹配"))
+                                        else -> desktopFileDropController.openInPackage(
+                                            id, file, source.title, app.packageName, requireNotNull(displayId), app.userId,
+                                        ) { outcome ->
+                                            outcome.onSuccess { if (columnViews.containsKey(id)) focusColumn(id) }
+                                                .onFailure(::showDesktopFileError)
+                                        }
+                                    }
+                                }.onFailure(::showDesktopFileError)
+                            }
+                        }
+                        return@setOnDragListener true
+                    }
+                    val covered = columnViews.values.any { frame ->
+                        frame !== revealedSource && frame.isShown && frame.getGlobalVisibleRect(coveredBounds) && coveredBounds.contains(screenX, screenY)
+                    } || (0 until desktopWidgetLayer.childCount).any { index ->
+                        val widget = desktopWidgetLayer.getChildAt(index)
+                        widget.isShown && widget.getGlobalVisibleRect(coveredBounds) && coveredBounds.contains(screenX, screenY)
+                    }
+                    val inside = x >= desktopItemLayer.paddingLeft && x < desktopItemLayer.width - desktopItemLayer.paddingRight &&
+                        y >= desktopItemLayer.paddingTop && y < desktopItemLayer.height - desktopItemLayer.paddingBottom
+                    Log.i("AndroiddesktopDesktopFiles", "drop inside=$inside covered=$covered")
+                    if (covered || !inside) return@setOnDragListener false
+                    val desktopRecordId = source.desktopRecordId
+                    if (desktopRecordId != null &&
+                        desktopItemHost.moveDesktopFileToRecycleBinIfHit(
+                            desktopRecordId,
+                            source.path,
+                            screenX.toFloat(),
+                            screenY.toFloat(),
+                        )
+                    ) {
+                        return@setOnDragListener true
+                    }
+                    val profile = desktopItemStore.profile
+                    fileManagerController.resolveDesktopReference(source.path) { result ->
+                        result.onSuccess { file ->
+                            if (desktopItemStore.profile != profile) {
+                                showDesktopFileError(IllegalStateException("桌面模式已切换，请重新拖放文件"))
+                            } else {
+                                desktopItemHost.acceptFileDrop(file.absolutePath, source.title, x, y)
+                            }
+                        }.onFailure { showDesktopFileError(it) }
+                    }
+                    true
+                }
+                android.view.DragEvent.ACTION_DRAG_ENDED -> {
+                    desktopItemHost.setMobileRecycleBinVisible(false)
+                    Log.i("AndroiddesktopDesktopFiles", "dragEnd accepted=${event.result}")
+                    revealedSource?.let { frame ->
+                        frame.animate().alpha(1f).setDuration(AppMotion.duration(this, 160))
+                            .setInterpolator(MotionTokens.EaseOut).start()
+                    }
+                    revealedSource = null
+                    true
+                }
+                else -> true
+            }
+        }
+    }
+}
+
+internal fun MainActivity.DesktopHost.showDesktopFileError(error: Throwable) {
+    with(hostActivity) {
+        showDesktopMaterialDialog(DesktopMaterialDialogSpec(
+            title = "桌面文件引用不可用",
+            message = error.message ?: "文件已移动或不可访问",
+            negativeAction = DesktopMaterialDialogAction("close", "关闭"),
+            preferredWidthDp = 440,
+            preferredHeightDp = 250,
+        ))
+    }
+}
+
+internal fun MainActivity.DesktopHost.applyDesktopSafeInsets() {
+    with(hostActivity) {
+        if (isRootLayerInitialized) rootLayer.setPadding(0, 0, 0, 0)
+
+        if (isShellContentInitialized) {
+            val mobile = customization.displayMode == DesktopDisplayMode.Android
+            val horizontal = if (mobile) 0 else dp(layoutMetrics.outerHorizontalDp)
+            val vertical = if (mobile) 0 else dp(layoutMetrics.outerVerticalDp)
+            shellContent.setPadding(
+                horizontal + desktopSafeInsets.left,
+                vertical + desktopSafeInsets.top,
+                horizontal + desktopSafeInsets.right,
+                vertical + desktopSafeInsets.bottom,
+            )
+            (if (isDesktopLayerInitialized) desktopLayer.layoutParams as? LinearLayout.LayoutParams else null)?.let { params ->
+                val margin = if (mobile) 0 else dp(desktopLayerVerticalMarginDp)
+                if (params.topMargin != margin || params.bottomMargin != margin) {
+                    params.topMargin = margin
+                    params.bottomMargin = margin
+                    desktopLayer.layoutParams = params
+                }
+            }
+        }
+
+                finderBar?.let { bar ->
+            bar.setPadding(desktopSafeInsets.left, desktopSafeInsets.top, desktopSafeInsets.right, 0)
+            (bar.layoutParams as? FrameLayout.LayoutParams)?.let { params ->
+                val targetHeight = maxOf(dp(maxOf(customization.finderHeightDp, 56)), bar.minimumHeight) + desktopSafeInsets.top
+                if (params.height != targetHeight) {
+                    params.height = targetHeight
+                    bar.layoutParams = params
+                }
+            }
+        }
+        applyWindowWorkspaceChromeInsets()
+
+        if (isDockHolderInitialized) {
+            dockHolder.setPadding(
+                desktopSafeInsets.left,
+                desktopSafeInsets.top,
+                desktopSafeInsets.right,
+                desktopSafeInsets.bottom,
+            )
+        }
+        bottomBar?.setPadding(
+            desktopSafeInsets.left,
+            desktopSafeInsets.top,
+            desktopSafeInsets.right,
+            desktopSafeInsets.bottom,
+        )
+        startMenuPanel?.let(::applyStartMenuBounds)
+
+        if (isLauncherPanelInitialized) {
+            launcherPanelPadding(launcherPanel)
+            launcherPanel.layoutParams = launcherPanelLayoutParams()
+        }
+
+        if (isToolsPanelInitialized) {
+            (toolsPanel.layoutParams as? FrameLayout.LayoutParams)?.let { params ->
+                params.rightMargin = dp(if (layoutMetrics.compactPhone) 8 else 18) + desktopSafeInsets.right
+                params.bottomMargin = dp(if (layoutMetrics.compactPhone) 52 else 64) + desktopSafeInsets.bottom
+                toolsPanel.layoutParams = params
+            }
+        }
+        if (isScalePanelInitialized) {
+            (scalePanel.layoutParams as? FrameLayout.LayoutParams)?.let { params ->
+                params.rightMargin = dp(if (layoutMetrics.compactPhone) 8 else 18) + desktopSafeInsets.right
+                params.bottomMargin = dp(if (layoutMetrics.compactPhone) 52 else 64) + desktopSafeInsets.bottom
+                scalePanel.layoutParams = params
+            }
+        }
+        applyDesktopItemChromeInsets()
+    }
+}
+
+/**
+ * 桌面图标/挂件让位给顶栏、Dock 和底栏实际占用的栏容器/岛。
+ * Dock/底栏的 holder 都是 MATCH_PARENT 透明容器，不能拿 holder 边距算，否则整屏留空；
+ * 这里取栏容器/岛的静止屏幕矩形，并按各自方向（含 gap、offset）换算内边距；
+ * 全屏、工作台和 Dock 自动隐藏只是临时隐藏，不改变预留。
+ * 网格、拖放和回收站都读同一份 layer padding。
+ */
+internal fun MainActivity.DesktopHost.applyDesktopItemChromeInsets() {
+    with(hostActivity) {
+        fun applyToLayer(layer: FrameLayout, onChanged: () -> Unit) {
+            layer.post {
+                if (layer.height == 0) return@post
+                val insets = measureDesktopChromeInsets(layer, includeAutoHiddenDock = true)
+                if (layer.paddingLeft == insets.left && layer.paddingTop == insets.top &&
+                    layer.paddingRight == insets.right && layer.paddingBottom == insets.bottom) {
+                    return@post
+                }
+                layer.setPadding(insets.left, insets.top, insets.right, insets.bottom)
+                onChanged()
+            }
+        }
+        if (isDesktopItemLayerInitialized) {
+            applyToLayer(desktopItemLayer) {
+                if (isDesktopItemHostInitialized) desktopItemHost.onChromeInsetsChanged()
+            }
+        }
+        if (isDesktopWidgetLayerInitialized) {
+            applyToLayer(desktopWidgetLayer) {
+                if (isDesktopWidgetHostInitialized) desktopWidgetHost.onHostBoundsChanged()
+                desktopAppWidgetController?.onHostBoundsChanged()
+            }
+        }
+        if (isDesktopLayerInitialized) desktopLayer.post { applyWindowWorkspaceChromeInsets() }
+    }
+}
+
+internal fun MainActivity.DesktopHost.measureDesktopChromeInsets(layer: View, includeAutoHiddenDock: Boolean): Rect {
+    with(hostActivity) {
+        val bars = buildList {
+            finderBar?.let { add(it to DesktopBarDirection.Top) }
+            if (isDockGlassInitialized && (includeAutoHiddenDock || !customization.autoHideDock)) {
+                add(dockGlass to customization.dockDirection)
+            }
+            (bottomBar as? ViewGroup)?.let { holder ->
+                for (index in 0 until holder.childCount) {
+                    add(holder.getChildAt(index) to customization.bottomBarDirection)
+                }
+            }
+        }
+        return DesktopChromeInsets.measure(layer, bars)
+    }
+}
+
+// 启动台内边距（含安全区）：全屏展示时顶部收紧到 6dp（搜索栏顶部约 1.7% 屏高，参考实测 1.76%）。
+// 构建与安全区刷新必须走同一份计算，否则安全区刷新会把顶部内边距覆盖回 30dp。
+internal fun MainActivity.DesktopHost.launcherPanelPadding(panel: View) {
+    with(hostActivity) {
+        val fullscreen = launcherIsFullscreen()
+        val horizontal = dp(if (customization.displayMode == DesktopDisplayMode.Android) 12 else if (layoutMetrics.compactPhone) 28 else 54)
+        val top = dp(if (fullscreen) 6 else if (layoutMetrics.compactPhone) 18 else 30)
+        val bottom = dp(if (layoutMetrics.compactPhone) 18 else 30)
+        panel.setPadding(
+            horizontal + desktopSafeInsets.left,
+            top + desktopSafeInsets.top,
+            horizontal + desktopSafeInsets.right,
+            bottom + desktopSafeInsets.bottom,
+        )
+    }
+}
+
+internal fun MainActivity.DesktopHost.rebuildDesktopChrome() {
+    with(hostActivity) {
+        clearStartMenuBackdrop()
+        bottomBarInfo?.dismiss()
+        hideDockWindowPreview()
+        dockPreviewPopup?.let {
+            it.animate().cancel()
+            dockPreviewThumb?.let(NiriWindowMotion::unbindPreview)
+            if (it.parent === rootLayer) rootLayer.removeView(it)
+        }
+        dockPreviewPopup = null
+        dockPreviewThumb = null
+        dockPreviewTitle = null
+        finderBar?.let { if (it.parent === rootLayer) rootLayer.removeView(it) }
+        if (isDockHolderInitialized && dockHolder.parent === rootLayer) rootLayer.removeView(dockHolder)
+        bottomBar?.let { if (it.parent === rootLayer) rootLayer.removeView(it) }
+        startMenuPanel?.let { if (it.parent === rootLayer) rootLayer.removeView(it) }
+        finderClockView?.removeCallbacks(finderClockTicker)
+        finderBar = null
+                bottomBar = null
+        bottomBarAppsRow = null
+        bottomBarSystemGroup = null
+        bottomBarTrayGroup = null
+        bottomBarInfo = null
+        startMenuTileNotifyRunnable?.let { startMenuPanel?.removeCallbacks(it) }
+        startMenuTileNotifyRunnable = null
+        startMenuPanel = null
+        startMenuTiles = null
+        startMenuTileSignature = ""
+        finderClockView = null
+
+        if (customization.displayMode == DesktopDisplayMode.Desktop && customization.finderEnabled) {
+            val bar = buildTopBar()
+            finderBar = bar
+            rootLayer.addView(
+                bar,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                                                                                dp(maxOf(customization.finderHeightDp, 56)),
+                    Gravity.TOP,
+                ),
+            )
+            scheduleFinderClockTick()
+        }
+
+        dockHolder = buildDock()
+        if (customization.displayMode == DesktopDisplayMode.Desktop) {
+            rootLayer.addView(
+                dockHolder,
+                FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
+            )
+        }
+
+        if (customization.displayMode == DesktopDisplayMode.Desktop && customization.bottomBarEnabled) {
+            bottomBar = buildBottomBar().also { rootLayer.addView(it) }
+            startMenuPanel = buildStartMenuPanel().also { rootLayer.addView(it) }
+        }
+        refreshLauncherBlurChromeViews()
+        refreshDockApps()
+        applyDesktopSafeInsets()
+        // 重建会换上新顶栏，必须把当前全屏前台状态重新应用到新实例。
+        refreshFullscreenFront(force = true)
+        if (compactPickerExpanded) applyDesktopChromeSuppression()
+        if (isLauncherPanelInitialized && launcherPanel.parent === rootLayer && launcherPanel.visibility == View.VISIBLE) {
+            launcherPanel.bringToFront()
+            if (launcherChromeSuppressed) setDesktopChromeSuppressed(true)
+            Log.i("AndroiddesktopLauncher", "zOrderAfterChrome index=${rootLayer.indexOfChild(launcherPanel)} childCount=${rootLayer.childCount}")
+        }
+    }
+}
+
+/**
+ * 重新登记参与“启动台全屏模糊”的桌面 chrome 视图（顶栏 + 底部 Dock）。
+ * chrome 重建后必须重跑，否则会持有已从视图树移除的旧实例。
+ */
+internal fun MainActivity.DesktopHost.refreshLauncherBlurChromeViews() {
+    with(hostActivity) {
+        launcherBlurChromeViews.clear()
+        finderBar?.let { launcherBlurChromeViews += it }
+        dockHolder.takeIf { it.parent != null }?.let { launcherBlurChromeViews += it }
+    }
+}
+
+/**
+ * `RenderEffect.createBlurEffect` returns a null native handle (surfacing as
+ * "nativePtr is null") when either radius is 0, so a zero radius must clear the
+ * effect instead of building one. Animated blur ramps start at fraction 0.
+ */
+internal fun MainActivity.DesktopHost.applyLauncherChromeBlur(radius: Float?) {
+    with(hostActivity) {
+        launcherBlurChromeViews.forEach { view ->
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val effective = radius?.takeIf { it > 0f }
+                view.setRenderEffect(
+                    effective?.let { RenderEffect.createBlurEffect(it, it, Shader.TileMode.CLAMP) }
+                )
+            }
+        }
+    }
+}
+
+internal fun MainActivity.DesktopHost.restoreTransientSurfaceImmediately(view: View?, visible: Boolean) {
+    with(hostActivity) {
+        view ?: return
+        view.visibility = if (visible) View.VISIBLE else View.GONE
+        view.alpha = if (visible) 1f else 0f
+        view.scaleX = 1f
+        view.scaleY = 1f
+        view.translationY = 0f
+        if (visible) view.bringToFront()
+    }
+}
+
+internal fun MainActivity.DesktopHost.rebuildAdaptiveTransientSurfaces() {
+    with(hostActivity) {
+        if (isLauncherPanelInitialized) {
+            val wasVisible = launcherPanel.visibility == View.VISIBLE
+            val page = if (isLauncherPagerInitialized) launcherPager.currentItem else 0
+            launcherSearchRunnable?.let { runnable ->
+                if (isLauncherSearchInputInitialized) launcherSearchInput.removeCallbacks(runnable)
+            }
+            launcherSearchRunnable = null
+            (launcherPanel.parent as? ViewGroup)?.removeView(launcherPanel)
+            launcherPanel = buildLauncherPanel()
+            rootLayer.addView(launcherPanel)
+            launcherRenderedGeneration = -1
+            launchableAppsCache?.let { renderLauncherApps(it, launcherQuery) }
+            restoreTransientSurfaceImmediately(launcherPanel, wasVisible)
+            if (
+                wasVisible &&
+                customization.launcherLayoutMode == DesktopLauncherLayoutMode.PagedGrid &&
+                launcherPagedAdapter.itemCount > 0
+            ) {
+                launcherPager.setCurrentItem(page.coerceIn(0, launcherPagedAdapter.itemCount - 1), false)
+            }
+        }
+
+        if (isToolsPanelInitialized) {
+            val wasVisible = toolsPanel.visibility == View.VISIBLE
+            (toolsPanel.parent as? ViewGroup)?.removeView(toolsPanel)
+            toolsPanel = buildToolsPanel()
+            rootLayer.addView(toolsPanel)
+            restoreTransientSurfaceImmediately(toolsPanel, wasVisible)
+        }
+
+        if (isScalePanelInitialized) {
+            val wasVisible = scalePanel.visibility == View.VISIBLE
+            (scalePanel.parent as? ViewGroup)?.removeView(scalePanel)
+            scalePanel = buildScalePanel()
+            rootLayer.addView(scalePanel)
+            restoreTransientSurfaceImmediately(scalePanel, wasVisible)
+        }
+
+        if (isConsolePanelInitialized) {
+            val wasVisible = consolePanel.visibility == View.VISIBLE
+            (consolePanel.parent as? ViewGroup)?.removeView(consolePanel)
+            consolePanel = buildConsolePanel()
+            desktopLayer.addView(consolePanel)
+            restoreTransientSurfaceImmediately(consolePanel, wasVisible)
+        }
+    }
+}
+
+internal fun MainActivity.DesktopHost.applyRuntimeCustomization(value: DesktopCustomization) {
+    with(hostActivity) {
+        applyUiDisplayProfile(GlobalUiScale.profile(platformContext, value.displayMode))
+        webAppPanels.values.toList().forEach { it.refreshHostState() }
+        requestedOrientation = if (value.displayMode == DesktopDisplayMode.Desktop && value.lockLandscape) {
+            ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+                if (value.keepScreenOn) {
+            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        applySystemBarVisibility(value)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            val attributes = window.attributes
+            attributes.preferredDisplayModeId = if (value.highRefreshRate) {
+                windowManager.defaultDisplay.supportedModes.maxByOrNull { it.refreshRate }?.modeId ?: 0
+            } else {
+                0
+            }
+            window.attributes = attributes
+        }
+    }
+}
+
+@Suppress("DEPRECATION")
+internal fun MainActivity.DesktopHost.applyUiDisplayProfile(profile: GlobalUiScale.Profile) {
+    with(hostActivity) {
+        val config = resources.configuration
+        val before = android.util.DisplayMetrics().apply { setTo(appliedUiMetrics) }
+        if (config.densityDpi != profile.densityDpi || config.fontScale != profile.fontScale) {
+            resources.updateConfiguration(GlobalUiScale.configuration(platformContext, profile), resources.displayMetrics)
+        }
+        val densityChanged = before.densityDpi != resources.displayMetrics.densityDpi
+        val fontScaleChanged = appliedUiFontScale != resources.configuration.fontScale
+        if (isRootLayerInitialized && (densityChanged || fontScaleChanged)) {
+            UiDpiUpdater.update(rootLayer, before, resources.displayMetrics, listOf(windowLayer))
+            browserPanels.values.forEach { it.updateInactiveDisplayMetrics(before, resources.displayMetrics) }
+            fileManagerPanels.values.forEach { it.updateInactiveDisplayMetrics(before, resources.displayMetrics) }
+        }
+        appliedUiMetrics.setTo(resources.displayMetrics)
+        appliedUiFontScale = profile.fontScale
+        appliedShellConfiguration = Configuration(resources.configuration)
+        layoutMetricsCache = AdaptiveDesktopMetrics.from(this)
+        embeddedSessions.values.forEach { it.updateDisplayProfile(profile.densityDpi, profile.fontScale) }
+        if (densityChanged || fontScaleChanged) officePanels.values.forEach { it.refreshDisplayProfile() }
+        if (densityChanged || fontScaleChanged) agentPanels.values.forEach { it.refreshDisplayProfile() }
+        if (densityChanged || fontScaleChanged) desktopAppWidgetController?.onConfigurationChanged()
+        Log.i("AndroiddesktopScale", "profile=${profile.mode} density=${profile.densityDpi} fontScale=${profile.fontScale} activityRetained=true")
+    }
+}
+
+internal fun MainActivity.DesktopHost.applySystemBarVisibility(value: DesktopCustomization) {
+    with(hostActivity) {
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            hide(WindowInsetsCompat.Type.navigationBars())
+            if (value.hideSystemStatusBar) {
+                hide(WindowInsetsCompat.Type.statusBars())
+            } else {
+                show(WindowInsetsCompat.Type.statusBars())
+            }
+        }
+    }
+}
+
+private fun MainActivity.DesktopHost.onWallpaperMonetSeedChanged(seedArgb: Int) {
+    with(shellLayoutState) {
+        with(hostActivity) {
+            if (customization.wallpaperColorSeedArgb == seedArgb) return
+            customization = customization.copy(wallpaperColorSeedArgb = seedArgb)
+            customizationStore.save(customization)
+            if (customization.colorSource != DesktopColorSource.Wallpaper || wallpaperThemeRecreatePosted || isFinishing || isDestroyed) return
+            wallpaperThemeRecreatePosted = true
+            rootLayer.post {
+                if (!isFinishing && !isDestroyed) recreate()
+            }
+        }
+    }
+}
+
+internal fun MainActivity.DesktopHost.applyDesktopCustomization(updated: DesktopCustomization) = with(hostActivity) { applyDesktopCustomization(updated, true) }
+
+internal fun MainActivity.DesktopHost.applyDesktopCustomization(updated: DesktopCustomization, requestDesktopAuthorization: Boolean) {
+    with(hostActivity) {
+        val profile = GlobalUiScale.profile(platformContext, updated.displayMode)
+        if (isRootLayerInitialized && (appliedUiMetrics.densityDpi != profile.densityDpi || appliedUiFontScale != profile.fontScale)) {
+            displayModeTransition.change { applyUiDisplayProfile(profile); applyDesktopCustomizationNow(updated, requestDesktopAuthorization) }
+        } else {
+            // A newer change can return to the currently applied profile while an
+            // older PixelCopy request is still pending. Invalidate that old apply.
+            if (isRootLayerInitialized) displayModeTransition.dispose()
+            applyDesktopCustomizationNow(updated, requestDesktopAuthorization)
+        }
+    }
+}
+
+private fun MainActivity.DesktopHost.applyDesktopCustomizationNow(updated: DesktopCustomization, requestDesktopAuthorization: Boolean) {
+    with(shellLayoutState) {
+        with(hostActivity) {
+            val previous = customization
+            val colorSchemeChanged = previous.themeMode != updated.themeMode ||
+                previous.colorSource != updated.colorSource ||
+                (updated.colorSource == DesktopColorSource.Custom && previous.customColorSeedArgb != updated.customColorSeedArgb)
+                            val displayModeChanged = previous.displayMode != updated.displayMode
+            val windowModeChanged = previous.windowMode != updated.windowMode
+            val titleBarEffectsChanged = previous.windowTitleBarBlurEnabled != updated.windowTitleBarBlurEnabled ||
+                previous.windowTitleBarBlurRadiusDp != updated.windowTitleBarBlurRadiusDp ||
+                previous.windowTitleBarReflectionEnabled != updated.windowTitleBarReflectionEnabled
+            val wallpaperChanged = previous.wallpaperMode != updated.wallpaperMode ||
+                previous.wallpaperUris != updated.wallpaperUris ||
+                previous.wallpaperActiveUri != updated.wallpaperActiveUri ||
+                previous.wallpaperRotationEnabled != updated.wallpaperRotationEnabled ||
+                previous.wallpaperRotationUris != updated.wallpaperRotationUris ||
+                previous.wallpaperDayNightEnabled != updated.wallpaperDayNightEnabled ||
+                previous.wallpaperDayUris != updated.wallpaperDayUris ||
+                previous.wallpaperNightUris != updated.wallpaperNightUris ||
+                previous.wallpaperDayStartHour != updated.wallpaperDayStartHour ||
+                previous.wallpaperNightStartHour != updated.wallpaperNightStartHour ||
+                previous.wallpaperUrl != updated.wallpaperUrl ||
+                previous.wallpaperRefreshMinutes != updated.wallpaperRefreshMinutes ||
+                previous.wallpaperCrossfadeMs != updated.wallpaperCrossfadeMs ||
+                // 需求 17：帧率 / 抗锯齿 / 模糊 / 缩放调整后必须重新下发渲染设置。
+                previous.wallpaperTargetFps != updated.wallpaperTargetFps ||
+                previous.wallpaperAntiAlias != updated.wallpaperAntiAlias ||
+                previous.wallpaperBlurRadiusDp != updated.wallpaperBlurRadiusDp ||
+                previous.wallpaperScaleMode != updated.wallpaperScaleMode
+                    val launcherChanged = displayModeChanged || previous.launcherPresentation != updated.launcherPresentation ||
+                previous.launcherLayoutMode != updated.launcherLayoutMode ||
+                previous.launcherColumns != updated.launcherColumns ||
+                previous.launcherRows != updated.launcherRows ||
+                previous.launcherIconSizeDp != updated.launcherIconSizeDp ||
+                previous.launcherShowLabels != updated.launcherShowLabels ||
+                previous.launcherSurfaceStyle != updated.launcherSurfaceStyle ||
+                previous.launcherBlurRadiusDp != updated.launcherBlurRadiusDp ||
+                previous.launcherWindowWidthDp != updated.launcherWindowWidthDp ||
+                previous.launcherWindowHeightDp != updated.launcherWindowHeightDp
+            val launcherWasVisible = launcherChanged && isLauncherPanelInitialized && launcherPanel.visibility == View.VISIBLE
+            val launcherPageBeforeRebuild = if (launcherChanged && isLauncherPagerInitialized) launcherPager.currentItem else 0
+            val launcherListPositionBeforeRebuild = if (launcherChanged && isLauncherListInitialized) launcherList.firstVisiblePosition else 0
+            val desktopGridChanged = previous.desktopColumns != updated.desktopColumns ||
+                previous.desktopRows != updated.desktopRows
+            // 全图标纯色模式：所有图标解析器读同一个全局开关，切换后由下方 post 重刷一遍图标。
+            val iconStyleChanged = MonochromeIconTint.setEnabled(updated.monochromeIcons) ||
+                previous.monochromeIcons != updated.monochromeIcons
+            customization = updated
+            if (previous.dockMinimizeLiveRefresh != updated.dockMinimizeLiveRefresh) scheduleDockPreviewRefresh()
+            if (isNiriManagerInitialized && (previous.unfocusedWindowFps != updated.unfocusedWindowFps ||
+                previous.unfocusedWindowDelaySeconds != updated.unfocusedWindowDelaySeconds ||
+                previous.minimizedWindowReleaseSeconds != updated.minimizedWindowReleaseSeconds)
+            ) {
+                applyWorkspaceResources(niriManager.snapshot())
+            }
+            if (displayModeChanged) {
+                desktopLayer.isClickable = updated.displayMode == DesktopDisplayMode.Android
+                if (updated.displayMode == DesktopDisplayMode.Android) voyageWorkbench?.close()
+                if (isToolsPanelInitialized) {
+                    (toolsPanel.parent as? ViewGroup)?.removeView(toolsPanel)
+                    toolsPanel = buildToolsPanel()
+                    rootLayer.addView(toolsPanel)
+                }
+                updateMobileHostedWindows(updated.displayMode == DesktopDisplayMode.Android)
+                if (isDesktopItemHostInitialized) {
+                    desktopItemHost.switchProfile(desktopItemProfile(updated.displayMode))
+                    if (updated.displayMode == DesktopDisplayMode.Android) seedMobileItemsOnce()
+                    else seedOnboardingDesktopIfPending()
+                }
+                if (updated.displayMode == DesktopDisplayMode.Desktop && requestDesktopAuthorization) {
+                    rootLayer.post { requestDesktopModeAuthorization() }
+                } else if (updated.displayMode == DesktopDisplayMode.Android) {
+                    toggleWirelessGuide(false, refresh = false)
+                    updateCoreStatusUi(true, getString(R.string.android_desktop_core_not_required), "ANDROID")
+                }
+            }
+            if (windowModeChanged) {
+                niriManager.setAllFloating(updated.windowMode == DesktopWindowMode.Freeform)
+            }
+            if (colorSchemeChanged) wallpaperThemeRecreatePosted = true
+            applyRuntimeCustomization(updated)
+            if (titleBarEffectsChanged) {
+                columnViews.values.forEach { view ->
+                    (view as? BorderlessDesktopWindow)?.setTitleBarEffects(
+                        updated.windowTitleBarBlurEnabled,
+                        updated.windowTitleBarBlurRadiusDp,
+                        updated.windowTitleBarReflectionEnabled,
+                    )
+                }
+            }
+            if (workspaceStarted) syncCoreWorkspaceVisibility()
+            if (wallpaperChanged && isWallpaperControllerInitialized) {
+                wallpaperController.apply(updated, updated.wallpaperRenderSettings())
+            }
+            if (colorSchemeChanged) {
+                recreate()
+                return
+            }
+            rootLayer.post {
+                rebuildDesktopChrome()
+                applyWindowManagementMode(animated = true)
+                if (iconStyleChanged) {
+                    iconPreloader.invalidate(iconCache.keys.toList())
+                    scheduleLauncherIconRefresh()
+                }
+                if (desktopGridChanged && isDesktopItemHostInitialized) {
+                    desktopItemHost.applyGrid()
+                }
+                            if (launcherChanged) {
+                    launcherRenderedGeneration = -1
+                    launcherRenderedQuery = ""
+                    if (isLauncherPanelInitialized && launcherPanel.parent === rootLayer) {
+                        rootLayer.removeView(launcherPanel)
+                    }
+                    ensureLauncherPanel()
+                    if (isLauncherPagerInitialized && launcherPagedAdapter.itemCount > 0) {
+                        launcherPager.setCurrentItem(
+                            launcherPageBeforeRebuild.coerceIn(0, launcherPagedAdapter.itemCount - 1),
+                            false,
+                        )
+                    }
+                    if (isLauncherListInitialized && launcherListAdapter.count > 0) {
+                        launcherList.setSelection(launcherListPositionBeforeRebuild.coerceIn(0, launcherListAdapter.count - 1))
+                    }
+                    if (launcherWasVisible) {
+                        launcherPanel.visibility = View.VISIBLE
+                        launcherPanel.alpha = 1f
+                        launcherPanel.scaleX = 1f
+                        launcherPanel.scaleY = 1f
+                        applyLauncherBlur(true)
+                    }
+                }
+            }
+        }
+    }
+}
+
+internal fun MainActivity.DesktopHost.pickDesktopWallpaper() {
+    with(shellLayoutState) {
+        with(hostActivity) {
+            val formats = BuiltinMediaKind.Image.extensions +
+                setOf("mp4", "webm", "mkv", "mov", "m4v", "3gp", "avi", "html", "htm", "xhtml")
+            officeFilePicker.openMultiple(getString(R.string.app_file_picker_wallpaper_title), formats, allowEmpty = true) { sources ->
+                if (isFinishing || isDestroyed) return@openMultiple
+                val request = ++wallpaperPickerGeneration
+                if (sources.none { isManagedImportCopy(it.uri) }) {
+                    applyWallpaperSelection(sources.map { it.uri.toString() })
+                    return@openMultiple
+                }
+                CoreIoDispatcher.execute {
+                    val imports = mutableListOf<java.io.File>()
+                    val result = runCatching {
+                        sources.map { source ->
+                            if (!isManagedImportCopy(source.uri)) {
+                                source.uri.toString()
+                            } else {
+                                val directory = java.io.File(filesDir, "wallpaper/imports")
+                                check(directory.isDirectory || directory.mkdirs()) { "无法创建壁纸目录" }
+                                val extension = source.title.substringAfterLast('.', "").lowercase(Locale.ROOT)
+                                val target = java.io.File.createTempFile("wallpaper_", ".$extension", directory)
+                                imports.add(target)
+                                val input = contentResolver.openInputStream(source.uri) ?: error("无法读取 ${source.title}")
+                                input.use { stream -> target.outputStream().use { stream.copyTo(it) } }
+                                Uri.fromFile(target).toString()
+                            }
+                        }
+                    }
+                    if (result.isFailure) imports.forEach { it.delete() }
+                    runOnUiThread {
+                        if (request != wallpaperPickerGeneration || isFinishing || isDestroyed) {
+                            if (result.isSuccess) CoreIoDispatcher.execute { imports.forEach { it.delete() } }
+                            return@runOnUiThread
+                        }
+                        result.onSuccess(::applyWallpaperSelection).onFailure {
+                            DesktopFeedback.show(rootLayer, getString(R.string.app_file_picker_wallpaper_import_failed, it.message.orEmpty()))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun MainActivity.DesktopHost.applyWallpaperSelection(uris: List<String>) {
+    with(hostActivity) {
+        val removed = customization.wallpaperUris.filterNot { it in uris }
+        val empty = uris.isEmpty()
+        val updated = customization.copy(
+            wallpaperMode = if (empty) DesktopWallpaperMode.BuiltIn else DesktopWallpaperMode.Local,
+            wallpaperUris = uris,
+            wallpaperActiveUri = if (empty) BUILT_IN_WALLPAPER_ID else
+                customization.wallpaperActiveUri.takeIf { it in uris } ?: uris.first(),
+            wallpaperRotationEnabled = !empty && customization.wallpaperRotationEnabled,
+            wallpaperRotationUris = uris,
+            wallpaperDayNightEnabled = !empty && customization.wallpaperDayNightEnabled,
+            wallpaperDayUris = customization.wallpaperDayUris.filter { it in uris },
+            wallpaperNightUris = customization.wallpaperNightUris.filter { it in uris },
+        )
+        customizationStore.save(updated)
+        applyDesktopCustomization(updated)
+        settingsPanels.values.toList().forEach { it.refreshFromStore() }
+        if (removed.isNotEmpty()) CoreIoDispatcher.execute {
+            val directory = java.io.File(filesDir, "wallpaper/imports").canonicalFile
+            removed.forEach { value ->
+                val uri = Uri.parse(value)
+                if (uri.scheme == "file") uri.path?.let { path ->
+                    val file = java.io.File(path).canonicalFile
+                    if (file.parentFile == directory) file.delete()
+                }
+            }
+        }
+    }
+}
+
+internal fun MainActivity.DesktopHost.chooseStartTileImage() {
+    with(hostActivity) {
+        val prefs = getSharedPreferences("start_tile_images", Context.MODE_PRIVATE)
+        val key = prefs.getString("pending", null)
+        officeFilePicker.open(
+            getString(R.string.start_tile_choose_image),
+            BuiltinMediaKind.Image.extensions,
+            cancelled = { startTileImages.finishPick(null) },
+        ) { source ->
+            if (key.isNullOrBlank()) {
+                startTileImages.finishPick(null)
+                DesktopFeedback.show(rootLayer, getString(R.string.start_tile_image_error))
+                return@open
+            }
+            CoreIoDispatcher.execute {
+                val result = runCatching { copyStartTileImage(key, source, prefs) }
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    result.onSuccess { startMenuTiles?.refreshImage(it) }
+                        .onFailure { DesktopFeedback.show(rootLayer, getString(R.string.start_tile_image_error)) }
+                }
+            }
+        }
+    }
+}
+
+private fun MainActivity.DesktopHost.copyStartTileImage(
+    key: String,
+    source: OfficeSource,
+    prefs: android.content.SharedPreferences,
+): String {
+    with(hostActivity) {
+        try {
+            val directory = java.io.File(filesDir, "start_tile_images")
+            check(directory.isDirectory || directory.mkdirs()) { "无法创建磁贴图片目录" }
+            val safeKey = key.replace(Regex("[^A-Za-z0-9._-]"), "_").trim('.').take(80).ifBlank { "tile" }
+            val target = java.io.File(directory, "$safeKey.img")
+            val input = contentResolver.openInputStream(source.uri) ?: error("无法读取所选图片")
+            input.use { stream -> target.outputStream().use { stream.copyTo(it) } }
+            check(target.length() > 0L) { "所选图片为空" }
+            check(prefs.edit().putString("$key.uri", Uri.fromFile(target).toString()).remove("pending").commit()) {
+                "无法保存磁贴图片"
+            }
+            return key
+        } catch (error: Exception) {
+            prefs.edit().remove("pending").apply()
+            throw error
+        }
+    }
+}
+
+internal fun MainActivity.DesktopHost.hasDismissibleDesktopOverlay(): Boolean = with(hostActivity) {
+    onboardingOverlay.isShowing() ||
+            desktopSystemUi?.hasOpenTopBarPanel() == true ||
+            voyageWorkbench?.isOpen() == true ||
+            (isLauncherPanelInitialized && launcherPanel.visibility == View.VISIBLE) ||
+            (isToolsPanelInitialized && toolsPanel.visibility == View.VISIBLE) ||
+            (isScalePanelInitialized && scalePanel.visibility == View.VISIBLE) ||
+            (isConsolePanelInitialized && consolePanel.visibility == View.VISIBLE) ||
+            startMenuPanel?.visibility == View.VISIBLE
+}
+
+internal fun MainActivity.DesktopHost.dismissTopmostDesktopOverlay(): Boolean {
+    with(hostActivity) {
+        when {
+            onboardingOverlay.isShowing() -> onboardingOverlay.back()
+            desktopSystemUi?.dismissTopBarPanel() == true -> return true
+            voyageWorkbench?.isOpen() == true -> voyageWorkbench?.close()
+            isLauncherPanelInitialized && launcherPanel.visibility == View.VISIBLE -> toggleLauncher(false)
+            isToolsPanelInitialized && toolsPanel.visibility == View.VISIBLE -> toggleToolsPanel(false)
+            isScalePanelInitialized && scalePanel.visibility == View.VISIBLE -> toggleScalePanel(false)
+            isConsolePanelInitialized && consolePanel.visibility == View.VISIBLE -> toggleConsolePanel(false)
+            startMenuPanel?.visibility == View.VISIBLE -> toggleStartMenu(false)
+            else -> return false
+        }
+        return true
+    }
+}

@@ -1,0 +1,39 @@
+{
+  "schema": 1,
+  "name": "NEKO 应用与插件市场",
+  "description": "NEKO 官方目录，收录经维护者审阅的应用和 Agent 插件。",
+  "submissionUrl": "https://gist.github.com/nekobyran/fbc0d621e4a5d9b0ccfe1f3b79a321a3#comments",
+  "apps": [
+    {
+      "id": "neko.focus-desk",
+      "name": "专注桌面",
+      "version": "1.0.0",
+      "description": "离线时钟、专注计时器和本地便签。",
+      "category": "效率",
+      "tags": [
+        "离线",
+        "计时",
+        "便签"
+      ],
+      "entry": "index.html",
+      "url": "focus-desk.html",
+      "format": "html",
+      "kind": "web",
+      "permissions": [],
+      "size": 0,
+      "author": "NEKO"
+    }
+  ],
+  "agentPlugins": [
+    {
+      "id": "text-counter",
+      "name": "文本统计",
+      "version": "1.0.0",
+      "description": "统计文本字符、单词和行数，可作为 Agent 工具调用。",
+      "category": "效率",
+      "url": "text-counter.json",
+      "permissions": [],
+      "author": "NEKO"
+    }
+  ]
+}

@@ -1,0 +1,1043 @@
+package io.github.androiddesktop
+
+import android.animation.TimeInterpolator
+import android.animation.ValueAnimator
+import android.app.Activity
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewConfiguration
+import android.view.ViewGroup
+import android.view.animation.PathInterpolator
+import android.widget.FrameLayout
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+import kotlin.math.roundToLong
+
+/**
+ * 过阻尼弹簧阶跃响应（ζ > 1）作为插值曲线：归一化到 f(0)=0、f(1)=1，
+ * 全程严格单调、无回弹。系数只在构造时算一次，插值不分配对象。
+ */
+private class OverdampedSpringInterpolator(
+    private val zeta: Float,
+    private val omega: Float,
+) : TimeInterpolator {
+    private val root = kotlin.math.sqrt(zeta * zeta - 1f)
+    private val omegaD = omega * root
+    private val zetaOverRoot = zeta / root
+    private val settle = step(1f)
+
+    private fun step(t: Float): Float {
+        val decay = kotlin.math.exp(-zeta * omega * t)
+        return 1f - decay * (kotlin.math.cosh(omegaD * t) + zetaOverRoot * kotlin.math.sinh(omegaD * t))
+    }
+
+    override fun getInterpolation(input: Float): Float {
+        if (input <= 0f) return 0f
+        if (input >= 1f) return 1f
+        return (step(input) / settle).coerceIn(0f, 1f)
+    }
+}
+
+/**
+ * DMS Connected 模式弹层。
+ *
+ * 顶栏与卡片共用一块连续表面：卡片上沿不画圆角，而是用默认 23dp 的 concave 连接弧
+ * 外扩到主栏下沿；卡片下沿使用相同的可调 convex 圆角。卡片与主栏零间距，靠近安全区
+ * 边缘时按 DMS 规则省略对应连接弧。
+ *
+ * 动效对齐 DankPopoutConnected.qml / AnimVariants.qml：
+ * 打开使用 150ms standardDecel (0, 0, 0, 1)；关闭使用 150ms emphasized 多段
+ * spline。开合时几何直接落到终态，表面与内容一起做 -(H + 16dp) 位移和
+ * 0.96→1 的中心缩放，再由 connected frame clip 裁出可见轮廓；被替代的旧内容
+ * 以 shorterDuration (100ms) 淡出。锚点切换只 morph x / y / width / height。
+ */
+internal class DmsConnectedPopout(
+    private val activity: Activity,
+    private val onDismiss: () -> Unit,
+) {
+    companion object {
+        private const val SHORT_ANIMATION_MS = 150L
+        private const val MORPH_MAX_MS = 240L
+        private const val EMERGE_OFFSET_DP = 16f
+        private const val EMERGE_SCALE = 0.96f
+        private const val SEAM_OVERLAP_DP = 1f
+        private const val CONTENT_MIN_HEIGHT_DP = 40
+        private const val MODE_POPUP = 1
+        private const val MODE_ANCHOR = 2
+        private const val MODE_PASS_THROUGH = 3
+        private const val MODE_OUTSIDE = 4
+
+        private val OpeningInterpolator: TimeInterpolator =
+            PathInterpolator(0f, 0f, 0f, 1f)
+        private val MorphInterpolator: TimeInterpolator =
+            OverdampedSpringInterpolator(zeta = 1.2f, omega = 9f)
+        private val EmphasizedSpline: TimeInterpolator = PathInterpolator(
+            Path().apply {
+                moveTo(0f, 0f)
+                cubicTo(0.05f, 0f, 0.133333f, 0.06f, 0.166667f, 0.40f)
+                cubicTo(0.208333f, 0.82f, 0.25f, 1f, 1f, 1f)
+            }
+        )
+    }
+
+    private var overlay: OverlayRoot? = null
+    private var overlayHost: FrameLayout? = null
+    private var surfaceView: ConnectedSurfaceView? = null
+    private var contentHost: ClipHost? = null
+    private var bodyAnimator: ValueAnimator? = null
+    private var geometryEndAction: (() -> Unit)? = null
+
+    private var showing = false
+    private var closing = false
+    private var dismissNotified = false
+    private var currentAnchor: View? = null
+    private var currentWrapper: FrameLayout? = null
+    private var sectionBar: DesktopTopBarLayout? = null
+    private var currentSection: View? = null
+    private var morphSourceSection: View? = null
+    private var morphFraction = 1f
+    private var detachedFromSection = false
+    private var sectionFrom: FloatArray? = null
+    private var sectionTo: FloatArray? = null
+    private val sectionFrame = FloatArray(6)
+    private var sectionHostOffsetX = 0f
+
+    private val body = RectF()
+    private val barTouchRect = RectF()
+    private var omitStartConnector = false
+    private var omitEndConnector = false
+    private var barEdge = 0f
+    private var safeLeft = 0f
+    private var safeRight = 0f
+    private var emergeProgress = 1f
+
+    private val density = activity.resources.displayMetrics.density
+    private var radiusPx = 23f * density
+    private val seamOverlapPx = SEAM_OVERLAP_DP * density
+    private val touchSlop = ViewConfiguration.get(activity).scaledTouchSlop.toFloat()
+
+    val isShowing: Boolean
+        get() = showing
+
+    /**
+     * 打开或切换到目标弹层。
+     *
+     * @param requestedWidthPx / requestedHeightPx 为 Controller 已算好的精确像素尺寸；
+     *        传 0 时分别回落到 widthDp 与内容测量值。
+     * @param bodyX / topY 为屏幕坐标下的精确落点（与现有 showPanel 的 screenX/screenY 一致）；
+     *        传 -1 时按锚点与顶栏下沿自动计算。
+     *        Controller 可复用同一个 anchor 表示不同二级页面；同一个 anchor 再次
+     *        show 不会自动关闭，仅在 overlay 的真实锚点 tap 时关闭。
+     */
+    fun show(
+        bar: View,
+        anchor: View?,
+        content: View,
+        widthDp: Int,
+        surfaceColor: Int,
+        requestedWidthPx: Int = 0,
+        requestedHeightPx: Int = 0,
+        bodyX: Int = -1,
+        topY: Int = -1,
+        connectedRadiusDp: Int = 23,
+    ) {
+        radiusPx = connectedRadiusDp * density
+        val host = resolveHost() ?: return
+        if (overlay != null && overlayHost !== host) {
+            hardRemoveOverlay()
+        }
+        if (overlay != null && !showing && sectionBar == null) {
+            hardRemoveOverlay()
+        }
+        cancelGeometry()
+        closing = false
+        dismissNotified = false
+
+        val target = calculateTarget(
+            bar = bar,
+            anchor = anchor,
+            content = content,
+            widthDp = widthDp,
+            requestedWidthPx = requestedWidthPx,
+            requestedHeightPx = requestedHeightPx,
+            bodyX = bodyX,
+            topY = topY,
+        ) ?: return
+
+        ensureOverlay(host, surfaceColor)
+        val wasVisible = overlay?.isAttachedToWindow == true && !body.isEmpty
+        val switching = wasVisible
+        showing = true
+        currentAnchor = anchor
+        val from = if (switching) RectF(body) else RectF(target.body)
+        val durationMs = if (switching) morphDurationMs(from, target.body) else SHORT_ANIMATION_MS
+        val fromProgress = if (switching) emergeProgress else 0f
+        val fromBarEdge = if (switching) barEdge else target.bar.bottom
+        if (!switching) emergeProgress = 0f
+        body.set(from)
+        barTouchRect.set(target.barTouch)
+        barEdge = fromBarEdge
+        safeLeft = target.safeLeft
+        safeRight = target.safeRight
+        morphSourceSection = currentSection.takeIf { switching && sectionBar === target.sectionBar }
+        morphFraction = if (switching) 0f else 1f
+        if (sectionBar !== target.sectionBar) sectionBar?.setConnectedSectionEdges(null)
+        sectionBar = target.sectionBar
+        currentSection = target.section?.view
+        detachedFromSection = target.detached
+        sectionHostOffsetX = target.sectionHostOffsetX
+        sectionFrom = target.sectionBar?.currentSectionEdges()
+        sectionTo = target.section?.let { section ->
+            target.sectionBar?.extendedSectionEdges(
+                section, target.body.left - sectionHostOffsetX,
+                target.body.right - sectionHostOffsetX,
+                min(radiusPx, min(target.body.height(), target.body.width() / 2f)),
+            )
+        } ?: target.sectionBar?.restingSectionEdges()
+
+        installContent(
+            content = content,
+            width = target.width,
+            height = target.height,
+            animateIn = switching,
+        )
+        layoutContent()
+        invalidateSurface(surfaceColor)
+
+        val reduced = AppMotion.reducedMotion(activity)
+        if (reduced) {
+            emergeProgress = 1f
+            body.set(target.body)
+            barEdge = target.bar.bottom
+            morphFraction = 1f
+            applySectionFrame(1f)
+            layoutContent()
+            invalidateSurface(surfaceColor)
+            return
+        }
+
+        if (switching) {
+            animateBody(
+                from = from,
+                to = target.body,
+                interpolator = MorphInterpolator,
+                durationMs = durationMs,
+                fromProgress = fromProgress,
+                fromBarEdge = fromBarEdge,
+                toBarEdge = target.bar.bottom,
+                onEnd = null,
+            )
+        } else {
+            animateEmerge(
+                from = 0f,
+                to = 1f,
+                interpolator = OpeningInterpolator,
+                durationMs = SHORT_ANIMATION_MS,
+            )
+        }
+    }
+
+    fun dismiss(animate: Boolean = true) {
+        if (!showing && overlay == null) return
+        if (!showing && closing && !animate) {
+            hardRemoveOverlay()
+            notifyDismiss()
+            return
+        }
+        if (!showing && closing) return
+
+        showing = false
+        closing = true
+        val view = overlay
+        val reduced = AppMotion.reducedMotion(activity)
+        if (!animate || reduced || view == null || !view.isAttachedToWindow) {
+            hardRemoveOverlay()
+            notifyDismiss()
+            return
+        }
+
+        prepareSectionReturn()
+        animateEmerge(
+            from = emergeProgress,
+            to = 0f,
+            interpolator = EmphasizedSpline,
+            durationMs = SHORT_ANIMATION_MS,
+        ) {
+            if (!showing) {
+                hardRemoveOverlay()
+                notifyDismiss()
+            }
+        }
+    }
+
+    private fun calculateTarget(
+        bar: View,
+        anchor: View?,
+        content: View,
+        widthDp: Int,
+        requestedWidthPx: Int,
+        requestedHeightPx: Int,
+        bodyX: Int,
+        topY: Int,
+    ): Target? {
+        val host = overlayHost ?: resolveHost() ?: return null
+        if (!host.isAttachedToWindow && host.width <= 0 && host.height <= 0) return null
+
+        val metrics = activity.resources.displayMetrics
+        val hostWidth = host.width.takeIf { it > 0 } ?: metrics.widthPixels
+        val hostHeight = host.height.takeIf { it > 0 } ?: metrics.heightPixels
+        val insets = ViewCompat.getRootWindowInsets(host)?.getInsets(
+            WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+        )
+        val safe = RectF(
+            (insets?.left ?: 0).toFloat(),
+            (insets?.top ?: 0).toFloat(),
+            (hostWidth - (insets?.right ?: 0)).toFloat(),
+            (hostHeight - (insets?.bottom ?: 0)).toFloat(),
+        )
+        if (safe.width() <= 1f || safe.height() <= 1f) {
+            safe.set(0f, 0f, hostWidth.toFloat(), hostHeight.toFloat())
+        }
+
+        val hostLocation = IntArray(2).also(host::getLocationOnScreen)
+        val sectionBar = (bar as? DesktopTopBarLayout)
+            ?.takeIf { it.layoutStyle == DesktopTopBarLayoutStyle.TripleSection }
+        val naturalSection = sectionBar?.connectedSectionForAnchor(anchor)
+        val barLocation = IntArray(2).also(bar::getLocationOnScreen)
+        val anchorX = anchor?.let {
+            val location = IntArray(2).also(it::getLocationOnScreen)
+            location[0] - barLocation[0] + it.width / 2f
+        } ?: bar.width / 2f
+        val sectionHostOffsetX = (barLocation[0] - hostLocation[0]).toFloat()
+        val sectionHostOffsetY = (barLocation[1] - hostLocation[1]).toFloat()
+        val section = naturalSection?.let { sectionBar?.sectionForPopup(it, anchorX) }?.takeIf {
+            min(safe.right, it.availableRight + sectionHostOffsetX) -
+                max(safe.left, it.availableLeft + sectionHostOffsetX) >= 1f
+        }
+        val detached = naturalSection != null && section == null
+        val barSurface = resolveBarSurface(bar, anchor)
+        val barScreen = IntArray(2).also(barSurface::getLocationOnScreen)
+        val localBar = if (naturalSection != null) {
+            RectF(naturalSection.left + sectionHostOffsetX, naturalSection.top + sectionHostOffsetY,
+                naturalSection.right + sectionHostOffsetX, naturalSection.bottom + sectionHostOffsetY)
+        } else {
+            RectF((barScreen[0] - hostLocation[0]).toFloat(), (barScreen[1] - hostLocation[1]).toFloat(),
+                (barScreen[0] - hostLocation[0] + barSurface.width).toFloat(),
+                (barScreen[1] - hostLocation[1] + barSurface.height).toFloat())
+        }
+        if (localBar.width() <= 0f || localBar.height() <= 0f) {
+            localBar.set(safe.left, safe.top, safe.right, safe.top + 48f * density)
+        }
+        if (detached && sectionBar != null) {
+            val wholeBarLocation = IntArray(2).also(sectionBar.surface::getLocationOnScreen)
+            localBar.bottom = max(localBar.bottom,
+                (wholeBarLocation[1] - hostLocation[1] + sectionBar.surface.height).toFloat())
+        }
+        // Bound the active segment by its nearest natural neighbours. This keeps
+        // material views separate, including RTL and a possible second row.
+        val sectionLeft = section?.let { max(safe.left, it.availableLeft + sectionHostOffsetX) } ?: safe.left
+        val sectionRight = section?.let { min(safe.right, it.availableRight + sectionHostOffsetX) } ?: safe.right
+        val barCorner = if (section != null) minOf(sectionBar?.sectionCornerRadius ?: 0f,
+            (section.bottom - section.top) / 2f, max(0f, (sectionRight - sectionLeft - 1f) / 2f)) else 0f
+        val bodyLeftLimit = sectionLeft + barCorner
+        val bodyRightLimit = sectionRight - barCorner
+
+        val localAnchor = anchor?.let {
+            val location = IntArray(2)
+            it.getLocationOnScreen(location)
+            RectF(
+                (location[0] - hostLocation[0]).toFloat(),
+                (location[1] - hostLocation[1]).toFloat(),
+                (location[0] - hostLocation[0] + it.width).toFloat(),
+                (location[1] - hostLocation[1] + it.height).toFloat(),
+            )
+        }
+        val barViewScreen = IntArray(2).also(bar::getLocationOnScreen)
+        val localBarTouch = RectF(
+            (barViewScreen[0] - hostLocation[0]).toFloat(),
+            (barViewScreen[1] - hostLocation[1]).toFloat(),
+            (barViewScreen[0] - hostLocation[0] + bar.width).toFloat(),
+            (barViewScreen[1] - hostLocation[1] + bar.height).toFloat(),
+        )
+
+        val desiredWidth = if (requestedWidthPx > 0) requestedWidthPx
+        else (widthDp.coerceAtLeast(1) * density).roundToInt()
+        val width = desiredWidth.coerceIn(1, max(1, (bodyRightLimit - bodyLeftLimit).toInt()))
+        val autoTop = localBar.bottom
+        val requestedTop = if (topY >= 0) (topY - hostLocation[1]).toFloat() else autoTop
+        val top = (if (detached) max(requestedTop, autoTop) else requestedTop)
+            .coerceIn(safe.top, max(safe.top, safe.bottom - 1f))
+        val maxHeight = max(1, (safe.bottom - top).toInt())
+
+        val contentHeight = if (requestedHeightPx > 0) {
+            requestedHeightPx.coerceIn(1, maxHeight)
+        } else {
+            val widthSpec = View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY)
+            val heightSpec = View.MeasureSpec.makeMeasureSpec(maxHeight, View.MeasureSpec.AT_MOST)
+            content.measure(widthSpec, heightSpec)
+            content.measuredHeight.coerceIn(
+                min((CONTENT_MIN_HEIGHT_DP * density).roundToInt(), maxHeight),
+                maxHeight,
+            )
+        }
+
+        val anchorCenter = localAnchor?.centerX() ?: (safe.right - width / 2f)
+        val rawX = if (anchor != null) anchorCenter - width / 2f else safe.right - width
+        val x = (if (bodyX >= 0) (bodyX - hostLocation[0]).toFloat() else rawX)
+            .coerceIn(bodyLeftLimit, max(bodyLeftLimit, bodyRightLimit - width))
+        val rect = RectF(x, top, x + width, top + contentHeight)
+
+        return Target(
+            body = rect,
+            bar = localBar,
+            barTouch = localBarTouch,
+            width = width,
+            height = contentHeight,
+            safeLeft = sectionLeft,
+            safeRight = sectionRight,
+            sectionBar = sectionBar,
+            section = section,
+            sectionHostOffsetX = sectionHostOffsetX,
+            detached = detached,
+        )
+    }
+
+    private fun resolveBarSurface(bar: View, anchor: View?): View {
+        val surface = if (bar is DesktopTopBarLayout) {
+            runCatching { bar.surfaceForAnchor(anchor) }.getOrNull()
+        } else {
+            null
+        }
+        return surface?.takeIf { it.width > 0 && it.height > 0 } ?: bar
+    }
+
+    private fun ensureOverlay(host: FrameLayout, surfaceColor: Int) {
+        if (overlay != null) return
+
+        val root = OverlayRoot(activity)
+        val surface = ConnectedSurfaceView(activity, surfaceColor)
+        root.addView(
+            surface,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            ),
+        )
+        val clipHost = ClipHost(activity) { radiusPx }
+        root.addView(clipHost, FrameLayout.LayoutParams(1, 1))
+
+        overlay = root
+        overlayHost = host
+        surfaceView = surface
+        contentHost = clipHost
+        body.setEmpty()
+        host.addView(
+            root,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            ),
+        )
+    }
+
+    private fun installContent(
+        content: View,
+        width: Int,
+        height: Int,
+        animateIn: Boolean,
+    ) {
+        val host = contentHost ?: return
+        val old = currentWrapper
+        val animate = animateIn && !AppMotion.reducedMotion(activity)
+
+        for (index in host.childCount - 1 downTo 0) {
+            val child = host.getChildAt(index)
+            if (child !== old) host.removeViewAt(index)
+        }
+
+        (content.parent as? ViewGroup)?.removeView(content)
+        val wrapper = FrameLayout(activity).apply {
+            clipChildren = true
+            clipToPadding = true
+            addView(
+                content,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                ),
+            )
+        }
+        val params = FrameLayout.LayoutParams(width, height)
+        wrapper.measure(
+            View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY),
+        )
+        host.addView(wrapper, params)
+
+        if (old != null && old !== wrapper) {
+            if (animate) {
+                old.animate()
+                    .alpha(0f)
+                    .setDuration(MotionTokens.DmsShorterMs)
+                    .setInterpolator(EmphasizedSpline)
+                    .withEndAction { host.removeView(old) }
+                    .start()
+            } else {
+                host.removeView(old)
+            }
+        }
+
+        currentWrapper = wrapper
+        host.measure(
+            View.MeasureSpec.makeMeasureSpec(max(1, body.width().roundToInt()), View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(max(1, body.height().roundToInt()), View.MeasureSpec.EXACTLY),
+        )
+
+        wrapper.alpha = if (animate) 0f else 1f
+        if (animate) {
+            wrapper.animate()
+                .alpha(1f)
+                .setDuration(MotionTokens.DmsShorterMs)
+                .setInterpolator(OpeningInterpolator)
+                .start()
+        }
+    }
+
+    private fun layoutContent() {
+        val host = contentHost ?: return
+        val left = body.left.roundToInt()
+        val top = body.top.roundToInt()
+        val width = max(1, body.width().roundToInt())
+        val height = max(1, body.height().roundToInt())
+        host.layout(left, top, left + width, top + height)
+        host.invalidate()
+        val section = if (morphFraction < 0.5f) morphSourceSection ?: currentSection else currentSection
+        val corner = section?.let { minOf(sectionBar?.sectionCornerRadius ?: 0f, it.height / 2f, it.width / 2f) } ?: 0f
+        val connectorLeft = section?.let { sectionHostOffsetX + it.left + corner } ?: safeLeft
+        val connectorRight = section?.let { sectionHostOffsetX + it.right - corner } ?: safeRight
+        val connectorRadius = min(radiusPx, min(body.height(), body.width() / 2f))
+        val detached = detachedFromSection && morphFraction >= 0.5f
+        omitStartConnector = detached || body.left - connectorRadius < connectorLeft + 0.5f
+        omitEndConnector = detached || body.right + connectorRadius > connectorRight - 0.5f
+        surfaceView?.setGeometry(
+            bounds = body,
+            barEdge = barEdge,
+            omitStart = omitStartConnector,
+            omitEnd = omitEndConnector,
+            radius = radiusPx,
+            seamOverlap = if (section == null && !detached) seamOverlapPx else 0f,
+        )
+        applyEmergeTransform()
+    }
+
+    /**
+     * DMS connected emerge：表面与内容共用同一套位移 / 缩放，并被 frame clip 裁切。
+     * 位移量为 -(H + 16dp)，缩放从 0.96 回到 1，枢轴为 body 中心。
+     */
+    private fun applyEmergeTransform() {
+        val host = contentHost ?: return
+        val surface = surfaceView ?: return
+        if (body.isEmpty) return
+        val progress = emergeProgress.coerceIn(0f, 1f)
+        val offsetY = -(body.height() + EMERGE_OFFSET_DP * density) * (1f - progress)
+        val scale = EMERGE_SCALE + (1f - EMERGE_SCALE) * progress
+        surface.pivotX = body.centerX()
+        surface.pivotY = body.centerY()
+        surface.scaleX = scale
+        surface.scaleY = scale
+        surface.translationY = offsetY
+        host.pivotX = host.width / 2f
+        host.pivotY = host.height / 2f
+        host.scaleX = scale
+        host.scaleY = scale
+        host.translationY = offsetY
+    }
+
+    private fun invalidateSurface(surfaceColor: Int) {
+        surfaceView?.color = surfaceColor
+        surfaceView?.invalidate()
+        overlay?.invalidate()
+    }
+
+    private fun morphDurationMs(from: RectF, to: RectF): Long {
+        val travel = hypot(
+            (to.left - from.left).toDouble(),
+            (to.top - from.top).toDouble(),
+        )
+        val resize = hypot(
+            (to.width() - from.width()).toDouble(),
+            (to.height() - from.height()).toDouble(),
+        )
+        // 距离按 dp 计算，避免高 DPI 下 px 距离把 morph 时长放大。
+        val spatialDp = (travel + resize * 0.35) / density
+        return (SHORT_ANIMATION_MS + spatialDp * 0.15)
+            .roundToLong()
+            .coerceIn(SHORT_ANIMATION_MS, MORPH_MAX_MS)
+    }
+
+    private fun animateBody(
+        from: RectF,
+        to: RectF,
+        interpolator: TimeInterpolator,
+        durationMs: Long,
+        fromProgress: Float,
+        fromBarEdge: Float,
+        toBarEdge: Float,
+        onEnd: (() -> Unit)?,
+    ) {
+        cancelGeometry()
+        val start = RectF(from)
+        val end = RectF(to)
+        body.set(start)
+        layoutContent()
+
+        val animator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = durationMs
+            this.interpolator = interpolator
+            addUpdateListener { animation ->
+                val fraction = animation.animatedFraction
+                morphFraction = fraction
+                emergeProgress = fromProgress + (1f - fromProgress) * fraction
+                barEdge = fromBarEdge + (toBarEdge - fromBarEdge) * fraction
+                applySectionFrame(fraction)
+                body.set(
+                    start.left + (end.left - start.left) * fraction,
+                    start.top + (end.top - start.top) * fraction,
+                    start.right + (end.right - start.right) * fraction,
+                    start.bottom + (end.bottom - start.bottom) * fraction,
+                )
+                layoutContent()
+            }
+        }
+        startGeometryAnimator(animator, onEnd)
+    }
+
+    private fun animateEmerge(
+        from: Float,
+        to: Float,
+        interpolator: TimeInterpolator,
+        durationMs: Long,
+        onEnd: (() -> Unit)? = null,
+    ) {
+        cancelGeometry()
+        emergeProgress = from
+        layoutContent()
+
+        val animator = ValueAnimator.ofFloat(from, to).apply {
+            duration = durationMs
+            this.interpolator = interpolator
+            addUpdateListener { animation ->
+                emergeProgress = animation.animatedValue as Float
+                applySectionFrame(animation.animatedFraction)
+                layoutContent()
+            }
+        }
+        startGeometryAnimator(animator, onEnd)
+    }
+
+    private fun prepareSectionReturn() {
+        sectionFrom = sectionBar?.currentSectionEdges()
+        sectionTo = sectionBar?.restingSectionEdges()
+    }
+
+    private fun applySectionFrame(fraction: Float) {
+        val start = sectionFrom ?: return
+        val end = sectionTo ?: return
+        for (i in sectionFrame.indices) sectionFrame[i] = start[i] + (end[i] - start[i]) * fraction
+        sectionBar?.setConnectedSectionEdges(sectionFrame)
+    }
+
+    private fun startGeometryAnimator(animator: ValueAnimator, onEnd: (() -> Unit)?) {
+        geometryEndAction = onEnd
+        animator.addListener(object : android.animation.AnimatorListenerAdapter() {
+            private var cancelled = false
+
+            override fun onAnimationCancel(animation: android.animation.Animator) {
+                cancelled = true
+            }
+
+            override fun onAnimationEnd(animation: android.animation.Animator) {
+                if (bodyAnimator === animator) bodyAnimator = null
+                if (cancelled) return
+                val action = geometryEndAction
+                geometryEndAction = null
+                action?.invoke()
+            }
+        })
+        bodyAnimator = animator
+        animator.start()
+    }
+
+    private fun cancelGeometry() {
+        geometryEndAction = null
+        bodyAnimator?.removeAllUpdateListeners()
+        bodyAnimator?.cancel()
+        bodyAnimator = null
+    }
+
+    private fun hardRemoveOverlay() {
+        cancelGeometry()
+        sectionBar?.setConnectedSectionEdges(null)
+        sectionBar = null
+        currentSection = null
+        morphSourceSection = null
+        morphFraction = 1f
+        detachedFromSection = false
+        sectionFrom = null
+        sectionTo = null
+        val host = contentHost
+        host?.removeAllViews()
+        val root = overlay
+        val parent = root?.parent as? ViewGroup
+        parent?.removeView(root)
+        overlay = null
+        overlayHost = null
+        surfaceView = null
+        contentHost = null
+        currentWrapper = null
+        currentAnchor = null
+        showing = false
+        closing = false
+        body.setEmpty()
+        barTouchRect.setEmpty()
+        emergeProgress = 1f
+        safeLeft = 0f
+        safeRight = 0f
+    }
+
+    private fun notifyDismiss() {
+        if (dismissNotified) return
+        dismissNotified = true
+        onDismiss()
+    }
+
+    private fun resolveHost(): FrameLayout? {
+        val content = activity.findViewById<ViewGroup>(android.R.id.content)
+        return (content as? FrameLayout)
+            ?: (activity.window?.decorView as? FrameLayout)
+    }
+
+    private inner class OverlayRoot(context: Context) : FrameLayout(context) {
+        private var downMode = 0
+        private var downX = 0f
+        private var downY = 0f
+
+        init {
+            setBackgroundColor(Color.TRANSPARENT)
+            clipChildren = false
+            clipToPadding = false
+            isFocusable = true
+        }
+
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+            val host = contentHost ?: return
+            host.measure(
+                View.MeasureSpec.makeMeasureSpec(
+                    max(1, body.width().roundToInt()),
+                    View.MeasureSpec.EXACTLY,
+                ),
+                View.MeasureSpec.makeMeasureSpec(
+                    max(1, body.height().roundToInt()),
+                    View.MeasureSpec.EXACTLY,
+                ),
+            )
+        }
+
+        override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+            super.onLayout(changed, left, top, right, bottom)
+            layoutContent()
+        }
+
+        /**
+         * connected frame clip：开合过程中裁到顶栏下沿与卡片终态轮廓，表面与内容
+         * 共用同一裁切区域，露出 DMS 的滑动轮廓。
+         */
+        override fun dispatchDraw(canvas: Canvas) {
+            if (body.isEmpty || body.height() <= 0f) {
+                super.dispatchDraw(canvas)
+                return
+            }
+            canvas.save()
+            canvas.clipRect(
+                body.left - radiusPx,
+                min(barEdge, body.top) - seamOverlapPx,
+                body.right + radiusPx,
+                body.bottom,
+            )
+            super.dispatchDraw(canvas)
+            canvas.restore()
+        }
+
+        override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = event.x
+                    downY = event.y
+                    if (isInsidePopup(event.x, event.y)) {
+                        downMode = MODE_POPUP
+                        super.dispatchTouchEvent(event)
+                        return true
+                    }
+                    if (isInsideAnchor(event.x, event.y)) {
+                        downMode = MODE_ANCHOR
+                        return true
+                    }
+                    if (barTouchRect.contains(event.x, event.y)) {
+                        downMode = MODE_PASS_THROUGH
+                        return false
+                    }
+                    downMode = MODE_OUTSIDE
+                    return true
+                }
+
+                MotionEvent.ACTION_MOVE -> {
+                    if (downMode == MODE_POPUP) {
+                        super.dispatchTouchEvent(event)
+                        return true
+                    }
+                    return downMode != MODE_PASS_THROUGH
+                }
+
+                MotionEvent.ACTION_UP -> {
+                    if (downMode == MODE_POPUP) {
+                        super.dispatchTouchEvent(event)
+                        downMode = 0
+                        return true
+                    }
+                    val tapped = (event.x - downX) * (event.x - downX) +
+                        (event.y - downY) * (event.y - downY) <= touchSlop * touchSlop
+                    val mode = downMode
+                    val shouldDismiss = tapped &&
+                        (downMode == MODE_ANCHOR || downMode == MODE_OUTSIDE)
+                    downMode = 0
+                    if (shouldDismiss) {
+                        dismiss()
+                        return true
+                    }
+                    return mode != MODE_PASS_THROUGH
+                }
+
+                MotionEvent.ACTION_CANCEL -> {
+                    if (downMode == MODE_POPUP) super.dispatchTouchEvent(event)
+                    downMode = 0
+                    return true
+                }
+            }
+            return super.dispatchTouchEvent(event)
+        }
+
+        override fun onTouchEvent(event: MotionEvent): Boolean = true
+
+        private fun isInsidePopup(x: Float, y: Float): Boolean {
+            if (body.isEmpty) return false
+            val leftExtent = if (omitStartConnector) 0f else radiusPx
+            val rightExtent = if (omitEndConnector) 0f else radiusPx
+            val top = min(barEdge, body.top)
+            return x >= body.left - leftExtent - 1f &&
+                x <= body.right + rightExtent + 1f &&
+                y >= top - 1f &&
+                y <= body.bottom + 1f
+        }
+
+        private fun isInsideAnchor(x: Float, y: Float): Boolean {
+            val anchor = currentAnchor ?: return false
+            if (anchor.width <= 0 || anchor.height <= 0) return false
+            val anchorLocation = IntArray(2)
+            anchor.getLocationOnScreen(anchorLocation)
+            val overlayLocation = IntArray(2)
+            getLocationOnScreen(overlayLocation)
+            val left = (anchorLocation[0] - overlayLocation[0]).toFloat()
+            val top = (anchorLocation[1] - overlayLocation[1]).toFloat()
+            val padding = 2f * density
+            return x >= left - padding &&
+                x <= left + anchor.width + padding &&
+                y >= top - padding &&
+                y <= top + anchor.height + padding
+        }
+    }
+
+    private class ClipHost(context: Context, private val radius: () -> Float) : FrameLayout(context) {
+        private val clipPath = Path()
+        private val clipBounds = RectF()
+
+        init {
+            setBackgroundColor(Color.TRANSPARENT)
+            clipChildren = true
+            clipToPadding = true
+        }
+
+        override fun dispatchDraw(canvas: Canvas) {
+            if (width <= 0 || height <= 0) return
+            clipBounds.set(0f, 0f, width.toFloat(), height.toFloat())
+            val r = min(radius(), min(width, height) / 2f)
+            clipPath.reset()
+            clipPath.addRoundRect(
+                clipBounds,
+                floatArrayOf(0f, 0f, 0f, 0f, r, r, r, r),
+                Path.Direction.CW,
+            )
+            canvas.save()
+            canvas.clipPath(clipPath)
+            super.dispatchDraw(canvas)
+            canvas.restore()
+        }
+    }
+
+    private class ConnectedSurfaceView(context: Context, color: Int) : View(context) {
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            this.color = color
+        }
+        private val path = Path()
+        private val bounds = RectF()
+        private var barEdge = 0f
+        private var omitStart = false
+        private var omitEnd = false
+        private var radius = 0f
+        private var seamOverlap = 0f
+
+        var color: Int
+            get() = paint.color
+            set(value) {
+                paint.color = value
+            }
+
+        init {
+            setBackgroundColor(Color.TRANSPARENT)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            isClickable = false
+            isFocusable = false
+        }
+
+        fun setGeometry(
+            bounds: RectF,
+            barEdge: Float,
+            omitStart: Boolean,
+            omitEnd: Boolean,
+            radius: Float,
+            seamOverlap: Float,
+        ) {
+            this.bounds.set(bounds)
+            this.barEdge = barEdge
+            this.omitStart = omitStart
+            this.omitEnd = omitEnd
+            this.radius = radius
+            this.seamOverlap = seamOverlap
+            invalidate()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            if (bounds.width() <= 0f || bounds.height() <= 0f) return
+            buildPath()
+            canvas.drawPath(path, paint)
+        }
+
+        private fun buildPath() {
+            path.reset()
+            val h = bounds.height()
+            val w = bounds.width()
+            val arc = min(radius, min(h, w / 2f))
+            val bottomRadius = min(radius, min(h / 2f, w / 2f))
+            val neckTop = min(barEdge, bounds.top) - seamOverlap
+            val leftOuter = if (omitStart) bounds.left else bounds.left - arc
+            val rightOuter = if (omitEnd) bounds.right else bounds.right + arc
+            val leftArc = if (omitStart) 0f else arc
+            val rightArc = if (omitEnd) 0f else arc
+
+            path.moveTo(leftOuter, neckTop)
+            path.lineTo(leftOuter, bounds.top)
+            if (leftArc > 0f) {
+                path.arcTo(
+                    RectF(
+                        bounds.left - leftArc * 2f,
+                        bounds.top,
+                        bounds.left,
+                        bounds.top + leftArc * 2f,
+                    ),
+                    270f,
+                    90f,
+                    false,
+                )
+            } else {
+                path.lineTo(bounds.left, bounds.top)
+            }
+
+            path.lineTo(bounds.left, bounds.bottom - bottomRadius)
+            if (bottomRadius > 0f) {
+                path.arcTo(
+                    RectF(
+                        bounds.left,
+                        bounds.bottom - bottomRadius * 2f,
+                        bounds.left + bottomRadius * 2f,
+                        bounds.bottom,
+                    ),
+                    180f,
+                    -90f,
+                    false,
+                )
+            }
+            path.lineTo(bounds.right - bottomRadius, bounds.bottom)
+            if (bottomRadius > 0f) {
+                path.arcTo(
+                    RectF(
+                        bounds.right - bottomRadius * 2f,
+                        bounds.bottom - bottomRadius * 2f,
+                        bounds.right,
+                        bounds.bottom,
+                    ),
+                    90f,
+                    -90f,
+                    false,
+                )
+            }
+            path.lineTo(bounds.right, bounds.top + rightArc)
+            if (rightArc > 0f) {
+                path.arcTo(
+                    RectF(
+                        bounds.right,
+                        bounds.top,
+                        bounds.right + rightArc * 2f,
+                        bounds.top + rightArc * 2f,
+                    ),
+                    180f,
+                    90f,
+                    false,
+                )
+            } else {
+                path.lineTo(bounds.right, bounds.top)
+            }
+            path.lineTo(rightOuter, bounds.top)
+            path.lineTo(rightOuter, neckTop)
+            path.close()
+        }
+    }
+
+    private data class Target(
+        val body: RectF,
+        val bar: RectF,
+        val barTouch: RectF,
+        val width: Int,
+        val height: Int,
+        val safeLeft: Float,
+        val safeRight: Float,
+        val sectionBar: DesktopTopBarLayout?,
+        val section: DesktopTopBarLayout.ConnectedSection?,
+        val sectionHostOffsetX: Float,
+        val detached: Boolean,
+    )
+
+    private fun RectF.setEmpty() {
+        set(0f, 0f, 0f, 0f)
+    }
+}

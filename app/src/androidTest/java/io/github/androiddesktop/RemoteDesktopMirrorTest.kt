@@ -14,7 +14,6 @@ import android.view.Surface
 import android.view.TextureView
 import android.view.Window
 import android.widget.FrameLayout
-import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertEquals
@@ -39,10 +38,10 @@ class RemoteDesktopMirrorTest {
     @Test
     fun mainDisplayMirrorDecodesColorRoutesDragAndRetainsTask() {
         val client = PrivilegedCoreClient(instrumentation.targetContext)
-        val ping = client.ping()
+        val ping = RemoteDesktopTestActivity.awaitCore(client)
         assertTrue(ping.response, ping.success)
 
-        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+        RemoteDesktopTestActivity.launch().use { scenario ->
             val motionEvents = CopyOnWriteArrayList<MotionEvent>()
             val keyEvents = CopyOnWriteArrayList<KeyEvent>()
             val activityRef = AtomicReference<MainActivity?>()

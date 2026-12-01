@@ -74,6 +74,35 @@ class BuiltinMediaTest {
         }
 
     @Test
+    fun compactTextWindowKeepsAnEditableLineAndFindWorks() {
+        val input = File(folder, "compact-text.txt").apply { writeText("第一行\n要查找的内容") }
+        lateinit var panel: NativeTextEditorPanel
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity ->
+                panel = NativeTextEditorPanel(activity, activity, Uri.fromFile(input), input.name)
+                val density = activity.resources.displayMetrics.density
+                activity.addContentView(panel, ViewGroup.LayoutParams((320 * density).toInt(), (160 * density).toInt()))
+            }
+            val editor = field<TextInputEditText>(panel, "editor")
+            await("compact text loaded and laid out") {
+                onMain { editor.isEnabled && editor.height > 0 && !panel.isLayoutRequested && editor.text.toString().contains("要查找") }
+            }
+            onMainAction {
+                assertTrue("compact window must show a complete text line",
+                    editor.height >= editor.lineHeight + editor.paddingTop + editor.paddingBottom)
+                assertTrue(field<MaterialButton>(panel, "findButton").performClick())
+                field<TextInputEditText>(panel, "searchInput").setText("要查找")
+                val searchPanel = field<View>(panel, "searchPanel")
+                clickButton(searchPanel, panel.context.getString(R.string.media_text_find_next))
+                assertEquals("要查找", editor.text!!.subSequence(editor.selectionStart, editor.selectionEnd).toString())
+                editor.text!!.append("！")
+                assertTrue(panel.hasUnsavedChanges)
+                panel.dispose()
+            }
+        }
+    }
+
+    @Test
     fun importedTextRequiresSaveAsAndCancelKeepsDraft() {
         val original = File(folder, "imported-text.txt").apply { writeText("原文件") }
         val copy = File(folder, "imported-text-copy.txt").apply { delete() }

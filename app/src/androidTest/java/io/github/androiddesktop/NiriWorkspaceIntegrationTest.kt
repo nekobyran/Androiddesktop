@@ -489,6 +489,11 @@ class NiriWorkspaceIntegrationTest {
 
                     assertTrue(activity.dispatchKeyEvent(shortcutEvent(shortcuts.defaultFor(DesktopShortcutAction.FocusNext))))
                     assertEquals(filesId, manager.snapshot().focusedWindowId)
+                    focusColumn(activity, settingsId)
+                    val repeat = shortcutEvent(shortcuts.defaultFor(DesktopShortcutAction.FocusNext))
+                    assertTrue(activity.dispatchKeyEvent(KeyEvent.changeTimeRepeat(repeat, repeat.eventTime + 1, 1)))
+                    assertEquals("Holding a directional shortcut must keep moving focus", filesId, manager.snapshot().focusedWindowId)
+                    assertTrue(activity.dispatchKeyEvent(KeyEvent.changeAction(repeat, KeyEvent.ACTION_UP)))
 
                     val focusMenu = windowActionItems(activity, filesId)
                         .first { it.id == 30_001 }

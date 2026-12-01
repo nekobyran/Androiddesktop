@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="media_open_local_file">打开文件</string>
+    <string name="media_system_file_name_fallback">外部文件</string>
     <string name="media_pick_video_clip">添加视频片段</string>
     <string name="media_save_file_copy">保存文件副本</string>
     <string name="media_loading">正在加载…</string>
@@ -61,4 +63,5 @@
     <string name="media_text_save_as_unavailable">需由桌面文件管理器提供另存位置</string>
     <string name="media_text_close_while_loading">文件仍在加载</string>
     <string name="media_close">关闭</string>
+    <string name="media_saturation">饱和度</string>
 </resources>

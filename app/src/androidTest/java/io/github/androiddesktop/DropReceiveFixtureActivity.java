@@ -35,11 +35,12 @@ public final class DropReceiveFixtureActivity extends Activity {
     }
 
     private void receive(Intent intent) {
-        if (!Intent.ACTION_SEND.equals(intent.getAction())) return;
+        if (!Intent.ACTION_SEND.equals(intent.getAction()) && !Intent.ACTION_VIEW.equals(intent.getAction())) return;
         Intent result = new Intent(ACTION_RESULT).setPackage(getPackageName().replaceFirst("\\.test$", ""));
         result.putExtra("displayId", getWindowManager().getDefaultDisplay().getDisplayId());
+        result.putExtra("action", intent.getAction());
         try {
-            Uri uri = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+            Uri uri = Intent.ACTION_VIEW.equals(intent.getAction()) ? intent.getData() : intent.getParcelableExtra(Intent.EXTRA_STREAM);
             try (InputStream input = getContentResolver().openInputStream(uri);
                  ByteArrayOutputStream output = new ByteArrayOutputStream()) {
                 byte[] buffer = new byte[4096];

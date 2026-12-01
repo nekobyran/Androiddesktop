@@ -54,6 +54,18 @@ static void my_application_activate(GApplication* application) {
 
   gtk_window_set_default_size(window, 1280, 720);
 
+  // `--android-app ...` starts a standalone single-app window: a fixed-size
+  // device surface. Only the connection manager keeps normal WM resize.
+  const gchar* first_argument =
+      self->dart_entrypoint_arguments == nullptr
+          ? nullptr
+          : self->dart_entrypoint_arguments[0];
+  if (g_strcmp0(first_argument, "--android-app") == 0) {
+    // GTK/WM may also disable maximise for a non-resizable window; that is the
+    // platform limit of this mode.
+    gtk_window_set_resizable(window, FALSE);
+  }
+
   g_autoptr(FlDartProject) project = fl_dart_project_new();
   fl_dart_project_set_dart_entrypoint_arguments(
       project, self->dart_entrypoint_arguments);

@@ -1,20 +1,19 @@
 package io.github.androiddesktop
 
 import android.content.Context
+import android.content.Intent
 import android.hardware.display.DisplayManager
 import android.os.SystemClock
 import android.view.Display
 import android.widget.FrameLayout
-import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
+import androidx.test.runner.lifecycle.Stage
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.util.concurrent.CopyOnWriteArrayList
-import java.io.BufferedReader
-import java.io.InputStreamReader
-import java.io.OutputStreamWriter
 
 @RunWith(AndroidJUnit4::class)
 class EmbeddedFocusRenderingTest {
@@ -26,19 +25,21 @@ class EmbeddedFocusRenderingTest {
         val onboarding = context.getSharedPreferences("androiddesktop.onboarding", Context.MODE_PRIVATE)
         val hadOnboarding = onboarding.contains("onboarding_complete_v1")
         val oldOnboarding = onboarding.getBoolean("onboarding_complete_v1", false)
-        store.save(original.copy(displayMode = DesktopDisplayMode.Desktop,
-            privilegeChannel = DesktopPrivilegeChannel.ShizukuSui))
+        val channel = if (original.privilegeChannel == DesktopPrivilegeChannel.WirelessAdb)
+            DesktopPrivilegeChannel.WirelessAdb else DesktopPrivilegeChannel.ShizukuSui
+        store.save(original.copy(displayMode = DesktopDisplayMode.Desktop, privilegeChannel = channel))
         assertTrue(onboarding.edit().putBoolean("onboarding_complete_v1", true).commit())
         val states = CopyOnWriteArrayList<EmbeddedAppSurfaceView.State>()
         val displays = context.getSystemService(DisplayManager::class.java)
         try {
-            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            val activity = launchHost(context)
+            try {
                 lateinit var view: EmbeddedAppSurfaceView
                 lateinit var parent: FrameLayout
-                scenario.onActivity { activity ->
+                onMain {
                     parent = activity.findViewById(android.R.id.content)
                     view = EmbeddedAppSurfaceView(activity, "com.android.settings",
-                        privilegeChannel = DesktopPrivilegeChannel.ShizukuSui, onState = states::add)
+                        privilegeChannel = channel, onState = states::add)
                     parent.addView(view, FrameLayout.LayoutParams(800, 600))
                 }
                 try {
@@ -51,40 +52,40 @@ class EmbeddedFocusRenderingTest {
                     assertNotNull(taskId)
                     states.clear()
                     repeat(8) {
-                        scenario.onActivity { view.setForeground(false) }
+                        onMain { view.setForeground(false) }
                         Thread.sleep(90)
                         assertEquals("Brief focus handoffs must keep the display on", Display.STATE_ON,
                             displays.getDisplay(id)?.state)
-                        scenario.onActivity { view.setForeground(true) }
+                        onMain { view.setForeground(true) }
                         Thread.sleep(90)
                     }
                     assertTrue("Quick focus changes must not reconnect the AVC decoder",
                         states.none { !it.launched })
 
                     states.clear()
-                    scenario.onActivity { view.setForeground(false) }
+                    onMain { view.setForeground(false) }
                     assertTrue(core.setDisplayVisible(id, false).success)
                     await("The forced stream closure did not stop the display", 2_000) {
                         displays.getDisplay(id)?.state == Display.STATE_OFF
                     }
                     Thread.sleep(120)
-                    scenario.onActivity { view.setForeground(true) }
+                    onMain { view.setForeground(true) }
                     await("A stream closed during the focus grace period must reconnect", 12_000) {
                         states.any { !it.launched } && states.lastOrNull()?.launched == true &&
                             displays.getDisplay(id)?.state == Display.STATE_ON
                     }
 
-                    scenario.onActivity { view.setForeground(false) }
+                    onMain { view.setForeground(false) }
                     await("A sustained background window must stop its display", 4_000) {
                         displays.getDisplay(id)?.state == Display.STATE_OFF
                     }
-                    assertTrue(displayStats(context, id).contains("encoderLive=true"))
+                    assertTrue(displayStats(core, id).contains("encoderLive=true"))
                     Thread.sleep(8_500)
-                    val reclaimed = displayStats(context, id)
+                    val reclaimed = displayStats(core, id)
                     assertTrue("An idle window must release its encoder: $reclaimed", reclaimed.contains("encoderLive=false"))
                     assertTrue(reclaimed.contains("visible=false"))
                     states.clear()
-                    scenario.onActivity { view.setForeground(true) }
+                    onMain { view.setForeground(true) }
                     await("Suspended window did not resume its existing task", 12_000) {
                         states.lastOrNull()?.launched == true
                     }
@@ -95,13 +96,39 @@ class EmbeddedFocusRenderingTest {
                     assertEquals("Idle reclamation must retain the existing Android task", taskId,
                         Regex("taskId=(\\d+)").find(taskAfter.response)?.groupValues?.get(1))
 
-                    scenario.onActivity { view.setForeground(false, immediate = true) }
+                    onMain {
+                        view.setWindowResourcePolicy(false, 12, 500L, 5_000L)
+                        view.setForeground(false, immediate = true)
+                    }
+                    await("The hidden display did not receive the delayed frame limit", 3_000) {
+                        displayStats(core, id).contains("frameLimitFps=12")
+                    }
+                    val limitedWhileHidden = displayStats(core, id)
+                    assertTrue("Frame limit must not release an encoder before the configured delay: $limitedWhileHidden",
+                        limitedWhileHidden.contains("encoderLive=true"))
+                    assertFalse(limitedWhileHidden.contains("codedFrameLimitFps=12"))
+                    states.clear()
+                    onMain { view.setForeground(true) }
+                    await("Restoring before the release deadline must apply the new encoder limit", 12_000) {
+                        val stats = displayStats(core, id)
+                        states.lastOrNull()?.launched == true && stats.contains("encoderLive=true") &&
+                            stats.contains("codedFrameLimitFps=12")
+                    }
+                    assertEquals(id, states.last().displayId)
+                    val taskAfterLimit = core.taskStatus(id, "com.android.settings")
+                    assertTrue(taskAfterLimit.response, taskAfterLimit.success)
+                    assertEquals(taskId, Regex("taskId=(\\d+)").find(taskAfterLimit.response)?.groupValues?.get(1))
+
+                    onMain { view.setForeground(false, immediate = true) }
                     await("Minimizing or stopping the workspace must suspend the display", 2_000) {
                         displays.getDisplay(id)?.state == Display.STATE_OFF
                     }
                 } finally {
-                    scenario.onActivity { view.releaseSession(); parent.removeView(view) }
+                    onMain { view.releaseSession(); parent.removeView(view) }
                 }
+            } finally {
+                onMain { activity.finishAndRemoveTask() }
+                await("Host activity did not finish", 10_000) { activity.isDestroyed }
             }
         } finally {
             store.save(original)
@@ -118,12 +145,31 @@ class EmbeddedFocusRenderingTest {
         assertTrue(message, condition())
     }
 
-    private fun displayStats(context: Context, displayId: Int): String =
-        CoreLocalTransport.connectTrusted(CoreLocalTransport.CONTROL_SOCKET, 2_000).use { connection ->
-            val writer = OutputStreamWriter(connection.outputStream, Charsets.UTF_8)
-            writer.write(CoreAuthTokenStore(context).ensureToken())
-            writer.write("|display-stats|$displayId\n")
-            writer.flush()
-            BufferedReader(InputStreamReader(connection.inputStream, Charsets.UTF_8)).readLine().orEmpty()
+    private fun launchHost(context: Context): MainActivity {
+        context.startActivity(
+            Intent(Intent.ACTION_MAIN)
+                .setClassName(context, MainActivity::class.java.name)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK),
+        )
+        var activity: MainActivity? = null
+        await("Resumed MainActivity", 15_000) {
+            onMain {
+                activity = ActivityLifecycleMonitorRegistry.getInstance()
+                    .getActivitiesInStage(Stage.RESUMED)
+                    .filterIsInstance<MainActivity>()
+                    .lastOrNull { !it.isFinishing && !it.isDestroyed }
+            }
+            activity != null
         }
+        return requireNotNull(activity)
+    }
+
+    private fun onMain(block: () -> Unit) =
+        InstrumentationRegistry.getInstrumentation().runOnMainSync(block)
+
+    private fun displayStats(core: PrivilegedCoreClient, displayId: Int): String {
+        val result = core.displayStats(displayId)
+        assertTrue(result.response, result.success)
+        return result.response
+    }
 }

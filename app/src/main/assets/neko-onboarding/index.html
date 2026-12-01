@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="zh-CN" class="awaiting-state">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>欢迎使用 Androiddesktop</title>
+  <link rel="stylesheet" href="onboarding.css">
+  <script src="ainavol-web-bridge-1.0.0.js" defer></script>
+  <script src="onboarding.js" defer></script>
+</head>
+<body>
+  <div class="ambient" aria-hidden="true"><div class="ambient-colour"></div></div>
+  <main class="app" id="app">
+    <header class="topline">
+      <div class="brand"><span class="brand-mark" aria-hidden="true">N</span><span>Androiddesktop</span></div>
+      <div class="step-indicator"><span id="step-label">01 / 03</span><div class="progress" aria-hidden="true"><i></i><i></i><i></i></div></div>
+    </header>
+    <div class="viewport" id="viewport">
+      <section class="stage intro-stage" id="intro" aria-labelledby="intro-title">
+        <div class="intro-copy entrance">
+          <p class="eyebrow">欢迎来到 Androiddesktop</p>
+          <h1 id="intro-title" tabindex="-1">让每种想法，<br><em>都有展开的空间。</em></h1>
+          <p class="lede">在熟悉的移动设备上，连接桌面、应用与创作工具。</p>
+        </div>
+        <div class="feature-grid" aria-label="功能介绍">
+          <article class="feature"><span class="feature-number">01</span><div><h2>多窗口与移动桌面</h2><p>并排处理任务，也能切回熟悉的触控界面。</p></div></article>
+          <article class="feature"><span class="feature-number">02</span><div><h2>hegimi 与 Web 应用</h2><p>把当前页面交给 hegimi，带着上下文继续工作。</p></div></article>
+          <article class="feature"><span class="feature-number">03</span><div><h2>文件与 IDE</h2><p>浏览文件、编辑工程，在同一个工作区切换。</p></div></article>
+          <article class="feature"><span class="feature-number">04</span><div><h2>ASL 与 ASW</h2><p>按需准备 Linux 环境，运行受支持的 Windows 应用。</p></div></article>
+          <article class="feature"><span class="feature-number">05</span><div><h2>录屏与电脑协同</h2><p>录制屏幕，连接电脑扩展工作空间。</p></div></article>
+        </div>
+      </section>
+      <section class="stage" id="permissions" aria-labelledby="permissions-title" hidden>
+        <div class="step-copy entrance">
+          <p class="eyebrow">准备工作</p>
+          <h1 id="permissions-title" tabindex="-1">按需开启系统授权。</h1>
+          <p class="lede">这些授权可以稍后再设置。</p>
+        </div>
+        <div id="permission-list" class="permission-list" aria-live="polite"></div>
+        <div class="permission-actions"><button class="text-button" id="refresh" type="button">刷新状态</button></div>
+      </section>
+      <section class="stage" id="mode" aria-labelledby="mode-title" hidden>
+        <div class="step-copy entrance">
+          <p class="eyebrow">最后一步</p>
+          <h1 id="mode-title" tabindex="-1">选择你的桌面方式。</h1>
+          <p class="lede">之后可以在设置中切换。</p>
+        </div>
+        <div class="mode-grid" role="radiogroup" aria-label="桌面方式">
+          <label class="mode-card"><input type="radio" name="mode" value="android"><span class="mode-content"><span class="mode-title">移动模式<span class="choice-mark" aria-hidden="true"></span></span><span class="mode-detail">熟悉的启动器与触控方式，直接打开应用。</span></span></label>
+          <label class="mode-card"><input type="radio" name="mode" value="desktop"><span class="mode-content"><span class="mode-title">桌面模式<span class="choice-mark" aria-hidden="true"></span></span><span class="mode-detail">多窗口、顶栏与 Dock，适合键鼠或大屏。</span></span></label>
+        </div>
+      </section>
+    </div>
+    <p id="notice" class="notice" role="status" hidden></p>
+    <footer class="footer">
+      <button class="text-button" id="back" type="button" hidden>上一步</button>
+      <span class="footer-space"></span>
+      <button class="primary-button" id="next" type="button" disabled>继续</button>
+    </footer>
+  </main>
+</body>
+</html>

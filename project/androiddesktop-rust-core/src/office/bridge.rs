@@ -137,6 +137,13 @@ enum Command {
         #[serde(default)]
         columns: Vec<super::spreadsheet::dimensions::DimensionPatch>,
     },
+    AddSheet {
+        name: String,
+    },
+    RenameSheet {
+        sheet: String,
+        name: String,
+    },
     Undo,
     Redo,
     Save,
@@ -335,7 +342,7 @@ impl OpenedDocument {
             "canUndo":info.can_undo,"canRedo":info.can_redo,"revision":info.revision});
         if format == "xlsx" {
             result["caps"] = json!({"open":true,"save":true,"setCell":true,"computedCells":true,
-                "setCellInput":true,"paste":true,"clearCells":true,"clipboardRange":true,"addSheet":false,"renameSheet":false,"formatCells":true,
+                "setCellInput":true,"paste":true,"clearCells":true,"clipboardRange":true,"addSheet":true,"renameSheet":true,"formatCells":true,
                 "undoRedo":true,"resolveStyle":false,"date":false,"errorValue":false,
                 "merge":false,"dimensions":true,"columnWidth":true});
         }
@@ -618,18 +625,48 @@ impl OpenedDocument {
                 result["styled"] = json!(count);
                 Ok(result)
             }
+            Command::AddSheet { name } => {
+                let part = self
+                    .sessions
+                    .add_sheet(self.id, &name)
+                    .map_err(|e| e.to_string())?;
+                self.sheet_result(Some(&part))
+            }
+            Command::RenameSheet { sheet, name } => {
+                self.sessions
+                    .rename_sheet(self.id, &sheet, &name)
+                    .map_err(|e| e.to_string())?;
+                self.sheet_result(None)
+            }
             Command::Undo => {
+                let sheet = self
+                    .sessions
+                    .sheet_history(self.id, false)
+                    .map_err(|e| e.to_string())?;
                 let undone = self
                     .sessions
                     .undo(self.id)
                     .map_err(|error| error.to_string())?;
-                self.changed(undone && self.structural())
+                if undone && sheet.is_some() {
+                    self.sheet_result(None)
+                } else {
+                    self.changed(undone && self.structural())
+                }
             }
             Command::Redo => {
+                let sheet = self
+                    .sessions
+                    .sheet_history(self.id, true)
+                    .map_err(|e| e.to_string())?;
                 let redone = self
                     .sessions
                     .redo(self.id)
                     .map_err(|error| error.to_string())?;
+                if redone {
+                    if let Some(active) = sheet {
+                        return self.sheet_result(active.as_deref());
+                    }
+                }
                 self.changed(redone && self.structural())
             }
             Command::Save => {
@@ -696,6 +733,15 @@ impl OpenedDocument {
 
     fn changed_now(&self) -> BridgeResult<Value> {
         self.changed(self.structural())
+    }
+
+    fn sheet_result(&self, active: Option<&str>) -> BridgeResult<Value> {
+        let mut info = self.changed(false)?;
+        info["sheets"] = self.query(self.handle, Query::Sheets)?["sheets"].clone();
+        if let Some(part) = active {
+            info["activeSheetId"] = json!(part);
+        }
+        Ok(info)
     }
 
     fn query(&self, handle: i64, query: Query) -> BridgeResult<Value> {

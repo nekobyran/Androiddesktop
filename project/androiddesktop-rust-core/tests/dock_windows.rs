@@ -18,7 +18,7 @@ fn plan(
     .unwrap()
 }
 #[test]
-fn foreground_identity_is_excluded_but_clone_is_independent() {
+fn focused_window_keeps_one_running_icon_and_its_clone_has_another() {
     assert_eq!(
         plan(
             &[1, 2, 3],
@@ -28,11 +28,11 @@ fn foreground_identity_is_excluded_but_clone_is_independent() {
             &[],
             true
         ),
-        vec![0, 1, 0, 3]
+        vec![0, 2, 0, 1, 3]
     );
 }
 #[test]
-fn pinned_target_prefers_last_minimized_and_persists_without_window() {
+fn pinned_target_prefers_focus_then_last_minimized_and_persists_without_window() {
     assert_eq!(
         plan(
             &[1, 2, 3],
@@ -42,11 +42,15 @@ fn pinned_target_prefers_last_minimized_and_persists_without_window() {
             &["a", "b"],
             true
         ),
-        vec![2, 0, 0, 2, -1]
+        vec![2, 0, 0, 3, -1]
+    );
+    assert_eq!(
+        plan(&[1, 2, 3], &["a", "a", "a"], &[2, 2, 0], -1, &["a"], true),
+        vec![1, 0, 0, 2]
     );
 }
 #[test]
-fn builtin_background_windows_have_individual_previews() {
+fn builtin_windows_share_one_app_icon_and_only_minimized_windows_get_tiles() {
     assert_eq!(
         plan(
             &[1, 2, 3],
@@ -56,7 +60,18 @@ fn builtin_background_windows_have_individual_previews() {
             &[],
             true
         ),
-        vec![0, 0, 2, 2, 3]
+        vec![0, 2, 0, 1, 3]
+    );
+    assert_eq!(
+        plan(
+            &[1, 2, 3],
+            &["files", "files", "browser"],
+            &[1, 1, 3],
+            -1,
+            &[],
+            false
+        ),
+        vec![0, 2, 1, 2, 3, 3]
     );
 }
 #[test]
@@ -70,7 +85,7 @@ fn every_minimized_window_has_exactly_one_preview_when_icons_disabled() {
             &["a"],
             false
         ),
-        vec![1, 1, 3, 1, 3, 1, 2, 3]
+        vec![1, 2, 3, 1, 2, 3, 1, 2, 3]
     );
 }
 #[test]

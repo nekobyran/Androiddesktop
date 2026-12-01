@@ -1,0 +1,4 @@
+<resources>
+    <string name="desktop_accessibility_service_name">Androiddesktop 窗口观察</string>
+    <string name="desktop_accessibility_service_description">在请求观察嵌入窗口时读取该窗口可访问的界面结构，不读取密码字段。</string>
+</resources>

@@ -1,0 +1,11 @@
+<resources>
+    <string name="start_tile_choose_image">选择磁贴图片</string>
+    <string name="start_tile_adjust_zoom">适应与缩放图片</string>
+    <string name="start_tile_original_size">按原尺寸显示图片</string>
+    <string name="start_tile_remove_image">移除磁贴图片</string>
+    <string name="start_tile_zoom_hint">100% 将图片完整适应磁贴；放大后超出部分会被裁切。</string>
+    <string name="start_tile_zoom_value">缩放：%1$d%%</string>
+    <string name="start_tile_cancel">取消</string>
+    <string name="start_tile_save">保存</string>
+    <string name="start_tile_image_error">无法读取所选图片</string>
+</resources>

@@ -24,6 +24,104 @@ final class RemoteDeviceView {
   final bool paired;
 }
 
+final class RemoteUsbDeviceView {
+  const RemoteUsbDeviceView({
+    required this.serial,
+    required this.name,
+    required this.state,
+  });
+  final String serial;
+  final String name;
+  final String state;
+}
+
+enum RemoteDisplayMode { mirror, extend, app }
+
+final class RemoteAndroidApp {
+  const RemoteAndroidApp({
+    required this.package,
+    required this.user,
+    required this.label,
+  });
+  final String package;
+  final int user;
+  final String label;
+}
+
+final class HostWindowView {
+  const HostWindowView({
+    required this.id,
+    required this.title,
+    required this.width,
+    required this.height,
+  });
+  final int id;
+  final String title;
+  final int width;
+  final int height;
+}
+
+final class HostShareView {
+  const HostShareView({
+    required this.shareId,
+    required this.deviceId,
+    required this.windowId,
+    required this.running,
+    this.error,
+  });
+  final String shareId;
+  final String deviceId;
+  final int windowId;
+  final bool running;
+  final String? error;
+}
+
+abstract interface class RemoteAppApi {
+  Future<List<RemoteAndroidApp>> listAndroidApps(String deviceId);
+  Future<RemoteSessionView> openAndroidApp(
+    String deviceId,
+    String package,
+    int user,
+    int width,
+    int height,
+  );
+  Future<RemoteSessionView> resizeAndroidApp(
+    String sessionId,
+    int width,
+    int height,
+  );
+  Future<List<HostWindowView>> listHostWindows();
+  Future<HostShareView> startHostWindow(String deviceId, int windowId);
+  Future<void> stopHostWindow(String shareId);
+  Future<List<HostShareView>> hostWindowStatus();
+}
+
+final class RemoteSessionOptions {
+  const RemoteSessionOptions({
+    this.displayMode = RemoteDisplayMode.mirror,
+    this.width = 1920,
+    this.height = 1080,
+    this.fps = 60,
+  });
+  final RemoteDisplayMode displayMode;
+  final int width;
+  final int height;
+  final int fps;
+}
+
+abstract interface class RemoteUsbApi {
+  Future<List<RemoteUsbDeviceView>> listUsbDevices();
+  Future<RemoteDeviceView> connectUsb(String serial);
+  Future<void> disconnectUsb(String deviceId);
+}
+
+abstract interface class RemoteSessionOptionsApi {
+  Future<RemoteSessionView> openSessionWithOptions(
+    String deviceId,
+    RemoteSessionOptions options,
+  );
+}
+
 final class RemoteSessionView {
   const RemoteSessionView({
     required this.id,
@@ -34,6 +132,7 @@ final class RemoteSessionView {
     required this.height,
     required this.fps,
     required this.mediaUri,
+    this.displayMode = RemoteDisplayMode.mirror,
   });
 
   final String id;
@@ -44,6 +143,7 @@ final class RemoteSessionView {
   final int height;
   final int fps;
   final String mediaUri;
+  final RemoteDisplayMode displayMode;
 }
 
 final class RemoteModifiers {
@@ -182,13 +282,22 @@ abstract interface class RemoteDesktopApi {
   Future<void> closeSession(String sessionId);
 }
 
-final class RemoteCoreBridge implements RemoteDesktopApi {
+final class RemoteCoreBridge
+    implements
+        RemoteDesktopApi,
+        RemoteUsbApi,
+        RemoteSessionOptionsApi,
+        RemoteAppApi {
   const RemoteCoreBridge();
 
   @override
   Stream<List<RemoteDeviceView>> watchDevices() async* {
     while (true) {
-      yield await _discover();
+      try {
+        yield await _discover();
+      } on RemoteCoreException catch (error, stackTrace) {
+        yield* Stream<List<RemoteDeviceView>>.error(error, stackTrace);
+      }
       await Future<void>.delayed(const Duration(milliseconds: 900));
     }
   }
@@ -272,15 +381,78 @@ final class RemoteCoreBridge implements RemoteDesktopApi {
   }
 
   @override
-  Future<RemoteSessionView> openSession(String deviceId) async {
+  Future<List<RemoteUsbDeviceView>> listUsbDevices() async {
+    final response = await _invoke(<String, Object>{'op': 'listUsbDevices'});
+    final devices = response['devices'];
+    if (devices is! List) {
+      throw const RemoteCoreException(
+        'Rust core returned an invalid USB device list.',
+      );
+    }
+    return devices
+        .map((raw) {
+          final map = Map<String, Object?>.from(raw as Map);
+          return RemoteUsbDeviceView(
+            serial: _stringField(map, 'serial'),
+            name: _stringField(map, 'name'),
+            state: _stringField(map, 'state'),
+          );
+        })
+        .toList(growable: false);
+  }
+
+  @override
+  Future<RemoteDeviceView> connectUsb(String serial) async {
+    final response = await _invoke(<String, Object>{
+      'op': 'connectUsb',
+      'serial': serial,
+    });
+    final raw = response['device'];
+    if (raw is! Map) {
+      throw const RemoteCoreException(
+        'Rust core returned an invalid USB device snapshot.',
+      );
+    }
+    final map = Map<String, Object?>.from(raw);
+    return RemoteDeviceView(
+      id: _stringField(map, 'id'),
+      name: _stringField(map, 'name'),
+      host: _stringField(map, 'host'),
+      port: _intField(map, 'port'),
+      transport: _stringField(map, 'transport'),
+      paired: _boolField(map, 'paired'),
+    );
+  }
+
+  @override
+  Future<void> disconnectUsb(String deviceId) async {
+    await _invoke(<String, Object>{
+      'op': 'disconnectUsb',
+      'deviceId': deviceId,
+    });
+  }
+
+  @override
+  Future<RemoteSessionView> openSession(String deviceId) =>
+      openSessionWithOptions(deviceId, const RemoteSessionOptions());
+
+  @override
+  Future<RemoteSessionView> openSessionWithOptions(
+    String deviceId,
+    RemoteSessionOptions options,
+  ) async {
     final response = await _invoke(<String, Object>{
       'op': 'openSession',
       'deviceId': deviceId,
-      'width': 1280,
-      'height': 720,
-      'fps': 60,
+      'displayMode': options.displayMode.name,
+      'width': options.width,
+      'height': options.height,
+      'fps': options.fps,
     });
-    final rawSession = response['session'];
+    return _session(response['session']);
+  }
+
+  static RemoteSessionView _session(Object? rawSession) {
     if (rawSession is! Map) {
       throw const RemoteCoreException(
         'Rust core returned an invalid session snapshot.',
@@ -296,7 +468,115 @@ final class RemoteCoreBridge implements RemoteDesktopApi {
       height: _intField(map, 'height'),
       fps: _intField(map, 'fps'),
       mediaUri: _stringField(map, 'mediaUri'),
+      displayMode: switch (map['displayMode']) {
+        'extend' => RemoteDisplayMode.extend,
+        'app' => RemoteDisplayMode.app,
+        _ => RemoteDisplayMode.mirror,
+      },
     );
+  }
+
+  @override
+  Future<List<RemoteAndroidApp>> listAndroidApps(String deviceId) async {
+    final response = await _invoke({
+      'op': 'android_app_list',
+      'deviceId': deviceId,
+    });
+    return (response['apps'] as List).map((raw) {
+      final map = Map<String, Object?>.from(raw as Map);
+      return RemoteAndroidApp(
+        package: _stringField(map, 'package'),
+        user: _intField(map, 'user'),
+        label: _stringField(map, 'label'),
+      );
+    }).toList();
+  }
+
+  @override
+  Future<RemoteSessionView> openAndroidApp(
+    String deviceId,
+    String package,
+    int user,
+    int width,
+    int height,
+  ) async {
+    final response = await _invoke({
+      'op': 'android_app_open',
+      'deviceId': deviceId,
+      'package': package,
+      'user': user,
+      'width': width,
+      'height': height,
+      'fps': 60,
+    });
+    return _session(response['session']);
+  }
+
+  @override
+  Future<RemoteSessionView> resizeAndroidApp(
+    String sessionId,
+    int width,
+    int height,
+  ) async {
+    final response = await _invoke({
+      'op': 'android_app_resize',
+      'sessionId': sessionId,
+      'width': width,
+      'height': height,
+    });
+    return _session(response['session']);
+  }
+
+  @override
+  Future<List<HostWindowView>> listHostWindows() async {
+    final response = await _invoke({'op': 'host_window_list'});
+    return (response['windows'] as List).map((raw) {
+      final map = Map<String, Object?>.from(raw as Map);
+      return HostWindowView(
+        id: _intField(map, 'id'),
+        title: _stringField(map, 'title'),
+        width: _intField(map, 'width'),
+        height: _intField(map, 'height'),
+      );
+    }).toList();
+  }
+
+  static HostShareView _share(Object? raw) {
+    final map = Map<String, Object?>.from(raw as Map);
+    return HostShareView(
+      shareId: _stringField(map, 'share_id'),
+      deviceId: _stringField(map, 'device_id'),
+      windowId: _intField(map, 'window_id'),
+      running: _boolField(map, 'running'),
+      error: switch (map['error']) {
+        final String value when value.isNotEmpty => value,
+        null || '' => null,
+        _ => throw const RemoteCoreException(
+          'Rust core field error is invalid.',
+        ),
+      },
+    );
+  }
+
+  @override
+  Future<HostShareView> startHostWindow(String deviceId, int windowId) async {
+    final response = await _invoke({
+      'op': 'host_window_start',
+      'deviceId': deviceId,
+      'windowId': windowId,
+    });
+    return _share(response['status']);
+  }
+
+  @override
+  Future<void> stopHostWindow(String shareId) async {
+    await _invoke({'op': 'host_window_stop', 'shareId': shareId});
+  }
+
+  @override
+  Future<List<HostShareView>> hostWindowStatus() async {
+    final response = await _invoke({'op': 'host_window_status'});
+    return (response['shares'] as List).map(_share).toList();
   }
 
   @override

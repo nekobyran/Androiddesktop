@@ -1,0 +1,10 @@
+{
+  "id": "official-linux-panel",
+  "name": "ASL Linux 面板",
+  "version": "1.0.0",
+  "description": "显示 Linux 环境状态与安装入口",
+  "html": "<style>\nhtml,body { margin:0; padding:0; background:transparent; }\nh2 { color:var(--muted); margin:0 0 8px; font-size:12px; font-weight:600; }\np { margin:0 0 8px; font-size:12px; color:var(--text); line-height:1.45; white-space:pre-wrap; overflow-wrap:anywhere; max-height:110px; overflow:auto; }\nbutton { min-height:32px; padding:5px 14px; border:1px solid var(--border); border-radius:999px; background:transparent; color:var(--text); font:inherit; }\nbutton:disabled { cursor:default; opacity:.42; }\n</style>\n<section><h2>ASL Linux</h2><p id=\"linux-status\" aria-live=\"polite\"></p><button id=\"linux-setup\" type=\"button\" disabled>安装并验证</button></section>",
+  "script": "const status = document.getElementById(\"linux-status\");\nconst setup = document.getElementById(\"linux-setup\");\nneko.onLinuxState((state) => {\n  status.textContent = state.status;\n  setup.textContent = state.label;\n  setup.disabled = !state.supported || state.running;\n  setup.setAttribute(\"aria-busy\", String(state.running));\n});\nsetup.addEventListener(\"click\", () => neko.linuxSetup());",
+  "theme": {},
+  "tools": []
+}

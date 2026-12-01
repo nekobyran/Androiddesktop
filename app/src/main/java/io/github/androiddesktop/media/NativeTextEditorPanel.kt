@@ -7,17 +7,21 @@ import android.text.InputType
 import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
-import android.widget.PopupMenu
+import android.widget.ScrollView
 import android.widget.TextView
+import androidx.appcompat.app.AlertDialog
 import com.google.android.material.button.MaterialButton
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.textfield.TextInputEditText
 import com.google.android.material.textfield.TextInputLayout
 import io.github.androiddesktop.DesktopMaterialDialogAction
 import io.github.androiddesktop.DesktopMaterialDialogHost
 import io.github.androiddesktop.DesktopMaterialDialogSpec
 import io.github.androiddesktop.Material3Tokens
+import io.github.androiddesktop.MaterialSurfaceControls
 import io.github.androiddesktop.R
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -78,24 +82,29 @@ class NativeTextEditorPanel(
         typeface = android.graphics.Typeface.MONOSPACE
         setTextColor(Material3Tokens.OnSurface)
         setHintTextColor(Material3Tokens.OnSurfaceVariant)
-        setBackgroundColor(Material3Tokens.SurfaceContainerLowest)
+        // 编辑器正文区：16dp 圆角 + 描边，与面板其他卡片同族。
+        background = Material3Tokens.surface(
+            Material3Tokens.SurfaceContainerLowest,
+            mediaDp(MaterialSurfaceControls.CORNER_DP),
+            androidx.core.graphics.ColorUtils.setAlphaComponent(Material3Tokens.Outline, 56),
+            1,
+        )
         setPadding(mediaDp(18), mediaDp(14), mediaDp(18), mediaDp(14))
         isVerticalScrollBarEnabled = true
         isHorizontalScrollBarEnabled = false
         isEnabled = false
     }
-    private val searchInput = TextInputEditText(activity).apply {
-        setSingleLine(true)
-        inputType = InputType.TYPE_CLASS_TEXT
-    }
-    private val replaceInput = TextInputEditText(activity).apply {
-        setSingleLine(true)
-        inputType = InputType.TYPE_CLASS_TEXT
-    }
+    private lateinit var searchInput: TextInputEditText
+    private lateinit var replaceInput: TextInputEditText
     private val searchPanel = LinearLayout(activity).apply {
         orientation = LinearLayout.VERTICAL
         visibility = View.GONE
     }
+    private lateinit var content: LinearLayout
+    private lateinit var toolbar: LinearLayout
+    private lateinit var toolbarScroll: HorizontalScrollView
+    private var compactLayout = false
+    private var searchDialog: AlertDialog? = null
     private lateinit var saveButton: MaterialButton
     private lateinit var saveAsButton: MaterialButton
     private lateinit var encodingButton: MaterialButton
@@ -109,42 +118,49 @@ class NativeTextEditorPanel(
 
     init {
         setBackgroundColor(Material3Tokens.Surface)
-        val layout = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-        addView(layout, LayoutParams(-1, -1))
-        layout.addView(heading, LinearLayout.LayoutParams(-1, mediaDp(46)))
+        content = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        addView(content, LayoutParams(-1, -1))
+        content.addView(heading, LinearLayout.LayoutParams(-1, mediaDp(46)))
 
-        val toolbar = toolStrip(activity)
-        saveButton = materialAction(activity, activity.getString(R.string.media_text_save), android.R.drawable.ic_menu_save) {
+        toolbar = toolStrip(activity)
+        saveButton = materialAction(activity, activity.getString(R.string.media_text_save), io.github.androiddesktop.R.drawable.ic_save_24) {
             save()
         }
         toolbar.addView(saveButton)
-        saveAsButton = materialAction(activity, activity.getString(R.string.media_text_save_as), android.R.drawable.ic_menu_save) {
+        saveAsButton = materialIconAction(activity, activity.getString(R.string.media_text_save_as), io.github.androiddesktop.R.drawable.ic_save_24) {
             requestSaveAs()
         }
         toolbar.addView(saveAsButton)
-        encodingButton = materialAction(activity, activity.getString(R.string.media_text_encoding), android.R.drawable.ic_menu_manage) {
+        encodingButton = materialIconAction(activity, activity.getString(R.string.media_text_encoding), io.github.androiddesktop.R.drawable.ic_tune_24) {
             showEncodingMenu()
         }
         toolbar.addView(encodingButton)
-        findButton = materialAction(activity, activity.getString(R.string.media_text_find), android.R.drawable.ic_menu_search) {
-            searchPanel.visibility = if (searchPanel.visibility == View.VISIBLE) View.GONE else View.VISIBLE
-            if (searchPanel.visibility == View.VISIBLE) searchInput.requestFocus()
+        findButton = materialIconAction(activity, activity.getString(R.string.media_text_find), io.github.androiddesktop.R.drawable.ic_search_24) {
+            showSearch(replace = false)
         }
         toolbar.addView(findButton)
-        replaceButton = materialAction(activity, activity.getString(R.string.media_text_replace), android.R.drawable.ic_menu_edit) {
-            searchPanel.visibility = View.VISIBLE
-            replaceInput.requestFocus()
+        replaceButton = materialIconAction(activity, activity.getString(R.string.media_text_replace), io.github.androiddesktop.R.drawable.ic_edit_24) {
+            showSearch(replace = true)
         }
         toolbar.addView(replaceButton)
-        val scroller = HorizontalScrollView(activity).apply {
+        toolbarScroll = HorizontalScrollView(activity).apply {
             isHorizontalScrollBarEnabled = false
             addView(toolbar, LayoutParams(LayoutParams.WRAP_CONTENT, mediaDp(56)))
         }
-        layout.addView(scroller, LinearLayout.LayoutParams(-1, mediaDp(56)))
-        layout.addView(searchPanel, LinearLayout.LayoutParams(-1, LinearLayout.LayoutParams.WRAP_CONTENT))
+        content.addView(toolbarScroll, LinearLayout.LayoutParams(-1, mediaDp(56)))
+        content.addView(searchPanel, LinearLayout.LayoutParams(-1, LinearLayout.LayoutParams.WRAP_CONTENT))
         createSearchControls()
-        layout.addView(editor, LinearLayout.LayoutParams(-1, 0, 1f))
-        layout.addView(status, LinearLayout.LayoutParams(-1, mediaDp(36)))
+        content.addView(editor, LinearLayout.LayoutParams(-1, 0, 1f).apply {
+            leftMargin = mediaDp(10); rightMargin = mediaDp(10); topMargin = mediaDp(4); bottomMargin = mediaDp(4)
+        })
+        content.addView(status, LinearLayout.LayoutParams(-1, mediaDp(36)))
+        status.setOnClickListener {
+            if (compactLayout && status.text.isNotBlank()) {
+                MaterialAlertDialogBuilder(activity).setMessage(status.text)
+                    .setPositiveButton(R.string.media_close, null).show()
+            }
+        }
+        status.isClickable = false
 
         editor.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
@@ -163,19 +179,71 @@ class NativeTextEditorPanel(
         loadText()
     }
 
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        val compact = h < mediaDp(220)
+        if (compact == compactLayout) return
+        compactLayout = compact
+        heading.visibility = if (compact) View.GONE else View.VISIBLE
+        (toolbarScroll.layoutParams as LinearLayout.LayoutParams).height = mediaDp(if (compact) 48 else 56)
+        toolbar.layoutParams = toolbar.layoutParams.apply { height = mediaDp(if (compact) 48 else 56) }
+        toolbar.setPadding(mediaDp(8), mediaDp(if (compact) 0 else 4), mediaDp(8), mediaDp(if (compact) 0 else 4))
+        (status.layoutParams as LinearLayout.LayoutParams).height = mediaDp(if (compact) 28 else 36)
+        status.setPadding(mediaDp(12), mediaDp(if (compact) 0 else 6), mediaDp(12), mediaDp(if (compact) 0 else 6))
+        status.setSingleLine(compact)
+        status.maxLines = if (compact) 1 else 2
+        status.ellipsize = if (compact) android.text.TextUtils.TruncateAt.END else null
+        status.isClickable = compact
+        editor.setPadding(mediaDp(18), mediaDp(if (compact) 4 else 14), mediaDp(18), mediaDp(if (compact) 4 else 14))
+        if (compact && searchDialog == null) searchPanel.visibility = View.GONE
+        requestLayout()
+    }
+
+    private fun showSearch(replace: Boolean) {
+        if (!compactLayout) {
+            MaterialSurfaceControls.crossFade(this) {
+                searchPanel.visibility = if (!replace && searchPanel.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+            }
+            if (searchPanel.visibility == View.VISIBLE) (if (replace) replaceInput else searchInput).requestFocus()
+            return
+        }
+        if (searchDialog != null) return
+        content.removeView(searchPanel)
+        searchPanel.visibility = View.VISIBLE
+        val scroll = ScrollView(activity).apply { addView(searchPanel) }
+        val dialog = MaterialAlertDialogBuilder(activity)
+            .setTitle(R.string.media_text_find)
+            .setView(scroll)
+            .setPositiveButton(R.string.media_close, null)
+            .create()
+        searchDialog = dialog
+        dialog.setOnDismissListener {
+            (searchPanel.parent as? ViewGroup)?.removeView(searchPanel)
+            searchPanel.visibility = View.GONE
+            if (!disposed) content.addView(searchPanel, content.indexOfChild(editor),
+                LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+            searchDialog = null
+        }
+        dialog.show()
+        (if (replace) replaceInput else searchInput).requestFocus()
+    }
+
     private fun createSearchControls() {
         val firstRow = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(mediaDp(8), 0, mediaDp(8), 0)
         }
-        firstRow.addView(TextInputLayout(activity).apply {
-            hint = activity.getString(R.string.media_text_search_hint)
-            addView(searchInput)
-        }, LinearLayout.LayoutParams(0, mediaDp(62), 1f))
-        firstRow.addView(materialAction(activity, activity.getString(R.string.media_text_find_next)) {
+        val searchField = MaterialSurfaceControls.inputField(
+            context = activity,
+            hint = activity.getString(R.string.media_text_search_hint),
+            contentDescription = activity.getString(R.string.media_text_search_hint),
+        )
+        searchInput = requireNotNull(searchField.editText as? TextInputEditText)
+        firstRow.addView(searchField, LinearLayout.LayoutParams(0, mediaDp(64), 1f).apply { marginEnd = mediaDp(6) })
+        firstRow.addView(materialIconAction(activity, activity.getString(R.string.media_text_find_next), io.github.androiddesktop.R.drawable.ic_search_24) {
             findNext()
-        }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, mediaDp(52)))
+        }, LinearLayout.LayoutParams(mediaDp(48), mediaDp(48)))
         searchPanel.addView(firstRow)
 
         val secondRow = LinearLayout(activity).apply {
@@ -183,16 +251,19 @@ class NativeTextEditorPanel(
             gravity = Gravity.CENTER_VERTICAL
             setPadding(mediaDp(8), 0, mediaDp(8), 0)
         }
-        secondRow.addView(TextInputLayout(activity).apply {
-            hint = activity.getString(R.string.media_text_replace_hint)
-            addView(replaceInput)
-        }, LinearLayout.LayoutParams(0, mediaDp(62), 1f))
-        secondRow.addView(materialAction(activity, activity.getString(R.string.media_text_replace_one)) {
+        val replaceField = MaterialSurfaceControls.inputField(
+            context = activity,
+            hint = activity.getString(R.string.media_text_replace_hint),
+            contentDescription = activity.getString(R.string.media_text_replace_hint),
+        )
+        replaceInput = requireNotNull(replaceField.editText as? TextInputEditText)
+        secondRow.addView(replaceField, LinearLayout.LayoutParams(0, mediaDp(64), 1f).apply { marginEnd = mediaDp(6) })
+        secondRow.addView(materialIconAction(activity, activity.getString(R.string.media_text_replace_one), io.github.androiddesktop.R.drawable.ic_edit_24) {
             replaceCurrent()
-        }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, mediaDp(52)))
-        secondRow.addView(materialAction(activity, activity.getString(R.string.media_text_replace_all)) {
+        }, LinearLayout.LayoutParams(mediaDp(48), mediaDp(48)))
+        secondRow.addView(materialIconAction(activity, activity.getString(R.string.media_text_replace_all), io.github.androiddesktop.R.drawable.ic_swap_24) {
             replaceAll()
-        }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, mediaDp(52)))
+        }, LinearLayout.LayoutParams(mediaDp(48), mediaDp(48)))
         searchPanel.addView(secondRow)
     }
 
@@ -212,7 +283,9 @@ class NativeTextEditorPanel(
             " · " + editor.text?.length + " 字符 · " + currentEncoding.label
         else activity.getString(R.string.media_text_ready) +
             " · " + editor.text?.length + " 字符 · " + currentEncoding.label
-        encodingButton.text = activity.getString(R.string.media_text_encoding) + " · " + currentEncoding.label
+        val encodingLabel = activity.getString(R.string.media_text_encoding) + " · " + currentEncoding.label
+        encodingButton.contentDescription = encodingLabel
+        if (android.os.Build.VERSION.SDK_INT >= 26) encodingButton.tooltipText = encodingLabel
     }
 
     private fun loadText(preferred: TextEncoding? = desiredEncoding) {
@@ -279,34 +352,38 @@ class NativeTextEditorPanel(
             }
         val encoding = preferred ?: bom ?: TextEncoding.Utf8
         val offset = if (bom?.charsetName == encoding.charsetName) bom.bom.size else 0
+        val decoded = runCatching { decodeStrict(bytes, offset, encoding) }
+        if (decoded.isSuccess) return LoadedText(decoded.getOrThrow(), encoding)
+        // 需求 09：无 BOM 且未手动指定编码时，UTF-8 严格解码失败（中文 TXT 常见的 GBK/GB18030）
+        // 不应直接报错；按中文/东亚常见编码顺序回退，仍然全部失败才把首个错误抛给调用方。
+        if (preferred != null || bom != null) throw requireNotNull(decoded.exceptionOrNull())
+        for (candidate in FALLBACK_ENCODINGS) {
+            val attempt = runCatching { decodeStrict(bytes, 0, candidate) }
+            if (attempt.isSuccess) return LoadedText(attempt.getOrThrow(), candidate)
+        }
+        throw requireNotNull(decoded.exceptionOrNull())
+    }
+
+    private fun decodeStrict(bytes: ByteArray, offset: Int, encoding: TextEncoding): String {
         val decoder = Charset.forName(encoding.charsetName).newDecoder()
             .onMalformedInput(CodingErrorAction.REPORT)
             .onUnmappableCharacter(CodingErrorAction.REPORT)
-        val text = decoder.decode(ByteBuffer.wrap(bytes, offset, bytes.size - offset)).toString()
-        return LoadedText(text, encoding)
+        return decoder.decode(ByteBuffer.wrap(bytes, offset, bytes.size - offset)).toString()
     }
 
     private fun showEncodingMenu() {
-        val popup = PopupMenu(activity, encodingButton)
-        TextEncoding.values().forEachIndexed { index, encoding ->
-            popup.menu.add(0, index, index, encoding.label)
-        }
-        popup.setOnMenuItemClickListener { item ->
-            val chosen = TextEncoding.values()[item.itemId]
-            if (chosen != currentEncoding) {
-                if (hasLoadedDocument && hasUnsavedChanges) {
-                    // Keep unsaved edits and change the encoder used by the next save.
-                    currentEncoding = chosen
-                    revision++
-                    updateStatus()
-                } else {
-                    // A clean document can be reinterpreted from its original bytes.
-                    loadText(chosen)
+        io.github.androiddesktop.KotlinDesignActionMenu.show(encodingButton,
+            TextEncoding.values().mapIndexed { index, chosen ->
+                io.github.androiddesktop.KotlinDesignActionMenu.Item(index, chosen.label) {
+                    if (chosen != currentEncoding) {
+                        if (hasLoadedDocument && hasUnsavedChanges) {
+                            currentEncoding = chosen
+                            revision++
+                            updateStatus()
+                        } else loadText(chosen)
+                    }
                 }
-            }
-            true
-        }
-        popup.show()
+            })
     }
 
     private fun findNext() {
@@ -316,6 +393,7 @@ class NativeTextEditorPanel(
         val text = editor.text?.toString().orEmpty()
         val from = editor.selectionEnd.coerceIn(0, text.length)
         val found = text.indexOf(needle, from).takeIf { it >= 0 } ?: text.indexOf(needle)
+        searchDialog?.dismiss()
         if (found < 0) {
             updateStatus(activity.getString(R.string.media_text_not_found))
             return
@@ -351,6 +429,7 @@ class NativeTextEditorPanel(
         val replacement = replaceInput.text?.toString().orEmpty()
         val snapshot = editor.text?.toString().orEmpty()
         val originalRevision = revision
+        searchDialog?.dismiss()
         status.text = activity.getString(R.string.media_text_replace_all) + "…"
         backgroundWorker.execute {
             val transformed = StringBuilder(snapshot.length)
@@ -541,6 +620,7 @@ class NativeTextEditorPanel(
         if (disposed) return
         disposed = true
         loadGeneration++
+        searchDialog?.dismiss()
         if (saving) backgroundWorker.shutdown() else backgroundWorker.shutdownNow()
         onDirtyChanged = null
         onSourceChanged = null
@@ -568,5 +648,10 @@ class NativeTextEditorPanel(
 
     companion object {
         private const val MAX_TEXT_BYTES = 8 * 1024 * 1024
+
+        /** 无 BOM 文本解码失败时的回退顺序：GB18030 覆盖 GBK/GB2312，其后是繁体与日文。 */
+        private val FALLBACK_ENCODINGS = listOf(
+            TextEncoding.Gb18030, TextEncoding.Big5, TextEncoding.ShiftJis, TextEncoding.Windows1252,
+        )
     }
 }

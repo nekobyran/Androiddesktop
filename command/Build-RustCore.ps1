@@ -9,7 +9,12 @@ Set-StrictMode -Version Latest
 $workspace = Split-Path -Parent $PSScriptRoot
 $core = Join-Path $workspace 'project\androiddesktop-rust-core'
 $outRoot = Join-Path $workspace 'app\build\generated\rustJniLibs'
-$targetDir = Join-Path $workspace 'app\build\rust-target'
+$targetBase = if ([string]::IsNullOrWhiteSpace($env:ANDROIDDESKTOP_CARGO_TARGET_ROOT)) {
+    'H:\vibecoding\Androiddesktoptarget'
+} else {
+    [IO.Path]::GetFullPath($env:ANDROIDDESKTOP_CARGO_TARGET_ROOT)
+}
+$targetDir = Join-Path $targetBase 'androiddesktop-core'
 $ndk = 'D:\vibecoding\sdk\android\ndk\29.0.14206865'
 $toolBin = Join-Path $ndk 'toolchains\llvm\prebuilt\windows-x86_64\bin'
 

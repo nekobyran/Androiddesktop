@@ -16,7 +16,7 @@ import java.util.ArrayDeque
 class AndroidRestrictedStorageUserService : IRestrictedStorageService.Stub() {
     override fun listDirectory(path: String): String {
         val directory = restrictedFile(path)
-        if (!directory.isDirectory) throw FileNotFoundException("目录不存在: ${directory.path}")
+        if (!directory.isDirectory) throw IOException(if (directory.exists()) "不是目录: ${directory.path}" else "目录不存在或无法访问: ${directory.path}")
         val files = directory.listFiles() ?: throw IOException("无法读取目录: ${directory.path}")
         val entries = files.asSequence()
             .map(::entryJson)
@@ -36,7 +36,7 @@ class AndroidRestrictedStorageUserService : IRestrictedStorageService.Stub() {
 
     override fun searchDirectory(path: String, query: String, maxResults: Int): String {
         val root = restrictedFile(path)
-        if (!root.isDirectory) throw FileNotFoundException("目录不存在: ${root.path}")
+        if (!root.isDirectory) throw IOException(if (root.exists()) "不是目录: ${root.path}" else "目录不存在或无法访问: ${root.path}")
         val needle = query.trim().lowercase()
         val limit = maxResults.coerceIn(1, 400)
         if (needle.isEmpty()) return listDirectory(path)
@@ -47,7 +47,9 @@ class AndroidRestrictedStorageUserService : IRestrictedStorageService.Stub() {
         var scanned = 0
         while (queue.isNotEmpty() && results.length() < limit && scanned < MAX_SEARCH_NODES) {
             val directory = queue.removeFirst()
-            val children = directory.listFiles() ?: continue
+            val children = directory.listFiles() ?: if (directory == root) {
+                throw IOException("无法读取搜索目录: ${directory.path}")
+            } else continue
             for (child in children) {
                 if (++scanned > MAX_SEARCH_NODES) break
                 if (!isRestrictedFile(child) || isSymbolicLink(child)) continue
@@ -74,10 +76,13 @@ class AndroidRestrictedStorageUserService : IRestrictedStorageService.Stub() {
         val file = restrictedFile(path)
         val parent = file.parentFile ?: throw IOException("目标文件缺少父目录")
         if (!isRestrictedFile(parent) || !parent.isDirectory) throw FileNotFoundException("目标目录不存在: ${parent.path}")
-        return ParcelFileDescriptor.open(
-            file,
-            ParcelFileDescriptor.MODE_WRITE_ONLY or ParcelFileDescriptor.MODE_CREATE or ParcelFileDescriptor.MODE_TRUNCATE,
-        )
+        if (!file.createNewFile()) throw IOException("目标已存在")
+        return try {
+            ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_WRITE_ONLY)
+        } catch (failure: Exception) {
+            file.delete()
+            throw failure
+        }
     }
 
     override fun revision(path: String): String {
@@ -108,11 +113,9 @@ class AndroidRestrictedStorageUserService : IRestrictedStorageService.Stub() {
 
     override fun canAccess(path: String): Boolean = try {
         val file = restrictedFile(path)
-        when {
-            file.isDirectory -> file.listFiles() != null
-            file.isFile -> file.canRead()
-            else -> false
-        }
+        // This method is used to choose a non-conflicting destination name; an existing
+        // unreadable entry must still count as occupied so it cannot be overwritten.
+        file.exists()
     } catch (_: Exception) {
         false
     }

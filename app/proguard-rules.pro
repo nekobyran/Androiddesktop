@@ -10,6 +10,7 @@
 # Shizuku is bound through the manifest provider and reflection.
 -keep class rikka.shizuku.ShizukuProvider { *; }
 -keep class rikka.shizuku.Shizuku { *; }
+-keep class io.github.androiddesktop.files.AndroidRestrictedStorageUserService { public <init>(); }
 
 # Conscrypt keeps optional platform adapters for older/other Android runtimes that are
 # not part of the compile classpath; they are never loaded on a device we ship to.
@@ -35,3 +36,14 @@
     public <init>(android.content.Context);
 }
 -keep interface eightbitlab.com.blurview.BlurViewFacade { *; }
+
+# The signed Dock test minimizes before first layout and inspects that exact window.
+-keepclassmembers class io.github.androiddesktop.MainActivity {
+    *** windowApps;
+    *** columnViews;
+    *** previewDockViews;
+    *** dockMinimizedThumbs;
+    *** dockSharedIconBitmaps;
+    void openAppFromChrome(io.github.androiddesktop.DesktopApp, android.view.View);
+    void minimizeWindow(int);
+}

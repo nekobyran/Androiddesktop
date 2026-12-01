@@ -38,6 +38,10 @@ data class DesktopMaterialDialogSpec(
     val preferredHeightDp: Int = 320,
     val onKey: ((handle: DesktopMaterialDialogHandle, keyCode: Int, event: KeyEvent) -> Boolean)? = null,
     val onDismiss: (() -> Unit)? = null,
+    val contentFillsDialog: Boolean = false,
+    val compactFullscreen: Boolean = false,
+    val onDismissRequested: (() -> Unit)? = null,
+    val onHostSize: ((Int, Int, Int, Int) -> Unit)? = null,
 )
 
 data class DesktopMaterialDialogItem(
@@ -113,6 +117,12 @@ internal fun buildDesktopMaterialDialogContent(
     spec: DesktopMaterialDialogSpec,
     handle: DesktopMaterialDialogHandle,
 ): View {
+    if (spec.contentFillsDialog) {
+        val content = requireNotNull(spec.content)
+        (content.parent as? ViewGroup)?.removeView(content)
+        return content
+    }
+
     val density = context.resources.displayMetrics.density
     fun dp(value: Int): Int = (value * density).toInt()
 
@@ -225,8 +235,7 @@ internal fun buildDesktopMaterialDialogContent(
         })
     }
 
-    spec.onKey?.let { onKey ->
-        root.setOnKeyListener { _, keyCode, event -> onKey(handle, keyCode, event) }
+    spec.onKey?.let {
         root.post { root.requestFocus() }
     }
     return root
