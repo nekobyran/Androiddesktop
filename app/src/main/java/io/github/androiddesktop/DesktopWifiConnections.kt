@@ -1,0 +1,232 @@
+package io.github.androiddesktop
+
+import android.app.Activity
+import android.content.ActivityNotFoundException
+import android.content.BroadcastReceiver
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.wifi.ScanResult
+import android.net.wifi.WifiConfiguration
+import android.net.wifi.WifiInfo
+import android.net.wifi.WifiManager
+import android.net.wifi.WifiNetworkSuggestion
+import android.net.wifi.SupplicantState
+import android.os.Build
+import android.provider.Settings
+import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.ActivityResultRegistryOwner
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
+import java.util.Locale
+import java.util.UUID
+
+/** The settings window owns the system approval result. Wi-Fi connectivity is read separately. */
+internal class DesktopWifiConnections(
+    private val context: Context,
+    private val onChanged: () -> Unit,
+    private val offerSystemSettings: (String) -> Unit,
+) {
+    enum class Security(val label: String, val needsPassword: Boolean = false) {
+        Open("开放"), Owe("增强型开放"), Psk("WPA/WPA2", true), Sae("WPA3", true), System("系统认证")
+    }
+
+    val manager = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+    private val supportsSae by lazy { Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && manager?.isWpa3SaeSupported == true }
+    private val supportsOwe by lazy { Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && manager?.isEnhancedOpenSupported == true }
+    private val connectivity = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+    private val resultKey = "desktop-wifi-" + UUID.randomUUID()
+    private var approval: ActivityResultLauncher<Intent>? = null
+    private var submittedSsid: String? = null
+    private var observing = false
+    var notice: String? = null
+        private set
+    private val changes = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (observing) onChanged()
+        }
+    }
+
+    fun observe() {
+        if (observing) return
+        val filter = IntentFilter(WifiManager.NETWORK_STATE_CHANGED_ACTION).apply {
+            addAction(WifiManager.SCAN_RESULTS_AVAILABLE_ACTION)
+            addAction(WifiManager.WIFI_STATE_CHANGED_ACTION)
+        }
+        ContextCompat.registerReceiver(context, changes, filter, ContextCompat.RECEIVER_EXPORTED)
+        observing = true
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && submittedSsid != null) approvalLauncher()
+    }
+
+    fun detach() {
+        if (observing) context.unregisterReceiver(changes)
+        observing = false
+        approval?.unregister()
+        approval = null
+    }
+
+    @Suppress("DEPRECATION")
+    fun currentNetwork(): String = try {
+        val wifi = connectivity.allNetworks.asSequence().mapNotNull(connectivity::getNetworkCapabilities).firstOrNull {
+            it.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) && !it.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+        }
+        fun networkName(info: WifiInfo?) = info?.ssid?.removeSurrounding("\"")?.takeIf { it.isNotBlank() && it != "<unknown ssid>" }
+        val transport = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) wifi?.transportInfo as? WifiInfo else null
+        val link = try { manager?.connectionInfo } catch (_: SecurityException) { null }
+        val ssid = networkName(transport) ?: networkName(link)
+        if (wifi != null) ssid ?: "已连接，系统未提供网络名称" else when (link?.supplicantState) {
+            SupplicantState.COMPLETED -> "${ssid ?: "Wi-Fi"} 已关联，尚未确认网络可用"
+            SupplicantState.ASSOCIATING, SupplicantState.ASSOCIATED, SupplicantState.AUTHENTICATING,
+            SupplicantState.FOUR_WAY_HANDSHAKE, SupplicantState.GROUP_HANDSHAKE -> "正在连接"
+            SupplicantState.INVALID, SupplicantState.UNINITIALIZED, null -> "系统暂未提供连接状态"
+            else -> "未连接"
+        }
+    } catch (_: SecurityException) {
+        "系统拒绝读取当前 Wi-Fi 连接状态"
+    }
+
+    fun security(scan: ScanResult): Security {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val types = try {
+                scan.securityTypes
+            } catch (_: NullPointerException) {
+                // Some vendor results omit the field that Android's security-type parser reads.
+                return Security.System
+            }
+            if (types.isEmpty()) return Security.System
+            if (types.all { it == WifiInfo.SECURITY_TYPE_PSK || it == WifiInfo.SECURITY_TYPE_SAE }) {
+                return when {
+                    WifiInfo.SECURITY_TYPE_SAE in types && supportsSae -> Security.Sae
+                    WifiInfo.SECURITY_TYPE_PSK in types -> Security.Psk
+                    else -> Security.System
+                }
+            }
+            if (types.all { it == WifiInfo.SECURITY_TYPE_OPEN || it == WifiInfo.SECURITY_TYPE_OWE }) {
+                return when {
+                    WifiInfo.SECURITY_TYPE_OWE in types && supportsOwe -> Security.Owe
+                    WifiInfo.SECURITY_TYPE_OPEN in types -> Security.Open
+                    else -> Security.System
+                }
+            }
+            return Security.System
+        }
+        val caps = scan.capabilities.orEmpty().uppercase(Locale.ROOT)
+        return when {
+            caps.isBlank() || '?' in caps || listOf("EAP", "WEP", "WAPI", "DPP", "OSEN").any(caps::contains) -> Security.System
+            "SAE" in caps && supportsSae -> Security.Sae
+            "PSK" in caps -> Security.Psk
+            "OWE" in caps && supportsOwe -> Security.Owe
+            "OWE_TRANSITION" in caps -> Security.Open
+            listOf("SAE", "OWE", "WPA", "RSN").any(caps::contains) -> Security.System
+            else -> Security.Open
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    fun connect(ssid: String, security: Security, password: String) {
+        val manager = manager ?: return report("系统未提供 Wi-Fi 服务。")
+        if (security == Security.System) {
+            systemSettings("此网络的认证方式需要在系统 Wi-Fi 设置中配置。")
+            return
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val builder = WifiNetworkSuggestion.Builder().setSsid(ssid)
+                when (security) {
+                    Security.Sae -> builder.setWpa3Passphrase(password)
+                    Security.Psk -> builder.setWpa2Passphrase(password)
+                    Security.Owe -> builder.setIsEnhancedOpen(true)
+                    else -> Unit
+                }
+                val suggestion = builder.build()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    requestApproval(ssid, suggestion)
+                } else {
+                    val result = manager.addNetworkSuggestions(listOf(suggestion))
+                    report(if (result == WifiManager.STATUS_NETWORK_SUGGESTIONS_SUCCESS) "已为 $ssid 提交网络建议，系统决定是否连接。"
+                        else "系统未接受 $ssid 的网络建议（状态码 $result）。")
+                }
+            } else {
+                val config = WifiConfiguration().apply {
+                    SSID = "\"$ssid\""
+                    if (security == Security.Psk) {
+                        allowedKeyManagement.set(WifiConfiguration.KeyMgmt.WPA_PSK)
+                        preSharedKey = "\"$password\""
+                    } else allowedKeyManagement.set(WifiConfiguration.KeyMgmt.NONE)
+                }
+                val id = manager.addNetwork(config)
+                report(if (id >= 0 && manager.enableNetwork(id, true)) "已请求连接 $ssid。"
+                    else "系统未接受 $ssid 的连接请求。")
+            }
+        } catch (_: IllegalArgumentException) {
+            report("系统不接受此网络名称、认证方式或密码格式。")
+        } catch (_: SecurityException) {
+            systemSettings("系统拒绝本应用发起这次 Wi-Fi 连接。")
+        }
+    }
+
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.R)
+    private fun approvalLauncher(): ActivityResultLauncher<Intent>? {
+        approval?.let { return it }
+        val registry = (context as? ActivityResultRegistryOwner)?.activityResultRegistry ?: return null
+        return registry.register(resultKey, ActivityResultContracts.StartActivityForResult()) { result ->
+            val target = submittedSsid ?: return@register
+            submittedSsid = null
+            val message = when (result.resultCode) {
+                Activity.RESULT_CANCELED -> "已取消保存 $target。"
+                Activity.RESULT_OK -> when (result.data?.getIntegerArrayListExtra(Settings.EXTRA_WIFI_NETWORK_RESULT_LIST)?.singleOrNull()) {
+                    Settings.ADD_WIFI_RESULT_SUCCESS -> "系统已保存 $target。"
+                    Settings.ADD_WIFI_RESULT_ALREADY_EXISTS -> "系统已保存过 $target。"
+                    Settings.ADD_WIFI_RESULT_ADD_OR_UPDATE_FAILED -> "系统未能保存 $target。"
+                    else -> "系统未返回 $target 的保存结果。"
+                }
+                else -> "系统未返回 $target 的确认结果。"
+            }
+            report(message)
+        }.also { approval = it }
+    }
+
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.R)
+    private fun requestApproval(ssid: String, suggestion: WifiNetworkSuggestion) {
+        val launcher = approvalLauncher()
+        if (launcher == null) {
+            systemSettings("此窗口无法接收系统的 Wi-Fi 确认结果。")
+            return
+        }
+        submittedSsid?.let { report("请先完成 $it 的系统确认。"); return }
+        val intent = Intent(Settings.ACTION_WIFI_ADD_NETWORKS)
+        val handler = context.packageManager.queryIntentActivities(intent, PackageManager.MATCH_SYSTEM_ONLY or PackageManager.MATCH_DEFAULT_ONLY)
+            .firstOrNull { it.activityInfo.exported }?.activityInfo
+        if (handler == null) {
+            systemSettings("此设备没有向应用提供可确认添加 Wi-Fi 网络的系统界面。")
+            return
+        }
+        intent.component = ComponentName(handler.packageName, handler.name)
+        submittedSsid = ssid
+        report("等待系统确认 $ssid。")
+        try {
+            // AOSP Settings AddAppNetworksFragment requests connection after saving a single network.
+            launcher.launch(intent.putParcelableArrayListExtra(Settings.EXTRA_WIFI_NETWORK_LIST, arrayListOf(suggestion)))
+        } catch (_: ActivityNotFoundException) {
+            submittedSsid = null
+            systemSettings("此设备没有用于确认添加 Wi-Fi 网络的系统界面。")
+        } catch (_: SecurityException) {
+            submittedSsid = null
+            systemSettings("系统拒绝打开 Wi-Fi 网络确认界面。")
+        }
+    }
+
+    private fun report(message: String) {
+        notice = message
+        onChanged()
+    }
+
+    private fun systemSettings(reason: String) {
+        report(reason)
+        offerSystemSettings(reason)
+    }
+}

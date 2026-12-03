@@ -102,16 +102,52 @@ class DesktopSettingsPanel(
     private var profileName: TextView? = null
     private var profileAvatar: ImageView? = null
     private var awaitingRadioPermission = false
+    private val wifiConnections = DesktopWifiConnections(context, {
+        if (isAttachedToWindow && selectedCategory == Category.Wifi) renderCategory(Category.Wifi, false)
+    }, { reason -> offerRadioSettings("Wi-Fi 连接", reason, Settings.ACTION_WIFI_SETTINGS) })
     private val discoveredBluetooth = linkedMapOf<String, android.bluetooth.BluetoothDevice>()
+    private class BluetoothConnection(val address: String, val name: String) {
+        var waiting = true
+        var request = "正在向 CORE 提交连接请求"
+        var observed: String? = null
+    }
+    private var bluetoothConnection: BluetoothConnection? = null
     private var bluetoothReceiverRegistered = false
     private val bluetoothReceiver = object : android.content.BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             @Suppress("DEPRECATION")
             val device = intent.getParcelableExtra<android.bluetooth.BluetoothDevice>(android.bluetooth.BluetoothDevice.EXTRA_DEVICE)
-            if (device != null && intent.action == android.bluetooth.BluetoothDevice.ACTION_FOUND) {
-                runCatching { discoveredBluetooth[device.address] = device }
-                if (selectedCategory == Category.Bluetooth) renderCategory(Category.Bluetooth, false)
+            if (device == null) return
+            when (intent.action) {
+                android.bluetooth.BluetoothDevice.ACTION_FOUND -> discoveredBluetooth[device.address] = device
+                android.bluetooth.BluetoothDevice.ACTION_BOND_STATE_CHANGED -> Unit
+                else -> {
+                    val current = bluetoothConnection?.takeIf { it.address == device.address } ?: return
+                    current.observed = when (intent.action) {
+                        android.bluetooth.BluetoothDevice.ACTION_ACL_CONNECTED -> "蓝牙链路已连接"
+                        android.bluetooth.BluetoothDevice.ACTION_ACL_DISCONNECTED -> "蓝牙链路已断开"
+                        android.bluetooth.BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED,
+                        android.bluetooth.BluetoothHeadset.ACTION_CONNECTION_STATE_CHANGED,
+                        BluetoothAdapter.ACTION_CONNECTION_STATE_CHANGED -> {
+                            val (profile, extra) = when (intent.action) {
+                                android.bluetooth.BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED -> "媒体音频" to android.bluetooth.BluetoothProfile.EXTRA_STATE
+                                android.bluetooth.BluetoothHeadset.ACTION_CONNECTION_STATE_CHANGED -> "通话音频" to android.bluetooth.BluetoothProfile.EXTRA_STATE
+                                else -> "蓝牙配置" to BluetoothAdapter.EXTRA_CONNECTION_STATE
+                            }
+                            val value = when (intent.getIntExtra(extra, -1)) {
+                                android.bluetooth.BluetoothProfile.STATE_CONNECTED -> "已连接"
+                                android.bluetooth.BluetoothProfile.STATE_DISCONNECTED -> "已断开"
+                                android.bluetooth.BluetoothProfile.STATE_CONNECTING -> "正在连接"
+                                android.bluetooth.BluetoothProfile.STATE_DISCONNECTING -> "正在断开"
+                                else -> return
+                            }
+                            profile + value
+                        }
+                        else -> return
+                    }
+                }
             }
+            if (selectedCategory == Category.Bluetooth && isAttachedToWindow) renderCategory(Category.Bluetooth, false)
         }
     }
     private var state = store.load()
@@ -182,6 +218,7 @@ class DesktopSettingsPanel(
     }
 
     override fun onDetachedFromWindow() {
+        wifiConnections.detach()
         if (bluetoothReceiverRegistered) {
             context.unregisterReceiver(bluetoothReceiver)
             bluetoothReceiverRegistered = false
@@ -906,8 +943,14 @@ class DesktopSettingsPanel(
     }
 
     private fun buildWifiPage(parent: LinearLayout) = with(parent) {
-        val manager = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+        val manager = wifiConnections.manager ?: run {
+            addView(infoRow("无线局域网", "设备未提供 Wi-Fi 服务"))
+            return@with
+        }
+        wifiConnections.observe()
         addView(infoRow("无线局域网", DesktopRadioState.wifi(manager).label))
+        addView(infoRow("当前网络", wifiConnections.currentNetwork()))
+        wifiConnections.notice?.let { addView(infoRow("连接请求", it)) }
         val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
         if (!granted) {
             addView(radioPermissionRow("授予位置权限", "扫描附近的 Wi-Fi 网络需要位置权限。") {
@@ -917,17 +960,24 @@ class DesktopSettingsPanel(
                 )
             })
         } else {
-            val networks = runCatching { manager.scanResults }.getOrNull().orEmpty()
-                .filter { it.SSID.isNotBlank() }.distinctBy { it.SSID }.sortedByDescending { it.level }
-            if (networks.isEmpty()) addView(infoRow("附近网络", "暂无扫描结果；请开启位置服务并刷新"))
-            networks.forEach { network ->
-                addView(actionRow(network.SSID, "信号 ${WifiManager.calculateSignalLevel(network.level, 5) + 1}/5 · 点击连接") {
-                    connectWifi(manager, network.SSID, network.capabilities.orEmpty())
+            val networks = try {
+                manager.scanResults.filter { it.SSID.isNotBlank() }.sortedByDescending { it.level }
+                    .map { it to wifiConnections.security(it) }.distinctBy { it.first.SSID to it.second }
+            } catch (_: SecurityException) {
+                addView(infoRow("附近网络", "系统拒绝读取扫描结果，请检查位置权限和位置服务。"))
+                null
+            }
+            if (networks != null && networks.isEmpty()) addView(infoRow("附近网络", "暂无扫描结果；请开启位置服务并刷新"))
+            networks.orEmpty().forEach { (network, security) ->
+                addView(actionRow(network.SSID, "${security.label} · 信号 ${WifiManager.calculateSignalLevel(network.level, 5) + 1}/5 · 点击连接") {
+                    connectWifi(network.SSID, security)
                 })
             }
             addView(actionRow("刷新附近网络", "系统可能限制扫描频率") {
-                runCatching { manager.startScan() }
-                postDelayed({ if (isAttachedToWindow && selectedCategory == Category.Wifi) renderCategory(Category.Wifi, false) }, 1800)
+                val message = try {
+                    if (manager.startScan()) "已请求扫描，列表将在系统返回结果后更新。" else "系统暂未启动扫描，请稍后再试。"
+                } catch (_: SecurityException) { "系统拒绝扫描，请检查 Wi-Fi 位置权限和位置服务。" }
+                DesktopFeedback.show(this@DesktopSettingsPanel, message)
             })
         }
         addView(actionRow("系统网络设置", "查看系统保存的网络和连接状态") {
@@ -935,49 +985,35 @@ class DesktopSettingsPanel(
         })
     }
 
-    private fun connectWifi(manager: WifiManager, ssid: String, capabilities: String) {
-        if (capabilities.contains("EAP", true) || capabilities.contains("WEP", true)) {
-            DesktopFeedback.show(this, "此网络需要在系统 Wi-Fi 设置中连接")
-            context.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS))
+    private fun connectWifi(ssid: String, security: DesktopWifiConnections.Security) {
+        if (security == DesktopWifiConnections.Security.System) {
+            wifiConnections.connect(ssid, security, "")
             return
         }
-        val secured = capabilities.contains("PSK", true) || capabilities.contains("SAE", true)
         val input = TextInputEditText(context).apply {
             hint = "网络密码"
+            isSaveEnabled = false
             inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
         }
         val dialog = com.google.android.material.dialog.MaterialAlertDialogBuilder(context)
             .setTitle("连接 $ssid")
             .setNegativeButton("取消", null)
-            .setPositiveButton("连接") { _, _ ->
-                val password = input.text?.toString().orEmpty()
-                val result = runCatching {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        val builder = android.net.wifi.WifiNetworkSuggestion.Builder().setSsid(ssid)
-                        if (secured) {
-                            if (capabilities.contains("SAE", true) && !capabilities.contains("PSK", true)) builder.setWpa3Passphrase(password)
-                            else builder.setWpa2Passphrase(password)
-                        }
-                        manager.addNetworkSuggestions(listOf(builder.build())) == WifiManager.STATUS_NETWORK_SUGGESTIONS_SUCCESS
-                    } else {
-                        @Suppress("DEPRECATION")
-                        val config = android.net.wifi.WifiConfiguration().apply {
-                            SSID = "\"$ssid\""
-                            if (secured) preSharedKey = "\"$password\"" else allowedKeyManagement.set(android.net.wifi.WifiConfiguration.KeyMgmt.NONE)
-                        }
-                        @Suppress("DEPRECATION")
-                        val id = manager.addNetwork(config)
-                        @Suppress("DEPRECATION")
-                        id >= 0 && manager.enableNetwork(id, true)
-                    }
-                }
-                DesktopFeedback.show(this, result.fold(
-                    { if (it) "已提交连接请求；如系统提示请允许连接" else "连接请求未被系统接受，请打开系统网络设置" },
-                    { "连接失败：${it.message}" },
-                ))
-            }
-        if (secured) dialog.setView(input)
+            .setPositiveButton("连接") { _, _ -> wifiConnections.connect(ssid, security, input.text?.toString().orEmpty()) }
+        if (security.needsPassword) dialog.setView(input)
         dialog.show()
+    }
+
+    private fun offerRadioSettings(title: String, reason: String, settingsAction: String) {
+        com.google.android.material.dialog.MaterialAlertDialogBuilder(context)
+            .setTitle(title).setMessage(reason)
+            .setNegativeButton("取消", null)
+            .setPositiveButton("打开系统设置") { _, _ ->
+                try {
+                    context.startActivity(Intent(settingsAction))
+                } catch (_: android.content.ActivityNotFoundException) {
+                    DesktopFeedback.show(this, "此设备未提供对应的系统设置页面。")
+                }
+            }.show()
     }
 
     private fun buildBluetoothPage(parent: LinearLayout) = with(parent) {
@@ -996,8 +1032,8 @@ class DesktopSettingsPanel(
                     val paired = adapter.bondedDevices.orEmpty().map { (it.name ?: "蓝牙设备") to it.address }.sortedBy { it.first }
                     if (paired.isEmpty()) devices.addView(infoRow("已配对设备", "没有已配对设备"))
                     for ((name, address) in paired) {
-                        devices.addView(actionRow(name, "$address · 点击在系统设置中连接") {
-                            context.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+                        devices.addView(actionRow(name, "$address · 点击连接") {
+                            connectBondedBluetooth(name, address)
                         })
                     }
                     if (radio == DesktopRadioState.On) {
@@ -1019,6 +1055,10 @@ class DesktopSettingsPanel(
             }
         }
         addView(infoRow("蓝牙", radio.label))
+        if (radio.checked != null) bluetoothConnection?.let { selection ->
+            addView(infoRow("连接请求 · ${selection.name}", selection.request))
+            selection.observed?.let { addView(infoRow("系统反馈 · ${selection.name}", it)) }
+        }
         if (radio == DesktopRadioState.NearbyPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             addView(radioPermissionRow("授予附近设备权限", "读取已配对的蓝牙设备需要附近设备权限。") {
                 awaitingRadioPermission = true
@@ -1028,6 +1068,35 @@ class DesktopSettingsPanel(
         addView(actionRow("系统蓝牙设置", "连接或断开已配对设备") {
             context.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
         })
+    }
+
+    private fun connectBondedBluetooth(name: String, address: String) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
+        ) {
+            renderCategory(Category.Bluetooth, false)
+            awaitingRadioPermission = true
+            (context as? Activity)?.requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT), 4208)
+            return
+        }
+        if (bluetoothConnection?.let { it.address == address && it.waiting } == true) return
+        observeBluetooth()
+        val selection = BluetoothConnection(address, name)
+        bluetoothConnection = selection
+        renderCategory(Category.Bluetooth, false)
+        CoreIoDispatcher.execute {
+            val result = try { PrivilegedCoreClient(context.applicationContext).connectBondedBluetooth(address) }
+                catch (error: Exception) { PrivilegedCoreClient.Result(false, "无法访问已授权的 CORE（${error.javaClass.simpleName}）") }
+            post {
+                if (bluetoothConnection !== selection) return@post
+                selection.waiting = false
+                selection.request = result.response
+                if (isAttachedToWindow && selectedCategory == Category.Bluetooth) {
+                    renderCategory(Category.Bluetooth, false)
+                    if (!result.success) offerRadioSettings("连接 $name", result.response, Settings.ACTION_BLUETOOTH_SETTINGS)
+                }
+            }
+        }
     }
 
     private fun pairBluetoothDevice(device: android.bluetooth.BluetoothDevice) {
@@ -1055,16 +1124,27 @@ class DesktopSettingsPanel(
             (context as? Activity)?.requestPermissions(arrayOf(permission), 4210)
             return
         }
-        if (!bluetoothReceiverRegistered) {
-            val filter = IntentFilter(android.bluetooth.BluetoothDevice.ACTION_FOUND)
-            if (Build.VERSION.SDK_INT >= 33) context.registerReceiver(bluetoothReceiver, filter, Context.RECEIVER_EXPORTED)
-            else context.registerReceiver(bluetoothReceiver, filter)
-            bluetoothReceiverRegistered = true
-        }
+        observeBluetooth()
         discoveredBluetooth.clear()
-        val started = runCatching { adapter.startDiscovery() }.getOrDefault(false)
-        DesktopFeedback.show(this, if (started) "正在搜索附近设备" else "搜索未启动，请检查蓝牙状态")
+        val message = try {
+            if (adapter.startDiscovery()) "正在搜索附近设备" else "搜索未启动，请检查蓝牙状态"
+        } catch (_: SecurityException) { "系统拒绝搜索蓝牙设备，请检查应用的扫描权限。" }
+        DesktopFeedback.show(this, message)
         renderCategory(Category.Bluetooth, false)
+    }
+
+    private fun observeBluetooth() {
+        if (bluetoothReceiverRegistered) return
+        val filter = IntentFilter(android.bluetooth.BluetoothDevice.ACTION_FOUND).apply {
+            addAction(android.bluetooth.BluetoothDevice.ACTION_BOND_STATE_CHANGED)
+            addAction(android.bluetooth.BluetoothDevice.ACTION_ACL_CONNECTED)
+            addAction(android.bluetooth.BluetoothDevice.ACTION_ACL_DISCONNECTED)
+            addAction(android.bluetooth.BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED)
+            addAction(android.bluetooth.BluetoothHeadset.ACTION_CONNECTION_STATE_CHANGED)
+            addAction(BluetoothAdapter.ACTION_CONNECTION_STATE_CHANGED)
+        }
+        ContextCompat.registerReceiver(context, bluetoothReceiver, filter, ContextCompat.RECEIVER_EXPORTED)
+        bluetoothReceiverRegistered = true
     }
     private fun buildWindowSettings(parent: LinearLayout) = with(parent) {
                 addView(choiceRow("窗口管理方式", DesktopWindowMode.entries, state.windowMode, ::windowModeLabel) {

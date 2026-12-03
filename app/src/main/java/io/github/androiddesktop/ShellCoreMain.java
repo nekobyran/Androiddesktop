@@ -487,8 +487,12 @@ public final class ShellCoreMain {
         final String operation = parts.length == 0 ? "" : parts[0];
         switch (operation) {
             case "ping":
-                return "OK shellUid=" + Process.myUid() + " pid=" + Process.myPid() + " protocol=21"
+                return "OK shellUid=" + Process.myUid() + " pid=" + Process.myPid() + " protocol=" + PrivilegedCoreClient.CORE_PROTOCOL_VERSION
                         + " trustedDisplayAllowed=" + canCreateTrustedDisplay();
+
+            case "bluetooth-connect":
+                if (parts.length != 2) return "ERR bluetooth-connect 请选择一个已配对蓝牙设备";
+                return CoreBluetoothConnection.connect(ShellContext.INSTANCE, parts[1]);
 
             case "workspace-visibility": {
                 if (parts.length != 3 || !("true".equals(parts[1]) || "false".equals(parts[1]))) {

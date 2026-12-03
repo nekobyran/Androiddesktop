@@ -35,6 +35,17 @@ class PrivilegedCoreClient(context: Context) {
 
     private val authToken = CoreAuthTokenStore(context.applicationContext).ensureToken()
 
+    fun connectBondedBluetooth(address: String): Result {
+        if (!android.bluetooth.BluetoothAdapter.checkBluetoothAddress(address)) return Result(false, "蓝牙设备地址无效")
+        val result = request("bluetooth-connect|$address", readTimeoutMs = 8_000)
+        return when {
+            result.response == "OK bluetooth-connect" -> Result(true, "系统已受理连接请求")
+            result.response.startsWith("ERR bluetooth-connect ") -> Result(false, result.response.removePrefix("ERR bluetooth-connect "))
+            result.response.startsWith("SocketTimeoutException") -> Result(false, "CORE 未在时限内返回结果，连接状态请以系统反馈为准")
+            else -> Result(false, "已授权的 CORE 未连接或版本不支持蓝牙连接")
+        }
+    }
+
         fun ping(timeoutMs: Int = 1_500): Result {
         val raw = request(
             "ping",
@@ -479,7 +490,7 @@ class PrivilegedCoreClient(context: Context) {
         @Volatile private var orphanSessionsReclaimed = false
         private var processInputChannel: InputChannel? = null
 
-        const val CORE_PROTOCOL_VERSION = 21
+        const val CORE_PROTOCOL_VERSION = 22
 
         fun isCurrentProtocolResponse(value: String): Boolean =
             value.startsWith("OK") && value.split(' ').contains("protocol=$CORE_PROTOCOL_VERSION")
