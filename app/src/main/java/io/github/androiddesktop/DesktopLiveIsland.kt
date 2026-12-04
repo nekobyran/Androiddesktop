@@ -1,9 +1,5 @@
 package io.github.androiddesktop
 
-import android.animation.Animator
-import android.animation.AnimatorListenerAdapter
-import android.animation.AnimatorSet
-import android.animation.ObjectAnimator
 import android.app.Activity
 import android.app.PendingIntent
 import android.content.ComponentName
@@ -575,65 +571,23 @@ class DesktopLiveIsland(
             return
         }
 
-        val changedPage = displayedPage != ref
         val newPage = buildInlinePage(ref)
         updateInlineControls()
         displayedPage = ref
         inlineSignature = signature
-        if (changedPage) {
-            swapInlinePage(newPage, direction)
-        } else {
-            AppMotion.cancel(pageHost)
-            pageHost.removeAllViews()
-            pageHost.addView(newPage, FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT,
-            ))
-        }
+        swapInlinePage(newPage, direction)
     }
 
     private fun swapInlinePage(newPage: View, direction: Int) {
         AppMotion.cancel(pageHost)
         val oldPage = pageHost.getChildAt(0)
-        val params = FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT,
-        )
-        if (oldPage == null || AppMotion.reducedMotion(activity)) {
-            pageHost.removeAllViews()
-            pageHost.addView(newPage, params)
-            return
+        if (oldPage != null) {
+            if (oldPage.hasFocus()) touchHost.requestFocus()
+            deactivatePage(oldPage)
         }
-
-        if (oldPage.hasFocus()) touchHost.requestFocus()
-        deactivatePage(oldPage)
-        val sign = if (direction >= 0) 1 else -1
-        newPage.alpha = 0f
-        newPage.translationX = dp(16).toFloat() * sign
-        pageHost.addView(newPage, params)
-        val set = AnimatorSet().apply {
-            playTogether(
-                ObjectAnimator.ofFloat(oldPage, View.ALPHA, oldPage.alpha, 0f),
-                ObjectAnimator.ofFloat(oldPage, View.TRANSLATION_X, oldPage.translationX, -dp(10).toFloat() * sign),
-                ObjectAnimator.ofFloat(newPage, View.ALPHA, 0f, 1f),
-                ObjectAnimator.ofFloat(newPage, View.TRANSLATION_X, newPage.translationX, 0f),
-            )
-            duration = MotionTokens.PopoverMs
-            interpolator = MotionTokens.EaseOut
-            addListener(object : AnimatorListenerAdapter() {
-                private var finished = false
-                private fun finish(cancelled: Boolean) {
-                    if (finished) return
-                    finished = true
-                    pageHost.removeView(oldPage)
-                    if (!cancelled) {
-                        newPage.alpha = 1f
-                        newPage.translationX = 0f
-                    }
-                }
-                override fun onAnimationEnd(animation: Animator) = finish(cancelled = false)
-                override fun onAnimationCancel(animation: Animator) = finish(cancelled = true)
-            })
-        }
-        AppMotion.start(pageHost, set)
+        // The stable pageHost shell owns clipping and dimensions. Every notification, media,
+        // tap and swipe transition funnels here, using the same cross-fade and overdamped travel.
+        AppMotion.swapContent(pageHost, newPage, direction)
     }
 
     private fun deactivatePage(view: View) {

@@ -28,6 +28,10 @@ internal class WebAppShellHost(
     private var session = ""
     private var disposed = false
     private var state = JSONObject()
+    private var displayProfile: GlobalUiScale.Profile? = null
+    private var viewportWidthCss = 0.0
+    private var appliedDisplayProfile: GlobalUiScale.Profile? = null
+    private var appliedViewportWidthCss = -1.0
     private var pendingTouch: PendingTouch? = null
     private var touchSelection: TouchSelection? = null
     private val mainPath = "$PREFIX/$page"
@@ -38,6 +42,21 @@ internal class WebAppShellHost(
     }
 
     private data class TouchSelection(val source: WebPageSelection, val text: String?)
+
+    init {
+        view.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+            if (!disposed && (left != oldLeft || top != oldTop || right != oldRight || bottom != oldBottom)) {
+                val profile = displayProfile
+                if (profile != null) {
+                    applyDisplayProfile(
+                        profile,
+                        GlobalUiScale.viewportWidthCss(profile, view.width),
+                        force = true,
+                    )
+                }
+            }
+        }
+    }
 
     @SuppressLint("ClickableViewAccessibility")
     fun bindSelection(source: () -> WebPageSelection?) {
@@ -123,12 +142,18 @@ internal class WebAppShellHost(
             setSupportMultipleWindows(false)
             javaScriptCanOpenWindowsAutomatically = false
         }
+        displayProfile?.let { applyDisplayProfile(it, viewportWidthCss, force = true) }
         view.webViewClient = object : WebViewClient() {
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                 closePort()
             }
 
+            override fun onPageCommitVisible(view: WebView?, url: String?) {
+                dispatchCurrentDisplayProfile(force = true)
+            }
+
             override fun onPageFinished(view: WebView?, url: String?) {
+                dispatchCurrentDisplayProfile(force = true)
                 if (!disposed && url == mainUrl) bindPort()
             }
 
@@ -170,6 +195,22 @@ internal class WebAppShellHost(
     fun updateState(next: JSONObject) {
         state = next
         sendEvent("web.state", next)
+    }
+
+    fun applyDisplayProfile(profile: GlobalUiScale.Profile, viewportWidthCss: Double, force: Boolean = false) {
+        if (disposed) return
+        displayProfile = profile
+        this.viewportWidthCss = viewportWidthCss
+        if (!force && profile == appliedDisplayProfile &&
+            kotlin.math.abs(viewportWidthCss - appliedViewportWidthCss) < 0.5) return
+        appliedDisplayProfile = profile
+        appliedViewportWidthCss = viewportWidthCss
+        GlobalUiScale.applyDisplayProfileToWebView(view, profile, viewportWidthCss)
+    }
+
+    private fun dispatchCurrentDisplayProfile(force: Boolean) {
+        val profile = displayProfile ?: return
+        applyDisplayProfile(profile, GlobalUiScale.viewportWidthCss(profile, view.width), force)
     }
 
     private fun bindPort() {

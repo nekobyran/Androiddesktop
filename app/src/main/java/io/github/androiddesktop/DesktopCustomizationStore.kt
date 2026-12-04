@@ -300,7 +300,7 @@ data class DesktopCustomization(
     val bottomBarShowClock: Boolean = true,
     val bottomBarShowSystemInfo: Boolean = true,
     val bottomBarShowRunningApps: Boolean = true,
-    val startMenuStyle: DesktopStartMenuStyle = DesktopStartMenuStyle.Windows11,
+    val startMenuStyle: DesktopStartMenuStyle = DesktopStartMenuStyle.Tiles,
 
     /** 需求 18：终端外观（背景不透明度 0..100 / 字号 sp / 模拟透明背景）。 */
     val terminalBackgroundOpacity: Int = 85,

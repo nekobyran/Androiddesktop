@@ -24,31 +24,6 @@ import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
 /**
- * 过阻尼弹簧阶跃响应（ζ > 1）作为插值曲线：归一化到 f(0)=0、f(1)=1，
- * 全程严格单调、无回弹。系数只在构造时算一次，插值不分配对象。
- */
-private class OverdampedSpringInterpolator(
-    private val zeta: Float,
-    private val omega: Float,
-) : TimeInterpolator {
-    private val root = kotlin.math.sqrt(zeta * zeta - 1f)
-    private val omegaD = omega * root
-    private val zetaOverRoot = zeta / root
-    private val settle = step(1f)
-
-    private fun step(t: Float): Float {
-        val decay = kotlin.math.exp(-zeta * omega * t)
-        return 1f - decay * (kotlin.math.cosh(omegaD * t) + zetaOverRoot * kotlin.math.sinh(omegaD * t))
-    }
-
-    override fun getInterpolation(input: Float): Float {
-        if (input <= 0f) return 0f
-        if (input >= 1f) return 1f
-        return (step(input) / settle).coerceIn(0f, 1f)
-    }
-}
-
-/**
  * DMS Connected 模式弹层。
  *
  * 顶栏与卡片共用一块连续表面：卡片上沿不画圆角，而是用默认 23dp 的 concave 连接弧
@@ -79,8 +54,7 @@ internal class DmsConnectedPopout(
 
         private val OpeningInterpolator: TimeInterpolator =
             PathInterpolator(0f, 0f, 0f, 1f)
-        private val MorphInterpolator: TimeInterpolator =
-            OverdampedSpringInterpolator(zeta = 1.2f, omega = 9f)
+        private val MorphInterpolator: TimeInterpolator = MotionTokens.OverdampedSettle
         private val EmphasizedSpline: TimeInterpolator = PathInterpolator(
             Path().apply {
                 moveTo(0f, 0f)
@@ -103,8 +77,8 @@ internal class DmsConnectedPopout(
     private var currentAnchor: View? = null
     private var currentWrapper: FrameLayout? = null
     private var sectionBar: DesktopTopBarLayout? = null
-    private var currentSection: View? = null
-    private var morphSourceSection: View? = null
+    private var currentSection: DesktopTopBarLayout.ConnectedSection? = null
+    private var morphSourceSection: DesktopTopBarLayout.ConnectedSection? = null
     private var morphFraction = 1f
     private var detachedFromSection = false
     private var sectionFrom: FloatArray? = null
@@ -193,16 +167,18 @@ internal class DmsConnectedPopout(
         morphFraction = if (switching) 0f else 1f
         if (sectionBar !== target.sectionBar) sectionBar?.setConnectedSectionEdges(null)
         sectionBar = target.sectionBar
-        currentSection = target.section?.view
+        currentSection = target.section
         detachedFromSection = target.detached
         sectionHostOffsetX = target.sectionHostOffsetX
         sectionFrom = target.sectionBar?.currentSectionEdges()
         sectionTo = target.section?.let { section ->
-            target.sectionBar?.extendedSectionEdges(
-                section, target.body.left - sectionHostOffsetX,
-                target.body.right - sectionHostOffsetX,
-                min(radiusPx, min(target.body.height(), target.body.width() / 2f)),
+            val geometry = target.sectionBar?.resolveConnectedGeometry(
+                section = section,
+                desiredLeft = target.body.left - sectionHostOffsetX,
+                desiredWidth = target.body.width(),
+                connectorRadius = min(radiusPx, min(target.body.height() / 2f, target.body.width() / 2f)),
             )
+            target.sectionBar?.extendedSectionEdges(section, requireNotNull(geometry))
         } ?: target.sectionBar?.restingSectionEdges()
 
         installContent(
@@ -347,10 +323,6 @@ internal class DmsConnectedPopout(
         // material views separate, including RTL and a possible second row.
         val sectionLeft = section?.let { max(safe.left, it.availableLeft + sectionHostOffsetX) } ?: safe.left
         val sectionRight = section?.let { min(safe.right, it.availableRight + sectionHostOffsetX) } ?: safe.right
-        val barCorner = if (section != null) minOf(sectionBar?.sectionCornerRadius ?: 0f,
-            (section.bottom - section.top) / 2f, max(0f, (sectionRight - sectionLeft - 1f) / 2f)) else 0f
-        val bodyLeftLimit = sectionLeft + barCorner
-        val bodyRightLimit = sectionRight - barCorner
 
         val localAnchor = anchor?.let {
             val location = IntArray(2)
@@ -372,12 +344,30 @@ internal class DmsConnectedPopout(
 
         val desiredWidth = if (requestedWidthPx > 0) requestedWidthPx
         else (widthDp.coerceAtLeast(1) * density).roundToInt()
-        val width = desiredWidth.coerceIn(1, max(1, (bodyRightLimit - bodyLeftLimit).toInt()))
         val autoTop = localBar.bottom
         val requestedTop = if (topY >= 0) (topY - hostLocation[1]).toFloat() else autoTop
         val top = (if (detached) max(requestedTop, autoTop) else requestedTop)
             .coerceIn(safe.top, max(safe.top, safe.bottom - 1f))
         val maxHeight = max(1, (safe.bottom - top).toInt())
+        val anchorCenter = localAnchor?.centerX() ?: (safe.right - desiredWidth / 2f)
+        val rawX = if (anchor != null) anchorCenter - desiredWidth / 2f else safe.right - desiredWidth
+        val desiredLeft = if (bodyX >= 0) (bodyX - hostLocation[0]).toFloat() else rawX
+        val sectionGeometry = if (section != null && sectionBar != null) {
+            sectionBar.resolveConnectedGeometry(
+                section = section,
+                desiredLeft = desiredLeft - sectionHostOffsetX,
+                desiredWidth = desiredWidth.toFloat(),
+                connectorRadius = radiusPx,
+                withinLeft = sectionLeft - sectionHostOffsetX,
+                withinRight = sectionRight - sectionHostOffsetX,
+            )
+        } else {
+            null
+        }
+        val width = sectionGeometry?.let { max(1, (it.bodyRight - it.bodyLeft).roundToInt()) }
+            ?: desiredWidth.coerceIn(1, max(1, (safe.right - safe.left).toInt()))
+        val x = sectionGeometry?.bodyLeft?.plus(sectionHostOffsetX)
+            ?: desiredLeft.coerceIn(safe.left, max(safe.left, safe.right - width))
 
         val contentHeight = if (requestedHeightPx > 0) {
             requestedHeightPx.coerceIn(1, maxHeight)
@@ -391,10 +381,6 @@ internal class DmsConnectedPopout(
             )
         }
 
-        val anchorCenter = localAnchor?.centerX() ?: (safe.right - width / 2f)
-        val rawX = if (anchor != null) anchorCenter - width / 2f else safe.right - width
-        val x = (if (bodyX >= 0) (bodyX - hostLocation[0]).toFloat() else rawX)
-            .coerceIn(bodyLeftLimit, max(bodyLeftLimit, bodyRightLimit - width))
         val rect = RectF(x, top, x + width, top + contentHeight)
 
         return Target(
@@ -522,19 +508,31 @@ internal class DmsConnectedPopout(
         host.layout(left, top, left + width, top + height)
         host.invalidate()
         val section = if (morphFraction < 0.5f) morphSourceSection ?: currentSection else currentSection
-        val corner = section?.let { minOf(sectionBar?.sectionCornerRadius ?: 0f, it.height / 2f, it.width / 2f) } ?: 0f
-        val connectorLeft = section?.let { sectionHostOffsetX + it.left + corner } ?: safeLeft
-        val connectorRight = section?.let { sectionHostOffsetX + it.right - corner } ?: safeRight
         val connectorRadius = min(radiusPx, min(body.height(), body.width() / 2f))
         val detached = detachedFromSection && morphFraction >= 0.5f
-        omitStartConnector = detached || body.left - connectorRadius < connectorLeft + 0.5f
-        omitEndConnector = detached || body.right + connectorRadius > connectorRight - 0.5f
+        val geometry = section?.let {
+            sectionBar?.resolveConnectedGeometry(
+                section = it,
+                desiredLeft = body.left - sectionHostOffsetX,
+                desiredWidth = body.width(),
+                connectorRadius = minOf(connectorRadius, body.height() / 2f),
+            )
+        }
+        if (geometry != null) {
+            omitStartConnector = detached || !geometry.connectLeft
+            omitEndConnector = detached || !geometry.connectRight
+        } else {
+            // Full-width mode keeps its existing straight-edge fallback.
+            omitStartConnector = detached || body.left - connectorRadius < safeLeft + 0.5f
+            omitEndConnector = detached || body.right + connectorRadius > safeRight - 0.5f
+        }
+        val surfaceRadius = geometry?.connectorRadius ?: radiusPx
         surfaceView?.setGeometry(
             bounds = body,
             barEdge = barEdge,
             omitStart = omitStartConnector,
             omitEnd = omitEndConnector,
-            radius = radiusPx,
+            radius = surfaceRadius,
             seamOverlap = if (section == null && !detached) seamOverlapPx else 0f,
         )
         applyEmergeTransform()
@@ -710,9 +708,9 @@ internal class DmsConnectedPopout(
         closing = false
         body.setEmpty()
         barTouchRect.setEmpty()
-        emergeProgress = 1f
         safeLeft = 0f
         safeRight = 0f
+        emergeProgress = 1f
     }
 
     private fun notifyDismiss() {

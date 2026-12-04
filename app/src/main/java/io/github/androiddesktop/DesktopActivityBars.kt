@@ -32,6 +32,9 @@ import kotlin.math.roundToInt
 import io.github.androiddesktop.MainActivity.ResizableLauncherLayout
 import io.github.androiddesktop.MainActivity.StartMenuScrollView
 
+private const val START_MENU_TILE_WIDTH_DP = 512
+private const val START_MENU_PINNED_WIDTH_DP = 480
+
 internal class DesktopActivityBarsState {
     var desktopSelectionController: DesktopSelectionController? = null
     /** 桌面上下文菜单的 1px 落点锚点；复用它让菜单跟随鼠标/手指落点。 */
@@ -40,6 +43,8 @@ internal class DesktopActivityBarsState {
     var startMenuBackdrop: StartMenuAttachedBackdrop? = null
     lateinit var scaleValueView: TextView
     var bottomBarIdentitySignature: List<String> = emptyList()
+    var startMenuBody: LinearLayout? = null
+    var startMenuAppsSignature: String = ""
     val isScaleValueViewInitialized get() = ::scaleValueView.isInitialized
 }
 
@@ -790,44 +795,17 @@ internal fun MainActivity.DesktopHost.buildStartMenuPanel(): View {
             color = Material3Tokens.OnSurfaceVariant,
         ).apply { setPadding(0, dp(2), 0, dp(10)) })
 
-        val apps = (launchableAppsCache ?: listOf(settingsApp(), fileManagerApp()))
-            .distinctBy { it.packageName }
-            .take(if (customization.startMenuStyle == DesktopStartMenuStyle.Windows11) 10 else 12)
-        if (customization.startMenuStyle == DesktopStartMenuStyle.Tiles) {
-            val board = DesktopStartTileBoard(this).apply {
-                configure(
-                    iconProvider = { app -> resolveAppIcon(app) },
-                    imageStore = startTileImages,
-                    onChooseImage = ::chooseStartTileImage,
-                    onBeforeZoom = { toggleStartMenu(false) },
-                    onTileClick = { tile, anchor -> openAppFromChrome(tile.app, anchor) },
-                )
-            }
-            startMenuTiles = board
-            content.addView(
-                board,
-                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
-            )
-            refreshStartMenuTiles(animate = false)
-        } else {
-            val grid = GridLayout(this).apply { columnCount = 5 }
-            apps.forEach { app ->
-                grid.addView(menuTile(app, large = false), GridLayout.LayoutParams().apply {
-                    width = dp(86)
-                    height = dp(76)
-                    setMargins(dp(3), dp(3), dp(3), dp(3))
-                })
-            }
-            // Win11 固定 5 列视觉不变；窄屏时横向滚动兜底，不把菜单撑宽。
-            content.addView(
-                HorizontalScrollView(this).apply {
-                    isHorizontalScrollBarEnabled = false
-                    overScrollMode = View.OVER_SCROLL_NEVER
-                    addView(grid, ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-                },
-                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
-            )
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
         }
+        barsState.startMenuBody = body
+        barsState.startMenuAppsSignature = ""
+        startMenuTiles = null
+        startMenuTileSignature = ""
+        content.addView(body, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        refreshStartMenuTiles(animate = false)
 
         // 窄屏可滚：磁贴/固定应用超出可用高度时在菜单内部滚动，面板本身不越界。
         val scroll = StartMenuScrollView(this).apply {
@@ -875,20 +853,23 @@ private fun MainActivity.DesktopHost.startMenuContentMaxHeightPx(): Int {
 }
 
 /**
- * 用真实通知快照重建开始菜单磁贴：按包名匹配 [DesktopNotificationRepository.snapshot]，
- * 有通知的应用升级为 2 列 span 并显示标题/正文预览与未读角标。内容变化走短动画，
- * 仅在开始菜单可见时刷新，隐藏时不轮播。
+ * 刷新开始菜单的用户应用列表和磁贴。应用列表变化时重建主体；磁贴再按包名匹配
+ * [DesktopNotificationRepository.snapshot]，有通知的应用升级为 2 列 span 并显示标题/正文预览
+ * 与未读角标。内容变化走短动画，仅在开始菜单可见时刷新，隐藏时不轮播。
  */
 private fun MainActivity.DesktopHost.refreshStartMenuTiles(animate: Boolean) {
     with(hostActivity) {
-        val board = startMenuTiles ?: return
-        if (customization.startMenuStyle != DesktopStartMenuStyle.Tiles) return
-        val availableApps = (launchableAppsCache ?: listOf(settingsApp(), fileManagerApp()))
-            .distinctBy { it.packageName }
-        if (availableApps.isEmpty()) {
-            board.bind(emptyList(), animate = false)
-            return
+        val style = customization.startMenuStyle
+        val availableApps = startMenuApps()
+        val appsSignature = style.name + "|" + availableApps.joinToString("|") {
+            "${it.instanceKey}:${it.label}"
         }
+        if (appsSignature != barsState.startMenuAppsSignature) {
+            barsState.startMenuAppsSignature = appsSignature
+            rebuildStartMenuBody(availableApps)
+        }
+        if (style != DesktopStartMenuStyle.Tiles || availableApps.isEmpty()) return
+        val board = startMenuTiles ?: return
         // 通知监听权限未授予时不使用任何缓存快照；只展示当前仍在通知栏的活跃通知。
         val listenerEnabled = androidx.core.app.NotificationManagerCompat
             .getEnabledListenerPackages(this)
@@ -933,11 +914,106 @@ private fun MainActivity.DesktopHost.refreshStartMenuTiles(animate: Boolean) {
     }
 }
 
-/** 开始菜单可见期间的轻量通知轮询；隐藏即停止，避免后台轮播开销。 */
+/**
+ * 开始菜单只列真实用户应用。内置设置、文件、浏览器、Office、媒体编辑器及其他 hosted tools
+ * 都由桌面外壳直接提供，不应占用应用菜单。缓存未就绪时保持空状态，不以内置应用兜底。
+ */
+private fun MainActivity.DesktopHost.startMenuApps(): List<DesktopApp> = with(hostActivity) {
+    launchableAppsCache.orEmpty()
+        .filter { app ->
+            app.packageName.isNotBlank() &&
+                !app.packageName.startsWith(internalToolPackagePrefix) &&
+                !isHostedToolApp(app)
+        }
+        .distinctBy { it.packageName }
+}
+
+private fun MainActivity.DesktopHost.rebuildStartMenuBody(apps: List<DesktopApp>) {
+    with(hostActivity) {
+        val body = barsState.startMenuBody ?: return
+        body.removeAllViews()
+        startMenuTiles = null
+        startMenuTileSignature = ""
+        if (apps.isEmpty()) {
+            body.addView(
+                buildStartMenuEmptyState(),
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
+            )
+            return
+        }
+        when (customization.startMenuStyle) {
+            DesktopStartMenuStyle.Tiles -> {
+                val board = DesktopStartTileBoard(this).apply {
+                    configure(
+                        iconProvider = { app -> resolveAppIcon(app) },
+                        imageStore = startTileImages,
+                        onChooseImage = ::chooseStartTileImage,
+                        onBeforeZoom = { toggleStartMenu(false) },
+                        onTileClick = { tile, anchor -> openAppFromChrome(tile.app, anchor) },
+                    )
+                }
+                startMenuTiles = board
+                body.addView(
+                    board,
+                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
+                )
+            }
+            DesktopStartMenuStyle.Windows11 -> {
+                val grid = GridLayout(this).apply { columnCount = 5 }
+                apps.take(10).forEach { app ->
+                    grid.addView(menuTile(app, large = false), GridLayout.LayoutParams().apply {
+                        width = dp(86)
+                        height = dp(76)
+                        setMargins(dp(3), dp(3), dp(3), dp(3))
+                    })
+                }
+                // Win11 固定 5 列视觉不变；窄屏时横向滚动兜底，不把菜单撑宽。
+                body.addView(
+                    HorizontalScrollView(this).apply {
+                        isHorizontalScrollBarEnabled = false
+                        overScrollMode = View.OVER_SCROLL_NEVER
+                        addView(grid, ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+                    },
+                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
+                )
+            }
+        }
+    }
+}
+
+private fun MainActivity.DesktopHost.buildStartMenuEmptyState(): View = with(hostActivity) {
+    LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        gravity = Gravity.CENTER
+        setPadding(dp(24), dp(26), dp(24), dp(28))
+        background = Material3Tokens.surface(Material3Tokens.SurfaceContainerLow, dp(16))
+        addView(
+            ImageView(context).apply {
+                setImageResource(R.drawable.ic_material_apps_24)
+                imageTintList = ColorStateList.valueOf(Material3Tokens.OnSurfaceVariant)
+                contentDescription = null
+            },
+            LinearLayout.LayoutParams(dp(30), dp(30)).apply { bottomMargin = dp(10) },
+        )
+        addView(
+            text("没有可用的应用", 15f, bold = true, color = Material3Tokens.OnSurface).apply {
+                gravity = Gravity.CENTER
+            },
+        )
+        addView(
+            text("安装的第三方应用会显示在这里", 11.5f, color = Material3Tokens.OnSurfaceVariant).apply {
+                gravity = Gravity.CENTER
+                setPadding(0, dp(6), 0, 0)
+            },
+        )
+    }
+}
+
+/** 开始菜单可见期间的轻量刷新；Tiles 额外轮询通知，隐藏即停止，避免后台轮播开销。 */
 internal fun MainActivity.DesktopHost.scheduleStartMenuTileRefresh(active: Boolean) {
     with(hostActivity) {
         startMenuTileNotifyRunnable?.let { startMenuPanel?.removeCallbacks(it) }
-        if (!active || customization.startMenuStyle != DesktopStartMenuStyle.Tiles) {
+        if (!active) {
             startMenuTileNotifyRunnable = null
             return
         }
@@ -975,7 +1051,13 @@ private fun MainActivity.DesktopHost.menuTile(app: DesktopApp, large: Boolean): 
 
 private fun MainActivity.DesktopHost.startMenuLayoutParams(): FrameLayout.LayoutParams {
     with(hostActivity) {
-        val preferred = dp(if (customization.startMenuStyle == DesktopStartMenuStyle.Tiles) 390 else 480)
+        val preferred = dp(
+            if (customization.startMenuStyle == DesktopStartMenuStyle.Tiles) {
+                START_MENU_TILE_WIDTH_DP
+            } else {
+                START_MENU_PINNED_WIDTH_DP
+            },
+        )
         val hostWidth = rootLayer.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels.coerceAtLeast(1)
         val safeStart = desktopSafeInsets.left.coerceIn(0, hostWidth - 1)
         val safeEnd = (hostWidth - desktopSafeInsets.right).coerceIn(safeStart + 1, hostWidth)

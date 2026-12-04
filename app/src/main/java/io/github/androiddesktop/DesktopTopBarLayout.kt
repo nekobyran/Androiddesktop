@@ -34,6 +34,9 @@ internal class DesktopTopBarLayout(context: Context) : FrameLayout(context) {
     var edgeForWidth: (Int) -> Int = { 0 }
     var gap = 0
     var sectionCornerRadius = 0f
+    /** True when the measured row width cannot carry the optional desktop chrome. */
+    var compact = false
+        private set
     lateinit var budget: (Int) -> Budget
     var onCenterBudget: (Int, Int) -> Unit = { _, _ -> }
     var onContentHeight: (Int) -> Unit = {}
@@ -60,6 +63,22 @@ internal class DesktopTopBarLayout(context: Context) : FrameLayout(context) {
         val bottom: Float,
         val availableLeft: Float,
         val availableRight: Float,
+        val cornerRadius: Float,
+    )
+
+    /**
+     * One resolved connected-surface contract. The bar extension, popout body and both
+     * concave connectors consume these exact values instead of deriving independent bounds.
+     */
+    data class ConnectedBodyGeometry(
+        val section: ConnectedSection,
+        val bodyLeft: Float,
+        val bodyRight: Float,
+        val barLeft: Float,
+        val barRight: Float,
+        val connectorRadius: Float,
+        val connectLeft: Boolean,
+        val connectRight: Boolean,
     )
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -68,6 +87,7 @@ internal class DesktopTopBarLayout(context: Context) : FrameLayout(context) {
         val edge = edgeForWidth(surfaceWidth)
         val contentLeft = paddingLeft + outerMargin + edge
         val contentWidth = (surfaceWidth - edge * 2).coerceAtLeast(0)
+        compact = contentWidth < (600f * resources.displayMetrics.density).toInt()
         val current = budget(contentWidth)
         val contentHeight = current.rowHeight + if (current.twoRows) current.centerHeight + gap else 0
         surface.measure(
@@ -87,13 +107,22 @@ internal class DesktopTopBarLayout(context: Context) : FrameLayout(context) {
         val rtl = layoutDirection == View.LAYOUT_DIRECTION_RTL
         val leftLimit = contentLeft + (if (current.twoRows) 0 else (if (rtl) rightWidth else leftWidth) + gap)
         val rightLimit = contentLeft + contentWidth - (if (current.twoRows) 0 else (if (rtl) leftWidth else rightWidth) + gap)
-        val available = (rightLimit - leftLimit).coerceAtLeast(0)
+        val centerAxis = contentLeft + contentWidth / 2f
+        // A centered island can only use the narrower real corridor. Summing both side
+        // widths would let an asymmetric side group overlap the island on the other side.
+        val available = if (current.twoRows) {
+            (rightLimit - leftLimit).coerceAtLeast(0)
+        } else {
+            (2f * minOf(centerAxis - leftLimit, rightLimit - centerAxis))
+                .coerceAtLeast(0f)
+                .toInt()
+        }
         onCenterBudget(current.clockWidth, available)
         val requested = center.layoutParams.width.takeIf { it > 0 } ?: current.clockWidth
         val centerWidth = minOf(requested, available)
         center.measure(MeasureSpec.makeMeasureSpec(centerWidth, MeasureSpec.EXACTLY),
             MeasureSpec.makeMeasureSpec(current.centerHeight, MeasureSpec.EXACTLY))
-        centerLeft = (contentLeft + (contentWidth - centerWidth) / 2)
+        centerLeft = (centerAxis - centerWidth / 2f).toInt()
             .coerceIn(leftLimit, maxOf(leftLimit, rightLimit - centerWidth))
         centerTop = paddingTop + outerMargin + if (current.twoRows) current.rowHeight + gap else (current.rowHeight - current.centerHeight) / 2
         rowLeft = contentLeft
@@ -125,13 +154,13 @@ internal class DesktopTopBarLayout(context: Context) : FrameLayout(context) {
         val top = (paddingTop + outerMargin).toFloat()
         val items = listOfNotNull(
             surfaceStart?.takeIf { startSpan > 0 }?.let {
-                ConnectedSection(it, startLeft.toFloat(), top, (startLeft + startSpan).toFloat(), top + measuredRowHeight, 0f, 0f)
+                ConnectedSection(it, startLeft.toFloat(), top, (startLeft + startSpan).toFloat(), top + measuredRowHeight, 0f, 0f, 0f)
             },
             surfaceCenter?.takeIf { centerSpan > 0 }?.let {
-                ConnectedSection(it, centerLeft.toFloat(), centerTop.toFloat(), (centerLeft + centerSpan).toFloat(), (centerTop + measuredCenterHeight).toFloat(), 0f, 0f)
+                ConnectedSection(it, centerLeft.toFloat(), centerTop.toFloat(), (centerLeft + centerSpan).toFloat(), (centerTop + measuredCenterHeight).toFloat(), 0f, 0f, 0f)
             },
             surfaceEnd?.takeIf { endSpan > 0 }?.let {
-                ConnectedSection(it, endLeft.toFloat(), top, (endLeft + endSpan).toFloat(), top + measuredRowHeight, 0f, 0f)
+                ConnectedSection(it, endLeft.toFloat(), top, (endLeft + endSpan).toFloat(), top + measuredRowHeight, 0f, 0f, 0f)
             },
         ).sortedBy { it.left }
         return items.mapIndexed { index, section ->
@@ -141,9 +170,15 @@ internal class DesktopTopBarLayout(context: Context) : FrameLayout(context) {
                 ?: (paddingLeft + outerMargin).toFloat()
             val rightLimit = after?.let { it.left - gap }
                 ?: (width - paddingRight - outerMargin).toFloat()
+            val corner = minOf(
+                sectionCornerRadius,
+                (section.bottom - section.top) / 2f,
+                (section.right - section.left - 1f).coerceAtLeast(0f) / 2f,
+            )
             section.copy(
                 availableLeft = minOf(section.left, leftLimit),
                 availableRight = maxOf(section.right, rightLimit),
+                cornerRadius = corner,
             )
         }
     }
@@ -214,7 +249,53 @@ internal class DesktopTopBarLayout(context: Context) : FrameLayout(context) {
     fun currentSectionEdges(): FloatArray = connectedEdges?.copyOf() ?: naturalSectionEdges()
     fun restingSectionEdges(): FloatArray = naturalSectionEdges()
 
-    fun extendedSectionEdges(section: ConnectedSection, bodyLeft: Float, bodyRight: Float, radius: Float): FloatArray {
+    fun resolveConnectedGeometry(
+        section: ConnectedSection,
+        desiredLeft: Float,
+        desiredWidth: Float,
+        connectorRadius: Float,
+        withinLeft: Float = section.availableLeft,
+        withinRight: Float = section.availableRight,
+    ): ConnectedBodyGeometry {
+        val boundedLeft = maxOf(section.availableLeft, withinLeft)
+        val boundedRight = minOf(section.availableRight, withinRight)
+            .coerceAtLeast(boundedLeft)
+        val bodyLeftLimit = (boundedLeft + section.cornerRadius).coerceAtMost(boundedRight)
+        val bodyRightLimit = (boundedRight - section.cornerRadius).coerceAtLeast(bodyLeftLimit)
+        val width = desiredWidth.coerceIn(1f, (bodyRightLimit - bodyLeftLimit).coerceAtLeast(1f))
+        val bodyLeft = desiredLeft.coerceIn(
+            bodyLeftLimit,
+            maxOf(bodyLeftLimit, bodyRightLimit - width),
+        )
+        val bodyRight = bodyLeft + width
+        val radius = minOf(connectorRadius, (bodyRight - bodyLeft) / 2f).coerceAtLeast(0f)
+        val connectLeft = radius > 0f &&
+            bodyLeft - section.availableLeft >= section.cornerRadius + radius
+        val connectRight = radius > 0f &&
+            section.availableRight - bodyRight >= section.cornerRadius + radius
+        val barLeft = if (connectLeft) {
+            minOf(section.left, bodyLeft - section.cornerRadius - radius)
+        } else {
+            minOf(section.left, bodyLeft - section.cornerRadius)
+        }
+        val barRight = if (connectRight) {
+            maxOf(section.right, bodyRight + section.cornerRadius + radius)
+        } else {
+            maxOf(section.right, bodyRight + section.cornerRadius)
+        }
+        return ConnectedBodyGeometry(
+            section = section,
+            bodyLeft = bodyLeft,
+            bodyRight = bodyRight,
+            barLeft = barLeft,
+            barRight = barRight,
+            connectorRadius = radius,
+            connectLeft = connectLeft,
+            connectRight = connectRight,
+        )
+    }
+
+    fun extendedSectionEdges(section: ConnectedSection, geometry: ConnectedBodyGeometry): FloatArray {
         val edges = naturalSectionEdges()
         val index = when (section.view) {
             surfaceStart -> 0
@@ -222,14 +303,8 @@ internal class DesktopTopBarLayout(context: Context) : FrameLayout(context) {
             surfaceEnd -> 4
             else -> return edges
         }
-        // Leave the bar's own rounded corner outside the concave connector. When there
-        // is not enough room, omit that connector and join the bar's straight bottom.
-        val corner = minOf(sectionCornerRadius, (section.bottom - section.top) / 2f,
-            (section.availableRight - section.availableLeft - 1f).coerceAtLeast(0f) / 2f)
-        val leftArc = if (bodyLeft - section.availableLeft >= corner + radius) radius else 0f
-        val rightArc = if (section.availableRight - bodyRight >= corner + radius) radius else 0f
-        edges[index] = minOf(section.left, (bodyLeft - corner - leftArc).coerceAtLeast(section.availableLeft))
-        edges[index + 1] = maxOf(section.right, (bodyRight + corner + rightArc).coerceAtMost(section.availableRight))
+        edges[index] = geometry.barLeft
+        edges[index + 1] = geometry.barRight
         return edges
     }
 

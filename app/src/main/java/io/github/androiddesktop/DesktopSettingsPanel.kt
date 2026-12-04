@@ -98,6 +98,8 @@ class DesktopSettingsPanel(
     private val personalCategories = listOf(Category.Appearance, Category.Display, Category.Desktop, Category.Dock,
         Category.TopBar, Category.BottomBar, Category.Window, Category.Launcher, Category.Terminal, Category.MobileApps)
     private var personalDetail: Category? = null
+    /** 外观页及子页共用一张卡片；行构建器据此去掉各自的 18dp 嵌套材质。 */
+    private var insetSettingRows = false
     private val profilePrefs = context.getSharedPreferences("androiddesktop.profile", Context.MODE_PRIVATE)
     private var profileName: TextView? = null
     private var profileAvatar: ImageView? = null
@@ -471,15 +473,12 @@ class DesktopSettingsPanel(
         val content = page(category)
         renderedCategory = category
         renderedPage = content
-        // 分类切换统一 180ms 淡入淡出（MaterialSurfaceControls.crossFade），减少动效时直接落终态。
-        val replace = {
+        // 分类切换统一 200ms：稳定 shell 内旧内容先淡出，再淡入新内容。
+        if (animate && contentHost.childCount > 0 && !AppMotion.reducedMotion(context)) {
+            MaterialSurfaceControls.crossFadeTo(contentHost) { content }
+        } else {
             contentHost.removeAllViews()
             contentHost.addView(content, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
-        }
-        if (animate && contentHost.childCount > 0 && !AppMotion.reducedMotion(context)) {
-            MaterialSurfaceControls.crossFade(contentHost, replace)
-        } else {
-            replace()
         }
         if (restoreY > 0) {
             content.doOnPreDraw { content.scrollTo(0, restoreY) }
@@ -493,49 +492,89 @@ class DesktopSettingsPanel(
             orientation = VERTICAL
             setPadding(dp(24), dp(14), dp(24), dp(28))
             val detail = if (category == Category.Appearance) personalDetail else null
-            if (detail != null) addView(actionRow("返回个性化", "") {
-                personalDetail = null
-                renderedPage = null
-                renderCategory(Category.Appearance, animate = true)
-            })
-            val titleText = if (detail == Category.Appearance) "外观" else detail?.label ?: category.label
-            addView(label(titleText, 22f, true, onSurface()))
-            addView(label(detail?.subtitle ?: category.subtitle, 12f, false, onSurfaceVariant()), LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(4)
-                bottomMargin = dp(24)
-            })
-            if (category == Category.Appearance && detail == null) {
-                personalCategories.filter { state.displayMode == DesktopDisplayMode.Android || it != Category.MobileApps }.forEach { item ->
-                    val name = if (item == Category.Appearance) "外观与壁纸" else item.label
-                    addView(actionRow(name, item.subtitle) {
-                        personalDetail = item
-                        renderedPage = null
-                        renderCategory(Category.Appearance, animate = true)
-                    })
+            val previousInset = insetSettingRows
+            insetSettingRows = category == Category.Appearance
+            try {
+                if (detail != null) addView(actionRow("返回个性化", "") {
+                    personalDetail = null
+                    renderedPage = null
+                    renderCategory(Category.Appearance, animate = true)
+                })
+                val titleText = if (detail == Category.Appearance) "外观" else detail?.label ?: category.label
+                addView(label(titleText, 22f, true, onSurface()))
+                addView(label(detail?.subtitle ?: category.subtitle, 12f, false, onSurfaceVariant()), LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = dp(4)
+                    bottomMargin = dp(24)
+                })
+                val section = if (category == Category.Appearance) appearanceSection() else this
+                if (category == Category.Appearance && detail == null) {
+                    personalCategories.filter { state.displayMode == DesktopDisplayMode.Android || it != Category.MobileApps }.forEach { item ->
+                        val name = if (item == Category.Appearance) "外观与壁纸" else item.label
+                        section.addView(actionRow(name, item.subtitle) {
+                            personalDetail = item
+                            renderedPage = null
+                            renderCategory(Category.Appearance, animate = true)
+                        })
+                    }
+                } else when (detail ?: category) {
+                    Category.Appearance -> buildAppearancePage(section)
+                    Category.Display -> buildDisplayPage(section)
+                    Category.Desktop -> buildDesktopPage(section)
+                    Category.Dock -> buildDockPage(section)
+                                    Category.TopBar -> buildFinderSettings(section)
+                    Category.BottomBar -> buildBottomBarPage(section)
+                    Category.Window -> buildWindowSettings(section)
+                    Category.Launcher -> buildLauncherSettings(section)
+                    Category.MobileApps -> buildMobileAppsSettings(section)
+                    Category.FileApplications -> section.addView(actionRow("文件打开方式", "按后缀选择内置程序或已安装应用") { onManageFileApplications() })
+                    Category.Terminal -> buildTerminalAppearancePage(section)
+                    Category.Updates -> buildUpdatesPage(section)
+                    Category.Shortcuts -> buildShortcutsPage(section)
+                    Category.Battery -> buildBatteryPage(section)
+                    Category.Gamepad -> buildGamepadPage(section)
+                                    Category.Wifi -> buildWifiPage(section)
+                    Category.Bluetooth -> buildBluetoothPage(section)
+                    Category.Remote -> buildRemoteSettings(section)
+
+
                 }
-            } else when (detail ?: category) {
-                Category.Appearance -> buildAppearancePage(this)
-                Category.Display -> buildDisplayPage(this)
-                Category.Desktop -> buildDesktopPage(this)
-                Category.Dock -> buildDockPage(this)
-                                Category.TopBar -> buildFinderSettings(this)
-                Category.BottomBar -> buildBottomBarPage(this)
-                Category.Window -> buildWindowSettings(this)
-                Category.Launcher -> buildLauncherSettings(this)
-                Category.MobileApps -> buildMobileAppsSettings(this)
-                Category.FileApplications -> addView(actionRow("文件打开方式", "按后缀选择内置程序或已安装应用") { onManageFileApplications() })
-                Category.Terminal -> buildTerminalAppearancePage(this)
-                Category.Updates -> buildUpdatesPage(this)
-                Category.Shortcuts -> buildShortcutsPage(this)
-                Category.Battery -> buildBatteryPage(this)
-                Category.Gamepad -> buildGamepadPage(this)
-                                Category.Wifi -> buildWifiPage(this)
-                Category.Bluetooth -> buildBluetoothPage(this)
-                Category.Remote -> buildRemoteSettings(this)
-
-
+            } finally {
+                insetSettingRows = previousInset
             }
         }, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+    }
+
+    /**
+     * 外观页唯一卡片层：23dp 圆角与 DMS attached curve 对齐，内部行只做 inset，
+     * 不再各自叠加 18dp 卡片或下划线输入框材质。
+     */
+    private fun LinearLayout.appearanceSection(): LinearLayout {
+        val body = LinearLayout(context).apply {
+            orientation = VERTICAL
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+            showDividers = LinearLayout.SHOW_DIVIDER_MIDDLE
+            dividerPadding = dp(14)
+            dividerDrawable = GradientDrawable().apply {
+                setColor(ColorUtils.setAlphaComponent(Material3Tokens.Outline, 36))
+                setSize(1, 1)
+            }
+        }
+        addView(MaterialCardView(context).apply {
+            radius = dp(MaterialSurfaceControls.CARD_CORNER_DP).toFloat()
+            setCardBackgroundColor(themeColor(
+                com.google.android.material.R.attr.colorSurfaceContainerLow,
+                Material3Tokens.SurfaceContainerLow,
+            ))
+            strokeWidth = dp(1)
+            strokeColor = ColorUtils.setAlphaComponent(Material3Tokens.Outline, 48)
+            cardElevation = 0f
+            clipToOutline = true
+            addView(body, FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+            ))
+        }, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        return body
     }
     private fun buildAppearancePage(parent: LinearLayout) = with(parent) {
         addView(actionRow(
@@ -1262,7 +1301,8 @@ class DesktopSettingsPanel(
     }
         private fun customMonetPalette(): View = LinearLayout(context).apply {
         orientation = VERTICAL
-        setPadding(0, dp(10), 0, dp(12))
+        val side = if (insetSettingRows) dp(16) else 0
+        setPadding(side, dp(10), side, dp(12))
         addView(label("自定义 Material 种子色", 12f, true, onSurfaceVariant()))
         addView(label("选择一个种子色后，由 Material 3 自动生成 Primary、Container 与 Surface 全层级色阶。", 11f, false, onSurfaceVariant()), LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = dp(4) })
 
@@ -1303,6 +1343,7 @@ class DesktopSettingsPanel(
             hint = "自定义 HEX 种子色（#RRGGBB）",
             contentDescription = "自定义 Material 种子色",
             singleLine = true,
+            inset = insetSettingRows,
         )
         val input = field.editText as TextInputEditText
         input.setText(formatSeed(state.customColorSeedArgb))
@@ -1330,7 +1371,8 @@ class DesktopSettingsPanel(
 
     private fun materialColorHierarchyPreview(): View = LinearLayout(context).apply {
         orientation = VERTICAL
-        setPadding(0, dp(10), 0, dp(12))
+        val side = if (insetSettingRows) dp(16) else 0
+        setPadding(side, dp(10), side, dp(12))
         addView(label("Material 3 层级预览", 12f, true, onSurfaceVariant()))
         val roles = listOf(
             Triple("Primary", Material3Tokens.Primary, Material3Tokens.OnPrimary),
@@ -1368,13 +1410,15 @@ class DesktopSettingsPanel(
 
     private fun remoteWallpaperEditor(): View = LinearLayout(context).apply {
         orientation = VERTICAL
-        setPadding(0, dp(10), 0, dp(12))
+        val side = if (insetSettingRows) dp(16) else 0
+        setPadding(side, dp(10), side, dp(12))
         addView(label("网络图片 / 图片 API", 12f, true, onSurfaceVariant()))
         val field = MaterialSurfaceControls.inputField(
             context = context,
             hint = "https://…",
             contentDescription = "网络壁纸 URL",
             singleLine = true,
+            inset = insetSettingRows,
         )
         val input = field.editText as TextInputEditText
         input.setText(state.wallpaperUrl)
@@ -1796,10 +1840,16 @@ class DesktopSettingsPanel(
             minimumHeight = dp(64)
             setPadding(dp(16), dp(10), dp(12), dp(10))
             contentDescription = "$name · $supportingText"
-            background = Material3Tokens.ripple(Material3Tokens.SurfaceContainerHigh, dp(18))
+            background = if (insetSettingRows) {
+                Material3Tokens.ripple(Color.TRANSPARENT, 0)
+            } else {
+                Material3Tokens.ripple(Material3Tokens.SurfaceContainerHigh, dp(18))
+            }
             isClickable = true
             isFocusable = true
-            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(6) }
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = if (insetSettingRows) 0 else dp(6)
+            }
             addView(ImageView(context).apply {
                 setImageResource(R.drawable.ic_open_24)
                 imageTintList = ColorStateList.valueOf(themeColor(androidx.appcompat.R.attr.colorPrimary, Material3Tokens.Primary))
@@ -1857,7 +1907,8 @@ class DesktopSettingsPanel(
         onSelected: (String) -> Unit,
     ): View = LinearLayout(context).apply {
         orientation = VERTICAL
-        setPadding(0, dp(8), 0, dp(12))
+        val side = if (insetSettingRows) dp(16) else 0
+        setPadding(side, dp(8), side, dp(12))
         addView(label(title, 12f, true, onSurfaceVariant()))
         val row = LinearLayout(context).apply {
             orientation = HORIZONTAL
@@ -1928,11 +1979,13 @@ class DesktopSettingsPanel(
         onSelected: (T) -> Unit,
     ): View = LinearLayout(context).apply {
         orientation = VERTICAL
-        setPadding(0, dp(8), 0, dp(14))
+        setPadding(if (insetSettingRows) dp(16) else 0, dp(8),
+            if (insetSettingRows) dp(16) else 0, if (insetSettingRows) dp(8) else dp(14))
         val input = MaterialAutoCompleteTextView(context).apply {
             keyListener = null
             inputType = android.text.InputType.TYPE_NULL
             minHeight = dp(56)
+            if (insetSettingRows) background = null
             setTextColor(onSurface())
             setAdapter(ArrayAdapter(context, android.R.layout.simple_list_item_1, values.map(labeler)))
             setText(labeler(selected), false)
@@ -1941,12 +1994,17 @@ class DesktopSettingsPanel(
         }
         val field = TextInputLayout(context, null, com.google.android.material.R.attr.textInputOutlinedExposedDropdownMenuStyle).apply {
             hint = name
-            boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_OUTLINE
-            val corner = dp(MaterialSurfaceControls.CORNER_DP).toFloat()
-            setBoxCornerRadii(corner, corner, corner, corner)
+            boxBackgroundMode = if (insetSettingRows) TextInputLayout.BOX_BACKGROUND_NONE else TextInputLayout.BOX_BACKGROUND_OUTLINE
+            if (insetSettingRows) {
+                setBoxStrokeWidth(0)
+                setBoxStrokeWidthFocused(0)
+            } else {
+                val corner = dp(MaterialSurfaceControls.CORNER_DP).toFloat()
+                setBoxCornerRadii(corner, corner, corner, corner)
+                setBoxStrokeWidth(dp(1))
+                setBoxStrokeWidthFocused(dp(2))
+            }
             boxStrokeColor = Material3Tokens.Outline
-            setBoxStrokeWidth(dp(1))
-            setBoxStrokeWidthFocused(dp(2))
             endIconMode = TextInputLayout.END_ICON_DROPDOWN_MENU
             addView(input, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         }
@@ -1962,8 +2020,10 @@ class DesktopSettingsPanel(
     ): View = LinearLayout(context).apply {
         orientation = VERTICAL
         setPadding(dp(16), dp(10), dp(16), dp(10))
-        background = Material3Tokens.surface(Material3Tokens.SurfaceContainerLow, dp(18))
-        layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(6) }
+        if (!insetSettingRows) background = Material3Tokens.surface(Material3Tokens.SurfaceContainerLow, dp(18))
+        layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = if (insetSettingRows) 0 else dp(6)
+        }
         val valueText = label("$name  $value$suffix", 12f, true, onSurfaceVariant())
         addView(valueText)
         val slider = Slider(context).apply {
@@ -2023,8 +2083,10 @@ class DesktopSettingsPanel(
             gravity = Gravity.CENTER_VERTICAL
             minimumHeight = dp(64)
             setPadding(dp(16), dp(8), dp(8), dp(8))
-            background = Material3Tokens.surface(Material3Tokens.SurfaceContainerLow, dp(18))
-            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(6) }
+            if (!insetSettingRows) background = Material3Tokens.surface(Material3Tokens.SurfaceContainerLow, dp(18))
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = if (insetSettingRows) 0 else dp(6)
+            }
             addView(LinearLayout(context).apply {
                 orientation = VERTICAL
                 addView(label(name, 13f, false, onSurface()))
@@ -2047,7 +2109,9 @@ class DesktopSettingsPanel(
      */
     private fun infoRow(name: String, value: String, bindValue: ((TextView) -> Unit)? = null): View = LinearLayout(context).apply {
         orientation = VERTICAL
-        setPadding(0, dp(14), 0, dp(14))
+        val side = if (insetSettingRows) dp(16) else 0
+        val vertical = if (insetSettingRows) dp(12) else dp(14)
+        setPadding(side, vertical, side, vertical)
         addView(label(name, 12f, true, onSurfaceVariant()), LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         val valueView = label(value, 12f, false, themeColor(androidx.appcompat.R.attr.colorPrimary, Material3Tokens.Primary))
         addView(valueView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = dp(2) })
@@ -2057,7 +2121,8 @@ class DesktopSettingsPanel(
     private fun LinearLayout.addDivider() = Unit
 
     private fun sectionHeader(text: String): TextView = label(text, 15f, true, onSurface()).apply {
-        setPadding(0, dp(18), 0, dp(6))
+        val side = if (insetSettingRows) dp(16) else 0
+        setPadding(side, dp(18), side, dp(6))
     }
 
     private fun title(text: String): TextView = label(text, 24f, true, onSurface())

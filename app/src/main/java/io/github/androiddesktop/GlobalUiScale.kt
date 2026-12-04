@@ -2,8 +2,12 @@ package io.github.androiddesktop
 
 import android.content.Context
 import android.content.res.Configuration
-import android.provider.Settings
 import android.os.Bundle
+import android.provider.Settings
+import android.webkit.WebView
+import org.json.JSONObject
+import java.util.Locale
+import kotlin.math.ceil
 import kotlin.math.roundToInt
 
 /** Android persistence boundary for independent display profiles; policy is owned by Rust. */
@@ -88,6 +92,48 @@ object GlobalUiScale {
     }
     fun wrap(base: Context): Context = base.createConfigurationContext(configuration(base, profile(base)))
     fun effectiveDensityDpi(context: Context): Int = context.resources.configuration.densityDpi
+    fun viewportWidthCss(profile: Profile, physicalWidthPx: Int): Double =
+        if (physicalWidthPx > 0) physicalWidthPx * 160.0 / profile.densityDpi
+        else profile.widthDp.toDouble()
+    fun physicalPixelsForCss(profile: Profile, cssPixels: Double): Int =
+        ceil(cssPixels.coerceAtLeast(0.0) * profile.densityDpi / 160.0).toInt()
+
+    /**
+     * Apply the same display profile to a WebView's text scale, CSS viewport and JS runtime.
+     * Shell height conversion uses [physicalPixelsForCss] from this same profile.
+     */
+    fun applyDisplayProfileToWebView(view: WebView, profile: Profile, viewportWidthCss: Double) {
+        val textZoom = (profile.fontScale * 100).roundToInt().coerceIn(1, 500)
+        if (view.settings.textZoom != textZoom) view.settings.textZoom = textZoom
+        val payload = JSONObject()
+            .put("densityDpi", profile.densityDpi)
+            .put("density", profile.densityDpi / 160.0)
+            .put("fontScale", profile.fontScale)
+            .put("screenWidthDp", profile.widthDp)
+            .put("screenHeightDp", profile.heightDp)
+            .put("viewportWidth", viewportWidthCss)
+        val script = """
+            (function(profile) {
+              const root = document.documentElement;
+              if (!root) return;
+              let viewport = document.querySelector('meta[name="viewport"]');
+              if (!viewport) {
+                viewport = document.createElement('meta');
+                viewport.setAttribute('name', 'viewport');
+                (document.head || root).appendChild(viewport);
+              }
+              viewport.setAttribute('content',
+                'width=' + Math.max(1, Math.round(profile.viewportWidth)) + ', viewport-fit=cover');
+              root.style.setProperty('--android-desktop-density', String(profile.density));
+              root.style.setProperty('--android-desktop-font-scale', String(profile.fontScale));
+              root.style.setProperty('--android-desktop-screen-width', profile.screenWidthDp + 'px');
+              root.style.setProperty('--android-desktop-screen-height', profile.screenHeightDp + 'px');
+              window.androidDesktopDisplayProfile = profile;
+              window.dispatchEvent(new CustomEvent('androiddesktop:display-profile', { detail: profile }));
+            })(%s);
+        """.trimIndent().format(Locale.ROOT, payload.toString())
+        view.evaluateJavascript(script, null)
+    }
     fun summary(context: Context): String {
         val config = context.resources.configuration
         val title = if (mode(context) == DesktopDisplayMode.Desktop) "Windows 桌面" else "移动"

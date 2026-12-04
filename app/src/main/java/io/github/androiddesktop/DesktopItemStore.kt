@@ -175,7 +175,8 @@ class DesktopItemStore(context: Context, profile: String = PROFILE_MOBILE) {
                 y = data[offset + 2],
                 userId = data[offset + 3],
             )
-        }.also { records -> cachedState = state; cachedRecords = records }
+        }.filterNot { RecycleBinStore.isSystemObjectId(it.id) }
+            .also { records -> cachedState = state; cachedRecords = records }
     }
 
     fun addFolder(title: String, x: Int, y: Int): String {
@@ -843,6 +844,7 @@ class DesktopItemHost(
         val iconSide = iconSidePx(metrics, labelLineCount(metrics))
         val existing = recycleBinView
         val view = existing ?: buildRecycleBinIcon(iconSide).also { created ->
+            // 回收站只作为桌面系统对象挂载，不写入 store，也不进入启动器/内置 App 目录。
             recycleBinView = created
             layer.addView(created, FrameLayout.LayoutParams(iconSide, iconSide))
         }

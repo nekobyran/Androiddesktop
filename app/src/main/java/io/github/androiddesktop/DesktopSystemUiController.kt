@@ -159,6 +159,7 @@ class DesktopSystemUiController(
     private var memoryView: TextView? = null
     private var cpuView: TextView? = null
         private var centerRegion: View? = null
+    private var centerClockFace: View? = null
     private var centerRegionWidthAnimator: ValueAnimator? = null
     private var centerNaturalWidth = 0
     private var centerAvailableWidth = 0
@@ -207,6 +208,7 @@ class DesktopSystemUiController(
         liveIsland = null
         dmsBarSurface = null
         dmsBarLayout = null
+        centerClockFace = null
         centerRegionWidthAnimator?.cancel()
         centerRegionWidthAnimator = null
         runningAppsFocusLayoutListener?.let { runningAppsRail?.removeOnLayoutChangeListener(it) }
@@ -411,6 +413,7 @@ class DesktopSystemUiController(
             centerPill.addView(island.view, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
         }
         val clockFace = topBarRegion(clockView!!, config, dp(28), dp(40))
+        centerClockFace = clockFace
         clockView!!.layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         centerPill.addView(clockFace, LinearLayout.LayoutParams(dp(64), ViewGroup.LayoutParams.MATCH_PARENT))
         centerPill.tag = "topbar-center-pill"
@@ -503,7 +506,7 @@ class DesktopSystemUiController(
         systemRow.addView(notificationGap, rightStart + 1)
 
         bar.addView(systemRow, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, capsuleHeight))
-        bar.addView(centerPill, FrameLayout.LayoutParams(dp(CENTER_TIME_WIDTH_DP), centerHeight))
+        bar.addView(centerPill, FrameLayout.LayoutParams(collapsedCenterWidthPx(), centerHeight))
         bar.row = systemRow
         bar.startPill = leftSurface
         bar.controlsPill = controlsSurface
@@ -526,7 +529,8 @@ class DesktopSystemUiController(
             }
             val requestedWidth = centerPill.layoutParams.width.takeIf { it > 0 } ?: natural
             val currentWidth = minOf(requestedWidth, available)
-            val keepClock = !islandVisible || currentWidth >= natural + dp(4) + dp(64)
+            val keepClock = !islandVisible ||
+                (!bar.compact && currentWidth >= natural + dp(4) + dp(64))
             clockFace.visibility = if (keepClock) View.VISIBLE else View.GONE
             (clockFace.layoutParams as LinearLayout.LayoutParams).apply {
                 width = if (keepClock) minOf(natural, currentWidth) else 0
@@ -537,8 +541,16 @@ class DesktopSystemUiController(
         var masterMenu = false
         bar.budget = { width ->
             val clock = clockView!!
-            val text = clock.text.toString()
-            val clockWidth = maxOf(dp(64), kotlin.math.ceil(clock.paint.measureText(text)).toInt() + clock.paddingLeft + clock.paddingRight + clockFace.paddingLeft + clockFace.paddingRight)
+            val compact = bar.compact
+            compactRunningApps = compact
+            val text = buildClockText(compact)
+            if (clock.text.toString() != text) clock.text = text
+            val clockWidth = maxOf(
+                dp(64),
+                kotlin.math.ceil(clock.paint.measureText(text)).toInt() +
+                    clock.paddingLeft + clock.paddingRight +
+                    clockFace.paddingLeft + clockFace.paddingRight,
+            )
             val gap = bar.gap
             val entryWidth = runningAppEntryWidthPx() + dp(TOP_BAR_BUTTON_SPACING_DP)
             val capsuleButtonWidth = statusCapsuleWidth + statusCapsuleMargin
@@ -551,22 +563,25 @@ class DesktopSystemUiController(
             val needsMaster = sideBudget < maxOf(minimalLeft, baseControl)
             val twoRows = false
             val rowHeight = dp(40)
-            controlsSurface.visibility = if (needsMaster) View.GONE else View.VISIBLE
+            controlsSurface.visibility = if (compact || !needsMaster) View.VISIBLE else View.GONE
             controlsGap.visibility = View.GONE
             val runningMinimum = minimumRunningWidth(appCount, entryWidth) + if (appCount > 0) dp(12) else 0
-            val showWorkbench = !needsMaster && sideBudget >= minimalLeft + dp(40) + runningMinimum
+            val showWorkbench = !compact && !needsMaster &&
+                sideBudget >= minimalLeft + dp(40) + runningMinimum
             if (launcherWorkspace.childCount > 1) launcherWorkspace.getChildAt(1).visibility = if (showWorkbench) View.VISIBLE else View.GONE
             val hasFocusedApp = callbacks.focusedAppIdentity() != null
             val workspaceWidth = if (showWorkbench && launcherWorkspace.childCount > 1) dp(40) else 0
-            val showFocusedTitle = !needsMaster && hasFocusedApp && sideBudget >= minimalLeft + workspaceWidth + dp(112) + runningMinimum
+            val showFocusedTitle = !compact && !needsMaster && hasFocusedApp &&
+                sideBudget >= minimalLeft + workspaceWidth + dp(112) + runningMinimum
             focusedTitleSurface.visibility = if (showFocusedTitle) View.VISIBLE else View.GONE
             val baseLeft = minimalLeft + workspaceWidth + if (showFocusedTitle) dp(112) else 0
-            val separateNotification = !needsMaster && sideBudget >= baseControl + capsuleButtonWidth + gap
+            val separateNotification = !compact && !needsMaster &&
+                sideBudget >= baseControl + capsuleButtonWidth + gap
             notificationGap.visibility = if (separateNotification) View.VISIBLE else View.GONE
             notificationSurface.visibility = if (separateNotification) View.VISIBLE else View.GONE
             val endUsed = baseControl + if (separateNotification) gap + capsuleButtonWidth else 0
             val optionalWidth = optionalControls.size * roundButtonWidth + capsuleButtonWidth
-            val showOptional = separateNotification && sideBudget >= endUsed + optionalWidth
+            val showOptional = !compact && separateNotification && sideBudget >= endUsed + optionalWidth
             optionalControls.forEach { it.visibility = if (showOptional) View.VISIBLE else View.GONE }
             performanceSurface.visibility = if (showOptional) View.VISIBLE else View.GONE
             val available = (sideBudget - baseLeft).coerceAtLeast(0)
@@ -583,7 +598,7 @@ class DesktopSystemUiController(
                 updateMergedLauncherFocus(lastTopBarFocusedIdentity)
                 runningAppsRegion?.visibility = if (appCount == 0 || merged) View.GONE else View.VISIBLE
             }
-            val slots = if (merged) 0 else (available - dp(12)).coerceAtLeast(0) / entryWidth
+            val slots = if (compact || merged) 0 else (available - dp(12)).coerceAtLeast(0) / entryWidth
             val nextLimit = if (appCount <= minOf(slots, MAX_TOP_BAR_RUNNING_APPS)) appCount else (slots - 1).coerceIn(0, MAX_TOP_BAR_RUNNING_APPS)
             if (nextLimit != visibleRunningLimit) {
                 visibleRunningLimit = nextLimit
@@ -592,9 +607,10 @@ class DesktopSystemUiController(
             val notifications = notificationAppsHost!!
             val extraWidth = (sideBudget - endUsed - (if (showOptional) optionalWidth else 0) - dp(8)).coerceAtLeast(0)
             val count = extraWidth / dp(29)
-            traySurface.visibility = if (separateNotification && count > 0 && notifications.childCount > 1) View.VISIBLE else View.GONE
+            traySurface.visibility = if (!compact && separateNotification && count > 0 && notifications.childCount > 1) View.VISIBLE else View.GONE
             for (index in 1 until notifications.childCount) {
-                notifications.getChildAt(index).visibility = if (index <= count) View.VISIBLE else View.GONE
+                notifications.getChildAt(index).visibility =
+                    if (!compact && index <= count) View.VISIBLE else View.GONE
             }
             DesktopTopBarLayout.Budget(rowHeight, centerHeight, clockWidth, twoRows)
         }
@@ -1224,7 +1240,7 @@ class DesktopSystemUiController(
             alpha = if (callbacks.coreStatusLabel().contains("✓")) 1f else 0.64f
         }
         clockView?.let { clock ->
-            val text = buildClockText()
+            val text = buildClockText(compactRunningApps)
             if (clock.text.toString() != text) {
                 clock.text = text
                 (centerRegion?.parent as? View)?.requestLayout()
@@ -1245,18 +1261,20 @@ class DesktopSystemUiController(
         }
     }
 
-    private fun collapsedCenterWidthDp(): Int {
-        val config = activity.resources.configuration
-        return when {
-            config.orientation == android.content.res.Configuration.ORIENTATION_PORTRAIT -> 112
-            config.screenWidthDp < 900 -> 136
-            else -> CENTER_TIME_WIDTH_DP
-        }
+    private fun collapsedCenterWidthPx(): Int {
+        val clock = clockView ?: return dp(64)
+        val clockFace = centerClockFace
+        val textWidth = kotlin.math.ceil(clock.paint.measureText(buildClockText(compactRunningApps))).toInt()
+        return maxOf(
+            dp(64),
+            textWidth + clock.paddingLeft + clock.paddingRight +
+                (clockFace?.paddingLeft ?: 0) + (clockFace?.paddingRight ?: 0),
+        )
     }
 
     private fun animateCenterRegionWidth(expanded: Boolean) {
         val region = centerRegion ?: return
-        val collapsedWidth = centerNaturalWidth.takeIf { it > 0 } ?: dp(collapsedCenterWidthDp())
+        val collapsedWidth = centerNaturalWidth.takeIf { it > 0 } ?: collapsedCenterWidthPx()
         val current = region.layoutParams?.width?.takeIf { it > 0 } ?: collapsedWidth
         val widthBudget = centerAvailableWidth.takeIf { it > 0 } ?: collapsedWidth
         val target = if (expanded) minOf(dp(CENTER_ISLAND_WIDTH_DP), widthBudget) else minOf(collapsedWidth, widthBudget)
@@ -1268,7 +1286,7 @@ class DesktopSystemUiController(
         }
         centerRegionWidthAnimator = ValueAnimator.ofInt(current, target).apply {
             duration = MotionTokens.DmsMediumMs
-            interpolator = MotionTokens.DmsEmphasizedDecel
+            interpolator = MotionTokens.OverdampedSettle
             addUpdateListener { animator ->
                 val nextWidth = animator.animatedValue as Int
                 if (region.layoutParams.width != nextWidth) {
@@ -1891,16 +1909,19 @@ class DesktopSystemUiController(
         topMargin = dp(dpValue)
     }
 
-                private fun buildClockText(): String {
+                private fun buildClockText(compact: Boolean = false): String {
         val config = callbacks.customization()
         val now = Date()
-        val timePattern = if (android.text.format.DateFormat.is24HourFormat(activity)) {
+        val use24Hour = android.text.format.DateFormat.is24HourFormat(activity)
+        val timePattern = if (compact) {
+            if (use24Hour) "HH:mm" else "h:mm a"
+        } else if (use24Hour) {
             if (config.finderShowSeconds) "HH:mm:ss" else "HH:mm"
         } else {
             if (config.finderShowSeconds) "h:mm:ss a" else "h:mm a"
         }
         val time = SimpleDateFormat(timePattern, Locale.getDefault()).format(now)
-        return if (config.finderShowDate) {
+        return if (!compact && config.finderShowDate) {
             "$time · ${SimpleDateFormat("EEE d", Locale.getDefault()).format(now)}"
         } else time
     }
@@ -2032,7 +2053,6 @@ class DesktopSystemUiController(
         const val DEBUG_TOPBAR_GEOMETRY = false
         const val MAX_TOP_BAR_RUNNING_APPS = 6
         const val MAX_TOP_BAR_NOTIFICATION_APPS = 4
-        const val CENTER_TIME_WIDTH_DP = 190
         const val CENTER_ISLAND_WIDTH_DP = 420
 
     }

@@ -4,7 +4,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.graphics.Bitmap
-import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.os.Build
@@ -151,7 +150,7 @@ class EmbeddedAppSurfaceView(
         private set
 
     init {
-                setBackgroundColor(Color.BLACK)
+        applyLaunchSurfaceColors()
         clipChildren = true
         isFocusable = true
         isFocusableInTouchMode = true
@@ -168,8 +167,6 @@ class EmbeddedAppSurfaceView(
         addView(surfaceView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
 
         launchPlaceholder.apply {
-            val nightMode = resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK
-            setBackgroundColor(if (nightMode == android.content.res.Configuration.UI_MODE_NIGHT_YES) Color.BLACK else Color.WHITE)
             alpha = 1f
             visibility = View.VISIBLE
             contentDescription = "androiddesktop-startup-placeholder"
@@ -765,7 +762,7 @@ class EmbeddedAppSurfaceView(
                         return@request
                     }
                     val copySucceeded = result == PixelCopy.SUCCESS
-                    val rendered = copySucceeded && looksRendered(bitmap)
+                    val rendered = copySucceeded && WindowFrameCache.isVisibleFrame(bitmap)
                     bitmap.recycle()
                     when {
                         rendered && decodedFrameSeen ->
@@ -774,13 +771,6 @@ class EmbeddedAppSurfaceView(
                                 attempt,
                                 "PixelCopy=$result rendered=true decodedFrame=$decodedFrameSeen",
                                 "task-confirmed rendered frame",
-                            )
-                        copySucceeded && decodedFrameSeen && attempt >= UNIFORM_FRAME_TASK_CONFIRM_AFTER_ATTEMPT ->
-                            confirmFirstFrameTask(
-                                info,
-                                attempt,
-                                "PixelCopy=$result rendered=false decodedFrame=$decodedFrameSeen",
-                                "task-confirmed uniform frame",
                             )
                         else -> retryFirstFrame(info, attempt, "PixelCopy=$result decodedFrame=$decodedFrameSeen")
                     }
@@ -1010,9 +1000,10 @@ class EmbeddedAppSurfaceView(
                 if (result == PixelCopy.SUCCESS && !released && renderEpoch == renderingGeneration &&
                     sessionInfo?.displayId == info.displayId && sameSource
                 ) {
-                    frameCache.put(frame)
-                    sessionFrameCaptured = true
-                    if (decoder == null && foregroundRequested && !frozen) showLaunchPlaceholder()
+                    if (frameCache.put(frame)) {
+                        sessionFrameCaptured = true
+                        if (decoder == null && foregroundRequested && !frozen) showLaunchPlaceholder()
+                    } else frame.recycle()
                 } else frame.recycle()
             }, mainHandler)
         }.isSuccess
@@ -1023,6 +1014,7 @@ class EmbeddedAppSurfaceView(
     }
 
     private fun showLaunchPlaceholder() {
+        applyLaunchSurfaceColors()
         frameCache.bind(snapshotView, launchIconView)
         launchPlaceholder.animate().cancel()
         launchPlaceholder.alpha = 1f
@@ -1280,7 +1272,9 @@ class EmbeddedAppSurfaceView(
         }
         val requested = runCatching { PixelCopy.request(surface, copied, { status ->
             if (status == PixelCopy.SUCCESS && !released && generation == renderingGeneration &&
-                captureDecoderGeneration == decoderGeneration && (foregroundRequested || backgroundSuspendRunnable != null)) {
+                captureDecoderGeneration == decoderGeneration && (foregroundRequested || backgroundSuspendRunnable != null) &&
+                WindowFrameCache.isVisibleFrame(copied)
+            ) {
                 val frame = compositePreview(copied, target[0], target[1], fullResolution)
                 if (frame !== copied) copied.recycle()
                 onCaptured(PreviewPixels(frame, callerOwned = true))
@@ -1327,7 +1321,7 @@ class EmbeddedAppSurfaceView(
         }
         val frame = Bitmap.createBitmap(target[0], target[1], Bitmap.Config.ARGB_8888)
         val canvas = android.graphics.Canvas(frame)
-        canvas.drawColor(Color.BLACK)
+        canvas.drawColor(Material3Tokens.SurfaceContainerLow)
         val left = (target[0] - content[0]) / 2f
         val top = (target[1] - content[1]) / 2f
         canvas.drawBitmap(
@@ -1435,8 +1429,7 @@ class EmbeddedAppSurfaceView(
         PixelCopy.request(surfaceView.holder.surface, bitmap, { result ->
             if (result == PixelCopy.SUCCESS && !released && generation == renderingGeneration &&
                 captureDecoderGeneration == decoderGeneration && sessionInfo?.displayId == info.displayId) {
-                frameCache.put(bitmap)
-                sessionFrameCaptured = true
+                if (frameCache.put(bitmap)) sessionFrameCaptured = true else bitmap.recycle()
             }
             else bitmap.recycle()
             if ((foregroundRequested && !frozen) || generation != renderingGeneration || captureDecoderGeneration != decoderGeneration) return@request
@@ -1474,26 +1467,6 @@ class EmbeddedAppSurfaceView(
                     }
                 }
             }
-    }
-
-    private fun looksRendered(bitmap: Bitmap): Boolean {
-        val pixels = IntArray(bitmap.width * bitmap.height)
-        bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
-        var minLuma = 255
-        var maxLuma = 0
-        var lumaSum = 0L
-        var visible = 0
-        for (pixel in pixels) {
-            if (Color.alpha(pixel) < 16) continue
-            visible++
-            val luma = (Color.red(pixel) * 299 + Color.green(pixel) * 587 + Color.blue(pixel) * 114) / 1000
-            minLuma = minOf(minLuma, luma)
-            maxLuma = maxOf(maxLuma, luma)
-            lumaSum += luma
-        }
-        if (visible < pixels.size / 3) return false
-        val average = lumaSum.toDouble() / visible.coerceAtLeast(1)
-        return average >= FRAME_MIN_AVERAGE_LUMA || maxLuma - minLuma >= FRAME_MIN_LUMA_SPREAD
     }
 
     private fun forwardTouch(event: MotionEvent) {
@@ -1901,6 +1874,11 @@ class EmbeddedAppSurfaceView(
     }
 
     private fun alignEven(value: Int): Int = if (value and 1 == 0) value else value - 1
+    private fun applyLaunchSurfaceColors() {
+        setBackgroundColor(Material3Tokens.SurfaceContainerLowest)
+        surfaceView.setBackgroundColor(Material3Tokens.SurfaceContainerLowest)
+        launchPlaceholder.setBackgroundColor(Material3Tokens.SurfaceContainerLow)
+    }
     private fun requestedSize(): IntArray {
         val width = outerWidth.takeIf { it > 0 } ?: lastViewWidth
         val height = outerHeight.takeIf { it > 0 } ?: lastViewHeight
@@ -1919,7 +1897,6 @@ class EmbeddedAppSurfaceView(
                 const val FRAME_PROBE_SIZE = 48
         const val FRAME_PROBE_RETRIES = 16
                 const val FRAME_PROBE_DELAY_MS = 220L
-        const val UNIFORM_FRAME_TASK_CONFIRM_AFTER_ATTEMPT = 3
         const val MAX_FIRST_FRAME_DECODER_RECOVERY_ATTEMPTS = 1
         const val MAX_FIRST_FRAME_RELAUNCH_ATTEMPTS = 1
         const val FIRST_FRAME_DECODER_RESTART_DELAY_MS = 120L
@@ -1931,9 +1908,6 @@ class EmbeddedAppSurfaceView(
          * 也就是「电脑显示器 100% 缩放」的比例，App 在窗口里按大屏排版。
          */
         const val DESKTOP_CONTENT_DENSITY_DPI = 160
-
-        const val FRAME_MIN_AVERAGE_LUMA = 5.0
-                const val FRAME_MIN_LUMA_SPREAD = 8
 
                 val SUPPORTED_TOUCH_ACTIONS = intArrayOf(
 

@@ -68,7 +68,9 @@ class WebAppRuntimePanel(
     private var canInstallContainer = false
     private var backendGeneration = 0
     private var requestedShellHeight = 64
-    private var requestedViewportWidth = 0.0
+    private var displayProfile = GlobalUiScale.profile(context)
+    private var appliedDisplayProfile: GlobalUiScale.Profile? = null
+    private var appliedViewportWidthCss = -1.0
     private var drawerOpen = false
     private val webSurface = FrameLayout(context)
     private var localEntryPath: String? = null
@@ -94,11 +96,19 @@ class WebAppRuntimePanel(
         })
         webSurface.addView(shell.view, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, dp(requestedShellHeight)))
         shell.view.elevation = dp(2).toFloat()
-        shell.view.addOnLayoutChangeListener { _, left, _, right, _, oldLeft, _, oldRight, _ ->
-            if (right - left != oldRight - oldLeft) resizeShell(requestedShellHeight)
+        shell.view.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+            if (left != oldLeft || top != oldTop || right != oldRight || bottom != oldBottom) {
+                resizeShell(requestedShellHeight)
+            }
         }
-        addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> resizeShell(requestedShellHeight) }
+        addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+            if (left != oldLeft || top != oldTop || right != oldRight || bottom != oldBottom) {
+                dispatchDisplayProfile(force = true)
+            }
+            resizeShell(requestedShellHeight)
+        }
         shell.bindSelection(::pageSelection)
+        dispatchDisplayProfile(force = true)
         shell.start()
         publishState()
     }
@@ -127,6 +137,8 @@ class WebAppRuntimePanel(
         webView.webViewClient = object : WebViewClient() {
             override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
                 pageRevision++
+                appliedDisplayProfile = null
+                appliedViewportWidthCss = -1.0
                 val nextOrigin = originOf(url)
                 if (contentOrigin != null && contentOrigin != nextOrigin && !preserveNextOrigin) invalidateSource()
                 contentOrigin = nextOrigin
@@ -134,7 +146,12 @@ class WebAppRuntimePanel(
                 publishState()
             }
 
+            override fun onPageCommitVisible(view: WebView?, url: String?) {
+                dispatchDisplayProfile(force = true)
+            }
+
             override fun onPageFinished(view: WebView?, url: String?) {
+                dispatchDisplayProfile(force = true)
                 publishState()
             }
         }
@@ -369,7 +386,7 @@ class WebAppRuntimePanel(
         fun fail(message: String) = done(Result.failure(IllegalStateException(message)))
         when (method) {
             "shell.resize" -> {
-                resizeShell(params.optInt("height", 64), params.optDouble("viewportWidth", 0.0))
+                resizeShell(params.optInt("height", 64))
                 done(Result.success(JSONObject()))
             }
             "shell.drawer" -> {
@@ -502,19 +519,14 @@ class WebAppRuntimePanel(
         return "$scheme://$host:$port"
     }
 
-    private fun resizeShell(heightCss: Int, viewportWidthCss: Double = requestedViewportWidth) {
+    private fun resizeShell(heightCss: Int) {
         if (!drawerOpen) {
             requestedShellHeight = heightCss.coerceAtLeast(48)
-            if (viewportWidthCss.isFinite() && viewportWidthCss > 0) requestedViewportWidth = viewportWidthCss
         }
-        // Chromium's CSS pixel scale may differ from this Activity's independently configured DPI.
-        val cssToPhysical = if (shell.view.width > 0 && requestedViewportWidth > 0) {
-            shell.view.width / requestedViewportWidth
-        } else resources.displayMetrics.density.toDouble()
-        val requestedPx = kotlin.math.ceil(requestedShellHeight * cssToPhysical).toInt()
+        val requestedPx = GlobalUiScale.physicalPixelsForCss(displayProfile, requestedShellHeight.toDouble())
         val surfaceHeight = webSurface.height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
         // A very short window leaves the shell scrollable and retains space for the app below it.
-        val contentMinimum = minOf(dp(64), (surfaceHeight / 3).coerceAtLeast(1))
+        val contentMinimum = minOf(GlobalUiScale.physicalPixelsForCss(displayProfile, 64.0), (surfaceHeight / 3).coerceAtLeast(1))
         val available = (surfaceHeight - contentMinimum).coerceAtLeast(0)
         val next = requestedPx.coerceIn(0, available)
         val contentLayout = webView.layoutParams as? FrameLayout.LayoutParams ?: return
@@ -524,13 +536,36 @@ class WebAppRuntimePanel(
         if (shellLayout.height != shellHeight) { shellLayout.height = shellHeight; shell.view.layoutParams = shellLayout }
     }
 
+    fun updateDisplayProfile(profile: GlobalUiScale.Profile) {
+        if (disposed) return
+        val changed = displayProfile != profile
+        displayProfile = profile
+        dispatchDisplayProfile(force = changed)
+        resizeShell(requestedShellHeight)
+        publishState()
+    }
+
+    private fun dispatchDisplayProfile(force: Boolean = false) {
+        if (disposed) return
+        val viewportWidthCss = GlobalUiScale.viewportWidthCss(displayProfile, webView.width)
+        if (!force && displayProfile == appliedDisplayProfile &&
+            kotlin.math.abs(viewportWidthCss - appliedViewportWidthCss) < 0.5) return
+        appliedDisplayProfile = displayProfile
+        appliedViewportWidthCss = viewportWidthCss
+        GlobalUiScale.applyDisplayProfileToWebView(webView, displayProfile, viewportWidthCss)
+        shell.applyDisplayProfile(displayProfile, viewportWidthCss, force)
+    }
+
     fun handleBack(): Boolean {
         if (!drawerOpen) return false
         shell.sendEvent("shell.back", JSONObject())
         return true
     }
 
-    fun refreshHostState() = publishState()
+    fun refreshHostState() {
+        dispatchDisplayProfile()
+        publishState()
+    }
 
     fun onHostPause() {
         if (!disposed) { webView.onPause(); shell.view.onPause() }
@@ -539,13 +574,17 @@ class WebAppRuntimePanel(
     fun onHostResume() {
         if (!disposed) {
             canRegisterDesktopApp = localEntryPath?.let { WebAppShortcutResolver.resolve(context, it)?.isSuccess } == true
-            shell.view.onResume(); webView.onResume(); publishState()
+            shell.view.onResume(); webView.onResume(); dispatchDisplayProfile(); publishState()
             shell.sendEvent("plugins.changed", JSONObject())
         }
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        val nextProfile = GlobalUiScale.profile(context)
+        val changed = nextProfile != displayProfile
+        displayProfile = nextProfile
+        dispatchDisplayProfile(force = changed)
         resizeShell(requestedShellHeight)
         publishState()
     }

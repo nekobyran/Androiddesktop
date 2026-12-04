@@ -98,18 +98,29 @@ class NekoAgentPanel(
     private fun nativeEnabled(name: String) = officialPluginPrefs.getBoolean(nativePlugin(name), true)
     private val linuxEnvironment = bus.linuxEnvironment()
     private val chatgptAccount = HegimiSiwcAccount.get(context)
-    private var accountForModels = chatgptAccount.stateJson().optString("activeAccountId", "")
+    private data class AccountConnection(val id: String, val connected: Boolean)
+    private var accountConnection = AccountConnection(
+        chatgptAccount.activeAccountId().orEmpty(),
+        chatgptAccount.isConnected(),
+    )
     private val chatgptListener: () -> Unit = {
         runOnUi {
-            val current = chatgptAccount.stateJson().optString("activeAccountId", "")
-            if (current != accountForModels) {
-                accountForModels = current
+            val next = AccountConnection(
+                chatgptAccount.activeAccountId().orEmpty(),
+                chatgptAccount.isConnected(),
+            )
+            if (next != accountConnection) {
+                accountConnection = next
                 clearModels()
                 if (config.chatgpt) {
-                    val next = config.copy(model = chatgptAccount.selectedModel().orEmpty())
-                    config = configStore?.withOptions(next) ?: next.copy(contextTokens = 0, imageInput = true)
+                    val savedModel = chatgptAccount.selectedModel()
+                    if (!savedModel.isNullOrBlank()) {
+                        val nextConfig = config.copy(model = savedModel)
+                        config = configStore?.withOptions(nextConfig) ?: nextConfig.copy(contextTokens = 0, imageInput = true)
+                    }
                 }
-                if (chatgptAccount.isConnected()) refreshModels(config.copy(chatgpt = true))
+                // Refresh the ChatGPT catalog on login/reconnect without changing the API source.
+                if (next.connected) refreshModels(config.copy(chatgpt = true))
             }
             sendState()
         }
@@ -167,6 +178,7 @@ class NekoAgentPanel(
         webView.loadUrl(MAIN_PAGE)
         chatgptAccount.addListener(chatgptListener)
         chatgptAccount.refresh()
+        if (config.chatgpt && chatgptAccount.isConnected()) refreshModels(config)
         val servers = mcp.servers()
         for (i in 0 until servers.length()) checkMcp(servers.getJSONObject(i).getString("id"))
     }
@@ -360,7 +372,7 @@ class NekoAgentPanel(
                 clearModels()
                 configStore?.save(config)
                 notice("已切换到 ChatGPT 对话")
-                sendState()
+                if (chatgptAccount.isConnected()) refreshModels(config) else sendState()
             }
             "gpt-refresh" -> chatgptAccount.refresh()
             "gpt-login" -> chatgptAccount.login()
@@ -1369,10 +1381,33 @@ class NekoAgentPanel(
                 result.onSuccess { items ->
                     models = items
                     modelsSource = source
+                    if (source == "chatgpt") applyChatgptModelSelection(items)
                 }.onFailure { error -> modelsError = error.message ?: "无法获取模型列表。" }
                 sendState()
             }
         }, "hegimi-model-list").apply { isDaemon = true; start() }
+    }
+
+    /**
+     * 账号模型列表加载完成后恢复仍有效的已保存模型；否则按目录默认项、首项依次回退。
+     * 只在 ChatGPT 已是当前对话来源时写 config；API 来源不会被隐式切到 ChatGPT。
+     */
+    private fun applyChatgptModelSelection(items: List<HegimiModels.Item>) {
+        if (items.isEmpty() || !chatgptAccount.isConnected()) return
+        val candidates = listOf(chatgptAccount.selectedModel().orEmpty(), config.model)
+            .filter { it.isNotBlank() }
+        val selected = candidates.firstNotNullOfOrNull { candidate ->
+            items.firstOrNull { it.id == candidate }
+        } ?: items.firstOrNull { it.isDefault } ?: items.first()
+        val failure = runCatching { chatgptAccount.selectModel(selected.id) }.exceptionOrNull()
+        if (failure != null) {
+            modelsError = failure.message ?: "无法保存 ChatGPT 模型"
+            return
+        }
+        if (!config.chatgpt) return
+        val next = config.copy(model = selected.id)
+        config = configStore?.withOptions(next, selected.imageInput ?: true) ?: next
+        configStore?.save(config)
     }
 
     // ---------------------------------------------------------------------
@@ -1917,11 +1952,18 @@ class NekoAgentPanel(
     /** Match the host's active DPI and font profile without reloading the conversation. */
     fun refreshDisplayProfile() {
         runOnUi {
-            val zoom = (resources.configuration.fontScale * 100).roundToInt().coerceAtLeast(1)
+            // The panel's Activity context already carries the applied profile; use the
+            // unwrapped application resources so GlobalUiScale does not scale twice.
+            val profile = GlobalUiScale.profile(context.applicationContext)
+            val density = profile.densityDpi / 160f
+            val zoom = (profile.fontScale * 100).roundToInt().coerceAtLeast(1)
             if (webView.settings.textZoom != zoom) webView.settings.textZoom = zoom
             if (pageReady && webView.width > 0) {
                 postEvent(JSONObject().put("event", "display-profile")
-                    .put("widthPx", webView.width).put("density", resources.displayMetrics.density)
+                    .put("widthPx", (profile.widthDp * density).roundToInt())
+                    .put("heightPx", (profile.heightDp * density).roundToInt())
+                    .put("widthDp", profile.widthDp).put("heightDp", profile.heightDp)
+                    .put("density", density).put("fontScale", profile.fontScale)
                     .put("reducedMotion", AppMotion.reducedMotion(context)))
             }
         }

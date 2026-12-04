@@ -797,6 +797,7 @@ internal fun MainActivity.DesktopHost.applyUiDisplayProfile(profile: GlobalUiSca
         appliedShellConfiguration = Configuration(resources.configuration)
         layoutMetricsCache = AdaptiveDesktopMetrics.from(this)
         embeddedSessions.values.forEach { it.updateDisplayProfile(profile.densityDpi, profile.fontScale) }
+        webAppPanels.values.toList().forEach { it.updateDisplayProfile(profile) }
         if (densityChanged || fontScaleChanged) officePanels.values.forEach { it.refreshDisplayProfile() }
         if (densityChanged || fontScaleChanged) agentPanels.values.forEach { it.refreshDisplayProfile() }
         if (densityChanged || fontScaleChanged) desktopAppWidgetController?.onConfigurationChanged()

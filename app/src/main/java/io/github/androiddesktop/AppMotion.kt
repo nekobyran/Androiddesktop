@@ -61,6 +61,16 @@ object MotionTokens {
         stiffness = 420f,
         damping = 30f
     )
+
+    /**
+     * Canonical overdamped settle contract for connected surfaces and local page changes.
+     * ζ > 1 keeps the response monotonic and leaves no visible rebound; the step response
+     * is normalized so 0 maps to 0 and 1 maps to 1.
+     */
+    val OverdampedSettle: TimeInterpolator = OverdampedSpringInterpolator(
+        zeta = 1.2f,
+        omega = 9f,
+    )
 }
 
 object AppMotion {
@@ -512,7 +522,7 @@ object AppMotion {
                 ObjectAnimator.ofFloat(newView, View.TRANSLATION_X, enterOffset, 0f),
             )
             duration = MotionTokens.ContentSwitchMs
-            interpolator = MotionTokens.EaseInOut
+            interpolator = MotionTokens.OverdampedSettle
             addListener(object : AnimatorListenerAdapter() {
                 private var finished = false
                 private fun finish() {
@@ -548,7 +558,7 @@ object AppMotion {
                 ObjectAnimator.ofFloat(view, View.SCALE_Y, MotionTokens.PressScale, 1f)
             )
             duration = 260L
-            interpolator = MotionTokens.BoundarySpring
+            interpolator = MotionTokens.OverdampedSettle
         }
         val sequence = AnimatorSet().apply { playSequentially(down, up) }
         start(view, sequence)
@@ -616,5 +626,38 @@ private class DampedSpringInterpolator(
         val value = 1f - envelope * cos((omegaD * t).toDouble()).toFloat()
         // Preserve a subtle physical settle while preventing decorative bounce.
         return value.coerceIn(0f, 1.025f)
+    }
+}
+
+/**
+ * Normalized ζ > 1 step response. It has no overshoot by construction and is used only
+ * through [MotionTokens.OverdampedSettle], so connected and page motion share one contract.
+ */
+private class OverdampedSpringInterpolator(
+    zeta: Float,
+    omega: Float,
+) : TimeInterpolator {
+    init {
+        require(zeta > 1f) { "Overdamped motion requires zeta > 1" }
+        require(omega > 0f) { "Overdamped motion requires omega > 0" }
+    }
+
+    private val zetaValue = zeta
+    private val omegaValue = omega
+    private val root = sqrt((zetaValue * zetaValue - 1f).coerceAtLeast(0.0001f))
+    private val omegaD = omegaValue * root
+    private val zetaOverRoot = zetaValue / root
+    private val settle = step(1f)
+
+    private fun step(t: Float): Float {
+        val decay = exp((-zetaValue * omegaValue * t).toDouble()).toFloat()
+        return 1f - decay * (kotlin.math.cosh((omegaD * t).toDouble()).toFloat() +
+            zetaOverRoot * kotlin.math.sinh((omegaD * t).toDouble()).toFloat())
+    }
+
+    override fun getInterpolation(input: Float): Float {
+        if (input <= 0f) return 0f
+        if (input >= 1f) return 1f
+        return (step(input) / settle).coerceIn(0f, 1f)
     }
 }

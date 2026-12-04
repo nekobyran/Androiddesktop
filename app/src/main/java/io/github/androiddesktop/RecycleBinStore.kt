@@ -212,6 +212,9 @@ class RecycleBinStore(context: Context) {
         /** 桌面回收站图标的保留 id，不与真实条目冲突。 */
         const val ICON_ID = "__recycle_bin__"
 
+        /** 回收站是独立桌面系统对象；只按稳定保留 id 识别，不匹配标题或包名。 */
+        fun isSystemObjectId(id: String): Boolean = id == ICON_ID
+
         private const val PREFS_NAME = "androiddesktop.recycle-bin.v1"
         private const val KEY_POS_X = "recycle_bin_pos_x"
         private const val KEY_POS_Y = "recycle_bin_pos_y"
