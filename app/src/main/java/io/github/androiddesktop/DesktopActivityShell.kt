@@ -219,10 +219,10 @@ internal fun MainActivity.DesktopHost.buildDesktopShell(): View {
                         }.onFailure { showDesktopFileError(it) }
                     }
                 },
-                // 需求 06：桌面文件菜单「打开方式」直接走系统选择器。
+                // 桌面文件菜单「打开方式」统一走应用内 4 列卡片选择器。
                 onOpenWithChooser = { path, title ->
                     fileManagerController.resolveDesktopReference(path) { result ->
-                        result.onSuccess { file -> desktopFileDropController.openWithChooser(file, title) }
+                        result.onSuccess { file -> openFileDocument(file, title, choose = true) }
                             .onFailure { showDesktopFileError(it) }
                     }
                 },
@@ -251,6 +251,13 @@ internal fun MainActivity.DesktopHost.buildDesktopShell(): View {
                     android.view.DragEvent.ACTION_DRAG_STARTED -> true
                     android.view.DragEvent.ACTION_DROP -> {
                         desktopItemHost.acceptAppDrop(drag.app, event.x, event.y)
+                        if (isLauncherPanelInitialized) launcherPanel.alpha = 1f
+                        hideLauncher()
+                        true
+                    }
+                    android.view.DragEvent.ACTION_DRAG_ENDED -> {
+                        if (isLauncherPanelInitialized) launcherPanel.alpha = 1f
+                        hideLauncher()
                         true
                     }
                     else -> true
@@ -328,8 +335,10 @@ private fun MainActivity.DesktopHost.installDesktopFileDrop() {
                     val y = event.y + dragOrigin[1] - desktopOrigin[1]
                     val screenX = (dragOrigin[0] + event.x).roundToInt()
                     val screenY = (dragOrigin[1] + event.y).roundToInt()
-                    val targetWindow = columnViews.entries.filter { (_, frame) ->
-                        frame !== revealedSource && frame.isShown &&
+                    val targetWindow = columnViews.entries.filter { (id, frame) ->
+                        // 文件管理器窗口可接收投回自身窗口的拖放，用于选定复制/移动目标；
+                        // 其它窗口仍排除源窗口，避免自投。
+                        (frame !== revealedSource || fileManagerPanels.containsKey(id)) && frame.isShown &&
                             frame.getGlobalVisibleRect(coveredBounds) && coveredBounds.contains(screenX, screenY)
                     }.maxWithOrNull(compareBy({ it.value.z }, { windowLayer.indexOfChild(it.value) }))
                     if (targetWindow != null) {
@@ -337,8 +346,29 @@ private fun MainActivity.DesktopHost.installDesktopFileDrop() {
                         val app = windowApps[id]
                         val displayId = embeddedSessions[id]?.currentState?.displayId
                         val filePanel = fileManagerPanels[id]
+                        val agentPanel = agentPanels[id]
+                        val mediaPanel = mediaPanels[id]
                         if (filePanel != null) {
-                            filePanel.receiveDroppedFile(source.path)
+                            Log.i("AndroiddesktopDesktopFiles", "drop target=fileManager window=$id")
+                            filePanel.receiveDroppedFile(source.path, screenX.toFloat(), screenY.toFloat())
+                            focusColumn(id)
+                        } else if (agentPanel != null) {
+                            Log.i("AndroiddesktopDesktopFiles", "drop target=agent window=$id")
+                            val accepted = agentPanel.receiveDroppedFile(java.io.File(source.path), source.title)
+                            if (accepted) {
+                                focusColumn(id)
+                            } else {
+                                val isImage = BuiltinMediaKind.detect(source.title) == BuiltinMediaKind.Image
+                                DesktopFeedback.show(
+                                    dragTarget,
+                                    if (isImage) "hegimi 暂时无法接收该图片" else "hegimi 只接收图片附件",
+                                    longDuration = true,
+                                )
+                            }
+                        } else if (mediaPanel is io.github.androiddesktop.media.NativeMediaPlayerPanel &&
+                            mediaPanel.receiveDroppedFile(java.io.File(source.path), source.title)
+                        ) {
+                            Log.i("AndroiddesktopDesktopFiles", "drop target=media window=$id")
                             focusColumn(id)
                         } else if (app == null || (isHostedToolApp(app) && officePanels[id] == null && mediaPanels[id] == null) ||
                             (!isHostedToolApp(app) && (displayId == null || displayId <= 0))) {

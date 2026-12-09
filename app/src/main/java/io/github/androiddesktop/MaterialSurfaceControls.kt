@@ -26,9 +26,10 @@ object MaterialSurfaceControls {
 
     /** 图标按钮最小触达区：Material 3 可点击目标下限 48dp。 */
     const val TOUCH_TARGET_DP = 48
-    const val CORNER_DP = 16
-    /** 外观设置共享卡片圆角，与项目 23dp attached curve 体系对齐。 */
-    const val CARD_CORNER_DP = 23
+    /** 全局圆角：与控制中心选项 ActionTile 一致。 */
+    const val CORNER_DP = DmsPanelCards.CornerRadiusDp
+    /** 外观设置共享卡片圆角，与控制中心选项一致。 */
+    const val CARD_CORNER_DP = DmsPanelCards.CornerRadiusDp
     const val FADE_MS = 200L
     private const val FADE_PHASE_MS = FADE_MS / 2
 

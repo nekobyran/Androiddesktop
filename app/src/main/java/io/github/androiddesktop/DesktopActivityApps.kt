@@ -202,8 +202,8 @@ private fun MainActivity.DesktopHost.resolveAndroidLauncherIntent(packageName: S
 
 internal fun MainActivity.DesktopHost.desktopWindowModeActive(): Boolean = with(hostActivity) { customization.displayMode == DesktopDisplayMode.Desktop || DebugWindowRouteOverride.route != null }
 
-/** 只有移动显示模式（Android）允许四边/四角拖动改尺寸；由每个窗口在 ACTION_DOWN 前实时查询。 */
-internal fun MainActivity.DesktopHost.edgeResizeAllowed(): Boolean = with(hostActivity) { !desktopWindowModeActive() }
+/** 自由窗口在两种显示模式下都允许四边/四角拖动改尺寸；规则布局窗口由自身状态拒绝。 */
+internal fun MainActivity.DesktopHost.edgeResizeAllowed(): Boolean = true
 
 internal fun MainActivity.DesktopHost.seedMobileItemsOnce() {
     with(hostActivity) {

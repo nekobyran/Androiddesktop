@@ -3,7 +3,7 @@
 ## 关键路径
 
 - 工程根目录：`D:\vibecoding\project\Androiddesktop`
-- 首版 APK（按 ABI 分包）：`release/androiddesktop-android/android/release/v0.0.1/Androiddesktop-0.0.1-vc<构建号>-<ABI>.apk`。构建时使用 `command/Build-Release.ps1 -OutputDirectory` 指定该目录。
+- 当前 APK（按 ABI 分包）：`release/androiddesktop-android/android/release/v0.0.2/Androiddesktop-0.0.2-vc<构建号>-<ABI>.apk`。构建时使用 `command/Build-Release.ps1 -OutputDirectory` 指定该目录。
 - Debug APK（按 ABI 分包）：`D:\vibecoding\release\Androiddesktop\debug\desktop-upgrade\Androiddesktop-debug-<ABI>.apk`（可通过构建脚本参数更改目录）；这是尚未迁移至工作区 `release/` 的旧全局默认路径。
 - APK 静态分析输出：`resource\analysis\`
 

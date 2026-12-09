@@ -369,7 +369,7 @@ internal class DesktopStartTileBoard(context: Context) : LinearLayout(context) {
                         holder.image = result
                         if (result == null && holder.failedUri != uri) {
                             holder.failedUri = uri
-                            android.widget.Toast.makeText(context, R.string.start_tile_image_error, android.widget.Toast.LENGTH_SHORT).show()
+                            DesktopFeedback.show(holder.root, R.string.start_tile_image_error)
                         }
                         showImage(holder, result)
                     }

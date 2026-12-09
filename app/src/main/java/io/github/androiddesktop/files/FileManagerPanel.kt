@@ -26,6 +26,8 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.VideoView
 import io.github.androiddesktop.KotlinDesignActionMenu
+import io.github.androiddesktop.DesktopMovingHighlight
+import io.github.androiddesktop.DesktopShape
 import io.github.androiddesktop.DesktopMaterialDialogAction
 import io.github.androiddesktop.DesktopMaterialDialogHost
 import io.github.androiddesktop.DesktopMaterialDialogSpec
@@ -84,6 +86,8 @@ class FileManagerPanel(
     private val mainHandler = Handler(Looper.getMainLooper())
     private val history = ArrayDeque<String>()
     private val locationButtons = LinkedHashMap<String, LocationItem>()
+    private var sidebarHighlight: DesktopMovingHighlight? = null
+    private var sidebarRows: LinearLayout? = null
     private lateinit var pathView: TextView
     private lateinit var toolbarHost: LinearLayout
     private lateinit var navigationRow: LinearLayout
@@ -170,7 +174,7 @@ class FileManagerPanel(
 
     init {
         orientation = VERTICAL
-        background = Material3Tokens.surface(Material3Tokens.Surface, dp(16), ColorUtils.setAlphaComponent(Material3Tokens.Outline, 42), 1)
+        background = Material3Tokens.surface(Material3Tokens.Surface, dp(DesktopShape.RADIUS_DP), ColorUtils.setAlphaComponent(Material3Tokens.Outline, 42), 1)
         setPadding(dp(6), dp(6), dp(6), dp(6))
         controller.addAccessListener(accessListener)
         sort = loadSortPreference()
@@ -223,6 +227,73 @@ class FileManagerPanel(
             }.onFailure { showOperationError("接收文件失败", it) }
         }
     }
+
+    /** 桌面跨窗口拖放落点：按屏幕坐标定位目标文件夹，询问后复制或移动。 */
+    fun receiveDroppedFile(path: String, screenX: Float, screenY: Float) {
+        if (disposed) return
+        val destination = dropDestinationAt(screenX, screenY)
+        val source = File(path)
+        val sourceParent = source.parentFile
+        if (sourceParent != null && canonicalOrAbsolute(sourceParent) == canonicalOrAbsolute(File(destination))) {
+            DesktopFeedback.show(this@FileManagerPanel, "文件已在该文件夹中")
+            return
+        }
+        val name = source.name.ifEmpty { path }
+        val folderLabel = File(destination).name.ifEmpty { destination }.let {
+            if (it.length > 60) it.take(57) + "…" else it
+        }
+        dialogHost.showDesktopMaterialDialog(
+            DesktopMaterialDialogSpec(
+                title = "复制或移动文件？",
+                message = "文件：$name\n目标文件夹：$folderLabel",
+                negativeAction = DesktopMaterialDialogAction("cancel", "取消"),
+                neutralAction = DesktopMaterialDialogAction("move", "移动到此处") {
+                    transferDroppedFile(path, destination, move = true)
+                },
+                positiveAction = DesktopMaterialDialogAction("copy", "复制到此处") {
+                    transferDroppedFile(path, destination, move = false)
+                },
+                preferredWidthDp = 440,
+                preferredHeightDp = 260,
+            ),
+        )
+    }
+
+    /** 屏幕坐标命中的目录条目路径；未命中目录时回退当前目录。 */
+    internal fun dropDestinationAt(screenX: Float, screenY: Float): String {
+        if (!::listView.isInitialized) return currentPath
+        val origin = IntArray(2)
+        listView.getLocationOnScreen(origin)
+        val localX = screenX - origin[0]
+        val localY = screenY - origin[1]
+        if (localX < 0f || localY < 0f || localX >= listView.width || localY >= listView.height) return currentPath
+        val child = listView.findChildViewUnder(localX, localY) ?: return currentPath
+        val position = listView.getChildAdapterPosition(child)
+        if (position == RecyclerView.NO_POSITION) return currentPath
+        val entry = directoryAdapter.currentList.getOrNull(position) ?: return currentPath
+        return if (entry.isDirectory) entry.path else currentPath
+    }
+
+    private fun transferDroppedFile(path: String, destination: String, move: Boolean) {
+        if (disposed) return
+        val action = if (move) "移动" else "复制"
+        val name = File(path).name.ifEmpty { path }
+        statusView.text = "正在$action $name…"
+        val finish: (Result<String>) -> Unit = { result ->
+            if (!disposed) {
+                refresh()
+                result.onSuccess {
+                    statusView.text = "已$action $name"
+                    DesktopFeedback.show(this@FileManagerPanel, "已$action $name")
+                }.onFailure { showOperationError("${action}失败", it) }
+            }
+        }
+        if (move) controller.move(path, destination, finish) else controller.copy(path, destination, finish)
+    }
+
+    /** 规范化路径用于同目录比较；软链或权限异常时退回绝对路径。 */
+    private fun canonicalOrAbsolute(file: File): String =
+        runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
 
     /** 标签页切走时停下内嵌播放器，避免后台继续出声。 */
     internal fun onTabHidden() {
@@ -344,7 +415,7 @@ class FileManagerPanel(
         val row = LinearLayout(activity).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = Material3Tokens.surface(Material3Tokens.SurfaceContainerHigh, dp(16))
+            background = Material3Tokens.surface(Material3Tokens.SurfaceContainerHigh, dp(DesktopShape.RADIUS_DP))
             setPadding(dp(4), dp(4), dp(4), dp(4))
         }
         navigationRow = row
@@ -359,7 +430,7 @@ class FileManagerPanel(
             gravity = Gravity.CENTER_VERTICAL
             maxLines = 1
             setPadding(dp(14), 0, dp(14), 0)
-            background = Material3Tokens.surface(Material3Tokens.SurfaceContainer, dp(22), ColorUtils.setAlphaComponent(Material3Tokens.Outline, 38), 1)
+            background = Material3Tokens.surface(Material3Tokens.SurfaceContainer, dp(DesktopShape.RADIUS_DP), ColorUtils.setAlphaComponent(Material3Tokens.Outline, 38), 1)
             contentDescription = "androiddesktop-files-current-path"
         }
         row.addView(pathView, LayoutParams(0, dp(44), 1f).apply {
@@ -564,7 +635,7 @@ class FileManagerPanel(
     private fun buildPreviewPane(): LinearLayout = LinearLayout(activity).apply {
         orientation = VERTICAL
         visibility = View.GONE
-        background = Material3Tokens.surface(Material3Tokens.SurfaceContainer, dp(16), ColorUtils.setAlphaComponent(Material3Tokens.Outline, 42), 1)
+        background = Material3Tokens.surface(Material3Tokens.SurfaceContainer, dp(DesktopShape.RADIUS_DP), ColorUtils.setAlphaComponent(Material3Tokens.Outline, 42), 1)
         setPadding(dp(10), dp(10), dp(10), dp(10))
         previewName = TextView(activity).apply {
             text = "预览"
@@ -576,7 +647,7 @@ class FileManagerPanel(
         }
         addView(previewName, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) })
         previewContent = FrameLayout(activity).apply {
-            background = Material3Tokens.surface(Material3Tokens.SurfaceContainerLow, dp(12))
+            background = Material3Tokens.surface(Material3Tokens.SurfaceContainerLow, dp(DesktopShape.RADIUS_DP))
         }
         addView(previewContent, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
         previewInfo = TextView(activity).apply {
@@ -590,9 +661,11 @@ class FileManagerPanel(
     }
 
     private fun buildSidebar(): View {
+        val highlight = DesktopMovingHighlight(activity).apply { setColor(Material3Tokens.PrimaryContainer) }
+        sidebarHighlight = highlight
         val host = LinearLayout(activity).apply {
             orientation = VERTICAL
-            background = Material3Tokens.surface(Material3Tokens.SurfaceContainer, dp(16))
+            background = Material3Tokens.surface(Material3Tokens.SurfaceContainer, dp(DesktopShape.RADIUS_DP))
             setPadding(dp(4), dp(8), dp(4), dp(8))
         }
         host.addView(TextView(activity).apply {
@@ -603,6 +676,7 @@ class FileManagerPanel(
             setPadding(dp(12), dp(3), 0, dp(6))
         })
         val scrollContent = LinearLayout(activity).apply { orientation = VERTICAL }
+        sidebarRows = scrollContent
         controller.locations.forEachIndexed { index, location ->
             if (index == 6) {
                 scrollContent.addView(TextView(activity).apply {
@@ -621,11 +695,16 @@ class FileManagerPanel(
         val trashItem = locationRow(trash.label, R.drawable.ic_delete_24, trash.path)
         locationButtons[trash.path] = trashItem
         scrollContent.addView(trashItem.row, LayoutParams(LayoutParams.MATCH_PARENT, dp(40)).apply { topMargin = dp(6) })
+        val content = FrameLayout(activity).apply {
+            addView(highlight, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, dp(40)))
+            addView(scrollContent, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
+        }
         val scroll = ScrollView(activity).apply {
             isVerticalScrollBarEnabled = false
-            addView(scrollContent)
+            addView(content)
         }
         host.addView(scroll, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+        host.post { updateSelection() }
         return host
     }
 
@@ -674,7 +753,7 @@ class FileManagerPanel(
     private fun buildColumnHeader(): View = LinearLayout(activity).apply {
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
-        background = Material3Tokens.surface(Material3Tokens.SurfaceContainerHigh, dp(15))
+        background = Material3Tokens.surface(Material3Tokens.SurfaceContainerHigh, dp(DesktopShape.RADIUS_DP))
         setPadding(dp(9), 0, dp(9), 0)
         sortHeaders = mutableMapOf()
         addView(View(activity), LayoutParams(dp(36), 1))
@@ -1817,6 +1896,7 @@ class FileManagerPanel(
         val location = placeList.filter { normalizedCurrent == it.path || normalizedCurrent.startsWith(it.path + File.separator) }
             .maxByOrNull { it.path.length }
         locationPicker.setText(if (shortLayout) compactPath(currentPath) else location?.label.orEmpty(), false)
+        var selectedRow: View? = null
         locationButtons.forEach { (path, item) ->
             val selected = File(path).absolutePath == normalizedCurrent
             item.label.setTextColor(if (selected) Material3Tokens.OnSurface else Material3Tokens.OnSurfaceVariant)
@@ -1824,10 +1904,11 @@ class FileManagerPanel(
             item.icon.imageTintList = android.content.res.ColorStateList.valueOf(
                 if (selected) Material3Tokens.Primary else Material3Tokens.OnSurfaceVariant,
             )
-            item.row.background = Material3Tokens.ripple(
-                if (selected) Material3Tokens.PrimaryContainer else Color.TRANSPARENT,
-                dp(20),
-            )
+            if (selected) selectedRow = item.row
+        }
+        val row = selectedRow
+        if (row != null && row.parent === sidebarRows) {
+            sidebarHighlight?.moveTo(row.top.toFloat(), row.height.coerceAtLeast(dp(40)), animate = true)
         }
     }
 

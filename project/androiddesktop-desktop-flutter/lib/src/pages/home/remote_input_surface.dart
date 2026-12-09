@@ -11,9 +11,10 @@ Offset? mapPointerToRemote({
   required Size remote,
   required Offset localPosition,
   bool clamp = false,
+  BoxFit fit = BoxFit.contain,
 }) {
   if (viewport.isEmpty || remote.isEmpty) return null;
-  final fitted = applyBoxFit(BoxFit.contain, remote, viewport).destination;
+  final fitted = applyBoxFit(fit, remote, viewport).destination;
   if (fitted.isEmpty) return null;
   final left = (viewport.width - fitted.width) / 2;
   final top = (viewport.height - fitted.height) / 2;
@@ -51,6 +52,7 @@ class RemoteInputSurface extends StatefulWidget {
     required this.child,
     required this.onError,
     this.autofocus = false,
+    this.fit = BoxFit.contain,
   });
 
   final RemoteSessionView session;
@@ -58,6 +60,7 @@ class RemoteInputSurface extends StatefulWidget {
   final Widget child;
   final ValueChanged<Object> onError;
   final bool autofocus;
+  final BoxFit fit;
 
   @override
   State<RemoteInputSurface> createState() => RemoteInputSurfaceState();
@@ -357,6 +360,7 @@ class RemoteInputSurfaceState extends State<RemoteInputSurface>
       remote: _remoteSize,
       localPosition: localPosition,
       clamp: clamp,
+      fit: widget.fit,
     );
   }
 

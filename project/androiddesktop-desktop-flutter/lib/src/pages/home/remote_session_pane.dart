@@ -20,6 +20,7 @@ class RemoteSessionPane extends StatefulWidget {
     this.fullscreenAdapter,
     this.videoBuilder,
     this.onViewportChanged,
+    this.autoFullscreen = false,
   });
 
   final RemoteSessionView session;
@@ -29,6 +30,10 @@ class RemoteSessionPane extends StatefulWidget {
   final WindowsFullscreenAdapter? fullscreenAdapter;
   final WidgetBuilder? videoBuilder;
   final ValueChanged<Size>? onViewportChanged;
+
+  /// Enters borderless fullscreen as soon as the session view is mounted, so a
+  /// card tap goes straight from the device list to the live picture.
+  final bool autoFullscreen;
 
   @override
   State<RemoteSessionPane> createState() => RemoteSessionPaneState();
@@ -86,6 +91,13 @@ class RemoteSessionPaneState extends State<RemoteSessionPane> {
     _inputErrorSubscription = widget.api
         .watchInputErrors(widget.session.id)
         .listen(_onInputError, onError: _onInputError);
+    if (widget.autoFullscreen) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !_closing && !_fullscreenOpen) {
+          unawaited(_openFullscreen());
+        }
+      });
+    }
   }
 
   void _onInputError(Object error) {
@@ -124,22 +136,29 @@ class RemoteSessionPaneState extends State<RemoteSessionPane> {
       await player.open(Media(uri));
       return;
     }
-    if (widget.session.displayMode == RemoteDisplayMode.app) {
-      await _applyLiveLatencyProfile(player);
-    }
+    await _applyLiveLatencyProfile(player);
     await platform.command(['loadfile', uri, 'replace']);
     await player.play();
   }
 
-  /// Keeps the app window's mpv from buffering the live relay before it shows
-  /// the first frame. Mirror and extend keep the default cache.
+  /// Keeps the live relay from building a playback cache before the first
+  /// frame and lets the GPU decode the H.264 stream at the source frame rate.
+  /// Every mode is a live relay, so mirror and extend use the same profile.
   Future<void> _applyLiveLatencyProfile(Player player) async {
     final platform = player.platform;
     if (platform is! NativePlayer) return;
-    try {
-      await platform.setProperty('cache', 'no');
-    } catch (_) {
-      // Low-latency tuning is optional; playback must still proceed.
+    const properties = <String, String>{
+      'cache': 'no',
+      'demuxer-readahead-secs': '0',
+      'hwdec': 'auto-safe',
+    };
+    for (final entry in properties.entries) {
+      try {
+        await platform.setProperty(entry.key, entry.value);
+      } catch (_) {
+        // Latency and hardware-decode tuning is optional; playback must still
+        // proceed with the player defaults.
+      }
     }
   }
 
@@ -233,13 +252,14 @@ class RemoteSessionPaneState extends State<RemoteSessionPane> {
   Widget _buildInputSurface({
     required GlobalKey<RemoteInputSurfaceState> surfaceKey,
     bool autofocus = false,
+    BoxFit fit = BoxFit.contain,
   }) {
     final videoWidget = widget.videoBuilder != null
         ? widget.videoBuilder!(context)
         : (_videoController != null
               ? Video(
                   controller: _videoController!,
-                  fit: BoxFit.contain,
+                  fit: fit,
                   controls: null,
                   wakelock: false,
                 )
@@ -250,6 +270,7 @@ class RemoteSessionPaneState extends State<RemoteSessionPane> {
       session: widget.session,
       api: widget.api,
       autofocus: autofocus,
+      fit: fit,
       onError: widget.onError,
       child: ColoredBox(color: Colors.black, child: videoWidget),
     );
@@ -338,6 +359,7 @@ class RemoteSessionPaneState extends State<RemoteSessionPane> {
                     child: _buildInputSurface(
                       surfaceKey: _fullscreenSurfaceKey,
                       autofocus: true,
+                      fit: BoxFit.cover,
                     ),
                   ),
                   SafeArea(

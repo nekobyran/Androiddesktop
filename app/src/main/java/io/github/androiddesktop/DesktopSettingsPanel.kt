@@ -43,13 +43,12 @@ import com.google.android.material.card.MaterialCardView
 import com.google.android.material.color.MaterialColors
 
 import com.google.android.material.materialswitch.MaterialSwitch
-import com.google.android.material.navigation.NavigationView
+
 
 import com.google.android.material.progressindicator.LinearProgressIndicator
 import com.google.android.material.slider.Slider
 import com.google.android.material.textfield.TextInputEditText
 import com.google.android.material.textfield.TextInputLayout
-import com.google.android.material.textfield.MaterialAutoCompleteTextView
 import java.io.File
 import java.util.Locale
 
@@ -159,7 +158,7 @@ class DesktopSettingsPanel(
     private var renderedCategory = Category.Appearance
     private var renderedPage: ScrollView? = null
     private val contentHost = FrameLayout(context)
-    private lateinit var navigation: NavigationView
+    private lateinit var navigation: DesktopNavList
     private lateinit var navigationSide: LinearLayout
     private lateinit var compactBack: View
     private var compactDetailOpen = false
@@ -367,46 +366,28 @@ class DesktopSettingsPanel(
         gravity = Gravity.TOP
         setPadding(dp(16), 0, dp(16), dp(16))
 
-                navigation = NavigationView(context).apply {
+        navigation = DesktopNavList(context, onSelected = select@{ menuId ->
+            val next = Category.entries.firstOrNull { it.menuId == menuId } ?: return@select
+            val wasDetailOpen = compactDetailOpen
+            compactDetailOpen = true
+            if (next == Category.Appearance && next == selectedCategory && personalDetail != null) {
+                personalDetail = null
+                renderedPage = null
+                renderCategory(next, animate = true)
+            } else if (next != selectedCategory) {
+                personalDetail = null
+                val direction = if (next.ordinal >= selectedCategory.ordinal) 1 else -1
+                selectedCategory = next
+                renderCategory(next, animate = true, direction = direction)
+            } else if (next == Category.Remote) {
+                // Pairing rotates the code while the narrow navigation view hides this page.
+                renderCategory(next, animate = false)
+            }
+            applyAdaptiveLayout(animate = !wasDetailOpen)
+        }).apply {
             id = View.generateViewId()
-            setBackgroundColor(Color.TRANSPARENT)
-            itemIconTintList = navigationTextColors()
-            itemTextColor = navigationTextColors()
-            itemBackground = navigationItemBackground()
-            itemHorizontalPadding = dp(16)
-            itemIconPadding = dp(14)
-            itemVerticalPadding = dp(3)
             setPadding(dp(4), dp(8), dp(4), dp(8))
-            Category.entries.filter { it == Category.Appearance || it !in personalCategories }.forEachIndexed { order, category ->
-                menu.add(NAV_GROUP, category.menuId, order, category.label).apply {
-                    isCheckable = true
-                    setIcon(categoryIcon(category))
-                }
-            }
-            menu.setGroupCheckable(NAV_GROUP, true, true)
-
-            setNavigationItemSelectedListener { item ->
-                val next = Category.entries.firstOrNull { it.menuId == item.itemId }
-                    ?: return@setNavigationItemSelectedListener false
-                val wasDetailOpen = compactDetailOpen
-                compactDetailOpen = true
-                if (next == Category.Appearance && next == selectedCategory && personalDetail != null) {
-                    personalDetail = null
-                    renderedPage = null
-                    renderCategory(next, animate = true)
-                } else if (next != selectedCategory) {
-                    personalDetail = null
-                    val direction = if (next.ordinal >= selectedCategory.ordinal) 1 else -1
-                    selectedCategory = next
-                    item.isChecked = true
-                    renderCategory(next, animate = true, direction = direction)
-                } else if (next == Category.Remote) {
-                    // Pairing rotates the code while the narrow navigation view hides this page.
-                    renderCategory(next, animate = false)
-                }
-                applyAdaptiveLayout(animate = !wasDetailOpen)
-                true
-            }
+            setItems(navItems(visibleCategories()))
         }
         val side = LinearLayout(context).apply {
             orientation = VERTICAL
@@ -434,32 +415,31 @@ class DesktopSettingsPanel(
 
         contentHost.setBackgroundColor(Color.TRANSPARENT)
         addView(contentHost, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
-        navigation.setCheckedItem(selectedCategory.menuId)
+        navigation.check(selectedCategory.menuId, animate = false)
         renderCategory(selectedCategory, animate = false)
         applyAdaptiveLayout()
     }
 
+    private fun visibleCategories(): List<Category> =
+        Category.entries.filter { it == Category.Appearance || it !in personalCategories }
+
+    private fun navItems(categories: List<Category>): List<DesktopNavList.Item> =
+        categories.map { DesktopNavList.Item(it.menuId, it.label, categoryIcon(it)) }
+
     /** 只过滤左侧分类入口，不改变任何设置项语义：清空搜索框即恢复全部分类。 */
     private fun applyCategoryFilter(query: String) {
         val keyword = query.trim()
-        val menu = navigation.menu
-        menu.clear()
-        Category.entries.filter { it == Category.Appearance || it !in personalCategories }.forEachIndexed { order, category ->
+        val filtered = visibleCategories().filter { category ->
             val matched = keyword.isEmpty() ||
                 category.label.contains(keyword, ignoreCase = true) ||
                 category.subtitle.contains(keyword, ignoreCase = true) ||
                 (category == Category.Appearance && personalCategories.any {
                     it.label.contains(keyword, ignoreCase = true) || it.subtitle.contains(keyword, ignoreCase = true)
                 })
-            if (matched) {
-                menu.add(NAV_GROUP, category.menuId, order, category.label).apply {
-                    isCheckable = true
-                    setIcon(categoryIcon(category))
-                }
-            }
+            matched
         }
-        menu.setGroupCheckable(NAV_GROUP, true, true)
-        navigation.setCheckedItem(selectedCategory.menuId)
+        navigation.setItems(navItems(filtered))
+        navigation.check(selectedCategory.menuId, animate = false)
     }
 
     private fun renderCategory(category: Category, animate: Boolean, direction: Int = 1) {
@@ -895,7 +875,7 @@ class DesktopSettingsPanel(
         addView(LinearLayout(context).apply {
             orientation = VERTICAL
             setPadding(dp(18), dp(16), dp(18), dp(16))
-            background = Material3Tokens.surface(Material3Tokens.SurfaceContainerHigh, dp(16))
+            background = Material3Tokens.surface(Material3Tokens.SurfaceContainerHigh, dp(DesktopShape.RADIUS_DP))
             addView(label(if (percent >= 0) "$percent%" else "--", 42f, false, onSurface()))
             addView(label(status, 11f, false, onSurfaceVariant()), LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
                 topMargin = dp(4)
@@ -1825,7 +1805,7 @@ class DesktopSettingsPanel(
         }.apply {
             gravity = Gravity.START or Gravity.CENTER_VERTICAL
             setPadding(dp(8), dp(8), dp(8), dp(8))
-            background = Material3Tokens.surface(Material3Tokens.SurfaceContainerHigh, dp(18))
+            background = Material3Tokens.surface(Material3Tokens.SurfaceContainerHigh, dp(DesktopShape.RADIUS_DP))
             layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(6) }
             addView(explanation, bodyParams)
             addView(action, buttonParams)
@@ -1981,34 +1961,19 @@ class DesktopSettingsPanel(
         orientation = VERTICAL
         setPadding(if (insetSettingRows) dp(16) else 0, dp(8),
             if (insetSettingRows) dp(16) else 0, if (insetSettingRows) dp(8) else dp(14))
-        val input = MaterialAutoCompleteTextView(context).apply {
-            keyListener = null
-            inputType = android.text.InputType.TYPE_NULL
-            minHeight = dp(56)
-            if (insetSettingRows) background = null
-            setTextColor(onSurface())
-            setAdapter(ArrayAdapter(context, android.R.layout.simple_list_item_1, values.map(labeler)))
-            setText(labeler(selected), false)
+        val field = DesktopDropdownField(context).apply {
+            setHint(name)
+            setValue(labeler(selected))
+            setInset(insetSettingRows)
             contentDescription = name
-            setOnItemClickListener { _, _, position, _ -> onSelected(values[position]) }
-        }
-        val field = TextInputLayout(context, null, com.google.android.material.R.attr.textInputOutlinedExposedDropdownMenuStyle).apply {
-            hint = name
-            boxBackgroundMode = if (insetSettingRows) TextInputLayout.BOX_BACKGROUND_NONE else TextInputLayout.BOX_BACKGROUND_OUTLINE
-            if (insetSettingRows) {
-                setBoxStrokeWidth(0)
-                setBoxStrokeWidthFocused(0)
-            } else {
-                val corner = dp(MaterialSurfaceControls.CORNER_DP).toFloat()
-                setBoxCornerRadii(corner, corner, corner, corner)
-                setBoxStrokeWidth(dp(1))
-                setBoxStrokeWidthFocused(dp(2))
+            setOnClickListener {
+                DesktopDropdown.show(this, values, selected, labeler) { next ->
+                    setValue(labeler(next))
+                    onSelected(next)
+                }
             }
-            boxStrokeColor = Material3Tokens.Outline
-            endIconMode = TextInputLayout.END_ICON_DROPDOWN_MENU
-            addView(input, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         }
-        addView(field, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        addView(field, LayoutParams(LayoutParams.MATCH_PARENT, dp(if (insetSettingRows) 48 else 56)))
     }
     private fun sliderRow(
         name: String,
@@ -2020,7 +1985,7 @@ class DesktopSettingsPanel(
     ): View = LinearLayout(context).apply {
         orientation = VERTICAL
         setPadding(dp(16), dp(10), dp(16), dp(10))
-        if (!insetSettingRows) background = Material3Tokens.surface(Material3Tokens.SurfaceContainerLow, dp(18))
+        if (!insetSettingRows) background = Material3Tokens.surface(Material3Tokens.SurfaceContainerLow, dp(DesktopShape.RADIUS_DP))
         layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = if (insetSettingRows) 0 else dp(6)
         }
@@ -2083,7 +2048,7 @@ class DesktopSettingsPanel(
             gravity = Gravity.CENTER_VERTICAL
             minimumHeight = dp(64)
             setPadding(dp(16), dp(8), dp(8), dp(8))
-            if (!insetSettingRows) background = Material3Tokens.surface(Material3Tokens.SurfaceContainerLow, dp(18))
+            if (!insetSettingRows) background = Material3Tokens.surface(Material3Tokens.SurfaceContainerLow, dp(DesktopShape.RADIUS_DP))
             layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
                 bottomMargin = if (insetSettingRows) 0 else dp(6)
             }

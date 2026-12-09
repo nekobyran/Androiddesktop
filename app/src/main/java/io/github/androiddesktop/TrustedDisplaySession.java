@@ -191,7 +191,7 @@ final class TrustedDisplaySession implements AutoCloseable {
         try {
             final MediaFormat format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height);
             final long pixelsPerSecond = (long) width * height * fps;
-            final int bitrate = (int) Math.max(1_500_000L, Math.min(16_000_000L, pixelsPerSecond / 5L));
+            final int bitrate = (int) Math.max(1_500_000L, Math.min(40_000_000L, pixelsPerSecond / 5L));
             format.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
             format.setInteger(MediaFormat.KEY_BIT_RATE, bitrate);
             format.setInteger(MediaFormat.KEY_FRAME_RATE, fps);
@@ -254,7 +254,7 @@ final class TrustedDisplaySession implements AutoCloseable {
         try {
             final MediaFormat format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height);
             final long pixelsPerSecond = (long) width * height * fps;
-            final int bitrate = (int) Math.max(1_500_000L, Math.min(16_000_000L, pixelsPerSecond / 5L));
+            final int bitrate = (int) Math.max(1_500_000L, Math.min(40_000_000L, pixelsPerSecond / 5L));
             format.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
             format.setInteger(MediaFormat.KEY_BIT_RATE, bitrate);
             format.setInteger(MediaFormat.KEY_FRAME_RATE, fps);
@@ -624,7 +624,7 @@ final class TrustedDisplaySession implements AutoCloseable {
         try {
             MediaFormat format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, nextWidth, nextHeight);
             format.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
-            format.setInteger(MediaFormat.KEY_BIT_RATE, (int) Math.max(1_500_000L, Math.min(16_000_000L, (long) nextWidth * nextHeight * limit / 5)));
+            format.setInteger(MediaFormat.KEY_BIT_RATE, (int) Math.max(1_500_000L, Math.min(40_000_000L, (long) nextWidth * nextHeight * limit / 5)));
             format.setInteger(MediaFormat.KEY_FRAME_RATE, limit);
             format.setInteger(MediaFormat.KEY_PRIORITY, limit < fps ? 1 : 0);
             if (Build.VERSION.SDK_INT >= 29) format.setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, limit);

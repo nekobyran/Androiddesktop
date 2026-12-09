@@ -15,8 +15,8 @@ android {
                 applicationId = "io.github.androiddesktop"
         minSdk = 24
         targetSdk = 36
-        versionCode = 109
-        versionName = "0.0.1"
+        versionCode = 110
+        versionName = "0.0.2"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -151,6 +151,7 @@ androidComponents {
 
 dependencies {
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.5")
+    implementation(files("libs/ainavol-embedded-agent-v1-api24.aar"))
     implementation("com.github.junrar:junrar:8.1.2")
     val media3Version = "1.11.0"
     implementation("androidx.media3:media3-exoplayer:$media3Version")
@@ -166,6 +167,11 @@ dependencies {
                 implementation("androidx.core:core:1.16.0")
     implementation("androidx.recyclerview:recyclerview:1.4.0")
     implementation("androidx.viewpager2:viewpager2:1.1.0")
+    implementation("androidx.dynamicanimation:dynamicanimation:1.1.0")
+    // 液态玻璃（MIT）。Android View 体系实现，来源：
+    // https://github.com/QWEA0/Liquid-Glass-Android
+    // AAR 只带 arm64-v8a / armeabi-v7a 原生库；x86_64 模拟器回退到现有 BlurView。
+    implementation("com.github.QWEA0:liquidglass:v2.0.11")
         implementation("com.google.android.material:material:1.13.0")
     implementation("com.github.Dimezis:BlurView:version-3.2.0")
     implementation("com.github.MuntashirAkon:libadb-android:3.1.1")

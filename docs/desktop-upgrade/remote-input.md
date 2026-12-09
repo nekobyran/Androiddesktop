@@ -106,3 +106,11 @@ MuMu 1 已恢复在线，创建标识 `1791822551030470` 和 ADB `127.0.0.1:1641
 - Rust 测试证明键码转换、MOVE 合并不跨事件边界、网络期间无全局锁、常驻连接、错误传播及释放屏障。
 - Windows 窗口和全屏中的实际焦点、Alt+Shift、拖动出界、失焦释放与远端画面响应。
 - 最终只在本任务创建的 MuMu 1（`127.0.0.1:16416`）验证；未使用真实设备或其他模拟器。
+
+## 0.0.1 构建号 98 转向复验
+
+构建号 97 与 Windows 1.0.6 发布组件完成实际配对和镜像首帧。Android 15 从横屏切到竖屏时，网关连接保持打开，新虚拟镜像显示器在原显示器移除后出现 68 次缓冲区取用错误 `-19`，40 秒内没有收到后续画面。 [构建号 97 日志](D:/vibecoding/test/picture/Androiddesktop-20261115/emulator/remote-live-gateway-vc97/rotation-log-diagnostic.json)
+
+构建号 98 在现代 VirtualDisplay 路径为下一代镜像准备独立的 AVC 编码输入 Surface，保留视频尺寸、当前流连接和镜像会话。借鉴 scrcpy 重建输入 Surface 的处理。新编码代从当前时间轴继续，Android 12/13 的 SurfaceControl 投影沿用原路径。 [scrcpy SurfaceEncoder](https://github.com/Genymobile/scrcpy/blob/master/server/src/main/java/com/genymobile/scrcpy/video/SurfaceEncoder.java)
+
+在隔离 MuMu Android 15 上，Windows 1.0.6 发行 ZIP 的原生组件通过 ADB TCP 正常配对。一次加载的 libmpv 播放器收到 640×480 首帧。在同一会话实际转到竖屏约 2.45 秒收到新帧，转回横屏约 2.22 秒再收到新帧。两项 WindowManager 配置及底层旋转设置均已恢复。Flutter 窗口的可交互画面和华为实体链路仍待验证。 [逐帧与清理证据](D:/vibecoding/test/picture/Androiddesktop-20261115/emulator/remote-live-gateway-vc98/wm-rotation/evidence.md) · [Flutter 窗口记录](D:/vibecoding/test/picture/Androiddesktop-20261115/emulator/remote-live-gateway-vc98/flutter-window/evidence.md)

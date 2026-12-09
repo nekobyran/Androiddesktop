@@ -84,6 +84,11 @@ class TabbedFileManagerPanel(
         slots.getOrNull(strip.selectedTabPosition)?.panel?.receiveDroppedFile(path)
     }
 
+    /** 桌面跨窗口拖放：委托当前标签页按屏幕坐标选择复制/移动目标。 */
+    fun receiveDroppedFile(path: String, screenX: Float, screenY: Float) {
+        slots.getOrNull(strip.selectedTabPosition)?.panel?.receiveDroppedFile(path, screenX, screenY)
+    }
+
     /** 外部分发的压缩包在当前标签页内置浏览。 */
     fun openArchive(file: File, initialDirectory: String? = null) {
         val panel = slots.getOrNull(strip.selectedTabPosition)?.panel ?: return

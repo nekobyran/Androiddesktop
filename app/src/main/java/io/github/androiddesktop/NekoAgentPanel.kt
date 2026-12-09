@@ -13,6 +13,7 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import io.github.androiddesktop.media.BuiltinMediaKind
 import java.io.ByteArrayInputStream
 import java.io.InputStream
 import java.net.HttpURLConnection
@@ -1022,21 +1023,61 @@ class NekoAgentPanel(
                 session.pendingImageLoading = false
                 sendState()
             } else {
-                Thread({
-                    val result = runCatching { userImages.add(session.id, uri, title ?: "图片") }
-                    android.os.Handler(Looper.getMainLooper()).post {
-                        session.pendingImageLoading = false
-                        if (disposed || sessions.none { it === session }) {
-                            result.getOrNull()?.let { imageViews.deleteAttachments(session.id, listOf(it)) }
-                        } else {
-                            result.onSuccess { session.pendingImages.add(it); saveSessions() }
-                                .onFailure { notice("无法读取图片：${it.message}", error = true) }
-                            sendState()
-                        }
-                    }
-                }, "neko-agent-image").apply { isDaemon = true }.start()
+                addPendingImage(session, uri, title ?: "图片")
             }
         }
+    }
+
+    /**
+     * 桌面模式把文件拖到 hegimi 窗口时由 DesktopActivityShell 调用。
+     * 图片会作为待发送附件加入当前会话；非图片给出提示并拒绝，返回是否已开始接收。
+     */
+    fun receiveDroppedFile(file: java.io.File, title: String): Boolean {
+        if (disposed || !file.isFile) return false
+        val name = title.ifBlank { file.name }
+        if (BuiltinMediaKind.detect(name, null) != BuiltinMediaKind.Image) {
+            notice("hegimi 只接收图片附件", error = true)
+            return false
+        }
+        val session = activeSession() ?: return false
+        if (!canSendImages()) {
+            notice("请先启用模型图片输入并配置在线模型。", error = true)
+            return false
+        }
+        if (session.busy || session.pendingImageLoading) {
+            notice("本会话仍在处理，请稍候。", error = true)
+            return false
+        }
+        if (session.pendingImages.size >= 4) {
+            notice("每轮最多添加 4 张图片。", error = true)
+            return false
+        }
+        addPendingImage(session, Uri.fromFile(file), name, announce = true)
+        return true
+    }
+
+    /** 后台把图片读入会话附件，主线程回收结果；选择器与拖放共用。 */
+    private fun addPendingImage(session: Session, uri: Uri, title: String, announce: Boolean = false) {
+        if (!session.pendingImageLoading) {
+            session.pendingImageLoading = true
+            sendState()
+        }
+        Thread({
+            val result = runCatching { userImages.add(session.id, uri, title) }
+            android.os.Handler(Looper.getMainLooper()).post {
+                session.pendingImageLoading = false
+                if (disposed || sessions.none { it === session }) {
+                    result.getOrNull()?.let { imageViews.deleteAttachments(session.id, listOf(it)) }
+                } else {
+                    result.onSuccess {
+                        session.pendingImages.add(it)
+                        saveSessions()
+                        if (announce) notice("已添加图片：${it.title}")
+                    }.onFailure { notice("无法读取图片：${it.message}", error = true) }
+                    sendState()
+                }
+            }
+        }, "neko-agent-image").apply { isDaemon = true }.start()
     }
 
     private fun removeUserImage(sessionId: String, attachmentId: String) {

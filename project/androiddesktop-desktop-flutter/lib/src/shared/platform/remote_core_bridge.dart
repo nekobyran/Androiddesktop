@@ -97,16 +97,22 @@ abstract interface class RemoteAppApi {
 }
 
 final class RemoteSessionOptions {
+  /// Zero width, height or fps asks the device for its own display size and
+  /// refresh rate, so the mirror is encoded at the source resolution instead
+  /// of a fixed 1080p canvas.
   const RemoteSessionOptions({
     this.displayMode = RemoteDisplayMode.mirror,
-    this.width = 1920,
-    this.height = 1080,
-    this.fps = 60,
+    this.width = 0,
+    this.height = 0,
+    this.fps = 0,
   });
   final RemoteDisplayMode displayMode;
   final int width;
   final int height;
   final int fps;
+
+  bool get nativeResolution => width <= 0 || height <= 0;
+  bool get nativeFrameRate => fps <= 0;
 }
 
 abstract interface class RemoteUsbApi {

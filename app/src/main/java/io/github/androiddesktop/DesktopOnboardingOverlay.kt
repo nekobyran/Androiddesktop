@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.net.Uri
 import android.view.View
 import android.view.ViewGroup
@@ -19,6 +20,7 @@ import androidx.core.graphics.ColorUtils
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import eightbitlab.com.blurview.BlurTarget
+import eightbitlab.com.blurview.CroppedBlurView as BlurView
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.util.Locale
@@ -116,6 +118,25 @@ internal class DesktopOnboardingOverlay(private val host: DesktopOnboardingHost)
                 return WebResourceResponse(mime, "utf-8", 200, "OK", mapOf("Cache-Control" to "no-store"), stream)
             }
         }
+        // 引导页不再自带不透明底色：先铺一层壁纸高斯模糊，再让 WebView 透出。
+        val backdrop = FrameLayout(activity).apply {
+            setBackgroundColor(ColorUtils.setAlphaComponent(Material3Tokens.Surface, 168))
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        val blurTarget = host.onboardingBlurTarget
+        if (blurTarget != null) {
+            backdrop.addView(
+                BlurView(activity).apply {
+                    setupWith(blurTarget)
+                        .setOverlayColor(ColorUtils.setAlphaComponent(Material3Tokens.Surface, 96))
+                        .setBlurEnabled(true)
+                        .setBlurRadius(28f)
+                },
+                FrameLayout.LayoutParams(-1, -1),
+            )
+        }
+        page.setBackgroundColor(Color.TRANSPARENT)
+        overlay.addView(backdrop, FrameLayout.LayoutParams(-1, -1))
         overlay.addView(page, FrameLayout.LayoutParams(-1, -1))
         root.addView(overlay, FrameLayout.LayoutParams(-1, -1))
         container = overlay

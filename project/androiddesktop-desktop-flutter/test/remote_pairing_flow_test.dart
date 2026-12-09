@@ -33,17 +33,15 @@ void main() {
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 20));
-    expect(api.openedDeviceIds, ['phone-abcdefghijklmnop']);
+    expect(api.openedDeviceIds, isEmpty);
 
     api.emit(_device(paired: true));
     await tester.pump();
-    await tester.pump(const Duration(milliseconds: 20));
-    expect(api.openedDeviceIds, hasLength(2));
+    expect(api.openedDeviceIds, isEmpty);
 
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
     api.emit(_device(paired: true));
     await tester.pump();
-    expect(api.openedDeviceIds, hasLength(2));
 
     await tester.pumpWidget(const SizedBox.shrink());
     // Hidden windows do not schedule normal frames; finish disposal before resume.
@@ -53,7 +51,6 @@ void main() {
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await tester.pump();
-    expect(api.openedDeviceIds, hasLength(2));
     expect(tester.takeException(), isNull);
   });
 
@@ -82,32 +79,36 @@ void main() {
     },
   );
 
-  testWidgets('permanently paired device auto-connects after discovery', (
-    tester,
-  ) async {
+  testWidgets('paired device connects when its card is tapped', (tester) async {
     final api = _FakeRemoteApi();
     await tester.pumpWidget(MaterialApp(home: HomePage(remoteApi: api)));
     api.emit(_device(paired: true));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 20));
+
+    expect(api.openedDeviceIds, isEmpty);
+    await tester.tap(find.text('Androiddesktop · Test Phone'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 20));
 
     expect(api.openedDeviceIds, ['phone-abcdefghijklmnop']);
     expect(
       find.textContaining('test stops before media playback'),
-      findsOneWidget,
+      findsWidgets,
     );
   });
 
-  testWidgets('transient auto-connect failure does not disable later retry', (
-    tester,
-  ) async {
+  testWidgets('a failed card connection can be retried', (tester) async {
     final api = _FakeRemoteApi();
     await tester.pumpWidget(MaterialApp(home: HomePage(remoteApi: api)));
 
     api.emit(_device(paired: true));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 20));
-    api.emit(_device(paired: true));
+    await tester.tap(find.byIcon(Icons.link_rounded));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 20));
+    await tester.tap(find.byIcon(Icons.link_rounded));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 20));
 

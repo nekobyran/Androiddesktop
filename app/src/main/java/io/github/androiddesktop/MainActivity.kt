@@ -1253,7 +1253,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     }
 
     internal inner class ResizableLauncherLayout(context: Context) : LinearLayout(context) {
-        private val resizeHitPx = dp(20)
+        private val resizeHitPx = dp(28)
         private var resizeEdges = 0
         private var resizeDownRawX = 0f
         private var resizeDownRawY = 0f
@@ -1265,7 +1265,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
                 return super.onInterceptTouchEvent(event)
             }
             if (!edgeResizeAllowed()) {
-                // 桌面显示模式不提供边缘改尺寸，边缘交给内部 View 正常点击/滚动。
+                // 当前窗口不允许改尺寸时，边缘交给内部 View 正常点击/滚动。
                 if (resizeEdges != 0) {
                     resizeEdges = 0
                     parent?.requestDisallowInterceptTouchEvent(false)

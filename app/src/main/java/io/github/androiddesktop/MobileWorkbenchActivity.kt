@@ -8,7 +8,6 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.TextView
-import android.widget.Toast
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -147,7 +146,7 @@ class MobileWorkbenchActivity : FragmentActivity() {
         pendingSwitch = null
         if (modeView.selectedWindow()?.windowId != request.windowId || !WorkbenchBridge.switchTo(request)) {
             refreshSnapshot()
-            Toast.makeText(this, R.string.mobile_workbench_unavailable, Toast.LENGTH_SHORT).show()
+            DesktopFeedback.show(window.decorView, R.string.mobile_workbench_unavailable)
             return
         }
         finishingBySwitch = true

@@ -443,7 +443,7 @@ class DesktopItemHost(
      */
     private val onFileDroppedOnApp: ((filePath: String, packageName: String, title: String) -> Unit)? = null,
     /**
-     * 需求 06：「打开方式」菜单（id=5）回调，宿主接线到 DesktopFileDropController.openWithChooser。
+     * 需求 06：「打开方式」菜单（id=5）回调，宿主接线到应用内 4 列卡片选择器。
      * 为 null 时保持原有 launchFile(path, title, choose = true) 行为。
      */
     private val onOpenWithChooser: ((filePath: String, title: String) -> Unit)? = null,

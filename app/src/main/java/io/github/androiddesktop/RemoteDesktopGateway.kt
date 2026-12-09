@@ -2,6 +2,8 @@ package io.github.androiddesktop
 
 import android.content.Context
 import android.content.pm.LauncherApps
+import android.graphics.Point
+import android.hardware.display.DisplayManager
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.os.Build
@@ -9,6 +11,7 @@ import android.os.SystemClock
 import android.os.UserManager
 import android.util.Base64
 import android.util.Log
+import android.view.Display
 import android.view.KeyEvent
 
 import java.io.BufferedInputStream
@@ -558,11 +561,38 @@ object RemoteDesktopGateway {
             return "ERR usage display-create|width|height|fps[|extend]"
         }
         val extend = parts.size == 5
-        val width = parts[1].toIntOrNull() ?: return "ERR invalid width"
-        val height = parts[2].toIntOrNull() ?: return "ERR invalid height"
-        val fps = parts[3].toIntOrNull() ?: return "ERR invalid fps"
+        val requestedWidth = parts[1].toIntOrNull() ?: return "ERR invalid width"
+        val requestedHeight = parts[2].toIntOrNull() ?: return "ERR invalid height"
+        val requestedFps = parts[3].toIntOrNull() ?: return "ERR invalid fps"
+        if (requestedWidth < 0) return "ERR invalid width"
+        if (requestedHeight < 0) return "ERR invalid height"
+        if (requestedFps < 0) return "ERR invalid fps"
         val mode = if (extend) "extend" else "mirror"
-        Log.i(TAG, "display-create requested mode=$mode size=${width}x$height fps=$fps")
+        // Zero means "auto": resolve the default display's native logical size and refresh rate.
+        val native = requestedWidth == 0 || requestedHeight == 0 || requestedFps == 0
+        var width = requestedWidth
+        var height = requestedHeight
+        var fps = requestedFps
+        if (native) {
+            val display = (appContext.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager)
+                .getDisplay(Display.DEFAULT_DISPLAY) ?: return "ERR native-display-unavailable"
+            if (width == 0 || height == 0) {
+                val size = Point()
+                @Suppress("DEPRECATION")
+                display.getRealSize(size)
+                // H.264 surface encoding needs even edges; drop at most one pixel.
+                if (width == 0) width = size.x.coerceIn(320, 4096) / 2 * 2
+                if (height == 0) height = size.y.coerceIn(320, 4096) / 2 * 2
+            }
+            if (fps == 0) {
+                fps = Math.round(display.refreshRate).coerceIn(30, 120)
+            }
+        }
+        Log.i(
+            TAG,
+            "display-create requested mode=$mode size=${requestedWidth}x$requestedHeight" +
+                " fps=$requestedFps resolved=${width}x$height fps=$fps",
+        )
         val core = PrivilegedCoreClient(appContext)
         if (!core.ping(350).success) {
             val recovery = PrivilegedCoreRecovery.recover(
@@ -575,19 +605,31 @@ object RemoteDesktopGateway {
                 return "ERR core ${sanitizeError(recovery.message)}"
             }
         }
-        val result = if (extend) {
-            core.createTrustedDisplay(width, height, (height * 160 / 720).coerceIn(80, 1000), fps, remote = true)
-        } else {
-            core.createMirrorDisplay(width, height, fps)
+        var result = createRemoteDisplay(core, extend, width, height, fps)
+        val originalResponse = if (result.info == null) result.response else null
+        if (result.info == null && native && codecRejected(result.response)) {
+            if (fps > 60) {
+                fps = 60
+                Log.w(TAG, "display-create retry fps=60 mode=$mode")
+                result = createRemoteDisplay(core, extend, width, height, fps)
+            }
+            if (result.info == null && maxOf(width, height) > 1920) {
+                val scale = 1920.0 / maxOf(width, height)
+                width = (width * scale).toInt() / 2 * 2
+                height = (height * scale).toInt() / 2 * 2
+                Log.w(TAG, "display-create retry size=${width}x$height mode=$mode")
+                result = createRemoteDisplay(core, extend, width, height, fps)
+            }
         }
         val info = result.info ?: run {
+            val failure = originalResponse ?: result.response
             val category = when {
-                result.response.contains("missing DisplayManager.createVirtualDisplay mirror API") -> "mirror-api-unavailable"
-                result.response.contains("SecurityException") -> "permission-denied"
+                failure.contains("missing DisplayManager.createVirtualDisplay mirror API") -> "mirror-api-unavailable"
+                failure.contains("SecurityException") -> "permission-denied"
                 else -> "core-error"
             }
             Log.w(TAG, "display-create failed mode=$mode category=$category")
-            return "ERR core ${sanitizeError(result.response)}"
+            return "ERR core ${sanitizeError(failure)}"
         }
 
         if (extend) {
@@ -613,6 +655,23 @@ object RemoteDesktopGateway {
             " height=${info.height}" +
             " fps=${info.fps}" +
             " codec=${info.codec}"
+    }
+
+    private fun createRemoteDisplay(
+        core: PrivilegedCoreClient,
+        extend: Boolean,
+        width: Int,
+        height: Int,
+        fps: Int,
+    ): PrivilegedCoreClient.TrustedDisplayCreateResult = if (extend) {
+        core.createTrustedDisplay(width, height, (height * 160 / 720).coerceIn(80, 1000), fps, remote = true)
+    } else {
+        core.createMirrorDisplay(width, height, fps)
+    }
+
+    private fun codecRejected(response: String): Boolean {
+        val lower = response.lowercase()
+        return listOf("mediacodec", "codec", "unsupported", "not supported").any(lower::contains)
     }
 
     private fun launchExtendedDesktop(displayId: Int, core: PrivilegedCoreClient): String? {

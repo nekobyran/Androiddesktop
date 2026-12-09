@@ -80,6 +80,11 @@ class AgentEngine(
             return runInstallRequest(installTargets, emit)
         }
         if (config.chatgpt) {
+            if (images.isEmpty()) {
+                android.util.Log.i("NekoAgent", "using shared Ainavol Agent core for a text turn")
+                return HegimiAinavolTurn(chatgptAccount, config, emit)
+                    .run(selectedHistory, userMessage, chatgptInstructions(skill, profileInstructions))
+            }
             return HegimiSiwcTurn(chatgptAccount, bus, extensionTools, ::readImage, config, onUsage, emit)
                 .run(selectedHistory, userMessage, chatgptInstructions(skill, profileInstructions), images)
         }

@@ -429,3 +429,12 @@ Android v7 主包和测试包已打包；完整门禁因一处 API 26 判断缺�
 - 正式四 ABI 均为 0.3.52/code56，v2/v3、单 ABI 及编辑器脚本资源、无 LibreOffice 门禁通过；ARM64/ARMv7/x64/x86 分别为 9,732,008 / 7,880,624 / 10,641,308 / 10,780,560 字节。
 - 正式 x64 保数据安装、COLD 679ms。生产入口经浏览器下载、36pt、行列适合内容、贴边撤销重做、150% 缩放、应用文档另存及关闭重开完成；大字完整显示，48.75pt 行高、列宽和隐藏标号保留，原图已审。应用内 Shizuku/Core 入口打开真实 Settings；120px 拖边后同 Display2/task1277，逻辑576×316→696×316@160，新 AVC 首帧与真实触摸导航通过。权限页为 UID2000 已授权、实际路由 core=true；未把 UI READY 徽标或逻辑尺寸当作编码器尺寸证据。
 - 正式自身 Runtime/ANR 采样均0；原包与系统状态恢复，唯一测试下载/服务/reverse清理，自建应用文档保留，专用模拟器正常关闭。本版没有整体提速或物理设备新增结论，完整 Office/WPS、其余 niri/DMS 动画和受控性能继续保持 active。详见[版本记录](../release-0.3.52.md)及[脱敏汇总](../../verification/release52-20261105/summary.json)。
+
+## 2026-12-08 文件应用缓存与 Rust 文件签名
+
+- 打开方式处理器按「后缀 + MIME」缓存 32 项，外部应用图标缓存 24 项；安装、卸载、替换应用时通过包广播失效，避免每次打开选择器都重复查询 `PackageManager` 和加载图标。
+- 删除已不再使用的系统 `ACTION_VIEW` chooser 路径，桌面右键与文件管理器统一走应用内 4 列卡片选择器。
+- 文件头签名识别下沉 Rust：新增 `file_signature.rs`（PDF / ZIP / RAR / 7z），JNI 入口 `DesktopCoreNative.fileSignature`；Kotlin 仅转发路径，移除原字节解析与 `runCatching`。
+- Rust 签名单测 6/6 通过；4 ABI `libandroiddesktop_core.so` 重新生成，`llvm-nm` 确认导出 `Java_io_github_androiddesktop_DesktopCoreNative_fileSignature`；四 ABI debug APK 构建通过。
+- `emulator-5558` 实测：打开方式 4 列卡片正常；文件管理器本地打开 `.txt` 触发 Rust 签名识别并成功进入文本编辑器，无 `UnsatisfiedLinkError` 或崩溃。
+- 证据：`verification/file_signature_test.exe`、`verification/rust-file-signature-test*.log`、`verification/open-with-grid-20261207/`、`release/Androiddesktop/debug/desktop-upgrade/`。

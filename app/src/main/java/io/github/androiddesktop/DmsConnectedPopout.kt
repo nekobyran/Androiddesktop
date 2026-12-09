@@ -96,7 +96,7 @@ internal class DmsConnectedPopout(
     private var emergeProgress = 1f
 
     private val density = activity.resources.displayMetrics.density
-    private var radiusPx = 23f * density
+    private var radiusPx = DesktopShape.RADIUS_DP * density
     private val seamOverlapPx = SEAM_OVERLAP_DP * density
     private val touchSlop = ViewConfiguration.get(activity).scaledTouchSlop.toFloat()
 
@@ -123,7 +123,7 @@ internal class DmsConnectedPopout(
         requestedHeightPx: Int = 0,
         bodyX: Int = -1,
         topY: Int = -1,
-        connectedRadiusDp: Int = 23,
+        connectedRadiusDp: Int = DesktopShape.RADIUS_DP,
     ) {
         radiusPx = connectedRadiusDp * density
         val host = resolveHost() ?: return

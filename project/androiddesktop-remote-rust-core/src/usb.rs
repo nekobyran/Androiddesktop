@@ -188,11 +188,13 @@ pub fn devices() -> Result<Vec<UsbDevice>, String> {
             let fields: Vec<_> = line.split_whitespace().collect();
             if fields.len() < 2
                 || fields[0].starts_with("emulator-")
-                || fields[0].contains(':')
                 || fields[0].contains("adb-tls-connect")
             {
                 return None;
             }
+            // Wireless debugging serials are IP:port; they forward and shell
+            // exactly like a USB serial, so the same native-resolution session
+            // works over Wi-Fi.
             let name = fields
                 .iter()
                 .find_map(|field| field.strip_prefix("model:"))

@@ -1,0 +1,4 @@
+# 直接执行 cargo 时的工程级目标目录；脚本显式设置的 CARGO_TARGET_DIR 优先。
+# 配置来源：https://github.com/rust-lang/cargo/blob/master/doc/book/src/reference/config.md
+[build]
+target-dir = "H:/vibecoding/Androiddesktoptarget"

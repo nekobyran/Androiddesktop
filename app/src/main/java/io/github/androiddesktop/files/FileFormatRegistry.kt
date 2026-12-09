@@ -1,6 +1,7 @@
 package io.github.androiddesktop.files
 
 import android.webkit.MimeTypeMap
+import io.github.androiddesktop.DesktopCoreNative
 import io.github.androiddesktop.R
 import io.github.androiddesktop.media.BuiltinMediaKind
 import io.github.androiddesktop.office.SelfOfficeFormats
@@ -339,32 +340,8 @@ object FileFormatRegistry {
      *  - "%PDF-"          → PDF
      * 无法判断时原样返回。
      */
-    fun sniffExtension(file: java.io.File): String? {
-        if (!file.isFile || !file.canRead()) return null
-        val header = ByteArray(8)
-        val read = runCatching {
-            file.inputStream().use { it.read(header) }
-        }.getOrDefault(-1)
-        if (read < 4) return null
-        if (header[0] == 0x25.toByte() && header[1] == 0x50.toByte() &&
-            header[2] == 0x44.toByte() && header[3] == 0x46.toByte()
-        ) return "pdf"
-        if (header[0] == 0x50.toByte() && header[1] == 0x4B.toByte()) {
-            return "zip"
-        }
-        if (read >= 7 && header[0] == 'R'.code.toByte() && header[1] == 'a'.code.toByte() &&
-            header[2] == 'r'.code.toByte() && header[3] == '!'.code.toByte() &&
-            header[4] == 0x1A.toByte() && header[5] == 0x07.toByte() &&
-            (header[6] == 0.toByte() || header[6] == 1.toByte())
-        ) return "rar"
-        if (read >= 6 && header[0] == '7'.code.toByte() && header[1] == 'z'.code.toByte() &&
-            header[2] == 0xBC.toByte() && header[3] == 0xAF.toByte() &&
-            header[4] == 0x27.toByte() && header[5] == 0x1C.toByte()
-        ) {
-            return "7z"
-        }
-        return null
-    }
+    fun sniffExtension(file: java.io.File): String? =
+        DesktopCoreNative.fileSignature(file.absolutePath).takeIf { it.isNotEmpty() }
 
     /** 只读 ZIP 中央目录头判断 OOXML / ODF / EPUB 子类型；普通压缩包返回 null。 */
     private fun zipSubtype(file: java.io.File): String? = runCatching {

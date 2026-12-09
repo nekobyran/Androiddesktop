@@ -12,6 +12,7 @@ mod archives;
 mod browser_library;
 mod desktop_identity_migration;
 mod dock_windows;
+mod file_signature;
 mod niri;
 mod window_resource;
 mod window_resource_jni;
@@ -3994,6 +3995,21 @@ pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_desktopAp
     let result = jni_string_arg(&mut env, &package_name, "application package")
         .and_then(|package_name| desktop_app_identity(&package_name, user_id));
     jni_command_result(&mut env, result, "application identity")
+}
+
+/// Cheap container sniffing for file routing; an empty string means "unknown".
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_fileSignature(
+    mut env: JNIEnv,
+    _class: JClass,
+    path: JString,
+) -> jstring {
+    let result = jni_string_arg(&mut env, &path, "file path").map(|path| {
+        file_signature::file_signature(&path)
+            .unwrap_or_default()
+            .to_owned()
+    });
+    jni_command_result(&mut env, result, "file signature")
 }
 
 #[no_mangle]

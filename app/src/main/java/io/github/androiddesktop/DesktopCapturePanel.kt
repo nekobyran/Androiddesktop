@@ -27,7 +27,6 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.Spinner
 import android.widget.TextView
-import android.widget.Toast
 import com.google.android.material.button.MaterialButton
 import java.io.File
 import java.util.concurrent.Executors
@@ -265,7 +264,7 @@ class DesktopCapturePanel(
     private fun showResult(result: Result<Unit>, message: Int) {
         val text = result.fold({ context.getString(message) }, { context.getString(R.string.desktop_capture_failed, it.localizedMessage ?: "") })
         status.text = text
-        Toast.makeText(context, text, Toast.LENGTH_LONG).show()
+        DesktopFeedback.show(status, text, longDuration = true)
     }
 
     private fun publish(file: File, video: Boolean) {

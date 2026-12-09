@@ -1,0 +1,4 @@
+# 与 command/Build-RemotePairingJni.ps1 的 target_dir 保持一致；脚本环境变量优先。
+# 配置来源：https://github.com/rust-lang/cargo/blob/master/doc/book/src/reference/config.md
+[build]
+target-dir = "H:/vibecoding/Androiddesktoptarget/androiddesktop-pairing-jni"

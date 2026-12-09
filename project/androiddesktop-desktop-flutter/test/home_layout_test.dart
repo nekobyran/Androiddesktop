@@ -18,7 +18,7 @@ void main() {
       expect(tester.takeException(), isNull);
       final title = tester.getRect(find.text('等待 Androiddesktop'));
       final description = tester.getRect(
-        find.text('已永久配对的设备发现后会自动连接。首次设备只需从左侧输入 Androiddesktop 显示的 6 位配对码。'),
+        find.textContaining('同一局域网或蓝牙 PAN 会自动发现设备'),
       );
       expect(title.right, lessThanOrEqualTo(720));
       expect(description.right, lessThanOrEqualTo(720));

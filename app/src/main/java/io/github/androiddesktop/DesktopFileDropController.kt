@@ -12,7 +12,6 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
-import android.widget.Toast
 import io.github.androiddesktop.files.FileApplicationRouter
 import java.io.File
 import java.util.concurrent.Executors
@@ -77,28 +76,9 @@ class DesktopFileDropController(
         Log.i("DesktopFileDrop", "dispatched package=$packageName action=${intent.action}")
         if (sharing) main.post {
             if (!activity.isFinishing && !activity.isDestroyed) {
-                Toast.makeText(activity, "目标应用仅支持分享，已请求通过分享处理文件", Toast.LENGTH_SHORT).show()
+                DesktopFeedback.show(activity.window.decorView, "目标应用仅支持分享，已请求通过分享处理文件")
             }
         }
-    }
-
-    /**
-     * 需求 06：「更多方式打开」——系统 ACTION_VIEW chooser。用户可以不指定目标应用，
-     * 交由 Android 弹出应用选择器；带 grant 让被选中的应用能读取该 URI。
-     */
-    fun openWithChooser(file: File, title: String) {
-        val mime = FileApplicationRouter.mimeType(title)
-        val uri = DesktopFileDropProvider.register(activity, file, title, mime)
-        val view = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, mime)
-            clipData = ClipData.newUri(activity.contentResolver, title, uri)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        val chooser = Intent.createChooser(view, "用其他应用打开 · $title").apply {
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        runCatching { activity.startActivity(chooser) }
-            .onFailure { DesktopFileDropProvider.unregister(uri) }
     }
 
     /** 直接以外部应用打开（拖到某个已安装应用图标上时，按包名启动 ACTION_VIEW）。 */

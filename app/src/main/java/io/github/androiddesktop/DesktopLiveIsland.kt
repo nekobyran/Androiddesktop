@@ -28,7 +28,6 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
-import android.widget.Toast
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.drawable.RoundedBitmapDrawableFactory
@@ -891,12 +890,12 @@ class DesktopLiveIsland(
 
     private fun sendOrReport(intent: PendingIntent?): Boolean {
         if (intent == null) {
-            Toast.makeText(activity, R.string.live_island_action_unavailable, Toast.LENGTH_SHORT).show()
+            DesktopFeedback.show(activity.window.decorView, R.string.live_island_action_unavailable)
             return false
         }
         val sent = runCatching { intent.send() }.isSuccess
         if (!sent) {
-            Toast.makeText(activity, R.string.live_island_open_failed, Toast.LENGTH_SHORT).show()
+            DesktopFeedback.show(activity.window.decorView, R.string.live_island_open_failed)
         }
         return sent
     }

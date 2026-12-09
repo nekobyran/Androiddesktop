@@ -538,6 +538,10 @@ internal class HegimiSiwcAccount private constructor(context: Context) {
             "hegimi-siwc-cancel").apply { isDaemon = true; start() }
     }
 
+    /** One fresh in-process bearer for the shared Agent core. The SDK clears its copy. */
+    internal fun currentBearerForSharedCore(): ByteArray =
+        accessToken().value.toByteArray(Charsets.UTF_8)
+
     fun authorizeRequest(connection: HttpURLConnection) {
         val token = accessToken()
         synchronized(this) {

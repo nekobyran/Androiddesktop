@@ -20,7 +20,7 @@ internal class AttachedBarCard(context: Context) : FrameLayout(context) {
     private val path = Path()
     private val arcRect = RectF()
     private val density = resources.displayMetrics.density
-    private var radius = 23f * density
+    private var radius = DesktopShape.RADIUS_DP * density
     private var direction = DesktopBarDirection.Bottom
     private var omitStart = false
     private var omitEnd = false
@@ -59,7 +59,7 @@ internal class AttachedBarCard(context: Context) : FrameLayout(context) {
         val bottom = top + bar.height
         val horizontal = !direction.vertical
         val span = if (horizontal) safeRight - safeLeft else safeBottom - safeTop
-        radius = min(23f * density, (span / 6f).coerceAtLeast(0f))
+        radius = min(DesktopShape.RADIUS_DP * density, (span / 6f).coerceAtLeast(0f))
         val maxWidth = when (direction) {
             DesktopBarDirection.Left -> safeRight - right + 1
             DesktopBarDirection.Right -> left - safeLeft + 1

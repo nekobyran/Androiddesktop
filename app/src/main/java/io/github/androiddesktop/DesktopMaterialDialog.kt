@@ -105,7 +105,7 @@ fun createDesktopMaterialTextField(
     val layout = TextInputLayout(context).apply {
         hint = label
         boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_OUTLINE
-        val radius = dp(16).toFloat()
+        val radius = DesktopShape.px(context).toFloat()
         setBoxCornerRadii(radius, radius, radius, radius)
         addView(input, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
     }
@@ -131,7 +131,7 @@ internal fun buildDesktopMaterialDialogContent(
         setPadding(dp(24), dp(28), dp(24), dp(18))
         background = Material3Tokens.surface(
             Material3Tokens.SurfaceContainerHigh,
-            dp(28),
+            DesktopShape.px(context),
             ColorUtils.setAlphaComponent(Material3Tokens.OutlineVariant, 132),
             1,
         )

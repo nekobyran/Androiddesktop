@@ -619,7 +619,13 @@ internal fun MainActivity.DesktopHost.bindLauncherActions(target: View, app: Des
                     MobileDrawerDrag(app),
                     0,
                 )
-                if (started) hideLauncher()
+                if (started) {
+                    // 拖拽源必须在整个拖拽期间保持 attached；此前立刻 hideLauncher()
+                    // 会在移动模式把源视图从窗口移除，系统随即取消 drag，导致松手后
+                    // 什么都没发生。这里只把启动台淡到近乎透明，让桌面成为可见落点，
+                    // 真正的关闭交给 ACTION_DROP / ACTION_DRAG_ENDED。
+                    launcherPanel.animate().alpha(0.04f).setDuration(120L).start()
+                } else hideLauncher()
             } else {
                 showLauncherItemMenu(app, target)
             }
@@ -1088,18 +1094,25 @@ internal fun MainActivity.DesktopHost.applyLauncherBlur(enabled: Boolean) {
             val styleScale = if (launcherStyle == DesktopSurfaceStyle.Acrylic) 1.35f else 1f
             val radius = (dp(customization.launcherBlurRadiusDp).toFloat() * styleScale).coerceAtLeast(1f)
             desktopBlurTarget.alpha = 1f
-            desktopBlurTarget.setRenderEffect(RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP))
             if (AppMotion.reducedMotion(this)) {
+                desktopBlurTarget.setRenderEffect(RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP))
                 applyLauncherChromeBlur(radius)
                 return
             }
-            // 与背板同节奏地渐入，避免开关启动台时顶栏“瞬间糊掉”。
+            // 背板、顶栏图标和 Dock 共用同一条半径曲线；之前背板瞬间到全半径、
+            // chrome 才渐变，切换时会看到图标与背景的模糊不同步。
             val animator = ValueAnimator.ofFloat(0f, 1f).apply {
                 duration = AppMotion.duration(hostActivity, 220L)
                 interpolator = MotionTokens.EaseOut
                 addUpdateListener { valueAnimator ->
                     val fraction = valueAnimator.animatedValue as Float
-                    applyLauncherChromeBlur(radius * fraction)
+                    val currentRadius = (radius * fraction).coerceAtLeast(0f)
+                    desktopBlurTarget.setRenderEffect(
+                        currentRadius.takeIf { it > 0f }?.let {
+                            RenderEffect.createBlurEffect(it, it, Shader.TileMode.CLAMP)
+                        },
+                    )
+                    applyLauncherChromeBlur(currentRadius)
                 }
             }
             launcherChromeBlurAnimator = animator

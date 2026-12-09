@@ -49,4 +49,7 @@
 
 - AinaVol 是两项目共用框架的上游。hegimi 的共用 Agent 核心、协议和插件机制优先在 AinaVol 改进，Androiddesktop 按明确版本接入，并提供 Android 平台的窗口、权限和执行适配。
 - hegimi 新增功能按插件合同交付。内置官方插件与用户插件共用发现、授权、启停和隔离机制。
+- hegimi 的内置 AI 使用 `app/libs/ainavol-embedded-agent-v1-api24.aar` 中的 `ai.ainavol.sdk.EmbeddedAgentNative`。Kotlin 入口为 `AinavolEmbeddedAgentSdk`；模型循环、模型目录、设置和工具都由已验证 APKG 插件提供，不在 Kotlin 层复制 Agent 循环或工具实现。
 - ChatGPT 账号连接、可用模型和剩余额度由内置官方插件提供。账号连接和模型调用使用服务授权的接口，不依赖下载或启动额外原生程序包。界面显示服务实际返回的额度及其来源，账号凭据由宿主保管。
+- 接入顺序和验收项见 [AinaVol Agent SDK 接入](docs/AINAVOL-AGENT-SDK.md)。
+

@@ -245,9 +245,20 @@ class DesktopSystemUiController(
         val makeSurface = {
             val view: FrameLayout = if (config.finderSurfaceStyle == DesktopSurfaceStyle.Gaussian ||
                 config.finderSurfaceStyle == DesktopSurfaceStyle.Acrylic) {
-                BlurView(activity).apply {
-                    val radius = config.finderBlurRadiusDp * if (config.finderSurfaceStyle == DesktopSurfaceStyle.Acrylic) 1.25f else 1f
-                    setupWith(blurTarget).setOverlayColor(dmsBarColor).setBlurEnabled(true).setBlurRadius(radius)
+                val liquid = DesktopLiquidGlass.create(activity, config.finderCornerRadiusDp)
+                if (liquid != null) {
+                    (liquid as? com.example.liquidglass.LiquidGlassView)?.backdropSource = blurTarget
+                    FrameLayout(activity).apply {
+                        addView(liquid, FrameLayout.LayoutParams(
+                            FrameLayout.LayoutParams.MATCH_PARENT,
+                            FrameLayout.LayoutParams.MATCH_PARENT,
+                        ))
+                    }
+                } else {
+                    BlurView(activity).apply {
+                        val radius = config.finderBlurRadiusDp * if (config.finderSurfaceStyle == DesktopSurfaceStyle.Acrylic) 1.25f else 1f
+                        setupWith(blurTarget).setOverlayColor(dmsBarColor).setBlurEnabled(true).setBlurRadius(radius)
+                    }
                 }
             } else FrameLayout(activity)
             view.apply {
@@ -328,7 +339,7 @@ class DesktopSystemUiController(
         val focusIndicator = View(activity).apply {
             background = Material3Tokens.surface(
                 ColorUtils.setAlphaComponent(leftCapsuleOnColor, 36),
-                dp(12),
+                capsuleHeightPx() / 2,
             )
             alpha = 0f
             visibility = View.GONE
@@ -345,7 +356,7 @@ class DesktopSystemUiController(
                 focusIndicator,
                 FrameLayout.LayoutParams(
                     runningAppEntryWidthPx(),
-                    dp(28),
+                    capsuleHeightPx(),
                     // The indicator follows physical child.left coordinates in both layout directions.
                     Gravity.LEFT or Gravity.CENTER_VERTICAL,
                 ),
@@ -371,6 +382,8 @@ class DesktopSystemUiController(
             gravity = Gravity.CENTER_VERTICAL
         }
         val focusedTitleSurface = topBarRegion(focusedAppLabel!!, config).also { surface ->
+            // 顶栏入口统一为圆形按钮；当前应用名不再占一条宽胶囊。
+            surface.visibility = View.GONE
             leftCluster.addView(surface, LinearLayout.LayoutParams(dp(108), ViewGroup.LayoutParams.MATCH_PARENT).apply {
                 marginStart = dp(4)
             })
@@ -569,12 +582,11 @@ class DesktopSystemUiController(
             val showWorkbench = !compact && !needsMaster &&
                 sideBudget >= minimalLeft + dp(40) + runningMinimum
             if (launcherWorkspace.childCount > 1) launcherWorkspace.getChildAt(1).visibility = if (showWorkbench) View.VISIBLE else View.GONE
-            val hasFocusedApp = callbacks.focusedAppIdentity() != null
             val workspaceWidth = if (showWorkbench && launcherWorkspace.childCount > 1) dp(40) else 0
-            val showFocusedTitle = !compact && !needsMaster && hasFocusedApp &&
-                sideBudget >= minimalLeft + workspaceWidth + dp(112) + runningMinimum
-            focusedTitleSurface.visibility = if (showFocusedTitle) View.VISIBLE else View.GONE
-            val baseLeft = minimalLeft + workspaceWidth + if (showFocusedTitle) dp(112) else 0
+            // Running apps already carry the focused state; a second title pill would turn a
+            // circular top-bar entry back into a wide capsule.
+            focusedTitleSurface.visibility = View.GONE
+            val baseLeft = minimalLeft + workspaceWidth
             val separateNotification = !compact && !needsMaster &&
                 sideBudget >= baseControl + capsuleButtonWidth + gap
             notificationGap.visibility = if (separateNotification) View.VISIBLE else View.GONE
@@ -635,13 +647,13 @@ class DesktopSystemUiController(
     ): FrameLayout = FrameLayout(activity).apply {
         clipChildren = true
         clipToPadding = false
-        val horizontalPadding = dp(TOP_BAR_SURFACE_PADDING_DP)
+        val horizontalPadding = if (statusCapsule) 0 else dp(TOP_BAR_SURFACE_PADDING_DP)
         setPadding(horizontalPadding, 0, horizontalPadding, 0)
         val inset = ((regionHeight - faceHeight) / 2).coerceAtLeast(0)
         background = android.graphics.drawable.InsetDrawable(
             Material3Tokens.surface(
                 ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHigh, 150),
-                if (statusCapsule) faceHeight / 2 else dp(8),
+                if (statusCapsule) faceHeight / 2 else dp(DesktopShape.RADIUS_DP),
             ), 0, inset, 0, inset,
         )
         val contentWidth = if (statusCapsule) ViewGroup.LayoutParams.MATCH_PARENT else ViewGroup.LayoutParams.WRAP_CONTENT
@@ -721,9 +733,10 @@ class DesktopSystemUiController(
     ) {
         val overflow = runningAppsOverflowButton ?: label("", 10.5f, true, leftCapsuleOnColor).apply {
             gravity = Gravity.CENTER
-            background = android.graphics.drawable.InsetDrawable(Material3Tokens.ripple(
-                ColorUtils.setAlphaComponent(leftCapsuleOnColor, 16), dp(12),
-            ), 0, dp(8), 0, dp(8))
+            background = Material3Tokens.ripple(
+                ColorUtils.setAlphaComponent(leftCapsuleOnColor, 16),
+                capsuleHeightPx() / 2,
+            )
             tag = "topbar-running-overflow"
             isFocusable = true
             AppMotion.installPressFeedback(this)
@@ -747,7 +760,7 @@ class DesktopSystemUiController(
                 targetIndex,
                 LinearLayout.LayoutParams(
                     runningAppEntryWidthPx(),
-                    dp(28),
+                    capsuleHeightPx(),
                 ).apply {
                     marginStart = dp(TOP_BAR_BUTTON_SPACING_DP)
                 },
@@ -954,7 +967,7 @@ class DesktopSystemUiController(
         // 应用图标保留自己的色彩；统一的 Material 表面只提供底衬与 focus 指示层。
         icon = callbacks.resolveAppIcon(app, leftCapsuleOnColor)
         iconTint = null
-        iconSize = dp(22)
+        iconSize = dp(24)
         iconPadding = 0
         insetTop = 0
         insetBottom = 0
@@ -964,7 +977,7 @@ class DesktopSystemUiController(
         minWidth = 0
         minimumWidth = 0
         minimumHeight = 0
-        cornerRadius = dp(12)
+        cornerRadius = capsuleHeightPx() / 2
         backgroundTintList = ColorStateList.valueOf(Color.TRANSPARENT)
         rippleColor = ColorStateList.valueOf(ColorUtils.setAlphaComponent(leftCapsuleOnColor, 24))
         contentDescription = "切换到 ${app.label}"
@@ -1016,15 +1029,16 @@ class DesktopSystemUiController(
         val heightPx = sizePx
         val iconPx = dp(20)
         // 正圆：圆角 = 高度的一半；按高度取半径，随胶囊高度变化始终内切。
-        val surfaceRadius = heightPx / 2
+        val circleInset = ((heightPx - dp(40)) / 2).coerceAtLeast(0)
+        val surfaceRadius = (heightPx - 2 * circleInset) / 2
         // 只在按钮高于 32dp 时上下内缩，低于 32dp 时取 0，避免负内距把底图撑出按钮、
         // 再被父级裁切出“只有一侧圆角”的错觉。
-        val verticalInset = ((heightPx - dp(32)) / 2).coerceAtLeast(0)
+        val verticalInset = circleInset
         val buttonWidth = (heightPx * widthRatio).toInt().coerceAtLeast(heightPx)
         val button = FrameLayout(activity).apply {
             background = android.graphics.drawable.InsetDrawable(
                 Material3Tokens.ripple(Color.TRANSPARENT, surfaceRadius),
-                0, verticalInset, 0, verticalInset,
+                dp(8), verticalInset, dp(8), verticalInset,
             )
             clipChildren = false
             clipToPadding = false
@@ -1037,6 +1051,9 @@ class DesktopSystemUiController(
                 gravity = Gravity.CENTER_VERTICAL
                 marginStart = dp(TOP_BAR_BUTTON_SPACING_DP)
             }
+            // 父级按 WRAP_CONTENT 测量；左右各补 8dp 后按钮实测为正方形，
+            // 内切圆与 48dp 触达区都成为真正的圆形按钮。
+            setPadding(dp(8), 0, dp(8), 0)
             addView(
                 ImageView(activity).apply {
                     setImageResource(iconRes)
@@ -1984,7 +2001,8 @@ class DesktopSystemUiController(
 
         private fun dp(value: Int): Int = (value * activity.resources.displayMetrics.density).toInt()
 
-        private fun runningAppEntryWidthPx(): Int = dp(28)
+        /** 运行中应用入口与其它顶栏按钮一致，按胶囊高度取正方形。 */
+        private fun runningAppEntryWidthPx(): Int = capsuleHeightPx()
 
         private fun touchTargetPx(): Int =
             dp(TOP_BAR_BUTTON_HIT_DP)
@@ -2041,7 +2059,7 @@ class DesktopSystemUiController(
         const val TOP_BAR_BUTTON_WIDTH_RATIO = 1.0f
 
         /** 右上独立状态按钮的外轮廓宽高比。 */
-        const val TOP_BAR_CAPSULE_WIDTH_RATIO = 3.0f
+        const val TOP_BAR_CAPSULE_WIDTH_RATIO = 1.0f
 
         /** 胶囊内部按钮的圆角（dp）：保持 12dp 的圆角量级，仅用于非圆形入口的提示文案。 */
         const val TOP_BAR_BUTTON_CORNER_DP = 12

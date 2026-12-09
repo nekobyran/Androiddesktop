@@ -1,8 +1,16 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 /// Reopens a live relay after EOF or a player error.
+///
+/// A transient wireless drop is retried with exponential backoff so a device
+/// that is rebooting or switching networks is not hammered, while a stream that
+/// produced frames resets to the fast retry delay.
 class RemoteLiveStream {
   RemoteLiveStream({required this.open, required this.onError});
+
+  static const Duration _initialRetry = Duration(milliseconds: 400);
+  static const Duration _maxRetry = Duration(seconds: 5);
 
   final Future<void> Function(String uri) open;
   final void Function(Object error) onError;
@@ -11,12 +19,14 @@ class RemoteLiveStream {
   bool _disposed = false;
   Future<void> _pending = Future<void>.value();
   String? _reportedError;
+  Duration _retryDelay = _initialRetry;
 
   void load(String uri) {
     if (_disposed) return;
     _retry?.cancel();
     _retry = null;
     _uri = uri;
+    _retryDelay = _initialRetry;
     _pending = _pending.then((_) => _load(uri));
   }
 
@@ -44,12 +54,21 @@ class RemoteLiveStream {
   }
 
   void onPosition(Duration position) {
-    if (position > Duration.zero) _reportedError = null;
+    if (position <= Duration.zero) return;
+    _reportedError = null;
+    _retryDelay = _initialRetry;
   }
 
   void _scheduleRetry() {
     if (_disposed || _uri == null || _retry != null) return;
-    _retry = Timer(const Duration(seconds: 1), () {
+    final delay = _retryDelay;
+    _retryDelay = Duration(
+      milliseconds: math.min(
+        _maxRetry.inMilliseconds,
+        (delay.inMilliseconds * 2),
+      ),
+    );
+    _retry = Timer(delay, () {
       _retry = null;
       final uri = _uri;
       if (uri != null) load(uri);

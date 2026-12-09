@@ -904,11 +904,23 @@ fn open_session_with_app(
             ));
         }
     }
-    let min_edge = if app.is_some() { 160 } else { 320 };
-    if !(min_edge..=4096).contains(&width) || !(min_edge..=4096).contains(&height) {
+    // Zero means "auto" for remote displays: the device resolves the native resolution and
+    // source refresh rate. Application windows always carry an explicit size.
+    let size_valid = |value: i32| {
+        if app.is_some() {
+            (160..=4096).contains(&value)
+        } else {
+            value == 0 || (320..=4096).contains(&value)
+        }
+    };
+    if !size_valid(width) || !size_valid(height) {
         return Err(format!("invalid display size {width}x{height}"));
     }
-    if !(15..=120).contains(&fps) {
+    if app.is_some() {
+        if !(15..=120).contains(&fps) {
+            return Err(format!("invalid fps {fps}"));
+        }
+    } else if fps != 0 && !(15..=120).contains(&fps) {
         return Err(format!("invalid fps {fps}"));
     }
     if app.is_none() && !matches!(display_mode, "mirror" | "extend") {
@@ -2109,6 +2121,18 @@ mod tests {
         assert_eq!(
             remote_display_create_command(1280, 720, 60, "mirror"),
             "display-create|1280|720|60"
+        );
+    }
+
+    #[test]
+    fn remote_display_create_passes_auto_values_unchanged() {
+        assert_eq!(
+            remote_display_create_command(0, 0, 0, "mirror"),
+            "display-create|0|0|0"
+        );
+        assert_eq!(
+            remote_display_create_command(0, 0, 0, "extend"),
+            "display-create|0|0|0|extend"
         );
     }
 

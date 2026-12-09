@@ -32,6 +32,10 @@ object DesktopCoreNative {
     @JvmStatic
     external fun desktopAppIdentity(packageName: String, userId: Int): String
 
+    /** 文件头容器签名（pdf/zip/rar/7z），未知返回空串。 */
+    @JvmStatic
+    external fun fileSignature(path: String): String
+
     @JvmStatic
     external fun launcherCloneAdd(state: String, packageName: String, userId: Int, label: String): String
     @JvmStatic

@@ -35,6 +35,7 @@ import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.ui.PlayerView
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.slider.Slider
+import io.github.androiddesktop.DesktopFeedback
 import io.github.androiddesktop.DesktopMaterialDialogAction
 import io.github.androiddesktop.DesktopMaterialDialogHost
 import io.github.androiddesktop.DesktopMaterialDialogItem
@@ -503,6 +504,25 @@ class NativeMediaPlayerPanel(
     }
 
     fun cancelExportSelection() { videoEditor?.cancelExportSelection() }
+
+    /**
+     * 桌面拖放入口：已进入剪辑模式时，把视频/音频文件追加为时间线片段。
+     * 返回 true 表示本面板已接管；false 时宿主继续走原有的「打开新窗口」逻辑。
+     */
+    fun receiveDroppedFile(file: java.io.File, title: String): Boolean {
+        if (disposed || !file.isFile) return false
+        val kind = BuiltinMediaKind.detect(title)
+        if (kind != BuiltinMediaKind.Video && kind != BuiltinMediaKind.Audio) return false
+        val editor = videoEditor ?: return false
+        return try {
+            editor.addClip(Uri.fromFile(file), title)
+            DesktopFeedback.show(this, "已添加片段：$title")
+            true
+        } catch (failure: Exception) {
+            DesktopFeedback.show(this, "添加片段失败：${failure.localizedMessage ?: title}")
+            false
+        }
+    }
 
     override fun confirmClose(close: () -> Unit) { videoEditor?.confirmClose(close) ?: close() }
 

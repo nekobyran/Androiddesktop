@@ -58,7 +58,10 @@ class WirelessDebugGuidePanel(
     private val introTitleView = TextView(host)
     private val introBodyView = TextView(host)
     private val modeHintView = TextView(host)
-    private val modeChipGroup = ChipGroup(host)
+    private val modeChipGroup = LinearLayout(host).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+    }
     private val stepBadges = linkedMapOf<View, TextView>()
     private val pairingServiceView = TextView(host)
     private val pairingCodeInput = TextInputEditText(host)
@@ -186,12 +189,7 @@ class WirelessDebugGuidePanel(
             isFillViewport = false
             setPadding(0, dp(8), 0, 0)
         }
-        modeChipGroup.apply {
-            isSingleSelection = true
-            isSelectionRequired = true
-            chipSpacingHorizontal = dp(6)
-            setPadding(0, dp(2), 0, dp(2))
-        }
+        modeChipGroup.setPadding(0, dp(2), 0, dp(2))
         buildModeChips()
         modeScroll.addView(modeChipGroup, FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
         intro.addView(modeScroll, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
@@ -393,41 +391,53 @@ class WirelessDebugGuidePanel(
             Triple("Stellar（未接入）", DesktopPrivilegeChannel.Stellar, false),
         )
         options.forEach { (label, channel, enabled) ->
-            val chip = Chip(host).apply {
+            val chip = TextView(host).apply {
                 text = label
                 tag = channel
-                isCheckable = true
-                isClickable = enabled
-                isEnabled = enabled
+                gravity = Gravity.CENTER
                 textSize = if (compactPhone) 10f else 11.5f
-                chipMinHeight = dp(if (compactPhone) 36 else 40).toFloat()
-                chipCornerRadius = dp(if (compactPhone) 18 else 20).toFloat()
-                setTextColor(
-                    if (enabled) Material3Tokens.OnSurface
-                    else ColorUtils.setAlphaComponent(Material3Tokens.OnSurfaceVariant, 120)
+                setPadding(dp(16), 0, dp(16), 0)
+                minimumHeight = dp(if (compactPhone) 36 else 40)
+                background = ConcaveTagDrawable(
+                    if (enabled) Material3Tokens.SurfaceContainerHigh else ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHigh, 150),
+                    dp(DesktopShape.ATTACHED_RADIUS_DP).toFloat(),
                 )
-                chipBackgroundColor = android.content.res.ColorStateList(
-                    arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
-                    intArrayOf(
-                        Material3Tokens.SecondaryContainer,
-                        ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHigh, 235),
-                    ),
-                )
-                chipStrokeColor = android.content.res.ColorStateList.valueOf(
-                    ColorUtils.setAlphaComponent(Material3Tokens.Outline, 90),
-                )
-                chipStrokeWidth = dp(1).toFloat()
-                checkedIconTint = android.content.res.ColorStateList.valueOf(Material3Tokens.OnSurface)
-                if (enabled) setOnClickListener { selectChannel(channel) }
+                isClickable = enabled
+                isFocusable = enabled
+                if (enabled) {
+                    AppMotion.installPressFeedback(this)
+                    setOnClickListener { selectChannel(channel) }
+                }
             }
-            modeChipGroup.addView(chip)
+            modeChipGroup.addView(chip, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                dp(if (compactPhone) 36 else 40),
+            ).apply { rightMargin = dp(6) })
         }
+        syncModeChips()
     }
 
     private fun syncModeChips() {
         for (index in 0 until modeChipGroup.childCount) {
-            val chip = modeChipGroup.getChildAt(index) as? Chip ?: continue
-            chip.isChecked = chip.tag == selectedChannel
+            val chip = modeChipGroup.getChildAt(index) as? TextView ?: continue
+            val checked = chip.tag == selectedChannel
+            val enabled = chip.isClickable
+            chip.background = ConcaveTagDrawable(
+                when {
+                    !enabled -> ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHigh, 150)
+                    checked -> Material3Tokens.SecondaryContainer
+                    else -> Material3Tokens.SurfaceContainerHigh
+                },
+                dp(DesktopShape.ATTACHED_RADIUS_DP).toFloat(),
+            )
+            chip.setTextColor(
+                when {
+                    !enabled -> ColorUtils.setAlphaComponent(Material3Tokens.OnSurfaceVariant, 120)
+                    checked -> Material3Tokens.OnSecondaryContainer
+                    else -> Material3Tokens.OnSurface
+                },
+            )
+            chip.typeface = if (checked) android.graphics.Typeface.DEFAULT_BOLD else android.graphics.Typeface.DEFAULT
         }
     }
 

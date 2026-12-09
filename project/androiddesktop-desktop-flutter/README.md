@@ -4,9 +4,15 @@ Flutter desktop controller for Androiddesktop on Windows, Linux, and macOS. Flut
 
 ## Connection model
 
-Androiddesktop starts its remote pairing service automatically and advertises `_androiddesktop._tcp` on the local network. The desktop client continuously discovers nearby instances over LAN or Bluetooth PAN.
+Androiddesktop starts its remote pairing service automatically and advertises `_androiddesktop._tcp` on the local network. The desktop client continuously discovers nearby instances over LAN or Bluetooth PAN. Devices attached through USB or Android wireless debugging (`adb pair` / `adb connect`) are listed by the same ADB flow.
 
-A new device is paired once with the 6-digit code shown by Androiddesktop. The code is used by SPAKE2 and is never sent as a plaintext password. The PAKE result authenticates the Android TLS certificate fingerprint, and both sides derive the same long-term random-equivalent access credential without transmitting it as the pairing result. The desktop persists the certificate pin and credential; Android persists only the credential hash. Future discoveries reconnect automatically.
+## Display quality
+
+A session asks the device for its own display size and refresh rate. The protocol encodes this as `0|0|0`; the Android core resolves the default display's logical resolution and current refresh rate, encodes H.264 at up to 40 Mbps, and returns the actual width, height and frame rate. Only when the device encoder rejects the native mode does the client retry at 60 fps and then at a 1920-pixel long edge.
+
+The home screen lists discovered devices as cards. Tapping a card pairs or connects and enters borderless fullscreen immediately. The live picture uses a cover fit, so it fills the screen without black bars, and pointer mapping follows the same crop.
+
+A new device is paired once with the 6-digit code shown by Androiddesktop. The code is used by SPAKE2 and is never sent as a plaintext password. The PAKE result authenticates the Android TLS certificate fingerprint, and both sides derive the same long-term random-equivalent access credential without transmitting it as the pairing result. The desktop persists the certificate pin and credential; Android persists only the credential hash. A paired device connects from its card without another code.
 
 Control and H.264 desktop streams use TLS. The desktop validates the saved certificate pin before sending the long-term credential. Protocol v3 intentionally has no fallback to the previous plaintext pairing protocol.
 

@@ -45,7 +45,7 @@ class BorderlessDesktopWindow(
     private val edgeResizeAllowed: () -> Boolean = { true },
 ) : FrameLayout(context) {
     private val density get() = resources.displayMetrics.density
-    private val edgeHitPx get() = dp(20)
+    private val edgeHitPx get() = dp(28)
     private val minWidthPx get() = dp(280)
     private val minHeightPx get() = dp(170)
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
@@ -104,9 +104,9 @@ class BorderlessDesktopWindow(
             }
         }
         background = if (dialogStyle) {
-            Material3Tokens.surface(Material3Tokens.SurfaceContainerHigh, dp(28))
+            Material3Tokens.surface(Material3Tokens.SurfaceContainerHigh, dp(DesktopShape.RADIUS_DP))
         } else {
-            Material3Tokens.surface(Material3Tokens.SurfaceContainer, dp(18))
+            Material3Tokens.surface(Material3Tokens.SurfaceContainer, dp(DesktopShape.RADIUS_DP))
         }
         clipToOutline = true
 
@@ -155,7 +155,7 @@ class BorderlessDesktopWindow(
         if (integratedControls) {
             val controls = LinearLayout(context).apply {
                 gravity = Gravity.CENTER_VERTICAL
-                background = Material3Tokens.surface(Material3Tokens.SurfaceContainerHigh, dp(18))
+                background = Material3Tokens.surface(Material3Tokens.SurfaceContainerHigh, dp(DesktopShape.RADIUS_DP))
                 addWindowButtons()
             }
             windowControls = controls
@@ -306,7 +306,7 @@ class BorderlessDesktopWindow(
         effects.visibility = if (enabled && !mobileFullscreenActive) View.VISIBLE else View.GONE
         titleBar?.background = Material3Tokens.surface(
             if (enabled) Color.TRANSPARENT else Material3Tokens.SurfaceContainerHigh,
-            dp(16), Material3Tokens.OutlineVariant, 1,
+            dp(DesktopShape.RADIUS_DP), Material3Tokens.OutlineVariant, 1,
         )
     }
 
@@ -530,9 +530,12 @@ class BorderlessDesktopWindow(
     }
 
     override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
-                if (fullscreen) return super.onInterceptTouchEvent(event)
+        if (fullscreen || !freeformEnabled) {
+            pendingResizeEdges = 0
+            return super.onInterceptTouchEvent(event)
+        }
         if (!edgeResizeAllowed()) {
-            // 桌面显示模式不接受边缘拖动改尺寸，也不能在 ACTION_DOWN 抢占子 View 的点击/滚动。
+            // 不允许改尺寸时，边缘仍交给内部 View 正常点击/滚动。
             pendingResizeEdges = 0
             return super.onInterceptTouchEvent(event)
         }
@@ -559,7 +562,7 @@ class BorderlessDesktopWindow(
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (fullscreen) return super.onTouchEvent(event)
-        if (!edgeResizeAllowed() && resizeEdges == 0) {
+        if ((!freeformEnabled || !edgeResizeAllowed()) && resizeEdges == 0) {
             pendingResizeEdges = 0
             return super.onTouchEvent(event)
         }

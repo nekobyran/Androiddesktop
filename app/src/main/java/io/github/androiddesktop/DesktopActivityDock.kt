@@ -269,13 +269,22 @@ internal fun MainActivity.DesktopHost.buildDock(): View {
                 }
             }
 
-            val radius = scaled(if (customization.displayMode == DesktopDisplayMode.Android) 28 else 24)
+            val radius = scaled(DesktopShape.RADIUS_DP)
             val borderColor = ColorUtils.setAlphaComponent(
                 Material3Tokens.OutlineVariant,
                 (requestedAlpha * 0.34f).toInt().coerceIn(18, 112),
             )
             var effectiveSurfaceColor = surfaceColor
-            val dockSurface: FrameLayout = if (blurEnabled) {
+            val liquid = if (blurEnabled) DesktopLiquidGlass.create(this, DesktopShape.RADIUS_DP) else null
+            val dockSurface: FrameLayout = if (liquid != null) {
+                FrameLayout(this).apply {
+                    (liquid as? com.example.liquidglass.LiquidGlassView)?.backdropSource = desktopBlurTarget
+                    addView(liquid, FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                    ))
+                }
+            } else if (blurEnabled) {
                 try {
                     BlurView(this).apply {
                         setupWith(desktopBlurTarget)

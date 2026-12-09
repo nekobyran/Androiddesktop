@@ -46,6 +46,8 @@ import com.google.android.material.button.MaterialButton
 import io.github.androiddesktop.DesktopMaterialDialogHost
 import io.github.androiddesktop.DesktopCoreNative
 import io.github.androiddesktop.AppMotion
+import io.github.androiddesktop.ConcaveTagDrawable
+import io.github.androiddesktop.DesktopShape
 import io.github.androiddesktop.MotionTokens
 import io.github.androiddesktop.UiDpiUpdater
 import io.github.androiddesktop.Material3Tokens
@@ -245,7 +247,7 @@ class AndroidDesktopBrowserPanel(
     private val addressBox = LinearLayout(context).apply {
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
-        background = Material3Tokens.surface(Material3Tokens.SurfaceContainerHigh, dp(24))
+        background = Material3Tokens.surface(Material3Tokens.SurfaceContainerHigh, dp(DesktopShape.RADIUS_DP))
         addView(engineButton, LayoutParams(dp(48), dp(48)))
         addView(addressInput, LayoutParams(0, dp(48), 1f))
     }
@@ -541,7 +543,7 @@ class AndroidDesktopBrowserPanel(
         val searchBox = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = Material3Tokens.surface(Material3Tokens.SurfaceContainerHigh, dp(28), ColorUtils.setAlphaComponent(Material3Tokens.OutlineVariant, 120))
+            background = Material3Tokens.surface(Material3Tokens.SurfaceContainerHigh, dp(DesktopShape.RADIUS_DP), ColorUtils.setAlphaComponent(Material3Tokens.OutlineVariant, 120))
             elevation = dp(2).toFloat()
             addView(homeEngine, LayoutParams(dp(44), dp(44)))
             addView(search, LayoutParams(0, dp(50), 1f))
@@ -588,7 +590,7 @@ class AndroidDesktopBrowserPanel(
             minimumWidth = 0
             insetTop = 0
             insetBottom = 0
-            cornerRadius = dp(16)
+            cornerRadius = dp(DesktopShape.RADIUS_DP)
             backgroundTintList = ColorStateList.valueOf(Material3Tokens.SurfaceContainer)
             setTextColor(Material3Tokens.OnSurfaceVariant)
         }
@@ -608,9 +610,9 @@ class AndroidDesktopBrowserPanel(
             if (entry.selected != active) {
                 entry.selected = active
                 entry.view.isSelected = active
-                entry.view.background = Material3Tokens.surface(
+                entry.view.background = ConcaveTagDrawable(
                     if (active) Material3Tokens.SurfaceContainerHigh else Material3Tokens.SurfaceContainerLow,
-                    dp(12),
+                    dp(DesktopShape.ATTACHED_RADIUS_DP).toFloat(),
                 )
                 entry.title.setTextColor(if (active) Material3Tokens.OnSurface else Material3Tokens.OnSurfaceVariant)
             }

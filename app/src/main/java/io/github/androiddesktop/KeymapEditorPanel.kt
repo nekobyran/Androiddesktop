@@ -24,7 +24,8 @@ object KeymapEditorPanel {
     fun show(context: Context, apps: List<DesktopApp>, onSaved: () -> Unit = {}) {
         val candidates = apps.filter { it.packageName.isNotBlank() }
         if (candidates.isEmpty()) {
-            android.widget.Toast.makeText(context, "没有可配置的应用", android.widget.Toast.LENGTH_SHORT).show()
+            val anchor = (context as? android.app.Activity)?.window?.decorView
+            if (anchor != null) DesktopFeedback.show(anchor, "没有可配置的应用")
             return
         }
         val names = candidates.map { it.label }.toTypedArray()

@@ -12,7 +12,6 @@ import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.ImageView
 import android.widget.TextView
-import android.widget.Toast
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.card.MaterialCardView
@@ -153,7 +152,9 @@ class RemoteExtendedDesktopActivity : Activity() {
             val result = runCatching { PrivilegedCoreClient(appContext).launch(displayId, targetPackage) }
             runOnUiThread {
                 val error = result.exceptionOrNull()?.message ?: result.getOrNull()?.takeUnless { it.success }?.response
-                if (error != null) Toast.makeText(this, getString(R.string.remote_extended_launch_error, error), Toast.LENGTH_LONG).show()
+                if (error != null) {
+                    DesktopFeedback.show(window.decorView, getString(R.string.remote_extended_launch_error, error), longDuration = true)
+                }
             }
         }, "remote-extended-launch").apply { isDaemon = true; start() }
     }
