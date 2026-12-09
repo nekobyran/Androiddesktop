@@ -114,6 +114,60 @@ pub(crate) fn plan(
     result
 }
 
+/// Aligns one requested display edge for an in-place resize.
+///
+/// The edge is clamped into `min_edge..max_edge`; when `even_only` is set the
+/// result rounds down to the nearest even value that still fits the same
+/// bounds. Degenerate ranges without any even value keep the plain clamp.
+fn align_edge(value: i32, min_edge: i32, max_edge: i32, even_only: bool) -> i32 {
+    let low = min_edge.max(1);
+    let high = max_edge.max(low);
+    let clamped = value.clamp(low, high);
+    if !even_only {
+        return clamped;
+    }
+    let even_low = (low + 1) & !1;
+    let even_high = high & !1;
+    if even_low > even_high {
+        return clamped;
+    }
+    (clamped & !1).clamp(even_low, even_high)
+}
+
+/// Returns `[aligned_width, aligned_height, changed, coalesced_key]` for a live resize.
+///
+/// `changed` is 1 when the aligned size differs from the current size, so the
+/// caller can skip redundant core round trips. `coalesced_key` is a stable 32-bit
+/// mix of the aligned size, used to merge repeated drag events per display.
+pub(crate) fn resize_plan(
+    current_w: i32,
+    current_h: i32,
+    requested_w: i32,
+    requested_h: i32,
+    min_edge: i32,
+    max_edge: i32,
+    even_only: bool,
+) -> Vec<i32> {
+    let aligned_w = align_edge(requested_w, min_edge, max_edge, even_only);
+    let aligned_h = align_edge(requested_h, min_edge, max_edge, even_only);
+    let changed = if aligned_w != current_w || aligned_h != current_h { 1 } else { 0 };
+    let coalesced_key = (aligned_w << 16) ^ aligned_h;
+    vec![aligned_w, aligned_h, changed, coalesced_key]
+}
+
+/// Returns `[x_step, y_step]` for sampled frame visibility checks.
+///
+/// The stride targets roughly 4096..8192 samples for a full frame, which is
+/// enough to separate real app output from an empty or near-black launch
+/// surface without reading every pixel. Both steps stay in `1..=16`.
+pub(crate) fn frame_sample_strides(width: i32, height: i32) -> Vec<i32> {
+    const TARGET_SAMPLES: i64 = 6144;
+    let pixels = (width.max(1) as i64) * (height.max(1) as i64);
+    let area_per_sample = (pixels / TARGET_SAMPLES).max(1);
+    let step = ((area_per_sample as f64).sqrt().ceil() as i64).clamp(1, 16) as i32;
+    vec![step, step]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -148,5 +202,49 @@ mod tests {
         let allocation = plan(&[1, 2, 3], &[7, 5, 13], &[3, 2, 1], 1, 60);
         assert_eq!(&allocation[..2], &[15, 1]);
         assert_eq!(&allocation[2..], &[-1, 0, 15, 100, 0, 100]);
+    }
+
+    #[test]
+    fn resize_plan_clamps_edges_into_range() {
+        let plan = resize_plan(800, 600, 40, 9_000, 160, 4_096, false);
+        assert_eq!(&plan[..2], &[160, 4_096]);
+        assert_eq!(plan[2], 1);
+        assert_eq!(plan[3], (160 << 16) ^ 4_096);
+    }
+
+    #[test]
+    fn resize_plan_rounds_down_to_even_and_reports_unchanged() {
+        assert_eq!(&resize_plan(800, 600, 801, 601, 160, 4_096, true)[..2], &[800, 600]);
+        assert_eq!(resize_plan(800, 600, 801, 601, 160, 4_096, true)[2], 0);
+        assert_eq!(&resize_plan(800, 600, 999, 1_001, 160, 4_096, true)[..2], &[998, 1_000]);
+        // A requested size already differing from the committed size is a change.
+        assert_eq!(resize_plan(798, 600, 998, 1_000, 160, 4_096, true)[2], 1);
+        // Even alignment never escapes the clamped bounds.
+        assert_eq!(&resize_plan(800, 600, 161, 162, 160, 161, true)[..2], &[160, 160]);
+        // Without even alignment the odd request is kept verbatim.
+        assert_eq!(&resize_plan(800, 600, 801, 601, 160, 4_096, false)[..2], &[801, 601]);
+    }
+
+    #[test]
+    fn frame_sample_strides_targets_a_bounded_sample_count() {
+        fn count(edge: i32, step: i32) -> i32 {
+            (edge - 1) / step + 1
+        }
+        for (width, height) in [(16, 16), (480, 1_000), (800, 600), (1_080, 1_920), (3_840, 2_160)] {
+            let strides = frame_sample_strides(width, height);
+            assert_eq!(strides.len(), 2);
+            let (x_step, y_step) = (strides[0], strides[1]);
+            assert!((1..=16).contains(&x_step), "x step {x_step} for {width}x{height}");
+            assert!((1..=16).contains(&y_step), "y step {y_step} for {width}x{height}");
+            let samples = count(width, x_step) * count(height, y_step);
+            assert!(samples >= 1);
+            if (65_536..=2_100_000).contains(&(width * height)) {
+                assert!(
+                    (4_096..=8_192).contains(&samples),
+                    "{samples} samples for {width}x{height}"
+                );
+            }
+        }
+        assert_eq!(frame_sample_strides(0, -5), vec![1, 1]);
     }
 }

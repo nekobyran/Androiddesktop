@@ -45,6 +45,16 @@ window.addEventListener("message", function initialize(event) {
         port.postMessage({ type: "official-panel-action", action, params });
       };
     }
+    if (officialPanelKind === "extensions") {
+      neko.onExtensionsState = setOfficialState;
+      neko.extensionsAction = (action, params = {}) => {
+        const allowed = ["models-refresh", "save-config", "opencode-status", "opencode-install", "opencode-verify",
+          "open-url", "perf-refresh", "perf-reset"];
+        if (!allowed.includes(action) || !params || typeof params !== "object" || Array.isArray(params))
+          throw new Error("不支持的扩展操作");
+        port.postMessage({ type: "official-panel-action", action, params });
+      };
+    }
   }
   Object.freeze(neko);
   const panel = document.getElementById("panel");

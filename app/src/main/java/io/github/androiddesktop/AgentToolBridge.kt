@@ -150,7 +150,7 @@ object AgentToolBridge {
         ),
         ToolSpec(
             name = "computer_action",
-            description = "观察或操作指定窗口：observe、text、key、tap、swipe。托管 Android 窗口返回实际显示资源状态及系统可访问树。系统节点的 bounds 可直接配合 coordinate_space=display 点击或滑动。其他应用能力取决于授权和显示会话。",
+            description = "观察或操作指定窗口：observe、text、key、tap、swipe。托管 Android 窗口返回实际显示资源状态及系统可访问树。系统节点的 bounds 可直接配合 coordinate_space=display 点击或滑动。隐藏或最小化窗口仍可操作，前提是窗口会话或可访问树可用。其他应用能力取决于授权和显示会话。",
             parameters = param(JSONObject()
                 .put("window_id", int("窗口 ID"))
                 .put("action", str("observe/text/key/tap/swipe"))
@@ -162,6 +162,18 @@ object AgentToolBridge {
                 .put("end_y", int("终点 y"))
                 .put("coordinate_space", str("content（默认，为窗口内容像素）或 display（Android 虚拟显示像素）"))
                 .put("duration_ms", int("滑动时间，毫秒")), listOf("window_id", "action")),
+            buildCommand = { "" },
+        ),
+        ToolSpec(
+            name = "computer_perf",
+            description = "返回本机 AI 电脑操作耗时的 p50/p95/max 与样本数，覆盖 observe/text/key/tap/swipe 等；数据来自真实调用。",
+            parameters = param(JSONObject(), emptyList()),
+            buildCommand = { "" },
+        ),
+        ToolSpec(
+            name = "computer_reset_perf",
+            description = "清空电脑操作耗时统计，之后 computer_perf 只反映新的真实调用。",
+            parameters = param(JSONObject(), emptyList()),
             buildCommand = { "" },
         ),
         ToolSpec(
@@ -352,12 +364,23 @@ object AgentToolBridge {
         progress: ((String) -> Unit)? = null,
     ): String {
         val tool = findTool(name) ?: return "错误：未知工具 $name"
-        if (name in setOf("browser_action", "computer_action", "android_shell", "adb_shell", "adb_action", "ide", "window_screenshot", "system")) {
+        if (name in setOf("browser_action", "computer_action", "computer_perf", "computer_reset_perf", "android_shell", "adb_shell", "adb_action", "ide", "window_screenshot", "system")) {
             val result = runCatching {
                 when (name) {
-                    "browser_action" -> bus.browserAction(arguments.optInt("window_id"), arguments.optString("action"), arguments.optString("selector"), arguments.optString("value"))
-                    "computer_action" -> bus.windowAction(arguments.optInt("window_id"), arguments.optString("action"), arguments)
-                    "window_screenshot" -> bus.screenshotWindow(arguments.optInt("window_id"), arguments.optString("path"))
+                    "computer_perf" -> ShellCommandResult(true, WindowAutomationMetrics.snapshot().toString())
+                    "computer_reset_perf" -> {
+                        WindowAutomationMetrics.reset()
+                        ShellCommandResult(true, JSONObject().put("reset", true).put("message", "已清空电脑操作耗时统计").toString())
+                    }
+                    "browser_action" -> timed("browser") {
+                        bus.browserAction(arguments.optInt("window_id"), arguments.optString("action"), arguments.optString("selector"), arguments.optString("value"))
+                    }
+                    "computer_action" -> timed("computer_action") {
+                        bus.windowAction(arguments.optInt("window_id"), arguments.optString("action"), arguments)
+                    }
+                    "window_screenshot" -> timed("screenshot") {
+                        bus.screenshotWindow(arguments.optInt("window_id"), arguments.optString("path"))
+                    }
                     "system" -> {
                         val args = arguments.optJSONArray("args") ?: JSONArray()
                         bus.systemAction(arguments.optString("op"), (0 until args.length()).map { args.optString(it) })
@@ -423,9 +446,20 @@ object AgentToolBridge {
             else "错误(exit=${result.exitCode})：${result.output}"
         }
         val command = runCatching { tool.buildCommand(arguments) }.getOrElse { return "错误：工具参数无效 ${it.message}" }
-        val result = runCatching { bus.execute(command) { } }
-            .getOrElse { return "错误：执行失败 ${it.message}" }
+        val result = runCatching {
+            if (name == "window_tap") timed("tap") { bus.execute(command) { } }
+            else bus.execute(command) { }
+        }.getOrElse { return "错误：执行失败 ${it.message}" }
         return if (result.success) result.output.ifBlank { "(no output)" }
         else "错误(exit=${result.exitCode})：${result.output}"
+    }
+
+    private inline fun timed(operation: String, block: () -> ShellCommandResult): ShellCommandResult {
+        val started = System.nanoTime()
+        return try {
+            block()
+        } finally {
+            WindowAutomationMetrics.record(operation, (System.nanoTime() - started) / 1_000_000.0)
+        }
     }
 }

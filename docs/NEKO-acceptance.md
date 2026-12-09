@@ -308,3 +308,10 @@
 - 四架构 APK 均为 `0.0.2`、版本码 `110`，通过 APK v2 签名验证并完成签名产物命名检查。ARM64 23,367,709 字节、ARMv7 21,577,702 字节、x86_64 24,682,427 字节、x86 24,899,431 字节。
 - MuMu Android 15 x86_64 覆盖安装构建号 110，版本名读回 `0.0.2`，首次安装时间保持 `2026-11-29 11:36:29`。桌面文件拖到文件管理器窗口的 `qa-dnd-target` 文件夹时弹出「复制或移动文件？」并提供取消、移动到此处、复制到此处；复制后目标目录出现同名文件，移动后源文件从 Download 消失、目标目录出现该文件。[拖放选择](D:/vibecoding/tmp/screen15.png) · [复制结果](D:/vibecoding/tmp/screen8.png) · [移动后源文件消失](D:/vibecoding/tmp/screen16.png)
 - hegimi 窗口与已进入剪辑模式的视频窗口已接入同一落点路由：图片进入 hegimi 当前会话的待发送附件，视频/音频追加到剪辑时间线。本机未配置在线模型，附件发送链路未做设备端到端验收。
+
+### 2026-12-10 0.0.3 窗口性能、hegimi 扩展与电脑操作计时
+
+- 四架构 APK 均为 `0.0.3`、版本码 `111`，通过 APK v2 签名并完成签名产物命名检查。ARM64 23,380,085 字节、ARMv7 21,590,078 字节、x86_64 24,690,707 字节、x86 24,911,807 字节。
+- Rust 核心新增窗口尺寸对齐、尺寸变化判定和画面采样步长计算，并导出 JNI。宿主测试 276 项通过；`bridge_workbook_undo_restores_original_cell_markup_after_save` 因 Windows 夹具目录拒绝访问失败，与本次改动无关；聚焦的 `window_resource::` 5 项全部通过。
+- MuMu Android 15 x86_64 覆盖安装构建号 111，版本名读回 `0.0.3`，首次安装时间保持 `2026-11-29 11:36:29`。自由模式下拖动时钟窗口右边缘连续缩放 6 次，`AndroiddesktopPerf` 记录 `resizeSnapshotFrameMs` 为 30.24、31.33、31.77、30.83、32.06、32.70 毫秒，即从尺寸请求到缓存画面实际呈现均不超过 33 毫秒；同一批 `resizeLatency` 的核心往返为 29.20–47.53 毫秒，新的实时帧在画面上生效的 `visualMs` 为 56.50–82.62 毫秒。全屏切换复用同一条快照路径，记录 48.82 毫秒。 [缩放后窗口](D:/vibecoding/tmp/v003-resize8.png) · [全屏切换](D:/vibecoding/tmp/v003-fs.png)
+- hegimi 右侧检查器渲染出新增的「hegimi 扩展」面板四段内容：模型与上下文的来源、模型、上下文上限与保存/刷新模型，OpenCode 的打开官网、检查状态、安装、验证，开发者接入中的 OpenCode、Magpie computer-use、magpie-community/plugins 与打开 GitHub，以及电脑操作速度的刷新与重置。点击 OpenCode 的「验证」在本机 Linux 环境实际执行了 `busybox` 校验命令，`logcat` 可查对应 proot 执行记录；电脑操作速度在未由模型触发电脑操作时显示「暂无性能数据」，刷新与重置可正常回执。 [模型与上下文](D:/vibecoding/tmp/v003-rail6.png) · [OpenCode](D:/vibecoding/tmp/v003-oc.png) · [开发者接入](D:/vibecoding/tmp/v003-rail8.png) · [电脑操作速度](D:/vibecoding/tmp/v003-perf1.png)

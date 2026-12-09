@@ -578,15 +578,38 @@ final class TrustedDisplaySession implements AutoCloseable {
 
     synchronized void resizeLive(int width, int height, int density) throws Exception {
         if (closed) throw new IllegalStateException("display session closed");
-        if ((width != this.width || height != this.height) && visible) {
-            replaceEncoder(width, height, frameLimit, density);
+        final long startedNanos = System.nanoTime();
+        final boolean geometryChanged = width != this.width || height != this.height;
+        final boolean densityChanged = density != this.density;
+        boolean encoderSwapped = false;
+        try {
+            // The config change is only meaningful when density actually changes: unrelated
+            // geometry drags must not re-apply display configuration on every step.
+            if (densityChanged) ActivityTaskRouter.applyDisplayConfiguration(displayId, density, fontScale);
+            if (geometryChanged && visible) {
+                // Live resize: swapEncoder moves the display and the new input surface itself,
+                // and the retired codec must not be drained (no join) on the interaction path.
+                swapEncoder(width, height, frameLimit, density, false, false);
+                this.width = width;
+                this.height = height;
+                this.density = density;
+                encoderSwapped = true;
+            } else if (geometryChanged || densityChanged) {
+                virtualDisplay.resize(width, height, density);
+                this.width = width;
+                this.height = height;
+                this.density = density;
+            }
+        } finally {
+            final long elapsedNanos = System.nanoTime() - startedNanos;
+            System.out.println("resize-live timing ms=" + (elapsedNanos / 1_000_000.0)
+                    + " size=" + width + "x" + height
+                    + " geometryChanged=" + geometryChanged
+                    + " densityChanged=" + densityChanged
+                    + " swapped=" + encoderSwapped);
         }
-        virtualDisplay.resize(width, height, density);
-        this.width = width;
-        this.height = height;
-        this.density = density;
-        ActivityTaskRouter.applyDisplayConfiguration(displayId, density, fontScale);
-        requestSyncFrame();
+        // swapEncoder already requested one sync frame for the new encoder slot.
+        if (!encoderSwapped) requestSyncFrame();
     }
 
     synchronized void setFrameLimit(int limit, int cpuPercent) throws Exception {
@@ -655,6 +678,16 @@ final class TrustedDisplaySession implements AutoCloseable {
     }
 
     private void swapEncoder(int nextWidth, int nextHeight, int limit, int nextDensity, boolean newProjection) throws Exception {
+        swapEncoder(nextWidth, nextHeight, limit, nextDensity, newProjection, !newProjection);
+    }
+
+    /**
+     * @param drainRetired when false the old codec is retired without waiting for the encode
+     *                     thread to drain; used by in-place resizes where latency matters and
+     *                     the new encoder already owns the display surface.
+     */
+    private void swapEncoder(int nextWidth, int nextHeight, int limit, int nextDensity, boolean newProjection,
+            boolean drainRetired) throws Exception {
         final boolean hadEncoder = encoder != null;
         final int oldWidth = codedWidth, oldHeight = codedHeight, oldRate = codedFrameLimit;
         final DisplayEncoderSlots.Lease spare = hadEncoder ? ENCODERS.tryAcquire() : null;
@@ -668,11 +701,11 @@ final class TrustedDisplaySession implements AutoCloseable {
                 }
             }
             if (next == null) {
-                retireForSwap(!newProjection);
+                retireForSwap(drainRetired);
                 next = createEncoderTarget(nextWidth, nextHeight, limit);
             }
             if (newProjection) preparedDisplay = createMirrorVirtualDisplay(nextWidth, nextHeight, next.surface);
-            retireForSwap(!newProjection);
+            retireForSwap(drainRetired);
             if (preparedDisplay != null) {
                 VirtualDisplay oldDisplay = virtualDisplay;
                 virtualDisplay = preparedDisplay;

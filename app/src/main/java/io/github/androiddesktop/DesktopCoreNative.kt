@@ -274,6 +274,75 @@ object DesktopCoreNative {
         refreshFps: Int,
     ): IntArray
 
+    /**
+     * Native `[aligned_w, aligned_h, changed, coalesced_key]` resize plan.
+     * Do not call directly from UI paths: [resizePlan] adds a local fallback.
+     */
+    @JvmStatic
+    external fun windowResizePlan(
+        currentWidth: Int,
+        currentHeight: Int,
+        requestedWidth: Int,
+        requestedHeight: Int,
+        minEdge: Int,
+        maxEdge: Int,
+        evenOnly: Boolean,
+    ): IntArray
+
+    /** Native `[x_step, y_step]` frame sampling strides; prefer [frameSampleStrides]. */
+    @JvmStatic
+    external fun windowFrameSampleStrides(width: Int, height: Int): IntArray
+
+    /** Resize plan that never throws into the UI; a failed native call falls back to plain Kotlin. */
+    @JvmStatic
+    fun resizePlan(
+        currentWidth: Int,
+        currentHeight: Int,
+        requestedWidth: Int,
+        requestedHeight: Int,
+        minEdge: Int,
+        maxEdge: Int,
+        evenOnly: Boolean,
+    ): IntArray {
+        val native: IntArray? = runCatching {
+            windowResizePlan(
+                currentWidth,
+                currentHeight,
+                requestedWidth,
+                requestedHeight,
+                minEdge,
+                maxEdge,
+                evenOnly,
+            )
+        }.getOrNull()
+        if (native != null && native.size == 4 && native[0] > 0 && native[1] > 0) return native
+        val low = minEdge.coerceAtLeast(1)
+        val high = maxEdge.coerceAtLeast(low)
+        val alignedWidth = fallbackEdge(requestedWidth, low, high, evenOnly)
+        val alignedHeight = fallbackEdge(requestedHeight, low, high, evenOnly)
+        val changed = if (alignedWidth != currentWidth || alignedHeight != currentHeight) 1 else 0
+        return intArrayOf(alignedWidth, alignedHeight, changed, (alignedWidth shl 16) xor alignedHeight)
+    }
+
+    /** Frame sampling strides that never throw into the UI; 4/4 keeps the check cheap and bounded. */
+    @JvmStatic
+    fun frameSampleStrides(width: Int, height: Int): IntArray {
+        val native: IntArray? = runCatching { windowFrameSampleStrides(width, height) }.getOrNull()
+        if (native != null && native.size == 2 &&
+            native[0] in 1..16 && native[1] in 1..16
+        ) return native
+        return intArrayOf(4, 4)
+    }
+
+    private fun fallbackEdge(value: Int, low: Int, high: Int, evenOnly: Boolean): Int {
+        val clamped = value.coerceIn(low, high)
+        if (!evenOnly) return clamped
+        val evenLow = (low + 1) and -2
+        val evenHigh = high and -2
+        if (evenLow > evenHigh) return clamped
+        return (clamped and -2).coerceIn(evenLow, evenHigh)
+    }
+
     @JvmStatic
     external fun browserLibraryEmptyState(): String
 

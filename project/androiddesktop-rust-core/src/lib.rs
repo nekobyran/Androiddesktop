@@ -21,6 +21,7 @@ pub use dock_windows::dock_window_plan;
 mod display_profiles;
 pub mod office;
 mod office_jni;
+#[cfg(unix)]
 pub mod terminal_pty;
 
 mod desktop_app_widgets;

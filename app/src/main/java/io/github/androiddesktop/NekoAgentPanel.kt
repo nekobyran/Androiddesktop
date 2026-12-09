@@ -81,12 +81,15 @@ class NekoAgentPanel(
                 .bufferedReader(Charsets.UTF_8).use { it.readText() },
             OFFICIAL_CHATGPT_PANEL_ID to context.assets.open("neko-agent/official-chatgpt-account.json")
                 .bufferedReader(Charsets.UTF_8).use { it.readText() },
+            OFFICIAL_EXTENSIONS_PANEL_ID to context.assets.open("neko-agent/official-extensions.json")
+                .bufferedReader(Charsets.UTF_8).use { it.readText() },
         )
     }
     private val officialPlugins = listOf(
         Triple(OFFICIAL_LINUX_PANEL_ID, "ASL Linux 面板", "显示 Linux 环境状态与安装入口"),
         Triple(OFFICIAL_ACTIVITY_PANEL_ID, "工具活动面板", "显示当前会话的工具活动并打开工具列表"),
         Triple(OFFICIAL_CHATGPT_PANEL_ID, "ChatGPT 账号", "登录账号并选择可用模型"),
+        Triple(OFFICIAL_EXTENSIONS_PANEL_ID, "hegimi 扩展", "模型上下文、OpenCode、开发者列表与电脑操作速度"),
         Triple("official-desktop", "桌面与浏览器", "应用、窗口、浏览器及电脑操作工具"),
         Triple("official-terminal", "终端与运行环境", "终端、Linux 和运行环境安装工具"),
         Triple("official-system", "系统工具", "系统控制及其余内置工具")
@@ -136,6 +139,7 @@ class NekoAgentPanel(
     private var modelsSource = ""
     private var modelsPendingSource = ""
     private var modelsRequest = 0
+    @Volatile private var lastOpenCodeStatus = ""
     private val sessions = ArrayList<Session>()
     private var activeId: String = ""
 
@@ -380,6 +384,7 @@ class NekoAgentPanel(
             "gpt-cancel" -> chatgptAccount.cancel()
             "gpt-logout" -> chatgptAccount.logout()
             "plugin-chatgpt-action" -> handleChatgptAction(message)
+            "plugin-extensions-action" -> handleExtensionsAction(message)
             "save-skill" -> saveSkill(message)
             "select-skill" -> selectSkill(message.optString("id"))
             "delete-skill" -> deleteSkill(message.optString("id"))
@@ -520,6 +525,7 @@ class NekoAgentPanel(
                 .put("models", modelsJson())
                 .put("contextUsage", contextUsageJson())
                 .put("chatgpt", chatgptState())
+                .put("extensions", extensionsJson())
                 .put("skills", skillsJson())
                 .put("linux", linuxJson())
                 .put("plugins", pluginsJson())
@@ -662,6 +668,130 @@ class NekoAgentPanel(
             else -> notice("不支持的账号操作", error = true)
         }
     }
+
+    private fun handleExtensionsAction(message: JSONObject) {
+        if (!officialPluginPrefs.getBoolean(OFFICIAL_EXTENSIONS_PANEL_ID, true) ||
+            runtimePlugins[OFFICIAL_EXTENSIONS_PANEL_ID]?.enabled != true) {
+            notice("hegimi 扩展插件未启用", error = true); return
+        }
+        val params = message.optJSONObject("params") ?: JSONObject()
+        when (message.optString("operation")) {
+            "models-refresh" -> refreshModels()
+            "save-config" -> saveConfig(JSONObject()
+                .put("contextTokens", params.optInt("contextTokens", config.contextTokens))
+                .put("imageInput", params.optBoolean("imageInput", config.imageInput)))
+            "opencode-status" -> checkOpenCode(verify = false)
+            "opencode-verify" -> checkOpenCode(verify = true)
+            "opencode-install" -> installOpenCodeRuntime()
+            "open-url" -> openExternalUrl(params.optString("url"))
+            "perf-refresh" -> sendState()
+            "perf-reset" -> {
+                if (!resetWindowAutomationMetrics()) notice("电脑操作性能统计不可用", error = true)
+                sendState()
+            }
+            else -> notice("不支持的扩展操作", error = true)
+        }
+    }
+
+    private fun runtimeSetup(): AgentRuntimeSetup =
+        AgentRuntimeSetup(linuxEnvironment) { operation ->
+            bus.agentAswAction?.invoke(operation) ?: ShellCommandResult(false, "ASW 控制器不可用", 3)
+        }
+
+    private fun checkOpenCode(verify: Boolean) {
+        lastOpenCodeStatus = if (verify) "正在验证 OpenCode…" else "正在检查 OpenCode…"
+        sendState()
+        Thread({
+            val result = runCatching {
+                val setup = runtimeSetup()
+                if (verify) setup.openCodeVerify() else setup.openCodeStatus()
+            }
+            runOnUi {
+                result.onSuccess { value ->
+                    lastOpenCodeStatus = value.output.trim().ifBlank { if (value.success) "OpenCode 状态正常" else "OpenCode 状态异常" }
+                    notice(if (value.success) "OpenCode 状态已更新" else "OpenCode 检查未通过", error = !value.success)
+                }.onFailure {
+                    lastOpenCodeStatus = "OpenCode 检查失败：${it.message}"
+                    notice(lastOpenCodeStatus, error = true)
+                }
+                sendState()
+            }
+        }, "neko-opencode-check").apply { isDaemon = true }.start()
+    }
+
+    private fun installOpenCodeRuntime() {
+        lastOpenCodeStatus = "正在安装 OpenCode…"
+        sendState()
+        Thread({
+            val result = runCatching {
+                val setup = runtimeSetup()
+                val install = setup.install(listOf("opencode"))
+                install to (if (install.success) setup.openCodeStatus() else install)
+            }
+            runOnUi {
+                result.onSuccess { (install, state) ->
+                    lastOpenCodeStatus = state.output.trim().lines().lastOrNull { it.isNotBlank() }
+                        ?.trim().orEmpty().ifBlank { if (state.success) "OpenCode 已安装" else "OpenCode 安装失败" }
+                    notice(if (install.success && state.success) "OpenCode 安装完成" else "OpenCode 安装失败",
+                        error = !(install.success && state.success))
+                }.onFailure {
+                    lastOpenCodeStatus = "OpenCode 安装失败：${it.message}"
+                    notice(lastOpenCodeStatus, error = true)
+                }
+                sendState()
+            }
+        }, "neko-opencode-install").apply { isDaemon = true }.start()
+    }
+
+    private fun openExternalUrl(raw: String) {
+        val uri = Uri.parse(raw.trim())
+        val scheme = uri.scheme?.lowercase().orEmpty()
+        val host = uri.host?.lowercase().orEmpty()
+        val allowed = scheme == "https" || (scheme == "http" && (host == "localhost" || host == "127.0.0.1"))
+        if (!allowed) {
+            notice("仅允许打开 HTTPS 或本机地址", error = true)
+            return
+        }
+        runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, uri)) }
+            .onFailure { notice("无法打开链接：${it.message}", error = true) }
+    }
+
+    private fun extensionsJson(): JSONObject {
+        val catalog = JSONArray()
+            .put(JSONObject().put("id", "opencode").put("name", "OpenCode")
+                .put("description", "本机终端内的开源编码代理，可安装 CLI 并验证版本。")
+                .put("url", "https://github.com/anomalyco/opencode").put("install", "agent install opencode"))
+            .put(JSONObject().put("id", "magpie-computer-use").put("name", "Magpie computer-use")
+                .put("description", "为 Magpie 提供截图、点击、输入等本机电脑操作工具。")
+                .put("url", "https://github.com/wbb6517/magpie-computer-use").put("install", ""))
+            .put(JSONObject().put("id", "opencode-agent-plugins").put("name", "opencode-agent-plugins")
+                .put("description", "OpenCode 的 Agent Plugins 客户端，发现技能并托管 MCP。")
+                .put("url", "https://github.com/Hamza-Abili/opencode-agent-plugins").put("install", ""))
+            .put(JSONObject().put("id", "magpie-community-plugins").put("name", "magpie-community/plugins")
+                .put("description", "Magpie 社区插件目录，提供模型接入与网关中间件。")
+                .put("url", "https://github.com/magpie-community/plugins").put("install", ""))
+        return JSONObject()
+            .put("config", JSONObject()
+                .put("endpoint", config.endpoint)
+                .put("model", config.model)
+                .put("chatgpt", config.chatgpt)
+                .put("contextTokens", config.contextTokens)
+                .put("imageInput", config.imageInput))
+            .put("openCode", lastOpenCodeStatus)
+            .put("computerPerf", windowAutomationSnapshot())
+            .put("catalog", catalog)
+    }
+
+    private fun windowAutomationSnapshot(): JSONObject = runCatching {
+        Class.forName("io.github.androiddesktop.WindowAutomationMetrics")
+            .getMethod("snapshot").invoke(null) as? JSONObject
+    }.getOrNull() ?: JSONObject()
+
+    private fun resetWindowAutomationMetrics(): Boolean = runCatching {
+        Class.forName("io.github.androiddesktop.WindowAutomationMetrics")
+            .getMethod("reset").invoke(null)
+        true
+    }.getOrDefault(false)
 
     private fun skillsJson(): JSONArray {
         val array = JSONArray()
@@ -2102,6 +2232,7 @@ class NekoAgentPanel(
         const val OFFICIAL_LINUX_PANEL_ID = "official-linux-panel"
         const val OFFICIAL_ACTIVITY_PANEL_ID = "official-activity-panel"
         const val OFFICIAL_CHATGPT_PANEL_ID = "official-chatgpt-account"
+        const val OFFICIAL_EXTENSIONS_PANEL_ID = "official-extensions-panel"
         const val SCHEME = "https"
         const val HOST = "appassets.androidplatform.net"
         const val ORIGIN = "$SCHEME://$HOST"

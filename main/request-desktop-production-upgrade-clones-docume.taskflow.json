@@ -1,0 +1,745 @@
+{
+  "format": "codexmax-taskflow-main",
+  "goalContext": [
+    {
+      "createdAt": "",
+      "createdBy": "migration",
+      "id": "goal-migrated-1",
+      "marked": false,
+      "status": "current",
+      "text": "Add multiple clones of the same app with Android user data isolation and lifecycle management.",
+      "updatedAt": "",
+      "workingThreads": []
+    },
+    {
+      "createdAt": "",
+      "createdBy": "migration",
+      "id": "goal-migrated-2",
+      "marked": false,
+      "status": "current",
+      "text": "Review Kotlin as a thin display layer and verify real VirtualDisplay launch, resize, foreground scheduling, capture placeholders and memory reclamation.",
+      "updatedAt": "",
+      "workingThreads": []
+    },
+    {
+      "createdAt": "",
+      "createdBy": "migration",
+      "id": "goal-migrated-3",
+      "marked": false,
+      "status": "current",
+      "text": "Optimize multi-window performance with runtime frame, latency and memory evidence.",
+      "updatedAt": "",
+      "workingThreads": []
+    },
+    {
+      "createdAt": "",
+      "createdBy": "migration",
+      "id": "goal-migrated-4",
+      "marked": false,
+      "status": "current",
+      "text": "Upgrade Material UI",
+      "updatedAt": "",
+      "workingThreads": []
+    },
+    {
+      "createdAt": "",
+      "createdBy": "migration",
+      "id": "goal-migrated-5",
+      "marked": false,
+      "status": "current",
+      "text": "replace multi-choice settings chips with dropdowns",
+      "updatedAt": "",
+      "workingThreads": []
+    },
+    {
+      "createdAt": "",
+      "createdBy": "migration",
+      "id": "goal-migrated-6",
+      "marked": false,
+      "status": "current",
+      "text": "centralize transparency, radius and context-menu fade settings.",
+      "updatedAt": "",
+      "workingThreads": []
+    },
+    {
+      "createdAt": "",
+      "createdBy": "migration",
+      "id": "goal-migrated-7",
+      "marked": false,
+      "status": "current",
+      "text": "Separate Windows-like desktop DPI/text from mobile DPI/text and animate mode switching.",
+      "updatedAt": "",
+      "workingThreads": []
+    },
+    {
+      "createdAt": "",
+      "createdBy": "migration",
+      "id": "goal-migrated-8",
+      "marked": false,
+      "status": "current",
+      "text": "Maximize browser features and verify independent tabs and smooth tear-off",
+      "updatedAt": "",
+      "workingThreads": []
+    },
+    {
+      "createdAt": "",
+      "createdBy": "migration",
+      "id": "goal-migrated-9",
+      "marked": false,
+      "status": "current",
+      "text": "add file-manager tabs and smooth tear-off windows.",
+      "updatedAt": "",
+      "workingThreads": []
+    },
+    {
+      "createdAt": "",
+      "createdBy": "migration",
+      "id": "goal-migrated-10",
+      "marked": false,
+      "status": "current",
+      "text": "Add mobile desktop icon/folder sizing, dock and widget abilities based on open-source Android launchers.",
+      "updatedAt": "",
+      "workingThreads": []
+    },
+    {
+      "createdAt": "",
+      "createdBy": "migration",
+      "id": "goal-migrated-11",
+      "marked": false,
+      "status": "current",
+      "text": "Support internal-storage file drag to desktop and configurable default handlers with working built-in video, audio, text, PDF, Word and image tools",
+      "updatedAt": "",
+      "workingThreads": []
+    },
+    {
+      "createdAt": "",
+      "createdBy": "migration",
+      "id": "goal-migrated-12",
+      "marked": false,
+      "status": "current",
+      "text": "production-grade document editing is required.",
+      "updatedAt": "",
+      "workingThreads": []
+    },
+    {
+      "createdAt": "",
+      "createdBy": "migration",
+      "id": "goal-migrated-13",
+      "marked": false,
+      "status": "current",
+      "text": "Correct desktop window opening/minimize anchors",
+      "updatedAt": "",
+      "workingThreads": []
+    },
+    {
+      "createdAt": "",
+      "createdBy": "migration",
+      "id": "goal-migrated-14",
+      "marked": false,
+      "status": "current",
+      "text": "minimize to dock",
+      "updatedAt": "",
+      "workingThreads": []
+    },
+    {
+      "createdAt": "",
+      "createdBy": "migration",
+      "id": "goal-migrated-15",
+      "marked": false,
+      "status": "current",
+      "text": "show only non-foreground running apps unless pinned",
+      "updatedAt": "",
+      "workingThreads": []
+    },
+    {
+      "createdAt": "",
+      "createdBy": "migration",
+      "id": "goal-migrated-16",
+      "marked": false,
+      "status": "current",
+      "text": "pinned indicators are black dots and internal tools use thumbnails.",
+      "updatedAt": "",
+      "workingThreads": []
+    },
+    {
+      "createdAt": "",
+      "createdBy": "migration",
+      "id": "goal-migrated-17",
+      "marked": false,
+      "status": "current",
+      "text": "Add smooth dock hover previews and multiple restore effects including the named magic effect",
+      "updatedAt": "",
+      "workingThreads": []
+    },
+    {
+      "createdAt": "",
+      "createdBy": "migration",
+      "id": "goal-migrated-18",
+      "marked": false,
+      "status": "current",
+      "text": "fill missing seamless, fade, damped and scale animations.",
+      "updatedAt": "",
+      "workingThreads": []
+    },
+    {
+      "createdAt": "",
+      "createdBy": "migration",
+      "id": "goal-migrated-19",
+      "marked": false,
+      "status": "current",
+      "text": "Optimize icon caching and background refresh while preserving user icons",
+      "updatedAt": "",
+      "workingThreads": []
+    },
+    {
+      "createdAt": "",
+      "createdBy": "migration",
+      "id": "goal-migrated-20",
+      "marked": false,
+      "status": "current",
+      "text": "small window changes resize contents and larger changes use blur with correct DPI and full content.",
+      "updatedAt": "",
+      "workingThreads": []
+    },
+    {
+      "createdAt": "",
+      "createdBy": "migration",
+      "id": "goal-migrated-21",
+      "marked": false,
+      "status": "current",
+      "text": "Improve remote desktop video/input forwarding, Alt+Shift focus release and permission persistence across accessibility, wireless debugging and root authorization.",
+      "updatedAt": "",
+      "workingThreads": []
+    },
+    {
+      "createdAt": "",
+      "createdBy": "migration",
+      "id": "goal-migrated-22",
+      "marked": false,
+      "status": "current",
+      "text": "Review code, run real-window and performance verification, preserve other changes, push sources and stable artifacts and create a formal GitHub Release without publishing tags.",
+      "updatedAt": "",
+      "workingThreads": []
+    },
+    {
+      "createdAt": "",
+      "createdBy": "migration",
+      "id": "goal-migrated-23",
+      "marked": false,
+      "status": "current",
+      "text": "The user explicitly requested an active persistent goal for the entire upgrade.",
+      "updatedAt": "",
+      "workingThreads": []
+    },
+    {
+      "conflictsWith": [],
+      "createdAt": "2026-10-12 00:19:13 +08:00",
+      "createdBy": "agent-WIN-R37O1K92HCI",
+      "id": "upgrade-active-goal",
+      "marked": false,
+      "status": "current",
+      "supersedes": null,
+      "text": "User explicitly requested persistent goal; goal is active. Scope covers all requested Android desktop and Windows remote changes. Eleven fast leaf workers implement disjoint scopes; expert integrates contracts, reviews and verifies, and owns any HTML UI. Preserve unrelated tracked shell-core verification changes and existing untracked outputs. INSTRUCTION.md absent; Kotlin and Flutter receipts valid. No hashes, no branch, no tag publication.",
+      "updatedAt": "2026-10-12 00:19:13 +08:00",
+      "workingThreads": [
+        "agent-WIN-R37O1K92HCI"
+      ]
+    },
+    {
+      "conflictsWith": [],
+      "createdAt": "2026-10-12 00:23:57 +08:00",
+      "createdBy": "agent-WIN-R37O1K92HCI",
+      "id": "goal-44744-1791735837820931800",
+      "marked": false,
+      "status": "current",
+      "supersedes": null,
+      "text": "Office editing UI is part of the requested production-grade built-in document application",
+      "updatedAt": "2026-10-12 00:23:57 +08:00",
+      "workingThreads": [
+        "agent-WIN-R37O1K92HCI"
+      ]
+    },
+    {
+      "conflictsWith": [],
+      "createdAt": "2026-10-12 00:23:57 +08:00",
+      "createdBy": "agent-WIN-R37O1K92HCI",
+      "id": "goal-44744-1791735837821003500",
+      "marked": false,
+      "status": "current",
+      "supersedes": null,
+      "text": "expert owns HTML/CSS/JS display implementation.",
+      "updatedAt": "2026-10-12 00:23:57 +08:00",
+      "workingThreads": [
+        "agent-WIN-R37O1K92HCI"
+      ]
+    },
+    {
+      "conflictsWith": [],
+      "createdAt": "2026-10-12 00:31:09 +08:00",
+      "createdBy": "agent-WIN-R37O1K92HCI",
+      "id": "goal-27412-1791736269205382900",
+      "marked": false,
+      "status": "current",
+      "supersedes": null,
+      "text": "Implement the user-requested configurable accessibility permission channel and root authorization with truthful availability and event-driven recovery.",
+      "updatedAt": "2026-10-12 00:31:09 +08:00",
+      "workingThreads": [
+        "agent-WIN-R37O1K92HCI"
+      ]
+    },
+    {
+      "conflictsWith": [],
+      "createdAt": "2026-10-12 00:39:25 +08:00",
+      "createdBy": "agent-WIN-R37O1K92HCI",
+      "id": "goal-41968-1791736765453951100",
+      "marked": false,
+      "status": "current",
+      "supersedes": null,
+      "text": "Updated user AGENTS.md replaces all prior AGENTS.md instructions. New requirement: solve problems autonomously, avoid excessive interim questions, and highlight critical blockers in reports. Existing requirements remain: Chinese catgirl tone with master heart address, max five result-evidence-risk summaries, complete delivery, GitHub reuse first, INSTRUCTION inspection, no hashes/SHA256, no overwriting unrelated changes, forward-only repair, headless listeners, fast high-effort DeepSeek11/22 or Gemini leaf workers up to12, prefer worker reuse, five error retries then fallback, expert-only HTML UI, D/H SDK and D project root, disk thresholds and host resource caps, immediate push and formal Release after stable completion, no arbitrary branches or tag publication.",
+      "updatedAt": "2026-10-12 00:39:25 +08:00",
+      "workingThreads": [
+        "agent-WIN-R37O1K92HCI"
+      ]
+    },
+    {
+      "conflictsWith": [],
+      "createdAt": "2026-10-13 13:51:55 +08:00",
+      "createdBy": "agent-WIN-R37O1K92HCI",
+      "id": "goal-35504-1791870715872791600",
+      "marked": false,
+      "status": "current",
+      "supersedes": null,
+      "text": "2026-10-13 updated AGENTS.md replaces prior rules: fast subagents now allow DeepSeek11/22/44 or Gemini, high effort, leaf-only, reuse preferred, retry1 then change model",
+      "updatedAt": "2026-10-13 13:51:55 +08:00",
+      "workingThreads": [
+        "agent-WIN-R37O1K92HCI"
+      ]
+    },
+    {
+      "conflictsWith": [],
+      "createdAt": "2026-10-13 13:51:55 +08:00",
+      "createdBy": "agent-WIN-R37O1K92HCI",
+      "id": "goal-35504-1791870715872857000",
+      "marked": false,
+      "status": "current",
+      "supersedes": null,
+      "text": "prior five-retry and backup dsh requirements superseded. Other interaction, full completion, GitHub reuse first, no hashes, D/H SDK, D project, disk thresholds, resource caps, preserve changes, forward repairs and formal Release rules remain.",
+      "updatedAt": "2026-10-13 13:51:55 +08:00",
+      "workingThreads": [
+        "agent-WIN-R37O1K92HCI"
+      ]
+    },
+    {
+      "conflictsWith": [],
+      "createdAt": "2026-10-13 17:49:34 +08:00",
+      "createdBy": "agent-WIN-R37O1K92HCI",
+      "id": "goal-39900-1791884974994057400",
+      "marked": false,
+      "status": "current",
+      "supersedes": null,
+      "text": "2026-10-13 最新 AGENTS.md 全部替换此前版本。第3条新增：快速子代理报错重试一次后换允许模型",
+      "updatedAt": "2026-10-13 17:49:34 +08:00",
+      "workingThreads": [
+        "agent-WIN-R37O1K92HCI"
+      ]
+    },
+    {
+      "conflictsWith": [],
+      "createdAt": "2026-10-13 17:49:34 +08:00",
+      "createdBy": "agent-WIN-R37O1K92HCI",
+      "id": "goal-39900-1791884974994142300",
+      "marked": false,
+      "status": "current",
+      "supersedes": null,
+      "text": "没有可用模型时由专家自行完成。仍需高思考叶子代理优先复用，HTML UI 专家亲写",
+      "updatedAt": "2026-10-13 17:49:34 +08:00",
+      "workingThreads": [
+        "agent-WIN-R37O1K92HCI"
+      ]
+    },
+    {
+      "conflictsWith": [],
+      "createdAt": "2026-10-13 17:49:34 +08:00",
+      "createdBy": "agent-WIN-R37O1K92HCI",
+      "id": "goal-39900-1791884974994179600",
+      "marked": false,
+      "status": "current",
+      "supersedes": null,
+      "text": "关键阻碍最终高亮。继续完整目标，不降级。其它中文主人称呼、UTF8、INSTRUCTION规则、禁止凭据/哈希、不覆盖无关改动、D/H SDK、资源限制、稳定源码产物推送正式Release等规则继续生效。",
+      "updatedAt": "2026-10-13 17:49:34 +08:00",
+      "workingThreads": [
+        "agent-WIN-R37O1K92HCI"
+      ]
+    },
+    {
+      "conflictsWith": [],
+      "createdAt": "2026-10-13 19:53:44 +08:00",
+      "createdBy": "agent-WIN-R37O1K92HCI",
+      "id": "goal-30824-1791892424028170600",
+      "marked": false,
+      "status": "current",
+      "supersedes": null,
+      "text": "最新版AGENTS于2026-10-13替换全部此前版本：默认Git Bash命令工具，失败回退PowerShell7",
+      "updatedAt": "2026-10-13 19:53:44 +08:00",
+      "workingThreads": [
+        "agent-WIN-R37O1K92HCI"
+      ]
+    },
+    {
+      "conflictsWith": [],
+      "createdAt": "2026-10-13 19:53:44 +08:00",
+      "createdBy": "agent-WIN-R37O1K92HCI",
+      "id": "goal-30824-1791892424028242000",
+      "marked": false,
+      "status": "current",
+      "supersedes": null,
+      "text": "快速叶子代理高思考允许DeepSeek11/22/44/55或Gemini，出错重试一次后换路由，没有可用模型由专家自行完成，优先复用相似任务代理，HTML由专家亲写。其它完整目标、开源复用、资源/SDK限制、禁止敏感输出与哈希、不覆盖无关改动、稳定产物推送及正式Release要求继续有效。",
+      "updatedAt": "2026-10-13 19:53:44 +08:00",
+      "workingThreads": [
+        "agent-WIN-R37O1K92HCI"
+      ]
+    },
+    {
+      "conflictsWith": [],
+      "createdAt": "2026-10-13 20:04:29 +08:00",
+      "createdBy": "agent-WIN-R37O1K92HCI",
+      "id": "goal-26916-1791893069101344500",
+      "marked": false,
+      "status": "current",
+      "supersedes": null,
+      "text": "Latest AGENTS replaces all previous versions: default Git Bash, fall back to PowerShell7",
+      "updatedAt": "2026-10-13 20:04:29 +08:00",
+      "workingThreads": [
+        "agent-WIN-R37O1K92HCI"
+      ]
+    },
+    {
+      "conflictsWith": [],
+      "createdAt": "2026-10-13 20:04:29 +08:00",
+      "createdBy": "agent-WIN-R37O1K92HCI",
+      "id": "goal-26916-1791893069101430600",
+      "marked": false,
+      "status": "current",
+      "supersedes": null,
+      "text": "allowed fast leaf agents DeepSeek11/22/44/55 or Gemini with high effort, retry one time on error then switch, expert implements if none available, HTML expert-owned. Preserve all existing goal, open-source, credentials, resource, SDK, unrelated edits and GitHub release requirements.",
+      "updatedAt": "2026-10-13 20:04:29 +08:00",
+      "workingThreads": [
+        "agent-WIN-R37O1K92HCI"
+      ]
+    },
+    {
+      "conflictsWith": [],
+      "createdAt": "2026-10-14 06:52:47 +08:00",
+      "createdBy": "agent-WIN-R37O1K92HCI",
+      "id": "goal-41864-1791931967599193900",
+      "marked": false,
+      "status": "current",
+      "supersedes": null,
+      "text": "Latest AGENTS 2026-10-14 replaces all earlier versions: Git Bash default, PowerShell7 fallback",
+      "updatedAt": "2026-10-14 06:52:47 +08:00",
+      "workingThreads": [
+        "agent-WIN-R37O1K92HCI"
+      ]
+    },
+    {
+      "conflictsWith": [],
+      "createdAt": "2026-10-14 06:52:47 +08:00",
+      "createdBy": "agent-WIN-R37O1K92HCI",
+      "id": "goal-41864-1791931967599284000",
+      "marked": false,
+      "status": "current",
+      "supersedes": null,
+      "text": "permitted leaf agents only DeepSeek44/55 high, plus experimental66 GPT6Sol thinking xhigh at most2 concurrent. Retry a failure once then switch, expert implements if none available, HTML expert-only. Full goal, resource90CPU/80RAM, D/H SDK, no credentials/manual hashes, preserve unrelated edits and GitHub stable release requirements unchanged.",
+      "updatedAt": "2026-10-14 06:52:47 +08:00",
+      "workingThreads": [
+        "agent-WIN-R37O1K92HCI"
+      ]
+    },
+    {
+      "conflictsWith": [],
+      "createdAt": "2026-10-14 06:58:04 +08:00",
+      "createdBy": "agent-WIN-R37O1K92HCI",
+      "id": "goal-35772-1791932284097839400",
+      "marked": false,
+      "status": "current",
+      "supersedes": null,
+      "text": "完整升级目标保持 active",
+      "updatedAt": "2026-10-14 06:58:04 +08:00",
+      "workingThreads": [
+        "agent-WIN-R37O1K92HCI"
+      ]
+    },
+    {
+      "conflictsWith": [],
+      "createdAt": "2026-10-14 06:58:04 +08:00",
+      "createdBy": "agent-WIN-R37O1K92HCI",
+      "id": "goal-35772-1791932284097914200",
+      "marked": false,
+      "status": "current",
+      "supersedes": null,
+      "text": "继续沿用已推送 66 文件基础，Office Native 66 工具内部失败并重试一次后专家接管",
+      "updatedAt": "2026-10-14 06:58:04 +08:00",
+      "workingThreads": [
+        "agent-WIN-R37O1K92HCI"
+      ]
+    },
+    {
+      "conflictsWith": [],
+      "createdAt": "2026-10-14 06:58:04 +08:00",
+      "createdBy": "agent-WIN-R37O1K92HCI",
+      "id": "goal-35772-1791932284097955800",
+      "marked": false,
+      "status": "current",
+      "supersedes": null,
+      "text": "媒体 66 正在执行。正在运行 command/Verify-OfficeWindow.ps1 -SkipBuild 以补齐最新完整原生帧、真实 Unicode 编辑、多文档隔离、独立打印快照与后台打开验收，不以 debug 编译替代 WPS 级生产验收。保护所有非本任务改动及敏感 token 文件。",
+      "updatedAt": "2026-10-14 06:58:04 +08:00",
+      "workingThreads": [
+        "agent-WIN-R37O1K92HCI"
+      ]
+    },
+    {
+      "conflictsWith": [],
+      "createdAt": "2026-10-14 07:12:53 +08:00",
+      "createdBy": "agent-WIN-R37O1K92HCI",
+      "id": "goal-38948-1791933173548976700",
+      "marked": false,
+      "status": "current",
+      "supersedes": null,
+      "text": "Office 三项实测已通过：真实 Unicode 字形和宿主窗口、双文档隔离、编辑关闭后选定页打印、取消打印空输出、后台打开恢复。证据 runtime/mumu-1/office-production。审查前向修复 native saveAs 布尔成功结果、另存为身份、新建持久 Word/XLSX/PPTX 与最近入口、只读原生视图、富文本剪贴板、保存失败 dirty 保留、密码文档取消与重试、打印 IO 生命周期",
+      "updatedAt": "2026-10-14 07:12:53 +08:00",
+      "workingThreads": [
+        "agent-WIN-R37O1K92HCI"
+      ]
+    },
+    {
+      "conflictsWith": [],
+      "createdAt": "2026-10-14 07:12:53 +08:00",
+      "createdBy": "agent-WIN-R37O1K92HCI",
+      "id": "goal-38948-1791933173549150300",
+      "marked": false,
+      "status": "current",
+      "supersedes": null,
+      "text": "上游 UNO 反射证实 awt.Size 的 Width/Height 必须带 long 类型嵌套，已修页面尺寸参数。新增四项真实验收，正在四 ABI debug/instrumentation/Lint 构建。媒体依赖缺失的资源链接失败已按 Media3 1.9.1/Exif 1.4.2 前向修复，代理媒体两套文件仍待整合，不声称完成 WPS 级全量功能。",
+      "updatedAt": "2026-10-14 07:12:53 +08:00",
+      "workingThreads": [
+        "agent-WIN-R37O1K92HCI"
+      ]
+    },
+    {
+      "conflictsWith": [],
+      "createdAt": "2026-10-14 07:47:52 +08:00",
+      "createdBy": "agent-WIN-R37O1K92HCI",
+      "id": "goal-24420-1791935272661733500",
+      "marked": false,
+      "status": "current",
+      "supersedes": null,
+      "text": "Office 扩展实測已确认持久 DOCX/XLSX/PPTX 新建和最近入口、只读保护、失败原子保存原文件不变且dirty保留、缺少/错误密码拒绝与正确密码打开。字体指令参数名曾错误进入缺失原生UI并触发SalAbort，已按上游FontHeight.Height等dotted字段修复",
+      "updatedAt": "2026-10-14 07:47:52 +08:00",
+      "workingThreads": [
+        "agent-WIN-R37O1K92HCI"
+      ]
+    },
+    {
+      "conflictsWith": [],
+      "createdAt": "2026-10-14 07:47:52 +08:00",
+      "createdBy": "agent-WIN-R37O1K92HCI",
+      "id": "goal-24420-1791935272661801300",
+      "marked": false,
+      "status": "current",
+      "supersedes": null,
+      "text": "真实保存DOCX已包含bold/18pt/A5横向11906×8391，发现copy-export仍保留native modified基线，已改TakeOwnership检查点加原子外部写入并重验7项。官方媒体唯一四个Native组件已接Main managed窗口、前后台/最小化/关闭/回收和启动台",
+      "updatedAt": "2026-10-14 07:47:52 +08:00",
+      "workingThreads": [
+        "agent-WIN-R37O1K92HCI"
+      ]
+    },
+    {
+      "conflictsWith": [],
+      "createdAt": "2026-10-14 07:47:52 +08:00",
+      "createdBy": "agent-WIN-R37O1K92HCI",
+      "id": "goal-24420-1791935272661845500",
+      "marked": false,
+      "status": "current",
+      "supersedes": null,
+      "text": "文件应用改为统一FileApplicationRouter、应用内打开方式及AtomicFile后缀默认，设置新增Material默认应用下拉。媒体审查子代理先被其自动审查拒绝只读（无法确定安全状态），限定范围重试后内部错误未修改，主代理用已可用本地文件通道接管现有BuiltinMediaTest。正式全目标仍active，当前未完成完整浏览器/Dock/远程/性能/WPS能力验收。",
+      "updatedAt": "2026-10-14 07:47:52 +08:00",
+      "workingThreads": [
+        "agent-WIN-R37O1K92HCI"
+      ]
+    },
+    {
+      "conflictsWith": [],
+      "createdAt": "2026-10-14 23:34:58 +08:00",
+      "createdBy": "agent-WIN-R37O1K92HCI",
+      "id": "current-user-agents-20261014",
+      "marked": false,
+      "status": "current",
+      "supersedes": null,
+      "text": "2026-10-16 最新AGENTS再次完整替换此前版本，最终66并发上限变为1，旧2位上限已失效。中文UTF8、主人❤️猫娘语气，每轮<=5项结果→证据→风险；Git Bash启动失败回退PS7；新明确需求及关键进度入CodexMax，不泄露凭据。必须完整完成目标，监听无界面终端，禁止SHA/哈希和推测性防御；先查GitHub复用并README署名；更改前读INSTRUCTION；保护无关修改，失败只前向修复；代码stop-that-shit，文档汇报stss。专家必须使用快模型叶子子代理，允许44/55高思考速度优先，66 GPT6Sol thinking xhigh仅1位，用于高难实现/审查，总并行<=12，优先复用；出错重试一次再换，无可用模型专家接管。子代理不得再开子代理、不必遵守专家职责，须接受用户及专家提示。专家负责路径规划、明确范围及门禁、关键指导和至少关键代码审查，子代理运行时独立推进；仅代理无法完成专家写其他代码，HTML由专家写。使用对应Kotlin/Flutter Design及CodexMax Skill，可用已配置156服务器，多nkbr服务分前缀。SDK只D/H，工程只D项目根不重复；C<20GB清至40、D<50清至100，保护别线程工作。稳定源码和构建后立即推送现有GitHub分支，无仓建私有；不随意新分支，正式Release交付，不仅Tag。总CPU90/RAM80上限，超限排队或独立推进；建议根upload脚本。完整桌面升级目标active，图片编辑和视频基本剪辑均为验收要求。",
+      "updatedAt": "2026-10-16 00:32:02 +08:00",
+      "workingThreads": [
+        "agent-WIN-R37O1K92HCI"
+      ]
+    },
+    {
+      "conflictsWith": [],
+      "createdAt": "2026-10-15 00:38:26 +08:00",
+      "createdBy": "agent-WIN-R37O1K92HCI",
+      "id": "goal-41136-1791995906255940700",
+      "marked": false,
+      "status": "current",
+      "supersedes": null,
+      "text": "新增明确要求：图片程序不仅查看，还必须能编辑",
+      "updatedAt": "2026-10-15 00:38:26 +08:00",
+      "workingThreads": [
+        "agent-WIN-R37O1K92HCI"
+      ]
+    },
+    {
+      "conflictsWith": [],
+      "createdAt": "2026-10-15 00:38:26 +08:00",
+      "createdBy": "agent-WIN-R37O1K92HCI",
+      "id": "goal-41136-1791995906256020300",
+      "marked": false,
+      "status": "current",
+      "supersedes": null,
+      "text": "视频程序必须提供基本剪辑功能。图片覆盖实际裁剪、旋转和翻转、亮度/对比度调整、撤销与保存/导出副本",
+      "updatedAt": "2026-10-15 00:38:26 +08:00",
+      "workingThreads": [
+        "agent-WIN-R37O1K92HCI"
+      ]
+    },
+    {
+      "conflictsWith": [],
+      "createdAt": "2026-10-15 00:38:26 +08:00",
+      "createdBy": "agent-WIN-R37O1K92HCI",
+      "id": "goal-41136-1791995906256065300",
+      "marked": false,
+      "status": "current",
+      "supersedes": null,
+      "text": "视频覆盖真实片段区间选择、预览、片段合并及导出。沿用完整升级目标，不能以播放器或只读图片查看器完成此项，必须验证真实输出文件和生命周期/性能。",
+      "updatedAt": "2026-10-15 00:38:26 +08:00",
+      "workingThreads": [
+        "agent-WIN-R37O1K92HCI"
+      ]
+    },
+    {
+      "conflictsWith": [],
+      "createdAt": "2026-10-17 16:19:09 +08:00",
+      "createdBy": "agent-WIN-R37O1K92HCI",
+      "id": "image_edit_video_trim_requirement",
+      "marked": false,
+      "status": "current",
+      "supersedes": null,
+      "text": "用户明确要求内置图片应用支持实际编辑并导出，内置视频应用提供基础剪辑并导出；已纳入完整桌面升级目标，已有处理导出证据需随最终稳定产物回归核验。",
+      "updatedAt": "2026-10-17 16:19:09 +08:00",
+      "workingThreads": [
+        "agent-WIN-R37O1K92HCI"
+      ]
+    },
+    {
+      "conflictsWith": [],
+      "createdAt": "2026-10-17 23:45:53 +08:00",
+      "createdBy": "agent-WIN-R37O1K92HCI",
+      "id": "current-user-agents-20261017-release-gate",
+      "marked": false,
+      "status": "current",
+      "supersedes": null,
+      "text": "User replacement AGENTS authoritative: publish/push only stable build that completes user objective, with source; source-only changes without build need not be pushed. Preserve existing model/delegation requirements44/33 and maximumone66xhigh, no nested leaf agents, native UI skill/real verification, no unrelated overwrites, no hashing, D/H SDK, globalCPU90/RAM80, formal Release. Current goal remains active and unfulfilled; no development artifacts are to be published as completed upgrade.",
+      "updatedAt": "2026-10-17 23:45:53 +08:00",
+      "workingThreads": [
+        "agent-WIN-R37O1K92HCI"
+      ]
+    },
+    {
+      "conflictsWith": [],
+      "createdAt": "2026-10-19 23:07:59 +08:00",
+      "createdBy": "agent-WIN-R37O1K92HCI",
+      "id": "current-user-agents-20261019",
+      "marked": false,
+      "status": "current",
+      "supersedes": null,
+      "text": "2026-10-19 Latest AGENTS.md authoritative replacement. Cute tsundere mesugaki catgirl tone with master heart address; UTF-8 Chinese priority; Git Bash default fallback PS7; max 5 summaries with Result-Evidence-Risk order; no secret leakage. Full complete delivery, no downgrade, headless listeners, no SHA256/hashes/<1% defensive programming, GitHub reuse first with README attribution, check INSTRUCTION.md, forward repair only, code stop-that-shit, doc stss. Expert uses fast subagents (DeepSeek 44, Gemini 33, max 1 gpt-6sol-thinking 66 xhigh for review/hard code), max 12 parallel, prioritize reuse, error retry 1 then switch, fallback expert, declare subagent to avoid nesting, accept user/expert prompts, high thinking, expert owns planning/gating/review/HTML UI. Flutter/Kotlin design skill, default CodexMax skill, IP 156 server, nkbr prefix/suffix. SDK D/H, project D:/vibecoding/project; C<20GB clean to 40GB, D<50GB clean to 100GB target/old builds. Stable complete build push to GitHub with source, formal Release (no tag only), CPU 90% / RAM 80% cap, no arbitrary branches, root upload script, Windows program shortcut at Desktop/project pointing to latest build.",
+      "updatedAt": "2026-10-19 23:07:59 +08:00",
+      "workingThreads": [
+        "agent-WIN-R37O1K92HCI"
+      ]
+    },
+    {
+      "conflictsWith": [],
+      "createdAt": "2026-10-23 12:14:46 +08:00",
+      "createdBy": "agent-WIN-R37O1K92HCI",
+      "id": "current-user-agents-20261023-routes",
+      "marked": false,
+      "status": "current",
+      "supersedes": null,
+      "text": "Latest human AGENTS replaces previous: fast leaf models routes11/22/33/44 high, experimental55 GPT6Sol thinking xhigh at most1. Mandatory leaf execution and expert planning/key review; retry1 then change model; expert implements when none available, HTML expert-only. All prior full objective, GitHub reuse attribution, no hashes/secrets, preserve unrelated changes, D/H SDK, CPU90/RAM80, stable-goal formalRelease+source rules continue.",
+      "updatedAt": "2026-10-23 12:14:46 +08:00",
+      "workingThreads": [
+        "agent-WIN-R37O1K92HCI"
+      ]
+    },
+    {
+      "conflictsWith": [],
+      "createdAt": "2026-10-23 18:13:32 +08:00",
+      "createdBy": "agent-WIN-R37O1K92HCI",
+      "id": "immediate-latest-androiddesktop-delivery",
+      "marked": false,
+      "status": "completed",
+      "supersedes": null,
+      "text": "Immediate latest Androiddesktop delivered: signed officialpackageio.github.androiddesktop0.3.34 versionCode37 built2026-10-23 18:23, all4ABI zipalign/signature/badging verified. Main ARM64 artifacts/Androiddesktop-release-arm64-v8a.apk221500082bytes; x86_64 232411769bytes. SoleVM1 serial16416 identity1791822551030470 installed signedx86_64 with-r successfully, COLDlaunchStatusok897ms, process2793 alive. Evidence latest-release-delivery.json and canonicalbuildlog. Existingreleasekey reused, no uninstall. Fullupgradegoal remainsactive: remoteWindowskeyboard and Writer2comments unresolved; no stablefull-goal completion claimed.",
+      "updatedAt": "2026-10-23 18:25:55 +08:00",
+      "workingThreads": [
+        "agent-WIN-R37O1K92HCI"
+      ]
+    },
+    {
+      "conflictsWith": [],
+      "createdAt": "2026-10-23 22:56:19 +08:00",
+      "createdBy": "agent-WIN-R37O1K92HCI",
+      "id": "publish-androiddesktop-035-now",
+      "marked": false,
+      "status": "current",
+      "supersedes": null,
+      "text": "用户于2026-10-23再次要求立即发布Androiddesktop本体最新版。优先完成0.3.35/code38的本体签名APK、必要验证、源码推送与GitHub正式Release并提供下载链接；完整升级目标继续。",
+      "updatedAt": "2026-10-23 22:56:19 +08:00",
+      "workingThreads": [
+        "agent-WIN-R37O1K92HCI"
+      ]
+    },
+    {
+      "conflictsWith": [],
+      "createdAt": "2026-10-24 13:56:35 +08:00",
+      "createdBy": "agent-WIN-R37O1K92HCI",
+      "id": "goal-185852-1792821395674510800",
+      "marked": false,
+      "status": "current",
+      "supersedes": null,
+      "text": "参考开源代码自行实现完整Office功能，保持WPS级生产目标，正式APK目标约20MB；以自研轻量核心替代完整LibreOffice成品引擎，文档编辑/排版/保存/导出真实验证后迁移发行。",
+      "updatedAt": "2026-10-24 13:56:35 +08:00",
+      "workingThreads": [
+        "agent-WIN-R37O1K92HCI"
+      ]
+    },
+    {
+      "conflictsWith": [],
+      "createdAt": "2026-10-24 13:56:58 +08:00",
+      "createdBy": "agent-WIN-R37O1K92HCI",
+      "id": "goal-219452-1792821418105799900",
+      "marked": false,
+      "status": "current",
+      "supersedes": null,
+      "text": "在模拟器真实重现并修复Shizuku授权后核心启动超时，验证权限回调→UserService→认证核心→真实VirtualDisplay→应用可见首帧完整链路，不将已授权或已排队冒充窗口就绪。",
+      "updatedAt": "2026-10-24 13:56:58 +08:00",
+      "workingThreads": [
+        "agent-WIN-R37O1K92HCI"
+      ]
+    }
+  ],
+  "kind": "request",
+  "projectPath": "d:/vibecoding/project/androiddesktop",
+  "rawRequest": "请求单:\r\n1. Add multiple clones of the same app with Android user data isolation and lifecycle management.\r\n2. Review Kotlin as a thin display layer and verify real VirtualDisplay launch, resize, foreground scheduling, capture placeholders and memory reclamation.\r\n3. Optimize multi-window performance with runtime frame, latency and memory evidence.\r\n4. Upgrade Material UI\r\n5. replace multi-choice settings chips with dropdowns\r\n6. centralize transparency, radius and context-menu fade settings.\r\n7. Separate Windows-like desktop DPI/text from mobile DPI/text and animate mode switching.\r\n8. Maximize browser features and verify independent tabs and smooth tear-off\r\n9. add file-manager tabs and smooth tear-off windows.\r\n10. Add mobile desktop icon/folder sizing, dock and widget abilities based on open-source Android launchers.\r\n11. Support internal-storage file drag to desktop and configurable default handlers with working built-in video, audio, text, PDF, Word and image tools\r\n12. production-grade document editing is required.\r\n13. Correct desktop window opening/minimize anchors\r\n14. minimize to dock\r\n15. show only non-foreground running apps unless pinned\r\n16. pinned indicators are black dots and internal tools use thumbnails.\r\n17. Add smooth dock hover previews and multiple restore effects including the named magic effect\r\n18. fill missing seamless, fade, damped and scale animations.\r\n19. Optimize icon caching and background refresh while preserving user icons\r\n20. small window changes resize contents and larger changes use blur with correct DPI and full content.\r\n21. Improve remote desktop video/input forwarding, Alt+Shift focus release and permission persistence across accessibility, wireless debugging and root authorization.\r\n22. Review code, run real-window and performance verification, preserve other changes, push sources and stable artifacts and create a formal GitHub Release without publishing tags.\r\n23. The user explicitly requested an active persistent goal for the entire upgrade.\r\n24. Office editing UI is part of the requested production-grade built-in document application\r\n25. expert owns HTML/CSS/JS display implementation.\r\n26. Implement the user-requested configurable accessibility permission channel and root authorization with truthful availability and event-driven recovery.\r\n27. Updated user AGENTS.md replaces all prior AGENTS.md instructions. New requirement: solve problems autonomously, avoid excessive interim questions, and highlight critical blockers in reports. Existing requirements remain: Chinese catgirl tone with master heart address, max five result-evidence-risk summaries, complete delivery, GitHub reuse first, INSTRUCTION inspection, no hashes/SHA256, no overwriting unrelated changes, forward-only repair, headless listeners, fast high-effort DeepSeek11/22 or Gemini leaf workers up to12, prefer worker reuse, five error retries then fallback, expert-only HTML UI, D/H SDK and D project root, disk thresholds and host resource caps, immediate push and formal Release after stable completion, no arbitrary branches or tag publication.\r\n28. 2026-10-13 updated AGENTS.md replaces prior rules: fast subagents now allow DeepSeek11/22/44 or Gemini, high effort, leaf-only, reuse preferred, retry1 then change model\r\n29. prior five-retry and backup dsh requirements superseded. Other interaction, full completion, GitHub reuse first, no hashes, D/H SDK, D project, disk thresholds, resource caps, preserve changes, forward repairs and formal Release rules remain.\r\n30. 2026-10-13 最新 AGENTS.md 全部替换此前版本。第3条新增：快速子代理报错重试一次后换允许模型\r\n31. 没有可用模型时由专家自行完成。仍需高思考叶子代理优先复用，HTML UI 专家亲写\r\n32. 关键阻碍最终高亮。继续完整目标，不降级。其它中文主人称呼、UTF8、INSTRUCTION规则、禁止凭据/哈希、不覆盖无关改动、D/H SDK、资源限制、稳定源码产物推送正式Release等规则继续生效。\r\n33. 最新版AGENTS于2026-10-13替换全部此前版本：默认Git Bash命令工具，失败回退PowerShell7\r\n34. 快速叶子代理高思考允许DeepSeek11/22/44/55或Gemini，出错重试一次后换路由，没有可用模型由专家自行完成，优先复用相似任务代理，HTML由专家亲写。其它完整目标、开源复用、资源/SDK限制、禁止敏感输出与哈希、不覆盖无关改动、稳定产物推送及正式Release要求继续有效。\r\n35. Latest AGENTS replaces all previous versions: default Git Bash, fall back to PowerShell7\r\n36. allowed fast leaf agents DeepSeek11/22/44/55 or Gemini with high effort, retry one time on error then switch, expert implements if none available, HTML expert-owned. Preserve all existing goal, open-source, credentials, resource, SDK, unrelated edits and GitHub release requirements.\r\n37. Latest AGENTS 2026-10-14 replaces all earlier versions: Git Bash default, PowerShell7 fallback\r\n38. permitted leaf agents only DeepSeek44/55 high, plus experimental66 GPT6Sol thinking xhigh at most2 concurrent. Retry a failure once then switch, expert implements if none available, HTML expert-only. Full goal, resource90CPU/80RAM, D/H SDK, no credentials/manual hashes, preserve unrelated edits and GitHub stable release requirements unchanged.\r\n39. 完整升级目标保持 active\r\n40. 继续沿用已推送 66 文件基础，Office Native 66 工具内部失败并重试一次后专家接管\r\n41. 媒体 66 正在执行。正在运行 command/Verify-OfficeWindow.ps1 -SkipBuild 以补齐最新完整原生帧、真实 Unicode 编辑、多文档隔离、独立打印快照与后台打开验收，不以 debug 编译替代 WPS 级生产验收。保护所有非本任务改动及敏感 token 文件。\r\n42. Office 三项实测已通过：真实 Unicode 字形和宿主窗口、双文档隔离、编辑关闭后选定页打印、取消打印空输出、后台打开恢复。证据 runtime/mumu-1/office-production。审查前向修复 native saveAs 布尔成功结果、另存为身份、新建持久 Word/XLSX/PPTX 与最近入口、只读原生视图、富文本剪贴板、保存失败 dirty 保留、密码文档取消与重试、打印 IO 生命周期\r\n43. 上游 UNO 反射证实 awt.Size 的 Width/Height 必须带 long 类型嵌套，已修页面尺寸参数。新增四项真实验收，正在四 ABI debug/instrumentation/Lint 构建。媒体依赖缺失的资源链接失败已按 Media3 1.9.1/Exif 1.4.2 前向修复，代理媒体两套文件仍待整合，不声称完成 WPS 级全量功能。\r\n44. Office 扩展实測已确认持久 DOCX/XLSX/PPTX 新建和最近入口、只读保护、失败原子保存原文件不变且dirty保留、缺少/错误密码拒绝与正确密码打开。字体指令参数名曾错误进入缺失原生UI并触发SalAbort，已按上游FontHeight.Height等dotted字段修复\r\n45. 真实保存DOCX已包含bold/18pt/A5横向11906×8391，发现copy-export仍保留native modified基线，已改TakeOwnership检查点加原子外部写入并重验7项。官方媒体唯一四个Native组件已接Main managed窗口、前后台/最小化/关闭/回收和启动台\r\n46. 文件应用改为统一FileApplicationRouter、应用内打开方式及AtomicFile后缀默认，设置新增Material默认应用下拉。媒体审查子代理先被其自动审查拒绝只读（无法确定安全状态），限定范围重试后内部错误未修改，主代理用已可用本地文件通道接管现有BuiltinMediaTest。正式全目标仍active，当前未完成完整浏览器/Dock/远程/性能/WPS能力验收。\r\n47. 新增明确要求：图片程序不仅查看，还必须能编辑\r\n48. 视频程序必须提供基本剪辑功能。图片覆盖实际裁剪、旋转和翻转、亮度/对比度调整、撤销与保存/导出副本\r\n49. 视频覆盖真实片段区间选择、预览、片段合并及导出。沿用完整升级目标，不能以播放器或只读图片查看器完成此项，必须验证真实输出文件和生命周期/性能。",
+  "taskId": "task-20261012001411-3000",
+  "updatedAt": "2026-10-24 19:50:12 +08:00",
+  "version": 1
+}

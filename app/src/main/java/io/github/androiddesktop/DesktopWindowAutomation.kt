@@ -22,64 +22,94 @@ object DesktopWindowAutomation {
 
     /** Bounds are local to [view]; supplied state describes the owner's window lifecycle. */
     fun observe(view: View, state: JSONObject): ShellCommandResult {
-        val nodes = JSONArray()
-        var truncated = false
-        fun visit(node: View, parent: Int, depth: Int) {
-            if (nodes.length() >= MAX_NODES || depth > MAX_DEPTH) {
-                truncated = true
-                return
-            }
-            val rect = Rect(0, 0, node.width, node.height)
-            if (node !== view && view is ViewGroup) view.offsetDescendantRectToMyCoords(node, rect)
-            val password = isPassword(node)
-            val item = JSONObject()
-                .put("index", nodes.length())
-                .put("parent", parent)
-                .put("class", node.javaClass.name)
-                .put("bounds", JSONObject().put("left", rect.left).put("top", rect.top)
-                    .put("right", rect.right).put("bottom", rect.bottom))
-                .put("visible", node.isShown)
-                .put("visibility", when (node.visibility) { View.VISIBLE -> "visible"; View.INVISIBLE -> "invisible"; else -> "gone" })
-                .put("enabled", node.isEnabled)
-                .put("clickable", node.isClickable)
-                .put("focusable", node.isFocusable)
-                .put("focused", node.isFocused)
-                .put("password", password)
-            if (node.id != View.NO_ID) {
-                val id = runCatching { node.resources.getResourceName(node.id) }.getOrNull()
-                if (id != null) item.put("id", id)
-            }
-            if (node is SurfaceView) item.put("surface", "external pixels and descendants are not available through this View tree")
-            if (!password) {
-                node.contentDescription?.toString()?.takeIf { it.isNotBlank() }
-                    ?.let { item.put("description", it.take(MAX_TEXT)) }
-                if (node is TextView) {
-                    node.text?.toString()?.takeIf { it.isNotBlank() }?.let { item.put("text", it.take(MAX_TEXT)) }
-                    node.hint?.toString()?.takeIf { it.isNotBlank() }?.let { item.put("hint", it.take(MAX_TEXT)) }
+        val started = SystemClock.elapsedRealtimeNanos()
+        val result = try {
+            val nodes = JSONArray()
+            var truncated = false
+            fun visit(node: View, parent: Int, depth: Int) {
+                if (nodes.length() >= MAX_NODES || depth > MAX_DEPTH) {
+                    truncated = true
+                    return
+                }
+                val rect = Rect(0, 0, node.width, node.height)
+                if (node !== view && view is ViewGroup) view.offsetDescendantRectToMyCoords(node, rect)
+                val password = isPassword(node)
+                val item = JSONObject()
+                    .put("index", nodes.length())
+                    .put("parent", parent)
+                    .put("class", node.javaClass.name)
+                    .put("bounds", JSONObject().put("left", rect.left).put("top", rect.top)
+                        .put("right", rect.right).put("bottom", rect.bottom))
+                    .put("visible", node.isShown)
+                    .put("visibility", when (node.visibility) { View.VISIBLE -> "visible"; View.INVISIBLE -> "invisible"; else -> "gone" })
+                    .put("enabled", node.isEnabled)
+                    .put("clickable", node.isClickable)
+                    .put("focusable", node.isFocusable)
+                    .put("focused", node.isFocused)
+                    .put("password", password)
+                if (node.id != View.NO_ID) {
+                    val id = runCatching { node.resources.getResourceName(node.id) }.getOrNull()
+                    if (id != null) item.put("id", id)
+                }
+                if (node is SurfaceView) item.put("surface", "external pixels and descendants are not available through this View tree")
+                if (!password) {
+                    node.contentDescription?.toString()?.takeIf { it.isNotBlank() }
+                        ?.let { item.put("description", it.take(MAX_TEXT)) }
+                    if (node is TextView) {
+                        node.text?.toString()?.takeIf { it.isNotBlank() }?.let { item.put("text", it.take(MAX_TEXT)) }
+                        node.hint?.toString()?.takeIf { it.isNotBlank() }?.let { item.put("hint", it.take(MAX_TEXT)) }
+                    }
+                }
+                val index = nodes.length()
+                nodes.put(item)
+                if (node is ViewGroup) {
+                    for (i in 0 until node.childCount) {
+                        if (nodes.length() >= MAX_NODES) { truncated = true; break }
+                        visit(node.getChildAt(i), index, depth + 1)
+                    }
                 }
             }
-            val index = nodes.length()
-            nodes.put(item)
-            if (node is ViewGroup) {
-                for (i in 0 until node.childCount) {
-                    if (nodes.length() >= MAX_NODES) { truncated = true; break }
-                    visit(node.getChildAt(i), index, depth + 1)
-                }
-            }
+            visit(view, -1, 0)
+            ShellCommandResult(true, JSONObject().put("state", state).put("coordinate_space", "view_local")
+                .put("nodes", nodes).put("truncated", truncated).toString())
+        } catch (error: Throwable) {
+            WindowAutomationMetrics.record("observe", elapsedMsSince(started))
+            throw error
         }
-        visit(view, -1, 0)
-        return ShellCommandResult(true, JSONObject().put("state", state).put("coordinate_space", "view_local")
-            .put("nodes", nodes).put("truncated", truncated).toString())
+        val elapsed = elapsedMsSince(started)
+        WindowAutomationMetrics.record("observe", elapsed)
+        return withElapsed(result, elapsed)
     }
 
     /** Coordinates are in the window content space. The owner is not focused or restored here. */
-    fun interact(frame: BorderlessDesktopWindow, action: String, args: JSONObject): ShellCommandResult =
-        when (action.lowercase()) {
-            "text" -> inputText(frame, args.optString("text"))
-            "key" -> key(frame, args.optString("key"))
-            "tap", "swipe" -> touch(frame, action.lowercase(), args)
-            else -> ShellCommandResult(false, "错误：不支持窗口操作 $action")
+    fun interact(frame: BorderlessDesktopWindow, action: String, args: JSONObject): ShellCommandResult {
+        val operation = action.lowercase()
+        val started = SystemClock.elapsedRealtimeNanos()
+        val result = try {
+            when (operation) {
+                "text" -> inputText(frame, args.optString("text"))
+                "key" -> key(frame, args.optString("key"))
+                "tap", "swipe" -> touch(frame, operation, args)
+                else -> ShellCommandResult(false, "错误：不支持窗口操作 $action")
+            }
+        } catch (error: Throwable) {
+            WindowAutomationMetrics.record(operation, elapsedMsSince(started))
+            throw error
         }
+        val elapsed = elapsedMsSince(started)
+        WindowAutomationMetrics.record(operation, elapsed)
+        return withElapsed(result, elapsed)
+    }
+
+    private fun elapsedMsSince(startNanos: Long): Double =
+        (SystemClock.elapsedRealtimeNanos() - startNanos) / 1_000_000.0
+
+    /** 把耗时并入 JSON 结果；失败的纯文本结果保持原样，只记录样本。 */
+    private fun withElapsed(result: ShellCommandResult, elapsedMs: Double): ShellCommandResult {
+        val json = runCatching { JSONObject(result.output) }.getOrNull() ?: return result
+        json.put("elapsed_ms", kotlin.math.round(elapsedMs * 100.0) / 100.0)
+        return result.copy(output = json.toString())
+    }
 
     private fun isPassword(view: View): Boolean = view is TextView &&
         (view.transformationMethod is PasswordTransformationMethod || isPasswordInput(view.inputType))

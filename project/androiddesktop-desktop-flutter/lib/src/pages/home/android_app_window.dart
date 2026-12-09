@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_design/flutter_design.dart';
 
+import '../../shared/platform/android_app_close_platform.dart';
 import '../../shared/platform/android_app_launcher.dart';
 import '../../shared/platform/remote_core_bridge.dart';
 import 'remote_session_pane.dart';
@@ -42,16 +43,15 @@ class _AndroidAppWindowState extends State<AndroidAppWindow> {
   // asks this channel to release the remote session + USB forwarding before it
   // destroys the window. Kept separate from AppLifecycleListener so the close
   // is driven natively instead of through the exit-request path.
-  static const MethodChannel _windowsCloseChannel = MethodChannel(
-    'app/android_app_close',
-  );
+  static const AndroidAppClosePlatform _windowsClose =
+      AndroidAppClosePlatform();
 
   RemoteAppApi get _appApi => widget.api as RemoteAppApi;
 
   @override
   void initState() {
     super.initState();
-    _windowsCloseChannel.setMethodCallHandler(_handleWindowsClose);
+    _windowsClose.setHandler(_handleWindowsClose);
     _lifecycleListener = AppLifecycleListener(
       onExitRequested: _handleExitRequested,
     );
@@ -59,7 +59,7 @@ class _AndroidAppWindowState extends State<AndroidAppWindow> {
 
   @override
   void dispose() {
-    _windowsCloseChannel.setMethodCallHandler(null);
+    _windowsClose.setHandler(null);
     _lifecycleListener.dispose();
     _closing = true;
     unawaited(

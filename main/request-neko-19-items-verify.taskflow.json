@@ -1,0 +1,25 @@
+{
+  "format": "codexmax-taskflow-main",
+  "goalContext": [
+    {
+      "conflictsWith": [],
+      "createdAt": "2026-11-08 07:51:31 +08:00",
+      "createdBy": "agent-WIN-R37O1K92HCI",
+      "id": "goal-25596-1794095491870480400",
+      "marked": false,
+      "status": "current",
+      "supersedes": null,
+      "text": "按 D:\\vibecoding\\docs\\NEKO_桌面系统开发需求清单_1-19.docx 逐项完成并验收 01-19（DeepSeek 子代理按序号分组执行），重新构建 Release 并发布",
+      "updatedAt": "2026-11-08 07:51:31 +08:00",
+      "workingThreads": [
+        "agent-WIN-R37O1K92HCI"
+      ]
+    }
+  ],
+  "kind": "request",
+  "projectPath": "d:/vibecoding/project/androiddesktop",
+  "rawRequest": "请求单:\r\n1. 按 D:\\vibecoding\\docs\\NEKO_桌面系统开发需求清单_1-19.docx 逐项完成并验收 01-19（DeepSeek 子代理按序号分组执行），重新构建 Release 并发布",
+  "taskId": "task-20261108075131-2000",
+  "updatedAt": "2026-11-08 07:51:31 +08:00",
+  "version": 1
+}

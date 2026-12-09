@@ -1,0 +1,39 @@
+{
+  "format": "codexmax-taskflow-main",
+  "goalContext": [
+    {
+      "conflictsWith": [],
+      "createdAt": "2026-10-03 22:39:27 +08:00",
+      "createdBy": "agent-WIN-R37O1K92HCI",
+      "id": "goal-15116-1791038367534082900",
+      "marked": false,
+      "status": "current",
+      "supersedes": null,
+      "text": "启动台设置新增图标大小调节与显示名称开关",
+      "updatedAt": "2026-10-03 22:39:27 +08:00",
+      "workingThreads": [
+        "agent-WIN-R37O1K92HCI"
+      ]
+    },
+    {
+      "conflictsWith": [],
+      "createdAt": "2026-10-03 22:39:27 +08:00",
+      "createdBy": "agent-WIN-R37O1K92HCI",
+      "id": "goal-15116-1791038367534133400",
+      "marked": false,
+      "status": "current",
+      "supersedes": null,
+      "text": "分页网格在行内图标未满时保持固定单元格尺寸，不自动拉伸。",
+      "updatedAt": "2026-10-03 22:39:27 +08:00",
+      "workingThreads": [
+        "agent-WIN-R37O1K92HCI"
+      ]
+    }
+  ],
+  "kind": "request",
+  "projectPath": "d:/vibecoding/project/androiddesktop",
+  "rawRequest": "请求单:\r\n1. 启动台设置新增图标大小调节与显示名称开关\r\n2. 分页网格在行内图标未满时保持固定单元格尺寸，不自动拉伸。",
+  "taskId": "task-20261003223927-7300",
+  "updatedAt": "2026-10-03 22:39:35 +08:00",
+  "version": 1
+}

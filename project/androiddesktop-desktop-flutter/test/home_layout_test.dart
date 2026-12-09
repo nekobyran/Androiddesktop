@@ -24,6 +24,18 @@ void main() {
       expect(description.right, lessThanOrEqualTo(720));
     },
   );
+
+  testWidgets(
+    'device header exposes ADB, direct connect and settings actions',
+    (tester) async {
+      await tester.pumpWidget(const App(remoteApi: _EmptyRemoteApi()));
+      await tester.pump();
+
+      expect(find.byIcon(Icons.usb_rounded), findsOneWidget);
+      expect(find.byIcon(Icons.add_link_rounded), findsOneWidget);
+      expect(find.byIcon(Icons.settings_rounded), findsOneWidget);
+    },
+  );
 }
 
 class _EmptyRemoteApi implements RemoteDesktopApi {

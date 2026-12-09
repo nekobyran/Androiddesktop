@@ -14,15 +14,18 @@ const themeKeys = {
 const OFFICIAL_LINUX_PANEL_ID = "official-linux-panel";
 const OFFICIAL_ACTIVITY_PANEL_ID = "official-activity-panel";
 const OFFICIAL_CHATGPT_PANEL_ID = "official-chatgpt-account";
+const OFFICIAL_EXTENSIONS_PANEL_ID = "official-extensions-panel";
 const OFFICIAL_PANEL_KINDS = new Map([
   [OFFICIAL_LINUX_PANEL_ID, "linux"],
   [OFFICIAL_ACTIVITY_PANEL_ID, "activity"],
   [OFFICIAL_CHATGPT_PANEL_ID, "chatgpt"],
+  [OFFICIAL_EXTENSIONS_PANEL_ID, "extensions"],
 ]);
 const OFFICIAL_PANEL_SLOTS = {
   [OFFICIAL_LINUX_PANEL_ID]: "official-linux-slot",
   [OFFICIAL_ACTIVITY_PANEL_ID]: "official-activity-slot",
   [OFFICIAL_CHATGPT_PANEL_ID]: "official-chatgpt-slot",
+  [OFFICIAL_EXTENSIONS_PANEL_ID]: "official-extensions-slot",
 };
 const officialPanelKind = (plugin) => plugin?.official === true ? (OFFICIAL_PANEL_KINDS.get(plugin.id) || "") : "";
 const isOfficialPanel = (plugin) => officialPanelKind(plugin) !== "";
@@ -830,7 +833,8 @@ function createFrame(plugin, fingerprint, requestId, mode) {
   const officialKind = officialPanelKind(plugin);
   const frameClass = officialKind === "linux" ? "official-linux-frame"
     : officialKind === "activity" ? "official-activity-frame"
-    : officialKind === "chatgpt" ? "official-chatgpt-frame" : "plugin-frame";
+    : officialKind === "chatgpt" ? "official-chatgpt-frame"
+    : officialKind === "extensions" ? "official-chatgpt-frame" : "plugin-frame";
   const frame = make("iframe", frameClass);
   frame.setAttribute("sandbox", "allow-scripts");
   frame.setAttribute("referrerpolicy", "no-referrer");
@@ -872,8 +876,10 @@ function createFrame(plugin, fingerprint, requestId, mode) {
         else if (officialKind === "activity" && data.action === "open-tools") showTools();
         else if (officialKind === "chatgpt" && typeof data.action === "string")
           send("plugin-chatgpt-action", { operation: data.action, params: data.params });
+        else if (officialKind === "extensions" && typeof data.action === "string")
+          send("plugin-extensions-action", { operation: data.action, params: data.params });
       } else if (active && officialKind && data.type === "official-panel-size" && Number.isFinite(data.height)) {
-        instance.frame.style.height = `${Math.max(40, Math.min(officialKind === "chatgpt" ? 600 : 220, Math.ceil(data.height)))}px`;
+        instance.frame.style.height = `${Math.max(40, Math.min(officialKind === "chatgpt" || officialKind === "extensions" ? 600 : 220, Math.ceil(data.height)))}px`;
       }
     };
     frame.contentWindow.postMessage({ type: "neko-plugin-init", html: plugin.html, script: plugin.script,
@@ -1102,6 +1108,7 @@ function publishOfficialStates() {
   if (state?.linux) publishOfficialState(OFFICIAL_LINUX_PANEL_ID, state.linux);
   if (!state) return;
   publishOfficialState(OFFICIAL_CHATGPT_PANEL_ID, state.chatgpt);
+  publishOfficialState(OFFICIAL_EXTENSIONS_PANEL_ID, state.extensions);
   const messages = activeSession()?.messages || [];
   publishOfficialState(OFFICIAL_ACTIVITY_PANEL_ID, {
     count: messages.filter((item) => item.role === "tool_result").length,

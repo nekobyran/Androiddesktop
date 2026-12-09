@@ -190,7 +190,7 @@ class _HomePageState extends State<HomePage> {
           IconButton(
             tooltip: '连接设置',
             onPressed: _showConnectionSettings,
-            icon: const Icon(Icons.tune_rounded),
+            icon: const Icon(Icons.settings_rounded),
           ),
         ],
       ),
@@ -254,7 +254,7 @@ class _HomePageState extends State<HomePage> {
               const SizedBox(height: 10),
               Text(
                 '同一局域网或蓝牙 PAN 会自动发现设备。首次连接输入 Androiddesktop 显示的 6 位配对码；'
-                '也可使用右上角的直连设备或 USB 连接。',
+                '也可使用右上角的直连设备或 ADB（USB / 无线调试）连接。',
                 textAlign: TextAlign.center,
                 style: theme.textTheme.bodyLarge?.copyWith(
                   color: scheme.onSurfaceVariant,
