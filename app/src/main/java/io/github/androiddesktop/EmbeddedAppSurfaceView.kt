@@ -23,6 +23,7 @@ import android.view.SurfaceView
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.ImageView
+import androidx.annotation.RequiresApi
 import org.json.JSONObject
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -35,6 +36,7 @@ import kotlin.math.roundToInt
  * ADD_TRUSTED_DISPLAY create public own-content displays and report trusted=false. Launch is
  * accepted only after the requested task and a rendered frame are observed on that display.
  */
+@RequiresApi(Build.VERSION_CODES.TIRAMISU)
 private class GuardedEmbeddedSurfaceView(context: Context) : SurfaceView(context) {
     @Suppress("unused")
     protected fun onSetSurfacePositionAndScaleRT(
@@ -97,7 +99,11 @@ class EmbeddedAppSurfaceView(
      */
     private var sessionDensityDpi = initialDensityDpi
     private var sessionFontScale = initialFontScale
-    private val surfaceView = GuardedEmbeddedSurfaceView(context)
+    private val surfaceView = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        GuardedEmbeddedSurfaceView(context)
+    } else {
+        SurfaceView(context)
+    }
     private val launchPlaceholder = FrameLayout(context)
     private val launchIconView = ImageView(context)
     private val snapshotView = ImageView(context)

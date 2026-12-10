@@ -686,7 +686,7 @@ class NekoAgentPanel(
             "open-url" -> openExternalUrl(params.optString("url"))
             "perf-refresh" -> sendState()
             "perf-reset" -> {
-                if (!resetWindowAutomationMetrics()) notice("电脑操作性能统计不可用", error = true)
+                WindowAutomationMetrics.reset()
                 sendState()
             }
             else -> notice("不支持的扩展操作", error = true)
@@ -778,20 +778,9 @@ class NekoAgentPanel(
                 .put("contextTokens", config.contextTokens)
                 .put("imageInput", config.imageInput))
             .put("openCode", lastOpenCodeStatus)
-            .put("computerPerf", windowAutomationSnapshot())
+            .put("computerPerf", WindowAutomationMetrics.snapshot())
             .put("catalog", catalog)
     }
-
-    private fun windowAutomationSnapshot(): JSONObject = runCatching {
-        Class.forName("io.github.androiddesktop.WindowAutomationMetrics")
-            .getMethod("snapshot").invoke(null) as? JSONObject
-    }.getOrNull() ?: JSONObject()
-
-    private fun resetWindowAutomationMetrics(): Boolean = runCatching {
-        Class.forName("io.github.androiddesktop.WindowAutomationMetrics")
-            .getMethod("reset").invoke(null)
-        true
-    }.getOrDefault(false)
 
     private fun skillsJson(): JSONArray {
         val array = JSONArray()
