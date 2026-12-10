@@ -1,214 +1,278 @@
+#requires -Version 7.0
 <#
 .SYNOPSIS
-Runs Androiddesktop verification, signed Release build, and an explicit-path Git commit/push.
-
+Build and push Androiddesktop, publish a signed Android Release, or publish a data pack.
 .EXAMPLE
-pwsh -NoProfile -File .\upload.ps1 -Files app/src/main/java/io/github/androiddesktop/MainActivity.kt -CommitMessage "fix: ..."
-
+./upload.ps1 -Publish -NotesFile docs/release-0.0.4.md -Files @('docs/release-0.0.4.md')
 .EXAMPLE
-pwsh -NoProfile -File .\upload.ps1 -BuildOnly
-
-.NOTES
-Only the paths passed through -Files are staged. A failed build leaves source files untouched.
-A pre-commit failure unstages only this invocation's selected paths. A failed push keeps the local commit.
-This command does not create branches or publish a GitHub Release.
+./upload.ps1 -PublishDataPack -DataPackDirectory D:/path/to/pack -DataPackNote 'Updated resources'
+.EXAMPLE
+./upload.ps1 -BuildOnly
 #>
-[CmdletBinding()]
+[CmdletBinding(DefaultParameterSetName = 'Upload')]
 param(
+    [Parameter(ParameterSetName = 'Upload')]
+    [Parameter(ParameterSetName = 'Publish')]
     [string[]]$Files = @(),
+    [Parameter(ParameterSetName = 'Upload')]
+    [Parameter(ParameterSetName = 'Publish')]
     [string]$CommitMessage,
-    [switch]$BuildOnly
+    [Parameter(Mandatory, ParameterSetName = 'Build')]
+    [switch]$BuildOnly,
+    [Parameter(Mandatory, ParameterSetName = 'Publish')]
+    [switch]$Publish,
+    [Parameter(ParameterSetName = 'Publish')]
+    [ValidatePattern('^\d+\.\d+\.\d+$')]
+    [string]$Version,
+    [Parameter(Mandatory, ParameterSetName = 'Publish')]
+    [string]$NotesFile,
+    [Parameter(ParameterSetName = 'Publish')]
+    [string[]]$Assets = @(),
+    [Parameter(Mandatory, ParameterSetName = 'DataPack')]
+    [switch]$PublishDataPack,
+    [Parameter(Mandatory, ParameterSetName = 'DataPack')]
+    [Parameter(ParameterSetName = 'Publish')]
+    [string]$DataPackDirectory,
+    [Parameter(ParameterSetName = 'DataPack')]
+    [Parameter(ParameterSetName = 'Publish')]
+    [ValidatePattern('^\d{1,4}(\.\d{1,4}){3}$')]
+    [string]$DataPackVersion,
+    [Parameter(ParameterSetName = 'DataPack')]
+    [Parameter(ParameterSetName = 'Publish')]
+    [ValidateRange(1, 2100000000)]
+    [int]$MinAppVersionCode,
+    [Parameter(ParameterSetName = 'DataPack')]
+    [Parameter(ParameterSetName = 'Publish')]
+    [string]$DataPackNote,
+    [Parameter(ParameterSetName = 'DataPack')]
+    [Parameter(ParameterSetName = 'Publish')]
+    [switch]$ValidateOnly
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
-$OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$root = $PSScriptRoot
+$repo = 'nekobyran/Androiddesktop'
+$publisher = Join-Path $root 'command/Publish-GitHubRelease.ps1'
+$releaseRoot = Join-Path $root 'release/androiddesktop-android/android/release'
+$versionFile = 'app/build.gradle.kts'
 
-$root = (Resolve-Path -LiteralPath $PSScriptRoot).Path
-$commandDir = Join-Path $root 'command'
-$rustManifest = Join-Path $root 'project\androiddesktop-rust-core\Cargo.toml'
-$gradle = Join-Path $root 'gradlew.bat'
-$buildScript = Join-Path $commandDir 'Build-Release.ps1'
-
-function Invoke-CheckedNative {
-    param(
-        [Parameter(Mandatory = $true)][string]$FilePath,
-        [Parameter(Mandatory = $true)][string[]]$Arguments,
-        [Parameter(Mandatory = $true)][string]$Label
-    )
-    Write-Host "==> $Label"
-    & $FilePath @Arguments
-    $code = $LASTEXITCODE
-    if ($code -ne 0) {
-        throw "$Label failed (exit $code). Working files and generated outputs are preserved."
-    }
-}
-
-function Invoke-Gradle {
-    param([string[]]$Arguments)
-    # H:\vibecoding\sdk\jdk 是 JetBrains Runtime，它报 File.canWrite()=false（任何路径），
-    # Gradle 的 DefaultSettingsLoader.validate 会据此判定工程目录不可写而直接失败，改用 Temurin。
-    $env:JAVA_HOME = 'H:\vibecoding\sdk\jdk-temurin21'
-    $env:ANDROID_HOME = 'D:\vibecoding\sdk\android'
-    $env:ANDROID_SDK_ROOT = $env:ANDROID_HOME
-    $env:GRADLE_USER_HOME = 'D:\vibecoding\sdk\cache\gradle'
-    $env:Path = "$env:JAVA_HOME\bin;$env:ANDROID_HOME\platform-tools;$env:ANDROID_HOME\build-tools\36.1.0;$env:Path"
-    Invoke-CheckedNative -FilePath $gradle -Arguments $Arguments -Label ("Gradle " + ($Arguments -join ' '))
+function Invoke-Native {
+    param([string]$Executable, [string[]]$Arguments)
+    & $Executable @Arguments
+    if ($LASTEXITCODE -ne 0) { throw "$Executable $($Arguments[0]) failed (exit $LASTEXITCODE)." }
 }
 
 function Invoke-Git {
-    param([Parameter(Mandatory = $true)][string[]]$Arguments)
-    & git -C $root @Arguments
-    $code = $LASTEXITCODE
-    if ($code -ne 0) {
-        throw "git $($Arguments[0]) failed (exit $code)."
+    Invoke-Native git (@('-c', 'core.quotepath=false', '--literal-pathspecs', '-C', $root) + $args)
+}
+
+function Assert-ReleaseChanges {
+    $changed = @(Invoke-Git diff --name-only HEAD) + @(Invoke-Git ls-files --others --exclude-standard)
+    $outside = @(foreach ($path in $changed) {
+        if (-not ($Files | Where-Object { $path -ceq $_ -or $path.StartsWith("$_/", [StringComparison]::Ordinal) })) {
+            $path
+        }
+    })
+    if ($outside.Count) { throw "Release source includes paths outside -Files: $($outside -join ', ')" }
+}
+
+function Invoke-ReleaseBuild {
+    param([string]$OutputDirectory)
+
+    $arguments = @('-NoProfile', '-File', (Join-Path $root 'command/Build-Release.ps1'), '-BuildProcessors', '5')
+    if ($OutputDirectory) { $arguments += @('-OutputDirectory', $OutputDirectory) }
+    $queue = 'D:/vibecoding/project/codex-desktop-keeper/command/Invoke-LowMemoryBuild.ps1'
+    & $queue -Executable (Get-Process -Id $PID).Path -Arguments $arguments -WorkingDirectory $root -MaxPhysicalUsagePercent 80
+    if (!$?) { throw 'Android release build failed.' }
+}
+
+function Get-ReleaseFeed {
+    $release = Invoke-Native gh @('api', "repos/$repo/releases/latest") | ConvertFrom-Json
+    $channelUrl = [Uri]"https://github.com/$repo/releases/download/$($release.tag_name)/neko-update-channel.json"
+    $channel = $null
+    if ($release.assets.name -contains 'neko-update-channel.json') {
+        $response = Invoke-WebRequest -Uri $channelUrl
+        $json = if ($response.Content -is [byte[]]) { [Text.Encoding]::UTF8.GetString($response.Content) } else { $response.Content }
+        $channel = $json | ConvertFrom-Json -AsHashtable
     }
+    [pscustomobject]@{ Release = $release; Url = $channelUrl; Channel = $channel }
+}
+
+function New-ReleaseDataPack {
+    param([string]$Tag, [string]$Destination, [switch]$VersionedAsset)
+
+    $current = if ($feed.Channel) { [version]$feed.Channel.pack.version } else { [version]'0.0.0.0' }
+    if (!$DataPackVersion) {
+        $today = [version]((Get-Date -Format 'yyyy.M.d') + '.1')
+        $DataPackVersion = if ($today -gt $current) { "$today" } else {
+            "$($current.Major).$($current.Minor).$($current.Build).$($current.Revision + 1)"
+        }
+    }
+    if ([version]$DataPackVersion -le $current) { throw "Data pack version must be newer than $current." }
+
+    $minimum = if ($MinAppVersionCode) { $MinAppVersionCode } elseif ($feed.Channel -and $feed.Channel.pack.minAppVersionCode) {
+        $feed.Channel.pack.minAppVersionCode
+    } else { throw 'Pass -MinAppVersionCode for the first data pack.' }
+    if ($minimum -gt $apkCode) { throw "Data pack requires APK build $minimum, but the release provides build $apkCode." }
+    $packArgs = @{
+        SourceDirectory = $DataPackDirectory
+        Version = $DataPackVersion
+        ReleaseTag = $Tag
+        MinAppVersionCode = $minimum
+        Note = $DataPackNote
+        OutputDirectory = $Destination
+        VersionedAsset = $VersionedAsset
+    }
+    & (Join-Path $root 'command/New-DataPack.ps1') @packArgs
+}
+
+function Copy-ReleaseDataPack {
+    param([string]$Tag, [string]$Destination)
+
+    if (!$feed.Channel -or $feed.Channel.pack.encoding -ne 'base64') {
+        throw 'The latest Release has no Base64 data pack. Pass -DataPackDirectory to create one.'
+    }
+    $pack = $feed.Channel.pack
+    $null = New-Item -ItemType Directory -Force -Path $Destination
+    $name = 'neko-data-pack.b64'
+    $payload = Join-Path $Destination $name
+    Invoke-WebRequest -Uri ([Uri]::new($feed.Url, [string]$pack.url)) -OutFile $payload
+    $pack['size'] = (Get-Item -LiteralPath $payload).Length
+    $pack['url'] = "https://github.com/$repo/releases/download/$Tag/$name"
+    $feed.Channel | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $Destination 'neko-update-channel.json') -Encoding utf8NoBOM
 }
 
 Push-Location $root
 try {
-    if (-not (Test-Path -LiteralPath $gradle -PathType Leaf)) { throw "Gradle wrapper missing: $gradle" }
-    if (-not (Test-Path -LiteralPath $buildScript -PathType Leaf)) { throw "Release build script missing: $buildScript" }
-    if (-not (Test-Path -LiteralPath $rustManifest -PathType Leaf)) { throw "Rust manifest missing: $rustManifest" }
-    if (-not (Get-Command git -ErrorAction SilentlyContinue)) { throw 'git is not available in PATH.' }
-
-    $branch = (& git -C $root branch --show-current).Trim()
-    if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($branch)) { throw 'Cannot determine the current Git branch.' }
-
-    if (-not $BuildOnly) {
-        if ($Files.Count -eq 0) { throw 'Pass explicit -Files paths. The script never stages the whole working tree.' }
-        if ([string]::IsNullOrWhiteSpace($CommitMessage)) { throw 'Pass -CommitMessage, or use -BuildOnly.' }
-
-        $staged = & git -C $root diff --cached --quiet
-        $stagedCode = $LASTEXITCODE
-        if ($stagedCode -eq 1) { throw 'The Git index already contains staged changes. Commit or unstage them before running upload.' }
-        if ($stagedCode -ne 0) { throw "Cannot inspect the Git index (exit $stagedCode)." }
-
-                foreach ($path in $Files) {
-            if ([string]::IsNullOrWhiteSpace($path) -or [System.IO.Path]::IsPathRooted($path)) {
-                throw "Each -Files entry must be a non-empty repository-relative path: '$path'"
+    if ($Publish -or $PublishDataPack) {
+        $feed = Get-ReleaseFeed
+        $publishedCodes = @(
+            foreach ($asset in $feed.Release.assets) {
+                if ($asset.name -match '^Androiddesktop-.+-vc(\d+)-.+\.apk$') { [int]$Matches[1] }
             }
-            $segments = $path -split '[\\/]'
-            if ($segments -contains '..') { throw "Parent traversal is not allowed in -Files: '$path'" }
-            if ($path.IndexOfAny([char[]]'*?[]') -ge 0) { throw "Use explicit file or directory paths, not wildcard patterns: '$path'" }
-        }
-
-                $upstream = & git -C $root rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>$null
-        if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace(($upstream -join '').Trim())) {
-            throw "Branch '$branch' has no upstream. Configure its intended remote explicitly before upload."
-        }
-        Invoke-Git -Arguments @('fetch', '--quiet')
-        $divergence = @(& git -C $root rev-list --left-right --count 'HEAD...@{u}')
-        $divergenceCode = $LASTEXITCODE
-        if ($divergenceCode -ne 0) { throw "Cannot compare current branch with its upstream (exit $divergenceCode)." }
-        $counts = ($divergence -join ' ').Trim() -split '\s+'
-        if ($counts.Count -ne 2) { throw 'Git returned an invalid upstream divergence result.' }
-        if ([int]$counts[1] -gt 0) {
-            throw "Branch '$branch' is behind its upstream by $($counts[1]) commit(s). Integrate upstream first; no paths have been staged."
-        }
+        )
+        if (!$publishedCodes.Count) { throw 'No Android build code found on the latest APK release.' }
+        $apkCode = ($publishedCodes | Measure-Object -Maximum).Maximum
     }
 
-    $cargoHome = 'D:\vibecoding\sdk\rust\cargo'
-    $rustupHome = 'D:\vibecoding\sdk\rust\rustup'
-    $rustToolchain = '1.97.0-x86_64-pc-windows-msvc'
-    $cargo = Join-Path $rustupHome "toolchains\$rustToolchain\bin\cargo.exe"
-    if (-not (Test-Path -LiteralPath $cargo -PathType Leaf)) { throw "Cargo executable missing: $cargo" }
-    $env:CARGO_HOME = $cargoHome
-    $env:RUSTUP_HOME = $rustupHome
-    $env:RUSTUP_TOOLCHAIN = $rustToolchain
-    $env:PATH = @((Split-Path -Parent $cargo), (Join-Path $cargoHome 'bin'), $env:PATH) -join ';'
-    # Rust 用 MSVC 工具链编译 proc-macro 与 build script，需要 link.exe；
-    # 和 Build-Release.ps1 一样先把 vcvars64 的环境变量导入当前进程。
-    $vcvars = 'D:\vibecoding\sdk\visual-studio-build-tools-vs2022\VC\Auxiliary\Build\vcvars64.bat'
-    if (-not (Test-Path -LiteralPath $vcvars -PathType Leaf)) { throw "MSVC vcvars64 missing: $vcvars" }
-    cmd.exe /c "`"$vcvars`" >nul 2>&1 && set" | ForEach-Object {
-        if ($_ -match '^([^=]+)=(.*)$') { [Environment]::SetEnvironmentVariable($Matches[1], $Matches[2]) }
-    }
-    Invoke-CheckedNative -FilePath $cargo -Arguments @('test', '--manifest-path', $rustManifest, '--locked') -Label 'Rust locked tests'
-
-    Invoke-Gradle -Arguments @('--offline', ':app:lintRelease', '--no-daemon', '--max-workers=1')
-    Write-Host '==> Signed Android Release build and verification'
-    & $buildScript
-    if (-not $?) { throw 'Build-Release.ps1 failed. Existing working files and build outputs are preserved.' }
-
-    $releaseDir = 'D:\vibecoding\release\Androiddesktop\release'
-    # ABI splits: every supported ABI ships its own signed APK plus its reports.
-    $abis = @('arm64-v8a', 'armeabi-v7a', 'x86_64', 'x86')
-    $releasedApks = @()
-    foreach ($abi in $abis) {
-        $apk = Join-Path $releaseDir "Androiddesktop-release-$abi.apk"
-        $signatureReport = Join-Path $releaseDir "Androiddesktop-release-$abi-signature.txt"
-        $badgingReport = Join-Path $releaseDir "Androiddesktop-release-$abi-badging.txt"
-        foreach ($artifact in @($apk, $signatureReport, $badgingReport)) {
-            if (-not (Test-Path -LiteralPath $artifact -PathType Leaf) -or (Get-Item -LiteralPath $artifact).Length -eq 0) {
-                throw "Expected non-empty Release output is missing: $artifact"
-            }
-        }
-        $signatureText = Get-Content -LiteralPath $signatureReport -Raw
-        if ($signatureText -notmatch '(?im)v2 scheme.*true' -or $signatureText -notmatch '(?im)v3 scheme.*true') {
-            throw "Release signature report does not confirm APK v2 and v3: $signatureReport"
-        }
-        $releasedApks += $apk
+    if ($PublishDataPack) {
+        $tag = $feed.Release.tag_name
+        $output = Join-Path $releaseRoot "$tag-data-pack"
+        New-ReleaseDataPack -Tag $tag -Destination $output -VersionedAsset | Out-Null
+        & $publisher -Tag $tag -DataPackOnly -ReleaseDirectory $output -ValidateOnly:$ValidateOnly
+        return
     }
 
     if ($BuildOnly) {
-        Write-Host "UPLOAD_BUILD_OK branch=$branch apks=$($releasedApks -join ',')"
-        exit 0
+        Invoke-ReleaseBuild
+        return
     }
 
-    $stagedByUpload = $false
+    $Files = @($Files | ForEach-Object {
+        $path = $_.Replace('\', '/').TrimEnd('/')
+        if (!$path -or [IO.Path]::IsPathRooted($path) -or ($path -split '/') -contains '..' -or ($path -split '/') -contains '.') {
+            throw "Use repository-relative -Files paths: '$_'"
+        }
+        $path
+    } | Select-Object -Unique)
+
+    if ($Publish) {
+        if (!$DataPackDirectory -and ($DataPackVersion -or $MinAppVersionCode -or $DataPackNote)) {
+            throw 'Pass -DataPackDirectory to set data pack metadata.'
+        }
+        $notesPath = [IO.Path]::GetFullPath($NotesFile, $root)
+        if (!(Test-Path -LiteralPath $notesPath -PathType Leaf)) { throw "Release notes file missing: $notesPath" }
+
+        $gradlePath = Join-Path $root $versionFile
+        $gradle = [IO.File]::ReadAllText($gradlePath)
+        $namePattern = [regex]'(?m)^([ \t]*versionName\s*=\s*")(\d+\.\d+\.\d+)(")'
+        $codePattern = [regex]'(?m)^([ \t]*versionCode\s*=\s*)(\d+)'
+        if ($namePattern.Matches($gradle).Count -ne 1 -or $codePattern.Matches($gradle).Count -ne 1) {
+            throw "Expected a single stable versionName and versionCode in $versionFile."
+        }
+        # Reuse the planned version when a failed build left the version edit unstaged.
+        $committedGradle = (Invoke-Git show "HEAD:$versionFile") -join [Environment]::NewLine
+        $localVersion = [version]$namePattern.Match($committedGradle).Groups[2].Value
+        $localCode = [int]$codePattern.Match($committedGradle).Groups[2].Value
+        $publishedVersion = [version]$feed.Release.tag_name.TrimStart('v')
+        $currentVersion = if ($localVersion -gt $publishedVersion) { $localVersion } else { $publishedVersion }
+        if (!$Version) { $Version = "$($currentVersion.Major).$($currentVersion.Minor).$($currentVersion.Build + 1)" }
+        if ([version]$Version -le $currentVersion) { throw "APK version must be newer than $currentVersion." }
+        $apkCode = [int]([Math]::Max([int]$apkCode, $localCode) + 1)
+        $workingVersion = [version]$namePattern.Match($gradle).Groups[2].Value
+        $workingCode = [int]$codePattern.Match($gradle).Groups[2].Value
+        if (!(($workingVersion -eq $localVersion -and $workingCode -eq $localCode) -or
+                ($workingVersion -eq [version]$Version -and $workingCode -eq $apkCode))) {
+            throw "Working Android version $workingVersion / $workingCode conflicts with $Version / $apkCode."
+        }
+        $tag = "v$Version"
+        $output = Join-Path $releaseRoot $tag
+        if (!$CommitMessage) { $CommitMessage = "Release Androiddesktop $Version" }
+        $Files = @(($Files + $versionFile) | Select-Object -Unique)
+
+        if ($ValidateOnly) {
+            if ($DataPackDirectory) { New-ReleaseDataPack -Tag $tag -Destination $output | Out-Null }
+            else { Copy-ReleaseDataPack -Tag $tag -Destination $output }
+            "RELEASE_PLAN tag=$tag versionCode=$apkCode directory=$output"
+            return
+        }
+
+        if (@(Invoke-Git ls-remote --tags origin "refs/tags/$tag").Count) { throw "GitHub tag already exists: $tag" }
+        Assert-ReleaseChanges
+    }
+
+    if (!$Files.Count -or [string]::IsNullOrWhiteSpace($CommitMessage)) {
+        throw 'Pass explicit -Files and -CommitMessage, or choose -BuildOnly or -Publish.'
+    }
+    if (@(Invoke-Git diff --cached --name-only).Count) { throw 'The Git index already contains staged changes.' }
+    $branch = Invoke-Git branch --show-current
+    if (!$branch) { throw 'Check out the branch you want to push.' }
+    $null = Invoke-Git rev-parse --abbrev-ref --symbolic-full-name '@{u}'
+    Invoke-Git fetch --quiet
+    $behind = Invoke-Git rev-list --count 'HEAD..@{u}'
+    if ([int]$behind -gt 0) { throw "Branch $branch is behind its upstream by $behind commit(s)." }
+
+    if ($Publish) {
+        if ($DataPackDirectory) { New-ReleaseDataPack -Tag $tag -Destination $output | Out-Null }
+        else { Copy-ReleaseDataPack -Tag $tag -Destination $output }
+        $gradle = $namePattern.Replace($gradle, { param($match) $match.Groups[1].Value + $Version + '"' })
+        $gradle = $codePattern.Replace($gradle, { param($match) $match.Groups[1].Value + $apkCode })
+        [IO.File]::WriteAllText($gradlePath, $gradle, [Text.UTF8Encoding]::new($false))
+        Invoke-ReleaseBuild -OutputDirectory $output
+        Assert-ReleaseChanges
+        $release = @{
+            Tag = $tag
+            Title = "Androiddesktop $Version"
+            NotesFile = $NotesFile
+            ReleaseDirectory = $output
+            Assets = $Assets
+        }
+        & $publisher @release -ValidateOnly
+    } else {
+        Invoke-ReleaseBuild
+    }
+
+    # Explicit paths keep other worktree changes outside this commit.
+    Invoke-Git add -- @Files
     try {
-        Invoke-Git -Arguments (@('add', '--') + $Files)
-        $stagedByUpload = $true
-
-        $stagedPaths = @(& git -C $root diff --cached --name-only)
-        $stageCode = $LASTEXITCODE
-        if ($stageCode -ne 0) { throw "Cannot inspect staged paths (exit $stageCode)." }
-                $requested = @($Files | ForEach-Object { ($_ -replace '\\', '/').TrimEnd('/') })
-        $unexpected = @()
-        foreach ($stagedPath in $stagedPaths) {
-            $insideSelection = $false
-            foreach ($selectedPath in $requested) {
-                if ($stagedPath.Equals($selectedPath, [System.StringComparison]::OrdinalIgnoreCase) -or
-                    $stagedPath.StartsWith("$selectedPath/", [System.StringComparison]::OrdinalIgnoreCase)) {
-                    $insideSelection = $true
-                    break
-                }
-            }
-            if (-not $insideSelection) { $unexpected += $stagedPath }
-        }
-        if ($unexpected.Count -gt 0) {
-            throw "Git staged paths outside the explicit -Files list: $($unexpected -join ', ')"
-        }
-
-        Invoke-Git -Arguments @('commit', '-m', $CommitMessage)
-        $stagedByUpload = $false
+        Invoke-Git commit --only -m $CommitMessage -- @Files
     } catch {
-        if ($stagedByUpload) {
-            & git -C $root reset --quiet -- $Files
-            $resetCode = $LASTEXITCODE
-            if ($resetCode -ne 0) {
-                Write-Warning "Could not unstage upload-selected paths (exit $resetCode); the worktree was left intact."
-            } else {
-                Write-Host 'UPLOAD_ROLLBACK: selected paths were unstaged; working files were preserved.'
-            }
-        }
+        Invoke-Git reset --quiet -- @Files
         throw
     }
-
-    try {
-        Invoke-Git -Arguments @('push')
-    } catch {
-        Write-Error "Commit succeeded locally, but push failed. The commit and working files are preserved; retry with git push. $($_.Exception.Message)"
-        exit 1
+    $commit = Invoke-Git rev-parse HEAD
+    if ($Publish) {
+        $source = Join-Path $output "Androiddesktop-$Version-vc$apkCode-source.zip"
+        Invoke-Git archive --format=zip "--output=$source" $commit
     }
+    Invoke-Git push
 
-    $fileList = $Files -join ','
-    Write-Host ("UPLOAD_OK branch={0} files={1} apks={2}" -f $branch, $fileList, ($releasedApks -join ','))
-} catch {
-    [Console]::Error.WriteLine("UPLOAD_FAILED: $($_.Exception.Message)")
-    exit 1
+    if ($Publish) {
+        $release.Assets += $source
+        & $publisher @release -TargetCommitish $commit
+    }
+    "UPLOAD_OK branch=$branch commit=$commit"
 } finally {
     Pop-Location
 }

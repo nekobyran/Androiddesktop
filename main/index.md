@@ -44,6 +44,9 @@ Androiddesktop 是一个 clean-room Android 桌面容器原型。正常 2D 桌�
 
 ## 构建脚本
 
+- `upload.ps1 -Publish -NotesFile docs/release-<version>.md -Files @(<源码路径>)` 递增 Android 的语义版本和构建号，构建四种签名 APK、推送源码并发布 Release。默认递增补丁版本，可用 `-Version` 指定更高的三段版本。
+- `upload.ps1 -PublishDataPack -DataPackDirectory <目录>` 独立生成并发布数据包。目录直接包含 `docs/`、`config/`、`wallpaper/` 等内容，由脚本生成 `pack.json`。数据包默认按日期和序号递增，也可指定 `-DataPackVersion` 和 `-MinAppVersionCode`。
+- 为以上任一入口加 `-ValidateOnly` 可生成本地数据包及清单并预览版本。APK 正式发布时，默认随包携带当前数据包，可同时传入 `-DataPackDirectory` 发布新数据包。
 - `command/Build-Release.ps1`：构建、zipalign、签名、验证 release APK。
 - `command/Build-Debug.ps1`：构建 debug APK。
 - `command/Verify-Project.ps1`：分析原 APK 并验证当前 release APK。

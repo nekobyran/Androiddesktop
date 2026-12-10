@@ -251,6 +251,9 @@ try {
         Wait-ForReadableFile -path $candidate.Signed -timeoutSeconds 30
 
         $verifyResult = Invoke-ExternalProcess -FilePath $apksigner -Arguments @('verify', '--verbose', $candidate.Signed) -Label "apksigner verify $($candidate.Abi)"
+        if ($verifyResult.Stdout -notmatch '(?im)v2 scheme.*true' -or $verifyResult.Stdout -notmatch '(?im)v3 scheme.*true') {
+            throw "APK signing verification did not confirm v2 and v3 for $($candidate.Abi)."
+        }
         $verifyResult.Stdout.TrimEnd("`r", "`n") | Set-Content -Encoding utf8 -Path $candidate.Signature
 
         $badgingResult = Invoke-ExternalProcess -FilePath $aapt -Arguments @('dump', 'badging', $candidate.Signed) -Label "aapt badging $($candidate.Abi)"

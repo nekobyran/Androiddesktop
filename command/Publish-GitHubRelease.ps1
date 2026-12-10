@@ -25,14 +25,15 @@ For an existing historical workflow with unversioned APKs in artifacts/,
 pass -LegacyArtifacts instead of -ReleaseDirectory. Those APK names cannot be
 discovered by the current updater and are unsuitable for new update releases.
 
-A draft is created or resumed; assets are uploaded individually and checked
-before publication. A published release is never modified by this script.
+A draft is created or resumed and verified before publication. With
+-DataPackOnly, only the data pack channel on the latest stable release is updated.
 Prereleases are not marked latest. No APKs are copied by this script.
 #>
 param(
     [Parameter(Mandatory = $true)][string]$Tag,
-    [Parameter(Mandatory = $true)][string]$Title,
-    [Parameter(Mandatory = $true)][string]$NotesFile,
+    [string]$Title,
+    [string]$NotesFile,
+    [switch]$DataPackOnly,
     [string]$ReleaseDirectory = '',
     [string[]]$Assets = @(),
     [switch]$LegacyArtifacts,
@@ -44,14 +45,27 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -Path (Join-Path $PSScriptRoot '..')).Path
 
-$notesCandidate = if ([System.IO.Path]::IsPathRooted($NotesFile)) { $NotesFile } else { Join-Path $root $NotesFile }
-if (!(Test-Path -Path $notesCandidate -PathType Leaf)) { throw "Release notes file missing: $notesCandidate" }
-$notesPath = (Resolve-Path -Path $notesCandidate).Path
+if (!$DataPackOnly) {
+    if (!$Title -or !$NotesFile) { throw 'Pass -Title and -NotesFile for an Android release.' }
+    $notesCandidate = if ([IO.Path]::IsPathRooted($NotesFile)) { $NotesFile } else { Join-Path $root $NotesFile }
+    if (!(Test-Path -LiteralPath $notesCandidate -PathType Leaf)) { throw "Release notes file missing: $notesCandidate" }
+    $notesPath = (Resolve-Path -LiteralPath $notesCandidate).Path
+}
 
 $version = if ($Tag.StartsWith('v', [System.StringComparison]::Ordinal)) { $Tag.Substring(1) } else { $Tag }
 $isPrerelease = $Prerelease.IsPresent -or $version -match '(?i)(alpha|beta|rc)'
 $versionCode = 'legacy'
-if ($LegacyArtifacts) {
+if ($DataPackOnly) {
+    if (!$ReleaseDirectory -or $LegacyArtifacts -or $isPrerelease -or $Assets.Count) {
+        throw '-DataPackOnly requires a release directory and a stable tag.'
+    }
+    $releaseDir = [IO.Path]::GetFullPath($ReleaseDirectory, $root)
+    $channelPath = Join-Path $releaseDir 'neko-update-channel.json'
+    $pack = (Get-Content -LiteralPath $channelPath -Raw -Encoding UTF8 | ConvertFrom-Json).pack
+    if ($pack.version -notmatch '^\d{1,4}(\.\d{1,4}){3}$') { throw 'Invalid data pack version.' }
+    $packName = "neko-data-pack-$($pack.version).b64"
+    $defaultAssets = @((Join-Path $releaseDir $packName), $channelPath)
+} elseif ($LegacyArtifacts) {
     if (-not [string]::IsNullOrWhiteSpace($ReleaseDirectory)) { throw 'Use either -ReleaseDirectory or -LegacyArtifacts, not both.' }
     Write-Warning 'Legacy APK names are not discoverable by the current updater; use -ReleaseDirectory for new releases.'
     $defaultAssets = @('arm64-v8a', 'armeabi-v7a', 'x86_64', 'x86') |
@@ -105,6 +119,59 @@ foreach ($asset in $Assets) {
 }
 
 $repo = 'nekobyran/Androiddesktop'
+if ($DataPackOnly -or (!$LegacyArtifacts -and !$isPrerelease)) {
+    if (!$DataPackOnly) {
+        $channelPath = Join-Path $releaseDir 'neko-update-channel.json'
+        $pack = (Get-Content -LiteralPath $channelPath -Raw -Encoding UTF8 | ConvertFrom-Json).pack
+        $packName = 'neko-data-pack.b64'
+    }
+    $packBytes = (Get-Item -LiteralPath (Join-Path $releaseDir $packName)).Length
+    $expectedUrl = "https://github.com/$repo/releases/download/$Tag/$packName"
+    $validUrl = $pack.url -ceq $expectedUrl -or (!$DataPackOnly -and $pack.url -ceq $packName)
+    if (!$validUrl -or !$pack.version -or $pack.encoding -ne 'base64' -or $packBytes -le 0 -or
+        ($pack.size -and [long]$pack.size -ne $packBytes)) {
+        throw "Data pack channel does not match $packName."
+    }
+    if (!$DataPackOnly -and $pack.minAppVersionCode -gt $versionCode) {
+        throw 'The data pack requires a newer APK build than this release provides.'
+    }
+
+    $payloadStream = [IO.File]::OpenRead((Join-Path $releaseDir $packName))
+    try {
+        $decoder = [Security.Cryptography.CryptoStream]::new(
+            $payloadStream, [Security.Cryptography.FromBase64Transform]::new(),
+            [Security.Cryptography.CryptoStreamMode]::Read, $true
+        )
+        try {
+            $zip = [IO.Compression.ZipArchive]::new($decoder, [IO.Compression.ZipArchiveMode]::Read, $true)
+            try {
+                $entry = $zip.GetEntry('pack.json')
+                if (!$entry) { throw "$packName has no pack.json." }
+                $reader = [IO.StreamReader]::new($entry.Open())
+                try { $manifest = $reader.ReadToEnd() | ConvertFrom-Json } finally { $reader.Dispose() }
+                $files = @($zip.Entries | Where-Object Name | Where-Object FullName -CNE 'pack.json')
+                if ($manifest.version -cne $pack.version -or $manifest.minAppVersionCode -ne $pack.minAppVersionCode -or
+                    !$files.Count -or $manifest.files.Count -ne $files.Count) {
+                    throw 'Data pack manifest does not match the channel or the archive.'
+                }
+                $entries = [Collections.Generic.Dictionary[string, long]]::new([StringComparer]::Ordinal)
+                foreach ($file in $files) { $entries.Add($file.FullName, $file.Length) }
+                foreach ($file in $manifest.files) {
+                    if (!$entries.ContainsKey($file.path) -or $entries[$file.path] -ne $file.size) {
+                        throw "Data pack manifest entry does not match the archive: $($file.path)"
+                    }
+                    $null = $entries.Remove($file.path)
+                }
+            } finally {
+                $zip.Dispose()
+            }
+        } finally {
+            $decoder.Dispose()
+        }
+    } finally {
+        $payloadStream.Dispose()
+    }
+}
 $promoteArgs = @('release', 'edit', $Tag, '--repo', $repo, '--draft=false')
 if ($isPrerelease) {
     $promoteArgs += @('--prerelease', '--latest=false')
@@ -114,14 +181,15 @@ if ($isPrerelease) {
 
 if ($ValidateOnly) {
     "VALIDATION_OK tag=$Tag version=$version versionCode=$versionCode prerelease=$isPrerelease"
-    "PROMOTE $($promoteArgs -join ' ')"
+    if ($DataPackOnly) { "DATA_PACK candidate=$($pack.version) minAppVersionCode=$($pack.minAppVersionCode)" }
+    else { "PROMOTE $($promoteArgs -join ' ')" }
     foreach ($assetPath in $assetPaths) {
         "ASSET path=$assetPath bytes=$((Get-Item -LiteralPath $assetPath).Length)"
     }
     return
 }
 
-if (!$LegacyArtifacts -and [string]::IsNullOrWhiteSpace($TargetCommitish)) {
+if (!$DataPackOnly -and !$LegacyArtifacts -and [string]::IsNullOrWhiteSpace($TargetCommitish)) {
     throw 'Pass -TargetCommitish with the source commit for this release.'
 }
 if ($LegacyArtifacts -and !$TargetCommitish) { $TargetCommitish = 'main' }
@@ -152,6 +220,8 @@ function Invoke-Gh {
     $psi.UseShellExecute = $false
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
+    $psi.StandardOutputEncoding = [Text.Encoding]::UTF8
+    $psi.StandardErrorEncoding = [Text.Encoding]::UTF8
     # Use HTTP/1.1 after the observed 408 upload failure.
     $psi.Environment['GODEBUG'] = if ($psi.Environment.ContainsKey('GODEBUG')) {
         "$($psi.Environment['GODEBUG']),http2client=0"
@@ -182,6 +252,76 @@ function Invoke-Gh {
     }
 }
 
+if ($DataPackOnly) {
+    $latestEndpoint = "repos/$repo/releases/latest"
+    $latest = (Invoke-Gh @('api', $latestEndpoint)).StdOut | ConvertFrom-Json
+    if ($latest.tag_name -cne $Tag -or $latest.immutable) {
+        throw "The data pack target $Tag must be the latest mutable Android release."
+    }
+
+    $channelName = 'neko-update-channel.json'
+    $current = $latest.assets | Where-Object name -CEQ $channelName
+    if ($current) {
+        $feedDownload = Invoke-Gh @('release', 'download', $Tag, '--repo', $repo, '--pattern', $channelName, '--output', '-')
+        $currentFeed = $feedDownload.StdOut | ConvertFrom-Json
+        if ([version]$pack.version -le [version]$currentFeed.pack.version) {
+            throw "The published data pack version is already $($currentFeed.pack.version) or newer."
+        }
+    }
+    $uploadCode = @(
+        foreach ($asset in $latest.assets) {
+            if ($asset.name -match '^Androiddesktop-.+-vc(\d+)-.+\.apk$') { [int]$Matches[1] }
+        }
+    ) | Measure-Object -Maximum
+    if (!$uploadCode.Count -or $pack.minAppVersionCode -gt $uploadCode.Maximum) {
+        throw "Data pack requires an APK build newer than those on $Tag."
+    }
+
+    $payloadAsset = $latest.assets | Where-Object name -CEQ $packName
+    if ($payloadAsset) {
+        # An earlier attempt can leave the versioned payload uploaded before the channel switch.
+        $remoteText = (Invoke-Gh @('release', 'download', $Tag, '--repo', $repo, '--pattern', $packName, '--output', '-')).StdOut
+        if ($remoteText -cne (Get-Content -LiteralPath $assetPaths[0] -Raw)) {
+            throw "Data pack asset $packName already exists with different content."
+        }
+    } else {
+        $null = Invoke-Gh @('release', 'upload', $Tag, $assetPaths[0], '--repo', $repo)
+        Start-Sleep -Seconds 2
+    }
+
+    $pendingName = "neko-update-channel-$($pack.version).json"
+    $pendingPath = Join-Path $releaseDir $pendingName
+    Copy-Item -LiteralPath $channelPath -Destination $pendingPath -Force
+    $null = Invoke-Gh @('release', 'upload', $Tag, $pendingPath, '--repo', $repo, '--clobber')
+
+    $latest = (Invoke-Gh @('api', $latestEndpoint)).StdOut | ConvertFrom-Json
+    $expectedCurrentId = if ($current) { $current.id }
+    $currentId = ($latest.assets | Where-Object name -CEQ $channelName).id
+    $pending = $latest.assets | Where-Object name -CEQ $pendingName
+    $payloadAsset = $latest.assets | Where-Object name -CEQ $packName
+    if ($latest.tag_name -cne $Tag -or $currentId -ne $expectedCurrentId -or
+        $pending.state -ne 'uploaded' -or $pending.size -ne (Get-Item -LiteralPath $pendingPath).Length -or
+        $payloadAsset.state -ne 'uploaded' -or $payloadAsset.size -ne $packBytes) {
+        throw 'The latest release changed or an asset upload is incomplete.'
+    }
+
+    if ($current) {
+        $currentEndpoint = "repos/$repo/releases/assets/$($current.id)"
+        $null = Invoke-Gh @('api', '--method', 'PATCH', $currentEndpoint, '-f', "name=neko-update-channel-previous-$($current.id).json")
+    }
+    try {
+        $null = Invoke-Gh @('api', '--method', 'PATCH', "repos/$repo/releases/assets/$($pending.id)", '-f', "name=$channelName")
+    } catch {
+        if ($current) {
+            $restore = Invoke-Gh @('api', '--method', 'PATCH', $currentEndpoint, '-f', "name=$channelName") -AllowFailure
+            if ($restore.ExitCode -ne 0) { Write-Warning "Previous channel restore failed: $($restore.StdErr)" }
+        }
+        throw
+    }
+    "DATA_PACK_PUBLISHED version=$($pack.version) url=$($latest.html_url)"
+    return
+}
+
 function Get-ReleaseAssets {
     $view = Invoke-Gh -ArgumentList @('release', 'view', $Tag, '--repo', $repo, '--json', 'assets')
     if ([string]::IsNullOrWhiteSpace($view.StdOut)) { return @() }
@@ -193,9 +333,11 @@ $existing = Invoke-Gh -ArgumentList @('release', 'view', $Tag, '--repo', $repo, 
 if ($existing.ExitCode -eq 0) {
     $release = $existing.StdOut | ConvertFrom-Json
     if ($release.isDraft -ne $true) {
+        if (!$LegacyArtifacts -and $release.targetCommitish -cne $TargetCommitish) {
+            throw "Published release $Tag targets $($release.targetCommitish). Expected $TargetCommitish."
+        }
         "RELEASE_ALREADY_PUBLISHED tag=$Tag releaseId=$($release.databaseId) url=$($release.url)"
-        'No changes made: a published release is never modified by this script.'
-        exit 0
+        return
     }
     if ($release.targetCommitish -cne $TargetCommitish) {
         throw "Existing draft $Tag targets $($release.targetCommitish). Expected $TargetCommitish."
