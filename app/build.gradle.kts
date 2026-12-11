@@ -15,8 +15,8 @@ android {
                 applicationId = "io.github.androiddesktop"
         minSdk = 24
         targetSdk = 36
-        versionCode = 112
-        versionName = "0.0.4"
+        versionCode = 113
+        versionName = "0.0.5"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

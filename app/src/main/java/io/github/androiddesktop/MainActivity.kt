@@ -1745,10 +1745,12 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
 
     override val onboardingActivity: Activity get() = this
 
-    override val onboardingRootLayer: FrameLayout get() = rootLayer
+    override val onboardingContentLayer: FrameLayout get() = findViewById(android.R.id.content)
+
+    override val onboardingDesktopLayer: View get() = rootLayer
 
     override val onboardingBlurTarget: BlurTarget?
-        get() = if (::desktopBlurTarget.isInitialized) desktopBlurTarget else null
+        get() = desktopHost.shellLayoutState.wallpaperBlurTarget
 
     override val onboardingAnchor: View? get() = dockLauncherIcon
 

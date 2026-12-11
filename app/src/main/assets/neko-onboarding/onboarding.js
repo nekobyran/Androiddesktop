@@ -3,7 +3,6 @@
 const $ = id => document.getElementById(id);
 const stages = [$("intro"), $("permissions"), $("mode")];
 const headings = [$("intro-title"), $("permissions-title"), $("mode-title")];
-const progress = Array.from(document.querySelectorAll(".progress i"));
 const mediaMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
 const themeKeys = {
   surface: "--surface", surfaceContainer: "--surface-container", surfaceContainerHigh: "--surface-high",
@@ -84,8 +83,6 @@ function notify(message) {
 }
 
 function updateControls() {
-  $("step-label").textContent = `${String(step + 1).padStart(2, "0")} / 03`;
-  progress.forEach((segment, index) => segment.classList.toggle("active", index <= step));
   $("back").hidden = step === 0;
   $("back").disabled = transitioning || finishing;
   $("next").disabled = !bridge || transitioning || finishing;

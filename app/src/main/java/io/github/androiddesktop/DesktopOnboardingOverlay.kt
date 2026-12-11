@@ -29,7 +29,8 @@ import kotlin.math.roundToInt
 
 internal interface DesktopOnboardingHost {
     val onboardingActivity: Activity
-    val onboardingRootLayer: FrameLayout
+    val onboardingContentLayer: FrameLayout
+    val onboardingDesktopLayer: View
     val onboardingBlurTarget: BlurTarget?
     val onboardingAnchor: View?
     val onboardingSelectedMode: DesktopDisplayMode
@@ -57,6 +58,7 @@ internal class DesktopOnboardingOverlay(private val host: DesktopOnboardingHost)
     private var port: WebMessagePort? = null
     private var session = ""
     private var suspendedForCore = false
+    private var desktopAccessibility: Int? = null
     private val assetManager get() = host.onboardingActivity.assets
 
     fun isShowing(): Boolean = container != null
@@ -67,7 +69,7 @@ internal class DesktopOnboardingOverlay(private val host: DesktopOnboardingHost)
         if (isShowing()) return
         val activity = host.onboardingActivity
         if (activity.isFinishing || activity.isDestroyed) return
-        val root = host.onboardingRootLayer
+        val root = host.onboardingContentLayer
         if (!root.isAttachedToWindow) { root.post { show() }; return }
         suspendedForCore = false
         val overlay = object : FrameLayout(activity) {
@@ -118,10 +120,11 @@ internal class DesktopOnboardingOverlay(private val host: DesktopOnboardingHost)
                 return WebResourceResponse(mime, "utf-8", 200, "OK", mapOf("Cache-Control" to "no-store"), stream)
             }
         }
-        // 引导页不再自带不透明底色：先铺一层壁纸高斯模糊，再让 WebView 透出。
+        // 模糊层只取壁纸，主题底色填满其余区域。
         val backdrop = FrameLayout(activity).apply {
-            setBackgroundColor(ColorUtils.setAlphaComponent(Material3Tokens.Surface, 168))
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            setBackgroundColor(Material3Tokens.Surface)
+            isClickable = true
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         }
         val blurTarget = host.onboardingBlurTarget
         if (blurTarget != null) {
@@ -141,11 +144,13 @@ internal class DesktopOnboardingOverlay(private val host: DesktopOnboardingHost)
         root.addView(overlay, FrameLayout.LayoutParams(-1, -1))
         container = overlay
         webView = page
+        setDesktopAccessibilityBlocked(true)
         ViewCompat.setOnApplyWindowInsetsListener(overlay) { _, insets ->
             overlay.post { publishState() }
             insets
         }
         ViewCompat.requestApplyInsets(overlay)
+        page.requestFocus()
         host.onboardingRefreshPermissions()
         page.loadUrl(MAIN_URL)
     }
@@ -161,6 +166,7 @@ internal class DesktopOnboardingOverlay(private val host: DesktopOnboardingHost)
         if (!isShowing()) return
         suspendedForCore = true
         container?.visibility = View.GONE
+        setDesktopAccessibilityBlocked(false)
     }
 
     fun resumeAfterCoreSetup() {
@@ -168,6 +174,7 @@ internal class DesktopOnboardingOverlay(private val host: DesktopOnboardingHost)
         suspendedForCore = false
         container?.visibility = View.VISIBLE
         container?.bringToFront()
+        setDesktopAccessibilityBlocked(true)
         host.onboardingRefreshPermissions()
         publishState()
     }
@@ -190,7 +197,19 @@ internal class DesktopOnboardingOverlay(private val host: DesktopOnboardingHost)
         (overlay.parent as? ViewGroup)?.removeView(overlay)
         container = null
         suspendedForCore = false
+        setDesktopAccessibilityBlocked(false)
         host.onboardingDismissed()
+    }
+
+    private fun setDesktopAccessibilityBlocked(blocked: Boolean) {
+        val desktop = host.onboardingDesktopLayer
+        if (blocked) {
+            if (desktopAccessibility == null) desktopAccessibility = desktop.importantForAccessibility
+            desktop.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        } else {
+            desktopAccessibility?.let { desktop.importantForAccessibility = it }
+            desktopAccessibility = null
+        }
     }
 
     private fun bindPort() {

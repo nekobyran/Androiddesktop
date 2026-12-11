@@ -38,7 +38,7 @@ button:focus-visible, input:focus-visible + .mode-content { outline: 2px solid v
 .progress { display: flex; gap: 4px; }
 .progress i { width: 19px; height: 3px; border-radius: 2px; background: color-mix(in srgb, var(--on-surface) 22%, transparent); }
 .progress i.active { background: var(--primary); }
-.viewport { flex: 1; min-height: 0; display: flex; overflow-y: auto; overscroll-behavior: contain; scrollbar-color: var(--outline) transparent; }
+.viewport { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-color: var(--outline) transparent; }
 .stage { display: flex; flex-direction: column; align-items: center; justify-content: center; width: min(920px, 100%); min-height: 100%; margin-inline: auto; padding: 24px 0; gap: clamp(18px, 3vh, 30px); text-align: center; }
 .intro-stage { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: clamp(20px, 4vh, 36px); }
 .intro-copy, .step-copy { max-width: 720px; padding: 0; border-radius: 0; background: transparent; }
@@ -68,7 +68,7 @@ h1, .lede, .eyebrow, .feature h2, .feature p, .permission h2, .permission p { te
 .mode-card { position: relative; display: block; cursor: pointer; }
 .mode-card input { position: absolute; width: 1px; height: 1px; opacity: 0; }
 .mode-content { display: flex; height: 100%; min-height: 132px; flex-direction: column; gap: 10px; padding: 18px; border-radius: 12px; background: color-mix(in srgb, var(--surface-container) 42%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--outline) 30%, transparent); transition: box-shadow 160ms ease, background-color 160ms ease; }
-.mode-card input:checked + .mode-content { color: var(--on-surface); background: color-mix(in srgb, var(--primary-container) 70%, transparent); box-shadow: inset 0 0 0 2px var(--primary); }
+.mode-card input:checked + .mode-content { color: var(--on-primary-container); background: var(--primary-container); box-shadow: inset 0 0 0 2px var(--primary); }
 .mode-card input:checked + .mode-content .mode-detail { color: var(--on-primary-container); }
 .mode-title { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 17px; font-weight: 700; }
 .mode-detail { color: var(--on-surface-variant); font-size: 13px; line-height: 1.6; }
@@ -76,10 +76,10 @@ h1, .lede, .eyebrow, .feature h2, .feature p, .permission h2, .permission p { te
 .mode-card input:checked + .mode-content .choice-mark { border: 6px solid var(--primary); background: var(--on-primary); }
 .footer { padding-top: 12px; justify-content: center; }
 .footer-space { display: none; }
-.primary-button, .text-button, .permission-button { min-height: 44px; padding: 0 20px; border: 0; border-radius: 22px; font-weight: 650; transition: background-color 120ms ease, transform 120ms ease; }
+.primary-button, .text-button, .permission-button { min-height: 48px; padding: 0 20px; border: 0; border-radius: 24px; font-weight: 650; transition: background-color 120ms ease, transform 120ms ease; }
 .primary-button { min-width: 112px; color: var(--on-primary); background: var(--primary); }
 .text-button { color: var(--primary); background: var(--surface-container); }
-.permission-button { min-height: 40px; padding-inline: 16px; color: var(--on-primary-container); background: var(--primary-container); font-size: 12px; }
+.permission-button { padding-inline: 16px; color: var(--on-primary-container); background: var(--primary-container); font-size: 12px; }
 button:not(:disabled):hover { filter: brightness(1.08); }
 button:not(:disabled):active { transform: scale(.97); }
 .notice { width: min(920px, 100%); margin: 8px auto 0; padding: 8px 12px; border-radius: 0; color: var(--error); background: transparent; font-size: 12px; overflow-wrap: anywhere; text-align: center; text-shadow: 0 1px 12px rgba(0, 0, 0, .55); }
