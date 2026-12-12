@@ -115,7 +115,7 @@ internal fun MainActivity.DesktopHost.addWindow(
         refreshDockApps()
         // Opening motion cancels bounds motion, so settle this new frame before animating its entrance.
         applyWorkspaceState(state, openingWindowId = id)
-        animateWindowOpen(view, launchOriginRect)
+        if (workspaceStarted) animateWindowOpen(view, launchOriginRect)
 
         updateConsole(
             when {
@@ -513,6 +513,13 @@ private fun MainActivity.DesktopHost.buildColumnView(window: DesktopWindow, init
                     toggleLauncher(false)
                 }
                 if (state.terminalFailure && !launchFailurePresented) {
+                    if (!workspaceStarted) {
+                        launchFailurePresented = true
+                        windowLayer.post {
+                            if (desktopWindows.containsKey(window.id)) removeColumnImmediate(window.id)
+                        }
+                        return@EmbeddedAppSurfaceView
+                    }
                     autoCopyCoreFailure(state.message, force = true)
                     if (!state.coreConnected) {
                         windowLayer.post {

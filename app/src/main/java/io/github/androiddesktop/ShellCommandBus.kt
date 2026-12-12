@@ -647,7 +647,7 @@ class ShellCommandBus(
             "launch", "open", "start" -> {
                 if (target.isNullOrBlank()) return usage("app launch <package>")
                 val ok = onMainThread(false) { h.launchApp(target) }
-                ShellCommandResult(ok, if (ok) "已启动 $target" else "启动失败：$target")
+                ShellCommandResult(ok, if (ok) "已受理 $target 的启动请求，请用 window list 查看窗口" else "无法启动 $target，请检查后台会话和应用可用性")
             }
             else -> usage("app list | app launch <package>")
         }

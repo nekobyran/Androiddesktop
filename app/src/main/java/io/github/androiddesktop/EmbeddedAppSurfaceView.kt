@@ -1,6 +1,8 @@
 package io.github.androiddesktop
 
+import android.app.KeyguardManager
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.graphics.Bitmap
@@ -18,6 +20,8 @@ import android.view.SurfaceView
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.ImageView
+import androidx.activity.ComponentActivity
+import androidx.lifecycle.Lifecycle
 import org.json.JSONObject
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -273,6 +277,276 @@ class EmbeddedAppSurfaceView(
         }
 
         startTrustedSession(requested[0], requested[1])
+        return true
+    }
+
+    /**
+     * Starts this app on a managed virtual display while the host has no usable Surface.
+     *
+     * The background session only creates the display and launches the task. No decoder is
+     * attached, so automation uses the core's on-demand display capture and hidden input paths.
+     * A foreground resume moves through the normal visibility/decoder path.
+     */
+    fun startInBackground(width: Int, height: Int): Boolean {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { startInBackground(width, height) }
+            return true
+        }
+        if (released) return false
+        val active = sessionInfo
+        if (active != null) return launchAccepted
+        if (startInFlight || decoder != null || launchAccepted) return false
+        if (width <= 0 || height <= 0) {
+            publish(State(null, false, false, "后台窗口尺寸无效", terminalFailure = true))
+            return false
+        }
+        if (!DesktopSessionService.requested) {
+            publish(State(null, false, false, "后台会话已停止，禁止新开 $targetPackage", terminalFailure = true))
+            return false
+        }
+        if (deviceLocked()) {
+            publish(State(null, false, false, "设备已锁定，禁止后台新开 $targetPackage", terminalFailure = true))
+            return false
+        }
+        if (!hostIsBackground()) return false
+
+        val requestedWidth = alignEven(width.coerceIn(MIN_DISPLAY_EDGE, MAX_DISPLAY_EDGE))
+        val requestedHeight = alignEven(height.coerceIn(MIN_DISPLAY_EDGE, MAX_DISPLAY_EDGE))
+        if (requestedWidth <= 0 || requestedHeight <= 0) return false
+        val requestedFps = (display?.refreshRate ?: DEFAULT_FPS.toFloat())
+            .roundToInt()
+            .coerceIn(MIN_FPS, MAX_FPS)
+        // The view may not be laid out yet; keep automation coordinates aligned with the display.
+        lastViewWidth = requestedWidth
+        lastViewHeight = requestedHeight
+
+        coreRetryRunnable?.let(mainHandler::removeCallbacks)
+        coreRetryRunnable = null
+        startInFlight = true
+        setForeground(false, immediate = true)
+        showLaunchPlaceholder()
+        launchAccepted = false
+        lastLaunchResponse = ""
+        sessionFrameCaptured = false
+        sessionFirstFrameConfirmed = false
+        decodedFrameSeen = false
+        firstFrameDecoderRecoveryAttempts = 0
+        firstFrameRelaunchAttempts = 0
+        sessionStartNanos = SystemClock.elapsedRealtimeNanos()
+        initialReadyMs = null
+        foregroundResumeStartNanos = 0L
+        lastForegroundResumeMs = null
+        publish(State(null, false, false, "后台会话：使用现有 CORE 在虚显启动 $targetPackage…"))
+
+        CoreIoDispatcher.executeWindowStart {
+            if (!backgroundStartAllowed()) {
+                post {
+                    startInFlight = false
+                    if (!released) {
+                        publish(
+                            State(
+                                null,
+                                false,
+                                false,
+                                "后台会话未启动：后台会话已结束或设备已锁定",
+                                terminalFailure = true,
+                            ),
+                        )
+                    }
+                }
+                return@executeWindowStart
+            }
+            val ping = coreClient.ping(500)
+            if (!ping.success) {
+                post {
+                    startInFlight = false
+                    if (!released) {
+                        publish(
+                            State(
+                                null,
+                                false,
+                                false,
+                                "后台会话未启动：现有 CORE 不可用 · ${ping.response}",
+                                terminalFailure = true,
+                            ),
+                        )
+                    }
+                }
+                return@executeWindowStart
+            }
+
+            val createStart = SystemClock.elapsedRealtimeNanos()
+            val created = runCatching {
+                coreClient.createTrustedDisplay(
+                    requestedWidth,
+                    requestedHeight,
+                    sessionDensityDpi.coerceIn(80, 1000),
+                    requestedFps,
+                )
+            }.getOrElse { error ->
+                post {
+                    startInFlight = false
+                    if (!released) {
+                        publish(
+                            State(
+                                null,
+                                true,
+                                false,
+                                "后台虚显创建异常：${error.javaClass.simpleName}: ${error.message.orEmpty()}",
+                                terminalFailure = true,
+                            ),
+                        )
+                    }
+                }
+                return@executeWindowStart
+            }
+            val createMs = nanosToMs(SystemClock.elapsedRealtimeNanos() - createStart)
+            val info = created.info
+            if (!created.success || info == null) {
+                post {
+                    startInFlight = false
+                    if (!released) {
+                        publish(
+                            State(
+                                null,
+                                true,
+                                false,
+                                "后台虚显创建失败：${created.response}",
+                                terminalFailure = true,
+                            ),
+                        )
+                    }
+                }
+                return@executeWindowStart
+            }
+
+            val profile = coreClient.setDisplayProfile(info.displayId, sessionDensityDpi, sessionFontScale)
+            if (!profile.success) {
+                releaseBackgroundDisplay(info.displayId)
+                post {
+                    startInFlight = false
+                    if (!released) {
+                        publish(
+                            State(
+                                null,
+                                true,
+                                false,
+                                "后台显示 DPI/文字配置失败：${profile.response}",
+                                terminalFailure = true,
+                            ),
+                        )
+                    }
+                }
+                return@executeWindowStart
+            }
+            if (!backgroundStartAllowed()) {
+                releaseBackgroundDisplay(info.displayId)
+                post {
+                    startInFlight = false
+                    if (!released) {
+                        publish(
+                            State(
+                                null,
+                                true,
+                                false,
+                                "后台会话已结束或设备已锁定，取消启动 $targetPackage",
+                                terminalFailure = true,
+                            ),
+                        )
+                    }
+                }
+                return@executeWindowStart
+            }
+
+            val launch = runCatching {
+                coreClient.launchBackground(info.displayId, targetPackage, targetUserId)
+            }.getOrElse { error ->
+                releaseBackgroundDisplay(info.displayId)
+                post {
+                    startInFlight = false
+                    if (!released) {
+                        publish(
+                            State(
+                                null,
+                                true,
+                                false,
+                                "后台启动异常：${error.javaClass.simpleName}: ${error.message.orEmpty()}",
+                                terminalFailure = true,
+                            ),
+                        )
+                    }
+                }
+                return@executeWindowStart
+            }
+            if (!launch.success) {
+                releaseBackgroundDisplay(info.displayId)
+                post {
+                    startInFlight = false
+                    if (!released) {
+                        publish(
+                            State(
+                                null,
+                                true,
+                                false,
+                                "后台启动失败：${launch.response}",
+                                terminalFailure = true,
+                            ),
+                        )
+                    }
+                }
+                return@executeWindowStart
+            }
+
+            post {
+                startInFlight = false
+                if (released) {
+                    releaseBackgroundDisplay(info.displayId)
+                    return@post
+                }
+                val current = sessionInfo
+                if (current != null) {
+                    if (current.displayId != info.displayId) releaseBackgroundDisplay(info.displayId)
+                    return@post
+                }
+                if (!DesktopSessionService.requested || deviceLocked()) {
+                    releaseBackgroundDisplay(info.displayId)
+                    publish(
+                        State(
+                            null,
+                            true,
+                            false,
+                            "后台会话已结束或设备已锁定，未保留 $targetPackage",
+                            terminalFailure = true,
+                        ),
+                    )
+                    return@post
+                }
+
+                sessionInfo = info
+                updateOutputBufferSize(info)
+                lastDisplayCreateMs = createMs
+                lastLaunchResponse = launch.response
+                launchAccepted = true
+                sessionFirstFrameConfirmed = false
+                decodedFrameSeen = false
+                publish(
+                    State(
+                        info.displayId,
+                        true,
+                        true,
+                        "后台会话 ✓ · $targetPackage → ${displayLabel(info)} · ${launch.response} · 按需捕获",
+                        createMs,
+                    ),
+                )
+                if (foregroundRequested && !hostIsBackground()) {
+                    foregroundResumeStartNanos = SystemClock.elapsedRealtimeNanos()
+                    applyRenderingPolicy()
+                } else if (foregroundRequested) {
+                    // The host is still backgrounded; keep the session decoder-free.
+                    setForeground(false, immediate = true)
+                }
+            }
+        }
         return true
     }
 
@@ -2074,6 +2348,38 @@ class EmbeddedAppSurfaceView(
         if (output.view is SurfaceView) output.view.setBackgroundColor(android.graphics.Color.TRANSPARENT)
         launchPlaceholder.setBackgroundColor(Material3Tokens.SurfaceContainerLow)
     }
+
+    private fun hostIsBackground(): Boolean {
+        val activity = findHostActivity() ?: return true
+        if (activity.isFinishing || activity.isDestroyed) return true
+        return !activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+    }
+
+    private fun findHostActivity(): ComponentActivity? {
+        var current: Context? = context
+        while (current is ContextWrapper) {
+            if (current is ComponentActivity) return current
+            current = current.baseContext
+        }
+        return null
+    }
+
+    private fun deviceLocked(): Boolean =
+        (context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager)?.isKeyguardLocked == true
+
+    /** The background window must not wake a permission flow or target the main display. */
+    private fun backgroundStartAllowed(): Boolean =
+        !released && DesktopSessionService.requested && !deviceLocked()
+
+    private fun releaseBackgroundDisplay(displayId: Int) {
+        CoreIoDispatcher.executeDisplay {
+            val release = coreClient.releaseTrustedDisplay(displayId)
+            if (!release.success) {
+                Log.w("AndroiddesktopEmbed", "background display release failed id=$displayId: ${release.response}")
+            }
+        }
+    }
+
     private fun requestedSize(): IntArray {
         val width = outerWidth.takeIf { it > 0 } ?: lastViewWidth
         val height = outerHeight.takeIf { it > 0 } ?: lastViewHeight

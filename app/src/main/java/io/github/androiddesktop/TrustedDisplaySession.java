@@ -81,6 +81,7 @@ final class TrustedDisplaySession implements AutoCloseable {
     final int inputSourceDisplayId;
     final String streamName;
     final boolean trusted;
+    final boolean backgroundLaunchEligible;
     volatile int sourceWidth;
     volatile int sourceHeight;
     volatile int sourceRotation;
@@ -133,6 +134,7 @@ final class TrustedDisplaySession implements AutoCloseable {
             VirtualDisplay virtualDisplay,
             LegacyMirrorOutput legacyMirrorOutput,
             int displayId,
+            int displayFlags,
             LocalServerSocket streamServer
     ) {
         this.width = width;
@@ -145,6 +147,7 @@ final class TrustedDisplaySession implements AutoCloseable {
         this.codedFrameLimit = fps;
         this.mirror = mirror;
         this.trusted = trusted;
+        this.backgroundLaunchEligible = supportsBackgroundLaunch(trusted, displayFlags);
         this.replayRemoteGop = replayRemoteGop;
         this.encoder = encoder;
         this.encoderSurface = encoderSurface;
@@ -231,7 +234,7 @@ final class TrustedDisplaySession implements AutoCloseable {
             streamServer = new LocalServerSocket("adesktop_stream_" + Process.myPid() + "_" + display.getDisplay().getDisplayId());
             final TrustedDisplaySession session = new TrustedDisplaySession(
                     width, height, density, fps, false, trusted, replayRemoteGop, encoder, inputSurface,
-                    display, null, display.getDisplay().getDisplayId(), streamServer);
+                    display, null, display.getDisplay().getDisplayId(), flags, streamServer);
             session.acceptThread.start();
             session.startEncoding();
             return session;
@@ -291,7 +294,7 @@ final class TrustedDisplaySession implements AutoCloseable {
                     "adesktop_stream_" + Process.myPid() + "_" + sessionId);
             session = new TrustedDisplaySession(
                     width, height, 1, fps, true, false, false, encoder, inputSurface,
-                    display, legacyOutput, sessionId, streamServer);
+                    display, legacyOutput, sessionId, 0, streamServer);
             session.updateSourceInfo(source);
             session.startSourceDisplayListener();
             session.acceptThread.start();
@@ -509,6 +512,25 @@ final class TrustedDisplaySession implements AutoCloseable {
                     | optionalDisplayFlag("VIRTUAL_DISPLAY_FLAG_STEAL_TOP_FOCUS_DISABLED");
         }
         return flags;
+    }
+
+    /**
+     * AOSP requires a trusted virtual display with its own focus, its own display group, and
+     * STEAL_TOP_FOCUS_DISABLED before an activity launch is guaranteed not to take main focus.
+     */
+    private static boolean supportsBackgroundLaunch(boolean trusted, int displayFlags) {
+        if (!trusted || Build.VERSION.SDK_INT < 34 || displayFlags == 0) return false;
+        try {
+            final int required = requiredDisplayFlag("VIRTUAL_DISPLAY_FLAG_PUBLIC")
+                    | requiredDisplayFlag("VIRTUAL_DISPLAY_FLAG_TRUSTED")
+                    | requiredDisplayFlag("VIRTUAL_DISPLAY_FLAG_OWN_DISPLAY_GROUP")
+                    | requiredDisplayFlag("VIRTUAL_DISPLAY_FLAG_DEVICE_DISPLAY_GROUP")
+                    | requiredDisplayFlag("VIRTUAL_DISPLAY_FLAG_OWN_FOCUS")
+                    | requiredDisplayFlag("VIRTUAL_DISPLAY_FLAG_STEAL_TOP_FOCUS_DISABLED");
+            return (displayFlags & required) == required;
+        } catch (Throwable error) {
+            return false;
+        }
     }
 
     private static int requiredDisplayFlag(String fieldName) {
@@ -1087,6 +1109,10 @@ final class TrustedDisplaySession implements AutoCloseable {
                 + (mirror ? " sourceWidth=" + sourceWidth + " sourceHeight=" + sourceHeight
                 + " sourceRotation=" + sourceRotation : "")
                 + (legacyMirrorOutput != null ? " mirrorBackend=surface-control" : "");
+    }
+
+    boolean canLaunchBackground() {
+        return backgroundLaunchEligible && !closed;
     }
 
     synchronized String accessibility() throws Exception {

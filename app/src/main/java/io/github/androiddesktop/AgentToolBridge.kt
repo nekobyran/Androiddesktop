@@ -75,7 +75,7 @@ object AgentToolBridge {
         ),
         ToolSpec(
             name = "app_launch",
-            description = "启动指定包名的应用。",
+            description = "按包名请求启动应用。后台桌面会话中仅在独立虚拟窗口启动，随后用 window_list 和 computer_action 确认窗口已就绪。",
             parameters = param(JSONObject().put("package", str("应用包名，例如 com.android.settings")), listOf("package")),
             buildCommand = { "app launch ${it.optString("package")}" },
         ),

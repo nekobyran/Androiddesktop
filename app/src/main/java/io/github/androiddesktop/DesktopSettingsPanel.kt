@@ -749,7 +749,7 @@ class DesktopSettingsPanel(
             addView(toggleRow("领航工作台", "顶栏工作台概览与窗口快速切换", state.workbenchEnabled) { update { copy(workbenchEnabled = it) } })
             addView(boundToggleRow(
                 "后台桌面会话",
-                "切换应用后仍可读取和操作本桌面窗口，不录制系统屏幕。可从通知结束本次会话。",
+                "允许桌面工具和已授权的调试连接在后台打开独立窗口。桌面工具可查看和操作这些窗口，不录制系统屏幕。可从通知结束会话。",
                 DesktopSessionService.requested,
                 bind = DesktopSessionService.Companion::bind,
             ))

@@ -839,6 +839,29 @@ public final class ShellCoreMain {
 
             }
 
+            case "launch-background": {
+                if (parts.length != 4) return "ERR usage launch-background|displayId|package|userId";
+                final Integer displayId = parseInt(parts[1]);
+                final String pkg = validPackage(parts[2]);
+                final Integer userId = parseInt(parts[3]);
+                if (displayId == null || displayId <= 0) return "ERR invalid background displayId";
+                if (pkg == null) return "ERR invalid package";
+                if (userId == null || userId < 0) return "ERR invalid userId";
+                final TrustedDisplaySession session = displaySession(displayId);
+                if (session == null || session.mirror || session.closed) {
+                    return "ERR background-launch trusted display not owned id=" + displayId;
+                }
+                if (!session.canLaunchBackground()) {
+                    return "ERR background-launch focus isolation unsupported display=" + displayId
+                            + " api=" + Build.VERSION.SDK_INT;
+                }
+                try {
+                    return ActivityTaskRouter.launchBackground(displayId, pkg, userId);
+                } catch (Throwable error) {
+                    return "ERR background-launch " + errorChain(error);
+                }
+            }
+
             case "task-move": {
                 if (parts.length != 5) return "ERR usage task-move|source|target|package|userId";
                 final Integer source = parseInt(parts[1]);
@@ -1431,6 +1454,111 @@ public final class ShellCoreMain {
                     + " top=" + (top != null ? safe(top.flattenToShortString()) : packageName);
         }
 
+        static String launchBackground(int displayId, String packageName, int userId) {
+            final TrustedDisplaySession session = displaySession(displayId);
+            if (displayId <= 0 || session == null || session.mirror || session.closed) {
+                return "ERR background-launch trusted display not owned id=" + displayId;
+            }
+            if (!session.canLaunchBackground()) {
+                return "ERR background-launch focus isolation unsupported display=" + displayId
+                        + " api=" + Build.VERSION.SDK_INT;
+            }
+            final ActivityManager.RunningTaskInfo physicalTask;
+            try {
+                physicalTask = findTaskOnDisplayStrict(0, packageName, userId);
+            } catch (Throwable error) {
+                return "ERR background-launch task query " + errorChain(error);
+            }
+            if (physicalTask != null) {
+                return "ERR background-launch target already on main display taskId=" + taskId(physicalTask);
+            }
+
+            try { CloneProvisioner.ensureStartedForLaunch(userId, packageName); }
+            catch (Exception error) { return "ERR clone-profile-start " + errorChain(error); }
+
+            try {
+                final ActivityManager.RunningTaskInfo resumedPhysicalTask =
+                        findTaskOnDisplayStrict(0, packageName, userId);
+                if (resumedPhysicalTask != null) {
+                    return "ERR background-launch target already on main display taskId="
+                            + taskId(resumedPhysicalTask);
+                }
+            } catch (Throwable error) {
+                return "ERR background-launch task query " + errorChain(error);
+            }
+
+            final ActivityManager.RunningTaskInfo existingTask;
+            try {
+                existingTask = findTaskOnDisplayStrict(displayId, packageName, userId);
+            } catch (Throwable error) {
+                return "ERR background-launch task query " + errorChain(error);
+            }
+            if (existingTask != null) {
+                final TrustedDisplaySession currentSession = displaySession(displayId);
+                if (currentSession != session || currentSession.closed || !currentSession.canLaunchBackground()) {
+                    return "ERR background-launch display session changed id=" + displayId;
+                }
+                return "OK backgroundLaunch displayId=" + displayId
+                        + " taskId=" + taskId(existingTask)
+                        + " userId=" + userId
+                        + " already=true";
+            }
+
+            final TrustedDisplaySession currentSession = displaySession(displayId);
+            if (currentSession != session || currentSession.closed || !currentSession.canLaunchBackground()) {
+                return "ERR background-launch display session changed id=" + displayId;
+            }
+            final Intent launchIntent = resolveLaunchIntent(packageName, userId);
+            if (launchIntent == null) return "ERR launcher activity not found for " + packageName;
+            // Never reset or clear an existing task stack. MULTIPLE_TASK creates an independent
+            // task and the display's focus flags keep it from taking the physical display's focus.
+            launchIntent.setFlags(
+                    (launchIntent.getFlags() & ~(
+                            Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED
+                                    | Intent.FLAG_ACTIVITY_CLEAR_TOP
+                                    | Intent.FLAG_ACTIVITY_CLEAR_TASK
+                                    | Intent.FLAG_ACTIVITY_SINGLE_TOP))
+                            | Intent.FLAG_ACTIVITY_NEW_TASK
+                            | Intent.FLAG_ACTIVITY_MULTIPLE_TASK
+            );
+            final Bundle options = new Bundle();
+            options.putInt(KEY_LAUNCH_DISPLAY_ID, displayId);
+            final int startResult;
+            try {
+                startResult = (Integer) START_ACTIVITY_AS_USER.invoke(
+                        ACTIVITY_TASK_MANAGER,
+                        null,
+                        processPackageName(),
+                        null,
+                        launchIntent,
+                        null,
+                        null,
+                        null,
+                        0,
+                        0,
+                        null,
+                        options,
+                        userId
+                );
+            } catch (Throwable error) {
+                return "ERR background-launch " + errorChain(error);
+            }
+            if (startResult < 0) return "ERR background-launch result=" + startResult;
+            final ActivityManager.RunningTaskInfo task =
+                    awaitTaskOnDisplay(displayId, packageName, userId, 5_000L);
+            if (task == null) {
+                return "ERR background-launch accepted result=" + startResult
+                        + " but package=" + packageName + " not present on display=" + displayId;
+            }
+            final ComponentName top = task.topActivity;
+            TASK_OWNERSHIP.own(taskId(task), displayId);
+            return "OK backgroundLaunch displayId=" + displayId
+                    + " taskId=" + taskId(task)
+                    + " userId=" + userId
+                    + " startResult=" + startResult
+                    + " top=" + (top != null ? safe(top.flattenToShortString()) : packageName);
+        }
+
         static String taskStatus(int displayId, String packageName, int userId) {
             final ActivityManager.RunningTaskInfo task = findTaskOnDisplay(displayId, packageName, userId);
             if (task == null) {
@@ -1714,19 +1842,26 @@ public final class ShellCoreMain {
 
         private static ActivityManager.RunningTaskInfo findTaskOnDisplay(int displayId, String packageName, int userId) {
             try {
-                final Object raw = getTasks(displayId);
-
-                if (!(raw instanceof List<?>)) return null;
-                for (Object item : (List<?>) raw) {
-                    if (!(item instanceof ActivityManager.RunningTaskInfo)) continue;
-                                        final ActivityManager.RunningTaskInfo task = (ActivityManager.RunningTaskInfo) item;
-                                        if (TASK_DISPLAY_ID.getInt(task) != displayId) continue;
-                    if (TASK_USER_ID.getInt(task) != userId) continue;
-                    if (belongsToPackage(task, packageName)) return task;
-
-                }
+                return findTaskOnDisplayStrict(displayId, packageName, userId);
             } catch (Throwable error) {
                 System.err.println("task-query-error " + errorChain(error));
+            }
+            return null;
+        }
+
+        private static ActivityManager.RunningTaskInfo findTaskOnDisplayStrict(
+                int displayId, String packageName, int userId
+        ) throws Exception {
+            final Object raw = getTasks(displayId);
+            if (!(raw instanceof List<?>)) {
+                throw new IllegalStateException("task list unavailable for display=" + displayId);
+            }
+            for (Object item : (List<?>) raw) {
+                if (!(item instanceof ActivityManager.RunningTaskInfo)) continue;
+                final ActivityManager.RunningTaskInfo task = (ActivityManager.RunningTaskInfo) item;
+                if (TASK_DISPLAY_ID.getInt(task) != displayId) continue;
+                if (TASK_USER_ID.getInt(task) != userId) continue;
+                if (belongsToPackage(task, packageName)) return task;
             }
             return null;
         }

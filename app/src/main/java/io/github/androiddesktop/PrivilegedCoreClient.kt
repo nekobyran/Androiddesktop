@@ -164,6 +164,19 @@ class PrivilegedCoreClient(context: Context) {
             readTimeoutMs = 10_000,
         )
 
+    /**
+     * Starts a new task on an existing trusted, non-mirror display whose focus-isolation flags are
+     * verified by the core. Rejects physical-display collisions instead of moving an existing task.
+     */
+    fun launchBackground(displayId: Int, packageName: String, userId: Int): Result {
+        require(displayId > 0) { "invalid background displayId=$displayId" }
+        require(userId >= 0) { "invalid userId=$userId" }
+        return request(
+            "launch-background|$displayId|${sanitizePackage(packageName)}|$userId",
+            readTimeoutMs = 10_000,
+        )
+    }
+
     fun launchRemoteDesktop(displayId: Int, hostPackage: String, userId: Int = android.os.Process.myUid() / 100_000): Result =
         request("remote-desktop-launch|$displayId|${sanitizePackage(hostPackage)}|$userId", readTimeoutMs = 10_000)
 
@@ -490,7 +503,7 @@ class PrivilegedCoreClient(context: Context) {
         @Volatile private var orphanSessionsReclaimed = false
         private var processInputChannel: InputChannel? = null
 
-        const val CORE_PROTOCOL_VERSION = 23
+        const val CORE_PROTOCOL_VERSION = 24
 
         fun isCurrentProtocolResponse(value: String): Boolean =
             value.startsWith("OK") && value.split(' ').contains("protocol=$CORE_PROTOCOL_VERSION")

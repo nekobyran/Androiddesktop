@@ -534,7 +534,7 @@ internal fun MainActivity.DesktopHost.applyWorkspaceState(state: NiriWorkspaceSt
                     (view as? BorderlessDesktopWindow)?.enforceVisualPolicy()
                 }
             }
-            applyWindowLayout(laidOut, animated = true, immediateWindowId = openingWindowId)
+            applyWindowLayout(laidOut, animated = workspaceStarted, immediateWindowId = openingWindowId)
             // 从最小化恢复的全屏窗口不参与普通布局，需按当前工作区重新贴合（尺寸相同则跳过）。
             refitFullscreenWindows()
             refreshFullscreenFront()

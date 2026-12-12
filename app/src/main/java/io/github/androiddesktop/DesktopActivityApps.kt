@@ -487,7 +487,7 @@ internal fun MainActivity.DesktopHost.restrictedStorageShell(): RestrictedStorag
     }
 }
 
-private fun MainActivity.DesktopHost.windowAccessError(): String? = with(hostActivity) {
+internal fun MainActivity.DesktopHost.windowAccessError(): String? = with(hostActivity) {
     when {
         !workspaceStarted && !DesktopSessionService.requested -> "请先在桌面设置中开启后台桌面会话"
         getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked -> "设备已锁定，桌面会话已暂停"

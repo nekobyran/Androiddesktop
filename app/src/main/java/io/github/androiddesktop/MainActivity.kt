@@ -290,6 +290,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     }
 
     private val desktopHost = DesktopHost()
+    private var backgroundWindowReceiver: BackgroundWindowReceiver? = null
 
         private lateinit var rootLayer: FrameLayout
 
@@ -686,7 +687,14 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
             launchAppFn = { packageName ->
                 val app = resolveAppIdentity(DesktopCoreNative.desktopAppIdentity(packageName, android.os.Process.myUid() / 100_000))
                     ?: launcherRecords[packageName]?.let { launcherRepository.appWithOverrides(it) }
-                if (app != null) { runCatching { openAppFromChrome(app) }.isSuccess } else false
+                when {
+                    app == null -> false
+                    !workspaceStarted -> desktopHost.openBackgroundWindow(app) != null
+                    else -> {
+                        openAppFromChrome(app)
+                        true
+                    }
+                }
             },
             listWindowsFn = {
                 niriManager.snapshot().windows.map { state ->
@@ -1007,6 +1015,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         registerLauncherPackageReceiver()
         customization = customizationStore.load()
         setContentView(buildDesktopShell())
+        backgroundWindowReceiver = BackgroundWindowReceiver(desktopHost).also { it.register(this) }
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 if (dismissTopmostDesktopOverlay()) return
@@ -1942,6 +1951,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     private fun syncCoreWorkspaceVisibility() = desktopHost.syncCoreWorkspaceVisibility()
 
     override fun onDestroy() {
+        backgroundWindowReceiver?.let { unregisterReceiver(it) }
         if (!isChangingConfigurations) DesktopSessionService.stop(this)
         clearStartMenuBackdrop()
         onboardingOverlay.dismiss(complete = false)
