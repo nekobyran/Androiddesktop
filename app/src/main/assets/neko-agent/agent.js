@@ -1,5 +1,5 @@
 import { installAgentProfiles } from "./agent-profiles.js";
-import { contextUsageText, installAgentSettings } from "./agent-settings.js";
+import { contextUsageText, installAgentSettings, modelSourceEnabled } from "./agent-settings.js";
 import { cancelPageFade, changePage, revealPage } from "./agent-motion.js";
 import "./agent-workspace.js";
 
@@ -494,7 +494,8 @@ function renderSessions() {
 }
 
 function modelConnected(snapshot) {
-  return snapshot.config.chatgpt ? snapshot.chatgpt.connected :
+  if (!modelSourceEnabled(snapshot.config)) return false;
+  return snapshot.config.chatgpt ? snapshot.chatgpt?.connected === true :
     !!(snapshot.config.endpoint && snapshot.config.model && snapshot.config.hasKey);
 }
 
@@ -553,7 +554,8 @@ function update(next) {
   $("title").textContent = session?.title || "新聊天";
   $("active-skill").textContent = skill?.title || "技能";
   const online = modelConnected(next);
-  $("model-label").textContent = online ? (next.config.model || "ChatGPT") : (next.config.chatgpt ? "ChatGPT（未连接）" : "配置模型");
+  const sourceEnabled = modelSourceEnabled(next.config);
+  $("model-label").textContent = !sourceEnabled ? "模型来源已停用" : online ? (next.config.model || "ChatGPT") : (next.config.chatgpt ? "ChatGPT（未连接）" : "配置模型");
   document.querySelector(".connection-dot").classList.toggle("online", online);
   updateContextRing(next.contextUsage);
   renderSessions();

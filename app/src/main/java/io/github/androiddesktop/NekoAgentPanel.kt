@@ -88,7 +88,8 @@ class NekoAgentPanel(
     private val officialPlugins = listOf(
         Triple(OFFICIAL_LINUX_PANEL_ID, "ASL Linux 面板", "显示 Linux 环境状态与安装入口"),
         Triple(OFFICIAL_ACTIVITY_PANEL_ID, "工具活动面板", "显示当前会话的工具活动并打开工具列表"),
-        Triple(OFFICIAL_CHATGPT_PANEL_ID, "ChatGPT 账号", "登录账号并选择可用模型"),
+        Triple(OFFICIAL_CHATGPT_PANEL_ID, "ChatGPT 账号", "登录账号、选择模型、发起对话并查看计划用量"),
+        Triple(HegimiModelProviders.id(false), "兼容 API 模型", "配置服务地址与密钥、选择模型并发起对话"),
         Triple(OFFICIAL_EXTENSIONS_PANEL_ID, "hegimi 扩展", "模型上下文、OpenCode、开发者列表与电脑操作速度"),
         Triple("official-desktop", "桌面与浏览器", "应用、窗口、浏览器及电脑操作工具"),
         Triple("official-terminal", "终端与运行环境", "终端、Linux 和运行环境安装工具"),
@@ -117,11 +118,8 @@ class NekoAgentPanel(
                 accountConnection = next
                 clearModels()
                 if (config.chatgpt) {
-                    val savedModel = chatgptAccount.selectedModel()
-                    if (!savedModel.isNullOrBlank()) {
-                        val nextConfig = config.copy(model = savedModel)
-                        config = configStore?.withOptions(nextConfig) ?: nextConfig.copy(contextTokens = 0, imageInput = true)
-                    }
+                    val nextConfig = config.copy(model = chatgptAccount.selectedModel().orEmpty())
+                    config = configStore?.withOptions(nextConfig) ?: nextConfig.copy(contextTokens = 0, imageInput = true)
                 }
                 // Refresh the ChatGPT catalog on login/reconnect without changing the API source.
                 if (next.connected) refreshModels(config.copy(chatgpt = true))
@@ -575,7 +573,12 @@ class NekoAgentPanel(
         }
     }
 
+    private fun providerEnabled(chatgpt: Boolean): Boolean =
+        officialPluginPrefs.getBoolean(HegimiModelProviders.id(chatgpt), true)
+
     private fun configJson(): JSONObject = JSONObject()
+        .put("providerEnabled", providerEnabled(false))
+        .put("chatgptEnabled", providerEnabled(true))
         .put("endpoint", config.endpoint)
         .put("model", config.model)
         .put("hasKey", config.apiKey.isNotBlank())
@@ -587,7 +590,7 @@ class NekoAgentPanel(
         if (value.chatgpt) "chatgpt" else "api:${value.endpoint}"
 
     private fun effectiveImageInput(): Boolean {
-        if (!config.imageInput) return false
+        if (!config.imageInput || !providerEnabled(config.chatgpt)) return false
         return modelsSource != modelSource(config) || models.none { it.id == config.model && it.imageInput == false }
     }
 
@@ -1243,7 +1246,7 @@ class NekoAgentPanel(
             .filter { it.role == "user" || it.role == "assistant" }
         val skill = selectedSkill(session)
         // 配置在 UI 线程取快照，后台线程不再读可变字段。
-        val configSnapshot = config.copy(imageInput = effectiveImageInput())
+        val configSnapshot = config.copy(imageInput = effectiveImageInput(), providerEnabled = providerEnabled(config.chatgpt))
         val turnWebSource = session.webAppSource
         val turnExtensions = NekoExtensionTools(turnWebSource)
         val profileInstructions = profiles.list().firstOrNull { it.id == session.profileId }?.markdown.orEmpty()
@@ -1482,16 +1485,29 @@ class NekoAgentPanel(
 
     private fun saveConfig(message: JSONObject) {
         val endpoint = message.optString("endpoint").trim().ifBlank { config.endpoint }
-        val apiKey = message.optString("apiKey").trim().ifBlank { config.apiKey }
+        val newKey = message.optString("apiKey").trim()
+        if (endpoint != config.endpoint && newKey.isEmpty() && config.apiKey.isNotBlank() &&
+            !android.net.Uri.parse(endpoint).let { url ->
+                val old = android.net.Uri.parse(config.endpoint)
+                url.scheme == old.scheme && url.authority == old.authority
+            }) {
+            notice("服务地址已更换，请填写该服务的密钥。", error = true)
+            return
+        }
+        val apiKey = newKey.ifBlank { config.apiKey }
         val chatgpt = message.optBoolean("chatgpt", config.chatgpt)
-        if (chatgpt && !chatgptAccount.pluginEnabled()) {
-            notice("请先启用 ChatGPT 账号插件", error = true); return
+        if (!providerEnabled(chatgpt)) {
+            notice("请先启用所选模型服务插件", error = true)
+            return
         }
         val sourceChanged = chatgpt != config.chatgpt || (!chatgpt && endpoint != config.endpoint)
         val suppliedModel = message.optString("model").trim()
-        val model = if (sourceChanged && (suppliedModel.isBlank() || suppliedModel == config.model))
-            if (chatgpt) chatgptAccount.selectedModel().orEmpty() else configStore?.selectedModel(false).orEmpty()
-        else suppliedModel.ifBlank { config.model }
+        val model = when {
+            suppliedModel.isNotBlank() -> suppliedModel
+            chatgpt -> chatgptAccount.selectedModel().orEmpty()
+            message.has("model") -> ""
+            else -> config.model
+        }
         if (chatgpt && model.isNotBlank() && model != chatgptAccount.selectedModel()) {
             if (modelsSource != "chatgpt" || models.none { it.id == model }) {
                 notice("请先从当前 ChatGPT 账号刷新并选择模型", error = true); return
@@ -1514,7 +1530,8 @@ class NekoAgentPanel(
         if (sourceChanged || credentialsChanged) clearModels()
         configStore?.save(config)
         notice("模型配置已保存")
-        sendState()
+        if (message.optBoolean("discover") && (!chatgpt || chatgptAccount.isConnected())) refreshModels()
+        else sendState()
     }
 
     private fun clearModels() {
@@ -1527,6 +1544,10 @@ class NekoAgentPanel(
     }
 
     private fun refreshModels(snapshot: AgentEngine.Config = config) {
+        if (!providerEnabled(snapshot.chatgpt)) {
+            notice("请先启用所选模型服务插件", error = true)
+            return
+        }
         val source = modelSource(snapshot)
         modelsPendingSource = source
         val request = ++modelsRequest
@@ -1541,7 +1562,8 @@ class NekoAgentPanel(
                 result.onSuccess { items ->
                     models = items
                     modelsSource = source
-                    if (source == "chatgpt") applyChatgptModelSelection(items)
+                    if (items.isEmpty()) modelsError = "当前连接没有可选模型。"
+                    else if (source == "chatgpt") applyChatgptModelSelection(items)
                 }.onFailure { error -> modelsError = error.message ?: "无法获取模型列表。" }
                 sendState()
             }
@@ -1554,11 +1576,8 @@ class NekoAgentPanel(
      */
     private fun applyChatgptModelSelection(items: List<HegimiModels.Item>) {
         if (items.isEmpty() || !chatgptAccount.isConnected()) return
-        val candidates = listOf(chatgptAccount.selectedModel().orEmpty(), config.model)
-            .filter { it.isNotBlank() }
-        val selected = candidates.firstNotNullOfOrNull { candidate ->
-            items.firstOrNull { it.id == candidate }
-        } ?: items.firstOrNull { it.isDefault } ?: items.first()
+        val saved = chatgptAccount.selectedModel()
+        val selected = items.firstOrNull { it.id == saved } ?: items.firstOrNull { it.isDefault } ?: items.first()
         val failure = runCatching { chatgptAccount.selectModel(selected.id) }.exceptionOrNull()
         if (failure != null) {
             modelsError = failure.message ?: "无法保存 ChatGPT 模型"
@@ -1693,11 +1712,26 @@ class NekoAgentPanel(
         }, "neko-plugin-text").apply { isDaemon = true }.start()
     }
 
+    private fun providerChanged(id: String, enabled: Boolean) {
+        val chatgpt = id == OFFICIAL_CHATGPT_PANEL_ID
+        if (!chatgpt && id != HegimiModelProviders.id(false)) return
+        if (chatgpt) chatgptAccount.pluginChanged(enabled)
+        runOnUi {
+            if (!enabled) {
+                val source = if (chatgpt) "chatgpt" else "api:"
+                if (modelsSource.startsWith(source) || modelsPendingSource.startsWith(source)) clearModels()
+                sessions.filter { it.busy && it.usageSource.startsWith(source) }
+                    .forEach { stopTurn(it, announce = false) }
+            }
+            sendState()
+        }
+    }
+
     private fun togglePlugin(id: String, enabled: Boolean) {
         if (id.isBlank()) return
         if (officialPlugins.any { it.first == id }) {
             officialPluginPrefs.edit().putBoolean(id, enabled).apply()
-            if (id == OFFICIAL_CHATGPT_PANEL_ID) chatgptAccount.pluginChanged(enabled)
+            providerChanged(id, enabled)
             broadcastPluginState(); return
         }
         Thread({
@@ -1998,7 +2032,7 @@ class NekoAgentPanel(
                     if (officialPlugins.any { it.first == id }) {
                         val enabled = args.getBoolean("enabled")
                         officialPluginPrefs.edit().putBoolean(id, enabled).apply()
-                        if (id == OFFICIAL_CHATGPT_PANEL_ID) chatgptAccount.pluginChanged(enabled)
+                        providerChanged(id, enabled)
                     }
                     else withPluginMutation { require(pluginStore.list().any { it.id == id }) { "插件不存在" }; pluginStore.setEnabled(id, args.getBoolean("enabled")) }
                     broadcastPluginState()
@@ -2248,6 +2282,7 @@ class NekoAgentPanel(
             "/agent/agent-workspace.js" to "neko-agent/agent-workspace.js",
             "/agent/agent-workspace.css" to "neko-agent/agent-workspace.css",
             "/agent/agent-settings.js" to "neko-agent/agent-settings.js",
+            "/agent/official-model-provider.js" to "neko-agent/official-model-provider.js",
             "/agent/agent-settings.css" to "neko-agent/agent-settings.css",
             "/agent/plugin-frame.html" to "neko-agent/plugin-frame.html",
             "/agent/plugin-frame.js" to "neko-agent/plugin-frame.js",
@@ -2264,6 +2299,7 @@ class NekoAgentPanel(
             "/agent/agent-workspace.js" to "application/javascript",
             "/agent/agent-workspace.css" to "text/css",
             "/agent/agent-settings.js" to "application/javascript",
+            "/agent/official-model-provider.js" to "application/javascript",
             "/agent/agent-settings.css" to "text/css",
             "/agent/plugin-frame.html" to "text/html",
             "/agent/plugin-frame.js" to "application/javascript",
@@ -2280,6 +2316,7 @@ class NekoAgentPanel(
             "/agent/agent-workspace.js" to "utf-8",
             "/agent/agent-workspace.css" to "utf-8",
             "/agent/agent-settings.js" to "utf-8",
+            "/agent/official-model-provider.js" to "utf-8",
             "/agent/agent-settings.css" to "utf-8",
             "/agent/plugin-frame.html" to "utf-8",
             "/agent/plugin-frame.js" to "utf-8",

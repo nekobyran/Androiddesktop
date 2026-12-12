@@ -32,5 +32,11 @@ AAR 由 AinaVol 的 `sdk/android-agent` 同源码构建；升级时替换 AAR �
 
 - AAR 已加入 Android 工程并随 APK 打包；`:app:compileDebugKotlin` 和 `:app:assembleDebug` 通过，`app-arm64-v8a-debug.apk` 包含 `lib/arm64-v8a/libainavol_embedded_agent.so`。
 - Android 12 ARM64 真机以 `.ainavolqa` 安装包运行 `AinavolEmbeddedAgentSdkTest`，JNI v1 版本查询、宿主打开/关闭和仅有 Agent Profile 的文本轮 `nativePrepare` 通过；测试包随后卸载。
-- `NekoAgentPanel.runTurn` 的 ChatGPT 纯文本轮已改走共享核心 `HegimiAinavolTurn`；对话历史按文本转录并入单条用户消息。图片轮与工具轮保留原路径，工具改由签名 APKG 提供后再切换。
+- 从 0.0.11 起，ChatGPT 计划的文本和图片请求共用现有的 `HegimiSiwcTurn`。纯文本轮不提供设备工具。账号插件接收流式终态和用量。共享核心的 `nativePrepare` 验收只覆盖请求准备，不代表已验证计划扣费。
+- 请求遵循 [OpenAI 的模型与推理说明](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference)。限额响应头字段参考 [OpenAI Codex](https://github.com/openai/codex/blob/main/codex-rs/codex-api/src/rate_limits.rs)。只在服务返回已用百分比和窗口时长时显示剩余比例，未返回时使用官方用量页。
 - 正式签名 `official.agent-loop`、`official.browser-actions`、hegimi 真实在线模型回合仍待完成。
+## 模型服务插件
+
+内置插件参考 [OpenCode 的插件启停方式](https://opencode.ai/docs/plugins/)。在 hegimi 的插件管理中可以分别启停「兼容 API 模型」和「ChatGPT 账号」。两者都停用后，模型设置页保留插件管理入口。
+
+宿主通过 HegimiModelProviders 注册 official-model-provider 与 official-chatgpt-account。前者使用兼容 API，后者使用账号授权和计划用量。模型列表与请求按同一插件分发。official-model-provider.js 提供设置页面，账号面板由 official-chatgpt-account.json 提供。密钥和账号令牌由 Android 宿主管理，不会随设置状态返回页面。这里使用的是 hegimi 的内置插件接口，不加载 OpenCode 的 npm 包。

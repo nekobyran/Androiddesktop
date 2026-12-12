@@ -53,6 +53,8 @@ internal class HegimiSiwcAccount private constructor(context: Context) {
     @Volatile private var busy = false
     @Volatile private var message = "尚未连接 ChatGPT"
     @Volatile private var errorCode: String? = null
+    private var usageGeneration = -1L
+    private var usageWindows = JSONArray()
     @Volatile private var rateLimit: JSONObject? = null
     @Volatile private var loginServer: ServerSocket? = null
     @Volatile private var attemptId: String? = null
@@ -199,9 +201,27 @@ internal class HegimiSiwcAccount private constructor(context: Context) {
             .put("email", current?.optString("email")?.ifBlank { null } ?: JSONObject.NULL)
             .put("plan", JSONObject.NULL).put("verificationUrl", JSONObject.NULL).put("userCode", JSONObject.NULL)
             .put("credits", JSONObject().put("kind", "unavailable").put("balance", JSONObject.NULL))
-            .put("windows", JSONArray()).put("usageUrl", protocol.getString("usage_url"))
+            .put("windows", if (connected && usageGeneration == credentialGeneration) usageWindows else JSONArray())
+            .put("usageUrl", protocol.getString("usage_url"))
             .put("showPlanNotice", connected && !prefs.getBoolean("plan_notice_ack", false))
             .put("rateLimit", rateLimit ?: JSONObject.NULL)
+    }
+
+    // Header names follow openai/codex, codex-rs/codex-api/src/rate_limits.rs.
+    @Synchronized fun updateUsageWindows(connection: HttpURLConnection) {
+        if (!activeRequests.containsKey(connection)) return
+        val windows = JSONArray()
+        for (window in listOf("primary", "secondary")) {
+            val prefix = "x-codex-$window"
+            val used = connection.getHeaderField("$prefix-used-percent")?.toDoubleOrNull() ?: continue
+            val minutes = connection.getHeaderField("$prefix-window-minutes")?.toIntOrNull() ?: continue
+            if (minutes > 0 && used in 0.0..100.0) {
+                windows.put(JSONObject().put("minutes", minutes).put("remaining", 100.0 - used))
+            }
+        }
+        usageGeneration = credentialGeneration
+        usageWindows = windows
+        publish()
     }
 
     fun reportResponseError(code: String, detail: String) {

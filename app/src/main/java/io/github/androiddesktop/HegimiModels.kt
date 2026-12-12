@@ -24,14 +24,30 @@ internal object HegimiModels {
     }
 
     fun fetch(config: AgentEngine.Config, account: HegimiSiwcAccount): List<Item> =
-        if (config.chatgpt) siwc(account) else api(config)
+        HegimiModelProviders.forConfig(config).listModels(config, account)
+
+    internal fun compatible(config: AgentEngine.Config): List<Item> = api(config)
+
+    internal fun chatGpt(account: HegimiSiwcAccount): List<Item> = siwc(account)
+
+    fun chatEndpoint(value: String): String {
+        val url = URL(value)
+        val path = url.path.trimEnd('/')
+        val suffix = when {
+            path.isEmpty() -> "/v1/chat/completions"
+            path.endsWith("/v1") -> "$path/chat/completions"
+            else -> path
+        }
+        return URL(url.protocol, url.host, url.port, suffix + (url.query?.let { "?$it" } ?: "")).toString()
+    }
 
     private fun api(config: AgentEngine.Config): List<Item> {
         require(config.apiKey.isNotBlank()) { "请先配置 API 密钥。" }
-        val endpoint = URL(config.endpoint)
-        val path = endpoint.path.trimEnd('/').removeSuffix("/chat/completions") + "/models"
+        val endpoint = URL(chatEndpoint(config.endpoint))
+        val path = endpoint.path.trimEnd('/').removeSuffix("/chat/completions") + "/models" + (endpoint.query?.let { "?$it" } ?: "")
         val connection = URL(endpoint.protocol, endpoint.host, endpoint.port, path).openConnection() as HttpURLConnection
         try {
+            connection.instanceFollowRedirects = false
             connection.requestMethod = "GET"
             connection.connectTimeout = 20_000
             connection.readTimeout = 30_000
@@ -59,6 +75,10 @@ internal object HegimiModels {
             if (model.optString(catalog.getString("visibility_field")) != catalog.getString("visible_value")) continue
             val id = model.getString(catalog.getString("id_field"))
             models.add(Item(id, model.optString(catalog.getString("label_field")).ifBlank { id },
+                contextTokens = model.optInt("context_window").takeIf { it > 0 },
+                imageInput = model.optJSONArray("input_modalities")?.let { modes ->
+                    (0 until modes.length()).any { modes.optString(it) == "image" }
+                },
                 isDefault = models.isEmpty()))
         }
         return models

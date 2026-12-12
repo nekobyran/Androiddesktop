@@ -35,7 +35,8 @@ internal class HegimiSiwcTurn(
             input.put(message(item.role, item.text, if (config.imageInput && item.role == "user") item.images else emptyList()))
         }
         input.put(message("user", userMessage, images))
-        val tools = toolDefinitions()
+        // Text-only sessions must not disclose or authorize desktop tools.
+        val tools = if (images.isEmpty()) JSONArray() else toolDefinitions()
         val allowedTools = (0 until tools.length()).map { tools.getJSONObject(it).getString("name") }.toSet()
         val completedCalls = HashSet<String>()
         try {
@@ -80,6 +81,7 @@ internal class HegimiSiwcTurn(
                     val text = texts.joinToString("\n")
                     return if (text.isNotBlank()) result(text) else result(error = "模型未返回文本。")
                 }
+                check(tools.length() > 0) { "纯文本对话不允许调用工具。" }
                 for (call in calls) {
                     if (Thread.currentThread().isInterrupted) throw InterruptedException()
                     val name = call.getString("name")
@@ -173,6 +175,7 @@ internal class HegimiSiwcTurn(
             conn.setRequestProperty("Accept", "text/event-stream")
             conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
             val status = conn.responseCode
+            account.updateUsageWindows(conn)
             val requestId = conn.getHeaderField("x-request-id").orEmpty()
             if (status !in 200..299) {
                 val raw = conn.errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText().take(16_384) }.orEmpty()
@@ -180,7 +183,8 @@ internal class HegimiSiwcTurn(
                 val error = parsed?.optJSONObject("error")
                 val code = error?.optString("code").orEmpty()
                 val param = error?.optString("param").orEmpty()
-                val detail = parsed?.opt("detail")?.takeIf { it is String }?.toString().orEmpty().take(500)
+                val detail = ((parsed?.opt("detail") as? String)
+                    ?: (error?.opt("message") as? String)).orEmpty().take(500)
                 val message = "ChatGPT 请求失败（HTTP " + status + ")" +
                     (if (code.isBlank()) "" else " · " + code) +
                     (if (param.isBlank()) "" else " · " + param) +
@@ -207,7 +211,9 @@ internal class HegimiSiwcTurn(
                         val code = error?.optString("code").orEmpty()
                         val param = error?.optString("param").orEmpty()
                         val reason = response?.optJSONObject("incomplete_details")?.optString("reason").orEmpty()
+                        val detail = (error?.opt("message") as? String).orEmpty().take(500)
                         throw SiwcResponseFailure(code, "ChatGPT 响应未完成" +
+                            (if (detail.isBlank()) "" else " · " + detail) +
                             (if (code.isBlank()) "" else " · " + code) +
                             (if (param.isBlank()) "" else " · " + param) +
                             (if (reason.isBlank()) "" else " · " + reason) +

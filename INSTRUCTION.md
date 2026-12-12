@@ -47,6 +47,9 @@
 
 ## 6. hegimi 与 AinaVol
 
+- HM（hegimi）相关的新增功能和修改都必须通过插件实现，包括界面、交互、账号授权、额度展示、模型选择、模型请求和工具。优先扩展现有插件，沿用统一的发现、授权、启停和隔离机制。
+- 只有现有插件接口无法满足需求、确实必须修改核心时，才允许改动宿主或共享核心。修改前说明插件接口缺少的能力和必须改动核心的原因。核心只补充必要的通用接口，具体界面和业务逻辑仍由插件实现。
+
 - AinaVol 是两项目共用框架的上游。hegimi 的共用 Agent 核心、协议和插件机制优先在 AinaVol 改进，Androiddesktop 按明确版本接入，并提供 Android 平台的窗口、权限和执行适配。
 - hegimi 新增功能按插件合同交付。内置官方插件与用户插件共用发现、授权、启停和隔离机制。
 - hegimi 的内置 AI 使用 `app/libs/ainavol-embedded-agent-v1-api24.aar` 中的 `ai.ainavol.sdk.EmbeddedAgentNative`。Kotlin 入口为 `AinavolEmbeddedAgentSdk`；模型循环、模型目录、设置和工具都由已验证 APKG 插件提供，不在 Kotlin 层复制 Agent 循环或工具实现。
