@@ -304,16 +304,14 @@ internal fun MainActivity.DesktopHost.buildDock(): View {
                 FrameLayout(this)
             }
             dockSurface.apply {
-                clipToOutline = true
-                elevation = dp(Material3Tokens.ElevationLevel4Dp).toFloat()
                 background = Material3Tokens.surface(
                     if (this is BlurView) Color.TRANSPARENT else effectiveSurfaceColor,
-                    radius,
-                    borderColor,
-                    1,
+                    0,
                 )
             }
-            dockGlass = dockSurface
+            dockGlass = DockMagnifyingSurface(dockSurface, customization.dockDirection, radius.toFloat(), borderColor).apply {
+                elevation = dp(Material3Tokens.ElevationLevel4Dp).toFloat()
+            }
             dockViewport = viewport
             dockViewport.elevation = dockGlass.elevation + dp(1)
 
@@ -1575,6 +1573,7 @@ private fun MainActivity.DesktopHost.dockHoverTerrainContains(rawX: Float, rawY:
 private fun MainActivity.DesktopHost.dockViewContains(view: View, rawX: Float, rawY: Float): Boolean {
     with(hostActivity) {
         if (!view.isShown) return false
+        if (view is DockMagnifyingSurface && view.containsExpansion(rawX, rawY)) return true
         val bounds = Rect()
         if (!view.getGlobalVisibleRect(bounds)) return false
         val origin = IntArray(2)
@@ -1596,7 +1595,7 @@ private fun MainActivity.DesktopHost.dockPointerCell(
         val pointer = if (vertical) rawY else rawX
         val location = IntArray(2)
         val centers = FloatArray(items.size)
-        var hitsItem = false
+        var hitsItem = (dockGlass as DockMagnifyingSurface).containsExpansion(rawX, rawY)
         items.forEachIndexed { index, item ->
             item.container.getLocationOnScreen(location)
             val visualStart = if (vertical) location[1].toFloat() else location[0].toFloat()
@@ -1607,7 +1606,7 @@ private fun MainActivity.DesktopHost.dockPointerCell(
             centers[index] = start + extent * 0.5f
             if (pointer >= start && pointer < start + extent) hitsItem = true
         }
-        if (!hitsItem) return null
+        if (!hitsItem && pointer !in centers.first()..centers.last()) return null
         if (centers.size == 1) return 0.5f
         if (pointer <= centers.first()) return 0.5f
         if (pointer >= centers.last()) return centers.lastIndex + 0.5f
@@ -1669,80 +1668,7 @@ private fun MainActivity.DesktopHost.applyDockMagnification(
             )
             require(layout.size == items.size * 4) { "Rust dock interaction returned ${layout.size} values for ${items.size} items" }
             val duration = if (animate) customization.dockHoverAnimationMs.toLong() else 0L
-            items.forEachIndexed { index, item ->
-                val scale = layout[index * 4]
-                val mainOffset = layout[index * 4 + 1]
-                val lift = layout[index * 4 + 2]
-                val glowAlpha = layout[index * 4 + 3]
-                val containerX = if (vertical) 0f else mainOffset
-                val containerY = if (vertical) mainOffset else 0f
-                val (liftX, liftY) = when (customization.dockDirection) {
-                    DesktopBarDirection.Bottom -> 0f to -lift
-                    DesktopBarDirection.Top -> 0f to lift
-                    DesktopBarDirection.Left -> lift to 0f
-                    DesktopBarDirection.Right -> -lift to 0f
-                }
-                when (customization.dockDirection) {
-                    DesktopBarDirection.Bottom -> {
-                        item.icon.pivotX = item.icon.width * 0.5f
-                        item.icon.pivotY = item.icon.height.toFloat()
-                    }
-                    DesktopBarDirection.Top -> {
-                        item.icon.pivotX = item.icon.width * 0.5f
-                        item.icon.pivotY = 0f
-                    }
-                    DesktopBarDirection.Left -> {
-                        item.icon.pivotX = 0f
-                        item.icon.pivotY = item.icon.height * 0.5f
-                    }
-                    DesktopBarDirection.Right -> {
-                        item.icon.pivotX = item.icon.width.toFloat()
-                        item.icon.pivotY = item.icon.height * 0.5f
-                    }
-                }
-                item.container.animate().cancel()
-                item.icon.animate().cancel()
-                item.glow.animate().cancel()
-                if (duration == 0L) {
-                    item.container.translationX = containerX
-                    item.container.translationY = containerY
-                    item.icon.scaleX = scale
-                    item.icon.scaleY = scale
-                    item.icon.translationX = liftX
-                    item.icon.translationY = liftY
-                    item.icon.translationZ = dp(6) * glowAlpha
-                    item.glow.alpha = glowAlpha
-                    item.glow.translationX = liftX
-                    item.glow.translationY = liftY
-                    item.glow.scaleX = 0.86f + 0.14f * scale
-                    item.glow.scaleY = 0.86f + 0.14f * scale
-                } else {
-                    item.container.animate()
-                        .translationX(containerX)
-                        .translationY(containerY)
-                        .setDuration(duration)
-                        .setInterpolator(MotionTokens.EaseOut)
-                        .start()
-                    item.icon.animate()
-                        .scaleX(scale)
-                        .scaleY(scale)
-                        .translationX(liftX)
-                        .translationY(liftY)
-                        .translationZ(dp(6) * glowAlpha)
-                        .setDuration(duration)
-                        .setInterpolator(MotionTokens.EaseOut)
-                        .start()
-                    item.glow.animate()
-                        .alpha(glowAlpha)
-                        .translationX(liftX)
-                        .translationY(liftY)
-                        .scaleX(0.86f + 0.14f * scale)
-                        .scaleY(0.86f + 0.14f * scale)
-                        .setDuration(duration)
-                        .setInterpolator(MotionTokens.EaseOut)
-                        .start()
-                }
-            }
+            (dockGlass as DockMagnifyingSurface).move(items, layout, (baseExtent + dp(4)).toFloat(), duration)
         }
     }
 }
@@ -1752,53 +1678,13 @@ private fun MainActivity.DesktopHost.resetDockMagnification() {
         with(hostActivity) {
             if (!dockMagnificationApplied) return
             dockMagnificationApplied = false
-            val duration = customization.dockHoverAnimationMs.toLong()
             val items = currentDockMagnificationItems()
-            Log.i("AndroiddesktopDock", "hover reset items=${items.size} durationMs=$duration")
-            items.forEach { item ->
-                item.container.animate().cancel()
-                item.icon.animate().cancel()
-                item.glow.animate().cancel()
-                if (duration == 0L) {
-                    item.container.translationX = 0f
-                    item.container.translationY = 0f
-                    item.icon.scaleX = 1f
-                    item.icon.scaleY = 1f
-                    item.icon.translationX = 0f
-                    item.icon.translationY = 0f
-                    item.icon.translationZ = 0f
-                    item.glow.alpha = 0f
-                    item.glow.translationX = 0f
-                    item.glow.translationY = 0f
-                    item.glow.scaleX = 1f
-                    item.glow.scaleY = 1f
-                } else {
-                    item.container.animate()
-                        .translationX(0f)
-                        .translationY(0f)
-                        .setDuration(duration)
-                        .setInterpolator(MotionTokens.EaseOut)
-                        .start()
-                    item.icon.animate()
-                        .scaleX(1f)
-                        .scaleY(1f)
-                        .translationX(0f)
-                        .translationY(0f)
-                        .translationZ(0f)
-                        .setDuration(duration)
-                        .setInterpolator(MotionTokens.EaseOut)
-                        .start()
-                    item.glow.animate()
-                        .alpha(0f)
-                        .translationX(0f)
-                        .translationY(0f)
-                        .scaleX(1f)
-                        .scaleY(1f)
-                        .setDuration(duration)
-                        .setInterpolator(MotionTokens.EaseOut)
-                        .start()
-                }
-            }
+            val first = items.firstOrNull()?.container
+            val extent = if (customization.dockDirection.vertical) first?.height else first?.width
+            val rest = FloatArray(items.size * 4) { if (it % 4 == 0) 1f else 0f }
+            (dockGlass as DockMagnifyingSurface).move(
+                items, rest, ((extent ?: 0) + dp(4)).toFloat(), customization.dockHoverAnimationMs.toLong(),
+            )
         }
     }
 }
