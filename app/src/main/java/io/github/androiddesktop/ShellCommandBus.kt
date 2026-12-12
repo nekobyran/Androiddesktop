@@ -373,10 +373,24 @@ class ShellCommandBus(
 
     fun screenshotWindow(windowId: Int, path: String): ShellCommandResult {
         val target = host ?: return ShellCommandResult(false, "错误：窗口宿主未接线")
+        if (windowId < 0) return ShellCommandResult(false, "错误：窗口 id 无效")
+        if (windowId != 0 && target.listWindows().none { it.windowId == windowId }) {
+            return ShellCommandResult(false, "错误：窗口 $windowId 不存在（用 window list 查看可用窗口）")
+        }
         if (path.isBlank()) return ShellCommandResult(false, "错误：截图路径不能为空")
         val absolutePath = resolvePath(path)
-        return if (target.screenshotWindow(windowId, absolutePath)) ShellCommandResult(true, "截图已保存：$absolutePath")
-        else ShellCommandResult(false, "错误：截图失败，窗口可能不存在、无可绘制内容或路径不可写")
+        WindowCapture.clearFailure(windowId)
+        if (target.screenshotWindow(windowId, absolutePath)) {
+            return ShellCommandResult(true, "截图已保存：$absolutePath")
+        }
+        return ShellCommandResult(
+            false,
+            WindowCapture.takeFailure(windowId) ?: if (windowId == 0) {
+                "错误：桌面截图失败。当前可见内嵌窗口的虚拟显示帧或本地视图不可用，或路径不可写；不会回退到物理屏幕。"
+            } else {
+                "错误：截图失败。目标窗口没有可用的虚拟显示或应用本地视图，或路径不可写；不会回退到物理屏幕。"
+            },
+        )
     }
 
     fun ideAction(args: List<String>): ShellCommandResult = host?.ideAction(args) ?: ShellCommandResult(false, "错误：IDE 未接线")
@@ -644,8 +658,10 @@ class ShellCommandBus(
         val h = host ?: return ShellCommandResult(false, "错误：窗口控制未接线（ShellHost=null）")
         return when (sub) {
             "list", "ls" -> {
-                val windows = h.listWindows()
-                if (windows.isEmpty()) return ShellCommandResult(true, "（当前没有打开的窗口）")
+                val reported = h.listWindows()
+                val desktop = reported.firstOrNull { it.windowId == 0 }
+                    ?: ShellWindowInfo(0, "桌面", "", focused = reported.none { it.focused })
+                val windows = listOf(desktop) + reported.filterNot { it.windowId == 0 }
                 val text = buildString {
                     appendLine("桌面窗口（${windows.size}）：")
                     windows.forEach { w ->
@@ -659,11 +675,13 @@ class ShellCommandBus(
             }
             "focus" -> {
                 val id = args.getOrNull(1)?.toIntOrNull() ?: return usage("window focus <id>")
+                if (id == 0) return ShellCommandResult(false, "错误：桌面窗口 0 不支持聚焦，仅支持观察和截图", 1)
                 val ok = onMainThread(false) { h.focusWindow(id) }
                 ShellCommandResult(ok, if (ok) "已聚焦窗口 $id" else "聚焦失败：窗口 $id 不存在")
             }
             "close", "kill" -> {
                 val id = args.getOrNull(1)?.toIntOrNull() ?: return usage("window close <id>")
+                if (id == 0) return ShellCommandResult(false, "错误：桌面窗口 0 不支持关闭，仅支持观察和截图", 1)
                 if (h.listWindows().none { it.windowId == id }) {
                     return ShellCommandResult(false, "关闭失败：窗口 $id 不存在（用 window list 查看可用窗口）", 1)
                 }
@@ -672,6 +690,7 @@ class ShellCommandBus(
             }
             "minimize", "min" -> {
                 val id = args.getOrNull(1)?.toIntOrNull() ?: return usage("window minimize <id>")
+                if (id == 0) return ShellCommandResult(false, "错误：桌面窗口 0 不支持最小化，仅支持观察和截图", 1)
                 if (h.listWindows().none { it.windowId == id }) {
                     return ShellCommandResult(false, "最小化失败：窗口 $id 不存在", 1)
                 }
@@ -680,6 +699,7 @@ class ShellCommandBus(
             }
             "maximize", "max", "fullscreen", "restore" -> {
                 val id = args.getOrNull(1)?.toIntOrNull() ?: return usage("window maximize <id>")
+                if (id == 0) return ShellCommandResult(false, "错误：桌面窗口 0 不支持最大化，仅支持观察和截图", 1)
                 if (h.listWindows().none { it.windowId == id }) {
                     return ShellCommandResult(false, "最大化失败：窗口 $id 不存在", 1)
                 }
@@ -689,7 +709,7 @@ class ShellCommandBus(
             "screenshot", "shot" -> {
                 val id = args.getOrNull(1)?.toIntOrNull() ?: return usage("window screenshot <id> <path>")
                 val rawPath = args.getOrNull(2) ?: return usage("window screenshot <id> <path>")
-                if (h.listWindows().none { it.windowId == id }) {
+                if (id < 0 || (id != 0 && h.listWindows().none { it.windowId == id })) {
                     return ShellCommandResult(false, "截图失败：窗口 $id 不存在（用 window list 查看可用窗口）", 1)
                 }
                 val path = resolvePath(rawPath)
@@ -698,31 +718,38 @@ class ShellCommandBus(
                 if (parent != null && !parent.canWrite()) {
                     return ShellCommandResult(false, "截图失败：路径不可写 $path（换一个可写目录，如应用 home）", 1)
                 }
+                WindowCapture.clearFailure(id)
                 val ok = h.screenshotWindow(id, path)
                 val saved = ok && java.io.File(path).let { it.isFile && it.length() > 0 }
+                val failure = WindowCapture.takeFailure(id)
                 ShellCommandResult(
                     saved,
                     if (saved) "已保存窗口 $id 截图：$path"
-                    else "截图失败：窗口 $id 未能渲染到 $path（窗口可能已关闭或路径不可写）",
+                    else failure ?: "截图失败：窗口 $id 未能渲染到 $path（窗口可能已关闭或路径不可写）",
                 )
             }
             "tap" -> {
                 val id = args.getOrNull(1)?.toIntOrNull() ?: return usage("window tap <id> <x> <y>")
+                if (id == 0) return ShellCommandResult(false, "错误：桌面窗口 0 不支持点击，不会向物理屏注入输入", 1)
                 val x = args.getOrNull(2)?.toIntOrNull() ?: return usage("window tap <id> <x> <y>")
                 val y = args.getOrNull(3)?.toIntOrNull() ?: return usage("window tap <id> <x> <y>")
                 if (h.listWindows().none { it.windowId == id }) {
                     return ShellCommandResult(false, "点击失败：窗口 $id 不存在（用 window list 查看可用窗口）", 1)
                 }
-                val ok = onMainThread(false) { h.tapWindow(id, x, y) }
+                val result = windowAction(
+                    id,
+                    "tap",
+                    JSONObject().put("x", x).put("y", y),
+                )
                 ShellCommandResult(
-                    ok,
-                    if (ok) "已在窗口 $id ($x,$y) 点击"
-                    else "点击失败：窗口 $id 未响应 ($x,$y)，窗口可能已关闭或坐标越界",
+                    result.success,
+                    if (result.success) "已在窗口 $id ($x,$y) 点击" else result.output,
+                    result.exitCode,
                 )
             }
             else -> usage(
-                "window list | focus <id> | close <id> | minimize <id> | maximize <id> | " +
-                    "screenshot <id> <path> | tap <id> <x> <y>",
+                "window list（0 为桌面） | focus <id> | close <id> | minimize <id> | maximize <id> | " +
+                    "screenshot <id> <path>（0 为桌面） | tap <id> <x> <y>",
             )
         }
     }
@@ -856,12 +883,12 @@ class ShellCommandBus(
         |  neko files copy <绝对源文件> <绝对目标目录>  复制普通文件（JSON）
         |  neko media info <绝对文件路径>    读取媒体信息（JSON）
         |  neko office info <绝对文件路径>   读取办公文档信息（JSON）
-        |  window list                       列出桌面窗口
+        |  window list                       列出桌面窗口（id 0 为桌面）
         |  window focus <id>                 聚焦窗口
         |  window close <id>                 关闭窗口
         |  window minimize <id>              最小化窗口
         |  window maximize <id>              最大化 / 还原窗口
-        |  window shot <id> <path>           截取指定窗口
+        |  window shot <id> <path>           截取窗口或桌面（id 0）
         |  window tap <id> <x> <y>           点击指定窗口坐标
         |  sys info                          设备信息
         |  system open '/path/file with spaces' [choose]  打开文件（可选选择应用）

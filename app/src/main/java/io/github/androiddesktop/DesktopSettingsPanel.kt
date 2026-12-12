@@ -683,8 +683,8 @@ class DesktopSettingsPanel(
 
     private fun buildDisplayPage(parent: LinearLayout) = with(parent) {
                 addView(toggleRow("保持屏幕常亮", "桌面运行期间保持屏幕点亮", state.keepScreenOn) { update { copy(keepScreenOn = it) } })
-        addView(toggleRow("自动隐藏系统顶栏", "隐藏 Android 状态栏；从屏幕边缘滑动可临时呼出", state.hideSystemStatusBar) { update { copy(hideSystemStatusBar = it) } })
         if (state.displayMode == DesktopDisplayMode.Desktop) {
+            addView(toggleRow("自动隐藏系统顶栏", "从屏幕边缘滑动可临时显示状态栏", state.hideSystemStatusBar) { update { copy(hideSystemStatusBar = it) } })
             addView(toggleRow("锁定横屏", "关闭后允许跟随设备方向", state.lockLandscape) { update { copy(lockLandscape = it) } })
         }
         addView(toggleRow("高帧率（90 / 120 Hz）", "优先选择设备支持的最高刷新率", state.highRefreshRate) { update { copy(highRefreshRate = it) } })
@@ -720,6 +720,7 @@ class DesktopSettingsPanel(
 
     private fun buildDesktopPage(parent: LinearLayout) = with(parent) {
         addView(choiceRow("桌面显示模式", DesktopDisplayMode.entries, state.displayMode, ::displayModeLabel) { mode ->
+            if (mode != DesktopDisplayMode.Desktop) DesktopSessionService.stop(context)
             update { copy(displayMode = mode) }
             renderCategory(Category.Desktop, animate = false)
         })
@@ -746,6 +747,12 @@ class DesktopSettingsPanel(
         }
         if (state.displayMode == DesktopDisplayMode.Desktop) {
             addView(toggleRow("领航工作台", "顶栏工作台概览与窗口快速切换", state.workbenchEnabled) { update { copy(workbenchEnabled = it) } })
+            addView(boundToggleRow(
+                "后台桌面会话",
+                "切换应用后仍可读取和操作本桌面窗口，不录制系统屏幕。可从通知结束本次会话。",
+                DesktopSessionService.requested,
+                bind = DesktopSessionService.Companion::bind,
+            ))
         }
         buildDesktopGridSettings(this)
         addView(toggleRow("双击打开", "启动台项目需双击后启动", state.doubleClickOpen) { update { copy(doubleClickOpen = it) } })
@@ -2040,7 +2047,15 @@ class DesktopSettingsPanel(
                 .start()
         }
     }
-    private fun toggleRow(name: String, supportingText: String?, checked: Boolean, onChanged: (Boolean) -> Unit): View =
+    private fun toggleRow(
+        name: String, supportingText: String?, checked: Boolean, onChanged: (Boolean) -> Unit,
+    ): View = boundToggleRow(name, supportingText, checked, bind = { toggle ->
+        toggle.setOnCheckedChangeListener { _, enabled -> onChanged(enabled) }
+    })
+
+    private fun boundToggleRow(
+        name: String, supportingText: String?, checked: Boolean, bind: (MaterialSwitch) -> Unit,
+    ): View =
         LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -2060,7 +2075,7 @@ class DesktopSettingsPanel(
             addView(MaterialSwitch(context).apply {
                 isChecked = checked
                 contentDescription = name
-                setOnCheckedChangeListener { _, enabled -> onChanged(enabled) }
+                bind(this)
             }, LayoutParams(LayoutParams.WRAP_CONTENT, dp(48)).apply { marginStart = dp(18) })
         }
 

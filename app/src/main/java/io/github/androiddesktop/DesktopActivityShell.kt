@@ -127,6 +127,7 @@ internal fun MainActivity.DesktopHost.buildDesktopShell(): View {
             desktopLayer = MobileHomeGestureLayout(
                 context = this,
                 enabled = ::mobileHomeGestureAllowed,
+                onSelect = { desktopItemHost.beginMobileSelection() },
                 onStart = ::beginMobileDrawerGesture,
                 onProgress = ::setMobileDrawerProgress,
                 onEnd = ::finishMobileDrawerGesture,
@@ -835,6 +836,11 @@ internal fun MainActivity.DesktopHost.applyUiDisplayProfile(profile: GlobalUiSca
 internal fun MainActivity.DesktopHost.applySystemBarVisibility(value: DesktopCustomization) {
     with(hostActivity) {
         WindowCompat.getInsetsController(window, window.decorView).apply {
+            if (value.displayMode == DesktopDisplayMode.Android) {
+                systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
+                show(WindowInsetsCompat.Type.systemBars())
+                return@apply
+            }
             systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             hide(WindowInsetsCompat.Type.navigationBars())
             if (value.hideSystemStatusBar) {
@@ -934,6 +940,7 @@ private fun MainActivity.DesktopHost.applyDesktopCustomizationNow(updated: Deskt
                 applyWorkspaceResources(niriManager.snapshot())
             }
             if (displayModeChanged) {
+                if (isDesktopItemHostInitialized) desktopItemHost.endMobileSelection()
                 desktopLayer.isClickable = updated.displayMode == DesktopDisplayMode.Android
                 if (updated.displayMode == DesktopDisplayMode.Android) voyageWorkbench?.close()
                 if (isToolsPanelInitialized) {

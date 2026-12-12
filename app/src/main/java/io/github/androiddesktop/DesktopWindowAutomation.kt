@@ -1,9 +1,14 @@
 package io.github.androiddesktop
 
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Rect
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.text.InputType
 import android.text.method.PasswordTransformationMethod
+import android.util.Log
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.SurfaceView
@@ -20,17 +25,73 @@ object DesktopWindowAutomation {
     private const val MAX_DEPTH = 18
     private const val MAX_TEXT = 500
 
+    /**
+     * Draws only a View owned by this process. This path deliberately does not use
+     * WindowManager, MediaProjection or Display 0, so it remains available while the
+     * host Activity is stopped and never reads pixels outside this app's window.
+     */
+    fun captureLocal(view: View, done: (Bitmap?) -> Unit) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            Handler(Looper.getMainLooper()).post { captureLocal(view, done) }
+            return
+        }
+        var completed = false
+        fun finish(bitmap: Bitmap?) {
+            if (completed) {
+                bitmap?.recycle()
+                return
+            }
+            completed = true
+            done(bitmap)
+        }
+        if (!view.isAttachedToWindow || view.width <= 0 || view.height <= 0) {
+            finish(null)
+            return
+        }
+        val bitmap = try {
+            Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+        } catch (error: RuntimeException) {
+            Log.w(TAG, "Unable to allocate local capture bitmap", error)
+            finish(null)
+            return
+        } catch (error: OutOfMemoryError) {
+            Log.w(TAG, "Local capture bitmap exceeds available memory", error)
+            finish(null)
+            return
+        }
+        var drawn = false
+        try {
+            view.draw(Canvas(bitmap))
+            drawn = true
+        } catch (error: RuntimeException) {
+            Log.w(TAG, "Unable to draw application-owned View", error)
+        } catch (error: OutOfMemoryError) {
+            Log.w(TAG, "Local capture drawing exceeded available memory", error)
+        }
+        if (!drawn) {
+            bitmap.recycle()
+            finish(null)
+        } else {
+            finish(bitmap)
+        }
+    }
+
+    private const val TAG = "DesktopWindowAutomation"
+
     /** Bounds are local to [view]; supplied state describes the owner's window lifecycle. */
     fun observe(view: View, state: JSONObject): ShellCommandResult {
         val started = SystemClock.elapsedRealtimeNanos()
         val result = try {
             val nodes = JSONArray()
             var truncated = false
-            fun visit(node: View, parent: Int, depth: Int) {
+            fun visit(node: View, parent: Int, depth: Int, ancestorVisible: Boolean) {
+                // Activity stop clears isShown for the whole window, but this app-owned
+                // View tree remains valid and must stay observable while backgrounded.
                 if (nodes.length() >= MAX_NODES || depth > MAX_DEPTH) {
                     truncated = true
                     return
                 }
+                val effectivelyVisible = ancestorVisible && node.visibility == View.VISIBLE
                 val rect = Rect(0, 0, node.width, node.height)
                 if (node !== view && view is ViewGroup) view.offsetDescendantRectToMyCoords(node, rect)
                 val password = isPassword(node)
@@ -40,7 +101,8 @@ object DesktopWindowAutomation {
                     .put("class", node.javaClass.name)
                     .put("bounds", JSONObject().put("left", rect.left).put("top", rect.top)
                         .put("right", rect.right).put("bottom", rect.bottom))
-                    .put("visible", node.isShown)
+                    .put("visible", effectivelyVisible && node.width > 0 && node.height > 0)
+                    .put("shown", node.isShown)
                     .put("visibility", when (node.visibility) { View.VISIBLE -> "visible"; View.INVISIBLE -> "invisible"; else -> "gone" })
                     .put("enabled", node.isEnabled)
                     .put("clickable", node.isClickable)
@@ -65,14 +127,15 @@ object DesktopWindowAutomation {
                 if (node is ViewGroup) {
                     for (i in 0 until node.childCount) {
                         if (nodes.length() >= MAX_NODES) { truncated = true; break }
-                        visit(node.getChildAt(i), index, depth + 1)
+                        visit(node.getChildAt(i), index, depth + 1, effectivelyVisible)
                     }
                 }
             }
-            visit(view, -1, 0)
+            visit(view, -1, 0, true)
             ShellCommandResult(true, JSONObject().put("state", state).put("coordinate_space", "view_local")
                 .put("nodes", nodes).put("truncated", truncated).toString())
-        } catch (error: Throwable) {
+        } catch (error: RuntimeException) {
+            Log.w(TAG, "View observation failed", error)
             WindowAutomationMetrics.record("observe", elapsedMsSince(started))
             throw error
         }
@@ -92,7 +155,8 @@ object DesktopWindowAutomation {
                 "tap", "swipe" -> touch(frame, operation, args)
                 else -> ShellCommandResult(false, "错误：不支持窗口操作 $action")
             }
-        } catch (error: Throwable) {
+        } catch (error: RuntimeException) {
+            Log.w(TAG, "View interaction failed", error)
             WindowAutomationMetrics.record(operation, elapsedMsSince(started))
             throw error
         }

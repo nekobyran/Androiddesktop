@@ -7,6 +7,7 @@ import io.github.androiddesktop.files.AndroidFileManagerController
 import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 /** 将当前桌面实例的应用、窗口和系统操作接入命令总线。 */
@@ -67,6 +68,18 @@ class ShellHostAdapter(
 
 /** 把桌面窗口内容写成 PNG，供 `neko window screenshot` 使用。 */
 object WindowCapture {
+    private val failures = ConcurrentHashMap<Int, String>()
+
+    fun clearFailure(windowId: Int) {
+        failures.remove(windowId)
+    }
+
+    fun reportFailure(windowId: Int, message: String) {
+        failures[windowId] = message
+    }
+
+    fun takeFailure(windowId: Int): String? = failures.remove(windowId)
+
     /**
      * 调用方在后台等待，窗口查询和抓帧在主线程发起。
      * 提供的位图由此方法保存并回收。

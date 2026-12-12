@@ -19,6 +19,7 @@ import android.sun.security.x509.X500Name
 import android.sun.security.x509.X509CertImpl
 import android.sun.security.x509.X509CertInfo
 import io.github.muntashirakon.adb.AbsAdbConnectionManager
+import io.github.muntashirakon.adb.AdbConnection
 import io.github.muntashirakon.adb.AdbStream
 import io.github.muntashirakon.adb.android.AdbMdns
 import java.io.ByteArrayOutputStream
@@ -90,6 +91,7 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
     @Volatile private var wirelessCoreRelayInstalled = false
     @Volatile private var wirelessCoreClasspathPath: String? = null
     @Volatile private var wirelessCoreRuntimePath: String? = null
+    private val streamOpenLock = Any()
     private val wirelessCoreRelayOpenLock = Any()
 
     fun coreBootstrapDiagnostic(): String =
@@ -244,6 +246,49 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
         }
     }
 
+    private fun openAdbStreamBounded(
+        manager: AndroidAdbConnectionManager,
+        destination: String,
+        timeoutMs: Long,
+    ): AdbStream {
+        val connection = manager.getAdbConnection() ?: throw IOException("ADB 尚未连接")
+        val future = ADB_SHELL_EXECUTOR.submit<AdbStream> {
+            // libadb 用递增序号分配流。只串行化开流，不在等待远端响应时持有连接管理器的锁。
+            synchronized(streamOpenLock) { connection.open(destination) }
+        }
+        val boundedTimeoutMs = timeoutMs.coerceIn(MIN_SHELL_COMMAND_TIMEOUT_MS, MAX_SHELL_COMMAND_TIMEOUT_MS)
+        return try {
+            future.get(boundedTimeoutMs, TimeUnit.MILLISECONDS)
+        } catch (timeout: TimeoutException) {
+            closeAdbConnection(connection)
+            future.cancel(true)
+            throw IOException("ADB stream open timed out after ${boundedTimeoutMs}ms", timeout)
+        } catch (interrupted: InterruptedException) {
+            Thread.currentThread().interrupt()
+            closeAdbConnection(connection)
+            future.cancel(true)
+            throw IOException("ADB stream open interrupted", interrupted)
+        } catch (execution: ExecutionException) {
+            val cause = execution.cause ?: execution
+            if (cause is IOException) throw cause
+            if (cause is InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw IOException("ADB stream open interrupted", cause)
+            }
+            throw IOException("ADB stream open failed: ${cause.javaClass.simpleName}", cause)
+        }
+    }
+
+    private fun closeAdbConnection(connection: AdbConnection) {
+        ADB_SHELL_EXECUTOR.execute {
+            try {
+                connection.close()
+            } catch (error: IOException) {
+                android.util.Log.w("AndroiddesktopAdb", "关闭超时的无线连接失败", error)
+            }
+        }
+    }
+
     private fun openWirelessCoreRelay(
         manager: AndroidAdbConnectionManager,
         name: String,
@@ -259,25 +304,7 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
             append(" --nice-name=adesktop_core_relay io.github.androiddesktop.ShellCoreMain")
             append(" --relay ").append(shellQuote(name))
         }
-        val future = RELAY_OPEN_EXECUTOR.submit<AdbStream> {
-            synchronized(RELAY_OPEN_LOCK) { manager.openStream("exec:$command") }
-        }
-        return try {
-            future.get(RELAY_OPEN_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-        } catch (timeout: TimeoutException) {
-            runCatching { manager.disconnect() }
-            future.cancel(true)
-            throw IOException("wireless core relay start timed out", timeout)
-        } catch (interrupted: InterruptedException) {
-            Thread.currentThread().interrupt()
-            runCatching { manager.disconnect() }
-            future.cancel(true)
-            throw IOException("wireless core relay start interrupted", interrupted)
-        } catch (execution: ExecutionException) {
-            val cause = execution.cause ?: execution
-            if (cause is IOException) throw cause
-            throw IOException("wireless core relay start failed: ${cause.javaClass.simpleName}", cause)
-        }
+        return openAdbStreamBounded(manager, "exec:$command", RELAY_OPEN_TIMEOUT_MS)
     }
 
     private fun awaitRelayReady(duplex: AdbRelayDuplex) {
@@ -343,8 +370,7 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
             future.get(CORE_BOOTSTRAP_TIMEOUT_MS, TimeUnit.MILLISECONDS)
         } catch (timeout: TimeoutException) {
             lastCoreBootstrapStage = "bootstrap-timeout"
-            lastCoreBootstrapDetail = "total timeout ${CORE_BOOTSTRAP_TIMEOUT_MS}ms; disconnecting libadb transport"
-            runCatching { AndroidAdbConnectionManager.getInstance(appContext).disconnect() }
+            lastCoreBootstrapDetail = "total timeout ${CORE_BOOTSTRAP_TIMEOUT_MS}ms"
             future.cancel(true)
             BootstrapResult(false, false, "Wireless ADB CORE 启动总超时（${CORE_BOOTSTRAP_TIMEOUT_MS}ms）· ${coreBootstrapDiagnostic()}")
         } catch (interrupted: InterruptedException) {
@@ -686,7 +712,7 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
 
         init {
             check(manager.isConnected) { "ADB is not connected" }
-            stream = manager.openStream(BOOTSTRAP_SHELL_SERVICE)
+            stream = openAdbStreamBounded(manager, BOOTSTRAP_SHELL_SERVICE, ADB_STREAM_OPEN_TIMEOUT_MS)
             input = stream.openInputStream()
             output = stream.openOutputStream()
         }
@@ -765,7 +791,7 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
         require(command.isNotBlank())
         val manager = AndroidAdbConnectionManager.getInstance(appContext)
         check(manager.isConnected) { "ADB is not connected" }
-        val stream = manager.openStream("shell:$command")
+        val stream = openAdbStreamBounded(manager, "shell:$command", ADB_STREAM_OPEN_TIMEOUT_MS)
         try {
             Thread.sleep(dispatchGraceMs.coerceIn(80L, 800L))
         } finally {
@@ -798,7 +824,7 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
         check(manager.isConnected) { "ADB 未连接；请先完成无线调试配对并连接" }
         require(remotePath.isNotBlank()) { "远端路径不能为空" }
         val local = File(localPath)
-        manager.openStream("sync:").use { stream ->
+        openAdbStreamBounded(manager, "sync:", ADB_STREAM_OPEN_TIMEOUT_MS).use { stream ->
             val sync = AdbFileSync(stream.openInputStream(), stream.openOutputStream().buffered(4096))
             if (push) {
                 val mode = sync.stat(remotePath)
@@ -855,10 +881,11 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
         require(command.isNotBlank())
         val manager = AndroidAdbConnectionManager.getInstance(appContext)
         check(manager.isConnected) { "ADB is not connected" }
+        val connection = manager.getAdbConnection() ?: throw IOException("ADB 尚未连接")
         val boundedTimeoutMs = if (apk != null) timeoutMs else timeoutMs.coerceIn(MIN_SHELL_COMMAND_TIMEOUT_MS, MAX_SHELL_COMMAND_TIMEOUT_MS)
         val streamRef = AtomicReference<AdbStream?>(null)
         val future = ADB_SHELL_EXECUTOR.submit<String> {
-            val stream = manager.openStream("$servicePrefix$command")
+            val stream = synchronized(streamOpenLock) { connection.open("$servicePrefix$command") }
             streamRef.set(stream)
             stream.use { adbStream ->
                 if (apk != null) {
@@ -907,14 +934,15 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
             future.get(boundedTimeoutMs, TimeUnit.MILLISECONDS)
         } catch (timeout: TimeoutException) {
             lastCoreBootstrapStage = "adb-shell-timeout"
-            lastCoreBootstrapDetail = "shell stream exceeded ${boundedTimeoutMs}ms; forcing close/disconnect"
+            lastCoreBootstrapDetail = "shell stream exceeded ${boundedTimeoutMs}ms; forcing connection close"
             runCatching { streamRef.get()?.close() }
-            runCatching { manager.disconnect() }
+            closeAdbConnection(connection)
             future.cancel(true)
             throw IOException("ADB shell stream timeout after ${boundedTimeoutMs}ms")
         } catch (interrupted: InterruptedException) {
             Thread.currentThread().interrupt()
             runCatching { streamRef.get()?.close() }
+            closeAdbConnection(connection)
             future.cancel(true)
             throw IOException("ADB shell interrupted", interrupted)
         } catch (execution: ExecutionException) {
@@ -937,8 +965,9 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
         private const val CORE_RUNTIME_POLL_INTERVAL_MS = 150L
         private const val SHELL_COMMAND_TIMEOUT_MS = 4_000L
         private const val MIN_SHELL_COMMAND_TIMEOUT_MS = 250L
-                private const val MAX_SHELL_COMMAND_TIMEOUT_MS = 15_000L
-                private const val BOOTSTRAP_SHELL_SERVICE = "shell:"
+        private const val MAX_SHELL_COMMAND_TIMEOUT_MS = 15_000L
+        private const val ADB_STREAM_OPEN_TIMEOUT_MS = 8_000L
+        private const val BOOTSTRAP_SHELL_SERVICE = "shell:"
         private val ADB_BOOTSTRAP_EXECUTOR = Executors.newCachedThreadPool { runnable ->
             Thread(runnable, "Androiddesktop-adb-bootstrap").apply { isDaemon = true }
         }
@@ -952,10 +981,6 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
         private val RELAY_READY_MARKER = byteArrayOf(0x41, 0x44, 0x52, 0x4C)
         private const val RELAY_OPEN_TIMEOUT_MS = 6_000L
         private const val RELAY_READY_TIMEOUT_MS = 10_000L
-        private val RELAY_OPEN_LOCK = Any()
-        private val RELAY_OPEN_EXECUTOR = Executors.newCachedThreadPool { runnable ->
-            Thread(runnable, "Androiddesktop-core-relay-open").apply { isDaemon = true }
-        }
 
         @Volatile
         private var instance: AndroidAdbBridge? = null

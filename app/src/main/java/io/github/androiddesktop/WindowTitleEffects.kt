@@ -112,7 +112,7 @@ internal class WindowTitleEffects(
     }
     private val updateSurface = object : Runnable {
         override fun run() {
-            if (!active() || !isShown || embedded == null) return
+            if (!active() || !isShown || embedded?.titleBarUsesViewLayer() != false) return
             requestSurfaceStrip()
             postDelayed(this, if (surfaceCopySucceeded) SurfaceUpdateMs else SurfaceRetryMs)
         }
@@ -299,6 +299,10 @@ internal class WindowTitleEffects(
 
     private fun scheduleSurfaceUpdates() {
         removeCallbacks(updateSurface)
+        if (embedded?.titleBarUsesViewLayer() == true) {
+            clearSurfaceFrame()
+            return
+        }
         if (active() && isAttachedToWindow && isShown && embedded != null && surfaceSamplingAllowed) {
             post(updateSurface)
         }
@@ -309,6 +313,10 @@ internal class WindowTitleEffects(
     private fun requestSurfaceStrip() {
         if (Build.VERSION.SDK_INT < 26 || surfaceCopyInFlight || !surfaceSamplingAllowed || width <= 0 || height <= 0) return
         val embeddedView = embedded ?: return
+        if (embeddedView.titleBarUsesViewLayer()) {
+            clearSurfaceFrame()
+            return
+        }
         val source = embeddedView.titleBarCaptureSurface()
         if (source == null || secureActivityWindow(context)) {
             surfaceCopySucceeded = false
@@ -364,6 +372,15 @@ internal class WindowTitleEffects(
             bitmap.recycle()
             surfaceFrame = null
             surfaceCopySucceeded = false
+            softwareDirty = true
+            invalidate()
+        }
+    }
+
+    private fun clearSurfaceFrame() {
+        surfaceCopySucceeded = false
+        if (surfaceFrame != null) {
+            surfaceFrame = null
             softwareDirty = true
             invalidate()
         }

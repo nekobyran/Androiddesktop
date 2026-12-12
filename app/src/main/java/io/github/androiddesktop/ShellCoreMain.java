@@ -897,17 +897,18 @@ public final class ShellCoreMain {
                 if (x == null) return "ERR invalid x";
                 if (y == null) return "ERR invalid y";
                 final TrustedDisplaySession session = displaySession(displayId);
-                final InputPoint point = session == null ? new InputPoint(x, y) : session.mapInput(x, y, false);
-                if (point == null) return "ERR tap outside mirrored content";
-                final int inputDisplayId = session == null ? displayId : session.inputSourceDisplayId;
-                if (session != null && !session.mirror) {
-                    try { return session.tap(point.x, point.y); }
-                    catch (Exception error) { return "ERR tap " + errorChain(error); }
+                if (session == null) {
+                    if (displayId != 0) return "ERR trusted display not owned id=" + displayId;
+                    final long now = android.os.SystemClock.uptimeMillis();
+                    final String down = InputInjector.touch(displayId, MotionEvent.ACTION_DOWN, x, y, now, now);
+                    if (!down.startsWith("OK")) return down;
+                    return InputInjector.touch(displayId, MotionEvent.ACTION_UP, x, y, now,
+                            android.os.SystemClock.uptimeMillis());
                 }
-                final long now = android.os.SystemClock.uptimeMillis();
-                final String down = InputInjector.touch(inputDisplayId, MotionEvent.ACTION_DOWN, point.x, point.y, now, now);
-                if (!down.startsWith("OK")) return down;
-                return InputInjector.touch(inputDisplayId, MotionEvent.ACTION_UP, point.x, point.y, now, android.os.SystemClock.uptimeMillis());
+                final InputPoint point = session.mapInput(x, y, false);
+                if (point == null) return "ERR tap outside mirrored content";
+                try { return session.tap(point.x, point.y); }
+                catch (Exception error) { return "ERR tap " + errorChain(error); }
             }
             case "touch": {
                 if (parts.length != 7) return "ERR usage touch|displayId|action|x|y|downTime|eventTime";
@@ -922,11 +923,17 @@ public final class ShellCoreMain {
                 if (x == null || y == null) return "ERR invalid coordinates";
                 if (downTime == null || eventTime == null || downTime < 0L || eventTime < downTime) return "ERR invalid event time";
                 final TrustedDisplaySession session = displaySession(displayId);
-                final InputPoint point = session == null ? new InputPoint(x, y) : session.mapInput(x, y, false);
+                if (session == null) {
+                    if (displayId != 0) return "ERR trusted display not owned id=" + displayId;
+                    return InputInjector.touch(displayId, action, x, y, downTime, eventTime);
+                }
+                final InputPoint point = session.mapInput(x, y, false);
                 if (point == null) return "ERR touch outside mirrored content";
-                return InputInjector.touch(
-                        session == null ? displayId : session.inputSourceDisplayId,
-                        action, point.x, point.y, downTime, eventTime);
+                try {
+                    return session.touch(action, point.x, point.y, downTime, eventTime);
+                } catch (Exception error) {
+                    return "ERR touch " + errorChain(error);
+                }
             }
             case "key": {
                 if (parts.length != 3) return "ERR usage key|displayId|keyCode";
@@ -935,11 +942,21 @@ public final class ShellCoreMain {
                 if (displayId == null) return "ERR invalid displayId";
                 if (keyCode == null) return "ERR invalid keyCode";
                 final TrustedDisplaySession session = displaySession(displayId);
-                final int inputDisplayId = session == null ? displayId : session.inputSourceDisplayId;
+                if (session == null && displayId != 0) return "ERR trusted display not owned id=" + displayId;
                 final long now = android.os.SystemClock.uptimeMillis();
-                final String down = InputInjector.key(inputDisplayId, KeyEvent.ACTION_DOWN, keyCode, now, now, 0, 0);
-                if (!down.startsWith("OK")) return down;
-                return InputInjector.key(inputDisplayId, KeyEvent.ACTION_UP, keyCode, now, android.os.SystemClock.uptimeMillis(), 0, 0);
+                try {
+                    final String down = session == null
+                            ? InputInjector.key(displayId, KeyEvent.ACTION_DOWN, keyCode, now, now, 0, 0)
+                            : session.key(KeyEvent.ACTION_DOWN, keyCode, now, now, 0, 0);
+                    if (!down.startsWith("OK")) return down;
+                    return session == null
+                            ? InputInjector.key(displayId, KeyEvent.ACTION_UP, keyCode, now,
+                                    android.os.SystemClock.uptimeMillis(), 0, 0)
+                            : session.key(KeyEvent.ACTION_UP, keyCode, now,
+                                    android.os.SystemClock.uptimeMillis(), 0, 0);
+                } catch (Exception error) {
+                    return "ERR key " + errorChain(error);
+                }
             }
             case "key-event": {
                 if (parts.length != 8) return "ERR usage key-event|displayId|action|keyCode|downTime|eventTime|metaState|repeatCount";
@@ -960,9 +977,16 @@ public final class ShellCoreMain {
                     return "ERR invalid key state";
                 }
                 final TrustedDisplaySession session = displaySession(displayId);
-                return InputInjector.key(
-                        session == null ? displayId : session.inputSourceDisplayId,
-                        action, keyCode, downTime, eventTime, metaState, repeatCount);
+                if (session == null) {
+                    if (displayId != 0) return "ERR trusted display not owned id=" + displayId;
+                    return InputInjector.key(
+                            displayId, action, keyCode, downTime, eventTime, metaState, repeatCount);
+                }
+                try {
+                    return session.key(action, keyCode, downTime, eventTime, metaState, repeatCount);
+                } catch (Exception error) {
+                    return "ERR key-event " + errorChain(error);
+                }
             }
             case "pointer": {
                 if (parts.length != 8) return "ERR usage pointer|displayId|action|x|y|buttons|actionButton|metaState";
@@ -987,8 +1011,12 @@ public final class ShellCoreMain {
                         || action == MotionEvent.ACTION_HOVER_EXIT;
                 final InputPoint point = session.mapInput(x, y, clampToSourceEdge);
                 if (point == null) return "ERR pointer outside mirrored content";
-                return InputInjector.pointer(displayId, session.inputSourceDisplayId,
-                        action, point.x, point.y, buttons, actionButton, metaState);
+                try {
+                    return session.pointer(
+                            action, point.x, point.y, buttons, actionButton, metaState);
+                } catch (Exception error) {
+                    return "ERR pointer " + errorChain(error);
+                }
             }
             case "scroll": {
                 if (parts.length != 8) return "ERR usage scroll|displayId|x|y|hScroll|vScroll|buttons|metaState";
@@ -1009,8 +1037,12 @@ public final class ShellCoreMain {
                 if (session == null) return "ERR trusted display not owned id=" + displayId;
                 final InputPoint point = session.mapInput(x, y, false);
                 if (point == null) return "ERR scroll outside mirrored content";
-                return InputInjector.scroll(displayId, session.inputSourceDisplayId,
-                        point.x, point.y, hScroll, vScroll, buttons, metaState);
+                try {
+                    return session.scroll(
+                            point.x, point.y, hScroll, vScroll, buttons, metaState);
+                } catch (Exception error) {
+                    return "ERR scroll " + errorChain(error);
+                }
             }
             case "keyboard": {
                 if (parts.length != 6) return "ERR usage keyboard|displayId|action|keyCode|metaState|repeatCount";
@@ -1029,8 +1061,11 @@ public final class ShellCoreMain {
                 }
                 final TrustedDisplaySession session = displaySession(displayId);
                 if (session == null) return "ERR trusted display not owned id=" + displayId;
-                return InputInjector.keyboard(displayId, session.inputSourceDisplayId,
-                        action, keyCode, metaState, repeatCount);
+                try {
+                    return session.keyboard(action, keyCode, metaState, repeatCount);
+                } catch (Exception error) {
+                    return "ERR keyboard " + errorChain(error);
+                }
             }
             case "release-input": {
                 if (parts.length != 2) return "ERR usage release-input|displayId";
@@ -1038,7 +1073,11 @@ public final class ShellCoreMain {
                 if (displayId == null) return "ERR invalid displayId";
                 final TrustedDisplaySession session = displaySession(displayId);
                 if (session == null) return "ERR trusted display not owned id=" + displayId;
-                return InputInjector.release(displayId, session.inputSourceDisplayId);
+                try {
+                    return session.releaseInput();
+                } catch (Exception error) {
+                    return "ERR release-input " + errorChain(error);
+                }
             }
             default:
                 return "ERR unknown command";

@@ -1010,6 +1010,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 if (dismissTopmostDesktopOverlay()) return
+                if (desktopItemHost.endMobileSelection()) return
                 // 全屏前台时 Back 作为逃逸入口，先还原窗口而不是退出桌面。
                 val focusedId = niriManager.snapshot().focusedWindowId
                 if (webAppPanels[focusedId]?.handleBack() == true) return
@@ -1941,6 +1942,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     private fun syncCoreWorkspaceVisibility() = desktopHost.syncCoreWorkspaceVisibility()
 
     override fun onDestroy() {
+        if (!isChangingConfigurations) DesktopSessionService.stop(this)
         clearStartMenuBackdrop()
         onboardingOverlay.dismiss(complete = false)
         onboardingPermissions?.dispose()

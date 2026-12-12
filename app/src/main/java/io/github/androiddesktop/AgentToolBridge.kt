@@ -81,7 +81,7 @@ object AgentToolBridge {
         ),
         ToolSpec(
             name = "window_list",
-            description = "列出当前桌面窗口（包含窗口 id、标题、包名、聚焦状态）。",
+            description = "列出当前桌面窗口（包含窗口 id、标题、包名、聚焦状态）；id 0 表示桌面。",
             parameters = param(JSONObject(), emptyList()),
             buildCommand = { "window list" },
         ),
@@ -117,10 +117,10 @@ object AgentToolBridge {
         ),
         ToolSpec(
             name = "window_screenshot",
-            description = "截取指定窗口并保存为 PNG 到给定路径。",
+            description = "截取指定窗口并保存为 PNG。window_id=0 截取桌面；Android 应用窗口从该窗口的虚拟显示读取，内置界面只读取应用本地视图。宿主退后台时不切前台，也不回退到物理屏幕。",
             parameters = param(
                 JSONObject()
-                    .put("window_id", int("窗口 id"))
+                    .put("window_id", int("窗口 id；0 表示桌面"))
                     .put("path", str("保存路径，绝对路径或以应用 home 为基准的相对路径")),
                 listOf("window_id", "path"),
             ),
@@ -128,7 +128,7 @@ object AgentToolBridge {
         ),
         ToolSpec(
             name = "window_tap",
-            description = "在指定窗口的坐标系内点击 (x, y)。",
+            description = "在指定窗口内容坐标系内点击 (x, y)，走虚拟显示或应用本地视图，不聚焦窗口、不向物理屏注入输入。",
             parameters = param(
                 JSONObject()
                     .put("window_id", int("窗口 id"))
@@ -150,9 +150,9 @@ object AgentToolBridge {
         ),
         ToolSpec(
             name = "computer_action",
-            description = "观察或操作指定窗口：observe、text、key、tap、swipe。托管 Android 窗口返回实际显示资源状态及系统可访问树。系统节点的 bounds 可直接配合 coordinate_space=display 点击或滑动。隐藏或最小化窗口仍可操作，前提是窗口会话或可访问树可用。其他应用能力取决于授权和显示会话。",
+            description = "观察或操作指定窗口：observe、text、key、tap、swipe。window_id=0 仅支持 observe 且只读桌面本地视图；托管 Android 窗口在后台使用其虚拟显示，观察返回资源与可访问树，系统节点 bounds 可配合 coordinate_space=display。内置界面只对应用本地视图操作。不会切换到宿主前台、操作物理屏或其他前台应用；无可用会话或授权时明确拒绝。",
             parameters = param(JSONObject()
-                .put("window_id", int("窗口 ID"))
+                .put("window_id", int("窗口 ID；0 表示桌面，仅 observe"))
                 .put("action", str("observe/text/key/tap/swipe"))
                 .put("text", str("输入文字"))
                 .put("key", str("Android 键名或键码"))

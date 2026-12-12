@@ -1148,7 +1148,8 @@ object NiriWindowMotion {
     }
 
     private fun drawTextureSnapshots(root: View, view: View, canvas: Canvas, scale: Float) {
-        if (view.visibility != View.VISIBLE) return
+        // 内嵌应用由 captureLiveSnapshot 单独合成，不能再按普通媒体纹理读取一次。
+        if (view.visibility != View.VISIBLE || view is EmbeddedAppSurfaceView) return
         if (view is TextureView && view.isAvailable && view.width > 0 && view.height > 0) {
             val width = (view.width * scale).toInt().coerceIn(1, SNAPSHOT_MAX_EDGE_PX)
             val height = (view.height * scale).toInt().coerceIn(1, SNAPSHOT_MAX_EDGE_PX)

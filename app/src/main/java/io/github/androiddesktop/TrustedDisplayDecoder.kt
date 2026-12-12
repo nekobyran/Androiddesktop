@@ -31,6 +31,7 @@ class TrustedDisplayDecoder(
     private val onOutputAvailable: () -> Unit,
     private val onFrameRendered: () -> Unit,
     private val onError: (String) -> Unit,
+    private val recoverBlackFrame: Boolean = false,
 ) {
     private val running = AtomicBoolean(false)
     @Volatile private var socket: CoreLocalTransport.Connection? = null
@@ -110,10 +111,18 @@ class TrustedDisplayDecoder(
                     frameBudget.finishWork()
                     continue
                 }
+                // 连接时编码器可能位于一组帧的中间。等同步帧到达后再提交，
+                // 避免把缺少参考画面的增量帧当成首帧。
+                if ((!videoReceived || pendingConfig.size() > 0) &&
+                    flags and MediaCodec.BUFFER_FLAG_KEY_FRAME == 0
+                ) {
+                    frameBudget.finishWork()
+                    continue
+                }
                 var activeDecoder = decoder ?: error("trusted display decoder not initialized")
                 var inputPayload = payload
                 var inputSize = size
-                if (pendingConfig.size() > 0 && flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0) {
+                if (pendingConfig.size() > 0) {
                     if (supportsAdaptivePlayback(activeDecoder)) {
                         pendingConfig.write(payload, 0, size)
                         inputPayload = pendingConfig.toByteArray()
@@ -156,13 +165,19 @@ class TrustedDisplayDecoder(
         }
     }
 
-        private fun createStartedDecoder(): MediaCodec {
+    private fun createStartedDecoder(): MediaCodec {
         fun formatFor(codec: MediaCodec): MediaFormat =
             MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
                 setInteger(MediaFormat.KEY_FRAME_RATE, fps)
                 configureAdaptiveBounds(codec, this)
             }
-        val primary = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+        val recoveryCodec = if (recoverBlackFrame) findSoftwareAvcDecoderName(null) else null
+        val primary = if (recoveryCodec == null) {
+            MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+        } else {
+            Log.i(TAG, "Retry first visible frame with $recoveryCodec")
+            MediaCodec.createByCodecName(recoveryCodec)
+        }
         val primaryName = primary.name
         try {
             primary.configure(formatFor(primary), surface, null, 0)
@@ -203,12 +218,14 @@ class TrustedDisplayDecoder(
         }
     }
 
-    private fun findSoftwareAvcDecoderName(excludedName: String): String? =
+    private fun findSoftwareAvcDecoderName(excludedName: String?): String? =
         MediaCodecList(MediaCodecList.ALL_CODECS).codecInfos.firstOrNull { info ->
             !info.isEncoder &&
                 !info.name.equals(excludedName, ignoreCase = true) &&
                 info.supportedTypes.any { it.equals(MediaFormat.MIMETYPE_VIDEO_AVC, ignoreCase = true) } &&
-                isSoftwareCodec(info)
+                isSoftwareCodec(info) &&
+                info.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC).videoCapabilities
+                    .isSizeSupported(width, height)
         }?.name
 
     private fun isSoftwareCodec(info: MediaCodecInfo): Boolean {

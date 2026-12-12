@@ -507,6 +507,8 @@ class DesktopItemHost(
     fun switchProfile(profile: String): Boolean {
         val previousProfile = store.profile
         if (!store.useProfile(profile)) return false
+        // 配置档切换后旧选中项已经不在当前桌面，必须同步退出批选。
+        mobileSelection?.finish()
         // 桌面档保持独立并默认为空；仅移动档沿用首次迁移行为。
         selectedIds = emptySet()
         mobileRecycleBinDragActive = false
@@ -537,6 +539,7 @@ class DesktopItemHost(
         if (width <= 0 || height <= 0) return
         reflowIfMetricsChanged()
         if (recycleBinView != null) syncRecycleBinIcon()
+        mobileSelection?.onHostLayoutChanged()
     }
 
     /**
@@ -550,6 +553,7 @@ class DesktopItemHost(
         reflowIfMetricsChanged()
         // 网格步长没变时 applyGrid 不会跑，回收站仍要按新 padding 重新钳位。
         if (!gridWillReflow) syncRecycleBinIcon()
+        mobileSelection?.onHostLayoutChanged()
     }
 
     /**
@@ -631,7 +635,55 @@ class DesktopItemHost(
     private val itemViews = linkedMapOf<String, View>()
     private var selectedIds: Set<String> = emptySet()
     fun selectionViews(): Map<String, View> = itemViews
-    fun setSelectedItems(ids: Set<String>) { selectedIds = ids }
+    private var mobileSelection: MobileDesktopSelection? = null
+
+    fun setSelectedItems(ids: Set<String>) {
+        if (mobileSelection?.isActive == true) return
+        selectedIds = ids
+    }
+
+    /**
+     * 移动模式长按空白处进入批选。返回 true 表示已进入；桌面为空时返回 false。
+     * 工具栏、勾选反馈和批量动作都在 [MobileDesktopSelection] 内，选中集合同步到 selectedIds，
+     * 现有组拖动逻辑因此可以直接复用。
+     */
+    fun beginMobileSelection(): Boolean {
+        if (!mobileDrag()) return false
+        if (mobileSelection?.isActive == true) return true
+        closeFolderOverlay(immediate = true)
+        mobileRecycleBinDragActive = false
+        setMobileRecycleBinVisible(false)
+        val selection = mobileSelection ?: MobileDesktopSelection(
+            context = context,
+            layer = layer,
+            overlayLayer = overlayLayer,
+            store = store,
+            itemViews = { itemViews },
+            selectableRecords = {
+                store.load().filter(visibleItem).filter { it.parentFolderId == null }
+            },
+            dialogHost = dialogHost,
+            onSelectionChanged = { selectedIds = it },
+            onRefresh = { refresh(animate = true) },
+            onDelete = { records -> moveToRecycleBin(records) },
+        ).also { mobileSelection = it }
+        val started = selection.begin()
+        if (started) {
+            selectedIds = emptySet()
+            // 批选期间回收站不作为拖放落点，删除只能走工具栏的确认流程。
+            setMobileRecycleBinVisible(false)
+        }
+        return started
+    }
+
+    fun isMobileSelectionActive(): Boolean =
+        mobileDrag() && mobileSelection?.isActive == true
+
+    fun endMobileSelection(): Boolean {
+        val ended = mobileSelection?.finish() == true
+        if (ended) selectedIds = emptySet()
+        return ended
+    }
 
     /** 桌面回收站图标视图；常驻右下角，作为批量拖放落点。 */
     private var recycleBinView: View? = null
@@ -654,6 +706,7 @@ class DesktopItemHost(
         rawX: Float,
         rawY: Float,
     ): Boolean {
+        if (isMobileSelectionActive()) return false
         val bin = recycleBinView ?: return false
         if (bin.alpha <= 0f || !isOverRecycleBin(bin, rawX, rawY)) return false
         val record = store.load().firstOrNull {
@@ -740,6 +793,8 @@ class DesktopItemHost(
     private val interruptedMobileReflows = WeakHashMap<View, Int>()
 
     fun refresh(animate: Boolean = true, popId: String? = null) {
+        // 切回桌面模式后旧批选不能再接收点击或继续挂工具栏。
+        if (!mobileDrag()) mobileSelection?.finish()
         val generation = ++refreshGeneration
         val records = store.load().filter(visibleItem)
         val roots = records.filter { it.parentFolderId == null }
@@ -833,6 +888,7 @@ class DesktopItemHost(
             if (popId == record.id) popItem(view)
         }
         syncRecycleBinIcon()
+        mobileSelection?.onHostLayoutChanged()
     }
 
     /**
@@ -1468,7 +1524,11 @@ class DesktopItemHost(
 
         installGestures(container, record.id)
         container.setOnContextClickListener {
-            currentRecord(record.id)?.let { current -> showItemMenu(current, container) }
+            if (isMobileSelectionActive()) {
+                mobileSelection?.toggle(record.id)
+            } else {
+                currentRecord(record.id)?.let { current -> showItemMenu(current, container) }
+            }
             true
         }
         return container
@@ -1555,7 +1615,13 @@ class DesktopItemHost(
             // 没有双击动作，而 onSingleTapConfirmed 必须等完双击超时（约 300ms）才回调，
             // 表现为「点了没反应、过一会儿才弹面板」。这里在抬手当帧就打开。
             override fun onSingleTapUp(e: MotionEvent): Boolean {
-                if (!dragged && !longPressed) currentRecord(recordId)?.let { openRecord(it, view) }
+                if (!dragged && !longPressed) {
+                    if (isMobileSelectionActive()) {
+                        mobileSelection?.toggle(recordId)
+                    } else {
+                        currentRecord(recordId)?.let { openRecord(it, view) }
+                    }
+                }
                 return true
             }
 
@@ -1602,7 +1668,9 @@ class DesktopItemHost(
                     val dx = event.rawX - downRawX
                     val dy = event.rawY - downRawY
                     if (!dragged && !nativeFileDrag && longPressed && hypot(dx, dy) >= touchSlop) {
-                        val file = currentRecord(recordId)?.takeIf { it.kind == DesktopItemKind.File && selectedIds.size <= 1 }
+                        val file = currentRecord(recordId)?.takeIf {
+                            it.kind == DesktopItemKind.File && selectedIds.size <= 1 && !isMobileSelectionActive()
+                        }
                         if (file != null) {
                             nativeFileDrag = DesktopFileDrag(
                                 path = requireNotNull(file.filePath),
@@ -1637,7 +1705,12 @@ class DesktopItemHost(
                         view.y = (startY + dy).coerceIn(minY, maxY)
                         val centerX = view.x + view.width / 2f
                         val centerY = view.y + view.height / 2f
-                        val target = if (recordId in selectedIds && selectedIds.size > 1) null else findDropTarget(recordId, centerX, centerY)
+                        val groupDrag = isMobileSelectionActive() && recordId in selectedIds
+                        val target = if (groupDrag || (recordId in selectedIds && selectedIds.size > 1)) {
+                            null
+                        } else {
+                            findDropTarget(recordId, centerX, centerY)
+                        }
                         if (target?.id != hoverTargetId) {
                             setHoverTarget(hoverTargetId, false)
                             hoverTargetId = target?.id
@@ -1645,7 +1718,7 @@ class DesktopItemHost(
                             if (hoverTargetId != null) view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                             android.util.Log.i("AndroiddesktopDesktopItems", "hover source=$recordId target=${hoverTargetId ?: "none"}")
                         }
-                        applyGiveWay(recordId, hoverTargetId, centerX, centerY)
+                        if (!groupDrag) applyGiveWay(recordId, hoverTargetId, centerX, centerY)
                     }
                 }
                 MotionEvent.ACTION_UP -> {
@@ -1655,7 +1728,8 @@ class DesktopItemHost(
                         clearHoverAndGiveWay(recordId)
                         if (source != null) {
                             val bin = recycleBinView
-                            if (bin != null && isOverRecycleBin(bin, event.rawX, event.rawY)) {
+                            val groupDrag = isMobileSelectionActive() && recordId in selectedIds
+                            if (!isMobileSelectionActive() && bin != null && isOverRecycleBin(bin, event.rawX, event.rawY)) {
                                 val moving = if (recordId in selectedIds && selectedIds.size > 1) {
                                     store.load().filter { it.parentFolderId == null && it.id in selectedIds }
                                 } else {
@@ -1664,7 +1738,7 @@ class DesktopItemHost(
                                 clearHoverAndGiveWay(recordId)
                                 hoverTargetId = null
                                 moveToRecycleBin(moving)
-                            } else if (recordId in selectedIds && selectedIds.size > 1) {
+                            } else if (groupDrag || (recordId in selectedIds && selectedIds.size > 1)) {
                                 finishSelectedDrag(source, view)
                             } else {
                                 finishDrag(source, view, target)
@@ -1674,7 +1748,8 @@ class DesktopItemHost(
                     } else if (longPressed) {
                         // 长按期间没有产生位移，抬起时才弹菜单：拖动优先于菜单。
                         if (mobileDrag()) settleMobileItemAtSavedPosition(view, recordId)
-                        currentRecord(recordId)?.let { showItemMenu(it, view) }
+                        // 批选模式下长按不再弹单项菜单，避免误触删除或打开。
+                        if (!isMobileSelectionActive()) currentRecord(recordId)?.let { showItemMenu(it, view) }
                     } else {
                         if (mobileDrag()) {
                             settleMobileItemAtSavedPosition(view, recordId)
@@ -1731,7 +1806,8 @@ class DesktopItemHost(
                 }
             }
         }
-        setMobileRecycleBinVisible(true)
+        // 批选模式下不暴露回收站拖放落点，删除只能走确认流程。
+        setMobileRecycleBinVisible(!isMobileSelectionActive())
         view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
         view.bringToFront()
         view.elevation = dp(10).toFloat()
@@ -2069,6 +2145,7 @@ class DesktopItemHost(
     }
 
     private fun openRecord(record: DesktopItemRecord, anchor: View) {
+        if (isMobileSelectionActive()) return
         when (record.kind) {
             DesktopItemKind.Folder -> showFolder(record, anchor)
             DesktopItemKind.App -> resolveApp(instanceKeyFor(record.packageName, record.userId))?.let { launchApp(it, anchor) }
@@ -2077,6 +2154,7 @@ class DesktopItemHost(
     }
 
     private fun showItemMenu(record: DesktopItemRecord, anchor: View) {
+        if (isMobileSelectionActive()) return
         val items = when (record.kind) {
             DesktopItemKind.Folder -> listOf(
                 KotlinDesignActionMenu.Item(1, context.getString(R.string.desktop_item_open), iconRes = R.drawable.ic_open_24) { showFolder(record, anchor) },
@@ -2167,6 +2245,7 @@ class DesktopItemHost(
     }
 
     private fun showFolder(folder: DesktopItemRecord, anchor: View? = itemViews[folder.id]) {
+        if (isMobileSelectionActive()) return
         closeFolderOverlay(immediate = true)
         val currentFolder = currentRecord(folder.id)?.takeIf { it.kind == DesktopItemKind.Folder } ?: return
         val children = store.load().filter { it.parentFolderId == currentFolder.id && it.kind != DesktopItemKind.Folder && visibleItem(it) }

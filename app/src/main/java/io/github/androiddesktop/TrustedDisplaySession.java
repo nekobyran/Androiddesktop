@@ -54,6 +54,9 @@ final class TrustedDisplaySession implements AutoCloseable {
     private static final int MIRROR_SOURCE_DISPLAY_ID = 0;
     private static final int STREAM_MAGIC = 0x41445631; // "ADV1"
     private static final int MAX_STREAM_PACKET_BYTES = 8 * 1024 * 1024;
+    private static final long HIDDEN_INPUT_IDLE_MS = 8_000L;
+    private static final long HIDDEN_INPUT_FRAME_WAIT_MS = 600L;
+    private static final long HIDDEN_INPUT_SETTLE_MS = 250L;
     private static final ScheduledExecutorService IDLE_ENCODER_REAPER = Executors.newSingleThreadScheduledExecutor(runnable -> {
         Thread thread = new Thread(runnable, "Androiddesktop-idle-encoder-reaper");
         thread.setDaemon(true);
@@ -102,6 +105,10 @@ final class TrustedDisplaySession implements AutoCloseable {
     ScheduledFuture<?> idleRelease;
     long hiddenSinceMs;
     long idleReleaseGeneration;
+    volatile ImageReader hiddenInputReader;
+    ScheduledFuture<?> hiddenInputRelease;
+    long hiddenInputReleaseGeneration;
+    boolean hiddenInputSurfaceAttached;
     final Object clientLock = new Object();
     final List<EncodedPacket> codecConfig = new ArrayList<>();
     final List<EncodedPacket> remoteGop = new ArrayList<>();
@@ -145,6 +152,9 @@ final class TrustedDisplaySession implements AutoCloseable {
         this.legacyMirrorOutput = legacyMirrorOutput;
         this.displayId = displayId;
         this.inputSourceDisplayId = mirror ? MIRROR_SOURCE_DISPLAY_ID : displayId;
+        if (!mirror && inputSourceDisplayId == MIRROR_SOURCE_DISPLAY_ID) {
+            throw new IllegalArgumentException("task display must not target the physical display");
+        }
         this.streamServer = streamServer;
         this.streamName = streamServer.getLocalSocketAddress().getName();
         this.acceptThread = new Thread(this::acceptLoop, "Androiddesktop-display-accept-" + displayId);
@@ -495,7 +505,8 @@ final class TrustedDisplaySession implements AutoCloseable {
         }
         if (trusted && Build.VERSION.SDK_INT >= 34) {
             flags |= requiredDisplayFlag("VIRTUAL_DISPLAY_FLAG_OWN_FOCUS")
-                    | requiredDisplayFlag("VIRTUAL_DISPLAY_FLAG_DEVICE_DISPLAY_GROUP");
+                    | requiredDisplayFlag("VIRTUAL_DISPLAY_FLAG_DEVICE_DISPLAY_GROUP")
+                    | optionalDisplayFlag("VIRTUAL_DISPLAY_FLAG_STEAL_TOP_FOCUS_DISABLED");
         }
         return flags;
     }
@@ -847,6 +858,103 @@ final class TrustedDisplaySession implements AutoCloseable {
         encodeThread.start();
     }
 
+    /**
+     * A detached task display can lose its interactive windows. Keep a private sink attached only
+     * while hidden input is active, then let it drain. The sink is never exposed to the UI or a
+     * physical display; it exists solely to keep the display's window hierarchy input-capable.
+     */
+    private void prepareHiddenInputLocked() throws Exception {
+        if (mirror || visible) return;
+        cancelHiddenInputReleaseLocked();
+        try {
+            if (hiddenInputReader == null) {
+                hiddenInputReader = ImageReader.newInstance(1, 1, PixelFormat.RGBA_8888, 3);
+            }
+            if (!hiddenInputSurfaceAttached) {
+                attachHiddenInputSurfaceLocked();
+            }
+        } catch (Exception | Error failure) {
+            releaseHiddenInputLocked();
+            throw failure;
+        }
+    }
+
+    private static final class HiddenFrames {
+        static final Handler handler;
+        static {
+            HandlerThread thread = new HandlerThread("Androiddesktop-hidden-frames");
+            thread.start();
+            handler = new Handler(thread.getLooper());
+        }
+    }
+
+    private void attachHiddenInputSurfaceLocked() throws Exception {
+        try {
+            virtualDisplay.setSurface(hiddenInputReader.getSurface());
+            hiddenInputSurfaceAttached = true;
+            final Image frame = awaitLatestImage(hiddenInputReader, HIDDEN_INPUT_FRAME_WAIT_MS);
+            if (frame != null) frame.close();
+            // 持续释放隐藏显示产生的缓冲，避免输入等待期间图像队列填满。
+            hiddenInputReader.setOnImageAvailableListener(reader -> {
+                synchronized (TrustedDisplaySession.this) {
+                    if (!hiddenInputSurfaceAttached || reader != hiddenInputReader) return;
+                    Image next = reader.acquireLatestImage();
+                    if (next != null) next.close();
+                }
+            }, HiddenFrames.handler);
+            Thread.sleep(HIDDEN_INPUT_SETTLE_MS);
+        } catch (Exception | Error failure) {
+            detachHiddenInputSurfaceLocked();
+            throw failure;
+        }
+    }
+
+    private static Image awaitLatestImage(ImageReader reader, long timeoutMs) throws InterruptedException {
+        final long deadline = android.os.SystemClock.uptimeMillis() + timeoutMs;
+        do {
+            final Image image = reader.acquireLatestImage();
+            if (image != null) return image;
+            Thread.sleep(20L);
+        } while (android.os.SystemClock.uptimeMillis() < deadline);
+        return null;
+    }
+
+    private void detachHiddenInputSurfaceLocked() {
+        if (!hiddenInputSurfaceAttached) return;
+        hiddenInputSurfaceAttached = false;
+        hiddenInputReader.setOnImageAvailableListener(null, null);
+        virtualDisplay.setSurface(null);
+    }
+
+    private void cancelHiddenInputReleaseLocked() {
+        hiddenInputReleaseGeneration++;
+        if (hiddenInputRelease != null) {
+            hiddenInputRelease.cancel(false);
+            hiddenInputRelease = null;
+        }
+    }
+
+    private void armHiddenInputReleaseLocked() {
+        if (mirror || visible || hiddenInputReader == null || closed) return;
+        cancelHiddenInputReleaseLocked();
+        final long generation = hiddenInputReleaseGeneration;
+        hiddenInputRelease = IDLE_ENCODER_REAPER.schedule(() -> {
+            synchronized (TrustedDisplaySession.this) {
+                if (generation != hiddenInputReleaseGeneration || visible || closed) return;
+                hiddenInputRelease = null;
+                releaseHiddenInputLocked();
+            }
+        }, HIDDEN_INPUT_IDLE_MS, TimeUnit.MILLISECONDS);
+    }
+
+    private void releaseHiddenInputLocked() {
+        cancelHiddenInputReleaseLocked();
+        detachHiddenInputSurfaceLocked();
+        final ImageReader reader = hiddenInputReader;
+        hiddenInputReader = null;
+        if (reader != null) reader.close();
+    }
+
     synchronized void setVisible(boolean requested) throws Exception {
         setVisible(requested, 8_000L);
     }
@@ -857,8 +965,10 @@ final class TrustedDisplaySession implements AutoCloseable {
         if (idleRelease != null) { idleRelease.cancel(false); idleRelease = null; }
         if (!requested) {
             long now = android.os.SystemClock.elapsedRealtime();
-            if (visible) hiddenSinceMs = now;
-            setOutputSurface(null);
+            if (visible) {
+                hiddenSinceMs = now;
+                setOutputSurface(null);
+            }
             visible = false;
             synchronized (clientLock) { closeClientLocked(); }
             if (encoderSlot != null) encoderSlot.markIdle(this::releaseIdleEncoder);
@@ -870,6 +980,7 @@ final class TrustedDisplaySession implements AutoCloseable {
             }, remainingMs, TimeUnit.MILLISECONDS);
             return;
         }
+        releaseHiddenInputLocked();
         if (!mirror) ActivityTaskRouter.applyDisplayConfiguration(displayId, density, fontScale);
         if (encoderSlot == null) encoderSlot = ENCODERS.acquire();
         else encoderSlot.markActive();
@@ -981,12 +1092,22 @@ final class TrustedDisplaySession implements AutoCloseable {
     synchronized String accessibility() throws Exception {
         if (closed) throw new IllegalStateException("display session closed");
         if (visible) return DisplayAccessibility.observe(displayId);
-        // A detached virtual display can lose interactive windows. Attach a temporary sink
-        // while querying, without starting the video encoder or changing window focus.
+        if (hiddenInputReader != null) {
+            prepareHiddenInputLocked();
+            try {
+                return DisplayAccessibility.observe(displayId);
+            } finally {
+                armHiddenInputReleaseLocked();
+            }
+        }
+        // Query through the same transient sink used by hidden input. This keeps the task's
+        // interactive windows published without starting the video encoder.
         ImageReader sink = ImageReader.newInstance(1, 1, PixelFormat.RGBA_8888, 2);
         try {
             virtualDisplay.setSurface(sink.getSurface());
-            Thread.sleep(250L);
+            final Image frame = awaitLatestImage(sink, HIDDEN_INPUT_FRAME_WAIT_MS);
+            if (frame != null) frame.close();
+            Thread.sleep(HIDDEN_INPUT_SETTLE_MS);
             return DisplayAccessibility.observe(displayId);
         } finally {
             virtualDisplay.setSurface(null);
@@ -997,25 +1118,14 @@ final class TrustedDisplaySession implements AutoCloseable {
     /** Keep a hidden task display active until its complete atomic tap is dispatched. */
     synchronized String tap(int x, int y) throws Exception {
         if (closed) throw new IllegalStateException("display session closed");
-        if (visible) {
+        if (mirror || visible) {
             final long now = android.os.SystemClock.uptimeMillis();
             final String down = InputInjector.touch(inputSourceDisplayId, MotionEvent.ACTION_DOWN, x, y, now, now);
             if (!down.startsWith("OK")) return down;
             return InputInjector.touch(inputSourceDisplayId, MotionEvent.ACTION_UP, x, y, now, android.os.SystemClock.uptimeMillis());
         }
-        final ImageReader sink = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2);
+        prepareHiddenInputLocked();
         try {
-            virtualDisplay.setSurface(sink.getSurface());
-            final long deadline = android.os.SystemClock.uptimeMillis() + 3_000L;
-            Image frame = null;
-            while (frame == null && android.os.SystemClock.uptimeMillis() < deadline) {
-                frame = sink.acquireLatestImage();
-                if (frame == null) Thread.sleep(25L);
-            }
-            if (frame == null) throw new IOException("display produced no input frame");
-            frame.close();
-            // Surface attachment and input-window publication are asynchronous.
-            Thread.sleep(250L);
             final long now = android.os.SystemClock.uptimeMillis();
             final String down = InputInjector.touch(inputSourceDisplayId, MotionEvent.ACTION_DOWN, x, y, now, now, true);
             if (!down.startsWith("OK")) return down;
@@ -1023,8 +1133,82 @@ final class TrustedDisplaySession implements AutoCloseable {
             return InputInjector.touch(inputSourceDisplayId, MotionEvent.ACTION_UP, x, y, now,
                     android.os.SystemClock.uptimeMillis(), true);
         } finally {
-            virtualDisplay.setSurface(null);
-            sink.close();
+            armHiddenInputReleaseLocked();
+        }
+    }
+
+    synchronized String touch(int action, int x, int y, long downTime, long eventTime) throws Exception {
+        if (closed) throw new IllegalStateException("display session closed");
+        if (mirror || visible) {
+            return InputInjector.touch(inputSourceDisplayId, action, x, y, downTime, eventTime);
+        }
+        prepareHiddenInputLocked();
+        try {
+            return InputInjector.touch(inputSourceDisplayId, action, x, y, downTime, eventTime);
+        } finally {
+            armHiddenInputReleaseLocked();
+        }
+    }
+
+    synchronized String key(
+            int action, int keyCode, long downTime, long eventTime, int metaState, int repeatCount
+    ) throws Exception {
+        if (closed) throw new IllegalStateException("display session closed");
+        if (!mirror && !visible) prepareHiddenInputLocked();
+        try {
+            return InputInjector.key(
+                    inputSourceDisplayId, action, keyCode, downTime, eventTime, metaState, repeatCount);
+        } finally {
+            armHiddenInputReleaseLocked();
+        }
+    }
+
+    synchronized String pointer(
+            int action, int x, int y, int buttons, int actionButton, int metaState
+    ) throws Exception {
+        if (closed) throw new IllegalStateException("display session closed");
+        if (!mirror && !visible) prepareHiddenInputLocked();
+        try {
+            return InputInjector.pointer(
+                    displayId, inputSourceDisplayId, action, x, y, buttons, actionButton, metaState);
+        } finally {
+            armHiddenInputReleaseLocked();
+        }
+    }
+
+    synchronized String scroll(
+            int x, int y, float hScroll, float vScroll, int buttons, int metaState
+    ) throws Exception {
+        if (closed) throw new IllegalStateException("display session closed");
+        if (!mirror && !visible) prepareHiddenInputLocked();
+        try {
+            return InputInjector.scroll(
+                    displayId, inputSourceDisplayId, x, y, hScroll, vScroll, buttons, metaState);
+        } finally {
+            armHiddenInputReleaseLocked();
+        }
+    }
+
+    synchronized String keyboard(
+            int action, int keyCode, int metaState, int repeatCount
+    ) throws Exception {
+        if (closed) throw new IllegalStateException("display session closed");
+        if (!mirror && !visible) prepareHiddenInputLocked();
+        try {
+            return InputInjector.keyboard(
+                    displayId, inputSourceDisplayId, action, keyCode, metaState, repeatCount);
+        } finally {
+            armHiddenInputReleaseLocked();
+        }
+    }
+
+    synchronized String releaseInput() throws Exception {
+        if (closed) throw new IllegalStateException("display session closed");
+        if (!mirror && !visible) prepareHiddenInputLocked();
+        try {
+            return InputInjector.release(displayId, inputSourceDisplayId);
+        } finally {
+            armHiddenInputReleaseLocked();
         }
     }
 
@@ -1032,20 +1216,25 @@ final class TrustedDisplaySession implements AutoCloseable {
     synchronized String capturePng() throws Exception {
         if (closed) throw new IllegalStateException("display session closed");
         final boolean hidden = !visible;
+        final boolean restoreHiddenInput = hidden && hiddenInputReader != null;
         final float scale = Math.min(1f, 1280f / Math.max(width, height));
         final int captureWidth = hidden ? width : Math.max(1, Math.round(width * scale));
         final int captureHeight = hidden ? height : Math.max(1, Math.round(height * scale));
         final ImageReader reader = ImageReader.newInstance(captureWidth, captureHeight, PixelFormat.RGBA_8888, 2);
         VirtualDisplay captureDisplay = null;
         try {
-            if (hidden) virtualDisplay.setSurface(reader.getSurface());
-            else captureDisplay = createMirrorVirtualDisplay(captureWidth, captureHeight, displayId, reader.getSurface());
-            final long deadline = android.os.SystemClock.uptimeMillis() + 3_000L;
-            Image image = null;
-            while (image == null && android.os.SystemClock.uptimeMillis() < deadline) {
-                image = reader.acquireLatestImage();
-                if (image == null) Thread.sleep(25L);
+            if (hidden) {
+                cancelHiddenInputReleaseLocked();
+                detachHiddenInputSurfaceLocked();
+                virtualDisplay.setSurface(reader.getSurface());
+                Thread.sleep(HIDDEN_INPUT_SETTLE_MS);
+            } else {
+                captureDisplay = createMirrorVirtualDisplay(
+                        captureWidth, captureHeight, displayId, reader.getSurface());
             }
+            final long deadline = android.os.SystemClock.uptimeMillis() + 3_000L;
+            final Image image = awaitLatestImage(reader,
+                    Math.max(0L, deadline - android.os.SystemClock.uptimeMillis()));
             if (image == null) throw new IOException("display produced no capture frame");
             try {
                 Image.Plane plane = image.getPlanes()[0];
@@ -1074,7 +1263,19 @@ final class TrustedDisplaySession implements AutoCloseable {
             } finally { image.close(); }
         } finally {
             if (captureDisplay != null) captureDisplay.release();
-            if (hidden) virtualDisplay.setSurface(null);
+            if (hidden) {
+                if (restoreHiddenInput && !closed) {
+                    try {
+                        prepareHiddenInputLocked();
+                        armHiddenInputReleaseLocked();
+                    } catch (Exception | Error error) {
+                        System.err.println("hidden-input-restore display=" + displayId + " " + errorChain(error));
+                        releaseHiddenInputLocked();
+                    }
+                } else {
+                    virtualDisplay.setSurface(null);
+                }
+            }
             reader.close();
         }
     }
@@ -1234,6 +1435,7 @@ final class TrustedDisplaySession implements AutoCloseable {
 
     private void closeCapture() {
         if (idleRelease != null) idleRelease.cancel(false);
+        releaseHiddenInputLocked();
         synchronized (clientLock) {
             encodeGeneration++;
             remoteGop.clear();

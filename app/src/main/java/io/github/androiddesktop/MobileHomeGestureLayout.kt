@@ -13,6 +13,7 @@ internal data class MobileDrawerDrag(val app: DesktopApp)
 internal class MobileHomeGestureLayout(
     context: Context,
     private val enabled: () -> Boolean,
+    private val onSelect: () -> Unit,
     private val onStart: () -> Unit,
     private val onProgress: (Float) -> Unit,
     private val onEnd: (Float, Float, Boolean) -> Unit,
@@ -24,6 +25,11 @@ internal class MobileHomeGestureLayout(
     private var tracking = false
     private var progress = 0f
     private var velocity: VelocityTracker? = null
+    private val selectIcons = Runnable {
+        if (hasWindowFocus() && enabled()) {
+            onSelect()
+        }
+    }
 
     override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
         when (event.actionMasked) {
@@ -49,6 +55,22 @@ internal class MobileHomeGestureLayout(
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        // Only blank space delivers DOWN here. Child icons own their long press.
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> if (isClickable) {
+                if (enabled()) postDelayed(selectIcons, ViewConfiguration.getLongPressTimeout().toLong())
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val dx = event.x - downX
+                val dy = event.y - downY
+                if (dx * dx + dy * dy > config.scaledTouchSlop * config.scaledTouchSlop) {
+                    removeCallbacks(selectIcons)
+                }
+            }
+            MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
+                removeCallbacks(selectIcons)
+        }
         if (!tracking) {
             if (event.actionMasked == MotionEvent.ACTION_MOVE && startIfSwipe(event)) return true
             return super.onTouchEvent(event)
@@ -91,6 +113,7 @@ internal class MobileHomeGestureLayout(
     }
 
     override fun onDetachedFromWindow() {
+        removeCallbacks(selectIcons)
         velocity?.recycle()
         velocity = null
         super.onDetachedFromWindow()

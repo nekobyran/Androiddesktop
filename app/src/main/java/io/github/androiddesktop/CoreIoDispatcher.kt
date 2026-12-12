@@ -28,6 +28,15 @@ object CoreIoDispatcher {
             }
         },
     )
+    private val windowStartExecutor: ExecutorService = Executors.newFixedThreadPool(
+        2,
+        ThreadFactory { runnable ->
+            Thread(runnable, "Androiddesktop-core-window-${sequence.getAndIncrement()}").apply {
+                priority = Thread.NORM_PRIORITY + 1
+                isDaemon = true
+            }
+        },
+    )
     private val inputExecutor: ExecutorService = Executors.newSingleThreadExecutor(
         ThreadFactory { runnable ->
             Thread(runnable, "Androiddesktop-core-input").apply {
@@ -43,6 +52,14 @@ object CoreIoDispatcher {
 
     fun executeDisplay(block: () -> Unit) {
         displayExecutor.execute(block)
+    }
+
+    /**
+     * Starts one window on its own worker. Session creation includes core authentication and
+     * VirtualDisplay setup, so it must not wait behind another window's resize or release.
+     */
+    fun executeWindowStart(block: () -> Unit) {
+        windowStartExecutor.execute(block)
     }
 
     fun executeInput(block: () -> Unit) {

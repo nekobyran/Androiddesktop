@@ -487,10 +487,40 @@ internal fun MainActivity.DesktopHost.restrictedStorageShell(): RestrictedStorag
     }
 }
 
+private fun MainActivity.DesktopHost.windowAccessError(): String? = with(hostActivity) {
+    when {
+        !workspaceStarted && !DesktopSessionService.requested -> "请先在桌面设置中开启后台桌面会话"
+        getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked -> "设备已锁定，桌面会话已暂停"
+        else -> null
+    }
+}
+
 internal fun MainActivity.DesktopHost.runWindowAutomation(id: Int, action: String, args: JSONObject, done: (ShellCommandResult) -> Unit) {
     with(hostActivity) {
-        if (id == 0 && action == "observe") {
-            done(DesktopWindowAutomation.observe(rootLayer, JSONObject().put("kind", "desktop")))
+        windowAccessError()?.let {
+            done(ShellCommandResult(false, it))
+            return
+        }
+        val operation = action.lowercase()
+        if (id == 0) {
+            if (operation == "observe") {
+                if (!isRootLayerInitialized) {
+                    done(ShellCommandResult(false, "错误：桌面视图尚未就绪"))
+                    return
+                }
+                done(DesktopWindowAutomation.observe(rootLayer, JSONObject()
+                    .put("kind", "desktop")
+                    .put("window_id", 0)
+                    .put("workspace_started", workspaceStarted)
+                    .put("automation_scope", "app_local")
+                    .put("physical_display", false)))
+            } else {
+                done(ShellCommandResult(false, "错误：桌面窗口 0 仅支持观察和截图，不向物理屏注入输入"))
+            }
+            return
+        }
+        if (id < 0) {
+            done(ShellCommandResult(false, "错误：窗口 id 无效"))
             return
         }
         val frame = columnViews[id] as? BorderlessDesktopWindow
@@ -501,7 +531,7 @@ internal fun MainActivity.DesktopHost.runWindowAutomation(id: Int, action: Strin
         val embedded = embeddedSessions[id]
         val minimized = id in minimizedWindowIds
         val frozen = windowFreezeController.isFrozen(id)
-        if (action == "observe") {
+        if (operation == "observe") {
             val state = JSONObject()
                 .put("window_id", id)
                 .put("package", windowApps[id]?.packageName.orEmpty())
@@ -509,6 +539,9 @@ internal fun MainActivity.DesktopHost.runWindowAutomation(id: Int, action: Strin
                 .put("minimized", minimized)
                 .put("frozen", frozen)
                 .put("external_surface", embedded != null || aswViews.containsKey(id) || remoteHostViews.containsKey(id))
+                .put("workspace_started", workspaceStarted)
+                .put("automation_scope", if (embedded != null) "embedded_virtual_display" else "app_local")
+                .put("physical_display", false)
             if (embedded == null) {
                 done(DesktopWindowAutomation.observe(frame, state))
                 return
@@ -525,17 +558,34 @@ internal fun MainActivity.DesktopHost.runWindowAutomation(id: Int, action: Strin
                 }
             }
         } else if (embedded != null) {
-            embedded.performAutomation(action, args, done)
-        } else if (minimized || frozen) {
-            done(ShellCommandResult(false, "窗口内容已暂停。可先恢复窗口，再执行输入。"))
+            // Core input is scoped to this window's virtual display; it does not focus the host or touch Display 0.
+            embedded.performAutomation(operation, args, done)
         } else {
-            done(DesktopWindowAutomation.interact(frame, action, args))
+            // Built-in windows are application-owned Views. Synthetic events stay inside that View tree.
+            done(DesktopWindowAutomation.interact(frame, operation, args))
         }
     }
 }
 
 internal fun MainActivity.DesktopHost.captureWindowForCommand(id: Int, done: (Bitmap?) -> Unit) {
     with(hostActivity) {
+        windowAccessError()?.let {
+            WindowCapture.reportFailure(id, it)
+            done(null)
+            return
+        }
+        if ((window.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_SECURE) != 0) {
+            WindowCapture.reportFailure(
+                id,
+                "错误：截图被拒绝。Androiddesktop 宿主窗口启用了 FLAG_SECURE，不读取受保护画面；不会回退到物理屏幕。",
+            )
+            done(null)
+            return
+        }
+        if (id == 0) {
+            captureDesktopForCommand(done)
+            return
+        }
         val window = columnViews[id]
         if (window == null || id in closingWindowIds) {
             done(null)
@@ -544,14 +594,50 @@ internal fun MainActivity.DesktopHost.captureWindowForCommand(id: Int, done: (Bi
         val minimized = id in minimizedWindowIds
         val frozenFrame = windowFreezeController.frozenBitmap(id)
         val embedded = embeddedSessions[id]
-        if (embedded != null && (minimized || frozenFrame != null)) {
-            embedded.captureAutomationFrame { bitmap, _ -> done(bitmap) }
+        val hostBackground = !workspaceStarted || !window.isShown
+        if (embedded != null) {
+            if (hostBackground || minimized || frozenFrame != null) {
+                embedded.captureAutomationFrame { bitmap, _ -> done(bitmap) }
+            } else {
+                NiriWindowMotion.captureWindowScreenshot(window, done)
+            }
+        } else if (hostBackground) {
+            DesktopWindowAutomation.captureLocal(window, done)
         } else if (minimized || frozenFrame != null) {
             val cached = frozenFrame ?: mobileThumbCache[id]
             done(cached?.takeUnless(Bitmap::isRecycled)?.copy(Bitmap.Config.ARGB_8888, false))
         } else {
             NiriWindowMotion.captureWindowScreenshot(window, done)
         }
+    }
+}
+
+private fun MainActivity.DesktopHost.captureDesktopForCommand(done: (Bitmap?) -> Unit) {
+    with(hostActivity) {
+        if (!isRootLayerInitialized) {
+            done(null)
+            return
+        }
+        if (!isWindowLayerInitialized) {
+            DesktopWindowAutomation.captureLocal(rootLayer, done)
+            return
+        }
+        val layers = ArrayList<DesktopCompositeCapture.Layer>(windowLayer.childCount)
+        for (index in 0 until windowLayer.childCount) {
+            val frame = windowLayer.getChildAt(index) as? BorderlessDesktopWindow ?: continue
+            val id = frame.windowId
+            if (columnViews[id] !== frame || id in closingWindowIds) continue
+            if (frame.visibility != View.VISIBLE || frame.alpha <= 0f) continue
+            layers.add(DesktopCompositeCapture.Layer(frame, embeddedSessions[id]))
+        }
+        layers.sortWith(compareBy<DesktopCompositeCapture.Layer> { it.frame.z }
+            .thenBy { windowLayer.indexOfChild(it.frame) })
+        DesktopCompositeCapture.capture(
+            root = rootLayer,
+            windowLayer = windowLayer,
+            layers = layers,
+            done = done,
+        )
     }
 }
 
