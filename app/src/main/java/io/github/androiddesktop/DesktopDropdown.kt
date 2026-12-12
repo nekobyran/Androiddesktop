@@ -76,12 +76,13 @@ internal class DesktopDropdownField(context: Context) : LinearLayout(context) {
         contentDescription = "${hintView.text}，$text"
     }
 
-    /** 放在共享卡片内时去掉外描边，只保留与行内文字对齐的透明底。 */
+    /** 卡片内的选项与操作按钮使用同一层按键色。 */
     fun setInset(value: Boolean) {
         inset = value
+        elevation = if (value) dp(2).toFloat() else 0f
         setPadding(if (value) dp(4) else 0, 0, if (value) dp(4) else 0, 0)
         background = if (value) {
-            Material3Tokens.ripple(Color.TRANSPARENT, DesktopShape.RADIUS_DP)
+            Material3Tokens.ripple(Material3Tokens.SurfaceContainerHighest, dp(14))
         } else {
             Material3Tokens.surface(
                 Material3Tokens.SurfaceContainerLow,

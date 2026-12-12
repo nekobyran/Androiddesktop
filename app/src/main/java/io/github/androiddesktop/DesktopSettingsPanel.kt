@@ -160,7 +160,9 @@ class DesktopSettingsPanel(
     private val contentHost = FrameLayout(context)
     private lateinit var navigation: DesktopNavList
     private lateinit var navigationSide: LinearLayout
-    private lateinit var compactBack: View
+    private lateinit var pageBack: View
+    private lateinit var pageTitle: TextView
+    private lateinit var appTitle: TextView
     private var compactDetailOpen = false
     private val mobileVisibility = MobileBuiltinVisibility(context)
 
@@ -169,7 +171,6 @@ class DesktopSettingsPanel(
             resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
 
     fun handleBack(): Boolean {
-        if (state.displayMode != DesktopDisplayMode.Android) return false
         if (selectedCategory == Category.Appearance && personalDetail != null) {
             personalDetail = null
             renderedPage = null
@@ -183,7 +184,7 @@ class DesktopSettingsPanel(
     }
 
     private fun applyAdaptiveLayout(animate: Boolean = false) {
-        if (!::navigationSide.isInitialized || !::compactBack.isInitialized) return
+        if (!::navigationSide.isInitialized || !::pageBack.isInitialized) return
         val compact = compactSettings()
         navigationSide.visibility = if (!compact || !compactDetailOpen) View.VISIBLE else View.GONE
         contentHost.visibility = if (!compact || compactDetailOpen) View.VISIBLE else View.GONE
@@ -191,7 +192,7 @@ class DesktopSettingsPanel(
             if (!compact) rightMargin = dp(18)
         }
         contentHost.layoutParams = LayoutParams(if (compact) LayoutParams.MATCH_PARENT else 0, LayoutParams.MATCH_PARENT, if (compact) 0f else 1f)
-        compactBack.visibility = if (compact && compactDetailOpen) View.VISIBLE else View.GONE
+        updateHeader()
         if (animate && compact && !AppMotion.reducedMotion(context)) {
             val target = if (compactDetailOpen) contentHost else navigationSide
             target.animate().cancel()
@@ -319,29 +320,48 @@ class DesktopSettingsPanel(
         if (file.isFile) avatar.imageTintList = null
     }
 
+    private fun updateHeader() {
+        val compact = compactSettings()
+        val showPage = !compact || compactDetailOpen
+        val detail = personalDetail.takeIf { selectedCategory == Category.Appearance }
+        appTitle.layoutParams = LayoutParams(if (compact) LayoutParams.WRAP_CONTENT else dp(224), LayoutParams.WRAP_CONTENT)
+        appTitle.visibility = if (compact && showPage) View.GONE else View.VISIBLE
+        pageBack.visibility = if (showPage && (compact || detail != null)) View.VISIBLE else View.GONE
+        pageBack.contentDescription = if (detail != null) "返回个性化" else "返回设置分类"
+        pageTitle.text = when {
+            !showPage -> ""
+            detail == Category.Appearance -> "外观"
+            else -> detail?.label ?: selectedCategory.label
+        }
+    }
+
     private fun buildHeader(): View = LinearLayout(context).apply {
         minimumHeight = dp(64)
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         setPadding(dp(24), dp(8), dp(20), dp(8))
-        compactBack = ImageView(context).apply {
-            setImageResource(R.drawable.ic_chevron_left_24)
+        addView(ImageView(context).apply {
+            setImageResource(R.drawable.ic_settings_24)
+            imageTintList = ColorStateList.valueOf(onSurface())
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }, LayoutParams(dp(32), dp(32)).apply { marginEnd = dp(10) })
+        appTitle = title("设置").apply { maxLines = 1 }
+        addView(appTitle)
+        pageBack = ImageView(context).apply {
+            setImageResource(R.drawable.ic_browser_back_24)
             imageTintList = ColorStateList.valueOf(onSurface())
             background = Material3Tokens.ripple(Color.TRANSPARENT, dp(24))
-            contentDescription = "返回设置分类"
             isClickable = true
             isFocusable = true
             visibility = View.GONE
             setOnClickListener { handleBack() }
         }
-        addView(compactBack, LayoutParams(dp(48), dp(48)))
-        addView(ImageView(context).apply {
-            setImageResource(R.drawable.ic_settings_24)
-            imageTintList = ColorStateList.valueOf(onSurface())
-            contentDescription = null
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        }, LayoutParams(dp(32), dp(32)).apply { marginEnd = dp(10) })
-        addView(title("设置"), LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        addView(pageBack, LayoutParams(dp(48), dp(48)))
+        pageTitle = title("").apply {
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }
+        addView(pageTitle, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
         addView(
             DesktopCapsuleControls.capsuleButton(
                 context = context,
@@ -450,6 +470,7 @@ class DesktopSettingsPanel(
         // Re-rendering the same category (for example after the Root grant) must not jump the page
         // back to the top: keep the scroll offset of the page that is currently visible.
         val restoreY = if (category == renderedCategory) renderedPage?.scrollY ?: 0 else 0
+        updateHeader()
         val content = page(category)
         renderedCategory = category
         renderedPage = content
@@ -475,13 +496,6 @@ class DesktopSettingsPanel(
             val previousInset = insetSettingRows
             insetSettingRows = category == Category.Appearance
             try {
-                if (detail != null) addView(actionRow("返回个性化", "") {
-                    personalDetail = null
-                    renderedPage = null
-                    renderCategory(Category.Appearance, animate = true)
-                })
-                val titleText = if (detail == Category.Appearance) "外观" else detail?.label ?: category.label
-                addView(label(titleText, 22f, true, onSurface()))
                 addView(label(detail?.subtitle ?: category.subtitle, 12f, false, onSurfaceVariant()), LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
                     topMargin = dp(4)
                     bottomMargin = dp(24)
@@ -542,11 +556,10 @@ class DesktopSettingsPanel(
         addView(MaterialCardView(context).apply {
             radius = dp(MaterialSurfaceControls.CARD_CORNER_DP).toFloat()
             setCardBackgroundColor(themeColor(
-                com.google.android.material.R.attr.colorSurfaceContainerLow,
-                Material3Tokens.SurfaceContainerLow,
+                com.google.android.material.R.attr.colorSurfaceContainerHigh,
+                Material3Tokens.SurfaceContainerHigh,
             ))
-            strokeWidth = dp(1)
-            strokeColor = ColorUtils.setAlphaComponent(Material3Tokens.Outline, 48)
+            strokeWidth = 0
             cardElevation = 0f
             clipToOutline = true
             addView(body, FrameLayout.LayoutParams(
@@ -1820,15 +1833,13 @@ class DesktopSettingsPanel(
             minimumHeight = dp(64)
             setPadding(dp(16), dp(10), dp(12), dp(10))
             contentDescription = "$name · $supportingText"
-            background = if (insetSettingRows) {
-                Material3Tokens.ripple(Color.TRANSPARENT, 0)
-            } else {
-                Material3Tokens.ripple(Material3Tokens.SurfaceContainerHigh, dp(18))
-            }
+            background = Material3Tokens.ripple(Material3Tokens.SurfaceContainerHighest, dp(14))
+            elevation = dp(2).toFloat()
             isClickable = true
             isFocusable = true
             layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = if (insetSettingRows) 0 else dp(6)
+                if (insetSettingRows) setMargins(dp(10), dp(6), dp(10), dp(6))
+                else bottomMargin = dp(6)
             }
             addView(ImageView(context).apply {
                 setImageResource(R.drawable.ic_open_24)

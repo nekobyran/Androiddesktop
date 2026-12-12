@@ -155,6 +155,7 @@ internal class DesktopNavList(
         }, LinearLayout.LayoutParams(dp(iconSizeDp), dp(iconSizeDp)).apply { rightMargin = dp(12) })
         addView(TextView(context).apply {
             text = item.label
+            gravity = Gravity.CENTER_VERTICAL
             textSize = textSizeSp
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
