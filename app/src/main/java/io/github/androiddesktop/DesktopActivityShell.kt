@@ -128,6 +128,7 @@ internal fun MainActivity.DesktopHost.buildDesktopShell(): View {
                 context = this,
                 enabled = ::mobileHomeGestureAllowed,
                 onSelect = { desktopItemHost.beginMobileSelection() },
+                onSearch = ::openMobileSearch,
                 onStart = ::beginMobileDrawerGesture,
                 onProgress = ::setMobileDrawerProgress,
                 onEnd = ::finishMobileDrawerGesture,
@@ -238,32 +239,14 @@ internal fun MainActivity.DesktopHost.buildDesktopShell(): View {
                         mobileBuiltinVisibility.isVisible(record.packageName)
                 },
                 mobileDrag = { customization.displayMode == DesktopDisplayMode.Android },
+                onAddMobileWidget = { showMobileWidgetPicker() },
+                onOpenDesktopFolder = ::openDesktopFolder,
             ).also {
                 // 移动模式与桌面模式的桌面分开存储：先切到当前模式对应的那档，再渲染。
                 it.switchProfile(desktopItemProfile(customization.displayMode))
                 it.refresh()
-                // 移动档的默认应用在预绘制时添加。
-                seedMobileItemsOnce()
             }
             seedOnboardingDesktopIfPending()
-            desktopLayer.setOnDragListener { _, event ->
-                val drag = event.localState as? MobileDrawerDrag ?: return@setOnDragListener false
-                when (event.action) {
-                    android.view.DragEvent.ACTION_DRAG_STARTED -> true
-                    android.view.DragEvent.ACTION_DROP -> {
-                        desktopItemHost.acceptAppDrop(drag.app, event.x, event.y)
-                        if (isLauncherPanelInitialized) launcherPanel.alpha = 1f
-                        hideLauncher()
-                        true
-                    }
-                    android.view.DragEvent.ACTION_DRAG_ENDED -> {
-                        if (isLauncherPanelInitialized) launcherPanel.alpha = 1f
-                        hideLauncher()
-                        true
-                    }
-                    else -> true
-                }
-            }
             installDesktopFileDrop()
             // 需求 11：独立任务里的移动模式需要读取本 Activity 的实时窗口快照。
             WorkbenchBridge.register(
@@ -311,6 +294,36 @@ private fun MainActivity.DesktopHost.installDesktopFileDrop() {
         val dragTarget = View(this).apply { importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }
         rootLayer.addView(dragTarget, FrameLayout.LayoutParams(-1, -1))
         dragTarget.setOnDragListener { target, event ->
+            val appDrag = event.localState as? MobileDrawerDrag
+            if (appDrag != null) {
+                return@setOnDragListener when (event.action) {
+                    android.view.DragEvent.ACTION_DRAG_STARTED -> {
+                        target.post { target.bringToFront() }
+                        true
+                    }
+                    android.view.DragEvent.ACTION_DROP -> {
+                        target.getLocationOnScreen(dragOrigin)
+                        desktopItemLayer.getLocationOnScreen(desktopOrigin)
+                        val x = event.x + dragOrigin[0] - desktopOrigin[0]
+                        val y = event.y + dragOrigin[1] - desktopOrigin[1]
+                        if (x < 0 || y < 0 || x >= desktopItemLayer.width || y >= desktopItemLayer.height) {
+                            return@setOnDragListener false
+                        }
+                        desktopItemHost.acceptAppDrop(appDrag.app, x, y)
+                    }
+                    android.view.DragEvent.ACTION_DRAG_ENDED -> {
+                        launcherPanel.animate().cancel()
+                        if (event.result) {
+                            hideLauncher()
+                        } else {
+                            launcherPanel.alpha = 1f
+                            if (launcherPanel.isShown) applyLauncherBlur(true)
+                        }
+                        true
+                    }
+                    else -> true
+                }
+            }
             val source = event.localState as? DesktopFileDrag ?: return@setOnDragListener false
             when (event.action) {
                 android.view.DragEvent.ACTION_DRAG_STARTED -> {
@@ -951,8 +964,7 @@ private fun MainActivity.DesktopHost.applyDesktopCustomizationNow(updated: Deskt
                 updateMobileHostedWindows(updated.displayMode == DesktopDisplayMode.Android)
                 if (isDesktopItemHostInitialized) {
                     desktopItemHost.switchProfile(desktopItemProfile(updated.displayMode))
-                    if (updated.displayMode == DesktopDisplayMode.Android) seedMobileItemsOnce()
-                    else seedOnboardingDesktopIfPending()
+                    if (updated.displayMode == DesktopDisplayMode.Desktop) seedOnboardingDesktopIfPending()
                 }
                 if (updated.displayMode == DesktopDisplayMode.Desktop && requestDesktopAuthorization) {
                     rootLayer.post { requestDesktopModeAuthorization() }

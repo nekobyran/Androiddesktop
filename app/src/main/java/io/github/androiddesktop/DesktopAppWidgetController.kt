@@ -58,7 +58,6 @@ class DesktopAppWidgetController(
     private data class Bounds(val width: Int, val height: Int)
     private data class Limits(val minWidth: Int, val minHeight: Int, val maxWidth: Int, val maxHeight: Int, val mode: Int)
     private data class Presentation(val record: Record, val info: AppWidgetProviderInfo?, val label: String, val limits: Limits)
-    private data class Choice(val info: AppWidgetProviderInfo, val label: String)
     private data class ResultEvent(val request: Int, val result: Int)
     private data class Card(
         val root: MaterialCardView, val title: TextView, val hosted: AppWidgetHostView?,
@@ -162,7 +161,8 @@ class DesktopAppWidgetController(
             if (operations == 0) restore()
             return
         }
-        if (snapshot!!.pending != null) {
+        val current = snapshot ?: return
+        if (current.pending != null) {
             dialogHost.showDesktopMaterialDialog(DesktopMaterialDialogSpec(
                 title = activity.getString(R.string.app_widget_pending_title),
                 message = activity.getString(R.string.app_widget_pending_message),
@@ -178,32 +178,35 @@ class DesktopAppWidgetController(
             ))
             return
         }
+        if (operations != 0) {
+            DesktopFeedback.show(host, activity.getString(R.string.app_widget_loading))
+            return
+        }
         IO.execute {
             try {
                 val profiles = app.getSystemService(UserManager::class.java).userProfiles
-                val choices = profiles.flatMap { profile ->
+                val entries = profiles.flatMap { profile ->
+                    val userId = profileId(profile)
                     manager.getInstalledProvidersForProfile(profile).filterNot { info ->
                         Build.VERSION.SDK_INT >= 28 && info.widgetFeatures and AppWidgetProviderInfo.WIDGET_FEATURE_HIDE_FROM_PICKER != 0
                     }.map { info ->
-                        val label = info.loadLabel(activity.packageManager).toString()
-                        val userId = profileId(profile)
-                        Choice(info, if (userId == android.os.Process.myUid() / 100_000) label else
-                            activity.getString(R.string.app_widget_profile_choice, label, userId))
+                        val existingIds = current.widgets
+                            .filter { record ->
+                                record.userId == userId &&
+                                    ComponentName.unflattenFromString(record.provider) == info.provider
+                            }
+                            .map { it.id }
+                        createDesktopAppWidgetPickerEntry(activity, info, userId, existingIds)
                     }
-                }.sortedBy { it.label.lowercase() }
+                }
                 main.post {
                     if (!disposed) {
-                        if (choices.isEmpty()) {
-                            DesktopFeedback.show(host, activity.getString(R.string.app_widget_no_providers))
-                        }
-                        else dialogHost.showDesktopMaterialDialog(DesktopMaterialDialogSpec(
-                            title = activity.getString(R.string.app_widget_picker_title),
-                            message = activity.getString(R.string.app_widget_picker_message),
-                            items = choices.map { choice -> DesktopMaterialDialogItem(choice.label, onClick = { begin(choice) }) },
-                            negativeAction = DesktopMaterialDialogAction(
-                                "cancel", activity.getString(R.string.app_widget_cancel),
-                            ), preferredHeightDp = 480,
-                        ))
+                        DesktopAppWidgetPicker(
+                            activity = activity,
+                            entries = entries,
+                            onSelect = ::begin,
+                            onReconfigure = ::reconfigure,
+                        ).show(dialogHost)
                     }
                 }
             } catch (error: Exception) {
@@ -215,22 +218,46 @@ class DesktopAppWidgetController(
         }
     }
 
-    private fun begin(choice: Choice) {
-        if (operations != 0 || snapshot?.pending != null) return
-        val density = activity.resources.displayMetrics.density
-        val width = maxOf(240, ceil(choice.info.minWidth / density).toInt())
-        val height = maxOf(120, ceil(choice.info.minHeight / density).toInt()) + HEADER_DP
+    private fun begin(entry: DesktopAppWidgetPickerEntry) {
+        if (operations != 0) {
+            DesktopFeedback.show(host, activity.getString(R.string.app_widget_loading))
+            return
+        }
+        if (snapshot?.pending != null) {
+            DesktopFeedback.show(host, activity.getString(R.string.app_widget_pending_exists))
+            return
+        }
+        val width = maxOf(240, entry.minWidthDp)
+        val height = maxOf(120, entry.minHeightDp) + HEADER_DP
         perform(change = { state ->
             check(decode(state).pending == null) { activity.getString(R.string.app_widget_pending_exists) }
             val id = widgetHost.allocateAppWidgetId()
             try {
-                val record = Record(id, choice.info.provider.flattenToString(), profileId(choice.info.profile), 24, 24, width, height)
+                val record = Record(id, entry.provider.provider.flattenToString(), entry.userId, 24, 24, width, height)
                 DesktopCoreNative.appWidgetsTransition(state, command("begin").put("widget", record.json()).toString())
             } catch (error: Exception) {
                 widgetHost.deleteAppWidgetId(id)
                 throw error
             }
         })
+    }
+
+    private fun reconfigure(id: Int) {
+        if (operations != 0) {
+            DesktopFeedback.show(host, activity.getString(R.string.app_widget_loading))
+            return
+        }
+        if (snapshot?.pending != null) {
+            DesktopFeedback.show(host, activity.getString(R.string.app_widget_pending_exists))
+            return
+        }
+        val info = manager.getAppWidgetInfo(id)
+        if (info == null) {
+            DesktopFeedback.show(host, activity.getString(R.string.app_widget_provider_unavailable), true)
+            return
+        }
+        if (!desktopAppWidgetSupportsReconfigure(info)) return
+        transition(command("reconfigure", id))
     }
 
     private fun render(forceRebuild: Boolean) {
@@ -346,12 +373,11 @@ class DesktopAppWidgetController(
             items.add(DesktopMaterialDialogItem(activity.getString(R.string.app_widget_resize), onClick = { showResize(frame) }))
         }
         val info = frame.info
-        if (info != null && info.configure != null && Build.VERSION.SDK_INT >= 28 &&
-            info.widgetFeatures and AppWidgetProviderInfo.WIDGET_FEATURE_RECONFIGURABLE != 0) {
-            items.add(DesktopMaterialDialogItem(activity.getString(R.string.app_widget_reconfigure), onClick = {
-                if (snapshot?.pending == null) transition(command("reconfigure", id))
-                else DesktopFeedback.show(host, activity.getString(R.string.app_widget_pending_exists))
-            }))
+        if (info != null && desktopAppWidgetSupportsReconfigure(info)) {
+            items.add(DesktopMaterialDialogItem(
+                activity.getString(R.string.app_widget_reconfigure),
+                onClick = { reconfigure(id) },
+            ))
         }
         items.add(DesktopMaterialDialogItem(activity.getString(R.string.app_widget_remove), onClick = {
             perform(change = { DesktopCoreNative.appWidgetsTransition(it, command("remove", id).toString()) },

@@ -25,9 +25,8 @@ import io.github.androiddesktop.files.RestrictedStorageShell
 import org.json.JSONObject
 
 
-private const val KEY_MOBILE_DEFAULTS_V2 = "mobile_required_apps_seeded_v2"
-
 internal class DesktopActivityAppsState {
+    var drawerLibrary: MobileDrawerLibrary? = null
         val internalFileManagerPackage = "io.github.androiddesktop.internal.files"
                 val internalSettingsPackage = "io.github.androiddesktop.internal.settings"
     val internalBrowserPackage = "io.github.androiddesktop.internal.browser"
@@ -40,7 +39,13 @@ internal class DesktopActivityAppsState {
     val internalAgentPackage = "io.github.androiddesktop.internal.nekoagent"
 }
 
+internal val MainActivity.DesktopHost.mobileLibrary: MobileDrawerLibrary
+    get() = applicationsState.drawerLibrary ?: MobileDrawerLibrary(this).also {
+        applicationsState.drawerLibrary = it
+    }
+
 internal fun MainActivity.DesktopHost.openAppFromChrome(app: DesktopApp, launchAnchor: View? = null) {
+    if (customization.displayMode == DesktopDisplayMode.Android) mobileLibrary.recordLaunch(app)
     with(hostActivity) {
         if (app.userId != android.os.Process.myUid() / 100_000) {
             if (!desktopWindowModeActive() && app.userId in launcherProfiles.knownProfileIds) {
@@ -204,20 +209,6 @@ internal fun MainActivity.DesktopHost.desktopWindowModeActive(): Boolean = with(
 
 /** 自由窗口在两种显示模式下都允许四边/四角拖动改尺寸；规则布局窗口由自身状态拒绝。 */
 internal fun MainActivity.DesktopHost.edgeResizeAllowed(): Boolean = true
-
-internal fun MainActivity.DesktopHost.seedMobileItemsOnce() {
-    with(hostActivity) {
-        if (desktopItemStore.profile != DesktopItemStore.PROFILE_MOBILE ||
-            onboardingPrefs.getBoolean(KEY_MOBILE_DEFAULTS_V2, false)) return
-        desktopItemLayer.doOnPreDraw {
-            if (desktopItemStore.profile == DesktopItemStore.PROFILE_MOBILE &&
-                !onboardingPrefs.getBoolean(KEY_MOBILE_DEFAULTS_V2, false)) {
-                desktopItemHost.ensureMobileDefaults(listOf(settingsApp(), agentApp()))
-                onboardingPrefs.edit().putBoolean(KEY_MOBILE_DEFAULTS_V2, true).apply()
-            }
-        }
-    }
-}
 
 internal fun MainActivity.DesktopHost.seedOnboardingDesktopIfPending() {
     with(hostActivity) {

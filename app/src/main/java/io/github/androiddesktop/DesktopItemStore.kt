@@ -41,6 +41,8 @@ import androidx.core.graphics.ColorUtils
 import androidx.core.view.doOnPreDraw
 import com.google.android.material.button.MaterialButton
 import eightbitlab.com.blurview.BlurTarget
+import eightbitlab.com.blurview.BlurView
+import eightbitlab.com.blurview.BlurViewFacade
 
 
 import java.util.UUID
@@ -457,6 +459,10 @@ class DesktopItemHost(
     private val mobileDrag: () -> Boolean = { false },
     /** 桌面回收站（需求 05）。默认自建一个，宿主可注入共享实例。 */
     private val recycleBin: RecycleBinStore = RecycleBinStore(context),
+    /** 移动桌面编辑栏的“小组件”入口由宿主接入组件选择器。 */
+    private val onAddMobileWidget: () -> Unit = {},
+    /** 桌面模式没有文件夹浮层，由宿主打开对应的文件管理器窗口。 */
+    private val onOpenDesktopFolder: (DesktopItemRecord) -> Unit = {},
 ) {
     private val preferredGap = dp(8)
     private val gridPadding = dp(12)
@@ -511,7 +517,6 @@ class DesktopItemHost(
         mobileSelection?.finish()
         // 桌面档保持独立并默认为空；仅移动档沿用首次迁移行为。
         selectedIds = emptySet()
-        mobileRecycleBinDragActive = false
         if (profile != DesktopItemStore.PROFILE_DESKTOP && store.adoptItemsFrom(DesktopItemStore(layer.context, previousProfile))) {
             android.util.Log.i(
                 "AndroiddesktopDesktopItems",
@@ -643,7 +648,7 @@ class DesktopItemHost(
     }
 
     /**
-     * 移动模式长按空白处进入批选。返回 true 表示已进入；桌面为空时返回 false。
+     * 移动模式长按空白处进入批选。桌面为空时也进入编辑，编辑栏仍可添加小组件。
      * 工具栏、勾选反馈和批量动作都在 [MobileDesktopSelection] 内，选中集合同步到 selectedIds，
      * 现有组拖动逻辑因此可以直接复用。
      */
@@ -651,8 +656,6 @@ class DesktopItemHost(
         if (!mobileDrag()) return false
         if (mobileSelection?.isActive == true) return true
         closeFolderOverlay(immediate = true)
-        mobileRecycleBinDragActive = false
-        setMobileRecycleBinVisible(false)
         val selection = mobileSelection ?: MobileDesktopSelection(
             context = context,
             layer = layer,
@@ -666,12 +669,15 @@ class DesktopItemHost(
             onSelectionChanged = { selectedIds = it },
             onRefresh = { refresh(animate = true) },
             onDelete = { records -> moveToRecycleBin(records) },
+            onAddMobileWidget = onAddMobileWidget,
+            onBackdropBlurChanged = { active ->
+                mobileSelectionBlur = active
+                updateWallpaperBlur()
+            },
         ).also { mobileSelection = it }
         val started = selection.begin()
         if (started) {
             selectedIds = emptySet()
-            // 批选期间回收站不作为拖放落点，删除只能走工具栏的确认流程。
-            setMobileRecycleBinVisible(false)
         }
         return started
     }
@@ -687,12 +693,11 @@ class DesktopItemHost(
 
     /** 桌面回收站图标视图；常驻右下角，作为批量拖放落点。 */
     private var recycleBinView: View? = null
-    private var mobileRecycleBinDragActive = false
 
+    /** 移动桌面回收站始终可见；参数只用于拖动会话中把落点提到最前。 */
     fun setMobileRecycleBinVisible(visible: Boolean) {
         if (!mobileDrag()) return
-        mobileRecycleBinDragActive = visible
-        recycleBinView?.visibility = if (visible) View.VISIBLE else View.INVISIBLE
+        recycleBinView?.visibility = View.VISIBLE
         if (visible) recycleBinView?.bringToFront()
     }
 
@@ -779,7 +784,13 @@ class DesktopItemHost(
 
     /** 拖动期间的背景高斯模糊层；挂在 BlurTarget 内、图标层之前，图标因此始终绘制在模糊之上。 */
     private var dragBlur = false
+    private var mobileSelectionBlur = false
     private val dragBlurRadius = 16f
+    private val mobileBlurRadius = 28f
+    private var mobileWallpaperBlurView: BlurView? = null
+    private var mobileWallpaperBlurController: BlurViewFacade? = null
+    private var folderBlurView: BlurView? = null
+    private var folderBlurController: BlurViewFacade? = null
     /** 被拖起的那一枚放大到的倍数；边界钳制要按放大后的可视范围算。 */
     private val dragLiftScale = 1.08f
     private val dragRecedeScale = 0.86f
@@ -906,10 +917,13 @@ class DesktopItemHost(
         }
         val margin = dp(14)
         val params = view.layoutParams as FrameLayout.LayoutParams
+        val oldLeft = params.leftMargin
+        val oldTop = params.topMargin
+        val resized = params.width != iconSide || params.height != iconSide
         params.width = iconSide
         params.height = iconSide
         val image = (view as FrameLayout).getChildAt(0) as ImageView
-        image.layoutParams = FrameLayout.LayoutParams(iconSide, iconSide, Gravity.CENTER)
+        if (resized) image.layoutParams = FrameLayout.LayoutParams(iconSide, iconSide, Gravity.CENTER)
         // 层还没测量出宽高时不要落位：否则会把已保存的位置误钳到左上角并覆盖掉。
         if (layer.width > 0 && layer.height > 0) {
             val minLeft = layer.paddingLeft + margin
@@ -931,9 +945,11 @@ class DesktopItemHost(
             params.leftMargin = margin
             params.topMargin = margin
         }
-        view.layoutParams = params
-        view.visibility = if (mobileDrag() && !mobileRecycleBinDragActive) View.INVISIBLE else View.VISIBLE
-        view.bringToFront()
+        if (resized || oldLeft != params.leftMargin || oldTop != params.topMargin) {
+            view.layoutParams = params
+        }
+        view.visibility = View.VISIBLE
+        if (layer.indexOfChild(view) != layer.childCount - 1) view.bringToFront()
     }
 
     private fun buildRecycleBinIcon(side: Int): View = FrameLayout(context).apply {
@@ -991,9 +1007,9 @@ class DesktopItemHost(
                     icon.postDelayed(longPressRunnable, ViewConfiguration.getLongPressTimeout().toLong())
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    val dx = event.rawX - downRawX
-                    val dy = event.rawY - downRawY
-                    if (!dragging && !longPressed && hypot(dx, dy) >= touchSlop) {
+                    val rawDx = event.rawX - downRawX
+                    val rawDy = event.rawY - downRawY
+                    if (!dragging && !longPressed && hypot(rawDx, rawDy) >= touchSlop) {
                         // 进入拖动前先抢占父层事件，避免桌面框选/上下文菜单抢走这串手势。
                         parent?.requestDisallowInterceptTouchEvent(true)
                         dragging = true
@@ -1007,6 +1023,8 @@ class DesktopItemHost(
                         icon.elevation = baseElevation + dp(6)
                     }
                     if (dragging) {
+                        val dx = rawDx / layer.scaleX.coerceAtLeast(0.01f)
+                        val dy = rawDy / layer.scaleY.coerceAtLeast(0.01f)
                         // 放大以中心为基准，可视范围每边多出 width*(scale-1)/2，一并计入钳制。
                         val lift = (dragScale - 1f) / 2f
                         val bleedX = icon.width * lift
@@ -1254,7 +1272,7 @@ class DesktopItemHost(
 
     fun addAppToDesktop() = showAppPicker(parentFolderId = null)
 
-    fun acceptAppDrop(app: DesktopApp, layerX: Float, layerY: Float) {
+    fun acceptAppDrop(app: DesktopApp, layerX: Float, layerY: Float): Boolean {
         val metrics = currentMetrics()
         val existing = store.load().firstOrNull {
             it.parentFolderId == null && it.kind == DesktopItemKind.App &&
@@ -1267,7 +1285,7 @@ class DesktopItemHost(
         val position = freeRootPosition(metrics, preferred, existing?.id)
         if (position == null) {
             DesktopFeedback.show(overlayLayer, R.string.desktop_grid_full, longDuration = true)
-            return
+            return false
         }
         val id = if (existing == null) store.addApp(app, null, position.first, position.second)
             else existing.id.also { store.move(it, position.first, position.second) }
@@ -1281,6 +1299,7 @@ class DesktopItemHost(
                 settleItem(view, endX, endY)
             }
         }
+        return true
     }
 
     /** 需求 16：把一个已落盘的 Web 应用入口注册成桌面文件式快捷方式。 */
@@ -1395,27 +1414,6 @@ class DesktopItemHost(
         }
         refresh(animate = false)
         return true
-    }
-
-    fun ensureMobileDefaults(apps: List<DesktopApp>) {
-        var reflow = false
-        apps.forEach { app ->
-            val present = store.load().any {
-                it.parentFolderId == null && it.kind == DesktopItemKind.App &&
-                    it.packageName == app.packageName && it.userId == app.userId
-            }
-            if (!present) {
-                val grid = currentMetrics()
-                val position = freeRootPosition(grid, GridCell(0, 0))
-                if (position == null) {
-                    store.addApp(app, null, grid.x(grid.columns * grid.rows), grid.y(grid.columns * grid.rows))
-                    reflow = true
-                } else {
-                    store.addApp(app, null, position.first, position.second)
-                }
-            }
-        }
-        if (reflow) applyGrid() else refresh(animate = false)
     }
 
     private data class GridCell(val col: Int, val row: Int)
@@ -1665,9 +1663,9 @@ class DesktopItemHost(
                         .setInterpolator(MotionTokens.EaseOut).start()
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    val dx = event.rawX - downRawX
-                    val dy = event.rawY - downRawY
-                    if (!dragged && !nativeFileDrag && longPressed && hypot(dx, dy) >= touchSlop) {
+                    val rawDx = event.rawX - downRawX
+                    val rawDy = event.rawY - downRawY
+                    if (!dragged && !nativeFileDrag && longPressed && hypot(rawDx, rawDy) >= touchSlop) {
                         val file = currentRecord(recordId)?.takeIf {
                             it.kind == DesktopItemKind.File && selectedIds.size <= 1 && !isMobileSelectionActive()
                         }
@@ -1684,11 +1682,13 @@ class DesktopItemHost(
                         }
                     }
                     if (!dragged && !nativeFileDrag && (!mobileDrag() || longPressed) &&
-                        hypot(dx, dy) >= touchSlop) {
+                        hypot(rawDx, rawDy) >= touchSlop) {
                         dragged = true
                         beginDrag(view, recordId)
                     }
                     if (dragged) {
+                        val dx = rawDx / layer.scaleX.coerceAtLeast(0.01f)
+                        val dy = rawDy / layer.scaleY.coerceAtLeast(0.01f)
                         // 拖动中图标被放大到 dragLiftScale，scaleX/Y 是围绕中心放大的，
                         // 所以可视范围比 view.width/height 每边各多出 width*(scale-1)/2。
                         // 不把这部分算进去的话，图标贴到屏幕下边缘时会有约 9px 露到可视区外面。
@@ -1806,7 +1806,7 @@ class DesktopItemHost(
                 }
             }
         }
-        // 批选模式下不暴露回收站拖放落点，删除只能走确认流程。
+        // 批选拖动不把回收站作为批量删除落点；图标保持常显，仍可点开管理。
         setMobileRecycleBinVisible(!isMobileSelectionActive())
         view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
         view.bringToFront()
@@ -1819,31 +1819,68 @@ class DesktopItemHost(
         android.util.Log.i("AndroiddesktopDesktopItems", "dragStart id=$recordId")
     }
 
-    /**
-     * 拖动时的背景高斯模糊。只糊壁纸：wallpaperBlurTarget 里只有壁纸，图标层在它外面，
-     * 所以图标保持清晰、只有背景退到后面去。
-     * 走框架的 RenderEffect，不用 BlurView —— 离屏 capture 在这台机器上只画得出遮罩色，背景其实没糊。
-     * 不做半径渐入：一次到位，省掉整屏逐帧重绘。
-     */
+    /** 拖动和空白长按共用壁纸模糊，图标层始终位于模糊目标之外。 */
     private fun attachDragBlur() {
-        if (dragBlur || AppMotion.reducedMotion(context)) return
+        if (dragBlur) return
         dragBlur = true
-        setWallpaperBlur(dragBlurRadius)
+        updateWallpaperBlur()
         android.util.Log.i("AndroiddesktopDesktopItems", "dragBlur on radius=$dragBlurRadius")
     }
 
     private fun detachDragBlur() {
         if (!dragBlur) return
         dragBlur = false
-        setWallpaperBlur(0f)
+        updateWallpaperBlur()
         android.util.Log.i("AndroiddesktopDesktopItems", "dragBlur off")
     }
 
-    private fun setWallpaperBlur(radius: Float) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
-        wallpaperBlurTarget.setRenderEffect(
-            if (radius <= 0f) null else RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP),
+    private fun updateWallpaperBlur() {
+        val active = dragBlur || mobileSelectionBlur
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val radius = if (dragBlur) dragBlurRadius else mobileBlurRadius
+            wallpaperBlurTarget.setRenderEffect(
+                if (active) RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP) else null,
+            )
+            mobileWallpaperBlurController?.setBlurEnabled(false)
+            mobileWallpaperBlurView?.visibility = View.GONE
+            return
+        }
+        val blur = if (active) ensureMobileWallpaperBlurView() else mobileWallpaperBlurView
+        if (blur == null) return
+        val radius = if (dragBlur) dragBlurRadius else mobileBlurRadius
+        mobileWallpaperBlurController?.setBlurRadius(dp(radius.toInt()).toFloat())
+        mobileWallpaperBlurController?.setBlurEnabled(active)
+        blur.visibility = if (active) View.VISIBLE else View.GONE
+    }
+
+    /**
+     * Android 12 以下没有 RenderEffect，复用 BlurView 采样壁纸目标。
+     * 视图挂在 blurTarget 中、wallpaperBlurTarget 之后，两个目标不是同一个视图，避免自引用。
+     */
+    private fun ensureMobileWallpaperBlurView(): BlurView {
+        mobileWallpaperBlurView?.takeIf { it.parent === blurTarget }?.let { return it }
+        val blur = BlurView(context).apply {
+            visibility = View.GONE
+            isClickable = false
+            isFocusable = false
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        mobileWallpaperBlurController = blur.setupWith(wallpaperBlurTarget)
+            .setOverlayColor(ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerLow, 28))
+            .setBlurEnabled(false)
+            .setBlurRadius(dp(mobileBlurRadius.toInt()).toFloat())
+        val wallpaperIndex = blurTarget.indexOfChild(wallpaperBlurTarget)
+        val insertAt = if (wallpaperIndex >= 0) wallpaperIndex + 1 else blurTarget.childCount
+        blurTarget.addView(
+            blur,
+            insertAt,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            ),
         )
+        mobileWallpaperBlurView = blur
+        return blur
     }
 
     /** 其余图标「缩小远离」：焦点只留在被拖动的那一枚上。 */
@@ -2153,6 +2190,21 @@ class DesktopItemHost(
         }
     }
 
+    /** 文件管理器打开文件夹内的条目时复用桌面条目的打开规则。 */
+    fun openFolderChild(id: String, anchor: View) {
+        currentRecord(id)?.let { openRecord(it, anchor) }
+    }
+
+    /** 文件管理器内的条目菜单复用桌面长按菜单。 */
+    fun showFolderChildMenu(id: String, anchor: View) {
+        currentRecord(id)?.let { showItemMenu(it, anchor) }
+    }
+
+    /** 向指定桌面文件夹追加应用，选择完成后宿主现有文件管理器窗口会自行刷新。 */
+    fun addFolderChild(folderId: String) {
+        showAppPicker(folderId)
+    }
+
     private fun showItemMenu(record: DesktopItemRecord, anchor: View) {
         if (isMobileSelectionActive()) return
         val items = when (record.kind) {
@@ -2167,8 +2219,10 @@ class DesktopItemHost(
                 add(KotlinDesignActionMenu.Item(1, context.getString(if (isFile) R.string.desktop_file_reference_open else R.string.desktop_item_open), iconRes = R.drawable.ic_open_24) {
                     closeFolderOverlay { openRecord(record, record.parentFolderId?.let(itemViews::get) ?: anchor) }
                 })
-                if (!isFile && record.userId == android.os.Process.myUid() / 100_000) {
-                    add(KotlinDesignActionMenu.Item(8, "应用信息", iconRes = R.drawable.ic_open_24) {
+                if (!isFile && record.userId == android.os.Process.myUid() / 100_000 &&
+                    context.packageManager.getLaunchIntentForPackage(record.packageName) != null
+                ) {
+                    add(KotlinDesignActionMenu.Item(8, "应用信息", iconRes = R.drawable.ic_info_24) {
                         closeFolderOverlay { context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${record.packageName}"))) }
                     })
                     add(KotlinDesignActionMenu.Item(9, "卸载", iconRes = R.drawable.ic_delete_24, destructive = true) {
@@ -2245,9 +2299,13 @@ class DesktopItemHost(
     }
 
     private fun showFolder(folder: DesktopItemRecord, anchor: View? = itemViews[folder.id]) {
+        val currentFolder = currentRecord(folder.id)?.takeIf { it.kind == DesktopItemKind.Folder } ?: return
+        if (!mobileDrag()) {
+            onOpenDesktopFolder(currentFolder)
+            return
+        }
         if (isMobileSelectionActive()) return
         closeFolderOverlay(immediate = true)
-        val currentFolder = currentRecord(folder.id)?.takeIf { it.kind == DesktopItemKind.Folder } ?: return
         val children = store.load().filter { it.parentFolderId == currentFolder.id && it.kind != DesktopItemKind.Folder && visibleItem(it) }
         val container = FrameLayout(context).apply {
             isClickable = true
@@ -2255,10 +2313,9 @@ class DesktopItemHost(
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
             contentDescription = currentFolder.title
         }
-        // 背景不再交给 BlurView：它的离屏 capture 在这台机器上只画出了遮罩色，背景其实一点没糊。
-        // 真正的高斯模糊由 setDesktopBlur() 用框架的 RenderEffect 糊整棵桌面内容，这里只剩一层压暗遮罩。
+        // 背景真实高斯由 setDesktopBlur() 负责，这里只加轻压暗，让透明 Material 面板保持可读。
         val scrim = View(context).apply {
-            setBackgroundColor(ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerLowest, 96))
+            setBackgroundColor(ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerLowest, 64))
             alpha = if (AppMotion.reducedMotion(context)) 1f else 0f
             isClickable = true
             setOnClickListener { closeFolderOverlay() }
@@ -2266,23 +2323,23 @@ class DesktopItemHost(
         container.addView(scrim, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
         // 面板尺寸先算出来：文件夹网格的列数由它决定，写死列数会把最后一列挤出面板（图标显示不全）。
-        val panelWidth = min(dp(520), (context.resources.displayMetrics.widthPixels - dp(48)).coerceAtLeast(dp(320)))
+        val panelWidth = min(dp(520), overlayLayer.width - dp(32))
         val tileSide = dp(96)
         val tileGap = dp(6)
         // 高度按内容算：3 个图标的文件夹不该顶着一个 390dp 的空壳，中间空一大片很难看。
         val contentWidth = (panelWidth - dp(24) * 2 - dp(8) * 2).coerceAtLeast(tileSide)
-        val columns = ((contentWidth + tileGap) / (tileSide + tileGap)).coerceIn(2, 6)
+        val columns = (contentWidth / (tileSide + tileGap)).coerceIn(1, 6)
         val gridRows = if (children.isEmpty()) 1 else (children.size + columns - 1) / columns
         val panelHeight = min(
             dp(162 + gridRows * 102),
-            (context.resources.displayMetrics.heightPixels - dp(72)).coerceAtLeast(dp(260)),
+            overlayLayer.height - dp(64),
         )
 
         val panel = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(24), dp(20), dp(24), dp(18))
             background = Material3Tokens.surface(
-                ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHigh, 242),
+                ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHigh, 176),
                 dp(28),
                 ColorUtils.setAlphaComponent(Material3Tokens.OutlineVariant, 84),
                 dp(1).coerceAtLeast(1),
@@ -2294,6 +2351,9 @@ class DesktopItemHost(
         val titleRow = FrameLayout(context)
         titleRow.addView(TextView(context).apply {
             text = currentFolder.title
+            setSingleLine(true)
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setPadding(dp(48), 0, dp(48), 0)
             textSize = 20f
             setTextColor(Material3Tokens.OnSurface)
             typeface = Typeface.DEFAULT_BOLD
@@ -2358,17 +2418,19 @@ class DesktopItemHost(
         actions.addView(MaterialButton(context).apply {
             text = context.getString(R.string.desktop_item_move_to_desktop)
             isAllCaps = false
+            setPadding(dp(6), 0, dp(6), 0)
             setOnClickListener {
                 closeFolderOverlay { chooseChildToMoveOut(currentFolder) }
             }
-        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48)))
+        }, LinearLayout.LayoutParams(0, dp(48), 1f))
         actions.addView(MaterialButton(context).apply {
             text = context.getString(R.string.desktop_folder_add_app)
             isAllCaps = false
+            setPadding(dp(6), 0, dp(6), 0)
             setOnClickListener {
                 closeFolderOverlay { showAppPicker(currentFolder.id) }
             }
-        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48)).apply { leftMargin = dp(10) })
+        }, LinearLayout.LayoutParams(0, dp(48), 1f).apply { leftMargin = dp(10) })
         panel.addView(actions, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56)))
 
         container.addView(panel, FrameLayout.LayoutParams(panelWidth, panelHeight, Gravity.CENTER))
@@ -2398,15 +2460,51 @@ class DesktopItemHost(
         )
     }
 
-    /**
-     * 打开文件夹时把桌面内容整体糊掉。RenderEffect 是框架自带的 GPU 高斯，直接挂在桌面这棵子树上，
-     * 一步到位，没有离屏 capture 那一串坑；API 31 以下系统没这个能力，就只留压暗遮罩。
-     */
+    /** 移动文件夹背景使用真实高斯；API 31 以下由 overlayLayer 中的 BlurView 采样桌面目标。 */
     private fun setDesktopBlur(radius: Float) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
-        blurTarget.setRenderEffect(
-            if (radius <= 0f) null else RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP)
+        val active = radius > 0f
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            blurTarget.setRenderEffect(
+                if (active) RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP) else null,
+            )
+            folderBlurController?.setBlurEnabled(false)
+            folderBlurView?.visibility = View.GONE
+            return
+        }
+        if (!active) {
+            folderBlurController?.setBlurEnabled(false)
+            folderBlurView?.visibility = View.GONE
+            return
+        }
+        val blur = ensureFolderBlurView()
+        blur.bringToFront()
+        folderBlurController?.setBlurRadius(dp(DesktopBlurRadius.toInt()).toFloat())
+        folderBlurController?.setBlurEnabled(true)
+        blur.visibility = View.VISIBLE
+    }
+
+    /** BlurView 在 overlayLayer，采样 blurTarget，二者是兄弟关系，不会形成目标自引用。 */
+    private fun ensureFolderBlurView(): BlurView {
+        folderBlurView?.takeIf { it.parent === overlayLayer }?.let { return it }
+        val blur = BlurView(context).apply {
+            visibility = View.GONE
+            isClickable = false
+            isFocusable = false
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        folderBlurController = blur.setupWith(blurTarget)
+            .setOverlayColor(ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerLowest, 36))
+            .setBlurEnabled(false)
+            .setBlurRadius(dp(DesktopBlurRadius.toInt()).toFloat())
+        overlayLayer.addView(
+            blur,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            ),
         )
+        folderBlurView = blur
+        return blur
     }
 
     private fun animateFolderOpen(panel: View, scrim: View, anchor: View?, startScale: Float) {
@@ -2536,7 +2634,7 @@ class DesktopItemHost(
                         val position = (if (parentFolderId == null) nextRootPosition() else 0 to 0) ?: return@pick
                         store.addApp(app, parentFolderId, position.first, position.second)
                         refresh(animate = true, popId = parentFolderId)
-                        if (parentFolderId != null) {
+                        if (parentFolderId != null && mobileDrag()) {
                             store.load().firstOrNull { it.id == parentFolderId }?.let { folder ->
                                 itemViews[parentFolderId]?.post { showFolder(folder, itemViews[parentFolderId]) }
                             }
@@ -2666,7 +2764,13 @@ class DesktopItemHost(
 
     private fun freeRootPosition(metrics: RootGridMetrics, preferred: GridCell, excludeId: String? = null): Pair<Int, Int>? {
         val occupied = store.load().filter { it.parentFolderId == null && it.id != excludeId }
-            .map { metrics.cellAt(it.x.toFloat(), it.y.toFloat()) }.toSet()
+            .mapTo(mutableSetOf()) { metrics.cellAt(it.x.toFloat(), it.y.toFloat()) }
+        if (mobileDrag()) recycleBinView?.let { bin ->
+            occupied += metrics.cellAt(
+                bin.x + (bin.width - metrics.itemWidth) / 2f - layer.paddingLeft,
+                bin.y + (bin.height - metrics.itemHeight) / 2f - layer.paddingTop,
+            )
+        }
         var closest: GridCell? = null
         var distance = Int.MAX_VALUE
         for (row in 0 until metrics.rows) for (col in 0 until metrics.columns) {

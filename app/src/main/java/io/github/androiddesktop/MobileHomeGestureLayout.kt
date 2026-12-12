@@ -14,6 +14,7 @@ internal class MobileHomeGestureLayout(
     context: Context,
     private val enabled: () -> Boolean,
     private val onSelect: () -> Unit,
+    private val onSearch: () -> Unit,
     private val onStart: () -> Unit,
     private val onProgress: (Float) -> Unit,
     private val onEnd: (Float, Float, Boolean) -> Unit,
@@ -23,10 +24,12 @@ internal class MobileHomeGestureLayout(
     private var downY = 0f
     private var downTime = 0L
     private var tracking = false
+    private var canSearch = false
     private var progress = 0f
     private var velocity: VelocityTracker? = null
     private val selectIcons = Runnable {
         if (hasWindowFocus() && enabled()) {
+            canSearch = false
             onSelect()
         }
     }
@@ -58,7 +61,8 @@ internal class MobileHomeGestureLayout(
         // Only blank space delivers DOWN here. Child icons own their long press.
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> if (isClickable) {
-                if (enabled()) postDelayed(selectIcons, ViewConfiguration.getLongPressTimeout().toLong())
+                canSearch = enabled()
+                if (canSearch) postDelayed(selectIcons, ViewConfiguration.getLongPressTimeout().toLong())
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
@@ -68,8 +72,22 @@ internal class MobileHomeGestureLayout(
                     removeCallbacks(selectIcons)
                 }
             }
-            MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
+            MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_CANCEL -> {
+                canSearch = false
                 removeCallbacks(selectIcons)
+            }
+            MotionEvent.ACTION_UP -> {
+                removeCallbacks(selectIcons)
+                val dy = event.y - downY
+                if (canSearch && !tracking && dy > 56 * resources.displayMetrics.density &&
+                    dy > abs(event.x - downX) && enabled()
+                ) {
+                    canSearch = false
+                    isPressed = false
+                    onSearch()
+                    return true
+                }
+            }
         }
         if (!tracking) {
             if (event.actionMasked == MotionEvent.ACTION_MOVE && startIfSwipe(event)) return true
@@ -102,6 +120,7 @@ internal class MobileHomeGestureLayout(
         if (!enabled() || event.eventTime - downTime >= ViewConfiguration.getLongPressTimeout() ||
             dy >= -config.scaledTouchSlop || abs(dy) <= abs(dx)) return false
         tracking = true
+        canSearch = false
         onStart()
         update(event)
         return true

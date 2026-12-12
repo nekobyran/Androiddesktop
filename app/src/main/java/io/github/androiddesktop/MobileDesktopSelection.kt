@@ -1,5 +1,8 @@
 package io.github.androiddesktop
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ValueAnimator
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Canvas
@@ -8,31 +11,26 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.RectF
-import android.graphics.Typeface
 import android.graphics.drawable.Drawable
-import android.text.TextUtils
+import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewOutlineProvider
 import android.widget.FrameLayout
-import android.widget.LinearLayout
-import android.widget.TextView
 import androidx.appcompat.content.res.AppCompatResources
 import androidx.core.graphics.ColorUtils
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import com.google.android.material.button.MaterialButton
-import com.google.android.material.card.MaterialCardView
 import java.util.WeakHashMap
-import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * 移动桌面的长按多选层。
+ * 移动桌面的空白长按编辑层。
  *
- * 只负责选择状态、勾选反馈和批量动作；图标手势、系统栏和宿主栏位由 DesktopItemHost 接线。
- * 选中集合会同步回 DesktopItemHost.selectedIds，因此现有的组拖动可以直接复用。
+ * 壁纸模糊和整页缩放由宿主协作完成，这里只负责选择状态、顶部浮动胶囊和勾选反馈。
  */
 class MobileDesktopSelection(
     private val context: Context,
@@ -45,41 +43,58 @@ class MobileDesktopSelection(
     private val onSelectionChanged: (Set<String>) -> Unit,
     private val onRefresh: () -> Unit,
     private val onDelete: (List<DesktopItemRecord>) -> Unit,
+    private val onAddMobileWidget: () -> Unit,
+    private val onBackdropBlurChanged: (Boolean) -> Unit,
 ) {
     var isActive: Boolean = false
         private set
 
     private val selected = linkedSetOf<String>()
     private val density = context.resources.displayMetrics.density
-    private var panel: MaterialCardView? = null
-    private var exitingPanel: View? = null
-    private var countText: TextView? = null
-    private var hintText: TextView? = null
+    private val capsules = mutableListOf<View>()
+    private val exitingCapsules = mutableListOf<View>()
+    private var doneButton: MaterialButton? = null
+    private var widgetButton: MaterialButton? = null
     private var selectAllButton: MaterialButton? = null
     private var mergeButton: MaterialButton? = null
     private var deleteButton: MaterialButton? = null
-    private var lastPlacement: IntArray? = null
     private val decorations = WeakHashMap<View, Drawable>()
-    private val placementRunnable = Runnable { panel?.let(::placePanel) }
+    private val placementRunnable = Runnable { placeCapsules() }
     private val layerLayoutListener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-        if (isActive) requestPlacement()
+        if (isActive) {
+            updatePagePivot()
+            requestPlacement()
+        }
+    }
+
+    private var pageTransformPrepared = false
+    private var pageAnimator: ValueAnimator? = null
+    private var savedPageBackground: Drawable? = null
+    private var savedClipToOutline = false
+    private var savedOutlineProvider: ViewOutlineProvider? = null
+    private var pageCornerPx = 0f
+    private val pageBackground = GradientDrawable().apply {
+        shape = GradientDrawable.RECTANGLE
+        setColor(Material3Tokens.SurfaceContainerHighest)
+        alpha = 0
+    }
+    private val pageOutlineProvider = object : ViewOutlineProvider() {
+        override fun getOutline(view: View, outline: android.graphics.Outline) {
+            outline.setRoundRect(0, 0, view.width, view.height, pageCornerPx)
+        }
     }
 
     fun begin(): Boolean {
         if (isActive) return false
-        if (selectableRecords().isEmpty()) return false
-        exitingPanel?.let {
-            it.animate().cancel()
-            overlayLayer.removeView(it)
-            exitingPanel = null
-        }
+        clearExitingCapsules()
         isActive = true
         selected.clear()
-        lastPlacement = null
         onSelectionChanged(emptySet())
-        buildPanel()
+        preparePageTransform()
+        buildCapsules()
         syncState()
-        if (!isActive) return false
+        onBackdropBlurChanged(true)
+        animatePageScale(PAGE_SCALE, spring = true, restoreOnEnd = false)
         layer.addOnLayoutChangeListener(layerLayoutListener)
         overlayLayer.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
         return true
@@ -92,7 +107,9 @@ class MobileDesktopSelection(
         selected.clear()
         onSelectionChanged(emptySet())
         decorations.keys.toList().forEach(::clearDecoration)
-        dismissPanel()
+        onBackdropBlurChanged(false)
+        animatePageScale(1f, spring = false, restoreOnEnd = true)
+        dismissCapsules()
         return true
     }
 
@@ -110,146 +127,234 @@ class MobileDesktopSelection(
     fun onHostLayoutChanged() {
         if (!isActive) return
         syncState()
+        updatePagePivot()
     }
 
-    private fun buildPanel() {
-        val card = MaterialCardView(context).apply {
-            radius = dp(24).toFloat()
-            cardElevation = dp(8).toFloat()
-            setCardBackgroundColor(ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHigh, 248))
-            strokeColor = ColorUtils.setAlphaComponent(Material3Tokens.OutlineVariant, 120)
-            strokeWidth = dp(1).coerceAtLeast(1)
-            isClickable = false
-            isFocusable = false
-        }
-        val row = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(8), dp(6), dp(8), dp(6))
-        }
-        row.addView(
-            iconButton(R.drawable.ic_close_24, "退出多选", Material3Tokens.OnSurface) { finish() },
-            LinearLayout.LayoutParams(dp(44), dp(44)),
-        )
+    private fun preparePageTransform() {
+        updatePagePivot()
+        if (pageTransformPrepared) return
+        savedPageBackground = layer.background
+        savedClipToOutline = layer.clipToOutline
+        savedOutlineProvider = layer.outlineProvider
+        layer.background = pageBackground
+        layer.clipToOutline = true
+        layer.outlineProvider = pageOutlineProvider
+        pageTransformPrepared = true
+    }
 
-        val labels = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-        val count = TextView(context).apply {
-            textSize = 15f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Material3Tokens.OnSurface)
-            includeFontPadding = false
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-        }
-        val hint = TextView(context).apply {
-            textSize = 10.5f
-            setTextColor(Material3Tokens.OnSurfaceVariant)
-            includeFontPadding = false
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-        }
-        labels.addView(count, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        labels.addView(
-            hint,
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(1)
-            },
-        )
-        row.addView(
-            labels,
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginStart = dp(2)
-                marginEnd = dp(6)
-            },
-        )
+    private fun updatePagePivot() {
+        if (!pageTransformPrepared) return
+        layer.pivotX = layer.width / 2f
+        // 编辑操作在上边缘，给第一行图标留出可点按的空间。
+        layer.pivotY = maxOf(layer.height / 2f, dp(56) / (1f - PAGE_SCALE)).coerceAtMost(layer.height.toFloat())
+    }
 
-        val selectAll = textButton("全选", Material3Tokens.Primary) { toggleSelectAll() }
-        row.addView(selectAll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(44)))
-        val merge = iconButton(R.drawable.ic_folder_add_24, "合并为文件夹", Material3Tokens.OnSecondaryContainer) {
-            mergeSelected()
-        }.apply {
-            backgroundTintList = ColorStateList.valueOf(Material3Tokens.SecondaryContainer)
-            iconTint = ColorStateList.valueOf(Material3Tokens.OnSecondaryContainer)
+    private fun animatePageScale(target: Float, spring: Boolean, restoreOnEnd: Boolean) {
+        pageAnimator?.cancel()
+        updatePagePivot()
+        val fromScale = layer.scaleX.takeIf { it > 0f } ?: 1f
+        val fromCorner = pageCornerPx
+        val fromAlpha = pageBackground.alpha.toFloat()
+        val targetCorner = if (target < 1f) dp(PAGE_CORNER_DP).toFloat() else 0f
+        val targetAlpha = if (target < 1f) PAGE_TINT_ALPHA.toFloat() else 0f
+        if (AppMotion.reducedMotion(context) || layer.width <= 0) {
+            applyPageFrame(target, targetCorner, targetAlpha)
+            if (restoreOnEnd) restorePageNow()
+            return
         }
-        row.addView(
-            merge,
-            LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginStart = dp(2) },
-        )
-        val delete = iconButton(R.drawable.ic_delete_24, "删除所选项目（需要确认）", Material3Tokens.Error) {
-            confirmDeleteSelected()
-        }
-        row.addView(
-            delete,
-            LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginStart = dp(2) },
-        )
-        val done = filledButton("完成") { finish() }
-        row.addView(
-            done,
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(44)).apply { marginStart = dp(4) },
-        )
+        val animator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = AppMotion.duration(context, if (spring) MotionTokens.ContentSwitchMs else MotionTokens.StateMs)
+            interpolator = if (spring) MotionTokens.Underdamped else MotionTokens.EaseOut
+            addUpdateListener { valueAnimator ->
+                val fraction = valueAnimator.animatedValue as Float
+                applyPageFrame(
+                    fromScale + (target - fromScale) * fraction,
+                    fromCorner + (targetCorner - fromCorner) * fraction,
+                    fromAlpha + (targetAlpha - fromAlpha) * fraction,
+                )
+            }
+            var canceled = false
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationCancel(animation: Animator) {
+                    canceled = true
+                }
 
-        card.addView(row, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        overlayLayer.addView(
-            card,
-            FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply { gravity = Gravity.TOP or Gravity.START },
-        )
-        panel = card
-        countText = count
-        hintText = hint
+                override fun onAnimationEnd(animation: Animator) {
+                    if (!canceled && restoreOnEnd) restorePageNow()
+                }
+            })
+        }
+        pageAnimator = animator
+        animator.start()
+    }
+
+    private fun applyPageFrame(scale: Float, corner: Float, alpha: Float) {
+        val nextScale = scale.coerceIn(MIN_PAGE_SCALE, 1f)
+        layer.scaleX = nextScale
+        layer.scaleY = nextScale
+        pageCornerPx = corner.coerceAtLeast(0f)
+        pageBackground.cornerRadius = pageCornerPx
+        pageBackground.alpha = alpha.roundToInt().coerceIn(0, 255)
+        layer.invalidateOutline()
+    }
+
+    private fun restorePageNow() {
+        pageAnimator = null
+        layer.scaleX = 1f
+        layer.scaleY = 1f
+        layer.pivotY = layer.height / 2f
+        layer.background = savedPageBackground
+        layer.clipToOutline = savedClipToOutline
+        layer.outlineProvider = savedOutlineProvider
+        layer.invalidateOutline()
+        pageCornerPx = 0f
+        pageBackground.alpha = 0
+        pageTransformPrepared = false
+    }
+
+    private fun buildCapsules() {
+        val done = capsule(
+            label = "完成",
+            iconRes = R.drawable.ic_check_24,
+            background = Material3Tokens.Primary,
+            foreground = Material3Tokens.OnPrimary,
+            description = "完成桌面编辑",
+        ) { finish() }
+        doneButton = done
+        val widget = capsule(
+            label = "小组件",
+            iconRes = R.drawable.ic_add_24,
+            background = Material3Tokens.SecondaryContainer,
+            foreground = Material3Tokens.OnSecondaryContainer,
+            description = "添加小组件",
+        ) {
+            finish()
+            onAddMobileWidget()
+        }
+        val selectAll = capsule(
+            label = "全选",
+            iconRes = null,
+            background = ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHigh, 238),
+            foreground = Material3Tokens.OnSurface,
+            description = "全选桌面项目",
+        ) { toggleSelectAll() }
+        val merge = capsule(
+            label = "",
+            iconRes = R.drawable.ic_folder_add_24,
+            background = Material3Tokens.SecondaryContainer,
+            foreground = Material3Tokens.OnSecondaryContainer,
+            description = "合并为文件夹",
+        ) { mergeSelected() }
+        val delete = capsule(
+            label = "",
+            iconRes = R.drawable.ic_delete_24,
+            background = ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHigh, 238),
+            foreground = Material3Tokens.Error,
+            description = "删除所选项目",
+        ) { confirmDeleteSelected() }
+
+        widgetButton = widget
         selectAllButton = selectAll
         mergeButton = merge
         deleteButton = delete
-        ViewCompat.setOnApplyWindowInsetsListener(card) { _, insets ->
-            requestPlacement()
-            insets
-        }
-        if (AppMotion.reducedMotion(context)) {
-            card.alpha = 1f
-        } else {
-            card.alpha = 0f
-            card.translationY = -dp(8).toFloat()
-            card.animate().alpha(1f).translationY(0f)
-                .setDuration(MotionTokens.StateMs)
-                .setInterpolator(MotionTokens.Underdamped)
-                .start()
+        listOf(done, widget, selectAll, merge, delete).forEachIndexed { index, view ->
+            overlayLayer.addView(
+                view,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                ),
+            )
+            capsules += view
+            if (AppMotion.reducedMotion(context)) {
+                view.alpha = 1f
+            } else {
+                view.alpha = 0f
+                view.translationY = -dp(6).toFloat()
+                view.animate().alpha(1f).translationY(0f)
+                    .setStartDelay(index * 18L)
+                    .setDuration(MotionTokens.StateMs)
+                    .setInterpolator(MotionTokens.Underdamped)
+                    .start()
+            }
         }
         requestPlacement()
     }
 
-    private fun dismissPanel() {
-        val current = panel ?: return
-        panel = null
-        countText = null
-        hintText = null
+    private fun capsule(
+        label: String,
+        iconRes: Int?,
+        background: Int,
+        foreground: Int,
+        description: String,
+        onClick: () -> Unit,
+    ): MaterialButton = MaterialButton(context).apply {
+        text = label
+        isAllCaps = false
+        textSize = 13f
+        minWidth = if (label.isEmpty()) dp(44) else 0
+        minimumWidth = if (label.isEmpty()) dp(44) else 0
+        minHeight = 0
+        minimumHeight = 0
+        insetTop = 0
+        insetBottom = 0
+        setPadding(if (label.isEmpty()) 0 else dp(14), 0, if (label.isEmpty()) 0 else dp(14), 0)
+        cornerRadius = dp(22)
+        setTextColor(foreground)
+        backgroundTintList = ColorStateList.valueOf(background)
+        icon = iconRes?.let { AppCompatResources.getDrawable(context, it) }
+        iconTint = ColorStateList.valueOf(foreground)
+        iconSize = dp(18)
+        iconPadding = if (label.isEmpty()) 0 else dp(6)
+        iconGravity = MaterialButton.ICON_GRAVITY_TEXT_START
+        gravity = Gravity.CENTER
+        elevation = dp(6).toFloat()
+        rippleColor = ColorStateList.valueOf(ColorUtils.setAlphaComponent(foreground, 48))
+        contentDescription = description
+        if (android.os.Build.VERSION.SDK_INT >= 26) tooltipText = description
+        AppMotion.installPressFeedback(this)
+        setOnClickListener { onClick() }
+    }
+
+    private fun dismissCapsules() {
+        val current = capsules.toList()
+        capsules.clear()
+        doneButton = null
+        widgetButton = null
         selectAllButton = null
         mergeButton = null
         deleteButton = null
-        current.animate().cancel()
-        if (AppMotion.reducedMotion(context)) {
-            overlayLayer.removeView(current)
-            return
-        }
-        exitingPanel = current
-        current.animate().alpha(0f).translationY(-dp(8).toFloat())
-            .setDuration(MotionTokens.ExitMs)
-            .setInterpolator(MotionTokens.Underdamped)
-            .withEndAction {
-                overlayLayer.removeView(current)
-                if (exitingPanel === current) exitingPanel = null
+        current.forEach { view ->
+            view.animate().cancel()
+            if (AppMotion.reducedMotion(context)) {
+                (view.parent as? ViewGroup)?.removeView(view)
+                return@forEach
             }
-            .start()
+            exitingCapsules += view
+            view.animate().alpha(0f).translationY(-dp(6).toFloat())
+                .setDuration(MotionTokens.ExitMs)
+                .setInterpolator(MotionTokens.EaseOut)
+                .withEndAction { removeExitingCapsule(view) }
+                .start()
+        }
+    }
+
+    private fun clearExitingCapsules() {
+        exitingCapsules.forEach {
+            it.animate().cancel()
+            (it.parent as? ViewGroup)?.removeView(it)
+        }
+        exitingCapsules.clear()
+    }
+
+    private fun removeExitingCapsule(view: View) {
+        exitingCapsules.remove(view)
+        (view.parent as? ViewGroup)?.removeView(view)
     }
 
     private fun syncState() {
         if (!isActive) return
         val records = selectableRecords()
-        if (records.isEmpty()) {
-            finish()
-            return
-        }
         val valid = records.mapTo(linkedSetOf()) { it.id }
         if (selected.retainAll(valid)) onSelectionChanged(selected.toSet())
         val views = itemViews()
@@ -257,35 +362,23 @@ class MobileDesktopSelection(
         views.forEach { (id, view) ->
             if (id in selected) decorate(view, selected = true) else clearDecoration(view)
         }
-        updateToolbar(records)
+        updateCapsules(records)
         requestPlacement()
     }
 
-    private fun updateToolbar(records: List<DesktopItemRecord>) {
-        val count = countText ?: return
-        val chosen = selectedRecords(records)
+    private fun updateCapsules(records: List<DesktopItemRecord>) {
         val allSelected = records.isNotEmpty() && selected.size == records.size
-        count.text = "${selected.size} 项"
-        count.contentDescription = "已选择 ${selected.size} 项"
-        hintText?.apply {
-            text = when {
-                records.isEmpty() -> "桌面上没有可选择项目"
-                selected.isEmpty() -> "点按图标选择项目"
-                selected.size == 1 && chosen.singleOrNull()?.kind == DesktopItemKind.Folder ->
-                    "文件夹可参与整组拖动"
-                selected.size == 1 -> "再选一个项目可合并"
-                chosen.any { it.kind == DesktopItemKind.Folder } -> "含文件夹时不可合并"
-                else -> "长按图标可拖动整组"
-            }
-            visibility = if (overlayLayer.width > 0 && overlayLayer.width < dp(360)) View.GONE else View.VISIBLE
-        }
+        val choosing = selected.isNotEmpty()
+        doneButton?.text = if (choosing) "完成 · ${selected.size}" else "完成"
+        doneButton?.contentDescription = "完成桌面编辑，已选择 ${selected.size} 项"
+        widgetButton?.visibility = if (choosing) View.GONE else View.VISIBLE
+        mergeButton?.visibility = if (canMerge(records)) View.VISIBLE else View.GONE
+        deleteButton?.visibility = if (choosing) View.VISIBLE else View.GONE
         selectAllButton?.apply {
             text = if (allSelected) "取消" else "全选"
-            contentDescription = if (allSelected) "取消全选" else "全选"
-            isEnabled = records.isNotEmpty()
+            contentDescription = if (allSelected) "取消全选" else "全选桌面项目"
+            visibility = if (records.isEmpty()) View.GONE else View.VISIBLE
         }
-        mergeButton?.isEnabled = canMerge(records)
-        deleteButton?.isEnabled = selected.isNotEmpty()
     }
 
     private fun canMerge(records: List<DesktopItemRecord>): Boolean {
@@ -376,13 +469,13 @@ class MobileDesktopSelection(
     }
 
     private fun requestPlacement() {
-        val card = panel ?: return
-        card.removeCallbacks(placementRunnable)
-        card.post(placementRunnable)
+        if (!isActive || capsules.isEmpty()) return
+        overlayLayer.removeCallbacks(placementRunnable)
+        overlayLayer.post(placementRunnable)
     }
 
-    private fun placePanel(card: MaterialCardView) {
-        if (!isActive || card !== panel || !card.isAttachedToWindow) return
+    private fun placeCapsules() {
+        if (!isActive || capsules.isEmpty()) return
         val overlayWidth = overlayLayer.width
         val overlayHeight = overlayLayer.height
         if (overlayWidth <= 0 || overlayHeight <= 0) return
@@ -392,130 +485,40 @@ class MobileDesktopSelection(
         val safeLeft = insets?.left ?: 0
         val safeTop = insets?.top ?: 0
         val safeRight = insets?.right ?: 0
-        val safeBottom = insets?.bottom ?: 0
         val margin = dp(12)
-        val availableWidth = (overlayWidth - safeLeft - safeRight - margin * 2).coerceAtLeast(dp(240))
-        val width = min(availableWidth, dp(560))
-        card.measure(
-            View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
-            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
-        )
-        val height = card.measuredHeight
-        val overlayLocation = IntArray(2).also(overlayLayer::getLocationOnScreen)
-        val layerLocation = IntArray(2).also(layer::getLocationOnScreen)
-        val layerTop = layerLocation[1] - overlayLocation[1]
-        val views = itemViews()
-        val items = views.values.filter {
-            it.parent === layer && it.isShown && it.width > 0 && it.height > 0
-        }
-        if (items.size < views.size) card.postOnAnimation(placementRunnable)
-        val itemTop = items.minOfOrNull { layerTop + it.y.roundToInt() } ?: Int.MAX_VALUE
-        val itemBottom = items.maxOfOrNull { layerTop + it.y.roundToInt() + it.height } ?: Int.MIN_VALUE
-        val topLimit = safeTop + dp(8)
-        val bottomLimit = overlayHeight - safeBottom - dp(8)
         val gap = dp(8)
-        val bottomTop = bottomLimit - height
-        val placement = when {
-            itemBottom == Int.MIN_VALUE || bottomTop >= itemBottom + gap -> bottomTop
-            itemTop == Int.MAX_VALUE || topLimit + height <= itemTop - gap -> topLimit
-            else -> topLimit
+        val height = dp(44)
+        val left = safeLeft + margin
+        val right = overlayWidth - safeRight - margin
+        val top = safeTop + dp(6)
+        val actions = listOfNotNull(widgetButton, deleteButton, mergeButton, selectAllButton)
+            .filter { it.visibility == View.VISIBLE }
+        var edge = right
+        fun place(view: View, start: Boolean) {
+            view.measure(
+                View.MeasureSpec.makeMeasureSpec((edge - left).coerceAtLeast(0), View.MeasureSpec.AT_MOST),
+                View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY),
+            )
+            val width = view.measuredWidth
+            view.layoutParams = FrameLayout.LayoutParams(width, height, Gravity.TOP or Gravity.START).apply {
+                leftMargin = if (start) left else edge - width
+                topMargin = top
+            }
+            edge -= width + gap
         }
-        val y = placement.coerceIn(
-            topLimit,
-            (bottomLimit - height).coerceAtLeast(topLimit),
-        )
-        val left = safeLeft + margin + (availableWidth - width) / 2
-        val current = card.layoutParams as? FrameLayout.LayoutParams
-            ?: FrameLayout.LayoutParams(width, ViewGroup.LayoutParams.WRAP_CONTENT)
-        val signature = intArrayOf(left, y, width, height)
-        if (lastPlacement?.contentEquals(signature) == true &&
-            current.width == width &&
-            current.leftMargin == left &&
-            current.topMargin == y
-        ) {
-            return
-        }
-        lastPlacement = signature
-        current.width = width
-        current.height = ViewGroup.LayoutParams.WRAP_CONTENT
-        current.gravity = Gravity.TOP or Gravity.START
-        current.leftMargin = left
-        current.topMargin = y
-        card.layoutParams = current
-        card.bringToFront()
+        actions.forEach { place(it, false) }
+        doneButton?.let { place(it, true) }
+        capsules.forEach(View::bringToFront)
     }
-
-    private fun iconButton(
-        iconRes: Int,
-        description: String,
-        tint: Int,
-        onClick: () -> Unit,
-    ): MaterialButton = MaterialButton(context).apply {
-        text = ""
-        isAllCaps = false
-        icon = AppCompatResources.getDrawable(context, iconRes)
-        iconTint = ColorStateList.valueOf(tint)
-        iconSize = dp(20)
-        iconPadding = 0
-        iconGravity = MaterialButton.ICON_GRAVITY_TEXT_START
-        gravity = Gravity.CENTER
-        minWidth = 0
-        minimumWidth = 0
-        minHeight = 0
-        minimumHeight = 0
-        insetTop = 0
-        insetBottom = 0
-        setPadding(0, 0, 0, 0)
-        cornerRadius = dp(22)
-        backgroundTintList = ColorStateList.valueOf(android.graphics.Color.TRANSPARENT)
-        rippleColor = ColorStateList.valueOf(ColorUtils.setAlphaComponent(Material3Tokens.Primary, 52))
-        contentDescription = description
-        if (android.os.Build.VERSION.SDK_INT >= 26) tooltipText = description
-        AppMotion.installPressFeedback(this)
-        setOnClickListener { onClick() }
-    }
-
-    private fun textButton(label: String, color: Int, onClick: () -> Unit): MaterialButton =
-        MaterialButton(context).apply {
-            text = label
-            isAllCaps = false
-            textSize = 12.5f
-            minWidth = 0
-            minimumWidth = 0
-            minHeight = 0
-            minimumHeight = 0
-            insetTop = 0
-            insetBottom = 0
-            setPadding(dp(10), 0, dp(10), 0)
-            cornerRadius = dp(22)
-            setTextColor(color)
-            backgroundTintList = ColorStateList.valueOf(android.graphics.Color.TRANSPARENT)
-            rippleColor = ColorStateList.valueOf(ColorUtils.setAlphaComponent(color, 48))
-            AppMotion.installPressFeedback(this)
-            setOnClickListener { onClick() }
-        }
-
-    private fun filledButton(label: String, onClick: () -> Unit): MaterialButton =
-        MaterialButton(context).apply {
-            text = label
-            isAllCaps = false
-            textSize = 12.5f
-            minWidth = 0
-            minimumWidth = 0
-            minHeight = 0
-            minimumHeight = 0
-            insetTop = 0
-            insetBottom = 0
-            setPadding(dp(14), 0, dp(14), 0)
-            cornerRadius = dp(22)
-            setTextColor(Material3Tokens.OnPrimary)
-            backgroundTintList = ColorStateList.valueOf(Material3Tokens.Primary)
-            rippleColor = ColorStateList.valueOf(ColorUtils.setAlphaComponent(Material3Tokens.OnPrimary, 48))
-            AppMotion.installPressFeedback(this)
-            setOnClickListener { onClick() }
-        }
 
     private fun dp(value: Int): Int = (value * density).roundToInt()
+
+    private companion object {
+        const val PAGE_SCALE = 0.90f
+        const val MIN_PAGE_SCALE = 0.82f
+        const val PAGE_CORNER_DP = 28
+        const val PAGE_TINT_ALPHA = 48
+    }
 
     /**
      * 勾选反馈画在图标右上角：已选是实心 Primary 圆加对勾，未选是空心圆。

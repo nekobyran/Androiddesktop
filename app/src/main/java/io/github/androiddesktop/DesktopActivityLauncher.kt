@@ -14,13 +14,16 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.SystemClock
 import android.net.Uri
+import android.provider.Settings
 import io.github.androiddesktop.media.BuiltinMediaKind
 import io.github.androiddesktop.media.MediaStartPanel
 import android.text.Editable
 import android.text.TextWatcher
 import android.util.Log
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
+import android.view.ViewConfiguration
 import android.view.inputmethod.InputMethodManager
 import android.view.View
 import android.widget.FrameLayout
@@ -36,6 +39,8 @@ import androidx.recyclerview.widget.RecyclerView
 import androidx.viewpager2.widget.CompositePageTransformer
 import androidx.viewpager2.widget.MarginPageTransformer
 import androidx.viewpager2.widget.ViewPager2
+import eightbitlab.com.blurview.BlurView
+import eightbitlab.com.blurview.BlurViewFacade
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import io.github.androiddesktop.MainActivity.LauncherListAdapter
@@ -47,6 +52,8 @@ internal class DesktopActivityLauncherState {
     lateinit var launcherAlphabetScroll: ScrollView
     lateinit var launcherCountView: TextView
     var launcherChromeBlurAnimator: ValueAnimator? = null
+    var mobileDrawerBlurView: BlurView? = null
+    var mobileDrawerBlurController: BlurViewFacade? = null
     var launcherAppsLoading = false
     var launcherAppsRefreshPending = false
     var launcherDataGeneration = 0
@@ -70,7 +77,11 @@ internal fun MainActivity.DesktopHost.buildLauncherPanel(): View {
                     DesktopSurfaceStyle.Solid -> Material3Tokens.SurfaceContainerHigh
                 }
                 background = if (customization.displayMode == DesktopDisplayMode.Android) {
-                    android.graphics.drawable.ColorDrawable(Material3Tokens.Surface)
+                    // 移动抽屉固定高斯，不受桌面模式的 Solid / Transparent 影响；
+                    // 半透明底让背后的真实模糊可见，同时保证正文对比度。
+                    android.graphics.drawable.ColorDrawable(
+                        ColorUtils.setAlphaComponent(Material3Tokens.Surface, 96),
+                    )
                 } else if (launcherIsFullscreen()) {
                     android.graphics.drawable.ColorDrawable(ColorUtils.setAlphaComponent(Material3Tokens.Surface, if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) 34 else 118))
                 } else {
@@ -208,6 +219,10 @@ internal fun MainActivity.DesktopHost.buildLauncherPanel(): View {
                 getSystemService(InputMethodManager::class.java)?.showSoftInput(launcherSearchInput, InputMethodManager.SHOW_IMPLICIT)
             }
             header.addView(searchPill, FrameLayout.LayoutParams(dp(pillWidthDp.toInt()), dp(if (layoutMetrics.compactPhone) 24 else 22), Gravity.CENTER))
+            if (customization.displayMode == DesktopDisplayMode.Android) {
+                mobileLibrary.bindSearch(launcherSearchInput)
+                panel.addView(mobileLibrary.buildControls())
+            }
 
             launcherContentHost = FrameLayout(this)
             launcherPagedAdapter = LauncherPagedGridAdapter(
@@ -482,7 +497,6 @@ internal fun MainActivity.DesktopHost.publishLauncherSnapshot(
             refreshDockLayout()
             if (isDesktopItemHostInitialized) {
                 desktopItemHost.refresh()
-                seedMobileItemsOnce()
             }
             prewarmLauncherIcons(apps)
             Log.d("AndroiddesktopLauncher", "launcher snapshot source=$source generation=$launcherDataGeneration apps=${apps.size}")
@@ -497,14 +511,16 @@ internal fun MainActivity.DesktopHost.renderLauncherApps(allApps: List<DesktopAp
             val normalized = query.trim().lowercase()
             if (launcherRenderedGeneration == launcherDataGeneration && launcherRenderedQuery == normalized) return
             val candidates = allApps.filter(::mobileAppVisible)
-            val visible = if (normalized.isEmpty()) candidates else candidates.filter { app ->
+            val visible = if (customization.displayMode == DesktopDisplayMode.Android) {
+                mobileLibrary.filter(candidates, normalized)
+            } else if (normalized.isEmpty()) candidates else candidates.filter { app ->
                 app.label.lowercase().contains(normalized) || app.packageName.lowercase().contains(normalized)
             }
             launcherPagedAdapter.submit(visible)
             launcherListAdapter.submit(visible)
             launcherRenderedGeneration = launcherDataGeneration
             launcherRenderedQuery = normalized
-            launcherCountView.text = if (normalized.isEmpty()) "${candidates.size} 个可启动应用" else "${visible.size} / ${candidates.size} 个应用"
+            launcherCountView.text = if (normalized.isEmpty()) "${visible.size} 个可启动应用" else "${visible.size} / ${candidates.size} 个应用"
             updateLauncherLayoutMode()
             if (isLauncherPagerInitialized) launcherPager.setCurrentItem(0, false)
             updateLauncherPageIndicator(0)
@@ -575,9 +591,26 @@ internal fun MainActivity.DesktopHost.bindLauncherActions(target: View, app: Des
         var dragTouchX = 0
         var dragTouchY = 0
         if (customization.displayMode == DesktopDisplayMode.Android) {
+            val touchSlop = ViewConfiguration.get(this).scaledTouchSlop
+            var downRawX = 0f
+            var downRawY = 0f
+            var longPressReady = false
+            var dragStarted = false
+            var touchActive = false
+            fun resetGesture() {
+                longPressReady = false
+                dragStarted = false
+                touchActive = false
+                target.parent?.requestDisallowInterceptTouchEvent(false)
+            }
             target.setOnTouchListener { view, event ->
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
+                        touchActive = true
+                        longPressReady = false
+                        dragStarted = false
+                        downRawX = event.rawX
+                        downRawY = event.rawY
                         val origin = IntArray(2).also(launchAnchor::getLocationOnScreen)
                         dragTouchX = (event.rawX - origin[0]).roundToInt().coerceIn(0, launchAnchor.width)
                         dragTouchY = (event.rawY - origin[1]).roundToInt().coerceIn(0, launchAnchor.height)
@@ -585,15 +618,63 @@ internal fun MainActivity.DesktopHost.bindLauncherActions(target: View, app: Des
                             .setDuration(AppMotion.duration(this, MotionTokens.PressMs))
                             .setInterpolator(MotionTokens.EaseOut).start()
                     }
-                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    MotionEvent.ACTION_MOVE -> {
+                        if (longPressReady && !dragStarted) {
+                            val dx = event.rawX - downRawX
+                            val dy = event.rawY - downRawY
+                            if (dx * dx + dy * dy > touchSlop * touchSlop) {
+                                // 长按后继续移动才进入系统拖拽；只长按不移动则保留菜单。
+                                dragStarted = startMobileDrawerDrag(
+                                    target = target,
+                                    app = app,
+                                    launchAnchor = launchAnchor,
+                                    dragTouchX = dragTouchX,
+                                    dragTouchY = dragTouchY,
+                                )
+                            }
+                        }
+                        if (dragStarted) return@setOnTouchListener true
+                    }
+                    MotionEvent.ACTION_UP -> {
+                        val showMenu = longPressReady && !dragStarted
                         view.animate().scaleX(1f).scaleY(1f)
                             .setDuration(AppMotion.duration(this, MotionTokens.PressMs))
                             .setInterpolator(MotionTokens.EaseOut).start()
+                        resetGesture()
+                        if (showMenu) {
+                            showMobileLauncherItemMenu(app, target)
+                            return@setOnTouchListener true
+                        }
+                    }
+                    MotionEvent.ACTION_CANCEL -> {
+                        view.animate().scaleX(1f).scaleY(1f)
+                            .setDuration(AppMotion.duration(this, MotionTokens.PressMs))
+                            .setInterpolator(MotionTokens.EaseOut).start()
+                        resetGesture()
                     }
                 }
                 false
             }
-        } else AppMotion.installPressFeedback(target)
+            target.setOnLongClickListener {
+                if (!touchActive) {
+                    // 无障碍长按没有后续触摸事件，直接弹出菜单。
+                    showMobileLauncherItemMenu(app, target)
+                } else {
+                    longPressReady = true
+                    // GridView 会在移动超过阈值时接管滚动；长按成立后先锁住父级，
+                    // 让后续移动用于拖到桌面而不是把抽屉滚走。
+                    target.parent?.requestDisallowInterceptTouchEvent(true)
+                    target.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                }
+                true
+            }
+        } else {
+            AppMotion.installPressFeedback(target)
+            target.setOnLongClickListener {
+                showLauncherItemMenu(app, target)
+                true
+            }
+        }
         target.setOnClickListener {
             if (customization.doubleClickOpen) {
                 val now = SystemClock.elapsedRealtime()
@@ -606,31 +687,86 @@ internal fun MainActivity.DesktopHost.bindLauncherActions(target: View, app: Des
             openAppFromChrome(app, launchAnchor)
 
         }
-        target.setOnLongClickListener {
-            if (customization.displayMode == DesktopDisplayMode.Android) {
-                val started = target.startDragAndDrop(
-                    ClipData.newPlainText("app", app.label),
-                    object : View.DragShadowBuilder(launchAnchor) {
-                        override fun onProvideShadowMetrics(size: android.graphics.Point, touch: android.graphics.Point) {
-                            super.onProvideShadowMetrics(size, touch)
-                            touch.set(dragTouchX, dragTouchY)
-                        }
-                    },
-                    MobileDrawerDrag(app),
-                    0,
-                )
-                if (started) {
-                    // 拖拽源必须在整个拖拽期间保持 attached；此前立刻 hideLauncher()
-                    // 会在移动模式把源视图从窗口移除，系统随即取消 drag，导致松手后
-                    // 什么都没发生。这里只把启动台淡到近乎透明，让桌面成为可见落点，
-                    // 真正的关闭交给 ACTION_DROP / ACTION_DRAG_ENDED。
-                    launcherPanel.animate().alpha(0.04f).setDuration(120L).start()
-                } else hideLauncher()
-            } else {
-                showLauncherItemMenu(app, target)
+    }
+}
+
+private fun MainActivity.DesktopHost.startMobileDrawerDrag(
+    target: View,
+    app: DesktopApp,
+    launchAnchor: View,
+    dragTouchX: Int,
+    dragTouchY: Int,
+): Boolean {
+    val started = target.startDragAndDrop(
+        ClipData("app", arrayOf("application/vnd.androiddesktop.app"), ClipData.Item(app.instanceKey)),
+        object : View.DragShadowBuilder(launchAnchor) {
+            override fun onProvideShadowMetrics(size: android.graphics.Point, touch: android.graphics.Point) {
+                super.onProvideShadowMetrics(size, touch)
+                touch.set(dragTouchX, dragTouchY)
             }
-            true
+        },
+        MobileDrawerDrag(app),
+        0,
+    )
+    if (started && isLauncherPanelInitialized) {
+        // 拖动期间先撤掉背景模糊，让桌面落点保持清晰；取消时再恢复。
+        disableMobileDrawerBlurForDrag()
+        // 拖拽源必须在整个拖拽期间保持 attached；只把抽屉淡到近乎透明，
+        // 真正的关闭交给落点接收后的 ACTION_DRAG_ENDED。
+        launcherPanel.animate().cancel()
+        launcherPanel.animate().alpha(0f)
+            .setDuration(AppMotion.duration(hostActivity, MotionTokens.PressMs)).start()
+    }
+    return started
+}
+
+private fun MainActivity.DesktopHost.showMobileLauncherItemMenu(app: DesktopApp, anchor: View) {
+    with(hostActivity) {
+        val builtIn = isHostedToolApp(app)
+        val localApp = app.userId == android.os.Process.myUid() / 100_000
+        val items = mutableListOf<KotlinDesignActionMenu.Item>()
+        items += KotlinDesignActionMenu.Item(1, "打开", iconRes = R.drawable.ic_open_24) {
+            openAppFromChrome(app, anchor)
         }
+        items += KotlinDesignActionMenu.Item(6, "添加到桌面", iconRes = R.drawable.ic_desktop_24) {
+            hideLauncher(onHidden = { addLauncherAppToDesktop(app) })
+        }
+        items += mobileLibrary.menuItems(app)
+        val customize = buildList {
+            if (builtIn && defaultBuiltinDesktopApps().any { it.instanceKey == app.instanceKey }) {
+                add(KotlinDesignActionMenu.Item(21, "重命名", iconRes = R.drawable.ic_edit_24) {
+                    hideLauncher(onHidden = { renameBuiltinApp(app) })
+                })
+            } else if (!builtIn && localApp) {
+                add(KotlinDesignActionMenu.Item(22, "重命名", iconRes = R.drawable.ic_edit_24) {
+                    hideLauncher(onHidden = { renameLauncherApp(app) })
+                })
+                add(KotlinDesignActionMenu.Item(23, "更换图标", iconRes = R.drawable.ic_wallpaper_24) {
+                    pickLauncherIcon(app)
+                })
+            }
+            val pinned = app.instanceKey in pinnedDockIdentities
+            add(KotlinDesignActionMenu.Item(24, if (pinned) "从 Dock 移除" else "添加到 Dock", iconRes = R.drawable.ic_pin_24) {
+                togglePinnedDockApp(app)
+            })
+        }
+        items += KotlinDesignActionMenu.Item(20, "个性化", iconRes = R.drawable.ic_edit_24, children = customize)
+        if (!builtIn && localApp) {
+            items += KotlinDesignActionMenu.Item(8, "应用信息", iconRes = R.drawable.ic_info_24) {
+                hideLauncher(onHidden = {
+                    startActivity(
+                        Intent(
+                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.parse("package:${app.packageName}"),
+                        ),
+                    )
+                })
+            }
+            items += KotlinDesignActionMenu.Item(4, "卸载", iconRes = R.drawable.ic_delete_24, destructive = true) {
+                hideLauncher(onHidden = { uninstallLauncherApp(app) })
+            }
+        }
+        KotlinDesignActionMenu.show(anchor, items, Gravity.CENTER)
     }
 }
 
@@ -669,6 +805,10 @@ internal fun MainActivity.DesktopHost.addLauncherAppToDesktop(app: DesktopApp) {
         }
         if (exists) {
             DesktopFeedback.show(rootLayer, "「${app.label}」已在桌面")
+            return
+        }
+        if (customization.displayMode == DesktopDisplayMode.Android) {
+            desktopItemHost.acceptAppDrop(app, 0f, 0f)
             return
         }
         val position = firstFreeDesktopCell()
@@ -939,6 +1079,17 @@ internal fun MainActivity.DesktopHost.mobileHomeGestureAllowed(): Boolean = with
             columnViews.values.none { it.isShown }
 }
 
+internal fun MainActivity.DesktopHost.openMobileSearch() {
+    toggleLauncher(true)
+    launcherSearchInput.post {
+        if (launcherSearchInput.isShown && launcherSearchInput.requestFocus()) {
+            launcherSearchInput.selectAll()
+            hostActivity.getSystemService(InputMethodManager::class.java)
+                ?.showSoftInput(launcherSearchInput, InputMethodManager.SHOW_IMPLICIT)
+        }
+    }
+}
+
 internal fun MainActivity.DesktopHost.beginMobileDrawerGesture() {
     with(launcherState) {
         with(hostActivity) {
@@ -1066,6 +1217,73 @@ private fun MainActivity.DesktopHost.restoreDesktopChromeAfterLauncher() {
     }
 }
 
+private fun MainActivity.DesktopHost.ensureMobileDrawerBlurView(): BlurView? {
+    with(launcherState) {
+        with(hostActivity) {
+            if (customization.displayMode != DesktopDisplayMode.Android ||
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+            ) return null
+            if (!isRootLayerInitialized || !isDesktopBlurTargetInitialized) return null
+            val current = mobileDrawerBlurView
+            if (current != null && current.parent === rootLayer) return current
+            val blur = BlurView(this).apply {
+                visibility = View.GONE
+                alpha = 0f
+                isClickable = false
+                isFocusable = false
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+            val controller = blur.setupWith(desktopBlurTarget)
+                .setOverlayColor(Color.TRANSPARENT)
+                .setBlurEnabled(false)
+            controller.setBlurRadius(dp(customization.launcherBlurRadiusDp).toFloat())
+            mobileDrawerBlurController = controller
+            val params = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            )
+            val panelIndex = if (isLauncherPanelInitialized && launcherPanel.parent === rootLayer) {
+                rootLayer.indexOfChild(launcherPanel)
+            } else {
+                -1
+            }
+            if (panelIndex >= 0) rootLayer.addView(blur, panelIndex, params) else rootLayer.addView(blur, params)
+            mobileDrawerBlurView = blur
+            return blur
+        }
+    }
+}
+
+private fun MainActivity.DesktopHost.hideMobileDrawerBlurView() {
+    with(launcherState) {
+        mobileDrawerBlurController?.setBlurEnabled(false)
+        mobileDrawerBlurView?.let { blur ->
+            blur.animate().cancel()
+            blur.visibility = View.GONE
+            blur.alpha = 0f
+        }
+    }
+}
+
+private fun MainActivity.DesktopHost.disableMobileDrawerBlurForDrag() {
+    if (customization.displayMode != DesktopDisplayMode.Android) return
+    with(launcherState) {
+        with(hostActivity) {
+            launcherBlurAnimator?.cancel()
+            launcherBlurAnimator = null
+            launcherChromeBlurAnimator?.cancel()
+            launcherChromeBlurAnimator = null
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                desktopBlurTarget.setRenderEffect(null)
+                desktopBlurTarget.alpha = 1f
+            } else {
+                hideMobileDrawerBlurView()
+            }
+            applyLauncherChromeBlur(null)
+        }
+    }
+}
+
 internal fun MainActivity.DesktopHost.applyLauncherBlur(enabled: Boolean) {
     with(launcherState) {
         with(hostActivity) {
@@ -1075,13 +1293,31 @@ internal fun MainActivity.DesktopHost.applyLauncherBlur(enabled: Boolean) {
             launcherBlurAnimator = null
             launcherChromeBlurAnimator?.cancel()
             launcherChromeBlurAnimator = null
+            val mobile = customization.displayMode == DesktopDisplayMode.Android
             val launcherStyle = customization.launcherSurfaceStyle
-            val wantsBlur = enabled && customization.displayMode != DesktopDisplayMode.Android &&
-                launcherStyle != DesktopSurfaceStyle.Transparent &&
-                launcherStyle != DesktopSurfaceStyle.Solid
+            // 移动抽屉固定高斯，不受桌面模式的 Solid / Transparent 影响。
+            val wantsBlur = enabled && (mobile ||
+                (launcherStyle != DesktopSurfaceStyle.Transparent && launcherStyle != DesktopSurfaceStyle.Solid))
             // 顶栏 / Dock 是 desktopBlurTarget 的兄弟视图，必须单独模糊，否则会锐利地浮在模糊背板之上。
             refreshLauncherBlurChromeViews()
+            if (!mobile) hideMobileDrawerBlurView()
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+                if (mobile) {
+                    // Android 12 以下没有 RenderEffect，复用项目已有的 BlurView 做真实高斯。
+                    if (wantsBlur) {
+                        val blur = ensureMobileDrawerBlurView()
+                        if (blur != null) {
+                            mobileDrawerBlurController?.setBlurEnabled(true)
+                            blur.visibility = View.VISIBLE
+                            blur.alpha = 1f
+                        }
+                    } else {
+                        hideMobileDrawerBlurView()
+                    }
+                    desktopBlurTarget.alpha = 1f
+                    applyLauncherChromeBlur(null)
+                    return
+                }
                 desktopBlurTarget.alpha = if (wantsBlur) 0.90f else 1f
                 applyLauncherChromeBlur(null)
                 return
@@ -1092,7 +1328,7 @@ internal fun MainActivity.DesktopHost.applyLauncherBlur(enabled: Boolean) {
                 applyLauncherChromeBlur(null)
                 return
             }
-            val styleScale = if (launcherStyle == DesktopSurfaceStyle.Acrylic) 1.35f else 1f
+            val styleScale = if (mobile) 1f else if (launcherStyle == DesktopSurfaceStyle.Acrylic) 1.35f else 1f
             val radius = (dp(customization.launcherBlurRadiusDp).toFloat() * styleScale).coerceAtLeast(1f)
             desktopBlurTarget.alpha = 1f
             if (AppMotion.reducedMotion(this)) {
