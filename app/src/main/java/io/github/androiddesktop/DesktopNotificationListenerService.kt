@@ -12,6 +12,23 @@ import java.util.concurrent.atomic.AtomicLong
 
 
 object DesktopNotificationRepository {
+    private val observers = mutableSetOf<() -> Unit>()
+
+    fun observe(callback: () -> Unit) {
+        observers.add(callback)
+    }
+
+    fun stopObserving(callback: () -> Unit) {
+        observers.remove(callback)
+    }
+
+    internal fun notifyChanged() = observers.toList().forEach { it() }
+
+    internal fun clear() {
+        entries.clear()
+        notifyChanged()
+    }
+
     data class Entry(
         val key: String,
         val packageName: String,
@@ -106,16 +123,25 @@ object DesktopNotificationRepository {
 class DesktopNotificationListenerService : NotificationListenerService() {
     override fun onListenerConnected() {
         DesktopNotificationRepository.replaceAll(activeNotifications ?: emptyArray(), packageManager)
+        DesktopNotificationRepository.notifyChanged()
+    }
+
+    override fun onListenerDisconnected() {
+        DesktopNotificationRepository.clear()
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         if (sbn != null) {
             DesktopNotificationRepository.posted(sbn, packageManager)
+            DesktopNotificationRepository.notifyChanged()
             Log.i("AndroiddesktopNotif", "posted package=${sbn.packageName} key=${sbn.key}")
         }
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {
-        if (sbn != null) DesktopNotificationRepository.removed(sbn.key)
+        if (sbn != null) {
+            DesktopNotificationRepository.removed(sbn.key)
+            DesktopNotificationRepository.notifyChanged()
+        }
     }
 }

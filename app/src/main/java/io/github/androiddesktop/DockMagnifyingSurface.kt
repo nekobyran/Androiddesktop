@@ -8,6 +8,7 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Region
 import android.view.View
+import android.view.ViewGroup
 import android.view.ViewOutlineProvider
 import android.widget.FrameLayout
 import io.github.androiddesktop.MainActivity.DockMagnificationItem
@@ -20,6 +21,9 @@ internal class DockMagnifyingSurface(
     private val direction: DesktopBarDirection,
     private val radius: Float,
     border: Int,
+    private val pinnedDivider: View,
+    private val runningDivider: View,
+    private val pinnedRow: ViewGroup,
 ) : FrameLayout(surface.context) {
     private val vertical = direction.vertical
     private val contour = Path()
@@ -32,8 +36,12 @@ internal class DockMagnifyingSurface(
         strokeWidth = 1f
     }
     private var animator: ValueAnimator? = null
+    private var destination = FloatArray(0)
+    private var movingItems = emptyList<DockMagnificationItem>()
+    private var velocity = FloatArray(0)
     private var spread = 0f
     private var peak = 0f
+    val expansionPx get() = peak.roundToInt()
     private val length get() = if (vertical) height else width
     private val depth get() = if (vertical) width else height
 
@@ -58,8 +66,13 @@ internal class DockMagnifyingSurface(
     }
 
     fun move(items: List<DockMagnificationItem>, target: FloatArray, cell: Float, durationMs: Long) {
+        val continuing = animator?.isRunning == true && movingItems == items
+        if (continuing && destination.contentEquals(target) && durationMs > 0) return
         animator?.cancel()
         animator = null
+        if (!continuing) velocity = FloatArray(target.size)
+        destination = target
+        movingItems = items
         val duration = if (durationMs == 0L) 0L else AppMotion.duration(context, durationMs)
         if (duration == 0L) {
             render(items, target, cell)
@@ -72,15 +85,30 @@ internal class DockMagnifyingSurface(
             start[i * 4 + 2] = abs(if (vertical) item.icon.translationX else item.icon.translationY)
             start[i * 4 + 3] = item.glow.alpha
         }
+        // 临界阻尼的解析解。换目标时保留当前速度，快速扫过图标也不反复从静止起步。
         val frame = FloatArray(target.size)
+        val initialVelocity = velocity.copyOf()
+        val frequency = 7f / duration
         animator = ValueAnimator.ofFloat(0f, 1f).apply {
             this.duration = duration
-            interpolator = MotionTokens.EaseOut
+            interpolator = android.view.animation.LinearInterpolator()
             addUpdateListener { animation ->
-                val t = animation.animatedFraction
-                for (i in frame.indices) frame[i] = start[i] * (1f - t) + target[i] * t
+                val t = animation.animatedFraction * duration
+                val decay = kotlin.math.exp(-frequency * t)
+                for (i in frame.indices) {
+                    val delta = start[i] - target[i]
+                    val slope = initialVelocity[i] + frequency * delta
+                    val distance = (delta + slope * t) * decay
+                    velocity[i] = slope * decay - frequency * distance
+                    frame[i] = if (animation.animatedFraction == 1f) target[i] else target[i] + distance
+                }
                 render(items, frame, cell)
             }
+            addListener(object : android.animation.AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: android.animation.Animator) {
+                    movingItems = emptyList()
+                }
+            })
             start()
         }
     }
@@ -95,6 +123,16 @@ internal class DockMagnifyingSurface(
         val z = (6 * resources.displayMetrics.density).roundToInt()
         var growth = 0f
         for (i in items.indices) growth += (frame[i * 4] - 1f) * cell
+        // 两条分隔线分别位于启动台之后和固定应用之后。
+        var boundary = -growth / 2f
+        fun moveDivider(divider: View) {
+            if (vertical) divider.translationY = boundary else divider.translationX = boundary
+        }
+        for (i in items.indices) {
+            boundary += (frame[i * 4] - 1f) * cell
+            if (i == 0) moveDivider(pinnedDivider)
+            if (i == pinnedRow.childCount) moveDivider(runningDivider)
+        }
         val host = parent as View
         val room = if (vertical) minOf(top, host.height - bottom) else minOf(left, host.width - right)
         spread = minOf(growth / 2f, room.coerceAtLeast(0).toFloat())

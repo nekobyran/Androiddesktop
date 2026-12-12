@@ -41,6 +41,7 @@ internal class AttachedBarCard(context: Context) : FrameLayout(context) {
         direction: DesktopBarDirection,
         requestedWidth: Int,
         requestedHeight: Int,
+        barExpansion: Int = 0,
     ): Pair<Int, Int> {
         this.direction = direction
         val insets = ViewCompat.getRootWindowInsets(host)?.getInsets(
@@ -53,10 +54,12 @@ internal class AttachedBarCard(context: Context) : FrameLayout(context) {
         val hostLoc = IntArray(2).also(host::getLocationOnScreen)
         val barLoc = IntArray(2).also(bar::getLocationOnScreen)
         val anchorLoc = IntArray(2).also(anchor::getLocationOnScreen)
-        val left = barLoc[0] - hostLoc[0]
-        val top = barLoc[1] - hostLoc[1]
-        val right = left + bar.width
-        val bottom = top + bar.height
+        val barX = barLoc[0] - hostLoc[0]
+        val barY = barLoc[1] - hostLoc[1]
+        val left = barX - if (direction == DesktopBarDirection.Right) barExpansion else 0
+        val top = barY - if (direction == DesktopBarDirection.Bottom) barExpansion else 0
+        val right = barX + bar.width + if (direction == DesktopBarDirection.Left) barExpansion else 0
+        val bottom = barY + bar.height + if (direction == DesktopBarDirection.Top) barExpansion else 0
         val horizontal = !direction.vertical
         val span = if (horizontal) safeRight - safeLeft else safeBottom - safeTop
         radius = min(DesktopShape.RADIUS_DP * density, (span / 6f).coerceAtLeast(0f))

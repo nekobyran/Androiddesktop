@@ -29,6 +29,7 @@ import kotlin.math.roundToInt
 import io.github.androiddesktop.MainActivity.DockMagnificationItem
 
 internal class DesktopActivityDockState {
+    lateinit var feedback: DockFeedback
     lateinit var dockAppsRow: LinearLayout
         lateinit var dockContentBar: LinearLayout
     lateinit var dockPinnedDivider: View
@@ -36,6 +37,7 @@ internal class DesktopActivityDockState {
     lateinit var dockViewport: View
     lateinit var dockMinimizedRow: LinearLayout
     var dockHoverActive = false
+    var edgeRevealed = false
     var dockMagnificationApplied = false
     var dockPreviewAnchor: View? = null
     var dockPreviewDismissing = false
@@ -99,6 +101,7 @@ internal fun MainActivity.DesktopHost.buildDock(): View {
         with(hostActivity) {
             dockMagnificationItems.clear()
             dockHoverActive = false
+            edgeRevealed = false
             dockMagnificationApplied = false
             runningDockViews.clear()
             pinnedDockViews.clear()
@@ -309,7 +312,10 @@ internal fun MainActivity.DesktopHost.buildDock(): View {
                     0,
                 )
             }
-            dockGlass = DockMagnifyingSurface(dockSurface, customization.dockDirection, radius.toFloat(), borderColor).apply {
+            dockGlass = DockMagnifyingSurface(
+                dockSurface, customization.dockDirection, radius.toFloat(), borderColor,
+                dockPinnedDivider, dockRunningDivider, pinnedDockAppsRow,
+            ).apply {
                 elevation = dp(Material3Tokens.ElevationLevel4Dp).toFloat()
             }
             dockViewport = viewport
@@ -326,6 +332,9 @@ internal fun MainActivity.DesktopHost.buildDock(): View {
             applyDockOffset(dockParams, customization.dockDirection, customization.dockOffsetDp)
             holder.addView(dockGlass, dockParams)
             holder.addView(dockViewport, FrameLayout.LayoutParams(dockParams))
+            feedback = DockFeedback(holder, customization.dockDirection, dockMagnificationItems) {
+                customization.notificationIslandBlockedPackages
+            }
 
 
 
@@ -513,7 +522,6 @@ private fun MainActivity.DesktopHost.updateDockTarget(view: View, id: Int, label
                 item.windowId = id
                 item.label = label
             }
-            ViewCompat.setTooltipText(view, label)
             if (id >= 0 && id == dockPreviewWindowId && view === dockPreviewAnchor) {
                 dockPreviewTitle?.text = label
                 dockPreviewPopup?.contentDescription = getString(R.string.bottom_bar_window_preview, label)
@@ -554,6 +562,8 @@ private fun MainActivity.DesktopHost.updateDockTarget(view: View, id: Int, label
 /** Dock 应用右键菜单：列出该应用所有窗口（可见/最小化），可切换或关闭。 */
 private fun MainActivity.DesktopHost.showDockWindowMenu(anchor: View, app: DesktopApp) {
     with(hostActivity) {
+        dockState.feedback.hide()
+        dockPreviewTimers.cancelShow()
         dockWindowMenu?.dismiss()
         hideDockWindowPreview()
         val windows = windowApps.entries
@@ -581,13 +591,19 @@ private fun MainActivity.DesktopHost.showDockWindowMenu(anchor: View, app: Deskt
             )
             setOnMenuItemClickListener { item ->
                 when (item.itemId) {
-                    -2 -> openAppFromChrome(app, anchor)
+                    -2 -> {
+                        dockState.feedback.bounce(anchor)
+                        openAppFromChrome(app, anchor)
+                    }
                     -1 -> togglePinnedDockApp(app)
                     else -> focusColumn(item.itemId)
                 }
                 true
             }
-            setOnDismissListener { dockWindowMenu = null }
+            setOnDismissListener {
+                dockWindowMenu = null
+                if (customization.autoHideDock) updateDockAutoVisibility()
+            }
             show()
         }
     }
@@ -821,6 +837,7 @@ private fun MainActivity.DesktopHost.showDockWindowPreview(anchor: View, windowI
             val width = metrics[0]
             val height = metrics[1]
             val radius = metrics[2]
+            feedback.hide()
             val changed = dockPreviewWindowId != windowId
             dockPreviewWindowId = windowId
             dockPreviewAnchor = anchor
@@ -997,12 +1014,36 @@ private fun MainActivity.DesktopHost.positionDockPreviewPopup(popup: AttachedBar
             direction = customization.dockDirection,
             requestedWidth = thumbWidth + dp(24),
             requestedHeight = thumbHeight + dp(34),
+            barExpansion = (dockGlass as DockMagnifyingSurface).expansionPx,
         )
         val thumb = dockPreviewThumb ?: return
         val params = thumb.layoutParams as? FrameLayout.LayoutParams ?: return
         params.width = minOf(thumbWidth, (size.first - dp(24)).coerceAtLeast(1))
         params.height = minOf(thumbHeight, (size.second - dp(34)).coerceAtLeast(1))
         thumb.layoutParams = params
+    }
+}
+
+internal fun MainActivity.DesktopHost.trackDockEdge(event: MotionEvent) {
+    with(hostActivity) {
+        if (!isDockHolderInitialized || !customization.autoHideDock || chromeSuppressed ||
+            customization.displayMode != DesktopDisplayMode.Desktop || dockWindowMenu != null
+        ) return
+        val vertical = customization.dockDirection.vertical
+        val across = if (vertical) event.y else event.x
+        val start = if (vertical) dockGlass.top else dockGlass.left
+        val end = if (vertical) dockGlass.bottom else dockGlass.right
+        val near = when (customization.dockDirection) {
+            DesktopBarDirection.Bottom -> event.y >= dockGlass.top
+            DesktopBarDirection.Top -> event.y <= dockGlass.bottom
+            DesktopBarDirection.Left -> event.x <= dockGlass.right
+            DesktopBarDirection.Right -> event.x >= dockGlass.left
+        }
+        val reveal = event.actionMasked != MotionEvent.ACTION_HOVER_EXIT &&
+            ((near && across >= start && across <= end) || dockHoverTerrainContains(event.rawX, event.rawY))
+        if (dockState.edgeRevealed == reveal) return
+        dockState.edgeRevealed = reveal
+        updateDockAutoVisibility()
     }
 }
 
@@ -1013,7 +1054,8 @@ internal fun MainActivity.DesktopHost.updateDockAutoVisibility(knownVisibleWindo
         val hasVisibleWindow = knownVisibleWindow || niriManager.snapshot().windows.any { column ->
             column.windowId !in minimizedWindowIds && columnViews[column.windowId]?.visibility == View.VISIBLE
         }
-        val hide = customization.autoHideDock && hasVisibleWindow
+        val hide = customization.autoHideDock && hasVisibleWindow && !dockState.edgeRevealed &&
+            dockWindowMenu == null && !dockHolder.hasFocus()
         val targetAlpha = if (hide) 0f else 1f
         dockHolder.animate().cancel()
         dockIdleHideToken += 1
@@ -1021,17 +1063,17 @@ internal fun MainActivity.DesktopHost.updateDockAutoVisibility(knownVisibleWindo
             dockHolder.visibility = View.VISIBLE
             dockHolder.animate()
                 .alpha(targetAlpha)
-                .setDuration(170L)
+                .setDuration(AppMotion.duration(this, 170L))
                 .start()
             return
         }
         val token = dockIdleHideToken
         val delayMs = customization.dockIdleDelayMs.coerceIn(0, 8000).toLong()
         dockHolder.postDelayed({
-            if (token != dockIdleHideToken) return@postDelayed
+            if (token != dockIdleHideToken || dockWindowMenu != null || dockHolder.hasFocus()) return@postDelayed
             dockHolder.animate()
                 .alpha(targetAlpha)
-                .setDuration(130L)
+                .setDuration(AppMotion.duration(hostActivity, 130L))
                 .withEndAction { if (token == dockIdleHideToken) dockHolder.visibility = View.GONE }
                 .start()
         }, delayMs)
@@ -1078,6 +1120,7 @@ internal fun MainActivity.DesktopHost.refreshPinnedDockApps(plan: DesktopDockMod
             view
         }
         reconcileDockRow(pinnedDockAppsRow, views)
+        dockState.feedback.refreshBadges()
     }
 }
 
@@ -1246,9 +1289,11 @@ private fun MainActivity.DesktopHost.appDockButton(
             clipToPadding = false
             contentDescription = "androiddesktop-dock-$automationGroup-${app.instanceKey}"
 
-            ViewCompat.setTooltipText(this, app.label)
             AppMotion.installPressFeedback(this)
-            setOnClickListener { onClick() }
+            setOnClickListener {
+                dockState.feedback.bounce(it)
+                onClick()
+            }
             if (onLongClick != null) {
                 setOnLongClickListener {
                     onLongClick()
@@ -1271,7 +1316,7 @@ private fun MainActivity.DesktopHost.appDockButton(
                 dockItemInset(this, geometry.iconInsetPx - (glowSizePx - geometry.iconSizePx) / 2)
             },
         )
-        val icon = ImageView(this).apply {
+        val icon = DockAppIcon(this, app.packageName).apply {
             // 图标与最小化缩略图角标共用 [dockSharedIconBitmaps] 里的同一份位图，不再各存一张。
             setImageBitmap(dockSharedIconBitmap(app, geometry.iconSizePx))
             scaleType = ImageView.ScaleType.FIT_CENTER
@@ -1361,9 +1406,11 @@ private fun MainActivity.DesktopHost.dockButton(
             clipToPadding = false
             contentDescription = automationId(label) ?: label
 
-            ViewCompat.setTooltipText(this, label)
             AppMotion.installPressFeedback(this)
-            setOnClickListener { onClick() }
+            setOnClickListener {
+                dockState.feedback.bounce(it)
+                onClick()
+            }
         }
                 val glow = createDockGlow(iconSizeDp)
         val glowSizePx = dp((iconSizeDp * 1.42f).roundToInt().coerceAtLeast(iconSizeDp))
@@ -1482,7 +1529,27 @@ private fun MainActivity.DesktopHost.registerDockMagnificationItem(
     label: String,
 ) {
     with(hostActivity) {
-        dockMagnificationItems += DockMagnificationItem(container, icon, glow, windowId, label)
+        val item = DockMagnificationItem(container, icon, glow, windowId, label)
+        dockMagnificationItems += item
+        container.isFocusable = true
+        container.setOnFocusChangeListener { _, focused ->
+            if (customization.autoHideDock) container.post { updateDockAutoVisibility() }
+            if (customization.displayMode != DesktopDisplayMode.Desktop || dockState.dockHoverActive) {
+                return@setOnFocusChangeListener
+            }
+            if (!focused) {
+                dockState.feedback.hide()
+                resetDockMagnification()
+                return@setOnFocusChangeListener
+            }
+            val items = currentDockMagnificationItems()
+            val index = items.indexOf(item)
+            if (index < 0) return@setOnFocusChangeListener
+            dockState.feedback.show(item)
+            if (customization.dockHoverStyle != DesktopDockHoverStyle.Disabled) {
+                applyDockMagnification(items, index + 0.5f, animate = true)
+            }
+        }
     }
 }
 
@@ -1494,8 +1561,10 @@ private fun MainActivity.DesktopHost.handleDockMagnificationHover(event: MotionE
                 MotionEvent.ACTION_HOVER_ENTER,
                 MotionEvent.ACTION_HOVER_MOVE,
                 -> {
+                    if (dockWindowMenu != null) return
                     val tile = previewDockViews.entries.firstOrNull { dockViewContains(it.value, event.rawX, event.rawY) }
                     if (tile != null) {
+                        feedback.hide()
                         dockHoverActive = true
                         resetDockMagnification()
                         val id = tile.key
@@ -1506,20 +1575,21 @@ private fun MainActivity.DesktopHost.handleDockMagnificationHover(event: MotionE
                     val items = currentDockMagnificationItems()
                     val pointerCell = dockPointerCell(items, event.rawX, event.rawY)
                     if (pointerCell == null) {
+                        feedback.hide()
+                        dockHoverActive = false
                         dockPreviewTimers.cancelShow()
                         if (dockPreviewPopup?.let { dockViewContains(it, event.rawX, event.rawY) } == true) dockPreviewTimers.cancelHide()
                         else scheduleDockPreviewHide()
                         resetDockMagnification()
                         return
                     }
-                    val enteringDock = !dockHoverActive || !dockMagnificationApplied
                     dockHoverActive = true
                     dockPreviewTimers.cancelHide()
                     if (customization.dockHoverStyle != DesktopDockHoverStyle.Disabled) {
                         applyDockMagnification(
                             items = items,
                             pointerCell = pointerCell,
-                            animate = enteringDock,
+                            animate = true,
                         )
                     }
                     // 悬停预览加短延迟：指针在多个图标上快速扫动时不建预览，
@@ -1527,8 +1597,14 @@ private fun MainActivity.DesktopHost.handleDockMagnificationHover(event: MotionE
                     val hoveredIndex = floor(pointerCell).toInt().coerceIn(0, items.lastIndex)
                     val hovered = items[hoveredIndex]
                     val id = hovered.windowId
-                    if (id >= 0) queueDockPreview(hovered.container, id) { hovered.windowId == id }
-                    else hideDockWindowPreview()
+                    if (id >= 0 && (!niriManager.isFocused(id) || id in minimizedWindowIds)) {
+                        feedback.hide()
+                        queueDockPreview(hovered.container, id) { hovered.windowId == id }
+                    } else {
+                        dockPreviewTimers.cancelShow()
+                        hideDockWindowPreview()
+                        feedback.show(hovered)
+                    }
                 }
                 MotionEvent.ACTION_HOVER_EXIT -> handleDockMagnificationExit(event.rawX, event.rawY)
             }
@@ -1557,6 +1633,7 @@ private fun MainActivity.DesktopHost.handleDockMagnificationExit(rawX: Float, ra
                 return
             }
             if (!dockHoverActive) return
+            feedback.hide()
             dockHoverActive = false
             scheduleDockPreviewHide()
             resetDockMagnification()
