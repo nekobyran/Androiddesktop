@@ -2,6 +2,8 @@ import { installAgentProfiles } from "./agent-profiles.js";
 import { contextUsageText, installAgentSettings, modelSourceEnabled } from "./agent-settings.js";
 import { cancelPageFade, changePage, revealPage } from "./agent-motion.js";
 import "./agent-workspace.js";
+import commands from "./official-commands.js";
+import sessionTools from "./official-session-tools.js";
 
 const $ = (id) => document.getElementById(id);
 const narrow = window.matchMedia("(max-width: 720px)");
@@ -50,6 +52,7 @@ let activePlugin = "";
 let pluginExpanded = false;
 let renderedSession = "";
 let dialogKind = "";
+let pageUpdate = null;
 let lastFocus;
 let noticeTimer;
 
@@ -120,6 +123,14 @@ window.addEventListener("message", (event) => {
         break;
       case "display-profile":
         applyDisplayProfile(event);
+        break;
+      case "session-copy-failed":
+        if (dialogKind === sessionTools.id) pageUpdate?.("copy-failed");
+        notice(event.message, true);
+        break;
+      case "session-copied":
+        if (dialogKind === sessionTools.id && String(state?.sessionId) === String(event.sessionId)) $("dialog").close();
+        notice("已创建独立会话", false);
         break;
       case "send-accepted":
       case "send-rejected": {
@@ -248,6 +259,7 @@ function toggleDetails() {
 }
 
 function showDialog(kind, title, ...content) {
+  pageUpdate = null;
   dialogKind = kind;
   const dialog = $("dialog");
   dialog.classList.remove("viewed-image-dialog");
@@ -549,6 +561,7 @@ function update(next) {
     $("input").value = drafts.get(String(next.sessionId)) || "";
   }
   state = next;
+  pageUpdate?.("state");
   const session = activeSession();
   const skill = next.skills.find((item) => item.id === session?.skillId);
   $("title").textContent = session?.title || "新聊天";
@@ -565,6 +578,9 @@ function update(next) {
   agentWorkspace.update(next);
   if (JSON.stringify(next.plugins) !== JSON.stringify(prev?.plugins)) {
     syncPlugins(next.plugins);
+    if (pagePlugins.some(({module}) => module.id === dialogKind && !pagePluginEnabled(module))) $("dialog").close();
+    if (dialogKind === "quick") showQuickActions();
+    if (dialogKind === "session") showSessionMenu();
     if (dialogKind === "plugins") showPlugins();
   }
   publishOfficialStates();
@@ -642,10 +658,48 @@ function confirmAction(title, text, callback) {
   }, "small danger")));
 }
 
+// Only bundled modules get these hooks. Installed packages remain in sandboxed frames.
+const pagePlugins = [
+  { module: commands, menu: "quick", title: "自定义命令" },
+  { module: sessionTools, menu: "session", title: "会话分支与摘录" },
+];
+
+function pagePluginEnabled(module) {
+  return state?.plugins.some(p => p.official && p.id === module.id && p.enabled);
+}
+
+function pagePluginHost(module) {
+  const key = "hegimi.plugin." + module.id;
+  return {
+    make, button, controls, field, inputField, notice, getSession: activeSession,
+    onUpdate: update => { pageUpdate = update; },
+    getInput: () => $("input").value, focus: () => $("input").focus(),
+    close: () => $("dialog").close(),
+    showDialog: (_, title, ...nodes) => showDialog(module.id, title, ...nodes),
+    fill: text => { if (pagePluginEnabled(module)) fill(text); },
+    readData: () => JSON.parse(localStorage.getItem(key)),
+    writeData(value) {
+      if (!pagePluginEnabled(module)) throw new Error("插件已停用");
+      localStorage.setItem(key, JSON.stringify(value));
+    },
+    fork(sessionId, endExclusive, title) {
+      if (pagePluginEnabled(module)) send("plugin-session-copy", { pluginId: module.id, sessionId, endExclusive, title });
+    },
+  };
+}
+
+function pluginActions(menu, id) {
+  return pagePlugins.filter(p => (id ? id === p.module.id : menu === p.menu) && pagePluginEnabled(p.module))
+    .map(({module, title}) => button(title, () => {
+      if (pagePluginEnabled(module)) module.open(pagePluginHost(module));
+    }));
+}
+
 function showSessionMenu() {
   const session = activeSession();
   const rows = [button("新聊天", () => { $("dialog").close(); switchConversation(); })];
   if (session) {
+    rows.push(...pluginActions("session"));
     rows.push(button("创建子代理对话", agentProfiles.showSpawn));
     rows.push(button("重命名", () => {
       const title = inputField(session.title);
@@ -695,7 +749,7 @@ function showQuickActions() {
     ["查看环境状态", "查看环境状态"], ["列出应用", "列出本机应用"],
     ["列出窗口", "列出已打开的窗口"], ["窗口截图", "截取窗口 "],
   ];
-  showDialog("quick", "快捷操作", controls(...items.map(([title, text]) => button(title, () => {
+  showDialog("quick", "快捷操作", controls(...pluginActions("quick"), ...items.map(([title, text]) => button(title, () => {
     $("dialog").close();
     fill(text);
   }))));
@@ -745,6 +799,7 @@ function showPlugin(plugin) {
   if (Object.keys(plugin.theme).length) features.push("工作台主题");
   if (entries.length) features.push(`工具 ${entries.join("、")}`);
   const actions = [button("返回插件列表", showPlugins)];
+  if (plugin.official) actions.push(...pluginActions(null, plugin.id));
   if (plugin.enabled && plugin.html && !isOfficialPanel(plugin)) actions.push(button("打开面板", () => {
     $("dialog").close();
     openPanel(plugin.id);
@@ -1162,6 +1217,7 @@ $("image-attach").addEventListener("click", () => send("pick-user-image", { sess
 $("dialog-close").addEventListener("click", () => $("dialog").close());
 $("dialog").addEventListener("close", () => {
   dialogKind = "";
+  pageUpdate = null;
   $("dialog").classList.remove("viewed-image-dialog", "settings-dialog");
   lastFocus?.focus();
 });
@@ -1183,9 +1239,15 @@ $("composer").addEventListener("submit", (event) => {
   if (!state || state.busy || $("send").disabled) return;
   const text = $("input").value;
   const sessionId = String(state.sessionId);
+  let prompt = text.trim();
+  for (const {module} of pagePlugins) {
+    if (!module.transform || !pagePluginEnabled(module)) continue;
+    prompt = module.transform(pagePluginHost(module), prompt);
+    if (prompt == null) return;
+  }
   const requestId = String(++sendSequence);
   pendingSends.set(sessionId, { requestId, text });
-  send("send", { text: text.trim(), sessionId, requestId });
+  send("send", { text: prompt, sessionId, requestId });
   updateComposer();
 });
 const agentProfiles = installAgentProfiles({ $, make, button, controls, send, showDialog, getState: () => state, activeSession });

@@ -86,6 +86,8 @@ class NekoAgentPanel(
         )
     }
     private val officialPlugins = listOf(
+        Triple("official-commands", "自定义命令", "在快捷操作中编辑模板，用斜杠命令和参数生成提示词"),
+        Triple("official-session-tools", "会话分支与摘录", "从指定消息创建独立会话，或按范围复制 Markdown 记录"),
         Triple(OFFICIAL_LINUX_PANEL_ID, "ASL Linux 面板", "显示 Linux 环境状态与安装入口"),
         Triple(OFFICIAL_ACTIVITY_PANEL_ID, "工具活动面板", "显示当前会话的工具活动并打开工具列表"),
         Triple(OFFICIAL_CHATGPT_PANEL_ID, "ChatGPT 账号", "登录账号、选择模型、发起对话并查看计划用量"),
@@ -334,6 +336,7 @@ class NekoAgentPanel(
                 deliverPluginManager()
             }
             "new-session" -> newSession()
+            "plugin-session-copy" -> copySessionPrefix(message)
             "save-profile" -> saveProfile(message)
             "delete-profile" -> deleteProfile(message.optString("id"))
             "select-profile" -> selectProfile(message.optString("id"))
@@ -1098,6 +1101,66 @@ class NekoAgentPanel(
         activeId = session.id
         saveSessions()
         sendState()
+    }
+
+    private var copyingSession = false
+
+    // Copy only existing host records. Plugins never supply roles, file paths or tool results.
+    private fun copySessionPrefix(request: JSONObject) {
+        fun reject(reason: String) {
+            postEvent(JSONObject().put("event", "session-copy-failed").put("message", reason))
+        }
+        val plugin = request.optString("pluginId")
+        if (plugin != "official-session-tools" || !officialPluginPrefs.getBoolean(plugin, true)) {
+            return reject("请先启用会话分支与摘录插件")
+        }
+        val source = activeSession()
+        val end = request.optInt("endExclusive")
+        if (copyingSession) return reject("正在复制会话附件，请稍候")
+        if (source == null || source.id != request.optString("sessionId") ||
+            source.busy || end !in 1..source.messages.size) {
+            return reject("会话正在运行或已改变，请重新选择消息")
+        }
+        val title = request.optString("title").trim().ifBlank { source.title }.take(80)
+        val target = Session(UUID.randomUUID().toString(), title, skillId = source.skillId, profileId = source.profileId)
+        val prefix = source.messages.take(end)
+        fun finish() {
+            copyingSession = false
+            if (disposed || sessions.none { it === source } || !officialPluginPrefs.getBoolean(plugin, true)) {
+                imageViews.deleteSession(target.id)
+                if (!disposed) reject("原会话已删除或插件已停用，未创建分支")
+                return
+            }
+            sessions.add(0, target)
+            if (activeId == source.id) activeId = target.id
+            saveSessions()
+            sendState()
+            postEvent(JSONObject().put("event", "session-copied").put("sessionId", target.id))
+        }
+        if (prefix.none { it.attachments.isNotEmpty() }) {
+            target.messages.addAll(prefix)
+            finish()
+            return
+        }
+        copyingSession = true
+        Thread({
+            try {
+                for (item in prefix) {
+                    if (item.attachments.isEmpty()) target.messages.add(item)
+                    else {
+                        val images = imageViews.load(source.id, item.attachments)
+                        target.messages.add(item.copy(attachments = imageViews.save(target.id, images)))
+                    }
+                }
+                runOnUi { finish() }
+            } catch (error: Exception) {
+                imageViews.deleteSession(target.id)
+                runOnUi {
+                    copyingSession = false
+                    reject("复制会话附件失败，原会话已保留。${error.message}")
+                }
+            }
+        }, "hegimi-session-copy").apply { isDaemon = true }.start()
     }
 
     private fun selectSession(id: String) {
@@ -2283,6 +2346,8 @@ class NekoAgentPanel(
             "/agent/agent-workspace.css" to "neko-agent/agent-workspace.css",
             "/agent/agent-settings.js" to "neko-agent/agent-settings.js",
             "/agent/official-model-provider.js" to "neko-agent/official-model-provider.js",
+            "/agent/official-commands.js" to "neko-agent/official-commands.js",
+            "/agent/official-session-tools.js" to "neko-agent/official-session-tools.js",
             "/agent/agent-settings.css" to "neko-agent/agent-settings.css",
             "/agent/plugin-frame.html" to "neko-agent/plugin-frame.html",
             "/agent/plugin-frame.js" to "neko-agent/plugin-frame.js",
@@ -2300,6 +2365,8 @@ class NekoAgentPanel(
             "/agent/agent-workspace.css" to "text/css",
             "/agent/agent-settings.js" to "application/javascript",
             "/agent/official-model-provider.js" to "application/javascript",
+            "/agent/official-commands.js" to "application/javascript",
+            "/agent/official-session-tools.js" to "application/javascript",
             "/agent/agent-settings.css" to "text/css",
             "/agent/plugin-frame.html" to "text/html",
             "/agent/plugin-frame.js" to "application/javascript",
@@ -2317,6 +2384,8 @@ class NekoAgentPanel(
             "/agent/agent-workspace.css" to "utf-8",
             "/agent/agent-settings.js" to "utf-8",
             "/agent/official-model-provider.js" to "utf-8",
+            "/agent/official-commands.js" to "utf-8",
+            "/agent/official-session-tools.js" to "utf-8",
             "/agent/agent-settings.css" to "utf-8",
             "/agent/plugin-frame.html" to "utf-8",
             "/agent/plugin-frame.js" to "utf-8",

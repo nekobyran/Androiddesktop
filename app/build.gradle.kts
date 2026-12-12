@@ -15,8 +15,8 @@ android {
                 applicationId = "io.github.androiddesktop"
         minSdk = 24
         targetSdk = 36
-        versionCode = 120
-        versionName = "0.0.12"
+        versionCode = 121
+        versionName = "0.1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -137,6 +137,18 @@ abstract class GenerateIdeWrapperAsset : DefaultTask() {
 }
 
 androidComponents {
+    onVariants(selector().withBuildType("release")) { variant ->
+        val version = variant.outputs.first().versionName
+        tasks.matching { it.name == "preReleaseBuild" }.configureEach {
+            inputs.property("releaseVersionName", version)
+            doFirst {
+                require(version.get().matches(Regex("[0-9][.][0-9][.][0-9]"))) {
+                    "发布版本号必须是三段个位数字，0.0.9 后应使用 0.1.0"
+                }
+            }
+        }
+    }
+
     onVariants { variant ->
         val variantName = variant.name.replaceFirstChar { it.uppercaseChar() }
         val asset = tasks.register<GenerateIdeWrapperAsset>("generate${variantName}IdeWrapperAsset") {
