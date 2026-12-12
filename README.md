@@ -123,7 +123,7 @@ Agent 可观察桌面和窗口，使�?CSS 选择器控制内置浏览器，并�
 
 自有应用、启动台和回收站�?SVG 图标共用 Material 3 �?`PrimaryContainer` 底板�?`OnPrimaryContainer` 字形。启用纯色模式时，第三方应用也使用相同底板和主题字形色。桌面、Dock、启动器和窗口工作台使用同一套颜色，并随当前主题更新。[Lawnchair 主题图标](https://github.com/LawnchairLauncher/docs/blob/main/help/core-features/theming-and-icons.md) · [Material 3 主题颜色](https://github.com/material-components/material-components-android/blob/master/docs/theming/Color.md)
 
-应用�?hegimi 插件共用官方市场目录与投稿审核入口。设置中的「软件详情」显示版本、更新通道、自动检查周期与项目资料。稳定通道提供正式安装包，测试通道也可选择 alpha、beta �?rc。各架构的发布资产命名为 `Androiddesktop-<version>-vc<versionCode>-<abi>.apk`，软件按 Android 版本码和设备架构选择安装包。正�?Release 中的 `neko-update-channel.json` �?`neko-data-pack.b64` 提供独立数据包更新�?[官方市场与投稿](https://gist.github.com/nekobyran/fbc0d621e4a5d9b0ccfe1f3b79a321a3) · [LanzouPlus 静态市场](https://github.com/nekobyran/lanzouplus-market)
+应用和 hegimi 插件共用官方市场目录与投稿审核入口。在「设置 → 软件详情」选择稳定或测试通道，点击「一键更新 APK」。应用按设备架构和版本码选择新版，通过本机已配对的无线调试直接安装。安装时应用会退出，请先保存工作。若设备拒绝安装，页面会显示失败原因，不会打开安装界面。后台自动检查仅提醒，不会安装。旧版已启用的本地资源仍可使用。[官方市场与投稿](https://gist.github.com/nekobyran/fbc0d621e4a5d9b0ccfe1f3b79a321a3) · [LanzouPlus 静态市场](https://github.com/nekobyran/lanzouplus-market)
 
 桌面模式在应用内确认 APK，并使用 Android PackageInstaller 会话记录提交结果。系统要求确认时，桌面会提示打开系统确认页。GitHub Release 更新�?APK 会话参考下列上游接口�?[githubAppUpdate](https://github.com/hannesa2/githubAppUpdate) · [AOSP PackageInstaller](https://github.com/aosp-mirror/platform_frameworks_base/blob/master/core/java/android/content/pm/PackageInstaller.java)
 

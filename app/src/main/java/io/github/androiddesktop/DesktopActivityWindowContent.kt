@@ -206,14 +206,12 @@ private fun MainActivity.DesktopHost.buildColumnView(window: DesktopWindow, init
                 },
                 dialogHost = this,
                 onManageFileApplications = { fileApplicationRouter.showSettings() },
-                onOpenWebApp = { name, entry -> openWebAppWindow(name, entry) },
                 onPickAvatar = { deliver ->
                     officeFilePicker.open("选择头像", BuiltinMediaKind.Image.extensions) { image -> deliver(image.uri.toString()) }
                 },
                 mobileBuiltinApps = ::builtinDesktopApps,
                 onMobileBuiltinVisibilityChanged = ::refreshMobileBuiltinVisibility,
                 onAddMobileBuiltin = ::addLauncherAppToDesktop,
-                onInstallApk = ::installDesktopApkIfDesktop,
             )
             settingsPanels[window.id] = panel
             surface.addView(

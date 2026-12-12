@@ -270,9 +270,6 @@ internal fun MainActivity.DesktopHost.buildDesktopShell(): View {
                 handler = ::onMobileSwitchRequest,
                 onChanged = { voyageWorkbench?.refreshMobileWindows() },
             )
-            // 需求 15：数据包切换后首次进入新进程，清掉"重启生效"提示。
-            runCatching { DataPackUpdater(this).consumeRestartHint() }
-
                             desktopWidgetLayer = FrameLayout(this).apply {
                 clipChildren = false
                 clipToPadding = false

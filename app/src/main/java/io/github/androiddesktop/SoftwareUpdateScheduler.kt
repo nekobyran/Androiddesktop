@@ -24,7 +24,6 @@ object SoftwareUpdateSchedule {
     const val KEY_CHANNEL_REVISION = "channel_revision"
     const val UPDATE_NOTIFICATION_ID = 0xAD47A
     const val KEY_CHECKED_AT = "checked_at"
-    const val KEY_PACK_STATUS = "pack_status"
     const val KEY_APK_STATUS = "apk_status"
     const val DEFAULT_INTERVAL = 24L * 60 * 60 * 1000
     val INTERVALS = longArrayOf(6L * 60 * 60 * 1000, 12L * 60 * 60 * 1000, DEFAULT_INTERVAL, 7L * DEFAULT_INTERVAL)
@@ -58,9 +57,7 @@ class SoftwareUpdateJob : JobService() {
     override fun onStartJob(params: JobParameters): Boolean {
         running = params
         worker = Thread {
-            val updater = DataPackUpdater(applicationContext)
-            val packResult = runCatching { updater.check() }
-            if (running !== params) return@Thread
+            val updater = ApkUpdater(applicationContext)
             val prefs = SoftwareUpdateSchedule.preferences(applicationContext)
             val channel = prefs.all
             val revision = channel[SoftwareUpdateSchedule.KEY_CHANNEL_REVISION] as? Long ?: 0L
@@ -69,22 +66,16 @@ class SoftwareUpdateJob : JobService() {
             android.os.Handler(android.os.Looper.getMainLooper()).post {
                 if (running !== params) return@post
                 val currentChannel = prefs.getLong(SoftwareUpdateSchedule.KEY_CHANNEL_REVISION, 0L) == revision
-                val pack = packResult.getOrNull()
                 val apk = if (currentChannel) apkResult.getOrNull() else null
-                val packStatus = packResult.fold(
-                    onSuccess = { if (it == null) "已是最新版本" else "发现数据包 ${it.version}" },
-                    onFailure = { "检查失败：${it.message}" },
-                )
                 val apkStatus = if (!currentChannel) "通道已切换，请重新检查" else apkResult.fold(
                     onSuccess = { it.message },
                     onFailure = { "检查失败：${it.message}" },
                 )
                 prefs.edit()
-                    .putString(SoftwareUpdateSchedule.KEY_PACK_STATUS, packStatus)
                     .putString(SoftwareUpdateSchedule.KEY_APK_STATUS, apkStatus)
                     .putLong(SoftwareUpdateSchedule.KEY_CHECKED_AT, System.currentTimeMillis())
                     .apply()
-                if (pack != null || apk?.update != null) notifyUpdates(packStatus, apkStatus)
+                if (apk?.update != null) notifyUpdates(apkStatus)
                 running = null
                 jobFinished(params, false)
             }
@@ -98,7 +89,7 @@ class SoftwareUpdateJob : JobService() {
         return true
     }
 
-    private fun notifyUpdates(packStatus: String, apkStatus: String) {
+    private fun notifyUpdates(apkStatus: String) {
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) return
@@ -110,8 +101,7 @@ class SoftwareUpdateJob : JobService() {
         val builder = NotificationCompat.Builder(this, channel)
             .setSmallIcon(R.drawable.ic_update_24)
             .setContentTitle("Androiddesktop 发现更新")
-            .setContentText("$packStatus · $apkStatus")
-            .setStyle(NotificationCompat.BigTextStyle().bigText("$packStatus\n$apkStatus"))
+            .setContentText(apkStatus)
             .setAutoCancel(true)
         packageManager.getLaunchIntentForPackage(packageName)?.let { intent ->
             val pending = PendingIntent.getActivity(this, 0, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)

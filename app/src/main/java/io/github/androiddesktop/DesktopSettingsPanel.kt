@@ -49,7 +49,6 @@ import com.google.android.material.progressindicator.LinearProgressIndicator
 import com.google.android.material.slider.Slider
 import com.google.android.material.textfield.TextInputEditText
 import com.google.android.material.textfield.TextInputLayout
-import java.io.File
 import java.util.Locale
 
 class DesktopSettingsPanel(
@@ -64,12 +63,10 @@ class DesktopSettingsPanel(
     private val dialogHost: DesktopMaterialDialogHost,
     private val onManageFileApplications: () -> Unit,
     /** 需求 15：数据包 web/ 入口用内置 WebView 打开（未接线时只在设置页提示路径）。 */
-    private val onOpenWebApp: ((String, String) -> Unit)? = null,
     private val onPickAvatar: (((String) -> Unit) -> Unit)? = null,
     private val mobileBuiltinApps: () -> List<DesktopApp> = { emptyList() },
     private val onMobileBuiltinVisibilityChanged: () -> Unit = {},
     private val onAddMobileBuiltin: (DesktopApp) -> Unit = {},
-    private val onInstallApk: ((File) -> Boolean)? = null,
 ) : LinearLayout(context) {
     private enum class Category(val menuId: Int, val label: String, val subtitle: String) {
         Appearance(4100, "个性化", "主题、壁纸、桌面与栏位"),
@@ -1708,18 +1705,8 @@ class DesktopSettingsPanel(
         addView(infoRow("生效方式", "修改后新打开的终端窗口使用新外观；已打开的窗口重新打开终端应用即可应用"))
     }
 
-    /** 需求 15：数据包热更新（由子代理 E 的 DataPackSettingsView 提供，保留安装包更新兼容）。 */
     private fun buildUpdatesPage(parent: LinearLayout) = with(parent) {
-        addView(DataPackSettingsView(
-            context = context,
-            updater = DataPackUpdater(context),
-            onMessage = { message -> DesktopFeedback.show(this, message) },
-            onOpenPackWeb = { entryPath ->
-                val name = entryPath.substringAfterLast('/').ifEmpty { "数据包 Web 应用" }
-                onOpenWebApp?.invoke("数据包 · $name", entryPath)
-            },
-            onInstallApk = onInstallApk,
-        ))
+        addView(SoftwareUpdateView(context))
         addView(actionRow("查看 API 文档", "使用官方文档，离线时查看随应用附带的版本") {
             loadApiDocs(DEFAULT_API_DOCS_URL)
         })

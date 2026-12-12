@@ -835,21 +835,41 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
     fun runShell(command: String, timeoutMs: Long = SHELL_COMMAND_TIMEOUT_MS): String =
         runAdbCommand("shell:", command, timeoutMs)
 
+    /** exec 以二进制流传给本机包管理器，不经过终端或安装界面。 */
+    internal fun installSelfUpdate(apk: File) {
+        val result = runAdbCommand(
+            "exec:", "cmd package install -r -S ${apk.length()}", 120_000L, apk = apk,
+        )
+        check(result.lineSequence().any { it.trim() == "Success" }) {
+            result.ifBlank { "无线调试未返回安装结果，请核对当前版本" }
+        }
+    }
+
     private fun runAdbCommand(
         servicePrefix: String,
         command: String,
         timeoutMs: Long,
         completionMarker: String? = null,
+        apk: File? = null,
     ): String = synchronized(ADB_COMMAND_LOCK) {
         require(command.isNotBlank())
         val manager = AndroidAdbConnectionManager.getInstance(appContext)
         check(manager.isConnected) { "ADB is not connected" }
-        val boundedTimeoutMs = timeoutMs.coerceIn(MIN_SHELL_COMMAND_TIMEOUT_MS, MAX_SHELL_COMMAND_TIMEOUT_MS)
+        val boundedTimeoutMs = if (apk != null) timeoutMs else timeoutMs.coerceIn(MIN_SHELL_COMMAND_TIMEOUT_MS, MAX_SHELL_COMMAND_TIMEOUT_MS)
         val streamRef = AtomicReference<AdbStream?>(null)
         val future = ADB_SHELL_EXECUTOR.submit<String> {
             val stream = manager.openStream("$servicePrefix$command")
             streamRef.set(stream)
             stream.use { adbStream ->
+                if (apk != null) {
+                    val stdin = adbStream.openOutputStream()
+                    apk.inputStream().use { source ->
+                        // 自身被替换时进程会退出，先解除缓存文件名，已打开的流仍可读。
+                        check(apk.delete()) { "无法清理更新缓存" }
+                        source.copyTo(stdin, 4096)
+                    }
+                    stdin.flush()
+                }
                 val input = adbStream.openInputStream()
                 val output = ByteArrayOutputStream()
                 val buffer = ByteArray(8 * 1024)
