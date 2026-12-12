@@ -2,6 +2,8 @@ package io.github.androiddesktop.browser
 
 import android.annotation.SuppressLint
 import android.content.ActivityNotFoundException
+import android.animation.AnimatorSet
+import android.animation.ObjectAnimator
 import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
@@ -821,10 +823,22 @@ class AndroidDesktopBrowserPanel(
     private fun settleTabs() {
         tabChips.values.forEach { entry ->
             AppMotion.cancel(entry.view)
-            // 吸附回弹用边界弹簧曲线，比 EaseOut 更有"被槽位吸住"的手感；
-            // 开启减弱动效时 AppMotion.duration 会归零，直接落位。
-            entry.view.animate().translationX(0f).translationY(0f).alpha(1f)
-                .setDuration(AppMotion.duration(context, 240)).setInterpolator(MotionTokens.BoundarySpring).start()
+            val chip = entry.view
+            val settle = AnimatorSet().apply {
+                playTogether(
+                    ObjectAnimator.ofFloat(chip, View.TRANSLATION_X, 0f).apply {
+                        interpolator = MotionTokens.Underdamped
+                    },
+                    ObjectAnimator.ofFloat(chip, View.TRANSLATION_Y, 0f).apply {
+                        interpolator = MotionTokens.Underdamped
+                    },
+                    ObjectAnimator.ofFloat(chip, View.ALPHA, 1f).apply {
+                        interpolator = MotionTokens.EaseOut
+                    },
+                )
+                duration = AppMotion.duration(context, 240L)
+            }
+            AppMotion.start(chip, settle)
         }
     }
 

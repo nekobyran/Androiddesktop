@@ -115,7 +115,7 @@ Agent 可观察桌面和窗口，使�?CSS 选择器控制内置浏览器，并�
 
 内置 Web 应用使用 HTML 操作栏。点击「发送到 hegimi」会用当前标题、地址和选中内容创建可编辑草稿。该会话�?`web_app_action` 可操作原窗口，回复返回该窗口。Web 应用�?hegimi 共用插件管理和隔离运行方式，可继续导入已有的 JSON／ZIP 插件。Android APK 固定内置 AinaVol Web Bridge 1.0.0（MIT），上游源码位于 `sdk/ainavol-web-bridge-1.0.0.js`，AinaVol �?Chromium 插件客户端也使用同一版本�?[AinaVol 上游](https://github.com/nekobyran/Ainavol)
 
-首次开屏用 HTML 依次介绍功能、申请系统权限和选择桌面方案。流动渐变在独立高斯模糊层绘制，介绍文字和卡片使用项目现有的过阻尼弹簧。系统减少动效设置可让页面直接进入终态�?[AndroidX SpringForce（Apache-2.0）](https://github.com/androidx/androidx/blob/androidx-main/dynamicanimation/dynamicanimation/src/main/java/androidx/dynamicanimation/animation/SpringForce.java)
+首次引导页的介绍文字和卡片使用 Android 端提供的欠阻尼曲线采样。开启减少动效后，页面直接显示最终状态。
 
 终端�?hegimi 共用文件列表、搜索、建目录和普通文件复制接口。受限目录沿用文件管理器的授权通道，设计调研参�?[AF File Manager](https://github.com/sinegard/AF-File-Manager)。文件复制复用现有文件管理器的目标命名与授权通道。Android 的文档提供程�?API 为同一提供程序内的 URI 提供 `copyDocument`。[AOSP DocumentsContract](https://github.com/aosp-mirror/platform_frameworks_base/blob/master/core/java/android/provider/DocumentsContract.java)
 
@@ -186,7 +186,7 @@ D:\vibecoding\release\Androiddesktop\release\Androiddesktop-release-x86.apk
 - 特权核心�?UNIX 连接依据 [AOSP Android 12 LocalSocket](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-12.0.0_r34/core/java/android/net/LocalSocket.java)（Apache-2.0）的 bind/connect/FD 语义，在连接阶段使用非阻塞标志，连接成功后恢复原标志与既有读取超时，避免旧核心监听队列满时卡在连接阶段�?
 - 真正�?App 内桌面窗口需要同时解决：显示会话创建、目标任务启动、Surface 显示、窗口管理、输入坐标映射、焦�?键盘、生命周期和权限提示�?
 
-顶栏卡片沿用 DMS Connected 的共享元素：形状、位置与尺寸由同一归一化进度驱动，开合保�?150ms 时序，卡片切换的 morph 使用归一化到 0�? 的过阻尼弹簧阶跃响应（�?1，解析形式同 AndroidX [SpringForce](https://github.com/androidx/androidx/blob/androidx-main/dynamicanimation/dynamicanimation/src/main/java/androidx/dynamicanimation/animation/SpringForce.java)）�?
+顶栏卡片沿用 DMS Connected 的 150ms 开合时序。卡片切换、侧栏高亮、窗口移动、Dock 和浏览器标签回位共用 `MotionTokens.Underdamped`。阻尼比为 0.70，静止起步时首次回弹约为位移的 4.8%。透明度单独渐变。
 
 ## 使用方向
 

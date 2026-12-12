@@ -29,23 +29,7 @@ let motions = [];
 
 function reducedMotion() { return hostReducedMotion || mediaMotion.matches; }
 
-// DMS uses ζ=1.2 and ω=9 in normalized time; unit-mass stiffness k=ω²=81.
-// The same overdamped response is described by AndroidX SpringForce (Apache-2.0):
-// https://github.com/androidx/androidx/blob/androidx-main/dynamicanimation/dynamicanimation/src/main/java/androidx/dynamicanimation/animation/SpringForce.java
-const DAMPING_RATIO = 1.2;
-const STIFFNESS = 81;
-const OMEGA = Math.sqrt(STIFFNESS);
-const ROOT = Math.sqrt(DAMPING_RATIO * DAMPING_RATIO - 1);
-function springStep(t) {
-  return 1 - Math.exp(-DAMPING_RATIO * OMEGA * t) *
-    (Math.cosh(OMEGA * ROOT * t) + DAMPING_RATIO / ROOT * Math.sinh(OMEGA * ROOT * t));
-}
-const SETTLE = springStep(1);
-const entranceFrames = Array.from({ length: 31 }, (_, i) => {
-  const offset = i / 30;
-  const value = Math.min(1, Math.max(0, springStep(offset) / SETTLE));
-  return { offset, opacity: Math.min(1, value * 1.5), transform: `translateX(${(36 * (1 - value)).toFixed(3)}px)` };
-});
+let entranceFrames = [];
 
 function settleMotion() {
   for (const animation of motions) {
@@ -122,6 +106,11 @@ function applyState(state) {
     }
   }
   hostReducedMotion = state.reducedMotion === true;
+  entranceFrames = state.springSamples.map((value, index, samples) => ({
+    offset: index / (samples.length - 1),
+    opacity: Math.min(1, value * 1.5),
+    transform: `translateX(${(36 * (1 - value)).toFixed(3)}px)`,
+  }));
   document.documentElement.classList.toggle("reduce-motion", hostReducedMotion);
   document.documentElement.classList.remove("awaiting-state");
   if (reducedMotion()) settleMotion();

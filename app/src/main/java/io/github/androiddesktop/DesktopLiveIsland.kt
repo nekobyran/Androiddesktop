@@ -585,7 +585,7 @@ class DesktopLiveIsland(
             deactivatePage(oldPage)
         }
         // The stable pageHost shell owns clipping and dimensions. Every notification, media,
-        // tap and swipe transition funnels here, using the same cross-fade and overdamped travel.
+        // tap and swipe transition funnels here, using the same cross-fade and underdamped travel.
         AppMotion.swapContent(pageHost, newPage, direction)
     }
 

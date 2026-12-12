@@ -108,7 +108,7 @@ object MaterialSurfaceControls {
      * 移除后再淡入新内容，总时长 [FADE_MS]。不再整容器做 TransitionManager Fade，
      * 避免新旧内容同时可见造成重影。
      *
-     * 新内容入场叠加 [MotionTokens.OverdampedSettle] 的短位移，与顶栏共享同一阻尼合同。
+     * 新内容入场叠加 [MotionTokens.Underdamped] 的短位移，与顶栏共用回弹曲线。
      */
     fun crossFadeTo(host: ViewGroup, content: () -> View) {
         val generation = (fadeGeneration[host] ?: 0L) + 1L
@@ -278,7 +278,7 @@ object MaterialSurfaceControls {
                 View.TRANSLATION_Y,
                 view.translationY,
                 0f,
-            ).apply { interpolator = MotionTokens.OverdampedSettle }
+            ).apply { interpolator = MotionTokens.Underdamped }
         }
         val fadeIn = AnimatorSet().apply {
             playTogether(*animators.toTypedArray())

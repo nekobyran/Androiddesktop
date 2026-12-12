@@ -26,23 +26,14 @@ import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import java.util.WeakHashMap
 import java.lang.ref.WeakReference
-import kotlin.math.ceil
-import kotlin.math.exp
 import kotlin.math.pow
 import kotlin.math.roundToInt
-import kotlin.math.sqrt
 
 /** Window motion for the desktop shell. */
 object NiriWindowMotion {
     private const val NiriOpenMs = 150L
     private const val NiriCloseMs = 150L
-    private const val NiriSpringStiffness = 800.0
-    private const val NiriSpringEpsilon = 0.0001
-    private val NiriHorizontalSpring = SpringSpec(
-        dampingRatio = 1.0,
-        stiffness = NiriSpringStiffness,
-        epsilon = NiriSpringEpsilon,
-    )
+    private const val WindowSpringMs = 325L
     private val NiriOpenEasing = TimeInterpolator { fraction ->
         val x = fraction.coerceIn(0f, 1f)
         ((1.0 - 2.0.pow(-10.0 * x)) / (1.0 - 2.0.pow(-10.0))).toFloat()
@@ -397,14 +388,12 @@ object NiriWindowMotion {
             apply = apply,
             onFinished = onFinished,
             timeScale = timeScale,
-            x = DampedAxis(visualFrom.left.toDouble(), velocity.x, to.left.toDouble(), nowMs * timeScale),
-            y = DampedAxis(visualFrom.top.toDouble(), velocity.y, to.top.toDouble(), nowMs * timeScale),
-            right = DampedAxis(visualFrom.right.toDouble(), velocity.right, to.right.toDouble(), nowMs * timeScale),
-            bottom = DampedAxis(visualFrom.bottom.toDouble(), velocity.bottom, to.bottom.toDouble(), nowMs * timeScale),
+            from = visualFrom,
+            initial = velocity,
+            startMs = nowMs,
         )
-        val durationMs = motion.settleDurationMs().coerceAtLeast(1L)
         val animator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = durationMs
+            duration = WindowSpringMs
             interpolator = android.view.animation.LinearInterpolator()
             addUpdateListener {
                 if (activeBounds[view] === motion) {
@@ -936,10 +925,10 @@ object NiriWindowMotion {
         val start = scrollView.scrollX
         if (start == boundedTarget) return
         val animator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = NiriHorizontalSpring.durationMs
-            interpolator = android.view.animation.LinearInterpolator()
+            duration = WindowSpringMs
+            interpolator = MotionTokens.Underdamped
             addUpdateListener { valueAnimator ->
-                val p = NiriHorizontalSpring.valueAt(valueAnimator.animatedFraction)
+                val p = valueAnimator.animatedFraction
                 scrollView.scrollTo((start + (boundedTarget - start) * p).toInt(), 0)
             }
             addListener(object : AnimatorListenerAdapter() {
@@ -1274,49 +1263,6 @@ object NiriWindowMotion {
         }
     }
 
-    private class DampedAxis(
-        startValue: Double,
-        initialVelocity: Double,
-        private val target: Double,
-        private val startMs: Double,
-    ) {
-        private val omega = sqrt(NiriSpringStiffness)
-        private val displacement = startValue - target
-        private val velocityFactor = initialVelocity + omega * displacement
-
-        fun valueAt(nowMs: Double): Double {
-            val elapsedSeconds = ((nowMs - startMs) / 1000.0).coerceAtLeast(0.0)
-            return target + (displacement + velocityFactor * elapsedSeconds) *
-                exp(-omega * elapsedSeconds)
-        }
-
-        fun velocityAt(nowMs: Double): Double {
-            val elapsedSeconds = ((nowMs - startMs) / 1000.0).coerceAtLeast(0.0)
-            return (velocityFactor - omega * (displacement + velocityFactor * elapsedSeconds)) *
-                exp(-omega * elapsedSeconds)
-        }
-
-        fun settleTimeSeconds(): Double {
-            if (kotlin.math.abs(displacement) <= NiriSpringEpsilon &&
-                kotlin.math.abs(velocityFactor - omega * displacement) <= NiriSpringEpsilon
-            ) {
-                return 0.0
-            }
-            var high = 0.05
-            while (envelopeAt(high) > NiriSpringEpsilon && high < 4.0) high *= 2.0
-            var low = 0.0
-            repeat(24) {
-                val middle = (low + high) / 2.0
-                if (envelopeAt(middle) > NiriSpringEpsilon) low = middle else high = middle
-            }
-            return high
-        }
-
-        private fun envelopeAt(elapsedSeconds: Double): Double =
-            (kotlin.math.abs(displacement) + kotlin.math.abs(velocityFactor) * elapsedSeconds) *
-                exp(-omega * elapsedSeconds)
-    }
-
     private class BoundsMotion(
         private val view: View,
         private val base: Rect,
@@ -1324,56 +1270,37 @@ object NiriWindowMotion {
         val apply: (Rect) -> Unit,
         val onFinished: (() -> Unit)?,
         val timeScale: Double,
-        private val x: DampedAxis,
-        private val y: DampedAxis,
-        private val right: DampedAxis,
-        private val bottom: DampedAxis,
+        private val from: VisualBounds,
+        private val initial: BoundsVelocity,
+        private val startMs: Double,
     ) {
         var animator: ValueAnimator? = null
 
-        fun applyAtReal(realNowMs: Double) {
-            applyVisualBounds(
-                view,
-                VisualBounds(
-                    x.valueAt(realNowMs * timeScale).toFloat(),
-                    y.valueAt(realNowMs * timeScale).toFloat(),
-                    right.valueAt(realNowMs * timeScale).toFloat(),
-                    bottom.valueAt(realNowMs * timeScale).toFloat(),
-                ),
-                base,
-            )
-        }
+        private fun sample(nowMs: Double) =
+            MotionTokens.Underdamped.sample((nowMs - startMs) * timeScale / WindowSpringMs)
+
+        fun applyAtReal(realNowMs: Double) = applyVisualBounds(view, valueAtReal(realNowMs), base)
 
         fun valueAtReal(realNowMs: Double): VisualBounds {
-            val nowMs = realNowMs * timeScale
+            val frame = sample(realNowMs)
             return VisualBounds(
-                x.valueAt(nowMs).toFloat(),
-                y.valueAt(nowMs).toFloat(),
-                right.valueAt(nowMs).toFloat(),
-                bottom.valueAt(nowMs).toFloat(),
+                frame.value(from.left.toDouble(), target.left.toDouble(), initial.x).toFloat(),
+                frame.value(from.top.toDouble(), target.top.toDouble(), initial.y).toFloat(),
+                frame.value(from.right.toDouble(), target.right.toDouble(), initial.right).toFloat(),
+                frame.value(from.bottom.toDouble(), target.bottom.toDouble(), initial.bottom).toFloat(),
             )
         }
 
         fun currentBounds(): VisualBounds = valueAtReal(SystemClock.uptimeMillis().toDouble())
 
         fun velocityAtReal(realNowMs: Double): BoundsVelocity {
-            val nowMs = realNowMs * timeScale
+            val frame = sample(realNowMs)
             return BoundsVelocity(
-                x.velocityAt(nowMs),
-                y.velocityAt(nowMs),
-                right.velocityAt(nowMs),
-                bottom.velocityAt(nowMs),
+                frame.velocity(from.left.toDouble(), target.left.toDouble(), initial.x),
+                frame.velocity(from.top.toDouble(), target.top.toDouble(), initial.y),
+                frame.velocity(from.right.toDouble(), target.right.toDouble(), initial.right),
+                frame.velocity(from.bottom.toDouble(), target.bottom.toDouble(), initial.bottom),
             )
-        }
-
-        fun settleDurationMs(): Long {
-            val seconds = maxOf(
-                x.settleTimeSeconds(),
-                y.settleTimeSeconds(),
-                right.settleTimeSeconds(),
-                bottom.settleTimeSeconds(),
-            )
-            return ceil(seconds * 1000.0).toLong()
         }
     }
 
@@ -1391,38 +1318,10 @@ object NiriWindowMotion {
         val baseHeight = base.height().coerceAtLeast(1)
         view.pivotX = 0f
         view.pivotY = 0f
-        view.scaleX = (visual.right - visual.left) / baseWidth
-        view.scaleY = (visual.bottom - visual.top) / baseHeight
+        view.scaleX = (visual.right - visual.left).coerceAtLeast(1f) / baseWidth
+        view.scaleY = (visual.bottom - visual.top).coerceAtLeast(1f) / baseHeight
         view.translationX = visual.left - base.left
         view.translationY = visual.top - base.top
-    }
-
-    private data class SpringSpec(
-        val dampingRatio: Double,
-        val stiffness: Double,
-        val epsilon: Double,
-    ) {
-        private val omega0 = kotlin.math.sqrt(stiffness.coerceAtLeast(1.0))
-        private val zeta = dampingRatio.coerceAtLeast(0.01)
-        private val omegaD = omega0 * kotlin.math.sqrt((1.0 - zeta * zeta).coerceAtLeast(0.000001))
-        private val durationSeconds = (
-            -kotlin.math.ln(epsilon.coerceIn(0.000001, 0.1)) / (zeta * omega0)
-        ).coerceIn(0.18, 0.90)
-        val durationMs: Long = (durationSeconds * 1000.0).toLong().coerceAtLeast(1L)
-
-        fun valueAt(fraction: Float): Float {
-            if (fraction <= 0f) return 0f
-            if (fraction >= 1f) return 1f
-            val t = durationSeconds * fraction.toDouble()
-            val value = if (zeta >= 1.0) {
-                1.0 - (1.0 + omega0 * t) * kotlin.math.exp(-omega0 * t)
-            } else {
-                val envelope = kotlin.math.exp(-zeta * omega0 * t)
-                val ratio = zeta / kotlin.math.sqrt((1.0 - zeta * zeta).coerceAtLeast(0.000001))
-                1.0 - envelope * (kotlin.math.cos(omegaD * t) + ratio * kotlin.math.sin(omegaD * t))
-            }
-            return value.toFloat()
-        }
     }
 
     private fun resetTransform(view: View) {

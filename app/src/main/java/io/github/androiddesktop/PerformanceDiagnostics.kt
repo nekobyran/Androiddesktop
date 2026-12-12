@@ -30,7 +30,7 @@ object PerformanceDiagnostics {
 
             appendLine("motion=press .97/120ms · popover 200ms · content 220ms · modal 240ms")
             appendLine("curve=easeOut(0.23,1,0.32,1) · easeInOut(0.77,0,0.175,1)")
-            appendLine("spring=mass1/stiffness420/damping30，仅用于低频 settle")
+            appendLine("spring=underdamped dampingRatio=${MotionTokens.Underdamped.dampingRatio}")
         }
     }
 

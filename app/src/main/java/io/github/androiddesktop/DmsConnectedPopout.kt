@@ -54,7 +54,7 @@ internal class DmsConnectedPopout(
 
         private val OpeningInterpolator: TimeInterpolator =
             PathInterpolator(0f, 0f, 0f, 1f)
-        private val MorphInterpolator: TimeInterpolator = MotionTokens.OverdampedSettle
+        private val MorphInterpolator: TimeInterpolator = MotionTokens.Underdamped
         private val EmphasizedSpline: TimeInterpolator = PathInterpolator(
             Path().apply {
                 moveTo(0f, 0f)
@@ -546,7 +546,7 @@ internal class DmsConnectedPopout(
         val host = contentHost ?: return
         val surface = surfaceView ?: return
         if (body.isEmpty) return
-        val progress = emergeProgress.coerceIn(0f, 1f)
+        val progress = emergeProgress
         val offsetY = -(body.height() + EMERGE_OFFSET_DP * density) * (1f - progress)
         val scale = EMERGE_SCALE + (1f - EMERGE_SCALE) * progress
         surface.pivotX = body.centerX()

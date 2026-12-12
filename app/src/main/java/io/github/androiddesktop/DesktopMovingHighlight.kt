@@ -11,7 +11,7 @@ import android.widget.TextView
 
 /**
  * 一块会随选中项移动的高亮。位置与高度由宿主给出的行坐标驱动，
- * 位移走 [DesktopSpring] 的过阻尼刚度弹簧；减少动效时直接落位。
+ * [DesktopSpring] 同步更新位置与高度，减少动效时直接落位。
  */
 internal class DesktopMovingHighlight(
     context: Context,
@@ -19,7 +19,7 @@ internal class DesktopMovingHighlight(
 ) : View(context) {
     private var lastTop = 0f
     private var lastHeight = 0
-    private var anim: androidx.dynamicanimation.animation.SpringAnimation? = null
+    private var anim: android.animation.ValueAnimator? = null
 
     init {
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO

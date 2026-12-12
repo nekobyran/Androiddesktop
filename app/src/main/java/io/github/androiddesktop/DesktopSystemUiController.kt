@@ -1303,9 +1303,9 @@ class DesktopSystemUiController(
         }
         centerRegionWidthAnimator = ValueAnimator.ofInt(current, target).apply {
             duration = MotionTokens.DmsMediumMs
-            interpolator = MotionTokens.OverdampedSettle
+            interpolator = MotionTokens.Underdamped
             addUpdateListener { animator ->
-                val nextWidth = animator.animatedValue as Int
+                val nextWidth = (animator.animatedValue as Int).coerceIn(1, widthBudget)
                 if (region.layoutParams.width != nextWidth) {
                     region.layoutParams = region.layoutParams.apply { width = nextWidth }
                 }

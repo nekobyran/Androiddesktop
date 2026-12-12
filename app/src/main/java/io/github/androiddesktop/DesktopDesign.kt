@@ -1,5 +1,6 @@
 package io.github.androiddesktop
 
+import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.ColorFilter
@@ -10,9 +11,6 @@ import android.graphics.RectF
 import android.graphics.drawable.Drawable
 import android.os.Build
 import android.view.View
-import androidx.dynamicanimation.animation.FloatValueHolder
-import androidx.dynamicanimation.animation.SpringAnimation
-import androidx.dynamicanimation.animation.SpringForce
 import com.example.liquidglass.GlassMaterial
 import com.example.liquidglass.LiquidGlassView
 
@@ -33,16 +31,8 @@ internal object DesktopShape {
         (valueDp * context.resources.displayMetrics.density).toInt()
 }
 
-/**
- * 过阻尼弹簧位移动画。
- *
- * 刚度 420、阻尼比 1.08：过阻尼收敛，不回弹，也不会像普通 ValueAnimator 那样硬切。
- * 系统关闭动画时直接落到终态。
- */
+/** 侧栏选中项的位置与高度共享同一回弹进度。 */
 internal object DesktopSpring {
-    const val STIFFNESS = 420f
-    const val DAMPING_RATIO = 1.08f
-
     fun morph(
         host: View,
         fromTop: Float,
@@ -51,30 +41,25 @@ internal object DesktopSpring {
         toHeight: Float,
         animate: Boolean,
         onFrame: (top: Float, height: Float) -> Unit,
-    ): SpringAnimation? {
+    ): ValueAnimator? {
         if (!animate || AppMotion.reducedMotion(host.context) ||
             (kotlin.math.abs(fromTop - toTop) < 0.5f && kotlin.math.abs(fromHeight - toHeight) < 0.5f)
         ) {
             onFrame(toTop, toHeight)
             return null
         }
-        val holder = FloatValueHolder(0f)
-        val anim = SpringAnimation(holder).apply {
-            spring = SpringForce(1f).apply {
-                stiffness = STIFFNESS
-                dampingRatio = DAMPING_RATIO
-            }
-            setMinimumVisibleChange(0.001f)
-            addUpdateListener { _, value, _ ->
-                val p = value
+        return ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = MotionTokens.ContentSwitchMs
+            interpolator = MotionTokens.Underdamped
+            addUpdateListener { frame ->
+                val p = frame.animatedFraction
                 onFrame(
                     fromTop + (toTop - fromTop) * p,
                     fromHeight + (toHeight - fromHeight) * p,
                 )
             }
+            start()
         }
-        anim.start()
-        return anim
     }
 }
 

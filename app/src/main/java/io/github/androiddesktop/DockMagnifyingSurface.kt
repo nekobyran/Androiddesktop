@@ -12,7 +12,6 @@ import android.view.ViewGroup
 import android.view.ViewOutlineProvider
 import android.widget.FrameLayout
 import io.github.androiddesktop.MainActivity.DockMagnificationItem
-import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /** 底框与图标共享一条时间线，布局尺寸保持不变，避免悬停时重新测量滚动区。 */
@@ -79,28 +78,26 @@ internal class DockMagnifyingSurface(
             return
         }
         val start = FloatArray(target.size)
+        val sign = if (direction == DesktopBarDirection.Bottom || direction == DesktopBarDirection.Right) -1f else 1f
         items.forEachIndexed { i, item ->
             start[i * 4] = item.icon.scaleX
             start[i * 4 + 1] = if (vertical) item.container.translationY else item.container.translationX
-            start[i * 4 + 2] = abs(if (vertical) item.icon.translationX else item.icon.translationY)
+            start[i * 4 + 2] = sign * (if (vertical) item.icon.translationX else item.icon.translationY)
             start[i * 4 + 3] = item.glow.alpha
         }
-        // 临界阻尼的解析解。换目标时保留当前速度，快速扫过图标也不反复从静止起步。
         val frame = FloatArray(target.size)
         val initialVelocity = velocity.copyOf()
-        val frequency = 7f / duration
         animator = ValueAnimator.ofFloat(0f, 1f).apply {
             this.duration = duration
             interpolator = android.view.animation.LinearInterpolator()
             addUpdateListener { animation ->
-                val t = animation.animatedFraction * duration
-                val decay = kotlin.math.exp(-frequency * t)
+                val spring = MotionTokens.Underdamped.sample(animation.animatedFraction.toDouble())
                 for (i in frame.indices) {
-                    val delta = start[i] - target[i]
-                    val slope = initialVelocity[i] + frequency * delta
-                    val distance = (delta + slope * t) * decay
-                    velocity[i] = slope * decay - frequency * distance
-                    frame[i] = if (animation.animatedFraction == 1f) target[i] else target[i] + distance
+                    val from = start[i].toDouble()
+                    val to = target[i].toDouble()
+                    val initial = initialVelocity[i].toDouble() * duration
+                    frame[i] = spring.value(from, to, initial).toFloat()
+                    velocity[i] = (spring.velocity(from, to, initial) / duration).toFloat()
                 }
                 render(items, frame, cell)
             }
@@ -137,7 +134,7 @@ internal class DockMagnifyingSurface(
         val room = if (vertical) minOf(top, host.height - bottom) else minOf(left, host.width - right)
         spread = minOf(growth / 2f, room.coerceAtLeast(0).toFloat())
         peak = 0f
-        val r = minOf(radius, depth / 2f, length / 2f)
+        val r = minOf(radius, depth / 2f, length / 2f + spread)
         val a = -spread
         val b = length + spread
         getLocationOnScreen(location)
@@ -151,7 +148,7 @@ internal class DockMagnifyingSurface(
             val scale = frame[i * 4]
             val offset = frame[i * 4 + 1]
             val lift = frame[i * 4 + 2]
-            val alpha = frame[i * 4 + 3]
+            val alpha = frame[i * 4 + 3].coerceIn(0f, 1f)
             val shift = if (reverse) -lift else lift
             val icon = item.icon
             if (vertical) item.container.translationY = offset else item.container.translationX = offset
@@ -189,7 +186,7 @@ internal class DockMagnifyingSurface(
             lastHeight = y
         }
         region.setEmpty()
-        if (peak > 0f) {
+        if (!first && (peak > 0f || spread != 0f || firstHeight != 0f || lastHeight != 0f)) {
             val h = depth.toFloat()
             contour.lineTo(b - r, lastHeight)
             contour.quadTo(b, lastHeight, b, lastHeight + r)
