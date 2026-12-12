@@ -31,7 +31,11 @@ $workspaceRoot = Split-Path -Parent $PSScriptRoot
 $sourceRoot = Join-Path $workspaceRoot 'project\androiddesktop-desktop-flutter'
 $workspaceProjectsRoot = Split-Path -Parent $workspaceRoot
 $workspaceLayoutRoot = Split-Path -Parent $workspaceProjectsRoot
-$releaseRoot = Join-Path $workspaceRoot 'release\androiddesktop-desktop-flutter\windows\release'
+$releaseRoot = $env:CODEXMAX_RELEASE_DIR
+if ($releaseRoot -and $releaseRoot.StartsWith('\\?\')) {
+    # WScript.Shell shortcut properties require a normal drive path.
+    $releaseRoot = $releaseRoot.Substring(4)
+}
 
 if (-not (Test-Path -LiteralPath $sourceRoot -PathType Container)) {
     throw "Desktop Flutter project was not found: $sourceRoot"
@@ -126,7 +130,7 @@ try {
     $sourceRelativePath = [IO.Path]::GetRelativePath($workspaceLayoutRoot, $sourceRoot)
     Set-Location (Join-Path "$drive\" $sourceRelativePath)
     # Flutter refreshes plugin metadata and links before CMake reads them.
-    & flutter pub get
+    & flutter --no-version-check pub get
     if ($LASTEXITCODE -ne 0) { throw 'Flutter package setup failed.' }
     if (Test-Path -LiteralPath (Join-Path $SdkRoot 'program-files-x86') -PathType Container) {
         # Portable VS needs both location and version; start a fresh configure so
@@ -139,7 +143,7 @@ try {
         & cmake --build build/windows/x64 --target clean --config $Configuration
         if ($LASTEXITCODE -ne 0) { throw "Windows $Configuration clean failed." }
     }
-    & flutter build windows "--$Configuration"
+    & flutter --no-version-check build windows --no-pub "--$Configuration"
     if ($LASTEXITCODE -ne 0) { throw "Flutter Windows $Configuration build failed." }
 } finally {
     Set-Location $originalLocation
@@ -152,6 +156,9 @@ $configurationName = switch ($Configuration) {
     release { 'Release' }
 }
 $bundleRoot = Join-Path $sourceRoot "build\windows\x64\runner\$configurationName"
+if ($releaseRoot -and $Configuration -eq 'release') {
+    $bundleRoot = Join-Path $releaseRoot 'client'
+}
 $clientExecutable = Join-Path $bundleRoot 'androiddesktop_remote.exe'
 if (-not (Test-Path -LiteralPath $clientExecutable -PathType Leaf)) {
     throw "Windows $configurationName bundle is incomplete: $bundleRoot"
@@ -175,11 +182,8 @@ if ($Configuration -eq 'debug' -and (Test-Path -LiteralPath (Join-Path $SdkRoot 
     Copy-Item -LiteralPath $debugUcrt -Destination $bundleRoot -Force
 }
 if ($Package) {
+    if (-not $releaseRoot) { throw 'Use codexmax build --release to package Remote.' }
     if ($Configuration -ne 'release') { throw '-Package requires -Configuration release.' }
-    $bundleRoot = Join-Path $sourceRoot 'build\windows\x64\runner\Release'
-    if (-not (Test-Path -LiteralPath (Join-Path $bundleRoot 'androiddesktop_remote.exe') -PathType Leaf)) {
-        throw "Windows Release bundle is incomplete: $bundleRoot"
-    }
 
     $pubspec = Get-Content -LiteralPath (Join-Path $sourceRoot 'pubspec.yaml') -Raw
     if ($pubspec -notmatch '(?m)^version:\s*([^+\s]+)') { throw 'pubspec version is missing.' }
@@ -187,7 +191,12 @@ if ($Package) {
     New-Item -ItemType Directory -Path $releaseRoot -Force | Out-Null
     $zipName = "AndroiddesktopRemote-$version-windows-x64.zip"
     $zipPath = Join-Path $releaseRoot $zipName
-    Compress-Archive -Path (Join-Path $bundleRoot '*') -DestinationPath $zipPath -CompressionLevel Optimal -Force
+    $archive = [IO.File]::Create($zipPath)
+    try {
+        [IO.Compression.ZipFile]::CreateFromDirectory($bundleRoot, $archive)
+    } finally {
+        $archive.Dispose()
+    }
     Write-Output "Release package: $zipPath"
     Write-Output "Package bytes: $((Get-Item -LiteralPath $zipPath).Length)"
 }

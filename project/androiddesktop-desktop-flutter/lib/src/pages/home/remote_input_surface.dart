@@ -14,11 +14,13 @@ Offset? mapPointerToRemote({
   BoxFit fit = BoxFit.contain,
 }) {
   if (viewport.isEmpty || remote.isEmpty) return null;
-  final fitted = applyBoxFit(fit, remote, viewport).destination;
-  if (fitted.isEmpty) return null;
-  final left = (viewport.width - fitted.width) / 2;
-  final top = (viewport.height - fitted.height) / 2;
-  final contentRect = Rect.fromLTWH(left, top, fitted.width, fitted.height);
+  final sizes = applyBoxFit(fit, remote, viewport);
+  // Match the centered FittedBox used by Video, including the fullscreen crop.
+  final source = Alignment.center.inscribe(sizes.source, Offset.zero & remote);
+  final contentRect = Alignment.center.inscribe(
+    sizes.destination,
+    Offset.zero & viewport,
+  );
   if (!clamp && !contentRect.contains(localPosition)) return null;
   final clamped = clamp
       ? Offset(
@@ -33,11 +35,13 @@ Offset? mapPointerToRemote({
   final maxX = remote.width.round() - 1;
   final maxY = remote.height.round() - 1;
   return Offset(
-    ((clamped.dx - left) * remote.width / fitted.width)
+    (source.left +
+            (clamped.dx - contentRect.left) * source.width / contentRect.width)
         .round()
         .clamp(0, maxX)
         .toDouble(),
-    ((clamped.dy - top) * remote.height / fitted.height)
+    (source.top +
+            (clamped.dy - contentRect.top) * source.height / contentRect.height)
         .round()
         .clamp(0, maxY)
         .toDouble(),

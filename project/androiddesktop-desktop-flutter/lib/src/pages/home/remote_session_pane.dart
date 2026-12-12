@@ -147,18 +147,24 @@ class RemoteSessionPaneState extends State<RemoteSessionPane> {
   Future<void> _applyLiveLatencyProfile(Player player) async {
     final platform = player.platform;
     if (platform is! NativePlayer) return;
+    // Live playback options from https://github.com/mpv-player/mpv/blob/master/etc/builtin.conf
     const properties = <String, String>{
       'cache': 'no',
+      'cache-pause': 'no',
       'demuxer-readahead-secs': '0',
+      'interpolation': 'no',
+      'video-latency-hacks': 'yes',
+      // Rust sends live H.264 in MPEG-TS. Present each decoded frame immediately.
+      'untimed': 'yes',
+      'demuxer-lavf-format': 'mpegts',
+      'demuxer-lavf-analyzeduration': '0.05',
+      'demuxer-lavf-probe-info': 'nostreams',
+      'vd-lavc-threads': '1',
+      'stream-buffer-size': '4k',
       'hwdec': 'auto-safe',
     };
     for (final entry in properties.entries) {
-      try {
-        await platform.setProperty(entry.key, entry.value);
-      } catch (_) {
-        // Latency and hardware-decode tuning is optional; playback must still
-        // proceed with the player defaults.
-      }
+      await platform.setProperty(entry.key, entry.value);
     }
   }
 

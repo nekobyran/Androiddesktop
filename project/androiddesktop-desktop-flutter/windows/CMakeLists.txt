@@ -70,6 +70,11 @@ add_subdirectory(${FLUTTER_MANAGED_DIR})
 
 # Application build; see runner/CMakeLists.txt.
 add_subdirectory("runner")
+if(DEFINED ENV{CODEXMAX_RELEASE_DIR})
+  file(TO_CMAKE_PATH "$ENV{CODEXMAX_RELEASE_DIR}" REMOTE_RELEASE_DIR)
+  set_target_properties(${BINARY_NAME} PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY_RELEASE "${REMOTE_RELEASE_DIR}/client")
+endif()
 
 # Rust owns discovery, pairing, TLS, sessions and control protocol. Build one
 # release native core for every Flutter configuration and place it beside the
