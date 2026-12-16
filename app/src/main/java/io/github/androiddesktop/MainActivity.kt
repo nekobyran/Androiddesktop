@@ -1704,7 +1704,14 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
 
     private fun buildWindowFreezeTarget(): WindowFreezeController.FreezeTarget = desktopHost.buildWindowFreezeTarget()
 
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (desktopHost.handleWorkspaceGesture(event) { cancel -> super.dispatchTouchEvent(cancel) }) return true
+        return super.dispatchTouchEvent(event)
+    }
+
     override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        desktopHost.trackOverviewCorner(event)
+        if (desktopHost.workspaceScroll(event)) return true
         if (event.actionMasked == MotionEvent.ACTION_HOVER_MOVE ||
             event.actionMasked == MotionEvent.ACTION_HOVER_ENTER ||
             event.actionMasked == MotionEvent.ACTION_HOVER_EXIT
@@ -1720,7 +1727,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         if (event.action == KeyEvent.ACTION_UP && pressedDesktopShortcuts.remove(key) != null) return true
         if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount > 0) {
             pressedDesktopShortcuts[key]?.let { action ->
-                if (isRepeatableDesktopAction(action) && shortcutMatches(action, event) && !isTextNavigationShortcut(action, event)) {
+                if (isRepeatableDesktopAction(action) && (shortcutMatches(action, event) || desktopHost.niriAlias(event) == action) && !isTextNavigationShortcut(action, event)) {
                     executeDesktopAction(action)
                 }
                 return true
@@ -1743,6 +1750,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         if (event.repeatCount > 0) return super.dispatchKeyEvent(event)
 
         val action = DesktopShortcutAction.entries.firstOrNull { shortcutMatches(it, event) }
+            ?: desktopHost.niriAlias(event)
         if (action != null && !isTextNavigationShortcut(action, event) && executeDesktopAction(action)) {
             pressedDesktopShortcuts[key] = action
             return true

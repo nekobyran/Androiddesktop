@@ -26,22 +26,41 @@ import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import java.util.WeakHashMap
 import java.lang.ref.WeakReference
+import kotlin.math.ceil
+import kotlin.math.exp
+import kotlin.math.ln
 import kotlin.math.pow
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 /** Window motion for the desktop shell. */
 object NiriWindowMotion {
+    // Defaults from niri-wm/niri main (87b894424e1e190517690de099542679a0eddb97):
+    // niri-config/src/animations.rs and src/animation/mod.rs define window-open/close as
+    // 150 ms ease-out-expo / ease-out-quad. src/layout/opening_window.rs and closing_window.rs
+    // define the centered 0.5..1 / 1..0.8 scale and fade geometry.
+    // https://github.com/niri-wm/niri/blob/87b894424e1e190517690de099542679a0eddb97/niri-config/src/animations.rs
     private const val NiriOpenMs = 150L
     private const val NiriCloseMs = 150L
-    private const val WindowSpringMs = 325L
     private val NiriOpenEasing = TimeInterpolator { fraction ->
         val x = fraction.coerceIn(0f, 1f)
-        ((1.0 - 2.0.pow(-10.0 * x)) / (1.0 - 2.0.pow(-10.0))).toFloat()
+        (1.0 - 2.0.pow(-10.0 * x)).toFloat()
     }
     private val NiriCloseEasing = TimeInterpolator { fraction ->
         val x = fraction.coerceIn(0f, 1f)
         (1.0 - (1.0 - x) * (1.0 - x)).toFloat()
     }
+
+    // niri-config/src/animations.rs also defaults window-movement and window-resize to a
+    // critically damped spring: damping ratio 1.0, mass 1, stiffness 800, epsilon 0.0001.
+    // src/animation/spring.rs and mod.rs define the solution and its settle duration.
+    private const val NiriSpringStiffness = 800.0
+    private const val NiriSpringDampingRatio = 1.0
+    private const val NiriSpringEpsilon = 0.0001
+    private val NiriSpringDecay = NiriSpringDampingRatio * sqrt(NiriSpringStiffness)
+    private val NiriSpringDurationSeconds = -ln(NiriSpringEpsilon) / NiriSpringDecay
+    private val NiriSpringDurationMs = ceil(NiriSpringDurationSeconds * 1000.0).toLong()
+    private const val WindowSpringMs = 325L
         private const val DockGenieOpenMs = 450L
     private const val DockGenieCloseMs = 450L
 
@@ -211,6 +230,7 @@ object NiriWindowMotion {
                     interpolator = NiriOpenEasing
                     addUpdateListener { valueAnimator ->
                         val progress = valueAnimator.animatedValue as Float
+                        // niri opening_window.rs: centered scale = progress / 2 + 0.5, alpha = progress.
                         val scale = 0.5f + progress * 0.5f
                         view.alpha = progress
                         view.scaleX = scale
@@ -316,6 +336,7 @@ object NiriWindowMotion {
                     interpolator = NiriCloseEasing
                     addUpdateListener { valueAnimator ->
                         val progress = valueAnimator.animatedValue as Float
+                        // niri closing_window.rs: alpha = 1 - elapsed, scale = (1 - elapsed) / 5 + 0.8.
                         val scale = 0.8f + progress * 0.2f
                         view.alpha = progress
                         view.scaleX = scale
@@ -393,7 +414,7 @@ object NiriWindowMotion {
             startMs = nowMs,
         )
         val animator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = WindowSpringMs
+            duration = NiriSpringDurationMs
             interpolator = android.view.animation.LinearInterpolator()
             addUpdateListener {
                 if (activeBounds[view] === motion) {
@@ -1264,6 +1285,35 @@ object NiriWindowMotion {
         }
     }
 
+    /**
+     * Closed-form niri default spring (mass 1, damping ratio 1, stiffness 800).
+     *
+     * Source: niri-wm/niri main (87b894424e1e190517690de099542679a0eddb97),
+     * src/animation/spring.rs critically damped oscillate and src/animation/mod.rs duration.
+     */
+    private class NiriSpringAxis(
+        private val from: Double,
+        private val to: Double,
+        private val initialVelocity: Double,
+    ) {
+        private val displacement = from - to
+        private val velocityFactor = NiriWindowMotion.NiriSpringDecay * displacement + initialVelocity
+
+        fun valueAt(elapsedSeconds: Double): Double {
+            if (elapsedSeconds <= 0.0) return from
+            if (elapsedSeconds >= NiriWindowMotion.NiriSpringDurationSeconds) return to
+            return to + exp(-NiriWindowMotion.NiriSpringDecay * elapsedSeconds) *
+                (displacement + velocityFactor * elapsedSeconds)
+        }
+
+        fun velocityAt(elapsedSeconds: Double): Double {
+            if (elapsedSeconds <= 0.0) return initialVelocity
+            if (elapsedSeconds >= NiriWindowMotion.NiriSpringDurationSeconds) return 0.0
+            return exp(-NiriWindowMotion.NiriSpringDecay * elapsedSeconds) *
+                (initialVelocity - NiriWindowMotion.NiriSpringDecay * velocityFactor * elapsedSeconds)
+        }
+    }
+
     private class BoundsMotion(
         private val view: View,
         private val base: Rect,
@@ -1271,36 +1321,41 @@ object NiriWindowMotion {
         val apply: (Rect) -> Unit,
         val onFinished: (() -> Unit)?,
         val timeScale: Double,
-        private val from: VisualBounds,
-        private val initial: BoundsVelocity,
+        from: VisualBounds,
+        initial: BoundsVelocity,
         private val startMs: Double,
     ) {
         var animator: ValueAnimator? = null
 
-        private fun sample(nowMs: Double) =
-            MotionTokens.Underdamped.sample((nowMs - startMs) * timeScale / WindowSpringMs)
+        private val x = NiriSpringAxis(from.left.toDouble(), target.left.toDouble(), initial.x)
+        private val y = NiriSpringAxis(from.top.toDouble(), target.top.toDouble(), initial.y)
+        private val right = NiriSpringAxis(from.right.toDouble(), target.right.toDouble(), initial.right)
+        private val bottom = NiriSpringAxis(from.bottom.toDouble(), target.bottom.toDouble(), initial.bottom)
+
+        private fun elapsedSeconds(realNowMs: Double): Double =
+            (realNowMs - startMs) * timeScale / 1000.0
 
         fun applyAtReal(realNowMs: Double) = applyVisualBounds(view, valueAtReal(realNowMs), base)
 
         fun valueAtReal(realNowMs: Double): VisualBounds {
-            val frame = sample(realNowMs)
+            val elapsed = elapsedSeconds(realNowMs)
             return VisualBounds(
-                frame.value(from.left.toDouble(), target.left.toDouble(), initial.x).toFloat(),
-                frame.value(from.top.toDouble(), target.top.toDouble(), initial.y).toFloat(),
-                frame.value(from.right.toDouble(), target.right.toDouble(), initial.right).toFloat(),
-                frame.value(from.bottom.toDouble(), target.bottom.toDouble(), initial.bottom).toFloat(),
+                x.valueAt(elapsed).toFloat(),
+                y.valueAt(elapsed).toFloat(),
+                right.valueAt(elapsed).toFloat(),
+                bottom.valueAt(elapsed).toFloat(),
             )
         }
 
         fun currentBounds(): VisualBounds = valueAtReal(SystemClock.uptimeMillis().toDouble())
 
         fun velocityAtReal(realNowMs: Double): BoundsVelocity {
-            val frame = sample(realNowMs)
+            val elapsed = elapsedSeconds(realNowMs)
             return BoundsVelocity(
-                frame.velocity(from.left.toDouble(), target.left.toDouble(), initial.x),
-                frame.velocity(from.top.toDouble(), target.top.toDouble(), initial.y),
-                frame.velocity(from.right.toDouble(), target.right.toDouble(), initial.right),
-                frame.velocity(from.bottom.toDouble(), target.bottom.toDouble(), initial.bottom),
+                x.velocityAt(elapsed),
+                y.velocityAt(elapsed),
+                right.velocityAt(elapsed),
+                bottom.velocityAt(elapsed),
             )
         }
     }

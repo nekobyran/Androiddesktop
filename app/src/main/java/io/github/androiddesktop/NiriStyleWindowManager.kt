@@ -218,6 +218,37 @@ class NiriStyleWindowManager(private val gapPx: Int) {
     fun switchFocusBetweenFloatingAndTiling(): NiriWorkspaceState =
         commit(nativeTransition(ACTION_SWITCH_LAYOUT_FOCUS))
 
+    fun centerColumn(): NiriWorkspaceState = commit(nativeTransition(ACTION_CENTER_COLUMN))
+
+    fun centerVisibleColumns(): NiriWorkspaceState =
+        commit(nativeTransition(ACTION_CENTER_VISIBLE_COLUMNS))
+
+    fun focusEdge(last: Boolean): NiriWorkspaceState =
+        commit(nativeTransition(ACTION_FOCUS_EDGE, arg0 = if (last) 1 else 0))
+
+    fun moveToEdge(last: Boolean): NiriWorkspaceState =
+        commit(nativeTransition(ACTION_MOVE_TO_EDGE, arg0 = if (last) 1 else 0))
+
+    fun cycleWidth(backward: Boolean): NiriWorkspaceState =
+        commit(nativeTransition(ACTION_CYCLE_WIDTH, arg0 = if (backward) 1 else 0))
+
+    fun cycleHeight(): NiriWorkspaceState = commit(nativeTransition(ACTION_CYCLE_HEIGHT))
+
+    fun toggleMaximizeColumn(): NiriWorkspaceState =
+        commit(nativeTransition(ACTION_TOGGLE_MAXIMIZE_COLUMN))
+
+    fun adjustWidth(percent: Int): NiriWorkspaceState =
+        commit(nativeTransition(ACTION_ADJUST_WIDTH, arg0 = percent))
+
+    fun adjustHeight(percent: Int): NiriWorkspaceState =
+        commit(nativeTransition(ACTION_ADJUST_HEIGHT, arg0 = percent))
+
+    fun resetHeight(): NiriWorkspaceState = commit(nativeTransition(ACTION_RESET_HEIGHT))
+
+    fun expelWindow(): NiriWorkspaceState = commit(nativeTransition(ACTION_EXPEL_WINDOW))
+
+    fun consumeWindow(): NiriWorkspaceState = commit(nativeTransition(ACTION_CONSUME_WINDOW))
+
     fun snapshot(): NiriWorkspaceState {
         require(packedState.size >= STATE_HEADER_WIDTH) { "Rust Niri state header is missing" }
         require(packedState[0] == STATE_SCHEMA) { "Unsupported Rust Niri schema ${packedState[0]}" }
@@ -351,5 +382,17 @@ class NiriStyleWindowManager(private val gapPx: Int) {
         const val ACTION_TOGGLE_FLOATING = 18
         const val ACTION_SWITCH_LAYOUT_FOCUS = 19
         const val ACTION_SET_ALL_FLOATING = 20
+        const val ACTION_CENTER_COLUMN = 21
+        const val ACTION_CENTER_VISIBLE_COLUMNS = 22
+        const val ACTION_FOCUS_EDGE = 23
+        const val ACTION_MOVE_TO_EDGE = 24
+        const val ACTION_CYCLE_WIDTH = 25
+        const val ACTION_CYCLE_HEIGHT = 26
+        const val ACTION_TOGGLE_MAXIMIZE_COLUMN = 27
+        const val ACTION_ADJUST_WIDTH = 28
+        const val ACTION_ADJUST_HEIGHT = 29
+        const val ACTION_RESET_HEIGHT = 30
+        const val ACTION_EXPEL_WINDOW = 31
+        const val ACTION_CONSUME_WINDOW = 32
     }
 }

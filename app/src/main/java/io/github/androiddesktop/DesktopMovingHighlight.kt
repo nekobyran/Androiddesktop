@@ -1,13 +1,19 @@
 package io.github.androiddesktop
 
 import android.content.Context
+import android.content.res.ColorStateList
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
+import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import androidx.core.graphics.ColorUtils
 
 /**
  * 一块会随选中项移动的高亮。位置与高度由宿主给出的行坐标驱动，
@@ -91,7 +97,7 @@ internal class DesktopNavList(
     private val textSizeSp: Float = 14f,
     private val onSelected: (Int) -> Unit,
 ) : FrameLayout(context) {
-    data class Item(val id: Int, val label: String, val iconRes: Int)
+    data class Item(val id: Int, val label: String, val iconRes: Int, val description: String = "")
 
     private val rows = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
     private val highlight = DesktopMovingHighlight(context).apply {
@@ -111,6 +117,8 @@ internal class DesktopNavList(
     private var items: List<Item> = emptyList()
     private var selectedId: Int? = null
     private var pendingAnimate = false
+    private val rowStates = mutableListOf<RowState>()
+    private val stateInterpolator = PathInterpolator(0.34f, 0.8f, 0.34f, 1f)
 
     init {
         addView(scroll, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
@@ -118,14 +126,42 @@ internal class DesktopNavList(
 
     fun setItems(next: List<Item>, keepSelection: Boolean = true) {
         items = next
+        if (!keepSelection || next.none { it.id == selectedId }) selectedId = next.firstOrNull()?.id
+        rowStates.forEach { it.cancelAnimation() }
+        rowStates.clear()
         rows.removeAllViews()
-        next.forEach { item ->
-            rows.addView(buildRow(item), LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, dp(rowHeightDp)).apply {
-                bottomMargin = dp(2)
+        val describedFlags = next.map { it.description.isNotEmpty() }
+        fun append(index: Int) {
+            val item = next[index]
+            val hasDescription = describedFlags[index]
+            val first = hasDescription && (index == 0 || !describedFlags[index - 1])
+            val last = hasDescription && (index == next.lastIndex || !describedFlags[index + 1])
+            val active = hasDescription && item.id == selectedId
+            val row = buildRow(item, active, first, last)
+            val height = if (hasDescription) LayoutParams.WRAP_CONTENT else dp(rowHeightDp)
+            val bottomMargin = if (hasDescription) {
+                if (index < next.lastIndex) dp(4) else 0
+            } else {
+                dp(2)
+            }
+            rows.addView(row, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, height).apply {
+                this.bottomMargin = bottomMargin
             })
         }
-        if (!keepSelection || next.none { it.id == selectedId }) selectedId = next.firstOrNull()?.id
-        rows.post { syncSelection(animate = pendingAnimate) }
+        if (describedFlags.any { it }) {
+            // Build only a small batch on each frame, including after a search changes the list.
+            fun fill() {
+                if (items !== next) return
+                val end = minOf(rows.childCount + 3, next.size)
+                while (rows.childCount < end) append(rows.childCount)
+                if (end < next.size) rows.postOnAnimation { fill() }
+                else syncSelection(animate = false)
+            }
+            rows.postOnAnimation { fill() }
+        } else {
+            next.indices.forEach(::append)
+            rows.post { syncSelection(animate = pendingAnimate) }
+        }
     }
 
     fun check(id: Int, animate: Boolean = true) {
@@ -140,29 +176,141 @@ internal class DesktopNavList(
 
     fun currentId(): Int? = selectedId
 
-    private fun buildRow(item: Item): View = LinearLayout(context).apply {
-        orientation = LinearLayout.HORIZONTAL
-        gravity = Gravity.CENTER_VERTICAL
-        setPadding(dp(14), 0, dp(10), 0)
-        background = Material3Tokens.ripple(android.graphics.Color.TRANSPARENT, DesktopShape.RADIUS_DP)
-        contentDescription = item.label
-        isClickable = true
-        isFocusable = true
-        AppMotion.installPressFeedback(this)
-        addView(ImageView(context).apply {
-            setImageResource(item.iconRes)
-            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
-        }, LinearLayout.LayoutParams(dp(iconSizeDp), dp(iconSizeDp)).apply { rightMargin = dp(12) })
-        addView(TextView(context).apply {
-            text = item.label
-            gravity = Gravity.CENTER_VERTICAL
-            textSize = textSizeSp
-            maxLines = 1
-            ellipsize = android.text.TextUtils.TruncateAt.END
-        }, LinearLayout.LayoutParams(0, LayoutParams.MATCH_PARENT, 1f).apply {
-            gravity = Gravity.CENTER_VERTICAL
-        })
-        setOnClickListener {
+    private inner class RowState(
+        val root: View,
+        val icon: ImageView,
+        val title: TextView,
+        val contentShape: GradientDrawable? = null,
+        val badgeShape: GradientDrawable? = null,
+        val ripple: RippleDrawable? = null,
+        val first: Boolean = false,
+        val last: Boolean = false,
+        initialActive: Boolean = false,
+    ) {
+        val described: Boolean get() = contentShape != null
+        private var active = initialActive
+        private var pressed = false
+        private var animator: android.animation.ValueAnimator? = null
+        private var color = 0
+        private var badgeColor = 0
+        private var iconColor = 0
+        private var radii = FloatArray(4)
+
+        init {
+            if (described) snapToTarget()
+        }
+
+        fun setActive(checked: Boolean, animate: Boolean) {
+            if (!described || active == checked) return
+            active = checked
+            animateToTarget(animate)
+        }
+
+        fun setPressed(next: Boolean) {
+            if (!described || pressed == next) return
+            pressed = next
+            animateToTarget(true)
+        }
+
+        fun cancelAnimation() {
+            animator?.cancel()
+            animator = null
+        }
+
+        private fun targetColor(): Int =
+            if (active) Material3Tokens.SecondaryContainer else Material3Tokens.SurfaceContainerHigh
+
+        private fun targetBadgeColor(): Int =
+            if (active) Material3Tokens.Primary else Material3Tokens.SecondaryContainer
+
+        private fun targetIconColor(): Int =
+            if (active) Material3Tokens.OnPrimary else Material3Tokens.OnSecondaryContainer
+
+        private fun targetRadii(): FloatArray {
+            val uniformDp = when {
+                pressed -> 12f
+                active -> 32f
+                else -> -1f
+            }
+            if (uniformDp > 0f) {
+                val radius = dp(uniformDp)
+                return floatArrayOf(radius, radius, radius, radius)
+            }
+            val top = dp(if (first) 28f else 4f)
+            val bottom = dp(if (last) 28f else 4f)
+            return floatArrayOf(top, top, bottom, bottom)
+        }
+
+        private fun snapToTarget() {
+            animator?.cancel()
+            animator = null
+            apply(targetColor(), targetBadgeColor(), targetIconColor(), targetRadii())
+        }
+
+        private fun animateToTarget(animate: Boolean) {
+            val nextColor = targetColor()
+            val nextBadge = targetBadgeColor()
+            val nextIcon = targetIconColor()
+            val nextRadii = targetRadii()
+            animator?.cancel()
+            animator = null
+            if (!animate || AppMotion.reducedMotion(root.context)) {
+                apply(nextColor, nextBadge, nextIcon, nextRadii)
+                return
+            }
+            val fromColor = color
+            val fromBadge = badgeColor
+            val fromIcon = iconColor
+            val fromRadii = radii.copyOf()
+            animator = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = 200L
+                interpolator = stateInterpolator
+                addUpdateListener { frame ->
+                    val progress = frame.animatedFraction
+                    val blendedRadii = FloatArray(4) { i ->
+                        fromRadii[i] + (nextRadii[i] - fromRadii[i]) * progress
+                    }
+                    apply(
+                        ColorUtils.blendARGB(fromColor, nextColor, progress),
+                        ColorUtils.blendARGB(fromBadge, nextBadge, progress),
+                        ColorUtils.blendARGB(fromIcon, nextIcon, progress),
+                        blendedRadii,
+                    )
+                }
+                start()
+            }
+        }
+
+        private fun apply(color: Int, badgeColor: Int, iconColor: Int, radii: FloatArray) {
+            this.color = color
+            this.badgeColor = badgeColor
+            this.iconColor = iconColor
+            radii.copyInto(this.radii)
+            contentShape?.apply {
+                setColor(color)
+                setCornerRadii(
+                    floatArrayOf(
+                        radii[0], radii[0],
+                        radii[1], radii[1],
+                        radii[2], radii[2],
+                        radii[3], radii[3],
+                    ),
+                )
+                invalidateSelf()
+            }
+            badgeShape?.setColor(badgeColor)
+            icon.imageTintList = ColorStateList.valueOf(iconColor)
+            ripple?.invalidateSelf()
+        }
+    }
+
+    private fun buildRow(item: Item, initialActive: Boolean, first: Boolean, last: Boolean): View {
+        val row = if (item.description.isNotEmpty()) {
+            buildDescribedRow(item, initialActive, first, last)
+        } else {
+            buildLegacyRow(item)
+        }
+        row.setOnClickListener {
             if (selectedId != item.id) {
                 selectedId = item.id
                 syncSelection(animate = true)
@@ -171,6 +319,139 @@ internal class DesktopNavList(
                 onSelected(item.id)
             }
         }
+        return row
+    }
+
+    private fun buildLegacyRow(item: Item): View {
+        val iconView = ImageView(context).apply {
+            setImageResource(item.iconRes)
+            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        val titleView = TextView(context).apply {
+            text = item.label
+            gravity = Gravity.CENTER_VERTICAL
+            textSize = textSizeSp
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }
+        val row = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(14), 0, dp(10), 0)
+            background = Material3Tokens.ripple(android.graphics.Color.TRANSPARENT, DesktopShape.RADIUS_DP)
+            contentDescription = item.label
+            isClickable = true
+            isFocusable = true
+            AppMotion.installPressFeedback(this)
+            addView(iconView, LinearLayout.LayoutParams(dp(iconSizeDp), dp(iconSizeDp)).apply {
+                rightMargin = dp(12)
+            })
+            addView(titleView, LinearLayout.LayoutParams(0, LayoutParams.MATCH_PARENT, 1f).apply {
+                gravity = Gravity.CENTER_VERTICAL
+            })
+        }
+        rowStates.add(RowState(row, iconView, titleView))
+        return row
+    }
+
+    private fun buildDescribedRow(item: Item, initialActive: Boolean, first: Boolean, last: Boolean): View {
+        val titleView = TextView(context).apply {
+            text = item.label
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            setTextColor(Material3Tokens.OnSurface)
+            textSize = textSizeSp
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }
+        val descriptionView = TextView(context).apply {
+            text = item.description
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            setTextColor(Material3Tokens.OnSurfaceVariant)
+            textSize = 11f
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }
+        val badgeSize = titleView.lineHeight + descriptionView.lineHeight
+        val badgeShape = GradientDrawable().apply { shape = GradientDrawable.OVAL }
+        val iconView = ImageView(context).apply {
+            setImageResource(item.iconRes)
+            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+            scaleType = ImageView.ScaleType.FIT_CENTER
+        }
+        val badge = FrameLayout(context).apply {
+            background = badgeShape
+            addView(iconView, FrameLayout.LayoutParams(dp(iconSizeDp), dp(iconSizeDp), Gravity.CENTER))
+        }
+        val textColumn = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            isBaselineAligned = false
+            addView(titleView, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+            addView(descriptionView, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        }
+        val contentShape = GradientDrawable().apply { shape = GradientDrawable.RECTANGLE }
+        val ripple = RippleDrawable(
+            ColorStateList.valueOf(ColorUtils.setAlphaComponent(Material3Tokens.Primary, 48)),
+            contentShape,
+            null,
+        )
+        val row = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            isBaselineAligned = false
+            setPadding(dp(16), dp(16), dp(16), dp(16))
+            background = ripple
+            contentDescription = item.label
+            isClickable = true
+            isFocusable = true
+            addView(badge, LinearLayout.LayoutParams(badgeSize, badgeSize).apply {
+                rightMargin = dp(12)
+            })
+            addView(textColumn, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
+                gravity = Gravity.CENTER_VERTICAL
+            })
+        }
+        val state = RowState(
+            root = row,
+            icon = iconView,
+            title = titleView,
+            contentShape = contentShape,
+            badgeShape = badgeShape,
+            ripple = ripple,
+            first = first,
+            last = last,
+            initialActive = initialActive,
+        )
+        row.setOnTouchListener { view, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    state.setPressed(true)
+                    animatePressScale(view, MotionTokens.PressScale)
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    state.setPressed(false)
+                    animatePressScale(view, 1f)
+                }
+            }
+            false
+        }
+        rowStates.add(state)
+        return row
+    }
+
+    private fun animatePressScale(view: View, target: Float) {
+        if (AppMotion.reducedMotion(view.context)) {
+            view.scaleX = target
+            view.scaleY = target
+            return
+        }
+        view.animate().cancel()
+        view.animate()
+            .scaleX(target)
+            .scaleY(target)
+            .setDuration(MotionTokens.PressMs)
+            .setInterpolator(MotionTokens.EaseOut)
+            .withLayer()
+            .start()
     }
 
     private fun syncSelection(animate: Boolean) {
@@ -181,20 +462,34 @@ internal class DesktopNavList(
             return
         }
         val row = rows.getChildAt(index) ?: return
-        val top = row.top.toFloat()
-        highlight.moveTo(top, row.height.coerceAtLeast(dp(rowHeightDp)), animate)
+        val selectedState = rowStates.getOrNull(index)
+        if (selectedState?.described == true) {
+            highlight.visibility = INVISIBLE
+        } else {
+            val top = row.top.toFloat()
+            highlight.moveTo(top, row.height.coerceAtLeast(dp(rowHeightDp)), animate)
+        }
         for (i in 0 until rows.childCount) {
-            val child = rows.getChildAt(i) as? LinearLayout ?: continue
-            val text = child.getChildAt(1) as? TextView ?: continue
-            val icon = child.getChildAt(0) as? ImageView ?: continue
+            val state = rowStates.getOrNull(i) ?: continue
             val checked = i == index
-            text.setTextColor(if (checked) Material3Tokens.OnSecondaryContainer else Material3Tokens.OnSurfaceVariant)
-            text.typeface = if (checked) android.graphics.Typeface.DEFAULT_BOLD else android.graphics.Typeface.DEFAULT
-            icon.imageTintList = android.content.res.ColorStateList.valueOf(
-                if (checked) Material3Tokens.OnSecondaryContainer else Material3Tokens.OnSurfaceVariant,
-            )
+            if (state.described) {
+                state.setActive(checked, animate)
+            } else {
+                state.title.setTextColor(if (checked) Material3Tokens.OnSecondaryContainer else Material3Tokens.OnSurfaceVariant)
+                state.title.typeface = if (checked) android.graphics.Typeface.DEFAULT_BOLD else android.graphics.Typeface.DEFAULT
+                state.icon.imageTintList = ColorStateList.valueOf(
+                    if (checked) Material3Tokens.OnSecondaryContainer else Material3Tokens.OnSurfaceVariant,
+                )
+            }
         }
     }
 
+    override fun onDetachedFromWindow() {
+        super.onDetachedFromWindow()
+        rowStates.forEach { it.cancelAnimation() }
+    }
+
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    private fun dp(value: Float): Float = value * resources.displayMetrics.density
 }

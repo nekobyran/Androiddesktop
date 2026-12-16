@@ -284,7 +284,9 @@ data class DesktopCustomization(
     val monochromeIcons: Boolean = false,
     val autoHideDock: Boolean = false,
     val doubleClickOpen: Boolean = false,
-        val windowSnappingEnabled: Boolean = true,
+    val workspaceGestures: Boolean = true,
+    val overviewHotCorner: Boolean = false,
+    val windowSnappingEnabled: Boolean = true,
     val windowTransitionStyle: DesktopWindowTransitionStyle = DesktopWindowTransitionStyle.OvershootScale,
     val chromeLaunchStyle: DesktopChromeLaunchStyle = DesktopChromeLaunchStyle.Original,
 
@@ -448,7 +450,9 @@ class DesktopCustomizationStore(context: Context) {
         monochromeIcons = prefs.getBoolean(PREF_MONOCHROME_ICONS, DesktopCustomization.Default.monochromeIcons),
         autoHideDock = prefs.getBoolean(PREF_AUTO_HIDE_DOCK, DesktopCustomization.Default.autoHideDock),
         doubleClickOpen = prefs.getBoolean(PREF_DOUBLE_CLICK_OPEN, DesktopCustomization.Default.doubleClickOpen),
-                windowSnappingEnabled = prefs.getBoolean(PREF_WINDOW_SNAPPING, DesktopCustomization.Default.windowSnappingEnabled),
+        workspaceGestures = prefs.getBoolean(PREF_WORKSPACE_GESTURES, DesktopCustomization.Default.workspaceGestures),
+        overviewHotCorner = prefs.getBoolean(PREF_OVERVIEW_CORNER, DesktopCustomization.Default.overviewHotCorner),
+        windowSnappingEnabled = prefs.getBoolean(PREF_WINDOW_SNAPPING, DesktopCustomization.Default.windowSnappingEnabled),
         windowTransitionStyle = enumValue(ENUM_WINDOW_TRANSITION_STYLE, PREF_WINDOW_TRANSITION_STYLE, DesktopCustomization.Default.windowTransitionStyle),
         chromeLaunchStyle = enumValue(ENUM_CHROME_LAUNCH_STYLE, PREF_CHROME_LAUNCH_STYLE, DesktopCustomization.Default.chromeLaunchStyle),
         bottomBarEnabled = prefs.getBoolean(PREF_BOTTOM_ENABLED, DesktopCustomization.Default.bottomBarEnabled),
@@ -614,7 +618,9 @@ class DesktopCustomizationStore(context: Context) {
             .putBoolean(PREF_MONOCHROME_ICONS, value.monochromeIcons)
             .putBoolean(PREF_AUTO_HIDE_DOCK, value.autoHideDock)
             .putBoolean(PREF_DOUBLE_CLICK_OPEN, value.doubleClickOpen)
-                        .putBoolean(PREF_WINDOW_SNAPPING, value.windowSnappingEnabled)
+            .putBoolean(PREF_WORKSPACE_GESTURES, value.workspaceGestures)
+            .putBoolean(PREF_OVERVIEW_CORNER, value.overviewHotCorner)
+            .putBoolean(PREF_WINDOW_SNAPPING, value.windowSnappingEnabled)
             .putString(PREF_WINDOW_TRANSITION_STYLE, value.windowTransitionStyle.name)
             .putString(PREF_CHROME_LAUNCH_STYLE, value.chromeLaunchStyle.name)
             .putBoolean(PREF_BOTTOM_ENABLED, value.bottomBarEnabled)
@@ -945,7 +951,9 @@ class DesktopCustomizationStore(context: Context) {
         const val PREF_MONOCHROME_ICONS = "monochrome_icons"
         const val PREF_AUTO_HIDE_DOCK = "auto_hide_dock"
         const val PREF_DOUBLE_CLICK_OPEN = "double_click_open"
-                const val PREF_WINDOW_SNAPPING = "window_snapping_enabled"
+        const val PREF_WORKSPACE_GESTURES = "workspace_gestures"
+        const val PREF_OVERVIEW_CORNER = "overview_hot_corner"
+        const val PREF_WINDOW_SNAPPING = "window_snapping_enabled"
         const val PREF_WINDOW_TRANSITION_STYLE = "window_transition_style"
         const val PREF_CHROME_LAUNCH_STYLE = "chrome_launch_style"
         const val PREF_BOTTOM_ENABLED = "bottom_bar_enabled"

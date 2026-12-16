@@ -5,6 +5,7 @@ pub const NIRI_STATE_HEADER_WIDTH: usize = 8;
 pub const NIRI_WINDOW_RECORD_WIDTH: usize = 12;
 pub const NIRI_WINDOW_FLAG_FLOATING: i32 = 1;
 pub const NIRI_WINDOW_FLAG_FULL_HEIGHT: i32 = 2;
+pub const NIRI_WINDOW_FLAG_MAXIMIZED: i32 = 4;
 
 pub const NIRI_ACTION_ADD: i32 = 0;
 pub const NIRI_ACTION_REMOVE: i32 = 1;
@@ -27,6 +28,18 @@ pub const NIRI_ACTION_SET_HEIGHT: i32 = 17;
 pub const NIRI_ACTION_TOGGLE_FLOATING: i32 = 18;
 pub const NIRI_ACTION_SWITCH_LAYOUT_FOCUS: i32 = 19;
 pub const NIRI_ACTION_SET_ALL_FLOATING: i32 = 20;
+pub const NIRI_ACTION_CENTER_COLUMN: i32 = 21;
+pub const NIRI_ACTION_CENTER_VISIBLE_COLUMNS: i32 = 22;
+pub const NIRI_ACTION_FOCUS_EDGE: i32 = 23;
+pub const NIRI_ACTION_MOVE_TO_EDGE: i32 = 24;
+pub const NIRI_ACTION_CYCLE_WIDTH: i32 = 25;
+pub const NIRI_ACTION_CYCLE_HEIGHT: i32 = 26;
+pub const NIRI_ACTION_TOGGLE_MAXIMIZE_COLUMN: i32 = 27;
+pub const NIRI_ACTION_ADJUST_WIDTH: i32 = 28;
+pub const NIRI_ACTION_ADJUST_HEIGHT: i32 = 29;
+pub const NIRI_ACTION_RESET_HEIGHT: i32 = 30;
+pub const NIRI_ACTION_EXPEL_WINDOW: i32 = 31;
+pub const NIRI_ACTION_CONSUME_WINDOW: i32 = 32;
 
 pub const NIRI_HEIGHT_THIRD: i32 = 1;
 pub const NIRI_HEIGHT_HALF: i32 = 2;
@@ -36,6 +49,7 @@ pub const NIRI_HEIGHT_FULL: i32 = 6;
 const DEFAULT_WIDTH_NUMERATOR: i32 = 1;
 const DEFAULT_WIDTH_DENOMINATOR: i32 = 2;
 const DEFAULT_HEIGHT_WEIGHT: i32 = 1_000_000;
+const MIN_WIDTH_FRACTION: (i32, i32) = (1, 1_000_000);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NiriRect {
@@ -67,6 +81,7 @@ pub struct NiriWindowSnapshot {
     pub bounds: NiriRect,
     pub floating: bool,
     pub full_height: bool,
+    pub maximized: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -92,6 +107,7 @@ struct NiriWindow {
     bounds: NiriRect,
     floating: bool,
     full_height: bool,
+    maximized: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -110,6 +126,7 @@ struct NiriColumn {
     sequence: i32,
     width_numerator: i32,
     width_denominator: i32,
+    maximized: bool,
     rows: Vec<usize>,
 }
 
@@ -139,6 +156,10 @@ fn flags(window: &NiriWindow) -> i32 {
         0
     }) | (if window.full_height {
         NIRI_WINDOW_FLAG_FULL_HEIGHT
+    } else {
+        0
+    }) | (if window.maximized {
+        NIRI_WINDOW_FLAG_MAXIMIZED
     } else {
         0
     })
@@ -180,6 +201,7 @@ impl NiriState {
                 },
                 floating: record[11] & NIRI_WINDOW_FLAG_FLOATING != 0,
                 full_height: record[11] & NIRI_WINDOW_FLAG_FULL_HEIGHT != 0,
+                maximized: record[11] & NIRI_WINDOW_FLAG_MAXIMIZED != 0,
             };
             if window.id <= 0 {
                 return Err(format!("niri window id must be positive: {}", window.id));
@@ -207,7 +229,7 @@ impl NiriState {
         Ok(Self {
             windows,
             focused_window_id,
-            scroll_x: packed[2].max(0),
+            scroll_x: packed[2],
             viewport_width,
             viewport_height,
             gap,
@@ -270,6 +292,7 @@ impl NiriState {
                     bounds: window.bounds,
                     floating: window.floating,
                     full_height: window.full_height,
+                    maximized: window.maximized,
                 })
                 .collect(),
         }
@@ -304,6 +327,7 @@ impl NiriState {
                     sequence,
                     width_numerator,
                     width_denominator,
+                    maximized: first.maximized,
                     rows,
                 }
             })
@@ -419,13 +443,19 @@ impl NiriState {
         let visible: HashSet<i32> = visible_ids.iter().copied().collect();
         self.resolve_focus(&visible);
         let columns = self.columns(&visible);
+        let has_columns = !columns.is_empty();
         self.visible_tiled_count = columns.iter().map(|column| column.rows.len() as i32).sum();
         let usable_width = (self.viewport_width - self.gap * 2).max(1);
         let mut world_x = self.gap;
         for column in columns {
+            let (width_numerator, width_denominator) = if column.maximized {
+                (1, 1)
+            } else {
+                (column.width_numerator, column.width_denominator)
+            };
             let width = ((i64::from(self.viewport_width - self.gap)
-                * i64::from(column.width_numerator))
-                / i64::from(column.width_denominator)
+                * i64::from(width_numerator))
+                / i64::from(width_denominator)
                 - i64::from(self.gap))
             .clamp(1, i64::from(usable_width)) as i32;
             let row_count = column.rows.len() as i32;
@@ -457,23 +487,26 @@ impl NiriState {
         }
 
         let max_scroll = (world_x - self.viewport_width).max(0);
-        if let Some(focused) = self
+        let focused_tiled = self
             .windows
             .iter()
             .find(|window| window.id == self.focused_window_id && !window.floating)
-        {
-            let rect = focused.bounds;
+            .map(|window| window.bounds)
+            .filter(|_| has_columns);
+        if let Some(rect) = focused_tiled {
             let fully_visible = rect.left >= self.scroll_x
                 && rect.right <= self.scroll_x.saturating_add(self.viewport_width);
             if !fully_visible {
-                self.scroll_x = if rect.left < self.scroll_x {
+                let desired = if rect.left < self.scroll_x {
                     rect.left
                 } else {
                     rect.right.saturating_sub(self.viewport_width)
                 };
+                self.scroll_x = desired.clamp(0, max_scroll);
             }
+        } else {
+            self.scroll_x = self.scroll_x.clamp(0, max_scroll);
         }
-        self.scroll_x = self.scroll_x.clamp(0, max_scroll);
         Ok(())
     }
 }
@@ -616,6 +649,152 @@ fn set_height_share(
     state.windows[focused_index].full_height = false;
 }
 
+fn greatest_common_divisor(mut a: i64, mut b: i64) -> i64 {
+    a = a.abs();
+    b = b.abs();
+    while b != 0 {
+        let remainder = a % b;
+        a = b;
+        b = remainder;
+    }
+    a.max(1)
+}
+
+fn reduced_fraction(numerator: i64, denominator: i64) -> (i32, i32) {
+    if numerator <= 0 || denominator <= 0 {
+        return MIN_WIDTH_FRACTION;
+    }
+    let divisor = greatest_common_divisor(numerator, denominator);
+    let mut numerator = numerator / divisor;
+    let mut denominator = denominator / divisor;
+    if numerator > i64::from(i32::MAX) || denominator > i64::from(i32::MAX) {
+        let scale = if denominator == 0 {
+            0
+        } else {
+            ((numerator as f64 / denominator as f64) * 1_000_000.0).round() as i64
+        };
+        let scale = scale.clamp(1, 1_000_000);
+        let divisor = greatest_common_divisor(scale, 1_000_000);
+        numerator = scale / divisor;
+        denominator = 1_000_000 / divisor;
+    }
+    (numerator as i32, denominator as i32)
+}
+
+fn adjust_width_fraction(numerator: i32, denominator: i32, percent: i32) -> (i32, i32) {
+    let base_numerator = i64::from(numerator);
+    let base_denominator = i64::from(denominator).max(1);
+    let adjusted_numerator =
+        100_i64 * base_numerator + i64::from(percent) * base_denominator;
+    let adjusted_denominator = 100_i64 * base_denominator;
+    if adjusted_numerator <= 0 {
+        return MIN_WIDTH_FRACTION;
+    }
+    if adjusted_numerator >= adjusted_denominator {
+        return (1, 1);
+    }
+    reduced_fraction(adjusted_numerator, adjusted_denominator)
+}
+
+fn column_width_pixels(viewport_width: i32, gap: i32, numerator: i32, denominator: i32) -> i32 {
+    let usable_width = (viewport_width - gap * 2).max(1);
+    let denominator = i64::from(denominator).max(1);
+    (((i64::from(viewport_width - gap) * i64::from(numerator)) / denominator) - i64::from(gap))
+        .clamp(1, i64::from(usable_width)) as i32
+}
+
+fn next_width_preset(current_px: i32, backward: bool, viewport_width: i32, gap: i32) -> (i32, i32) {
+    let presets = [(1, 3), (1, 2), (2, 3)];
+    let resolved: Vec<i32> = presets
+        .iter()
+        .map(|&(numerator, denominator)| {
+            column_width_pixels(viewport_width, gap, numerator, denominator)
+        })
+        .collect();
+    if backward {
+        resolved
+            .iter()
+            .rposition(|&pixels| i64::from(pixels) + 1 < i64::from(current_px))
+            .map(|index| presets[index])
+            .unwrap_or(presets[presets.len() - 1])
+    } else {
+        resolved
+            .iter()
+            .position(|&pixels| i64::from(current_px) + 1 < i64::from(pixels))
+            .map(|index| presets[index])
+            .unwrap_or(presets[0])
+    }
+}
+
+fn usable_column_height(viewport_height: i32, gap: i32, row_count: i32) -> i32 {
+    (viewport_height - gap * 2 - gap * (row_count - 1).max(0)).max(1)
+}
+
+fn focused_height_pixels(
+    state: &NiriState,
+    column: &NiriColumn,
+    focused_id: i32,
+) -> Option<i32> {
+    let usable_height = usable_column_height(
+        state.viewport_height,
+        state.gap,
+        column.rows.len() as i32,
+    );
+    let total_weight: i64 = column
+        .rows
+        .iter()
+        .map(|&index| i64::from(state.windows[index].height_weight))
+        .sum();
+    if total_weight <= 0 {
+        return None;
+    }
+    let mut cumulative_before = 0_i64;
+    for &index in &column.rows {
+        let weight = i64::from(state.windows[index].height_weight);
+        if state.windows[index].id == focused_id {
+            let cumulative_after = cumulative_before + weight;
+            let top = i64::from(usable_height) * cumulative_before / total_weight;
+            let bottom = i64::from(usable_height) * cumulative_after / total_weight;
+            return Some((bottom - top) as i32);
+        }
+        cumulative_before += weight;
+    }
+    None
+}
+
+fn next_height_preset(current_px: i32, usable_height: i32) -> i32 {
+    let presets = [
+        (NIRI_HEIGHT_THIRD, 1_i64, 3_i64),
+        (NIRI_HEIGHT_HALF, 1, 2),
+        (NIRI_HEIGHT_TWO_THIRDS, 2, 3),
+    ];
+    for (preset, numerator, denominator) in presets {
+        let target_px = i64::from(usable_height) * numerator / denominator;
+        if i64::from(current_px) + 1 < target_px {
+            return preset;
+        }
+    }
+    presets[0].0
+}
+
+fn set_column_width_fraction(
+    state: &mut NiriState,
+    column_id: i32,
+    numerator: i32,
+    denominator: i32,
+    maximized: bool,
+) {
+    for window in state
+        .windows
+        .iter_mut()
+        .filter(|window| !window.floating && window.column_id == column_id)
+    {
+        window.width_numerator = numerator;
+        window.width_denominator = denominator;
+        window.maximized = maximized;
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn niri_transition(
     packed: &[i32],
@@ -655,6 +834,7 @@ pub fn niri_transition(
             let column_sequence;
             let mut row_index = 0;
             let mut width = requested_width;
+            let mut maximized = false;
             if column_id >= 0 && height_preset != NIRI_HEIGHT_FULL {
                 let existing = state
                     .columns(&visible)
@@ -670,6 +850,7 @@ pub fn niri_transition(
                         .max()
                         .unwrap_or(0);
                     width = (column.width_numerator, column.width_denominator);
+                    maximized = column.maximized;
                 } else {
                     return Err(format!("niri add column does not exist: {column_id}"));
                 }
@@ -719,6 +900,7 @@ pub fn niri_transition(
                 },
                 floating: false,
                 full_height: height_preset == NIRI_HEIGHT_FULL,
+                maximized,
             });
             state.focused_window_id = target_id;
             if matches!(
@@ -768,6 +950,7 @@ pub fn niri_transition(
                             window.width_numerator = requested_width + state.gap;
                             window.width_denominator =
                                 (state.viewport_width - state.gap).max(window.width_numerator);
+                            window.maximized = false;
                         }
                     }
                     let top_delta = i64::from(arg1) - i64::from(current.top);
@@ -990,6 +1173,12 @@ pub fn niri_transition(
             let delta = if action == NIRI_ACTION_CONSUME_LEFT { -1 } else { 1 };
             if let Some(neighbor) = adjacent_column(&columns, &focused, delta) {
                 let source = &columns[neighbor];
+                let target = &columns[target_column(&columns, &focused).unwrap()];
+                let (target_width_numerator, target_width_denominator, target_maximized) = (
+                    target.width_numerator,
+                    target.width_denominator,
+                    target.maximized,
+                );
                 normalize_column_weights(&mut state, focused.column_id);
                 normalize_column_weights(&mut state, source.id);
                 let next_row = state
@@ -1003,7 +1192,10 @@ pub fn niri_transition(
                     state.windows[index].column_id = focused.column_id;
                     state.windows[index].column_sequence = focused.column_sequence;
                     state.windows[index].row_index = next_row + offset as i32;
+                    state.windows[index].width_numerator = target_width_numerator;
+                    state.windows[index].width_denominator = target_width_denominator;
                     state.windows[index].full_height = false;
+                    state.windows[index].maximized = target_maximized;
                 }
             }
         }
@@ -1020,6 +1212,7 @@ pub fn niri_transition(
                 {
                     window.width_numerator = arg0;
                     window.width_denominator = arg1;
+                    window.maximized = false;
                 }
                 state.focused_window_id = state.windows[focused_index].id;
             }
@@ -1098,12 +1291,14 @@ pub fn niri_transition(
                     window.width_denominator = DEFAULT_WIDTH_DENOMINATOR;
                     window.height_weight = DEFAULT_HEIGHT_WEIGHT;
                     window.full_height = false;
+                    window.maximized = false;
                 } else {
                     let window = &mut state.windows[index];
                     window.bounds.left -= state.scroll_x;
                     window.bounds.right -= state.scroll_x;
                     window.floating = true;
                     window.full_height = false;
+                    window.maximized = false;
                     window.column_id = -1;
                     window.column_sequence = -1;
                     window.row_index = -1;
@@ -1136,6 +1331,7 @@ pub fn niri_transition(
                     state.windows[index].bounds.right -= state.scroll_x;
                     state.windows[index].floating = true;
                     state.windows[index].full_height = false;
+                    state.windows[index].maximized = false;
                     state.windows[index].column_id = -1;
                     state.windows[index].column_sequence = -1;
                     state.windows[index].row_index = -1;
@@ -1162,6 +1358,420 @@ pub fn niri_transition(
                     state.windows[index].width_denominator = DEFAULT_WIDTH_DENOMINATOR;
                     state.windows[index].height_weight = DEFAULT_HEIGHT_WEIGHT;
                     state.windows[index].full_height = false;
+                    state.windows[index].maximized = false;
+                }
+            }
+        }
+        NIRI_ACTION_CENTER_COLUMN => {
+            if let Some(focused_index) = state.window_index(0) {
+                if !state.windows[focused_index].floating {
+                    state.layout_visible(visible_ids)?;
+                    if let Some(focused_index) = state.window_index(0) {
+                        let focused = state.windows[focused_index].clone();
+                        if !focused.floating {
+                            let columns = state.columns(&visible);
+                            if let Some(column) =
+                                columns.iter().find(|column| column.id == focused.column_id)
+                            {
+                                let rect = state.windows[column.rows[0]].bounds;
+                                state.scroll_x =
+                                    rect.left - (state.viewport_width - rect.width()) / 2;
+                                state.focused_window_id = focused.id;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        NIRI_ACTION_CENTER_VISIBLE_COLUMNS => {
+            if let Some(focused_index) = state.window_index(0) {
+                if !state.windows[focused_index].floating {
+                    state.layout_visible(visible_ids)?;
+                    if let Some(focused_index) = state.window_index(0) {
+                        let focused = state.windows[focused_index].clone();
+                        if !focused.floating {
+                            let columns = state.columns(&visible);
+                            let view_left = state.scroll_x;
+                            let view_right = view_left.saturating_add(state.viewport_width);
+                            let mut first_left: Option<i32> = None;
+                            let mut last_right = 0_i32;
+                            let mut focused_visible = false;
+                            for column in &columns {
+                                let rect = state.windows[column.rows[0]].bounds;
+                                if rect.left < view_left {
+                                    continue;
+                                }
+                                if first_left.is_none() {
+                                    first_left = Some(rect.left);
+                                }
+                                if rect.right > view_right {
+                                    break;
+                                }
+                                last_right = rect.right;
+                                if column.id == focused.column_id {
+                                    focused_visible = true;
+                                }
+                            }
+                            if focused_visible {
+                                if let Some(left) = first_left {
+                                    state.scroll_x =
+                                        (left + last_right - state.viewport_width) / 2;
+                                }
+                            }
+                            state.focused_window_id = focused.id;
+                        }
+                    }
+                }
+            }
+        }
+        NIRI_ACTION_FOCUS_EDGE => {
+            let last = arg0 != 0;
+            if let Some(focused_index) = state.window_index(0) {
+                let focused = state.windows[focused_index].clone();
+                if !focused.floating {
+                    let columns = state.columns(&visible);
+                    let target = if last {
+                        columns.last()
+                    } else {
+                        columns.first()
+                    };
+                    if let Some(column) = target {
+                        let row = nearest_row(column, &state.windows, focused.row_index);
+                        state.focused_window_id = state.windows[row].id;
+                    }
+                }
+            }
+        }
+        NIRI_ACTION_MOVE_TO_EDGE => {
+            let to_last = arg0 != 0;
+            if let Some(focused_index) = state.window_index(0) {
+                let focused = state.windows[focused_index].clone();
+                if !focused.floating {
+                    let columns = state.columns(&visible);
+                    if let Some(position) = target_column(&columns, &focused) {
+                        let destination = if to_last { columns.len() - 1 } else { 0 };
+                        if destination != position && !columns.is_empty() {
+                            let slots: Vec<i32> =
+                                columns.iter().map(|column| column.sequence).collect();
+                            let mut column_ids: Vec<i32> =
+                                columns.iter().map(|column| column.id).collect();
+                            let moved_column = column_ids.remove(position);
+                            column_ids.insert(destination, moved_column);
+                            for (slot_index, column_id) in column_ids.iter().enumerate() {
+                                let sequence = slots[slot_index];
+                                for window in state.windows.iter_mut().filter(|window| {
+                                    !window.floating && window.column_id == *column_id
+                                }) {
+                                    window.column_sequence = sequence;
+                                }
+                            }
+                            state.focused_window_id = focused.id;
+                        }
+                    }
+                }
+            }
+        }
+        NIRI_ACTION_CYCLE_WIDTH => {
+            let backward = arg0 != 0;
+            if let Some(focused_index) = state.window_index(0) {
+                let focused = state.windows[focused_index].clone();
+                if !focused.floating {
+                    let columns = state.columns(&visible);
+                    if let Some(column) =
+                        columns.iter().find(|column| column.id == focused.column_id)
+                    {
+                        let (numerator, denominator) = if column.maximized {
+                            (1, 1)
+                        } else {
+                            (column.width_numerator, column.width_denominator)
+                        };
+                        let current_px = column_width_pixels(
+                            state.viewport_width,
+                            state.gap,
+                            numerator,
+                            denominator,
+                        );
+                        let (next_numerator, next_denominator) = next_width_preset(
+                            current_px,
+                            backward,
+                            state.viewport_width,
+                            state.gap,
+                        );
+                        set_column_width_fraction(
+                            &mut state,
+                            focused.column_id,
+                            next_numerator,
+                            next_denominator,
+                            false,
+                        );
+                        state.focused_window_id = focused.id;
+                    }
+                }
+            }
+        }
+        NIRI_ACTION_CYCLE_HEIGHT => {
+            if let Some(focused_index) = state.window_index(0) {
+                let focused = state.windows[focused_index].clone();
+                if !focused.floating {
+                    let columns = state.columns(&visible);
+                    if let Some(column) =
+                        columns.iter().find(|column| column.id == focused.column_id)
+                    {
+                        if column.rows.len() > 1 {
+                            if let Some(current_px) =
+                                focused_height_pixels(&state, column, focused.id)
+                            {
+                                let usable_height = usable_column_height(
+                                    state.viewport_height,
+                                    state.gap,
+                                    column.rows.len() as i32,
+                                );
+                                let preset = next_height_preset(current_px, usable_height);
+                                set_height_share(&mut state, focused_index, &visible, preset);
+                                state.focused_window_id = focused.id;
+                            }
+                        } else {
+                            set_height_share(
+                                &mut state,
+                                focused_index,
+                                &visible,
+                                NIRI_HEIGHT_HALF,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        NIRI_ACTION_TOGGLE_MAXIMIZE_COLUMN => {
+            if let Some(focused_index) = state.window_index(0) {
+                let focused = state.windows[focused_index].clone();
+                if !focused.floating {
+                    let column_id = focused.column_id;
+                    let currently_maximized = state.windows.iter().any(|window| {
+                        !window.floating && window.column_id == column_id && window.maximized
+                    });
+                    for window in state
+                        .windows
+                        .iter_mut()
+                        .filter(|window| !window.floating && window.column_id == column_id)
+                    {
+                        window.maximized = !currently_maximized;
+                    }
+                    state.focused_window_id = focused.id;
+                }
+            }
+        }
+        NIRI_ACTION_ADJUST_WIDTH => {
+            let percent = arg0;
+            if let Some(focused_index) = state.window_index(0) {
+                let focused = state.windows[focused_index].clone();
+                if !focused.floating {
+                    let columns = state.columns(&visible);
+                    if let Some(column) =
+                        columns.iter().find(|column| column.id == focused.column_id)
+                    {
+                        let (base_numerator, base_denominator) = if column.maximized {
+                            (1, 1)
+                        } else {
+                            (column.width_numerator, column.width_denominator)
+                        };
+                        let (numerator, denominator) =
+                            adjust_width_fraction(base_numerator, base_denominator, percent);
+                        set_column_width_fraction(
+                            &mut state,
+                            focused.column_id,
+                            numerator,
+                            denominator,
+                            false,
+                        );
+                        state.focused_window_id = focused.id;
+                    }
+                }
+            }
+        }
+        NIRI_ACTION_ADJUST_HEIGHT => {
+            let percent = arg0;
+            if let Some(focused_index) = state.window_index(0) {
+                let focused = state.windows[focused_index].clone();
+                if !focused.floating {
+                    let columns = state.columns(&visible);
+                    if let Some(column) =
+                        columns.iter().find(|column| column.id == focused.column_id)
+                    {
+                        if column.rows.len() > 1 {
+                            normalize_column_weights(&mut state, focused.column_id);
+                            let visible_total: i64 = column
+                                .rows
+                                .iter()
+                                .map(|&index| i64::from(state.windows[index].height_weight))
+                                .sum();
+                            let usable_height = i64::from(usable_column_height(
+                                state.viewport_height,
+                                state.gap,
+                                column.rows.len() as i32,
+                            ));
+                            let full_height = i64::from((state.viewport_height - state.gap).max(1));
+                            let delta_px = full_height as f64 * f64::from(percent) / 100.0;
+                            let delta_weight =
+                                (delta_px * visible_total as f64 / usable_height as f64).round()
+                                    as i64;
+                            let sibling_count = column.rows.len() as i64 - 1;
+                            let max_focused = (visible_total - sibling_count).max(1);
+                            let current_weight =
+                                i64::from(state.windows[focused_index].height_weight);
+                            let new_focused =
+                                (current_weight + delta_weight).clamp(1, max_focused);
+                            let siblings: Vec<usize> = column
+                                .rows
+                                .iter()
+                                .copied()
+                                .filter(|&index| state.windows[index].id != focused.id)
+                                .collect();
+                            let sibling_total: i64 = siblings
+                                .iter()
+                                .map(|&index| i64::from(state.windows[index].height_weight))
+                                .sum::<i64>()
+                                .max(1);
+                            let remaining = visible_total - new_focused;
+                            let mut cumulative = 0_i64;
+                            let mut allocated = 0_i64;
+                            let count = siblings.len();
+                            for (position, &index) in siblings.iter().enumerate() {
+                                cumulative +=
+                                    i64::from(state.windows[index].height_weight);
+                                let end = if position + 1 == count {
+                                    remaining
+                                } else {
+                                    (remaining * cumulative / sibling_total).clamp(
+                                        allocated + 1,
+                                        remaining - (count - position - 1) as i64,
+                                    )
+                                };
+                                state.windows[index].height_weight = (end - allocated) as i32;
+                                state.windows[index].full_height = false;
+                                allocated = end;
+                            }
+                            state.windows[focused_index].height_weight = new_focused as i32;
+                            state.windows[focused_index].full_height = false;
+                            state.focused_window_id = focused.id;
+                        }
+                    }
+                }
+            }
+        }
+        NIRI_ACTION_RESET_HEIGHT => {
+            if let Some(focused_index) = state.window_index(0) {
+                let focused = state.windows[focused_index].clone();
+                if !focused.floating {
+                    let columns = state.columns(&visible);
+                    if let Some(column) =
+                        columns.iter().find(|column| column.id == focused.column_id)
+                    {
+                        for &index in &column.rows {
+                            state.windows[index].height_weight = DEFAULT_HEIGHT_WEIGHT;
+                            state.windows[index].full_height = false;
+                        }
+                        state.focused_window_id = focused.id;
+                    }
+                }
+            }
+        }
+        NIRI_ACTION_EXPEL_WINDOW => {
+            if let Some(focused_index) = state.window_index(0) {
+                let focused = state.windows[focused_index].clone();
+                if !focused.floating {
+                    let columns = state.columns(&visible);
+                    if let Some(position) = target_column(&columns, &focused) {
+                        let source = &columns[position];
+                        if source.rows.len() > 1 {
+                            let source_id = source.id;
+                            let source_sequence = source.sequence;
+                            let bottom_index = *source.rows.last().unwrap();
+                            let bottom_id = state.windows[bottom_index].id;
+                            let new_column_id = state
+                                .windows
+                                .iter()
+                                .map(|window| window.column_id)
+                                .max()
+                                .unwrap_or(-1)
+                                .saturating_add(1);
+                            let (width_numerator, width_denominator, maximized) = (
+                                source.width_numerator,
+                                source.width_denominator,
+                                source.maximized,
+                            );
+                            for window in
+                                state.windows.iter_mut().filter(|window| !window.floating)
+                            {
+                                if window.column_sequence > source_sequence {
+                                    window.column_sequence += 1;
+                                }
+                            }
+                            {
+                                let moved = &mut state.windows[bottom_index];
+                                moved.column_id = new_column_id;
+                                moved.column_sequence = source_sequence + 1;
+                                moved.row_index = 0;
+                                moved.width_numerator = width_numerator;
+                                moved.width_denominator = width_denominator;
+                                moved.maximized = maximized;
+                                moved.height_weight = DEFAULT_HEIGHT_WEIGHT;
+                                moved.full_height = false;
+                            }
+                            normalize_column_weights(&mut state, source_id);
+                            if focused.id == bottom_id {
+                                let remaining_bottom = source.rows[source.rows.len() - 2];
+                                state.focused_window_id = state.windows[remaining_bottom].id;
+                            } else {
+                                state.focused_window_id = focused.id;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        NIRI_ACTION_CONSUME_WINDOW => {
+            if let Some(focused_index) = state.window_index(0) {
+                let focused = state.windows[focused_index].clone();
+                if !focused.floating {
+                    let columns = state.columns(&visible);
+                    if let Some(position) = target_column(&columns, &focused) {
+                        if position + 1 < columns.len() {
+                            let target = &columns[position];
+                            let source = &columns[position + 1];
+                            let target_id = target.id;
+                            let target_sequence = target.sequence;
+                            let source_id = source.id;
+                            let (width_numerator, width_denominator, maximized) = (
+                                target.width_numerator,
+                                target.width_denominator,
+                                target.maximized,
+                            );
+                            let moved_index = source.rows[0];
+                            normalize_column_weights(&mut state, target_id);
+                            normalize_column_weights(&mut state, source_id);
+                            let next_row = state
+                                .windows
+                                .iter()
+                                .filter(|window| !window.floating && window.column_id == target_id)
+                                .map(|window| window.row_index + 1)
+                                .max()
+                                .unwrap_or(0);
+                            {
+                                let moved = &mut state.windows[moved_index];
+                                moved.column_id = target_id;
+                                moved.column_sequence = target_sequence;
+                                moved.row_index = next_row;
+                                moved.width_numerator = width_numerator;
+                                moved.width_denominator = width_denominator;
+                                moved.maximized = maximized;
+                                moved.height_weight = DEFAULT_HEIGHT_WEIGHT;
+                                moved.full_height = false;
+                            }
+                            normalize_column_weights(&mut state, source_id);
+                            state.focused_window_id = focused.id;
+                        }
+                    }
                 }
             }
         }
@@ -2008,6 +2618,6 @@ mod tests {
             shortcut_default(22).unwrap(),
             shortcut_pack(11, false, false, true, true)
         );
-        assert!(shortcut_default(23).is_err());
+        assert!(shortcut_default(i32::MAX).is_err());
     }
 }

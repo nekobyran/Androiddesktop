@@ -522,6 +522,9 @@ object DesktopCoreNative {
     ): Long
 
     @JvmStatic
+    external fun workspacePlan(current: Int, previous: Int, occupied: IntArray, action: Int): IntArray
+
+    @JvmStatic
     external fun shortcutDefaultPacked(action: Int): Long
 
     @JvmStatic

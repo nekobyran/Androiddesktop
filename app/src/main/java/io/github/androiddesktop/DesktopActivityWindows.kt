@@ -14,6 +14,7 @@ import kotlin.math.roundToInt
 
 
 internal class DesktopActivityWindowsState {
+    val spaces = DesktopSpaces()
     var pendingWorkspaceLayout: Runnable? = null
     var pendingWorkspaceOpeningWindowId: Int? = null
     val fullscreenTransitions = mutableMapOf<Int, Int>()
@@ -341,6 +342,7 @@ internal fun MainActivity.DesktopHost.focusColumn(id: Int, restoreOrigin: RectF?
     with(hostActivity) {
         if (id in closingWindowIds) return
         val view = columnViews[id] ?: return
+        selectWindowSpace(id)
         val restoring = id in minimizedWindowIds
         val wasStillVisible = restoring && view.visibility == View.VISIBLE
         if (!restoring && niriManager.isFocused(id)) {
@@ -469,6 +471,7 @@ internal fun MainActivity.DesktopHost.removeColumnImmediate(id: Int) {
             } else {
                 windowLayer.findViewWithTag<View>(id)?.let { windowLayer.removeView(it) }
             }
+            windowManagementState.spaces.remove(id)
             windowApps.remove(id)
             desktopWindows.remove(id)
             minimizedWindowIds.remove(id)
@@ -517,7 +520,7 @@ internal fun MainActivity.DesktopHost.applyWorkspaceState(state: NiriWorkspaceSt
             syncWindowFreezeFocus(laidOut)
             applyWorkspaceResources(laidOut)
             laidOut.windows.forEach { window ->
-                val visible = workspaceStarted && window.windowId !in minimizedWindowIds && window.windowId !in closingWindowIds
+                val visible = workspaceStarted && columnViews[window.windowId]?.visibility == View.VISIBLE && window.windowId !in minimizedWindowIds && window.windowId !in closingWindowIds
                 val unfrozen = !windowFreezeController.isFrozen(window.windowId)
                 browserPanels[window.windowId]?.setForeground(visible && unfrozen && window.focused)
                 officePanels[window.windowId]?.setForeground(visible && unfrozen && window.focused)
@@ -590,6 +593,7 @@ internal fun MainActivity.DesktopHost.applyWindowManagementMode(animated: Boolea
 
 private fun MainActivity.DesktopHost.layoutWorkspace(state: NiriWorkspaceState): NiriWorkspaceState {
     with(hostActivity) {
+        syncSpaces(state)
         val visibleIds = state.windows
             .filter { window ->
                 window.windowId !in minimizedWindowIds &&
@@ -614,6 +618,7 @@ private fun MainActivity.DesktopHost.applyWindowLayout(
                     window.windowId !in closingWindowIds &&
                     columnViews[window.windowId]?.visibility == View.VISIBLE
             }
+            showTabIndicators(state)
             if (visible.isEmpty()) return
             val tiled = visible.filterNot { it.floating }
             val floating = visible.filter { it.floating }
@@ -678,7 +683,7 @@ internal fun MainActivity.DesktopHost.syncWindowFreezeFocus(state: NiriWorkspace
         val focusedId = state.focusedWindowId
         state.windows.forEach { window ->
             val id = window.windowId
-            val visible = workspaceStarted && id !in minimizedWindowIds && id !in closingWindowIds
+            val visible = workspaceStarted && columnViews[id]?.visibility == View.VISIBLE && id !in minimizedWindowIds && id !in closingWindowIds
             windowFreezeController.onVisibilityChanged(id, visible)
             windowFreezeController.onFocusChanged(id, focused = visible && id == focusedId)
         }
@@ -819,6 +824,8 @@ internal fun MainActivity.DesktopHost.isRepeatableDesktopAction(action: DesktopS
         DesktopShortcutAction.FocusPrevious, DesktopShortcutAction.FocusNext,
         DesktopShortcutAction.FocusUp, DesktopShortcutAction.FocusDown,
         DesktopShortcutAction.MovePrevious, DesktopShortcutAction.MoveNext,
+        DesktopShortcutAction.GrowWidth, DesktopShortcutAction.ShrinkWidth,
+        DesktopShortcutAction.GrowHeight, DesktopShortcutAction.ShrinkHeight,
         DesktopShortcutAction.MoveUp, DesktopShortcutAction.MoveDown -> true
         else -> false
     }
@@ -847,6 +854,10 @@ internal fun MainActivity.DesktopHost.buildWindowActionItems(windowId: Int): Lis
             )
 
         val focusItems = listOf(
+            actionItem(DesktopShortcutAction.FocusFirst, tiledOnly = true),
+            actionItem(DesktopShortcutAction.FocusLast, tiledOnly = true),
+            actionItem(DesktopShortcutAction.CenterColumn, tiledOnly = true),
+            actionItem(DesktopShortcutAction.CenterVisible, tiledOnly = true),
             actionItem(DesktopShortcutAction.FocusPrevious),
             actionItem(DesktopShortcutAction.FocusNext),
             actionItem(DesktopShortcutAction.FocusUp),
@@ -854,6 +865,10 @@ internal fun MainActivity.DesktopHost.buildWindowActionItems(windowId: Int): Lis
             actionItem(DesktopShortcutAction.SwitchFloatingTilingFocus),
         )
         val moveItems = listOf(
+            actionItem(DesktopShortcutAction.MoveFirst, tiledOnly = true),
+            actionItem(DesktopShortcutAction.MoveLast, tiledOnly = true),
+            actionItem(DesktopShortcutAction.ConsumeWindow, tiledOnly = true),
+            actionItem(DesktopShortcutAction.ExpelWindow, tiledOnly = true),
             actionItem(DesktopShortcutAction.MovePrevious).copy(enabled = moveActionsEnabled),
             actionItem(DesktopShortcutAction.MoveNext).copy(enabled = moveActionsEnabled),
             actionItem(DesktopShortcutAction.MoveUp, tiledOnly = true),
@@ -872,28 +887,25 @@ internal fun MainActivity.DesktopHost.buildWindowActionItems(windowId: Int): Lis
                 enabled = moveActionsEnabled && window?.floating == true && customization.windowSnappingEnabled,
                 onInvoke = { snapWindowToHalf(windowId, left = false) },
             ),
-            KotlinDesignActionMenu.Item(
-                id = 20_001,
-                label = getString(R.string.window_action_consume_left),
-                iconRes = R.drawable.ic_flip_24,
-                enabled = tiledActionsEnabled,
-                onInvoke = { consumeWindowColumn(windowId, NiriDirection.Left) },
-            ),
-            KotlinDesignActionMenu.Item(
-                id = 20_002,
-                label = getString(R.string.window_action_consume_right),
-                iconRes = R.drawable.ic_flip_24,
-                enabled = tiledActionsEnabled,
-                onInvoke = { consumeWindowColumn(windowId, NiriDirection.Right) },
-            ),
+            actionItem(DesktopShortcutAction.ConsumeLeft, tiledOnly = true),
+            actionItem(DesktopShortcutAction.ConsumeRight, tiledOnly = true),
         )
         val widthItems = listOf(
+            DesktopShortcutAction.CycleWidth,
+            DesktopShortcutAction.CycleWidthBack,
+            DesktopShortcutAction.MaximizeColumn,
+            DesktopShortcutAction.GrowWidth,
+            DesktopShortcutAction.ShrinkWidth,
             DesktopShortcutAction.ColumnThird,
             DesktopShortcutAction.ColumnHalf,
             DesktopShortcutAction.ColumnTwoThirds,
             DesktopShortcutAction.ColumnFull,
         ).map { actionItem(it, tiledOnly = true) }
         val heightItems = listOf(
+            DesktopShortcutAction.CycleHeight,
+            DesktopShortcutAction.ResetHeight,
+            DesktopShortcutAction.GrowHeight,
+            DesktopShortcutAction.ShrinkHeight,
             DesktopShortcutAction.HeightThird,
             DesktopShortcutAction.HeightHalf,
             DesktopShortcutAction.HeightTwoThirds,
@@ -932,6 +944,21 @@ internal fun MainActivity.DesktopHost.buildWindowActionItems(windowId: Int): Lis
                 enabled = tiledActionsEnabled,
                 children = heightItems,
             ),
+            KotlinDesignActionMenu.Item(
+                id = 30_005,
+                label = "工作区",
+                groupId = 5,
+                iconRes = R.drawable.ic_workspace_24,
+                children = listOf(
+                    actionItem(DesktopShortcutAction.WorkspaceUp),
+                    actionItem(DesktopShortcutAction.WorkspaceDown),
+                    actionItem(DesktopShortcutAction.MoveWorkspaceUp),
+                    actionItem(DesktopShortcutAction.MoveWorkspaceDown),
+                    actionItem(DesktopShortcutAction.WorkspacePrevious),
+                    actionItem(DesktopShortcutAction.Overview),
+                    actionItem(DesktopShortcutAction.ToggleTabs),
+                ),
+            ),
             actionItem(DesktopShortcutAction.ToggleFloating).copy(groupId = 5),
         )
     }
@@ -944,6 +971,7 @@ internal fun MainActivity.DesktopHost.executeDesktopAction(
     targetWindowId: Int? = null,
 ): Boolean {
     with(hostActivity) {
+        if (action == DesktopShortcutAction.Scratchpad) return toggleScratchpad()
         if (action == DesktopShortcutAction.Search) {
             toggleLauncher(true)
             launcherPanel.post {
@@ -991,7 +1019,37 @@ internal fun MainActivity.DesktopHost.executeDesktopAction(
             ) return false
             if (before.focusedWindowId != targetId) niriManager.focusWindow(targetId)
         }
+        if (targetId != null) {
+            if (action == DesktopShortcutAction.FocusUp && stepTab(targetId, -1)) return true
+            if (action == DesktopShortcutAction.FocusDown && stepTab(targetId, 1)) return true
+        }
         val next = when (action) {
+            DesktopShortcutAction.FocusFirst -> niriManager.focusEdge(false)
+            DesktopShortcutAction.FocusLast -> niriManager.focusEdge(true)
+            DesktopShortcutAction.MoveFirst -> niriManager.moveToEdge(false)
+            DesktopShortcutAction.MoveLast -> niriManager.moveToEdge(true)
+            DesktopShortcutAction.CenterColumn -> niriManager.centerColumn()
+            DesktopShortcutAction.CenterVisible -> niriManager.centerVisibleColumns()
+            DesktopShortcutAction.CycleWidth -> niriManager.cycleWidth(false)
+            DesktopShortcutAction.CycleWidthBack -> niriManager.cycleWidth(true)
+            DesktopShortcutAction.CycleHeight -> niriManager.cycleHeight()
+            DesktopShortcutAction.ResetHeight -> niriManager.resetHeight()
+            DesktopShortcutAction.MaximizeColumn -> niriManager.toggleMaximizeColumn()
+            DesktopShortcutAction.GrowWidth -> niriManager.adjustWidth(10)
+            DesktopShortcutAction.ShrinkWidth -> niriManager.adjustWidth(-10)
+            DesktopShortcutAction.GrowHeight -> niriManager.adjustHeight(10)
+            DesktopShortcutAction.ShrinkHeight -> niriManager.adjustHeight(-10)
+            DesktopShortcutAction.ConsumeWindow -> niriManager.consumeWindow()
+            DesktopShortcutAction.ExpelWindow -> niriManager.expelWindow()
+            DesktopShortcutAction.ConsumeLeft -> niriManager.consume(NiriDirection.Left)
+            DesktopShortcutAction.ConsumeRight -> niriManager.consume(NiriDirection.Right)
+            DesktopShortcutAction.WorkspaceUp,
+            DesktopShortcutAction.WorkspaceDown,
+            DesktopShortcutAction.MoveWorkspaceUp,
+            DesktopShortcutAction.MoveWorkspaceDown,
+            DesktopShortcutAction.WorkspacePrevious,
+            DesktopShortcutAction.Overview,
+            DesktopShortcutAction.ToggleTabs -> return runWorkspaceAction(action, targetId)
             DesktopShortcutAction.FocusPrevious -> niriManager.focus(NiriDirection.Left)
             DesktopShortcutAction.FocusNext -> niriManager.focus(NiriDirection.Right)
             DesktopShortcutAction.FocusUp -> niriManager.focus(NiriDirection.Up)
@@ -1023,6 +1081,7 @@ internal fun MainActivity.DesktopHost.executeDesktopAction(
             DesktopShortcutAction.ToggleFullscreen,
             DesktopShortcutAction.MinimizeWindow,
             DesktopShortcutAction.CloseWindow -> return false
+            else -> return runNumberedWorkspace(action, targetId)
         }
         applyWorkspaceState(next)
         return true
@@ -1031,6 +1090,26 @@ internal fun MainActivity.DesktopHost.executeDesktopAction(
 
 private fun MainActivity.DesktopHost.requiresTiledWindow(action: DesktopShortcutAction): Boolean = with(hostActivity) {
     when (action) {
+        DesktopShortcutAction.FocusFirst,
+        DesktopShortcutAction.FocusLast,
+        DesktopShortcutAction.MoveFirst,
+        DesktopShortcutAction.MoveLast,
+        DesktopShortcutAction.CenterColumn,
+        DesktopShortcutAction.CenterVisible,
+        DesktopShortcutAction.CycleWidth,
+        DesktopShortcutAction.CycleWidthBack,
+        DesktopShortcutAction.CycleHeight,
+        DesktopShortcutAction.ResetHeight,
+        DesktopShortcutAction.MaximizeColumn,
+        DesktopShortcutAction.GrowWidth,
+        DesktopShortcutAction.ShrinkWidth,
+        DesktopShortcutAction.GrowHeight,
+        DesktopShortcutAction.ShrinkHeight,
+        DesktopShortcutAction.ConsumeWindow,
+        DesktopShortcutAction.ExpelWindow,
+        DesktopShortcutAction.ConsumeLeft,
+        DesktopShortcutAction.ConsumeRight,
+        DesktopShortcutAction.ToggleTabs,
         DesktopShortcutAction.MoveUp,
         DesktopShortcutAction.MoveDown,
         DesktopShortcutAction.ColumnThird,
@@ -1042,17 +1121,6 @@ private fun MainActivity.DesktopHost.requiresTiledWindow(action: DesktopShortcut
         DesktopShortcutAction.HeightTwoThirds,
         DesktopShortcutAction.HeightFull -> true
         else -> false
-    }
-}
-
-private fun MainActivity.DesktopHost.consumeWindowColumn(windowId: Int, direction: NiriDirection) {
-    with(hostActivity) {
-        if (windowId in minimizedWindowIds || windowId in closingWindowIds) return
-        val state = niriManager.snapshot()
-        val window = state.windows.firstOrNull { it.windowId == windowId } ?: return
-        if (window.floating || (columnViews[windowId] as? BorderlessDesktopWindow)?.fullscreen == true) return
-        if (state.focusedWindowId != windowId) niriManager.focusWindow(windowId)
-        applyWorkspaceState(niriManager.consume(direction))
     }
 }
 

@@ -14,6 +14,7 @@ mod desktop_identity_migration;
 mod dock_windows;
 mod file_signature;
 mod niri;
+mod workspaces;
 mod window_resource;
 mod window_resource_jni;
 pub use desktop_identity_migration::{desktop_items_migrate_v1, workbench_migrate_v1};
@@ -1217,7 +1218,14 @@ pub fn shortcut_pack(key_code: i32, ctrl: bool, alt: bool, shift: bool, meta: bo
 }
 
 pub fn shortcut_default(action: i32) -> Result<i64, String> {
+    // The niri keymap reserves Mod+digits for workspaces. Keep saved custom bindings intact.
+    let niri = action >= 1000;
+    let action = if niri { action - 1000 } else { action };
     let packed = match action {
+        4 | 5 if niri => shortcut_pack(21 + action - 4, true, false, false, true),
+        15..=18 if niri => shortcut_pack(8 + action - 15, false, true, false, true),
+        49..=57 => shortcut_pack(8 + action - 49, false, !niri, false, true),
+        58..=66 => shortcut_pack(8 + action - 58, true, false, false, true),
         0 => shortcut_pack(32, false, false, false, true),
         1 => shortcut_pack(43, false, false, false, true),
         2 => shortcut_pack(21, false, false, false, true),
@@ -1241,6 +1249,33 @@ pub fn shortcut_default(action: i32) -> Result<i64, String> {
         20 => shortcut_pack(9, false, false, true, true),
         21 => shortcut_pack(10, false, false, true, true),
         22 => shortcut_pack(11, false, false, true, true),
+        23 => shortcut_pack(122, false, false, false, true), // FocusFirst
+        24 => shortcut_pack(123, false, false, false, true), // FocusLast
+        25 => shortcut_pack(122, true, false, false, true), // MoveFirst
+        26 => shortcut_pack(123, true, false, false, true), // MoveLast
+        27 => shortcut_pack(31, false, false, false, true), // CenterColumn
+        28 => shortcut_pack(31, true, false, false, true), // CenterVisible
+        29 => shortcut_pack(46, false, false, false, true), // CycleWidth
+        30 => shortcut_pack(46, false, false, true, true), // CycleWidthBack
+        31 => shortcut_pack(46, true, false, true, true), // CycleHeight
+        32 => shortcut_pack(46, true, false, false, true), // ResetHeight
+        33 => shortcut_pack(34, false, false, false, true), // MaximizeColumn
+        34 => shortcut_pack(70, false, false, false, true), // GrowWidth
+        35 => shortcut_pack(69, false, false, false, true), // ShrinkWidth
+        36 => shortcut_pack(70, false, false, true, true), // GrowHeight
+        37 => shortcut_pack(69, false, false, true, true), // ShrinkHeight
+        38 => shortcut_pack(55, false, false, false, true), // ConsumeWindow
+        39 => shortcut_pack(56, false, false, false, true), // ExpelWindow
+        40 => shortcut_pack(71, false, false, false, true), // ConsumeLeft
+        41 => shortcut_pack(72, false, false, false, true), // ConsumeRight
+        42 => shortcut_pack(92, false, false, false, true), // WorkspaceUp
+        43 => shortcut_pack(93, false, false, false, true), // WorkspaceDown
+        44 => shortcut_pack(92, true, false, false, true), // MoveWorkspaceUp
+        45 => shortcut_pack(93, true, false, false, true), // MoveWorkspaceDown
+        46 => shortcut_pack(61, false, false, false, true), // WorkspacePrevious
+        47 => shortcut_pack(62, false, false, false, true), // Overview
+        48 => shortcut_pack(51, false, false, false, true), // ToggleTabs
+        67 => shortcut_pack(68, false, false, false, true), // Scratchpad
         _ => return Err(format!("unknown shortcut action id: {action}")),
     };
     Ok(packed)

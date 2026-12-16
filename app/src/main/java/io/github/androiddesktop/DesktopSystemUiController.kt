@@ -96,6 +96,7 @@ class DesktopSystemUiController(
         fun openCoreSetup()
         fun openTools()
         fun openWorkbench()
+        fun workspaceAction(action: DesktopShortcutAction)
         /** 需求 11：直接进入工作台的移动模式（独立应用形态）。 */
         fun openMobileWorkbench()
         /** 需求 17：按应用配置桌面模式下的键位映射。 */
@@ -316,8 +317,8 @@ class DesktopSystemUiController(
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             addView(topBarRegion(launcherButton, config), LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(28)))
-            if (config.workbenchEnabled && !compactPortrait) {
-                val workspace = topBarIconButton(R.drawable.ic_workspace_24, "工作区概览", leftCapsuleOnColor) { callbacks.openWorkbench() }
+            if (!compactPortrait && config.displayMode == DesktopDisplayMode.Desktop) {
+                val workspace = topBarIconButton(R.drawable.ic_workspace_24, "工作区概览", leftCapsuleOnColor) { callbacks.workspaceAction(DesktopShortcutAction.Overview) }
                 addView(topBarRegion(workspace, config), LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(28)).apply {
                     marginStart = dp(4)
                 })
@@ -1644,7 +1645,7 @@ class DesktopSystemUiController(
                     refreshTopBarState()
                 }
             }
-            body.addView(DmsPanelCards.sliderPair(activity, volumeControl, brightnessControl))
+            body.addView(DmsPanelCards.sliderPair(activity, brightnessControl, volumeControl))
             // 二列分组：网络 2 片、音频 2 片、显示与主题 2 片；详情在所属分组下就地展开。
             fun toggle(detail: ControlCenterDetail) {
                 showControlCenter(expanded = if (expanded == detail) null else detail)
@@ -1683,7 +1684,7 @@ class DesktopSystemUiController(
                     onClick = { handoffFromActivePanel { callbacks.toggleTheme() } },
                 ),
             )
-            body.addView(DmsPanelCards.tileGrid(activity, networkTiles), marginTop(8))
+            body.addView(DmsPanelCards.tileGrid(activity, networkTiles), marginTop(12))
             when (expanded) {
                 ControlCenterDetail.Wifi ->
                     body.addView(controlCenterDetailCard(ControlCenterDetail.Wifi) { fillWifiPanel(it) }, marginTop(8))
@@ -1771,13 +1772,31 @@ class DesktopSystemUiController(
                 KotlinDesignActionMenu.Item(6, "更改壁纸…", groupId = 2, onInvoke = { callbacks.pickWallpaper() }),
                 KotlinDesignActionMenu.Item(7, "显示启动台    ${callbacks.shortcutLabel(DesktopShortcutAction.ToggleLauncher)}", groupId = 3, onInvoke = { callbacks.showLauncher(false) }),
                 KotlinDesignActionMenu.Item(8, "全局搜索    ${callbacks.shortcutLabel(DesktopShortcutAction.Search)}", groupId = 3, onInvoke = { callbacks.showLauncher(true) }),
+                KotlinDesignActionMenu.Item(
+                    14, "工作区", groupId = 4, iconRes = R.drawable.ic_workspace_24,
+                    children = listOf(
+                        DesktopShortcutAction.Overview, DesktopShortcutAction.WorkspaceUp,
+                        DesktopShortcutAction.WorkspaceDown, DesktopShortcutAction.WorkspacePrevious,
+                    ).map { action ->
+                        KotlinDesignActionMenu.Item(
+                            100 + action.ordinal, activity.getString(action.titleRes),
+                            shortcut = callbacks.shortcutLabel(action),
+                            onInvoke = { callbacks.workspaceAction(action) },
+                        )
+                    },
+                ),
+                KotlinDesignActionMenu.Item(
+                    15, "浮动终端", groupId = 4,
+                    shortcut = callbacks.shortcutLabel(DesktopShortcutAction.Scratchpad),
+                    onInvoke = { callbacks.workspaceAction(DesktopShortcutAction.Scratchpad) },
+                ),
                 KotlinDesignActionMenu.Item(9, "领航工作台", groupId = 4, onInvoke = { callbacks.openWorkbench() }),
                 KotlinDesignActionMenu.Item(12, "移动模式工作台", groupId = 4, onInvoke = { callbacks.openMobileWorkbench() }),
                 KotlinDesignActionMenu.Item(13, "键位映射…", groupId = 4, onInvoke = { callbacks.openKeymapEditor() }),
                 KotlinDesignActionMenu.Item(11, "外接显示器…", groupId = 4, onInvoke = { callbacks.showDisplayOutput() }),
                 KotlinDesignActionMenu.Item(10, "系统设置…", groupId = 5, onInvoke = { callbacks.openSettings() }),
             ).filter { item ->
-                callbacks.customization().displayMode != DesktopDisplayMode.Android || item.id !in setOf(9, 12)
+                callbacks.customization().displayMode != DesktopDisplayMode.Android || item.id !in setOf(9, 12, 14, 15)
             },
         )
         if (host != null) {

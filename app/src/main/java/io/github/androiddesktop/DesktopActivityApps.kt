@@ -372,7 +372,7 @@ private fun MainActivity.DesktopHost.marketApp(): DesktopApp = with(applications
 internal fun MainActivity.DesktopHost.isMarketApp(app: DesktopApp): Boolean = with(applicationsState) { with(hostActivity) { app.packageName == internalMarketPackage } }
 
 /** 需求 18：独立命令行 / 终端应用。 */
-private fun MainActivity.DesktopHost.terminalApp(): DesktopApp = with(applicationsState) { with(hostActivity) { DesktopApp("终端", internalTerminalPackage, "❯", "命令行终端 · Shell 与 neko 系统命令") } }
+internal fun MainActivity.DesktopHost.terminalApp(): DesktopApp = with(applicationsState) { with(hostActivity) { DesktopApp("终端", internalTerminalPackage, "❯", "命令行终端 · Shell 与 neko 系统命令") } }
 
 internal fun MainActivity.DesktopHost.isTerminalApp(app: DesktopApp): Boolean = with(applicationsState) { with(hostActivity) { app.packageName == internalTerminalPackage } }
 

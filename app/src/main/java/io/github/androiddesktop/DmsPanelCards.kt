@@ -86,17 +86,11 @@ internal object DmsPanelCards {
     /** 磁贴图标色块边长（CompoundPill _tileSize）。 */
     const val TileIconBoxDp = 48
 
-    /** 默认滑块行高度（DragDropGrid sliderOnly row 36dp）。 */
-    const val SliderRowHeightDp = 36
-
-    /** 滑块轨道高度（DankSlider sliderTrack height）。 */
-    const val SliderTrackHeightDp = 12
-
-    /** 拨柄宽度（DankSlider sliderHandle width）。 */
-    const val SliderThumbWidthDp = 4
-
-    /** 拨柄高度（DankSlider sliderHandle height）。 */
-    const val SliderThumbHeightDp = 20
+    // Nyxuri 31d080c, QuickSliders and MaterialSplitSlider configuration M.
+    const val SliderRowHeightDp = 40
+    const val SliderTrackHeightDp = 30
+    const val SliderThumbWidthDp = 3
+    const val SliderThumbHeightDp = 39
 
     /** 卡片圆角（SettingsData.cornerRadius 默认 12）。 */
     const val CornerRadiusDp = 12
@@ -493,7 +487,7 @@ internal object DmsPanelCards {
         val initial = value.coerceIn(from, to)
         val format = { v: Float -> valueFormatter?.invoke(v) ?: "${v.roundToInt()}%" }
 
-        val trackInactive = ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHighest, 0xE6)
+        val trackInactive = Material3Tokens.SecondaryContainer
         val row = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -528,17 +522,15 @@ internal object DmsPanelCards {
             contentDescription = "$label ${format(initial)}"
             minimumHeight = 0
             minimumWidth = 0
-            // 数值默认隐藏，仅拖动/按压时由 valueOverlay 显示。
             labelBehavior = LabelFormatter.LABEL_GONE
-            // DankSlider: track 12dp、radius 12、fill=primary、handle 4x20、fill 与柄间距 3。
             trackHeight = dmsDp(context, SliderTrackHeightDp)
-            trackCornerSize = dmsDp(context, CornerRadiusDp)
-            trackInsideCornerSize = dmsDp(context, CornerRadiusDp)
+            trackCornerSize = dmsDp(context, 9)
+            trackInsideCornerSize = dmsDp(context, 2)
             trackStopIndicatorSize = 0
             thumbRadius = dmsDp(context, 10)
             thumbWidth = dmsDp(context, SliderThumbWidthDp).coerceAtLeast(1)
             thumbHeight = dmsDp(context, SliderThumbHeightDp).coerceAtLeast(1)
-            thumbTrackGapSize = dmsDp(context, 3)
+            thumbTrackGapSize = dmsDp(context, 4)
             trackActiveTintList = ColorStateList.valueOf(Material3Tokens.Primary)
             trackInactiveTintList = ColorStateList.valueOf(trackInactive)
             thumbTintList = ColorStateList.valueOf(Material3Tokens.Primary)
@@ -549,63 +541,38 @@ internal object DmsPanelCards {
                 onValueChange(next.roundToInt(), fromUser)
             }
         }
-        val valueOverlay = dmsText(context, format(initial), 10f, 500, Material3Tokens.OnSurface).apply {
-            gravity = Gravity.CENTER
-            setPadding(dmsDp(context, 5), dmsDp(context, 2), dmsDp(context, 5), dmsDp(context, 2))
-            background = dmsRoundedSurface(
-                Material3Tokens.SurfaceContainerHighest,
-                dmsDp(context, 6).toFloat(),
-                ColorUtils.setAlphaComponent(Material3Tokens.Outline, 0x33),
-                dmsDp(context, 1),
-            )
-            visibility = View.GONE
+        val valueLabel = dmsText(context, format(initial), 12f, 500, Material3Tokens.OnSurface).apply {
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
-        // 轨道容器：Slider 铺满剩余宽度，数值 chip 仅在触摸拖动时出现。
-        val sliderHolder = FrameLayout(context).apply {
-            addView(slider, FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT,
-            ))
-            addView(valueOverlay, FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP or Gravity.END,
-            ).apply { topMargin = dmsDp(context, 1) })
-        }
-        slider.setOnTouchListener { _, event ->
-            when (event.actionMasked) {
-                android.view.MotionEvent.ACTION_DOWN -> {
-                    valueOverlay.text = format(slider.value)
-                    valueOverlay.visibility = View.VISIBLE
-                }
-                android.view.MotionEvent.ACTION_UP,
-                android.view.MotionEvent.ACTION_CANCEL -> valueOverlay.visibility = View.GONE
+        slider.addOnChangeListener { _, next, _ -> valueLabel.text = format(next) }
+        slider.addOnSliderTouchListener(object : Slider.OnSliderTouchListener {
+            override fun onStartTrackingTouch(slider: Slider) {
+                slider.thumbWidth = (1.5f * context.resources.displayMetrics.density).roundToInt()
             }
-            false
-        }
-        slider.addOnChangeListener { _, next, _ ->
-            if (valueOverlay.visibility == View.VISIBLE) valueOverlay.text = format(next)
-        }
-        row.addView(sliderHolder, LinearLayout.LayoutParams(
-            0,
+
+            override fun onStopTrackingTouch(slider: Slider) {
+                slider.thumbWidth = dmsDp(context, SliderThumbWidthDp)
+            }
+        })
+        row.addView(slider, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
+        row.addView(valueLabel, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
             ViewGroup.LayoutParams.MATCH_PARENT,
-            1f,
         ))
         return row
     }
 
-    /** 双列滑块容器：左右各占一半（各为 36dp slider-only row），间距 8dp。 */
-    fun sliderPair(context: Context, left: View, right: View): View =
+    fun sliderPair(context: Context, brightness: View, volume: View): View =
         LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                dmsDp(context, SliderRowHeightDp),
-            )
-            addView(left, LinearLayout.LayoutParams(0, dmsDp(context, SliderRowHeightDp), 1f))
-            addView(right, LinearLayout.LayoutParams(0, dmsDp(context, SliderRowHeightDp), 1f).apply {
-                marginStart = dmsDp(context, RowGapDp)
-            })
+            orientation = LinearLayout.VERTICAL
+            val inset = dmsDp(context, 16)
+            setPadding(inset, inset, inset, inset)
+            background = Material3Tokens.surface(Material3Tokens.SurfaceContainer, dmsDp(context, 20))
+            addView(brightness)
+            addView(volume, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dmsDp(context, SliderRowHeightDp)
+            ).apply { topMargin = dmsDp(context, 8) })
         }
 
     /** DMS 卡片底：12dp 圆角、表面容器高、12% 浓度描边。 */

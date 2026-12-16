@@ -107,6 +107,9 @@ internal fun MainActivity.DesktopHost.buildTopBar(): View {
                     override fun openCoreSetup() = toggleWirelessGuide(true)
                                     override fun openTools() = toggleToolsPanel(true)
 
+                    override fun workspaceAction(action: DesktopShortcutAction) {
+                        executeDesktopAction(action)
+                    }
                     override fun openWorkbench() = toggleWorkbench(true)
                     override fun openMobileWorkbench() = openMobileWorkbenchMode()
                     override fun openKeymapEditor() {

@@ -1163,7 +1163,7 @@ private fun MainActivity.DesktopHost.copyStartTileImage(
 }
 
 internal fun MainActivity.DesktopHost.hasDismissibleDesktopOverlay(): Boolean = with(hostActivity) {
-    onboardingOverlay.isShowing() ||
+    windowManagementState.spaces.overview != null || onboardingOverlay.isShowing() ||
             desktopSystemUi?.hasOpenTopBarPanel() == true ||
             voyageWorkbench?.isOpen() == true ||
             (isLauncherPanelInitialized && launcherPanel.visibility == View.VISIBLE) ||
@@ -1176,6 +1176,7 @@ internal fun MainActivity.DesktopHost.hasDismissibleDesktopOverlay(): Boolean = 
 internal fun MainActivity.DesktopHost.dismissTopmostDesktopOverlay(): Boolean {
     with(hostActivity) {
         when {
+            windowManagementState.spaces.overview != null -> windowManagementState.spaces.overview?.dismiss()
             onboardingOverlay.isShowing() -> onboardingOverlay.back()
             desktopSystemUi?.dismissTopBarPanel() == true -> return true
             voyageWorkbench?.isOpen() == true -> voyageWorkbench?.close()

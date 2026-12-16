@@ -39,6 +39,7 @@ internal fun MainActivity.DesktopHost.addWindow(
     mediaInitial: Pair<Uri, String>? = null,
     webAppEntry: String? = null,
     initialDocument: DesktopDocumentRequest? = null,
+    scratchpad: Boolean = false,
 ) {
     with(hostActivity) {
         val app = if (officeInitial == null && officeCreate == null && mediaInitial == null) {
@@ -61,7 +62,7 @@ internal fun MainActivity.DesktopHost.addWindow(
         } else {
             val openWindows = buildString {
                 windowApps.forEach { (id, existingApp) ->
-                    if (columnViews.containsKey(id) && id !in closingWindowIds) {
+                    if (columnViews.containsKey(id) && id !in closingWindowIds && id != windowManagementState.spaces.scratchpadId) {
                         append(id).append('\t').append(existingApp.instanceKey).append('\n')
                     }
                 }
@@ -78,12 +79,16 @@ internal fun MainActivity.DesktopHost.addWindow(
 
         val id = windowSeq++
         val cascadeIndex = columnViews.size
-        val initialBounds = defaultInitialFloatingBounds(app, cascadeIndex)
+        val initialBounds = if (scratchpad) {
+            windowManagementState.spaces.scratchpadId = id
+            val inset = windowLayer.width / 10
+            Rect(inset, dp(12), windowLayer.width - inset, windowLayer.height * 3 / 5)
+        } else defaultInitialFloatingBounds(app, cascadeIndex)
         val state = niriManager.addWindow(
             id = id,
             app = app,
             initialFloatingBounds = initialBounds,
-            openFloating = customization.windowMode == DesktopWindowMode.Freeform,
+            openFloating = scratchpad || customization.windowMode == DesktopWindowMode.Freeform,
             // Agent 要在一列里同时放下会话列表、对话和右侧工作区；只它默认占满规则列，
             // 其他应用仍从 Half 起步，Freeform 与用户手动调整的列宽不受影响。
             width = when {
@@ -773,6 +778,7 @@ internal fun MainActivity.DesktopHost.updateMobileHostedWindows(enabled: Boolean
 
 internal fun MainActivity.DesktopHost.attachManagedWindow(id: Int, frame: BorderlessDesktopWindow, initialBounds: Rect) {
     with(hostActivity) {
+        windowManagementState.spaces.apply { assigned[id] = current }
         columnViews[id] = frame
         windowLayer.addView(
             frame,

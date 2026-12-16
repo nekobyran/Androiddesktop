@@ -103,14 +103,10 @@ object MaterialSurfaceControls {
     private val fadeListeners = WeakHashMap<ViewGroup, ViewGroup.OnHierarchyChangeListener>()
     private val fadeInteractions = WeakHashMap<ViewGroup, MutableList<InteractionState>>()
 
-    /**
-     * 稳定 shell 内的显式渐隐切换：旧内容先淡出并立即失去点击/焦点，
-     * 移除后再淡入新内容，总时长 [FADE_MS]。不再整容器做 TransitionManager Fade，
-     * 避免新旧内容同时可见造成重影。
-     *
-     * 新内容入场叠加 [MotionTokens.Underdamped] 的短位移，与顶栏共用回弹曲线。
-     */
-    fun crossFadeTo(host: ViewGroup, content: () -> View) {
+    // Nyxuri ControlCenterWindow.qml @ 31d080c uses OutCubic for both phases.
+    val pageEase = android.view.animation.DecelerateInterpolator(1.5f)
+
+    fun crossFadeTo(host: ViewGroup, direction: Int, animate: Boolean, content: () -> View) {
         val generation = (fadeGeneration[host] ?: 0L) + 1L
         fadeGeneration[host] = generation
         fadeAnimators.remove(host)?.cancel()
@@ -129,7 +125,7 @@ object MaterialSurfaceControls {
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT,
         )
-        if (outgoing == null || incoming === outgoing || AppMotion.reducedMotion(host.context) || !host.isLaidOut) {
+        if (!animate || outgoing == null || incoming === outgoing || AppMotion.reducedMotion(host.context) || !host.isLaidOut) {
             host.removeAllViews()
             incoming.alpha = 1f
             incoming.translationY = 0f
@@ -143,18 +139,18 @@ object MaterialSurfaceControls {
         fadeInteractions[host] = interaction
         outgoing.animate()
             .alpha(0f)
-            .translationY(-dp(host.context, 4).toFloat())
-            .setDuration(FADE_PHASE_MS)
-            .setInterpolator(MotionTokens.EaseOut)
+            .setDuration(80L)
+            .setInterpolator(pageEase)
             .withEndAction {
                 if (fadeGeneration[host] != generation) return@withEndAction
                 if (outgoing.parent === host) host.removeView(outgoing)
                 fadeInteractions.remove(host)
                 incoming.alpha = 0f
-                incoming.translationY = dp(host.context, 8).toFloat()
+                incoming.translationY = direction * dp(host.context, 28).toFloat()
                 incoming.visibility = View.VISIBLE
                 host.addView(incoming, params)
-                startFadeIn(host, generation, FADE_PHASE_MS)
+                incoming.animate().alpha(1f).translationY(0f)
+                    .setDuration(140L).setInterpolator(pageEase).start()
             }
             .start()
     }

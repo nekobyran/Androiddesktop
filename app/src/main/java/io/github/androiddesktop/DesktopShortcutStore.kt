@@ -28,6 +28,51 @@ enum class DesktopShortcutAction(@StringRes val titleRes: Int) {
     HeightHalf(R.string.shortcut_action_height_half),
     HeightTwoThirds(R.string.shortcut_action_height_two_thirds),
     HeightFull(R.string.shortcut_action_height_full),
+    FocusFirst(R.string.shortcut_action_focus_first),
+    FocusLast(R.string.shortcut_action_focus_last),
+    MoveFirst(R.string.shortcut_action_move_first),
+    MoveLast(R.string.shortcut_action_move_last),
+    CenterColumn(R.string.shortcut_action_center_column),
+    CenterVisible(R.string.shortcut_action_center_visible),
+    CycleWidth(R.string.shortcut_action_cycle_width),
+    CycleWidthBack(R.string.shortcut_action_cycle_width_back),
+    CycleHeight(R.string.shortcut_action_cycle_height),
+    ResetHeight(R.string.shortcut_action_reset_height),
+    MaximizeColumn(R.string.shortcut_action_maximize_column),
+    GrowWidth(R.string.shortcut_action_grow_width),
+    ShrinkWidth(R.string.shortcut_action_shrink_width),
+    GrowHeight(R.string.shortcut_action_grow_height),
+    ShrinkHeight(R.string.shortcut_action_shrink_height),
+    ConsumeWindow(R.string.shortcut_action_consume_window),
+    ExpelWindow(R.string.shortcut_action_expel_window),
+    ConsumeLeft(R.string.shortcut_action_consume_left),
+    ConsumeRight(R.string.shortcut_action_consume_right),
+    WorkspaceUp(R.string.shortcut_action_workspace_up),
+    WorkspaceDown(R.string.shortcut_action_workspace_down),
+    MoveWorkspaceUp(R.string.shortcut_action_move_workspace_up),
+    MoveWorkspaceDown(R.string.shortcut_action_move_workspace_down),
+    WorkspacePrevious(R.string.shortcut_action_workspace_previous),
+    Overview(R.string.shortcut_action_overview),
+    ToggleTabs(R.string.shortcut_action_toggle_tabs),
+    FocusSpace1(R.string.shortcut_action_focus_space_1),
+    FocusSpace2(R.string.shortcut_action_focus_space_2),
+    FocusSpace3(R.string.shortcut_action_focus_space_3),
+    FocusSpace4(R.string.shortcut_action_focus_space_4),
+    FocusSpace5(R.string.shortcut_action_focus_space_5),
+    FocusSpace6(R.string.shortcut_action_focus_space_6),
+    FocusSpace7(R.string.shortcut_action_focus_space_7),
+    FocusSpace8(R.string.shortcut_action_focus_space_8),
+    FocusSpace9(R.string.shortcut_action_focus_space_9),
+    SendColumn1(R.string.shortcut_action_send_column_1),
+    SendColumn2(R.string.shortcut_action_send_column_2),
+    SendColumn3(R.string.shortcut_action_send_column_3),
+    SendColumn4(R.string.shortcut_action_send_column_4),
+    SendColumn5(R.string.shortcut_action_send_column_5),
+    SendColumn6(R.string.shortcut_action_send_column_6),
+    SendColumn7(R.string.shortcut_action_send_column_7),
+    SendColumn8(R.string.shortcut_action_send_column_8),
+    SendColumn9(R.string.shortcut_action_send_column_9),
+    Scratchpad(R.string.shortcut_action_scratchpad),
 }
 
 data class DesktopShortcut(
@@ -82,6 +127,10 @@ data class DesktopShortcut(
 class DesktopShortcutStore(context: Context) {
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
+    var niriBindings: Boolean
+        get() = prefs.getBoolean("niri_bindings", true)
+        set(value) { prefs.edit().putBoolean("niri_bindings", value).apply() }
+
     fun load(): Map<DesktopShortcutAction, DesktopShortcut> = DesktopShortcutAction.entries.associateWith { action ->
                 prefs.getString(action.name, null)?.let { decodePacked(DesktopCoreNative.shortcutDecodeRecord(it)) } ?: defaultFor(action)
     }
@@ -120,7 +169,7 @@ class DesktopShortcutStore(context: Context) {
     }
 
     fun defaultFor(action: DesktopShortcutAction): DesktopShortcut =
-        decodePacked(DesktopCoreNative.shortcutDefaultPacked(action.ordinal))
+        decodePacked(DesktopCoreNative.shortcutDefaultPacked(action.ordinal + if (niriBindings) 1000 else 0))
 
 
     
