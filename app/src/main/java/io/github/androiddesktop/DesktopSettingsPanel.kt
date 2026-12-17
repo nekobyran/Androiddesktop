@@ -1966,7 +1966,8 @@ class DesktopSettingsPanel(
                 frame.addView(ImageView(context).apply {
                     scaleType = ImageView.ScaleType.CENTER_CROP
                     if (id == BUILT_IN_WALLPAPER_ID) {
-                        setImageResource(R.drawable.default_wallpaper)
+                        observeWallpaperClock()
+                        setImageDrawable(DesktopWallpaperDrawable())
                     } else {
                         runCatching { setImageURI(Uri.parse(id)) }
                     }

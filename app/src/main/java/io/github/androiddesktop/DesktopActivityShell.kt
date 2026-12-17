@@ -98,9 +98,7 @@ internal fun MainActivity.DesktopHost.buildDesktopShell(): View {
                 wallpaperBlurTarget,
                 FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
             )
-            // 壁纸只能有一份：DesktopWallpaperController 自己就会把 default_wallpaper 画进 wallpaperHost。
-            // 这里以前还额外挂了一张 default_wallpaper 的 ImageView，等于同一张壁纸叠了两层，
-            // 换成自定义壁纸时下面那张内置壁纸会透出来。
+            // 只让壁纸控制器绘制背景，避免自选壁纸下透出默认波浪。
             wallpaperHost = FrameLayout(this)
             wallpaperBlurTarget.addView(
                 wallpaperHost,

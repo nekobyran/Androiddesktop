@@ -164,6 +164,7 @@ class DesktopWallpaperController(
     }
 
         private fun wallpaperView(): ImageView = ImageView(context).apply {
+        observeWallpaperClock()
         scaleType = ImageView.ScaleType.CENTER_CROP
         isClickable = false
         isFocusable = false
@@ -171,11 +172,11 @@ class DesktopWallpaperController(
     }
 
     /**
-     * 内置壁纸入口：数据包提供覆盖图时优先使用，否则回退 APK 内置 default_wallpaper。
+     * 内置壁纸入口：数据包提供覆盖图时优先使用，否则回退 主题波浪。
      * 解码放在单线程 executor 上，命中缓存时直接返回，避免主线程读大图。
      */
     private fun builtInWallpaper(): Drawable =
-        packagedWallpaper() ?: requireNotNull(context.getDrawable(R.drawable.default_wallpaper))
+        packagedWallpaper() ?: DesktopWallpaperDrawable()
 
     /**
      * 读取数据包壁纸覆盖 wallpaper/default.png|jpg|webp。
@@ -556,6 +557,8 @@ class DesktopWallpaperController(
             back = outgoing
         }
 
+        // The generated palette already depends on the theme. Never feed it back into Monet.
+        if (drawable is DesktopWallpaperDrawable) return
         runCatching { publishMonetSeed(drawable) }
             .onFailure { Log.w(TAG, "Wallpaper color seed extraction failed", it) }
     }
