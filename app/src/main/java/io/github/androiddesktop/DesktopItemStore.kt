@@ -39,7 +39,6 @@ import android.widget.TextView
 import androidx.appcompat.content.res.AppCompatResources
 import androidx.core.graphics.ColorUtils
 import androidx.core.view.doOnPreDraw
-import com.google.android.material.button.MaterialButton
 import eightbitlab.com.blurview.BlurTarget
 import eightbitlab.com.blurview.BlurView
 import eightbitlab.com.blurview.BlurViewFacade
@@ -1577,18 +1576,25 @@ class DesktopItemHost(
             }, FrameLayout.LayoutParams(glyph, glyph, Gravity.CENTER))
         } else {
             // 2x2 缩略图按图标框等比缩放：图标框会随格子变窄，写死 dp 会溢出框外。
-            val size = (side * 22 / 56).coerceAtLeast(dp(8))
+            val mobile = mobileDrag()
+            val size = if (!mobile) (side * 22 / 56).coerceAtLeast(dp(8)) else when (children.size) {
+                1 -> side * 2 / 3
+                2 -> side * 9 / 20
+                else -> side * 21 / 56
+            }
             val gap = (side * 3 / 56).coerceAtLeast(1)
-            val total = size * 2 + gap
-            val start = (side - total) / 2
+            val step = size + gap
             children.forEachIndexed { index, child ->
+                val row = index / 2
+                val rowSize = if (mobile) min(2, children.size - row * 2) else 2
+                val rows = if (mobile) (children.size + 1) / 2 else 2
                 val image = buildLeafIcon(child).apply { contentDescription = child.title }
                 if (child.kind == DesktopItemKind.App && !store.hasIcon(child.id)) folderIconViews[image] = instanceKeyFor(child.packageName, child.userId)
                 preview.addView(
                     image,
                     FrameLayout.LayoutParams(size, size).apply {
-                        leftMargin = start + (index % 2) * (size + gap)
-                        topMargin = start + (index / 2) * (size + gap)
+                        marginStart = (side - size - (rowSize - 1) * step) / 2 + index % 2 * step
+                        topMargin = (side - size - (rows - 1) * step) / 2 + row * step
                     },
                 )
             }
@@ -2275,16 +2281,17 @@ class DesktopItemHost(
         val tile = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            setPadding(dp(8), dp(8), dp(8), dp(6))
+            setPadding(dp(3), dp(6), dp(3), dp(4))
             background = Material3Tokens.ripple(Color.TRANSPARENT, dp(16))
             isClickable = true
             isFocusable = true
             contentDescription = child.title
-            addView(image, LinearLayout.LayoutParams(dp(48), dp(48)))
+            addView(image, LinearLayout.LayoutParams(dp(52), dp(52)))
             addView(TextView(context).apply {
                 text = child.title
-                textSize = 11f
-                maxLines = 2
+                textSize = 12f
+                setSingleLine(true)
+                ellipsize = android.text.TextUtils.TruncateAt.END
                 gravity = Gravity.CENTER
                 includeFontPadding = false
                 setTextColor(Material3Tokens.OnSurface)
@@ -2322,54 +2329,24 @@ class DesktopItemHost(
         }
         container.addView(scrim, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
-        // 面板尺寸先算出来：文件夹网格的列数由它决定，写死列数会把最后一列挤出面板（图标显示不全）。
-        val panelWidth = min(dp(520), overlayLayer.width - dp(32))
-        val tileSide = dp(96)
-        val tileGap = dp(6)
-        // 高度按内容算：3 个图标的文件夹不该顶着一个 390dp 的空壳，中间空一大片很难看。
-        val contentWidth = (panelWidth - dp(24) * 2 - dp(8) * 2).coerceAtLeast(tileSide)
-        val columns = (contentWidth / (tileSide + tileGap)).coerceIn(1, 6)
-        val gridRows = if (children.isEmpty()) 1 else (children.size + columns - 1) / columns
-        val panelHeight = min(
-            dp(162 + gridRows * 102),
-            overlayLayer.height - dp(64),
-        )
-
+        val available = overlayLayer.width - dp(32)
+        val columns = min(children.size.coerceAtLeast(3), ((available - dp(24)) / dp(76)).coerceIn(1, 4))
+        val panelWidth = min(available, dp(32 + columns * 92))
+        val tileWidth = (panelWidth - dp(24)) / columns
+        val tileHeight = dp(72) + (20 * context.resources.displayMetrics.scaledDensity).roundToInt()
+        val gridRows = (children.size.coerceAtLeast(1) + columns - 1) / columns
+        val panelHeight = min(dp(80) + gridRows * tileHeight, overlayLayer.height - dp(48))
         val panel = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(24), dp(20), dp(24), dp(18))
+            setPadding(dp(12), dp(18), dp(12), dp(10))
             background = Material3Tokens.surface(
-                ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHigh, 176),
-                dp(28),
-                ColorUtils.setAlphaComponent(Material3Tokens.OutlineVariant, 84),
-                dp(1).coerceAtLeast(1),
+                ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHigh, 230),
+                dp(32),
             )
-            elevation = dp(12).toFloat()
+            elevation = dp(6).toFloat()
             isClickable = true
             isFocusable = true
         }
-        val titleRow = FrameLayout(context)
-        titleRow.addView(TextView(context).apply {
-            text = currentFolder.title
-            setSingleLine(true)
-            ellipsize = android.text.TextUtils.TruncateAt.END
-            setPadding(dp(48), 0, dp(48), 0)
-            textSize = 20f
-            setTextColor(Material3Tokens.OnSurface)
-            typeface = Typeface.DEFAULT_BOLD
-            includeFontPadding = false
-            gravity = Gravity.CENTER
-        }, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48), Gravity.CENTER))
-        titleRow.addView(ImageView(context).apply {
-            scaleType = ImageView.ScaleType.CENTER_INSIDE
-            setImageDrawable(AppCompatResources.getDrawable(context, R.drawable.ic_close_24))
-            imageTintList = android.content.res.ColorStateList.valueOf(Material3Tokens.OnSurfaceVariant)
-            background = Material3Tokens.ripple(Color.TRANSPARENT, dp(24))
-            contentDescription = context.getString(android.R.string.cancel)
-            setOnClickListener { closeFolderOverlay() }
-        }, FrameLayout.LayoutParams(dp(48), dp(48), Gravity.END or Gravity.CENTER_VERTICAL))
-        panel.addView(titleRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52)))
-
         val scroll = ScrollView(context).apply {
             isFillViewport = true
             isVerticalScrollBarEnabled = false
@@ -2385,10 +2362,8 @@ class DesktopItemHost(
         } else {
             // 原来的 GridLayout(ALIGN_BOUNDS) 会把所有格子撑到最大子视图的尺寸，
             // 子视图自己的 104×92 被忽略、margin 变成格内偏移，于是间距忽宽忽窄、最后一列还会被裁掉
-            // （表现就是「动画卡顿 + 图标显示不全」）。这里改成按面板宽度算列数的定宽行布局。
             val rows = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(dp(8), dp(8), dp(8), dp(8))
             }
             children.chunked(columns).forEach { rowChildren ->
                 val row = LinearLayout(context).apply {
@@ -2398,11 +2373,7 @@ class DesktopItemHost(
                 rowChildren.forEach { child ->
                     row.addView(
                         buildFolderChildTile(child, currentFolder.id),
-                        LinearLayout.LayoutParams(tileSide, tileSide).apply {
-                            leftMargin = tileGap / 2
-                            rightMargin = tileGap / 2
-                            bottomMargin = tileGap
-                        },
+                        LinearLayout.LayoutParams(tileWidth, tileHeight),
                     )
                 }
                 rows.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
@@ -2411,27 +2382,41 @@ class DesktopItemHost(
         }
         panel.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
-        val actions = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.END or Gravity.CENTER_VERTICAL
-        }
-        actions.addView(MaterialButton(context).apply {
-            text = context.getString(R.string.desktop_item_move_to_desktop)
-            isAllCaps = false
-            setPadding(dp(6), 0, dp(6), 0)
-            setOnClickListener {
-                closeFolderOverlay { chooseChildToMoveOut(currentFolder) }
+        val footer = FrameLayout(context)
+        footer.addView(TextView(context).apply {
+            text = currentFolder.title
+            setSingleLine(true)
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            textSize = 17f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(Material3Tokens.OnSurface)
+            gravity = Gravity.CENTER
+            background = Material3Tokens.ripple(Color.TRANSPARENT, dp(24))
+            setOnClickListener { closeFolderOverlay { renameItem(currentFolder) } }
+        }, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48), Gravity.CENTER).apply {
+            setMargins(dp(48), 0, dp(48), 0)
+        })
+        footer.addView(ImageView(context).apply {
+            setImageResource(R.drawable.ic_browser_more_24)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            imageTintList = android.content.res.ColorStateList.valueOf(Material3Tokens.OnSurfaceVariant)
+            background = Material3Tokens.ripple(Color.TRANSPARENT, dp(24))
+            contentDescription = context.getString(R.string.browser_library_more)
+            setOnClickListener { anchorView ->
+                val items = buildList {
+                    add(KotlinDesignActionMenu.Item(1, context.getString(R.string.desktop_folder_add_app), iconRes = R.drawable.ic_add_24) {
+                        closeFolderOverlay { showAppPicker(currentFolder.id) }
+                    })
+                    if (children.isNotEmpty()) {
+                        add(KotlinDesignActionMenu.Item(2, context.getString(R.string.desktop_item_move_to_desktop), iconRes = R.drawable.ic_open_24) {
+                            closeFolderOverlay { chooseChildToMoveOut(currentFolder) }
+                        })
+                    }
+                }
+                KotlinDesignActionMenu.show(anchorView, items)
             }
-        }, LinearLayout.LayoutParams(0, dp(48), 1f))
-        actions.addView(MaterialButton(context).apply {
-            text = context.getString(R.string.desktop_folder_add_app)
-            isAllCaps = false
-            setPadding(dp(6), 0, dp(6), 0)
-            setOnClickListener {
-                closeFolderOverlay { showAppPicker(currentFolder.id) }
-            }
-        }, LinearLayout.LayoutParams(0, dp(48), 1f).apply { leftMargin = dp(10) })
-        panel.addView(actions, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56)))
+        }, FrameLayout.LayoutParams(dp(48), dp(48), Gravity.END or Gravity.CENTER_VERTICAL))
+        panel.addView(footer, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52)))
 
         container.addView(panel, FrameLayout.LayoutParams(panelWidth, panelHeight, Gravity.CENTER))
         // 起始变换必须在首帧绘制之前设好：否则第一帧先按 1.0 画一遍再跳到起始缩放，看起来就是「卡一下」。
