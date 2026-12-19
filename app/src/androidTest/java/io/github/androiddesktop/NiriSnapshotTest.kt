@@ -52,6 +52,7 @@ class NiriSnapshotTest {
     @Test
     fun minimizeThenRestoreOnSameMainTurnIgnoresLateSurfacePixelCopy() {
         assumeTrue(Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+        assumeTrue("API 36 uses TextureView rather than SurfaceHolder", Build.VERSION.SDK_INT < 36)
         assumeTrue("PixelCopy reversal requires enabled motion", !AppMotion.reducedMotion(instrumentation.targetContext))
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             lateinit var root: FrameLayout
@@ -66,7 +67,9 @@ class NiriSnapshotTest {
                 window = FrameLayout(activity).apply { setBackgroundColor(Color.WHITE) }
                 embedded = EmbeddedAppSurfaceView(activity, activity.packageName, onState = {})
                 surface = embedded.getChildAt(0) as SurfaceView
-                surface.holder.removeCallback(embedded)
+                val output = EmbeddedAppSurfaceView::class.java.getDeclaredField("output")
+                    .apply { isAccessible = true }.get(embedded)
+                surface.holder.removeCallback(output as SurfaceHolder.Callback)
                 embedded.getChildAt(1).visibility = View.GONE
                 surface.holder.addCallback(object : SurfaceHolder.Callback {
                     override fun surfaceCreated(holder: SurfaceHolder) { surfaceReady.countDown() }

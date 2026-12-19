@@ -16,7 +16,7 @@ internal class DesktopWorkspaceResources(
         refreshFps: Int,
         settings: DesktopCustomization,
     ) {
-        val budgets = coordinator.update(windows, focusedId, refreshFps, embedded.keys)
+        val budgets = coordinator.update(windows, focusedId, refreshFps)
         val idleFps = settings.unfocusedWindowFps
         val idleDelayMs = settings.unfocusedWindowDelaySeconds * 1000L
         val releaseDelayMs = settings.minimizedWindowReleaseSeconds * 1000L
@@ -24,7 +24,7 @@ internal class DesktopWorkspaceResources(
         fun applyWindow(window: WindowResourceCoordinator.Window) {
             val id = window.id
             val budget = budgets.getValue(id)
-            val active = window.visible && budget.fps != 0
+            val active = window.visible
             val focused = active && id == focusedId
             embedded[id]?.apply {
                 setWindowResourcePolicy(focused, idleFps, idleDelayMs, releaseDelayMs, budget.fps, budget.workerCpuPercent)

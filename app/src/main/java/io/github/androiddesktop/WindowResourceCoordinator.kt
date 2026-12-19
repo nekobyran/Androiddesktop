@@ -18,7 +18,7 @@ internal class WindowResourceCoordinator {
     data class Budget(val fps: Int, val workerCpuPercent: Int)
 
     fun update(
-        windows: List<Window>, focusedId: Int, refreshFps: Int, localCodecPairs: Set<Int>,
+        windows: List<Window>, focusedId: Int, refreshFps: Int,
     ): Map<Int, Budget> {
         val ids = windows.map { it.id }.toIntArray()
         recency.keys.retainAll(ids.toSet())
@@ -33,8 +33,7 @@ internal class WindowResourceCoordinator {
             (if (window.visible) 1 else 0) or
                 (if (window.id == actualFocus) 2 else 0) or
                 (if (window.controlled) 4 else 0) or
-                (if (window.protectedFromPause) 8 else 0) or
-                (if (window.id in localCodecPairs) 16 else 0)
+                (if (window.protectedFromPause) 8 else 0)
         }.toIntArray()
         val order = windows.map { recency[it.id] ?: 0 }.toIntArray()
         val plan = DesktopCoreNative.windowResourcePlan(

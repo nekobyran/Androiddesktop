@@ -504,7 +504,14 @@ class DesktopWallpaperController(
         }
     }
 
-        private fun publishMonetSeed(drawable: Drawable) {
+    fun currentImageSeed(): Int? {
+        if (videoWallpaper != null || htmlWallpaper != null) return null
+        val drawable = front.drawable ?: return null
+        if (drawable is DesktopWallpaperDrawable) return null
+        return sampleMonetSeed(drawable)
+    }
+
+    private fun sampleMonetSeed(drawable: Drawable): Int {
         val bitmap = Bitmap.createBitmap(MONET_SAMPLE_SIZE, MONET_SAMPLE_SIZE, Bitmap.Config.ARGB_8888)
         val oldBounds = Rect(drawable.bounds)
         drawable.setBounds(0, 0, MONET_SAMPLE_SIZE, MONET_SAMPLE_SIZE)
@@ -513,8 +520,7 @@ class DesktopWallpaperController(
         val pixels = IntArray(MONET_SAMPLE_SIZE * MONET_SAMPLE_SIZE)
         bitmap.getPixels(pixels, 0, MONET_SAMPLE_SIZE, 0, 0, MONET_SAMPLE_SIZE, MONET_SAMPLE_SIZE)
         bitmap.recycle()
-        val seed = DesktopCoreNative.monetSeedFromPixels(pixels)
-        onMonetSeedChanged(seed)
+        return DesktopCoreNative.monetSeedFromPixels(pixels)
     }
 
                 private fun showDrawable(drawable: Drawable, durationMs: Int) {
@@ -559,7 +565,7 @@ class DesktopWallpaperController(
 
         // The generated palette already depends on the theme. Never feed it back into Monet.
         if (drawable is DesktopWallpaperDrawable) return
-        runCatching { publishMonetSeed(drawable) }
+        runCatching { onMonetSeedChanged(sampleMonetSeed(drawable)) }
             .onFailure { Log.w(TAG, "Wallpaper color seed extraction failed", it) }
     }
 

@@ -58,12 +58,17 @@ internal class DesktopActivityLauncherState {
     var launcherAppsRefreshPending = false
     var launcherDataGeneration = 0
         var launcherIconRefreshPosted = false
+    var launcherUnifiedResults: GridView? = null
+    var launcherUnifiedEmpty: TextView? = null
+    var launcherUnifiedAdapter: LauncherUnifiedAdapter? = null
+    var launcherUnifiedVisible = false
     val isLauncherContentHostInitialized get() = ::launcherContentHost.isInitialized
     val isLauncherAlphabetScrollInitialized get() = ::launcherAlphabetScroll.isInitialized
     val isLauncherCountViewInitialized get() = ::launcherCountView.isInitialized
 }
 
 internal fun MainActivity.DesktopHost.buildLauncherPanel(): View {
+    val desktopHost = this
     with(launcherState) {
         with(hostActivity) {
             val panel = ResizableLauncherLayout(this).apply {
@@ -223,6 +228,7 @@ internal fun MainActivity.DesktopHost.buildLauncherPanel(): View {
                 mobileLibrary.bindSearch(launcherSearchInput)
                 panel.addView(mobileLibrary.buildControls())
             }
+            desktopHost.bindLauncherUnifiedSearch(launcherSearchInput)
 
             launcherContentHost = FrameLayout(this)
             launcherPagedAdapter = LauncherPagedGridAdapter(
@@ -298,6 +304,7 @@ internal fun MainActivity.DesktopHost.buildLauncherPanel(): View {
             }
             launcherContentHost.addView(launcherPager, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
             launcherContentHost.addView(alphabeticalLayer, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+            desktopHost.installLauncherUnifiedSearch(launcherContentHost)
             panel.addView(launcherContentHost, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
 
             launcherPageIndicator = text("", 10f, color = Material3Tokens.OnSurfaceVariant).apply { gravity = Gravity.CENTER }
@@ -335,6 +342,18 @@ private fun MainActivity.DesktopHost.updateLauncherLayoutMode() {
     with(launcherState) {
         with(hostActivity) {
             if (!isLauncherPagerInitialized || !isLauncherListInitialized) return
+            if (launcherUnifiedVisible) {
+                launcherPager.visibility = View.GONE
+                launcherList.visibility = View.GONE
+                if (isLauncherAlphabetScrollInitialized) launcherAlphabetScroll.visibility = View.GONE
+                if (isLauncherPageIndicatorInitialized) {
+                    launcherPageIndicator.visibility = View.GONE
+                    launcherPageIndicator.text = ""
+                }
+                return
+            }
+            launcherUnifiedResults?.visibility = View.GONE
+            launcherUnifiedEmpty?.visibility = View.GONE
             val mobile = customization.displayMode == DesktopDisplayMode.Android
             val grid = !mobile && customization.launcherLayoutMode == DesktopLauncherLayoutMode.PagedGrid
             launcherPager.visibility = if (grid) View.VISIBLE else View.GONE
@@ -348,13 +367,15 @@ private fun MainActivity.DesktopHost.updateLauncherLayoutMode() {
     }
 }
 
-private fun MainActivity.DesktopHost.refreshLauncherApps(query: String = "") {
+internal fun MainActivity.DesktopHost.refreshLauncherApps(query: String = "") {
     with(launcherState) {
         with(hostActivity) {
             launcherQuery = query
             val cached = launchableAppsCache
             if (cached == null) {
-                if (isLauncherCountViewInitialized) launcherCountView.text = "正在读取应用缓存…"
+                val unifiedShown = renderLauncherUnifiedSearch(emptyList(), query)
+                updateLauncherLayoutMode()
+                if (!unifiedShown && isLauncherCountViewInitialized) launcherCountView.text = "正在读取应用缓存…"
                 loadLauncherAppsAsync()
                 return
             }
@@ -509,7 +530,9 @@ internal fun MainActivity.DesktopHost.renderLauncherApps(allApps: List<DesktopAp
         with(hostActivity) {
             if (!isLauncherPagedAdapterInitialized || !isLauncherListAdapterInitialized) return
             val normalized = query.trim().lowercase()
-            if (launcherRenderedGeneration == launcherDataGeneration && launcherRenderedQuery == normalized) return
+            if (normalized.isEmpty() && launcherRenderedGeneration == launcherDataGeneration &&
+                launcherRenderedQuery == normalized
+            ) return
             val candidates = allApps.filter(::mobileAppVisible)
             val visible = if (customization.displayMode == DesktopDisplayMode.Android) {
                 mobileLibrary.filter(candidates, normalized)
@@ -520,10 +543,15 @@ internal fun MainActivity.DesktopHost.renderLauncherApps(allApps: List<DesktopAp
             launcherListAdapter.submit(visible)
             launcherRenderedGeneration = launcherDataGeneration
             launcherRenderedQuery = normalized
-            launcherCountView.text = if (normalized.isEmpty()) "${visible.size} 个可启动应用" else "${visible.size} / ${candidates.size} 个应用"
+            val unifiedShown = renderLauncherUnifiedSearch(visible, query)
+            if (!unifiedShown) {
+                launcherCountView.text = if (normalized.isEmpty()) "${visible.size} 个可启动应用" else "${visible.size} / ${candidates.size} 个应用"
+            }
             updateLauncherLayoutMode()
-            if (isLauncherPagerInitialized) launcherPager.setCurrentItem(0, false)
-            updateLauncherPageIndicator(0)
+            if (!unifiedShown) {
+                if (isLauncherPagerInitialized) launcherPager.setCurrentItem(0, false)
+                updateLauncherPageIndicator(0)
+            }
         }
     }
 }
@@ -531,6 +559,7 @@ internal fun MainActivity.DesktopHost.renderLauncherApps(allApps: List<DesktopAp
 private fun MainActivity.DesktopHost.updateLauncherPageIndicator(page: Int) {
     with(hostActivity) {
         if (!isLauncherPageIndicatorInitialized || !isLauncherPagedAdapterInitialized) return
+        if (launcherState.launcherUnifiedVisible) return
         val pages = launcherPagedAdapter.itemCount
         val selected = page.coerceIn(0, (pages - 1).coerceAtLeast(0))
         launcherPageIndicator.text = if (pages <= 1) "" else (0 until pages).joinToString("  ") { if (it == selected) "●" else "○" }

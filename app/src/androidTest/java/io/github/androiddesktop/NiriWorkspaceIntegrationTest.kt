@@ -45,7 +45,8 @@ class NiriWorkspaceIntegrationTest {
                 val layer = FrameLayout(activity)
                 activity.addContentView(layer, ViewGroup.LayoutParams(-1, -1))
                 frame = BorderlessDesktopWindow(activity, 99999, { frame.setFullscreenState(false) }, {}, {}, {}, { _, _ -> }, { _, _ -> }, { _, _ -> finishes.incrementAndGet() })
-                layer.addView(frame, FrameLayout.LayoutParams(dp(360), dp(260)).apply {
+                val frameWidth = minOf(dp(360), activity.resources.displayMetrics.widthPixels - dp(60))
+                layer.addView(frame, FrameLayout.LayoutParams(frameWidth, dp(260)).apply {
                     leftMargin = dp(60)
                     topMargin = dp(60)
                 })
@@ -92,7 +93,10 @@ class NiriWorkspaceIntegrationTest {
             assertEquals(1, cancels.get())
             assertEquals(1, clicks.get())
             assertEquals(1, finishes.get())
-            assertTrue("left edge must follow the drag", after.left < before.left && after.right == before.right)
+            assertTrue(
+                "left edge must follow the drag: before=$before after=$after",
+                after.left < before.left && after.right == before.right,
+            )
             val pointAfter = runOnMain {
                 val location = IntArray(2).also(probe::getLocationOnScreen)
                 Pair(location[0] + 10f * probe.resources.displayMetrics.density, location[1] + probe.height / 2f)
@@ -242,9 +246,9 @@ class NiriWorkspaceIntegrationTest {
         val movedTen = state.windows.first { it.windowId == 10 }
         val movedTwenty = state.windows.first { it.windowId == 20 }
         val remainingEleven = state.windows.first { it.windowId == 11 }
-        assertEquals("move right must join the adjacent column", movedTwenty.columnId, movedTen.columnId)
-        assertTrue("window 10 must leave window 11 in the previous column", remainingEleven.columnSeq < movedTen.columnSeq)
-        assertTrue("window 10 must be inserted before the adjacent row", movedTen.rowIndex < movedTwenty.rowIndex)
+        assertEquals("move right must keep window 10 in its column", remainingEleven.columnId, movedTen.columnId)
+        assertTrue("move right must place the focused column after its neighbor", movedTwenty.columnSeq < movedTen.columnSeq)
+        assertTrue("move right must preserve row order inside the column", movedTen.rowIndex < remainingEleven.rowIndex)
         assertEquals(10, state.focusedWindowId)
         state = manager.move(NiriDirection.Left)
         val returnedTen = state.windows.first { it.windowId == 10 }
@@ -281,7 +285,7 @@ class NiriWorkspaceIntegrationTest {
         val hadOnboarding = onboarding.contains("onboarding_complete_v1")
         val oldOnboarding = onboarding.getBoolean("onboarding_complete_v1", false)
         try {
-            store.save(original.copy(windowMode = DesktopWindowMode.Rules))
+            store.save(original.copy(displayMode = DesktopDisplayMode.Desktop, windowMode = DesktopWindowMode.Rules))
             assertTrue(onboarding.edit().putBoolean("onboarding_complete_v1", true).commit())
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                 lateinit var host: MainActivity
@@ -320,13 +324,30 @@ class NiriWorkspaceIntegrationTest {
                     manager.focusWindow(settingsId)
                     applyWorkspaceState(activity, manager.setColumnWidth(NiriColumnWidth.Half))
                 }
-                await("tiled window visible before overlap") {
-                    runOnMain {
-                        val rect = Rect()
-                        settings.isShown && settings.getGlobalVisibleRect(rect) &&
-                            rect.width() >= settings.width - 2 && rect.height() >= settings.height - 2 &&
-                            kotlin.math.abs(settings.scaleX - 1f) < 0.01f && kotlin.math.abs(settings.scaleY - 1f) < 0.01f
+                try {
+                    await("tiled window settled at half width before overlap") {
+                        runOnMain {
+                            val rect = Rect()
+                            val target = niriManager(host).snapshot().windows
+                                .first { it.windowId == settingsId }.bounds
+                            settings.isShown && settings.getGlobalVisibleRect(rect) &&
+                                settings.currentBounds() == target &&
+                                rect.width() >= target.width() - 2 && rect.height() >= target.height() - 2 &&
+                                kotlin.math.abs(settings.scaleX - 1f) < 0.01f && kotlin.math.abs(settings.scaleY - 1f) < 0.01f
+                        }
                     }
+                } catch (error: AssertionError) {
+                    val details = runOnMain {
+                        val layer = readField<FrameLayout>(host, "windowLayer")
+                        val rect = Rect()
+                        val visible = settings.getGlobalVisibleRect(rect)
+                        "current=${settings.currentBounds()} layout=${settings.width}x${settings.height} " +
+                            "pos=${settings.x},${settings.y} shown=${settings.isShown} visible=$visible:$rect " +
+                            "scale=${settings.scaleX},${settings.scaleY} translation=${settings.translationX},${settings.translationY} " +
+                            "layer=${layer.width}x${layer.height} ${workspaceTrace(host)} " +
+                            "bounds=${niriManager(host).snapshot().windows.joinToString { "${it.windowId}:${it.bounds}" }}"
+                    }
+                    throw AssertionError("${error.message}; $details", error)
                 }
                 scenario.onActivity { activity ->
                     val manager = niriManager(activity)
@@ -335,7 +356,11 @@ class NiriWorkspaceIntegrationTest {
                     val width = tiled.width()
                     val left = if (tiled.right + width / 2 <= layer.width) tiled.left + width / 2
                         else tiled.left - width / 2
-                    assertTrue("fixture needs room for partially overlapping windows", left >= 0 && left + width <= layer.width)
+                    assertTrue(
+                        "fixture needs room for partially overlapping windows: " +
+                            "layer=${layer.width}x${layer.height} tiled=$tiled width=$width left=$left",
+                        left >= 0 && left + width <= layer.width,
+                    )
                     manager.updateBounds(filesId, Rect(left, tiled.top, left + width, tiled.bottom))
                     applyWorkspaceState(activity, manager.snapshot())
                     tiledProbe = touchProbe(tiledTouches, tiledDown, tiledUp)
@@ -463,7 +488,7 @@ class NiriWorkspaceIntegrationTest {
         val hadOnboarding = onboarding.contains("onboarding_complete_v1")
         val oldOnboarding = onboarding.getBoolean("onboarding_complete_v1", false)
         try {
-            store.save(original.copy(windowMode = DesktopWindowMode.Rules))
+            store.save(original.copy(displayMode = DesktopDisplayMode.Desktop, windowMode = DesktopWindowMode.Rules))
             shortcuts.resetAll()
             assertTrue(onboarding.edit().putBoolean("onboarding_complete_v1", true).commit())
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
@@ -686,7 +711,7 @@ class NiriWorkspaceIntegrationTest {
                     val files = initial.windows.first { it.windowId == filesId }
                     assertFalse("fixture windows must be tiled: ${workspaceTrace(activity)}", settings.floating || files.floating)
                     assertEquals("files must open beside settings: ${workspaceTrace(activity)}", settings.columnSeq + 1, files.columnSeq)
-                    applyWorkspaceState(activity, manager.move(NiriDirection.Left))
+                    applyWorkspaceState(activity, manager.consume(NiriDirection.Left))
                     val grouped = manager.snapshot()
                     val settingsColumn = grouped.windows.first { it.windowId == settingsId }.columnId
                     val group = grouped.windows.filter { !it.floating && it.columnId == settingsColumn }
@@ -770,6 +795,135 @@ class NiriWorkspaceIntegrationTest {
                 assertEquals(1, closes.get())
                 assertEquals(View.INVISIBLE, zeroSized.visibility)
             }
+        }
+    }
+
+    @Test
+    fun nyxuriSwipeAndFrameContract() {
+        val store = DesktopCustomizationStore(context)
+        val original = store.load()
+        val onboarding = context.getSharedPreferences("androiddesktop.onboarding", Context.MODE_PRIVATE)
+        val old = onboarding.all["onboarding_complete_v1"] as Boolean?
+        try {
+            store.save(original.copy(displayMode = DesktopDisplayMode.Desktop,
+                windowMode = DesktopWindowMode.Rules, workspaceGestures = true))
+            assertTrue(onboarding.edit().putBoolean("onboarding_complete_v1", true).commit())
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                lateinit var activity: MainActivity
+                lateinit var host: MainActivity.DesktopHost
+                scenario.onActivity {
+                    activity = it
+                    host = readField(it, "desktopHost")
+                    openBuiltIn(it, settingsApp())
+                }
+                await("settings window ready") { runOnMain { host.windowLayer.width > 0 && host.settingsPanels.isNotEmpty() } }
+                val settings = runOnMain { host.settingsPanels.values.first() }
+                await("account layout") { runOnMain {
+                    settings.width > 0 && readField<View>(settings, "navigationSide").isLaidOut
+                } }
+                runOnMain {
+                    val density = settings.resources.displayMetrics.density
+                    val rail = readField<View>(settings, "navigationSide")
+                    val full = settings.width >= (600 * density).toInt()
+                    if (full) {
+                        assertEquals(minOf((480 * density).toInt(), (settings.width + 2) / 4) +
+                            (32 * density).toInt(), rail.width)
+                        assertEquals((16 * density).toInt(), rail.paddingTop)
+                        val banner = readField<View>(settings, "profileBanner")
+                        val cover = Math.round(banner.width * 0.23f)
+                            .coerceIn(Math.round(150 * density), Math.round(220 * density))
+                        assertEquals(cover, banner.height)
+                    }
+                    assertEquals("Account", readField<Any>(settings, "selectedCategory").toString())
+                }
+                val states = host.windowManagementState.spaces
+                val initial = runOnMain { niriManager(activity).snapshot().focusedWindowId }
+                fun swipe(count: Int, distanceDp: Float, cancel: Boolean = false) = runOnMain {
+                    val density = activity.resources.displayMetrics.density
+                    val down = SystemClock.uptimeMillis()
+                    fun dispatch(n: Int, action: Int, dy: Float, elapsed: Long) {
+                        val props = Array(n) { id -> MotionEvent.PointerProperties().apply {
+                            this.id = id
+                            toolType = MotionEvent.TOOL_TYPE_FINGER
+                        } }
+                        val points = Array(n) { i -> MotionEvent.PointerCoords().apply {
+                            x = activity.window.decorView.width / 2f + i * 24f * density
+                            y = activity.window.decorView.height / 2f - dy * density
+                            pressure = 1f
+                            size = 1f
+                        } }
+                        val event = MotionEvent.obtain(down, down + elapsed, action, n, props, points,
+                            0, 0, 1f, 1f, 0, 0, android.view.InputDevice.SOURCE_TOUCHSCREEN, 0)
+                        activity.dispatchTouchEvent(event)
+                        event.recycle()
+                    }
+                    dispatch(1, MotionEvent.ACTION_DOWN, 0f, 0L)
+                    for (n in 2..count) dispatch(n, MotionEvent.ACTION_POINTER_DOWN or ((n - 1) shl 8), 0f, n.toLong())
+                    dispatch(count, MotionEvent.ACTION_MOVE, distanceDp, 100L)
+                    if (count == 3 && !AppMotion.reducedMotion(activity)) {
+                        val height = host.windowLayer.height
+                        val expected = -distanceDp / 300f * (height + Math.round(height * 0.1f))
+                        assertEquals(expected, host.windowLayer.translationY, 1f)
+                    }
+                    if (cancel) dispatch(count, MotionEvent.ACTION_CANCEL, distanceDp, 120L)
+                    else {
+                        for (n in count downTo 2) dispatch(n, MotionEvent.ACTION_POINTER_UP or ((n - 1) shl 8), distanceDp, 270L)
+                        dispatch(1, MotionEvent.ACTION_UP, distanceDp, 280L)
+                    }
+                }
+                swipe(3, 90f, cancel = true)
+                await("cancel drag") { runOnMain { host.windowLayer.translationY == 0f && states.current == 0 } }
+                swipe(3, 175f)
+                runOnMain {
+                    assertEquals("workspace after release", 1, states.current)
+                    assertTrue("outgoing window in hidden set", initial in states.hidden)
+                }
+                await("settle on empty workspace") { runOnMain { host.windowLayer.translationY == 0f } }
+                runOnMain {
+                    assertEquals("workspace after settling", 1, states.current)
+                    assertFalse("outgoing window still visible", host.columnViews.getValue(initial).isShown)
+                }
+                swipe(3, -175f)
+                await("restore focus") { runOnMain {
+                    states.current == 0 && host.windowLayer.translationY == 0f && niriManager(activity).isFocused(initial)
+                } }
+                swipe(4, 180f)
+                await("overview opens") { runOnMain { states.overview?.isShown == true } }
+                swipe(4, -180f)
+                await("overview closes") { runOnMain { states.overview == null } }
+                for (duration in listOf(80, 140)) {
+                    for (hz in listOf(60, 90, 120)) {
+                        val frames = kotlin.math.ceil(duration * hz / 1000.0).toInt()
+                        for (i in 0..frames) {
+                            val unit = (1000f * i / (duration * hz)).coerceAtMost(1f)
+                            val rest = 1.0 - unit
+                            val qt = 1.0 - rest * rest * rest
+                            val android = MaterialSurfaceControls.pageEase.getInterpolation(unit)
+                            assertEquals("OutCubic hz=$hz frame=$i", qt, android.toDouble(), 0.0000002)
+                            assertEquals(Math.round(28.0 * (1.0 - qt)), Math.round(28.0 * (1.0 - android)))
+                        }
+                    }
+                }
+                for (k in listOf(800.0, 1000.0)) {
+                    val spring = NiriDesktopSpring(k)
+                    val seconds = -kotlin.math.ln(0.0001) / kotlin.math.sqrt(k)
+                    assertEquals(kotlin.math.ceil(seconds * 1000).toLong(), spring.durationMs)
+                    for (hz in listOf(60, 90, 120)) {
+                        val frames = kotlin.math.ceil(seconds * hz).toInt()
+                        for (frame in 0..frames) {
+                            val t = (frame / (hz * seconds)).toFloat().coerceAtMost(1f)
+                            val x = t * seconds * kotlin.math.sqrt(k)
+                            val expected = if (t == 1f) 1f else (1 - (1 + x) * kotlin.math.exp(-x)).toFloat()
+                            assertEquals("k=$k hz=$hz frame=$frame", expected.toRawBits(), spring.getInterpolation(t).toRawBits())
+                        }
+                    }
+                }
+            }
+        } finally {
+            store.save(original)
+            val editor = onboarding.edit()
+            if (old == null) editor.remove("onboarding_complete_v1") else editor.putBoolean("onboarding_complete_v1", old)
+            assertTrue(editor.commit())
         }
     }
 

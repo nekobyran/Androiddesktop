@@ -121,6 +121,7 @@ internal fun MainActivity.DesktopHost.buildDesktopShell(): View {
             customization = customizationStore.load()
             // 纯色模式必须在解析任何图标之前生效，否则首帧还是彩色图标。
             MonochromeIconTint.setEnabled(customization.monochromeIcons)
+            Material3Tokens.surfaces = customization.surfaces
 
             desktopLayer = MobileHomeGestureLayout(
                 context = this,
@@ -898,7 +899,9 @@ private fun MainActivity.DesktopHost.applyDesktopCustomizationNow(updated: Deskt
     with(shellLayoutState) {
         with(hostActivity) {
             val previous = customization
+            Material3Tokens.surfaces = updated.surfaces
             val colorSchemeChanged = previous.themeMode != updated.themeMode ||
+                (updated.colorSource == DesktopColorSource.Wallpaper && previous.wallpaperColorSeedArgb != updated.wallpaperColorSeedArgb) ||
                 previous.colorSource != updated.colorSource ||
                 (updated.colorSource == DesktopColorSource.Custom && previous.customColorSeedArgb != updated.customColorSeedArgb)
                             val displayModeChanged = previous.displayMode != updated.displayMode

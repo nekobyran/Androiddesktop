@@ -3,6 +3,7 @@ package io.github.androiddesktop
 import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Point
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.StateListDrawable
 import android.text.TextUtils
 import android.view.DragEvent
@@ -33,6 +34,7 @@ import kotlin.math.roundToInt
  * 交互参考 niri-wm/niri 的 docs/wiki/Overview.md，背景分层参考
  * ech678/Nyxuri 的 shell/plugins/wallpaper/OverviewWallpaper.qml。
  * 空间顺序和尾部空工作区来自 workspacePlan，序号只用于显示。
+ * 概览预览复用 NiriWindowMotion 的现有预览缓存，隐藏工作区也读取缓存或即时抓帧。
  */
 internal class NiriOverview(
     context: Context,
@@ -56,6 +58,22 @@ internal class NiriOverview(
     )
     private val spring = NiriDesktopSpring(800.0)
     private var closing = false
+    private data class Target(val slot: Int, val tile: Int)
+
+    private inner class WorkspaceEntry(
+        val index: Int,
+        val number: Int,
+        val space: Int,
+    ) {
+        val tiles = mutableListOf<WindowTile>()
+        lateinit var row: LinearLayout
+        var strip: HorizontalScrollView? = null
+    }
+
+    private val workspaces = mutableListOf<WorkspaceEntry>()
+    private var selected = Target(0, -1)
+    private var initialFocusPending = true
+    private val handledKeys = mutableSetOf<Int>()
 
     init {
         elevation = dp(32).toFloat()
@@ -84,24 +102,21 @@ internal class NiriOverview(
             val members = grouped[space].orEmpty().sortedWith(
                 compareBy<NiriWindowState> { it.columnSeq }.thenBy { it.rowIndex }
             )
-            val row = workspaceRow(index + 1, space, members)
+            val entry = WorkspaceEntry(index, index + 1, space)
+            val row = workspaceRow(entry, members)
+            entry.row = row
+            workspaces.add(entry)
             rows.addView(row, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
                 topMargin = dp(6)
                 bottomMargin = dp(6)
             })
-            if (space == current) {
-                scroll.doOnLayout {
-                    if (!isInTouchMode && !row.hasFocus()) row.requestFocus()
-                    scroll.scrollTo(0, row.top - (scroll.height - row.height) / 2)
-                }
-            }
         }
+        selected = initialSelection()
     }
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         ViewCompat.requestApplyInsets(this)
-        requestFocus()
         if (!closing && !AppMotion.reducedMotion(context)) {
             alpha = 0f
             scaleX = 2f
@@ -111,6 +126,14 @@ internal class NiriOverview(
                 .setInterpolator(spring)
                 .start()
         }
+    }
+
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        super.onLayout(changed, left, top, right, bottom)
+        if (!initialFocusPending) return
+        initialFocusPending = false
+        if (closing) return
+        if (!focusSelection(selected, reveal = true)) requestFocus()
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -142,7 +165,9 @@ internal class NiriOverview(
         ) { dismiss() }, WRAP_CONTENT, WRAP_CONTENT)
     }
 
-    private fun workspaceRow(number: Int, space: Int, members: List<NiriWindowState>): LinearLayout {
+    private fun workspaceRow(entry: WorkspaceEntry, members: List<NiriWindowState>): LinearLayout {
+        val space = entry.space
+        val number = entry.number
         val active = space == current
         val row = LinearLayout(context).apply {
             gravity = Gravity.CENTER_VERTICAL
@@ -156,12 +181,18 @@ internal class NiriOverview(
             background = StateListDrawable().apply {
                 addState(intArrayOf(android.R.attr.state_activated),
                     M3.surface(M3.PrimaryContainer, dp(24), M3.Primary, dp(3)))
+                addState(intArrayOf(android.R.attr.state_focused),
+                    M3.surface(M3.PrimaryContainer, dp(24), M3.Primary, dp(3)))
                 val fill = if (active) ColorUtils.blendARGB(M3.SurfaceContainer, M3.Primary, 0.08f)
                     else M3.SurfaceContainer
                 addState(intArrayOf(), M3.surface(fill, dp(24), if (active) M3.Primary else null, dp(2)))
             }
             foreground = M3.ripple(ColorUtils.setAlphaComponent(M3.Primary, 0), dp(24))
             isFocusable = true
+            isFocusableInTouchMode = true
+            setOnFocusChangeListener { _, hasFocus ->
+                if (hasFocus) selected = Target(entry.index, -1)
+            }
             setOnClickListener { if (!closing) onPick(space, null) }
             DesktopCapsuleControls.installPressFeedback(this)
             addView(TextView(context).apply {
@@ -188,7 +219,7 @@ internal class NiriOverview(
                 importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
             }
         } else {
-            windowStrip(space, members)
+            windowStrip(entry, members)
         }
         row.addView(FrameLayout(context).apply {
             addView(content, LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.CENTER))
@@ -196,27 +227,28 @@ internal class NiriOverview(
         return row
     }
 
-    private fun windowStrip(space: Int, members: List<NiriWindowState>) = HorizontalScrollView(context).apply {
+    private fun windowStrip(entry: WorkspaceEntry, members: List<NiriWindowState>) = HorizontalScrollView(context).apply {
+        entry.strip = this
         isHorizontalScrollBarEnabled = false
         val strip = LinearLayout(context)
         addView(strip, WRAP_CONTENT, WRAP_CONTENT)
         members.forEachIndexed { index, window ->
             val ratio = window.bounds.run { width().toFloat() / height().coerceAtLeast(1) }
             val width = (previewHeight * ratio.coerceIn(0.8f, 1.85f)).roundToInt().coerceAtLeast(dp(116))
-            val tile = WindowTile(space, window)
+            val tile = WindowTile(entry.index, entry.space, window, index)
+            entry.tiles.add(tile)
             strip.addView(tile, LinearLayout.LayoutParams(width, WRAP_CONTENT).apply {
                 if (index > 0) marginStart = dp(10)
             })
-            if (window.focused && space == current) {
-                doOnLayout {
-                    if (!isInTouchMode) tile.requestFocus()
-                    scrollTo(tile.left - (it.width - tile.width) / 2, 0)
-                }
-            }
         }
     }
 
-    private inner class WindowTile(space: Int, window: NiriWindowState) :
+    private inner class WindowTile(
+        val slotIndex: Int,
+        val space: Int,
+        val window: NiriWindowState,
+        val tileIndex: Int,
+    ) :
         LinearLayout(this@NiriOverview.context) {
         private val drag = DragStartHelper(this) { view, helper ->
             val hotspot = Point().also(helper::getTouchPosition)
@@ -234,12 +266,20 @@ internal class NiriOverview(
             orientation = VERTICAL
             contentDescription = window.app.label
             isFocusable = true
+            isFocusableInTouchMode = true
             isSelected = focused
+            setOnFocusChangeListener { _, hasFocus ->
+                if (hasFocus) selected = Target(slotIndex, tileIndex)
+            }
             val radius = dp(MaterialSurfaceControls.CARD_CORNER_DP)
-            background = M3.surface(
-                M3.SurfaceContainerHigh, radius, if (focused) M3.Primary else M3.OutlineVariant,
-                if (focused) dp(2) else dp(1),
-            )
+            background = StateListDrawable().apply {
+                addState(intArrayOf(android.R.attr.state_focused),
+                    M3.surface(M3.PrimaryContainer, radius, M3.Primary, dp(2)))
+                addState(intArrayOf(), M3.surface(
+                    M3.SurfaceContainerHigh, radius, if (focused) M3.Primary else M3.OutlineVariant,
+                    if (focused) dp(2) else dp(1),
+                ))
+            }
             foreground = M3.ripple(ColorUtils.setAlphaComponent(M3.Primary, 0), radius)
             setPadding(dp(4), dp(4), dp(4), dp(4))
             addView(ImageView(context).apply {
@@ -292,20 +332,29 @@ internal class NiriOverview(
         if (source == null) {
             image.setPadding(inset, inset, inset, inset)
             image.setImageDrawable(icon)
+            loadExternalIcon(image, app, builtin)
         } else {
             // 缓存淘汰帧时由 WindowFrameStore 自动切回图标。
             val fallback = icon.toBitmap(size, size)
             image.doOnDetach { NiriWindowMotion.unbindPreview(image) }
-            if (source.isShown) {
-                NiriWindowMotion.captureHoverPreview(source, image, fallback, inset) {
-                    image.isAttachedToWindow && !closing && frameOf(window.windowId) === source
-                }
-                return
-            }
             if (NiriWindowMotion.bindMinimizedPreview(source, image, fallback, inset)) return
+            val pendingFallback = image.drawable
+            NiriWindowMotion.captureHoverPreview(source, image, fallback, inset) {
+                image.isAttachedToWindow && !closing && frameOf(window.windowId) === source
+            }
+            loadExternalIcon(image, app, builtin, pendingFallback)
+            return
         }
+    }
+
+    private fun loadExternalIcon(
+        image: ImageView,
+        app: DesktopApp,
+        builtin: Drawable?,
+        expected: Drawable? = null,
+    ) {
         if (builtin != null || app.packageName.isEmpty()) return
-        val pendingIcon = image.drawable
+        val pendingIcon = expected ?: image.drawable
         val packages = context.packageManager
         ForkJoinPool.commonPool().execute {
             val external = try {
@@ -389,17 +438,156 @@ internal class NiriOverview(
         return true
     }
 
+    private fun initialSelection(): Target {
+        if (workspaces.isEmpty()) return Target(0, -1)
+        val currentSlot = workspaces.indexOfFirst { it.space == current }
+        if (currentSlot >= 0) {
+            val entry = workspaces[currentSlot]
+            val focusedTile = entry.tiles.indexOfFirst { it.window.focused }
+            return when {
+                focusedTile >= 0 -> Target(currentSlot, focusedTile)
+                entry.tiles.isNotEmpty() -> Target(currentSlot, 0)
+                else -> Target(currentSlot, -1)
+            }
+        }
+        val focusedSlot = workspaces.indexOfFirst { entry -> entry.tiles.any { it.window.focused } }
+        if (focusedSlot >= 0) {
+            val entry = workspaces[focusedSlot]
+            return Target(focusedSlot, entry.tiles.indexOfFirst { it.window.focused }.coerceAtLeast(0))
+        }
+        return Target(0, if (workspaces.first().tiles.isEmpty()) -1 else 0)
+    }
+
+    private fun focusedWorkspaceTarget(): Target? {
+        val focused = findFocus() ?: return null
+        if (focused is WindowTile) return Target(focused.slotIndex, focused.tileIndex)
+        val entry = workspaces.firstOrNull { it.row.hasFocus() } ?: return null
+        return Target(entry.index, -1)
+    }
+
+    private fun navigationTarget(): Target = focusedWorkspaceTarget() ?: selected
+
+    private fun focusSelection(target: Target, reveal: Boolean = true): Boolean {
+        if (closing) return false
+        val entry = workspaces.getOrNull(target.slot) ?: return false
+        val view: View
+        val actual: Target
+        if (target.tile in entry.tiles.indices) {
+            view = entry.tiles[target.tile]
+            actual = target
+        } else {
+            view = entry.row
+            actual = Target(target.slot, -1)
+        }
+        selected = actual
+        if (!view.requestFocus()) return false
+        if (reveal) reveal(entry, view)
+        return true
+    }
+
+    private fun reveal(entry: WorkspaceEntry, view: View) {
+        val maxY = (rows.height - scroll.height).coerceAtLeast(0)
+        val y = (entry.row.top - (scroll.height - entry.row.height) / 2).coerceIn(0, maxY)
+        scroll.scrollTo(0, y)
+        if (view !is WindowTile) return
+        val strip = entry.strip ?: return
+        val maxX = (strip.getChildAt(0)?.width?.minus(strip.width) ?: 0).coerceAtLeast(0)
+        val x = (view.left - (strip.width - view.width) / 2).coerceIn(0, maxX)
+        strip.scrollTo(x, 0)
+    }
+
+    private fun navigateHorizontal(offset: Int): Boolean {
+        val target = navigationTarget()
+        val entry = workspaces.getOrNull(target.slot) ?: return true
+        if (entry.tiles.isEmpty()) return true
+        val tile = if (target.tile < 0) 0
+        else (target.tile + offset).coerceIn(0, entry.tiles.lastIndex)
+        if (tile != target.tile) focusSelection(Target(entry.index, tile))
+        return true
+    }
+
+    private fun navigateVertical(offset: Int): Boolean {
+        if (workspaces.isEmpty()) return true
+        val target = navigationTarget()
+        val next = (target.slot + offset).coerceIn(0, workspaces.lastIndex)
+        if (next == target.slot) return true
+        val entry = workspaces[next]
+        val tile = if (entry.tiles.isEmpty()) -1 else target.tile.coerceAtLeast(0).coerceAtMost(entry.tiles.lastIndex)
+        focusSelection(Target(next, tile))
+        return true
+    }
+
+    private fun moveFocusedWindow(offset: Int, event: KeyEvent): Boolean {
+        val target = focusedWorkspaceTarget() ?: return false
+        val entry = workspaces.getOrNull(target.slot) ?: return false
+        val tile = entry.tiles.getOrNull(target.tile) ?: return true
+        if (event.repeatCount > 0) return true
+        val destination = workspaces.getOrNull(target.slot + offset) ?: return true
+        if (!closing) onMove(tile.window.windowId, destination.space)
+        return true
+    }
+
+    private fun activateFocused(): Boolean {
+        val target = focusedWorkspaceTarget() ?: return false
+        val entry = workspaces.getOrNull(target.slot) ?: return false
+        val windowId = entry.tiles.getOrNull(target.tile)?.window?.windowId
+        if (!closing) onPick(entry.space, windowId)
+        return true
+    }
+
+    private fun handleKeyDown(event: KeyEvent): Boolean {
+        if (event.isAltPressed || event.isMetaPressed) return false
+        val move = event.isCtrlPressed || event.isShiftPressed
+        return when (event.keyCode) {
+            KeyEvent.KEYCODE_DPAD_LEFT -> if (move) true else navigateHorizontal(-1)
+            KeyEvent.KEYCODE_DPAD_RIGHT -> if (move) true else navigateHorizontal(1)
+            KeyEvent.KEYCODE_DPAD_UP -> if (move) moveFocusedWindow(-1, event) else navigateVertical(-1)
+            KeyEvent.KEYCODE_DPAD_DOWN -> if (move) moveFocusedWindow(1, event) else navigateVertical(1)
+            KeyEvent.KEYCODE_ENTER,
+            KeyEvent.KEYCODE_NUMPAD_ENTER,
+            KeyEvent.KEYCODE_DPAD_CENTER,
+            -> {
+                if (move || focusedWorkspaceTarget() == null) return false
+                if (event.repeatCount == 0) activateFocused()
+                true
+            }
+            else -> false
+        }
+    }
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (event.keyCode == KeyEvent.KEYCODE_ESCAPE || event.keyCode == KeyEvent.KEYCODE_BACK) {
             if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) dismiss()
             return true
         }
+        if (event.action == KeyEvent.ACTION_UP && handledKeys.remove(event.keyCode)) return true
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            if (closing) return handledKeys.contains(event.keyCode) || super.dispatchKeyEvent(event)
+            if (handleKeyDown(event)) {
+                handledKeys.add(event.keyCode)
+                return true
+            }
+        }
         return super.dispatchKeyEvent(event)
+    }
+
+    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        if (!closing && event.actionMasked == MotionEvent.ACTION_SCROLL) {
+            val vertical = event.getAxisValue(MotionEvent.AXIS_VSCROLL)
+            if (vertical != 0f) {
+                val target = navigationTarget()
+                val destination = workspaces.getOrNull(target.slot + if (vertical > 0f) -1 else 1)
+                if (destination != null) onPick(destination.space, null)
+                return true
+            }
+        }
+        return super.dispatchGenericMotionEvent(event)
     }
 
     fun dismiss() {
         if (closing) return
         closing = true
+        handledKeys.clear()
         stopScrolling()
         animate().cancel()
         if (!isLaidOut || AppMotion.reducedMotion(context)) {
@@ -416,6 +604,7 @@ internal class NiriOverview(
     }
 
     override fun onDetachedFromWindow() {
+        handledKeys.clear()
         stopScrolling()
         super.onDetachedFromWindow()
     }

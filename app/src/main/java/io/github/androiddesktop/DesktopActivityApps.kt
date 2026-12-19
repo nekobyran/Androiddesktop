@@ -321,6 +321,12 @@ internal fun MainActivity.DesktopHost.openRemoteWindow(target: RemoteHostWindows
     }
 }
 
+internal fun MainActivity.DesktopHost.openSettingsPage(page: String) {
+    openAppFromChrome(settingsApp())
+    val id = niriManager.snapshot().focusedWindowId
+    settingsPanels[id]?.openPage(page)
+}
+
 internal fun MainActivity.DesktopHost.settingsApp(): DesktopApp = with(applicationsState) {
     with(hostActivity) {
         DesktopApp(

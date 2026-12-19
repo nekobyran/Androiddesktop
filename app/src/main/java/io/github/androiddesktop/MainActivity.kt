@@ -972,7 +972,15 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         }
     }
 
-        override fun onCreate(savedInstanceState: Bundle?) {
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        if (::niriManager.isInitialized) {
+            val focused = niriManager.snapshot().focusedWindowId
+            settingsPanels[focused]?.visiblePage()?.let { outState.putString("desktop_settings_page", it) }
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
         desktopOnboardingDefaults.captureFreshEligibility()
         applyDebugWindowRouteOverride(preserveExistingIfAbsent = true)
         // 旋转/重建不是用户主动打开应用的请求，不重复自动跳转调试目标。
@@ -1015,6 +1023,9 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         registerLauncherPackageReceiver()
         customization = customizationStore.load()
         setContentView(buildDesktopShell())
+        savedInstanceState?.getString("desktop_settings_page")?.let { page ->
+            rootLayer.post { desktopHost.openSettingsPage(page) }
+        }
         backgroundWindowReceiver = BackgroundWindowReceiver(desktopHost).also { it.register(this) }
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -1024,8 +1035,8 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
                 val focusedId = niriManager.snapshot().focusedWindowId
                 if (webAppPanels[focusedId]?.handleBack() == true) return
                 if (browserPanels[focusedId]?.handleBack() == true) return
+                if (settingsPanels[focusedId]?.handleBack() == true) return
                 if (customization.displayMode == DesktopDisplayMode.Android && focusedId in mobileHostedWasFullscreen) {
-                    if (settingsPanels[focusedId]?.handleBack() == true) return
                     removeColumn(focusedId)
                     return
                 }
@@ -1705,7 +1716,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     private fun buildWindowFreezeTarget(): WindowFreezeController.FreezeTarget = desktopHost.buildWindowFreezeTarget()
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
-        if (desktopHost.handleWorkspaceGesture(event) { cancel -> super.dispatchTouchEvent(cancel) }) return true
+        if (desktopHost.windowManagementState.spaces.swipe.dispatch(desktopHost, event) { cancel -> super.dispatchTouchEvent(cancel) }) return true
         return super.dispatchTouchEvent(event)
     }
 
@@ -1738,6 +1749,14 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
             if (event.action == KeyEvent.ACTION_UP) dismissTopmostDesktopOverlay()
             return true
         }
+        val overview = desktopHost.windowManagementState.spaces.overview
+        if (overview != null && !event.isAltPressed && !event.isMetaPressed &&
+            event.keyCode in listOf(
+                KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN,
+                KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT,
+                KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER, KeyEvent.KEYCODE_DPAD_CENTER,
+            )
+        ) return overview.dispatchKeyEvent(event)
         if (desktopDialogKeyCallbacks.isNotEmpty() && ::niriManager.isInitialized && !hasDismissibleDesktopOverlay()) {
             val focusedId = niriManager.snapshot().focusedWindowId
             if (focusedId !in minimizedWindowIds && focusedId !in closingWindowIds) {
@@ -1973,6 +1992,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         aswSessions.clear()
         pendingAswSessions.values.toList().forEach { it.close() }
         pendingAswSessions.clear()
+        desktopHost.windowManagementState.spaces.slide.clear()
         WorkbenchBridge.clear()
         mobileThumbCache.clear()
         desktopFileDropController.dispose()

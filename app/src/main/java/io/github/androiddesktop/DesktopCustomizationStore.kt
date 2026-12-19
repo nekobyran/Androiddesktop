@@ -76,6 +76,8 @@ enum class AndroidAppLaunchStyle {
 }
 
 
+enum class DesktopClockMode { System, Twelve, TwentyFour }
+
 enum class DesktopWindowMode {
     Rules,
     Freeform,
@@ -162,6 +164,34 @@ enum class DesktopWallpaperMode {
 
 const val BUILT_IN_WALLPAPER_ID = "androiddesktop://wallpaper/default"
 
+enum class DesktopCorner(val label: String, val key: String) {
+    TopLeft("左上角", "top-left"),
+    TopRight("右上角", "top-right"),
+    BottomLeft("左下角", "bottom-left"),
+    BottomRight("右下角", "bottom-right");
+
+    val defaultAction get() = if (this == TopLeft) CornerAction.Overview else CornerAction.Disabled
+}
+
+enum class CornerAction(val label: String, val key: String) {
+    Disabled("停用", "disabled"),
+    Overview("概览", "overview"),
+    Info("信息面板", "dashboard:info"),
+    Drawer("应用抽屉", "dashboard:drawer"),
+    Settings("控制中心", "quicksettings:settings"),
+    Network("无线局域网", "quicksettings:network"),
+    Bluetooth("蓝牙", "quicksettings:bluetooth"),
+    Audio("音频输出", "quicksettings:audio"),
+    Microphone("麦克风", "quicksettings:microphone"),
+}
+
+data class PanelAppearance(
+    val contrast: Int = 10,
+    val roundness: Int = 100,
+    val borders: Boolean = false,
+    val borderOpacity: Int = 35,
+)
+
 data class DesktopCustomization(
     val displayMode: DesktopDisplayMode = DesktopDisplayMode.Android,
     val androidLaunchStyle: AndroidAppLaunchStyle = AndroidAppLaunchStyle.Direct,
@@ -180,6 +210,7 @@ data class DesktopCustomization(
                 val windowRoute: DesktopWindowRoute = DesktopWindowRoute.VirtualDisplayWorkspace,
     val privilegeChannel: DesktopPrivilegeChannel = DesktopPrivilegeChannel.Auto,
     val themeMode: DesktopThemeMode = DesktopThemeMode.System,
+    val surfaces: PanelAppearance = PanelAppearance(),
 
     val colorSource: DesktopColorSource = DesktopColorSource.Custom,
     val customColorSeedArgb: Int = 0xFF6750A4.toInt(),
@@ -284,8 +315,9 @@ data class DesktopCustomization(
     val monochromeIcons: Boolean = false,
     val autoHideDock: Boolean = false,
     val doubleClickOpen: Boolean = false,
+    val clockFormat: DesktopClockMode = DesktopClockMode.System,
     val workspaceGestures: Boolean = true,
-    val overviewHotCorner: Boolean = false,
+    val corners: Map<DesktopCorner, CornerAction> = DesktopCorner.entries.associateWith { it.defaultAction },
     val windowSnappingEnabled: Boolean = true,
     val windowTransitionStyle: DesktopWindowTransitionStyle = DesktopWindowTransitionStyle.OvershootScale,
     val chromeLaunchStyle: DesktopChromeLaunchStyle = DesktopChromeLaunchStyle.Original,
@@ -323,6 +355,9 @@ class DesktopCustomizationStore(context: Context) {
 
     fun displayMode(): DesktopDisplayMode = enumValue(ENUM_DESKTOP_DISPLAY_MODE, PREF_DESKTOP_DISPLAY_MODE, DesktopCustomization.Default.displayMode)
 
+    internal fun clockMode(): DesktopClockMode =
+        prefs.getString(PREF_CLOCK_FORMAT, null)?.let(DesktopClockMode::valueOf) ?: DesktopClockMode.System
+
     fun load(): DesktopCustomization {
         migrateLegacyWindowTransitions()
         val finderCornerRadius = normalizedInt(PREF_FINDER_CORNER_RADIUS, DesktopCustomization.Default.finderCornerRadiusDp, SETTING_FINDER_CORNER_RADIUS_DP)
@@ -347,6 +382,14 @@ class DesktopCustomizationStore(context: Context) {
                                                                                                                                                                                                                                                                 windowRoute = DebugWindowRouteOverride.route ?: windowRouteValue(),
         privilegeChannel = enumValue(ENUM_PRIVILEGE_CHANNEL, PREF_PRIVILEGE_CHANNEL, DesktopCustomization.Default.privilegeChannel),
         themeMode = enumValue(ENUM_THEME_MODE, PREF_THEME_MODE, DesktopCustomization.Default.themeMode),
+        surfaces = DesktopCustomization.Default.surfaces.run {
+            PanelAppearance(
+                prefs.getInt("surface_contrast", contrast),
+                prefs.getInt("surface_roundness", roundness),
+                prefs.getBoolean("surface_borders", borders),
+                prefs.getInt("surface_border_opacity", borderOpacity),
+            )
+        },
 
         colorSource = enumValue(ENUM_COLOR_SOURCE, PREF_COLOR_SOURCE, DesktopCustomization.Default.colorSource),
         customColorSeedArgb = prefs.getInt(PREF_CUSTOM_COLOR_SEED, DesktopCustomization.Default.customColorSeedArgb),
@@ -450,8 +493,15 @@ class DesktopCustomizationStore(context: Context) {
         monochromeIcons = prefs.getBoolean(PREF_MONOCHROME_ICONS, DesktopCustomization.Default.monochromeIcons),
         autoHideDock = prefs.getBoolean(PREF_AUTO_HIDE_DOCK, DesktopCustomization.Default.autoHideDock),
         doubleClickOpen = prefs.getBoolean(PREF_DOUBLE_CLICK_OPEN, DesktopCustomization.Default.doubleClickOpen),
+        clockFormat = clockMode(),
         workspaceGestures = prefs.getBoolean(PREF_WORKSPACE_GESTURES, DesktopCustomization.Default.workspaceGestures),
-        overviewHotCorner = prefs.getBoolean(PREF_OVERVIEW_CORNER, DesktopCustomization.Default.overviewHotCorner),
+        corners = DesktopCorner.entries.associateWith { corner ->
+            val key = prefs.getString("hot_corner_${corner.key}", null)
+            CornerAction.entries.find { it.key == key } ?: when {
+                corner == DesktopCorner.TopLeft && !prefs.getBoolean(PREF_OVERVIEW_CORNER, true) -> CornerAction.Disabled
+                else -> corner.defaultAction
+            }
+        },
         windowSnappingEnabled = prefs.getBoolean(PREF_WINDOW_SNAPPING, DesktopCustomization.Default.windowSnappingEnabled),
         windowTransitionStyle = enumValue(ENUM_WINDOW_TRANSITION_STYLE, PREF_WINDOW_TRANSITION_STYLE, DesktopCustomization.Default.windowTransitionStyle),
         chromeLaunchStyle = enumValue(ENUM_CHROME_LAUNCH_STYLE, PREF_CHROME_LAUNCH_STYLE, DesktopCustomization.Default.chromeLaunchStyle),
@@ -513,6 +563,10 @@ class DesktopCustomizationStore(context: Context) {
                         .putString(PREF_WINDOW_ROUTE, value.windowRoute.name)
             .putString(PREF_PRIVILEGE_CHANNEL, value.privilegeChannel.name)
             .putString(PREF_THEME_MODE, value.themeMode.name)
+            .putInt("surface_contrast", value.surfaces.contrast)
+            .putInt("surface_roundness", value.surfaces.roundness)
+            .putBoolean("surface_borders", value.surfaces.borders)
+            .putInt("surface_border_opacity", value.surfaces.borderOpacity)
 
             .putString(PREF_COLOR_SOURCE, value.colorSource.name)
             .putInt(PREF_CUSTOM_COLOR_SEED, value.customColorSeedArgb)
@@ -618,8 +672,11 @@ class DesktopCustomizationStore(context: Context) {
             .putBoolean(PREF_MONOCHROME_ICONS, value.monochromeIcons)
             .putBoolean(PREF_AUTO_HIDE_DOCK, value.autoHideDock)
             .putBoolean(PREF_DOUBLE_CLICK_OPEN, value.doubleClickOpen)
+            .putString(PREF_CLOCK_FORMAT, value.clockFormat.name)
             .putBoolean(PREF_WORKSPACE_GESTURES, value.workspaceGestures)
-            .putBoolean(PREF_OVERVIEW_CORNER, value.overviewHotCorner)
+            .apply {
+                for ((corner, action) in value.corners) putString("hot_corner_${corner.key}", action.key)
+            }
             .putBoolean(PREF_WINDOW_SNAPPING, value.windowSnappingEnabled)
             .putString(PREF_WINDOW_TRANSITION_STYLE, value.windowTransitionStyle.name)
             .putString(PREF_CHROME_LAUNCH_STYLE, value.chromeLaunchStyle.name)
@@ -951,6 +1008,7 @@ class DesktopCustomizationStore(context: Context) {
         const val PREF_MONOCHROME_ICONS = "monochrome_icons"
         const val PREF_AUTO_HIDE_DOCK = "auto_hide_dock"
         const val PREF_DOUBLE_CLICK_OPEN = "double_click_open"
+        const val PREF_CLOCK_FORMAT = "desktop_clock_format"
         const val PREF_WORKSPACE_GESTURES = "workspace_gestures"
         const val PREF_OVERVIEW_CORNER = "overview_hot_corner"
         const val PREF_WINDOW_SNAPPING = "window_snapping_enabled"

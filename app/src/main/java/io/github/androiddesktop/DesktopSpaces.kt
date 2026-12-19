@@ -14,10 +14,10 @@ import kotlin.math.ceil
 /** Android view membership for the ordered workspace IDs returned by the Rust core. */
 internal class DesktopSpaces {
     var scratchpadId: Int? = null
-    var gesture = 0
-    var originX = 0f
-    var originY = 0f
-    var atCorner = false
+    val swipe = DesktopSwipe()
+    val slide = WorkspaceSlide()
+    val viewportOffsets = mutableMapOf<Int, Int>()
+    var atCorner: DesktopCorner? = null
     var lastScroll = -150L
     var current = 0
     var previous = -1
@@ -63,7 +63,11 @@ internal fun MainActivity.DesktopHost.syncSpaces(state: NiriWorkspaceState) {
         if (id !in minimizedWindowIds && id !in closingWindowIds) columnViews[id]?.visibility = View.VISIBLE
     }
     for (id in hide) {
-        if (id !in minimizedWindowIds && id !in closingWindowIds) columnViews[id]?.visibility = View.INVISIBLE
+        if (id in minimizedWindowIds || id in closingWindowIds) continue
+        val view = columnViews[id] ?: continue
+        // Opening animations restore VISIBLE on completion. End them before hiding this workspace.
+        if (id !in spaces.hidden) NiriWindowMotion.cancelWindowMotion(view)
+        view.visibility = View.INVISIBLE
     }
     spaces.hidden.clear()
     spaces.hidden.addAll(hide)
@@ -128,7 +132,7 @@ internal fun MainActivity.DesktopHost.stepTab(id: Int, delta: Int): Boolean {
 
 // niri 87b8944, niri-config/src/animations.rs and src/animation/spring.rs.
 // Unit mass, critical damping. Time is in seconds until the Android animator boundary.
-internal class NiriDesktopSpring(stiffness: Double) : TimeInterpolator {
+internal class NiriDesktopSpring(stiffness: Double, private val initialSpeed: Double = 0.0) : TimeInterpolator {
     private val decay = sqrt(stiffness)
     private val seconds = -ln(0.0001) / decay
     val durationMs = ceil(seconds * 1000).toLong()
@@ -136,18 +140,29 @@ internal class NiriDesktopSpring(stiffness: Double) : TimeInterpolator {
     override fun getInterpolation(input: Float): Float {
         if (input >= 1f) return 1f
         val t = input * seconds * decay
-        return (1.0 - (1.0 + t) * exp(-t)).toFloat()
+        return (1.0 - (1.0 + t - initialSpeed * input * seconds) * exp(-t)).toFloat()
     }
 }
 
-private val workspaceSpring = NiriDesktopSpring(1000.0)
-
-private fun MainActivity.DesktopHost.switchSpace(action: Int, moving: Int? = null, focusId: Int? = null, wholeColumn: Boolean = false) {
+internal fun MainActivity.DesktopHost.switchSpace(
+    action: Int,
+    moving: Int? = null,
+    focusId: Int? = null,
+    wholeColumn: Boolean = false,
+    progress: Float = 0f,
+    velocity: Float = 0f,
+) {
     val plan = spaces.plan(action)
     val old = spaces.current
     val next = plan[0]
-    if (next == old && moving == null) return
+    if (next == old && moving == null) {
+        spaces.slide.clear()
+        return
+    }
     val snapshot = niriManager.snapshot()
+    val animate = old != next && spaces.overview == null && !AppMotion.reducedMotion(hostActivity)
+    if (animate) spaces.slide.outgoing(this, old) else spaces.slide.clear()
+    spaces.viewportOffsets[old] = snapshot.scrollX
     val focused = snapshot.focusedWindowId
     if (focused >= 0 && focused != moving) spaces.focus[old] = focused
     if (moving != null) {
@@ -168,14 +183,12 @@ private fun MainActivity.DesktopHost.switchSpace(action: Int, moving: Int? = nul
     val visible = snapshot.windows.map { it.windowId }.filter {
         it !in minimizedWindowIds && it !in closingWindowIds && columnViews[it]?.visibility == View.VISIBLE
     }
-    val layout = niriManager.layout(visible.toIntArray(), windowLayer.width, windowLayer.height)
-    applyWorkspaceState(if (target != null && target in visible) niriManager.focusWindow(target) else layout)
-    windowLayer.animate().cancel()
-    windowLayer.translationY = 0f
-    if (old != next && !AppMotion.reducedMotion(hostActivity)) {
-        windowLayer.translationY = windowLayer.height * if (next > old) 1f else -1f
-        windowLayer.animate().translationY(0f).setDuration(workspaceSpring.durationMs).setInterpolator(workspaceSpring).start()
-    }
+    val layout = niriManager.layout(
+        visible.toIntArray(), windowLayer.width, windowLayer.height,
+        restoreScroll = spaces.viewportOffsets[next] ?: 0, restoreFocus = target,
+    )
+    applyWorkspaceState(layout, animateLayout = false)
+    if (animate) spaces.slide.settle(this, next.compareTo(old), progress, velocity)
     refreshDockApps()
 }
 
@@ -253,58 +266,32 @@ internal fun MainActivity.DesktopHost.workspaceScroll(event: MotionEvent): Boole
 }
 
 internal fun MainActivity.DesktopHost.trackOverviewCorner(event: MotionEvent) {
-    if (!isNiriManagerInitialized || !customization.overviewHotCorner ||
+    if (!isNiriManagerInitialized || !isRootLayerInitialized ||
         customization.displayMode != DesktopDisplayMode.Desktop) return
     if (event.actionMasked == MotionEvent.ACTION_HOVER_EXIT) {
-        spaces.atCorner = false
+        spaces.atCorner = null
         return
     }
-    if (event.actionMasked != MotionEvent.ACTION_HOVER_MOVE) return
-    val inside = event.x < dp(4) && event.y < dp(4)
-    if (inside && !spaces.atCorner && !hasDismissibleDesktopOverlay()) toggleSpaceOverview()
-    spaces.atCorner = inside
-}
-
-internal fun MainActivity.DesktopHost.handleWorkspaceGesture(
-    event: MotionEvent,
-    cancelChild: (MotionEvent) -> Unit,
-): Boolean {
-    if (event.actionMasked == MotionEvent.ACTION_DOWN) spaces.gesture = 0
-    if (event.actionMasked == MotionEvent.ACTION_POINTER_DOWN && event.pointerCount in 3..4 &&
-        isNiriManagerInitialized && customization.workspaceGestures &&
-        customization.displayMode == DesktopDisplayMode.Desktop &&
-        (!hasDismissibleDesktopOverlay() || spaces.overview != null)
-    ) {
-        if (spaces.gesture == 0) {
-            val cancel = MotionEvent.obtain(event)
-            cancel.action = MotionEvent.ACTION_CANCEL
-            cancelChild(cancel)
-            cancel.recycle()
-        }
-        spaces.gesture = event.pointerCount
-        spaces.originX = event.x
-        spaces.originY = event.y
+    if (event.actionMasked != MotionEvent.ACTION_HOVER_MOVE && event.actionMasked != MotionEvent.ACTION_HOVER_ENTER) return
+    val edge = dp(4)
+    val right = event.x >= rootLayer.width - edge
+    val bottom = event.y >= rootLayer.height - edge
+    val corner = when {
+        event.x < edge && event.y < edge -> DesktopCorner.TopLeft
+        right && event.y < edge -> DesktopCorner.TopRight
+        event.x < edge && bottom -> DesktopCorner.BottomLeft
+        right && bottom -> DesktopCorner.BottomRight
+        else -> null
     }
-    if (spaces.gesture == 0) return false
-    when (event.actionMasked) {
-        MotionEvent.ACTION_POINTER_UP -> if (spaces.gesture == event.pointerCount) {
-            val x = event.x - spaces.originX
-            val y = event.y - spaces.originY
-            val horizontal = kotlin.math.abs(x) > kotlin.math.abs(y)
-            if (maxOf(kotlin.math.abs(x), kotlin.math.abs(y)) >= dp(48)) {
-                when {
-                    spaces.gesture == 4 && !horizontal && y < 0 && spaces.overview == null -> toggleSpaceOverview()
-                    spaces.gesture == 4 && !horizontal && y > 0 -> spaces.overview?.dismiss()
-                    spaces.overview != null || spaces.gesture != 3 -> Unit
-                    horizontal -> executeDesktopAction(if (x < 0) DesktopShortcutAction.FocusNext else DesktopShortcutAction.FocusPrevious)
-                    else -> switchSpace(if (y < 0) -2 else -1)
-                }
-            }
-            spaces.gesture = -1
-        }
-        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> spaces.gesture = 0
+    if (corner == spaces.atCorner) return
+    spaces.atCorner = corner
+    if (corner == null || hasDismissibleDesktopOverlay()) return
+    when (val action = customization.corners.getValue(corner)) {
+        CornerAction.Disabled -> return
+        CornerAction.Overview -> toggleSpaceOverview()
+        CornerAction.Drawer -> toggleLauncher(true)
+        else -> desktopSystemUi?.openCornerPanel(action)
     }
-    return true
 }
 
 internal fun MainActivity.DesktopHost.runNumberedWorkspace(action: DesktopShortcutAction, id: Int?): Boolean {

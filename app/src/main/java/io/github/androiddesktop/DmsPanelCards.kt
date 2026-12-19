@@ -29,7 +29,6 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.text.TextUtils
-import android.text.format.DateFormat
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
@@ -43,7 +42,6 @@ import androidx.core.graphics.ColorUtils
 import com.google.android.material.slider.LabelFormatter
 import com.google.android.material.slider.Slider
 import java.text.DateFormatSymbols
-import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -654,7 +652,7 @@ internal class DmsClockCard(context: Context) : LinearLayout(context) {
 
     private fun bind(now: Calendar) {
         val hourOfDay = now.get(Calendar.HOUR_OF_DAY)
-        val hour = if (DateFormat.is24HourFormat(context)) {
+        val hour = if (DesktopClockFormat.uses24Hour(context)) {
             hourOfDay
         } else {
             when {
@@ -669,10 +667,9 @@ internal class DmsClockCard(context: Context) : LinearLayout(context) {
         hourOnes.text = hh[1].toString()
         minuteTens.text = mm[0].toString()
         minuteOnes.text = mm[1].toString()
-        dateView.text = SimpleDateFormat(
-            context.getString(R.string.dms_clock_date_pattern),
-            Locale.getDefault(),
-        ).format(now.time)
+        val date = DesktopClockFormat.date(context, now.timeInMillis)
+        val period = DesktopClockFormat.dayPeriod(context, now.timeInMillis)
+        dateView.text = if (period.isEmpty()) date else "$period · $date"
     }
 }
 
@@ -791,7 +788,7 @@ internal class DmsCalendarCard(context: Context) : LinearLayout(context) {
     }
 
     private fun refresh() {
-        monthTitle.text = SimpleDateFormat("MMMM yyyy", locale).format(display.time)
+        monthTitle.text = DesktopClockFormat.monthYear(context, display.timeInMillis)
         grid.removeAllViews()
 
         val now = Calendar.getInstance()
@@ -811,10 +808,7 @@ internal class DmsCalendarCard(context: Context) : LinearLayout(context) {
             cursor.add(Calendar.DAY_OF_MONTH, 1)
         }
 
-        val formatted = SimpleDateFormat(
-            context.getString(R.string.dms_calendar_date_pattern),
-            locale,
-        ).format(selected.time)
+        val formatted = DesktopClockFormat.date(context, selected.timeInMillis)
         selectedLabel.text = if (isSameDay(selected, now)) {
             context.getString(R.string.dms_calendar_selected_today, formatted)
         } else {
@@ -858,10 +852,7 @@ internal class DmsCalendarCard(context: Context) : LinearLayout(context) {
         return FrameLayout(context).apply {
             isClickable = true
             isFocusable = true
-            contentDescription = SimpleDateFormat(
-                context.getString(R.string.dms_calendar_cell_pattern),
-                locale,
-            ).format(day.time)
+            contentDescription = DesktopClockFormat.date(context, day.timeInMillis)
             AppMotion.installPressFeedback(this)
             setOnClickListener { select(day) }
             addView(label, FrameLayout.LayoutParams(circleSize, circleSize, Gravity.CENTER))

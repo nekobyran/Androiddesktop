@@ -6,6 +6,8 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.view.Gravity
 import android.view.View
@@ -13,7 +15,6 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
-import android.widget.TextClock
 import android.widget.TextView
 import androidx.core.content.ContextCompat
 import com.google.android.material.button.MaterialButton
@@ -30,8 +31,17 @@ internal class BottomBarInfo(
 ) : LinearLayout(context) {
     private var statusView: TextView? = null
     private var detailView: TextView? = null
+    private var clockView: TextView? = null
+    private var clockCardView: TextView? = null
     private var overlay: FrameLayout? = null
     private var receiverRegistered = false
+    private val handler = Handler(Looper.getMainLooper())
+    private val clockTicker = object : Runnable {
+        override fun run() {
+            updateClock()
+            handler.postDelayed(this, 1_000L)
+        }
+    }
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) = refreshStatus()
     }
@@ -39,19 +49,20 @@ internal class BottomBarInfo(
     init {
         orientation = if (direction.vertical) VERTICAL else HORIZONTAL
         gravity = Gravity.CENTER
-        if (showClock) addView(TextClock(context).apply {
-            format12Hour = "h:mm a"
-            format24Hour = "HH:mm"
-            textSize = 12f
-            setTextColor(Material3Tokens.OnSurface)
-            gravity = Gravity.CENTER
-            contentDescription = context.getString(R.string.bottom_bar_clock_description)
-            background = Material3Tokens.ripple(Material3Tokens.SurfaceContainerHighest, dp(10))
-            setPadding(dp(6), 0, dp(6), 0)
-            setOnClickListener { showCard(this, clock = true) }
-            minimumWidth = dp(56)
-            minimumHeight = dp(48)
-        }, LayoutParams(LayoutParams.WRAP_CONTENT, dp(48)))
+        if (showClock) {
+            clockView = TextView(context).apply {
+                text = DesktopClockFormat.time(context, System.currentTimeMillis())
+                textSize = 12f
+                setTextColor(Material3Tokens.OnSurface)
+                gravity = Gravity.CENTER
+                contentDescription = context.getString(R.string.bottom_bar_clock_description)
+                background = Material3Tokens.ripple(Material3Tokens.SurfaceContainerHighest, dp(10))
+                setPadding(dp(6), 0, dp(6), 0)
+                setOnClickListener { showCard(this, clock = true) }
+                minimumWidth = dp(56)
+                minimumHeight = dp(48)
+            }.also { addView(it, LayoutParams(LayoutParams.WRAP_CONTENT, dp(48))) }
+        }
         if (showSystemInfo) {
             statusView = TextView(context).apply {
                 textSize = 10f
@@ -70,6 +81,10 @@ internal class BottomBarInfo(
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        if (clockView != null) {
+            handler.removeCallbacks(clockTicker)
+            handler.post(clockTicker)
+        }
         if (statusView != null) {
             val filter = IntentFilter(Intent.ACTION_BATTERY_CHANGED).apply {
                 @Suppress("DEPRECATION")
@@ -82,6 +97,7 @@ internal class BottomBarInfo(
     }
 
     override fun onDetachedFromWindow() {
+        handler.removeCallbacks(clockTicker)
         dismiss()
         if (receiverRegistered) {
             context.unregisterReceiver(receiver)
@@ -94,6 +110,13 @@ internal class BottomBarInfo(
         overlay?.let { (it.parent as? ViewGroup)?.removeView(it) }
         overlay = null
         detailView = null
+        clockCardView = null
+    }
+
+    private fun updateClock() {
+        val millis = System.currentTimeMillis()
+        clockView?.text = DesktopClockFormat.time(context, millis)
+        clockCardView?.text = "${DesktopClockFormat.date(context, millis)}  ${DesktopClockFormat.time(context, millis)}"
     }
 
     private fun refreshStatus() {
@@ -135,12 +158,12 @@ internal class BottomBarInfo(
                 setTextColor(Material3Tokens.OnSurface)
             })
             if (clock) {
-                addView(TextClock(context).apply {
-                    format12Hour = "M月d日 EEEE  h:mm a"
-                    format24Hour = "M月d日 EEEE  HH:mm"
+                val now = System.currentTimeMillis()
+                clockCardView = TextView(context).apply {
+                    text = "${DesktopClockFormat.date(context, now)}  ${DesktopClockFormat.time(context, now)}"
                     textSize = 14f
                     setTextColor(Material3Tokens.OnSurfaceVariant)
-                }, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = dp(12) })
+                }.also { addView(it, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = dp(12) }) }
             } else {
                 detailView = TextView(context).apply {
                     textSize = 14f

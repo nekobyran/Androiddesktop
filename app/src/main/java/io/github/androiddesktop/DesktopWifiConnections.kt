@@ -70,11 +70,37 @@ internal class DesktopWifiConnections(
     }
 
     @Suppress("DEPRECATION")
+    fun accountNetwork(): Pair<String, String> {
+        val caps = connectivity.getNetworkCapabilities(connectivity.activeNetwork)
+        return when {
+            caps == null -> "网络" to "未连接"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "以太网" to "有线连接"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> "VPN" to "虚拟专用网络"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "移动网络" to "蜂窝数据"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> {
+                val info = if (Build.VERSION.SDK_INT >= 31) caps.transportInfo as? WifiInfo else null
+                val name = networkName(info) ?: networkName(manager?.connectionInfo) ?: "无线局域网"
+                val detail = if (Build.VERSION.SDK_INT >= 31 && info != null) {
+                    when (info.currentSecurityType) {
+                        WifiInfo.SECURITY_TYPE_OPEN -> "开放网络"
+                        WifiInfo.SECURITY_TYPE_UNKNOWN -> "Wi-Fi 已连接"
+                        else -> "加密网络"
+                    }
+                } else "Wi-Fi 已连接"
+                name to detail
+            }
+            else -> "网络" to "已连接"
+        }
+    }
+
+    private fun networkName(info: WifiInfo?) =
+        info?.ssid?.removeSurrounding("\"")?.takeIf { it.isNotBlank() && it != "<unknown ssid>" }
+
+    @Suppress("DEPRECATION")
     fun currentNetwork(): String = try {
         val wifi = connectivity.allNetworks.asSequence().mapNotNull(connectivity::getNetworkCapabilities).firstOrNull {
             it.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) && !it.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
         }
-        fun networkName(info: WifiInfo?) = info?.ssid?.removeSurrounding("\"")?.takeIf { it.isNotBlank() && it != "<unknown ssid>" }
         val transport = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) wifi?.transportInfo as? WifiInfo else null
         val link = try { manager?.connectionInfo } catch (_: SecurityException) { null }
         val ssid = networkName(transport) ?: networkName(link)

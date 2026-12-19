@@ -19,6 +19,17 @@ import com.google.android.material.color.MaterialColors
  * the same semantic color roles as Material Components instead of maintaining a parallel dark theme.
  */
 object Material3Tokens {
+    var surfaces = PanelAppearance()
+
+    fun stylePanel(drawable: GradientDrawable, style: PanelAppearance = surfaces) {
+        val fill = if (style.contrast < 10) {
+            ColorUtils.blendARGB(Surface, SurfaceContainer, style.contrast / 10f)
+        } else {
+            ColorUtils.blendARGB(SurfaceContainer, SurfaceContainerHighest, (style.contrast - 10) / 90f)
+        }
+        drawable.setColor(fill)
+        if (style.borders) drawable.setStroke(1, ColorUtils.setAlphaComponent(Outline, (style.borderOpacity * 255 + 50) / 100))
+    }
     const val ElevationLevel0Dp = 0
     const val ElevationLevel1Dp = 1
     const val ElevationLevel2Dp = 3
@@ -138,7 +149,8 @@ object Material3Tokens {
         GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             setColor(color)
-            cornerRadius = radiusDp.toFloat()
+            cornerRadius = radiusDp * surfaces.roundness / 100f
+            if (color == SurfaceContainer) stylePanel(this)
             if (strokeColor != null) setStroke(strokeDp, strokeColor)
         }
 

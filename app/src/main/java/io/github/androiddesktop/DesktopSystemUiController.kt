@@ -58,12 +58,8 @@ import eightbitlab.com.blurview.BlurTarget
 import eightbitlab.com.blurview.CroppedBlurView as BlurView
 
 import java.io.File
-import java.text.SimpleDateFormat
-
 import java.util.Calendar
 
-import java.util.Date
-import java.util.Locale
 import android.icu.util.ChineseCalendar
 
 /**
@@ -1323,6 +1319,18 @@ class DesktopSystemUiController(
         AudioInput("音频输入"),
     }
 
+    internal fun openCornerPanel(action: CornerAction) {
+        when (action) {
+            CornerAction.Info -> showDateTimePanel()
+            CornerAction.Settings -> showControlCenter()
+            CornerAction.Network -> showControlCenter(expanded = ControlCenterDetail.Wifi)
+            CornerAction.Bluetooth -> showControlCenter(expanded = ControlCenterDetail.Bluetooth)
+            CornerAction.Audio -> showControlCenter(expanded = ControlCenterDetail.AudioOutput)
+            CornerAction.Microphone -> showControlCenter(expanded = ControlCenterDetail.AudioInput)
+            else -> error("该动作不属于控制中心")
+        }
+    }
+
     private fun showWifiPanel(anchor: View? = null) {
         showCompactPanel(anchor, "无线局域网") { body -> fillWifiPanel(body) }
     }
@@ -1947,18 +1955,14 @@ class DesktopSystemUiController(
 
                 private fun buildClockText(compact: Boolean = false): String {
         val config = callbacks.customization()
-        val now = Date()
-        val use24Hour = android.text.format.DateFormat.is24HourFormat(activity)
-        val timePattern = if (compact) {
-            if (use24Hour) "HH:mm" else "h:mm a"
-        } else if (use24Hour) {
-            if (config.finderShowSeconds) "HH:mm:ss" else "HH:mm"
+        val now = System.currentTimeMillis()
+        val time = if (!compact && config.finderShowSeconds) {
+            DesktopClockFormat.timeWithSeconds(activity, now)
         } else {
-            if (config.finderShowSeconds) "h:mm:ss a" else "h:mm a"
+            DesktopClockFormat.time(activity, now)
         }
-        val time = SimpleDateFormat(timePattern, Locale.getDefault()).format(now)
         return if (!compact && config.finderShowDate) {
-            "$time · ${SimpleDateFormat("EEE d", Locale.getDefault()).format(now)}"
+            "$time · ${DesktopClockFormat.date(activity, now)}"
         } else time
     }
 

@@ -8,7 +8,7 @@ Set-StrictMode -Version Latest
 
 $workspace = Split-Path -Parent $PSScriptRoot
 $core = Join-Path $workspace 'project\androiddesktop-pairing-jni-rust-core'
-$outRoot = Join-Path $workspace 'app\build\generated\remotePairingJniLibs'
+$outRoot = Join-Path $workspace "app\build\generated\$Configuration\remotePairingJniLibs"
 $targetBase = if ([string]::IsNullOrWhiteSpace($env:ANDROIDDESKTOP_CARGO_TARGET_ROOT)) {
     'H:\vibecoding\Androiddesktoptarget'
 } else {

@@ -118,10 +118,11 @@ internal class DesktopDropdownField(context: Context) : LinearLayout(context) {
     /** 卡片内的选项与操作按钮使用同一层按键色。 */
     fun setInset(value: Boolean) {
         inset = value
-        elevation = if (value) dp(2).toFloat() else 0f
-        setPadding(if (value) dp(4) else 0, 0, if (value) dp(4) else 0, 0)
+        elevation = 0f
+        (hintView.layoutParams as LayoutParams).marginStart = if (value) 0 else dp(12)
+        (pill.layoutParams as LayoutParams).marginEnd = if (value) 0 else dp(8)
         background = if (value) {
-            Material3Tokens.ripple(Material3Tokens.SurfaceContainerHighest, dp(14))
+            null
         } else {
             Material3Tokens.surface(
                 Material3Tokens.SurfaceContainerLow,

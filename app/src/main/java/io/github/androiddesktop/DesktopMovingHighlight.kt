@@ -97,7 +97,7 @@ internal class DesktopNavList(
     private val textSizeSp: Float = 14f,
     private val onSelected: (Int) -> Unit,
 ) : FrameLayout(context) {
-    data class Item(val id: Int, val label: String, val iconRes: Int, val description: String = "")
+    data class Item(val id: Int, val label: String, val iconRes: Int, val description: String = "", val group: Int = 0)
 
     private val rows = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
     private val highlight = DesktopMovingHighlight(context).apply {
@@ -131,16 +131,22 @@ internal class DesktopNavList(
         rowStates.clear()
         rows.removeAllViews()
         val describedFlags = next.map { it.description.isNotEmpty() }
+        val grouped = describedFlags.any { it }
+        val inset = if (grouped) dp(16) else 0
+        scroll.setPadding(0, inset, 0, inset)
+        scroll.clipToPadding = !grouped
+        scroll.isVerticalFadingEdgeEnabled = grouped
+        if (grouped) scroll.setFadingEdgeLength(dp(16))
         fun append(index: Int) {
             val item = next[index]
             val hasDescription = describedFlags[index]
-            val first = hasDescription && (index == 0 || !describedFlags[index - 1])
-            val last = hasDescription && (index == next.lastIndex || !describedFlags[index + 1])
+            val first = hasDescription && (index == 0 || !describedFlags[index - 1] || next[index - 1].group != item.group)
+            val last = hasDescription && (index == next.lastIndex || !describedFlags[index + 1] || next[index + 1].group != item.group)
             val active = hasDescription && item.id == selectedId
             val row = buildRow(item, active, first, last)
             val height = if (hasDescription) LayoutParams.WRAP_CONTENT else dp(rowHeightDp)
             val bottomMargin = if (hasDescription) {
-                if (index < next.lastIndex) dp(4) else 0
+                if (index == next.lastIndex) 0 else if (last) dp(16) else dp(4)
             } else {
                 dp(2)
             }
@@ -148,7 +154,7 @@ internal class DesktopNavList(
                 this.bottomMargin = bottomMargin
             })
         }
-        if (describedFlags.any { it }) {
+        if (grouped) {
             // Build only a small batch on each frame, including after a search changes the list.
             fun fill() {
                 if (items !== next) return
@@ -371,7 +377,7 @@ internal class DesktopNavList(
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
         }
-        val badgeSize = titleView.lineHeight + descriptionView.lineHeight
+        val badgeSize = titleView.lineHeight + descriptionView.lineHeight + dp(2)
         val badgeShape = GradientDrawable().apply { shape = GradientDrawable.OVAL }
         val iconView = ImageView(context).apply {
             setImageResource(item.iconRes)
@@ -462,6 +468,21 @@ internal class DesktopNavList(
             return
         }
         val row = rows.getChildAt(index) ?: return
+        if (rowStates.getOrNull(index)?.described == true) {
+            scroll.post {
+                if (row.parent === rows && row.height > 0 && scroll.height > 0) {
+                    val top = scroll.scrollY
+                    val viewport = scroll.height - scroll.paddingTop - scroll.paddingBottom
+                    val y = when {
+                        row.top < top -> row.top
+                        row.bottom > top + viewport -> row.bottom - viewport
+                        else -> top
+                    }
+                    if (animate && !AppMotion.reducedMotion(context)) scroll.smoothScrollTo(0, y)
+                    else scroll.scrollTo(0, y)
+                }
+            }
+        }
         val selectedState = rowStates.getOrNull(index)
         if (selectedState?.described == true) {
             highlight.visibility = INVISIBLE
@@ -472,6 +493,7 @@ internal class DesktopNavList(
         for (i in 0 until rows.childCount) {
             val state = rowStates.getOrNull(i) ?: continue
             val checked = i == index
+            state.root.isSelected = checked
             if (state.described) {
                 state.setActive(checked, animate)
             } else {

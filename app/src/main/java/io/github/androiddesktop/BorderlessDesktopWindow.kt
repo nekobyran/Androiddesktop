@@ -504,6 +504,10 @@ class BorderlessDesktopWindow(
         KotlinDesignActionMenu.dismissActive()
     }
 
+    private val focusAfterTouch = Runnable {
+        if (isShown) onFocusRequested(windowId)
+    }
+
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
         if (immersiveControls && fullscreen && event.actionMasked == MotionEvent.ACTION_DOWN) {
             updateImmersiveControls(peek = event.y <= dp(44))
@@ -516,8 +520,10 @@ class BorderlessDesktopWindow(
         if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
             pendingResizeEdges = 0
         }
-        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
-            post { if (isAttachedToWindow) onFocusRequested(windowId) }
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> post(focusAfterTouch)
+            // DesktopSwipe takes over the stream. A delayed focus would reopen the old workspace.
+            MotionEvent.ACTION_CANCEL -> removeCallbacks(focusAfterTouch)
         }
         return handled
     }

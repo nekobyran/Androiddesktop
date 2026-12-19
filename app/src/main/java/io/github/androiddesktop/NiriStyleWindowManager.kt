@@ -93,7 +93,11 @@ class NiriStyleWindowManager(private val gapPx: Int) {
         visibleIds: IntArray,
         viewportWidth: Int,
         viewportHeight: Int,
+        restoreScroll: Int? = null,
+        restoreFocus: Int? = null,
     ): NiriWorkspaceState {
+        if (restoreScroll != null) packedState[2] = restoreScroll
+        if (restoreFocus != null && restoreFocus in visibleIds) packedState[1] = restoreFocus
         visibleWindowIds = visibleIds
         this.viewportWidth = viewportWidth
         this.viewportHeight = viewportHeight

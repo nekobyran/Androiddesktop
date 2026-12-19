@@ -17,7 +17,6 @@ import android.os.Looper
 import android.os.StatFs
 import android.os.SystemClock
 import android.text.TextUtils
-import android.text.format.DateFormat
 import android.text.format.Formatter
 import android.view.Gravity
 import android.view.MotionEvent
@@ -88,6 +87,11 @@ class DesktopWidgetHost(
         var nextRefreshAt: Long = 0L,
     )
 
+    private data class WidgetPosition(
+        val left: Int,
+        val top: Int,
+    )
+
     private data class BatterySnapshot(
         val percent: Int,
         val status: String,
@@ -149,10 +153,11 @@ class DesktopWidgetHost(
         unregisterNetworkCallback()
         records(DesktopCoreNative.desktopWidgetsNormalize(rawState())).forEach(::attach)
         startTicker()
+        host.post { if (!disposed) relayoutWidgets(persist = true) }
     }
 
     fun onHostBoundsChanged() {
-        views.values.forEach { clampIntoHost(it.record, it.root, persist = false) }
+        if (!disposed) relayoutWidgets(persist = true)
     }
 
     fun add(type: DesktopWidgetType) {
@@ -172,6 +177,11 @@ class DesktopWidgetHost(
         attach(record)
         persistState(next)
         startTicker()
+        if (hostContentSize() != null) {
+            relayoutWidgets(persist = true, newId = id)
+        } else {
+            host.post { if (!disposed) relayoutWidgets(persist = true, newId = id) }
+        }
     }
 
     fun dispose() {
@@ -199,14 +209,11 @@ class DesktopWidgetHost(
 
     private fun refreshWidget(widget: WidgetView) {
         val now = SystemClock.elapsedRealtime()
+        val nowMillis = System.currentTimeMillis()
         when (widget.record.type) {
             DesktopWidgetType.Clock -> {
-                val date = Date()
-                val is24Hour = DateFormat.is24HourFormat(context)
-                val timePattern = if (is24Hour) "HH:mm" else "h:mm"
-                val datePattern = if (is24Hour) "M月d日 EEEE" else "a · M月d日 EEEE"
-                widget.value.text = SimpleDateFormat(timePattern, Locale.getDefault()).format(date)
-                widget.supporting.text = SimpleDateFormat(datePattern, Locale.getDefault()).format(date)
+                widget.value.text = DesktopClockFormat.time(context, nowMillis)
+                widget.supporting.text = DesktopClockFormat.date(context, nowMillis)
             }
             DesktopWidgetType.Battery -> {
                 val battery = batterySnapshot()
@@ -220,9 +227,9 @@ class DesktopWidgetHost(
                 )
             }
             DesktopWidgetType.Calendar -> {
-                val date = Date()
+                val date = Date(nowMillis)
                 widget.value.text = SimpleDateFormat("d", Locale.getDefault()).format(date)
-                widget.supporting.text = SimpleDateFormat("yyyy年M月 · EEEE", Locale.getDefault()).format(date)
+                widget.supporting.text = DesktopClockFormat.date(context, nowMillis)
             }
             DesktopWidgetType.Network -> {
                 val network = networkSnapshot()
@@ -302,7 +309,6 @@ class DesktopWidgetHost(
             progress = ui.progress,
         )
         views[record.id] = widget
-        host.post { clampIntoHost(record, card, persist = false) }
         refreshWidget(widget)
         if (record.type == DesktopWidgetType.Network) ensureNetworkCallback()
     }
@@ -516,10 +522,30 @@ class DesktopWidgetHost(
         var startTop = 0
         var moved = false
         var longPressTriggered = false
+        var visualDragging = false
+        var startElevation = 0f
+        val startPositions = linkedMapOf<Long, WidgetPosition>()
         val longPressRunnable = Runnable {
             if (!moved && view.isAttachedToWindow) {
                 longPressTriggered = view.performLongClick()
             }
+        }
+        fun endVisualDrag() {
+            if (visualDragging) {
+                view.elevation = startElevation
+                visualDragging = false
+            }
+        }
+        fun restoreStartPositions() {
+            val widgets = views.values.toList()
+            if (widgets.isEmpty()) return
+            val positions = IntArray(widgets.size * 2)
+            widgets.forEachIndexed { index, widget ->
+                val position = startPositions[widget.record.id]
+                positions[index * 2] = position?.left ?: widget.record.leftPx
+                positions[index * 2 + 1] = position?.top ?: widget.record.topPx
+            }
+            applyWidgetPositions(widgets, positions)
         }
         view.setOnTouchListener { target, event ->
             when (event.actionMasked) {
@@ -531,6 +557,15 @@ class DesktopWidgetHost(
                     startTop = params.topMargin
                     moved = false
                     longPressTriggered = false
+                    visualDragging = false
+                    startPositions.clear()
+                    views.values.forEach { widget ->
+                        val widgetParams = widget.root.layoutParams as FrameLayout.LayoutParams
+                        startPositions[widget.record.id] = WidgetPosition(
+                            widgetParams.leftMargin,
+                            widgetParams.topMargin,
+                        )
+                    }
                     target.removeCallbacks(longPressRunnable)
                     target.postDelayed(longPressRunnable, longPressTimeoutMs)
                     target.parent?.requestDisallowInterceptTouchEvent(true)
@@ -542,12 +577,21 @@ class DesktopWidgetHost(
                     if (!moved && (kotlin.math.abs(dx) > touchSlop || kotlin.math.abs(dy) > touchSlop)) {
                         moved = true
                         target.removeCallbacks(longPressRunnable)
+                        if (!longPressTriggered) {
+                            startElevation = target.elevation
+                            target.elevation = startElevation + dp(4)
+                            target.bringToFront()
+                            visualDragging = true
+                        }
                     }
                     if (moved && !longPressTriggered) {
-                        val params = target.layoutParams as FrameLayout.LayoutParams
-                        params.leftMargin = startLeft + dx
-                        params.topMargin = startTop + dy
-                        target.layoutParams = params
+                        previewDrag(
+                            widgets = views.values.toList(),
+                            draggedId = record.id,
+                            desiredLeft = startLeft + dx,
+                            desiredTop = startTop + dy,
+                            startPositions = startPositions,
+                        )
                     }
                     true
                 }
@@ -556,7 +600,29 @@ class DesktopWidgetHost(
                     target.parent?.requestDisallowInterceptTouchEvent(false)
                     when {
                         longPressTriggered -> Unit
-                        moved -> clampIntoHost(record, target, persist = true)
+                        moved -> {
+                            val dx = (event.rawX - downRawX).roundToInt()
+                            val dy = (event.rawY - downRawY).roundToInt()
+                            val widgets = views.values.toList()
+                            val hostSize = hostContentSize()
+                            if (hostSize != null && widgets.isNotEmpty()) {
+                                val (widths, heights) = widgetSizesPx(widgets)
+                                val positions = resolveDragPositions(
+                                    widgets = widgets,
+                                    widths = widths,
+                                    heights = heights,
+                                    draggedId = record.id,
+                                    desiredLeft = startLeft + dx,
+                                    desiredTop = startTop + dy,
+                                    hostSize = hostSize,
+                                    startPositions = startPositions,
+                                )
+                                commitWidgetPositions(widgets, positions)
+                            } else {
+                                restoreStartPositions()
+                            }
+                            endVisualDrag()
+                        }
                         else -> target.performClick()
                     }
                     true
@@ -564,6 +630,8 @@ class DesktopWidgetHost(
                 MotionEvent.ACTION_CANCEL -> {
                     target.removeCallbacks(longPressRunnable)
                     target.parent?.requestDisallowInterceptTouchEvent(false)
+                    if (moved) restoreStartPositions()
+                    endVisualDrag()
                     true
                 }
                 else -> false
@@ -571,34 +639,201 @@ class DesktopWidgetHost(
         }
     }
 
-    private fun clampIntoHost(record: Record, view: View, persist: Boolean) {
-        if (host.width <= 0 || host.height <= 0) return
-        val params = view.layoutParams as FrameLayout.LayoutParams
-        val position = DesktopCoreNative.desktopWidgetClampPosition(
-            left = params.leftMargin,
-            top = params.topMargin,
-            hostWidth = (host.width - host.paddingLeft - host.paddingRight).coerceAtLeast(1),
-            hostHeight = (host.height - host.paddingTop - host.paddingBottom).coerceAtLeast(1),
-            widgetWidth = view.width,
-            widgetHeight = view.height,
-        )
-        params.leftMargin = position[0]
-        params.topMargin = position[1]
-        view.layoutParams = params
-        record.leftPx = position[0]
-        record.topPx = position[1]
-        if (persist) {
-            val next = DesktopCoreNative.desktopWidgetsTransition(
-                stateJson = rawState(),
-                action = ACTION_MOVE,
-                id = record.id,
-                widgetType = record.type.nativeId,
-                value0 = record.leftPx,
-                value1 = record.topPx,
-                value2 = 0,
-            )
-            persistState(next)
+    private fun hostContentSize(): Pair<Int, Int>? {
+        val width = host.width - host.paddingLeft - host.paddingRight
+        val height = host.height - host.paddingTop - host.paddingBottom
+        return if (width > 0 && height > 0) width to height else null
+    }
+
+    private fun widgetSizesPx(widgets: List<WidgetView>): Pair<IntArray, IntArray> {
+        val widths = IntArray(widgets.size)
+        val heights = IntArray(widgets.size)
+        widgets.forEachIndexed { index, widget ->
+            val (widthDp, heightDp) = widgetSize(widget.record.type)
+            widths[index] = dp(widthDp)
+            heights[index] = dp(heightDp)
         }
+        return widths to heights
+    }
+
+    private fun clampedSnappedPositions(
+        widgets: List<WidgetView>,
+        widths: IntArray,
+        heights: IntArray,
+        hostSize: Pair<Int, Int>,
+    ): IntArray {
+        val step = dp(WIDGET_SNAP_STEP_DP)
+        val positions = IntArray(widgets.size * 2)
+        widgets.forEachIndexed { index, widget ->
+            val snapped = DesktopWidgetNative.desktopWidgetsSnapPosition(
+                left = widget.record.leftPx,
+                top = widget.record.topPx,
+                widgetWidth = widths[index],
+                widgetHeight = heights[index],
+                hostWidth = hostSize.first,
+                hostHeight = hostSize.second,
+                step = step,
+            )
+            positions[index * 2] = snapped[0]
+            positions[index * 2 + 1] = snapped[1]
+        }
+        return positions
+    }
+
+    private fun applyWidgetPositions(widgets: List<WidgetView>, positions: IntArray) {
+        require(positions.size == widgets.size * 2) { "Desktop widget positions shape mismatch" }
+        widgets.forEachIndexed { index, widget ->
+            val params = widget.root.layoutParams as FrameLayout.LayoutParams
+            params.leftMargin = positions[index * 2]
+            params.topMargin = positions[index * 2 + 1]
+            widget.root.layoutParams = params
+        }
+    }
+
+    private fun commitWidgetPositions(widgets: List<WidgetView>, positions: IntArray) {
+        require(positions.size == widgets.size * 2) { "Desktop widget positions shape mismatch" }
+        var stateJson = rawState()
+        var changed = false
+        widgets.forEachIndexed { index, widget ->
+            val left = positions[index * 2]
+            val top = positions[index * 2 + 1]
+            val params = widget.root.layoutParams as FrameLayout.LayoutParams
+            params.leftMargin = left
+            params.topMargin = top
+            widget.root.layoutParams = params
+            if (widget.record.leftPx != left || widget.record.topPx != top) {
+                stateJson = DesktopCoreNative.desktopWidgetsTransition(
+                    stateJson = stateJson,
+                    action = ACTION_MOVE,
+                    id = widget.record.id,
+                    widgetType = widget.record.type.nativeId,
+                    value0 = left,
+                    value1 = top,
+                    value2 = 0,
+                )
+                widget.record.leftPx = left
+                widget.record.topPx = top
+                changed = true
+            }
+        }
+        if (changed) persistState(stateJson)
+    }
+
+    private fun relayoutWidgets(
+        persist: Boolean,
+        newId: Long? = null,
+        preferredId: Long = 0L,
+    ) {
+        val widgets = views.values.toList()
+        if (widgets.isEmpty()) return
+        val hostSize = hostContentSize() ?: return
+        val (widths, heights) = widgetSizesPx(widgets)
+        val gap = dp(WIDGET_COLLISION_GAP_DP)
+        val step = dp(WIDGET_SNAP_STEP_DP)
+        val positions = if (newId != null) {
+            DesktopWidgetNative.desktopWidgetsPlaceNew(
+                stateJson = rawState(),
+                widths = widths,
+                heights = heights,
+                newId = newId,
+                hostWidth = hostSize.first,
+                hostHeight = hostSize.second,
+                gap = gap,
+                step = step,
+            )
+        } else {
+            DesktopWidgetNative.desktopWidgetsResolveLayout(
+                stateJson = rawState(),
+                widths = widths,
+                heights = heights,
+                hostWidth = hostSize.first,
+                hostHeight = hostSize.second,
+                gap = gap,
+                step = step,
+                preferredId = preferredId,
+            )
+        }
+        val resolved = if (positions.size == widgets.size * 2) {
+            positions
+        } else {
+            clampedSnappedPositions(widgets, widths, heights, hostSize)
+        }
+        if (persist) {
+            commitWidgetPositions(widgets, resolved)
+        } else {
+            applyWidgetPositions(widgets, resolved)
+        }
+    }
+
+    private fun resolveDragPositions(
+        widgets: List<WidgetView>,
+        widths: IntArray,
+        heights: IntArray,
+        draggedId: Long,
+        desiredLeft: Int,
+        desiredTop: Int,
+        hostSize: Pair<Int, Int>,
+        startPositions: Map<Long, WidgetPosition>,
+    ): IntArray {
+        val gap = dp(WIDGET_COLLISION_GAP_DP)
+        val step = dp(WIDGET_SNAP_STEP_DP)
+        val preview = DesktopWidgetNative.desktopWidgetsDragPreview(
+            stateJson = rawState(),
+            widths = widths,
+            heights = heights,
+            draggedId = draggedId,
+            draggedLeft = desiredLeft,
+            draggedTop = desiredTop,
+            hostWidth = hostSize.first,
+            hostHeight = hostSize.second,
+            gap = gap,
+            step = step,
+        )
+        if (preview.size == widgets.size * 2) return preview
+        val fallback = IntArray(widgets.size * 2)
+        widgets.forEachIndexed { index, widget ->
+            if (widget.record.id == draggedId) {
+                val snapped = DesktopWidgetNative.desktopWidgetsSnapPosition(
+                    left = desiredLeft,
+                    top = desiredTop,
+                    widgetWidth = widths[index],
+                    widgetHeight = heights[index],
+                    hostWidth = hostSize.first,
+                    hostHeight = hostSize.second,
+                    step = step,
+                )
+                fallback[index * 2] = snapped[0]
+                fallback[index * 2 + 1] = snapped[1]
+            } else {
+                val start = startPositions[widget.record.id]
+                fallback[index * 2] = start?.left ?: widget.record.leftPx
+                fallback[index * 2 + 1] = start?.top ?: widget.record.topPx
+            }
+        }
+        return fallback
+    }
+
+    private fun previewDrag(
+        widgets: List<WidgetView>,
+        draggedId: Long,
+        desiredLeft: Int,
+        desiredTop: Int,
+        startPositions: Map<Long, WidgetPosition>,
+    ) {
+        val hostSize = hostContentSize() ?: return
+        if (widgets.none { it.record.id == draggedId }) return
+        val (widths, heights) = widgetSizesPx(widgets)
+        val positions = resolveDragPositions(
+            widgets = widgets,
+            widths = widths,
+            heights = heights,
+            draggedId = draggedId,
+            desiredLeft = desiredLeft,
+            desiredTop = desiredTop,
+            hostSize = hostSize,
+            startPositions = startPositions,
+        )
+        applyWidgetPositions(widgets, positions)
     }
 
     private fun batterySnapshot(): BatterySnapshot {
@@ -787,5 +1022,7 @@ class DesktopWidgetHost(
         const val PREFS_NAME = "androiddesktop.desktop.widgets.v1"
         const val KEY_WIDGETS = "widgets"
         const val TICK_INTERVAL_MS = 1_000L
+        const val WIDGET_COLLISION_GAP_DP = 8
+        const val WIDGET_SNAP_STEP_DP = 8
     }
 }

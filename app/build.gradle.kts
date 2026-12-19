@@ -15,8 +15,8 @@ android {
                 applicationId = "io.github.androiddesktop"
         minSdk = 24
         targetSdk = 36
-        versionCode = 127
-        versionName = "0.1.6"
+        versionCode = 128
+        versionName = "0.1.7"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -107,8 +107,12 @@ android {
         abortOnError = true
     }
 
-        sourceSets.getByName("main").jniLibs.srcDir(layout.buildDirectory.dir("generated/rustJniLibs"))
-    sourceSets.getByName("main").jniLibs.srcDir(layout.buildDirectory.dir("generated/remotePairingJniLibs"))
+    for (variant in listOf("debug", "release")) {
+        sourceSets.getByName(variant).jniLibs.apply {
+            srcDir(layout.buildDirectory.dir("generated/$variant/rustJniLibs"))
+            srcDir(layout.buildDirectory.dir("generated/$variant/remotePairingJniLibs"))
+        }
+    }
 }
 
 abstract class GenerateIdeWrapperAsset : DefaultTask() {

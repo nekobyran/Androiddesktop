@@ -1,5 +1,7 @@
 package io.github.androiddesktop
 
+import kotlin.math.roundToInt
+
 import android.graphics.Rect
 import android.graphics.RectF
 import android.os.SystemClock
@@ -89,11 +91,19 @@ internal fun MainActivity.DesktopHost.addWindow(
             app = app,
             initialFloatingBounds = initialBounds,
             openFloating = scratchpad || customization.windowMode == DesktopWindowMode.Freeform,
-            // Agent 要在一列里同时放下会话列表、对话和右侧工作区；只它默认占满规则列，
-            // 其他应用仍从 Half 起步，Freeform 与用户手动调整的列宽不受影响。
+            // Keep settings in the narrowest preset that still fits the 800dp Nexus layout.
             width = when {
                 customization.windowMode != DesktopWindowMode.Rules -> null
                 isAgentApp(app) -> NiriColumnWidth.Full
+                builtInSettings -> {
+                    val available = windowLayer.width - dp(18)
+                    val minimum = dp(800 + 18)
+                    when {
+                        available / 2 >= minimum -> NiriColumnWidth.Half
+                        available * 2 / 3 >= minimum -> NiriColumnWidth.TwoThirds
+                        else -> NiriColumnWidth.Full
+                    }
+                }
                 else -> NiriColumnWidth.Half
             },
         )
@@ -201,7 +211,8 @@ private fun MainActivity.DesktopHost.buildColumnView(window: DesktopWindow, init
                 context = this,
                 store = customizationStore,
                                 onCustomizationChanged = { updated -> applyDesktopCustomization(updated) },
-                                onPickWallpaper = { pickDesktopWallpaper() },
+                onPickWallpaper = { pickDesktopWallpaper() },
+                onExtractWallpaper = { wallpaperController.currentImageSeed() },
                 onAddDesktopWidget = { type -> desktopWidgetHost.add(type) },
                 onShowAppWidgetPicker = { desktopAppWidgetController?.showPicker() },
                 shortcutStore = shortcutStore,
@@ -794,14 +805,15 @@ internal fun MainActivity.DesktopHost.attachManagedWindow(id: Int, frame: Border
 }
 
 private fun MainActivity.DesktopHost.defaultInitialFloatingBounds(app: DesktopApp, index: Int): Rect = with(hostActivity) {
+    val settingsHeight = maxOf(dp(500), (resources.displayMetrics.heightPixels * 0.7f).roundToInt())
     when {
         isSettingsApp(app) -> DesktopCoreNative.defaultCenteredWindowBounds(
             parentWidth = windowLayer.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels,
             parentHeight = windowLayer.height.takeIf { it > 0 }
                 ?: (resources.displayMetrics.heightPixels - dp(layoutMetrics.dockHeightDp + 64)).coerceAtLeast(dp(240)),
             inset = dp(8),
-            preferredWidth = dp(if (layoutMetrics.compactPhone) 760 else 900),
-            preferredHeight = dp(if (layoutMetrics.compactPhone) 440 else 560),
+            preferredWidth = maxOf(dp(800), (settingsHeight * 16f / 9f).roundToInt()),
+            preferredHeight = settingsHeight,
             cascadeIndex = index,
             cascadeStep = dp(12),
         )
