@@ -92,7 +92,7 @@ class BorderlessDesktopWindow(
         clipToPadding = false
         isClickable = true
         isFocusable = true
-                elevation = if (dialogStyle) 0f else dp(12).toFloat()
+                elevation = if (dialogStyle) 0f else dp(Material3Tokens.ElevationLevel4Dp).toFloat()
         translationZ = 0f
         if (dialogStyle) {
             stateListAnimator = null
@@ -301,8 +301,8 @@ class BorderlessDesktopWindow(
 
     fun setTitleBarEffects(blurEnabled: Boolean, blurRadiusDp: Int, reflectionEnabled: Boolean) {
         val effects = titleEffects ?: return
-        val enabled = blurEnabled || reflectionEnabled
         effects.setEffects(blurEnabled, blurRadiusDp, reflectionEnabled)
+        val enabled = effects.hasEffects()
         effects.visibility = if (enabled && !mobileFullscreenActive) View.VISIBLE else View.GONE
         titleBar?.background = Material3Tokens.surface(
             if (enabled) Color.TRANSPARENT else Material3Tokens.SurfaceContainerHigh,
@@ -356,14 +356,12 @@ class BorderlessDesktopWindow(
         overlay.setImageBitmap(frame)
         overlay.visibility = View.VISIBLE
         overlay.bringToFront()
-        titleEffects?.setSurfaceSamplingAllowed(false)
     }
 
     fun clearFreezeOverlay() {
         val overlay = freezeOverlay ?: return
         overlay.setImageDrawable(null)
         overlay.visibility = View.GONE
-        titleEffects?.setSurfaceSamplingAllowed(true)
     }
 
     fun updateTitle(value: String) {
@@ -389,8 +387,15 @@ class BorderlessDesktopWindow(
 
     fun applyWindowBounds(bounds: Rect, notify: Boolean = true) {
         val constrained = constrainedWindowBounds(bounds)
-        val params = (layoutParams as? FrameLayout.LayoutParams)
-            ?: FrameLayout.LayoutParams(constrained.width(), constrained.height())
+        val existing = layoutParams as? FrameLayout.LayoutParams
+        if (existing != null &&
+            existing.width == constrained.width() && existing.height == constrained.height() &&
+            existing.leftMargin == constrained.left && existing.topMargin == constrained.top
+        ) {
+            if (notify) notifyBoundsChanged()
+            return
+        }
+        val params = existing ?: FrameLayout.LayoutParams(constrained.width(), constrained.height())
         params.width = constrained.width()
         params.height = constrained.height()
         params.leftMargin = constrained.left
@@ -481,7 +486,12 @@ class BorderlessDesktopWindow(
     fun applyRuleBounds(bounds: Rect) {
         val width = bounds.width()
         val height = bounds.height()
-        val params = (layoutParams as? FrameLayout.LayoutParams) ?: FrameLayout.LayoutParams(width, height)
+        val existing = layoutParams as? FrameLayout.LayoutParams
+        if (existing != null &&
+            existing.width == width && existing.height == height &&
+            existing.leftMargin == bounds.left && existing.topMargin == bounds.top
+        ) return
+        val params = existing ?: FrameLayout.LayoutParams(width, height)
         params.width = width
         params.height = height
         params.leftMargin = bounds.left

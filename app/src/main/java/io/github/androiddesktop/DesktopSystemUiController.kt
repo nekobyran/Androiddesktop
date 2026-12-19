@@ -35,6 +35,7 @@ import android.view.View
 import android.view.ViewGroup
 
 import android.widget.FrameLayout
+import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.PopupMenu
@@ -132,7 +133,7 @@ class DesktopSystemUiController(
     private var runningAppsFocusLayoutListener: View.OnLayoutChangeListener? = null
     private var runningAppsOverflowButton: TextView? = null
     private var runningAppsMenu: PopupMenu? = null
-    private var runningAppButtons = LinkedHashMap<String, MaterialButton>()
+    private var runningAppButtons = LinkedHashMap<String, ImageButton>()
     private var compactRunningApps = false
     private var visibleRunningLimit = MAX_TOP_BAR_RUNNING_APPS
     private var runningAppsMerged = false
@@ -837,11 +838,12 @@ class DesktopSystemUiController(
         val positionIndicator = {
             rail.post {
                 if (disposed) return@post
+                val animateChrome = runningAppButtons.size <= 1
                 val target = focusTarget(focusedIdentity)
                 if (target == null) {
-                    AppMotion.hideTopBarFocusIndicator(indicator)
+                    AppMotion.hideTopBarFocusIndicator(indicator, animateChrome)
                 } else {
-                    AppMotion.moveTopBarFocusIndicator(indicator, (host.left + target.left).toFloat())
+                    AppMotion.moveTopBarFocusIndicator(indicator, (host.left + target.left).toFloat(), animateChrome)
                 }
             }
         }
@@ -959,27 +961,21 @@ class DesktopSystemUiController(
         return (((deltaTotal - deltaIdle).coerceAtLeast(0L) * 100L) / deltaTotal).toInt().coerceIn(0, 100)
     }
 
-    private fun topBarAppIconButton(app: DesktopApp): MaterialButton = MaterialButton(activity).apply {
-        text = ""
+    private fun topBarAppIconButton(app: DesktopApp): ImageButton = ImageButton(activity).apply {
         // 应用图标保留自己的色彩；统一的 Material 表面只提供底衬与 focus 指示层。
-        icon = callbacks.resolveAppIcon(app, leftCapsuleOnColor)
-        iconTint = null
-        iconSize = dp(24)
-        iconPadding = 0
-        insetTop = 0
-        insetBottom = 0
-        setPadding(0, 0, 0, 0)
-        gravity = Gravity.CENTER
-        iconGravity = MaterialButton.ICON_GRAVITY_TEXT_START
-        minWidth = 0
+        setImageDrawable(callbacks.resolveAppIcon(app, leftCapsuleOnColor))
+        scaleType = ImageView.ScaleType.FIT_CENTER
         minimumWidth = 0
         minimumHeight = 0
-        cornerRadius = capsuleHeightPx() / 2
-        backgroundTintList = ColorStateList.valueOf(Color.TRANSPARENT)
-        rippleColor = ColorStateList.valueOf(ColorUtils.setAlphaComponent(leftCapsuleOnColor, 24))
+        setPadding(0, 0, 0, 0)
+        elevation = 0f
+        stateListAnimator = null
+        // Dense multi-window chrome updates its focus indicator directly, so it
+        // does not replay a platform ripple for every tap.
+        background = ColorDrawable(Color.TRANSPARENT)
         contentDescription = "切换到 ${app.label}"
         tag = "topbar-running-${app.instanceKey}"
-        AppMotion.installPressFeedback(this)
+        AppMotion.installPressFeedback(this) { runningAppButtons.size <= 1 }
         setOnClickListener {
             callbacks.focusRunningApp(app.instanceKey, this)
             refreshRunningApps()

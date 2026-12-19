@@ -103,11 +103,11 @@ object AppMotion {
 
     fun duration(context: Context, normalMs: Long): Long = if (reducedMotion(context)) 0L else normalMs
 
-        fun installPressFeedback(view: View) {
+        fun installPressFeedback(view: View, animated: () -> Boolean = { true }) {
         view.setOnTouchListener { target, event ->
             when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> animateScale(target, MotionTokens.PressScale, MotionTokens.PressMs)
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> animateScale(target, 1f, MotionTokens.PressMs)
+                MotionEvent.ACTION_DOWN -> pressScale(target, MotionTokens.PressScale, MotionTokens.PressMs, animated())
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> pressScale(target, 1f, MotionTokens.PressMs, animated())
             }
             false
         }
@@ -231,49 +231,38 @@ object AppMotion {
         }
     }
 
-    fun moveTopBarFocusIndicator(indicator: View, targetX: Float) {
-        cancel(indicator)
+    fun moveTopBarFocusIndicator(indicator: View, targetX: Float, animated: Boolean = true) {
+        indicator.animate().cancel()
         indicator.visibility = View.VISIBLE
-        if (reducedMotion(indicator.context)) {
+        if (!animated || reducedMotion(indicator.context)) {
             indicator.translationX = targetX
             indicator.alpha = 1f
             return
         }
         if (indicator.alpha == 0f) indicator.translationX = targetX
-        val set = AnimatorSet().apply {
-            playTogether(
-                ObjectAnimator.ofFloat(indicator, View.TRANSLATION_X, indicator.translationX, targetX),
-                ObjectAnimator.ofFloat(indicator, View.ALPHA, indicator.alpha, 1f),
-            )
-            duration = MotionTokens.StateMs
-            interpolator = MotionTokens.EaseInOut
-        }
-        start(indicator, set)
+        indicator.animate()
+            .translationX(targetX)
+            .alpha(1f)
+            .setDuration(MotionTokens.StateMs)
+            .setInterpolator(MotionTokens.EaseInOut)
+            .start()
     }
 
-    fun hideTopBarFocusIndicator(indicator: View) {
-        cancel(indicator)
-        if (reducedMotion(indicator.context) || indicator.visibility != View.VISIBLE) {
+    fun hideTopBarFocusIndicator(indicator: View, animated: Boolean = true) {
+        indicator.animate().cancel()
+        if (!animated || reducedMotion(indicator.context) || indicator.visibility != View.VISIBLE) {
             indicator.alpha = 0f
             indicator.visibility = View.GONE
             return
         }
-        val set = AnimatorSet().apply {
-            playTogether(ObjectAnimator.ofFloat(indicator, View.ALPHA, indicator.alpha, 0f))
-            duration = MotionTokens.DmsShorterMs
-            interpolator = MotionTokens.DmsEmphasizedAccel
-            addListener(object : AnimatorListenerAdapter() {
-                private var cancelled = false
-                override fun onAnimationCancel(animation: Animator) {
-                    cancelled = true
-                }
-
-                override fun onAnimationEnd(animation: Animator) {
-                    if (!cancelled) indicator.visibility = View.GONE
-                }
-            })
-        }
-        start(indicator, set)
+        indicator.animate()
+            .alpha(0f)
+            .setDuration(MotionTokens.DmsShorterMs)
+            .setInterpolator(MotionTokens.DmsEmphasizedAccel)
+            .withEndAction {
+                if (indicator.alpha == 0f) indicator.visibility = View.GONE
+            }
+            .start()
     }
 
     fun showTopBarPanel(view: View) {
@@ -623,6 +612,17 @@ object AppMotion {
             .setInterpolator(MotionTokens.EaseOut)
             .withLayer()
             .start()
+    }
+
+    private fun pressScale(view: View, target: Float, normalMs: Long, animated: Boolean) {
+        if (animated) {
+            animateScale(view, target, normalMs)
+            return
+        }
+        if (view.scaleX == 1f && view.scaleY == 1f) return
+        view.animate().cancel()
+        view.scaleX = 1f
+        view.scaleY = 1f
     }
 
     private fun dp(view: View, value: Int): Int = (value * view.resources.displayMetrics.density).toInt()

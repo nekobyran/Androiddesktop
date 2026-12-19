@@ -1481,7 +1481,6 @@ class EmbeddedAppSurfaceView(
             this.sharedFrameBudgetFps == nextBudget && this.workerCpuPercent == workerCpuPercent
         ) return
         val releaseDelayChanged = this.minimizedReleaseDelayMs != nextRelease
-        if (windowFocused && !focused) cacheConfirmedSurfaceFrame()
         if (windowFocused != focused) unfocusedSinceMs = if (focused) 0L else SystemClock.uptimeMillis()
         windowFocused = focused
         this.unfocusedFps = nextFps
@@ -1512,8 +1511,17 @@ class EmbeddedAppSurfaceView(
         val info = sessionInfo ?: return
         if (released) return
         val elapsed = if (windowFocused) 0L else SystemClock.uptimeMillis() - unfocusedSinceMs
-        val configuredLimit = if (!windowFocused && elapsed >= unfocusedDelayMs) unfocusedFps else info.fps
-        val limit = if (sharedFrameBudgetFps > 0) minOf(configuredLimit, sharedFrameBudgetFps) else configuredLimit
+        // A shared workspace budget already covers every visible producer. Letting
+        // the per-window idle limit change it on focus would replace the AVC codec
+        // during every handoff. Standalone windows without a shared budget keep
+        // their own idle setting.
+        val limit = if (sharedFrameBudgetFps > 0) {
+            sharedFrameBudgetFps
+        } else if (!windowFocused && elapsed >= unfocusedDelayMs) {
+            unfocusedFps
+        } else {
+            info.fps
+        }
         val focused = windowFocused
         val cpuPercent = workerCpuPercent
         val delayMs = unfocusedDelayMs
@@ -1532,7 +1540,7 @@ class EmbeddedAppSurfaceView(
                 }
             }
         }
-        if (!windowFocused && elapsed < unfocusedDelayMs) {
+        if (sharedFrameBudgetFps <= 0 && !windowFocused && elapsed < unfocusedDelayMs) {
             val task = Runnable { unfocusedRunnable = null; scheduleWindowResourcePolicy() }
             unfocusedRunnable = task
             mainHandler.postDelayed(task, unfocusedDelayMs - elapsed)

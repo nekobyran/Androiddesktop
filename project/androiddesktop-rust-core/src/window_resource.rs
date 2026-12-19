@@ -1,26 +1,31 @@
 //! Shared frame budget for work the desktop actually controls.
 //!
 //! The host retains the user's own per-window idle and release settings. Every
-//! visible producer stays live; the plan only distributes background refresh
-//! across those producers. Hidden producers are paused by the host. A focused
-//! producer is always outside the background budget.
+//! visible producer stays live; the plan distributes one stable refresh budget
+//! across all of them. Hidden producers are paused by the host. Focus is kept
+//! out of the split: changing it must not change an encoder's frame limit and
+//! rebuild a codec during a focus handoff.
 
 const VISIBLE: i32 = 1;
+/// Host flag recorded for diagnostics; the allocation deliberately ignores it.
+#[allow(dead_code)]
 const FOCUSED: i32 = 2;
 const CONTROLLED: i32 = 4;
 const PROTECTED: i32 = 8;
 const MIN_BACKGROUND_FPS: i32 = 5;
+const FRAME_BUDGET_PER_CORE: i32 = 15;
 
-/// Returns `[background_fps, live_background_count, fps..., worker_cpu_percent...]`
+/// Returns `[total_fps, live_window_count, fps..., worker_cpu_percent...]`
 /// in input order. A frame rate of -1 means normal service and 0 means paused.
 /// Visible producers are never paused and keep their codec pumps unthrottled so
 /// a low CPU quota cannot back up the display stream. The frame budget bounds
-/// their work instead. Larger `recency` values decide which producers receive
-/// the extra frames when the aggregate budget is not evenly divisible.
+/// their work instead. Protected windows receive uneven remainder frames before
+/// other windows, with the window id keeping the split stable across focus
+/// changes. `_recency` remains in the call shape for compatibility.
 pub(crate) fn plan(
     ids: &[i32],
     flags: &[i32],
-    recency: &[i32],
+    _recency: &[i32],
     available_cpu: i32,
     refresh_fps: i32,
 ) -> Vec<i32> {
@@ -35,7 +40,7 @@ pub(crate) fn plan(
         if flag & VISIBLE == 0 {
             continue;
         }
-        if flag & CONTROLLED == 0 || flag & FOCUSED != 0 {
+        if flag & CONTROLLED == 0 {
             result[index + 2] = -1;
             result[cpu_start + index] = 100;
         } else {
@@ -46,11 +51,8 @@ pub(crate) fn plan(
     candidates.sort_by(|&a, &b| {
         let a_flag = flags[a];
         let b_flag = flags[b];
-        let a_recent = recency.get(a).copied().unwrap_or(0);
-        let b_recent = recency.get(b).copied().unwrap_or(0);
         (b_flag & PROTECTED != 0)
             .cmp(&(a_flag & PROTECTED != 0))
-            .then_with(|| b_recent.cmp(&a_recent))
             .then_with(|| ids[a].cmp(&ids[b]))
     });
 
@@ -61,9 +63,9 @@ pub(crate) fn plan(
 
     // Scale the aggregate budget with the available cores, but keep every
     // visible producer at a usable minimum and never exceed its display rate.
-    // Extra frames on uneven splits follow protected/recency order.
+    // Extra frames on uneven splits follow protected then window-id order.
     let floor = MIN_BACKGROUND_FPS.min(refresh);
-    let budget = (cpus * 15)
+    let budget = (cpus * FRAME_BUDGET_PER_CORE)
         .min(live.saturating_mul(refresh))
         .max(live.saturating_mul(floor));
     let base = budget / live;
@@ -136,16 +138,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn focused_hidden_and_visible_windows_follow_the_frame_budget() {
+    fn focused_hidden_and_visible_windows_share_the_frame_budget() {
         let ids = [1, 2, 3, 4, 5];
         let flags = [7, 5, 5, 5, 4];
         let allocation = plan(&ids, &flags, &[4, 3, 2, 1, 0], 3, 60);
-        assert_eq!(&allocation[..2], &[45, 3]);
-        assert_eq!(allocation[2], -1); // focus is never throttled
-        assert_eq!(&allocation[3..6], &[15, 15, 15]);
+        assert_eq!(&allocation[..2], &[45, 4]);
+        assert_eq!(&allocation[2..6], &[12, 11, 11, 11]);
         assert_eq!(allocation[6], 0); // hidden producer is paused
         assert_eq!(&allocation[7..], &[100, 100, 100, 100, 0]);
-        assert_eq!(allocation[3..6].iter().sum::<i32>(), allocation[0]);
+        assert_eq!(allocation[2..6].iter().sum::<i32>(), allocation[0]);
     }
 
     #[test]
@@ -161,9 +162,8 @@ mod tests {
 
         let allocation = plan(&ids, &flags, &recency, 8, 60);
         assert_eq!(allocation[0], 120);
-        assert_eq!(allocation[1], 12);
-        assert_eq!(allocation[2], -1);
-        for fps in &allocation[3..15] {
+        assert_eq!(allocation[1], 13);
+        for fps in &allocation[2..15] {
             assert!(
                 *fps >= MIN_BACKGROUND_FPS,
                 "visible window was paused: {allocation:?}"
@@ -173,7 +173,7 @@ mod tests {
                 "visible window exceeded display refresh: {allocation:?}"
             );
         }
-        assert_eq!(allocation[3..15].iter().sum::<i32>(), allocation[0]);
+        assert_eq!(allocation[2..15].iter().sum::<i32>(), allocation[0]);
         assert!(allocation[15..].iter().all(|percent| *percent == 100));
     }
 
@@ -191,7 +191,7 @@ mod tests {
     }
 
     #[test]
-    fn protected_and_recent_windows_receive_uneven_remainder_frames() {
+    fn protected_windows_receive_extra_frames_independent_of_recency() {
         let ids = [1, 2, 3, 4];
         let flags = [
             VISIBLE | CONTROLLED,
@@ -201,14 +201,29 @@ mod tests {
         ];
         let allocation = plan(&ids, &flags, &[1, 2, 3, 4], 2, 60);
         assert_eq!(allocation[0], 30);
-        assert_eq!(&allocation[2..6], &[7, 8, 7, 8]);
+        assert_eq!(&allocation[2..6], &[8, 8, 7, 7]);
+        assert_eq!(allocation, plan(&ids, &flags, &[4, 3, 2, 1], 2, 60));
     }
 
     #[test]
-    fn recording_and_other_visible_windows_stay_live_when_cpu_capacity_is_small() {
+    fn recording_and_other_visible_windows_stay_live_on_a_single_core() {
         let allocation = plan(&[1, 2, 3], &[7, 5, 13], &[3, 2, 1], 1, 60);
-        assert_eq!(&allocation[..2], &[15, 2]);
-        assert_eq!(&allocation[2..], &[-1, 7, 8, 100, 100, 100]);
+        assert_eq!(&allocation[..2], &[15, 3]);
+        assert_eq!(&allocation[2..], &[5, 5, 5, 100, 100, 100]);
+    }
+
+    #[test]
+    fn focus_handoff_keeps_every_visible_window_at_the_same_rate() {
+        let ids = [11, 12, 13, 14];
+        let focused_first = [VISIBLE | CONTROLLED | FOCUSED, VISIBLE | CONTROLLED,
+            VISIBLE | CONTROLLED, VISIBLE | CONTROLLED];
+        let focused_second = [VISIBLE | CONTROLLED, VISIBLE | CONTROLLED | FOCUSED,
+            VISIBLE | CONTROLLED, VISIBLE | CONTROLLED];
+        let first = plan(&ids, &focused_first, &[4, 3, 2, 1], 8, 60);
+        let second = plan(&ids, &focused_second, &[3, 4, 2, 1], 8, 60);
+        assert_eq!(&first[2..6], &[30, 30, 30, 30]);
+        assert_eq!(&second[2..6], &[30, 30, 30, 30]);
+        assert_eq!(first, second);
     }
 
     #[test]

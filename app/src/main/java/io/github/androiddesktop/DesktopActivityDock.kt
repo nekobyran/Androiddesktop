@@ -416,13 +416,23 @@ internal fun MainActivity.DesktopHost.refreshDockLayout() {
             val hasRunning = isDockAppsRowInitialized && dockAppsRow.childCount > 0
             val hasMinimized = isDockMinimizedRowInitialized && dockMinimizedRow.childCount > 0
 
-            pinnedDockAppsRow.visibility = if (hasPinned) View.VISIBLE else View.GONE
-            dockPinnedDivider.visibility = if (hasPinned) View.VISIBLE else View.GONE
-            dockAppsRow.visibility = if (hasRunning) View.VISIBLE else View.GONE
-            dockMinimizedRow.visibility = if (hasMinimized) View.VISIBLE else View.GONE
-            dockRunningDivider.visibility = if (hasRunning || hasMinimized) View.VISIBLE else View.GONE
-
-            dockContentBar.requestLayout()
+            val pinnedVisibility = if (hasPinned) View.VISIBLE else View.GONE
+            val runningVisibility = if (hasRunning) View.VISIBLE else View.GONE
+            val minimizedVisibility = if (hasMinimized) View.VISIBLE else View.GONE
+            val dividerVisibility = if (hasRunning || hasMinimized) View.VISIBLE else View.GONE
+            val changed = pinnedDockAppsRow.visibility != pinnedVisibility ||
+                dockPinnedDivider.visibility != pinnedVisibility ||
+                dockAppsRow.visibility != runningVisibility ||
+                dockMinimizedRow.visibility != minimizedVisibility ||
+                dockRunningDivider.visibility != dividerVisibility
+            if (changed) {
+                pinnedDockAppsRow.visibility = pinnedVisibility
+                dockPinnedDivider.visibility = pinnedVisibility
+                dockAppsRow.visibility = runningVisibility
+                dockMinimizedRow.visibility = minimizedVisibility
+                dockRunningDivider.visibility = dividerVisibility
+                dockContentBar.requestLayout()
+            }
             dockContentBar.post {
                 if (!isDockGlassInitialized) return@post
                 val vertical = customization.dockDirection.vertical
@@ -532,27 +542,35 @@ private fun MainActivity.DesktopHost.updateDockTarget(view: View, id: Int, label
                 .takeIf { it >= 0 }?.let { windowApps[it]?.instanceKey }
             val focusIdentity = dockMagnificationItems.firstOrNull { it.container === view }
                 ?.let { windowApps[it.windowId]?.instanceKey }
-            indicator?.visibility = if (id >= 0) View.VISIBLE else View.INVISIBLE
             val focused = focusIdentity != null && focusIdentity == focusedIdentity
-            (indicator?.background as? GradientDrawable)?.let { drawable ->
-                val verticalBar = customization.dockDirection.vertical
-                drawable.cornerRadius = dp(2).toFloat()
-                drawable.setColor(
-                    if (focused) Material3Tokens.Primary
-                    else ColorUtils.setAlphaComponent(Material3Tokens.OnSurfaceVariant, 150),
-                )
-                val params = indicator?.layoutParams as? FrameLayout.LayoutParams
+            val desiredVisibility = if (id >= 0) View.VISIBLE else View.INVISIBLE
+            if (indicator != null && indicator.visibility != desiredVisibility) {
+                indicator.visibility = desiredVisibility
+            }
+            if (indicator != null) {
+                val focusChanged = indicator.isSelected != focused
+                if (focusChanged) {
+                    indicator.isSelected = focused
+                    (indicator.background as? GradientDrawable)?.let { drawable ->
+                        drawable.cornerRadius = dp(2).toFloat()
+                        drawable.setColor(
+                            if (focused) Material3Tokens.Primary
+                            else ColorUtils.setAlphaComponent(Material3Tokens.OnSurfaceVariant, 150),
+                        )
+                    }
+                }
+                val params = indicator.layoutParams as? FrameLayout.LayoutParams
                 if (params != null) {
+                    val verticalBar = customization.dockDirection.vertical
                     val longSide = if (focused) dp(16) else dp(6)
                     val shortSide = dp(3)
-                    if (verticalBar) {
-                        params.width = shortSide
-                        params.height = longSide
-                    } else {
-                        params.width = longSide
-                        params.height = shortSide
+                    val width = if (verticalBar) shortSide else longSide
+                    val height = if (verticalBar) longSide else shortSide
+                    if (params.width != width || params.height != height) {
+                        params.width = width
+                        params.height = height
+                        indicator.layoutParams = params
                     }
-                    indicator?.layoutParams = params
                 }
             }
         }

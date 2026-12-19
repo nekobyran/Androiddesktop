@@ -674,8 +674,30 @@ private fun MainActivity.DesktopHost.applyWindowStacking(state: NiriWorkspaceSta
         val ordered = (ordinary.filterNot { it.focused } + ordinary.filter { it.focused } +
             dialogs.filterNot { it.focused } + dialogs.filter { it.focused })
             .mapNotNull { columnViews[it.windowId] }
-        val indices = ordered.map(windowLayer::indexOfChild)
-        if (indices.zipWithNext().any { (a, b) -> a > b }) {
+        if (ordered.size < 2) return
+        val desiredIndex = HashMap<View, Int>(ordered.size)
+        ordered.forEachIndexed { index, view -> desiredIndex[view] = index }
+        val current = ArrayList<View>(ordered.size)
+        for (index in 0 until windowLayer.childCount) {
+            val child = windowLayer.getChildAt(index)
+            if (child in desiredIndex) current += child
+        }
+        val bounds = ordered.associateWith { view ->
+            (view as? BorderlessDesktopWindow)?.currentBounds()
+                ?: Rect(view.left, view.top, view.right, view.bottom)
+        }
+        // Non-overlapping tiled windows have no visible stacking order. Moving them
+        // to the front only causes four relayouts on every focus change.
+        val inversionVisible = current.indices.any { earlier ->
+            val a = current[earlier]
+            val aOrder = desiredIndex.getValue(a)
+            (earlier + 1 until current.size).any { later ->
+                val b = current[later]
+                desiredIndex.getValue(b) < aOrder &&
+                    Rect.intersects(bounds.getValue(a), bounds.getValue(b))
+            }
+        }
+        if (inversionVisible) {
             ordered.forEach(View::bringToFront)
         }
     }

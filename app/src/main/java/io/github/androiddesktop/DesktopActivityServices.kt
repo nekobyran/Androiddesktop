@@ -92,6 +92,8 @@ private fun MainActivity.DesktopHost.ensureWirelessGuidePanel() {
                 app = app,
                 initialFloatingBounds = initialBounds,
                 openFloating = customization.windowMode == DesktopWindowMode.Freeform,
+                packGrid = customization.windowMode == DesktopWindowMode.Rules &&
+                    minimizedWindowIds.isEmpty() && closingWindowIds.isEmpty(),
                 width = if (customization.windowMode == DesktopWindowMode.Rules) NiriColumnWidth.Half else null,
             )
             desktopWindows[id] = DesktopWindow(id, app, Rect(initialBounds), DisplayMode.PlaceholderSurface, "无线调试与特权 CORE")

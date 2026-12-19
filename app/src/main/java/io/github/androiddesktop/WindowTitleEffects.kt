@@ -1,8 +1,6 @@
 package io.github.androiddesktop
 
-import android.app.Activity
 import android.content.Context
-import android.content.ContextWrapper
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -12,15 +10,10 @@ import android.graphics.RenderEffect
 import android.graphics.RenderNode
 import android.graphics.Shader
 import android.os.Build
-import android.os.Handler
-import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
-import android.view.PixelCopy
-import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
-import android.view.WindowManager
 import android.widget.FrameLayout
 import androidx.core.graphics.ColorUtils
 import eightbitlab.com.blurview.RenderScriptBlur
@@ -75,7 +68,6 @@ internal class WindowTitleEffects(
 ) : View(context) {
     private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val tintPaint = Paint()
-    private val mainHandler = Handler(Looper.getMainLooper())
     private var blurEnabled = false
     private var reflectionEnabled = false
     private var blurRadiusDp = 18
@@ -90,11 +82,6 @@ internal class WindowTitleEffects(
     private var fittedFrame: View? = null
     private val contentLocation = IntArray(2)
     private val fittedLocation = IntArray(2)
-    private var surfaceFrame: Bitmap? = null
-    private var surfaceDestination = Rect()
-    private var surfaceCopyInFlight = false
-    private var surfaceCopySucceeded = false
-    private var surfaceSamplingAllowed = true
     private var generation = 0
 
     private val updateContent = Runnable {
@@ -110,14 +97,6 @@ internal class WindowTitleEffects(
         if (skipLegacyPreDraw) skipLegacyPreDraw = false else contentDrawn()
         true
     }
-    private val updateSurface = object : Runnable {
-        override fun run() {
-            if (!active() || !isShown || embedded?.titleBarUsesViewLayer() != false) return
-            requestSurfaceStrip()
-            postDelayed(this, if (surfaceCopySucceeded) SurfaceUpdateMs else SurfaceRetryMs)
-        }
-    }
-
     init {
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
         isClickable = false
@@ -129,15 +108,11 @@ internal class WindowTitleEffects(
         blurEnabled = blur
         blurRadiusDp = radiusDp.coerceIn(4, 32)
         reflectionEnabled = reflection
-        content.setRecordingEnabled(active() && isShown)
-        if (Build.VERSION.SDK_INT >= 31) {
-            val radius = blurRadiusDp * resources.displayMetrics.density
-            setRenderEffect(if (blur) RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP) else null)
-        }
+        updateContentRecording()
+        applyRenderEffect()
         if (!active()) releaseSnapshots()
         softwareDirty = true
         invalidate()
-        scheduleSurfaceUpdates()
         updateLegacyPreDraw()
     }
 
@@ -145,24 +120,29 @@ internal class WindowTitleEffects(
         generation++
         embedded = findEmbedded(content)
         fittedFrame = findFittedFrame(content)
-        surfaceFrame = null
+        updateContentRecording()
+        applyRenderEffect()
         softwareBitmap = null
         softwareDirty = true
         invalidate()
-        scheduleSurfaceUpdates()
     }
 
-    fun setSurfaceSamplingAllowed(allowed: Boolean) {
-        surfaceSamplingAllowed = allowed
-        generation++
-        surfaceFrame = null
-        softwareDirty = true
-        invalidate()
-        scheduleSurfaceUpdates()
-    }
-
-    private fun active() = blurEnabled || reflectionEnabled
+    /**
+     * An embedded Android window uses a separate SurfaceView layer below Android 16.
+     * Reading that layer back through PixelCopy into the title strip stalls the GPU
+     * every focus change, so those windows keep the normal Material title bar instead.
+     * In-window panels and TextureView output stay in the display list and support blur.
+     */
+    private fun active() = (blurEnabled || reflectionEnabled) && embedded?.titleBarUsesViewLayer() != false
     fun hasEffects() = active()
+
+    private fun applyRenderEffect() {
+        if (Build.VERSION.SDK_INT < 31) return
+        val radius = blurRadiusDp * resources.displayMetrics.density
+        setRenderEffect(if (active() && blurEnabled) {
+            RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP)
+        } else null)
+    }
 
     private fun contentDrawn() {
         if (!active() || !isShown || contentUpdateScheduled) return
@@ -183,7 +163,6 @@ internal class WindowTitleEffects(
         if (Build.VERSION.SDK_INT >= 31 && canvas.isHardwareAccelerated) {
             canvas.translate(0f, -contentTopOffset())
             content.drawHardwareStrip(canvas)
-            surfaceFrame?.let { canvas.drawBitmap(it, null, surfaceDestination, bitmapPaint) }
         } else {
             if (softwareDirty) updateSoftwareStrip()
             softwareBitmap?.let { canvas.drawBitmap(it, null, Rect(0, 0, width, height), bitmapPaint) }
@@ -207,7 +186,6 @@ internal class WindowTitleEffects(
             sample.scale(bitmapWidth.toFloat() / width, bitmapHeight.toFloat() / height)
             sample.translate(0f, -contentTopOffset())
             content.drawSoftwareStrip(sample)
-            surfaceFrame?.let { sample.drawBitmap(it, null, surfaceDestination, bitmapPaint) }
             if (blurEnabled) {
                 val algorithm = softwareBlur ?: RenderScriptBlur(context).also { softwareBlur = it }
                 val radius = (radiusPx / scale).coerceIn(0.1f, 25f)
@@ -224,27 +202,24 @@ internal class WindowTitleEffects(
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         generation++
-        surfaceFrame = null
         softwareDirty = true
-        scheduleSurfaceUpdates()
     }
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         content.onContentDrawn = ::contentDrawn
-        content.setRecordingEnabled(active() && isShown)
         embedded = findEmbedded(content)
         fittedFrame = findFittedFrame(content)
-        scheduleSurfaceUpdates()
+        updateContentRecording()
+        applyRenderEffect()
         updateLegacyPreDraw()
     }
 
     override fun onVisibilityAggregated(isVisible: Boolean) {
         super.onVisibilityAggregated(isVisible)
-        content.setRecordingEnabled(isVisible && active())
+        updateContentRecording(isVisible)
         if (isVisible) {
             softwareDirty = true
-            scheduleSurfaceUpdates()
             updateLegacyPreDraw()
         } else {
             removeLegacyPreDraw()
@@ -254,7 +229,6 @@ internal class WindowTitleEffects(
 
     override fun onDetachedFromWindow() {
         removeLegacyPreDraw()
-        stopSurfaceUpdates()
         generation++
         removeCallbacks(updateContent)
         contentUpdateScheduled = false
@@ -270,10 +244,7 @@ internal class WindowTitleEffects(
         generation++
         removeCallbacks(updateContent)
         contentUpdateScheduled = false
-        stopSurfaceUpdates()
         softwareBitmap = null
-        surfaceFrame = null
-        surfaceCopySucceeded = false
         try {
             softwareBlur?.destroy()
         } catch (error: RuntimeException) {
@@ -297,93 +268,13 @@ internal class WindowTitleEffects(
         skipLegacyPreDraw = false
     }
 
-    private fun scheduleSurfaceUpdates() {
-        removeCallbacks(updateSurface)
-        if (embedded?.titleBarUsesViewLayer() == true) {
-            clearSurfaceFrame()
-            return
-        }
-        if (active() && isAttachedToWindow && isShown && embedded != null && surfaceSamplingAllowed) {
-            post(updateSurface)
-        }
-    }
-
-    private fun stopSurfaceUpdates() = removeCallbacks(updateSurface)
-
-    private fun requestSurfaceStrip() {
-        if (Build.VERSION.SDK_INT < 26 || surfaceCopyInFlight || !surfaceSamplingAllowed || width <= 0 || height <= 0) return
-        val embeddedView = embedded ?: return
-        if (embeddedView.titleBarUsesViewLayer()) {
-            clearSurfaceFrame()
-            return
-        }
-        val source = embeddedView.titleBarCaptureSurface()
-        if (source == null || secureActivityWindow(context)) {
-            surfaceCopySucceeded = false
-            if (surfaceFrame != null) {
-                surfaceFrame = null
-                softwareDirty = true
-                invalidate()
-            }
-            return
-        }
-        val hostLocation = IntArray(2)
-        val surfaceLocation = IntArray(2)
-        content.getLocationInWindow(hostLocation)
-        source.getLocationInWindow(surfaceLocation)
-        val left = surfaceLocation[0] - hostLocation[0]
-        val top = surfaceLocation[1] - hostLocation[1]
-        val destination = Rect(left, top, left + source.width, top + source.height)
-        if (!destination.intersect(0, 0, width, height)) return
-        val frame = source.holder.surfaceFrame
-        if (source.width <= 0 || source.height <= 0 || frame.isEmpty) return
-        val src = Rect(
-            ((destination.left - left).toFloat() * frame.width() / source.width).roundToInt(),
-            ((destination.top - top).toFloat() * frame.height() / source.height).roundToInt(),
-            ((destination.right - left).toFloat() * frame.width() / source.width).roundToInt(),
-            ((destination.bottom - top).toFloat() * frame.height() / source.height).roundToInt(),
-        )
-        if (src.isEmpty) return
-        val bitmap = Bitmap.createBitmap(
-            ceil(destination.width() / SoftwareScale).toInt().coerceAtLeast(1),
-            ceil(destination.height() / SoftwareScale).toInt().coerceAtLeast(1),
-            Bitmap.Config.ARGB_8888,
-        )
-        val requestGeneration = generation
-        surfaceCopyInFlight = true
-        try {
-            PixelCopy.request(source.holder.surface, src, bitmap, { result ->
-                surfaceCopyInFlight = false
-                if (result == PixelCopy.SUCCESS && generation == requestGeneration && isShown &&
-                    surfaceSamplingAllowed && !secureActivityWindow(context) && embeddedView.titleBarCaptureSurface() === source) {
-                    surfaceFrame = bitmap
-                    surfaceDestination = destination
-                    surfaceCopySucceeded = true
-                } else {
-                    bitmap.recycle()
-                    surfaceFrame = null
-                    surfaceCopySucceeded = false
-                }
-                softwareDirty = true
-                invalidate()
-            }, mainHandler)
-        } catch (error: IllegalArgumentException) {
-            surfaceCopyInFlight = false
-            bitmap.recycle()
-            surfaceFrame = null
-            surfaceCopySucceeded = false
-            softwareDirty = true
-            invalidate()
-        }
-    }
-
-    private fun clearSurfaceFrame() {
-        surfaceCopySucceeded = false
-        if (surfaceFrame != null) {
-            surfaceFrame = null
-            softwareDirty = true
-            invalidate()
-        }
+    /**
+     * A SurfaceView lives in its own SurfaceControl layer. Replaying its RenderNode inside
+     * the recorded content node duplicates position updates and crashes Huawei Android 12
+     * libgui, so separate-layer embedded content never enters the recorded title node.
+     */
+    private fun updateContentRecording(visible: Boolean = isShown) {
+        content.setRecordingEnabled(visible && active())
     }
 
     private fun findEmbedded(root: View): EmbeddedAppSurfaceView? {
@@ -414,19 +305,8 @@ internal class WindowTitleEffects(
         return (fittedLocation[1] - contentLocation[1] + top).coerceAtLeast(0f)
     }
 
-    private fun secureActivityWindow(context: Context): Boolean {
-        var current = context
-        while (current is ContextWrapper) {
-            if (current is Activity) return current.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0
-            current = current.baseContext
-        }
-        return false
-    }
-
     companion object {
         private const val SoftwareScale = 4f
         private const val ContentUpdateMs = 125L
-        private const val SurfaceUpdateMs = 125L
-        private const val SurfaceRetryMs = 750L
     }
 }

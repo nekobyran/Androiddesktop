@@ -685,7 +685,9 @@ final class TrustedDisplaySession implements AutoCloseable {
             format.setInteger(MediaFormat.KEY_PRIORITY, limit < fps ? 1 : 0);
             if (Build.VERSION.SDK_INT >= 29) format.setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, limit);
             format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
-            format.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, Math.max(100_000L, 1_000_000L / limit));
+            // Static windows keep their last decoded frame without asking hardware
+            // encoders to resend it continuously. New content still produces frames
+            // immediately and is capped by KEY_MAX_FPS_TO_ENCODER above.
             next.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
             nextSurface = next.createInputSurface();
             next.start();

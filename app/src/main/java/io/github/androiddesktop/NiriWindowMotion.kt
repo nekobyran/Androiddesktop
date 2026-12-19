@@ -931,10 +931,13 @@ object NiriWindowMotion {
         // Focus must never interrupt window movement or change its geometry.
         val elevationDp = when {
             modal -> Material3Tokens.ElevationLevel5Dp + if (focused) 1 else 0
-            focused -> Material3Tokens.ElevationLevel4Dp
-            else -> Material3Tokens.ElevationLevel2Dp
+            // Changing elevation re-rasterizes every large rounded window shadow and
+            // invalidates its RenderNode. Focus is shown by the top bar and Dock, so
+            // tiled window chrome keeps one stable shadow across focus changes.
+            else -> Material3Tokens.ElevationLevel4Dp
         }
-        view.elevation = dp(view, elevationDp).toFloat()
+        val target = dp(view, elevationDp).toFloat()
+        if (view.elevation != target) view.elevation = target
     }
 
         fun smoothScrollTo(scrollView: HorizontalScrollView, targetX: Int) {

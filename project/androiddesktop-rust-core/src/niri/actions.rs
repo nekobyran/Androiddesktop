@@ -1334,6 +1334,38 @@ pub fn niri_transition(
                 }
             }
         }
+        NIRI_ACTION_PACK_GRID => {
+            // Opening several apps on a narrow desktop should keep them on screen.
+            // Only the untouched automatic workspace is packed; manual column/row
+            // edits never reach this action. Hidden tiled windows keep their state.
+            let mut tiled: Vec<usize> = state
+                .windows
+                .iter()
+                .enumerate()
+                .filter(|(_, window)| !window.floating)
+                .map(|(index, _)| index)
+                .collect();
+            let all_visible = tiled.iter().all(|&index| visible.contains(&state.windows[index].id));
+            if all_visible && (2..=9).contains(&tiled.len()) {
+                // Window ids increase in opening order, so adding a fourth tile cannot
+                // reorder the three already placed above/left of it.
+                tiled.sort_by_key(|&index| state.windows[index].id);
+                let columns = if tiled.len() <= 4 { 2 } else { 3 };
+                let (width_numerator, width_denominator) = if columns == 2 { (1, 2) } else { (1, 3) };
+                for (position, index) in tiled.into_iter().enumerate() {
+                    let column = (position % columns) as i32;
+                    let window = &mut state.windows[index];
+                    window.column_id = column;
+                    window.column_sequence = column;
+                    window.row_index = (position / columns) as i32;
+                    window.width_numerator = width_numerator;
+                    window.width_denominator = width_denominator;
+                    window.height_weight = DEFAULT_HEIGHT_WEIGHT;
+                    window.full_height = false;
+                    window.maximized = false;
+                }
+            }
+        }
         _ => return Err(format!("unknown niri action id: {action}")),
     }
 

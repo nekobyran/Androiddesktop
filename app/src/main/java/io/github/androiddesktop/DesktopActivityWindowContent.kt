@@ -91,6 +91,8 @@ internal fun MainActivity.DesktopHost.addWindow(
             app = app,
             initialFloatingBounds = initialBounds,
             openFloating = scratchpad || customization.windowMode == DesktopWindowMode.Freeform,
+            packGrid = !scratchpad && customization.windowMode == DesktopWindowMode.Rules &&
+                !isAgentApp(app) && minimizedWindowIds.isEmpty() && closingWindowIds.isEmpty(),
             // Keep settings in the narrowest preset that still fits the 800dp Nexus layout.
             width = when {
                 customization.windowMode != DesktopWindowMode.Rules -> null
