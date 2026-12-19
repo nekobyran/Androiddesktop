@@ -178,6 +178,7 @@ class TabbedFileManagerPanel(
         val tab = strip.newTab()
         val label = TextView(activity).apply {
             textSize = 12f; maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
+            gravity = Gravity.CENTER_VERTICAL
             setTextColor(Material3Tokens.OnSurface)
         }
         slot = Slot(page, tab, label)

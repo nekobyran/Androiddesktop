@@ -368,7 +368,6 @@ class FileManagerPanel(
         zipButton.visibility = if (shortLayout) View.GONE else View.VISIBLE
         searchLayout.visibility = if (!shortLayout || shortSearchVisible) View.VISIBLE else View.GONE
         if (focused) searchInput.requestFocus()
-        sidebar.visibility = if (compact) View.GONE else View.VISIBLE
         locationLayout.hint = if (shortLayout) null else "位置"
         locationLayout.visibility = if (compact && (!shortLayout || !shortSearchVisible)) View.VISIBLE else View.GONE
         if (!compact) locationPicker.dismissDropDown()
