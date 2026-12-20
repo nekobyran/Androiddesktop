@@ -112,6 +112,30 @@ internal class DesktopDropdownField(context: Context) : LinearLayout(context) {
         if (valueView.text.isNotEmpty()) contentDescription = "$text，${valueView.text}"
     }
 
+    fun addDescription(icon: Int, description: String) {
+        val position = indexOfChild(hintView)
+        removeView(hintView)
+        addView(ImageView(context).apply {
+            setImageResource(icon)
+            imageTintList = ColorStateList.valueOf(Material3Tokens.Primary)
+            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        }, position, LayoutParams(dp(22), dp(22)))
+        addView(LinearLayout(context).apply {
+            orientation = VERTICAL
+            addView(hintView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+            addView(TextView(context).apply {
+                text = description
+                textSize = 11f
+                setTextColor(Material3Tokens.Outline)
+                maxLines = 2
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            })
+        }, position + 1, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginStart = dp(12)
+            marginEnd = dp(8)
+        })
+    }
+
     fun setValue(text: CharSequence) {
         valueView.text = text
         val desiredWidth = valueView.paint.measureText(text.toString()) +

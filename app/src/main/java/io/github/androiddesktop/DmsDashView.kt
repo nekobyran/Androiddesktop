@@ -888,7 +888,9 @@ private class DmsDashSystemMonitorCard(context: Context) : LinearLayout(context)
         memoryGauge.setValue(status.memoryPercent, 100f, "内存")
         cpuColumn.contentDescription = status.cpuPercent?.let { "CPU $it%" } ?: "CPU 不可用"
         tempColumn.contentDescription =
-            status.temperatureC?.let { "电池温度 ${it.roundToInt()} 摄氏度" } ?: "电池温度不可用"
+            status.temperatureC?.let { "电池温度 " + WeatherPreferences(context).hardwareTemperature(it.toDouble()) }
+                ?: "电池温度不可用"
+        tempGauge.contentDescription = tempColumn.contentDescription
         memoryColumn.contentDescription = status.memoryPercent?.let { "内存 $it%" } ?: "内存不可用"
         (cpuColumn.getChildAt(1) as? ImageView)?.imageTintList =
             ColorStateList.valueOf(gaugeColor(status.cpuPercent))

@@ -854,8 +854,8 @@ class DesktopWidgetHost(
             else -> "电池"
         }
         val temperature = intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE)
-            .takeIf { it != Int.MIN_VALUE && it > 0 }
-            ?.let { String.format(Locale.getDefault(), "%.1f°C", it / 10f) }
+            .takeIf { it != Int.MIN_VALUE }
+            ?.let { WeatherPreferences(context).hardwareTemperature(it / 10.0) }
         val charging = statusCode == BatteryManager.BATTERY_STATUS_CHARGING ||
             statusCode == BatteryManager.BATTERY_STATUS_FULL
         return BatterySnapshot(percent, status, temperature, charging)

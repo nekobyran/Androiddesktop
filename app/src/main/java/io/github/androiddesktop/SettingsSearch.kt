@@ -128,9 +128,9 @@ internal object SettingsSearch {
             "输入设备", "按键测试",
         ),
         Category.Region to listOf(
-            "语言", "系统语言", "地区", "地区与日期",
-            "时间格式", "本地时间",
-            "天气位置", "温度单位", "风速单位",
+            "语言", "系统语言", "地区与天气位置", "坐标", "天气位置",
+            "单位", "天气温度单位", "硬件温度单位", "风速单位",
+            "时间与日期", "时间格式", "本地时间", "地区与日期",
         ),
         Category.MobileApps to listOf(
             "默认应用",
@@ -148,7 +148,9 @@ internal object SettingsSearch {
 
     private val synonyms = mapOf(
         "天气位置" to "weather 天气预报 城市 气象",
-        "温度单位" to "摄氏度 华氏度 temperature celsius fahrenheit",
+        "坐标" to "经度 纬度 保存位置 coordinates latitude longitude",
+        "天气温度单位" to "摄氏度 华氏度 weather temperature celsius fahrenheit",
+        "硬件温度单位" to "电池温度 摄氏度 华氏度 hardware temperature celsius fahrenheit",
         "风速单位" to "wind speed",
         "列宽与窗口边缘" to "expand column maximize edges 扩展列宽 铺满窗口",
         "配对新设备" to "pair new device bluetooth pairing 添加设备",

@@ -47,6 +47,38 @@ class SettingsStateConsistencyTest {
     }
 
     @Test
+    fun regionCoordinatesAndHardwareUnits() {
+        val prefs = WeatherPreferences(context)
+        val oldWeather = prefs.fahrenheit
+        val oldHardware = prefs.hardwareFahrenheit
+        assertEquals("35.680000, 139.690000", WeatherPreferences.parseCoordinates("35.68，139.69").label)
+        assertEquals("-90.000000, 180.000000", WeatherPreferences.parseCoordinates("-90 180").label)
+        assertEquals("0.000000, 0.000000", WeatherPreferences.parseCoordinates("0.0000005 -0.0").label)
+        assertEquals("51.509865, -0.118093", WeatherPreferences.parseCoordinates("51.5098655 -0.1180925").label)
+        for (invalid in listOf("91,0", "0,-181", "0 NaN", "Infinity,0", "1 2 3", "")) {
+            assertTrue(runCatching { WeatherPreferences.parseCoordinates(invalid) }.exceptionOrNull() is IllegalArgumentException)
+        }
+        try {
+            prefs.fahrenheit = false
+            prefs.hardwareFahrenheit = false
+            onMain {
+                val settings = panel(mutableListOf())
+                renderCategory(settings, "Region")
+                selectChoice(settings, "硬件温度单位", 1)
+                assertEquals(String.format(java.util.Locale.getDefault(), "%.1f°F", 95.0), prefs.hardwareTemperature(35.0))
+                assertEquals("35°C", prefs.temperature(35.0))
+                selectChoice(settings, "天气温度单位", 1)
+                selectChoice(settings, "硬件温度单位", 0)
+                assertEquals(String.format(java.util.Locale.getDefault(), "%.1f°C", -5.0), prefs.hardwareTemperature(-5.0))
+                assertEquals("95°F", prefs.temperature(35.0))
+            }
+        } finally {
+            prefs.fahrenheit = oldWeather
+            prefs.hardwareFahrenheit = oldHardware
+        }
+    }
+
+    @Test
     fun weatherSceneAndAir() {
         val report = DesktopWeatherData.parse(WeatherCity("Tokyo", 35.68, 139.69), """
             {"current":{"time":"2026-12-21T05:15","temperature_2m":7,"apparent_temperature":6,

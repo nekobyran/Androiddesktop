@@ -1062,33 +1062,107 @@ class DesktopSettingsPanel(
         addView(actionRow("系统语言", locale.displayLanguage, R.drawable.ic_language_24) {
             context.startActivity(Intent(Settings.ACTION_LOCALE_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         })
-        addView(sectionHeader("地区"))
-        addView(infoRow("地区与日期", listOf(locale.displayCountry, DesktopClockFormat.date(context, System.currentTimeMillis()))
-            .filter { it.isNotBlank() }.joinToString(" · ")))
-        addView(choiceRow("时间格式", DesktopClockMode.entries, state.clockFormat, { value ->
-            when (value) {
-                DesktopClockMode.System -> "跟随系统"
-                DesktopClockMode.Twelve -> "12 小时制"
-                DesktopClockMode.TwentyFour -> "24 小时制"
-            }
-        }) {
-            update { copy(clockFormat = it) }
-            renderCategory(Category.Region, false)
-        })
-        addView(infoRow("本地时间", DesktopClockFormat.time(context, System.currentTimeMillis())))
         val weather = WeatherPreferences(context)
-        addView(sectionHeader("天气与单位"))
-        addView(actionRow("天气位置", weather.city?.label ?: "选择城市，不使用自动定位", R.drawable.ic_wb_sunny_24) {
+        addView(sectionHeader("地区与天气位置"))
+        addView(locationEditor(weather))
+        addView(actionRow("天气位置", weather.city?.label ?: "搜索城市或查看预报", R.drawable.ic_wb_sunny_24) {
             DesktopWeatherDialog(context).apply {
                 setOnDismissListener {
                     if (selectedCategory == Category.Region) renderCategory(Category.Region, false)
                 }
             }.show()
         })
-        addView(choiceRow("温度单位", listOf(false, true), weather.fahrenheit,
-            { if (it) "华氏度 °F" else "摄氏度 °C" }, default = false) { weather.fahrenheit = it })
+        addView(sectionHeader("单位"))
+        val unitLabel = { imperial: Boolean -> if (imperial) "华氏度 °F" else "摄氏度 °C" }
+        addView(choiceRow("天气温度单位", listOf(false, true), weather.fahrenheit, unitLabel,
+            default = false, icon = R.drawable.ic_device_thermostat_24, description = "天气预报和体感温度") {
+            weather.fahrenheit = it
+        })
+        addView(choiceRow("硬件温度单位", listOf(false, true), weather.hardwareFahrenheit, unitLabel,
+            default = false, icon = R.drawable.ic_device_thermostat_24, description = "电池卡片和仪表盘中的电池温度") {
+            weather.hardwareFahrenheit = it
+        })
         addView(choiceRow("风速单位", WeatherPreferences.WindUnit.entries, weather.wind,
-            { it.label }, default = WeatherPreferences.WindUnit.Kmh) { weather.wind = it })
+            { it.label }, default = WeatherPreferences.WindUnit.Kmh, icon = R.drawable.ic_speed_24,
+            description = "天气预报中的风速和阵风") { weather.wind = it })
+        addView(sectionHeader("时间与日期"))
+        addView(choiceRow("时间格式", DesktopClockMode.entries, state.clockFormat, { value ->
+            when (value) {
+                DesktopClockMode.System -> "跟随系统"
+                DesktopClockMode.Twelve -> "12 小时制"
+                DesktopClockMode.TwentyFour -> "24 小时制"
+            }
+        }, default = DesktopCustomization.Default.clockFormat, icon = R.drawable.ic_schedule_24,
+            description = "桌面各处的时间显示方式") {
+            update { copy(clockFormat = it) }
+            renderCategory(Category.Region, false)
+        })
+        addView(infoRow("本地时间", DesktopClockFormat.time(context, System.currentTimeMillis())))
+        addView(infoRow("地区与日期", listOf(locale.displayCountry, DesktopClockFormat.date(context, System.currentTimeMillis()))
+            .filter { it.isNotBlank() }.joinToString(" · ")))
+    }
+
+    private fun locationEditor(weather: WeatherPreferences) = PreferenceRow().apply {
+        orientation = VERTICAL
+        val field = MaterialSurfaceControls.inputField(
+            context, "坐标", contentDescription = "坐标", singleLine = true,
+        )
+        val input = field.editText as TextInputEditText
+        input.background = null
+        input.setPadding(dp(16), dp(14), dp(16), dp(14))
+        field.boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_NONE
+        field.boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_OUTLINE
+        field.helperText = "先填纬度，再填经度。打开天气时向 Open-Meteo 发送此坐标。"
+        val saved = weather.city
+        var formatted = saved
+        input.setText(saved?.let(WeatherPreferences::coordinates).orEmpty())
+        input.imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_DONE
+        input.inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        input.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                field.error = null
+            }
+            override fun afterTextChanged(s: android.text.Editable?) = Unit
+        })
+        addView(field, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        fun candidate(): WeatherCity? {
+            val raw = input.text.toString().trim()
+            formatted?.let { if (raw == WeatherPreferences.coordinates(it)) return it }
+            return try {
+                WeatherPreferences.parseCoordinates(raw)
+            } catch (error: IllegalArgumentException) {
+                field.error = error.message
+                null
+            }
+        }
+        input.setOnEditorActionListener { _, action, _ ->
+            if (action != android.view.inputmethod.EditorInfo.IME_ACTION_DONE) return@setOnEditorActionListener false
+            candidate()?.let {
+                formatted = it
+                input.setText(WeatherPreferences.coordinates(it))
+                input.clearFocus()
+                context.getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+                    ?.hideSoftInputFromWindow(input.windowToken, 0)
+            }
+            true
+        }
+        val actions = LinearLayout(context).apply { gravity = Gravity.END or Gravity.CENTER_VERTICAL }
+        fun commit(city: WeatherCity?) {
+            weather.city = city
+            context.getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+                ?.hideSoftInputFromWindow(input.windowToken, 0)
+            renderCategory(Category.Region, false)
+        }
+        if (saved != null) actions.addView(BuiltinMaterialActions.text(context).apply {
+            text = "清除位置"
+            setOnClickListener { commit(null) }
+        })
+        actions.addView(MaterialButton(context).apply {
+            text = "保存位置"
+            setOnClickListener { candidate()?.let { commit(it) } }
+        })
+        addView(actions, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
     }
 
     private fun buildDesktopPage(parent: LinearLayout) = with(parent) {
@@ -2423,6 +2497,8 @@ class DesktopSettingsPanel(
         selected: T,
         labeler: (T) -> String,
         default: T? = null,
+        icon: Int? = null,
+        description: String = "",
         onSelected: (T) -> Unit,
     ): View = PreferenceRow().apply {
         orientation = HORIZONTAL
@@ -2432,6 +2508,10 @@ class DesktopSettingsPanel(
             setHint(name)
             setValue(labeler(current))
             setInset(true)
+            if (icon != null) {
+                minimumHeight = dp(36)
+                addDescription(icon, description)
+            }
         }
         val reset = default?.let { initial ->
             resetControl(name, current != initial) {
@@ -2451,7 +2531,7 @@ class DesktopSettingsPanel(
             DesktopDropdown.show(field, values, current, labeler)
         }
         if (reset != null) field.insertReset(reset)
-        addView(field, LayoutParams(LayoutParams.MATCH_PARENT, dp(36)))
+        addView(field, LayoutParams(LayoutParams.MATCH_PARENT, if (icon == null) dp(36) else LayoutParams.WRAP_CONTENT))
     }
 
     private fun resetControl(name: String, modified: Boolean, reset: () -> Unit): View =
