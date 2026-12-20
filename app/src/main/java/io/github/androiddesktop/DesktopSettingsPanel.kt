@@ -57,6 +57,7 @@ class DesktopSettingsPanel(
         private val onCustomizationChanged: (DesktopCustomization) -> Unit,
     private val onPickWallpaper: () -> Unit,
     private val onExtractWallpaper: () -> Int? = { null },
+    private val onManageWorkspaces: (() -> Unit)? = null,
     private val onAddDesktopWidget: (DesktopWidgetType) -> Unit,
     private val onShowAppWidgetPicker: () -> Unit,
     private val shortcutStore: DesktopShortcutStore,
@@ -626,7 +627,7 @@ class DesktopSettingsPanel(
         mapOf(
             Category.Account to "显示语言 蓝牙 键盘快捷键 热角 左上角 右上角 左下角 右下角 个性化 颜色模式",
             Category.Appearance to "从壁纸提取 M3 颜色 配色方案 形状与表面 前景层对比度 圆角程度 表面边框 边框不透明度 图标主题 全图标纯色模式 跟随系统",
-            Category.Window to "多指手势 热角 左上角 右上角 左下角 右下角 窗口与工作区快捷键",
+            Category.Window to "管理工作区 命名 重排 顺序 多指手势 热角 左上角 右上角 左下角 右下角 窗口与工作区快捷键",
             Category.Wallpaper to "当前壁纸 壁纸来源 壁纸轮换",
         )
     }
@@ -1468,6 +1469,9 @@ class DesktopSettingsPanel(
     private fun buildWindowSettings(parent: LinearLayout) = with(parent) {
         if (state.displayMode == DesktopDisplayMode.Desktop) {
             addView(sectionHeader("niri 工作区"))
+            onManageWorkspaces?.let { manage ->
+                addView(actionRow("管理工作区", "命名、保留空工作区或调整顺序", R.drawable.ic_edit_24, manage))
+            }
             addView(toggleRow("多指手势", "三指左右切换列，上下切换工作区。四指上滑打开概览。", state.workspaceGestures, default = DesktopCustomization.Default.workspaceGestures) {
                 update { copy(workspaceGestures = it) }
             })

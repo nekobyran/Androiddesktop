@@ -38,8 +38,7 @@ import kotlin.math.roundToInt
  */
 internal class NiriOverview(
     context: Context,
-    private val spaces: List<Int>,
-    private val current: Int,
+    private val catalog: DesktopSpaces,
     windows: List<NiriWindowState>,
     workspaceOf: (Int) -> Int,
     private val frameOf: (Int) -> View?,
@@ -48,13 +47,17 @@ internal class NiriOverview(
     private val onMove: (windowId: Int, space: Int) -> Unit,
     private val onDismiss: () -> Unit,
 ) : FrameLayout(context) {
+    private var spaces = catalog.orderedIds()
+    private val current get() = catalog.current
+    private val focusSurface = ColorUtils.blendARGB(M3.SurfaceContainer, M3.Primary, 0.12f)
+    private val grouped = windows.groupBy { workspaceOf(it.windowId) }
     private val panel = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
     private val scroll = ScrollView(context)
     private val rows = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
         gravity = Gravity.CENTER_VERTICAL
     }
-    private val previewHeight = dp(
+    private val previewHeight get() = dp(
         (resources.configuration.screenHeightDp / if (spaces.size <= 2) 3 else 5).coerceIn(88, 224)
     )
     private var transition: android.animation.ValueAnimator? = null
@@ -101,7 +104,10 @@ internal class NiriOverview(
         rows.isFocusable = false
         rows.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
 
-        val grouped = windows.groupBy { workspaceOf(it.windowId) }
+        populate()
+    }
+
+    private fun populate() {
         spaces.forEachIndexed { index, space ->
             val members = grouped[space].orEmpty().sortedWith(
                 compareBy<NiriWindowState> { it.columnSeq }.thenBy { it.rowIndex }
@@ -116,6 +122,28 @@ internal class NiriOverview(
             })
         }
         selected = initialSelection()
+    }
+
+    private fun refreshRows(id: Int) {
+        stopScrolling()
+        spaces = catalog.orderedIds()
+        rows.removeAllViews()
+        workspaces.clear()
+        populate()
+        val index = spaces.indexOf(id)
+        if (index >= 0) selected = Target(index, -1)
+        initialFocusPending = true
+        requestLayout()
+    }
+
+    private fun rename(id: Int) {
+        editWorkspaceName(context, catalog, id) { refreshRows(id) }
+    }
+
+    private fun reorder(id: Int, index: Int) {
+        if (index !in spaces.indices || id == spaces[index]) return
+        catalog.reorder(id, index)
+        refreshRows(id)
     }
 
     override fun onAttachedToWindow() {
@@ -148,12 +176,10 @@ internal class NiriOverview(
                 with(M3) { titleStyle(20f) }
                 ViewCompat.setAccessibilityHeading(this, true)
             })
-            if (hasWindows && spaces.size > 1) {
-                addView(TextView(context).apply {
-                    text = "长按窗口可拖到其他工作区"
-                    with(M3) { bodyStyle(12f) }
-                })
-            }
+            addView(TextView(context).apply {
+                text = if (hasWindows) "点编号命名，长按拖动编号或窗口" else "点编号命名，长按编号调整顺序"
+                with(M3) { bodyStyle(12f) }
+            })
         }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         addView(DesktopCapsuleControls.capsuleButton(
             context, R.drawable.ic_close_24, "关闭工作区概览",
@@ -164,6 +190,7 @@ internal class NiriOverview(
     private fun workspaceRow(entry: WorkspaceEntry, members: List<NiriWindowState>): LinearLayout {
         val space = entry.space
         val number = entry.number
+        val name = catalog.name(space)
         val active = space == current
         val row = LinearLayout(context).apply {
             gravity = Gravity.CENTER_VERTICAL
@@ -171,14 +198,15 @@ internal class NiriOverview(
             minimumHeight = dp(96)
             contentDescription = buildString {
                 append("工作区 $number")
+                if (name.isNotEmpty()) append("，$name")
                 if (active) append("，当前工作区")
                 if (members.isEmpty()) append("，空工作区")
             }
             background = StateListDrawable().apply {
                 addState(intArrayOf(android.R.attr.state_activated),
-                    M3.surface(M3.PrimaryContainer, dp(24), M3.Primary, dp(3)))
+                    M3.surface(focusSurface, dp(24), M3.Primary, dp(3)))
                 addState(intArrayOf(android.R.attr.state_focused),
-                    M3.surface(M3.PrimaryContainer, dp(24), M3.Primary, dp(3)))
+                    M3.surface(focusSurface, dp(24), M3.Primary, dp(3)))
                 val fill = if (active) ColorUtils.blendARGB(M3.SurfaceContainer, M3.Primary, 0.08f)
                     else M3.SurfaceContainer
                 addState(intArrayOf(), M3.surface(fill, dp(24), if (active) M3.Primary else null, dp(2)))
@@ -192,15 +220,22 @@ internal class NiriOverview(
             setOnClickListener { if (!closing) onPick(space, null) }
             DesktopCapsuleControls.installPressFeedback(this)
             addView(TextView(context).apply {
-                text = number.toString()
-                with(M3) { titleStyle(18f) }
+                text = if (name.isEmpty()) number.toString() else "$number\n$name"
+                with(M3) { titleStyle(if (name.isEmpty()) 18f else 14f) }
+                maxWidth = dp(108)
+                maxLines = 2
+                ellipsize = android.text.TextUtils.TruncateAt.END
                 gravity = Gravity.CENTER
                 minimumWidth = dp(44)
                 minimumHeight = dp(44)
-                setPadding(dp(6), 0, dp(6), 0)
+                setPadding(dp(8), dp(6), dp(8), dp(6))
                 background = M3.surface(if (active) M3.Primary else M3.SurfaceContainerHighest, dp(16))
                 setTextColor(if (active) M3.OnPrimary else M3.OnSurface)
-                importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+                contentDescription = if (name.isEmpty()) "命名工作区 $number" else "重命名工作区 $number，$name"
+                setOnClickListener { if (!closing) rename(space) }
+                setOnLongClickListener { view ->
+                    !closing && view.startDragAndDrop(null, View.DragShadowBuilder(view), WorkspaceDrag(space), 0)
+                }
             }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginEnd = dp(12) })
         }
         val content = if (members.isEmpty()) {
@@ -270,7 +305,7 @@ internal class NiriOverview(
             val radius = dp(MaterialSurfaceControls.CARD_CORNER_DP)
             background = StateListDrawable().apply {
                 addState(intArrayOf(android.R.attr.state_focused),
-                    M3.surface(M3.PrimaryContainer, radius, M3.Primary, dp(2)))
+                    M3.surface(focusSurface, radius, M3.Primary, dp(2)))
                 addState(intArrayOf(), M3.surface(
                     M3.SurfaceContainerHigh, radius, if (focused) M3.Primary else M3.OutlineVariant,
                     if (focused) dp(2) else dp(1),
@@ -368,6 +403,7 @@ internal class NiriOverview(
     }
 
     private class WindowDrag(val windowId: Int, val from: Int)
+    private class WorkspaceDrag(val from: Int)
 
     private var dropRow: View? = null
     private var dragY = 0
@@ -404,7 +440,8 @@ internal class NiriOverview(
     }
 
     private fun handleDrag(event: DragEvent): Boolean {
-        val drag = event.localState as? WindowDrag ?: return false
+        val drag = event.localState
+        if (drag !is WindowDrag && drag !is WorkspaceDrag) return false
         if (closing) return false
         when (event.action) {
             DragEvent.ACTION_DRAG_LOCATION -> {
@@ -425,9 +462,18 @@ internal class NiriOverview(
             DragEvent.ACTION_DROP -> {
                 val row = rowAt(event.y.toInt())
                 stopScrolling()
-                val space = spaces[rows.indexOfChild(row ?: return false)]
-                if (space == drag.from) return false
-                onMove(drag.windowId, space)
+                val index = rows.indexOfChild(row ?: return false)
+                val space = spaces[index]
+                when (drag) {
+                    is WindowDrag -> {
+                        if (space == drag.from) return false
+                        onMove(drag.windowId, space)
+                    }
+                    is WorkspaceDrag -> {
+                        if (space == drag.from) return false
+                        post { if (isAttachedToWindow && !closing) reorder(drag.from, index) }
+                    }
+                }
             }
             DragEvent.ACTION_DRAG_EXITED, DragEvent.ACTION_DRAG_ENDED -> stopScrolling()
         }
@@ -533,6 +579,17 @@ internal class NiriOverview(
 
     private fun handleKeyDown(event: KeyEvent): Boolean {
         if (event.isAltPressed || event.isMetaPressed) return false
+        val target = navigationTarget().slot
+        if (event.keyCode == KeyEvent.KEYCODE_F2) {
+            if (event.repeatCount == 0) rename(spaces[target])
+            return true
+        }
+        if (event.isCtrlPressed && event.isShiftPressed &&
+            (event.keyCode == KeyEvent.KEYCODE_DPAD_UP || event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN)) {
+            val delta = if (event.keyCode == KeyEvent.KEYCODE_DPAD_UP) -1 else 1
+            if (event.repeatCount == 0) reorder(spaces[target], target + delta)
+            return true
+        }
         val move = event.isCtrlPressed || event.isShiftPressed
         return when (event.keyCode) {
             KeyEvent.KEYCODE_DPAD_LEFT -> if (move) true else navigateHorizontal(-1)

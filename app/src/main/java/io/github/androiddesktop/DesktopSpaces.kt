@@ -30,8 +30,69 @@ internal class DesktopSpaces {
 
     fun space(id: Int) = assigned[id] ?: current
 
-    fun plan(action: Int = current): IntArray =
-        DesktopCoreNative.workspacePlan(current, previous, assigned.values.toIntArray(), action)
+    private var order = intArrayOf()
+    private val names = linkedMapOf<Int, String>()
+    private lateinit var preferences: android.content.SharedPreferences
+
+    fun restore(context: android.content.Context) {
+        preferences = context.getSharedPreferences("androiddesktop.workspaces", android.content.Context.MODE_PRIVATE)
+        val saved = org.json.JSONArray(preferences.getString("named", "[]"))
+        order = IntArray(saved.length()) { index ->
+            val entry = saved.getJSONObject(index)
+            entry.getInt("id").also { names[it] = entry.getString("name") }
+        }
+        current = order.firstOrNull() ?: 0
+    }
+
+    fun name(id: Int) = names[id].orEmpty()
+
+    // niri resolves workspace names with eq_ignore_ascii_case.
+    fun nameTaken(id: Int, value: String): Boolean {
+        val candidate = value.trim()
+        return names.any { (other, name) ->
+            other != id && name.length == candidate.length && name.indices.all { index ->
+                val a = name[index]
+                val b = candidate[index]
+                a == b || (a.code < 128 && b.code < 128 && a.equals(b, ignoreCase = true))
+            }
+        }
+    }
+
+    fun rename(id: Int, value: String): Boolean {
+        if (id !in orderedIds() || nameTaken(id, value)) return false
+        val name = value.trim()
+        if (name.isEmpty()) names.remove(id) else names[id] = name
+        plan()
+        persistNames()
+        return true
+    }
+
+    fun reorder(id: Int, target: Int) {
+        plan(moving = id, targetIndex = target)
+        persistNames()
+    }
+
+    private fun persistNames() {
+        val saved = org.json.JSONArray()
+        for (id in order) {
+            val name = names[id] ?: continue
+            saved.put(org.json.JSONObject().put("id", id).put("name", name))
+        }
+        preferences.edit().putString("named", saved.toString()).apply()
+    }
+
+    fun orderedIds() = plan().drop(2)
+
+    fun plan(action: Int = current, moving: Int = -1, targetIndex: Int = -1): IntArray {
+        val keep = (assigned.values + names.keys).distinct().toIntArray()
+        val result = DesktopCoreNative.workspacePlan(current, previous, keep, action, order, moving, targetIndex)
+        order = result.copyOfRange(2, result.size)
+        val remaining = order.toSet()
+        focus.keys.retainAll(remaining)
+        viewportOffsets.keys.retainAll(remaining)
+        if (previous !in remaining) previous = -1
+        return result
+    }
 
     fun remove(id: Int) {
         if (scratchpadId == id) scratchpadId = null
@@ -188,7 +249,10 @@ internal fun MainActivity.DesktopHost.switchSpace(
         restoreScroll = spaces.viewportOffsets[next] ?: 0, restoreFocus = target,
     )
     applyWorkspaceState(layout, animateLayout = false)
-    if (animate) spaces.slide.settle(this, next.compareTo(old), progress, velocity)
+    if (animate) {
+        val order = plan.drop(2)
+        spaces.slide.settle(this, order.indexOf(next).compareTo(order.indexOf(old)), progress, velocity)
+    }
     refreshDockApps()
 }
 
@@ -220,7 +284,7 @@ private fun MainActivity.DesktopHost.toggleSpaceOverview() {
 
 internal fun MainActivity.DesktopHost.createSpaceOverview(): NiriOverview {
     val overview = NiriOverview(
-        hostActivity, spaces.plan().drop(2), spaces.current,
+        hostActivity, spaces,
         niriManager.snapshot().windows.filterNot { it.windowId in closingWindowIds },
         spaces::space, columnViews::get,
         desktop = windowLayer,

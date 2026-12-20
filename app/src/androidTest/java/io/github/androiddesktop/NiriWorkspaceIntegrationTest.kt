@@ -802,9 +802,12 @@ class NiriWorkspaceIntegrationTest {
     fun nyxuriSwipeAndFrameContract() {
         val store = DesktopCustomizationStore(context)
         val original = store.load()
+        val workspaces = context.getSharedPreferences("androiddesktop.workspaces", Context.MODE_PRIVATE)
+        val savedNames = workspaces.getString("named", null)
         val onboarding = context.getSharedPreferences("androiddesktop.onboarding", Context.MODE_PRIVATE)
         val old = onboarding.all["onboarding_complete_v1"] as Boolean?
         try {
+            assertTrue(workspaces.edit().remove("named").commit())
             store.save(original.copy(displayMode = DesktopDisplayMode.Desktop,
                 windowMode = DesktopWindowMode.Rules, workspaceGestures = true))
             assertTrue(onboarding.edit().putBoolean("onboarding_complete_v1", true).commit())
@@ -903,6 +906,32 @@ class NiriWorkspaceIntegrationTest {
                 await("restore overview") { runOnMain { states.overview?.progress == 1f } }
                 swipe(4, -180f)
                 await("overview closes") { runOnMain { states.overview == null && host.windowLayer.scaleX == 1f } }
+                runOnMain {
+                    assertTrue(states.rename(0, "  Work  "))
+                    assertEquals("Work", states.name(0))
+                    assertFalse(states.rename(1, "WORK"))
+                    assertTrue(states.rename(1, "阅读"))
+                    assertEquals(listOf(0, 1, 2), states.orderedIds())
+                    states.reorder(1, 0)
+                    assertEquals(listOf(1, 0, 2), states.orderedIds())
+                    assertEquals(0, states.current)
+                    assertEquals(0, states.space(initial))
+                    assertTrue(niriManager(activity).isFocused(initial))
+                    val restored = DesktopSpaces().apply { restore(context) }
+                    assertEquals(listOf("阅读", "Work", ""), restored.orderedIds().map(restored::name))
+                    assertTrue(host.runNumberedWorkspace(DesktopShortcutAction.FocusSpace1, null))
+                    assertEquals(1, states.current)
+                    assertEquals(0, states.previous)
+                }
+                await("named workspace settles") { runOnMain { host.windowLayer.translationY == 0f } }
+                runOnMain {
+                    host.switchSpace(-3)
+                    assertEquals(0, states.current)
+                    assertTrue(niriManager(activity).isFocused(initial))
+                    assertTrue(states.rename(1, ""))
+                    assertEquals(listOf(0, 2), states.orderedIds())
+                    assertEquals(0, states.plan(-3)[0])
+                }
                 for (duration in listOf(80, 140)) {
                     for (hz in listOf(60, 90, 120)) {
                         val frames = kotlin.math.ceil(duration * hz / 1000.0).toInt()
@@ -932,6 +961,7 @@ class NiriWorkspaceIntegrationTest {
                 }
             }
         } finally {
+            assertTrue(workspaces.edit().putString("named", savedNames).commit())
             store.save(original)
             val editor = onboarding.edit()
             if (old == null) editor.remove("onboarding_complete_v1") else editor.putBoolean("onboarding_complete_v1", old)

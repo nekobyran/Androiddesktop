@@ -215,6 +215,7 @@ private fun MainActivity.DesktopHost.buildColumnView(window: DesktopWindow, init
                                 onCustomizationChanged = { updated -> applyDesktopCustomization(updated) },
                 onPickWallpaper = { pickDesktopWallpaper() },
                 onExtractWallpaper = { wallpaperController.currentImageSeed() },
+                onManageWorkspaces = { showWorkspaceManager(this, windowManagementState.spaces) },
                 onAddDesktopWidget = { type -> desktopWidgetHost.add(type) },
                 onShowAppWidgetPicker = { desktopAppWidgetController?.showPicker() },
                 shortcutStore = shortcutStore,

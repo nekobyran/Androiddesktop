@@ -6,29 +6,84 @@ use std::collections::BTreeSet;
 
 // Stable workspace IDs keep the remembered focus and tab groups valid after
 // empty workspaces disappear. A trailing empty workspace is always available.
-fn transition(current: i32, previous: i32, occupied: &[i32], action: i32) -> Vec<i32> {
-    let mut spaces: BTreeSet<i32> = occupied.iter().copied().collect();
-    spaces.insert(current);
-    let last = *spaces.last().unwrap();
-    if occupied.contains(&last) {
-        spaces.insert(last + 1);
+fn workspace_plan(
+    current: i32,
+    previous: i32,
+    occupied: &[i32],
+    action: i32,
+    order: &[i32],
+    moving: i32,
+    target_index: i32,
+) -> Vec<i32> {
+    let occupied: BTreeSet<i32> = occupied.iter().copied().collect();
+    let next_id = order
+        .iter()
+        .chain(occupied.iter())
+        .copied()
+        .max()
+        .map_or(0, |id| id + 1);
+
+    let mut seen = BTreeSet::new();
+    let mut ids = Vec::with_capacity(order.len() + occupied.len() + 2);
+    for &id in order {
+        if seen.insert(id) {
+            ids.push(id);
+        }
     }
-    let destination = match action {
-        -1 => spaces.range(..current).next_back().copied(),
-        -2 => spaces.range((current + 1)..).next().copied(),
-        -3 => (previous >= 0).then_some(previous),
-        id => spaces.get(&id).copied(),
+    let mut missing = occupied.clone();
+    missing.insert(current);
+    for id in missing {
+        if seen.insert(id) {
+            ids.push(id);
+        }
     }
-    .unwrap_or(current);
+
+    if moving >= 0 {
+        if let Some(index) = ids.iter().position(|&id| id == moving) {
+            ids.remove(index);
+            let target = (target_index.max(0) as usize).min(ids.len());
+            ids.insert(target, moving);
+        }
+    }
+
+    let last_index = ids.len().saturating_sub(1);
+    ids = ids
+        .into_iter()
+        .enumerate()
+        .filter_map(|(index, id)| {
+            (index == last_index || id == current || occupied.contains(&id)).then_some(id)
+        })
+        .collect();
+    if occupied.contains(ids.last().unwrap()) {
+        ids.push(next_id);
+    }
+
+    let destination = if moving >= 0 {
+        current
+    } else {
+        let index = ids.iter().position(|&id| id == current).unwrap();
+        match action {
+            -1 => index.checked_sub(1).map_or(current, |previous| ids[previous]),
+            -2 => ids.get(index + 1).copied().unwrap_or(current),
+            -3 if previous >= 0 && ids.contains(&previous) => previous,
+            id if id >= 0 && ids.contains(&id) => id,
+            _ => current,
+        }
+    };
     let history = if destination == current { previous } else { current };
     let mut result = vec![destination, history];
-    result.extend(spaces);
+    result.extend(ids);
     result
 }
 
 #[cfg(test)]
+fn transition(current: i32, previous: i32, occupied: &[i32], action: i32) -> Vec<i32> {
+    workspace_plan(current, previous, occupied, action, &[], -1, -1)
+}
+
+#[cfg(test)]
 mod tests {
-    use super::transition;
+    use super::{transition, workspace_plan};
     use crate::niri::*;
     use crate::shortcut_default;
     use std::collections::HashSet;
@@ -39,6 +94,54 @@ mod tests {
         assert_eq!(transition(0, -1, &[0, 0], -2), [1, 0, 0, 1]);
         assert_eq!(transition(4, 0, &[0, 4], -3), [0, 4, 0, 4, 5]);
         assert_eq!(transition(5, 4, &[0, 4], -1), [4, 5, 0, 4, 5]);
+    }
+
+    #[test]
+    fn niri_workspace_order_actions_and_previous_validation() {
+        assert_eq!(
+            workspace_plan(5, 4, &[0, 4], -1, &[4, 0, 5], -1, -1),
+            [0, 5, 4, 0, 5]
+        );
+        assert_eq!(
+            workspace_plan(0, 5, &[0, 4], -2, &[4, 0, 5], -1, -1),
+            [5, 0, 4, 0, 5]
+        );
+        assert_eq!(
+            workspace_plan(0, 4, &[0], -3, &[0, 1], -1, -1),
+            [0, 4, 0, 1]
+        );
+        assert_eq!(
+            workspace_plan(0, 1, &[0, 1], 1, &[1, 0], -1, -1),
+            [1, 0, 1, 0, 2]
+        );
+    }
+
+    #[test]
+    fn niri_workspace_cleanup_keeps_current_and_allocates_tail_from_old_ids() {
+        assert_eq!(
+            workspace_plan(1, 0, &[0], 1, &[0, 1, 3, 2], -1, -1),
+            [1, 0, 0, 1, 2]
+        );
+        assert_eq!(
+            workspace_plan(1, 0, &[0, 5], 1, &[8, 0, 1, 5], -1, -1),
+            [1, 0, 0, 1, 5, 9]
+        );
+    }
+
+    #[test]
+    fn niri_workspace_move_clamps_index_and_preserves_history() {
+        assert_eq!(
+            workspace_plan(1, 0, &[0, 2], -2, &[0, 1, 2], 0, 99),
+            [1, 0, 1, 2, 0, 3]
+        );
+        assert_eq!(
+            workspace_plan(0, -1, &[0], -2, &[0, 1, 2], 2, 0),
+            [0, -1, 0, 1]
+        );
+        assert_eq!(
+            workspace_plan(0, -1, &[0, 1, 2], 0, &[0, 1, 2], 2, -5),
+            [0, -1, 2, 0, 1, 3]
+        );
     }
 
     #[test]
@@ -75,16 +178,35 @@ pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_workspace
     previous: jint,
     occupied: JIntArray,
     action: jint,
+    order: JIntArray,
+    moving: jint,
+    target_index: jint,
 ) -> jintArray {
-    match jni_read_int_array(&env, &occupied) {
-        Ok(ids) => jni_int_array(
-            &mut env,
-            &transition(current, previous, &ids, action),
-            "workspace plan",
-        ),
+    let ids = match jni_read_int_array(&env, &occupied) {
+        Ok(ids) => ids,
         Err(error) => {
             let _ = env.throw_new("java/lang/IllegalArgumentException", error);
-            std::ptr::null_mut()
+            return std::ptr::null_mut();
         }
-    }
+    };
+    let display_order = match jni_read_int_array(&env, &order) {
+        Ok(ids) => ids,
+        Err(error) => {
+            let _ = env.throw_new("java/lang/IllegalArgumentException", error);
+            return std::ptr::null_mut();
+        }
+    };
+    jni_int_array(
+        &mut env,
+        &workspace_plan(
+            current,
+            previous,
+            &ids,
+            action,
+            &display_order,
+            moving,
+            target_index,
+        ),
+        "workspace plan",
+    )
 }

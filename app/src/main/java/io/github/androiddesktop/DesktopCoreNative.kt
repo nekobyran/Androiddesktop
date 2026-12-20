@@ -525,7 +525,10 @@ object DesktopCoreNative {
     external fun niriSwipe(distance: Float, velocity: Float, span: Float, low: Float, high: Float): FloatArray
 
     @JvmStatic
-    external fun workspacePlan(current: Int, previous: Int, occupied: IntArray, action: Int): IntArray
+    external fun workspacePlan(
+        current: Int, previous: Int, occupied: IntArray, action: Int,
+        order: IntArray, moving: Int, targetIndex: Int,
+    ): IntArray
 
     @JvmStatic
     external fun shortcutDefaultPacked(action: Int): Long

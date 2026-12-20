@@ -995,6 +995,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
             }
         )
                 super.onCreate(savedInstanceState)
+        desktopHost.windowManagementState.spaces.restore(this)
         applyMaterialDynamicColors(customization)
         runCatching { Material3Tokens.applyPackAccent(Material3Tokens.readPackAccent(this)) }
         Material3Tokens.bind(this)
@@ -1752,6 +1753,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         val overview = desktopHost.windowManagementState.spaces.overview
         if (overview != null && !event.isAltPressed && !event.isMetaPressed &&
             event.keyCode in listOf(
+                KeyEvent.KEYCODE_F2,
                 KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN,
                 KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT,
                 KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER, KeyEvent.KEYCODE_DPAD_CENTER,
