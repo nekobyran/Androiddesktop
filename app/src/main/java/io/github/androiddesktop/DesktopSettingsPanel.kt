@@ -402,7 +402,8 @@ class DesktopSettingsPanel(
         if (radio == DesktopRadioState.On) addPairedDevices(this)
         addView(actionRow("更多蓝牙设置", "配对和管理附近设备", R.drawable.ic_settings_24) { openPage("Bluetooth") })
         addView(sectionHeader("键盘快捷键"))
-        addView(actionRow("快捷键映射", "查看并编辑桌面快捷键", R.drawable.ic_keyboard_24) { openPage("Shortcuts") })
+        addView(shortcutMapRow())
+        addView(actionRow("编辑快捷键", "修改或重置桌面快捷键", R.drawable.ic_settings_24) { openPage("Shortcuts") })
         if (state.displayMode == DesktopDisplayMode.Desktop) {
             addView(sectionHeader("热角"))
             addCornerActions(this)
@@ -1120,7 +1121,12 @@ class DesktopSettingsPanel(
         addView(infoRow("独立设置", "Dock、顶栏、底栏、窗口与启动台均为左侧独立设置页"))
         addView(infoRow("快捷键", "请在左侧“快捷键”页面查看和修改全部桌面快捷键"))
     }
+    private fun shortcutMapRow() = actionRow("快捷键映射",
+        shortcutStore.load().getValue(DesktopShortcutAction.ShortcutMap).displayLabel(),
+        R.drawable.ic_keyboard_24) { DesktopShortcutMap(context, shortcutStore.load()).show() }
+
     private fun buildShortcutsPage(parent: LinearLayout) = with(parent) {
+        addView(shortcutMapRow())
         addView(infoRow("说明", context.getString(R.string.settings_shortcuts_help)))
         addView(toggleRow("niri 键位", "系统占用 Meta 时可换用 Alt。Alt 加数字切换工作区，加 Ctrl 移动整列。自定义组合优先。", shortcutStore.niriBindings) {
             shortcutStore.niriBindings = it

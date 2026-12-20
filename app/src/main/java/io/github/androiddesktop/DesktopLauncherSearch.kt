@@ -320,6 +320,13 @@ internal object LauncherSearchCatalog {
             execute = { host -> host.setLauncherSearchText("窗口") },
         ),
         LauncherSlashCommandSpec(
+            "keys", listOf("shortcuts", "快捷键映射"), "快捷键映射", "分组查看当前快捷键", R.drawable.ic_keyboard_24,
+            execute = { host ->
+                closeLauncherForSearchAction(host)
+                host.executeDesktopAction(DesktopShortcutAction.ShortcutMap)
+            },
+        ),
+        LauncherSlashCommandSpec(
             "overview", listOf("workspace", "工作区", "概览"), "工作区概览", "打开工作区概览", R.drawable.ic_workspace_24,
             available = ::launcherWorkspaceActionsAvailable,
             execute = { host ->

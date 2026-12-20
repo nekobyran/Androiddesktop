@@ -75,6 +75,7 @@ enum class DesktopShortcutAction(@StringRes val titleRes: Int) {
     Scratchpad(R.string.shortcut_action_scratchpad),
     ExpandColumn(R.string.shortcut_action_expand_column),
     MaximizeEdges(R.string.shortcut_action_maximize_edges),
+    ShortcutMap(R.string.shortcut_action_map),
 }
 
 data class DesktopShortcut(
@@ -92,13 +93,15 @@ data class DesktopShortcut(
             event.isShiftPressed == shift &&
             event.isMetaPressed == meta
 
-    fun displayLabel(): String = buildList {
+    fun displayLabel(): String = keycaps().joinToString("+")
+
+    internal fun keycaps(): List<String> = buildList {
         if (ctrl) add("Ctrl")
         if (alt) add("Alt")
         if (shift) add("Shift")
         if (meta) add("Meta")
         add(keyLabel(keyCode))
-    }.joinToString("+")
+    }
 
         fun isModifierOnly(): Boolean = DesktopCoreNative.shortcutIsModifierOnly(keyCode)
 
@@ -114,6 +117,19 @@ data class DesktopShortcut(
             KeyEvent.KEYCODE_ESCAPE -> "Esc"
             KeyEvent.KEYCODE_TAB -> "Tab"
             KeyEvent.KEYCODE_SPACE -> "Space"
+            KeyEvent.KEYCODE_PAGE_UP -> "PgUp"
+            KeyEvent.KEYCODE_PAGE_DOWN -> "PgDn"
+            KeyEvent.KEYCODE_MOVE_HOME -> "Home"
+            KeyEvent.KEYCODE_MOVE_END -> "End"
+            KeyEvent.KEYCODE_MINUS -> "−"
+            KeyEvent.KEYCODE_EQUALS -> "="
+            KeyEvent.KEYCODE_LEFT_BRACKET -> "["
+            KeyEvent.KEYCODE_RIGHT_BRACKET -> "]"
+            KeyEvent.KEYCODE_COMMA -> ","
+            KeyEvent.KEYCODE_PERIOD -> "."
+            KeyEvent.KEYCODE_SLASH -> "/"
+            KeyEvent.KEYCODE_BACKSLASH -> "\\"
+            KeyEvent.KEYCODE_PLUS -> "+"
             KeyEvent.KEYCODE_DEL -> "Backspace"
             KeyEvent.KEYCODE_FORWARD_DEL -> "Delete"
             KeyEvent.KEYCODE_GRAVE -> "`"

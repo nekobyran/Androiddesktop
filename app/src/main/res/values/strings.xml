@@ -36,6 +36,7 @@
     <string name="settings_shortcut_saved">快捷键已更新</string>
 
     <string name="shortcut_action_search">全局搜索</string>
+    <string name="shortcut_action_map">显示快捷键映射</string>
     <string name="shortcut_action_launcher">显示 / 隐藏启动台</string>
     <string name="shortcut_action_focus_previous">聚焦左侧窗口</string>
     <string name="shortcut_action_focus_next">聚焦右侧窗口</string>

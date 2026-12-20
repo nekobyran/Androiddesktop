@@ -1005,6 +1005,10 @@ internal fun MainActivity.DesktopHost.executeDesktopAction(
 ): Boolean {
     with(hostActivity) {
         if (action == DesktopShortcutAction.Scratchpad) return toggleScratchpad()
+        if (action == DesktopShortcutAction.ShortcutMap) {
+            DesktopShortcutMap(this, shortcutStore.load()).show()
+            return true
+        }
         if (action == DesktopShortcutAction.Search) {
             toggleLauncher(true)
             launcherPanel.post {

@@ -1279,6 +1279,7 @@ pub fn shortcut_default(action: i32) -> Result<i64, String> {
         67 => shortcut_pack(68, false, false, false, true), // Scratchpad
         68 => shortcut_pack(34, true, false, false, true), // Expand column to available width
         69 => shortcut_pack(41, false, false, false, true), // Maximize window to edges
+        70 => shortcut_pack(76, false, false, true, true), // Show shortcut map
         _ => return Err(format!("unknown shortcut action id: {action}")),
     };
     Ok(packed)

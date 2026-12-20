@@ -32,6 +32,7 @@ Rust 的 4 个用例覆盖顺序、移动边界、空区清理和历史目标。
 | 操作 | 快捷键 |
 | --- | --- |
 | 工作区概览 | Meta + 空格 |
+| 快捷键映射 | Meta + Shift + / |
 | 切换工作区 | Meta + Page Up / Page Down 或数字 1–9 |
 | 移动整列到工作区 | 在切换组合键中加 Ctrl |
 | 返回上次工作区 | Meta + Tab |
@@ -85,6 +86,16 @@ Rust 的 4 个用例覆盖顺序、移动边界、空区清理和历史目标。
 更多上游依据见 [路由清单](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/plugins/settings/manifest.toml)、[尺寸定义](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/commons/NexusStyle.qml)、[账户资料](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/ui/AccountProfileHeader.qml)、[主题页](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/plugins/settings/ThemePage.qml)和 [niri 滑动跟踪](https://github.com/niri-wm/niri/blob/87b894424e1e190517690de099542679a0eddb97/src/input/swipe_tracker.rs)。
 
 Android 保留宿主窗口控制按钮、窄屏返回操作和跟随系统的主题开关。蓝牙、语言与地区使用 Android 已开放的系统入口。逐帧曲线采样可验证时序和数学参数，不能替代同条件的渲染画面对比。
+
+## 0.3.0 的快捷键映射
+
+在账户页或快捷键页点“快捷键映射”，或在启动器输入 `/keys`。默认热键为 Meta + Shift + /，启用 niri 键位时可用 Alt + Shift + /。左右方向键和 Page Up、Page Down 按可见宽度翻页，也可滚轮或触摸横向滚动。按 Escape、返回、右上角关闭按钮或点窗口外部退出。编辑键位仍在“快捷键”页，重新打开映射时读取保存后的值。
+
+参考 [Nyxuri ShortcutMap](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/plugins/settings/ShortcutMap.qml)、[ShortcutKeycap](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/services/ShortcutKeycap.qml) 和 [niri 默认热键](https://github.com/niri-wm/niri/blob/87b894424e1e190517690de099542679a0eddb97/resources/default-config.kdl)。Android 使用 Meta 键名，以工程已注册的操作分组。保留窄屏下较短的左右边距。
+
+SettingsStateConsistencyTest.shortcutMapLayoutAndDefaults 将 71 个操作分别放进 120、188、364、508 和 776 dp 高的区域。将相同分组交给 Qt 6.10.2 的 JavaScript 引擎运行上游分栏逻辑，分别得到 42、42、17、11 和 7 列。区域高度、列号、标题占高、行纵坐标和操作编号共 355 条记录，转换为小端 32 位整数后 7100 字节相同。记录在 test/longterm/android-map141.csv 和 qt-map141.csv。没有对字体、图标或整个窗口做像素一致性判定。
+
+Android 15 模拟器实测账户页打开速查表、点击空白处退出、进入编辑器和从快捷键页再次打开。临时将全局搜索改为 Ctrl + Shift + Z，映射显示了新组合。还验证了 Alt + Shift + /、启动器命令、方向键翻页、触摸横向滚动和 Escape。模拟器验证使用独立调试包，不修改用户键位。
 
 ## 0.2.9 的窗口尺寸动画
 

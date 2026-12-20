@@ -37,7 +37,7 @@ internal object SettingsSearch {
     private val rows = mapOf(
         Category.Account to listOf(
             "语言", "显示语言", "蓝牙", "更多蓝牙设置",
-            "键盘快捷键", "快捷键映射", "热角", "个性化",
+            "键盘快捷键", "快捷键映射", "编辑快捷键", "热角", "个性化",
             "颜色模式", "壁纸", "主题", "已配对设备",
         ),
         Category.Appearance to listOf(

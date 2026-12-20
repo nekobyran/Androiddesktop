@@ -71,6 +71,40 @@ class SettingsStateConsistencyTest {
     }
 
     @Test
+    fun shortcutMapLayoutAndDefaults() {
+        val bindings = DesktopShortcutStore(context).load()
+        assertEquals(70, DesktopShortcutAction.ShortcutMap.ordinal)
+        assertEquals(DesktopShortcut(KeyEvent.KEYCODE_SLASH, shift = true, meta = true),
+            DesktopShortcutStore(context).defaultFor(DesktopShortcutAction.ShortcutMap))
+        assertEquals(listOf("Shift", "Meta", "/"), bindings.getValue(DesktopShortcutAction.ShortcutMap).keycaps())
+        assertEquals(listOf("Ctrl", "+"), DesktopShortcut(KeyEvent.KEYCODE_PLUS, ctrl = true).keycaps())
+        val rows = StringBuilder("height,column,heading,y,action\n")
+        for (height in listOf(120, 188, 364, 508, 776)) {
+            val columns = DesktopShortcutMap.arrange(bindings.keys, height)
+            val seen = mutableSetOf<DesktopShortcutAction>()
+            columns.forEachIndexed { index, blocks ->
+                assertTrue(blocks.isNotEmpty())
+                var end = 0
+                for (block in blocks) {
+                    assertEquals(if (end == 0) 0 else end + 36, block.y)
+                    val header = if (block.heading == null) 0 else 56
+                    block.actions.forEachIndexed { i, action ->
+                        assertTrue(seen.add(action))
+                        val y = block.y + header + i * 58
+                        rows.append("$height,$index,${if (i == 0) header else 0},$y,${action.ordinal}\n")
+                        end = y + 58
+                    }
+                    assertTrue(end <= maxOf(120, height - 20))
+                }
+            }
+            assertEquals(DesktopShortcutAction.entries.toSet(), seen)
+        }
+        context.openFileOutput("shortcut-layout.csv", Context.MODE_PRIVATE).use {
+            it.write(rows.toString().toByteArray())
+        }
+    }
+
+    @Test
     fun bluetoothSubpageAndBackStack() {
         onMain {
             val settings = panel(mutableListOf())
