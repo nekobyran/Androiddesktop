@@ -198,6 +198,12 @@ internal class NiriDesktopSpring(stiffness: Double, private val initialSpeed: Do
     private val seconds = -ln(0.0001) / decay
     val durationMs = ceil(seconds * 1000).toLong()
 
+    fun progressAtMillis(ms: Int): Double {
+        val t = ms / 1000.0
+        if (t >= seconds) return 1.0
+        return 1.0 - exp(-decay * t) * (1.0 + (decay - initialSpeed) * t)
+    }
+
     override fun getInterpolation(input: Float): Float {
         if (input >= 1f) return 1f
         val t = input * seconds * decay

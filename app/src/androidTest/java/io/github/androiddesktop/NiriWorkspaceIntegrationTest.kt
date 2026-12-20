@@ -813,6 +813,91 @@ class NiriWorkspaceIntegrationTest {
     }
 
     @Test
+    fun resizeFramesRetargetAndMix() {
+        assumeFalse(AppMotion.reducedMotion(context))
+        val frames = android.graphics.Bitmap.createBitmap(320, 192 * 68, android.graphics.Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(frames)
+        canvas.drawColor(0xfff5f1f8.toInt())
+        val samples = StringBuilder("phase,ms,x,y,width,height,rgb\n")
+        instrumentation.runOnMainSync {
+            val window = View(context)
+            val start = Rect(20, 16, 140, 96)
+            val target = Rect(48, 36, 288, 180)
+            val reverse = Rect(4, 8, 94, 72)
+            val active = NiriWindowMotion.javaClass.getDeclaredField("activeBounds").run {
+                isAccessible = true
+                get(NiriWindowMotion) as Map<*, *>
+            }
+            fun animator(): android.animation.ValueAnimator {
+                val motion = requireNotNull(active[window])
+                return motion.javaClass.getDeclaredField("animator").run {
+                    isAccessible = true
+                    get(motion) as android.animation.ValueAnimator
+                }
+            }
+            fun layout(bounds: Rect) {
+                window.layout(bounds.left, bounds.top, bounds.right, bounds.bottom)
+                window.setBackgroundColor(when (bounds.width()) {
+                    start.width() -> 0xff385884.toInt()
+                    target.width() -> 0xffda9844.toInt()
+                    else -> 0xff428864.toInt()
+                })
+            }
+            fun begin() {
+                layout(start)
+                NiriWindowMotion.animateBounds(window, start, target, apply = ::layout)
+                animator().pause()
+            }
+            var index = 0
+            fun record(phase: Int) {
+                val animation = animator()
+                assertEquals(326L, animation.duration)
+                for (ms in (0..320 step 10).toList() + 326) {
+                    animation.currentPlayTime = ms.toLong()
+                    val x = window.left + window.translationX
+                    val y = window.top + window.translationY
+                    canvas.save()
+                    canvas.translate(x, index * 192f + y)
+                    canvas.scale(window.scaleX, window.scaleY)
+                    window.draw(canvas)
+                    canvas.restore()
+                    val rgb = frames.getPixel(70, index * 192 + 50)
+                    samples.append("$phase,$ms,$x,$y,${window.width * window.scaleX},${window.height * window.scaleY},$rgb\n")
+                    if (phase == 0 && ms == 0) assertEquals(0xff385884.toInt(), rgb)
+                    if (phase == 0 && ms == 326) assertEquals(0xffda9844.toInt(), rgb)
+                    index++
+                }
+                animation.end()
+                assertTrue(active[window] == null)
+                val snapshot = android.graphics.Bitmap.createBitmap(window.width, window.height, android.graphics.Bitmap.Config.ARGB_8888)
+                window.draw(android.graphics.Canvas(snapshot))
+                assertEquals(if (phase == 0) 0xffda9844.toInt() else 0xff428864.toInt(), snapshot.getPixel(15, 15))
+                assertEquals(1f, window.scaleX, 0f)
+            }
+            begin()
+            record(0)
+            begin()
+            val first = animator()
+            first.currentPlayTime = 60L
+            NiriWindowMotion.animateBounds(window, target, target, apply = ::layout)
+            assertTrue(first === animator())
+            val width = window.width * window.scaleX
+            NiriWindowMotion.animateBounds(window, target, reverse, apply = ::layout)
+            animator().pause()
+            assertEquals(width, window.width * window.scaleX, 0.001f)
+            record(1)
+            val small = Rect(reverse).apply { right += (10 * context.resources.displayMetrics.density).toInt() }
+            NiriWindowMotion.animateBounds(window, reverse, small, apply = ::layout)
+            assertTrue(active[window] == null)
+            assertEquals(small.width(), window.width)
+        }
+        context.openFileOutput("resize.csv", Context.MODE_PRIVATE).use { it.write(samples.toString().toByteArray()) }
+        context.openFileOutput("resize.png", Context.MODE_PRIVATE).use {
+            assertTrue(frames.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+        }
+    }
+
+    @Test
     fun boundsRetargetKeepsLiveSizeTransformAndStaleOpenStaysClosed() {
         assumeFalse(AppMotion.reducedMotion(context))
         instrumentation.runOnMainSync {

@@ -26,12 +26,8 @@ import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import java.util.WeakHashMap
 import java.lang.ref.WeakReference
-import kotlin.math.ceil
-import kotlin.math.exp
-import kotlin.math.ln
 import kotlin.math.pow
 import kotlin.math.roundToInt
-import kotlin.math.sqrt
 
 /** Window motion for the desktop shell. */
 object NiriWindowMotion {
@@ -54,12 +50,7 @@ object NiriWindowMotion {
     // niri-config/src/animations.rs also defaults window-movement and window-resize to a
     // critically damped spring: damping ratio 1.0, mass 1, stiffness 800, epsilon 0.0001.
     // src/animation/spring.rs and mod.rs define the solution and its settle duration.
-    private const val NiriSpringStiffness = 800.0
-    private const val NiriSpringDampingRatio = 1.0
-    private const val NiriSpringEpsilon = 0.0001
-    private val NiriSpringDecay = NiriSpringDampingRatio * sqrt(NiriSpringStiffness)
-    private val NiriSpringDurationSeconds = -ln(NiriSpringEpsilon) / NiriSpringDecay
-    private val NiriSpringDurationMs = ceil(NiriSpringDurationSeconds * 1000.0).toLong()
+    private val boundsSpring = NiriDesktopSpring(800.0)
     private const val WindowSpringMs = 325L
         private const val DockGenieOpenMs = 450L
     private const val DockGenieCloseMs = 450L
@@ -79,7 +70,7 @@ object NiriWindowMotion {
      * full-window ARGB frames. This is a second, independent 8 MiB budget; WindowFrameCache keeps its
      * own 8 MiB budget for embedded-launch placeholders, so the whole app is not a single 8 MiB pool.
      */
-    private const val PREVIEW_BUDGET_BYTES = 8 * 1024 * 1024
+    internal const val PREVIEW_BUDGET_BYTES = 8 * 1024 * 1024
     private const val MINIMIZED_SNAPSHOT_IDENTITY_PREFIX = "niri-minimized:"
     private const val HOVER_PREVIEW_IDENTITY_PREFIX = "niri-hover:"
     private val previewStore = WindowFrameStore(PREVIEW_BUDGET_BYTES)
@@ -357,7 +348,10 @@ object NiriWindowMotion {
         onFinished: (() -> Unit)? = null,
         apply: (Rect) -> Unit,
     ) {
-        if (onFinished == null && activeBounds[view] == null && from == to && AppMotion.isRunning(view)) return
+        val running = activeBounds[view]
+        if (running != null && running.target == to && sourceOffsetX == 0 && sourceOffsetY == 0 &&
+            onFinished == null && !AppMotion.reducedMotion(view.context)) return
+        if (onFinished == null && running == null && from == to && AppMotion.isRunning(view)) return
         val opening = anchorOpenings[view]
         if (onFinished == null && opening != null && isCurrentOperation(view, opening.generation)) {
             retargetAnchorOpening(view, to, apply, opening)
@@ -367,7 +361,8 @@ object NiriWindowMotion {
             val base = layoutBounds(view)
             val left = base.left + view.translationX + view.pivotX * (1f - view.scaleX)
             val top = base.top + view.translationY + view.pivotY * (1f - view.scaleY)
-            VisualBounds(left, top, left + base.width() * view.scaleX, top + base.height() * view.scaleY)
+            VisualBounds(left.toDouble(), top.toDouble(), base.width() * view.scaleX.toDouble(),
+                base.height() * view.scaleY.toDouble())
         } else null
         if (onFinished != null) anchorOpenings.remove(view)
         AppMotion.cancel(view)
@@ -376,13 +371,8 @@ object NiriWindowMotion {
             view.alpha = 1f
             view.rotationY = 0f
         }
-        val nowMs = SystemClock.uptimeMillis().toDouble()
-        val timeScale = animationTimeScale(view)
         val previous = activeBounds.remove(view)
-        val previousVisual = previous?.valueAtReal(nowMs)
-        val previousVelocity = previous?.velocityAtReal(nowMs)
-        val velocityScale = if (previous == null) 1.0 else previous.timeScale / timeScale
-        previous?.animator?.cancel()
+        val previousVisual = previous?.current
 
         if (previous == null && interruptedVisual == null && from == to && sourceOffsetX == 0 && sourceOffsetY == 0) {
             resetBoundsTransform(view)
@@ -391,6 +381,7 @@ object NiriWindowMotion {
             return
         }
         if (AppMotion.reducedMotion(view.context)) {
+            previous?.stop()
             resetBoundsTransform(view)
             apply(Rect(to))
             onFinished?.invoke()
@@ -399,26 +390,25 @@ object NiriWindowMotion {
         val visualFrom = (previousVisual ?: interruptedVisual ?: VisualBounds.from(from)).offset(sourceOffsetX, sourceOffsetY)
         val layoutBefore = layoutBounds(view)
         val sizeChanges = layoutBefore.width() != to.width() || layoutBefore.height() != to.height()
+        val resize = visualFrom.resizeDistance(to) > 10f * view.resources.displayMetrics.density
+        // Capture before removing the previous overlay so rapid reversals start at the last frame.
+        val oldContent = if (resize) NiriResizeLayer.capture(view) else null
+        previous?.stop()
+        if (!resize && visualFrom.left == to.left.toDouble() && visualFrom.top == to.top.toDouble()) {
+            resetBoundsTransform(view)
+            apply(Rect(to))
+            onFinished?.invoke()
+            return
+        }
         if (sizeChanges) apply(Rect(to))
         val base = if (sizeChanges) Rect(to) else layoutBefore
-        val velocity = previousVelocity?.times(velocityScale) ?: BoundsVelocity.ZERO
-        val motion = BoundsMotion(
-            view = view,
-            base = base,
-            target = Rect(to),
-            apply = apply,
-            onFinished = onFinished,
-            timeScale = timeScale,
-            from = visualFrom,
-            initial = velocity,
-            startMs = nowMs,
-        )
+        val motion = BoundsMotion(view, base, Rect(to), apply, onFinished, visualFrom, resize, oldContent)
         val animator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = NiriSpringDurationMs
+            duration = boundsSpring.durationMs
             interpolator = android.view.animation.LinearInterpolator()
             addUpdateListener {
                 if (activeBounds[view] === motion) {
-                    motion.applyAtReal(SystemClock.uptimeMillis().toDouble())
+                    motion.render((it.animatedFraction * duration).roundToInt())
                 }
             }
             addListener(object : AnimatorListenerAdapter() {
@@ -431,6 +421,7 @@ object NiriWindowMotion {
                 override fun onAnimationEnd(animation: Animator) {
                     if (cancelled || activeBounds[view] !== motion) return
                     activeBounds.remove(view)
+                    motion.releaseLayer()
                     resetBoundsTransform(view)
                     apply(Rect(to))
                     onFinished?.invoke()
@@ -438,7 +429,7 @@ object NiriWindowMotion {
             })
         }
         motion.animator = animator
-        motion.applyAtReal(nowMs)
+        motion.render(0)
         activeBounds[view] = motion
         animator.start()
     }
@@ -452,9 +443,8 @@ object NiriWindowMotion {
 
     fun cancelBounds(view: View) {
         val motion = activeBounds.remove(view) ?: return
-        motion.animator?.cancel()
-        motion.applyAtReal(SystemClock.uptimeMillis().toDouble())
-        motion.apply(motion.currentBounds().toRect())
+        motion.stop()
+        motion.apply(motion.current.toRect())
         resetBoundsTransform(view)
         motion.onFinished?.invoke()
     }
@@ -491,7 +481,7 @@ object NiriWindowMotion {
         }
         val bounds = activeBounds.remove(view)
         if (bounds != null) {
-            bounds.animator?.cancel()
+            bounds.stop()
             bounds.apply(Rect(bounds.target))
             resetBoundsTransform(view)
             bounds.onFinished?.invoke()
@@ -1250,116 +1240,74 @@ object NiriWindowMotion {
         private fun currentGeneration(view: View): Int = operationGeneration[view] ?: 0
 
     private data class VisualBounds(
-        val left: Float,
-        val top: Float,
-        val right: Float,
-        val bottom: Float,
+        val left: Double,
+        val top: Double,
+        val width: Double,
+        val height: Double,
     ) {
-        fun offset(dx: Int, dy: Int) = VisualBounds(left + dx, top + dy, right + dx, bottom + dy)
+        fun offset(dx: Int, dy: Int) = copy(left = left + dx, top = top + dy)
+
+        fun resizeDistance(target: Rect) = maxOf(
+            kotlin.math.abs(width - target.width()),
+            kotlin.math.abs(height - target.height()),
+        )
 
         fun toRect(): Rect = Rect(
             left.roundToInt(),
             top.roundToInt(),
-            right.roundToInt(),
-            bottom.roundToInt(),
+            (left + width).roundToInt(),
+            (top + height).roundToInt(),
         )
 
         companion object {
             fun from(rect: Rect): VisualBounds = VisualBounds(
-                rect.left.toFloat(),
-                rect.top.toFloat(),
-                rect.right.toFloat(),
-                rect.bottom.toFloat(),
+                rect.left.toDouble(),
+                rect.top.toDouble(),
+                rect.width().toDouble(),
+                rect.height().toDouble(),
             )
         }
     }
 
-    private data class BoundsVelocity(
-        val x: Double,
-        val y: Double,
-        val right: Double,
-        val bottom: Double,
-    ) {
-        fun times(scale: Double): BoundsVelocity =
-            BoundsVelocity(x * scale, y * scale, right * scale, bottom * scale)
-
-        companion object {
-            val ZERO = BoundsVelocity(0.0, 0.0, 0.0, 0.0)
-        }
-    }
-
-    /**
-     * Closed-form niri default spring (mass 1, damping ratio 1, stiffness 800).
-     *
-     * Source: niri-wm/niri main (87b894424e1e190517690de099542679a0eddb97),
-     * src/animation/spring.rs critically damped oscillate and src/animation/mod.rs duration.
-     */
-    private class NiriSpringAxis(
-        private val from: Double,
-        private val to: Double,
-        private val initialVelocity: Double,
-    ) {
-        private val displacement = from - to
-        private val velocityFactor = NiriWindowMotion.NiriSpringDecay * displacement + initialVelocity
-
-        fun valueAt(elapsedSeconds: Double): Double {
-            if (elapsedSeconds <= 0.0) return from
-            if (elapsedSeconds >= NiriWindowMotion.NiriSpringDurationSeconds) return to
-            return to + exp(-NiriWindowMotion.NiriSpringDecay * elapsedSeconds) *
-                (displacement + velocityFactor * elapsedSeconds)
-        }
-
-        fun velocityAt(elapsedSeconds: Double): Double {
-            if (elapsedSeconds <= 0.0) return initialVelocity
-            if (elapsedSeconds >= NiriWindowMotion.NiriSpringDurationSeconds) return 0.0
-            return exp(-NiriWindowMotion.NiriSpringDecay * elapsedSeconds) *
-                (initialVelocity - NiriWindowMotion.NiriSpringDecay * velocityFactor * elapsedSeconds)
-        }
-    }
-
+    // niri tile.rs restarts movement from the current offset and resize from
+    // the current size. Neither inherits velocity from the interrupted spring.
     private class BoundsMotion(
         private val view: View,
         private val base: Rect,
         val target: Rect,
         val apply: (Rect) -> Unit,
         val onFinished: (() -> Unit)?,
-        val timeScale: Double,
-        from: VisualBounds,
-        initial: BoundsVelocity,
-        private val startMs: Double,
+        private val from: VisualBounds,
+        private val resize: Boolean,
+        private val oldContent: NiriResizeLayer?,
     ) {
         var animator: ValueAnimator? = null
+        var current = from
+            private set
 
-        private val x = NiriSpringAxis(from.left.toDouble(), target.left.toDouble(), initial.x)
-        private val y = NiriSpringAxis(from.top.toDouble(), target.top.toDouble(), initial.y)
-        private val right = NiriSpringAxis(from.right.toDouble(), target.right.toDouble(), initial.right)
-        private val bottom = NiriSpringAxis(from.bottom.toDouble(), target.bottom.toDouble(), initial.bottom)
-
-        private fun elapsedSeconds(realNowMs: Double): Double =
-            (realNowMs - startMs) * timeScale / 1000.0
-
-        fun applyAtReal(realNowMs: Double) = applyVisualBounds(view, valueAtReal(realNowMs), base)
-
-        fun valueAtReal(realNowMs: Double): VisualBounds {
-            val elapsed = elapsedSeconds(realNowMs)
-            return VisualBounds(
-                x.valueAt(elapsed).toFloat(),
-                y.valueAt(elapsed).toFloat(),
-                right.valueAt(elapsed).toFloat(),
-                bottom.valueAt(elapsed).toFloat(),
-            )
+        init {
+            oldContent?.attach(view, base.width(), base.height())
         }
 
-        fun currentBounds(): VisualBounds = valueAtReal(SystemClock.uptimeMillis().toDouble())
+        fun render(ms: Int) {
+            val progress = boundsSpring.progressAtMillis(ms)
+            val remaining = 1.0 - progress
+            val left = target.left + (from.left - target.left) * remaining
+            val top = target.top + (from.top - target.top) * remaining
+            val width = if (resize) from.width + (target.width() - from.width) * progress
+                else target.width().toDouble()
+            val height = if (resize) from.height + (target.height() - from.height) * progress
+                else target.height().toDouble()
+            current = VisualBounds(left, top, width, height)
+            applyVisualBounds(view, current, base)
+            oldContent?.fade(remaining)
+        }
 
-        fun velocityAtReal(realNowMs: Double): BoundsVelocity {
-            val elapsed = elapsedSeconds(realNowMs)
-            return BoundsVelocity(
-                x.velocityAt(elapsed),
-                y.velocityAt(elapsed),
-                right.velocityAt(elapsed),
-                bottom.velocityAt(elapsed),
-            )
+        fun releaseLayer() = oldContent?.remove(view)
+
+        fun stop() {
+            animator?.cancel()
+            releaseLayer()
         }
     }
 
@@ -1377,10 +1325,10 @@ object NiriWindowMotion {
         val baseHeight = base.height().coerceAtLeast(1)
         view.pivotX = 0f
         view.pivotY = 0f
-        view.scaleX = (visual.right - visual.left).coerceAtLeast(1f) / baseWidth
-        view.scaleY = (visual.bottom - visual.top).coerceAtLeast(1f) / baseHeight
-        view.translationX = visual.left - base.left
-        view.translationY = visual.top - base.top
+        view.scaleX = (visual.width.coerceAtLeast(1.0) / baseWidth).toFloat()
+        view.scaleY = (visual.height.coerceAtLeast(1.0) / baseHeight).toFloat()
+        view.translationX = (visual.left - base.left).toFloat()
+        view.translationY = (visual.top - base.top).toFloat()
     }
 
     private fun resetTransform(view: View) {

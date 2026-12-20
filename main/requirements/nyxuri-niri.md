@@ -86,6 +86,26 @@ Rust 的 4 个用例覆盖顺序、移动边界、空区清理和历史目标。
 
 Android 保留宿主窗口控制按钮、窄屏返回操作和跟随系统的主题开关。蓝牙、语言与地区使用 Android 已开放的系统入口。逐帧曲线采样可验证时序和数学参数，不能替代同条件的渲染画面对比。
 
+## 0.2.9 的窗口尺寸动画
+
+依据 [niri 窗口布局](https://github.com/niri-wm/niri/blob/87b894424e1e190517690de099542679a0eddb97/src/layout/tile.rs)、[弹簧实现](https://github.com/niri-wm/niri/blob/87b894424e1e190517690de099542679a0eddb97/src/animation/spring.rs) 和 [默认缩放着色器](https://github.com/niri-wm/niri/blob/87b894424e1e190517690de099542679a0eddb97/src/render_helpers/shaders/resize.frag)。重新指定目标时从上一次绘制的位置和尺寸开始，初速度归零。相同目标的重复布局不重启动画。尺寸变化不超过 10 dp 时立即采用新尺寸，位置仍可单独移动。系统关闭动画时直接到达目标。
+
+普通原生窗口缩放时，旧内容随弹簧进度淡出，新布局在下方显示。旧图仅保留在内存中，动画结束或取消后移除。为避免读取外部画面，含托管应用、SurfaceView、TextureView 或 WebView 的窗口只做几何变换。缩放图层单独使用与预览相同的 8 MiB 总预算，超出时也只改变几何。没有对整屏截图。
+
+### 窗口尺寸动画验收
+
+Android 15 模拟器通过 NiriWorkspaceIntegrationTest.resizeFramesRetargetAndMix。测试在同一个原生视图上从 120 × 80 放大到 240 × 144，另一次在第 60 毫秒改为缩小到 90 × 64。两段均从 0 到 320 毫秒每 10 毫秒取样，并记录第 326 毫秒终态。还检查了相同目标不重启、10 dp 变更立即生效和旧图层清除。实际设置窗口连续切换列宽后进入全屏，再次切换后恢复原尺寸。
+
+在 320 × 192 的相同纯色场景下，参考端使用上游默认弹簧的解析解，并在 OpenGL 4.6 离屏缓冲区执行上述版本的 resize.frag，纹理坐标使用单位矩阵。Android 端按时间驱动真实动画并在软件画布上绘制。比较不包含 niri 合成器、窗口阴影、实时屏幕刷新或外部应用表面。
+
+| 比较项 | 结果 |
+| --- | --- |
+| 68 帧的横纵位置和宽高 | 272 个 Float32 中 240 个相同，最大绝对差小于 0.000015 像素 |
+| 反向前后中心点 RGB | Android 均为 (138, 120, 99)，OpenGL 均为 (138, 120, 100) |
+| 逐帧 RGB | 4177920 个像素中有 674432 个不同，33230 个像素至少有一个通道相差超过 1，最大通道差为 117 |
+
+原始证据保留在 test/longterm 的 android-resize140 和 niri-resize140 文件中。只读模拟器上 CORE 中继报告连接被拒，桌面主进程未退出。没有据此判定托管应用通过。
+
 ## 0.2.8 的列宽与窗口边缘
 
 使用 [niri 默认键位](https://github.com/niri-wm/niri/blob/87b894424e1e190517690de099542679a0eddb97/resources/default-config.kdl)，布局参照 [滚动平铺](https://github.com/niri-wm/niri/blob/87b894424e1e190517690de099542679a0eddb97/src/layout/scrolling.rs) 和 [工作区切换浮动状态](https://github.com/niri-wm/niri/blob/87b894424e1e190517690de099542679a0eddb97/src/layout/workspace.rs)。
