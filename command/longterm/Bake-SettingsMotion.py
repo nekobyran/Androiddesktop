@@ -1,4 +1,4 @@
-"""Bake the Nyxuri switch easing functions with Qt 6.10.2, without a runtime Qt dependency."""
+"""Bake Nyxuri settings easing functions with Qt 6.10.2, without a runtime Qt dependency."""
 from pathlib import Path
 import struct
 from PySide6.QtCore import QEasingCurve, QPointF
@@ -9,6 +9,7 @@ curves = [
     (200, (0.34, 0.80), (0.34, 1.00)),
     (150, (0.31, 0.94), (0.34, 1.00)),
     (500, (0.38, 1.21), (0.22, 1.00)),
+    (200, (0.0, 0.0), (0.0, 1.0)),
 ]
 with output.open("wb") as stream:
     for duration, start, end in curves:

@@ -332,7 +332,7 @@ internal object DesktopDropdown {
     private const val PopupGapDp = 6
     private const val FadeMs = 150L
 
-    private class DropdownPopupWindow(
+    internal class DropdownPopupWindow(
         contentView: View,
         width: Int,
         height: Int,

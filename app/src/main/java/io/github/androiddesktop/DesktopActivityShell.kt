@@ -52,7 +52,7 @@ internal fun MainActivity.DesktopHost.effectiveWindowRoute(): DesktopWindowRoute
 internal fun MainActivity.DesktopHost.buildDesktopShell(): View {
     with(shellLayoutState) {
         with(hostActivity) {
-                    val root = FrameLayout(this).apply {
+            val root = DesktopPointerRoot(this, customization.cursor).apply {
                 ViewCompat.setOnApplyWindowInsetsListener(this) { view, insets ->
                     val safe = insets.getInsets(
                         WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
@@ -951,6 +951,7 @@ private fun MainActivity.DesktopHost.applyDesktopCustomizationNow(updated: Deskt
             val iconStyleChanged = MonochromeIconTint.setEnabled(updated.monochromeIcons) ||
                 previous.monochromeIcons != updated.monochromeIcons
             customization = updated
+            if (isRootLayerInitialized) (rootLayer as? DesktopPointerRoot)?.configure(updated.cursor)
             if (previous.surfaces != updated.surfaces) {
                 settingsPanels.values.forEach { it.applyBackdrop(updated.surfaces) }
             }

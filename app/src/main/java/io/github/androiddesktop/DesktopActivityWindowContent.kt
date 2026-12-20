@@ -218,6 +218,7 @@ private fun MainActivity.DesktopHost.buildColumnView(window: DesktopWindow, init
                 store = customizationStore,
                 onCustomizationChanged = { updated -> applyDesktopCustomization(updated) },
                 onBackdrop = backdrop::apply,
+                onCursorPreview = { (rootLayer as? DesktopPointerRoot)?.configure(it) },
                 onPickWallpaper = { pickDesktopWallpaper() },
                 onExtractWallpaper = { wallpaperController.currentImageSeed() },
                 onManageWorkspaces = { showWorkspaceManager(this, windowManagementState.spaces) },

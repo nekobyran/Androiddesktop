@@ -746,6 +746,16 @@ class BorderlessDesktopWindow(
         )
     }
 
+    override fun onResolvePointerIcon(event: MotionEvent, pointerIndex: Int): android.view.PointerIcon? {
+        if (!fullscreen && freeformEnabled && event.getToolType(pointerIndex) == MotionEvent.TOOL_TYPE_MOUSE &&
+            edgeResizeAllowed()) {
+            val edges = detectResizeEdges(event.getX(pointerIndex), event.getY(pointerIndex))
+            resizePointer(context, edges and EDGE_LEFT != 0, edges and EDGE_TOP != 0,
+                edges and EDGE_RIGHT != 0, edges and EDGE_BOTTOM != 0)?.let { return it }
+        }
+        return super.onResolvePointerIcon(event, pointerIndex)
+    }
+
     private fun detectResizeEdges(localX: Float, localY: Float): Int {
         var result = 0
         val inHandleZone = localY <= dp(32) && abs(localX - width / 2f) <= dp(56)

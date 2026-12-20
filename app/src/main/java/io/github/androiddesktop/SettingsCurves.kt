@@ -28,6 +28,7 @@ internal class SettingsCurves private constructor(input: DataInputStream) {
     val effects = SettingsCurve(input)
     val fastEffects = SettingsCurve(input)
     val defaultSpatial = SettingsCurve(input)
+    val standardDecel = SettingsCurve(input)
 
     companion object {
         private var cached: SettingsCurves? = null

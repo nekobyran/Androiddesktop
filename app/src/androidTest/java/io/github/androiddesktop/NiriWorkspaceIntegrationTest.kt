@@ -168,6 +168,132 @@ class NiriWorkspaceIntegrationTest {
     }
 
     @Test
+    fun cursorSearchAndWindowEdges() {
+        val mode = DesktopDisplayMode.Desktop
+        val theme = SettingsSearch.find(context, "theme", mode).first()
+        assertEquals(DesktopSettingsPanel.Category.Appearance, theme.page)
+        assertEquals(null, theme.anchor)
+        assertEquals("光标主题", SettingsSearch.find(context, "cursor theme", mode).first().anchor)
+        assertEquals("闲置后隐藏光标", SettingsSearch.find(context, "cursor timeout", mode).first().anchor)
+        instrumentation.runOnMainSync {
+            val themed = androidx.appcompat.view.ContextThemeWrapper(context, R.style.AppTheme)
+            val frame = BorderlessDesktopWindow(themed, 99, {}, {}, {}, {}, { _, _ -> }, { _, _ -> }, { _, _ -> })
+            frame.setFreeformEnabled(true)
+            frame.measure(View.MeasureSpec.makeMeasureSpec(900, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(700, View.MeasureSpec.EXACTLY))
+            frame.layout(0, 0, 900, 700)
+            fun resolve(x: Int, y: Int): android.view.PointerIcon? {
+                val p = MotionEvent.PointerProperties().apply { id = 0; toolType = MotionEvent.TOOL_TYPE_MOUSE }
+                val pos = MotionEvent.PointerCoords().apply { this.x = x.toFloat(); this.y = y.toFloat() }
+                val event = MotionEvent.obtain(0L, 0L, MotionEvent.ACTION_HOVER_MOVE, 1, arrayOf(p), arrayOf(pos),
+                    0, 0, 1f, 1f, 0, 0, android.view.InputDevice.SOURCE_MOUSE, 0)
+                return try { frame.onResolvePointerIcon(event, 0) } finally { event.recycle() }
+            }
+            fun icon(type: Int) = android.view.PointerIcon.getSystemIcon(themed, type)
+            assertEquals(icon(android.view.PointerIcon.TYPE_HORIZONTAL_DOUBLE_ARROW), resolve(1, 360))
+            assertEquals(icon(android.view.PointerIcon.TYPE_VERTICAL_DOUBLE_ARROW), resolve(450, 699))
+            assertEquals(icon(android.view.PointerIcon.TYPE_TOP_LEFT_DIAGONAL_DOUBLE_ARROW), resolve(1, 1))
+            assertEquals(icon(android.view.PointerIcon.TYPE_TOP_RIGHT_DIAGONAL_DOUBLE_ARROW), resolve(899, 1))
+            frame.setFreeformEnabled(false)
+            assertFalse(resolve(1, 360) == icon(android.view.PointerIcon.TYPE_HORIZONTAL_DOUBLE_ARROW))
+        }
+    }
+
+    @Test
+    fun cursorSettingsAndInput() {
+        val store = DesktopCustomizationStore(context)
+        val before = store.load()
+        val onboarding = context.getSharedPreferences("androiddesktop.onboarding", Context.MODE_PRIVATE)
+        val had = onboarding.contains("onboarding_complete_v1")
+        val old = onboarding.getBoolean("onboarding_complete_v1", false)
+        val config = DesktopCursor(CursorStyle.Accent, 48, true, 0)
+        try {
+            assertTrue(onboarding.edit().putBoolean("onboarding_complete_v1", true).commit())
+            store.save(before.copy(displayMode = DesktopDisplayMode.Desktop, cursor = config))
+            assertEquals(config, store.load().cursor)
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                lateinit var root: DesktopPointerRoot
+                val hidden = android.view.PointerIcon.getSystemIcon(context, android.view.PointerIcon.TYPE_NULL)
+                fun pointer(action: Int, mouse: Boolean = true): MotionEvent {
+                    val now = SystemClock.uptimeMillis()
+                    val type = if (mouse) MotionEvent.TOOL_TYPE_MOUSE else MotionEvent.TOOL_TYPE_STYLUS
+                    val props = MotionEvent.PointerProperties().apply { id = 0; toolType = type }
+                    val coords = MotionEvent.PointerCoords().apply { x = root.width / 2f; y = root.height / 2f }
+                    val source = if (mouse) android.view.InputDevice.SOURCE_MOUSE else android.view.InputDevice.SOURCE_STYLUS
+                    return MotionEvent.obtain(now, now, action, 1, arrayOf(props), arrayOf(coords),
+                        0, 0, 1f, 1f, 0, 0, source, 0)
+                }
+                fun resolve(mouse: Boolean = true): android.view.PointerIcon? {
+                    val event = pointer(MotionEvent.ACTION_HOVER_MOVE, mouse)
+                    return try { root.onResolvePointerIcon(event, 0) } finally { event.recycle() }
+                }
+                val timer = java.util.concurrent.CountDownLatch(1)
+                scenario.onActivity { activity ->
+                    root = MainActivity::class.java.getDeclaredField("rootLayer").apply {
+                        isAccessible = true
+                    }.get(activity) as DesktopPointerRoot
+                    fun dispatch(action: Int) {
+                        val event = pointer(action)
+                        try { activity.dispatchGenericMotionEvent(event) } finally { event.recycle() }
+                    }
+                    fun shift(action: Int) {
+                        val key = KeyEvent(action, KeyEvent.KEYCODE_SHIFT_LEFT)
+                        key.source = android.view.InputDevice.SOURCE_KEYBOARD
+                        activity.dispatchKeyEvent(key)
+                    }
+                    dispatch(MotionEvent.ACTION_HOVER_MOVE)
+                    val visible = resolve()
+                    assertTrue(visible != null && visible != hidden)
+                    val stylus = resolve(false)
+                    shift(KeyEvent.ACTION_DOWN)
+                    shift(KeyEvent.ACTION_UP)
+                    assertEquals(hidden, resolve())
+                    assertEquals(stylus, resolve(false))
+                    dispatch(MotionEvent.ACTION_SCROLL)
+                    assertEquals(visible, resolve())
+                    for (size in listOf(12, 24, 128)) {
+                        val image = CursorArtwork.bitmap(CursorStyle.Dark, size)
+                        assertEquals(size, image.width)
+                        assertEquals(size, image.height)
+                        image.recycle()
+                    }
+                    root.configure(config.copy(hideAfterMs = 100))
+                    root.postDelayed({ timer.countDown() }, 160)
+                }
+                assertTrue(timer.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                scenario.onActivity {
+                    assertEquals(hidden, resolve())
+                    val event = pointer(MotionEvent.ACTION_HOVER_MOVE)
+                    root.motion(event)
+                    event.recycle()
+                    assertTrue(resolve() != hidden)
+                    root.configure(DesktopCursor())
+                    java.io.DataOutputStream(context.openFileOutput("cursor148.bin", Context.MODE_PRIVATE)).use { output ->
+                        val base = DesktopCursor()
+                        output.writeInt(base.size)
+                        output.writeBoolean(base.hideWhenTyping)
+                        output.writeInt(base.hideAfterMs)
+                        for (scale in 1..3) for (y in listOf(18, 162, 260, 425, 480)) {
+                            val rect = CursorThemeField.bounds(Rect(0, 0, 960*scale, 540*scale),
+                                Rect(706*scale, y*scale, 946*scale, (y+40)*scale), 4, scale.toFloat())
+                            listOf(rect.left, rect.top, rect.width(), rect.height()).forEach { output.writeInt(it) }
+                        }
+                        val curves = SettingsCurves.load(context)
+                        for (curve in listOf(curves.standardDecel, curves.fastEffects, curves.spatial)) {
+                            for (ms in 0..curve.duration) output.writeDouble(curve.sample(ms.toFloat() / curve.duration))
+                        }
+                    }
+                }
+            }
+        } finally {
+            store.save(before)
+            val edit = onboarding.edit()
+            if (had) edit.putBoolean("onboarding_complete_v1", old) else edit.remove("onboarding_complete_v1")
+            assertTrue(edit.commit())
+        }
+    }
+
+    @Test
     fun themeBackgroundLayers() {
         org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT >= 31)
         val store = DesktopCustomizationStore(context)

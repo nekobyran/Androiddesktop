@@ -69,6 +69,7 @@ class DesktopSettingsPanel(
     private val onMobileBuiltinVisibilityChanged: () -> Unit = {},
     private val onAddMobileBuiltin: (DesktopApp) -> Unit = {},
     private val onBackdrop: (PanelAppearance) -> Unit = {},
+    private val onCursorPreview: (DesktopCursor) -> Unit = {},
 ) : LinearLayout(context) {
     internal enum class Category(val menuId: Int, val label: String, val subtitle: String) {
         Account(4123, "账户", "个人资料、头像与封面"),
@@ -419,7 +420,7 @@ class DesktopSettingsPanel(
             addCornerActions(this)
         }
         addView(sectionHeader("个性化"))
-        addView(PreferenceRow().apply {
+        addView(preferenceRow().apply {
             val active = activeWallpaperId()
             val choices = (listOf(active) + wallpaperCandidateIds()).distinct().take(6)
             addView(AccountWallpaperGrid(context, choices, ::selectWallpaper),
@@ -771,7 +772,7 @@ class DesktopSettingsPanel(
     private fun page(category: Category): ScrollView = ScrollView(context).apply {
         isFillViewport = true
         isVerticalScrollBarEnabled = false
-        addView(PreferenceList().apply {
+        addView(PreferenceList(context).apply {
             val section = this
             when (category) {
                 Category.Account -> buildAccountPage(section)
@@ -810,58 +811,7 @@ class DesktopSettingsPanel(
         }, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
     }
 
-    // Nyxuri 31d080c, NexusPageBase and ConnectedRect. Hidden rows do not break groups.
-    private inner class PreferenceList : LinearLayout(this@DesktopSettingsPanel.context) {
-        init { orientation = VERTICAL }
-
-        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-            val extra = (MeasureSpec.getSize(widthMeasureSpec) - dp(800)) / 2
-            val inset = maxOf(dp(28), extra)
-            setPadding(inset, dp(12), inset, dp(16))
-            var previous: PreferenceRow? = null
-            for (index in 0 until childCount) {
-                val child = getChildAt(index)
-                if (child.visibility == View.GONE) continue
-                val row = child as? PreferenceRow
-                previous?.setLast(row == null)
-                row?.first = previous == null
-                previous = row
-            }
-            previous?.setLast(true)
-            super.onMeasure(widthMeasureSpec, heightMeasureSpec)
-        }
-    }
-
-    private inner class PreferenceRow : LinearLayout(this@DesktopSettingsPanel.context) {
-        var first = true
-        private var shape = -1
-
-        init {
-            minimumHeight = dp(56)
-            setPadding(dp(20), dp(12), dp(20), dp(12))
-            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
-        }
-
-        fun setLast(last: Boolean) {
-            val next = (if (first) 1 else 0) + (if (last) 2 else 0)
-            if (shape == next) return
-            shape = next
-            (layoutParams as LayoutParams).topMargin = if (first) 0 else dp(2)
-            applyStyle(state.surfaces)
-        }
-
-        fun applyStyle(style: PanelAppearance) {
-            val top = dp(if (first) 28 else 4) * style.roundness / 100f
-            val bottom = dp(if (shape and 2 != 0) 28 else 4) * style.roundness / 100f
-            val fill = GradientDrawable().apply {
-                cornerRadii = floatArrayOf(top, top, top, top, bottom, bottom, bottom, bottom)
-                Material3Tokens.stylePanel(this, style)
-            }
-            background = if (isClickable) android.graphics.drawable.RippleDrawable(
-                ColorStateList.valueOf(ColorUtils.setAlphaComponent(onSurface(), 31)), fill, null
-            ) else fill
-        }
-    }
+    private fun preferenceRow() = PreferenceRow(context, { state.surfaces }, onSurface())
 
     private fun buildWallpaperPage(parent: LinearLayout) = with(parent) {
         addView(actionRow(
@@ -962,6 +912,7 @@ class DesktopSettingsPanel(
         addView(infoRow("当前颜色源", colorSourceSummary()))
         if (state.colorSource == DesktopColorSource.Custom) addView(customMonetPalette())
         addSurfaceControls(this)
+        addCursorControls(this)
         addView(sectionHeader("图标主题"))
         addView(toggleRow(
             "全图标纯色模式",
@@ -993,7 +944,39 @@ class DesktopSettingsPanel(
         addView(materialColorHierarchyPreview())
     }
 
-    private fun wallpaperExtractRow(): View = PreferenceRow().apply {
+    private fun addCursorControls(parent: LinearLayout) = with(parent) {
+        val cursor = state.cursor
+        val defaults = DesktopCursor()
+        addView(sectionHeader("光标主题"))
+        val field = CursorThemeField(context, cursor.theme) { theme ->
+            update { copy(cursor = this.cursor.copy(theme = theme)) }
+        }
+        addView(object : PreferenceRow(context, { state.surfaces }, onSurface()) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                val available = View.MeasureSpec.getSize(widthMeasureSpec) - paddingLeft - paddingRight
+                val reserved = dp(16) + dp(80)
+                field.layoutParams.width = (available - reserved).coerceIn(dp(92), dp(240))
+                super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+            }
+        }.apply {
+            gravity = Gravity.CENTER_VERTICAL
+            val title = label("光标主题", 14f, false, onSurface())
+            DesktopTypography.bind(title, weight = 500)
+            addView(title, LayoutParams(0, dp(58), 1f))
+            addView(field, LayoutParams(dp(240), dp(40)).apply { marginStart = dp(16) })
+        })
+        addView(sliderRow("光标大小", cursor.size, 12, 128, " 像素", defaults.size,
+            preview = { onCursorPreview(state.cursor.copy(size = it)) }
+        ) { size -> update { copy(cursor = this.cursor.copy(size = size)) } })
+        addView(toggleRow("输入时隐藏光标", null, cursor.hideWhenTyping, defaults.hideWhenTyping) { enabled ->
+            update { copy(cursor = this.cursor.copy(hideWhenTyping = enabled)) }
+        })
+        addView(sliderRow("闲置后隐藏光标", cursor.hideAfterMs, 0, 5000, " 毫秒", 0, step = 100,
+            zeroLabel = "关闭", preview = { onCursorPreview(state.cursor.copy(hideAfterMs = it)) }
+        ) { timeout -> update { copy(cursor = this.cursor.copy(hideAfterMs = timeout)) } })
+    }
+
+    private fun wallpaperExtractRow(): View = preferenceRow().apply {
         gravity = Gravity.CENTER_VERTICAL
         addView(ImageView(context).apply {
             setImageResource(R.drawable.ic_palette_24)
@@ -1145,7 +1128,7 @@ class DesktopSettingsPanel(
             .filter { it.isNotBlank() }.joinToString(" · ")))
     }
 
-    private fun locationEditor(weather: WeatherPreferences) = PreferenceRow().apply {
+    private fun locationEditor(weather: WeatherPreferences) = preferenceRow().apply {
         orientation = VERTICAL
         val field = MaterialSurfaceControls.inputField(
             context, "坐标", contentDescription = "坐标", singleLine = true,
@@ -1286,7 +1269,7 @@ class DesktopSettingsPanel(
     }
 
     private fun shortcutRow(action: DesktopShortcutAction, shortcut: DesktopShortcut): View =
-        PreferenceRow().apply {
+        preferenceRow().apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             isClickable = true
@@ -2286,7 +2269,7 @@ class DesktopSettingsPanel(
     private fun buildUpdatesPage(parent: LinearLayout) = with(parent) {
         val identity = DesktopSystemIdentity(context)
         val mode = windowModeLabel(state.windowMode)
-        addView(PreferenceRow().apply {
+        addView(preferenceRow().apply {
             orientation = VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
             setPadding(dp(20), dp(36), dp(20), dp(28))
@@ -2343,7 +2326,7 @@ class DesktopSettingsPanel(
         })
     }
 
-    private fun identityRow(name: String, value: String): View = PreferenceRow().apply {
+    private fun identityRow(name: String, value: String): View = preferenceRow().apply {
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         addView(label(name, 14f, false, onSurface()), LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
@@ -2461,7 +2444,7 @@ class DesktopSettingsPanel(
 
     /** 面板内的跳转/操作入口：图标 + 文案 + 尾部箭头，保持 Material 列表行的可读性。 */
     private fun actionRow(name: String, supportingText: String, icon: Int = R.drawable.ic_open_24, onClick: () -> Unit): View =
-        PreferenceRow().apply {
+        preferenceRow().apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             contentDescription = "$name · $supportingText"
@@ -2613,7 +2596,7 @@ class DesktopSettingsPanel(
         description: String = "",
         searchable: Boolean = false,
         onSelected: (T) -> Unit,
-    ): View = PreferenceRow().apply {
+    ): View = preferenceRow().apply {
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         var current = selected
@@ -2674,7 +2657,7 @@ class DesktopSettingsPanel(
         zeroLabel: String? = null,
         preview: ((Int) -> Unit)? = null,
         onValueCommitted: (Int) -> Unit,
-    ): View = PreferenceRow().apply {
+    ): View = preferenceRow().apply {
         orientation = VERTICAL
         lateinit var control: SettingsSlider
         val reset = default?.takeIf { it in min..max }?.let { initial ->
@@ -2741,7 +2724,7 @@ class DesktopSettingsPanel(
     private fun boundToggleRow(
         name: String, supportingText: String?, checked: Boolean, default: Boolean? = null, bind: (MaterialSwitch) -> Unit,
     ): View =
-        PreferenceRow().apply {
+        preferenceRow().apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             addView(LinearLayout(context).apply {
@@ -2773,7 +2756,7 @@ class DesktopSettingsPanel(
      * 名称与取值上下排列。早期版本用横向布局配固定 140dp 名称宽度，在窄面板里会把
      * 取值挤成逐字换行的竖排，行高暴涨到数千像素并顶飞后续所有设置分组。
      */
-    private fun infoRow(name: String, value: String, bindValue: ((TextView) -> Unit)? = null): View = PreferenceRow().apply {
+    private fun infoRow(name: String, value: String, bindValue: ((TextView) -> Unit)? = null): View = preferenceRow().apply {
         orientation = VERTICAL
         addView(label(name, 14f, false, onSurface()), LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         val valueView = label(value, 11f, false, Material3Tokens.Outline)

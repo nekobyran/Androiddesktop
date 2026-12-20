@@ -221,6 +221,7 @@ data class DesktopCustomization(
     val themeMode: DesktopThemeMode = DesktopThemeMode.System,
     val surfaces: PanelAppearance = PanelAppearance(),
     val fonts: DesktopFonts = DesktopFonts(),
+    val cursor: DesktopCursor = DesktopCursor(),
 
     val colorSource: DesktopColorSource = DesktopColorSource.Custom,
     val customColorSeedArgb: Int = 0xFF6750A4.toInt(),
@@ -393,6 +394,7 @@ class DesktopCustomizationStore(context: Context) {
         privilegeChannel = enumValue(ENUM_PRIVILEGE_CHANNEL, PREF_PRIVILEGE_CHANNEL, DesktopCustomization.Default.privilegeChannel),
         themeMode = enumValue(ENUM_THEME_MODE, PREF_THEME_MODE, DesktopCustomization.Default.themeMode),
         fonts = DesktopFonts.read(prefs),
+        cursor = DesktopCursor.read(prefs),
         surfaces = DesktopCustomization.Default.surfaces.run {
             PanelAppearance(
                 prefs.getInt("surface_contrast", contrast),
@@ -578,6 +580,7 @@ class DesktopCustomizationStore(context: Context) {
             .putString(PREF_PRIVILEGE_CHANNEL, value.privilegeChannel.name)
             .putString(PREF_THEME_MODE, value.themeMode.name)
             .also { value.fonts.write(it) }
+            .also { value.cursor.write(it) }
             .putInt("surface_contrast", value.surfaces.contrast)
             .putInt("surface_roundness", value.surfaces.roundness)
             .putBoolean("surface_borders", value.surfaces.borders)

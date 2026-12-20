@@ -1281,6 +1281,16 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         private var resizeDownRawY = 0f
         private var resizeStartBounds = Rect()
 
+        override fun onResolvePointerIcon(event: MotionEvent, pointerIndex: Int): android.view.PointerIcon? {
+            if (event.getToolType(pointerIndex) == MotionEvent.TOOL_TYPE_MOUSE && !launcherIsFullscreen() &&
+                customization.launcherPresentation == DesktopLauncherPresentation.Window && edgeResizeAllowed()) {
+                val edges = detectLauncherResizeEdges(event.getX(pointerIndex), event.getY(pointerIndex))
+                resizePointer(context, edges and 1 != 0, edges and 4 != 0, edges and 2 != 0, edges and 8 != 0)
+                    ?.let { return it }
+            }
+            return super.onResolvePointerIcon(event, pointerIndex)
+        }
+
         override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
             if (launcherIsFullscreen() || customization.launcherPresentation != DesktopLauncherPresentation.Window) {
                 resizeEdges = 0
@@ -1717,11 +1727,13 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     private fun buildWindowFreezeTarget(): WindowFreezeController.FreezeTarget = desktopHost.buildWindowFreezeTarget()
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (::rootLayer.isInitialized) (rootLayer as? DesktopPointerRoot)?.motion(event)
         if (desktopHost.windowManagementState.spaces.swipe.dispatch(desktopHost, event) { cancel -> super.dispatchTouchEvent(cancel) }) return true
         return super.dispatchTouchEvent(event)
     }
 
     override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        if (::rootLayer.isInitialized) (rootLayer as? DesktopPointerRoot)?.motion(event)
         desktopHost.trackOverviewCorner(event)
         if (desktopHost.workspaceScroll(event)) return true
         if (event.actionMasked == MotionEvent.ACTION_HOVER_MOVE ||
@@ -1732,6 +1744,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (::rootLayer.isInitialized) (rootLayer as? DesktopPointerRoot)?.key(event)
         if (event.keyCode == KeyEvent.KEYCODE_SHIFT_LEFT || event.keyCode == KeyEvent.KEYCODE_SHIFT_RIGHT) {
             dockShiftSlowMinimize = event.action == KeyEvent.ACTION_DOWN
         }

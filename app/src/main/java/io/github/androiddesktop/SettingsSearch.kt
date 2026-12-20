@@ -43,6 +43,7 @@ internal object SettingsSearch {
         Category.Appearance to listOf(
             "跟随系统", "配色方案", "Material 莫奈取色", "当前颜色源",
             "透明度与模糊", "背景不透明度", "背景模糊", "仅模糊壁纸",
+            "光标主题", "光标大小", "输入时隐藏光标", "闲置后隐藏光标",
             "图标主题", "形状与表面", "前景层对比度", "圆角程度",
             "字体", "界面字体", "等宽字体", "数字字体", "表现字体", "文本渲染器", "字体微调", "界面字重",
             "边框不透明度", "表面边框", "全图标纯色模式", "从壁纸提取 M3 颜色",
@@ -151,6 +152,10 @@ internal object SettingsSearch {
     )
 
     private val synonyms = mapOf(
+        "光标主题" to "cursor theme pointer 鼠标指针",
+        "光标大小" to "cursor size pointer pixels 鼠标大小",
+        "输入时隐藏光标" to "hide while typing cursor 键盘",
+        "闲置后隐藏光标" to "hide after timeout cursor inactive 超时",
         "界面字体" to "UI font family 正文 字体系列 Noto Sans",
         "等宽字体" to "monospace mono font JetBrains Mono 终端 命令",
         "数字字体" to "numeric font clock 时间 数值",
@@ -219,6 +224,7 @@ internal object SettingsSearch {
                 val rank = when {
                     phrase == page.label.lowercase() || phrase == page.name.lowercase() -> 0
                     phrase in name -> 2
+                    spec?.keywords?.any { normalized(it) == phrase } == true -> 4
                     else -> 6
                 }
                 matches += rank to SettingsHit(page)
