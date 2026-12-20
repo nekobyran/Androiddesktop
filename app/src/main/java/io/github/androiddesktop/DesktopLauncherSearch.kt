@@ -320,6 +320,13 @@ internal object LauncherSearchCatalog {
             execute = { host -> host.setLauncherSearchText("窗口") },
         ),
         LauncherSlashCommandSpec(
+            "weather", listOf("天气", "预报"), "天气", "查看已选城市的天气和预报", R.drawable.ic_wb_sunny_24,
+            execute = { host ->
+                closeLauncherForSearchAction(host)
+                DesktopWeatherDialog(host.hostActivity).show()
+            },
+        ),
+        LauncherSlashCommandSpec(
             "keys", listOf("shortcuts", "快捷键映射"), "快捷键映射", "分组查看当前快捷键", R.drawable.ic_keyboard_24,
             execute = { host ->
                 closeLauncherForSearchAction(host)

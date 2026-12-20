@@ -178,11 +178,14 @@ enum class CornerAction(val label: String, val key: String) {
     Overview("概览", "overview"),
     Info("信息面板", "dashboard:info"),
     Drawer("应用抽屉", "dashboard:drawer"),
+    Weather("天气", "dashboard:weather"),
     Settings("控制中心", "quicksettings:settings"),
     Network("无线局域网", "quicksettings:network"),
     Bluetooth("蓝牙", "quicksettings:bluetooth"),
     Audio("音频输出", "quicksettings:audio"),
     Microphone("麦克风", "quicksettings:microphone"),
+    Idle("休眠管理", "quicksettings:idle"),
+    Night("夜间护眼", "quicksettings:night"),
 }
 
 data class PanelAppearance(
@@ -697,7 +700,10 @@ class DesktopCustomizationStore(context: Context) {
             .apply()
     }
 
-                fun reset(): DesktopCustomization = DesktopCustomization.Default.also(::save)
+    fun reset(): DesktopCustomization {
+        WeatherPreferences(appContext).reset()
+        return DesktopCustomization.Default.also(::save)
+    }
 
         private fun normalizedInt(key: String, fallback: Int, setting: Int): Int =
         DesktopCoreNative.normalizeCustomizationInt(setting, prefs.getInt(key, fallback))

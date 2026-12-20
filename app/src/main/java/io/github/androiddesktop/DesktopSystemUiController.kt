@@ -85,6 +85,7 @@ class DesktopSystemUiController(
         fun coreStatusLabel(): String
         fun coreStatusDescription(): String
         fun customization(): DesktopCustomization
+        fun keepAwake(enabled: Boolean)
         fun onTopBarHeightChanged(bar: View)
         fun showLauncher(focusSearch: Boolean)
 
@@ -1323,7 +1324,53 @@ class DesktopSystemUiController(
             CornerAction.Bluetooth -> showControlCenter(expanded = ControlCenterDetail.Bluetooth)
             CornerAction.Audio -> showControlCenter(expanded = ControlCenterDetail.AudioOutput)
             CornerAction.Microphone -> showControlCenter(expanded = ControlCenterDetail.AudioInput)
+            CornerAction.Idle -> showIdlePanel()
+            CornerAction.Night -> showNightPanel()
             else -> error("该动作不属于控制中心")
+        }
+    }
+
+    private fun showIdlePanel() {
+        showCompactPanel(null, "休眠管理") { body ->
+            val enabled = callbacks.customization().keepScreenOn
+            val status = label(if (enabled) "桌面运行时保持唤醒" else "按系统设置休眠",
+                13f, false, Material3Tokens.OnSurfaceVariant)
+            val toggle = SettingsSwitch(activity).apply {
+                contentDescription = "保持屏幕常亮"
+                isChecked = enabled
+                setOnCheckedChangeListener { _, checked ->
+                    status.text = if (checked) "桌面运行时保持唤醒" else "按系统设置休眠"
+                    callbacks.keepAwake(checked)
+                }
+            }
+            body.addView(LinearLayout(activity).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                minimumHeight = dp(56)
+                addView(label("保持屏幕常亮", 16f, true, Material3Tokens.OnSurface),
+                    LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                addView(toggle)
+                setOnClickListener { toggle.performClick() }
+            })
+            body.addView(status)
+            val timeout = Settings.System.getInt(activity.contentResolver, Settings.System.SCREEN_OFF_TIMEOUT, -1)
+            body.addView(infoRow("系统休眠时间", if (timeout > 0) "${timeout / 1000} 秒" else "由系统管理"), marginTop(12))
+            body.addView(actionButton("显示和休眠设置") {
+                handoffFromActivePanel { activity.startActivity(Intent(Settings.ACTION_DISPLAY_SETTINGS)) }
+            }, marginTop(12))
+        }
+    }
+
+    private fun showNightPanel() {
+        showCompactPanel(null, "夜间护眼") { body ->
+            val supported = nightLightSupported()
+            body.addView(infoRow("护眼模式", when {
+                !supported -> "请在系统显示设置中查看"
+                nightLightEnabled() -> "已开启"
+                else -> "已关闭"
+            }))
+            body.addView(actionButton(if (supported) "调整护眼强度和时间" else "打开显示设置") {
+                handoffFromActivePanel(::openNightLightSettings)
+            }, marginTop(12))
         }
     }
 
@@ -1474,6 +1521,9 @@ class DesktopSystemUiController(
             dateTimeDashView = dash
             dash.updateMedia(liveIsland?.dashMedia())
             body.addView(dash, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            body.addView(actionButton("天气") {
+                handoffFromActivePanel { DesktopWeatherDialog(activity).show() }
+            }, marginTop(12))
             if (callbacks.customization().finderShowLunar) {
                 body.addView(label(lunarDateText(now.timeInMillis), 12f, false, Material3Tokens.OnSurfaceVariant), marginTop(4))
             }

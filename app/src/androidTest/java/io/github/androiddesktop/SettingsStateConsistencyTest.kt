@@ -71,6 +71,70 @@ class SettingsStateConsistencyTest {
     }
 
     @Test
+    fun weatherUsesCityTimeAndRejectsMissingReadings() {
+        val city = WeatherCity("Tokyo", 35.68, 139.69)
+        val json = """
+            {
+              "current":{"time":"2026-12-21T13:45","temperature_2m":7.5,"apparent_temperature":5,
+                         "weather_code":3,"surface_pressure":977.8,"relative_humidity_2m":50,"wind_speed_10m":36},
+              "hourly":{"time":["2026-12-21T00:00","2026-12-21T13:00","2026-12-21T14:00"],
+                        "temperature_2m":[1,7.5,8],"weather_code":[0,3,61],"precipitation_probability":[0,null,80]},
+              "daily":{"time":["2026-12-21"],"temperature_2m_min":[1],"temperature_2m_max":[9],"weather_code":[3]}
+            }
+        """.trimIndent()
+        val report = DesktopWeatherData.parse(city, json)
+        assertEquals(listOf("2026-12-21T13:00", "2026-12-21T14:00"), report.hours.map { it.time })
+        assertEquals(null, report.hours.first().rainChance)
+        assertEquals(80, report.hours.last().rainChance)
+        assertEquals(977.8, report.pressure, 0.0)
+        assertEquals(1, report.days.size)
+        val incomplete = json.replace("977.8", "null")
+        assertTrue(runCatching { DesktopWeatherData.parse(city, incomplete) }.exceptionOrNull() is IllegalArgumentException)
+    }
+
+    @Test
+    fun hotCornerActionsAndWeatherPreferences() {
+        val upstream = listOf(
+            "disabled", "overview", "dashboard:info", "dashboard:drawer", "dashboard:weather",
+            "quicksettings:settings", "quicksettings:network", "quicksettings:bluetooth",
+            "quicksettings:audio", "quicksettings:microphone", "quicksettings:idle", "quicksettings:night",
+        )
+        assertTrue(upstream.joinToString("\n").toByteArray().contentEquals(
+            CornerAction.entries.joinToString("\n") { it.key }.toByteArray()))
+        assertEquals(DesktopCorner.TopLeft, desktopCornerAt(15.9f, 15.9f, 1280, 720, 16))
+        assertEquals(null, desktopCornerAt(16f, 15f, 1280, 720, 16))
+        assertEquals(DesktopCorner.TopRight, desktopCornerAt(1264f, 0f, 1280, 720, 16))
+        assertEquals(DesktopCorner.BottomLeft, desktopCornerAt(0f, 704f, 1280, 720, 16))
+        assertEquals(DesktopCorner.BottomRight, desktopCornerAt(1279f, 719f, 1280, 720, 16))
+        assertEquals(null, desktopCornerAt(-1f, 0f, 1280, 720, 16))
+        assertEquals(null, desktopCornerAt(1280f, 720f, 1280, 720, 16))
+        for (actions in CornerAction.entries.chunked(4)) {
+            val corners = DesktopCorner.entries.zip(actions).toMap()
+            store.save(originalCustomization.copy(corners = corners))
+            assertEquals(corners, store.load().corners)
+        }
+        val prefs = WeatherPreferences(context)
+        val place = prefs.city
+        val unit = prefs.wind
+        val useF = prefs.fahrenheit
+        try {
+            val city = WeatherCity("東京", 35.6895, 139.69171)
+            prefs.city = city
+            assertEquals(city, WeatherPreferences(context).city)
+            prefs.fahrenheit = true
+            assertEquals("32°F", prefs.temperature(0.0))
+            prefs.wind = WeatherPreferences.WindUnit.Ms
+            assertEquals("10.0 m/s", prefs.wind.format(36.0))
+            prefs.city = null
+            assertEquals(null, WeatherPreferences(context).city)
+        } finally {
+            prefs.city = place
+            prefs.wind = unit
+            prefs.fahrenheit = useF
+        }
+    }
+
+    @Test
     fun shortcutMapLayoutAndDefaults() {
         val bindings = DesktopShortcutStore(context).load()
         assertEquals(70, DesktopShortcutAction.ShortcutMap.ordinal)

@@ -168,6 +168,60 @@ class NiriWorkspaceIntegrationTest {
     }
 
     @Test
+    fun physicalCornerEntryOpensAssignedPanels() {
+        val store = DesktopCustomizationStore(context)
+        val original = store.load()
+        val onboarding = context.getSharedPreferences("androiddesktop.onboarding", Context.MODE_PRIVATE)
+        val old = onboarding.getBoolean("onboarding_complete_v1", false)
+        val had = onboarding.contains("onboarding_complete_v1")
+        try {
+            val corners = original.corners + mapOf(
+                DesktopCorner.TopLeft to CornerAction.Idle, DesktopCorner.TopRight to CornerAction.Night,
+                DesktopCorner.BottomLeft to CornerAction.Weather, DesktopCorner.BottomRight to CornerAction.Disabled,
+            )
+            store.save(original.copy(displayMode = DesktopDisplayMode.Desktop, corners = corners))
+            assertTrue(onboarding.edit().putBoolean("onboarding_complete_v1", true).commit())
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                instrumentation.waitForIdleSync()
+                fun enter(right: Boolean, bottom: Boolean) {
+                    scenario.onActivity { activity ->
+                        val root = activity.window.decorView
+                        val x = if (right) root.width - 2f else 2f
+                        val y = if (bottom) root.height - 2f else 2f
+                        val now = SystemClock.uptimeMillis()
+                        val e = MotionEvent.obtain(now, now, MotionEvent.ACTION_HOVER_MOVE, x, y, 0)
+                        e.source = android.view.InputDevice.SOURCE_MOUSE
+                        activity.dispatchGenericMotionEvent(e)
+                        e.recycle()
+                    }
+                }
+                fun visible(label: String) = instrumentation.uiAutomation.rootInActiveWindow
+                    ?.findAccessibilityNodeInfosByText(label)?.isNotEmpty() == true
+                enter(false, false)
+                await("idle corner") { visible("保持屏幕常亮") }
+                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_ESCAPE)
+                await("idle closed") { !visible("保持屏幕常亮") }
+                enter(false, false)
+                instrumentation.waitForIdleSync()
+                assertFalse(visible("保持屏幕常亮"))
+                enter(true, false)
+                await("night corner") { visible("夜间护眼") }
+                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_ESCAPE)
+                await("night closed") { !visible("夜间护眼") }
+                enter(false, true)
+                await("weather corner") { visible("关闭天气") }
+                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_ESCAPE)
+                await("weather closed") { !visible("关闭天气") }
+            }
+        } finally {
+            store.save(original)
+            val edit = onboarding.edit()
+            if (had) edit.putBoolean("onboarding_complete_v1", old) else edit.remove("onboarding_complete_v1")
+            assertTrue(edit.commit())
+        }
+    }
+
+    @Test
     fun niriExpandAndEdgeMaximize() {
         val shortcuts = DesktopShortcutStore(context)
         assertEquals(67, DesktopShortcutAction.Scratchpad.ordinal)

@@ -349,24 +349,28 @@ internal fun MainActivity.DesktopHost.trackOverviewCorner(event: MotionEvent) {
         return
     }
     if (event.actionMasked != MotionEvent.ACTION_HOVER_MOVE && event.actionMasked != MotionEvent.ACTION_HOVER_ENTER) return
-    val edge = dp(4)
-    val right = event.x >= rootLayer.width - edge
-    val bottom = event.y >= rootLayer.height - edge
-    val corner = when {
-        event.x < edge && event.y < edge -> DesktopCorner.TopLeft
-        right && event.y < edge -> DesktopCorner.TopRight
-        event.x < edge && bottom -> DesktopCorner.BottomLeft
-        right && bottom -> DesktopCorner.BottomRight
-        else -> null
-    }
+    val corner = desktopCornerAt(event.x, event.y, rootLayer.width, rootLayer.height, dp(8))
     if (corner == spaces.atCorner) return
     spaces.atCorner = corner
     if (corner == null || hasDismissibleDesktopOverlay()) return
+    if (hostActivity.getSystemService(android.app.KeyguardManager::class.java)?.isKeyguardLocked == true) return
     when (val action = customization.corners.getValue(corner)) {
         CornerAction.Disabled -> return
         CornerAction.Overview -> toggleSpaceOverview()
         CornerAction.Drawer -> toggleLauncher(true)
+        CornerAction.Weather -> DesktopWeatherDialog(hostActivity).show()
         else -> desktopSystemUi?.openCornerPanel(action)
+    }
+}
+
+internal fun desktopCornerAt(x: Float, y: Float, width: Int, height: Int, edge: Int): DesktopCorner? {
+    if (x < 0f || y < 0f || x >= width || y >= height) return null
+    return when {
+        x < edge && y < edge -> DesktopCorner.TopLeft
+        x >= width - edge && y < edge -> DesktopCorner.TopRight
+        x < edge && y >= height - edge -> DesktopCorner.BottomLeft
+        x >= width - edge && y >= height - edge -> DesktopCorner.BottomRight
+        else -> null
     }
 }
 

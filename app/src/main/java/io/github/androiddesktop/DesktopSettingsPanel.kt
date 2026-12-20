@@ -1076,6 +1076,19 @@ class DesktopSettingsPanel(
             renderCategory(Category.Region, false)
         })
         addView(infoRow("本地时间", DesktopClockFormat.time(context, System.currentTimeMillis())))
+        val weather = WeatherPreferences(context)
+        addView(sectionHeader("天气与单位"))
+        addView(actionRow("天气位置", weather.city?.label ?: "选择城市，不使用自动定位", R.drawable.ic_wb_sunny_24) {
+            DesktopWeatherDialog(context).apply {
+                setOnDismissListener {
+                    if (selectedCategory == Category.Region) renderCategory(Category.Region, false)
+                }
+            }.show()
+        })
+        addView(choiceRow("温度单位", listOf(false, true), weather.fahrenheit,
+            { if (it) "华氏度 °F" else "摄氏度 °C" }, default = false) { weather.fahrenheit = it })
+        addView(choiceRow("风速单位", WeatherPreferences.WindUnit.entries, weather.wind,
+            { it.label }, default = WeatherPreferences.WindUnit.Kmh) { weather.wind = it })
     }
 
     private fun buildDesktopPage(parent: LinearLayout) = with(parent) {

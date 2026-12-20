@@ -130,6 +130,7 @@ internal object SettingsSearch {
         Category.Region to listOf(
             "语言", "系统语言", "地区", "地区与日期",
             "时间格式", "本地时间",
+            "天气位置", "温度单位", "风速单位",
         ),
         Category.MobileApps to listOf(
             "默认应用",
@@ -146,6 +147,9 @@ internal object SettingsSearch {
     )
 
     private val synonyms = mapOf(
+        "天气位置" to "weather 天气预报 城市 气象",
+        "温度单位" to "摄氏度 华氏度 temperature celsius fahrenheit",
+        "风速单位" to "wind speed",
         "列宽与窗口边缘" to "expand column maximize edges 扩展列宽 铺满窗口",
         "配对新设备" to "pair new device bluetooth pairing 添加设备",
         "附近蓝牙设备" to "搜索附近蓝牙设备 nearby scan 蓝牙扫描",

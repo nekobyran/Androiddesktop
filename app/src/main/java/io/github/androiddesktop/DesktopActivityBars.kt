@@ -77,6 +77,12 @@ internal fun MainActivity.DesktopHost.buildTopBar(): View {
                     override fun coreStatusLabel(): String = topBarCoreStatusLabel
                     override fun coreStatusDescription(): String = topBarCoreStatusDescription
                     override fun customization(): DesktopCustomization = customization
+                    override fun keepAwake(enabled: Boolean) {
+                        val next = customizationStore.load().copy(keepScreenOn = enabled)
+                        customizationStore.save(next)
+                        applyDesktopCustomization(next)
+                        settingsPanels.values.toList().forEach { it.refreshFromStore() }
+                    }
                     override fun onTopBarHeightChanged(bar: View) {
                         if (finderBar === bar) {
                             applyDesktopSafeInsets()

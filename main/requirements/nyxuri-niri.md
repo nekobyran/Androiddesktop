@@ -87,6 +87,24 @@ Rust 的 4 个用例覆盖顺序、移动边界、空区清理和历史目标。
 
 Android 保留宿主窗口控制按钮、窄屏返回操作和跟随系统的主题开关。蓝牙、语言与地区使用 Android 已开放的系统入口。逐帧曲线采样可验证时序和数学参数，不能替代同条件的渲染画面对比。
 
+## 0.3.1 的热角与天气
+
+在“账户”或“niri 窗口管理”里选择四个热角的动作。参照 [Nyxuri 的动作表](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/plugins/settings/AccountPage.qml) 和 [HotCorners](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/services/HotCorners.qml)，桌面模式下用指针进入 8 dp 见方的角落触发。离开再进入才会再次触发。左上角默认打开概览，其他三个角默认停用。锁屏时不触发。
+
+- “休眠管理”控制桌面运行期间是否保持屏幕常亮，和设置中“显示”页共用同一项。系统休眠时长仍由 Android 管理。
+- “夜间护眼”显示系统可提供的状态，点按进入 Android 护眼或显示设置调整，不代替用户写入系统设置。
+- “天气”也可以从日期面板、“语言与地区”或启动器命令 `/weather` 打开。首次使用需手动搜索并选择城市。在“语言与地区”中调整温度和风速单位。点击天气页编辑按钮可以切换或清除所选城市。
+
+天气布局参考 [WeatherView](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/plugins/sidebars/dashboard/WeatherView.qml)。不读取 GPS，不通过 IP 定位。用户搜索时将城市名发送给 [Open-Meteo 地名服务](https://open-meteo.com/en/docs/geocoding-api)，选择后按该城市坐标获取[天气预报](https://open-meteo.com/en/docs)。地名来自 GeoNames，天气数据来自 Open-Meteo，按 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 显示和换算单位。公共 API 受 [Open-Meteo 免费服务条款](https://open-meteo.com/en/terms) 约束，商业部署需另外配置取得许可的服务。
+
+### 热角和天气验收记录
+
+Android 15 模拟器通过 hotCornerActionsAndWeatherPreferences、weatherUsesCityTimeAndRejectsMissingReadings 和 physicalCornerEntryOpensAssignedPanels。12 个热角动作标识按上游顺序用换行连接，UTF-8 编码共 220 字节一致。测试覆盖触发区内外边界、配置保存及读取、温度与风速换算、预报小时过滤、缺失数据处理。向桌面派发鼠标悬停事件，分别打开休眠管理、夜间护眼和天气，关闭后在同一角落继续移动不会再次触发。
+
+在只读模拟器从启动器输入 `/weather`，搜索 Tokyo 并选择日本东京。实际显示当前天气、逐小时和每日预报及气压、湿度、风速和日出日落。模拟断网时刷新会提示使用上次预报，恢复网络后重试可更新。换成华氏度后重新打开，当前、体感和预报温度均切换。清除城市后，城市名、经纬度和预报缓存均已移除，保留温度单位。原图见 test/longterm/nyx142-weather-final.png 和 nyx142-offline-final.png。
+
+当前没有上游空气质量、能见度、月相和动态天气背景的完整对照。热角事件使用模拟器输入，未验证实体鼠标或不同厂商的护眼设置页面。
+
 ## 0.3.0 的快捷键映射
 
 在账户页或快捷键页点“快捷键映射”，或在启动器输入 `/keys`。默认热键为 Meta + Shift + /，启用 niri 键位时可用 Alt + Shift + /。左右方向键和 Page Up、Page Down 按可见宽度翻页，也可滚轮或触摸横向滚动。按 Escape、返回、右上角关闭按钮或点窗口外部退出。编辑键位仍在“快捷键”页，重新打开映射时读取保存后的值。
