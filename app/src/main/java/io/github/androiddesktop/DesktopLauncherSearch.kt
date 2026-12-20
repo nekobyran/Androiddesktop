@@ -98,8 +98,8 @@ internal object LauncherSearchCatalog {
             R.drawable.ic_language_24, listOf("语言", "地区", "语言与地区", "时区", "时间格式", "language", "locale", "region", "设置", "settings"),
         ),
         LauncherSettingSpec(
-            "Updates", "关于与更新设置", "版本、更新与重置",
-            R.drawable.ic_info_24, listOf("关于", "关于本机", "更新", "版本", "重置", "about", "updates", "version", "设置", "settings"),
+            "Updates", "关于与更新设置", "设备、系统版本、更新与重置",
+            R.drawable.ic_info_24, listOf("关于", "关于本机", "更新", "版本", "重置", "内核", "安全补丁", "about", "kernel", "updates", "version", "设置", "settings"),
         ),
         LauncherSettingSpec(
             "Shortcuts", "快捷键设置", "桌面快捷键、键位与恢复默认",

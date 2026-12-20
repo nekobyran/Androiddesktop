@@ -142,11 +142,17 @@ internal object SettingsSearch {
             "背景不透明度", "终端字号", "模拟透明背景", "生效方式",
         ),
         Category.Updates to listOf(
+            "设备名称", "设备型号", "操作系统", "内核版本", "系统版本号", "安全补丁", "设备架构",
+            "APK 版本号", "窗口管理模式", "应用信息", "复制系统信息", "软件更新",
             "查看 API 文档", "恢复桌面设置默认值",
         ),
     )
 
     private val synonyms = mapOf(
+        "内核版本" to "kernel linux",
+        "设备架构" to "architecture abi arm64 x86",
+        "系统版本号" to "firmware build 固件",
+        "安全补丁" to "security patch",
         "天气位置" to "weather 天气预报 城市 气象",
         "坐标" to "经度 纬度 保存位置 coordinates latitude longitude",
         "天气温度单位" to "摄氏度 华氏度 weather temperature celsius fahrenheit",

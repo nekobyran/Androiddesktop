@@ -90,7 +90,7 @@ class DesktopSettingsPanel(
         MobileApps(4122, "自有应用", "移动模式中的应用"),
         FileApplications(4119, "默认应用", "文件类型与打开方式"),
         Terminal(4121, "终端", "字号与背景透明度"),
-        Updates(4120, "关于", "版本、更新与重置");
+        Updates(4120, "关于", "设备、系统版本、更新与重置");
 
         val group: Int get() = when (this) {
             Account, Appearance, Wallpaper -> 0
@@ -2241,10 +2241,79 @@ class DesktopSettingsPanel(
     }
 
     private fun buildUpdatesPage(parent: LinearLayout) = with(parent) {
+        val identity = DesktopSystemIdentity(context)
+        val mode = windowModeLabel(state.windowMode)
+        addView(PreferenceRow().apply {
+            orientation = VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(20), dp(36), dp(20), dp(28))
+            addView(ImageView(context).apply {
+                setImageDrawable(context.packageManager.getApplicationIcon(context.applicationInfo))
+                contentDescription = "Androiddesktop 软件图标"
+                clipToOutline = true
+                outlineProvider = object : android.view.ViewOutlineProvider() {
+                    override fun getOutline(view: View, outline: android.graphics.Outline) {
+                        outline.setRoundRect(0, 0, view.width, view.height, dp(6).toFloat())
+                    }
+                }
+            }, LayoutParams(dp(48), dp(48)))
+            addView(label("Androiddesktop", 32f, false, onSurface()).apply {
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                gravity = Gravity.CENTER
+                maxLines = 1
+                androidx.core.widget.TextViewCompat.setAutoSizeTextTypeUniformWithConfiguration(
+                    this, 16, 32, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
+            }, LayoutParams(LayoutParams.MATCH_PARENT, dp(48)).apply { topMargin = dp(8) })
+            addView(label(identity.version, 14f, false, onSurfaceVariant()),
+                LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
+        })
+        addView(sectionHeader("系统"))
+        addView(identityRow("设备名称", identity.device))
+        addView(identityRow("设备型号", identity.model))
+        addView(identityRow("操作系统", identity.os))
+        addView(identityRow("内核版本", identity.kernel))
+        addView(identityRow("系统版本号", identity.firmware))
+        addView(identityRow("安全补丁", identity.patch))
+        addView(identityRow("设备架构", identity.architecture))
+        addView(sectionHeader("软件"))
+        addView(identityRow("APK 版本号", identity.version))
+        addView(identityRow("窗口管理模式", mode))
+        addView(sectionHeader("配置"))
+        addView(actionRow("应用信息", "管理 Androiddesktop 的系统权限和存储", R.drawable.ic_settings_24) {
+            val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            try {
+                context.startActivity(intent)
+            } catch (_: android.content.ActivityNotFoundException) {
+                DesktopFeedback.show(this, "此设备未提供应用信息入口")
+            }
+        })
+        addView(actionRow("复制系统信息", "复制型号、系统、软件版本和窗口模式，不含设备名称", R.drawable.ic_copy_24) {
+            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Androiddesktop", identity.summary(mode)))
+            DesktopFeedback.show(this, "已复制系统信息")
+        })
+        addView(sectionHeader("软件更新"))
         addView(SoftwareUpdateView(context))
         addView(actionRow("查看 API 文档", "使用官方文档，离线时查看随应用附带的版本") {
             loadApiDocs(DEFAULT_API_DOCS_URL)
         })
+    }
+
+    private fun identityRow(name: String, value: String): View = PreferenceRow().apply {
+        orientation = HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        addView(label(name, 14f, false, onSurface()), LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        addView(label(value, 14f, false, onSurfaceVariant()).apply {
+            gravity = Gravity.END
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setOnClickListener {
+                if (maxLines != 1 || layout.getEllipsisCount(0) > 0) {
+                    maxLines = if (maxLines == 1) Int.MAX_VALUE else 1
+                }
+            }
+        }, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
     }
 
     private fun loadApiDocs(url: String) {

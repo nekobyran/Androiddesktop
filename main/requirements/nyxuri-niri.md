@@ -87,6 +87,12 @@ Rust 的 4 个用例覆盖顺序、移动边界、空区清理和历史目标。
 
 Android 保留宿主窗口控制按钮、窄屏返回操作和跟随系统的主题开关。蓝牙、语言与地区使用 Android 已开放的系统入口。逐帧曲线采样可验证时序和数学参数，不能替代同条件的渲染画面对比。
 
+## 0.3.4 的关于页
+
+在启动器搜索 `about` 或打开「设置 → 关于」。参照 [AboutPage.qml](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/plugins/settings/AboutPage.qml) 与 [PreferenceInfo.qml](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/ui/PreferenceInfo.qml)，顶部使用 48 dp 应用标志、32 sp 标题和 14 sp 版本号。系统和软件各自分组，标签左对齐、数值右对齐，过长的数值可点击展开。下方保留原有的软件更新、文档和重置功能。
+
+Android 版使用本机设备名称、型号、系统版本、内核、安全补丁和设备支持的首选架构。窗口管理模式显示桌面偏好，不能用它判断 Android 系统合成器。应用配置保存在私有存储中，因此配置组提供应用信息入口和复制系统信息操作，不公开内部配置路径。复制内容不包含设备名称、序列号、账户或位置。
+
 ## 0.3.3 的语言与地区
 
 打开「设置 → 语言与地区」，或在启动器搜索 `region`。页面按照 [Nyxuri 的语言与地区设置](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/plugins/settings/LanguageAndRegionPage.qml) 排列语言、地区与天气位置、单位、时间与日期四组。Android 保留系统语言入口、跟随系统时间格式和按城市搜索天气。

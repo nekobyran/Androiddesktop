@@ -2,7 +2,6 @@ package io.github.androiddesktop
 
 import android.content.Context
 import android.content.Intent
-import android.graphics.Typeface
 import android.view.Gravity
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -26,21 +25,6 @@ internal class SoftwareUpdateView(context: Context) : LinearLayout(context) {
     }
 
     private fun addSoftwareDetails() {
-        addView(android.widget.ImageView(context).apply {
-            setImageDrawable(context.packageManager.getApplicationIcon(context.applicationInfo))
-            contentDescription = "Androiddesktop 软件图标"
-        }, LayoutParams(dp(96), dp(96)).apply { gravity = Gravity.CENTER_HORIZONTAL })
-        addView(TextView(context).apply {
-            text = "Androiddesktop"
-            gravity = Gravity.CENTER
-            textSize = 20f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Material3Tokens.OnSurface)
-            setPadding(0, dp(8), 0, dp(4))
-        }, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-        val installed = context.packageManager.getPackageInfo(context.packageName, 0)
-        addDetailText("APK 版本号", installed.versionName.orEmpty())
-
         apkStateView.apply {
             text = "通过已配对的本机无线调试直接安装。更新时应用会退出，数据保留。"
             textSize = 12f
