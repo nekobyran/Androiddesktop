@@ -87,6 +87,18 @@ Rust 的 4 个用例覆盖顺序、移动边界、空区清理和历史目标。
 
 Android 保留宿主窗口控制按钮、窄屏返回操作和跟随系统的主题开关。蓝牙、语言与地区使用 Android 已开放的系统入口。逐帧曲线采样可验证时序和数学参数，不能替代同条件的渲染画面对比。
 
+## 0.3.2 的天气详情
+
+在应用启动器输入 `/weather`，选择城市后向下滚动。降水量、风、空气质量、湿度、紫外线、能见度、气压和日出日落分卡显示。风速和阵风跟随天气设置中的单位。能见度优先使用当前值，缺失时只取当地日期和小时都匹配的记录。没有数据的地方显示「暂无」。
+
+空气质量卡的大号读数按 [Nyxuri 天气面板](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/plugins/sidebars/dashboard/WeatherView.qml) 对臭氧、二氧化氮、PM10 和 PM2.5 分段换算，取已有数据的最高分。下方的美标 AQI 由服务直接提供，两者分级不同。空气数据来自 [Open-Meteo 和 CAMS ENSEMBLE](https://open-meteo.com/en/docs/air-quality-api)。两类请求仅发送用户选定城市的坐标，无需设备定位。预报和空气质量各自缓存 15 分钟。刷新失败时显示对应的旧读数和数据时间。清除位置会移除两份缓存。
+
+背景按 [WeatherBackground.qml](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/plugins/sidebars/dashboard/WeatherBackground.qml) 选择 12 组昼夜配色。晴、多云或阴天遇到风速或阵风达到每秒 8 米时显示风吹落叶。详情卡参照 [WeatherRevealCard.qml](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/plugins/sidebars/dashboard/WeatherRevealCard.qml) 从下方 120 dp 进入，两列分别用 500 和 450 毫秒，右列延迟 200 毫秒。关闭系统动画后直接显示静态内容。Android Canvas 独立绘制颗粒，半透明衬底用于保持文字对比度，未验证与 Qt 整屏逐帧相同。
+
+空气质量和气压使用 270° 圆弧，气压仪表从 963 到 1063 hPa，超出量程时仍保留数值。能见度和紫外线使用 [Material Components 1.13.0 的 COOKIE_12](https://github.com/material-components/material-components-android/blob/1.13.0/lib/java/com/google/android/material/shape/MaterialShapes.java)。能见度的三层轮廓宽度分别为卡宽的 93%、89%、85%，旋转角依次为 −8°、0°、8°。降水、风向、湿度、日出日落是 Android 适配版，尚未复现上游全部插画和天体轨迹。
+
+Android 15 的 weatherSceneAndAir 验证了当地小时匹配、缺失读数和阵风边界。另用 Qt QJSEngine 执行固定版本的指数与颜色函数，分别向四种污染物输入 0 到 1050、步长 0.5 的浓度，对照 8,404 组指数和颜色。加上 12 组场景各 8 个色值和 1 个刷新间隔，共 67,664 字节相同。比较范围不包括画面像素或真实刷新率。
+
 ## 0.3.1 的热角与天气
 
 在“账户”或“niri 窗口管理”里选择四个热角的动作。参照 [Nyxuri 的动作表](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/plugins/settings/AccountPage.qml) 和 [HotCorners](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/services/HotCorners.qml)，桌面模式下用指针进入 8 dp 见方的角落触发。离开再进入才会再次触发。左上角默认打开概览，其他三个角默认停用。锁屏时不触发。

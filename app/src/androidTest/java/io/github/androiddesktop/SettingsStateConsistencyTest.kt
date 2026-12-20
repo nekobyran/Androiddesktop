@@ -46,6 +46,42 @@ class SettingsStateConsistencyTest {
             throw UnsupportedOperationException("settings state tests do not open dialogs")
     }
 
+    @Test
+    fun weatherSceneAndAir() {
+        val report = DesktopWeatherData.parse(WeatherCity("Tokyo", 35.68, 139.69), """
+            {"current":{"time":"2026-12-21T05:15","temperature_2m":7,"apparent_temperature":6,
+            "weather_code":1,"is_day":0,"relative_humidity_2m":58,"surface_pressure":1002,
+            "wind_speed_10m":5,"wind_gusts_10m":28.8,"wind_direction_10m":359},
+            "hourly":{"time":["2026-12-21T04:00","2026-12-21T05:00"],"visibility":[500,16000]}}
+        """.trimIndent())
+        assertEquals(16000.0, report.visibilityMeters)
+        assertEquals("北", WeatherDetails.direction(report.windDirection!!))
+        assertEquals(WeatherScene("overcast", true, true), WeatherScene.from(report))
+        assertEquals(66L, WeatherScene.from(report.copy(gustKmh = 28.79)).interval)
+        val air = DesktopWeatherData.parseAir("""{"current":{"time":"2026-12-21T05:00",
+            "us_aqi":79,"pm2_5":null,"nitrogen_dioxide":25,"ozone":49,"pm10":12}}""")
+        assertEquals(50, WeatherDetails.index(air))
+        assertEquals(null, WeatherDetails.index(WeatherAir("", 90, null, null, null)))
+        java.io.DataOutputStream(context.openFileOutput("weather143.bin", Context.MODE_PRIVATE)).use { out ->
+            for (value in 0..2100) {
+                val n = value * .5
+                val empty = WeatherAir("", null, null, null, null)
+                for (single in listOf(empty.copy(ozone=n), empty.copy(no2=n), empty.copy(pm10=n), empty.copy(pm25=n))) {
+                    val index = WeatherDetails.index(single)!!
+                    out.writeInt(index)
+                    out.writeInt(WeatherDetails.color(index))
+                }
+            }
+            for (code in listOf(0, 2, 3, 61, 71, 95)) for (day in listOf(true, false)) {
+                val scene = WeatherScene.from(report.copy(code=code, isDay=day, gustKmh=null))
+                scene.colors().forEach { out.writeInt(it) }
+                out.writeInt(scene.interval.toInt())
+            }
+        }
+        assertEquals(listOf("浓雾","能见度低","轻霾","能见度良好","清晰","非常清晰"),
+            listOf(999,1000,3000,6000,10000,16000).map { WeatherDetails.visibility(it.toDouble()) })
+    }
+
     @Before
     fun preserveState() {
         originalCustomization = store.load()

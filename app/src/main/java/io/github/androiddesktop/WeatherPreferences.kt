@@ -13,7 +13,7 @@ internal class WeatherPreferences(context: Context) {
         }
         set(value) {
             val edit = prefs.edit()
-            if (city != value) edit.remove("forecast")
+            if (city != value) edit.remove("forecast").remove("air")
             if (value == null) edit.remove("city").remove("lat").remove("lon")
             else edit.putString("city", value.label)
                 .putLong("lat", value.latitude.toBits()).putLong("lon", value.longitude.toBits())

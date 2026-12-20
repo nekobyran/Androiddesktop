@@ -47,6 +47,21 @@ internal data class WeatherReport(
     val uv: Double?,
     val hours: List<WeatherHour>,
     val days: List<WeatherDay>,
+    val visibilityMeters: Double? = null,
+    val isDay: Boolean? = null,
+    val cloudCover: Int? = null,
+    val windDirection: Int? = null,
+    val gustKmh: Double? = null,
+    val precipitationMm: Double? = null,
+)
+
+internal data class WeatherAir(
+    val time: String,
+    val usAqi: Int?,
+    val pm25: Double?,
+    val pm10: Double?,
+    val ozone: Double?,
+    val no2: Double? = null,
 )
 
 /**
@@ -58,11 +73,14 @@ internal data class WeatherReport(
 internal object DesktopWeatherData {
     private const val GEOCODING_ENDPOINT = "https://geocoding-api.open-meteo.com/v1/search"
     private const val FORECAST_ENDPOINT = "https://api.open-meteo.com/v1/forecast"
+    private const val AIR_QUALITY_ENDPOINT = "https://air-quality-api.open-meteo.com/v1/air-quality"
     private const val CONNECT_TIMEOUT_MS = 10_000
     private const val READ_TIMEOUT_MS = 15_000
     private const val MAX_RESPONSE_CHARS = 2_000_000
     private const val CACHE_PREFS = "androiddesktop.weather"
     private const val CACHE_VERSION = 1
+    private const val AIR_CACHE_KEY = "air"
+    private const val AIR_CACHE_VERSION = 1
     private const val CACHE_TTL_MS = 15L * 60L * 1000L
 
     internal fun search(name: String): List<WeatherCity> {
@@ -127,6 +145,33 @@ internal object DesktopWeatherData {
         return readCache(context, city)?.first
     }
 
+    /**
+     * 获取当前空气质量。与主天气的请求和缓存互相独立：非强制模式下，同一城市 15 分钟内的成功缓存
+     * 直接返回；过期或强制刷新时重新请求，成功后才覆盖 air 缓存，失败不会清掉上一次成功值。
+     */
+    internal fun air(context: Context, city: WeatherCity, force: Boolean): WeatherAir {
+        if (!isValidCity(city)) {
+            throw IllegalArgumentException("城市坐标无效")
+        }
+        val now = System.currentTimeMillis()
+        if (!force) {
+            val entry = readAirCache(context, city)
+            if (entry != null && isFresh(entry.second, now)) {
+                return entry.first
+            }
+        }
+        val payload = getJson(airUrl(city))
+        val result = parseAir(payload)
+        writeAirCache(context, city, payload, System.currentTimeMillis())
+        return result
+    }
+
+    /** 返回该城市最近一次成功缓存的空气质量，不判断是否过期；没有可用缓存时返回 null。 */
+    internal fun cachedAir(context: Context, city: WeatherCity): WeatherAir? {
+        if (!isValidCity(city)) return null
+        return readAirCache(context, city)?.first
+    }
+
     internal fun parse(city: WeatherCity, json: String): WeatherReport {
         val root = try {
             JSONObject(json)
@@ -146,6 +191,16 @@ internal object DesktopWeatherData {
         val windKmh = reading("wind_speed_10m")
         val pressure = reading("surface_pressure")
         val uv = optionalNumber(current, "uv_index")
+        val isDay = when (optionalNumber(current, "is_day")?.roundToInt()) {
+            1 -> true
+            0 -> false
+            else -> null
+        }
+        val cloudCover = optionalNumber(current, "cloud_cover")?.roundToInt()?.coerceIn(0, 100)
+        val windDirection = optionalNumber(current, "wind_direction_10m")
+            ?.let { Math.floorMod(it.roundToInt(), 360) }
+        val gustKmh = optionalNumber(current, "wind_gusts_10m")
+        val precipitationMm = optionalNumber(current, "precipitation")
 
         val hours = mutableListOf<WeatherHour>()
         val hourly = root.optJSONObject("hourly")
@@ -167,6 +222,9 @@ internal object DesktopWeatherData {
                 )
             }
         }
+
+        // 当前值优先；Open-Meteo 的 current 暂不提供 visibility，缺失时取当地同一小时的逐小时值。
+        val visibilityMeters = optionalNumber(current, "visibility") ?: hourlyVisibility(hourly, time)
 
         val days = mutableListOf<WeatherDay>()
         val daily = root.optJSONObject("daily")
@@ -207,6 +265,32 @@ internal object DesktopWeatherData {
             uv = uv,
             hours = hours,
             days = days,
+            visibilityMeters = visibilityMeters,
+            isDay = isDay,
+            cloudCover = cloudCover,
+            windDirection = windDirection,
+            gustKmh = gustKmh,
+            precipitationMm = precipitationMm,
+        )
+    }
+
+    internal fun parseAir(json: String): WeatherAir {
+        val root = try {
+            JSONObject(json)
+        } catch (e: JSONException) {
+            throw IllegalArgumentException("空气质量数据不是有效 JSON", e)
+        }
+        val current = root.optJSONObject("current")
+            ?: throw IllegalArgumentException("空气质量数据缺少 current")
+        val time = optionalString(current, "time")
+            ?: throw IllegalArgumentException("空气质量数据缺少 current.time")
+        return WeatherAir(
+            time = time,
+            usAqi = optionalNumber(current, "us_aqi")?.roundToInt(),
+            pm25 = optionalNumber(current, "pm2_5"),
+            pm10 = optionalNumber(current, "pm10"),
+            ozone = optionalNumber(current, "ozone"),
+            no2 = optionalNumber(current, "nitrogen_dioxide"),
         )
     }
 
@@ -234,11 +318,30 @@ internal object DesktopWeatherData {
         val longitude = city.longitude.toString()
         return "$FORECAST_ENDPOINT?latitude=$latitude&longitude=$longitude" +
             "&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code," +
-            "surface_pressure,wind_speed_10m,uv_index" +
-            "&hourly=temperature_2m,weather_code,precipitation_probability" +
+            "surface_pressure,wind_speed_10m,uv_index,is_day,precipitation,cloud_cover," +
+            "wind_direction_10m,wind_gusts_10m" +
+            "&hourly=temperature_2m,weather_code,precipitation_probability,visibility" +
             "&daily=weather_code,temperature_2m_max,temperature_2m_min," +
             "precipitation_probability_max,sunrise,sunset" +
             "&timezone=auto&forecast_days=7&temperature_unit=celsius&wind_speed_unit=kmh"
+    }
+
+    private fun airUrl(city: WeatherCity): String {
+        val latitude = city.latitude.toString()
+        val longitude = city.longitude.toString()
+        return "$AIR_QUALITY_ENDPOINT?latitude=$latitude&longitude=$longitude" +
+            "&current=us_aqi,pm2_5,pm10,ozone,nitrogen_dioxide&timezone=auto"
+    }
+
+    private fun hourlyVisibility(hourly: JSONObject?, time: String): Double? {
+        val times = hourly?.optJSONArray("time") ?: return null
+        val values = hourly.optJSONArray("visibility") ?: return null
+        val hour = time.take(13)
+        for (index in 0 until times.length()) {
+            if (arrayString(times, index)?.take(13) != hour) continue
+            return arrayNumber(values, index)
+        }
+        return null
     }
 
     private fun getJson(urlText: String): String {
@@ -371,6 +474,44 @@ internal object DesktopWeatherData {
         envelope.put("forecast", payload)
         if (WeatherPreferences(context).city == city) {
             prefs(context).edit().putString("forecast", envelope.toString()).apply()
+        }
+    }
+
+    private fun readAirCache(context: Context, city: WeatherCity): Pair<WeatherAir, Long>? {
+        val raw = prefs(context).getString(AIR_CACHE_KEY, null) ?: return null
+        val envelope = try {
+            JSONObject(raw)
+        } catch (e: JSONException) {
+            return null
+        }
+        if (envelope.optInt("version", 0) != AIR_CACHE_VERSION) return null
+        val savedAt = envelope.optLong("savedAt", -1L)
+        if (savedAt <= 0L) return null
+        val latitude = optionalNumber(envelope, "latitude") ?: return null
+        val longitude = optionalNumber(envelope, "longitude") ?: return null
+        if (abs(latitude - city.latitude) > 1e-9 || abs(longitude - city.longitude) > 1e-9) {
+            return null
+        }
+        if (!envelope.has("air") || envelope.isNull("air")) return null
+        val payload = envelope.optString("air", "")
+        if (payload.isBlank()) return null
+        val air = try {
+            parseAir(payload)
+        } catch (e: IllegalArgumentException) {
+            return null
+        }
+        return air to savedAt
+    }
+
+    private fun writeAirCache(context: Context, city: WeatherCity, payload: String, savedAt: Long) {
+        val envelope = JSONObject()
+        envelope.put("version", AIR_CACHE_VERSION)
+        envelope.put("savedAt", savedAt)
+        envelope.put("latitude", city.latitude)
+        envelope.put("longitude", city.longitude)
+        envelope.put("air", payload)
+        if (WeatherPreferences(context).city == city) {
+            prefs(context).edit().putString(AIR_CACHE_KEY, envelope.toString()).apply()
         }
     }
 }

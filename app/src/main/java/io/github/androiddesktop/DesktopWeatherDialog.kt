@@ -27,6 +27,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import com.google.android.material.progressindicator.LinearProgressIndicator
+import io.github.androiddesktop.WeatherInstrument.Kind
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import kotlin.math.roundToInt
@@ -38,7 +39,10 @@ internal class DesktopWeatherDialog(context: Context) : Dialog(context) {
     private val content = column()
     private val scroll = ScrollView(context)
     private val panel = column()
-    private val worker = Executors.newSingleThreadExecutor()
+    private val sky = WeatherSky(context).apply { visibility = View.GONE }
+    private val reveal = WeatherReveal(scroll)
+    private val worker = Executors.newFixedThreadPool(2)
+    private var airJob: Future<*>? = null
     private var job: Future<*>? = null
     private var request = 0
     private var lastReport: WeatherReport? = null
@@ -82,8 +86,19 @@ internal class DesktopWeatherDialog(context: Context) : Dialog(context) {
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
             setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         }
-        panel.background = Material3Tokens.surface(Material3Tokens.SurfaceContainerLow, dp(30),
-            Material3Tokens.OutlineVariant, dp(1))
+        val frame = FrameLayout(context).apply {
+            background = Material3Tokens.surface(Material3Tokens.SurfaceContainerLow, dp(30),
+                Material3Tokens.OutlineVariant, dp(1))
+            clipToOutline = true
+            addView(sky, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+            addView(panel, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        }
+        scroll.setOnScrollChangeListener { _, _, y, _, _ ->
+            sky.scrollOffset(y)
+            reveal.update()
+        }
+        content.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> reveal.update() }
+        content.clipChildren = false
         panel.setPadding(dp(18), dp(14), dp(18), dp(18))
         panel.isClickable = true
         panel.addView(header, line())
@@ -91,13 +106,13 @@ internal class DesktopWeatherDialog(context: Context) : Dialog(context) {
         panel.addView(scroll, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f).apply { topMargin = dp(10) })
         val outer = object : FrameLayout(context) {
             override fun onMeasure(w: Int, h: Int) {
-                panel.layoutParams.width = (MeasureSpec.getSize(w) - dp(24)).coerceIn(1, dp(560))
-                panel.layoutParams.height = (MeasureSpec.getSize(h) - dp(32)).coerceIn(1, dp(820))
+                frame.layoutParams.width = (MeasureSpec.getSize(w) - dp(24)).coerceIn(1, dp(560))
+                frame.layoutParams.height = (MeasureSpec.getSize(h) - dp(32)).coerceIn(1, dp(820))
                 super.onMeasure(w, h)
             }
         }
         outer.setOnClickListener { dismiss() }
-        outer.addView(panel, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.CENTER))
+        outer.addView(frame, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.CENTER))
         setContentView(outer)
         window?.setLayout(MATCH_PARENT, MATCH_PARENT)
         val city = preferences.city
@@ -121,12 +136,18 @@ internal class DesktopWeatherDialog(context: Context) : Dialog(context) {
     private fun cancelRequest() {
         request++
         job?.cancel(true)
+        airJob?.cancel(true)
+        airJob = null
+        reveal.clear()
         job = null
     }
 
     private fun begin(title: String, edit: Boolean) {
         cancelRequest()
         header.removeAllViews()
+        header.background = null
+        header.setPadding(0, 0, 0, 0)
+        sky.visibility = View.GONE
         content.removeAllViews()
         scroll.scrollTo(0, 0)
         header.addView(label(title, 20).apply {
@@ -186,7 +207,7 @@ internal class DesktopWeatherDialog(context: Context) : Dialog(context) {
             if (action == EditorInfo.IME_ACTION_SEARCH) search()
             action == EditorInfo.IME_ACTION_SEARCH
         }
-        content.addView(label("搜索时向 Open-Meteo 发送城市名，选择后发送该城市的坐标获取预报。不读取设备位置。", 14))
+        content.addView(label("搜索时向 Open-Meteo 发送城市名，选择后发送该城市的坐标获取预报和空气质量。不读取设备位置。", 14))
         content.addView(row().apply {
             addView(input, weight())
             addView(button("搜索", ::search))
@@ -230,6 +251,17 @@ internal class DesktopWeatherDialog(context: Context) : Dialog(context) {
         val serial = request
         val app = context.applicationContext
         val existing = lastReport?.takeIf { it.city == city }
+        val airCard = metric(Kind.Air, "空气质量", "正在更新")
+        airJob = worker.submit {
+            val result = runCatching { DesktopWeatherData.air(app, city, force) }
+            val air = result.getOrNull() ?: DesktopWeatherData.cachedAir(app, city)
+            panel.post {
+                if (serial != request) return@post
+                airCard.removeAllViews()
+                result.onFailure { android.util.Log.w("DesktopWeather", "Air quality update failed", it) }
+                showAir(airCard, air, result.isFailure)
+            }
+        }
         job = worker.submit {
             val result = runCatching { DesktopWeatherData.forecast(app, city, force) }
             val report = result.getOrNull() ?: existing ?: DesktopWeatherData.cached(app, city)
@@ -238,21 +270,21 @@ internal class DesktopWeatherDialog(context: Context) : Dialog(context) {
                 content.removeAllViews()
                 result.onFailure {
                     val suffix = if (report != null) "，显示上次保存的预报" else ""
-                    content.addView(label("天气更新失败$suffix。${failureReason(it)}", 14), line(8))
+                    content.addView(label("天气更新失败$suffix。${failureReason(it)}", 14).apply { plate() }, line(8))
                     content.addView(button("重试") { load(city, true) }, line(8))
                 }
                 if (report != null) {
                     lastReport = report
-                    showReport(report)
+                    showReport(report, airCard)
                 }
                 attribution()
             }
         }
     }
 
-    private fun weatherIcon(code: Int, size: Int) = ImageView(context).apply {
+    private fun weatherIcon(code: Int, size: Int, night: Boolean = false) = ImageView(context).apply {
         setImageResource(when (code) {
-            0, 1 -> R.drawable.ic_wb_sunny_24
+            0, 1 -> if (night) R.drawable.ic_night_light_24 else R.drawable.ic_wb_sunny_24
             2, 3, 45, 48 -> R.drawable.ic_cloud_24
             in 71..77, 85, 86 -> R.drawable.ic_ac_unit_24
             in 95..99 -> R.drawable.ic_flash_on_24
@@ -263,19 +295,33 @@ internal class DesktopWeatherDialog(context: Context) : Dialog(context) {
         layoutParams = LinearLayout.LayoutParams(dp(size), dp(size))
     }
 
-    private fun showReport(report: WeatherReport) {
+    private fun View.plate() {
+        val tint = (Material3Tokens.SurfaceContainerHigh and 0xffffff) or (224 shl 24)
+        background = Material3Tokens.surface(tint, dp(22))
+        setPadding(dp(14), dp(12), dp(14), dp(12))
+    }
+
+    private fun showReport(report: WeatherReport, airCard: WeatherInstrument) {
+        sky.display(report)
+        header.plate()
+        header.setPadding(dp(16), 0, dp(4), 0)
         fun temp(value: Double) = preferences.temperature(value)
         fun rain(value: Int?) = value?.let { "$it%" } ?: "暂无"
-        content.addView(label("当地时间  ${report.time.replace('T', ' ')}", 13).apply { gravity = Gravity.CENTER }, line(6))
         content.addView(column().apply {
             gravity = Gravity.CENTER_HORIZONTAL
-            background = Material3Tokens.surface(Material3Tokens.SecondaryContainer, dp(26))
+            background = Material3Tokens.surface((Material3Tokens.SurfaceContainerLow and 0xffffff) or (163 shl 24), dp(26))
             setPadding(dp(12), dp(14), dp(12), dp(16))
+            addView(centered("当地时间  ${report.time.replace('T', ' ')}", 13))
             addView(label(DesktopWeatherData.describe(report.code), 24).apply { gravity = Gravity.CENTER })
             addView(row().apply {
                 gravity = Gravity.CENTER
-                addView(label(temp(report.celsius), 56).apply { setTextColor(Material3Tokens.OnSecondaryContainer) })
-                addView(weatherIcon(report.code, 54).apply {
+                addView(label(temp(report.celsius), 72).apply {
+                    gravity = Gravity.CENTER
+                    maxLines = 1
+                    androidx.core.widget.TextViewCompat.setAutoSizeTextTypeUniformWithConfiguration(
+                        this, 24, 92, 2, android.util.TypedValue.COMPLEX_UNIT_SP)
+                }, LinearLayout.LayoutParams(WRAP_CONTENT, dp(116)))
+                addView(weatherIcon(report.code, 54, report.isDay == false).apply {
                     (layoutParams as LinearLayout.LayoutParams).marginStart = dp(12)
                 })
             })
@@ -285,7 +331,8 @@ internal class DesktopWeatherDialog(context: Context) : Dialog(context) {
             }
         }, line(14))
         if (report.hours.isNotEmpty()) {
-            content.addView(label("逐小时预报", 18), line(16))
+            val hourly = column().apply { plate() }
+            hourly.addView(label("逐小时预报", 18))
             val hours = row()
             report.hours.take(24).forEach { hour ->
                 hours.addView(column().apply {
@@ -301,11 +348,16 @@ internal class DesktopWeatherDialog(context: Context) : Dialog(context) {
                     })
                 }, LinearLayout.LayoutParams(dp(84), WRAP_CONTENT).apply { marginEnd = dp(8) })
             }
-            content.addView(HorizontalScrollView(context).apply { addView(hours) }, line(10))
+            hourly.addView(HorizontalScrollView(context).apply { addView(hours) }, line(10))
+            content.addView(hourly, line(12))
         }
-        if (report.days.isNotEmpty()) content.addView(label("每日预报", 18), line(14))
+        val daily = column().apply { plate() }
+        if (report.days.isNotEmpty()) {
+            daily.addView(label("每日预报", 18))
+            content.addView(daily, line(12))
+        }
         report.days.forEach { day ->
-            content.addView(row().apply {
+            daily.addView(row().apply {
                 minimumHeight = dp(48)
                 addView(label(day.date.takeLast(5), 14), weight())
                 addView(weatherIcon(day.code, 26))
@@ -314,27 +366,77 @@ internal class DesktopWeatherDialog(context: Context) : Dialog(context) {
             }, line())
         }
         val today = report.days.firstOrNull()
-        fun metric(title: String, value: String) = column().apply {
-            background = Material3Tokens.surface(Material3Tokens.SurfaceContainerHigh, dp(22))
-            setPadding(dp(16), dp(14), dp(16), dp(14))
-            addView(label(title, 14, true))
-            addView(label(value, 19))
-        }
-        listOf(
-            "湿度" to "${report.humidity}%", "风速" to preferences.wind.format(report.windKmh),
-            "气压" to "${report.pressure.roundToInt()} hPa", "紫外线指数" to (report.uv?.toString() ?: "暂无"),
-            "日出" to (today?.sunrise?.substringAfter('T') ?: "暂无"), "日落" to (today?.sunset?.substringAfter('T') ?: "暂无"),
-        ).chunked(2).forEach { pair ->
-            content.addView(row().apply {
-                pair.forEachIndexed { i, (name, value) ->
-                    addView(metric(name, value), weight().apply { if (i > 0) marginStart = dp(10) })
-                }
-            }, line(10))
+        val speed = preferences.wind
+        val wind = listOfNotNull(report.windDirection?.let { WeatherDetails.direction(it) + "风" },
+            report.gustKmh?.let { "阵风 " + speed.format(it) }).joinToString("  ")
+        val cards = listOf(
+            metric(Kind.Rain, "降水量", report.precipitationMm?.let { "$it mm" } ?: "暂无",
+                report.cloudCover?.let { "云量 $it%" }),
+            metric(Kind.Wind, "风速", speed.format(report.windKmh), wind).apply {
+                reading(report.windDirection?.toDouble())
+            },
+            airCard,
+            metric(Kind.Humidity, "湿度", "${report.humidity}%").apply { reading(report.humidity.toDouble()) },
+            metric(Kind.Uv, "紫外线指数", report.uv?.toString() ?: "暂无").apply { reading(report.uv) },
+            metric(Kind.Visibility, "能见度", report.visibilityMeters?.let { number(it / 1000) + " km" } ?: "暂无",
+                report.visibilityMeters?.let { WeatherDetails.visibility(it) }).apply { reading(report.visibilityMeters) },
+            metric(Kind.Pressure, "气压", number(report.pressure), "hPa").apply {
+                reading(report.pressure, 0xff7ed0ff.toInt())
+            },
+            metric(Kind.Sun, "日出", today?.sunrise?.substringAfter('T') ?: "暂无",
+                "日落  " + (today?.sunset?.substringAfter('T') ?: "暂无")),
+        )
+        val configuration = context.resources.configuration
+        val narrow = minOf(560, configuration.screenWidthDp - 24) - 46 < 432 * configuration.fontScale
+        cards.chunked(if (narrow) 1 else 2).forEach { pair ->
+            val group = row().apply { clipChildren = false }
+            pair.forEachIndexed { i, card ->
+                group.addView(card, weight().apply {
+                    if (i > 0) marginStart = dp(10)
+                })
+                reveal.register(group, card, i)
+            }
+            content.addView(group, line(10))
         }
     }
 
+    private fun number(value: Double) = "%.1f".format(java.util.Locale.ROOT, value)
+
+    private fun centered(value: String, size: Int) = label(value, size).apply {
+        gravity = Gravity.CENTER
+        if (size > 20) {
+            maxLines = 1
+            androidx.core.widget.TextViewCompat.setAutoSizeTextTypeUniformWithConfiguration(
+                this, 15, size, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
+        }
+    }
+
+    private fun metric(kind: Kind, title: String, value: String, detail: String? = null) =
+        WeatherInstrument(context, kind).apply {
+            addView(centered(title, 16))
+            addView(centered(value, if (kind == Kind.Wind) 26 else 36), line(6))
+            if (!detail.isNullOrEmpty()) addView(centered(detail, 15), line(4))
+        }
+
+    private fun showAir(card: WeatherInstrument, air: WeatherAir?, stale: Boolean) = with(card) {
+        addView(centered("空气质量", 16))
+        if (air == null) {
+            addView(centered("更新失败，请刷新天气重试", 14), line(6))
+            return@with
+        }
+        val index = WeatherDetails.index(air)
+        if (index != null) reading(index.toDouble(), WeatherDetails.color(index))
+        addView(centered(index?.toString() ?: "暂无", 44), line(2))
+        val level = index?.let { WeatherDetails.description(it) }.orEmpty()
+        val us = air.usAqi?.let { "  ·  美标 AQI $it" }.orEmpty()
+        addView(centered("Nyxuri $level$us", 13), line(2))
+        val source = if (stale) "更新失败，沿用上次数据\n" else ""
+        addView(centered(source + air.time.replace('T', ' '), 12), line(4))
+    }
+
     private fun attribution() {
-        content.addView(label("天气数据由 Open-Meteo 提供 · 地名来自 GeoNames", 12, true).apply {
+        content.addView(label("天气与空气质量由 Open-Meteo 和 CAMS ENSEMBLE 提供\n地名来自 GeoNames · CC BY 4.0", 12, true).apply {
+            if (sky.visibility == View.VISIBLE) plate()
             gravity = Gravity.CENTER
             minimumHeight = dp(44)
             setOnClickListener {
