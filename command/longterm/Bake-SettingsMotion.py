@@ -1,0 +1,17 @@
+"""Bake the Nyxuri switch easing functions with Qt 6.10.2, without a runtime Qt dependency."""
+from pathlib import Path
+import struct
+from PySide6.QtCore import QEasingCurve, QPointF
+
+output = Path(__file__).resolve().parents[2] / "app/src/main/assets/settings-motion.dat"
+curves = [
+    (350, (0.42, 1.67), (0.21, 0.90)),
+    (200, (0.34, 0.80), (0.34, 1.00)),
+]
+with output.open("wb") as stream:
+    for duration, start, end in curves:
+        curve = QEasingCurve(QEasingCurve.Type.BezierSpline)
+        curve.addCubicBezierSegment(QPointF(*start), QPointF(*end), QPointF(1, 1))
+        stream.write(struct.pack(">i", duration))
+        for ms in range(duration + 1):
+            stream.write(struct.pack(">d", curve.valueForProgress(ms / duration)))

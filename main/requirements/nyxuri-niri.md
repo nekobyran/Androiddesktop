@@ -84,6 +84,26 @@ Rust 的 4 个用例覆盖顺序、移动边界、空区清理和历史目标。
 
 Android 保留宿主窗口控制按钮、窄屏返回操作和跟随系统的主题开关。蓝牙、语言与地区使用 Android 已开放的系统入口。逐帧曲线采样可验证时序和数学参数，不能替代同条件的渲染画面对比。
 
+## 0.2.5 的设置开关
+
+依据 [PreferenceToggle](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/ui/PreferenceToggle.qml) 和 [StyledSwitch](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/ui/StyledSwitch.qml)，设置页把开关绘制尺寸调整为 39 × 24 dp。关闭、开启和按住时的滑块直径分别是 12、18 和 21 dp。开关仍由 MaterialSwitch 处理输入和无障碍操作。点文字也能切换，拖动后可用同行的重置按钮恢复默认值。勾号来自 [Google Material Icons](https://github.com/google/material-design-icons/blob/master/src/navigation/check/materialicons/24px.svg)。
+
+位移和尺寸用 350 毫秒，颜色和勾号透明度用 200 毫秒，分别采用 [Animations.qml](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/commons/Animations.qml) 中的 expressiveFastSpatial 和 expressiveDefaultEffects。Android 的 PathInterpolator 与 Qt 在曲线中间的取值有偏差。开发时用 PySide6 6.10.2 执行 `python command/longterm/Bake-SettingsMotion.py`，按毫秒导出两条曲线到 settings-motion.dat，共 4424 字节。Android 运行时由 ValueAnimator 按系统动画速度取样，不需要安装 Qt。
+
+### 验收记录
+
+Android 15 模拟器通过 SettingsStateConsistencyTest.preferenceSwitchFrames。实际在桌面设置页拖动“双击打开”后，控件树报告已选中，重置按钮出现，点击重置后按钮消失。模拟器中的轨道为 78 × 48 像素。
+
+在两倍密度下对开启和关闭各取 36 帧，从 0 到 350 毫秒，每 10 毫秒取一帧。Android 端在测试画布上绘制真实控件。Qt Quick 6.10.2 使用上游 StyledSwitch，提供同色主题和相同曲线，禁用自动计时，按 QEasingCurve 的进度设置几何、颜色和透明度。两个终态与直接加载上游组件所得图像逐像素一致。
+
+| 比较内容 | Android 与 Qt 的结果 |
+| --- | --- |
+| 左边距、直径、颜色进度 | 216 个值转换为小端 Float32 后，864 字节全部相同 |
+| 72 帧 RGB | 479232 个像素中有 39106 个不同，单通道最大差值 161 |
+| 关闭和开启终态 | 每帧 6656 个像素，分别有 434 和 554 个不同 |
+
+这次比较覆盖独立开关的受控动画，不包含整页合成、真实掉帧或触摸延迟。原始证据保留在 test/longterm 的 android-toggle136、qt-toggle136、qt-native-toggle136 和 settings136-switch 文件中。
+
 ## 0.2.4 的设置搜索
 
 设置和启动器共用条目索引。可输入“Dock 预览圆角”“终端 字号”“dpi”或“dock preview corner”。按回车打开第一项，点选结果打开对应项。搜索时不会创建蓝牙、网络或配对页面。隐藏的选项不会被自动开启，能找到控制项时会定位到控制项并提示。

@@ -1871,7 +1871,7 @@ class DesktopSettingsPanel(
             list.addView(infoRow("应用", "未发现可选择的应用"))
         } else {
             apps.entries.sortedBy { it.value.first.lowercase() }.forEach { (packageName, appInfo) ->
-                val selector = MaterialSwitch(context).apply {
+                val selector = SettingsSwitch(context).apply {
                     isChecked = packageName in allowed
                     minimumWidth = dp(52)
                     minimumHeight = dp(48)
@@ -1955,7 +1955,7 @@ class DesktopSettingsPanel(
                     addView(label(appLabel, 12f, false, onSurface()))
                     addView(label(pkg, 9.5f, false, onSurfaceVariant()).apply { maxLines = 1 })
                 }, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(12) })
-                addView(MaterialSwitch(context).apply {
+                addView(SettingsSwitch(context).apply {
                     isChecked = pkg !in state.notificationIslandBlockedPackages
                     contentDescription = "$appLabel 允许上岛"
                     setOnCheckedChangeListener { _, allowed ->
@@ -2418,10 +2418,10 @@ class DesktopSettingsPanel(
                 orientation = VERTICAL
                 addView(label(name, 14f, false, onSurface()))
                 if (!supportingText.isNullOrBlank()) {
-                    addView(label(supportingText, 11f, false, Material3Tokens.Outline), LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = dp(2) })
+                    addView(label(supportingText, 11f, false, Material3Tokens.Outline))
                 }
             }, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-            val toggle = MaterialSwitch(context).apply {
+            val toggle = SettingsSwitch(context).apply {
                 isChecked = checked
                 contentDescription = name
                 bind(this)
@@ -2429,14 +2429,11 @@ class DesktopSettingsPanel(
             if (default != null) {
                 val reset = resetControl(name, checked != default) { toggle.isChecked = default }
                 addView(reset)
-                toggle.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-                    reset.visibility = if (toggle.isChecked == default) View.GONE else View.VISIBLE
-                }
-                toggle.setOnClickListener {
-                    reset.visibility = if (toggle.isChecked == default) View.GONE else View.VISIBLE
+                toggle.onStateApplied = { applied ->
+                    reset.visibility = if (applied == default) View.GONE else View.VISIBLE
                 }
             }
-            addView(toggle, LayoutParams(LayoutParams.WRAP_CONTENT, dp(32)).apply { marginStart = dp(8) })
+            addView(toggle, LayoutParams(dp(39), dp(24)).apply { marginStart = dp(8) })
             setOnClickListener { if (toggle.isEnabled) toggle.performClick() }
         }
 

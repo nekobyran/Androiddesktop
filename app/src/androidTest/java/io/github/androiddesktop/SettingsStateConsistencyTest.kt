@@ -70,6 +70,76 @@ class SettingsStateConsistencyTest {
     }
 
     @Test
+    fun preferenceSwitchFrames() {
+        val frames = Bitmap.createBitmap(104, 64 * 72, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(frames)
+        val timeline = StringBuilder("checked,ms,left,diameter,effect\n")
+        onMain {
+            val config = Configuration(context.resources.configuration).apply { densityDpi = 320 }
+            val theme = ContextThemeWrapper(context.createConfigurationContext(config), R.style.AppTheme)
+            Material3Tokens.bind(theme)
+            val toggle = SettingsSwitch(theme)
+            toggle.measure(View.MeasureSpec.makeMeasureSpec(78, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(48, View.MeasureSpec.EXACTLY))
+            toggle.layout(0, 0, 78, 48)
+            val motion = SettingsSwitch::class.java.getDeclaredField("motion").run {
+                isAccessible = true
+                get(toggle) as SettingsSwitchMotion
+            }
+            val colors = listOf(Material3Tokens.Primary, Material3Tokens.OnPrimary, Material3Tokens.Outline,
+                Material3Tokens.SurfaceContainerHighest, Material3Tokens.SurfaceContainer)
+            context.openFileOutput("toggle-colors.txt", Context.MODE_PRIVATE).use {
+                it.write(colors.joinToString(" ") { c -> "%06x".format(c and 0xffffff) }.toByteArray())
+            }
+            canvas.drawColor(Material3Tokens.SurfaceContainer)
+            var row = 0
+            for (checked in listOf(true, false)) {
+                motion.move(checked, false, true)
+                val animations = listOf("spatial", "effects").map { name ->
+                    SettingsSwitchMotion::class.java.getDeclaredField(name).run {
+                        isAccessible = true
+                        (get(motion) as android.animation.ValueAnimator).apply { pause() }
+                    }
+                }
+                for (ms in 0..350 step 10) {
+                    animations.forEach { it.currentPlayTime = minOf(ms.toLong(), it.duration) }
+                    timeline.append("${if (checked) 1 else 0},$ms,${motion.left},${motion.diameter},${motion.effect}\n")
+                    canvas.save()
+                    canvas.translate(13f, 8f + 64f * row++)
+                    toggle.draw(canvas)
+                    canvas.restore()
+                }
+                animations.forEach { it.end() }
+                assertEquals(if (checked) 24f else 16f, motion.diameter, 0f)
+                assertEquals(if (checked) 24f else 8f, motion.left, 0f)
+            }
+            toggle.isPressed = true
+            assertEquals(28f, motion.diameter, 0f)
+            assertEquals(2f, motion.left, 0f)
+            toggle.performClick()
+            assertEquals(22f, motion.left, 0f)
+            toggle.isPressed = false
+            assertEquals(24f, motion.diameter, 0f)
+
+            val settings = panel(mutableListOf())
+            renderCategory(settings, "Desktop")
+            val control = panelContentDescription(settings, "双击打开") as SettingsSwitch
+            val reset = requireNotNull(panelContentDescription(settings, "恢复默认值，双击打开"))
+            control.isChecked = !DesktopCustomization.Default.doubleClickOpen
+            assertEquals(View.VISIBLE, reset.visibility)
+            reset.performClick()
+            assertEquals(DesktopCustomization.Default.doubleClickOpen, control.isChecked)
+            assertEquals(View.GONE, reset.visibility)
+        }
+        context.openFileOutput("toggle.png", Context.MODE_PRIVATE).use {
+            assertTrue(frames.compress(Bitmap.CompressFormat.PNG, 100, it))
+        }
+        context.openFileOutput("toggle.csv", Context.MODE_PRIVATE).use {
+            it.write(timeline.toString().toByteArray())
+        }
+    }
+
+    @Test
     fun searchResolvesRowAndScrolls() {
         onMain {
             fun hits(query: String) = SettingsSearch.find(context, query, DesktopDisplayMode.Desktop)
