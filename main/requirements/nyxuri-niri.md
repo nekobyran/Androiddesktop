@@ -87,6 +87,16 @@ Rust 的 4 个用例覆盖顺序、移动边界、空区清理和历史目标。
 
 Android 保留宿主窗口控制按钮、窄屏返回操作和跟随系统的主题开关。蓝牙、语言与地区使用 Android 已开放的系统入口。逐帧曲线采样可验证时序和数学参数，不能替代同条件的渲染画面对比。
 
+## 0.3.6 的主题字体
+
+打开「设置 → 主题 → 字体」，或在设置搜索框输入 `font`。界面字体用于设置标题、正文、按钮和桌面栏。等宽字体用于终端命令输入，终端字符网格仍按原来的列宽绘制。数字字体用于时钟、滑块读数和电池等桌面卡片。表现字体用于天气面板的大号读数。四项分别保存和重置，原有字号与缩放偏好不变。
+
+字体菜单支持搜索、清除、上下键选择和 Esc 关闭。Android 10 及以上额外列出系统公开的字体，按字体文件名整理，同一字体集合中的不同字体按序号区分。Android 7 至 9 使用随包字体和公共字体别名。界面字重提供常规和中等，系统较旧时可能只能显示常规或粗体。Android 使用原生文字渲染及平台的字体微调开关，不提供 Qt 曲线、距离场或仅垂直微调。
+
+依据 [Nyxuri 主题页](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/plugins/settings/ThemePage.qml) 与 [字体回退顺序](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/services/FontService.qml)，随包提供 [Noto Sans](https://github.com/google/fonts/tree/ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9/ofl/notosans)、[JetBrains Mono](https://github.com/google/fonts/tree/ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9/ofl/jetbrainsmono)、[Google Sans Flex](https://github.com/google/fonts/tree/ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9/ofl/googlesansflex)，保留原有 Inter。三份变体字体文件原样收录，许可和商标说明在 `app/src/main/assets/fonts`。未内置 Nerd Font 的额外图标，使用上游的 JetBrains Mono 回退。中文缺字交给系统字体绘制。
+
+Qt 与 Android 在相同随包字体集合下比较了四个默认字体名和四个字重、微调状态，共 84 字节一致。另用 [SplitMenuButton.qml](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/ui/SplitMenuButton.qml) 的搜索菜单定位函数比对三种密度、五个按钮位置、三种标签宽度和四种结果数量，180 组矩形共 2,880 字节一致。该范围不代表跨平台字形、输入法占位或整页动画逐帧一致。
+
 ## 0.3.5 的透明度与模糊
 
 打开「设置 → 主题 → 透明度与模糊」。背景不透明度从 0% 到 100%，步长 1%，拖动时预览，松开后保存。取消手势恢复原值。设置窗口、顶栏、底栏、Dock 和启动器使用这项偏好，不改变各自保存的局部材质、透明度或壁纸模糊半径。文字和设置控件保持可读，不随窗口底色一起变透明。

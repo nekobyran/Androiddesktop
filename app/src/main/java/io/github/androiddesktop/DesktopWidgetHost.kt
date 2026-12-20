@@ -5,7 +5,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.res.ColorStateList
-import android.graphics.Typeface
 import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
@@ -347,6 +346,7 @@ class DesktopWidgetHost(
             color = Material3Tokens.OnSurface,
         )
         val supporting = text("", 12f, false, Material3Tokens.OnSurfaceVariant)
+        DesktopTypography.bind(value, DesktopFontRole.Numeric, 700)
         val card = newCard().apply {
             gravity = Gravity.CENTER_VERTICAL
             addView(value)
@@ -381,6 +381,9 @@ class DesktopWidgetHost(
             color = Material3Tokens.OnSurface,
         )
         val supporting = text("", 11f, false, Material3Tokens.OnSurfaceVariant)
+        if (withProgress) {
+            DesktopTypography.bind(value, DesktopFontRole.Numeric, 700)
+        }
         val detail = if (withDetail) {
             text(
                 value = "",
@@ -1010,7 +1013,7 @@ class DesktopWidgetHost(
         includeFontPadding = false
         maxLines = 1
         ellipsize = TextUtils.TruncateAt.END
-        if (bold) typeface = Typeface.DEFAULT_BOLD
+        DesktopTypography.bind(this, weight = if (bold) 700 else 400)
     }
 
     private fun dp(value: Int): Int = (value * context.resources.displayMetrics.density).roundToInt()

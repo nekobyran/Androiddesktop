@@ -44,6 +44,7 @@ internal object SettingsSearch {
             "跟随系统", "配色方案", "Material 莫奈取色", "当前颜色源",
             "透明度与模糊", "背景不透明度", "背景模糊", "仅模糊壁纸",
             "图标主题", "形状与表面", "前景层对比度", "圆角程度",
+            "字体", "界面字体", "等宽字体", "数字字体", "表现字体", "文本渲染器", "字体微调", "界面字重",
             "边框不透明度", "表面边框", "全图标纯色模式", "从壁纸提取 M3 颜色",
             "Material 3 层级预览", "自定义 Material 种子色",
         ),
@@ -150,6 +151,13 @@ internal object SettingsSearch {
     )
 
     private val synonyms = mapOf(
+        "界面字体" to "UI font family 正文 字体系列 Noto Sans",
+        "等宽字体" to "monospace mono font JetBrains Mono 终端 命令",
+        "数字字体" to "numeric font clock 时间 数值",
+        "表现字体" to "expressive font 天气 Google Sans Flex",
+        "文本渲染器" to "text renderer native 渲染",
+        "字体微调" to "font hinting 网格",
+        "界面字重" to "font weight 粗细 medium",
         "背景不透明度" to "透明度 opacity transparency shell background",
         "背景模糊" to "background blur 高斯 毛玻璃",
         "仅模糊壁纸" to "wallpaper only xray x-ray",

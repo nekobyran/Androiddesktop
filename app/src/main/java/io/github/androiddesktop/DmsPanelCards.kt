@@ -638,6 +638,7 @@ internal class DmsClockCard(context: Context) : LinearLayout(context) {
 
     private fun digit(context: Context): TextView =
         dmsText(context, "0", DmsPanelCards.ClockDigitSp, 500, Material3Tokens.Primary).apply {
+            DesktopTypography.bind(this, DesktopFontRole.Numeric, 500)
             gravity = Gravity.CENTER
             width = dmsDp(context, 28)
             height = dmsDp(context, 52)

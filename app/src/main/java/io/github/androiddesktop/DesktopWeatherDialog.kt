@@ -4,7 +4,6 @@ import android.app.Dialog
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
-import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Bundle
@@ -58,7 +57,8 @@ internal class DesktopWeatherDialog(context: Context) : Dialog(context) {
         textSize = size.toFloat()
         includeFontPadding = false
         setTextColor(if (accent) Material3Tokens.Primary else Material3Tokens.OnSurface)
-        if (size >= 16) typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        DesktopTypography.bind(this, if (size >= 19) DesktopFontRole.Expressive else DesktopFontRole.Ui,
+            if (size >= 16) 500 else 400)
     }
 
     private fun button(value: String, action: () -> Unit) = label(value, 15, true).apply {

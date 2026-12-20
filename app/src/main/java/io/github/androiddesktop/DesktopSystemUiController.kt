@@ -410,7 +410,7 @@ class DesktopSystemUiController(
             gravity = Gravity.CENTER
             contentDescription = "时间"
             setPadding(dp(8), 0, dp(8), 0)
-            DmsTypography.apply(this, 600)
+            DesktopTypography.bind(this, DesktopFontRole.Numeric, 600)
             background = Material3Tokens.ripple(Color.TRANSPARENT, dp(8))
             AppMotion.installPressFeedback(this)
             setOnClickListener { showDateTimePanel(this) }

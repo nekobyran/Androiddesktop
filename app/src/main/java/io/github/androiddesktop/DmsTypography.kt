@@ -10,7 +10,7 @@ import android.widget.TextView
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * DMS 顶栏与弹层统一字体入口：随包 Inter 变量字体。
+ * DMS 顶栏与弹层跟随桌面字体，保留随包 Inter 的字重缓存。
  * 未覆盖字符（如 CJK）由系统字体回退绘制。
  */
 internal object DmsTypography {
@@ -21,10 +21,10 @@ internal object DmsTypography {
     private val weightCache = ConcurrentHashMap<Int, Typeface>()
 
     fun apply(view: TextView, weight: Int = 400) {
-        view.typeface = typeface(view.context, weight)
+        DesktopTypography.bind(view, weight = weight)
     }
 
-    private fun typeface(context: Context, weight: Int): Typeface {
+    internal fun inter(context: Context, weight: Int): Typeface {
         val assets = context.applicationContext.assets
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             return weightCache.getOrPut(weight) {

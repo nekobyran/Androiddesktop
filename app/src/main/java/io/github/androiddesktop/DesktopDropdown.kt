@@ -27,6 +27,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.graphics.ColorUtils
 import androidx.core.view.doOnLayout
+import androidx.core.widget.doAfterTextChanged
 
 /**
  * 设置页下拉选择字段与菜单。
@@ -112,10 +113,10 @@ internal class DesktopDropdownField(context: Context) : LinearLayout(context) {
         if (valueView.text.isNotEmpty()) contentDescription = "$text，${valueView.text}"
     }
 
-    fun addDescription(icon: Int, description: String) {
+    fun addDescription(icon: Int?, description: String) {
         val position = indexOfChild(hintView)
         removeView(hintView)
-        addView(ImageView(context).apply {
+        if (icon != null) addView(ImageView(context).apply {
             setImageResource(icon)
             imageTintList = ColorStateList.valueOf(Material3Tokens.Primary)
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
@@ -130,23 +131,22 @@ internal class DesktopDropdownField(context: Context) : LinearLayout(context) {
                 maxLines = 2
                 ellipsize = android.text.TextUtils.TruncateAt.END
             })
-        }, position + 1, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
-            marginStart = dp(12)
+        }, position + (if (icon == null) 0 else 1), LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginStart = if (icon == null) 0 else dp(12)
             marginEnd = dp(8)
         })
     }
 
     fun setValue(text: CharSequence) {
         valueView.text = text
-        val desiredWidth = valueView.paint.measureText(text.toString()) +
-            dp(10) + dp(8) + dp(2) + dp(34)
-        val width = desiredWidth.toInt().coerceIn(dp(112), dp(172))
-        val lp = pill.layoutParams as? LayoutParams
-        if (lp != null && lp.width != width) {
-            lp.width = width
-            pill.layoutParams = lp
-        }
         contentDescription = "${hintView.text}，$text"
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val textWidth = ceil(android.text.Layout.getDesiredWidth(valueView.text, valueView.paint)).toInt()
+        val width = textWidth + valueView.paddingLeft + valueView.paddingRight + dp(2) + dp(34)
+        pill.layoutParams.width = width.coerceIn(dp(112), dp(172))
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
     }
 
     /** 卡片内的选项与操作按钮使用同一层按键色。 */
@@ -357,20 +357,26 @@ internal object DesktopDropdown {
         }
     }
 
-    internal fun menuBounds(viewport: Rect, button: Rect, labelWidth: Float, count: Int, density: Float): Rect {
+    internal fun menuBounds(viewport: Rect, button: Rect, labelWidth: Float, count: Int, density: Float,
+        searchable: Boolean = false): Rect {
         fun dp(value: Int) = (value * density).roundToInt()
         val margin = dp(PopupMarginDp)
         val left = viewport.left + margin
         val top = viewport.top + margin
         val right = viewport.right - margin
         val bottom = viewport.bottom - margin
-        val width = (ceil(labelWidth).toInt() + dp(64)).coerceIn(dp(190), dp(260))
+        val width = (ceil(labelWidth).toInt() + dp(64))
+            .coerceIn(dp(if (searchable) 260 else 190), dp(if (searchable) 300 else 260))
             .coerceAtMost((right - left).coerceAtLeast(1))
         val below = button.bottom + dp(PopupGapDp)
-        val height = minOf(count * dp(ItemHeightDp) + dp(PopupPaddingDp) * 2,
-            maxOf(dp(96), bottom - below), (bottom - top).coerceAtLeast(1))
+        val above = button.top - dp(PopupGapDp)
+        val opensUp = searchable && bottom - below < dp(220) && above - top > bottom - below
+        val rowCount = if (searchable) maxOf(1, count) else count
+        val preferred = rowCount * dp(ItemHeightDp) + dp(PopupPaddingDp) * 2 + if (searchable) dp(46) else 0
+        val cap = maxOf(dp(96), if (opensUp) above - top else bottom - below)
+        val height = minOf(preferred, cap, (bottom - top).coerceAtLeast(1))
         val x = (button.right - width).coerceIn(left, maxOf(left, right - width))
-        val y = below.coerceIn(top, maxOf(top, bottom - height))
+        val y = (if (opensUp) above - height else below).coerceIn(top, maxOf(top, bottom - height))
         return Rect(x, y, x + width, y + height)
     }
 
@@ -379,22 +385,23 @@ internal object DesktopDropdown {
         values: List<T>,
         selected: T,
         labeler: (T) -> String,
+        searchable: Boolean = false,
     ) {
         if (values.isEmpty() || !field.isAttachedToWindow) return
         val context = field.context
         val density = context.resources.displayMetrics.density
         fun dp(value: Int): Int = (value * density).toInt()
-        val mediumTypeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         val labels = values.map(labeler)
         val labelPaint = TextPaint().apply {
             textSize = android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP,
                 14f, context.resources.displayMetrics)
-            typeface = Typeface.DEFAULT
+            typeface = DesktopTypography.uiFace(context)
         }
         val bounds = Rect()
         field.getWindowVisibleDisplayFrame(bounds)
         val button = field.pillBounds()
-        val menu = menuBounds(bounds, button, labels.maxOf { labelPaint.measureText(it) }, values.size, density)
+        val labelWidth = labels.maxOf { labelPaint.measureText(it) }
+        val menu = menuBounds(bounds, button, labelWidth, values.size, density, searchable)
         val stateLayerColor = ColorUtils.setAlphaComponent(
             Material3Tokens.OnSurface,
             (0.10f * 255f).toInt(),
@@ -403,8 +410,13 @@ internal object DesktopDropdown {
 
         val rows = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
         var popup: PopupWindow? = null
-        values.forEachIndexed { index, value ->
-            val checked = value == selected
+        fun option(index: Int, recycled: View? = null): LinearLayout {
+            val checked = values[index] == selected
+            if (recycled is LinearLayout) {
+                recycled.contentDescription = if (checked) "${labels[index]}，已选中" else labels[index]
+                (recycled.getChildAt(1) as TextView).text = labels[index]
+                return recycled
+            }
             val shape = GradientDrawable().apply {
                 setColor(if (checked) Material3Tokens.SecondaryContainer else Color.TRANSPARENT)
                 cornerRadius = itemRadiusPx
@@ -423,8 +435,8 @@ internal object DesktopDropdown {
                 gravity = Gravity.CENTER_VERTICAL
                 setPadding(dp(ItemPaddingDp), 0, dp(ItemPaddingDp), 0)
                 background = rowBackground
-                isClickable = true
-                isFocusable = true
+                isClickable = !searchable
+                isFocusable = !searchable
                 isSelected = checked
                 contentDescription = if (checked) "${labels[index]}，已选中" else labels[index]
                 addView(ImageView(context).apply {
@@ -437,24 +449,29 @@ internal object DesktopDropdown {
                 addView(TextView(context).apply {
                     text = labels[index]
                     textSize = 14f
-                    typeface = if (checked) mediumTypeface else Typeface.DEFAULT
+                    DesktopTypography.bind(this, weight = if (checked) 500 else 400)
                     maxLines = 1
                     ellipsize = android.text.TextUtils.TruncateAt.END
                     setTextColor(if (checked) Material3Tokens.OnSecondaryContainer else Material3Tokens.OnSurface)
                     gravity = Gravity.CENTER_VERTICAL
                 }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-                setOnClickListener {
+                if (!searchable) setOnClickListener {
                     popup?.dismiss()
                     field.onItemSelected(index)
                 }
             }
-            rows.addView(row, LinearLayout.LayoutParams(
+            return row
+        }
+        if (!searchable) values.indices.forEach { index ->
+            rows.addView(option(index), LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 dp(ItemHeightDp),
             ))
         }
 
         val selectedIndex = values.indexOf(selected)
+        val searchId = View.generateViewId()
+        val results = if (searchable) android.widget.ListView(context) else null
         val card = object : FrameLayout(context) {
             override fun dispatchKeyEvent(event: KeyEvent): Boolean {
                 val delta = when (event.keyCode) {
@@ -463,6 +480,16 @@ internal object DesktopDropdown {
                     else -> 0
                 }
                 if (delta != 0) {
+                    if (results != null) {
+                        if (results.hasFocus()) {
+                            if (delta > 0 || results.selectedItemPosition > 0) return super.dispatchKeyEvent(event)
+                            if (event.action == KeyEvent.ACTION_DOWN) findViewById<View>(searchId)?.requestFocus()
+                        } else if (event.action == KeyEvent.ACTION_DOWN && results.count > 0) {
+                            results.requestFocusFromTouch()
+                            results.setSelection(if (delta > 0) 0 else results.count - 1)
+                        }
+                        return true
+                    }
                     if (event.action == KeyEvent.ACTION_DOWN) {
                         val current = rows.indexOfChild(rows.focusedChild).takeIf { it >= 0 } ?: selectedIndex
                         val next = (current + delta).coerceIn(0, rows.childCount - 1)
@@ -489,17 +516,115 @@ internal object DesktopDropdown {
             overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
             addView(rows, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
-        card.addView(scroll, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        if (results != null) {
+            var matches = labels.indices.toList()
+            val adapter = object : android.widget.BaseAdapter() {
+                override fun getCount() = matches.size
+                override fun getItem(position: Int) = matches[position]
+                override fun getItemId(position: Int) = getItem(position).toLong()
+                override fun getViewTypeCount() = 2
+                override fun getItemViewType(position: Int) = if (getItem(position) == selectedIndex) 1 else 0
+                override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+                    val row = option(getItem(position), convertView)
+                    if (row.layoutParams == null) {
+                        row.layoutParams = android.widget.AbsListView.LayoutParams(-1, dp(ItemHeightDp))
+                    }
+                    return row
+                }
+            }
+            fun select(position: Int) {
+                popup?.dismiss()
+                field.onItemSelected(matches[position])
+            }
+            results.divider = null
+            results.dividerHeight = 0
+            results.adapter = adapter
+            results.setOnItemClickListener { _, _, position, _ -> select(position) }
+            val search = LinearLayout(context).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(12), 0, dp(6), 0)
+            }
+            val shape = GradientDrawable().apply {
+                cornerRadius = dp(20).toFloat()
+                setColor(Material3Tokens.SurfaceContainerLow)
+            }
+            search.background = shape
+            search.addView(ImageView(context).apply {
+                setImageResource(R.drawable.ic_search_24)
+                setColorFilter(Material3Tokens.OnSurfaceVariant)
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }, LinearLayout.LayoutParams(dp(18), dp(18)))
+            val empty = TextView(context).apply {
+                text = "未找到匹配的字体"
+                setTextColor(Material3Tokens.OnSurfaceVariant)
+                gravity = Gravity.CENTER
+                visibility = View.GONE
+            }
+            val input = android.widget.EditText(context).apply {
+                id = searchId
+                background = null
+                setPadding(0, 0, 0, 0)
+                setSingleLine()
+                textSize = 14f
+                gravity = Gravity.CENTER_VERTICAL
+                hint = "搜索字体"
+                contentDescription = hint
+                setTextColor(Material3Tokens.OnSurface)
+                setHintTextColor(Material3Tokens.OnSurfaceVariant)
+                highlightColor = ColorUtils.setAlphaComponent(Material3Tokens.Primary, 102)
+                imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
+                setOnFocusChangeListener { _, focused -> shape.setStroke(if (focused) dp(1) else 0, Material3Tokens.Primary) }
+            }
+            search.addView(input, LinearLayout.LayoutParams(0, -1, 1f).apply { marginStart = dp(6) })
+            val clear = android.widget.ImageButton(context).apply {
+                setImageResource(R.drawable.ic_close_24)
+                setColorFilter(Material3Tokens.OnSurfaceVariant)
+                contentDescription = "清除字体搜索"
+                setPadding(dp(6), dp(6), dp(6), dp(6))
+                background = Material3Tokens.ripple(Color.TRANSPARENT, dp(16))
+                visibility = View.GONE
+                setOnClickListener {
+                    input.text.clear()
+                    input.requestFocusFromTouch()
+                }
+            }
+            search.addView(clear, LinearLayout.LayoutParams(dp(32), dp(32)).apply { marginStart = dp(6) })
+            input.doAfterTextChanged { value ->
+                val query = value.toString().trim()
+                clear.visibility = if (value.isNullOrEmpty()) View.GONE else View.VISIBLE
+                matches = labels.indices.filter { labels[it].contains(query, ignoreCase = true) }
+                adapter.notifyDataSetChanged()
+                empty.visibility = if (matches.isEmpty()) View.VISIBLE else View.GONE
+                results.setSelection(0)
+                val next = menuBounds(bounds, button, labelWidth, matches.size, density, true)
+                popup?.update(next.left, next.top, next.width(), next.height())
+            }
+            input.setOnEditorActionListener { _, action, _ ->
+                if (action != android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH) return@setOnEditorActionListener false
+                if (matches.isNotEmpty()) select(0)
+                true
+            }
+            val area = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(search, LinearLayout.LayoutParams(-1, dp(40)).apply { bottomMargin = dp(6) })
+                addView(empty, LinearLayout.LayoutParams(-1, dp(48)))
+                addView(results, LinearLayout.LayoutParams(-1, 0, 1f))
+            }
+            DesktopTypography.bindSettings(area)
+            card.addView(area, FrameLayout.LayoutParams(-1, -1))
+        } else card.addView(scroll, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         val popupWindow = DropdownPopupWindow(card, menu.width(), menu.height(), true)
         popupWindow.apply {
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
             isOutsideTouchable = true
             isFocusable = true
             elevation = dp(10).toFloat()
-            inputMethodMode = PopupWindow.INPUT_METHOD_NOT_NEEDED
+            inputMethodMode = if (searchable) PopupWindow.INPUT_METHOD_NEEDED else PopupWindow.INPUT_METHOD_NOT_NEEDED
         }
         popup = popupWindow
         popupWindow.onCloseRequested = {
+            if (searchable) context.getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+                ?.hideSoftInputFromWindow(card.windowToken, 0)
             field.setMenuVisible(false, animate = true)
             card.animate().cancel()
             if (AppMotion.reducedMotion(context) || !field.isAttachedToWindow) {
@@ -521,7 +646,9 @@ internal object DesktopDropdown {
         field.setMenuVisible(true, animate = true)
         card.alpha = if (reducedMotion) 1f else 0f
         popupWindow.showAtLocation(field, Gravity.TOP or Gravity.LEFT, menu.left, menu.top)
-        if (selectedIndex >= 0) scroll.doOnLayout {
+        if (searchable) {
+            card.findViewById<View>(searchId)?.requestFocusFromTouch()
+        } else if (selectedIndex >= 0) scroll.doOnLayout {
             val row = rows.getChildAt(selectedIndex)
             val before = (scroll.height / row.height - 1).coerceAtLeast(0) / 2
             scroll.scrollTo(0, row.top - before * row.height)

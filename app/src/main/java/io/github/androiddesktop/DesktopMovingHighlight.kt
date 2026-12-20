@@ -150,6 +150,7 @@ internal class DesktopNavList(
             val last = hasDescription && (index == next.lastIndex || !describedFlags[index + 1] || next[index + 1].group != item.group)
             val active = hasDescription && item.id == selectedId
             val row = buildRow(item, active, first, last)
+            DesktopTypography.bindSettings(row)
             val height = if (hasDescription) LayoutParams.WRAP_CONTENT else dp(rowHeightDp)
             val bottomMargin = if (hasDescription) {
                 if (index == next.lastIndex) 0 else if (last) dp(16) else dp(4)

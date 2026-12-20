@@ -47,6 +47,83 @@ class SettingsStateConsistencyTest {
     }
 
     @Test
+    fun searchableFontGeometry() {
+        java.io.DataOutputStream(context.openFileOutput("font-menu147.bin", Context.MODE_PRIVATE)).use { out ->
+            for (density in 1..3) for (top in listOf(20, 265, 266, 267, 470)) {
+                for (width in listOf(112, 203, 278)) for (count in listOf(0, 1, 2, 8)) {
+                    val rect = DesktopDropdown.menuBounds(
+                        Rect(0, 0, 960*density, 540*density),
+                        Rect(768*density, top*density, 928*density, (top+36)*density),
+                        (width*density).toFloat(), count, density.toFloat(), true,
+                    )
+                    for (component in listOf(rect.left, rect.top, rect.width(), rect.height())) {
+                        out.writeInt(component)
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun themeFontRolesAndReset() {
+        val defaults = DesktopFonts()
+        store.save(originalCustomization.copy(fonts = defaults))
+        onMain {
+            DesktopTypography.configure(defaults)
+            try {
+                val settings = panel(mutableListOf())
+                renderCategory(settings, "Appearance")
+                val labels = DesktopFontRole.entries.associateWith { role ->
+                    android.widget.TextView(themedContext).apply {
+                        text = "界面 · 09:45"
+                        DesktopTypography.bind(this, role)
+                    }
+                }
+                val originals = labels.mapValues { it.value.typeface }
+                for (role in DesktopFontRole.entries) {
+                    val previous = store.load().fonts
+                    selectChoice(settings, role.label, DesktopTypography.options.indexOf("Android Serif"))
+                    val updated = store.load().fonts
+                    assertEquals(previous.change(role, "Android Serif"), updated)
+                    DesktopTypography.configure(updated)
+                    for ((r, label) in labels) {
+                        assertEquals(r == role, originals[r] != label.typeface)
+                        assertTrue(label.paint.measureText(label.text.toString()) > 0)
+                    }
+                    val controls = arrayListOf<View>()
+                    settings.findViewsWithText(controls, "恢复默认值，${role.label}", View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION)
+                    assertTrue(controls.single().performClick())
+                    assertEquals(defaults, store.load().fonts)
+                    DesktopTypography.configure(defaults)
+                    assertEquals(originals[role], labels.getValue(role).typeface)
+                }
+                selectChoice(settings, "字体微调", 2)
+                selectChoice(settings, "界面字重", 1)
+                val changed = store.load().fonts
+                DesktopTypography.configure(changed)
+                assertEquals(android.graphics.Paint.HINTING_OFF, labels.getValue(DesktopFontRole.Ui).paint.hinting)
+                if (android.os.Build.VERSION.SDK_INT >= 28) {
+                    assertEquals(500, labels.getValue(DesktopFontRole.Ui).typeface.weight)
+                    assertEquals(400, labels.getValue(DesktopFontRole.Numeric).typeface.weight)
+                }
+                val deviceFont = DesktopTypography.options.firstOrNull { it !in DesktopTypography.builtIns }
+                if (android.os.Build.VERSION.SDK_INT >= 29) assertTrue(deviceFont != null)
+                for (family in DesktopTypography.builtIns + listOfNotNull(deviceFont)) {
+                    val paint = android.graphics.Paint().apply { typeface = DesktopTypography.face(context, family, 400) }
+                    assertTrue(family, paint.hasGlyph("中") && paint.hasGlyph("9"))
+                }
+                val fields = DesktopFontRole.entries.map { defaults.family(it) } +
+                    listOf(defaults.hinting, defaults.weight, changed.hinting, changed.weight)
+                context.openFileOutput("font-roles147.bin", Context.MODE_PRIVATE).use {
+                    it.write(fields.joinToString("\u0000").toByteArray(Charsets.UTF_8))
+                }
+            } finally {
+                DesktopTypography.configure(originalCustomization.fonts)
+            }
+        }
+    }
+
+    @Test
     fun regionCoordinatesAndHardwareUnits() {
         val prefs = WeatherPreferences(context)
         val oldWeather = prefs.fahrenheit

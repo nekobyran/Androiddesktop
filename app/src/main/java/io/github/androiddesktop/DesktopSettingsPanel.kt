@@ -72,7 +72,7 @@ class DesktopSettingsPanel(
 ) : LinearLayout(context) {
     internal enum class Category(val menuId: Int, val label: String, val subtitle: String) {
         Account(4123, "账户", "个人资料、头像与封面"),
-        Appearance(4100, "主题", "取色、圆角与边框"),
+        Appearance(4100, "主题", "取色、模糊、圆角与字体"),
         Wallpaper(4124, "壁纸", "图片、视频、轮换与模糊"),
         Desktop(4102, "桌面", "工作台、桌面交互与小组件"),
         TopBar(4115, "顶栏", "时钟、通知与系统状态"),
@@ -334,6 +334,7 @@ class DesktopSettingsPanel(
     init {
         orientation = VERTICAL
         addView(buildBody(), LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+        DesktopTypography.bindSettings(this)
         applyBackdrop(state.surfaces)
     }
 
@@ -757,6 +758,7 @@ class DesktopSettingsPanel(
         searchReveal.cancel()
         pageBody.show(direction, animate) {
             val content = page(category)
+            DesktopTypography.bindSettings(content)
             renderedCategory = category
             renderedBluetoothPage = leaf
             renderedPage = content
@@ -968,6 +970,25 @@ class DesktopSettingsPanel(
         ) { enabled ->
             update { copy(monochromeIcons = enabled) }
             renderCategory(Category.Appearance, animate = false)
+        })
+        addView(sectionHeader("字体"))
+        val fonts = state.fonts
+        for (role in DesktopFontRole.entries) {
+            addView(choiceRow(role.label, DesktopTypography.options, fonts.family(role), { it },
+                default = role.initial, description = role.description, searchable = true) { family ->
+                update { copy(fonts = this.fonts.change(role, family)) }
+            })
+        }
+        addView(infoRow("文本渲染器", "Android 原生文字渲染"))
+        val hints = linkedMapOf("default" to "跟随系统", "enabled" to "开启", "none" to "关闭（平滑）")
+        addView(choiceRow("字体微调", hints.keys.toList(), fonts.hinting, { hints.getValue(it) },
+            default = "default", description = "将文字笔画对齐到像素网格") { next ->
+            update { copy(fonts = this.fonts.copy(hinting = next)) }
+        })
+        addView(choiceRow("界面字重", listOf("regular", "medium"), fonts.weight,
+            { if (it == "regular") "常规（默认）" else "中等（较粗）" },
+            default = "regular", description = "调整常规界面文字的笔画粗细") { next ->
+            update { copy(fonts = this.fonts.copy(weight = next)) }
         })
         addView(materialColorHierarchyPreview())
     }
@@ -2590,6 +2611,7 @@ class DesktopSettingsPanel(
         default: T? = null,
         icon: Int? = null,
         description: String = "",
+        searchable: Boolean = false,
         onSelected: (T) -> Unit,
     ): View = PreferenceRow().apply {
         orientation = HORIZONTAL
@@ -2599,7 +2621,7 @@ class DesktopSettingsPanel(
             setHint(name)
             setValue(labeler(current))
             setInset(true)
-            if (icon != null) {
+            if (description.isNotEmpty()) {
                 minimumHeight = dp(36)
                 addDescription(icon, description)
             }
@@ -2619,10 +2641,10 @@ class DesktopSettingsPanel(
             onSelected(next)
         }
         field.setOnClickListener {
-            DesktopDropdown.show(field, values, current, labeler)
+            DesktopDropdown.show(field, values, current, labeler, searchable)
         }
         if (reset != null) field.insertReset(reset)
-        addView(field, LayoutParams(LayoutParams.MATCH_PARENT, if (icon == null) dp(36) else LayoutParams.WRAP_CONTENT))
+        addView(field, LayoutParams(LayoutParams.MATCH_PARENT, if (description.isEmpty()) dp(36) else LayoutParams.WRAP_CONTENT))
     }
 
     private fun resetControl(name: String, modified: Boolean, reset: () -> Unit): View =
@@ -2662,6 +2684,7 @@ class DesktopSettingsPanel(
         }
         fun display(v: Int) = if (v == 0 && zeroLabel != null) zeroLabel else "$v$suffix"
         val valueText = label(display(value), 14f, false, Material3Tokens.Outline)
+        DesktopTypography.bind(valueText, DesktopFontRole.Numeric)
         addView(LinearLayout(context).apply {
             gravity = Gravity.CENTER_VERTICAL
             addView(label(name, 14f, false, onSurface()), LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))

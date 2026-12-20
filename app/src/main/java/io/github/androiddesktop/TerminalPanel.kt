@@ -2,7 +2,6 @@ package io.github.androiddesktop
 
 import android.content.Context
 import android.graphics.Color
-import android.graphics.Typeface
 import android.text.InputType
 import android.view.Gravity
 import android.view.KeyEvent
@@ -91,13 +90,13 @@ class TerminalPanel(
         inputRow = row
         val prompt = TextView(context).apply {
             text = "\$ "
-            typeface = Typeface.MONOSPACE
+            DesktopTypography.bind(this, DesktopFontRole.Mono)
             setTextColor(Color.parseColor("#7FE38C"))
             textSize = appearance.normalizedFontSize
         }
         row.addView(prompt)
         input.apply {
-            typeface = Typeface.MONOSPACE
+            DesktopTypography.bind(this, DesktopFontRole.Mono)
             setTextColor(Color.parseColor("#F0F5F0"))
             setHintTextColor(Color.parseColor("#6E7A6E"))
             hint = "输入命令…"

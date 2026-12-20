@@ -1483,7 +1483,7 @@ internal fun MainActivity.DesktopHost.text(value: String, size: Float, bold: Boo
         textSize = size
         setTextColor(color)
         includeFontPadding = true
-        if (bold) typeface = android.graphics.Typeface.DEFAULT_BOLD
+        DesktopTypography.bind(this, weight = if (bold) 700 else 400)
     }
 }
 
