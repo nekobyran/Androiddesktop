@@ -101,59 +101,15 @@ object MaterialSurfaceControls {
     private val fadeGeneration = WeakHashMap<ViewGroup, Long>()
     private val fadeAnimators = WeakHashMap<ViewGroup, Animator>()
     private val fadeListeners = WeakHashMap<ViewGroup, ViewGroup.OnHierarchyChangeListener>()
-    private val fadeInteractions = WeakHashMap<ViewGroup, MutableList<InteractionState>>()
 
     // Nyxuri ControlCenterWindow.qml @ 31d080c uses OutCubic for both phases.
-    val pageEase = android.view.animation.DecelerateInterpolator(1.5f)
-
-    fun crossFadeTo(host: ViewGroup, direction: Int, animate: Boolean, content: () -> View) {
-        val generation = (fadeGeneration[host] ?: 0L) + 1L
-        fadeGeneration[host] = generation
-        fadeAnimators.remove(host)?.cancel()
-        fadeListeners.remove(host)?.let { host.setOnHierarchyChangeListener(null) }
-        fadeInteractions.remove(host)?.let { restoreInteraction(it) }
-        for (index in 0 until host.childCount) {
-            host.getChildAt(index).animate().cancel()
-            host.getChildAt(index).alpha = 1f
-            host.getChildAt(index).translationY = 0f
-        }
-        while (host.childCount > 1) host.removeViewAt(0)
-        val outgoing = host.getChildAt(0)
-        val incoming = content()
-        (incoming.parent as? ViewGroup)?.removeView(incoming)
-        val params = ViewGroup.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.MATCH_PARENT,
-        )
-        if (!animate || outgoing == null || incoming === outgoing || AppMotion.reducedMotion(host.context) || !host.isLaidOut) {
-            host.removeAllViews()
-            incoming.alpha = 1f
-            incoming.translationY = 0f
-            incoming.visibility = View.VISIBLE
-            host.addView(incoming, params)
-            return
-        }
-        host.clearFocus()
-        val interaction = ArrayList<InteractionState>()
-        disableSubtree(outgoing, interaction)
-        fadeInteractions[host] = interaction
-        outgoing.animate()
-            .alpha(0f)
-            .setDuration(80L)
-            .setInterpolator(pageEase)
-            .withEndAction {
-                if (fadeGeneration[host] != generation) return@withEndAction
-                if (outgoing.parent === host) host.removeView(outgoing)
-                fadeInteractions.remove(host)
-                incoming.alpha = 0f
-                incoming.translationY = direction * dp(host.context, 28).toFloat()
-                incoming.visibility = View.VISIBLE
-                host.addView(incoming, params)
-                incoming.animate().alpha(1f).translationY(0f)
-                    .setDuration(140L).setInterpolator(pageEase).start()
-            }
-            .start()
+    fun outCubic(fraction: Double): Double {
+        val rest = 1.0 - fraction
+        return 1.0 - rest * rest * rest
     }
+
+    val pageEase = android.view.animation.Interpolator { outCubic(it.toDouble()).toFloat() }
+
 
     /**
      * 兼容既有的块式调用：块保持同步执行，先启动现有内容淡出，块执行后再淡入当前内容。
@@ -164,7 +120,6 @@ object MaterialSurfaceControls {
         fadeGeneration[host] = generation
         fadeAnimators.remove(host)?.cancel()
         fadeListeners.remove(host)?.let { host.setOnHierarchyChangeListener(null) }
-        fadeInteractions.remove(host)?.let { restoreInteraction(it) }
         for (index in 0 until host.childCount) host.getChildAt(index).animate().cancel()
         if (AppMotion.reducedMotion(host.context) || !host.isLaidOut || host.childCount == 0) {
             block()
@@ -299,41 +254,6 @@ object MaterialSurfaceControls {
         fadeIn.start()
     }
 
-    private class InteractionState(
-        val view: View,
-        val enabled: Boolean,
-        val clickable: Boolean,
-        val focusable: Boolean,
-        val important: Int,
-    )
-
-    private fun disableSubtree(view: View, states: MutableList<InteractionState>) {
-        states += InteractionState(
-            view = view,
-            enabled = view.isEnabled,
-            clickable = view.isClickable,
-            focusable = view.isFocusable,
-            important = view.importantForAccessibility,
-        )
-        view.isEnabled = false
-        view.isClickable = false
-        view.isFocusable = false
-        view.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-        if (view is ViewGroup) {
-            for (index in 0 until view.childCount) disableSubtree(view.getChildAt(index), states)
-        }
-    }
-
-    private fun restoreInteraction(states: List<InteractionState>) {
-        states.forEach { state ->
-            if (state.view.parent != null) {
-                state.view.isEnabled = state.enabled
-                state.view.isClickable = state.clickable
-                state.view.isFocusable = state.focusable
-                state.view.importantForAccessibility = state.important
-            }
-        }
-    }
 
     /** 只在可见性真正变化时做淡入，避免重复动画。 */
     fun fadeIn(view: View) {

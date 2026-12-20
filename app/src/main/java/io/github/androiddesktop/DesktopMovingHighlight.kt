@@ -463,7 +463,7 @@ internal class DesktopNavList(
         val row = rows.getChildAt(index) ?: return
         if (rowStates.getOrNull(index)?.described == true) {
             scroll.post {
-                if (row.parent === rows && row.height > 0 && scroll.height > 0) {
+                if (selectedId == id && row.parent === rows && row.height > 0 && scroll.height > 0) {
                     val top = scroll.scrollY
                     val viewport = scroll.height - scroll.paddingTop - scroll.paddingBottom
                     val y = when {
@@ -471,8 +471,8 @@ internal class DesktopNavList(
                         row.bottom > top + viewport -> row.bottom - viewport
                         else -> top
                     }
-                    if (animate && !AppMotion.reducedMotion(context)) scroll.smoothScrollTo(0, y)
-                    else scroll.scrollTo(0, y)
+                    // An active ScrollView scroller consumes the next DOWN even at zero distance.
+                    if (y != top) scroll.scrollTo(0, y)
                 }
             }
         }

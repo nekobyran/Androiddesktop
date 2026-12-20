@@ -84,6 +84,22 @@ Rust 的 4 个用例覆盖顺序、移动边界、空区清理和历史目标。
 
 Android 保留宿主窗口控制按钮、窄屏返回操作和跟随系统的主题开关。蓝牙、语言与地区使用 Android 已开放的系统入口。逐帧曲线采样可验证时序和数学参数，不能替代同条件的渲染画面对比。
 
+## 0.2.3 的设置页切换
+
+宽窗切换分类时先更新标题，再对正文做 80 毫秒淡出和 140 毫秒淡入滑动。连续选择时，从可见正文当前的透明度和位移继续淡出，只在换页时创建最后选择的页面。侧栏只在目标行超出可见范围时移动。账户快捷入口和搜索回车也走这段过渡。窄窗从分类列表进入详情仍保留返回操作，系统关闭动画时直接切换。
+
+对照 [ControlCenterWindow.qml 的切换动画](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/plugins/settings/ControlCenterWindow.qml#L538-L572) 和 [NexusNavPane.qml 的滚动条件](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/plugins/settings/NexusNavPane.qml#L50-L59)。Qt 6.10.2 在 Direct3D 11 上使用 AnimationController 定位上游两段动画。Android 15 的 SettingsStateConsistencyTest.pageMotionFramesAndInterruptions 设置实际 ValueAnimator 的播放时间，使用 Bitmap Canvas 绘制 SettingsPageHost。在 128 × 160 像素的背景上，两端使用相同的 96 × 32 像素色块，每隔 10 毫秒采样，两个方向各 23 帧。
+
+| 比较项 | 结果 |
+| --- | --- |
+| 每帧透明度和垂直位移，统一为小端单精度 | 92 个值共 368 字节相同 |
+| 所有 RGB 通道完全相同的帧 | 14 / 46 |
+| 至少一通道不同的像素 | 86,400 / 942,080 |
+| 通道误差超过 1 的像素 | 8,256 |
+| 最大通道偏差，取值范围 0 到 255 | 72 |
+
+另在淡出第 40 毫秒和进入第 35 毫秒中断，检查透明度与位移不跳变，取消的目标页不会创建。模拟器实测快速点选主题、壁纸、主题，最终停留在主题。搜索 niri 后回车会收起键盘。切换图标纯色模式后，滚动位置不变。该对照验证固定时刻的控件渲染，不包含完整设置页字体、图标、设备调度和实际掉帧。
+
 ## 0.2.0 的四指概览
 
 四指上滑时概览随手指出现，下滑时收起。取消手势返回开始前的开合状态。手势中途接管动画时，从接管瞬间的进度开始，不回到端点。对照 [niri 的概览手势和缩放](https://github.com/niri-wm/niri/blob/87b894424e1e190517690de099542679a0eddb97/src/layout/mod.rs#L3895-L3962)，默认完整行程 300，进度从 0 到 1 时桌面缩放从 1 到 0.5。松手后使用投影落点和末速度，沿用刚度 800 的临界阻尼弹簧。

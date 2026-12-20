@@ -167,6 +167,9 @@ class DesktopSettingsPanel(
     private var renderedCategory = Category.Account
     private var renderedPage: ScrollView? = null
     private val contentHost = FrameLayout(context)
+    private val pageBody = SettingsPageHost(context)
+    private lateinit var pageTitle: TextView
+    private var pendingKeyword = ""
     private lateinit var navigation: DesktopNavList
     private lateinit var navigationSide: LinearLayout
     private lateinit var searchInput: TextInputEditText
@@ -196,11 +199,12 @@ class DesktopSettingsPanel(
         val target = Category.valueOf(page)
         finishSearchInput()
         if (searchInput.text?.isNotEmpty() == true) searchInput.text?.clear()
+        val direction = if (target.ordinal > selectedCategory.ordinal) 1 else -1
+        val transition = target != selectedCategory && contentHost.isShown
         selectedCategory = target
         compactDetailOpen = true
-        navigation.check(selectedCategory.menuId, animate = false)
-        renderedPage = null
-        renderCategory(selectedCategory, animate = false)
+        navigation.check(selectedCategory.menuId, animate = transition)
+        renderCategory(selectedCategory, transition, direction)
         applyAdaptiveLayout()
     }
 
@@ -476,7 +480,7 @@ class DesktopSettingsPanel(
         if (file.isFile) avatar.imageTintList = null
     }
 
-    private fun pageFrame(category: Category, scroll: ScrollView): View = LinearLayout(context).apply {
+    private fun pageFrame(): View = LinearLayout(context).apply {
         orientation = VERTICAL
         setPadding(0, dp(28), 0, dp(28))
         val header = LinearLayout(context).apply {
@@ -494,13 +498,14 @@ class DesktopSettingsPanel(
             }
             pageBack = back
             addView(back, LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(12) })
-            addView(title(category.label).apply {
+            pageTitle = title(selectedCategory.label).apply {
                 setSingleLine()
                 ellipsize = android.text.TextUtils.TruncateAt.END
-            }, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+            }
+            addView(pageTitle, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
         }
         addView(header, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-        addView(scroll, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f).apply { topMargin = dp(20) })
+        addView(pageBody, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f).apply { topMargin = dp(20) })
     }
 
     private fun buildBody(): View = LinearLayout(context).apply {
@@ -611,6 +616,7 @@ class DesktopSettingsPanel(
 
         contentHost.isFocusableInTouchMode = true
         contentHost.setBackgroundColor(Color.TRANSPARENT)
+        contentHost.addView(pageFrame(), FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         addView(contentHost, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
         navigation.check(selectedCategory.menuId, animate = false)
         renderCategory(selectedCategory, animate = false)
@@ -635,6 +641,10 @@ class DesktopSettingsPanel(
     private fun revealSearchResult(query: String) {
         val keyword = query.trim()
         if (keyword.isEmpty()) return
+        if (pageBody.awaitingSwap) {
+            pendingKeyword = keyword
+            return
+        }
         val scroll = renderedPage ?: return
         val list = scroll.getChildAt(0) as LinearLayout
         fun matches(view: View): Boolean {
@@ -671,12 +681,17 @@ class DesktopSettingsPanel(
         // Re-rendering the same category (for example after the Root grant) must not jump the page
         // back to the top: keep the scroll offset of the page that is currently visible.
         val restoreY = if (category == renderedCategory) renderedPage?.scrollY ?: 0 else 0
-        val content = page(category)
-        renderedCategory = category
-        renderedPage = content
-        MaterialSurfaceControls.crossFadeTo(contentHost, direction, animate) { pageFrame(category, content) }
-        if (restoreY > 0) {
-            content.doOnPreDraw { content.scrollTo(0, restoreY) }
+        pageTitle.text = category.label
+        pendingKeyword = ""
+        pageBody.show(direction, animate) {
+            val content = page(category)
+            renderedCategory = category
+            renderedPage = content
+            if (restoreY > 0) content.doOnPreDraw { content.scrollTo(0, restoreY) }
+            val keyword = pendingKeyword
+            pendingKeyword = ""
+            revealSearchResult(keyword)
+            content
         }
     }
 
@@ -1478,9 +1493,7 @@ class DesktopSettingsPanel(
             addView(sectionHeader("热角"))
             addCornerActions(this)
             addView(actionRow("窗口与工作区快捷键", "查看或更改移列、合并、标签和工作区操作") {
-                selectedCategory = Category.Shortcuts
-                navigation.check(Category.Shortcuts.menuId)
-                renderCategory(Category.Shortcuts, true)
+                openPage(Category.Shortcuts.name)
             })
             addView(sectionHeader("布局与动画"))
         }

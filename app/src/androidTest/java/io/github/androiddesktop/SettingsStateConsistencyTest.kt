@@ -70,6 +70,75 @@ class SettingsStateConsistencyTest {
     }
 
     @Test
+    fun pageMotionFramesAndInterruptions() {
+        // Render the production host with a fixed swatch instead of platform-dependent text.
+        val config = Configuration(context.resources.configuration).apply { densityDpi = 320 }
+        val theme = ContextThemeWrapper(context.createConfigurationContext(config), R.style.AppTheme)
+        val frames = Bitmap.createBitmap(128, 160 * 46, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(frames)
+        canvas.drawColor(0xfffdf7ff.toInt())
+        val timeline = StringBuilder("direction,time_ms,alpha,offset_px\n")
+        instrumentation.runOnMainSync {
+            val host = SettingsPageHost(theme)
+            val field = SettingsPageHost::class.java.getDeclaredField("motion").apply { isAccessible = true }
+            fun motion() = field.get(host) as android.animation.ValueAnimator
+            fun body(color: Int) = android.widget.FrameLayout(theme).apply {
+                addView(View(theme).apply { setBackgroundColor(color) },
+                    android.widget.FrameLayout.LayoutParams(96, 32, android.view.Gravity.CENTER))
+            }
+            fun layout() {
+                host.measure(View.MeasureSpec.makeMeasureSpec(128, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(160, View.MeasureSpec.EXACTLY))
+                host.layout(0, 0, 128, 160)
+            }
+            var row = 0
+            for (direction in listOf(1, -1)) {
+                host.show(1, false) { body(0xff4f378a.toInt()) }
+                layout()
+                host.show(direction, true) { body(0xff66558e.toInt()) }
+                val animator = motion()
+                animator.pause()
+                for (ms in 0..220 step 10) {
+                    animator.currentPlayTime = ms.toLong()
+                    layout()
+                    assertEquals(1, host.childCount)
+                    val child = host.getChildAt(0)
+                    timeline.append("$direction,$ms,${child.alpha},${child.translationY}\n")
+                    canvas.save()
+                    canvas.translate(0f, (row++ * 160).toFloat())
+                    host.draw(canvas)
+                    canvas.restore()
+                }
+                animator.end()
+            }
+            var obsoleteBuilt = false
+            host.show(1, true) { obsoleteBuilt = true; body(0) }
+            motion().currentPlayTime = 40
+            val outgoing = host.getChildAt(0)
+            assertEquals(0.125f, outgoing.alpha, 0.00001f)
+            host.show(-1, true) { body(0xff66558e.toInt()) }
+            assertEquals(0.125f, outgoing.alpha, 0.00001f)
+            motion().currentPlayTime = 115
+            val entered = host.getChildAt(0)
+            val alpha = entered.alpha
+            val offset = entered.translationY
+            assertTrue(!obsoleteBuilt && entered !== outgoing && offset < 0f)
+            host.show(1, true) { body(0xff4f378a.toInt()) }
+            assertEquals(alpha, entered.alpha, 0f)
+            assertEquals(offset, entered.translationY, 0f)
+            motion().end()
+            assertEquals(1f, host.getChildAt(0).alpha, 0f)
+            assertEquals(0f, host.getChildAt(0).translationY, 0f)
+        }
+        context.openFileOutput("page-motion.png", Context.MODE_PRIVATE).use {
+            assertTrue(frames.compress(Bitmap.CompressFormat.PNG, 100, it))
+        }
+        context.openFileOutput("page-motion.csv", Context.MODE_PRIVATE).use {
+            it.write(timeline.toString().toByteArray())
+        }
+    }
+
+    @Test
     fun builtinMaterialActionPixels() {
         instrumentation.runOnMainSync {
             for (mode in listOf(Configuration.UI_MODE_NIGHT_NO, Configuration.UI_MODE_NIGHT_YES)) {
