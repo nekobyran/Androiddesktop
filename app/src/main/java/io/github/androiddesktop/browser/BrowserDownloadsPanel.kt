@@ -399,17 +399,7 @@ class BrowserDownloadsPanel(
     }
 
     private fun iconButton(iconRes: Int, descriptionRes: Int, onClick: () -> Unit): MaterialButton =
-        MaterialButton(context).apply {
-            icon = AppCompatResources.getDrawable(context, iconRes)
-            iconGravity = MaterialButton.ICON_GRAVITY_TEXT_START
-            iconTint = ColorStateList.valueOf(Material3Tokens.OnSurfaceVariant)
-            setTextColor(Material3Tokens.OnSurfaceVariant)
-            text = null
-            contentDescription = context.getString(descriptionRes)
-            minWidth = dp(48)
-            minHeight = dp(48)
-            isAllCaps = false
-            backgroundTintList = ColorStateList.valueOf(Color.TRANSPARENT)
+        io.github.androiddesktop.BuiltinMaterialActions.icon(context, iconRes, context.getString(descriptionRes)).apply {
             setOnClickListener { onClick() }
         }
 

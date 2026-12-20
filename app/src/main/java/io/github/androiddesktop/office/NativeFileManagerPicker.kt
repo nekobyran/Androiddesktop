@@ -113,7 +113,7 @@ internal class NativeFileManagerPicker(
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(16), dp(8), dp(16), dp(8))
             addView(nameField ?: selectionLabel, LayoutParams(0, -2, 1f))
-            cancelButton = MaterialButton(activity).apply {
+            cancelButton = io.github.androiddesktop.BuiltinMaterialActions.text(activity).apply {
                 setText(R.string.app_file_picker_cancel)
                 isAllCaps = false
                 minHeight = dp(48)

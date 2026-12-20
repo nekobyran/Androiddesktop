@@ -84,6 +84,13 @@ class NativeMediaPlayerPanel(
         visibility = View.GONE
     }
     private val seekSlider = Slider(activity).apply {
+        labelBehavior = com.google.android.material.slider.LabelFormatter.LABEL_GONE
+        isTickVisible = false
+        trackStopIndicatorSize = 0
+        trackHeight = mediaDp(4)
+        trackCornerSize = mediaDp(4)
+        trackInsideCornerSize = mediaDp(4)
+        thumbHeight = mediaDp(24)
         valueFrom = 0f
         valueTo = 1f
         isEnabled = false

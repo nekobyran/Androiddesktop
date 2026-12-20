@@ -27,8 +27,15 @@ class RemoteHostPanel(context: Context, private val open: (RemoteHostWindows.Win
     private val observer: () -> Unit = { refresh() }
     init {
         orientation = VERTICAL
-        setPadding(20, 20, 20, 20)
-        addView(TextView(context).apply { text = "电脑窗口"; textSize = 22f; setTextColor(Material3Tokens.OnSurface) })
+        val inset = (16 * resources.displayMetrics.density + 0.5f).toInt()
+        setPadding(inset, inset, inset, inset)
+        setBackgroundColor(Material3Tokens.Surface)
+        addView(TextView(context).apply {
+            text = "电脑窗口"
+            setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_TitleLarge)
+            setTextColor(Material3Tokens.OnSurface)
+            setPadding(0, 0, 0, inset)
+        })
         addView(ScrollView(context).apply { addView(list) }, LayoutParams(-1, 0, 1f))
         refresh()
     }
@@ -39,7 +46,11 @@ class RemoteHostPanel(context: Context, private val open: (RemoteHostWindows.Win
         val windows = RemoteHostWindows.list()
         if (windows.isEmpty()) list.addView(TextView(context).apply { text = "连接电脑并共享窗口后会显示在这里"; setTextColor(Material3Tokens.OnSurfaceVariant) })
         windows.forEach { window ->
-            list.addView(MaterialButton(context).apply { text = window.title; setOnClickListener { open(window) } }, LayoutParams(-1, -2))
+            list.addView(BuiltinMaterialActions.tonal(context).apply {
+                text = window.title
+                gravity = android.view.Gravity.START or android.view.Gravity.CENTER_VERTICAL
+                setOnClickListener { open(window) }
+            }, LayoutParams(-1, -2))
         }
     }
 }

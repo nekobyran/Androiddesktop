@@ -3,9 +3,7 @@ package io.github.androiddesktop
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.drawable.GradientDrawable
-import android.graphics.drawable.RippleDrawable
 import android.view.Gravity
-import android.view.MotionEvent
 import android.view.View
 import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
@@ -188,7 +186,6 @@ internal class DesktopNavList(
         val title: TextView,
         val contentShape: GradientDrawable? = null,
         val badgeShape: GradientDrawable? = null,
-        val ripple: RippleDrawable? = null,
         val first: Boolean = false,
         val last: Boolean = false,
         initialActive: Boolean = false,
@@ -196,6 +193,9 @@ internal class DesktopNavList(
         val described: Boolean get() = contentShape != null
         private var active = initialActive
         private var pressed = false
+        private var overlay = 0f
+        private var overlayTarget = 0f
+        private var overlayAnimator: android.animation.ValueAnimator? = null
         private var animator: android.animation.ValueAnimator? = null
         private var color = 0
         private var badgeColor = 0
@@ -212,13 +212,34 @@ internal class DesktopNavList(
             animateToTarget(animate)
         }
 
-        fun setPressed(next: Boolean) {
-            if (!described || pressed == next) return
-            pressed = next
-            animateToTarget(true)
+        fun updateInteraction() {
+            if (pressed != root.isPressed) {
+                pressed = root.isPressed
+                animateToTarget(true)
+            }
+            val next = when {
+                !root.isEnabled -> 0f
+                pressed -> 0.10f
+                root.isHovered -> 0.08f
+                root.isFocused -> 0.10f
+                else -> 0f
+            }
+            if (next == overlayTarget) return
+            overlayTarget = next
+            overlayAnimator?.cancel()
+            overlayAnimator = android.animation.ValueAnimator.ofFloat(overlay, next).apply {
+                duration = AppMotion.duration(root.context, 150L)
+                interpolator = PathInterpolator(0.31f, 0.94f, 0.34f, 1f)
+                addUpdateListener {
+                    overlay = it.animatedValue as Float
+                    contentShape?.setColor(ColorUtils.blendARGB(color, Material3Tokens.OnSurface, overlay))
+                }
+                start()
+            }
         }
 
         fun cancelAnimation() {
+            overlayAnimator?.cancel()
             animator?.cancel()
             animator = null
         }
@@ -293,7 +314,7 @@ internal class DesktopNavList(
             this.iconColor = iconColor
             radii.copyInto(this.radii)
             contentShape?.apply {
-                setColor(color)
+                setColor(ColorUtils.blendARGB(color, Material3Tokens.OnSurface, overlay))
                 setCornerRadii(
                     floatArrayOf(
                         radii[0], radii[0],
@@ -306,7 +327,6 @@ internal class DesktopNavList(
             }
             badgeShape?.setColor(badgeColor)
             icon.imageTintList = ColorStateList.valueOf(iconColor)
-            ripple?.invalidateSelf()
         }
     }
 
@@ -395,17 +415,19 @@ internal class DesktopNavList(
             addView(descriptionView, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         }
         val contentShape = GradientDrawable().apply { shape = GradientDrawable.RECTANGLE }
-        val ripple = RippleDrawable(
-            ColorStateList.valueOf(ColorUtils.setAlphaComponent(Material3Tokens.Primary, 48)),
-            contentShape,
-            null,
-        )
-        val row = LinearLayout(context).apply {
+        val row = object : LinearLayout(context) {
+            var interaction: (() -> Unit)? = null
+            override fun drawableStateChanged() {
+                super.drawableStateChanged()
+                interaction?.invoke()
+            }
+        }.apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             isBaselineAligned = false
             setPadding(dp(16), dp(16), dp(16), dp(16))
-            background = ripple
+            background = contentShape
+            pointerIcon = android.view.PointerIcon.getSystemIcon(context, android.view.PointerIcon.TYPE_HAND)
             contentDescription = item.label
             isClickable = true
             isFocusable = true
@@ -422,42 +444,13 @@ internal class DesktopNavList(
             title = titleView,
             contentShape = contentShape,
             badgeShape = badgeShape,
-            ripple = ripple,
             first = first,
             last = last,
             initialActive = initialActive,
         )
-        row.setOnTouchListener { view, event ->
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    state.setPressed(true)
-                    animatePressScale(view, MotionTokens.PressScale)
-                }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    state.setPressed(false)
-                    animatePressScale(view, 1f)
-                }
-            }
-            false
-        }
+        row.interaction = state::updateInteraction
         rowStates.add(state)
         return row
-    }
-
-    private fun animatePressScale(view: View, target: Float) {
-        if (AppMotion.reducedMotion(view.context)) {
-            view.scaleX = target
-            view.scaleY = target
-            return
-        }
-        view.animate().cancel()
-        view.animate()
-            .scaleX(target)
-            .scaleY(target)
-            .setDuration(MotionTokens.PressMs)
-            .setInterpolator(MotionTokens.EaseOut)
-            .withLayer()
-            .start()
     }
 
     private fun syncSelection(animate: Boolean) {

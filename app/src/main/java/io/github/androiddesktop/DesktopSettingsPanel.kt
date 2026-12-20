@@ -392,7 +392,7 @@ class DesktopSettingsPanel(
                 }
                 dialog.show()
             },
-            KotlinDesignActionMenu.Item(3, "跟随桌面壁纸", iconRes = R.drawable.ic_restore_24) {
+            KotlinDesignActionMenu.Item(3, "跟随桌面壁纸", iconRes = R.drawable.ic_close_24) {
                 profilePrefs.edit().remove("bannerColor").putBoolean("followWallpaper", true).apply()
                 refreshProfileAvatar()
             },

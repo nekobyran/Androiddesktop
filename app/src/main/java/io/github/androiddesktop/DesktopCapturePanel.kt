@@ -70,7 +70,7 @@ class DesktopCapturePanel(
             textSize = 22f
             setTextColor(Material3Tokens.OnSurface)
         })
-        addView(MaterialButton(context).apply {
+        addView(BuiltinMaterialActions.tonal(context).apply {
             setText(R.string.desktop_capture_area)
             setOnClickListener { selectArea() }
         }, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
@@ -79,7 +79,7 @@ class DesktopCapturePanel(
             setTextColor(Material3Tokens.OnSurfaceVariant)
         })
         addView(selector, LayoutParams(LayoutParams.MATCH_PARENT, dp(56)))
-        addView(MaterialButton(context).apply {
+        addView(BuiltinMaterialActions.text(context).apply {
             setText(R.string.desktop_capture_refresh)
             setOnClickListener { refreshTargets() }
         }, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))

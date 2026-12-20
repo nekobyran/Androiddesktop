@@ -1716,13 +1716,10 @@ class AndroidDesktopBrowserPanel(
     private fun browserHost(url: String): String =
         Uri.parse(url).host.orEmpty()
 
-        private fun compactIconButton(@DrawableRes iconRes: Int, sizeDp: Int, description: String): MaterialButton =
-        compactButton("", sizeDp).apply {
-            icon = ContextCompat.getDrawable(context, iconRes)
-            iconTint = ColorStateList.valueOf(Material3Tokens.OnSurfaceVariant)
-            iconPadding = 0
-            iconSize = dp(20)
-            contentDescription = description
+    private fun compactIconButton(@DrawableRes iconRes: Int, sizeDp: Int, description: String): MaterialButton =
+        io.github.androiddesktop.BuiltinMaterialActions.icon(context, iconRes, description).apply {
+            minimumWidth = dp(sizeDp)
+            minimumHeight = dp(sizeDp)
         }
 
     private fun compactButton(label: String, sizeDp: Int): MaterialButton = MaterialButton(context).apply {

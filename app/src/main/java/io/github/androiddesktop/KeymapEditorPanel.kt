@@ -90,7 +90,9 @@ object KeymapEditorPanel {
             profile = profile.copy(controls = profile.controls + preset(KeymapControl.TYPE_DPAD, "方向", 0.2f, 0.74f))
             render()
         })
-        root.addView(actions)
+        root.addView(android.widget.HorizontalScrollView(context).apply {
+            addView(actions)
+        })
 
         AlertDialog.Builder(context)
             .setTitle("键位映射 · ${app.label}")
@@ -181,26 +183,8 @@ object KeymapEditorPanel {
     )
 
     private fun smallButton(context: Context, text: String, onClick: () -> Unit): MaterialButton =
-        MaterialButton(context).apply {
+        BuiltinMaterialActions.tonal(context).apply {
             this.text = text
-            isAllCaps = false
-            textSize = 11f
-            minWidth = 0
-            minimumWidth = 0
-            minHeight = dp(context, 34)
-            cornerRadius = dp(context, 12)
-            insetTop = 0
-            insetBottom = 0
-            setPadding(dp(context, 10), 0, dp(context, 10), 0)
-            setTextColor(Color.WHITE)
-            backgroundTintList = android.content.res.ColorStateList.valueOf(
-                android.graphics.Color.argb(
-                    235,
-                    Color.red(Material3Tokens.Primary),
-                    Color.green(Material3Tokens.Primary),
-                    Color.blue(Material3Tokens.Primary),
-                ),
-            )
             setOnClickListener { onClick() }
         }
 

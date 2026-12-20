@@ -100,11 +100,16 @@ class AppMarketPanel(
         addView(selfRow)
 
         val searchLayout = TextInputLayout(context).apply {
-            hint = "搜索应用名称 / 描述 / 分类"
-            boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_OUTLINE
-            setBoxCornerRadii(dp(14).toFloat(), dp(14).toFloat(), dp(14).toFloat(), dp(14).toFloat())
-            setPadding(0, dp(10), 0, 0)
+            isHintEnabled = false
+            boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_NONE
+            setStartIconDrawable(R.drawable.ic_search_24)
+            endIconMode = TextInputLayout.END_ICON_CLEAR_TEXT
             addView(searchInput.apply {
+                background = null
+                hint = "搜索应用、描述或分类"
+                setTextColor(Material3Tokens.OnSurface)
+                setHintTextColor(Material3Tokens.OnSurfaceVariant)
+                minimumHeight = dp(56)
                 inputType = InputType.TYPE_CLASS_TEXT
                 setSingleLine(true)
                 contentDescription = "androiddesktop-market-search"
@@ -114,7 +119,10 @@ class AppMarketPanel(
                 }
             })
         }
-        addView(searchLayout)
+        addView(searchLayout, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(10)
+        })
+        bindSearchMotion(searchLayout)
 
         chipHost.apply {
             orientation = HORIZONTAL
@@ -736,56 +744,44 @@ class AppMarketPanel(
     }
 
     /** 需要文字的动作（安装 / 更新 / 卸载）：胶囊底，圆角取高度一半。 */
+    // Droid-ify AppListScreen. One spring controls both the corner radius and scale.
+    private fun bindSearchMotion(field: TextInputLayout) {
+        val shape = com.google.android.material.shape.MaterialShapeDrawable().apply {
+            fillColor = android.content.res.ColorStateList.valueOf(Material3Tokens.SurfaceContainer)
+        }
+        field.background = shape
+        val progress = androidx.dynamicanimation.animation.FloatValueHolder(0f)
+        val spring = androidx.dynamicanimation.animation.SpringAnimation(progress, 0f)
+        spring.setSpring(androidx.dynamicanimation.animation.SpringForce(0f)
+            .setDampingRatio(androidx.dynamicanimation.animation.SpringForce.DAMPING_RATIO_NO_BOUNCY))
+        spring.setMinimumVisibleChange(0.001f)
+        fun render(value: Float) {
+            val radius = (32f - 12f * value) * resources.displayMetrics.density
+            shape.setCornerSize(radius)
+            field.scaleX = 1f - 0.03f * value
+            field.scaleY = field.scaleX
+        }
+        render(0f)
+        spring.addUpdateListener { _, value, _ -> render(value) }
+        searchInput.setOnTouchListener { _, event ->
+            val target = when (event.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN -> 1f
+                android.view.MotionEvent.ACTION_CANCEL, android.view.MotionEvent.ACTION_UP -> 0f
+                else -> return@setOnTouchListener false
+            }
+            if (!AppMotion.reducedMotion(context)) spring.animateToFinalPosition(target)
+            false
+        }
+    }
+
     private fun actionButton(text: String, secondary: Boolean = false, onClick: () -> Unit): MaterialButton =
-        MaterialButton(context).apply {
+        (if (secondary) BuiltinMaterialActions.tonal(context) else MaterialButton(context)).apply {
             this.text = text
-            isAllCaps = false
-            textSize = 11.5f
-            minWidth = 0
-            minimumWidth = 0
-            minHeight = dp(44)
-            minimumHeight = dp(44)
-            cornerRadius = dp(22)
-            insetTop = 0
-            insetBottom = 0
-            setPadding(dp(18), 0, dp(18), 0)
-            backgroundTintList = android.content.res.ColorStateList.valueOf(
-                if (secondary) ColorUtils.setAlphaComponent(Material3Tokens.SecondaryContainer, 220)
-                else Material3Tokens.PrimaryContainer,
-            )
-            setTextColor(if (secondary) Material3Tokens.OnSurface else Material3Tokens.OnPrimaryContainer)
-            AppMotion.installPressFeedback(this)
             setOnClickListener { onClick() }
         }
 
-    /**
-     * 常见动作（刷新 / 打开 / 编辑 / 添加到桌面 / 新建）：纯图标、无底、圆形 ripple。
-     * 触达区 48dp，contentDescription 与 tooltip 同步，满足纯图标按钮的可访问性要求。
-     */
     private fun iconAction(iconRes: Int, description: String, onClick: () -> Unit): MaterialButton =
-        MaterialButton(context).apply {
-            text = ""
-            isAllCaps = false
-            minWidth = 0
-            minimumWidth = 0
-            minHeight = dp(48)
-            minimumHeight = dp(48)
-            insetTop = 0
-            insetBottom = 0
-            setPadding(0, 0, 0, 0)
-            cornerRadius = dp(24)
-            setIconResource(iconRes)
-            iconTint = android.content.res.ColorStateList.valueOf(Material3Tokens.OnSurfaceVariant)
-            iconSize = dp(20)
-            iconPadding = 0
-            iconGravity = MaterialButton.ICON_GRAVITY_TEXT_START
-            backgroundTintList = android.content.res.ColorStateList.valueOf(android.graphics.Color.TRANSPARENT)
-            rippleColor = android.content.res.ColorStateList.valueOf(
-                ColorUtils.setAlphaComponent(Material3Tokens.Primary, 56),
-            )
-            contentDescription = description
-            if (android.os.Build.VERSION.SDK_INT >= 26) tooltipText = description
-            AppMotion.installPressFeedback(this)
+        BuiltinMaterialActions.icon(context, iconRes, description).apply {
             setOnClickListener { onClick() }
         }
 

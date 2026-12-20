@@ -483,17 +483,8 @@ class TabbedFileManagerPanel(
 
     /** 新建标签 / 关闭标签统一走 48dp 圆形纯图标按钮，与文件管理工具条同一视觉语言。 */
     private fun iconButton(iconRes: Int, description: Int, action: () -> Unit): View =
-        DesktopCapsuleControls.capsuleButton(
-            context = activity,
-            iconRes = iconRes,
-            description = activity.getString(description),
-            heightPx = dp(48),
-            contentColor = Material3Tokens.OnSurfaceVariant,
-            widthRatio = 1f,
-            filled = false,
-            onClick = { action() },
-        ).apply {
-            if (android.os.Build.VERSION.SDK_INT >= 26) tooltipText = activity.getString(description)
+        io.github.androiddesktop.BuiltinMaterialActions.icon(activity, iconRes, activity.getString(description)).apply {
+            setOnClickListener { action() }
         }
     private fun dp(value: Int) = (value * resources.displayMetrics.density).roundToInt()
 }

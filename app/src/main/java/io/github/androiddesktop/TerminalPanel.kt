@@ -273,21 +273,11 @@ class TerminalPanel(
         applyAppearance()
     }
 
-    private fun toolButton(text: String, onClick: () -> Unit): MaterialButton = MaterialButton(context).apply {
-        this.text = text
-        isAllCaps = false
-        textSize = 11f
-        minWidth = 0
-        minimumWidth = 0
-        minHeight = dp(32)
-        cornerRadius = dp(10)
-        insetTop = 0
-        insetBottom = 0
-        setPadding(dp(10), 0, dp(10), 0)
-        setTextColor(Color.parseColor("#CDE8CD"))
-        backgroundTintList = android.content.res.ColorStateList.valueOf(Color.parseColor("#26302A"))
-        setOnClickListener { onClick() }
-    }
+    private fun toolButton(text: String, onClick: () -> Unit): MaterialButton =
+        BuiltinMaterialActions.tonal(context).apply {
+            this.text = text
+            setOnClickListener { onClick() }
+        }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 }

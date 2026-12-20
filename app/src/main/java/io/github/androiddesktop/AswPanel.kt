@@ -86,10 +86,9 @@ class AswPanel(
             boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_OUTLINE
             addView(path.apply { setSingleLine(true) })
         }, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-        chooseInstaller = MaterialButton(context).apply {
+        chooseInstaller = BuiltinMaterialActions.outlined(context).apply {
             text = "选择安装文件"
             setIconResource(R.drawable.ic_folder_24)
-            iconTint = android.content.res.ColorStateList.valueOf(Material3Tokens.OnPrimary)
             setOnClickListener { onPickInstaller { uri -> importInstaller(uri) } }
         }
         content.addView(chooseInstaller)
@@ -101,7 +100,7 @@ class AswPanel(
                 setOnClickListener { install() }
             }
             addView(installButton)
-            addView(MaterialButton(context).apply {
+            addView(BuiltinMaterialActions.text(context).apply {
                 text = "刷新应用"
                 setOnClickListener { refresh() }
             })
@@ -181,7 +180,10 @@ class AswPanel(
                     setTextColor(Material3Tokens.OnSurface)
                 }, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
                 addView(MaterialButton(context).apply { text = "打开"; setOnClickListener { launch(app.path) } })
-                addView(MaterialButton(context).apply { text = "添加到桌面"; setOnClickListener { onRegister(app) } })
+                addView(BuiltinMaterialActions.tonal(context).apply {
+                    text = "添加到桌面"
+                    setOnClickListener { onRegister(app) }
+                })
             })
         }
     }

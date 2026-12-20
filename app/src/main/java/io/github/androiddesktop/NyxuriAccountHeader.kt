@@ -91,14 +91,26 @@ internal class NyxuriAccountHeader(
         gravity = Gravity.CENTER
         visibility = INVISIBLE
         alpha = 0f
-        for (item in actions) {
+        actions.forEachIndexed { index, item ->
             addView(ImageView(context).apply {
                 contentDescription = item.label
-                setImageDrawable(icon(requireNotNull(item.iconRes), 18, onImage))
+                androidx.appcompat.widget.TooltipCompat.setTooltipText(this, item.label)
+                setImageDrawable(icon(requireNotNull(item.iconRes), 18, Color.WHITE))
                 setPadding(dp(7), dp(7), dp(7), dp(7))
-                background = Material3Tokens.ripple(ColorUtils.setAlphaComponent(onImage, 46), dp(16))
+                fun layer(alpha: Int) = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(ColorUtils.setAlphaComponent(Color.WHITE, alpha))
+                }
+                background = StateListDrawable().apply {
+                    addState(intArrayOf(android.R.attr.state_pressed), layer(92))
+                    addState(intArrayOf(android.R.attr.state_hovered), layer(71))
+                    addState(intArrayOf(android.R.attr.state_focused), layer(71))
+                    addState(intArrayOf(), layer(46))
+                }
                 action(item.onInvoke)
-            }, android.widget.LinearLayout.LayoutParams(dp(32), dp(32)).apply { setMargins(dp(4), 0, dp(4), 0) })
+            }, android.widget.LinearLayout.LayoutParams(dp(32), dp(32)).apply {
+                if (index > 0) marginStart = dp(4)
+            })
         }
     }
     private val clock = object : Runnable {
@@ -126,7 +138,8 @@ internal class NyxuriAccountHeader(
             banner.isActivated = show
             shortcuts.animate().cancel()
             shortcuts.visibility = VISIBLE
-            shortcuts.animate().alpha(if (show) 1f else 0f).setDuration(AppMotion.duration(context, 150L))
+            shortcuts.animate().alpha(if (show) 1f else 0f).setDuration(AppMotion.duration(context, MotionTokens.StateMs))
+                .setInterpolator { sin(it * PI / 2).toFloat() }
                 .withEndAction { if (!show) shortcuts.visibility = INVISIBLE }.start()
         }
         return super.dispatchHoverEvent(event)
@@ -193,7 +206,7 @@ internal class NyxuriAccountHeader(
             else MeasureSpec.getSize(widthMeasureSpec)
         val cover = (w * 0.23f).roundToInt().coerceIn(dp(150), dp(220))
         banner.measure(exact(w), exact(cover))
-        shortcuts.measure(exact(minOf(w, dp(120))), exact(dp(32)))
+        shortcuts.measure(exact(minOf(w, 3 * dp(32) + 2 * dp(4))), exact(dp(32)))
         inset = minOf(dp(20), w / 12)
         val size = minOf(dp(104), (w * 0.42f).roundToInt())
         avatar.measure(exact(size), exact(size))
@@ -344,7 +357,7 @@ internal class NyxuriAccountHeader(
             if (veil <= 0f) return
             val opacity = if (portrait) 0.68f else 0.7f
             canvas.drawColor(Color.argb((255 * opacity * veil).roundToInt(), 0, 0, 0))
-            if (!portrait && isActivated) return
+            if (!portrait && (isActivated || shortcuts.visibility == VISIBLE)) return
             actionIcon.alpha = (245 * veil).roundToInt()
             drawCentered(canvas, actionIcon)
         }

@@ -109,53 +109,16 @@ internal fun materialAction(
     label: String,
     icon: Int = 0,
     onClick: () -> Unit,
-): MaterialButton = MaterialButton(activity).apply {
+): MaterialButton = io.github.androiddesktop.BuiltinMaterialActions.tonal(activity).apply {
     text = label
-    textSize = 12f
-    isAllCaps = false
-    // 圆角 = 高度一半，保证两侧全圆的胶囊；高度不足时也不出现小圆角矩形。
-    cornerRadius = mediaDp(24)
-    backgroundTintList = android.content.res.ColorStateList.valueOf(Material3Tokens.PrimaryContainer)
-    setTextColor(Material3Tokens.OnSurface)
-    if (icon != 0) {
-        setIconResource(icon)
-        iconTint = android.content.res.ColorStateList.valueOf(Material3Tokens.OnSurface)
-        iconSize = mediaDp(18)
-        iconPadding = mediaDp(6)
-        iconGravity = MaterialButton.ICON_GRAVITY_TEXT_START
-    }
-    minWidth = 0
-    minimumWidth = 0
-    minHeight = mediaDp(48)
-    minimumHeight = mediaDp(48)
-    insetTop = 0
-    insetBottom = 0
-    setPadding(mediaDp(16), 0, mediaDp(16), 0)
+    if (icon != 0) setIconResource(icon)
     setOnClickListener { onClick() }
-    contentDescription = label
-    if (android.os.Build.VERSION.SDK_INT >= 26) tooltipText = label
 }
 
-/**
- * 纯图标工具条按钮：无文字、圆形 ripple 触达区，图标来自 Material Icons。
- * 触达区固定 48dp（满足最小可点击尺寸），圆角取 24dp 得到正圆。
- */
 internal fun materialIconAction(activity: Activity, label: String, icon: Int, onClick: () -> Unit): MaterialButton =
-    materialAction(activity, label, icon, onClick).apply {
-        text = ""
-        iconTint = android.content.res.ColorStateList.valueOf(Material3Tokens.OnSurfaceVariant)
-        iconSize = mediaDp(20)
-        iconPadding = 0
-        insetTop = 0; insetBottom = 0
-        setPadding(0, 0, 0, 0)
-        cornerRadius = mediaDp(24)
-        backgroundTintList = android.content.res.ColorStateList.valueOf(android.graphics.Color.TRANSPARENT)
-        rippleColor = android.content.res.ColorStateList.valueOf(
-            androidx.core.graphics.ColorUtils.setAlphaComponent(Material3Tokens.Primary, 56),
-        )
-        contentDescription = label
-        if (android.os.Build.VERSION.SDK_INT >= 26) tooltipText = label
+    io.github.androiddesktop.BuiltinMaterialActions.icon(activity, icon, label).apply {
         layoutParams = LinearLayout.LayoutParams(mediaDp(48), mediaDp(48)).apply { marginEnd = mediaDp(2) }
+        setOnClickListener { onClick() }
     }
 
 internal fun statusLabel(activity: Activity): TextView = TextView(activity).apply {

@@ -141,7 +141,7 @@ class BrowserLibraryPanel(
         searchLayout.apply {
             hint = context.getString(R.string.browser_library_search_hint)
             boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_OUTLINE
-            val radius = dp(20).toFloat()
+            val radius = dp(8).toFloat()
             setBoxCornerRadii(radius, radius, radius, radius)
             setStartIconDrawable(
                 androidx.appcompat.content.res.AppCompatResources.getDrawable(context, R.drawable.ic_search_24),
@@ -570,17 +570,7 @@ class BrowserLibraryPanel(
     }
 
     private fun iconButton(iconRes: Int, descriptionRes: Int, onClick: () -> Unit): MaterialButton =
-        MaterialButton(context).apply {
-            icon = androidx.appcompat.content.res.AppCompatResources.getDrawable(context, iconRes)
-            iconTint = ColorStateList.valueOf(Material3Tokens.OnSurfaceVariant)
-            gravity = Gravity.CENTER
-            setTextColor(Material3Tokens.OnSurfaceVariant)
-            text = null
-            contentDescription = context.getString(descriptionRes)
-            minWidth = dp(48)
-            minHeight = dp(48)
-            isAllCaps = false
-            backgroundTintList = ColorStateList.valueOf(android.graphics.Color.TRANSPARENT)
+        io.github.androiddesktop.BuiltinMaterialActions.icon(context, iconRes, context.getString(descriptionRes)).apply {
             setOnClickListener { onClick() }
         }
 
@@ -619,19 +609,9 @@ class BrowserLibraryPanel(
                 LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = dp(2) },
             )
             row.addView(column, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-            val more = MaterialButton(parent.context).apply {
-                icon = androidx.appcompat.content.res.AppCompatResources.getDrawable(
-                    parent.context,
-                    R.drawable.ic_browser_more_24,
-                )
-                iconTint = ColorStateList.valueOf(Material3Tokens.OnSurfaceVariant)
-                text = null
-                contentDescription = parent.context.getString(R.string.browser_library_more)
-                minWidth = dp(48)
-                minHeight = dp(48)
-                isAllCaps = false
-                backgroundTintList = ColorStateList.valueOf(android.graphics.Color.TRANSPARENT)
-            }
+            val more = io.github.androiddesktop.BuiltinMaterialActions.icon(
+                parent.context, R.drawable.ic_browser_more_24, parent.context.getString(R.string.browser_library_more)
+            )
             row.addView(more, LayoutParams(dp(48), dp(48)))
             return EntryHolder(row, rowTitle, rowUrl, more)
         }

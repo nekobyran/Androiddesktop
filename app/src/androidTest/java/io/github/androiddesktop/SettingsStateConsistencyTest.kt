@@ -1,6 +1,11 @@
 package io.github.androiddesktop
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.content.res.Configuration
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.R as M3
 import android.view.View
 import android.view.ViewGroup
 import android.widget.AdapterView
@@ -62,6 +67,45 @@ class SettingsStateConsistencyTest {
             }
         }
         assertTrue(edit.commit())
+    }
+
+    @Test
+    fun builtinMaterialActionPixels() {
+        instrumentation.runOnMainSync {
+            for (mode in listOf(Configuration.UI_MODE_NIGHT_NO, Configuration.UI_MODE_NIGHT_YES)) {
+                val config = Configuration(context.resources.configuration)
+                config.uiMode = (config.uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or mode
+                val theme = ContextThemeWrapper(context.createConfigurationContext(config), R.style.AppTheme)
+                val actions = listOf(
+                    M3.attr.materialButtonTonalStyle to BuiltinMaterialActions.tonal(theme),
+                    M3.attr.materialButtonOutlinedStyle to BuiltinMaterialActions.outlined(theme),
+                    androidx.appcompat.R.attr.borderlessButtonStyle to BuiltinMaterialActions.text(theme),
+                    M3.attr.materialIconButtonStyle to BuiltinMaterialActions.icon(theme, R.drawable.ic_add_24, "添加"),
+                )
+                for ((attr, actual) in actions) {
+                    val reference = MaterialButton(theme, null, attr)
+                    if (attr == M3.attr.materialIconButtonStyle) reference.setIconResource(R.drawable.ic_add_24)
+                    else {
+                        actual.text = "打开"
+                        reference.text = actual.text
+                    }
+                    for (enabled in listOf(true, false)) {
+                        fun pixels(button: MaterialButton): Bitmap {
+                            button.isEnabled = enabled
+                            button.measure(0, 0)
+                            button.layout(0, 0, button.measuredWidth, button.measuredHeight)
+                            button.jumpDrawablesToCurrentState()
+                            val bitmap = Bitmap.createBitmap(button.width, button.height, Bitmap.Config.ARGB_8888)
+                            button.draw(Canvas(bitmap))
+                            return bitmap
+                        }
+                        val expected = pixels(reference)
+                        val rendered = pixels(actual)
+                        assertTrue("style=$attr mode=$mode enabled=$enabled", expected.sameAs(rendered))
+                    }
+                }
+            }
+        }
     }
 
     @Test

@@ -80,7 +80,13 @@ class IdePanel(
     private val projectTitle = TextView(context)
     private val projectSubtitle = TextView(context)
 
-    private val welcomeShell = LinearLayout(context)
+    private val welcomeShell = object : LinearLayout(context) {
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val width = MeasureSpec.getSize(widthMeasureSpec)
+            welcomeRail.visibility = if (width < dp(720)) View.GONE else View.VISIBLE
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+        }
+    }
     private val editorShell = LinearLayout(context)
     private val welcomeRail = LinearLayout(context)
     private var projectQuery = ""
@@ -195,7 +201,7 @@ class IdePanel(
         topBar.orientation = LinearLayout.HORIZONTAL
         topBar.gravity = Gravity.CENTER_VERTICAL
         topBar.setBackgroundColor(Material3Tokens.SurfaceContainer)
-        topBar.setPaddingRelative(dp(6), 0, dp(6), 0)
+        topBar.setPaddingRelative(dp(6), 0, dp(12), 0)
         topBar.addView(iconButton(R.drawable.ic_browser_back_24, "返回项目") { returnToProjects() }, LinearLayout.LayoutParams(dp(44), dp(44)))
         topBar.addView(iconButton(R.drawable.ic_menu_24, "工程面板") { toggleDrawer() }, LinearLayout.LayoutParams(dp(44), dp(44)))
 
@@ -286,9 +292,6 @@ class IdePanel(
         welcomeRail.addView(pillButton("终端", false, R.drawable.ic_terminal_24) { showEditor(); selectBottomTab(2); setBottomExpanded(true) }, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, dp(48)))
         welcomeRail.addView(pillButton("SDK", false, R.drawable.ic_build_24) { sdkMenu() }, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, dp(48)))
         welcomeShell.addView(welcomeRail, LinearLayout.LayoutParams(dp(220), LayoutParams.MATCH_PARENT))
-        welcomeShell.addOnLayoutChangeListener { _, left, _, right, _, _, _, _, _ ->
-            welcomeRail.visibility = if (right - left < dp(720)) View.GONE else View.VISIBLE
-        }
         welcome.isFillViewport = true
         welcomeHost.orientation = LinearLayout.VERTICAL
         welcomeHost.setPadding(dp(28), dp(24), dp(28), dp(24))
@@ -1797,53 +1800,14 @@ class IdePanel(
         }
 
     private fun iconButton(iconRes: Int, description: String, onClick: () -> Unit): MaterialButton =
-        MaterialButton(context).apply {
-            text = ""
-            isAllCaps = false
-            minWidth = 0
-            minimumWidth = 0
-            minHeight = dp(44)
-            minimumHeight = dp(44)
-            insetTop = 0
-            insetBottom = 0
-            setPadding(0, 0, 0, 0)
-            cornerRadius = dp(22)
-            setIconResource(iconRes)
-            iconTint = ColorStateList.valueOf(Material3Tokens.OnSurfaceVariant)
-            iconSize = dp(20)
-            iconPadding = 0
-            iconGravity = MaterialButton.ICON_GRAVITY_TEXT_START
-            backgroundTintList = ColorStateList.valueOf(Color.TRANSPARENT)
-            rippleColor = ColorStateList.valueOf(ColorUtils.setAlphaComponent(Material3Tokens.Primary, 56))
-            contentDescription = description
+        io.github.androiddesktop.BuiltinMaterialActions.icon(context, iconRes, description).apply {
             setOnClickListener { onClick() }
         }
 
     private fun pillButton(label: String, primary: Boolean, iconRes: Int = 0, onClick: () -> Unit): MaterialButton =
-        MaterialButton(context).apply {
+        (if (primary) MaterialButton(context) else io.github.androiddesktop.BuiltinMaterialActions.outlined(context)).apply {
             text = label
-            isAllCaps = false
-            textSize = 12.5f
-            minWidth = 0
-            minimumWidth = 0
-            minHeight = dp(44)
-            minimumHeight = dp(44)
-            insetTop = 0
-            insetBottom = 0
-            setPadding(dp(16), 0, dp(16), 0)
-            cornerRadius = dp(22)
-            if (iconRes != 0) {
-                setIconResource(iconRes)
-                iconSize = dp(18)
-                iconPadding = dp(8)
-                iconGravity = MaterialButton.ICON_GRAVITY_TEXT_START
-                iconTint = ColorStateList.valueOf(if (primary) Material3Tokens.OnPrimary else Material3Tokens.Primary)
-            }
-            backgroundTintList = ColorStateList.valueOf(if (primary) Material3Tokens.Primary else Color.TRANSPARENT)
-            setTextColor(if (primary) Material3Tokens.OnPrimary else Material3Tokens.OnSurface)
-            strokeWidth = if (primary) 0 else dp(1)
-            strokeColor = ColorStateList.valueOf(Material3Tokens.OutlineVariant)
-            rippleColor = ColorStateList.valueOf(ColorUtils.setAlphaComponent(Material3Tokens.Primary, 56))
+            if (iconRes != 0) setIconResource(iconRes)
             setOnClickListener { onClick() }
         }
 

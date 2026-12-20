@@ -123,7 +123,7 @@ class FileManagerPanel(
     }
     private lateinit var statusView: TextView
     private lateinit var zipButton: View
-    private lateinit var viewToggleButton: View
+    private lateinit var viewToggleButton: MaterialButton
     private var zipListingPath: String? = null
         private lateinit var upButton: View
         private lateinit var backButton: View
@@ -441,7 +441,7 @@ class FileManagerPanel(
             createFolderButton = iconAction(R.drawable.ic_folder_add_24, "新建文件夹") { showCreateFolderDialog() }
                 .also { row.addView(it, LayoutParams(dp(48), dp(48))) }
         }
-        pasteButton = iconAction(R.drawable.ic_paste_24, "粘贴") { pasteClipboard() }.apply { isEnabled = false; alpha = 0.38f }
+        pasteButton = iconAction(R.drawable.ic_paste_24, "粘贴") { pasteClipboard() }.apply { isEnabled = false }
         if (selectionMode == null) {
             row.addView(pasteButton, LayoutParams(dp(48), dp(48)).apply { leftMargin = dp(2) })
             multiSelectButton = iconAction(R.drawable.ic_select_all_24, "多选") {
@@ -450,7 +450,7 @@ class FileManagerPanel(
         }
         zipButton = iconAction(R.drawable.ic_archive_24, "创建 ZIP") {
             zipListingPath?.let { archives.create(it, directoryAdapter.currentList) }
-        }.apply { isEnabled = false; alpha = 0.38f }
+        }.apply { isEnabled = false }
         if (selectionMode == null) row.addView(zipButton, LayoutParams(dp(48), dp(48)).apply { leftMargin = dp(2) })
         viewToggleButton = iconAction(R.drawable.ic_view_grid_24, "切换为网格视图") { toggleViewMode() }
         row.addView(viewToggleButton, LayoutParams(dp(48), dp(48)).apply { leftMargin = dp(2) })
@@ -535,7 +535,7 @@ class FileManagerPanel(
             boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_OUTLINE
             endIconMode = TextInputLayout.END_ICON_DROPDOWN_MENU
             boxStrokeColor = Material3Tokens.Outline
-            val corner = dp(MaterialSurfaceControls.CORNER_DP).toFloat()
+            val corner = dp(12).toFloat()
             setBoxCornerRadii(corner, corner, corner, corner)
             visibility = View.GONE
         }
@@ -559,17 +559,7 @@ class FileManagerPanel(
             textSize = 9.5f
             maxLines = 2
         }
-                accessButton = MaterialButton(activity).apply {
-            isAllCaps = false
-            textSize = 9.5f
-            backgroundTintList = android.content.res.ColorStateList.valueOf(Material3Tokens.PrimaryContainer)
-            setTextColor(Material3Tokens.OnSurface)
-            cornerRadius = dp(24)
-            minimumHeight = dp(48)
-            minHeight = dp(48)
-            minWidth = 0
-            setPadding(dp(14), 0, dp(14), 0)
-        }
+        accessButton = io.github.androiddesktop.BuiltinMaterialActions.tonal(activity)
         accessBar.addView(accessText, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
         accessBar.addView(accessButton, LayoutParams(LayoutParams.WRAP_CONTENT, dp(48)).apply { leftMargin = dp(6) })
         right.addView(accessBar, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
@@ -1284,12 +1274,6 @@ class FileManagerPanel(
         val restricted = isRestrictedPath(currentPath)
         box.addView(MaterialButton(activity).apply {
             text = if (restricted) "授权 Android/data 访问" else "授予文件访问权限"
-            isAllCaps = false
-            textSize = 10f
-            backgroundTintList = android.content.res.ColorStateList.valueOf(Material3Tokens.PrimaryContainer)
-            cornerRadius = dp(24)
-            setPadding(dp(18), 0, dp(18), 0)
-            setTextColor(Material3Tokens.OnSurface)
             setOnClickListener { if (restricted) requestRestrictedAccess() else controller.requestBroadStorageAccess() }
         }, LayoutParams(LayoutParams.WRAP_CONTENT, dp(48)))
         listMessageHost.addView(box, FrameLayout.LayoutParams(-1, -2))
@@ -1345,6 +1329,10 @@ class FileManagerPanel(
                 dp(10),
             )
         }
+        accessText.setTextColor(
+            if (accessButton.visibility == View.VISIBLE) Material3Tokens.OnTertiaryContainer
+            else Material3Tokens.OnSecondaryContainer
+        )
         syncAccessBarVisibility()
     }
 
@@ -1898,10 +1886,10 @@ class FileManagerPanel(
         var selectedRow: View? = null
         locationButtons.forEach { (path, item) ->
             val selected = File(path).absolutePath == normalizedCurrent
-            item.label.setTextColor(if (selected) Material3Tokens.OnSurface else Material3Tokens.OnSurfaceVariant)
+            item.label.setTextColor(if (selected) Material3Tokens.OnPrimaryContainer else Material3Tokens.OnSurfaceVariant)
             item.label.typeface = if (selected) android.graphics.Typeface.DEFAULT_BOLD else android.graphics.Typeface.DEFAULT
             item.icon.imageTintList = android.content.res.ColorStateList.valueOf(
-                if (selected) Material3Tokens.Primary else Material3Tokens.OnSurfaceVariant,
+                if (selected) Material3Tokens.OnPrimaryContainer else Material3Tokens.OnSurfaceVariant,
             )
             if (selected) selectedRow = item.row
         }
@@ -1916,44 +1904,21 @@ class FileManagerPanel(
         setActionEnabled(upButton, currentParentPath != null)
     }
 
-    /**
-     * 工具条纯图标按钮：统一走 [DesktopCapsuleControls.capsuleButton] 的圆形触达区，
-     * 图标取自 Material Icons，颜色走 token，hover/press 只留 ripple。
-     */
-    private fun iconAction(iconRes: Int, description: String, onClick: () -> Unit): View =
-        DesktopCapsuleControls.capsuleButton(
-            context = activity,
-            iconRes = iconRes,
-            description = description,
-            heightPx = dp(48),
-            contentColor = Material3Tokens.OnSurfaceVariant,
-            widthRatio = 1f,
-            filled = false,
-            onClick = { onClick() },
-        ).apply {
-            if (android.os.Build.VERSION.SDK_INT >= 26) tooltipText = description
+    private fun iconAction(iconRes: Int, description: String, onClick: () -> Unit): MaterialButton =
+        io.github.androiddesktop.BuiltinMaterialActions.icon(activity, iconRes, description).apply {
+            setOnClickListener { onClick() }
         }
 
-    /** 图标按钮的禁用态：View 没有 MaterialButton 的禁用着色，用透明度表达。 */
     private fun setActionEnabled(view: View, enabled: Boolean) {
         view.isEnabled = enabled
-        view.alpha = if (enabled) 1f else 0.38f
     }
 
     /** 列表 / 网格切换：只切布局管理器与条目类型，数据源不变，用渐隐避免硬跳。 */
     private fun toggleViewMode() {
         gridMode = !gridMode
         viewToggleButton.contentDescription = if (gridMode) "切换为列表视图" else "切换为网格视图"
-        if (android.os.Build.VERSION.SDK_INT >= 26) {
-            viewToggleButton.tooltipText = viewToggleButton.contentDescription
-        }
-        (viewToggleButton as? ViewGroup)?.let { host ->
-            if (host.childCount > 0 && host.getChildAt(0) is ImageView) {
-                (host.getChildAt(0) as ImageView).setImageResource(
-                    if (gridMode) R.drawable.ic_view_list_24 else R.drawable.ic_view_grid_24,
-                )
-            }
-        }
+        androidx.appcompat.widget.TooltipCompat.setTooltipText(viewToggleButton, viewToggleButton.contentDescription)
+        viewToggleButton.setIconResource(if (gridMode) R.drawable.ic_view_list_24 else R.drawable.ic_view_grid_24)
         columnHeader.visibility = if (gridMode || shortLayout) View.GONE else View.VISIBLE
         MaterialSurfaceControls.crossFade(listHost) {
             listView.layoutManager = if (gridMode) {

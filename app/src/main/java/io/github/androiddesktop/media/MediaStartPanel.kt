@@ -16,7 +16,7 @@ class MediaStartPanel(
 ) : BuiltinMediaPanel(activity) {
     private val titleView = TextView(activity).apply {
         text = title
-        textSize = 26f
+        setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_HeadlineSmall)
         setTextColor(Material3Tokens.OnSurface)
         gravity = Gravity.CENTER
     }
@@ -32,7 +32,7 @@ class MediaStartPanel(
             })
             addView(statusLabel(activity).apply {
                 // 列出当前种类支持的格式，避免用户试探性点击才知道能不能打开。
-                text = "支持格式：" + kind.extensions.sorted().joinToString("、")
+                text = "支持 " + kind.extensions.sorted().joinToString("、")
                 gravity = Gravity.CENTER
             })
             addView(materialAction(
