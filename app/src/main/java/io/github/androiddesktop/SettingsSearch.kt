@@ -108,8 +108,8 @@ internal object SettingsSearch {
             "刷新附近网络", "系统网络设置",
         ),
         Category.Bluetooth to listOf(
-            "已配对设备", "搜索附近蓝牙设备", "蓝牙设备", "蓝牙",
-            "系统蓝牙设置",
+            "已配对设备", "配对新设备", "附近蓝牙设备", "蓝牙",
+            "蓝牙适配器", "高级设置", "系统蓝牙设置",
         ),
         Category.Remote to listOf(
             "6 位配对码", "连接方式", "永久配对", "已配对控制端",
@@ -145,6 +145,8 @@ internal object SettingsSearch {
     )
 
     private val synonyms = mapOf(
+        "配对新设备" to "pair new device bluetooth pairing 添加设备",
+        "附近蓝牙设备" to "搜索附近蓝牙设备 nearby scan 蓝牙扫描",
         "管理工作区" to "workspace 重排 命名 顺序",
         "多指手势" to "gesture swipe 三指 四指",
         "窗口预览" to "preview",

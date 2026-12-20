@@ -84,6 +84,22 @@ Rust 的 4 个用例覆盖顺序、移动边界、空区清理和历史目标。
 
 Android 保留宿主窗口控制按钮、窄屏返回操作和跟随系统的主题开关。蓝牙、语言与地区使用 Android 已开放的系统入口。逐帧曲线采样可验证时序和数学参数，不能替代同条件的渲染画面对比。
 
+## 0.2.7 的侧栏和已连接设备
+
+侧栏采用 [NexusNavRow](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/plugins/settings/NexusNavRow.qml) 的颜色过渡和 [ConnectedRect](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/ui/ConnectedRect.qml) 的圆角动画。行背景、图标底色和图标颜色在 200 毫秒内变化。圆角单独使用 500 毫秒的 expressiveDefaultSpatial 曲线。按下时圆角为 12 dp，选中为 32 dp，普通行按分组位置使用 28 或 4 dp。点击输入框外部会解除编辑焦点，Escape 优先退出搜索。
+
+参照 [已连接设备](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/plugins/settings/ConnectedDevicesPage.qml)、[配对新设备](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/plugins/settings/BluetoothPairingPage.qml) 和 [设备详情](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/plugins/settings/BluetoothDevicePage.qml)。窄窗中从子页返回已连接设备，再返回分类。宽窗中返回上级时保留左侧选中项。直接搜索“附近蓝牙设备”可以定位到子页，搜索和窗口恢复不会自动扫描。
+
+Android 使用[经典蓝牙发现和配对接口](https://developer.android.com/develop/connectivity/bluetooth/find-bluetooth-devices)。主动点击配对入口且权限已授予时开始搜索。缺少权限时提供授权入口。退出配对页时只尝试停止本窗口启动的扫描。系统处理配对确认、断开和取消配对。已配对设备沿用工程的 CORE 连接请求，受理请求不等于连接成功。这里没有实现 BlueZ 专属的信任、屏蔽和唤醒开关，也没有添加 BLE 扫描。
+
+### 侧栏和子页验收记录
+
+参考 [VerticalFadeFlickable](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/ui/VerticalFadeFlickable.qml)，列表仅在可以继续滚动的一侧使用可见高度 20% 的渐隐区。上下留白随列表移动。选中项留出 16 dp 边距，以免文字贴住边缘。
+
+Android 15 模拟器通过 SettingsStateConsistencyTest.bluetoothSubpageAndBackStack 和 navShapeAndColorFrames。前者测了 440 dp 窄窗、960 dp 宽窗、配对子页返回顺序和切换分类。实际从启动器输入“bluetooth pairing”，可以打开配对子页，在没有附近设备权限时看到授权说明，点返回进入已连接设备。没有连接真实蓝牙外设，未验证扫描结果、配对确认或连接成功。
+
+在两倍密度下对首行选中和取消选中各采集 51 帧，每 10 毫秒取一帧。Android 端绘制真实行背景，Qt Quick 6.10.2 端使用上游 ConnectedRect 的矩形和 QEasingCurve、QVariantAnimation 计算的同时间点数值。上下圆角以小端 Float32 保存，行背景和图标底色以 32 位 ARGB 保存。共 1632 字节一致。480 × 136 的行背景合计 6658560 个像素中有 35626 个不同，最大单通道差值为 7。此结果不含图标、文字、按压或整窗合成。原始证据见 test/longterm 中的 android-nav138、qt-nav138 和 nyx138 文件。
+
 ## 0.2.6 的滑块和下拉菜单
 
 滑块参照 [PreferenceSlider](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/ui/PreferenceSlider.qml)。点击按落点取值，拖动按原值加上手指移动距离占轨道宽度的比例取值。拖动时手柄跟手，文字和预览按步长取整，松手才保存。取消拖动会恢复数值与预览。滚轮每次调整一个步长，键盘沿用 Material Slider 的操作。为便于在触摸屏滚动长页面，Android 使用系统触摸阈值区分点击、横向拖动与纵向滚动。

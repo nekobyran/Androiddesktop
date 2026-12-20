@@ -71,6 +71,110 @@ class SettingsStateConsistencyTest {
     }
 
     @Test
+    fun bluetoothSubpageAndBackStack() {
+        onMain {
+            val settings = panel(mutableListOf())
+            fun layout(dp: Int) {
+                val width = (dp * settings.resources.displayMetrics.density).toInt()
+                settings.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(960, View.MeasureSpec.EXACTLY))
+                settings.layout(0, 0, width, 960)
+            }
+            layout(440)
+            assertEquals(null, settings.visiblePage())
+            val hit = SettingsSearch.find(context, "bluetooth pairing", DesktopDisplayMode.Desktop)
+                .first { it.anchor == "配对新设备" }
+            settings.openPage(hit.page.name, hit.anchor)
+            layout(440)
+            assertEquals("BluetoothPairing", settings.visiblePage())
+            val back = requireNotNull(panelContentDescription(settings, "返回已连接设备"))
+            assertEquals(View.VISIBLE, back.visibility)
+            assertTrue(settings.handleBack())
+            assertEquals("Bluetooth", settings.visiblePage())
+            assertTrue(settings.handleBack())
+            assertEquals(null, settings.visiblePage())
+            assertTrue(!settings.handleBack())
+            settings.openPage("BluetoothPairing")
+            layout(960)
+            assertEquals("BluetoothPairing", settings.visiblePage())
+            assertTrue(settings.handleBack())
+            assertEquals("Bluetooth", settings.visiblePage())
+            assertTrue(!settings.handleBack())
+            settings.openPage("Bluetooth", "附近蓝牙设备")
+            settings.openPage("Appearance")
+            assertEquals("Appearance", settings.visiblePage())
+            assertEquals(View.GONE, back.visibility)
+            assertTrue(!settings.handleBack())
+        }
+    }
+
+    @Test
+    fun navShapeAndColorFrames() {
+        val frames = Bitmap.createBitmap(480, 136 * 102, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(frames)
+        val timeline = StringBuilder("selected,ms,top,bottom,fill,badge\n")
+        onMain {
+            val config = Configuration(context.resources.configuration).apply { densityDpi = 320 }
+            val theme = ContextThemeWrapper(context.createConfigurationContext(config), R.style.AppTheme)
+            Material3Tokens.bind(theme)
+            val nav = DesktopNavList(theme, iconSizeDp = 24, onSelected = {})
+            val row = nav.javaClass.declaredMethods.single { it.name == "buildRow" }.run {
+                isAccessible = true
+                invoke(nav, DesktopNavList.Item(1, "账户", R.drawable.ic_account_circle_24, "个人资料"), false, true, false)
+                    as ViewGroup
+            }
+            val state = nav.javaClass.getDeclaredField("rowStates").run {
+                isAccessible = true
+                (get(nav) as List<*>).single()!!
+            }
+            fun field(name: String): Any = state.javaClass.getDeclaredField(name).run {
+                isAccessible = true
+                requireNotNull(get(state))
+            }
+            val active = state.javaClass.getDeclaredMethod("setActive", Boolean::class.javaPrimitiveType,
+                Boolean::class.javaPrimitiveType).apply { isAccessible = true }
+            val palette = listOf(Material3Tokens.SurfaceContainerLow, Material3Tokens.SurfaceContainerHigh,
+                Material3Tokens.SecondaryContainer, Material3Tokens.Primary)
+            context.openFileOutput("nav-colors.txt", Context.MODE_PRIVATE).use {
+                it.write(palette.joinToString(" ") { c -> "%06x".format(c and 0xffffff) }.toByteArray())
+            }
+            canvas.drawColor(Material3Tokens.SurfaceContainerLow)
+            row.measure(View.MeasureSpec.makeMeasureSpec(480, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(136, View.MeasureSpec.EXACTLY))
+            row.layout(0, 0, 480, 136)
+            row.background.setBounds(0, 0, row.width, row.height)
+            var index = 0
+            for (select in listOf(true, false)) {
+                active.invoke(state, select, true)
+                val color = field("colorMotion") as android.animation.ValueAnimator
+                val corner = field("cornerMotion") as android.animation.ValueAnimator
+                color.pause()
+                corner.pause()
+                assertEquals(200L, color.duration)
+                assertEquals(500L, corner.duration)
+                for (ms in 0..500 step 10) {
+                    color.currentPlayTime = minOf(ms.toLong(), color.duration)
+                    corner.currentPlayTime = ms.toLong()
+                    val radii = field("radii") as FloatArray
+                    timeline.append("${if (select) 1 else 0},$ms,${radii[0]},${radii[2]},${field("color")},${field("badgeColor")}\n")
+                    canvas.save()
+                    canvas.translate(0f, 136f * index++)
+                    row.background.draw(canvas)
+                    canvas.restore()
+                }
+                color.end()
+                corner.end()
+            }
+        }
+        context.openFileOutput("nav.png", Context.MODE_PRIVATE).use {
+            assertTrue(frames.compress(Bitmap.CompressFormat.PNG, 100, it))
+        }
+        context.openFileOutput("nav.csv", Context.MODE_PRIVATE).use {
+            it.write(timeline.toString().toByteArray())
+        }
+    }
+
+    @Test
     fun preferenceSliderFrames() {
         val frames = Bitmap.createBitmap(480, 56 * 72, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(frames)

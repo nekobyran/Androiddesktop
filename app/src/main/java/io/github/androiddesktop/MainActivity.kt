@@ -1914,6 +1914,9 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         onboardingPermissions?.onRequestPermissionsResult(requestCode)
+        if (requestCode == 4208 || requestCode == 4210) {
+            settingsPanels.values.toList().forEach { it.onBluetoothPermissionResult(requestCode) }
+        }
         if (requestCode == notificationPermissionRequestCode) {
             val granted = grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED
             if (granted) {

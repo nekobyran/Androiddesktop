@@ -112,7 +112,17 @@ class DesktopSettingsPanel(
     private val wifiConnections = DesktopWifiConnections(context, {
         if (isAttachedToWindow && selectedCategory == Category.Wifi) renderCategory(Category.Wifi, false)
     }, { reason -> offerRadioSettings("Wi-Fi 连接", reason, Settings.ACTION_WIFI_SETTINGS) })
-    private val discoveredBluetooth = linkedMapOf<String, android.bluetooth.BluetoothDevice>()
+    private val discovery = SettingsDiscovery(context)
+    private sealed interface BluetoothPage {
+        data object Overview : BluetoothPage
+        data object Pairing : BluetoothPage
+        data class Saved(val name: String, val address: String) : BluetoothPage
+    }
+    private var bluetoothPage: BluetoothPage = BluetoothPage.Overview
+    private var renderedBluetoothPage: BluetoothPage = BluetoothPage.Overview
+    private var bluetoothScroll = 0
+    private var pendingScan = false
+    private var pendingBluetoothPermission = 0
     private class BluetoothConnection(val address: String, val name: String) {
         var waiting = true
         var request = "正在向 CORE 提交连接请求"
@@ -124,12 +134,20 @@ class DesktopSettingsPanel(
         override fun onReceive(context: Context, intent: Intent) {
             @Suppress("DEPRECATION")
             val device = intent.getParcelableExtra<android.bluetooth.BluetoothDevice>(android.bluetooth.BluetoothDevice.EXTRA_DEVICE)
-            if (device == null) return
+            if (intent.action == BluetoothAdapter.ACTION_DISCOVERY_FINISHED) {
+                if (!discovery.scanning) return
+                discovery.finished()
+            } else if (intent.action == BluetoothAdapter.ACTION_STATE_CHANGED) {
+                if (DesktopRadioState.bluetooth(context) != DesktopRadioState.On) discovery.leave()
+            } else if (device == null) return
             when (intent.action) {
-                android.bluetooth.BluetoothDevice.ACTION_FOUND -> discoveredBluetooth[device.address] = device
-                android.bluetooth.BluetoothDevice.ACTION_BOND_STATE_CHANGED -> Unit
+                BluetoothAdapter.ACTION_DISCOVERY_FINISHED, BluetoothAdapter.ACTION_STATE_CHANGED -> Unit
+                android.bluetooth.BluetoothDevice.ACTION_FOUND -> if (device == null || !discovery.found(device)) return
+                android.bluetooth.BluetoothDevice.ACTION_BOND_STATE_CHANGED -> if (device != null) {
+                    discovery.bondChanged(device, intent.getIntExtra(android.bluetooth.BluetoothDevice.EXTRA_BOND_STATE, -1))
+                }
                 else -> {
-                    val current = bluetoothConnection?.takeIf { it.address == device.address } ?: return
+                    val current = bluetoothConnection?.takeIf { it.address == device?.address } ?: return
                     current.observed = when (intent.action) {
                         android.bluetooth.BluetoothDevice.ACTION_ACL_CONNECTED -> "蓝牙链路已连接"
                         android.bluetooth.BluetoothDevice.ACTION_ACL_DISCONNECTED -> "蓝牙链路已断开"
@@ -184,8 +202,42 @@ class DesktopSettingsPanel(
         narrowPanel || state.displayMode == DesktopDisplayMode.Android &&
             resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
 
-    internal fun visiblePage(): String? =
-        selectedCategory.name.takeIf { !compactSettings() || compactDetailOpen }
+    internal fun visiblePage(): String? {
+        if (compactSettings() && !compactDetailOpen) return null
+        return if (bluetoothPage == BluetoothPage.Pairing) "BluetoothPairing" else selectedCategory.name
+    }
+
+    private fun onBluetoothChild() = selectedCategory == Category.Bluetooth && bluetoothPage != BluetoothPage.Overview
+
+    override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean {
+        if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN) {
+            val input = findFocus() as? android.widget.EditText
+            if (input != null) {
+                val box = android.graphics.Rect()
+                input.getDrawingRect(box)
+                offsetDescendantRectToMyCoords(input, box)
+                if (!box.contains(event.x.toInt(), event.y.toInt())) {
+                    context.getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+                        ?.hideSoftInputFromWindow(input.windowToken, 0)
+                    input.clearFocus()
+                    if (contentHost.isShown) contentHost.requestFocus()
+                }
+            }
+        }
+        return super.dispatchTouchEvent(event)
+    }
+
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        if (event.keyCode == android.view.KeyEvent.KEYCODE_ESCAPE && event.action == android.view.KeyEvent.ACTION_DOWN) {
+            if (searchInput.hasFocus() || !searchInput.text.isNullOrEmpty()) {
+                searchInput.text?.clear()
+                finishSearchInput()
+                return true
+            }
+            if (handleBack()) return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
 
     private fun finishSearchInput() {
         if (!searchInput.hasFocus()) return
@@ -196,19 +248,30 @@ class DesktopSettingsPanel(
     }
 
     internal fun openPage(page: String, anchor: String? = null) {
-        val target = Category.valueOf(page)
+        val pairing = page == "BluetoothPairing" || page == "Bluetooth" &&
+            (anchor == "配对新设备" || anchor == "附近蓝牙设备")
+        val target = if (pairing) Category.Bluetooth else Category.valueOf(page)
+        val nextPage = if (pairing) BluetoothPage.Pairing else BluetoothPage.Overview
+        val changingChild = bluetoothPage != nextPage
+        switchBluetoothPage(nextPage)
         finishSearchInput()
         if (searchInput.text?.isNotEmpty() == true) searchInput.text?.clear()
         val direction = if (target.ordinal > selectedCategory.ordinal) 1 else -1
-        val transition = target != selectedCategory && contentHost.isShown
+        val transition = (target != selectedCategory || changingChild) && contentHost.isShown
         selectedCategory = target
         compactDetailOpen = true
         navigation.check(selectedCategory.menuId, animate = transition)
-        renderCategory(selectedCategory, transition, direction, anchor)
+        renderCategory(selectedCategory, transition, if (pairing) 1 else direction, anchor?.takeUnless { it == "配对新设备" })
         applyAdaptiveLayout()
     }
 
     fun handleBack(): Boolean {
+        if (onBluetoothChild()) {
+            switchBluetoothPage(BluetoothPage.Overview)
+            renderCategory(Category.Bluetooth, true, -1)
+            applyAdaptiveLayout()
+            return true
+        }
         if (!compactSettings() || !compactDetailOpen) return false
         compactDetailOpen = false
         applyAdaptiveLayout(animate = true)
@@ -225,7 +288,17 @@ class DesktopSettingsPanel(
             LayoutParams.MATCH_PARENT,
         )
         contentHost.layoutParams = LayoutParams(if (compact) LayoutParams.MATCH_PARENT else 0, LayoutParams.MATCH_PARENT, if (compact) 0f else 1f)
-        pageBack?.visibility = if (compactSettings()) View.VISIBLE else View.GONE
+        pageBack?.apply {
+            visibility = if (compact || onBluetoothChild()) View.VISIBLE else View.GONE
+            contentDescription = if (onBluetoothChild()) "返回已连接设备" else "返回设置分类"
+        }
+        if (!compact) {
+            for (pane in listOf(navigationSide, contentHost)) {
+                pane.animate().cancel()
+                pane.alpha = 1f
+                pane.translationY = 0f
+            }
+        }
         if (compact && animate) {
             val target = if (compactDetailOpen) contentHost else navigationSide
             target.animate().cancel()
@@ -263,6 +336,19 @@ class DesktopSettingsPanel(
         addView(buildBody(), LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
     }
 
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        if (selectedCategory == Category.Bluetooth) observeBluetooth()
+    }
+
+    override fun onVisibilityAggregated(isVisible: Boolean) {
+        super.onVisibilityAggregated(isVisible)
+        if (!isVisible && bluetoothPage == BluetoothPage.Pairing) {
+            pendingScan = false
+            discovery.stop()
+        }
+    }
+
     override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
         super.onWindowFocusChanged(hasWindowFocus)
         if (hasWindowFocus && (awaitingRadioPermission || selectedCategory == Category.Wifi || selectedCategory == Category.Bluetooth || selectedCategory == Category.Account)) {
@@ -273,6 +359,9 @@ class DesktopSettingsPanel(
 
     override fun onDetachedFromWindow() {
         searchReveal.cancel()
+        discovery.leave()
+        pendingScan = false
+        pendingBluetoothPermission = 0
         wifiConnections.detach()
         if (bluetoothReceiverRegistered) {
             context.unregisterReceiver(bluetoothReceiver)
@@ -523,8 +612,9 @@ class DesktopSettingsPanel(
             val wasDetailOpen = compactDetailOpen
             compactDetailOpen = true
             finishSearchInput()
-            if (next != selectedCategory) {
-                val direction = if (next.ordinal >= selectedCategory.ordinal) 1 else -1
+            if (next != selectedCategory || onBluetoothChild()) {
+                val direction = if (next.ordinal > selectedCategory.ordinal) 1 else -1
+                switchBluetoothPage(BluetoothPage.Overview)
                 selectedCategory = next
                 renderCategory(next, animate = !compactSettings() || wasDetailOpen, direction = direction)
             } else if (next == Category.Remote) {
@@ -594,7 +684,7 @@ class DesktopSettingsPanel(
                 clear.visibility = View.VISIBLE
                 clear.animate().alpha(if (shown) 1f else 0f)
                     .setDuration(AppMotion.duration(context, 150L))
-                    .setInterpolator(android.view.animation.PathInterpolator(0.31f, 0.94f, 0.34f, 1f))
+                    .setInterpolator(SettingsCurves.load(context).fastEffects)
                     .withEndAction { if (!shown) clear.visibility = View.INVISIBLE }.start()
                 applyCategoryFilter(s?.toString().orEmpty())
             }
@@ -642,12 +732,23 @@ class DesktopSettingsPanel(
     private fun renderCategory(category: Category, animate: Boolean, direction: Int = 1, anchor: String? = null) {
         // Re-rendering the same category (for example after the Root grant) must not jump the page
         // back to the top: keep the scroll offset of the page that is currently visible.
-        val restoreY = if (category == renderedCategory) renderedPage?.scrollY ?: 0 else 0
-        pageTitle.text = category.label
+        val leaf = bluetoothPage
+        val restoreY = when {
+            category == Category.Bluetooth && leaf != renderedBluetoothPage ->
+                if (leaf == BluetoothPage.Overview) bluetoothScroll else 0
+            category == renderedCategory -> renderedPage?.scrollY ?: 0
+            else -> 0
+        }
+        pageTitle.text = when (leaf) {
+            BluetoothPage.Overview -> category.label
+            BluetoothPage.Pairing -> "配对新设备"
+            is BluetoothPage.Saved -> leaf.name
+        }
         searchReveal.cancel()
         pageBody.show(direction, animate) {
             val content = page(category)
             renderedCategory = category
+            renderedBluetoothPage = leaf
             renderedPage = content
             if (anchor != null) searchReveal.show(content, anchor)
             else if (restoreY > 0) content.doOnPreDraw { content.scrollTo(0, restoreY) }
@@ -1311,58 +1412,144 @@ class DesktopSettingsPanel(
             }.show()
     }
 
+    private fun switchBluetoothPage(next: BluetoothPage) {
+        if (bluetoothPage == next) return
+        if (bluetoothPage == BluetoothPage.Overview) {
+            bluetoothScroll = if (renderedCategory == Category.Bluetooth) renderedPage?.scrollY ?: 0 else 0
+        }
+        if (bluetoothPage == BluetoothPage.Pairing) {
+            pendingScan = false
+            discovery.leave()
+        }
+        bluetoothPage = next
+    }
+
+    private fun openBluetoothChild(next: BluetoothPage) {
+        switchBluetoothPage(next)
+        renderCategory(Category.Bluetooth, true)
+        applyAdaptiveLayout()
+    }
+
+    private fun requestBluetoothPermission(scan: Boolean) {
+        val activity = context as? Activity ?: return
+        pendingBluetoothPermission = if (scan) 4210 else 4208
+        val permissions = if (scan) discovery.permissions() else arrayOf(Manifest.permission.BLUETOOTH_CONNECT)
+        activity.requestPermissions(permissions, pendingBluetoothPermission)
+    }
+
+    internal fun onBluetoothPermissionResult(code: Int) {
+        if (code != pendingBluetoothPermission) return
+        pendingBluetoothPermission = 0
+        if (!isAttachedToWindow) return
+        pendingScan = code == 4210 && discovery.permitted() && bluetoothPage == BluetoothPage.Pairing && isShown
+        if (selectedCategory == Category.Bluetooth || selectedCategory == Category.Account) {
+            renderCategory(selectedCategory, false)
+        }
+    }
+
     private fun buildBluetoothPage(parent: LinearLayout) = with(parent) {
-        var radio = DesktopRadioState.bluetooth(context)
-        val devices = LinearLayout(context).apply { orientation = VERTICAL }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-            ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
-        ) {
-            radio = DesktopRadioState.NearbyPermission
-        } else if (radio.checked != null) {
+        val radio = DesktopRadioState.bluetooth(context)
+        val adapter = context.getSystemService(android.bluetooth.BluetoothManager::class.java)?.adapter
+        if (this@DesktopSettingsPanel.isAttachedToWindow) observeBluetooth()
+        val leaf = bluetoothPage
+        if (leaf == BluetoothPage.Pairing) addView(sectionHeader("附近蓝牙设备"))
+        if (leaf == BluetoothPage.Overview) {
+            addView(actionRow("蓝牙", radio.label, R.drawable.ic_bluetooth_24) {
+                if (radio == DesktopRadioState.Off) {
+                    context.startActivity(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                } else openSystemBluetooth()
+            })
+            addView(sectionHeader("已配对设备"))
+        }
+        if (radio == DesktopRadioState.NearbyPermission) {
+            val pairing = leaf == BluetoothPage.Pairing
+            addView(radioPermissionRow("授予附近设备权限",
+                if (pairing) "搜索并配对蓝牙设备需要附近设备权限。" else "读取已配对的蓝牙设备需要附近设备权限。") {
+                requestBluetoothPermission(pairing)
+            })
+        } else if (radio != DesktopRadioState.On || adapter == null) {
+            addView(actionRow("蓝牙状态", radio.label, R.drawable.ic_bluetooth_24) { openSystemBluetooth() })
+        } else {
             try {
-                val adapter = BluetoothAdapter.getDefaultAdapter()
-                if (adapter == null) {
-                    radio = DesktopRadioState.NoBluetooth
-                } else {
-                    val paired = adapter.bondedDevices.orEmpty().map { (it.name ?: "蓝牙设备") to it.address }.sortedBy { it.first }
-                    if (paired.isEmpty()) devices.addView(infoRow("已配对设备", "没有已配对设备"))
-                    for ((name, address) in paired) {
-                        devices.addView(actionRow(name, "$address · 点击连接") {
-                            connectBondedBluetooth(name, address)
-                        })
-                    }
-                    if (radio == DesktopRadioState.On) {
-                        for (device in discoveredBluetooth.values) {
-                            if (device.bondState == android.bluetooth.BluetoothDevice.BOND_BONDED) continue
-                            devices.addView(actionRow(device.name ?: "未知设备", "${device.address} · 点击配对") {
-                                pairBluetoothDevice(device)
+                when (leaf) {
+                    BluetoothPage.Overview -> {
+                        val saved = adapter.bondedDevices.orEmpty().sortedBy { it.name ?: it.address }
+                        if (saved.isEmpty()) addView(infoRow("已配对设备", "没有已配对设备"))
+                        for (device in saved) {
+                            val name = device.name ?: "蓝牙设备"
+                            val address = device.address
+                            val connection = bluetoothConnection?.takeIf { it.address == address }
+                            addView(actionRow(name, connection?.observed ?: connection?.request ?: address,
+                                R.drawable.ic_bluetooth_24) {
+                                openBluetoothChild(BluetoothPage.Saved(name, address))
                             })
                         }
-                        devices.addView(actionRow("搜索附近蓝牙设备", "搜索后点击设备配对") { startBluetoothDiscovery(adapter) })
+                    }
+                    BluetoothPage.Pairing -> buildNearbyDevices(this, adapter)
+                    is BluetoothPage.Saved -> {
+                        val saved = adapter.bondedDevices.orEmpty().firstOrNull { it.address == leaf.address }
+                        addView(sectionHeader("连接"))
+                        val status = bluetoothConnection?.takeIf { it.address == leaf.address }
+                        if (saved == null) addView(infoRow("配对状态", "设备不在已配对列表中"))
+                        else addView(actionRow("连接", status?.request ?: "请求连接已配对设备", R.drawable.ic_bluetooth_24) {
+                            connectBondedBluetooth(leaf.name, leaf.address)
+                        }.apply { isEnabled = status?.waiting != true })
+                        status?.observed?.let { addView(infoRow("系统反馈", it)) }
+                        addView(sectionHeader("设备信息"))
+                        addView(infoRow("地址", leaf.address))
+                        addView(infoRow("蓝牙适配器", adapter.name ?: "本机"))
                     }
                 }
             } catch (_: SecurityException) {
-                devices.removeAllViews()
-                radio = DesktopRadioState.bluetooth(context)
-                if (radio != DesktopRadioState.NearbyPermission) {
-                    devices.addView(infoRow("蓝牙设备", "系统拒绝读取设备信息，请检查应用的附近设备权限。"))
-                }
+                addView(infoRow("蓝牙设备", "系统拒绝读取设备信息，请检查附近设备权限"))
             }
         }
-        addView(infoRow("蓝牙", radio.label))
-        if (radio.checked != null) bluetoothConnection?.let { selection ->
-            addView(infoRow("连接请求 · ${selection.name}", selection.request))
-            selection.observed?.let { addView(infoRow("系统反馈 · ${selection.name}", it)) }
-        }
-        if (radio == DesktopRadioState.NearbyPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            addView(radioPermissionRow("授予附近设备权限", "读取已配对的蓝牙设备需要附近设备权限。") {
-                awaitingRadioPermission = true
-                (context as? Activity)?.requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_SCAN), 4208)
+        if (leaf == BluetoothPage.Overview) {
+            addView(actionRow("配对新设备", "搜索并配对附近的蓝牙设备", R.drawable.ic_add_24) {
+                pendingScan = true
+                openBluetoothChild(BluetoothPage.Pairing)
             })
-        } else if (devices.childCount > 0) addView(devices)
-        addView(actionRow("系统蓝牙设置", "连接或断开已配对设备") {
-            context.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+            addView(sectionHeader("蓝牙适配器"))
+            addView(infoRow("本机蓝牙", radio.label))
+            addView(sectionHeader("高级设置"))
+        }
+        addView(actionRow("系统蓝牙设置", "在系统中管理可发现性、断开连接或取消配对") { openSystemBluetooth() })
+    }
+
+    private fun openSystemBluetooth() {
+        context.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+
+    private fun buildNearbyDevices(parent: LinearLayout, adapter: BluetoothAdapter) = with(parent) {
+        if (!discovery.permitted()) {
+            addView(radioPermissionRow("授予搜索权限", "搜索附近蓝牙设备需要系统授权。") {
+                requestBluetoothPermission(true)
+            })
+            return@with
+        }
+        if (pendingScan && this@DesktopSettingsPanel.isShown) {
+            pendingScan = false
+            discovery.start(adapter)
+        }
+        if (discovery.scanning) {
+            addView(com.google.android.material.progressindicator.LinearProgressIndicator(context).apply {
+                isIndeterminate = true
+                contentDescription = "正在搜索附近设备"
+            }, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        }
+        addView(actionRow(if (discovery.scanning) "停止搜索" else "搜索附近蓝牙设备",
+            discovery.message, R.drawable.ic_bluetooth_24) {
+            if (discovery.scanning) discovery.stop() else pendingScan = true
+            renderCategory(Category.Bluetooth, false)
         })
+        for (device in discovery.devices.sortedBy { it.name ?: it.address }) {
+            val pairing = device.bondState == android.bluetooth.BluetoothDevice.BOND_BONDING
+            addView(actionRow(device.name ?: "未知设备", if (pairing) "正在配对…" else device.address,
+                R.drawable.ic_bluetooth_24) {
+                discovery.beginPairing(device)
+                renderCategory(Category.Bluetooth, false)
+            }.apply { isEnabled = !pairing })
+        }
     }
 
     private fun connectBondedBluetooth(name: String, address: String) {
@@ -1370,8 +1557,7 @@ class DesktopSettingsPanel(
             ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
         ) {
             renderCategory(selectedCategory, false)
-            awaitingRadioPermission = true
-            (context as? Activity)?.requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT), 4208)
+            requestBluetoothPermission(false)
             return
         }
         if (bluetoothConnection?.let { it.address == address && it.waiting } == true) return
@@ -1394,43 +1580,12 @@ class DesktopSettingsPanel(
         }
     }
 
-    private fun pairBluetoothDevice(device: android.bluetooth.BluetoothDevice) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-            ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
-        ) {
-            renderCategory(Category.Bluetooth, false)
-            awaitingRadioPermission = true
-            (context as? Activity)?.requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT), 4208)
-            return
-        }
-        try {
-            val paired = device.createBond()
-            DesktopFeedback.show(this, if (paired) "已请求配对，请确认系统提示" else "无法发起配对，请使用系统蓝牙设置")
-        } catch (_: SecurityException) {
-            DesktopFeedback.show(this, "系统拒绝配对，请检查应用的附近设备权限。")
-            renderCategory(Category.Bluetooth, false)
-        }
-    }
-
-    private fun startBluetoothDiscovery(adapter: BluetoothAdapter) {
-        val permission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Manifest.permission.BLUETOOTH_SCAN else Manifest.permission.ACCESS_FINE_LOCATION
-        if (ContextCompat.checkSelfPermission(context, permission) != PackageManager.PERMISSION_GRANTED) {
-            awaitingRadioPermission = true
-            (context as? Activity)?.requestPermissions(arrayOf(permission), 4210)
-            return
-        }
-        observeBluetooth()
-        discoveredBluetooth.clear()
-        val message = try {
-            if (adapter.startDiscovery()) "正在搜索附近设备" else "搜索未启动，请检查蓝牙状态"
-        } catch (_: SecurityException) { "系统拒绝搜索蓝牙设备，请检查应用的扫描权限。" }
-        DesktopFeedback.show(this, message)
-        renderCategory(Category.Bluetooth, false)
-    }
 
     private fun observeBluetooth() {
         if (bluetoothReceiverRegistered) return
         val filter = IntentFilter(android.bluetooth.BluetoothDevice.ACTION_FOUND).apply {
+            addAction(BluetoothAdapter.ACTION_DISCOVERY_FINISHED)
+            addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
             addAction(android.bluetooth.BluetoothDevice.ACTION_BOND_STATE_CHANGED)
             addAction(android.bluetooth.BluetoothDevice.ACTION_ACL_CONNECTED)
             addAction(android.bluetooth.BluetoothDevice.ACTION_ACL_DISCONNECTED)

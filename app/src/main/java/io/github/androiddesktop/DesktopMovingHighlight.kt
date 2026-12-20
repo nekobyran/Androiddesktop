@@ -5,7 +5,6 @@ import android.content.res.ColorStateList
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.View
-import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -106,7 +105,15 @@ internal class DesktopNavList(
         addView(highlight, LayoutParams(LayoutParams.MATCH_PARENT, dp(rowHeightDp)))
         addView(rows, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
     }
-    private val scroll = ScrollView(context).apply {
+    private val scroll = object : ScrollView(context) {
+        override fun getTopFadingEdgeStrength() = if (canScrollVertically(-1)) 1f else 0f
+        override fun getBottomFadingEdgeStrength() = if (canScrollVertically(1)) 1f else 0f
+
+        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+            super.onSizeChanged(w, h, oldw, oldh)
+            if (isVerticalFadingEdgeEnabled) setFadingEdgeLength(h / 5)
+        }
+    }.apply {
         isVerticalScrollBarEnabled = false
         overScrollMode = OVER_SCROLL_IF_CONTENT_SCROLLS
         addView(content, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
@@ -116,7 +123,7 @@ internal class DesktopNavList(
     private var selectedId: Int? = null
     private var pendingAnimate = false
     private val rowStates = mutableListOf<RowState>()
-    private val stateInterpolator = PathInterpolator(0.34f, 0.8f, 0.34f, 1f)
+    private val curves by lazy { SettingsCurves.load(context) }
 
     init {
         addView(scroll, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
@@ -131,10 +138,11 @@ internal class DesktopNavList(
         val describedFlags = next.map { it.description.isNotEmpty() }
         val grouped = describedFlags.any { it }
         val inset = if (grouped) dp(16) else 0
-        scroll.setPadding(0, inset, 0, inset)
-        scroll.clipToPadding = !grouped
+        // The margin scrolls with the rows. Padding the viewport would leave an
+        // unfaded strip of the previous row above the mask.
+        rows.setPadding(0, inset, 0, inset)
         scroll.isVerticalFadingEdgeEnabled = grouped
-        if (grouped) scroll.setFadingEdgeLength(dp(16))
+        if (grouped && scroll.height > 0) scroll.setFadingEdgeLength(scroll.height / 5)
         fun append(index: Int) {
             val item = next[index]
             val hasDescription = describedFlags[index]
@@ -196,7 +204,8 @@ internal class DesktopNavList(
         private var overlay = 0f
         private var overlayTarget = 0f
         private var overlayAnimator: android.animation.ValueAnimator? = null
-        private var animator: android.animation.ValueAnimator? = null
+        private var colorMotion: android.animation.ValueAnimator? = null
+        private var cornerMotion: android.animation.ValueAnimator? = null
         private var color = 0
         private var badgeColor = 0
         private var iconColor = 0
@@ -210,6 +219,7 @@ internal class DesktopNavList(
             if (!described || active == checked) return
             active = checked
             animateToTarget(animate)
+            if (animate && !AppMotion.reducedMotion(root.context)) animateColors()
         }
 
         fun updateInteraction() {
@@ -229,7 +239,7 @@ internal class DesktopNavList(
             overlayAnimator?.cancel()
             overlayAnimator = android.animation.ValueAnimator.ofFloat(overlay, next).apply {
                 duration = AppMotion.duration(root.context, 150L)
-                interpolator = PathInterpolator(0.31f, 0.94f, 0.34f, 1f)
+                interpolator = curves.fastEffects
                 addUpdateListener {
                     overlay = it.animatedValue as Float
                     contentShape?.setColor(ColorUtils.blendARGB(color, Material3Tokens.OnSurface, overlay))
@@ -240,8 +250,8 @@ internal class DesktopNavList(
 
         fun cancelAnimation() {
             overlayAnimator?.cancel()
-            animator?.cancel()
-            animator = null
+            colorMotion?.cancel()
+            cornerMotion?.cancel()
         }
 
         private fun targetColor(): Int =
@@ -269,64 +279,52 @@ internal class DesktopNavList(
         }
 
         private fun snapToTarget() {
-            animator?.cancel()
-            animator = null
-            apply(targetColor(), targetBadgeColor(), targetIconColor(), targetRadii())
+            colorMotion?.cancel()
+            cornerMotion?.cancel()
+            applyColors(targetColor(), targetBadgeColor(), targetIconColor())
+            applyCorners(targetRadii())
         }
 
         private fun animateToTarget(animate: Boolean) {
-            val nextColor = targetColor()
-            val nextBadge = targetBadgeColor()
-            val nextIcon = targetIconColor()
-            val nextRadii = targetRadii()
-            animator?.cancel()
-            animator = null
             if (!animate || AppMotion.reducedMotion(root.context)) {
-                apply(nextColor, nextBadge, nextIcon, nextRadii)
+                snapToTarget()
                 return
             }
-            val fromColor = color
-            val fromBadge = badgeColor
-            val fromIcon = iconColor
-            val fromRadii = radii.copyOf()
-            animator = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
-                duration = 200L
-                interpolator = stateInterpolator
-                addUpdateListener { frame ->
-                    val progress = frame.animatedFraction
-                    val blendedRadii = FloatArray(4) { i ->
-                        fromRadii[i] + (nextRadii[i] - fromRadii[i]) * progress
-                    }
-                    apply(
-                        ColorUtils.blendARGB(fromColor, nextColor, progress),
-                        ColorUtils.blendARGB(fromBadge, nextBadge, progress),
-                        ColorUtils.blendARGB(fromIcon, nextIcon, progress),
-                        blendedRadii,
-                    )
-                }
-                start()
+            val nextRadii = targetRadii()
+            cornerMotion?.cancel()
+            val from = radii.copyOf()
+            cornerMotion = curves.defaultSpatial.animate { fraction ->
+                for (i in radii.indices) radii[i] = (from[i] + (nextRadii[i] - from[i]) * fraction).toFloat()
+                applyCorners(radii)
             }
         }
 
-        private fun apply(color: Int, badgeColor: Int, iconColor: Int, radii: FloatArray) {
-            this.color = color
-            this.badgeColor = badgeColor
-            this.iconColor = iconColor
-            radii.copyInto(this.radii)
-            contentShape?.apply {
-                setColor(ColorUtils.blendARGB(color, Material3Tokens.OnSurface, overlay))
-                setCornerRadii(
-                    floatArrayOf(
-                        radii[0], radii[0],
-                        radii[1], radii[1],
-                        radii[2], radii[2],
-                        radii[3], radii[3],
-                    ),
-                )
-                invalidateSelf()
+        private fun animateColors() {
+            val fromColor = color
+            val fromBadge = badgeColor
+            val fromIcon = iconColor
+            val nextColor = targetColor()
+            val nextBadge = targetBadgeColor()
+            val nextIcon = targetIconColor()
+            colorMotion?.cancel()
+            colorMotion = curves.effects.animate { progress ->
+                fun blend(a: Int, b: Int) = ColorUtils.blendARGB(a, b, progress.toFloat())
+                applyColors(blend(fromColor, nextColor), blend(fromBadge, nextBadge), blend(fromIcon, nextIcon))
             }
+        }
+
+        private fun applyColors(fill: Int, badge: Int, glyph: Int) {
+            color = fill
+            badgeColor = badge
+            iconColor = glyph
+            contentShape?.setColor(ColorUtils.blendARGB(color, Material3Tokens.OnSurface, overlay))
             badgeShape?.setColor(badgeColor)
             icon.imageTintList = ColorStateList.valueOf(iconColor)
+        }
+
+        private fun applyCorners(values: FloatArray) {
+            if (values !== radii) values.copyInto(radii)
+            contentShape?.cornerRadii = FloatArray(8) { radii[it / 2] }
         }
     }
 
@@ -383,6 +381,7 @@ internal class DesktopNavList(
     private fun buildDescribedRow(item: Item, initialActive: Boolean, first: Boolean, last: Boolean): View {
         val titleView = TextView(context).apply {
             text = item.label
+            includeFontPadding = false
             gravity = Gravity.START or Gravity.CENTER_VERTICAL
             setTextColor(Material3Tokens.OnSurface)
             textSize = textSizeSp
@@ -391,6 +390,7 @@ internal class DesktopNavList(
         }
         val descriptionView = TextView(context).apply {
             text = item.description
+            includeFontPadding = false
             gravity = Gravity.START or Gravity.CENTER_VERTICAL
             setTextColor(Material3Tokens.OnSurfaceVariant)
             textSize = 11f
@@ -406,6 +406,7 @@ internal class DesktopNavList(
         }
         val badge = FrameLayout(context).apply {
             background = badgeShape
+            iconView.translationY = dp(1f)
             addView(iconView, FrameLayout.LayoutParams(dp(iconSizeDp), dp(iconSizeDp), Gravity.CENTER))
         }
         val textColumn = LinearLayout(context).apply {
@@ -465,10 +466,10 @@ internal class DesktopNavList(
             scroll.post {
                 if (selectedId == id && row.parent === rows && row.height > 0 && scroll.height > 0) {
                     val top = scroll.scrollY
-                    val viewport = scroll.height - scroll.paddingTop - scroll.paddingBottom
+                    val viewport = scroll.height
                     val y = when {
-                        row.top < top -> row.top
-                        row.bottom > top + viewport -> row.bottom - viewport
+                        row.top < top + rows.paddingTop -> row.top - rows.paddingTop
+                        row.bottom > top + viewport - rows.paddingBottom -> row.bottom + rows.paddingBottom - viewport
                         else -> top
                     }
                     // An active ScrollView scroller consumes the next DOWN even at zero distance.
