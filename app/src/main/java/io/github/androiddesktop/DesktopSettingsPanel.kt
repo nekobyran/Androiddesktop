@@ -1673,6 +1673,12 @@ class DesktopSettingsPanel(
             "窗口快捷键",
             "Meta+←/→ 聚焦 · Meta+Ctrl+←/→ 重排 · Meta+V 浮动切换 · Meta+Shift+V 平铺/浮动焦点切换 · Meta+Shift+F 全屏 · Meta+Q 关闭",
         ))
+        val bindings = shortcutStore.load()
+        val expand = bindings.getValue(DesktopShortcutAction.ExpandColumn).displayLabel()
+        val edges = bindings.getValue(DesktopShortcutAction.MaximizeEdges).displayLabel()
+        addView(actionRow("列宽与窗口边缘",
+            "$expand 将空余宽度分给当前列，$edges 将窗口铺到工作区边缘。点按修改快捷键。",
+            R.drawable.ic_keyboard_24) { openPage("Shortcuts") })
         addView(infoRow("最小化", "Alt+M 最小化当前窗口"))
         addView(infoRow("自由窗口", if (state.displayMode == DesktopDisplayMode.Android) {
             "移动模式中的自有应用全屏打开。"

@@ -94,6 +94,7 @@ internal object SettingsSearch {
         Category.Window to listOf(
             "niri 工作区", "管理工作区", "多指手势", "热角",
             "窗口快捷键",
+            "列宽与窗口边缘",
             "窗口与工作区快捷键", "布局与动画", "窗口管理方式", "窗口弹出动画",
             "窗口关闭动画", "Dock / 运行栏恢复动画", "应用窗口顶栏", "标题栏高度",
             "标题栏模糊半径", "应用窗口标题栏高斯模糊", "应用窗口标题栏倒影", "窗口资源策略",
@@ -145,6 +146,7 @@ internal object SettingsSearch {
     )
 
     private val synonyms = mapOf(
+        "列宽与窗口边缘" to "expand column maximize edges 扩展列宽 铺满窗口",
         "配对新设备" to "pair new device bluetooth pairing 添加设备",
         "附近蓝牙设备" to "搜索附近蓝牙设备 nearby scan 蓝牙扫描",
         "管理工作区" to "workspace 重排 命名 顺序",

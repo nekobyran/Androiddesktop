@@ -6,6 +6,7 @@ pub const NIRI_WINDOW_RECORD_WIDTH: usize = 12;
 pub const NIRI_WINDOW_FLAG_FLOATING: i32 = 1;
 pub const NIRI_WINDOW_FLAG_FULL_HEIGHT: i32 = 2;
 pub const NIRI_WINDOW_FLAG_MAXIMIZED: i32 = 4;
+pub const NIRI_WINDOW_FLAG_EDGES: i32 = 8;
 
 pub const NIRI_ACTION_ADD: i32 = 0;
 pub const NIRI_ACTION_REMOVE: i32 = 1;
@@ -41,6 +42,8 @@ pub const NIRI_ACTION_RESET_HEIGHT: i32 = 30;
 pub const NIRI_ACTION_EXPEL_WINDOW: i32 = 31;
 pub const NIRI_ACTION_CONSUME_WINDOW: i32 = 32;
 pub const NIRI_ACTION_PACK_GRID: i32 = 33;
+pub const NIRI_ACTION_EXPAND_COLUMN_TO_AVAILABLE_WIDTH: i32 = 34;
+pub const NIRI_ACTION_MAXIMIZE_EDGES: i32 = 35;
 
 pub const NIRI_HEIGHT_THIRD: i32 = 1;
 pub const NIRI_HEIGHT_HALF: i32 = 2;
@@ -109,6 +112,7 @@ struct NiriWindow {
     floating: bool,
     full_height: bool,
     maximized: bool,
+    maximized_to_edges: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -163,6 +167,10 @@ fn flags(window: &NiriWindow) -> i32 {
         NIRI_WINDOW_FLAG_MAXIMIZED
     } else {
         0
+    }) | (if window.maximized_to_edges {
+        NIRI_WINDOW_FLAG_EDGES
+    } else {
+        0
     })
 }
 
@@ -203,6 +211,7 @@ impl NiriState {
                 floating: record[11] & NIRI_WINDOW_FLAG_FLOATING != 0,
                 full_height: record[11] & NIRI_WINDOW_FLAG_FULL_HEIGHT != 0,
                 maximized: record[11] & NIRI_WINDOW_FLAG_MAXIMIZED != 0,
+                maximized_to_edges: record[11] & NIRI_WINDOW_FLAG_EDGES != 0,
             };
             if window.id <= 0 {
                 return Err(format!("niri window id must be positive: {}", window.id));
@@ -481,6 +490,21 @@ impl NiriState {
         let usable_width = (self.viewport_width - self.gap * 2).max(1);
         let mut world_x = self.gap;
         for column in columns {
+            if column.rows.len() == 1 && self.windows[column.rows[0]].maximized_to_edges {
+                let left = world_x - self.gap;
+                self.windows[column.rows[0]].bounds = NiriRect {
+                    left,
+                    top: 0,
+                    right: left + self.viewport_width,
+                    bottom: self.viewport_height,
+                };
+                world_x = left + self.viewport_width;
+                continue;
+            }
+            // A newly stacked row or leaving tab mode restores ordinary tiling.
+            for &row in &column.rows {
+                self.windows[row].maximized_to_edges = false;
+            }
             let (width_numerator, width_denominator) = if column.maximized {
                 (1, 1)
             } else {
@@ -2179,6 +2203,217 @@ mod tests {
             assert!(window.bounds.left >= 0 && window.bounds.right <= VIEWPORT_WIDTH);
             assert!(window.bounds.top >= 0 && window.bounds.bottom <= VIEWPORT_HEIGHT);
         }
+    }
+
+    #[test]
+    fn niri_expand_column_to_available_width_keeps_visible_neighbor_and_hidden_window() {
+        let state = add(&empty(), 5, -1, 1, 2, NIRI_HEIGHT_HALF);
+        let state = add(&state, 10, -1, 1, 3, NIRI_HEIGHT_HALF);
+        let mut state = add(&state, 11, -1, 1, 3, NIRI_HEIGHT_HALF);
+        let visible = [10, 11];
+        state[2] = 0;
+        let state = niri_layout(&state, &visible, VIEWPORT_WIDTH, VIEWPORT_HEIGHT, GAP).unwrap();
+        let hidden_before = by_id(&state, 5);
+        let neighbor_before = by_id(&state, 10);
+        let expanded = act(
+            &state,
+            &visible,
+            NIRI_ACTION_EXPAND_COLUMN_TO_AVAILABLE_WIDTH,
+        );
+        let snapshot = niri_snapshot(&expanded).unwrap();
+        assert_eq!(snapshot.focused_window_id, 11);
+        assert_eq!(snapshot.scroll_x, 0);
+        assert_eq!(by_id(&expanded, 5), hidden_before);
+        assert_eq!(by_id(&expanded, 10), neighbor_before);
+        let active = by_id(&expanded, 11);
+        assert_eq!(
+            (
+                active.column_id,
+                active.column_sequence,
+                active.width_numerator,
+                active.width_denominator,
+                active.maximized,
+                active.bounds
+            ),
+            (
+                2,
+                2,
+                592,
+                888,
+                false,
+                NiriRect {
+                    left: 308,
+                    top: GAP,
+                    right: 888,
+                    bottom: VIEWPORT_HEIGHT - GAP
+                }
+            )
+        );
+    }
+
+    #[test]
+    fn niri_expand_column_to_available_width_aligns_leftmost_visible_column() {
+        let mut state = empty();
+        for id in [10, 20, 30, 40] {
+            state = add(&state, id, -1, 1, 3, NIRI_HEIGHT_HALF);
+        }
+        let visible = [10, 20, 30, 40];
+        state = focus_window(&state, &visible, 30);
+        state[2] = 200;
+        state = niri_layout(&state, &visible, VIEWPORT_WIDTH, VIEWPORT_HEIGHT, GAP).unwrap();
+        let before_10 = by_id(&state, 10);
+        let before_20 = by_id(&state, 20);
+        let before_40 = by_id(&state, 40);
+        let expanded = act(
+            &state,
+            &visible,
+            NIRI_ACTION_EXPAND_COLUMN_TO_AVAILABLE_WIDTH,
+        );
+        let snapshot = niri_snapshot(&expanded).unwrap();
+        assert_eq!(snapshot.focused_window_id, 30);
+        assert_eq!(snapshot.scroll_x, 296);
+        assert_eq!(by_id(&expanded, 10), before_10);
+        assert_eq!(by_id(&expanded, 20), before_20);
+        let after_40 = by_id(&expanded, 40);
+        assert_eq!(
+            (
+                after_40.column_id,
+                after_40.column_sequence,
+                after_40.width_numerator,
+                after_40.width_denominator,
+                after_40.maximized,
+                after_40.bounds
+            ),
+            (
+                before_40.column_id,
+                before_40.column_sequence,
+                before_40.width_numerator,
+                before_40.width_denominator,
+                before_40.maximized,
+                NiriRect {
+                    left: 1196,
+                    top: GAP,
+                    right: 1480,
+                    bottom: VIEWPORT_HEIGHT - GAP
+                }
+            )
+        );
+        let active = by_id(&expanded, 30);
+        assert_eq!(
+            (
+                active.width_numerator,
+                active.width_denominator,
+                active.maximized,
+                active.bounds
+            ),
+            (
+                592,
+                888,
+                false,
+                NiriRect {
+                    left: 604,
+                    top: GAP,
+                    right: 1184,
+                    bottom: VIEWPORT_HEIGHT - GAP
+                }
+            )
+        );
+    }
+
+    #[test]
+    fn niri_expand_column_toggles_full_width_when_only_active_column_is_visible() {
+        let state = add(&empty(), 10, -1, 1, 2, NIRI_HEIGHT_HALF);
+        let visible = [10];
+        let expanded = act(
+            &state,
+            &visible,
+            NIRI_ACTION_EXPAND_COLUMN_TO_AVAILABLE_WIDTH,
+        );
+        let active = by_id(&expanded, 10);
+        assert_eq!(
+            (
+                active.width_numerator,
+                active.width_denominator,
+                active.maximized,
+                active.bounds
+            ),
+            (
+                1,
+                2,
+                true,
+                NiriRect {
+                    left: GAP,
+                    top: GAP,
+                    right: VIEWPORT_WIDTH - GAP,
+                    bottom: VIEWPORT_HEIGHT - GAP
+                }
+            )
+        );
+        assert_eq!(niri_snapshot(&expanded).unwrap().scroll_x, 0);
+        let repeated = act(
+            &expanded,
+            &visible,
+            NIRI_ACTION_EXPAND_COLUMN_TO_AVAILABLE_WIDTH,
+        );
+        assert_eq!(
+            niri_snapshot(&repeated).unwrap(),
+            niri_snapshot(&expanded).unwrap()
+        );
+        let restored = act(&expanded, &visible, NIRI_ACTION_TOGGLE_MAXIMIZE_COLUMN);
+        let restored_active = by_id(&restored, 10);
+        assert_eq!(
+            (
+                restored_active.width_numerator,
+                restored_active.width_denominator,
+                restored_active.maximized,
+                restored_active.bounds
+            ),
+            (
+                1,
+                2,
+                false,
+                NiriRect {
+                    left: GAP,
+                    top: GAP,
+                    right: 444,
+                    bottom: VIEWPORT_HEIGHT - GAP
+                }
+            )
+        );
+    }
+
+    #[test]
+    fn niri_expand_column_leaves_layout_when_no_space_or_active_not_fully_visible() {
+        let state = add(&empty(), 10, -1, 1, 2, NIRI_HEIGHT_HALF);
+        let state = add(&state, 20, -1, 1, 2, NIRI_HEIGHT_HALF);
+        let visible = [10, 20];
+        let unchanged = act(
+            &state,
+            &visible,
+            NIRI_ACTION_EXPAND_COLUMN_TO_AVAILABLE_WIDTH,
+        );
+        assert_eq!(
+            niri_snapshot(&unchanged).unwrap(),
+            niri_snapshot(&state).unwrap()
+        );
+
+        let mut partial = empty();
+        for id in [10, 20, 30, 40] {
+            partial = add(&partial, id, -1, 1, 3, NIRI_HEIGHT_HALF);
+        }
+        let visible = [10, 20, 30, 40];
+        partial = focus_window(&partial, &visible, 10);
+        partial[2] = GAP;
+        partial = niri_layout(&partial, &visible, VIEWPORT_WIDTH, VIEWPORT_HEIGHT, GAP).unwrap();
+        let partial_unchanged = act(
+            &partial,
+            &visible,
+            NIRI_ACTION_EXPAND_COLUMN_TO_AVAILABLE_WIDTH,
+        );
+        assert_eq!(
+            niri_snapshot(&partial_unchanged).unwrap(),
+            niri_snapshot(&partial).unwrap()
+        );
     }
 
     #[test]

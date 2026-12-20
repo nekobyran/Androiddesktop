@@ -121,6 +121,8 @@
     <string name="shortcut_action_cycle_height">切换行高</string>
     <string name="shortcut_action_reset_height">重置行高</string>
     <string name="shortcut_action_maximize_column">最大化或还原列</string>
+    <string name="shortcut_action_expand_column">将当前列扩展到可用宽度</string>
+    <string name="shortcut_action_maximize_edges">将窗口铺到工作区边缘或还原</string>
     <string name="shortcut_action_grow_width">增加列宽</string>
     <string name="shortcut_action_shrink_width">减少列宽</string>
     <string name="shortcut_action_grow_height">增加行高</string>

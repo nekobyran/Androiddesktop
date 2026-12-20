@@ -220,6 +220,24 @@ internal object LauncherSearchCatalog {
             },
         ),
         LauncherActionSpec(
+            "expand-column", "扩展当前列", "保留完整可见的相邻列，填满剩余宽度", R.drawable.ic_workspace_24,
+            listOf("扩展列宽", "expand column", "可用宽度", "平铺"),
+            available = { canResizeFocused(it, tiledOnly = true) },
+            execute = { host ->
+                closeLauncherForSearchAction(host)
+                host.executeDesktopAction(DesktopShortcutAction.ExpandColumn)
+            },
+        ),
+        LauncherActionSpec(
+            "maximize-edges", "铺到工作区边缘或还原", "保留桌面栏，切换当前窗口的最大化状态", R.drawable.ic_fullscreen_24,
+            listOf("铺满", "窗口最大化", "maximize edges", "还原窗口"),
+            available = { canResizeFocused(it, tiledOnly = false) },
+            execute = { host ->
+                closeLauncherForSearchAction(host)
+                host.executeDesktopAction(DesktopShortcutAction.MaximizeEdges)
+            },
+        ),
+        LauncherActionSpec(
             "fullscreen-window", "切换当前窗口全屏", "切换当前聚焦窗口的全屏状态", R.drawable.ic_fullscreen_24,
             listOf("全屏", "当前窗口", "fullscreen", "window"),
             available = ::launcherFocusedWindowAvailable,
@@ -422,6 +440,13 @@ private fun launcherFocusedWindowAvailable(host: MainActivity.DesktopHost): Bool
     if (!host.isNiriManagerInitialized) return false
     val focused = host.niriManager.snapshot().focusedWindowId
     return focused >= 0 && focused !in host.closingWindowIds && focused !in host.minimizedWindowIds
+}
+
+private fun canResizeFocused(host: MainActivity.DesktopHost, tiledOnly: Boolean): Boolean {
+    if (!launcherFocusedWindowAvailable(host)) return false
+    val window = host.niriManager.snapshot().windows.firstOrNull { it.focused } ?: return false
+    val frame = host.columnViews[window.windowId] as? BorderlessDesktopWindow ?: return false
+    return !frame.fullscreen && (!tiledOnly || !window.floating && !window.maximizedToEdges)
 }
 
 private fun launcherLiveWindows(host: MainActivity.DesktopHost): List<NiriWindowState> {

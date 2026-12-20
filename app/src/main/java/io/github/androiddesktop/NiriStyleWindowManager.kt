@@ -36,6 +36,7 @@ data class NiriWindowState(
     val floating: Boolean,
     val fullHeight: Boolean,
     val focused: Boolean,
+    val maximizedToEdges: Boolean = false,
 )
 
 data class NiriColumnState(
@@ -87,6 +88,7 @@ class NiriStyleWindowManager(private val gapPx: Int) {
     private var viewportHeight = 1
     /** True until the user edits the tiled layout; automatic opening uses it to keep a grid. */
     private var adaptiveGrid = true
+    private val previousFloatingBounds = mutableMapOf<Int, Rect>()
 
     fun setVisibleWindowIds(visibleIds: IntArray): NiriWorkspaceState =
         layout(visibleIds, viewportWidth, viewportHeight)
@@ -153,6 +155,7 @@ class NiriStyleWindowManager(private val gapPx: Int) {
     fun removeWindow(id: Int): NiriWorkspaceState {
         val next = nativeTransition(ACTION_REMOVE, id)
         appsByWindowId.remove(id)
+        previousFloatingBounds.remove(id)
         visibleWindowIds = visibleWindowIds.filterNot { it == id }.toIntArray()
         packedState = next
         if (appsByWindowId.isEmpty()) adaptiveGrid = true
@@ -268,7 +271,28 @@ class NiriStyleWindowManager(private val gapPx: Int) {
 
     fun toggleMaximizeColumn(): NiriWorkspaceState {
         adaptiveGrid = false
-        return commit(nativeTransition(ACTION_TOGGLE_MAXIMIZE_COLUMN))
+        return commit(nativeTransition(ACTION_TOGGLE_MAXIMIZE_COLUMN, arg0 = 1))
+    }
+
+    fun expandColumn(): NiriWorkspaceState {
+        adaptiveGrid = false
+        return commit(nativeTransition(ACTION_EXPAND_COLUMN))
+    }
+
+    fun toggleMaximizeToEdges(tabbed: Boolean = false): NiriWorkspaceState {
+        val state = snapshot()
+        val focused = state.windows.firstOrNull { it.focused } ?: return state
+        val id = focused.windowId
+        adaptiveGrid = false
+        if (focused.floating) {
+            toggleFloating(id)
+            previousFloatingBounds[id] = Rect(focused.bounds)
+        }
+        val restore = if (focused.maximizedToEdges) previousFloatingBounds.remove(id) else null
+        val next = commit(nativeTransition(ACTION_MAXIMIZE_EDGES, id, arg0 = if (tabbed) 1 else 0))
+        if (restore == null) return next
+        toggleFloating(id)
+        return updateBounds(id, restore)
     }
 
     fun adjustWidth(percent: Int): NiriWorkspaceState {
@@ -335,6 +359,7 @@ class NiriStyleWindowManager(private val gapPx: Int) {
                         floating = floating,
                         fullHeight = (packedState[offset + 11] and FLAG_FULL_HEIGHT) != 0,
                         focused = id == focusedWindowId,
+                        maximizedToEdges = (packedState[offset + 11] and FLAG_EDGES) != 0,
                     ),
                 )
                 offset += WINDOW_RECORD_WIDTH
@@ -398,7 +423,11 @@ class NiriStyleWindowManager(private val gapPx: Int) {
 
     private fun commit(next: IntArray): NiriWorkspaceState {
         packedState = next
-        return snapshot()
+        val result = snapshot()
+        if (previousFloatingBounds.isNotEmpty()) {
+            result.windows.filterNot { it.maximizedToEdges }.forEach { previousFloatingBounds.remove(it.windowId) }
+        }
+        return result
     }
 
     private companion object {
@@ -406,6 +435,7 @@ class NiriStyleWindowManager(private val gapPx: Int) {
         const val STATE_HEADER_WIDTH = 8
         const val WINDOW_RECORD_WIDTH = 12
         const val FLAG_FLOATING = 1
+        const val FLAG_EDGES = 8
         const val FLAG_FULL_HEIGHT = 2
 
         const val ACTION_ADD = 0
@@ -442,5 +472,7 @@ class NiriStyleWindowManager(private val gapPx: Int) {
         const val ACTION_EXPEL_WINDOW = 31
         const val ACTION_CONSUME_WINDOW = 32
         const val ACTION_PACK_GRID = 33
+        const val ACTION_EXPAND_COLUMN = 34
+        const val ACTION_MAXIMIZE_EDGES = 35
     }
 }

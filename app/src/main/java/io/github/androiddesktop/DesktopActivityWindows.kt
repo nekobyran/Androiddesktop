@@ -920,6 +920,7 @@ internal fun MainActivity.DesktopHost.buildWindowActionItems(windowId: Int): Lis
             DesktopShortcutAction.CycleWidth,
             DesktopShortcutAction.CycleWidthBack,
             DesktopShortcutAction.MaximizeColumn,
+            DesktopShortcutAction.ExpandColumn,
             DesktopShortcutAction.GrowWidth,
             DesktopShortcutAction.ShrinkWidth,
             DesktopShortcutAction.ColumnThird,
@@ -984,6 +985,12 @@ internal fun MainActivity.DesktopHost.buildWindowActionItems(windowId: Int): Lis
                     actionItem(DesktopShortcutAction.Overview),
                     actionItem(DesktopShortcutAction.ToggleTabs),
                 ),
+            ),
+            actionItem(DesktopShortcutAction.MaximizeEdges).copy(
+                groupId = 5,
+                label = if (window?.maximizedToEdges == true) "还原窗口" else "铺到工作区边缘",
+                enabled = moveActionsEnabled,
+                iconRes = R.drawable.ic_fullscreen_24,
             ),
             actionItem(DesktopShortcutAction.ToggleFloating).copy(groupId = 5),
         )
@@ -1061,6 +1068,16 @@ internal fun MainActivity.DesktopHost.executeDesktopAction(
             DesktopShortcutAction.CycleHeight -> niriManager.cycleHeight()
             DesktopShortcutAction.ResetHeight -> niriManager.resetHeight()
             DesktopShortcutAction.MaximizeColumn -> niriManager.toggleMaximizeColumn()
+            DesktopShortcutAction.ExpandColumn -> niriManager.expandColumn()
+            DesktopShortcutAction.MaximizeEdges -> {
+                targetId ?: return false
+                val frame = columnViews[targetId] as? BorderlessDesktopWindow ?: return false
+                if (frame.fullscreen) return false
+                val window = before.windows.firstOrNull { it.windowId == targetId } ?: return false
+                if (window.floating) niriManager.updateBounds(targetId, frame.currentBounds())
+                val spaces = windowManagementState.spaces
+                niriManager.toggleMaximizeToEdges((spaces.current to window.columnId) in spaces.tabs)
+            }
             DesktopShortcutAction.GrowWidth -> niriManager.adjustWidth(10)
             DesktopShortcutAction.ShrinkWidth -> niriManager.adjustWidth(-10)
             DesktopShortcutAction.GrowHeight -> niriManager.adjustHeight(10)
@@ -1127,6 +1144,7 @@ private fun MainActivity.DesktopHost.requiresTiledWindow(action: DesktopShortcut
         DesktopShortcutAction.CycleHeight,
         DesktopShortcutAction.ResetHeight,
         DesktopShortcutAction.MaximizeColumn,
+        DesktopShortcutAction.ExpandColumn,
         DesktopShortcutAction.GrowWidth,
         DesktopShortcutAction.ShrinkWidth,
         DesktopShortcutAction.GrowHeight,

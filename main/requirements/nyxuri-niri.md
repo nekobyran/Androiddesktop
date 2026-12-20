@@ -40,6 +40,8 @@ Rust 的 4 个用例覆盖顺序、移动边界、空区清理和历史目标。
 | 聚焦首列、末列 | Meta + Home / End，加 Ctrl 移动列 |
 | 当前列居中、可见列居中 | Meta + C、Meta + Ctrl + C |
 | 最大化或还原列、窗口全屏 | Meta + F、Meta + Shift + F |
+| 将当前列扩展到可用宽度 | Meta + Ctrl + F |
+| 将单个窗口铺到工作区边缘或还原 | Meta + M |
 | 切换列宽、反向切换 | Meta + R、Meta + Shift + R |
 | 切换行高、重置行高 | Meta + Ctrl + Shift + R、Meta + Ctrl + R |
 | 减小、增大列宽 | Meta + 减号、等号，加 Shift 调整行高 |
@@ -83,6 +85,20 @@ Rust 的 4 个用例覆盖顺序、移动边界、空区清理和历史目标。
 更多上游依据见 [路由清单](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/plugins/settings/manifest.toml)、[尺寸定义](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/commons/NexusStyle.qml)、[账户资料](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/ui/AccountProfileHeader.qml)、[主题页](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/plugins/settings/ThemePage.qml)和 [niri 滑动跟踪](https://github.com/niri-wm/niri/blob/87b894424e1e190517690de099542679a0eddb97/src/input/swipe_tracker.rs)。
 
 Android 保留宿主窗口控制按钮、窄屏返回操作和跟随系统的主题开关。蓝牙、语言与地区使用 Android 已开放的系统入口。逐帧曲线采样可验证时序和数学参数，不能替代同条件的渲染画面对比。
+
+## 0.2.8 的列宽与窗口边缘
+
+使用 [niri 默认键位](https://github.com/niri-wm/niri/blob/87b894424e1e190517690de099542679a0eddb97/resources/default-config.kdl)，布局参照 [滚动平铺](https://github.com/niri-wm/niri/blob/87b894424e1e190517690de099542679a0eddb97/src/layout/scrolling.rs) 和 [工作区切换浮动状态](https://github.com/niri-wm/niri/blob/87b894424e1e190517690de099542679a0eddb97/src/layout/workspace.rs)。
+
+- Meta + Ctrl + F 保留完整可见的相邻列和间隙，把剩余宽度分给当前列。只有当前列完整可见时会使用整列宽度。没有剩余空间时不改变宽度。窗口菜单的宽度分组和启动器中的“扩展当前列”都可执行。
+- Meta + F 切换整列宽度，保留同列中的其他窗口和外侧间隙。Meta + M 让单个窗口铺到可用工作区的四条边，桌面栏仍可用。普通多行列会先将当前窗口拆到右侧独立列，标签模式保留原列。浮动窗口再次执行时恢复原浮动位置和尺寸。Meta + Shift + F 仍执行全屏。
+- 系统占用 Meta 时可以通过窗口菜单或启动器搜索“铺到工作区边缘”执行。Alt + M 已绑定最小化，不覆盖原快捷键。可到“窗口管理”下的“列宽与窗口边缘”进入快捷键设置修改。
+
+### 列宽与窗口边缘验收记录
+
+4 项 Rust 测试覆盖可见邻列与隐藏窗口、滚动后左侧对齐、单列全宽和无剩余空间。Android 15 模拟器通过 NiriWorkspaceIntegrationTest.niriExpandAndEdgeMaximize，覆盖默认键位、列间距、重复扩展、工作区缩放、浮动窗口还原、多行列和单个可见标签。另从启动器搜索“maximize edges”执行并通过菜单还原，窗口操作按钮的上边缘从 156 像素移至 120 像素再回到 156 像素，桌面栏保留。窗口调为三分之一宽后，列宽菜单的扩展操作恢复可用宽度。
+
+Android 用比例存储扩展后的宽度，视口改变时按比例重新布局。这里核对了操作和几何结果，未与 niri 合成器逐帧对照窗口缩放。
 
 ## 0.2.7 的侧栏和已连接设备
 

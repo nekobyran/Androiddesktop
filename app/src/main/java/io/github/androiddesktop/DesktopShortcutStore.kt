@@ -73,6 +73,8 @@ enum class DesktopShortcutAction(@StringRes val titleRes: Int) {
     SendColumn8(R.string.shortcut_action_send_column_8),
     SendColumn9(R.string.shortcut_action_send_column_9),
     Scratchpad(R.string.shortcut_action_scratchpad),
+    ExpandColumn(R.string.shortcut_action_expand_column),
+    MaximizeEdges(R.string.shortcut_action_maximize_edges),
 }
 
 data class DesktopShortcut(

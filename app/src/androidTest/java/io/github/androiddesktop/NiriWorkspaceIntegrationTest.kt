@@ -168,6 +168,64 @@ class NiriWorkspaceIntegrationTest {
     }
 
     @Test
+    fun niriExpandAndEdgeMaximize() {
+        val shortcuts = DesktopShortcutStore(context)
+        assertEquals(67, DesktopShortcutAction.Scratchpad.ordinal)
+        assertEquals(DesktopShortcut(KeyEvent.KEYCODE_F, ctrl = true, meta = true),
+            shortcuts.defaultFor(DesktopShortcutAction.ExpandColumn))
+        assertEquals(DesktopShortcut(KeyEvent.KEYCODE_M, meta = true),
+            shortcuts.defaultFor(DesktopShortcutAction.MaximizeEdges))
+        val manager = NiriStyleWindowManager(12)
+        val floating = Rect(43, 87, 484, 427)
+        val ids = intArrayOf(10, 20)
+        manager.layout(intArrayOf(), 900, 600)
+        manager.addWindow(10, app("left"), floating, false, width = NiriColumnWidth.Third)
+        manager.addWindow(20, app("right"), floating, false, width = NiriColumnWidth.Third)
+        val before = manager.layout(ids, 900, 600)
+        fun NiriWorkspaceState.rect(id: Int) = windows.single { it.windowId == id }.bounds
+        manager.focusWindow(20)
+        val expanded = manager.expandColumn()
+        assertEquals(before.rect(10), expanded.rect(10))
+        assertEquals(888, expanded.rect(20).right)
+        assertEquals(12, expanded.rect(20).left - expanded.rect(10).right)
+        assertEquals(expanded.rect(20), manager.expandColumn().rect(20))
+        assertEquals(Rect(0, 0, 900, 600), manager.toggleMaximizeToEdges().rect(20))
+        assertEquals(Rect(0, 0, 720, 450), manager.layout(ids, 720, 450).rect(20))
+        manager.layout(ids, 900, 600)
+        assertEquals(expanded.rect(20).width(), manager.toggleMaximizeToEdges().rect(20).width())
+        manager.addWindow(30, app("float"), floating, true)
+        manager.layout(intArrayOf(10, 20, 30), 900, 600)
+        manager.focusWindow(30)
+        val edge = manager.toggleMaximizeToEdges()
+        assertEquals(Rect(0, 0, 900, 600), edge.rect(30))
+        assertFalse(edge.windows.single { it.windowId == 30 }.floating)
+        val restored = manager.toggleMaximizeToEdges()
+        assertTrue(restored.windows.single { it.windowId == 30 }.floating)
+        assertEquals(floating, restored.rect(30))
+
+        val rows = NiriStyleWindowManager(12)
+        rows.layout(intArrayOf(), 900, 600)
+        val column = rows.addWindow(1, app("one"), floating, false).columns.single().columnId
+        rows.addWindow(2, app("two"), floating, false, columnId = column)
+        rows.layout(intArrayOf(1, 2), 900, 600)
+        rows.focusWindow(2)
+        val wide = rows.toggleMaximizeColumn()
+        assertEquals(2, wide.columns.single().windows.size)
+        assertEquals(876, wide.rect(1).width())
+        assertEquals(12, wide.rect(2).top - wide.rect(1).bottom)
+        rows.toggleMaximizeColumn()
+        rows.layout(intArrayOf(2), 900, 600)
+        val tabbed = rows.toggleMaximizeToEdges(tabbed = true)
+        assertEquals(Rect(0, 0, 900, 600), tabbed.rect(2))
+        assertEquals(column, tabbed.windows.single { it.windowId == 2 }.columnId)
+        rows.toggleMaximizeToEdges(tabbed = true)
+        rows.layout(intArrayOf(1, 2), 900, 600)
+        val detached = rows.toggleMaximizeToEdges()
+        assertEquals(2, detached.columns.size)
+        assertEquals(Rect(0, 0, 900, 600), detached.rect(2))
+    }
+
+    @Test
     fun frozenShortcutOrdinalsAndNewDefaultsStayAlignedWithRust() {
         assertEquals(11, DesktopShortcutAction.FocusUp.ordinal)
         assertEquals(12, DesktopShortcutAction.FocusDown.ordinal)

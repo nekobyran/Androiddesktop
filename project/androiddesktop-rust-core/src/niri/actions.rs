@@ -243,6 +243,7 @@ fn set_column_width_fraction(
         window.width_numerator = numerator;
         window.width_denominator = denominator;
         window.maximized = maximized;
+        window.maximized_to_edges = false;
     }
 }
 
@@ -349,6 +350,90 @@ fn extract_focused_to_new_column(
     reset_remaining_weight_if_alone(state, source_id, visible);
     state.focused_window_id = focused_id;
     new_id
+}
+
+fn expand_column_to_available_width(
+    state: &mut NiriState,
+    visible_ids: &[i32],
+    visible: &HashSet<i32>,
+) -> Result<(), String> {
+    state.layout_visible(visible_ids)?;
+    let Some(focused_index) = state.window_index(0) else {
+        return Ok(());
+    };
+    let focused = state.windows[focused_index].clone();
+    if focused.floating {
+        return Ok(());
+    }
+    let columns = state.columns(visible);
+    let Some(active_index) = target_column(&columns, &focused) else {
+        return Ok(());
+    };
+    let active_id = columns[active_index].id;
+    if columns[active_index].maximized || focused.maximized_to_edges {
+        return Ok(());
+    }
+    let scroll_x = i64::from(state.scroll_x);
+    let viewport_width = i64::from(state.viewport_width);
+    let gap = i64::from(state.gap);
+    let view_left = scroll_x + gap;
+    let view_right = scroll_x + viewport_width - gap;
+    let mut width_taken = 0_i64;
+    let mut leftmost_x: Option<i32> = None;
+    let mut active_width: Option<i32> = None;
+    let mut counted_non_active = false;
+    for column in &columns {
+        let rect = state.windows[column.rows[0]].bounds;
+        let left = i64::from(rect.left);
+        let right = i64::from(rect.right);
+        if left < view_left {
+            // Column goes off-screen to the left.
+            continue;
+        }
+        leftmost_x.get_or_insert(rect.left);
+        if right > view_right {
+            // Column goes off-screen to the right.
+            break;
+        }
+        if column.id == active_id {
+            active_width = Some(rect.width());
+        } else {
+            counted_non_active = true;
+        }
+        width_taken += right - left + gap;
+    }
+    let Some(active_width) = active_width else {
+        return Ok(());
+    };
+    let available_width = viewport_width - gap - width_taken;
+    if available_width <= 0 {
+        return Ok(());
+    }
+    if counted_non_active {
+        let target_width = i64::from(active_width) + available_width;
+        let numerator = target_width + gap;
+        let denominator = (viewport_width - gap).max(numerator);
+        set_column_width_fraction(
+            state,
+            active_id,
+            numerator as i32,
+            denominator as i32,
+            false,
+        );
+        if let Some(leftmost_x) = leftmost_x {
+            state.scroll_x = leftmost_x.saturating_sub(state.gap);
+        }
+    } else {
+        for window in state
+            .windows
+            .iter_mut()
+            .filter(|window| !window.floating && window.column_id == active_id)
+        {
+            window.maximized = true;
+        }
+    }
+    state.focused_window_id = focused.id;
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -458,6 +543,7 @@ pub fn niri_transition(
                 floating: false,
                 full_height: height_preset == NIRI_HEIGHT_FULL,
                 maximized,
+                maximized_to_edges: false,
             });
             if appended_to_existing {
                 for window in state
@@ -837,6 +923,7 @@ pub fn niri_transition(
         }
         NIRI_ACTION_TOGGLE_FLOATING => {
             if let Some(index) = state.window_index(target_id) {
+                state.windows[index].maximized_to_edges = false;
                 if state.windows[index].floating {
                     let column_id = state
                         .windows
@@ -1106,6 +1193,22 @@ pub fn niri_transition(
                 }
             }
         }
+        NIRI_ACTION_MAXIMIZE_EDGES => {
+            if let Some(index) = state.window_index(target_id) {
+                let focused = state.windows[index].clone();
+                if !focused.floating && visible.contains(&focused.id) {
+                    if !focused.maximized_to_edges && arg0 == 0 && state.windows.iter().any(|other| {
+                        !other.floating && other.id != focused.id && other.column_id == focused.column_id
+                    }) {
+                        extract_focused_to_new_column(
+                            &mut state, index, focused.column_id, focused.column_sequence,
+                            width_fraction(&focused), focused.maximized, true, &visible,
+                        );
+                    }
+                    state.windows[index].maximized_to_edges = !focused.maximized_to_edges;
+                }
+            }
+        }
         NIRI_ACTION_TOGGLE_MAXIMIZE_COLUMN => {
             if let Some(focused_index) = state.window_index(0) {
                 let focused = state.windows[focused_index].clone();
@@ -1130,7 +1233,9 @@ pub fn niri_transition(
                                     !window.floating && window.column_id == focused.column_id
                                 })
                                 .count();
-                            if column_rows > 1 {
+                            // The legacy action (arg0 = 0) extracted the focused row.
+                            // Explicit column maximization keeps the stack intact.
+                            if column_rows > 1 && arg0 == 0 {
                                 extract_focused_to_new_column(
                                     &mut state,
                                     focused_index,
@@ -1366,9 +1471,17 @@ pub fn niri_transition(
                 }
             }
         }
+        NIRI_ACTION_EXPAND_COLUMN_TO_AVAILABLE_WIDTH => {
+            expand_column_to_available_width(&mut state, visible_ids, &visible)?;
+        }
         _ => return Err(format!("unknown niri action id: {action}")),
     }
 
+    for window in &mut state.windows {
+        if window.floating {
+            window.maximized_to_edges = false;
+        }
+    }
     state.normalize_structure(&visible);
     state.layout_visible(visible_ids)?;
     Ok(state.encode())
