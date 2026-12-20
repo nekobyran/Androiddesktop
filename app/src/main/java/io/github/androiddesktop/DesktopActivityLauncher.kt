@@ -1227,6 +1227,11 @@ internal fun MainActivity.DesktopHost.hideLauncher(onHidden: () -> Unit = {}, on
     with(hostActivity) {
         restoreDesktopChromeAfterLauncher()
         if (isLauncherPanelInitialized && launcherPanel.visibility == View.VISIBLE) {
+            if (isLauncherSearchInputInitialized && launcherSearchInput.hasFocus()) {
+                getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+                    ?.hideSoftInputFromWindow(launcherSearchInput.windowToken, 0)
+                launcherSearchInput.clearFocus()
+            }
             AppMotion.hideLaunchpad(launcherPanel, onCancelled) {
                 applyLauncherBlur(false)
                 onHidden()

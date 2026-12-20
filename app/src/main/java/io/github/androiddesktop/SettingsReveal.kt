@@ -1,0 +1,110 @@
+package io.github.androiddesktop
+
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ValueAnimator
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
+import android.view.View
+import android.view.ViewGroup
+import android.view.animation.LinearInterpolator
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+import androidx.core.graphics.ColorUtils
+import androidx.core.view.children
+import androidx.core.view.doOnPreDraw
+import kotlin.math.roundToInt
+
+internal class SettingsReveal {
+    private var request = 0
+    private var animation: ValueAnimator? = null
+
+    fun cancel() {
+        request++
+        animation?.cancel()
+        animation = null
+    }
+
+    private fun View.hasLabel(label: String): Boolean {
+        if (visibility != View.VISIBLE) return false
+        if (this is TextView && text.toString() == label) return true
+        if (contentDescription?.toString()?.substringBefore('，') == label) return true
+        return this is ViewGroup && children.any { it.hasLabel(label) }
+    }
+
+    private fun controlFor(label: String) = when (label) {
+        "边框不透明度" -> "表面边框"
+        "白天开始", "夜间开始", "白天轮换", "夜间轮换" -> "昼夜不同轮换"
+        "壁纸轮换间隔", "昼夜不同轮换", "参与轮换" -> "壁纸轮换"
+        "网络图片 / 图片 API" -> "壁纸来源"
+        "自定义 Material 种子色" -> "Material 莫奈取色"
+        "标题栏模糊半径" -> "应用窗口标题栏高斯模糊"
+        "三段最小间距", "三段左右内边距" -> "布局模式"
+        "允许上岛的应用" -> "限制通知上岛"
+        "沉浸模式延迟显示时间" -> "Dock 空闲时使用沉浸模式"
+        else -> null
+    }
+
+    fun show(scroll: ScrollView, label: String) {
+        cancel()
+        val current = request
+        scroll.doOnPreDraw {
+            if (current != request) return@doOnPreDraw
+            val list = scroll.getChildAt(0) as ViewGroup
+            fun row(name: String) = list.children.firstOrNull { it.hasLabel(name) }
+            var name = label
+            var target = row(name)
+            while (target == null) {
+                name = controlFor(name) ?: break
+                target = row(name)
+            }
+            val density = scroll.resources.displayMetrics.density
+            scroll.scrollTo(0, ((target?.top ?: 0) - 12 * density).roundToInt())
+            if (name != label || target == null) {
+                val message = if (target == null) "当前模式下不显示“$label”" else "要查看“$label”，请先检查“$name”"
+                Toast.makeText(scroll.context, message, Toast.LENGTH_SHORT).show()
+            }
+            if (target != null) {
+                target.announceForAccessibility(name)
+                highlight(target, density)
+            }
+        }
+    }
+
+    private fun highlight(row: View, density: Float) {
+        val color = Material3Tokens.Primary
+        val radius = 17 * density
+        val stroke = density.roundToInt()
+        // Qt paints the border instead of the fill along the edge.
+        val fill = GradientDrawable().apply {
+            cornerRadius = radius - stroke
+            setColor(ColorUtils.setAlphaComponent(color, 26))
+        }
+        val border = GradientDrawable().apply {
+            cornerRadius = radius
+            setStroke(stroke, ColorUtils.setAlphaComponent(color, 97))
+        }
+        val shape = LayerDrawable(arrayOf(fill, border)).apply {
+            setLayerInset(0, stroke, stroke, stroke, stroke)
+            setBounds(0, 0, row.width, row.height)
+            alpha = 0
+        }
+        row.overlay.add(shape)
+        animation = ValueAnimator.ofFloat(0f, 1300f).apply {
+            duration = 1300L
+            interpolator = LinearInterpolator()
+            addUpdateListener {
+                val time = it.animatedValue as Float
+                shape.alpha = (255 * minOf(time / 200, 1f, (1300 - time) / 200)).roundToInt()
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animator: Animator) {
+                    row.overlay.remove(shape)
+                    if (animation === animator) animation = null
+                }
+            })
+        }
+        animation?.start()
+    }
+}

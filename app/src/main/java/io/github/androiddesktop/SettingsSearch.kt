@@ -1,0 +1,213 @@
+package io.github.androiddesktop
+
+import android.content.Context
+import io.github.androiddesktop.DesktopSettingsPanel.Category
+
+internal fun categoryIcon(category: Category): Int = when (category) {
+    Category.Account -> R.drawable.ic_account_circle_24
+    Category.Wallpaper -> R.drawable.ic_wallpaper_24
+    Category.Region -> R.drawable.ic_language_24
+    Category.Appearance -> R.drawable.ic_palette_24
+    Category.Display -> R.drawable.ic_desktop_24
+    Category.Desktop -> R.drawable.ic_view_grid_24
+    Category.Dock -> R.drawable.ic_dock_24
+    Category.TopBar -> R.drawable.ic_tune_24
+    Category.BottomBar -> R.drawable.ic_material_apps_24
+    Category.Window -> R.drawable.ic_desktop_file_24
+    Category.Launcher -> R.drawable.ic_launchpad_apps_24
+    Category.MobileApps -> R.drawable.ic_apps_24
+    Category.FileApplications -> R.drawable.ic_folder_24
+    Category.Terminal -> R.drawable.ic_terminal_24
+    Category.Updates -> R.drawable.ic_info_24
+    Category.Shortcuts -> R.drawable.ic_keyboard_24
+    Category.Battery -> R.drawable.ic_battery_24
+    Category.Gamepad -> R.drawable.ic_gamepad_24
+    Category.Wifi -> R.drawable.ic_wifi_24
+    Category.Bluetooth -> R.drawable.ic_bluetooth_24
+    Category.Remote -> R.drawable.ic_wireless_debug
+}
+
+internal data class SettingsHit(val page: Category, val anchor: String? = null) {
+    val title get() = anchor ?: page.label
+    val description get() = if (anchor == null) page.subtitle else page.label
+}
+
+// Index only labels. Constructing the live pages here would start device scans and pairing.
+internal object SettingsSearch {
+    private val rows = mapOf(
+        Category.Account to listOf(
+            "语言", "显示语言", "蓝牙", "更多蓝牙设置",
+            "键盘快捷键", "快捷键映射", "热角", "个性化",
+            "颜色模式", "壁纸", "主题", "已配对设备",
+        ),
+        Category.Appearance to listOf(
+            "跟随系统", "配色方案", "Material 莫奈取色", "当前颜色源",
+            "图标主题", "形状与表面", "前景层对比度", "圆角程度",
+            "边框不透明度", "表面边框", "全图标纯色模式", "从壁纸提取 M3 颜色",
+            "Material 3 层级预览", "自定义 Material 种子色",
+        ),
+        Category.Wallpaper to listOf(
+            "壁纸来源", "壁纸轮换", "壁纸轮换间隔", "昼夜不同轮换",
+            "白天开始", "夜间开始", "壁纸渐隐切换", "壁纸缩放方式",
+            "壁纸目标帧率", "壁纸抗锯齿", "壁纸模糊半径", "壁纸支持",
+            "材质设置", "当前壁纸", "参与轮换", "白天轮换", "夜间轮换", "网络图片 / 图片 API",
+        ),
+        Category.Desktop to listOf(
+            "桌面显示模式", "Android 应用启动方式", "领航工作台", "双击打开",
+            "启用窗口吸附", "应用小组件…", "独立设置", "快捷键",
+            "桌面每行图标", "桌面每屏行数", "桌面网格", "后台桌面会话",
+            "模式说明", "启动方式说明",
+        ),
+        Category.TopBar to listOf(
+            "材质", "布局模式", "显示顶栏", "高度",
+            "透明度", "顶栏圆角", "连接与卡片圆角", "三段最小间距",
+            "三段左右内边距", "背景", "模糊半径", "显示日期",
+            "显示农历", "显示秒数", "显示电量", "显示核心状态",
+            "限制通知上岛", "允许上岛的应用",
+        ),
+        Category.BottomBar to listOf(
+            "样式", "启用状态", "材质", "启用底栏",
+            "布局模式", "方向", "大小", "离屏幕底部间距",
+            "透明度", "材质说明",
+        ),
+        Category.Dock to listOf(
+            "智能隐藏 Dock", "材质", "方向", "大小",
+            "透明度", "模糊半径", "偏移距离", "鼠标聚焦预设",
+            "聚焦最大缩放", "聚焦影响半径", "聚焦抬升", "光照强度",
+            "跟手动画", "分割线粗细", "分割线长度", "分割线透明度",
+            "分割线间距", "排列规则", "运行区规则", "图标",
+            "图标默认大小", "图标效果（放大和光效）", "图标缩放后大小", "图标光照强度",
+            "图标背景光照强度", "图标背景光照颜色 R", "图标背景光照颜色 G", "图标背景光照颜色 B",
+            "当前光照颜色", "图标之间距离大小", "图标倒影强度", "图标倒影间距",
+            "Dock 位置与沉浸", "Dock 距离屏幕边缘大小", "Dock 空闲时使用沉浸模式", "沉浸模式延迟显示时间",
+            "Dock 所在屏幕位置", "最小化窗口", "开启最小化窗口到 Dock", "关闭窗口最小化动画",
+            "按住 Shift 键减慢最小化动画", "将窗口最小化至应用程序图标", "定时刷新后台预览", "最小化窗口图标位置（右侧偏移）",
+            "最小化窗口使用特效", "最小化窗口动画速度", "等待最小化窗口动画渲染帧数", "最小化窗口图标位置",
+            "窗口预览", "预览宽度", "预览高度", "预览圆角",
+            "预览弹出动画",
+        ),
+        Category.Launcher to listOf(
+            "材质", "显示方式", "排列方式", "模糊半径",
+            "每行图标", "每页行数", "图标大小", "显示名称",
+            "默认分页",
+        ),
+        Category.Window to listOf(
+            "niri 工作区", "管理工作区", "多指手势", "热角",
+            "窗口快捷键",
+            "窗口与工作区快捷键", "布局与动画", "窗口管理方式", "窗口弹出动画",
+            "窗口关闭动画", "Dock / 运行栏恢复动画", "应用窗口顶栏", "标题栏高度",
+            "标题栏模糊半径", "应用窗口标题栏高斯模糊", "应用窗口标题栏倒影", "窗口资源策略",
+            "托管窗口失焦帧率（5–60）", "失焦多久后限帧（0–180）", "最小化后释放编码器（0–60）", "独立窗口",
+            "特权通道", "授权说明", "最小化", "自由窗口",
+        ),
+        Category.Shortcuts to listOf(
+            "niri 键位",
+        ),
+        Category.Wifi to listOf(
+            "无线局域网", "当前网络", "连接请求", "附近网络",
+            "刷新附近网络", "系统网络设置",
+        ),
+        Category.Bluetooth to listOf(
+            "已配对设备", "搜索附近蓝牙设备", "蓝牙设备", "蓝牙",
+            "系统蓝牙设置",
+        ),
+        Category.Remote to listOf(
+            "6 位配对码", "连接方式", "永久配对", "已配对控制端",
+            "设备 ID",
+        ),
+        Category.Display to listOf(
+            "保持屏幕常亮", "自动隐藏系统顶栏", "锁定横屏", "高帧率（90 / 120 Hz）",
+            "独立显示参数", "当前逻辑缩放", "移动模式 DPI 缩放", "移动模式 文字大小",
+            "Windows 桌面 DPI 缩放", "Windows 桌面 文字大小",
+        ),
+        Category.Battery to listOf(
+            "Android 电池设置", "配件电量", "添加电量小组件",
+        ),
+        Category.Gamepad to listOf(
+            "输入设备", "按键测试",
+        ),
+        Category.Region to listOf(
+            "语言", "系统语言", "地区", "地区与日期",
+            "时间格式", "本地时间",
+        ),
+        Category.MobileApps to listOf(
+            "默认应用",
+        ),
+        Category.FileApplications to listOf(
+            "文件打开方式",
+        ),
+        Category.Terminal to listOf(
+            "背景不透明度", "终端字号", "模拟透明背景", "生效方式",
+        ),
+        Category.Updates to listOf(
+            "查看 API 文档", "恢复桌面设置默认值",
+        ),
+    )
+
+    private val synonyms = mapOf(
+        "管理工作区" to "workspace 重排 命名 顺序",
+        "多指手势" to "gesture swipe 三指 四指",
+        "窗口预览" to "preview",
+        "预览圆角" to "preview corner radius",
+        "预览宽度" to "preview width",
+        "预览高度" to "preview height",
+        "模糊半径" to "blur",
+        "圆角程度" to "corner radius",
+        "终端字号" to "font size",
+        "时间格式" to "clock 12小时 24小时",
+        "高帧率（90 / 120 Hz）" to "刷新率 fps",
+    )
+
+    private fun labels(context: Context, page: Category): List<String> {
+        val fixed = rows.getValue(page)
+        return when (page) {
+            Category.Account, Category.Window -> fixed + DesktopCorner.entries.map { it.label }
+            Category.Shortcuts -> fixed + DesktopShortcutAction.entries.map { context.getString(it.titleRes) }
+            Category.BottomBar -> fixed + listOf(
+                R.string.bottom_bar_show_clock, R.string.bottom_bar_show_system, R.string.bottom_bar_show_running,
+            ).map { context.getString(it) }
+            else -> fixed
+        }
+    }
+
+    private val spaces = Regex("\\s+")
+    private val aliases = LauncherSearchCatalog.settings.associateBy { it.page }
+
+    private fun normalized(text: String) =
+        java.text.Normalizer.normalize(text, java.text.Normalizer.Form.NFKC).lowercase()
+
+    fun find(context: Context, query: String, mode: DesktopDisplayMode): List<SettingsHit> {
+        val phrase = normalized(query).trim()
+        if (phrase.isEmpty()) return emptyList()
+        val terms = phrase.split(spaces)
+        val matches = mutableListOf<Pair<Int, SettingsHit>>()
+        for (page in Category.entries) {
+            if (page == Category.MobileApps && mode != DesktopDisplayMode.Android) continue
+            val spec = aliases[page.name]
+            val name = "${page.label} ${page.name}".lowercase()
+            val category = listOfNotNull(name, page.subtitle, spec?.title, spec?.description,
+                spec?.keywords?.joinToString(" ")).joinToString(" ").lowercase()
+            if (terms.all { it in category }) {
+                val rank = when {
+                    phrase == page.label.lowercase() || phrase == page.name.lowercase() -> 0
+                    phrase in name -> 2
+                    else -> 6
+                }
+                matches += rank to SettingsHit(page)
+            }
+            for (label in labels(context, page).distinct()) {
+                val title = normalized(label)
+                val keys = title + " " + synonyms[label].orEmpty()
+                if (terms.none { it in keys } || !terms.all { it in keys || it in name }) continue
+                val rank = when {
+                    phrase == title -> 1
+                    title.startsWith(phrase) -> 3
+                    terms.any { it in title } -> 4
+                    else -> 5
+                }
+                matches += rank to SettingsHit(page, label)
+            }
+        }
+        return matches.sortedBy { it.first }.map { it.second }
+    }
+}

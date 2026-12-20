@@ -70,7 +70,7 @@ class DesktopSettingsPanel(
     private val onMobileBuiltinVisibilityChanged: () -> Unit = {},
     private val onAddMobileBuiltin: (DesktopApp) -> Unit = {},
 ) : LinearLayout(context) {
-    private enum class Category(val menuId: Int, val label: String, val subtitle: String) {
+    internal enum class Category(val menuId: Int, val label: String, val subtitle: String) {
         Account(4123, "账户", "个人资料、头像与封面"),
         Appearance(4100, "主题", "取色、圆角与边框"),
         Wallpaper(4124, "壁纸", "图片、视频、轮换与模糊"),
@@ -169,7 +169,8 @@ class DesktopSettingsPanel(
     private val contentHost = FrameLayout(context)
     private val pageBody = SettingsPageHost(context)
     private lateinit var pageTitle: TextView
-    private var pendingKeyword = ""
+    private val searchReveal = SettingsReveal()
+    private var searchHits = emptyList<SettingsHit>()
     private lateinit var navigation: DesktopNavList
     private lateinit var navigationSide: LinearLayout
     private lateinit var searchInput: TextInputEditText
@@ -195,7 +196,7 @@ class DesktopSettingsPanel(
         contentHost.requestFocus()
     }
 
-    internal fun openPage(page: String) {
+    internal fun openPage(page: String, anchor: String? = null) {
         val target = Category.valueOf(page)
         finishSearchInput()
         if (searchInput.text?.isNotEmpty() == true) searchInput.text?.clear()
@@ -204,7 +205,7 @@ class DesktopSettingsPanel(
         selectedCategory = target
         compactDetailOpen = true
         navigation.check(selectedCategory.menuId, animate = transition)
-        renderCategory(selectedCategory, transition, direction)
+        renderCategory(selectedCategory, transition, direction, anchor)
         applyAdaptiveLayout()
     }
 
@@ -272,6 +273,7 @@ class DesktopSettingsPanel(
     }
 
     override fun onDetachedFromWindow() {
+        searchReveal.cancel()
         wifiConnections.detach()
         if (bluetoothReceiverRegistered) {
             context.unregisterReceiver(bluetoothReceiver)
@@ -514,6 +516,10 @@ class DesktopSettingsPanel(
 
 
         navigation = DesktopNavList(context, iconSizeDp = 24, onSelected = select@{ menuId ->
+            if (menuId < 0) {
+                searchHits.getOrNull(-menuId - 1)?.let { openPage(it.page.name, it.anchor) }
+                return@select
+            }
             val next = Category.entries.firstOrNull { it.menuId == menuId } ?: return@select
             val wasDetailOpen = compactDetailOpen
             compactDetailOpen = true
@@ -527,7 +533,6 @@ class DesktopSettingsPanel(
                 renderCategory(next, animate = false)
             }
             applyAdaptiveLayout(animate = !wasDetailOpen)
-            revealSearchResult(searchInput.text.toString())
         }).apply {
             id = View.generateViewId()
             setItems(navItems(visibleCategories()))
@@ -539,7 +544,7 @@ class DesktopSettingsPanel(
         }
         searchInput = TextInputEditText(context).apply {
             hint = "搜索设置"
-            contentDescription = "搜索设置分类"
+            contentDescription = "搜索设置"
             setSingleLine()
             imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
             textSize = 16f
@@ -596,12 +601,8 @@ class DesktopSettingsPanel(
             }
         })
         searchInput.setOnEditorActionListener { _, _, _ ->
-            val query = searchInput.text.toString()
-            val first = matchingCategories(query).firstOrNull()
-            if (first != null) {
-                openPage(first.name)
-                revealSearchResult(query)
-            }
+            val first = searchHits.firstOrNull()
+            if (first != null) openPage(first.page.name, first.anchor)
             first != null
         }
         emptySearch = label("未找到匹配的设置", 14f, false, onSurfaceVariant()).apply {
@@ -629,68 +630,28 @@ class DesktopSettingsPanel(
     private fun navItems(categories: List<Category>): List<DesktopNavList.Item> =
         categories.map { DesktopNavList.Item(it.menuId, it.label, categoryIcon(it), it.subtitle, it.group) }
 
-    private val sectionKeywords by lazy {
-        mapOf(
-            Category.Account to "显示语言 蓝牙 键盘快捷键 热角 左上角 右上角 左下角 右下角 个性化 颜色模式",
-            Category.Appearance to "从壁纸提取 M3 颜色 配色方案 形状与表面 前景层对比度 圆角程度 表面边框 边框不透明度 图标主题 全图标纯色模式 跟随系统",
-            Category.Window to "管理工作区 命名 重排 顺序 多指手势 热角 左上角 右上角 左下角 右下角 窗口与工作区快捷键",
-            Category.Wallpaper to "当前壁纸 壁纸来源 壁纸轮换",
-        )
-    }
-
-    private fun revealSearchResult(query: String) {
-        val keyword = query.trim()
-        if (keyword.isEmpty()) return
-        if (pageBody.awaitingSwap) {
-            pendingKeyword = keyword
-            return
-        }
-        val scroll = renderedPage ?: return
-        val list = scroll.getChildAt(0) as LinearLayout
-        fun matches(view: View): Boolean {
-            if (view.visibility != View.VISIBLE) return false
-            if (view is TextView && view.text.contains(keyword, true)) return true
-            return view is android.view.ViewGroup && (0 until view.childCount).any { matches(view.getChildAt(it)) }
-        }
-        scroll.doOnPreDraw {
-            if (scroll !== renderedPage) return@doOnPreDraw
-            val target = (0 until list.childCount).map { list.getChildAt(it) }.firstOrNull(::matches)
-            if (target != null) {
-                scroll.scrollTo(0, maxOf(0, target.top - dp(12)))
-                target.announceForAccessibility(keyword)
-            }
-        }
-    }
-
-    private fun matchingCategories(query: String): List<Category> {
-        val keyword = query.trim()
-        return visibleCategories().filter {
-            it.label.contains(keyword, true) || it.subtitle.contains(keyword, true) || it.name.contains(keyword, true) ||
-                sectionKeywords[it]?.contains(keyword, true) == true
-        }
-    }
-
     private fun applyCategoryFilter(query: String) {
-        val filtered = matchingCategories(query)
-        emptySearch.visibility = if (filtered.isEmpty()) View.VISIBLE else View.GONE
-        navigation.setItems(navItems(filtered))
-        navigation.check(selectedCategory.menuId, animate = false)
+        searchHits = SettingsSearch.find(context, query, state.displayMode)
+        val items = if (query.isBlank()) navItems(visibleCategories()) else searchHits.mapIndexed { index, hit ->
+            DesktopNavList.Item(-index - 1, hit.title, categoryIcon(hit.page), hit.description, 0)
+        }
+        emptySearch.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
+        navigation.setItems(items, keepSelection = query.isBlank())
+        navigation.check(items.firstOrNull()?.id?.takeIf { it < 0 } ?: selectedCategory.menuId, animate = false)
     }
 
-    private fun renderCategory(category: Category, animate: Boolean, direction: Int = 1) {
+    private fun renderCategory(category: Category, animate: Boolean, direction: Int = 1, anchor: String? = null) {
         // Re-rendering the same category (for example after the Root grant) must not jump the page
         // back to the top: keep the scroll offset of the page that is currently visible.
         val restoreY = if (category == renderedCategory) renderedPage?.scrollY ?: 0 else 0
         pageTitle.text = category.label
-        pendingKeyword = ""
+        searchReveal.cancel()
         pageBody.show(direction, animate) {
             val content = page(category)
             renderedCategory = category
             renderedPage = content
-            if (restoreY > 0) content.doOnPreDraw { content.scrollTo(0, restoreY) }
-            val keyword = pendingKeyword
-            pendingKeyword = ""
-            revealSearchResult(keyword)
+            if (anchor != null) searchReveal.show(content, anchor)
+            else if (restoreY > 0) content.doOnPreDraw { content.scrollTo(0, restoreY) }
             content
         }
     }
@@ -2512,29 +2473,6 @@ class DesktopSettingsPanel(
         if (bold) typeface = Typeface.DEFAULT_BOLD
     }
 
-    private fun categoryIcon(category: Category): Int = when (category) {
-        Category.Account -> R.drawable.ic_account_circle_24
-        Category.Wallpaper -> R.drawable.ic_wallpaper_24
-        Category.Region -> R.drawable.ic_language_24
-        Category.Appearance -> R.drawable.ic_palette_24
-        Category.Display -> R.drawable.ic_desktop_24
-        Category.Desktop -> R.drawable.ic_view_grid_24
-        Category.Dock -> R.drawable.ic_dock_24
-        Category.TopBar -> R.drawable.ic_tune_24
-        Category.BottomBar -> R.drawable.ic_material_apps_24
-        Category.Window -> R.drawable.ic_desktop_file_24
-        Category.Launcher -> R.drawable.ic_launchpad_apps_24
-        Category.MobileApps -> R.drawable.ic_apps_24
-        Category.FileApplications -> R.drawable.ic_folder_24
-        Category.Terminal -> R.drawable.ic_terminal_24
-        Category.Updates -> R.drawable.ic_info_24
-        Category.Shortcuts -> R.drawable.ic_keyboard_24
-        Category.Battery -> R.drawable.ic_battery_24
-        Category.Gamepad -> R.drawable.ic_gamepad_24
-        Category.Wifi -> R.drawable.ic_wifi_24
-        Category.Bluetooth -> R.drawable.ic_bluetooth_24
-        Category.Remote -> R.drawable.ic_wireless_debug
-    }
     private fun navigationItemBackground(): StateListDrawable {
         val checked = GradientDrawable().apply {
             // 导航项高度 48dp：圆角取一半，选中态是 Material 3 的胶囊指示器。

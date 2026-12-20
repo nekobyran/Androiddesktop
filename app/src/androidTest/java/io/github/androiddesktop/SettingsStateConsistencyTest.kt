@@ -70,6 +70,42 @@ class SettingsStateConsistencyTest {
     }
 
     @Test
+    fun searchResolvesRowAndScrolls() {
+        onMain {
+            fun hits(query: String) = SettingsSearch.find(context, query, DesktopDisplayMode.Desktop)
+            assertEquals("Window", hits("niri").first().page.name)
+            assertEquals("终端字号", hits("终端 字号").first().anchor)
+            assertEquals("预览圆角", hits("dock preview corner").first().anchor)
+            assertEquals(2, hits("DPI").count { it.anchor?.contains("DPI") == true })
+            assertTrue(hits("自有应用").none { it.page.name == "MobileApps" })
+            val panel = panel(mutableListOf())
+            val input = panelContentDescription(panel, "搜索设置") as android.widget.EditText
+            input.setText("Dock 预览圆角")
+            input.onEditorAction(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH)
+            assertTrue(input.text.isEmpty())
+            panel.measure(
+                View.MeasureSpec.makeMeasureSpec(1600, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(720, View.MeasureSpec.EXACTLY),
+            )
+            panel.layout(0, 0, 1600, 720)
+            val scroll = DesktopSettingsPanel::class.java.getDeclaredField("renderedPage").run {
+                isAccessible = true
+                get(panel) as android.widget.ScrollView
+            }
+            scroll.viewTreeObserver.dispatchOnPreDraw()
+            assertTrue(scroll.scrollY > 0)
+            val targets = ArrayList<View>()
+            scroll.findViewsWithText(targets, "预览圆角", View.FIND_VIEWS_WITH_TEXT)
+            assertTrue(targets.any {
+                val bounds = android.graphics.Rect()
+                it.getDrawingRect(bounds)
+                scroll.offsetDescendantRectToMyCoords(it, bounds)
+                bounds.top >= scroll.scrollY && bounds.bottom <= scroll.scrollY + scroll.height
+            })
+        }
+    }
+
+    @Test
     fun pageMotionFramesAndInterruptions() {
         // Render the production host with a fixed swatch instead of platform-dependent text.
         val config = Configuration(context.resources.configuration).apply { densityDpi = 320 }
@@ -257,9 +293,9 @@ class SettingsStateConsistencyTest {
         val categoryType = Class.forName("io.github.androiddesktop.DesktopSettingsPanel\$Category")
         val category = categoryType.enumConstants.first { (it as Enum<*>).name == name }
         val method = DesktopSettingsPanel::class.java.declaredMethods.first {
-            it.name == "renderCategory" && it.parameterCount == 3
+            it.name == "renderCategory" && it.parameterCount == 4
         }.apply { isAccessible = true }
-        method.invoke(panel, category, false, 1)
+        method.invoke(panel, category, false, 1, null)
         panel.measure(
             View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(1920, View.MeasureSpec.EXACTLY),

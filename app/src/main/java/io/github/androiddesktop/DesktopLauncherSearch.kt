@@ -572,27 +572,16 @@ internal fun MainActivity.DesktopHost.buildLauncherUnifiedResults(
         special += windowMatches.map { it.third }
     }
 
-    val settingMatches = mutableListOf<Pair<Int, LauncherSettingSpec>>()
-    for (spec in LauncherSearchCatalog.settings) {
-        val score = launcherQueryScore(
-            normalized,
-            listOf(spec.title, spec.description, spec.page) + spec.keywords,
-        ) ?: continue
-        settingMatches += score to spec
-    }
-    settingMatches.sortWith(
-        compareByDescending<Pair<Int, LauncherSettingSpec>> { it.first }
-            .thenBy { it.second.title.lowercase(Locale.ROOT) }
-            .thenBy { it.second.page },
-    )
-    for ((_, spec) in settingMatches) {
+    for (hit in SettingsSearch.find(host.hostActivity, normalized, host.customization.displayMode)) {
+        val page = hit.page.name
+        val spec = LauncherSearchCatalog.settings.firstOrNull { it.page == page }
         special += LauncherSearchResult(
-            id = "setting:${spec.page}",
+            id = if (hit.anchor == null) "setting:$page" else "setting:$page:${hit.anchor}",
             kind = LauncherSearchKind.Setting,
-            title = spec.title,
-            subtitle = "设置分类 · ${spec.description}",
-            iconRes = spec.iconRes,
-            activate = { host.openSettingsPage(spec.page) },
+            title = hit.anchor ?: spec?.title ?: hit.page.label,
+            subtitle = if (hit.anchor == null) "设置分类 · ${hit.page.subtitle}" else "设置 · ${hit.page.label}",
+            iconRes = spec?.iconRes ?: categoryIcon(hit.page),
+            activate = { host.openSettingsPage(page, hit.anchor) },
         )
     }
 

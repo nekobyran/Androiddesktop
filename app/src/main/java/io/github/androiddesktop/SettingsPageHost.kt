@@ -12,7 +12,6 @@ import kotlin.math.roundToInt
 internal class SettingsPageHost(context: Context) : FrameLayout(context) {
     private var motion: ValueAnimator? = null
     private var pending: (() -> View)? = null
-    val awaitingSwap get() = pending != null
 
     override fun onInterceptTouchEvent(event: MotionEvent): Boolean =
         pending != null || super.onInterceptTouchEvent(event)
