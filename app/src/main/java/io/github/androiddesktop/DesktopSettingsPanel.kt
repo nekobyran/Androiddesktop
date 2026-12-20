@@ -46,7 +46,6 @@ import com.google.android.material.materialswitch.MaterialSwitch
 
 
 import com.google.android.material.progressindicator.LinearProgressIndicator
-import com.google.android.material.slider.Slider
 import com.google.android.material.textfield.TextInputEditText
 import com.google.android.material.textfield.TextInputLayout
 import java.util.Locale
@@ -2261,16 +2260,18 @@ class DesktopSettingsPanel(
                 onSelected(initial)
             }
         }
-        field.setOnClickListener {
-            DesktopDropdown.show(field, values, current, labeler) { next ->
-                current = next
-                field.setValue(labeler(next))
-                reset?.visibility = if (next != default) View.VISIBLE else View.GONE
-                onSelected(next)
-            }
+        field.onItemSelected = { index ->
+            val next = values[index]
+            current = next
+            field.setValue(labeler(next))
+            reset?.visibility = if (next != default) View.VISIBLE else View.GONE
+            onSelected(next)
         }
-        addView(field, LayoutParams(0, dp(36), 1f))
-        if (reset != null) addView(reset)
+        field.setOnClickListener {
+            DesktopDropdown.show(field, values, current, labeler)
+        }
+        if (reset != null) field.insertReset(reset)
+        addView(field, LayoutParams(LayoutParams.MATCH_PARENT, dp(36)))
     }
 
     private fun resetControl(name: String, modified: Boolean, reset: () -> Unit): View =
@@ -2302,11 +2303,10 @@ class DesktopSettingsPanel(
         onValueCommitted: (Int) -> Unit,
     ): View = PreferenceRow().apply {
         orientation = VERTICAL
-        lateinit var control: Slider
+        lateinit var control: SettingsSlider
         val reset = default?.takeIf { it in min..max }?.let { initial ->
             resetControl(name, initial != value) {
-                control.value = initial.toFloat()
-                onValueCommitted(initial)
+                control.select(initial)
             }
         }
         fun display(v: Int) = if (v == 0 && zeroLabel != null) zeroLabel else "$v$suffix"
@@ -2317,55 +2317,11 @@ class DesktopSettingsPanel(
             addView(valueText)
             if (reset != null) addView(reset)
         })
-        val slider = Slider(context).apply {
-            valueFrom = min.toFloat()
-            valueTo = max.toFloat()
-            stepSize = step.toFloat()
-            isTickVisible = false
-            setOnGenericMotionListener { _, event ->
-                if (event.actionMasked != android.view.MotionEvent.ACTION_SCROLL) return@setOnGenericMotionListener false
-                val delta = event.getAxisValue(android.view.MotionEvent.AXIS_VSCROLL)
-                if (delta == 0f) return@setOnGenericMotionListener false
-                val next = (this.value + if (delta > 0f) step else -step).coerceIn(valueFrom, valueTo)
-                if (next != this.value) {
-                    this.value = next
-                    onValueCommitted(next.toInt())
-                }
-                true
-            }
-            this.value = value.coerceIn(min, max).toFloat()
-            var tracking = false
-            addOnChangeListener { _, sliderValue, fromUser ->
-                valueText.text = display(sliderValue.toInt())
-                if (fromUser && tracking) preview?.invoke(sliderValue.toInt())
-                if (fromUser && !tracking) onValueCommitted(sliderValue.toInt())
-                reset?.visibility = if (sliderValue.toInt() == default) View.GONE else View.VISIBLE
-            }
-            addOnSliderTouchListener(object : Slider.OnSliderTouchListener {
-                override fun onStartTrackingTouch(slider: Slider) {
-                    tracking = true
-                    slider.thumbHeight = dp(19)
-                }
-                override fun onStopTrackingTouch(slider: Slider) {
-                    tracking = false
-                    slider.thumbHeight = dp(15)
-                    onValueCommitted(slider.value.toInt())
-                }
-            })
-        }
-        control = slider
-        DesktopCapsuleControls.styleCapsuleSlider(slider)
-        slider.apply {
-            contentDescription = name
-            trackHeight = dp(12)
-            trackCornerSize = dp(6)
-            trackInsideCornerSize = dp(2)
-            thumbWidth = dp(4)
-            thumbHeight = dp(15)
-            thumbTrackGapSize = dp(4)
-            trackInactiveTintList = ColorStateList.valueOf(Material3Tokens.SecondaryContainer)
-        }
-        addView(slider, LayoutParams(LayoutParams.MATCH_PARENT, dp(28)).apply { topMargin = dp(4) })
+        control = SettingsSlider(context, name, value, min, max, step, display = { next ->
+            valueText.text = display(next)
+            reset?.visibility = if (next == default) View.GONE else View.VISIBLE
+        }, preview = preview, commit = onValueCommitted)
+        addView(control, LayoutParams(LayoutParams.MATCH_PARENT, dp(28)).apply { topMargin = dp(4) })
     }
 
     private fun animateSettingsRowVisibility(view: View, visible: Boolean) {

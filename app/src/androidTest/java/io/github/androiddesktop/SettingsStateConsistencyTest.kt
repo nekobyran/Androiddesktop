@@ -7,14 +7,15 @@ import android.content.res.Configuration
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.R as M3
 import android.view.View
+import android.view.MotionEvent
+import android.view.KeyEvent
+import android.graphics.Rect
 import android.view.ViewGroup
-import android.widget.AdapterView
 import androidx.appcompat.view.ContextThemeWrapper
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.google.android.material.materialswitch.MaterialSwitch
-import com.google.android.material.textfield.MaterialAutoCompleteTextView
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -67,6 +68,137 @@ class SettingsStateConsistencyTest {
             }
         }
         assertTrue(edit.commit())
+    }
+
+    @Test
+    fun preferenceSliderFrames() {
+        val frames = Bitmap.createBitmap(480, 56 * 72, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(frames)
+        val timeline = StringBuilder("phase,ms,value,height,rotation\n")
+        onMain {
+            val config = Configuration(context.resources.configuration).apply { densityDpi = 320 }
+            val theme = ContextThemeWrapper(context.createConfigurationContext(config), R.style.AppTheme)
+            Material3Tokens.bind(theme)
+            val strip = SettingsSlider(theme, "test", 25, 0, 100, 5, {}, null, {})
+            val native = strip.getChildAt(0) as com.google.android.material.slider.Slider
+            strip.measure(View.MeasureSpec.makeMeasureSpec(480, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(56, View.MeasureSpec.EXACTLY))
+            strip.layout(0, 0, 480, 56)
+            val field = DesktopDropdownField(theme)
+            val icon = DesktopDropdownField::class.java.getDeclaredField("chevron").run {
+                isAccessible = true
+                get(field) as View
+            }
+            fun animator(owner: Any, name: String) = owner.javaClass.getDeclaredField(name).run {
+                isAccessible = true
+                (get(owner) as android.animation.ValueAnimator).apply { pause() }
+            }
+            val colors = listOf(Material3Tokens.Primary, Material3Tokens.SecondaryContainer, Material3Tokens.SurfaceContainer)
+            context.openFileOutput("slider-colors.txt", Context.MODE_PRIVATE).use {
+                it.write(colors.joinToString(" ") { c -> "%06x".format(c and 0xffffff) }.toByteArray())
+            }
+            canvas.drawColor(Material3Tokens.SurfaceContainer)
+            var row = 0
+            for (phase in 0..1) {
+                val action = if (phase == 0) MotionEvent.ACTION_DOWN else MotionEvent.ACTION_UP
+                val event = MotionEvent.obtain(0, 350L * phase, action, 360f, 28f, 0)
+                strip.dispatchTouchEvent(event)
+                event.recycle()
+                field.setMenuVisible(false, false)
+                field.setMenuVisible(true)
+                val animations = mutableListOf(animator(strip, "heightMotion"), animator(field, "rotationMotion"))
+                if (phase == 1) animations.add(animator(strip, "positionMotion"))
+                for (ms in 0..350 step 10) {
+                    animations.forEach { it.currentPlayTime = minOf(ms.toLong(), it.duration) }
+                    timeline.append("$phase,$ms,${native.value},${native.thumbHeight},${icon.rotation}\n")
+                    canvas.save()
+                    canvas.translate(0f, 56f * row++)
+                    canvas.clipRect(0, 0, 480, 56)
+                    strip.draw(canvas)
+                    canvas.restore()
+                }
+                animations.forEach { it.end() }
+            }
+            assertEquals(75f, native.value, 0f)
+            assertEquals(30, native.thumbHeight)
+            assertEquals(180f, icon.rotation, 0f)
+        }
+        context.openFileOutput("slider.png", Context.MODE_PRIVATE).use {
+            assertTrue(frames.compress(Bitmap.CompressFormat.PNG, 100, it))
+        }
+        context.openFileOutput("slider.csv", Context.MODE_PRIVATE).use {
+            it.write(timeline.toString().toByteArray())
+        }
+    }
+
+    @Test
+    fun sliderGesturesAndMenuPlacement() {
+        onMain {
+            val commits = mutableListOf<Int>()
+            val previews = mutableListOf<Int>()
+            var display = 40
+            val strip = SettingsSlider(themedContext, "test", 40, 0, 100, 5,
+                { display = it }, { previews.add(it) }, { commits.add(it) })
+            strip.measure(View.MeasureSpec.makeMeasureSpec(1000, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(56, View.MeasureSpec.EXACTLY))
+            strip.layout(0, 0, 1000, 56)
+            fun touch(action: Int, x: Float) {
+                val event = MotionEvent.obtain(0, 10, action, x, 20f, 0)
+                strip.dispatchTouchEvent(event)
+                event.recycle()
+            }
+            touch(MotionEvent.ACTION_DOWN, 820f)
+            assertEquals(40, display)
+            touch(MotionEvent.ACTION_MOVE, 906f)
+            assertEquals(50, display)
+            assertEquals(listOf(50), previews)
+            assertTrue(commits.isEmpty())
+            touch(MotionEvent.ACTION_CANCEL, 906f)
+            assertEquals(40, display)
+            assertEquals(listOf(50, 40), previews)
+            assertTrue(commits.isEmpty())
+            touch(MotionEvent.ACTION_DOWN, 820f)
+            touch(MotionEvent.ACTION_MOVE, 580f)
+            touch(MotionEvent.ACTION_UP, 580f)
+            assertEquals(listOf(15), commits)
+            touch(MotionEvent.ACTION_DOWN, 722f)
+            touch(MotionEvent.ACTION_UP, 722f)
+            assertEquals(listOf(15, 70), commits)
+            val mouse = MotionEvent.PointerProperties().apply { id = 0; toolType = MotionEvent.TOOL_TYPE_MOUSE }
+            val point = MotionEvent.PointerCoords().apply {
+                x = 400f
+                y = 20f
+                setAxisValue(MotionEvent.AXIS_VSCROLL, 1f)
+            }
+            val wheel = MotionEvent.obtain(0, 10, MotionEvent.ACTION_SCROLL, 1, arrayOf(mouse), arrayOf(point),
+                0, 0, 1f, 1f, 0, 0, android.view.InputDevice.SOURCE_MOUSE, 0)
+            strip.dispatchGenericMotionEvent(wheel)
+            wheel.recycle()
+            assertEquals(listOf(15, 70, 75), commits)
+            val native = strip.getChildAt(0) as com.google.android.material.slider.Slider
+            native.requestFocus()
+            strip.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_RIGHT))
+            assertEquals(listOf(15, 70, 75, 80), commits)
+            strip.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_RIGHT))
+            assertEquals(listOf(15, 70, 75, 80, 85), commits)
+            assertEquals(5f, native.stepSize, 0f)
+            val info = strip.createAccessibilityNodeInfo()
+            assertEquals(85f, info.rangeInfo.current, 0f)
+            assertTrue(strip.performAccessibilityAction(
+                android.view.accessibility.AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD, null))
+            assertEquals(80, commits.last())
+            val progress = android.os.Bundle().apply {
+                putFloat(android.view.accessibility.AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, 59f)
+            }
+            assertTrue(strip.performAccessibilityAction(
+                android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.id, progress))
+            assertEquals(60, commits.last())
+            val screen = Rect(0, 0, 1600, 900)
+            assertEquals(Rect(1020, 284, 1400, 604),
+                DesktopDropdown.menuBounds(screen, Rect(1120, 200, 1400, 272), 138f, 3, 2f))
+            assertEquals(Rect(24, 684, 544, 876),
+                DesktopDropdown.menuBounds(screen, Rect(30, 750, 300, 822), 600f, 20, 2f))
+        }
     }
 
     @Test
@@ -374,10 +506,9 @@ class SettingsStateConsistencyTest {
     }
 
     private fun selectChoice(panel: DesktopSettingsPanel, name: String, position: Int) {
-        val input = requireNotNull(panelContentDescription(panel, name)) as MaterialAutoCompleteTextView
-        @Suppress("DEPRECATION")
-        val listener: AdapterView.OnItemClickListener = requireNotNull(input.onItemClickListener)
-        listener.onItemClick(null, null, position, position.toLong())
+        val fields = ArrayList<View>()
+        panel.findViewsWithText(fields, name, View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION)
+        fields.filterIsInstance<DesktopDropdownField>().single().onItemSelected(position)
     }
 
     private fun panelContentDescription(panel: View, description: String): View? {

@@ -84,6 +84,28 @@ Rust 的 4 个用例覆盖顺序、移动边界、空区清理和历史目标。
 
 Android 保留宿主窗口控制按钮、窄屏返回操作和跟随系统的主题开关。蓝牙、语言与地区使用 Android 已开放的系统入口。逐帧曲线采样可验证时序和数学参数，不能替代同条件的渲染画面对比。
 
+## 0.2.6 的滑块和下拉菜单
+
+滑块参照 [PreferenceSlider](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/ui/PreferenceSlider.qml)。点击按落点取值，拖动按原值加上手指移动距离占轨道宽度的比例取值。拖动时手柄跟手，文字和预览按步长取整，松手才保存。取消拖动会恢复数值与预览。滚轮每次调整一个步长，键盘沿用 Material Slider 的操作。为便于在触摸屏滚动长页面，Android 使用系统触摸阈值区分点击、横向拖动与纵向滚动。
+
+轨道保留项目要求的 Material 胶囊端点，Nyxuri 原版的外端圆角更小。手柄在 350 毫秒内从 15 dp 增长至 19.2 dp，点击定位使用 150 毫秒的 expressiveFastEffects。开关和下拉框共用曲线资源，新增 150 毫秒曲线后资源总长为 5636 字节。
+
+下拉菜单参照 [SplitMenuButton](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/ui/SplitMenuButton.qml)。常规宽度按最长标签加 64 dp 计算，限制在 190 到 260 dp。菜单与按钮右端对齐，间距 6 dp，距可见区域边缘至少 12 dp。高度按选项数及屏幕剩余空间决定。当前项在左侧显示勾号，长列表可滚动。按 Escape 关闭菜单，不更改设置。
+
+### 滑块和菜单验收记录
+
+Android 15 模拟器中，从轨道约 78% 的位置按下并右移约 10% 的轨道宽度，“圆角程度”从 100% 变为 120%，点击重置后回到 100%。打开移动模式 DPI 菜单，100% 为当前项，按一次下键后焦点移至 105%，回车后字段更新为 105%。按 Escape 退出时保留原值。
+
+SettingsStateConsistencyTest.preferenceSliderFrames 在两倍密度下采集按住和松开各 36 帧。按住从 25% 开始，松开时模拟点击 75% 的位置。每段在 0 到 350 毫秒之间每 10 毫秒采一帧。Qt Quick 6.10.2 端使用上游 PreferenceSlider 的轨道绘制部分，换用相同主题色和 QEasingCurve 的受控时间。箭头角度单独按 0 到 180 度的 200 毫秒曲线核对。
+
+| 比较内容 | 结果 |
+| --- | --- |
+| 滑块值和下拉箭头角度 | 72 帧共 144 个 Float32，576 字节一致 |
+| 手柄高度 | Android 使用整像素，最大差 0.4981 像素，Qt 取整后 72 帧一致 |
+| 480 × 56 像素的滑块区域 | 1935360 个像素中有 49160 个不同，单通道最大差值 157 |
+
+原始帧和参数在 test/longterm 的 android-slider137 和 qt-slider137 文件中。比较没有覆盖整个菜单的绘制，也没有测量真实设备的掉帧和触摸延迟。
+
 ## 0.2.5 的设置开关
 
 依据 [PreferenceToggle](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/ui/PreferenceToggle.qml) 和 [StyledSwitch](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/ui/StyledSwitch.qml)，设置页把开关绘制尺寸调整为 39 × 24 dp。关闭、开启和按住时的滑块直径分别是 12、18 和 21 dp。开关仍由 MaterialSwitch 处理输入和无障碍操作。点文字也能切换，拖动后可用同行的重置按钮恢复默认值。勾号来自 [Google Material Icons](https://github.com/google/material-design-icons/blob/master/src/navigation/check/materialicons/24px.svg)。

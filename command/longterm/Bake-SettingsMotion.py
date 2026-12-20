@@ -7,6 +7,7 @@ output = Path(__file__).resolve().parents[2] / "app/src/main/assets/settings-mot
 curves = [
     (350, (0.42, 1.67), (0.21, 0.90)),
     (200, (0.34, 0.80), (0.34, 1.00)),
+    (150, (0.31, 0.94), (0.34, 1.00)),
 ]
 with output.open("wb") as stream:
     for duration, start, end in curves:
