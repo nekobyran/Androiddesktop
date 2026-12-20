@@ -69,3 +69,25 @@
 更多上游依据见 [路由清单](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/plugins/settings/manifest.toml)、[尺寸定义](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/commons/NexusStyle.qml)、[账户资料](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/ui/AccountProfileHeader.qml)、[主题页](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/plugins/settings/ThemePage.qml)和 [niri 滑动跟踪](https://github.com/niri-wm/niri/blob/87b894424e1e190517690de099542679a0eddb97/src/input/swipe_tracker.rs)。
 
 Android 保留宿主窗口控制按钮、窄屏返回操作和跟随系统的主题开关。蓝牙、语言与地区使用 Android 已开放的系统入口。逐帧曲线采样可验证时序和数学参数，不能替代同条件的渲染画面对比。
+
+## 0.2.0 的四指概览
+
+四指上滑时概览随手指出现，下滑时收起。取消手势返回开始前的开合状态。手势中途接管动画时，从接管瞬间的进度开始，不回到端点。对照 [niri 的概览手势和缩放](https://github.com/niri-wm/niri/blob/87b894424e1e190517690de099542679a0eddb97/src/layout/mod.rs#L3895-L3962)，默认完整行程 300，进度从 0 到 1 时桌面缩放从 1 到 0.5。松手后使用投影落点和末速度，沿用刚度 800 的临界阻尼弹簧。
+
+Android 15 模拟器上的 nyxuriSwipeAndFrameContract 已覆盖三指工作区切换和取消、恢复焦点、四指开合过程中的缩放、从两个方向取消和最终复位。Android 概览仍使用工作区预览行，不能视作 niri 原生合成器画面逐帧一致。工作区自定义命名和重排仍未接入。
+
+## 主题波形逐帧对照
+
+基准取自 [MiniMaterialWaveLine.qml](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/plugins/settings/MiniMaterialWaveLine.qml) 及 [ThemePage.qml](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/plugins/settings/ThemePage.qml#L214-L228)。Qt 6.10.2 使用 Direct3D 11，在独立组件中注入主题颜色并固定相位。Android 15 使用调试 APK 中的 NyxuriThemePreview.Wave 和 Bitmap Canvas。两端都以 300 × 18 逻辑单位、2 倍密度、浅色背景 #FBF7F8、波形 #4F378B 和轨道 #D7D3D8 渲染。每帧 600 × 36 像素。以 60 Hz 在 1600 毫秒周期内等间隔取 96 个不同相位，不重复采样周期终点。
+
+| 比较项 | 0.1.9 | 0.2.0 |
+| --- | --- | --- |
+| 与 Qt 不同的单精度坐标数，共 134 个 | 118 | 0 |
+| 不同坐标字节数，共 536 字节 | 231 | 0 |
+| 不同像素数，共 2,073,600 个 | 223,752 | 223,723 |
+| 至少一个通道相差超过 3 的像素数 | 85,715 | 85,102 |
+| 单通道最大差值 | 61 | 55 |
+| 波形中心平均绝对偏差，像素 | 0.05638 | 0.05173 |
+| 波形中心最大绝对偏差，像素 | 0.22302 | 0.22302 |
+
+坐标按上游 SVG 的两位小数转单精度后与 Android PathIterator 输出按相同字节序比较。旧版局部坐标先还原到相同原点。波形中心按前 428 个像素列中红色通道相对背景的覆盖率加权计算。轨道与端点纳入像素比较，不计入中心偏差。固定相位比对不测量设备的实际呈现时刻或掉帧。全屏设置、文字、悬停、窗口过渡和概览没有对应的完整上游场景录制。

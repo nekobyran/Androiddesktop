@@ -22,6 +22,8 @@ internal class DesktopSwipe {
     private val spaces = mutableListOf<Int>()
     private var index = 0
     private var overviewOpen = false
+    private var overviewStart = 0f
+    private var interactiveOverview: NiriOverview? = null
 
     fun dispatch(host: MainActivity.DesktopHost, event: MotionEvent, cancelChild: (MotionEvent) -> Unit): Boolean {
         val action = event.actionMasked
@@ -46,7 +48,7 @@ internal class DesktopSwipe {
             history.add(start)
             axis = 0
             drag = 0f
-            overviewOpen = host.windowManagementState.spaces.overview != null
+            overviewOpen = host.windowManagementState.spaces.overview?.openTarget == true
         }
         if (fingers == 0) return false
         when (action) {
@@ -85,8 +87,11 @@ internal class DesktopSwipe {
         when {
             fingers == 4 -> {
                 axis = 4
-                before = overviewOpen
-                after = !overviewOpen
+                before = false
+                after = true
+                val overview = state.overview ?: createSpaceOverview()
+                interactiveOverview = overview
+                overviewStart = overview.beginGesture()
             }
             overviewOpen -> axis = -1
             horizontal -> {
@@ -134,7 +139,11 @@ internal class DesktopSwipe {
         val elapsed = now.time - oldest.time
         val delta = if (axis == 1) oldest.x - now.x else oldest.y - now.y
         val result = DesktopCoreNative.niriSwipe(
-            if (axis == 1) dx else dy,
+            when (axis) {
+                1 -> dx
+                4 -> overviewStart * span + dy
+                else -> dy
+            },
             if (elapsed == 0L) 0f else delta * 1000f / elapsed,
             span, if (before) -1f else 0f, if (after) 1f else 0f,
         )
@@ -149,28 +158,25 @@ internal class DesktopSwipe {
                 val neighbor = spaces.getOrNull(index + drag.compareTo(0f))
                 state.slide.drag(host, neighbor, drag)
             }
-            4 -> {
-                val view = state.overview ?: host.windowLayer
-                view.scaleX = 1f - 0.5f * drag
-                view.scaleY = view.scaleX
-            }
+            4 -> interactiveOverview?.applyProgress(drag)
         }
     }
 
     private fun resetViews(host: MainActivity.DesktopHost) {
         columns.forEach { it.translationX = 0f }
         columns.clear()
-        if (axis == 4) {
-            val view = host.windowManagementState.spaces.overview ?: host.windowLayer
-            view.scaleX = 1f
-            view.scaleY = 1f
-        }
         if (axis == 2) host.windowManagementState.spaces.slide.clear()
     }
 
     private fun finish(host: MainActivity.DesktopHost, cancelled: Boolean) = with(host) {
         val step = if (cancelled) 0 else destination
-        if (axis == 2) {
+        if (axis == 4) {
+            val overview = interactiveOverview
+            interactiveOverview = null
+            if (overview != null && overview === windowManagementState.spaces.overview) {
+                overview.settle(if (cancelled) overviewOpen else step == 1, if (cancelled) 0f else speed)
+            }
+        } else if (axis == 2) {
             if (step == 0) windowManagementState.spaces.slide.rebound(this, drag)
             else switchSpace(spaces[index + step], progress = drag, velocity = speed)
         } else {
@@ -182,9 +188,6 @@ internal class DesktopSwipe {
             resetViews(this)
             if (step != 0) when (axis) {
                 1 -> executeDesktopAction(if (step > 0) DesktopShortcutAction.FocusNext else DesktopShortcutAction.FocusPrevious)
-                4 -> if (overviewOpen == (windowManagementState.spaces.overview != null)) {
-                    runWorkspaceAction(DesktopShortcutAction.Overview, null)
-                }
                 else -> Unit
             }
         }

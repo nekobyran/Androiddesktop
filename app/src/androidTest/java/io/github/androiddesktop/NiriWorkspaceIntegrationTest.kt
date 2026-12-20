@@ -857,9 +857,17 @@ class NiriWorkspaceIntegrationTest {
                         activity.dispatchTouchEvent(event)
                         event.recycle()
                     }
+                    val overviewStart = states.overview?.progress ?: 0f
                     dispatch(1, MotionEvent.ACTION_DOWN, 0f, 0L)
                     for (n in 2..count) dispatch(n, MotionEvent.ACTION_POINTER_DOWN or ((n - 1) shl 8), 0f, n.toLong())
                     dispatch(count, MotionEvent.ACTION_MOVE, distanceDp, 100L)
+                    if (count == 4 && !AppMotion.reducedMotion(activity)) {
+                        val progress = overviewStart + distanceDp / 300f
+                        val overview = requireNotNull(states.overview)
+                        assertEquals("interactive overview", progress, overview.progress, 0.0001f)
+                        assertEquals("desktop zoom", 1f - progress * 0.5f, host.windowLayer.scaleX, 0.0001f)
+                        assertEquals("overview zoom", 2f - progress, overview.scaleY, 0.0001f)
+                    }
                     if (count == 3 && !AppMotion.reducedMotion(activity)) {
                         val height = host.windowLayer.height
                         val expected = -distanceDp / 300f * (height + Math.round(height * 0.1f))
@@ -887,10 +895,14 @@ class NiriWorkspaceIntegrationTest {
                 await("restore focus") { runOnMain {
                     states.current == 0 && host.windowLayer.translationY == 0f && niriManager(activity).isFocused(initial)
                 } }
+                swipe(4, 120f, cancel = true)
+                await("cancel overview") { runOnMain { states.overview == null && host.windowLayer.scaleY == 1f } }
                 swipe(4, 180f)
-                await("overview opens") { runOnMain { states.overview?.isShown == true } }
+                await("overview opens") { runOnMain { states.overview?.progress == 1f && states.overview?.isShown == true } }
+                swipe(4, -105f, cancel = true)
+                await("restore overview") { runOnMain { states.overview?.progress == 1f } }
                 swipe(4, -180f)
-                await("overview closes") { runOnMain { states.overview == null } }
+                await("overview closes") { runOnMain { states.overview == null && host.windowLayer.scaleX == 1f } }
                 for (duration in listOf(80, 140)) {
                     for (hz in listOf(60, 90, 120)) {
                         val frames = kotlin.math.ceil(duration * hz / 1000.0).toInt()

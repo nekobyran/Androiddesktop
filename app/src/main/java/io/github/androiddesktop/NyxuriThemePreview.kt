@@ -212,22 +212,26 @@ internal class NyxuriThemePreview(
 
         fun resize(length: Float) {
             width = length
-            end = length * 0.72f
-            period = (end - half) / 4.2f
-            val frequency = 2 * PI / period
-            fun ordinate(x: Float) = (2.88 * sin(frequency * x)).toFloat()
-            fun slope(x: Float) = (2.88 * frequency * cos(frequency * x)).toFloat()
-            val interval = maxOf(4f, length / 24)
+            val finish = length * 0.72
+            val wavelength = (finish - 1.98) / 4.2
+            end = finish.toFloat()
+            period = wavelength.toFloat()
+            // MiniMaterialWaveLine exports SVG coordinates to two decimal places in pane space.
+            fun svg(value: Double) = (kotlin.math.round(value * 100) / 100).toFloat()
+            fun angle(x: Double) = x / wavelength * PI * 2
+            fun ordinate(x: Double) = 9.0 + 2.88 * sin(angle(x))
+            fun slope(x: Double) = 2.88 * cos(angle(x)) * (2 * PI / wavelength)
+            val interval = maxOf(4.0, length / 24.0)
             path.rewind()
-            var x = -half
-            path.moveTo(x, ordinate(x))
-            while (x < end + period) {
-                val next = minOf(x + interval, end + period)
+            var x = -1.98
+            path.moveTo(svg(x), svg(ordinate(x)))
+            while (x < finish + wavelength) {
+                val next = minOf(x + interval, finish + wavelength)
                 val arm = (next - x) / 3
                 path.cubicTo(
-                    x + arm, ordinate(x) + slope(x) * arm,
-                    next - arm, ordinate(next) - slope(next) * arm,
-                    next, ordinate(next),
+                    svg(x + arm), svg(ordinate(x) + slope(x) * arm),
+                    svg(next - arm), svg(ordinate(next) - slope(next) * arm),
+                    svg(next), svg(ordinate(next)),
                 )
                 x = next
             }
@@ -242,7 +246,7 @@ internal class NyxuriThemePreview(
             paint.color = ink
             canvas.drawCircle(width - half, 0f, half * 0.8f, paint)
             canvas.clipRect(0f, -9f, end + half, 9f)
-            canvas.translate(half - phase * period, 0f)
+            canvas.translate(half - phase * period, -9f)
             paint.style = Paint.Style.STROKE
             canvas.drawPath(path, paint)
             canvas.restore()

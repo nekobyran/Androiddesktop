@@ -214,11 +214,16 @@ internal fun MainActivity.DesktopHost.runWorkspaceAction(action: DesktopShortcut
 }
 
 private fun MainActivity.DesktopHost.toggleSpaceOverview() {
-    spaces.overview?.let { it.dismiss(); return }
+    spaces.overview?.let { it.settle(!it.openTarget); return }
+    createSpaceOverview().settle(true)
+}
+
+internal fun MainActivity.DesktopHost.createSpaceOverview(): NiriOverview {
     val overview = NiriOverview(
         hostActivity, spaces.plan().drop(2), spaces.current,
         niriManager.snapshot().windows.filterNot { it.windowId in closingWindowIds },
         spaces::space, columnViews::get,
+        desktop = windowLayer,
         onPick = { space, id ->
             spaces.overview?.dismiss()
             switchSpace(space, focusId = id)
@@ -236,6 +241,7 @@ private fun MainActivity.DesktopHost.toggleSpaceOverview() {
     spaces.overview = overview
     rootLayer.addView(overview, FrameLayout.LayoutParams(-1, -1))
     overview.bringToFront()
+    return overview
 }
 
 internal fun MainActivity.DesktopHost.workspaceScroll(event: MotionEvent): Boolean {

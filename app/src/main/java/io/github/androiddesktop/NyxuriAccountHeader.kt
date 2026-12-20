@@ -95,11 +95,11 @@ internal class NyxuriAccountHeader(
             addView(ImageView(context).apply {
                 contentDescription = item.label
                 androidx.appcompat.widget.TooltipCompat.setTooltipText(this, item.label)
-                setImageDrawable(icon(requireNotNull(item.iconRes), 18, Color.WHITE))
+                setImageDrawable(icon(requireNotNull(item.iconRes), 18, onImage))
                 setPadding(dp(7), dp(7), dp(7), dp(7))
                 fun layer(alpha: Int) = GradientDrawable().apply {
                     shape = GradientDrawable.OVAL
-                    setColor(ColorUtils.setAlphaComponent(Color.WHITE, alpha))
+                    setColor(ColorUtils.setAlphaComponent(onImage, alpha))
                 }
                 background = StateListDrawable().apply {
                     addState(intArrayOf(android.R.attr.state_pressed), layer(92))

@@ -43,6 +43,7 @@ internal class NiriOverview(
     windows: List<NiriWindowState>,
     workspaceOf: (Int) -> Int,
     private val frameOf: (Int) -> View?,
+    private val desktop: View,
     private val onPick: (space: Int, windowId: Int?) -> Unit,
     private val onMove: (windowId: Int, space: Int) -> Unit,
     private val onDismiss: () -> Unit,
@@ -56,7 +57,10 @@ internal class NiriOverview(
     private val previewHeight = dp(
         (resources.configuration.screenHeightDp / if (spaces.size <= 2) 3 else 5).coerceIn(88, 224)
     )
-    private val spring = NiriDesktopSpring(800.0)
+    private var transition: android.animation.ValueAnimator? = null
+    var progress = 0f
+        private set
+    val openTarget get() = !closing
     private var closing = false
     private data class Target(val slot: Int, val tile: Int)
 
@@ -117,15 +121,7 @@ internal class NiriOverview(
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         ViewCompat.requestApplyInsets(this)
-        if (!closing && !AppMotion.reducedMotion(context)) {
-            alpha = 0f
-            scaleX = 2f
-            scaleY = scaleX
-            animate().alpha(1f).scaleX(1f).scaleY(1f)
-                .setDuration(spring.durationMs)
-                .setInterpolator(spring)
-                .start()
-        }
+        applyProgress(progress)
     }
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
@@ -585,25 +581,65 @@ internal class NiriOverview(
     }
 
     fun dismiss() {
-        if (closing) return
-        closing = true
+        if (!closing) settle(false)
+    }
+
+    private fun stopTransition() {
+        val running = transition
+        transition = null
+        running?.cancel()
+    }
+
+    fun beginGesture(): Float {
+        stopTransition()
+        closing = false
+        stopScrolling()
+        return progress
+    }
+
+    // niri layout/mod.rs computes zoom from continuous overview progress, including overscroll.
+    fun applyProgress(value: Float) {
+        progress = value
+        alpha = value.coerceIn(0f, 1f)
+        val zoom = (1f - value * 0.5f).coerceAtLeast(0.0001f)
+        desktop.scaleX = zoom
+        desktop.scaleY = zoom
+        scaleX = zoom / 0.5f
+        scaleY = scaleX
+    }
+
+    fun settle(open: Boolean, velocity: Float = 0f) {
+        stopTransition()
+        closing = !open
         handledKeys.clear()
         stopScrolling()
-        animate().cancel()
-        if (!isLaidOut || AppMotion.reducedMotion(context)) {
-            alpha = 0f
-            onDismiss()
+        val target = if (open) 1f else 0f
+        val delta = target - progress
+        if (kotlin.math.abs(delta) < 0.0001f || AppMotion.reducedMotion(context)) {
+            applyProgress(target)
+            if (!open) onDismiss()
             return
         }
-        val zoom = 2f
-        animate().alpha(0f).scaleX(zoom).scaleY(zoom)
-            .setDuration(spring.durationMs)
-            .setInterpolator(spring)
-            .withEndAction(onDismiss)
-            .start()
+        val spring = NiriDesktopSpring(800.0, (velocity / delta).toDouble())
+        val motion = android.animation.ValueAnimator.ofFloat(progress, target)
+        transition = motion
+        motion.duration = spring.durationMs
+        motion.interpolator = spring
+        motion.addUpdateListener { applyProgress(it.animatedValue as Float) }
+        motion.addListener(object : android.animation.AnimatorListenerAdapter() {
+            override fun onAnimationEnd(animation: android.animation.Animator) {
+                if (transition !== animation) return
+                transition = null
+                if (!open) onDismiss()
+            }
+        })
+        motion.start()
     }
 
     override fun onDetachedFromWindow() {
+        stopTransition()
+        desktop.scaleX = 1f
+        desktop.scaleY = 1f
         handledKeys.clear()
         stopScrolling()
         super.onDetachedFromWindow()
