@@ -52,6 +52,7 @@ internal class DesktopActivityLauncherState {
     lateinit var launcherAlphabetScroll: ScrollView
     lateinit var launcherCountView: TextView
     var launcherChromeBlurAnimator: ValueAnimator? = null
+    var launcherEffectSource: View? = null
     var mobileDrawerBlurView: BlurView? = null
     var mobileDrawerBlurController: BlurViewFacade? = null
     var launcherAppsLoading = false
@@ -75,20 +76,23 @@ internal fun MainActivity.DesktopHost.buildLauncherPanel(): View {
                 orientation = LinearLayout.VERTICAL
                 visibility = View.GONE
                 alpha = 0f
+                val effects = customization.surfaces
+                fun tint(color: Int, alpha: Int) =
+                    ColorUtils.setAlphaComponent(color, (alpha * effects.backgroundOpacity + 50) / 100)
                 val surfaceColor = when (customization.launcherSurfaceStyle) {
-                    DesktopSurfaceStyle.Gaussian -> ColorUtils.setAlphaComponent(Material3Tokens.Surface, if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) 72 else 196)
-                    DesktopSurfaceStyle.Acrylic -> ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHigh, if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) 108 else 220)
+                    DesktopSurfaceStyle.Gaussian -> tint(Material3Tokens.Surface, if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) 72 else 196)
+                    DesktopSurfaceStyle.Acrylic -> tint(Material3Tokens.SurfaceContainerHigh, if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) 108 else 220)
                     DesktopSurfaceStyle.Transparent -> Color.TRANSPARENT
-                    DesktopSurfaceStyle.Solid -> Material3Tokens.SurfaceContainerHigh
+                    DesktopSurfaceStyle.Solid -> tint(Material3Tokens.SurfaceContainerHigh, 255)
                 }
                 background = if (customization.displayMode == DesktopDisplayMode.Android) {
                     // 移动抽屉固定高斯，不受桌面模式的 Solid / Transparent 影响；
                     // 半透明底让背后的真实模糊可见，同时保证正文对比度。
                     android.graphics.drawable.ColorDrawable(
-                        ColorUtils.setAlphaComponent(Material3Tokens.Surface, 96),
+                        tint(Material3Tokens.Surface, 96),
                     )
                 } else if (launcherIsFullscreen()) {
-                    android.graphics.drawable.ColorDrawable(ColorUtils.setAlphaComponent(Material3Tokens.Surface, if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) 34 else 118))
+                    android.graphics.drawable.ColorDrawable(tint(Material3Tokens.Surface, if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) 34 else 118))
                 } else {
                     Material3Tokens.surface(
                         surfaceColor,
@@ -1267,7 +1271,7 @@ private fun MainActivity.DesktopHost.ensureMobileDrawerBlurView(): BlurView? {
                 isFocusable = false
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             }
-            val controller = blur.setupWith(desktopBlurTarget)
+            val controller = blur.setupWith(shellLayoutState.wallpaperBlurTarget)
                 .setOverlayColor(Color.TRANSPARENT)
                 .setBlurEnabled(false)
             controller.setBlurRadius(dp(customization.launcherBlurRadiusDp).toFloat())
@@ -1308,7 +1312,8 @@ private fun MainActivity.DesktopHost.disableMobileDrawerBlurForDrag() {
             launcherChromeBlurAnimator?.cancel()
             launcherChromeBlurAnimator = null
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                desktopBlurTarget.setRenderEffect(null)
+                launcherEffectSource?.setRenderEffect(null)
+                launcherEffectSource = null
                 desktopBlurTarget.alpha = 1f
             } else {
                 hideMobileDrawerBlurView()
@@ -1330,7 +1335,7 @@ internal fun MainActivity.DesktopHost.applyLauncherBlur(enabled: Boolean) {
             val mobile = customization.displayMode == DesktopDisplayMode.Android
             val launcherStyle = customization.launcherSurfaceStyle
             // 移动抽屉固定高斯，不受桌面模式的 Solid / Transparent 影响。
-            val wantsBlur = enabled && (mobile ||
+            val wantsBlur = enabled && customization.surfaces.blurEnabled && (mobile ||
                 (launcherStyle != DesktopSurfaceStyle.Transparent && launcherStyle != DesktopSurfaceStyle.Solid))
             // 顶栏 / Dock 是 desktopBlurTarget 的兄弟视图，必须单独模糊，否则会锐利地浮在模糊背板之上。
             refreshLauncherBlurChromeViews()
@@ -1356,18 +1361,23 @@ internal fun MainActivity.DesktopHost.applyLauncherBlur(enabled: Boolean) {
                 applyLauncherChromeBlur(null)
                 return
             }
+            launcherEffectSource?.setRenderEffect(null)
+            launcherEffectSource = null
             if (!wantsBlur) {
-                desktopBlurTarget.setRenderEffect(null)
                 desktopBlurTarget.alpha = 1f
                 applyLauncherChromeBlur(null)
                 return
             }
             val styleScale = if (mobile) 1f else if (launcherStyle == DesktopSurfaceStyle.Acrylic) 1.35f else 1f
+            val wallpaperOnly = customization.surfaces.wallpaperOnly
+            val source = if (wallpaperOnly) shellLayoutState.wallpaperBlurTarget else desktopBlurTarget
+            launcherEffectSource = source
             val radius = (dp(customization.launcherBlurRadiusDp).toFloat() * styleScale).coerceAtLeast(1f)
             desktopBlurTarget.alpha = 1f
+            if (wallpaperOnly) applyLauncherChromeBlur(null)
             if (AppMotion.reducedMotion(this)) {
-                desktopBlurTarget.setRenderEffect(RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP))
-                applyLauncherChromeBlur(radius)
+                source.setRenderEffect(RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP))
+                if (!wallpaperOnly) applyLauncherChromeBlur(radius)
                 return
             }
             // 背板、顶栏图标和 Dock 共用同一条半径曲线；之前背板瞬间到全半径、
@@ -1378,12 +1388,12 @@ internal fun MainActivity.DesktopHost.applyLauncherBlur(enabled: Boolean) {
                 addUpdateListener { valueAnimator ->
                     val fraction = valueAnimator.animatedValue as Float
                     val currentRadius = (radius * fraction).coerceAtLeast(0f)
-                    desktopBlurTarget.setRenderEffect(
+                    source.setRenderEffect(
                         currentRadius.takeIf { it > 0f }?.let {
                             RenderEffect.createBlurEffect(it, it, Shader.TileMode.CLAMP)
                         },
                     )
-                    applyLauncherChromeBlur(currentRadius)
+                    if (!wallpaperOnly) applyLauncherChromeBlur(currentRadius)
                 }
             }
             launcherChromeBlurAnimator = animator

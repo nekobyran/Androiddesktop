@@ -168,6 +168,119 @@ class NiriWorkspaceIntegrationTest {
     }
 
     @Test
+    fun themeBackgroundLayers() {
+        org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT >= 31)
+        val store = DesktopCustomizationStore(context)
+        val original = store.load()
+        val onboarding = context.getSharedPreferences("androiddesktop.onboarding", Context.MODE_PRIVATE)
+        val had = onboarding.contains("onboarding_complete_v1")
+        val old = onboarding.getBoolean("onboarding_complete_v1", false)
+        val style = PanelAppearance(backgroundOpacity = 37, wallpaperOnly = false)
+        try {
+            assertTrue(onboarding.edit().putBoolean("onboarding_complete_v1", true).commit())
+            store.save(original.copy(displayMode = DesktopDisplayMode.Desktop, surfaces = style))
+            assertEquals(style, store.load().surfaces)
+            context.openFileOutput("opacity146.bin", Context.MODE_PRIVATE).use { out ->
+                for (i in 0..100) out.write(style.copy(backgroundOpacity = i).alpha())
+            }
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                lateinit var backdrop: SettingsBackdrop
+                lateinit var surface: FrameLayout
+                lateinit var top: BorderlessDesktopWindow
+                val visited = AtomicInteger()
+                scenario.onActivity { activity ->
+                    val scene = FrameLayout(activity)
+                    val wallpaper = eightbitlab.com.blurview.BlurTarget(activity)
+                    fun split(color: Int) = object : View(activity) {
+                        private val paint = android.graphics.Paint().apply { this.color = color }
+                        override fun onDraw(canvas: android.graphics.Canvas) {
+                            canvas.drawColor(android.graphics.Color.BLACK)
+                            canvas.drawRect(0f, 0f, (width / 2).toFloat(), height.toFloat(), paint)
+                        }
+                    }
+                    wallpaper.addView(split(android.graphics.Color.BLUE))
+                    scene.addView(wallpaper)
+                    val workspace = FrameLayout(activity)
+                    scene.addView(workspace)
+                    fun frame(id: Int, content: View) = BorderlessDesktopWindow(activity, id,
+                        {}, {}, {}, {}, { _, _ -> }, { _, _ -> }, { _, _ -> }).apply {
+                        background.alpha = 0
+                        setContent(content)
+                        workspace.addView(this, FrameLayout.LayoutParams(-1, -1))
+                    }
+                    frame(10, split(android.graphics.Color.RED))
+                    surface = FrameLayout(activity)
+                    top = frame(11, surface)
+                    backdrop = SettingsBackdrop(surface, wallpaper, workspace, 11) {
+                        if (it == 10) visited.incrementAndGet()
+                        it == 11
+                    }
+                    activity.addContentView(scene, ViewGroup.LayoutParams(-1, -1))
+                }
+                fun sample(name: String, effects: PanelAppearance): Int {
+                    val committed = java.util.concurrent.CountDownLatch(1)
+                    scenario.onActivity {
+                        backdrop.apply(effects)
+                        top.viewTreeObserver.registerFrameCommitCallback { committed.countDown() }
+                        top.invalidate()
+                    }
+                    assertTrue("No committed frame for $name", committed.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                    instrumentation.waitForIdleSync()
+                    scenario.onActivity {
+                        assertTrue("Missing surface", surface.isShown && surface.width > 0 && surface.height > 0)
+                        if (effects.blurEnabled) {
+                            val view = surface.getChildAt(0)
+                            assertTrue("Blur layer is not visible", view.isShown && view.width == surface.width)
+                        }
+                    }
+                    val copied = java.util.concurrent.CountDownLatch(1)
+                    val result = AtomicInteger(-1)
+                    val bitmap = android.graphics.Bitmap.createBitmap(193, 1, android.graphics.Bitmap.Config.ARGB_8888)
+                    scenario.onActivity { host ->
+                        val pointInWindow = IntArray(2)
+                        surface.getLocationInWindow(pointInWindow)
+                        val x = pointInWindow[0] + surface.width / 2
+                        val y = pointInWindow[1] + surface.height / 2
+                        android.view.PixelCopy.request(host.window, Rect(x-96,y,x+97,y+1), bitmap, {
+                            result.set(it)
+                            copied.countDown()
+                        }, android.os.Handler(android.os.Looper.getMainLooper()))
+                    }
+                    assertTrue(copied.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                    assertEquals(android.view.PixelCopy.SUCCESS, result.get())
+                    val value = bitmap.getPixel(0, 0)
+                    val edge = bitmap.getPixel(96, 0)
+                    assertEquals(android.graphics.Color.BLACK, bitmap.getPixel(192, 0))
+                    if (effects.blurEnabled) {
+                        val channel = if (effects.wallpaperOnly) android.graphics.Color.blue(edge)
+                            else android.graphics.Color.red(edge)
+                        assertTrue("$name edge channel $channel", channel in 1..254)
+                    } else {
+                        assertEquals(android.graphics.Color.RED, bitmap.getPixel(95, 0))
+                        assertEquals(android.graphics.Color.BLACK, edge)
+                    }
+                    bitmap.recycle()
+                    return value
+                }
+                val wallpaperColor = sample("wallpaper", style.copy(wallpaperOnly = true))
+                assertEquals(0, visited.get())
+                val windowColor = sample("window", style)
+                assertTrue("No lower window sampled", visited.get() > 0)
+                val offColor = sample("off", style.copy(blurEnabled = false))
+                assertEquals(android.graphics.Color.BLUE, wallpaperColor)
+                assertEquals(android.graphics.Color.RED, windowColor)
+                assertEquals(android.graphics.Color.RED, offColor)
+                assertEquals(0, surface.childCount)
+            }
+        } finally {
+            store.save(original)
+            val edit = onboarding.edit()
+            if (had) edit.putBoolean("onboarding_complete_v1", old) else edit.remove("onboarding_complete_v1")
+            assertTrue(edit.commit())
+        }
+    }
+
+    @Test
     fun physicalCornerEntryOpensAssignedPanels() {
         val store = DesktopCustomizationStore(context)
         val original = store.load()

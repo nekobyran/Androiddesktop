@@ -934,6 +934,9 @@ private fun MainActivity.DesktopHost.applyDesktopCustomizationNow(updated: Deskt
                 previous.launcherIconSizeDp != updated.launcherIconSizeDp ||
                 previous.launcherShowLabels != updated.launcherShowLabels ||
                 previous.launcherSurfaceStyle != updated.launcherSurfaceStyle ||
+                previous.surfaces.backgroundOpacity != updated.surfaces.backgroundOpacity ||
+                previous.surfaces.blurEnabled != updated.surfaces.blurEnabled ||
+                previous.surfaces.wallpaperOnly != updated.surfaces.wallpaperOnly ||
                 previous.launcherBlurRadiusDp != updated.launcherBlurRadiusDp ||
                 previous.launcherWindowWidthDp != updated.launcherWindowWidthDp ||
                 previous.launcherWindowHeightDp != updated.launcherWindowHeightDp
@@ -946,6 +949,9 @@ private fun MainActivity.DesktopHost.applyDesktopCustomizationNow(updated: Deskt
             val iconStyleChanged = MonochromeIconTint.setEnabled(updated.monochromeIcons) ||
                 previous.monochromeIcons != updated.monochromeIcons
             customization = updated
+            if (previous.surfaces != updated.surfaces) {
+                settingsPanels.values.forEach { it.applyBackdrop(updated.surfaces) }
+            }
             if (previous.dockMinimizeLiveRefresh != updated.dockMinimizeLiveRefresh) scheduleDockPreviewRefresh()
             if (isNiriManagerInitialized && (previous.unfocusedWindowFps != updated.unfocusedWindowFps ||
                 previous.unfocusedWindowDelaySeconds != updated.unfocusedWindowDelaySeconds ||

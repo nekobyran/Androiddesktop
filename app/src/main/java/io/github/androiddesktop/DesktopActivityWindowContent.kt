@@ -209,10 +209,15 @@ private fun MainActivity.DesktopHost.buildColumnView(window: DesktopWindow, init
         }
                 val targetPackage = window.app.packageName.trim()
         if (isSettingsApp(window.app)) {
+            surface.background.alpha = 0
+            val backdrop = SettingsBackdrop(surface, shellLayoutState.wallpaperBlurTarget, windowLayer, window.id) {
+                settingsPanels.containsKey(it)
+            }
             val panel = DesktopSettingsPanel(
                 context = this,
                 store = customizationStore,
-                                onCustomizationChanged = { updated -> applyDesktopCustomization(updated) },
+                onCustomizationChanged = { updated -> applyDesktopCustomization(updated) },
+                onBackdrop = backdrop::apply,
                 onPickWallpaper = { pickDesktopWallpaper() },
                 onExtractWallpaper = { wallpaperController.currentImageSeed() },
                 onManageWorkspaces = { showWorkspaceManager(this, windowManagementState.spaces) },
@@ -746,6 +751,7 @@ internal fun MainActivity.DesktopHost.createManagedWindow(id: Int, content: View
     ).apply {
         tag = id
         setContent(content)
+        if (settingsPanels.containsKey(id)) background.alpha = 0
         setTitleBarEffects(
             customization.windowTitleBarBlurEnabled,
             customization.windowTitleBarBlurRadiusDp,

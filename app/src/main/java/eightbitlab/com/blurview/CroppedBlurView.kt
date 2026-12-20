@@ -26,6 +26,9 @@ import kotlin.math.ceil
  * The platform RenderNode/RenderEffect still performs all capture and blur.
  */
 class CroppedBlurView(context: Context) : BlurView(context) {
+    /** Additional layers in this view's coordinates, recorded into the same bounded effect. */
+    internal var drawBelow: ((Canvas) -> Unit)? = null
+
     override fun setupWith(
         target: BlurTarget,
         algorithm: BlurAlgorithm?,
@@ -111,9 +114,12 @@ class CroppedBlurView(context: Context) : BlurView(context) {
             node.setPosition(left, top, right, bottom)
             val recording = node.beginRecording()
             recording.translate(-left.toFloat(), -top.toFloat())
+            val checkpoint = recording.save()
             recording.concat(targetToView)
             clear?.draw(recording)
             recording.drawRenderNode(target.renderNode)
+            recording.restoreToCount(checkpoint)
+            view.drawBelow?.invoke(recording)
             node.endRecording()
             // Reapply the cached effect for Android 12's RenderNode transform invalidation.
             node.setRenderEffect(effect)

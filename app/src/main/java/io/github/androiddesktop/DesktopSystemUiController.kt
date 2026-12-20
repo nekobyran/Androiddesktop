@@ -239,11 +239,11 @@ class DesktopSystemUiController(
         }
 
         dmsBarColor = if (config.finderSurfaceStyle == DesktopSurfaceStyle.Transparent) Color.TRANSPARENT
-            else ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainer, 255 * config.finderOpacityPercent / 100)
+            else ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainer, config.surfaces.alpha(config.finderOpacityPercent))
         // 同一份材质构造逻辑：全宽模式画一整条，三段式下复用到左/中/右三块。
         val makeSurface = {
-            val view: FrameLayout = if (config.finderSurfaceStyle == DesktopSurfaceStyle.Gaussian ||
-                config.finderSurfaceStyle == DesktopSurfaceStyle.Acrylic) {
+            val view: FrameLayout = if (config.surfaces.blurEnabled && (config.finderSurfaceStyle == DesktopSurfaceStyle.Gaussian ||
+                config.finderSurfaceStyle == DesktopSurfaceStyle.Acrylic)) {
                 val liquid = DesktopLiquidGlass.create(activity, config.finderCornerRadiusDp)
                 if (liquid != null) {
                     (liquid as? com.example.liquidglass.LiquidGlassView)?.backdropSource = blurTarget
@@ -261,7 +261,7 @@ class DesktopSystemUiController(
                 }
             } else FrameLayout(activity)
             view.apply {
-                background = Material3Tokens.surface(dmsBarColor, dp(config.finderCornerRadiusDp))
+                background = Material3Tokens.surface(if (this is BlurView) Color.TRANSPARENT else dmsBarColor, dp(config.finderCornerRadiusDp))
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
                 clipToOutline = true
             }

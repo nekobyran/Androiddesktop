@@ -193,7 +193,13 @@ data class PanelAppearance(
     val roundness: Int = 100,
     val borders: Boolean = false,
     val borderOpacity: Int = 35,
-)
+    val backgroundOpacity: Int = 100,
+    val blurEnabled: Boolean = true,
+    val wallpaperOnly: Boolean = true,
+) {
+    fun alpha(localPercent: Int = 100): Int =
+        (255 * localPercent.coerceIn(0, 100) * backgroundOpacity.coerceIn(0, 100) + 5000) / 10000
+}
 
 data class DesktopCustomization(
     val displayMode: DesktopDisplayMode = DesktopDisplayMode.Android,
@@ -391,6 +397,9 @@ class DesktopCustomizationStore(context: Context) {
                 prefs.getInt("surface_roundness", roundness),
                 prefs.getBoolean("surface_borders", borders),
                 prefs.getInt("surface_border_opacity", borderOpacity),
+                prefs.getInt("surface_background_opacity", backgroundOpacity).coerceIn(0, 100),
+                prefs.getBoolean("surface_blur_enabled", blurEnabled),
+                prefs.getBoolean("surface_wallpaper_only", wallpaperOnly),
             )
         },
 
@@ -570,6 +579,9 @@ class DesktopCustomizationStore(context: Context) {
             .putInt("surface_roundness", value.surfaces.roundness)
             .putBoolean("surface_borders", value.surfaces.borders)
             .putInt("surface_border_opacity", value.surfaces.borderOpacity)
+            .putInt("surface_background_opacity", value.surfaces.backgroundOpacity)
+            .putBoolean("surface_blur_enabled", value.surfaces.blurEnabled)
+            .putBoolean("surface_wallpaper_only", value.surfaces.wallpaperOnly)
 
             .putString(PREF_COLOR_SOURCE, value.colorSource.name)
             .putInt(PREF_CUSTOM_COLOR_SEED, value.customColorSeedArgb)

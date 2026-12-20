@@ -114,13 +114,15 @@ internal fun MainActivity.DesktopHost.buildDock(): View {
             val scale = customization.dockSizePercent / 100f
             fun scaled(value: Int): Int = dp((value * scale).toInt().coerceAtLeast(1))
             val style = customization.dockSurfaceStyle
-            val blurEnabled = style == DesktopSurfaceStyle.Gaussian || style == DesktopSurfaceStyle.Acrylic
-            val requestedAlpha = (255 * customization.dockOpacityPercent / 100).coerceIn(0, 255)
+            val effects = customization.surfaces
+            val target = if (effects.wallpaperOnly) shellLayoutState.wallpaperBlurTarget else desktopBlurTarget
+            val blurEnabled = effects.blurEnabled && (style == DesktopSurfaceStyle.Gaussian || style == DesktopSurfaceStyle.Acrylic)
+            val requestedAlpha = effects.alpha(customization.dockOpacityPercent)
             val surfaceColor = when (style) {
                 DesktopSurfaceStyle.Gaussian -> ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHigh, (requestedAlpha * 0.52f).toInt().coerceIn(0, 255))
                 DesktopSurfaceStyle.Acrylic -> ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHighest, (requestedAlpha * 0.46f).toInt().coerceIn(0, 255))
                 DesktopSurfaceStyle.Transparent -> Color.TRANSPARENT
-                DesktopSurfaceStyle.Solid -> Material3Tokens.SurfaceContainerHigh
+                DesktopSurfaceStyle.Solid -> ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHigh, effects.alpha())
             }
             val dockContentColor = resolveDockContentColor(surfaceColor)
 
@@ -281,7 +283,7 @@ internal fun MainActivity.DesktopHost.buildDock(): View {
             val liquid = if (blurEnabled) DesktopLiquidGlass.create(this, DesktopShape.RADIUS_DP) else null
             val dockSurface: FrameLayout = if (liquid != null) {
                 FrameLayout(this).apply {
-                    (liquid as? com.example.liquidglass.LiquidGlassView)?.backdropSource = desktopBlurTarget
+                    (liquid as? com.example.liquidglass.LiquidGlassView)?.backdropSource = target
                     addView(liquid, FrameLayout.LayoutParams(
                         FrameLayout.LayoutParams.MATCH_PARENT,
                         FrameLayout.LayoutParams.MATCH_PARENT,
@@ -290,7 +292,7 @@ internal fun MainActivity.DesktopHost.buildDock(): View {
             } else if (blurEnabled) {
                 try {
                     BlurView(this).apply {
-                        setupWith(desktopBlurTarget)
+                        setupWith(target)
                             .setOverlayColor(surfaceColor)
                             .setBlurEnabled(true)
                             .setBlurRadius(customization.dockBlurRadiusDp.toFloat())

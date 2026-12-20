@@ -68,6 +68,7 @@ class DesktopSettingsPanel(
     private val mobileBuiltinApps: () -> List<DesktopApp> = { emptyList() },
     private val onMobileBuiltinVisibilityChanged: () -> Unit = {},
     private val onAddMobileBuiltin: (DesktopApp) -> Unit = {},
+    private val onBackdrop: (PanelAppearance) -> Unit = {},
 ) : LinearLayout(context) {
     internal enum class Category(val menuId: Int, val label: String, val subtitle: String) {
         Account(4123, "账户", "个人资料、头像与封面"),
@@ -332,8 +333,15 @@ class DesktopSettingsPanel(
 
     init {
         orientation = VERTICAL
-        setBackgroundColor(themeColor(com.google.android.material.R.attr.colorSurface, Material3Tokens.Surface))
         addView(buildBody(), LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+        applyBackdrop(state.surfaces)
+    }
+
+    internal fun applyBackdrop(style: PanelAppearance) {
+        val color = themeColor(com.google.android.material.R.attr.colorSurface, Material3Tokens.Surface)
+        setBackgroundColor(ColorUtils.setAlphaComponent(color, style.alpha()))
+        navigationSide.setBackgroundColor(ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerLow, style.alpha()))
+        onBackdrop(style)
     }
 
     override fun onAttachedToWindow() {
@@ -372,6 +380,7 @@ class DesktopSettingsPanel(
 
     fun refreshFromStore() {
         state = store.load()
+        applyBackdrop(state.surfaces)
         renderCategory(selectedCategory, animate = false)
         applyAdaptiveLayout()
     }
@@ -998,6 +1007,19 @@ class DesktopSettingsPanel(
         fun commit(transform: PanelAppearance.() -> PanelAppearance) {
             update { copy(surfaces = surfaces.transform()) }
             preview(state.surfaces)
+        }
+        addView(sectionHeader("透明度与模糊"))
+        addView(sliderRow("背景不透明度", style.backgroundOpacity, 0, 100, " %", defaults.backgroundOpacity,
+            preview = { applyBackdrop(state.surfaces.copy(backgroundOpacity = it)) }
+        ) { commit { copy(backgroundOpacity = it) } })
+        addView(toggleRow("背景模糊", null, style.blurEnabled, defaults.blurEnabled) { enabled ->
+            commit { copy(blurEnabled = enabled) }
+        })
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            addView(toggleRow("仅模糊壁纸", "关闭后也会模糊下方桌面窗口，资源占用更高",
+                style.wallpaperOnly, defaults.wallpaperOnly) { enabled ->
+                commit { copy(wallpaperOnly = enabled) }
+            })
         }
         addView(sectionHeader("形状与表面"))
         addView(sliderRow("前景层对比度", style.contrast, 5, 100, "%", defaults.contrast, step = 5,

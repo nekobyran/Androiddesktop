@@ -50,6 +50,42 @@ class BorderlessDesktopWindow(
     private val minHeightPx get() = dp(170)
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
     private val contentHost = WindowEffectContent(context)
+    private var backdropNode: android.graphics.RenderNode? = null
+    private val backdropReaders = mutableSetOf<Int>()
+
+    @androidx.annotation.RequiresApi(31)
+    internal fun drawBackdrop(canvas: android.graphics.Canvas, reader: Int) {
+        backdropReaders.add(reader)
+        val node = backdropNode ?: android.graphics.RenderNode("Window backdrop $windowId").also {
+            backdropNode = it
+            invalidate()
+        }
+        background?.draw(canvas)
+        canvas.drawRenderNode(node)
+    }
+
+    internal fun releaseBackdrop(reader: Int) {
+        if (!backdropReaders.remove(reader) || backdropReaders.isNotEmpty()) return
+        if (android.os.Build.VERSION.SDK_INT >= 31) backdropNode?.discardDisplayList()
+        backdropNode = null
+        invalidate()
+    }
+
+    override fun dispatchDraw(canvas: android.graphics.Canvas) {
+        val node = backdropNode
+        if (node == null || android.os.Build.VERSION.SDK_INT < 31 || !canvas.isHardwareAccelerated) {
+            super.dispatchDraw(canvas)
+            return
+        }
+        node.setPosition(0, 0, width, height)
+        val recording = node.beginRecording()
+        try {
+            super.dispatchDraw(recording)
+        } finally {
+            node.endRecording()
+        }
+        canvas.drawRenderNode(node)
+    }
     /** 36dp 窗控胶囊上下各留 5dp，会话栏和工作区从胶囊下方开始。 */
     private val chromeHeightPx = when {
         integratedControls && integratedControlsInset -> dp(titleBarHeightDp.coerceIn(46, 72))

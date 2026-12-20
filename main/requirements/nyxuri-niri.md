@@ -87,6 +87,16 @@ Rust 的 4 个用例覆盖顺序、移动边界、空区清理和历史目标。
 
 Android 保留宿主窗口控制按钮、窄屏返回操作和跟随系统的主题开关。蓝牙、语言与地区使用 Android 已开放的系统入口。逐帧曲线采样可验证时序和数学参数，不能替代同条件的渲染画面对比。
 
+## 0.3.5 的透明度与模糊
+
+打开「设置 → 主题 → 透明度与模糊」。背景不透明度从 0% 到 100%，步长 1%，拖动时预览，松开后保存。取消手势恢复原值。设置窗口、顶栏、底栏、Dock 和启动器使用这项偏好，不改变各自保存的局部材质、透明度或壁纸模糊半径。文字和设置控件保持可读，不随窗口底色一起变透明。
+
+「背景模糊」控制背景采样。Android 12 及以上还可以切换「仅模糊壁纸」。启用时从独立壁纸层采样，关闭时允许合成设置窗口下方的桌面窗口，开销更高。不会读取其他设置窗口或从屏幕截图生成背景。Android 系统合成器独立管理的外部应用画面和受保护内容不保证出现在模糊层中。Android 12 以前的设置窗口仅提供壁纸模糊。
+
+参数参照 [ThemePage.qml](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/plugins/settings/ThemePage.qml) 和 [PersonalizationConfig.qml](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/services/PersonalizationConfig.qml)。默认不透明度 100%，两个开关均开启。使用 Qt 执行 [Appearance.qml](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/commons/Appearance.qml) 的颜色转换，101 档背景透明通道和 Android 输出逐字节相同。Android 使用现有的 [BlurView](https://github.com/Dimezis/BlurView/tree/version-3.2.0) 和系统绘制节点，未验证与桌面合成器的模糊像素逐帧一致。
+
+Android 15 的 `themeBackgroundLayers` 用蓝黑双色壁纸和红黑双色窗口分辨采样来源。每次等画面提交后读取原尺寸的 193 个连续像素。仅壁纸模式左端为蓝色，同时模糊窗口时为红色，两者交界处均有过渡。关闭模糊后，相邻红黑像素保持清晰。另在实际设置窗口验证了搜索、41% 持久化及三项重置。
+
 ## 0.3.4 的关于页
 
 在启动器搜索 `about` 或打开「设置 → 关于」。参照 [AboutPage.qml](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/plugins/settings/AboutPage.qml) 与 [PreferenceInfo.qml](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/ui/PreferenceInfo.qml)，顶部使用 48 dp 应用标志、32 sp 标题和 14 sp 版本号。系统和软件各自分组，标签左对齐、数值右对齐，过长的数值可点击展开。下方保留原有的软件更新、文档和重置功能。

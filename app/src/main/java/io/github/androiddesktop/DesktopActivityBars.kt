@@ -54,7 +54,7 @@ internal fun MainActivity.DesktopHost.buildTopBar(): View {
             desktopSystemUi?.dispose()
                     val controller = DesktopSystemUiController(
                 activity = this,
-                blurTarget = desktopBlurTarget,
+                blurTarget = if (customization.surfaces.wallpaperOnly) shellLayoutState.wallpaperBlurTarget else desktopBlurTarget,
                 callbacks = object : DesktopSystemUiController.Callbacks {
                                     override fun activeAppTitle(): String {
                         val focusedId = niriManager.snapshot().focusedWindowId
@@ -521,13 +521,14 @@ internal fun MainActivity.DesktopHost.buildBottomBar(): View {
         trayGroup.addOnLayoutChangeListener(capacityListener)
 
         val style = customization.bottomBarSurfaceStyle
-        val blurEnabled = style == DesktopSurfaceStyle.Gaussian || style == DesktopSurfaceStyle.Acrylic
-        val requestedAlpha = (255 * customization.bottomBarOpacityPercent / 100).coerceIn(0, 255)
+        val effects = customization.surfaces
+        val blurEnabled = effects.blurEnabled && (style == DesktopSurfaceStyle.Gaussian || style == DesktopSurfaceStyle.Acrylic)
+        val requestedAlpha = effects.alpha(customization.bottomBarOpacityPercent)
         val surfaceColor = when (style) {
             DesktopSurfaceStyle.Gaussian -> ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHigh, (requestedAlpha * 0.58f).toInt().coerceIn(0, 255))
             DesktopSurfaceStyle.Acrylic -> ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHighest, (requestedAlpha * 0.52f).toInt().coerceIn(0, 255))
             DesktopSurfaceStyle.Transparent -> Color.TRANSPARENT
-            DesktopSurfaceStyle.Solid -> Material3Tokens.SurfaceContainerHigh
+            DesktopSurfaceStyle.Solid -> ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHigh, effects.alpha())
         }
         val borderColor = if (style == DesktopSurfaceStyle.Transparent) {
             ColorUtils.setAlphaComponent(Material3Tokens.OutlineVariant, 40)
@@ -539,11 +540,10 @@ internal fun MainActivity.DesktopHost.buildBottomBar(): View {
                 clipToOutline = true
                 clipChildren = true
                 elevation = dp(Material3Tokens.ElevationLevel4Dp).toFloat()
-                background = Material3Tokens.surface(Color.TRANSPARENT, scaled(15), borderColor, 1)
-                val blurController = setupWith(desktopBlurTarget)
-                    .setOverlayColor(surfaceColor)
-                    .setBlurEnabled(blurEnabled)
+                background = Material3Tokens.surface(if (blurEnabled) Color.TRANSPARENT else surfaceColor, scaled(15), borderColor, 1)
                 if (blurEnabled) {
+                    val target = if (effects.wallpaperOnly) shellLayoutState.wallpaperBlurTarget else desktopBlurTarget
+                    val blurController = setupWith(target).setOverlayColor(surfaceColor)
                     blurController.setBlurRadius(scaled(if (style == DesktopSurfaceStyle.Acrylic) 30 else 22).toFloat())
                 }
                 val thickness = scaled(if (vertical) 58 else 56).coerceAtLeast(dp(if (vertical) 58 else 56))

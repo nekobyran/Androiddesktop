@@ -42,6 +42,7 @@ internal object SettingsSearch {
         ),
         Category.Appearance to listOf(
             "跟随系统", "配色方案", "Material 莫奈取色", "当前颜色源",
+            "透明度与模糊", "背景不透明度", "背景模糊", "仅模糊壁纸",
             "图标主题", "形状与表面", "前景层对比度", "圆角程度",
             "边框不透明度", "表面边框", "全图标纯色模式", "从壁纸提取 M3 颜色",
             "Material 3 层级预览", "自定义 Material 种子色",
@@ -149,6 +150,9 @@ internal object SettingsSearch {
     )
 
     private val synonyms = mapOf(
+        "背景不透明度" to "透明度 opacity transparency shell background",
+        "背景模糊" to "background blur 高斯 毛玻璃",
+        "仅模糊壁纸" to "wallpaper only xray x-ray",
         "内核版本" to "kernel linux",
         "设备架构" to "architecture abi arm64 x86",
         "系统版本号" to "firmware build 固件",
