@@ -15,6 +15,7 @@ mod dock_windows;
 mod file_signature;
 mod niri;
 mod niri_gesture;
+mod shell_sampler;
 mod workspaces;
 mod window_resource;
 mod window_resource_jni;

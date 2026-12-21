@@ -954,6 +954,9 @@ private fun MainActivity.DesktopHost.applyDesktopCustomizationNow(updated: Deskt
                 previous.monochromeIcons != updated.monochromeIcons
             val iconThemeChanged = previous.iconTheme != updated.iconTheme
             customization = updated
+            if (colorSchemeChanged) ShellSession.record(ShellEvent.Theme)
+            if (windowModeChanged || previous.columnLayout != updated.columnLayout) ShellSession.record(ShellEvent.Layout)
+            if (wallpaperChanged) ShellSession.record(ShellEvent.Wallpaper)
             if (iconThemeChanged) applyIconTheme()
             if (isRootLayerInitialized) (rootLayer as? DesktopPointerRoot)?.configure(updated.cursor)
             if (previous.surfaces != updated.surfaces) {

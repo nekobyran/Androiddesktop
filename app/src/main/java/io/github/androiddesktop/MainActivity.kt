@@ -982,6 +982,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        ShellSession.start()
         desktopOnboardingDefaults.captureFreshEligibility()
         applyDebugWindowRouteOverride(preserveExistingIfAbsent = true)
         // 旋转/重建不是用户主动打开应用的请求，不重复自动跳转调试目标。
@@ -1028,6 +1029,13 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         registerLauncherPackageReceiver()
         customization = customizationStore.load()
         setContentView(buildDesktopShell())
+        rootLayer.viewTreeObserver.addOnPreDrawListener(object : android.view.ViewTreeObserver.OnPreDrawListener {
+            override fun onPreDraw(): Boolean {
+                rootLayer.viewTreeObserver.removeOnPreDrawListener(this)
+                ShellSession.frameReady()
+                return true
+            }
+        })
         savedInstanceState?.getString("desktop_settings_page")?.let { page ->
             rootLayer.post { desktopHost.openSettingsPage(page) }
         }
@@ -1096,6 +1104,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
 
     override fun onStart() {
         super.onStart()
+        ShellSession.record(ShellEvent.Foreground)
         workspaceStarted = true
         if (columnViews.isNotEmpty()) applyWorkspaceState(niriManager.snapshot())
         syncCoreWorkspaceVisibility()
@@ -1103,6 +1112,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     }
 
     override fun onStop() {
+        ShellSession.record(ShellEvent.Background)
         workspaceStarted = false
         if (windowFreezeControllerDelegate.isInitialized()) syncWindowFreezeFocus(niriManager.snapshot())
         syncCoreWorkspaceVisibility()

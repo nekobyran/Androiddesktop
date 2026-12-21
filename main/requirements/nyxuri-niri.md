@@ -571,3 +571,14 @@ Android 15 的 editWallpaperCurve 通过。360 × 468 dp 画布的原尺寸绘�
 - 「列内标签 → 新列默认使用标签」只作用于新列。关闭时新列按行平铺。使用 Meta + W 可单独切换，自动布局不会覆盖手动选择。整列移动时沿用原显示方式。
 
 Rust centering 的四个测试通过。Android 15 的 columnLayoutPreferencesAndFocus 通过真实设置控件修改四个选项，核对偏好和搜索，使用 1220 × 720 像素视口和 20 像素间距验证首列、超宽切换、再次布局和隐藏列。半宽单列的边界为 (320, 20) 至 (900, 700)，中心横坐标为 610。defaultTabsRespectManualOverride 在实际桌面创建两列四个窗口，检查默认标签、切换回平铺以及后续焦点变化。上述验收不覆盖 VR、多显示器和上游合成帧。
+
+## 0.6.0 系统状态与诊断
+
+在「设置 → 系统状态与诊断」查看模块、会话日志、资源采样、配置与路径及诊断。设置中搜索 RSS 可以跳到采样开关，启动器支持搜索诊断。布局按 [ShellPage](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/plugins/settings/ShellPage.qml) 和 [PreferenceInfo](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/ui/PreferenceInfo.qml) 独立实现。信息行左右留白 20 dp，上下 12 dp，图标 24 dp，间距 8 dp，数值右对齐，宽度不超过行宽一半。
+
+- 模块状态反映打开页面时的桌面布局、概览壁纸、网络连接和蓝牙状态。网络已连接不保证互联网可用。蓝牙缺少权限时如实显示，不弹授权框。剪贴板历史未接入，不读取剪贴板。
+- 会话日志仅保留当前进程最近 40 条固定类型事件，包括启动、前后台切换、主题、壁纸、布局、采样开关和导出结果。不收集应用窗口标题或文件名，不持久化上次会话。首帧准备完成取首个预绘制回调，不等于实际屏幕呈现时刻。
+- 「显示资源占用」默认关闭。开启时立即读取当前进程的 /proc/self/status 和 /proc/self/stat，后续间隔 5000 毫秒，CPU 按两次采样的实际时间差和用户态、内核态时钟计数计算。首次 CPU 显示横线，单核满载为 100%，多核可以超过 100%。RSS 使用 VmRSS，按 1024 换算。退出或隐藏页面、关闭开关均撤销后续采样并清空本页基线。参照 [采样服务](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/plugins/settings/ShellControlService.qml) 与 [计数算法](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/plugins/settings/ShellSamplerMath.js)。
+- 「导出脱敏诊断」原子写入应用私有 cache/diagnostics。成功后可点「复制诊断内容」手动复制同一份 JSON。导出只组装固定字段，不导出环境变量、绝对路径、配置内容、窗口标题、剪贴板或会话日志。格式参考 [ShellDiagnostics](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/plugins/settings/ShellDiagnostics.js)。Android 无独立 Wayland 合成器或对应的 IPC，未测时刻填 -1。配置使用 Android 偏好存储，不提供 TOML 合并。
+
+验收包含 Rust 的状态解析、CPU 算法和部分读取失败三个用例。Android 15 的 diagnosticsSamplingAndExport 在实际桌面窗口启用采样，验证首次 RSS、第二次 CPU、切页清空、返回后基线重建、关闭开关，以及导出的字段、路径过滤和复制入口。测试未写系统剪贴板。原尺寸内容区为 test/longterm/diagnostics171.png，截取于导出前。不代表已和上游整页做同条件像素比较。

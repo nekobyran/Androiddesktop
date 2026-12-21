@@ -11,6 +11,7 @@ object DesktopCoreNative {
     }
 
     @JvmStatic external fun archiveCommand(request: String, progress: ArchiveProgress): String
+    @JvmStatic external fun shellSample(previousTicks: Long, previousMs: Long): DoubleArray
 
     @Keep
     interface ArchiveProgress {

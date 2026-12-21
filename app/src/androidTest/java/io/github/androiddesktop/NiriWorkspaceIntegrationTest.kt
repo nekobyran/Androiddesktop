@@ -1840,6 +1840,102 @@ class NiriWorkspaceIntegrationTest {
     }
 
     @Test
+    fun diagnosticsSamplingAndExport() {
+        val store = DesktopCustomizationStore(context)
+        val original = store.load()
+        val onboarding = context.getSharedPreferences("androiddesktop.onboarding", Context.MODE_PRIVATE)
+        val old = onboarding.all["onboarding_complete_v1"] as Boolean?
+        val dir = java.io.File(context.cacheDir, "diagnostics")
+        val before = dir.listFiles().orEmpty().toSet()
+        try {
+            store.save(original.copy(displayMode = DesktopDisplayMode.Desktop, resourceSampling = false,
+                wallpaperUrl = "https://private.invalid/not-for-export"))
+            assertTrue(onboarding.edit().putBoolean("onboarding_complete_v1", true).commit())
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                lateinit var host: MainActivity.DesktopHost
+                scenario.onActivity {
+                    host = readField(it, "desktopHost")
+                    host.openSettingsPage("Diagnostics")
+                }
+                fun history(view: View): SessionHistory? {
+                    if (view is SessionHistory) return view
+                    if (view is android.view.ViewGroup) {
+                        for (i in 0 until view.childCount) history(view.getChildAt(i))?.let { return it }
+                    }
+                    return null
+                }
+                await("diagnostics visible") { runOnMain {
+                    host.settingsPanels.values.firstOrNull()?.let { history(it)?.isShown } == true
+                } }
+                val panel = runOnMain { host.settingsPanels.values.first() }
+                val log = runOnMain { requireNotNull(history(panel)) }
+                fun controls(name: String): List<View> = ArrayList<View>().also {
+                    panel.findViewsWithText(it, panel.context.desktopText(name), View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION)
+                }
+                runOnMain {
+                    assertTrue(SettingsSearch.find(context, "RSS", DesktopDisplayMode.Desktop).any {
+                        it.anchor == "显示资源占用"
+                    })
+                    assertEquals(ShellUsage(), log.usage)
+                    assertTrue(log.text.isNotBlank())
+                    controls("显示资源占用").filterIsInstance<SettingsSwitch>().single().performClick()
+                }
+                await("first sample") { runOnMain { log.usage.time > 0L } }
+                val first = runOnMain { log.usage }
+                assertTrue(store.load().resourceSampling)
+                assertTrue(first.rssKb > 0)
+                assertEquals(-1.0, first.cpu, 0.0)
+                await("second sample") { runOnMain { log.usage.time > first.time } }
+                val second = runOnMain { log.usage }
+                assertTrue(second.cpu >= 0)
+                assertTrue(second.time - first.time >= 4950L)
+                runOnMain {
+                    val page = readField<android.widget.ScrollView>(panel, "renderedPage")
+                    val content = page.getChildAt(0)
+                    val image = android.graphics.Bitmap.createBitmap(content.width, content.height,
+                        android.graphics.Bitmap.Config.ARGB_8888)
+                    val canvas = android.graphics.Canvas(image)
+                    canvas.drawColor(Material3Tokens.Surface)
+                    content.draw(canvas)
+                    context.openFileOutput("diagnostics171.png", Context.MODE_PRIVATE).use {
+                        assertTrue(image.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+                    }
+                    controls("导出脱敏诊断").single { it is PreferenceRow }.performClick()
+                }
+                await("diagnostics ready to copy") { runOnMain {
+                    controls("复制诊断内容").singleOrNull { it is PreferenceRow }?.isShown == true
+                } }
+                val file = dir.listFiles().orEmpty().single { it !in before && it.extension == "json" }
+                val text = file.readText()
+                assertFalse(text.contains("private.invalid") || text.contains(context.dataDir.path))
+                val report = org.json.JSONObject(text)
+                assertEquals(text, report.toString(2))
+                assertFalse(text.contains("shared_prefs/androiddesktop.customization.v1.xml"))
+                assertFalse(text.contains("androiddesktop.workspaces.xml"))
+                assertEquals(setOf("schemaVersion", "generatedAtMs", "shell", "compositor", "modules",
+                    "dependencies", "errors", "sampling", "paths"), report.keys().asSequence().toSet())
+                assertEquals(second.rssKb, report.getJSONObject("sampling").getLong("rssKb"))
+                runOnMain { panel.openPage("Updates") }
+                await("sampling cleared on detach") { runOnMain { !log.isAttachedToWindow && log.usage == ShellUsage() } }
+                runOnMain { panel.openPage("Diagnostics") }
+                await("sampling resumed") { runOnMain { (history(panel)?.usage?.time ?: 0L) > second.time } }
+                runOnMain {
+                    val current = requireNotNull(history(panel))
+                    assertEquals(-1.0, current.usage.cpu, 0.0)
+                    controls("显示资源占用").filterIsInstance<SettingsSwitch>().single().performClick()
+                    assertEquals(ShellUsage(), current.usage)
+                    assertFalse(store.load().resourceSampling)
+                }
+            }
+        } finally {
+            store.save(original)
+            val edit = onboarding.edit()
+            if (old == null) edit.remove("onboarding_complete_v1") else edit.putBoolean("onboarding_complete_v1", old)
+            assertTrue(edit.commit())
+        }
+    }
+
+    @Test
     fun searchResolvesRowAndScrolls() {
         val store = DesktopCustomizationStore(context)
         val original = store.load()

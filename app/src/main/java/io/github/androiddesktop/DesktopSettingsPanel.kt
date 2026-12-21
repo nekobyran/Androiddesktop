@@ -90,6 +90,7 @@ class DesktopSettingsPanel(
         MobileApps(4122, "自有应用", "移动模式中的应用"),
         FileApplications(4119, "默认应用", "文件类型与打开方式"),
         Terminal(4121, "终端", "字号与背景透明度"),
+        Diagnostics(4126, "系统状态与诊断", "模块、会话日志与资源采样"),
         Updates(4120, "关于", "设备、系统版本、更新与重置");
 
         val group: Int get() = when (this) {
@@ -98,7 +99,7 @@ class DesktopSettingsPanel(
             Window, Shortcuts -> 2
             Wifi, Bluetooth, Remote -> 3
             Display, Battery, Gamepad -> 4
-            Updates -> 6
+            Diagnostics, Updates -> 6
             else -> 5
         }
     }
@@ -760,6 +761,7 @@ class DesktopSettingsPanel(
                 Category.MobileApps -> buildMobileAppsSettings(section)
                 Category.FileApplications -> section.addView(actionRow(ui("文件打开方式"), ui("按后缀选择内置程序或已安装应用")) { onManageFileApplications() })
                 Category.Terminal -> buildTerminalAppearancePage(section)
+                Category.Diagnostics -> buildDiagnostics(section, state)
                 Category.Updates -> {
                     buildUpdatesPage(section)
                     addView(sectionHeader(ui("重置")))
@@ -782,7 +784,7 @@ class DesktopSettingsPanel(
         }, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
     }
 
-    private fun preferenceRow() = PreferenceRow(context, { state.surfaces }, onSurface())
+    internal fun preferenceRow() = PreferenceRow(context, { state.surfaces }, onSurface())
 
     private fun buildWallpaperPage(parent: LinearLayout) = with(parent) {
         addView(actionRow(
@@ -2532,7 +2534,7 @@ class DesktopSettingsPanel(
     }
 
     /** 面板内的跳转/操作入口：图标 + 文案 + 尾部箭头，保持 Material 列表行的可读性。 */
-    private fun actionRow(name: String, supportingText: String, icon: Int = R.drawable.ic_open_24, onClick: () -> Unit): View =
+    internal fun actionRow(name: String, supportingText: String, icon: Int = R.drawable.ic_open_24, onClick: () -> Unit): View =
         preferenceRow().action(name, supportingText, icon, onClick)
 
 
