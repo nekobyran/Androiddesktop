@@ -1767,6 +1767,45 @@ class DesktopSettingsPanel(
         })
     }
 
+    private fun addOverviewPaper(parent: LinearLayout) = with(parent) {
+        val paper = state.overviewPaper
+        val defaults = OverviewPaper()
+        fun change(rebuild: Boolean = false, action: OverviewPaper.() -> OverviewPaper) {
+            update { copy(overviewPaper = overviewPaper.action()) }
+            if (rebuild) renderCategory(Category.Window, animate = false)
+        }
+        addView(toggleRow(ui("概览壁纸"), ui("在工作区概览中显示独立的壁纸层"), paper.enabled, defaults.enabled) {
+            change(true) { copy(enabled = it) }
+        })
+        if (!paper.enabled) return@with
+        addView(toggleRow(ui("跟随桌面壁纸"), ui("使用当前桌面图片。视频和网页壁纸使用默认背景。"), paper.follow, defaults.follow) {
+            change(true) { copy(follow = it) }
+        })
+        if (!paper.follow) {
+            val images = wallpaperCandidateIds().filter { WallpaperSourceKind.of(it) == WallpaperSourceKind.Image }
+            val active = paper.source.takeIf { it in images } ?: BUILT_IN_WALLPAPER_ID
+            addView(wallpaperSelectionStrip(ui("概览背景图片"), setOf(active), false, candidates = images) { id ->
+                change(true) { copy(source = id) }
+            })
+            addView(actionRow(ui("管理壁纸图片"), ui("在壁纸设置中添加本地图片")) { openPage(Category.Wallpaper.name) })
+        }
+        addView(choiceRow(ui("概览壁纸缩放"), WallpaperScaleMode.entries, paper.scale, ::wallpaperScaleModeLabel, defaults.scale) {
+            change { copy(scale = it) }
+        })
+        if (android.os.Build.VERSION.SDK_INT >= 31) {
+            addView(sliderRow(ui("概览壁纸模糊"), paper.blur, 0, 100, "%", defaults.blur) {
+                change { copy(blur = it) }
+            })
+        }
+        addView(sliderRow(ui("概览壁纸调暗"), paper.dim, 0, 100, "%", defaults.dim) { change { copy(dim = it) } })
+        addView(sliderRow(ui("概览壁纸饱和度"), paper.saturation, 0, 200, "%", defaults.saturation) {
+            change { copy(saturation = it) }
+        })
+        addView(sliderRow(ui("概览壁纸对比度"), paper.contrast, 50, 200, "%", defaults.contrast) {
+            change { copy(contrast = it) }
+        })
+    }
+
     private fun buildWindowSettings(parent: LinearLayout) = with(parent) {
         if (state.displayMode == DesktopDisplayMode.Desktop) {
             addView(sectionHeader(ui("niri 工作区")))
@@ -1780,6 +1819,7 @@ class DesktopSettingsPanel(
                 state.followWorkspaceMove, default = DesktopCustomization.Default.followWorkspaceMove) {
                 update { copy(followWorkspaceMove = it) }
             })
+            addOverviewPaper(this)
             addView(sectionHeader(ui("热角")))
             addCornerActions(this)
             addView(actionRow(ui("窗口与工作区快捷键"), ui("查看或更改移列、合并、标签和工作区操作")) {
@@ -2536,7 +2576,7 @@ class DesktopSettingsPanel(
         if (id in current) current.filterNot { it == id } else current + id
 
     private fun currentWallpaperStrip(): View =
-        wallpaperSelectionStrip(ui("当前壁纸"), setOf(activeWallpaperId()), multiSelect = false, ::selectWallpaper)
+        wallpaperSelectionStrip(ui("当前壁纸"), setOf(activeWallpaperId()), multiSelect = false, onSelected = ::selectWallpaper)
 
     private fun selectWallpaper(id: String) {
         update {
@@ -2554,6 +2594,7 @@ class DesktopSettingsPanel(
         title: String,
         selectedIds: Set<String>,
         multiSelect: Boolean,
+        candidates: List<String> = wallpaperCandidateIds(),
         onSelected: (String) -> Unit,
     ): View = LinearLayout(context).apply {
         orientation = VERTICAL
@@ -2565,7 +2606,7 @@ class DesktopSettingsPanel(
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(2), dp(8), dp(2), dp(4))
         }
-        wallpaperCandidateIds().forEachIndexed { index, id ->
+        candidates.forEachIndexed { index, id ->
             val selected = id in selectedIds
             val card = MaterialCardView(context).apply {
                 radius = dp(18).toFloat()

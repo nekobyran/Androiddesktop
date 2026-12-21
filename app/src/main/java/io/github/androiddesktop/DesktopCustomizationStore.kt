@@ -339,6 +339,7 @@ data class DesktopCustomization(
     val clockFormat: DesktopClockMode = DesktopClockMode.System,
     val workspaceGestures: Boolean = true,
     val followWorkspaceMove: Boolean = true,
+    val overviewPaper: OverviewPaper = OverviewPaper(),
     val corners: Map<DesktopCorner, CornerAction> = DesktopCorner.entries.associateWith { it.defaultAction },
     val windowSnappingEnabled: Boolean = true,
     val windowTransitionStyle: DesktopWindowTransitionStyle = DesktopWindowTransitionStyle.OvershootScale,
@@ -533,6 +534,7 @@ class DesktopCustomizationStore(context: Context) {
         clockFormat = clockMode(),
         workspaceGestures = prefs.getBoolean(PREF_WORKSPACE_GESTURES, DesktopCustomization.Default.workspaceGestures),
         followWorkspaceMove = prefs.getBoolean(PREF_FOLLOW_WORKSPACE_MOVE, DesktopCustomization.Default.followWorkspaceMove),
+        overviewPaper = OverviewPaper.load(prefs),
         corners = DesktopCorner.entries.associateWith { corner ->
             val key = prefs.getString("hot_corner_${corner.key}", null)
             CornerAction.entries.find { it.key == key } ?: when {
@@ -723,6 +725,7 @@ class DesktopCustomizationStore(context: Context) {
             .putString(PREF_CLOCK_FORMAT, value.clockFormat.name)
             .putBoolean(PREF_WORKSPACE_GESTURES, value.workspaceGestures)
             .putBoolean(PREF_FOLLOW_WORKSPACE_MOVE, value.followWorkspaceMove)
+            .apply { value.overviewPaper.save(this) }
             .apply {
                 for ((corner, action) in value.corners) putString("hot_corner_${corner.key}", action.key)
             }

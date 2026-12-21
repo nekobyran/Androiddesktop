@@ -426,6 +426,11 @@ internal fun MainActivity.DesktopHost.createSpaceOverview(): NiriOverview {
         niriManager.snapshot().windows.filterNot { it.windowId in closingWindowIds },
         spaces::space, columnViews::get,
         desktop = windowLayer,
+        wallpaper = if (customization.overviewPaper.enabled) OverviewWallpaper(
+            hostActivity, customization,
+            if (customization.overviewPaper.follow && isWallpaperControllerInitialized)
+                wallpaperController.overviewImage() else null,
+        ) else null,
         moveMenu = { id, whole -> workspaceMoveMenu(id, whole, enabled = true, fromOverview = true) },
         onPick = { space, id ->
             spaces.overview?.dismiss()

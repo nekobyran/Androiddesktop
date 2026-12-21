@@ -21,6 +21,16 @@ internal fun loadLockWallpaper(state: DesktopCustomization, paper: ImageView, ba
             Uri.fromFile(cache).toString()
         }
     }
+    loadStillWallpaper(paper, selected) { image ->
+        for (view in listOf(base, paper)) {
+            view.scaleType = ImageView.ScaleType.CENTER_CROP
+            view.setImageBitmap(image)
+        }
+    }
+}
+
+internal fun loadStillWallpaper(paper: ImageView, selected: String, ready: (android.graphics.Bitmap) -> Unit) {
+    val app = paper.context.applicationContext
     val maxEdge = app.resources.displayMetrics.run { maxOf(widthPixels, heightPixels) }
     CoreIoDispatcher.execute {
         val uri = if (selected == BUILT_IN_WALLPAPER_ID) {
@@ -55,10 +65,7 @@ internal fun loadLockWallpaper(state: DesktopCustomization, paper: ImageView, ba
         } ?: return@execute
         paper.post {
             if (!paper.isAttachedToWindow) return@post
-            for (view in listOf(base, paper)) {
-                view.scaleType = ImageView.ScaleType.CENTER_CROP
-                view.setImageBitmap(image)
-            }
+            ready(image)
         }
     }
 }

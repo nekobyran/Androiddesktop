@@ -604,6 +604,39 @@ class SettingsStateConsistencyTest {
     }
 
     @Test
+    fun overviewWallpaperControlsAndEffects() {
+        val paper = OverviewPaper(enabled = true, follow = false, dim = 50, saturation = 0,
+            contrast = 125, blur = 27, scale = WallpaperScaleMode.Fit)
+        store.save(originalCustomization.copy(displayMode = DesktopDisplayMode.Desktop, overviewPaper = paper))
+        val state = DesktopCustomizationStore(context).load()
+        assertEquals(paper, state.overviewPaper)
+        assertEquals("概览壁纸", SettingsSearch.find(context, "overview wallpaper", state.displayMode).first().anchor)
+        onMain {
+            val settings = panel(mutableListOf())
+            settings.openPage("Window")
+            val toggle = requireNotNull(panelContentDescription(settings, themedContext.desktopText("概览壁纸")))
+            assertTrue(toggle is SettingsSwitch && toggle.isChecked)
+            toggle.performClick()
+            assertTrue(!(toggle as SettingsSwitch).isChecked)
+            assertEquals(paper.copy(enabled = false), store.load().overviewPaper)
+            val image = android.graphics.drawable.ColorDrawable(android.graphics.Color.RED)
+            val backdrop = OverviewWallpaper(themedContext,
+                state.copy(overviewPaper = paper.copy(follow = true, blur = 0, contrast = 100)), image)
+            assertTrue(image === backdrop.image.drawable)
+            assertEquals(android.widget.ImageView.ScaleType.FIT_CENTER, backdrop.image.scaleType)
+            val spec = View.MeasureSpec.makeMeasureSpec(32, View.MeasureSpec.EXACTLY)
+            backdrop.measure(spec, spec)
+            backdrop.layout(0, 0, 32, 32)
+            val bitmap = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888)
+            backdrop.draw(Canvas(bitmap))
+            val pixel = bitmap.getPixel(16,16)
+            assertTrue(android.graphics.Color.red(pixel) in 26..28)
+            assertEquals(android.graphics.Color.red(pixel), android.graphics.Color.green(pixel))
+            assertEquals(android.graphics.Color.red(pixel), android.graphics.Color.blue(pixel))
+        }
+    }
+
+    @Test
     fun navTransparentEdgesPreserveWallpaper() {
         onMain {
             val fill = Material3Tokens.SurfaceContainerHigh

@@ -484,3 +484,11 @@ Android 15 的 searchFocusAndStateFrames 在 180 × 56 的背景上每 5 毫秒�
 Android 详情页现在把标题、返回按钮和正文放在同一容器内。旧页淡出 80 毫秒后替换整页，新页从相距 28 dp 的位置滑入并淡入 140 毫秒。淡出期间，返回按钮仍按正在显示的页面决定是否可见。桌面模式保留窗口操作按钮所需的右侧空间。
 
 Android 15 的 pageTitleAndBodyMoveTogether 每 10 毫秒采样一次，核对账户与语言地区之间双向切换的 46 个时刻。检查标题内容、正文归属、共同容器的透明度与位移以及标题下方间距。bluetoothSubpageAndBackStack 检查 440 和 960 dp 下的返回行为。searchResolvesRowAndScrolls 在实际窗口中验证搜索跳转与定位。上述结果不包含与上游完整文字和图标画面的逐像素比对。
+
+## 0.5.1 的概览壁纸
+
+在「设置 → 窗口管理 → niri 工作区」打开「概览壁纸」。参照 [ShellPage](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/plugins/settings/ShellPage.qml) 和 [PersonalizationConfig](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/services/PersonalizationConfig.qml)，默认关闭，开启后跟随打开概览时的桌面图片。关闭跟随后可从已添加的本地图片中独立选择，也可使用默认壁纸。切换概览背景不改动桌面轮换列表。
+
+支持裁切铺满、完整适配、拉伸铺满。默认裁切铺满。调暗和模糊为 0% 至 100%，默认均为 0%。饱和度为 0% 至 200%，对比度为 50% 至 200%，默认均为 100%。Android 12 及以上显示模糊选项。参照 [OverviewWallpaper](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/plugins/wallpaper/OverviewWallpaper.qml)，背景覆盖概览窗口并抵消前景缩放。Android 使用 RenderEffect 和颜色矩阵，未验证与 Qt MultiEffect 逐像素相同。
+
+Android 15 的 overviewWallpaperControlsAndEffects、independentOverviewImage、stationaryOverviewWallpaper 分别验收开关与持久化、搜索、灰度与调暗、独立 PNG 加载、关闭时移除背景及 61 个进度点的缩放抵消。跟随模式在进入时取当前静态图，不在概览内同步视频、网页或轮换过程。视频、网页和已失效的独立图片使用默认背景。不读取应用窗口画面。尚未实现按显示器分配概览壁纸和上游着色器转场。

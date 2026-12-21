@@ -43,6 +43,7 @@ internal class NiriOverview(
     workspaceOf: (Int) -> Int,
     private val frameOf: (Int) -> View?,
     private val desktop: View,
+    private val wallpaper: OverviewWallpaper?,
     private val onPick: (space: Int, windowId: Int?) -> Unit,
     private val moveMenu: (windowId: Int, wholeColumn: Boolean) -> KotlinDesignActionMenu.Item,
     private val onMove: (windowId: Int, space: Int, wholeColumn: Boolean) -> Unit,
@@ -85,7 +86,8 @@ internal class NiriOverview(
 
     init {
         elevation = dp(32).toFloat()
-        setBackgroundColor(ColorUtils.setAlphaComponent(M3.SurfaceContainerLowest, 232))
+        if (wallpaper == null) setBackgroundColor(ColorUtils.setAlphaComponent(M3.SurfaceContainerLowest, 232))
+        else addView(wallpaper, LayoutParams(MATCH_PARENT, MATCH_PARENT))
         isFocusableInTouchMode = true
         setOnClickListener { dismiss() }
         ViewCompat.setAccessibilityPaneTitle(this, context.getString(R.string.shortcut_action_overview))
@@ -155,6 +157,7 @@ internal class NiriOverview(
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
         super.onLayout(changed, left, top, right, bottom)
+        wallpaper?.layout(0, 0, width, height)
         if (!initialFocusPending) return
         initialFocusPending = false
         if (closing) return
@@ -165,6 +168,8 @@ internal class NiriOverview(
         val available = MeasureSpec.getSize(widthMeasureSpec) - paddingLeft - paddingRight
         panel.layoutParams.width = if (available > dp(1120)) dp(1120) else MATCH_PARENT
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+        wallpaper?.measure(MeasureSpec.makeMeasureSpec(measuredWidth, MeasureSpec.EXACTLY),
+            MeasureSpec.makeMeasureSpec(measuredHeight, MeasureSpec.EXACTLY))
     }
 
     private fun header(hasWindows: Boolean) = LinearLayout(context).apply {
@@ -684,6 +689,10 @@ internal class NiriOverview(
         desktop.scaleY = zoom
         scaleX = zoom / 0.5f
         scaleY = scaleX
+        wallpaper?.let {
+            it.scaleX = 1f / scaleX
+            it.scaleY = 1f / scaleY
+        }
     }
 
     fun settle(open: Boolean, velocity: Float = 0f) {

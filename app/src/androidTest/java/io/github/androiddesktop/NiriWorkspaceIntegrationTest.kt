@@ -225,6 +225,61 @@ class NiriWorkspaceIntegrationTest {
     }
 
     @Test
+    fun independentOverviewImage() {
+        val bitmap = android.graphics.Bitmap.createBitmap(24, 16, android.graphics.Bitmap.Config.ARGB_8888)
+        bitmap.eraseColor(android.graphics.Color.CYAN)
+        context.openFileOutput("overview162.png", Context.MODE_PRIVATE).use {
+            assertTrue(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+        }
+        val uri = android.net.Uri.fromFile(context.getFileStreamPath("overview162.png")).toString()
+        lateinit var backdrop: OverviewWallpaper
+        withTabbedWorkspace(afterMove = {
+            await("independent overview wallpaper loaded") { runOnMain {
+                val image = backdrop.image.drawable as? android.graphics.drawable.BitmapDrawable
+                image?.bitmap?.getPixel(0, 0) == android.graphics.Color.CYAN
+            } }
+        }) { host, _, _ ->
+            host.customization = host.customization.copy(
+                wallpaperUris = listOf(uri),
+                overviewPaper = OverviewPaper(enabled = true, follow = false, source = uri),
+            )
+            val overview = host.createSpaceOverview()
+            overview.applyProgress(1f)
+            backdrop = overview.getChildAt(0) as OverviewWallpaper
+        }
+    }
+
+    @Test
+    fun stationaryOverviewWallpaper() = withTabbedWorkspace { host, spaces, _ ->
+        host.customization = host.customization.copy(overviewPaper = OverviewPaper())
+        val plain = host.createSpaceOverview()
+        assertFalse(plain.getChildAt(0) is OverviewWallpaper)
+        plain.settle(false)
+        assertTrue(spaces.overview == null)
+        host.customization = host.customization.copy(overviewPaper = OverviewPaper(enabled = true))
+        val overview = host.createSpaceOverview()
+        val paper = overview.getChildAt(0) as OverviewWallpaper
+        val w = host.windowLayer.width
+        val h = host.windowLayer.height
+        overview.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY))
+        overview.layout(0, 0, w, h)
+        assertEquals(w, paper.width)
+        assertEquals(h, paper.height)
+        for (index in 0..60) {
+            val p = index / 60f
+            overview.applyProgress(p)
+            assertEquals(p, overview.alpha, 0.00001f)
+            assertEquals(1f, overview.scaleX * paper.scaleX, 0.00001f)
+            assertEquals(1f, overview.scaleY * paper.scaleY, 0.00001f)
+        }
+        overview.applyProgress(0f)
+        overview.settle(false)
+        assertTrue(spaces.overview == null)
+        assertFalse(paper.isAttachedToWindow)
+    }
+
+    @Test
     fun swapActiveTabsAndFocusAcrossWorkspaceEdges() = withTabbedWorkspace { host, spaces, manager ->
         val bindings = DesktopShortcutStore(context).load()
         fun press(action: DesktopShortcutAction) {

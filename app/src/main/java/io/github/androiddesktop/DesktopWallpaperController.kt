@@ -504,6 +504,11 @@ class DesktopWallpaperController(
         }
     }
 
+    internal fun overviewImage(): Drawable? {
+        if (videoWallpaper != null || htmlWallpaper != null) return null
+        return front.drawable?.constantState?.newDrawable(context.resources)?.mutate()
+    }
+
     fun currentImageSeed(): Int? {
         if (videoWallpaper != null || htmlWallpaper != null) return null
         val drawable = front.drawable ?: return null
