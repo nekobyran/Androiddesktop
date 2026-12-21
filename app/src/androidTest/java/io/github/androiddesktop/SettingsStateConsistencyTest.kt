@@ -674,20 +674,65 @@ class SettingsStateConsistencyTest {
             if (!AppMotion.reducedMotion(themedContext)) button("暂停曲线").performClick()
             button("编辑贝塞尔曲线").performClick()
             val body = dialog.content as ViewGroup
-            val field = body.getChildAt(1) as com.google.android.material.textfield.TextInputLayout
+            val manual = body.getChildAt(3) as ViewGroup
+            val field = manual.getChildAt(0) as com.google.android.material.textfield.TextInputLayout
             val graph = body.getChildAt(0) as WallpaperCurveCanvas
-            requireNotNull(dialog.neutralAction).onClick(DesktopMaterialDialogHandle())
+            fun tool(label: String) = requireNotNull(panelContentDescription(body, themedContext.desktopText(label)))
+            val tools = body.getChildAt(2) as WallpaperCurveTools
+            assertTrue(tool("重置视图").performLongClick())
             val w = (density * 360).toInt()
-            body.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
-                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
-            body.layout(0, 0, w, body.measuredHeight)
+            fun layoutDialog() {
+                body.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec((density * 468).toInt(), View.MeasureSpec.EXACTLY))
+                body.layout(0, 0, w, body.measuredHeight)
+            }
+            layoutDialog()
+            assertEquals((72 * density).toInt(), tool("展开工具").width)
+            tool("展开工具").performClick()
+            tools.seek(18)
+            assertTrue(tool("手动输入").alpha > 0f)
+            assertEquals(0f, tool("反向播放").alpha, 0f)
+            val trace = java.io.DataOutputStream(context.openFileOutput("curve169.bin", Context.MODE_PRIVATE).buffered())
+            val frame = Bitmap.createBitmap((density * 80).toInt(), (density * 80).toInt(), Bitmap.Config.ARGB_8888)
+            val pixels = IntArray(frame.width * frame.height)
+            fun frames(open: Boolean) {
+                val duration = if (open) 404 else 386
+                val primary = tools.getChildAt(4) as ViewGroup
+                for (i in 0..(duration * 60 + 999) / 1000) {
+                    val ms = minOf(duration, (i * 1000 + 30) / 60)
+                    tools.seek(ms.toLong())
+                    layoutDialog()
+                    trace.writeInt(ms)
+                    trace.writeFloat(primary.getChildAt(0).rotation)
+                    for (j in 0..3) trace.writeFloat(tools.getChildAt(j).scaleX)
+                    frame.eraseColor(0)
+                    val canvas = Canvas(frame)
+                    canvas.translate((frame.width - primary.width).toFloat(), (frame.height - primary.height).toFloat())
+                    primary.draw(canvas)
+                    frame.getPixels(pixels, 0, frame.width, 0, 0, frame.width, frame.height)
+                    for (pixel in pixels) trace.writeByte(pixel ushr 24)
+                }
+            }
+            frames(true)
+            layoutDialog()
+            assertEquals((50 * density).toInt(), tool("收起工具").width)
+            assertEquals(45f, (tool("收起工具") as ViewGroup).getChildAt(0).rotation, 0f)
+            assertTrue(tool("播放曲线").isEnabled)
             val bitmap = Bitmap.createBitmap(w, body.height, Bitmap.Config.ARGB_8888)
             val output = Canvas(bitmap)
             output.drawColor(Material3Tokens.SurfaceContainer)
             body.draw(output)
-            context.openFileOutput("curve168-360.png", Context.MODE_PRIVATE).use {
+            context.openFileOutput("curve169-360.png", Context.MODE_PRIVATE).use {
                 assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it))
             }
+            tool("手动输入").performClick()
+            assertEquals(View.VISIBLE, manual.visibility)
+            frames(false)
+            trace.close()
+            layoutDialog()
+            assertTrue(manual.right < tools.left + tool("展开工具").left)
+            assertTrue(!tool("播放曲线").isEnabled)
+            assertEquals(0f, tool("播放曲线").alpha, 0f)
             val size = (.46f * minOf(w, graph.height) / density).coerceIn(140f, 280f)
             val left = (w / density - size) / 2
             val bottom = (graph.height / density + size) / 2
@@ -752,15 +797,20 @@ class SettingsStateConsistencyTest {
             assertTrue(graph.unit > size)
             assertEquals(wide / density / 2, graph.originX + graph.unit / 2, .001f)
             assertEquals(WallpaperBezier.Default, graph.curve)
-            requireNotNull(panelContentDescription(body, themedContext.desktopText("翻转曲线"))).performClick()
+            tool("展开工具").performClick()
+            tools.seek(404)
+            tool("翻转曲线").performClick()
             assertEquals(WallpaperBezier.Default.flipped(), graph.curve)
             assertEquals(.5, saved.x1, .0001)
             field.editText!!.setText("2,0,3,0")
-            requireNotNull(dialog.positiveAction).onClick(DesktopMaterialDialogHandle())
-            assertTrue(field.error != null)
+            tool("应用到草稿").performClick()
+            assertTrue(field.editText!!.error != null)
             assertEquals(.5, saved.x1, .0001)
             field.editText!!.setText(custom.encode())
-            requireNotNull(dialog.positiveAction).onClick(DesktopMaterialDialogHandle())
+            tool("应用到草稿").performClick()
+            assertEquals(custom, graph.curve)
+            assertEquals(.5, saved.x1, .0001)
+            tool("保存").performClick()
             assertEquals(custom, saved)
         }
     }

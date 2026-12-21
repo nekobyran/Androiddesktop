@@ -543,3 +543,20 @@ Android 15 的 editWallpaperCurve 验收拖动、取消、翻转、预设切换�
 - 重置视图保留草稿，底部重置恢复默认曲线，保存后才更新壁纸设置。Android 使用桌面 Material 对话框，保留常显坐标框和工具行，未复现浮动按钮的展开动画。
 
 Android 15 的 editWallpaperCurve 验收通过。360 dp 内容区核对框外控制点拖动与取消、平移、鼠标锚点、重置、文字对比度和草稿，原尺寸绘制结果见 test/longterm/curve168-360.png。双指验收采用 720 dp 宽画布。模拟器报告 420 dpi，系统识别最小跨度 32 毫米，约 529 像素。最初测试的双指最大跨度仅 360 像素，未触发缩放。扩大手势后实测单位长度增加且画布中心不变，窄屏小跨度手势仍受系统阈值限制。未完成上游同条件画面或翻转逐帧核验。
+
+## 0.5.8 曲线编辑窗口和浮动工具
+
+参考 [独立编辑窗口](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/plugins/wallpaper/BezierCurveLayerEditor.qml#L715-L1039)，取代 0.5.7 的常显工具行。左上角按最多三位小数显示两个控制点，右上角依次是复制、保存、重置视图和关闭。长按重置视图可恢复默认曲线草稿。右下角加号展开后从上到下是播放、倒放、翻转和手动输入。左下角输入框的对勾只更新草稿，右上角保存才会写入设置。未应用的输入文本不会覆盖当前草稿。
+
+主按钮距右下角 18 dp，边长 72 到 50 dp，加号旋转 45 度。操作高 50 dp、间距 4 dp，与主按钮相距 8 dp。使用 [快速空间动画](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/commons/Animations.qml)，350 毫秒，控制点 (0.42, 1.67) 和 (0.21, 0.9)。展开从下往上各延迟 18 毫秒，收起从上往下各延迟 12 毫秒。保留超调，不对缩放或旋转裁剪。输入面板淡入 200 毫秒，缩放 400 毫秒。Android 在宽度小于 540 dp 时打开输入框会收起菜单，矮窗按高度缩小菜单。这两项是防止遮挡的适配。新增图标来自 [Google Material Icons](https://github.com/google/material-design-icons)，许可见应用 assets/licenses/material-icons/NOTICE.txt。
+
+### 验收范围
+
+Android 15 的 editWallpaperCurve 通过。360 × 468 dp 画布的原尺寸绘制结果为 test/longterm/curve169-360.png。验证展开、收起、窄窗输入框位置、草稿校验、翻转和保存。按 60 Hz 时间点取展开 26 帧、收起 25 帧，含首尾。test/longterm/curve169.bin 逐帧记录 Android View 的旋转、缩放及主按钮 120 × 120 像素透明度。command/longterm/Compare-CurveAction.py 以 Qt 6.10.2 QEasingCurve 计算变换，以 Qt Quick 在同样尺寸下绘制圆角矩形。测试通过设定时间点取帧，未测设备掉帧、真实输入延迟或上游整窗渲染。
+
+| 比较量 | 展开 | 收起 |
+| --- | --- | --- |
+| 主按钮旋转和四个操作的缩放，单精度不同字节数 | 0 / 520 | 0 / 500 |
+| 轮廓透明度不同像素采样数 | 7784 / 374400 | 7273 / 360000 |
+
+第一轮变换差 89 字节，轮廓差 16426 个采样。改用双精度计算后再转为 Android 属性值，并保留亚像素边界。轮廓仍差 15057 个采样，不能认定整屏逐帧一致。

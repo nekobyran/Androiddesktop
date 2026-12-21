@@ -11,7 +11,7 @@ import android.view.animation.LinearInterpolator
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.animation.doOnEnd
-import androidx.core.widget.doAfterTextChanged
+import android.widget.FrameLayout
 import android.widget.ImageView
 import io.github.androiddesktop.Material3Tokens as M3
 import kotlin.math.abs
@@ -142,67 +142,153 @@ internal class WallpaperCurveEditor(
 
     private fun edit() {
         stop()
-        val field = createDesktopMaterialTextField(context, "x₁, y₁, x₂, y₂", plot.curve.encode())
+        lateinit var handle: DesktopMaterialDialogHandle
+        lateinit var preview: WallpaperCurveCanvas
+        lateinit var tools: WallpaperCurveTools
+        val field = createDesktopMaterialTextField(context, "x1, y1, x2, y2")
         field.input.setTextColor(M3.OnSurface)
+        field.input.typeface = android.graphics.Typeface.MONOSPACE
+        field.input.textSize = 12f
         field.layout.defaultHintTextColor = ColorStateList.valueOf(M3.OnSurfaceVariant)
         field.layout.hintTextColor = ColorStateList.valueOf(M3.Primary)
         field.layout.boxStrokeColor = M3.Primary
-        val preview = WallpaperCurveCanvas(context, plot.curve) { draft ->
-            field.input.setText(draft.encode())
+        fun draft(next: WallpaperBezier) {
+            if (preview.curve == next) return
+            stop()
+            preview.progress = 0f
+            preview.curve = next
         }
-        val toolbar = LinearLayout(context).apply { gravity = Gravity.CENTER }
-        fun tool(label: String, icon: Int, action: () -> Unit) = control(label, icon, action).also {
-            toolbar.addView(it, LayoutParams(0, dp(44), 1f).apply {
-                if (toolbar.childCount != 0) marginStart = dp(6)
+        preview = WallpaperCurveCanvas(context, plot.curve, ::draft)
+        val manual = LinearLayout(context).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            background = M3.surface(androidx.core.graphics.ColorUtils.setAlphaComponent(M3.SurfaceContainerHigh, 235),
+                dp(16), androidx.core.graphics.ColorUtils.setAlphaComponent(M3.OnSurfaceVariant, 56))
+            visibility = GONE
+            alpha = 0f
+            scaleX = .96f
+            scaleY = .96f
+            isClickable = true
+            addView(field.layout, LayoutParams(0, -2, 1f))
+        }
+        fun applyInput(): Boolean {
+            val next = WallpaperBezier.parse(field.input.text.toString())
+            if (next == null) {
+                field.input.error = text("请检查坐标，曲线须保持在方框内且不能向左折返")
+                return false
+            }
+            field.input.error = null
+            draft(next)
+            return true
+        }
+        var open = false
+        val curves = SettingsCurves.load(context)
+        var fade: ValueAnimator? = null
+        var scale: ValueAnimator? = null
+        fun toggleInput() {
+            open = !open
+            fade?.cancel()
+            scale?.cancel()
+            if (open) {
+                if (preview.width < dp(540)) tools.toggle()
+                field.input.error = null
+                field.input.setText(preview.curve.encode())
+                manual.visibility = VISIBLE
+                field.input.requestFocus()
+                field.input.selectAll()
+            } else {
+                field.input.clearFocus()
+                context.getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+                    ?.hideSoftInputFromWindow(field.input.windowToken, 0)
+            }
+            val from = manual.alpha
+            val size = manual.scaleX
+            val target = if (open) 1f else 0f
+            val end = if (open) 1f else .96f
+            if (AppMotion.reducedMotion(context)) {
+                manual.alpha = target
+                manual.scaleX = end
+                manual.scaleY = end
+                if (!open) manual.visibility = GONE
+                return
+            }
+            fade = curves.effects.animate { manual.alpha = from + (target - from) * it.toFloat() }.also {
+                it.doOnEnd { if (!open) manual.visibility = GONE }
+            }
+            scale = curves.lock.normal.animate {
+                manual.scaleX = size + (end - size) * it.toFloat()
+                manual.scaleY = manual.scaleX
+            }
+        }
+        field.input.setOnEditorActionListener { _, _, _ -> applyInput() }
+        manual.addView(control("应用到草稿", R.drawable.ic_check_24) { applyInput() },
+            LayoutParams(dp(36), dp(36)).apply { marginStart = dp(8) })
+        fun playDraft(reverse: Boolean) {
+            animateProgress(reverse, preview.progress, tools.play, 1000) { preview.progress = it }
+        }
+        tools = WallpaperCurveTools(context, ::control, ::toggleInput, preview::flip, { playDraft(true) }) {
+            if (playback == null) playDraft(false) else stop()
+        }
+        val header = LinearLayout(context)
+        fun action(label: String, icon: Int, click: () -> Unit) = control(label, icon, click).also {
+            it.background = M3.ripple(M3.SurfaceContainerHigh, dp(18))
+            (it.getChildAt(0) as ImageView).imageTintList = ColorStateList.valueOf(M3.OnSurface)
+            header.addView(it, LayoutParams(dp(36), dp(36)).apply {
+                if (header.childCount != 0) marginStart = dp(8)
             })
         }
-        lateinit var toggle: LinearLayout
-        fun previewPlay(reverse: Boolean) {
-            animateProgress(reverse, preview.progress, toggle, 1000) { preview.progress = it }
-        }
-        toggle = tool("播放曲线", R.drawable.ic_play_arrow_24) {
-            if (playback == null) previewPlay(false) else stop()
-        }
-        tool("反向播放", R.drawable.ic_skip_previous_24) { previewPlay(true) }
-        tool("翻转曲线", R.drawable.ic_flip_24, preview::flip)
-        tool("重置视图", R.drawable.ic_restore_24) { preview.resetView() }
-        tool("复制曲线坐标", R.drawable.ic_copy_24) {
+        action("复制曲线坐标", R.drawable.ic_copy_24) {
             context.getSystemService(ClipboardManager::class.java)
                 ?.setPrimaryClip(ClipData.newPlainText(text("转场缓动"), preview.curve.encode()))
         }
-        preview.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
-            override fun onViewAttachedToWindow(v: View) = Unit
-            override fun onViewDetachedFromWindow(v: View) {
-                if (playingButton === toggle) stop()
+        action("保存", R.drawable.ic_save_24) {
+            commit(preview.curve)
+            handle.dismiss()
+        }
+        action("重置视图", R.drawable.ic_center_focus_strong_24, preview::resetView).setOnLongClickListener {
+            draft(WallpaperBezier.Default)
+            true
+        }
+        action("关闭", R.drawable.ic_close_24) { handle.dismiss() }
+        val body = object : FrameLayout(context) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                val w = MeasureSpec.getSize(widthMeasureSpec)
+                val h = MeasureSpec.getSize(heightMeasureSpec)
+                manual.layoutParams.width = (w - dp(116)).coerceIn(dp(148), dp(380))
+                val fit = minOf(1f, (h - dp(90)).coerceAtLeast(0) / dp(270).toFloat())
+                tools.pivotX = dp(204).toFloat()
+                tools.pivotY = dp(270).toFloat()
+                tools.scaleX = fit
+                tools.scaleY = fit
+                super.onMeasure(widthMeasureSpec, heightMeasureSpec)
             }
+        }
+        body.addView(preview, FrameLayout.LayoutParams(-1, -1))
+        body.addView(header, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply {
+            marginEnd = dp(14)
+            topMargin = dp(14)
         })
-        val body = LinearLayout(context).apply {
-            orientation = VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            val available = (resources.configuration.screenHeightDp - 316).coerceIn(224, 428)
-            addView(preview, LayoutParams(-1, dp(available)))
-            addView(field.layout, LayoutParams(-1, -2).apply { topMargin = dp(12) })
-            addView(toolbar, LayoutParams(-1, -2).apply { topMargin = dp(8) })
-        }
-        field.input.doAfterTextChanged { input ->
-            val next = WallpaperBezier.parse(input.toString())
-            field.layout.error = if (next == null) text("请检查坐标，曲线须保持在方框内且不能向左折返") else null
-            if (next != null && next != preview.curve) {
-                stop()
-                preview.progress = 0f
-                preview.curve = next
-            }
-        }
-        dialogs.showDesktopMaterialDialog(DesktopMaterialDialogSpec(
+        body.addView(tools, FrameLayout.LayoutParams(dp(204), dp(270), Gravity.BOTTOM or Gravity.END).apply {
+            marginEnd = dp(18)
+            bottomMargin = dp(18)
+        })
+        body.addView(manual, FrameLayout.LayoutParams(-2, dp(92), Gravity.START or Gravity.BOTTOM).apply {
+            marginStart = dp(14)
+            bottomMargin = dp(14)
+        })
+        handle = dialogs.showDesktopMaterialDialog(DesktopMaterialDialogSpec(
             title = text("编辑贝塞尔曲线"), content = body, preferredWidthDp = 980, preferredHeightDp = 720,
-            negativeAction = DesktopMaterialDialogAction("cancel", text("取消")),
-            neutralAction = DesktopMaterialDialogAction("reset", text("重置"), dismissAfterClick = false) {
-                field.input.setText(WallpaperBezier.Default.encode())
+            contentFillsDialog = true,
+            onKey = { _, code, event ->
+                if (code == android.view.KeyEvent.KEYCODE_ESCAPE && open) {
+                    if (event.action == android.view.KeyEvent.ACTION_UP) toggleInput()
+                    true
+                } else false
             },
-            positiveAction = DesktopMaterialDialogAction("save", text("保存"), dismissAfterClick = false) { handle ->
-                val next = WallpaperBezier.parse(field.input.text.toString()) ?: return@DesktopMaterialDialogAction
-                commit(next)
-                handle.dismiss()
+            onDismiss = {
+                fade?.cancel()
+                scale?.cancel()
+                if (playingButton === tools.play) stop()
             },
         ))
     }
@@ -231,6 +317,7 @@ internal class WallpaperCurveEditor(
         animator.doOnEnd { if (playback === animator) stop() }
         (button.getChildAt(0) as ImageView).setImageResource(R.drawable.ic_pause_24)
         button.contentDescription = text("暂停曲线")
+        (button.parent as? WallpaperCurveTools)?.updatePlayback(true)
         tooltipTextCompat(button, button.contentDescription)
         animator.start()
     }
@@ -243,6 +330,7 @@ internal class WallpaperCurveEditor(
         playingButton = null
         (button.getChildAt(0) as ImageView).setImageResource(R.drawable.ic_play_arrow_24)
         button.contentDescription = text("播放曲线")
+        (button.parent as? WallpaperCurveTools)?.updatePlayback(false)
         tooltipTextCompat(button, button.contentDescription)
     }
 

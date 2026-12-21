@@ -23,6 +23,10 @@ internal class WallpaperCurveCanvas(
 ) : View(context) {
     private val d = resources.displayMetrics.density
     private val ink = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val info = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = android.graphics.Typeface.MONOSPACE
+    }
+    private val number = java.text.DecimalFormat("0.###", java.text.DecimalFormatSymbols(java.util.Locale.ROOT))
     private val path = Path()
     private val boundary = DashPathEffect(floatArrayOf(7f, 5f), 0f)
     private val guide = DashPathEffect(floatArrayOf(8f, 6f), 0f)
@@ -244,6 +248,17 @@ internal class WallpaperCurveCanvas(
         canvas.drawCircle(x+unit, y-unit, 5f, ink)
         handle(canvas, x1, y1, active == 0)
         handle(canvas, x2, y2, active == 1)
+        info.color = M3.OnSurfaceVariant
+        val available = (width / d - 210f).coerceAtMost(168f)
+        fun coordinate(label: String, a: Double, b: Double, y: Float) {
+            val line = "$label ${number.format(a)}, ${number.format(b)}"
+            info.textSize = 12f
+            info.textSize = (12f * available / info.measureText(line)).coerceIn(9f, 12f)
+            canvas.drawText(line, 18f, y, info)
+        }
+        val top = if (available < 90f) 68f else 30f
+        coordinate("P1", curve.x1, curve.y1, top)
+        coordinate("P2", curve.x2, curve.y2, top + 17f)
         canvas.restore()
     }
 }

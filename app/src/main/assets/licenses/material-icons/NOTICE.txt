@@ -1,0 +1,10 @@
+Google Material Design Icons, Copyright Google LLC.
+Licensed under the Apache License, Version 2.0.
+The complete Apache 2.0 terms are bundled in ../blurview/LICENSE.txt.
+https://github.com/google/material-design-icons
+
+Converted from filled 24px SVG to Android vector drawables with tintable white paths.
+image/center_focus_strong
+hardware/keyboard_double_arrow_left
+action/swap_vert
+editor/edit_note

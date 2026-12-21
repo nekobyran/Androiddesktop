@@ -12,7 +12,7 @@ internal class LockMotion(input: DataInputStream, private val spin: SettingsCurv
     val clockFade = SettingsCurve(input)
     val authFade = SettingsCurve(input)
     private val turn = SettingsCurve(input)
-    private val normal = SettingsCurve(input)
+    val normal = SettingsCurve(input)
     private val large = SettingsCurve(input)
     private val decel = SettingsCurve(input)
     private val small = SettingsCurve(input)
