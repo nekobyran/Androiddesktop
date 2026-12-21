@@ -93,7 +93,12 @@ data class DesktopShortcut(
             event.isShiftPressed == shift &&
             event.isMetaPressed == meta
 
-    fun displayLabel(): String = keycaps().joinToString("+")
+    fun displayLabel(style: SuperKeyStyle = SuperKeyStyle.Text): String =
+        displayedKeys(style).joinToString("+")
+
+    internal fun displayedKeys(style: SuperKeyStyle) = keycaps().map {
+        if (it == "Meta") style.caption else it
+    }
 
     internal fun keycaps(): List<String> = buildList {
         if (ctrl) add("Ctrl")

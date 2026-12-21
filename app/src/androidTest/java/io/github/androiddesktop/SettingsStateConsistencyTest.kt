@@ -369,6 +369,55 @@ class SettingsStateConsistencyTest {
     }
 
     @Test
+    fun superKeySelectionAndGeometry() {
+        val shortcut = DesktopShortcut(KeyEvent.KEYCODE_SLASH, shift = true, meta = true)
+        val packed = shortcut.packed()
+        assertEquals("Shift+Super+/", shortcut.displayLabel(SuperKeyStyle.Text))
+        assertEquals("Shift+⌘+/", shortcut.displayLabel(SuperKeyStyle.Command))
+        assertEquals(listOf("Shift", "Meta", "/"), shortcut.keycaps())
+        val event = KeyEvent(0, 0, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_SLASH, 0,
+            KeyEvent.META_SHIFT_ON or KeyEvent.META_META_ON)
+        java.io.DataOutputStream(context.openFileOutput("keycaps153.bin", Context.MODE_PRIVATE)).use { out ->
+            instrumentation.runOnMainSync {
+                for (dpi in listOf(160, 240, 320)) {
+                    val configuration = android.content.res.Configuration(context.resources.configuration).apply {
+                        densityDpi = dpi
+                        fontScale = 1f
+                    }
+                    val themed = ContextThemeWrapper(context.createConfigurationContext(configuration), R.style.AppTheme)
+                    val choices = SuperKeyChoices(themed, SuperKeyStyle.Text) { style ->
+                        store.save(store.load().copy(superKeyStyle = style))
+                    }
+                    assertTrue(choices.getChildAt(0).isSelected)
+                    for (width in listOf(120, 175, 176, 300)) {
+                        val size = Math.round(width * dpi / 160f)
+                        choices.measure(View.MeasureSpec.makeMeasureSpec(size, View.MeasureSpec.EXACTLY),
+                            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+                        choices.layout(0, 0, size, choices.measuredHeight)
+                        for (i in 0..1) {
+                            val button = choices.getChildAt(i) as ViewGroup
+                            val key = button.getChildAt(0)
+                            for (item in listOf(button, key)) {
+                                out.writeInt(item.left)
+                                out.writeInt(item.top)
+                                out.writeInt(item.width)
+                                out.writeInt(item.height)
+                            }
+                        }
+                    }
+                    choices.getChildAt(1).performClick()
+                    assertTrue(choices.getChildAt(1).isSelected && !choices.getChildAt(0).isSelected)
+                    assertEquals(SuperKeyStyle.Command, store.load().superKeyStyle)
+                    assertEquals(packed, shortcut.packed())
+                    assertTrue(shortcut.matches(event))
+                    choices.getChildAt(0).performClick()
+                    assertEquals(SuperKeyStyle.Text, store.load().superKeyStyle)
+                }
+            }
+        }
+    }
+
+    @Test
     fun shortcutMapLayoutAndDefaults() {
         val bindings = DesktopShortcutStore(context).load()
         assertEquals(70, DesktopShortcutAction.ShortcutMap.ordinal)

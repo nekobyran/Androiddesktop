@@ -100,6 +100,11 @@ enum class DesktopWindowChromeStyle {
     TitleBar,
 }
 
+enum class SuperKeyStyle(val key: String) {
+    Text("text"),
+    Command("command"),
+}
+
 enum class DesktopChromeLaunchStyle {
     Original,
     SeamlessScale,
@@ -224,6 +229,7 @@ data class DesktopCustomization(
     val cursor: DesktopCursor = DesktopCursor(),
     val lockStyle: DesktopLockStyle = DesktopLockStyle.Default,
     val tabStyle: NiriTabStyle = NiriTabStyle(),
+    val superKeyStyle: SuperKeyStyle = SuperKeyStyle.Text,
 
     val colorSource: DesktopColorSource = DesktopColorSource.Custom,
     val customColorSeedArgb: Int = 0xFF6750A4.toInt(),
@@ -399,6 +405,7 @@ class DesktopCustomizationStore(context: Context) {
         cursor = DesktopCursor.read(prefs),
         lockStyle = DesktopLockStyle.fromKey(prefs.getString("lock_screen_style", null)),
         tabStyle = NiriTabStyle.read(prefs),
+        superKeyStyle = superKeyStyleValue(),
         surfaces = DesktopCustomization.Default.surfaces.run {
             PanelAppearance(
                 prefs.getInt("surface_contrast", contrast),
@@ -587,6 +594,7 @@ class DesktopCustomizationStore(context: Context) {
             .also { value.cursor.write(it) }
             .putString("lock_screen_style", value.lockStyle.key)
             .also { value.tabStyle.write(it) }
+            .putString(PREF_SUPER_KEY_STYLE, value.superKeyStyle.key)
             .putInt("surface_contrast", value.surfaces.contrast)
             .putInt("surface_roundness", value.surfaces.roundness)
             .putBoolean("surface_borders", value.surfaces.borders)
@@ -816,6 +824,11 @@ class DesktopCustomizationStore(context: Context) {
             prefs.edit().putString(PREF_FINDER_LAYOUT_STYLE, normalized.name).apply()
         }
         return normalized
+    }
+
+    private fun superKeyStyleValue(): SuperKeyStyle {
+        val stored = prefs.getString(PREF_SUPER_KEY_STYLE, SuperKeyStyle.Text.key).orEmpty()
+        return SuperKeyStyle.entries.firstOrNull { it.key == stored } ?: SuperKeyStyle.Text
     }
 
     /** 壁纸缩放方式解析；同样只属 Kotlin 展示层，按名字匹配并回退默认。 */
@@ -1058,6 +1071,7 @@ class DesktopCustomizationStore(context: Context) {
         const val PREF_TERMINAL_BG_OPACITY = "terminal_background_opacity"
         const val PREF_TERMINAL_FONT_SIZE = "terminal_font_size_sp"
         const val PREF_TERMINAL_TRANSPARENT = "terminal_transparent_background"
+        const val PREF_SUPER_KEY_STYLE = "super_key_style"
     }
 }
 

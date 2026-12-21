@@ -55,7 +55,7 @@ object KotlinDesignActionMenu {
     class Handle internal constructor(
         private val root: ViewGroup,
         private val overlay: FrameLayout,
-        private val panel: LinearLayout,
+        private val panel: View,
         private val rows: List<View>,
         private val anchor: View,
     ) {
@@ -180,10 +180,9 @@ object KotlinDesignActionMenu {
             previousGroup = item.groupId
         }
 
-        val fullHeight = verticalPadding * 2 + nodes.sumOf { node ->
+        val contentHeight = verticalPadding * 2 + nodes.sumOf { node ->
             if (node is Node.Divider) dividerHeight else rowHeight
         }
-        val menuWidth = measureMenuWidth(anchor, items)
         val rootLocation = IntArray(2).also(root::getLocationOnScreen)
         val anchorLocation = IntArray(2).also(anchor::getLocationOnScreen)
         val anchorLeft = anchorLocation[0] - rootLocation[0]
@@ -192,14 +191,7 @@ object KotlinDesignActionMenu {
         val anchorBottom = anchorTop + anchor.height
         val edgeInset = dp(8f)
         val rootGap = dp(8f)
-                val horizontalGravity = Gravity.getAbsoluteGravity(gravity, anchor.layoutDirection) and Gravity.HORIZONTAL_GRAVITY_MASK
-        val desiredX = when (horizontalGravity) {
-            Gravity.CENTER_HORIZONTAL -> anchorLeft + (anchor.width - menuWidth) / 2
-            Gravity.RIGHT -> anchorRight - menuWidth
-            else -> anchorLeft
-        }
-
-        val x = desiredX.coerceIn(edgeInset, (root.width - edgeInset - menuWidth).coerceAtLeast(edgeInset))
+        val fullHeight = minOf(contentHeight, (root.height - edgeInset * 2).coerceAtLeast(1))
         val belowY = anchorBottom + rootGap
         val aboveY = anchorTop - rootGap - fullHeight
         val growsUpward = belowY + fullHeight > root.height - edgeInset && aboveY >= edgeInset
@@ -321,16 +313,38 @@ object KotlinDesignActionMenu {
             }
         }
 
+        // Measure the real icon, label, gap, key combination and submenu chevron.
+        val natural = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+        panel.measure(natural, natural)
+        val availableWidth = (root.width - edgeInset * 2).coerceAtLeast(1)
+        val menuWidth = panel.measuredWidth.coerceIn(dp(176f), dp(360f)).coerceAtMost(availableWidth)
+        val horizontalGravity = Gravity.getAbsoluteGravity(gravity, anchor.layoutDirection) and Gravity.HORIZONTAL_GRAVITY_MASK
+        val desiredX = when (horizontalGravity) {
+            Gravity.CENTER_HORIZONTAL -> anchorLeft + (anchor.width - menuWidth) / 2
+            Gravity.RIGHT -> anchorRight - menuWidth
+            else -> anchorLeft
+        }
+
+        val x = desiredX.coerceIn(edgeInset, (root.width - edgeInset - menuWidth).coerceAtLeast(edgeInset))
+        val viewport = if (contentHeight <= fullHeight) panel else android.widget.ScrollView(activity).apply {
+            val shape = panel.background
+            panel.background = null
+            background = shape
+            elevation = panel.elevation
+            panel.elevation = 0f
+            clipToOutline = true
+            addView(panel, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, contentHeight))
+        }
         root.addView(overlay, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         overlay.addView(
-            panel,
+            viewport,
             FrameLayout.LayoutParams(menuWidth, fullHeight).apply {
                 leftMargin = x
                 topMargin = y
             },
         )
 
-        val handle = Handle(root, overlay, panel, rowViews, anchor)
+        val handle = Handle(root, overlay, viewport, rowViews, anchor)
         nodes.forEachIndexed { index, node ->
             val item = (node as? Node.Action)?.item ?: return@forEachIndexed
             rowViews[index].setOnClickListener {
@@ -371,21 +385,6 @@ object KotlinDesignActionMenu {
         data object Divider : Node
     }
 
-    private fun measureMenuWidth(anchor: View, items: List<Item>): Int {
-        val density = anchor.resources.displayMetrics.density
-        fun dp(value: Float): Float = value * density
-        val paint = android.text.TextPaint().apply {
-            textSize = 14f * anchor.resources.displayMetrics.scaledDensity
-        }
-        val available = (anchor.rootView.width - dp(16f)).coerceAtLeast(dp(176f))
-        val maxWidth = minOf(available, dp(360f))
-        val widest = items.maxOf { item ->
-            val label = item.shortcut?.let { "${item.label}    $it" } ?: item.label
-            val iconSpace = if (item.iconRes != null) dp(18f + 20f) else 0f
-            dp(56f) + iconSpace + paint.measureText(label)
-        }
-        return widest.coerceIn(minOf(dp(176f), maxWidth), maxWidth).roundToInt()
-    }
 
     private tailrec fun Context.findActivity(): Activity? = when (this) {
         is Activity -> this

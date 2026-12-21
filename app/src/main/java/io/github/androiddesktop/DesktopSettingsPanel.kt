@@ -349,7 +349,7 @@ class DesktopSettingsPanel(
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        if (selectedCategory == Category.Bluetooth) observeBluetooth()
+        if (selectedCategory == Category.Bluetooth || selectedCategory == Category.Account) observeBluetooth()
     }
 
     override fun onVisibilityAggregated(isVisible: Boolean) {
@@ -407,10 +407,9 @@ class DesktopSettingsPanel(
             openPage("Region")
         })
         addView(sectionHeader("蓝牙"))
+        if (this@DesktopSettingsPanel.isAttachedToWindow) observeBluetooth()
         val radio = DesktopRadioState.bluetooth(context)
-        addView(actionRow("蓝牙", radio.label, R.drawable.ic_bluetooth_24) {
-            context.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        })
+        addView(bluetoothToggle(radio))
         if (radio == DesktopRadioState.On) addPairedDevices(this)
         addView(actionRow("更多蓝牙设置", "配对和管理附近设备", R.drawable.ic_settings_24) { openPage("Bluetooth") })
         addView(sectionHeader("键盘快捷键"))
@@ -453,7 +452,11 @@ class DesktopSettingsPanel(
         ) return
         try {
             val paired = BluetoothAdapter.getDefaultAdapter()?.bondedDevices.orEmpty()
-            if (paired.isEmpty()) parent.addView(infoRow("已配对设备", "没有已配对设备"))
+            if (paired.isEmpty()) parent.addView(preferenceRow().apply {
+                minimumHeight = 0
+                gravity = Gravity.CENTER
+                addView(label("没有已配对设备", 14f, false, onSurfaceVariant()))
+            })
             for (device in paired.sortedBy { it.name }) {
                 val name = device.name ?: "蓝牙设备"
                 val address = device.address
@@ -920,6 +923,12 @@ class DesktopSettingsPanel(
         addView(infoRow("当前颜色源", colorSourceSummary()))
         if (state.colorSource == DesktopColorSource.Custom) addView(customMonetPalette())
         addSurfaceControls(this)
+        addView(sectionHeader("Super 键外观"))
+        addView(preferenceRow().apply {
+            addView(SuperKeyChoices(context, state.superKeyStyle) { style ->
+                update { copy(superKeyStyle = style) }
+            }, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        })
         addView(sectionHeader("锁屏"))
         addView(choiceRow("锁屏样式", DesktopLockStyle.entries, state.lockStyle,
             { it.label }, default = DesktopLockStyle.Default) { style ->
@@ -1254,8 +1263,8 @@ class DesktopSettingsPanel(
         addView(infoRow("快捷键", "请在左侧“快捷键”页面查看和修改全部桌面快捷键"))
     }
     private fun shortcutMapRow() = actionRow("快捷键映射",
-        shortcutStore.load().getValue(DesktopShortcutAction.ShortcutMap).displayLabel(),
-        R.drawable.ic_keyboard_24) { DesktopShortcutMap(context, shortcutStore.load()).show() }
+        shortcutStore.load().getValue(DesktopShortcutAction.ShortcutMap).displayLabel(state.superKeyStyle),
+        R.drawable.ic_keyboard_24) { DesktopShortcutMap(context, shortcutStore.load(), state.superKeyStyle).show() }
 
     private fun buildShortcutsPage(parent: LinearLayout) = with(parent) {
         addView(shortcutMapRow())
@@ -1295,7 +1304,7 @@ class DesktopSettingsPanel(
             isFocusable = true
             contentDescription = "${context.getString(action.titleRes)} · ${shortcut.displayLabel()}"
             addView(label(context.getString(action.titleRes), 13f, false, onSurface()), LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-            addView(label(shortcut.displayLabel(), 12f, true, themeColor(androidx.appcompat.R.attr.colorPrimary, Material3Tokens.Primary)))
+            addView(label(shortcut.displayLabel(state.superKeyStyle), 12f, true, Material3Tokens.Primary))
             setOnClickListener { showShortcutEditor(action) }
         }
 
@@ -1303,7 +1312,7 @@ class DesktopSettingsPanel(
         val current = shortcutStore.load().getValue(action)
         var candidate: DesktopShortcut? = null
         val status = label(
-            context.getString(R.string.settings_shortcut_capture_current, current.displayLabel()),
+            context.getString(R.string.settings_shortcut_capture_current, current.displayLabel(state.superKeyStyle)),
             12f,
             false,
             onSurfaceVariant(),
@@ -1365,7 +1374,7 @@ class DesktopSettingsPanel(
                                     handle.setActionEnabled("save", false)
                                 } else {
                                     candidate = next
-                                    status.text = context.getString(R.string.settings_shortcut_capture_candidate, next.displayLabel())
+                                    status.text = context.getString(R.string.settings_shortcut_capture_candidate, next.displayLabel(state.superKeyStyle))
                                     handle.setActionEnabled("save", true)
                                 }
                             }
@@ -1588,6 +1597,31 @@ class DesktopSettingsPanel(
         }
     }
 
+    private fun bluetoothToggle(radio: DesktopRadioState): View {
+        val hint = when (radio) {
+            DesktopRadioState.On -> null
+            DesktopRadioState.Off -> "开启蓝牙以连接设备"
+            else -> radio.label
+        }
+        return boundToggleRow("蓝牙", hint, radio == DesktopRadioState.On) { toggle ->
+            toggle.isEnabled = radio.checked != null || radio == DesktopRadioState.NearbyPermission
+            toggle.setOnCheckedChangeListener { _, _ ->
+                toggle.isChecked = radio == DesktopRadioState.On
+                when (DesktopRadioState.bluetooth(context)) {
+                    DesktopRadioState.NearbyPermission -> requestBluetoothPermission(false)
+                    DesktopRadioState.Off -> try {
+                        context.startActivity(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
+                    } catch (_: android.content.ActivityNotFoundException) {
+                        openSystemBluetooth()
+                    } catch (_: SecurityException) {
+                        openSystemBluetooth()
+                    }
+                    else -> openSystemBluetooth()
+                }
+            }
+        }
+    }
+
     private fun buildBluetoothPage(parent: LinearLayout) = with(parent) {
         val radio = DesktopRadioState.bluetooth(context)
         val adapter = context.getSystemService(android.bluetooth.BluetoothManager::class.java)?.adapter
@@ -1595,11 +1629,7 @@ class DesktopSettingsPanel(
         val leaf = bluetoothPage
         if (leaf == BluetoothPage.Pairing) addView(sectionHeader("附近蓝牙设备"))
         if (leaf == BluetoothPage.Overview) {
-            addView(actionRow("蓝牙", radio.label, R.drawable.ic_bluetooth_24) {
-                if (radio == DesktopRadioState.Off) {
-                    context.startActivity(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                } else openSystemBluetooth()
-            })
+            addView(bluetoothToggle(radio))
             addView(sectionHeader("已配对设备"))
         }
         if (radio == DesktopRadioState.NearbyPermission) {
@@ -1847,17 +1877,20 @@ class DesktopSettingsPanel(
                 renderCategory(Category.Window, animate = false)
             })
         }
-        addView(infoRow(
-            "窗口快捷键",
-            "Meta+←/→ 聚焦 · Meta+Ctrl+←/→ 重排 · Meta+V 浮动切换 · Meta+Shift+V 平铺/浮动焦点切换 · Meta+Shift+F 全屏 · Meta+Q 关闭",
-        ))
         val bindings = shortcutStore.load()
-        val expand = bindings.getValue(DesktopShortcutAction.ExpandColumn).displayLabel()
-        val edges = bindings.getValue(DesktopShortcutAction.MaximizeEdges).displayLabel()
+        fun keys(action: DesktopShortcutAction) = bindings.getValue(action).displayLabel(state.superKeyStyle)
+        addView(infoRow("窗口快捷键", listOf(
+            DesktopShortcutAction.FocusPrevious, DesktopShortcutAction.FocusNext,
+            DesktopShortcutAction.MovePrevious, DesktopShortcutAction.MoveNext,
+            DesktopShortcutAction.ToggleFloating, DesktopShortcutAction.SwitchFloatingTilingFocus,
+            DesktopShortcutAction.ToggleFullscreen, DesktopShortcutAction.CloseWindow,
+        ).joinToString(" · ") { "${keys(it)} ${context.getString(it.titleRes)}" }))
+        val expand = keys(DesktopShortcutAction.ExpandColumn)
+        val edges = keys(DesktopShortcutAction.MaximizeEdges)
         addView(actionRow("列宽与窗口边缘",
             "$expand 将空余宽度分给当前列，$edges 将窗口铺到工作区边缘。点按修改快捷键。",
             R.drawable.ic_keyboard_24) { openPage("Shortcuts") })
-        addView(infoRow("最小化", "Alt+M 最小化当前窗口"))
+        addView(infoRow("最小化", "${keys(DesktopShortcutAction.MinimizeWindow)} 最小化当前窗口"))
         addView(infoRow("自由窗口", if (state.displayMode == DesktopDisplayMode.Android) {
             "移动模式中的自有应用全屏打开。"
         } else {
@@ -2728,34 +2761,7 @@ class DesktopSettingsPanel(
 
     private fun boundToggleRow(
         name: String, supportingText: String?, checked: Boolean, default: Boolean? = null, bind: (MaterialSwitch) -> Unit,
-    ): View =
-        preferenceRow().apply {
-            minimumHeight = 0
-            orientation = HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            addView(LinearLayout(context).apply {
-                orientation = VERTICAL
-                addView(label(name, 14f, false, onSurface()))
-                if (!supportingText.isNullOrBlank()) {
-                    addView(label(supportingText, 11f, false, Material3Tokens.Outline))
-                }
-            }, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-            val toggle = SettingsSwitch(context).apply {
-                isChecked = checked
-                contentDescription = name
-                bind(this)
-            }
-            if (default != null) {
-                val reset = resetControl(name, checked != default) { toggle.isChecked = default }
-                addView(reset)
-                toggle.onStateApplied = { applied ->
-                    reset.visibility = if (applied == default) View.GONE else View.VISIBLE
-                }
-            }
-            attachSwitch(toggle)
-            addView(toggle, LayoutParams(dp(39), dp(24)).apply { marginStart = dp(8) })
-            setOnClickListener { if (toggle.isEnabled) toggle.performClick() }
-        }
+    ): View = preferenceRow().toggle(::resetControl, name, supportingText, checked, default, bind)
 
 
 

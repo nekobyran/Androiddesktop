@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.res.ColorStateList
 import android.widget.ImageView
 import android.widget.TextView
+import com.google.android.material.materialswitch.MaterialSwitch
 import android.view.View
 import android.view.Gravity
 import android.widget.LinearLayout
@@ -78,6 +79,38 @@ internal open class PreferenceRow(
             setOnClickListener { onClick() }
         }
 
+    fun toggle(
+        resetControl: (String, Boolean, () -> Unit) -> View,
+        name: String, supportingText: String?, checked: Boolean, default: Boolean? = null, bind: (MaterialSwitch) -> Unit,
+    ): View =
+        apply {
+            minimumHeight = 0
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(LinearLayout(context).apply {
+                orientation = VERTICAL
+                addView(actionText(name, 14f, ink))
+                if (!supportingText.isNullOrBlank()) {
+                    addView(actionText(supportingText, 11f, Material3Tokens.Outline).apply { maxLines = Int.MAX_VALUE })
+                }
+            }, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+            val toggle = SettingsSwitch(context).apply {
+                isChecked = checked
+                contentDescription = name
+                bind(this)
+            }
+            if (default != null) {
+                val reset = resetControl(name, checked != default) { toggle.isChecked = default }
+                addView(reset)
+                toggle.onStateApplied = { applied ->
+                    reset.visibility = if (applied == default) View.GONE else View.VISIBLE
+                }
+            }
+            attachSwitch(toggle)
+            addView(toggle, LayoutParams(dp(39), dp(24)).apply { marginStart = dp(8) })
+            setOnClickListener { if (toggle.isEnabled) toggle.performClick() }
+        }
+
     fun <T> choice(
         resetControl: (String, Boolean, () -> Unit) -> View,
         name: String,
@@ -149,7 +182,7 @@ internal open class PreferenceRow(
         surface.style(style, first, shape and 2 != 0, false)
     }
 
-    fun attachSwitch(control: SettingsSwitch) {
+    private fun attachSwitch(control: SettingsSwitch) {
         toggle = control
         control.onInteractionChanged = ::updateInteraction
     }

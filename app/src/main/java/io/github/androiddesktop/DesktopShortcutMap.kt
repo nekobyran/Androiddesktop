@@ -5,7 +5,6 @@ import android.content.Context
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
-import android.graphics.drawable.LayerDrawable
 import android.os.Bundle
 import android.view.Gravity
 import android.view.KeyEvent
@@ -29,6 +28,7 @@ import kotlin.math.roundToInt
 internal class DesktopShortcutMap(
     context: Context,
     private val bindings: Map<DesktopShortcutAction, DesktopShortcut>,
+    private val superStyle: SuperKeyStyle,
 ) : Dialog(context, android.R.style.Theme_Translucent_NoTitleBar) {
     private val density = context.resources.displayMetrics.density
     private fun dp(value: Int) = (value * density).roundToInt()
@@ -193,10 +193,11 @@ internal class DesktopShortcutMap(
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        binding.keycaps().forEachIndexed { index, key ->
+        val keyLabels = binding.displayedKeys(superStyle)
+        keyLabels.forEachIndexed { index, key ->
             if (index != 0) {
                 group.addView(text("+", 16).apply {
-                    typeface = Typeface.MONOSPACE
+                    DesktopTypography.bind(this, DesktopFontRole.Mono)
                     setTextColor(Material3Tokens.OnSurfaceVariant)
                     gravity = Gravity.CENTER
                 }, LinearLayout.LayoutParams(-2, dp(32)).apply {
@@ -204,7 +205,8 @@ internal class DesktopShortcutMap(
                     marginEnd = dp(4)
                 })
             }
-            group.addView(keycap(key), LinearLayout.LayoutParams(-2, dp(32)))
+            val code = if (index == keyLabels.lastIndex) binding.keyCode else null
+            group.addView(shortcutKeycap(context, key, code), LinearLayout.LayoutParams(-2, dp(32)))
         }
         val keys = HorizontalScrollView(context).apply {
             isHorizontalScrollBarEnabled = false
@@ -223,20 +225,6 @@ internal class DesktopShortcutMap(
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(16) })
         }
-    }
-
-    private fun keycap(key: String) = text(key, 16).apply {
-        minimumWidth = dp(30)
-        typeface = Typeface.MONOSPACE
-        gravity = Gravity.CENTER
-        maxLines = 1
-        background = LayerDrawable(arrayOf(
-            Material3Tokens.surface(ink, dp(5)),
-            Material3Tokens.surface(surface, dp(4)),
-        )).apply {
-            setLayerInset(1, dp(1), dp(1), dp(1), dp(3))
-        }
-        setPadding(dp(7), dp(1), dp(7), dp(3))
     }
 
     internal data class Block(val heading: String?, val y: Int, val actions: List<DesktopShortcutAction>)

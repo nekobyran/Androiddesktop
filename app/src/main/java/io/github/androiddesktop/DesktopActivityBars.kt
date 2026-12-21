@@ -146,7 +146,7 @@ internal fun MainActivity.DesktopHost.buildTopBar(): View {
                         rebuildDesktopChrome()
                     }
                     override fun shortcutLabel(action: DesktopShortcutAction): String =
-                        (shortcuts[action] ?: shortcutStore.defaultFor(action)).displayLabel()
+                        (shortcuts[action] ?: shortcutStore.defaultFor(action)).displayLabel(customization.superKeyStyle)
                     override fun toggleTheme() {
                         val next = if (customization.themeMode == DesktopThemeMode.Dark) DesktopThemeMode.Light else DesktopThemeMode.Dark
                         customizationStore.save(customization.copy(themeMode = next))

@@ -1004,7 +1004,9 @@ internal fun MainActivity.DesktopHost.buildWindowActionItems(windowId: Int): Lis
     }
 }
 
-private fun MainActivity.DesktopHost.shortcutLabel(action: DesktopShortcutAction): String = with(hostActivity) { (shortcuts[action] ?: shortcutStore.defaultFor(action)).displayLabel() }
+private fun MainActivity.DesktopHost.shortcutLabel(action: DesktopShortcutAction): String = with(hostActivity) {
+    (shortcuts[action] ?: shortcutStore.defaultFor(action)).displayLabel(customization.superKeyStyle)
+}
 
 internal fun MainActivity.DesktopHost.executeDesktopAction(
     action: DesktopShortcutAction,
@@ -1013,7 +1015,7 @@ internal fun MainActivity.DesktopHost.executeDesktopAction(
     with(hostActivity) {
         if (action == DesktopShortcutAction.Scratchpad) return toggleScratchpad()
         if (action == DesktopShortcutAction.ShortcutMap) {
-            DesktopShortcutMap(this, shortcutStore.load()).show()
+            DesktopShortcutMap(this, shortcutStore.load(), customization.superKeyStyle).show()
             return true
         }
         if (action == DesktopShortcutAction.Search) {

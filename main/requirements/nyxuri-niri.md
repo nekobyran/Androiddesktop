@@ -87,6 +87,20 @@ Rust 的 4 个用例覆盖顺序、移动边界、空区清理和历史目标。
 
 Android 保留宿主窗口控制按钮、窄屏返回操作和跟随系统的主题开关。蓝牙、语言与地区使用 Android 已开放的系统入口。逐帧曲线采样可验证时序和数学参数，不能替代同条件的渲染画面对比。
 
+## 0.4.2 的 Super 键和蓝牙开关
+
+在「设置 → 主题 → Super 键外观」选择 `Super` 或 `⌘ Command`。也可搜索 `command`、`meta` 或「键帽」。默认显示 Super，选择值按 [PersonalizationConfig.qml](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/services/PersonalizationConfig.qml) 保存为 `text` 或 `command`。该设置只影响显示，Android 仍按 Meta 修饰位匹配。映射页、编辑器、窗口菜单和系统栏快捷键随之更新。窗口页的说明读取实际快捷键，包括 niri 键位和手动修改的组合。
+
+选择区参考 [ThemePage.qml](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/plugins/settings/ThemePage.qml)，两个选项各 84 × 56 dp，间距 8 dp，内容宽度小于 176 dp 时换行。选择区和快捷键映射共用 [ShortcutKeycap.qml](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/services/ShortcutKeycap.qml) 的 32 dp 高度与 5、4 dp 外内圆角，文字使用用户设置的等宽字体。媒体播放、暂停、停止、上一首、下一首、音量增加、静音和睡眠按键使用对应 Material 图标。
+
+在 Android 15 调试包运行 `SettingsStateConsistencyTest.superKeySelectionAndGeometry`。与 Qt 离屏布局比较 160、240、320 dpi 下的 120、175、176、300 dp 可用宽度。按钮和键帽合计 48 个矩形的位置、宽高按 32 位整数编码，共 768 字节一致。该对照使用 JetBrains Mono、正常字号，不包含字形和水波纹像素。切换样式前后验证了原组合的编码和键盘匹配，重启应用后仍显示已选的 Command。
+
+账户和已连接设备页使用同一个蓝牙开关。Android 需要附近设备权限时，用户点击后才请求。开启通过系统确认，关闭在系统蓝牙面板中完成。取消权限请求后，界面按实际权限显示，未授权不会当作已连接。未进行真实设备配对。
+
+用 `python command/longterm/Compare-ShortcutKeycap.py <导出的 keycaps153.bin>` 在工程根目录复核，环境需要 PySide6 和随包的 JetBrains Mono 字体。
+
+窗口菜单按实际图标、文字和快捷键测量宽度，超出可用高度时在菜单内部滚动。2400 × 1080 画面中「铺到工作区边缘」与 ⌘+M 可同时完整显示。将只读模拟器切换到 1920 × 780，在「移动与并排」下滚动后可以看到末尾的「向右合并或拆列」。
+
 ## 0.4.1 的设置行与交互动画
 
 操作行参照 [PreferenceAction.qml](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/ui/PreferenceAction.qml)。两端图标均为 24 dp，使用次要前景色，图文间距 8 dp，双行文字之间不再加额外空隙。开关行参照 [PreferenceToggle.qml](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/ui/PreferenceToggle.qml)，行高随文字和开关自然尺寸变化，上下内边距各为 12 dp。单行开关的正常高度为 48 dp。鼠标指向开关、直接按下开关及按下整行都会改变行背景。禁用的操作行降至 50% 不透明度。
