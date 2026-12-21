@@ -15,7 +15,16 @@ from PySide6.QtQuick import QQuickView
 app = QGuiApplication([])
 folder = Path(__file__).resolve().parents[2] / "test/longterm"
 source = QUrl.fromLocalFile(str(folder / "Segment185.qml"))
-with gzip.open(folder / "segments185.bin.gz", "rb") as data:
+
+
+def premultiplied(image):
+    pixels = image.astype(np.uint16)
+    pixels[:, :, :3] = (pixels[:, :, :3] * pixels[:, :, 3:] + 127) // 255
+    return pixels
+
+
+capture = next((arg for arg in sys.argv[1:] if arg.endswith(".bin.gz")), "segments186.bin.gz")
+with gzip.open(folder / capture, "rb") as data:
     def read(fmt):
         return struct.unpack(fmt, data.read(struct.calcsize(fmt)))
 
@@ -55,6 +64,12 @@ with gzip.open(folder / "segments185.bin.gz", "rb") as data:
             raw = np.frombuffer(pixels, dtype=">u4").astype(np.uint32)
             android = raw.view(np.uint8).reshape(qt.shape)
             diff = np.abs(qt.astype(np.int16) - android)
+            if ms in (0, 500):
+                premul_changes = np.count_nonzero(premultiplied(qt) != premultiplied(android))
+                print(ms, "ms endpoint: different bytes, alpha pixels, premultiplied bytes",
+                      np.count_nonzero(diff), np.count_nonzero(diff[:, :, 3]), premul_changes)
+                if capture == "segments186.bin.gz":
+                    assert premul_changes == 0
             solid = (qt[:, :, 3] == 255) & (android[:, :, 3] == 255)
             opaque += np.count_nonzero(diff[solid])
             coverage += np.count_nonzero(diff[:, :, 3])

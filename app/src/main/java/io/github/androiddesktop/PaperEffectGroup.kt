@@ -1,6 +1,7 @@
 package io.github.androiddesktop
 
 import android.content.Context
+import android.graphics.Canvas
 import android.graphics.drawable.GradientDrawable
 import android.text.TextUtils
 import android.view.Gravity
@@ -67,9 +68,40 @@ internal open class SettingsSegmentGroup<T>(
         changed(effect)
     }
 
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        buttons.forEach { it.refreshFontWidth() }
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+    }
+
     private inner class Segment(val effect: T, val first: Boolean, val last: Boolean) :
         androidx.appcompat.widget.AppCompatTextView(context) {
-        private val box = GradientDrawable()
+        private val painter = SettingsCornerPainter(context.assets)
+        private val box = object : GradientDrawable() {
+            override fun draw(canvas: Canvas) {
+                // Android scales the display list after recording. Keep the vector
+                // outline during motion so a cached bitmap is never resampled.
+                if (scaleX != 1f) {
+                    super.draw(canvas)
+                    return
+                }
+                val radii = requireNotNull(cornerRadii)
+                val fill = requireNotNull(color).defaultColor
+                fun paintSide(radius: Float) =
+                    painter.draw(canvas, bounds, radius, radius, 0f, fill, 0, 0)
+                if (radii[0] == radii[2]) {
+                    if (!paintSide(radii[0])) super.draw(canvas)
+                    return
+                }
+                val mid = bounds.centerX()
+                for (left in listOf(true, false)) {
+                    val save = canvas.save()
+                    canvas.clipRect(if (left) bounds.left else mid, bounds.top,
+                        if (left) mid else bounds.right, bounds.bottom)
+                    if (!paintSide(if (left) radii[0] else radii[2])) super.draw(canvas)
+                    canvas.restoreToCount(save)
+                }
+            }
+        }
         private val corners = SegmentMotion(curves.elementResize, 6.0, ::segmentNumber) { radius ->
             val l = ((if (first) 20.0 else radius) * density).toFloat()
             val r = ((if (last) 20.0 else radius) * density).toFloat()
@@ -85,13 +117,25 @@ internal open class SettingsSegmentGroup<T>(
             }
         }
         private val bounce = SegmentMotion(curves.clickBounce, 1.0, ::segmentNumber) {
+            if ((scaleX == 1f) != (it.toFloat() == 1f)) invalidate()
             scaleX = it.toFloat()
             scaleY = scaleX
         }
         private val backgroundMotion = SegmentMotion(curves.effects, 0, ::segmentColor, box::setColor)
         private val textMotion = SegmentMotion(curves.effects, 0, ::segmentColor, ::setTextColor)
         private var ready = false
+        private var measuredFace: android.graphics.Typeface? = null
         val baseWidth get() = widthMotion.value.roundToInt()
+
+        fun refreshFontWidth() {
+            if (measuredFace !== typeface) measureLabel(false)
+        }
+
+        private fun measureLabel(animate: Boolean) {
+            measuredFace = typeface
+            val textWidth = ceil(paint.measureText(text.toString()).toDouble())
+            widthMotion.move(textWidth + dp(24) + if (isPressed) dp(10) else 0, animate)
+        }
 
         init {
             text = context.desktopText(label(effect))
@@ -120,7 +164,7 @@ internal open class SettingsSegmentGroup<T>(
                 if (animate) return
             }
             val animateNow = animate && isLaidOut && isShown && !AppMotion.reducedMotion(context)
-            typeface = android.graphics.Typeface.create(if (active) "sans-serif-medium" else "sans-serif", android.graphics.Typeface.NORMAL)
+            DesktopTypography.bind(this, weight = if (active) 500 else 400)
             val base = if (active) M3.Primary else M3.SecondaryContainer
             val ink = if (active) M3.OnPrimary else M3.OnSecondaryContainer
             val overlay = if (active) segmentMix(M3.SurfaceContainer, M3.OnSurfaceVariant, if (isPressed) .15 else .08) else ink
@@ -132,8 +176,7 @@ internal open class SettingsSegmentGroup<T>(
             backgroundMotion.move(nextFill, animateNow)
             textMotion.move(ink, animateNow)
             corners.move(if (active || isPressed) 20.0 else 6.0, animateNow)
-            val textWidth = ceil(paint.measureText(text.toString()).toDouble())
-            widthMotion.move(textWidth + dp(24) + if (isPressed) dp(10) else 0, animateNow)
+            measureLabel(animateNow)
             bounce.move(if (isPressed) .97 else 1.0, animateNow)
         }
 

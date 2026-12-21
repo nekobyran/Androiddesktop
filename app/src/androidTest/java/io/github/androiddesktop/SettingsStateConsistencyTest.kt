@@ -18,6 +18,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.google.android.material.materialswitch.MaterialSwitch
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -211,7 +212,7 @@ class SettingsStateConsistencyTest {
             }
             val bmp = Bitmap.createBitmap(row.width, row.bottom - extract.top, Bitmap.Config.ARGB_8888)
             page.draw(Canvas(bmp).apply { translate(-row.left.toFloat(), -extract.top.toFloat()) })
-            context.openFileOutput("theme184.png", 0).use {
+            context.openFileOutput("theme186.png", 0).use {
                 assertTrue(bmp.compress(Bitmap.CompressFormat.PNG, 100, it))
             }
             val action = extract.getChildAt(2) as MaterialButton
@@ -1430,6 +1431,7 @@ class SettingsStateConsistencyTest {
                         layout()
                         val strip = (group.getChildAt(0) as ViewGroup).getChildAt(0) as ViewGroup
                         val button = strip.getChildAt(1) as android.widget.TextView
+                        assertSame(DesktopTypography.uiFace(activity), button.typeface)
                         val box = button.background as android.graphics.drawable.GradientDrawable
                         fun track(name: String) = button.javaClass.getDeclaredField(name).run {
                             isAccessible = true
@@ -1445,6 +1447,7 @@ class SettingsStateConsistencyTest {
                         val pixels = IntArray(surface.width * surface.height)
                         out.writeInt(button.width)
                         button.isPressed = true
+                        assertSame(DesktopTypography.uiFace(activity), button.typeface)
                         val originalCorners = requireNotNull(corners.animator)
                         assertEquals(300L, originalCorners.duration)
                         assertEquals(400L, requireNotNull(bounce.animator).duration)
@@ -1463,6 +1466,8 @@ class SettingsStateConsistencyTest {
                                 button.isPressed = false
                                 assertTrue(button.isSelected)
                                 assertTrue(originalCorners === corners.animator)
+                                val family = originalCustomization.fonts.family(DesktopFontRole.Ui)
+                                assertSame(DesktopTypography.face(activity, family, 500), button.typeface)
                                 val normal = kotlin.math.ceil(button.paint.measureText(button.text.toString())).toInt()
                                 out.writeInt(normal + (24 * density).toInt())
                             }
@@ -1485,7 +1490,7 @@ class SettingsStateConsistencyTest {
                         }
                         (group.parent as ViewGroup).removeView(group)
                     }
-                    java.util.zip.GZIPOutputStream(context.openFileOutput("segments185.bin.gz", 0)).use {
+                    java.util.zip.GZIPOutputStream(context.openFileOutput("segments186.bin.gz", 0)).use {
                         bytes.writeTo(it)
                     }
                 }

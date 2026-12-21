@@ -797,3 +797,11 @@ Android 15 模拟器通过 SettingsStateConsistencyTest.themeSchemeSelection。�
 | 120 Hz | 61 | 0 | 15317 | 0.869 px |
 
 双方均完全不透明的背景像素一致。138 帧背景均有边缘差异。未比较文字绘制、整页布局或实际显示帧间隔。
+
+## 0.7.5 分段按钮字体和静止轮廓
+
+主题配色与壁纸转场按钮遵循界面字体，按住时不再切回系统字体。选中项使用 500 字重。界面字体改变后重新计算宽度。静止背景复用 SettingsCornerPainter 的 Qt 覆盖率数据，首尾按钮两端分别按外圆角和内圆角绘制。缩放中保留 Android 矢量绘制。
+
+模拟器通过 SettingsStateConsistencyTest 的 segmentPressFrames 和 themeSchemeSelection。读取 test/longterm/theme186.png 的两排中文按钮，240 dpi 下左边距 30 像素，行间距和列间距均为 6 像素。九项高度均为 60 像素，宽度均为每个中文字符 21 像素加上左右合计 36 像素。九项均未省略文字。该图只截取取色和配色区域。
+
+运行 python command/longterm/Compare-Segments.py 默认读取 segments186.bin.gz。附加 segments185.bin.gz 可读取上一版。60、90、120 Hz 共 138 个采样点的五项参数一致。三组起始帧背景逐字节相同。三组结束帧的透明度与预乘色相同，转为普通 ARGB 后各差 10 字节。各组透明度不同的像素累计为 7385、11221、15010。差异像素中心距轮廓均不足 0.9 像素。未将文字栅格和缩放过程视为逐字节一致。
