@@ -47,6 +47,7 @@ internal data class DesktopNetworkDetails(
 internal class DesktopWifiConnections(
     private val context: Context,
     private val onChanged: () -> Unit,
+    private val onAccountChanged: () -> Unit,
     private val offerSystemSettings: (String) -> Unit,
 ) {
     enum class Security(val label: String, val needsPassword: Boolean = false) {
@@ -69,6 +70,9 @@ internal class DesktopWifiConnections(
     private val changes = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (observing) {
+                onAccountChanged()
+                if (intent.action == WifiManager.RSSI_CHANGED_ACTION ||
+                    intent.action == WifiManager.SUPPLICANT_STATE_CHANGED_ACTION) return
                 lastNetworkDetails = activeDetails()
                 onChanged()
             }
@@ -86,6 +90,7 @@ internal class DesktopWifiConnections(
     private fun notifyDefaultNetworkChanged() {
         networkHandler.post {
             if (!observing) return@post
+            onAccountChanged()
             val details = activeDetails()
             if (details == lastNetworkDetails) return@post
             lastNetworkDetails = details
@@ -98,6 +103,8 @@ internal class DesktopWifiConnections(
         val filter = IntentFilter(WifiManager.NETWORK_STATE_CHANGED_ACTION).apply {
             addAction(WifiManager.SCAN_RESULTS_AVAILABLE_ACTION)
             addAction(WifiManager.WIFI_STATE_CHANGED_ACTION)
+            addAction(WifiManager.RSSI_CHANGED_ACTION)
+            addAction(WifiManager.SUPPLICANT_STATE_CHANGED_ACTION)
         }
         ContextCompat.registerReceiver(context, changes, filter, ContextCompat.RECEIVER_EXPORTED)
         observing = true
@@ -242,27 +249,15 @@ internal class DesktopWifiConnections(
         "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
 
     @Suppress("DEPRECATION")
-    fun accountNetwork(): Pair<String, String> {
+    fun accountNetwork(): AccountNetwork {
         val caps = connectivity.getNetworkCapabilities(connectivity.activeNetwork)
-        return when {
-            caps == null -> context.desktopText("网络") to context.desktopText("未连接")
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> context.desktopText("以太网") to context.desktopText("有线连接")
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> "VPN" to context.desktopText("虚拟专用网络")
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> context.desktopText("移动网络") to context.desktopText("蜂窝数据")
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> {
-                val info = if (Build.VERSION.SDK_INT >= 31) caps.transportInfo as? WifiInfo else null
-                val name = networkName(info) ?: networkName(manager?.connectionInfo) ?: context.desktopText("无线局域网")
-                val detail = if (Build.VERSION.SDK_INT >= 31 && info != null) {
-                    when (info.currentSecurityType) {
-                        WifiInfo.SECURITY_TYPE_OPEN -> context.desktopText("开放网络")
-                        WifiInfo.SECURITY_TYPE_UNKNOWN -> context.desktopText("Wi-Fi 已连接")
-                        else -> context.desktopText("加密网络")
-                    }
-                } else context.desktopText("Wi-Fi 已连接")
-                name to detail
-            }
-            else -> context.desktopText("网络") to context.desktopText("已连接")
+        if (caps == null) {
+            val enabled = manager?.isWifiEnabled == true
+            val info = if (enabled) manager?.connectionInfo else null
+            return AccountNetwork.idle(context, enabled, info?.supplicantState, networkName(info))
         }
+        val info = if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) currentWifiInfo(caps) else null
+        return AccountNetwork.connected(context, caps, info, networkName(info))
     }
 
     private fun networkName(info: WifiInfo?) =

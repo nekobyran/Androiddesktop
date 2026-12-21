@@ -116,7 +116,7 @@ class DesktopSettingsPanel(
     private var awaitingRadioPermission = false
     private val wifiConnections = DesktopWifiConnections(context, {
         if (isAttachedToWindow && selectedCategory == Category.Wifi) renderCategory(Category.Wifi, false)
-    }, { reason -> offerRadioSettings(ui("Wi-Fi 连接"), reason, Settings.ACTION_WIFI_SETTINGS) })
+    }, ::refreshAccountNetwork, { reason -> offerRadioSettings(ui("Wi-Fi 连接"), reason, Settings.ACTION_WIFI_SETTINGS) })
     private val discovery = SettingsDiscovery(context)
     private sealed interface BluetoothPage {
         data object Overview : BluetoothPage
@@ -352,6 +352,8 @@ class DesktopSettingsPanel(
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        if (selectedCategory == Category.Account || selectedCategory == Category.Wifi) wifiConnections.observe()
+        refreshAccountNetwork()
         if (selectedCategory == Category.Bluetooth || selectedCategory == Category.Account) observeBluetooth()
     }
 
@@ -398,7 +400,14 @@ class DesktopSettingsPanel(
         applyAdaptiveLayout()
     }
 
+    private fun refreshAccountNetwork() {
+        if (isAttachedToWindow && selectedCategory == Category.Account) {
+            (profileBanner?.parent as? NyxuriAccountHeader)?.updateNetwork(wifiConnections.accountNetwork())
+        }
+    }
+
     private fun buildAccountPage(parent: LinearLayout) = with(parent) {
+        if (this@DesktopSettingsPanel.isAttachedToWindow) wifiConnections.observe()
         val actions = bannerActions()
         val header = NyxuriAccountHeader(
             context, profilePrefs.getString("name", ui("用户")).orEmpty(),

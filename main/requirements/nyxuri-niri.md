@@ -653,3 +653,25 @@ Qt Quick 6.10.2 使用 D3D11，Android 15 只读模拟器用 PixelCopy 抓取实
 - 概览缩略图按实际窗口比例布局，缩略图区完整容纳内容。移动按钮在标题旁，不再盖住窗口右上角。Dock 继续使用原有裁切方式。
 
 Rust 的七项工作区用例覆盖首尾补位、全部清空、关闭开关、命名保留、重排、历史和插入目标。Android 15 的 dynamicWorkspaceEdgesAndReturn 验收真实设置开关、三指下滑到顶部、按当前编号返回、窗口焦点、整列发送不触发往返、命名后重新读取保存的工作区顺序、概览和关闭开关。重新读取使用新建的工作区对象，未重启操作系统。evictedAndClearedFramesRestoreEachWindowsIcon 检查 Dock 仍按原方式裁切并在缓存回收后恢复图标。概览全行原图与预览局部见 test/longterm/workspaces176.png、test/longterm/workspaces176-preview.png。未验证多显示器或与 niri 合成器逐帧画面一致。
+
+## 0.6.7 账户资料和网络状态
+
+账户页右侧按钮显示当前默认网络，点击进入网络设置。只更新图标、名称、连接详情和无障碍说明，不因信号波动重建设置页面。未连接时只留一行，正在认证时显示连接中的目标。等待系统批准添加网络不算正在连接。无线网络的名称或安全类型被系统隐藏时，使用通用名称或连接说明。Android 的 VPN、移动网络、需登录网络和未验证互联网连接有各自的提示。
+
+参照 [AccountPage](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/plugins/settings/AccountPage.qml)、[AccountProfileHeader](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/ui/AccountProfileHeader.qml) 和 [NetworkService](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/services/NetworkService.qml)。信号图标的六档分界点为 17、33、50、67、83，必须严格大于分界点才升档。使用 Android 的 WifiManager 将 RSSI 映射为 0 至 100，无法保证与 Linux 同一接入点的测量值相同。图标见 [Google Material Design Icons](https://github.com/google/material-design-icons/tree/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7)，来源清单及许可随应用分发。
+
+按钮高度 48 dp，图标 20 dp，文字宽度上限 180 dp。悬停和聚焦的目标透明度为 0.5，按下为 0.7。按 [StateLayer](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/ui/StateLayer.qml) 对单层做 150 毫秒过渡。封面与头像在目标状态未改变时不再反复启动动画。设备、运行时间图标使用固定的起始位置，英文资源补齐运行时间单位。
+
+### 账户页验收
+
+Android 15 只读模拟器在 240 dpi 下通过 SettingsStateConsistencyTest 的两项验收。accountNetworkStatesAndMotion 检查 101 个信号输入、离线单行、认证目标、320 和 800 dp 布局及点击跳转。liveAccountNetworkRefreshDoesNotReplaceHeader 在挂载的设置窗口注册系统监听，传入当前默认网络的真实能力回调，检查旧状态被替换、账户卡对象不变和移除窗口后注销。未切换真实外部网络、未连接 VPN 或验证运营商服务。
+
+控件验收会把渲染样本写入应用私有目录 files/account178.bin。将其导出到 test/longterm/account178.bin 后，运行 python command/longterm/Compare-AccountNetwork.py 即可与 test/longterm/AccountNetwork.qml 对比。资料卡原图为 test/longterm/account178.png，Studio 是指定样本名称。对照程序使用 Qt Quick 6.10.2 软件渲染，按上游参数单独绘制网络按钮状态层。Android 也用软件画布绘制真实按钮背景，双方使用相同的 216 × 72 像素画布、底色 #2B2930 和叠加色 #4A4458。每段单独取首尾帧，包含重复的状态边界。
+
+| 采样速率 | 悬停、按下、松开共计帧数 | 透明度双精度字节不匹配的帧 | 差异像素字节 |
+| --- | ---: | ---: | ---: |
+| 60 Hz | 30 | 0 | 0 |
+| 90 Hz | 45 | 0 | 0 |
+| 120 Hz | 57 | 0 | 0 |
+
+首轮最大通道差为 8。复用 Qt 圆角覆盖数据，并分开计算前景预乘和背景衰减后，8,211,456 个像素字节均相同。只验证该尺寸和色对的背景状态层，不含原生水波纹、内容、屏幕合成、实时帧调度或完整 Quickshell 页面。

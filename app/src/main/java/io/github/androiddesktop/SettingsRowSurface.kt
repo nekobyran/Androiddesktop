@@ -158,10 +158,12 @@ internal class SettingsRowSurface(context: Context, private val ink: Int) {
 }
 
 internal fun settingsComposite(base: Int, ink: Int, level: Int, pixmap: Boolean): Int {
-    val alpha = if (pixmap) level * 255 / 256 else level
+    // Solid spans scale source channels at 8.8 precision before rounding destination coverage.
+    val alpha = if (pixmap) level * 255 / 256 else (level * 255 + 127) / 256
+    val source = if (pixmap) alpha else level
     val denominator = if (pixmap) 255 else 256
     fun channel(src: Int, dst: Int): Int =
-        (src * alpha + 127) / denominator + (dst * (255 - alpha) + 127) / 255
+        (src * source + 127) / denominator + (dst * (255 - alpha) + 127) / 255
     return Color.rgb(
         channel(Color.red(ink), Color.red(base)),
         channel(Color.green(ink), Color.green(base)),

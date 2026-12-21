@@ -10,3 +10,20 @@ action/swap_vert
 editor/edit_note
 action/verified_user
 content/save_as
+device/lan
+device/network_wifi
+device/network_wifi_1_bar
+device/network_wifi_2_bar
+device/network_wifi_3_bar
+device/signal_cellular_alt
+device/signal_wifi_0_bar
+device/signal_wifi_4_bar
+device/signal_wifi_bad
+device/signal_wifi_off
+device/wifi_find
+notification/vpn_lock
+social/public
+
+Converted from Material Symbols Outlined, fill 1, 24px.
+symbols/web/signal_wifi_statusbar_not_connected
+Source revision for account network icons: 10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7

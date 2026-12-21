@@ -483,6 +483,136 @@ class SettingsStateConsistencyTest {
     }
 
     @Test
+    fun liveAccountNetworkRefreshDoesNotReplaceHeader() {
+        androidx.test.core.app.ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var settings: DesktopSettingsPanel
+            lateinit var header: NyxuriAccountHeader
+            lateinit var observer: DesktopWifiConnections
+            fun field(owner: Any, name: String) = owner.javaClass.getDeclaredField(name).run {
+                isAccessible = true
+                get(owner)
+            }
+            scenario.onActivity { activity ->
+                themedContext = ContextThemeWrapper(activity, R.style.AppTheme)
+                settings = panel(mutableListOf())
+                settings.openPage("Account")
+                activity.addContentView(settings, ViewGroup.LayoutParams(1800, 960))
+                observer = field(settings, "wifiConnections") as DesktopWifiConnections
+                assertEquals(true, field(observer, "networkCallbackRegistered"))
+                header = (field(settings, "profileBanner") as View).parent as NyxuriAccountHeader
+            }
+            instrumentation.waitForIdleSync()
+            scenario.onActivity { activity ->
+                val manager = activity.getSystemService(android.net.ConnectivityManager::class.java)
+                val active = requireNotNull(manager.activeNetwork)
+                val capabilities = requireNotNull(manager.getNetworkCapabilities(active))
+                val callback = field(observer, "networkChanges") as android.net.ConnectivityManager.NetworkCallback
+                header.updateNetwork(AccountNetwork(R.drawable.ic_wifi_find_24, "previous"))
+                callback.onCapabilitiesChanged(active, capabilities)
+            }
+            instrumentation.waitForIdleSync()
+            scenario.onActivity {
+                assertTrue((field(settings, "profileBanner") as View).parent === header)
+                assertEquals(observer.accountNetwork(), field(header, "networkState"))
+                (settings.parent as ViewGroup).removeView(settings)
+                assertEquals(false, field(observer, "networkCallbackRegistered"))
+            }
+        }
+    }
+
+    @Test
+    fun accountNetworkStatesAndMotion() {
+        onMain {
+            val icons = listOf(R.drawable.ic_signal_wifi_0_bar_24, R.drawable.ic_network_wifi_1_bar_24,
+                R.drawable.ic_network_wifi_2_bar_24, R.drawable.ic_network_wifi_3_bar_24,
+                R.drawable.ic_network_wifi_24, R.drawable.ic_signal_wifi_4_bar_24)
+            val limits = listOf(17, 33, 50, 67, 83)
+            for (strength in 0..100) {
+                assertEquals(icons[limits.count { it < strength }], AccountNetwork.strengthIcon(strength))
+            }
+            val settings = panel(mutableListOf())
+            settings.openPage("Account")
+            fun exact(px: Int) = View.MeasureSpec.makeMeasureSpec(px, View.MeasureSpec.EXACTLY)
+            settings.measure(exact(1800), exact(1040))
+            settings.layout(0, 0, 1800, 1040)
+            fun field(owner: Any, key: String) = owner.javaClass.getDeclaredField(key).run {
+                isAccessible = true
+                get(owner)
+            }
+            val header = (field(settings, "profileBanner") as View).parent as NyxuriAccountHeader
+            val network = field(header, "network") as View
+            val detail = field(header, "networkDetail") as View
+            val dp = settings.resources.displayMetrics.density
+            fun layout(width: Int) {
+                header.measure(exact((width * dp).toInt()), View.MeasureSpec.UNSPECIFIED)
+                header.layout(0, 0, header.measuredWidth, header.measuredHeight)
+                assertEquals((48 * dp).toInt(), network.height)
+                assertTrue(network.left > header.avatar.right && network.right <= header.width)
+            }
+            val offline = AccountNetwork.idle(context, false, null, null)
+            header.updateNetwork(offline)
+            layout(320)
+            assertEquals(View.GONE, detail.visibility)
+            assertEquals(offline.title, network.contentDescription)
+            assertEquals(R.drawable.ic_signal_wifi_off_24, offline.icon)
+            assertEquals(R.drawable.ic_wifi_find_24, AccountNetwork.idle(context, true, null, null).icon)
+            val connecting = AccountNetwork.idle(context, true, android.net.wifi.SupplicantState.ASSOCIATING, "Studio")
+            header.updateNetwork(connecting)
+            layout(320)
+            assertEquals(View.VISIBLE, detail.visibility)
+            assertEquals("Studio, " + context.desktopText("正在连接"), network.contentDescription)
+            val sample = AccountNetwork(icons[4], "Studio", context.desktopText("已连接，加密网络"))
+            header.updateNetwork(sample)
+            layout(800)
+            val image = Bitmap.createBitmap(header.width, header.height, Bitmap.Config.ARGB_8888)
+            header.draw(Canvas(image))
+            context.openFileOutput("account178.png", Context.MODE_PRIVATE).use {
+                assertTrue(image.compress(Bitmap.CompressFormat.PNG, 100, it))
+            }
+
+            val layer = field(network, "layer") as android.graphics.drawable.GradientDrawable
+            val bitmap = Bitmap.createBitmap((144 * dp).toInt(), network.height, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bitmap)
+            val base = Material3Tokens.SurfaceContainerHigh
+            layer.setBounds(0, 0, bitmap.width, bitmap.height)
+            val row = IntArray(bitmap.width * bitmap.height)
+            java.io.DataOutputStream(context.openFileOutput("account178.bin", Context.MODE_PRIVATE).buffered()).use { out ->
+                out.writeInt(bitmap.width)
+                out.writeInt(bitmap.height)
+                out.writeInt(base)
+                out.writeInt(Material3Tokens.SecondaryContainer)
+                for (hz in listOf(60, 90, 120)) {
+                    for (phase in 0..2) {
+                        when (phase) {
+                            0 -> network.isHovered = true
+                            1 -> network.isPressed = true
+                            else -> {
+                                network.isHovered = false
+                                network.isPressed = false
+                            }
+                        }
+                        val motion = field(network, "motion") as android.animation.ValueAnimator
+                        assertEquals(150L, motion.duration)
+                        val count = (hz * 150 + 999) / 1000
+                        for (i in 0..count) {
+                            val time = minOf(150L, (i * 1000L + hz / 2) / hz)
+                            motion.currentPlayTime = time
+                            canvas.drawColor(base)
+                            layer.draw(canvas)
+                            out.writeInt(time.toInt())
+                            out.writeDouble(field(network, "opacity") as Double)
+                            bitmap.getPixels(row, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+                            for (pixel in row) out.writeInt(pixel)
+                        }
+                    }
+                }
+            }
+            assertTrue(network.performClick())
+            assertEquals("Wifi", settings.visiblePage())
+        }
+    }
+
+    @Test
     fun bluetoothSubpageAndBackStack() {
         onMain {
             val settings = panel(mutableListOf())

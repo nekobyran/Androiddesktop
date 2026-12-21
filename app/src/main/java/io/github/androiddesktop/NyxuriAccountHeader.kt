@@ -33,7 +33,7 @@ import kotlin.math.sin
 internal class NyxuriAccountHeader(
     context: Context,
     name: String,
-    networkLabel: Pair<String, String>,
+    networkLabel: AccountNetwork,
     actions: List<KotlinDesignActionMenu.Item>,
     onAvatar: () -> Unit,
     onName: () -> Unit,
@@ -68,24 +68,37 @@ internal class NyxuriAccountHeader(
             ?.takeIf(String::isNotBlank) ?: Build.MODEL,
         14, Material3Tokens.OnSurfaceVariant,
     ).apply {
-        setCompoundDrawablesRelative(icon(R.drawable.ic_smartphone_24, 16, Material3Tokens.Primary), null, null, null)
+        setCompoundDrawables(icon(R.drawable.ic_smartphone_24, 16, Material3Tokens.Primary), null, null, null)
     }
     private val uptime = label(DmsPanelCards.sessionUptimeText(context), 14, Material3Tokens.OnSurfaceVariant).apply {
-        setCompoundDrawablesRelative(icon(R.drawable.ic_schedule_24, 18, Material3Tokens.OnSurfaceVariant), null, null, null)
+        setCompoundDrawables(icon(R.drawable.ic_schedule_24, 18, Material3Tokens.OnSurfaceVariant), null, null, null)
     }
-    private val networkTitle = label(networkLabel.first, 14, Material3Tokens.OnSurface).apply { typeface = semiBold }
-    private val networkDetail = label(networkLabel.second, 11, Material3Tokens.OnSurfaceVariant)
-    private val network = android.widget.LinearLayout(context).apply {
+    private var networkState: AccountNetwork? = null
+    private val networkTitle = label("", 14, Material3Tokens.OnSurface).apply { typeface = semiBold }
+    private val networkDetail = label("", 11, Material3Tokens.OnSurfaceVariant)
+    private val networkIcon = ImageView(context)
+    private val network = NetworkButton().apply {
         gravity = Gravity.CENTER
-        addView(ImageView(context).apply { setImageDrawable(icon(R.drawable.ic_wifi_24, 20, Material3Tokens.Primary)) },
+        addView(networkIcon,
             android.widget.LinearLayout.LayoutParams(dp(20), dp(20)).apply { marginEnd = dp(8) })
         addView(android.widget.LinearLayout(context).apply {
             orientation = android.widget.LinearLayout.VERTICAL
             addView(networkTitle)
             addView(networkDetail)
         })
-        background = networkFeedback()
         action(onNetwork)
+    }
+
+    fun updateNetwork(state: AccountNetwork) {
+        if (networkState == state) return
+        if (networkState?.icon != state.icon) {
+            networkIcon.setImageDrawable(icon(state.icon, 20, Material3Tokens.Primary))
+        }
+        networkTitle.text = state.title
+        networkDetail.text = state.detail
+        networkDetail.visibility = if (state.detail.isEmpty()) GONE else VISIBLE
+        network.contentDescription = if (state.detail.isEmpty()) state.title else "${state.title}, ${state.detail}"
+        networkState = state
     }
     private val shortcuts = android.widget.LinearLayout(context).apply {
         gravity = Gravity.CENTER
@@ -130,6 +143,7 @@ internal class NyxuriAccountHeader(
         addView(device)
         addView(uptime)
         addView(network)
+        updateNetwork(networkLabel)
     }
 
     override fun dispatchHoverEvent(event: android.view.MotionEvent): Boolean {
@@ -177,21 +191,56 @@ internal class NyxuriAccountHeader(
         compoundDrawablePadding = dp(8)
     }
 
-    private fun networkFeedback(): Drawable {
-        fun capsule(alpha: Int) = DesktopCapsuleControls.capsuleDrawable(
-            ColorUtils.setAlphaComponent(Material3Tokens.SecondaryContainer, alpha), dp(48),
-        )
-        val states = StateListDrawable().apply {
-            addState(intArrayOf(android.R.attr.state_pressed), capsule(179))
-            addState(intArrayOf(android.R.attr.state_hovered), capsule(128))
-            addState(intArrayOf(android.R.attr.state_focused), capsule(128))
-            addState(intArrayOf(), capsule(0))
+    private inner class NetworkButton : android.widget.LinearLayout(this@NyxuriAccountHeader.context) {
+        private val painter = SettingsCornerPainter(context.assets)
+        private val layer = object : GradientDrawable() {
+            override fun draw(canvas: Canvas) {
+                val value = this@NetworkButton.opacity
+                if (value == 0.0) return
+                val radius = bounds.height() / 2f
+                if (!painter.draw(canvas, bounds, 0f, 0f, radius, Material3Tokens.SurfaceContainerHigh,
+                        Material3Tokens.SecondaryContainer, (value * 256).toInt())) super.draw(canvas)
+            }
+        }.apply { cornerRadius = dp(24).toFloat() }
+        private var target = 0.0
+        private var opacity = 0.0
+        private var motion: ValueAnimator? = null
+
+        init {
+            val ink = ColorUtils.setAlphaComponent(Material3Tokens.Primary, 56)
+            val mask = DesktopCapsuleControls.capsuleDrawable(Material3Tokens.Primary, dp(48))
+            background = if (AppMotion.reducedMotion(context)) layer
+                else RippleDrawable(ColorStateList.valueOf(ink), layer, mask)
         }
-        if (AppMotion.reducedMotion(context)) return states
-        states.setEnterFadeDuration(DesktopCapsuleControls.STATE_LAYER_MS.toInt())
-        states.setExitFadeDuration(DesktopCapsuleControls.STATE_LAYER_MS.toInt())
-        val ink = ColorUtils.setAlphaComponent(Material3Tokens.Primary, 56)
-        return RippleDrawable(ColorStateList.valueOf(ink), states, capsule(255))
+
+        override fun drawableStateChanged() {
+            super.drawableStateChanged()
+            val next = when {
+                isPressed -> 0.7
+                isHovered || isFocused -> 0.5
+                else -> 0.0
+            }
+            if (target == next) return
+            target = next
+            motion?.cancel()
+            val from = opacity
+            if (!isLaidOut || AppMotion.reducedMotion(context)) shade(next)
+            else motion = SettingsCurves.load(context).fastEffects.animate { progress ->
+                shade(from + (next - from) * progress)
+            }
+        }
+
+        private fun shade(value: Double) {
+            opacity = value
+            layer.setColor(ColorUtils.setAlphaComponent(Material3Tokens.SecondaryContainer, (value * 255).roundToInt()))
+            layer.invalidateSelf()
+        }
+
+        override fun onDetachedFromWindow() {
+            motion?.cancel()
+            shade(target)
+            super.onDetachedFromWindow()
+        }
     }
 
     private var inset = 0
@@ -274,6 +323,7 @@ internal class NyxuriAccountHeader(
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
         private var veil = 0f
         private var hover: ValueAnimator? = null
+        private var hoverTarget = 0f
         private var previous: Drawable? = null
         private val fade = ValueAnimator.ofInt(0, 255).apply {
             duration = 200L
@@ -310,6 +360,8 @@ internal class NyxuriAccountHeader(
             super.drawableStateChanged()
             if (!isLaidOut) return
             val target = if (isActivated || isHovered || isFocused || isPressed) 1f else 0f
+            if (target == hoverTarget) return
+            hoverTarget = target
             hover?.cancel()
             if (AppMotion.reducedMotion(context)) {
                 veil = target
@@ -358,7 +410,7 @@ internal class NyxuriAccountHeader(
             val opacity = if (portrait) 0.68f else 0.7f
             canvas.drawColor(Color.argb((255 * opacity * veil).roundToInt(), 0, 0, 0))
             if (!portrait && (isActivated || shortcuts.visibility == VISIBLE)) return
-            actionIcon.alpha = (245 * veil).roundToInt()
+            actionIcon.alpha = (255 * veil).roundToInt()
             drawCentered(canvas, actionIcon)
         }
     }

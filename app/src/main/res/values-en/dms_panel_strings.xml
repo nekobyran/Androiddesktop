@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="dms_uptime_prefix">Up for</string>
+    <string name="dms_uptime_days">%1$dd</string>
+    <string name="dms_uptime_hours">%1$dh</string>
+    <string name="dms_uptime_minutes">%1$dm</string>
+</resources>
