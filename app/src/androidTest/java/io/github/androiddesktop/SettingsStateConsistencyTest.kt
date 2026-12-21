@@ -675,6 +675,86 @@ class SettingsStateConsistencyTest {
             button("编辑贝塞尔曲线").performClick()
             val body = dialog.content as ViewGroup
             val field = body.getChildAt(1) as com.google.android.material.textfield.TextInputLayout
+            val graph = body.getChildAt(0) as WallpaperCurveCanvas
+            requireNotNull(dialog.neutralAction).onClick(DesktopMaterialDialogHandle())
+            val w = (density * 360).toInt()
+            body.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+            body.layout(0, 0, w, body.measuredHeight)
+            val bitmap = Bitmap.createBitmap(w, body.height, Bitmap.Config.ARGB_8888)
+            val output = Canvas(bitmap)
+            output.drawColor(Material3Tokens.SurfaceContainer)
+            body.draw(output)
+            context.openFileOutput("curve168-360.png", Context.MODE_PRIVATE).use {
+                assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it))
+            }
+            val size = (.46f * minOf(w, graph.height) / density).coerceIn(140f, 280f)
+            val left = (w / density - size) / 2
+            val bottom = (graph.height / density + size) / 2
+            fun drag(action: Int, x: Float, y: Float) {
+                val event = MotionEvent.obtain(0, 10, action, x * density, y * density, 0)
+                assertTrue(graph.dispatchTouchEvent(event))
+                event.recycle()
+            }
+            drag(MotionEvent.ACTION_DOWN, left + .43f * size, bottom - 1.19f * size)
+            drag(MotionEvent.ACTION_MOVE, left + .35f * size, bottom - 1.15f * size)
+            assertEquals(1.15, graph.curve.y1, .0001)
+            drag(MotionEvent.ACTION_CANCEL, left, bottom)
+            assertEquals(WallpaperBezier.Default, graph.curve)
+            drag(MotionEvent.ACTION_DOWN, 8f, 8f)
+            drag(MotionEvent.ACTION_MOVE, 38f, 20f)
+            drag(MotionEvent.ACTION_UP, 38f, 20f)
+            assertEquals(left + 30f, graph.originX, .001f)
+            assertEquals(bottom + 12f, graph.originY, .001f)
+            val pointer = MotionEvent.PointerCoords().apply {
+                x = density * 90
+                y = density * 70
+                setAxisValue(MotionEvent.AXIS_VSCROLL, 1f)
+            }
+            val wheel = MotionEvent.obtain(0, 20, MotionEvent.ACTION_SCROLL, 1,
+                arrayOf(MotionEvent.PointerProperties().apply { id = 0 }), arrayOf(pointer),
+                0, 0, 1f, 1f, 0, 0, android.view.InputDevice.SOURCE_MOUSE, 0)
+            assertTrue(graph.dispatchGenericMotionEvent(wheel))
+            wheel.recycle()
+            assertEquals(size * 1.12f, graph.unit, .001f)
+            assertEquals(90 + (left + 30 - 90) * 1.12f, graph.originX, .001f)
+            assertEquals(70 + (bottom + 12 - 70) * 1.12f, graph.originY, .001f)
+            requireNotNull(panelContentDescription(body, themedContext.desktopText("重置视图"))).performClick()
+            assertEquals(size, graph.unit, .001f)
+            assertEquals(left, graph.originX, .001f)
+            assertEquals(bottom, graph.originY, .001f)
+            assertTrue(androidx.core.graphics.ColorUtils.calculateContrast(field.editText!!.currentTextColor,
+                Material3Tokens.SurfaceContainerHigh) >= 4.5)
+            // Android 15 uses a physical 32 mm minimum span, even with a density override.
+            val wide = (720 * density).toInt()
+            graph.layout(0, 0, wide, graph.height)
+            fun pinch(time: Long, action: Int, radius: Float) {
+                val points = Array(2) { i -> MotionEvent.PointerCoords().apply {
+                    x = wide / 2f + density * (if (i == 0) -radius else radius)
+                    y = graph.height / 2f
+                } }
+                val ids = Array(2) { i -> MotionEvent.PointerProperties().apply {
+                    id = i
+                    toolType = MotionEvent.TOOL_TYPE_FINGER
+                } }
+                val event = MotionEvent.obtain(100, time, action, 2, ids, points, 0, 0, 1f, 1f, 0, 0,
+                    android.view.InputDevice.SOURCE_TOUCHSCREEN, 0)
+                assertTrue(graph.dispatchTouchEvent(event))
+                event.recycle()
+            }
+            drag(MotionEvent.ACTION_DOWN, 260f, graph.height / density / 2)
+            pinch(110, MotionEvent.ACTION_POINTER_DOWN or (1 shl 8), 100f)
+            pinch(130, MotionEvent.ACTION_MOVE, 230f)
+            pinch(150, MotionEvent.ACTION_MOVE, 265f)
+            pinch(165, MotionEvent.ACTION_MOVE, 300f)
+            pinch(170, MotionEvent.ACTION_POINTER_UP or (1 shl 8), 300f)
+            drag(MotionEvent.ACTION_UP, 60f, graph.height / density / 2)
+            assertTrue(graph.unit > size)
+            assertEquals(wide / density / 2, graph.originX + graph.unit / 2, .001f)
+            assertEquals(WallpaperBezier.Default, graph.curve)
+            requireNotNull(panelContentDescription(body, themedContext.desktopText("翻转曲线"))).performClick()
+            assertEquals(WallpaperBezier.Default.flipped(), graph.curve)
+            assertEquals(.5, saved.x1, .0001)
             field.editText!!.setText("2,0,3,0")
             requireNotNull(dialog.positiveAction).onClick(DesktopMaterialDialogHandle())
             assertTrue(field.error != null)

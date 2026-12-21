@@ -532,3 +532,14 @@ Android 15 的 wallpaperTransitionOutput 用 PixelCopy 在 128 × 80 的红蓝�
 参照 [BezierCurveEditor](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/plugins/wallpaper/BezierCurveEditor.qml) 的 14 dp 图内留白、120 段曲线、18 dp 命中距离和播放规则。宽窗图表最大 420 dp，控制栏宽 172 dp，内容不足 428 dp 时改为上下排列。自定义曲线反解使用 Cardano 方法，数值精度参照 [Qt 6.10.2 QEasingCurve](https://github.com/qt/qtbase/blob/v6.10.2/src/corelib/tools/qeasingcurve.cpp#L598-L846) 的立方根初值、单次 Halley 修正、三实根拟合和降阶阈值。
 
 Android 15 的 editWallpaperCurve 验收拖动、取消、翻转、预设切换、坐标校验及保存，360 和 720 dp 原图为 test/longterm/curve167-360.png 与 curve167-720.png。editedWallpaperTransitionOutput 通过实际窗口红蓝淡入中点验证自定义曲线生效。editedCurveSamples 与 Compare-EditedBezier.py 在六条曲线上各取 1001 个时刻，6006 个单精度样本共 24024 字节相同。此结论不涵盖任意输入、编辑窗口缩放平移、翻转过程和整屏逐帧渲染。
+
+## 0.5.7 壁纸曲线大画布
+
+参照 [Nyxuri 的独立曲线编辑器](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/plugins/wallpaper/BezierCurveLayerEditor.qml) 和 [标准动画](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/commons/Animations.qml)，用 Android Canvas 独立实现。壁纸设置中选择贝塞尔缓动，打开编辑器。方框标出时间和进度从 0 到 1 的范围。控制点可以在方框外，曲线本身必须留在框内，时间不能折返。拖动控制点时逐轴求可用范围，超限时二分 24 次。
+
+- 默认单位长度取短边的 46%，限制为 140 至 280 dp。拖动空白区域平移，滚轮按 1.12 或 0.89 倍缩放，保持光标下坐标，单位长度限制为 48 至 720 dp。Android 另支持双指缩放。
+- 在 80、160 和 320 dp 切换网格细度。曲线按 180 段绘制，两个控制点用 15 dp 方块表示，选中为 17 dp，命中半径 18 dp。默认第一个控制点的纵坐标为 1.19。
+- 大画布沿曲线参数正放或倒放，全程 1000 毫秒，剩余时长最少 160 毫秒。翻转时四个坐标在 400 毫秒内按标准曲线 (0.2, 0, 0, 1) 插值。减少动态效果开启时直接显示终值。
+- 重置视图保留草稿，底部重置恢复默认曲线，保存后才更新壁纸设置。Android 使用桌面 Material 对话框，保留常显坐标框和工具行，未复现浮动按钮的展开动画。
+
+Android 15 的 editWallpaperCurve 验收通过。360 dp 内容区核对框外控制点拖动与取消、平移、鼠标锚点、重置、文字对比度和草稿，原尺寸绘制结果见 test/longterm/curve168-360.png。双指验收采用 720 dp 宽画布。模拟器报告 420 dpi，系统识别最小跨度 32 毫米，约 529 像素。最初测试的双指最大跨度仅 360 像素，未触发缩放。扩大手势后实测单位长度增加且画布中心不变，窄屏小跨度手势仍受系统阈值限制。未完成上游同条件画面或翻转逐帧核验。

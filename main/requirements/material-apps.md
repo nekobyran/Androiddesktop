@@ -29,6 +29,19 @@ SettingsStateConsistencyTest.builtinMaterialActionPixels 在同一 Android 环�
 
 各参照链接固定到核对时的提交。不同工具包即使尺寸相同也可能产生不同的抗锯齿、字体和动效结果，不据此认定逐帧一致。
 
+## 同类应用的原生控件范围
+
+主注册表的 16 个入口之外，无线调试由 DesktopActivityServices 动态打开。以下仅登记能查到源文件的参照，尚未做同屏像素比较。
+
+| 窗口 | 本项目实际控件 | 同类项目的核对位置 |
+| --- | --- | --- |
+| 视频剪辑 | NativeVideoEditorPanel 的导出操作 | [LibreCuts](https://github.com/tharunbirla/LibreCuts/blob/a510390371fae96f0b44b833c941213bba8f3570/app/src/main/res/layout/export_screen.xml) 的导出卡片使用 28 dp 圆角、32 dp 内边距和 160 × 44 dp 按钮。MIT 许可 |
+| 文本编辑 | NativeTextEditorPanel 的操作栏和确认弹窗 | [Xed-Editor](https://github.com/Xed-Editor/Xed-Editor/blob/84bad4242c72ab2065ed3127e5de53e4678a3f82/core/main/src/main/java/com/rk/activities/main/ui/TopBar.kt) 顶栏使用 Material 3 TopAppBar 和 IconButton。GPL-3.0 许可 |
+| 截图与录屏 | DesktopCapturePanel 的录制和区域选择操作 | [FadCam](https://github.com/anonfaded/FadCam/blob/73804ba37395fd4bc7d714f85f394ee7339c1d17/app/src/main/res/layout/fragment_settings_screen_recording.xml) 录屏设置页顶栏水平留白 16 dp，图标 24 dp。GPL-3.0 许可 |
+| 无线调试 | WirelessDebugGuidePanel 的配对、发现和启动按钮 | [wireless-adb-switch](https://github.com/Smooth-E/wireless-adb-switch/blob/20d88387816fad7401a890d4b55ff6f0eff5310d/app/src/main/java/moe/smoothie/wadbs/GrantPermissionsActivity.kt) 权限页用 MaterialButton、MaterialAlertDialogBuilder 和 Snackbar。GPL-3.0 许可 |
+
+SelfOfficeWindowPanel 的文档和表格正文由网页编辑器绘制，仅原生文件选择和确认弹窗属于核对范围。NekoAgentPanel 使用 Material 表面色作为背景，其聊天、工具调用和控制页面均由 WebView 呈现，不修改网页内容。上述参照仅用于查阅，没有引入第三方实现。
+
 ## 验收记录
 
 在只读 Android 15 模拟器上使用 2400 × 1080 横屏，系统密度 240 dpi。桌面自身缩放后，设置窗口中 1 dp 对应 2 像素。

@@ -12,6 +12,9 @@ import com.google.android.material.R as Material
 import io.github.androiddesktop.Material3Tokens as M3
 import kotlin.math.hypot
 
+internal fun View.plotColor(attr: Int, fallback: Int) = MaterialColors.getColor(context, attr, fallback)
+    .takeIf { androidx.core.graphics.ColorUtils.calculateContrast(it, M3.SurfaceContainerLowest) >= 3.0 } ?: fallback
+
 /** The graph shows the same normalized progress used by the wallpaper renderer. */
 internal class WallpaperCurvePlot(
     context: Context,
@@ -24,8 +27,6 @@ internal class WallpaperCurvePlot(
     private val ink = Paint(Paint.ANTI_ALIAS_FLAG)
     private val path = Path()
     private val dash = DashPathEffect(floatArrayOf(5f * density, 5f * density), 0f)
-    private fun plotColor(attr: Int, fallback: Int) = MaterialColors.getColor(context, attr, fallback)
-        .takeIf { androidx.core.graphics.ColorUtils.calculateContrast(it, M3.SurfaceContainerLowest) >= 3.0 } ?: fallback
     private val secondary = plotColor(Material.attr.colorSecondary, M3.OnSecondaryContainer)
     private val tertiary = plotColor(Material.attr.colorTertiary, M3.OnTertiaryContainer)
     private val editable = config.easing == PaperEasing.Bezier

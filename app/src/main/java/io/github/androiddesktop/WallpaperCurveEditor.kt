@@ -33,7 +33,7 @@ internal class WallpaperCurveEditor(
     private val plot = WallpaperCurvePlot(context, config, ::commit)
     private val section = LinearLayout(context)
     private val controls = LinearLayout(context)
-    private val play = control("播放曲线", R.drawable.ic_play_arrow_24) {
+    private val play: LinearLayout = control("播放曲线", R.drawable.ic_play_arrow_24) {
         if (playback == null) start(false) else stop()
     }
 
@@ -141,23 +141,60 @@ internal class WallpaperCurveEditor(
     }
 
     private fun edit() {
+        stop()
         val field = createDesktopMaterialTextField(context, "x₁, y₁, x₂, y₂", plot.curve.encode())
-        val preview = WallpaperCurvePlot(context, config.copy(curve = plot.curve)) { draft ->
+        field.input.setTextColor(M3.OnSurface)
+        field.layout.defaultHintTextColor = ColorStateList.valueOf(M3.OnSurfaceVariant)
+        field.layout.hintTextColor = ColorStateList.valueOf(M3.Primary)
+        field.layout.boxStrokeColor = M3.Primary
+        val preview = WallpaperCurveCanvas(context, plot.curve) { draft ->
             field.input.setText(draft.encode())
         }
+        val toolbar = LinearLayout(context).apply { gravity = Gravity.CENTER }
+        fun tool(label: String, icon: Int, action: () -> Unit) = control(label, icon, action).also {
+            toolbar.addView(it, LayoutParams(0, dp(44), 1f).apply {
+                if (toolbar.childCount != 0) marginStart = dp(6)
+            })
+        }
+        lateinit var toggle: LinearLayout
+        fun previewPlay(reverse: Boolean) {
+            animateProgress(reverse, preview.progress, toggle, 1000) { preview.progress = it }
+        }
+        toggle = tool("播放曲线", R.drawable.ic_play_arrow_24) {
+            if (playback == null) previewPlay(false) else stop()
+        }
+        tool("反向播放", R.drawable.ic_skip_previous_24) { previewPlay(true) }
+        tool("翻转曲线", R.drawable.ic_flip_24, preview::flip)
+        tool("重置视图", R.drawable.ic_restore_24) { preview.resetView() }
+        tool("复制曲线坐标", R.drawable.ic_copy_24) {
+            context.getSystemService(ClipboardManager::class.java)
+                ?.setPrimaryClip(ClipData.newPlainText(text("转场缓动"), preview.curve.encode()))
+        }
+        preview.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) = Unit
+            override fun onViewDetachedFromWindow(v: View) {
+                if (playingButton === toggle) stop()
+            }
+        })
         val body = LinearLayout(context).apply {
             orientation = VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            addView(preview, LayoutParams(dp(240), dp(240)))
-            addView(field.layout, LayoutParams(-1, -2))
+            val available = (resources.configuration.screenHeightDp - 316).coerceIn(224, 428)
+            addView(preview, LayoutParams(-1, dp(available)))
+            addView(field.layout, LayoutParams(-1, -2).apply { topMargin = dp(12) })
+            addView(toolbar, LayoutParams(-1, -2).apply { topMargin = dp(8) })
         }
         field.input.doAfterTextChanged { input ->
             val next = WallpaperBezier.parse(input.toString())
             field.layout.error = if (next == null) text("请检查坐标，曲线须保持在方框内且不能向左折返") else null
-            if (next != null) preview.curve = next
+            if (next != null && next != preview.curve) {
+                stop()
+                preview.progress = 0f
+                preview.curve = next
+            }
         }
         dialogs.showDesktopMaterialDialog(DesktopMaterialDialogSpec(
-            title = text("编辑贝塞尔曲线"), content = body, preferredWidthDp = 480, preferredHeightDp = 490,
+            title = text("编辑贝塞尔曲线"), content = body, preferredWidthDp = 980, preferredHeightDp = 720,
             negativeAction = DesktopMaterialDialogAction("cancel", text("取消")),
             neutralAction = DesktopMaterialDialogAction("reset", text("重置"), dismissAfterClick = false) {
                 field.input.setText(WallpaperBezier.Default.encode())
@@ -170,23 +207,31 @@ internal class WallpaperCurveEditor(
         ))
     }
 
+    private var playingButton: LinearLayout? = null
+
     private fun start(reverse: Boolean) {
+        animateProgress(reverse, plot.progress, play) { plot.progress = it }
+    }
+
+    private fun animateProgress(reverse: Boolean, current: Float, button: LinearLayout,
+        totalMs: Int = maxOf(200, durationMs()), update: (Float) -> Unit) {
         stop()
         val end = if (reverse) 0f else 1f
-        if (plot.progress == end) plot.progress = 1f - end
+        val from = if (current == end) 1f - end else current
         if (AppMotion.reducedMotion(context)) {
-            plot.progress = end
+            update(end)
             return
         }
-        val animator = ValueAnimator.ofFloat(plot.progress, end)
+        val animator = ValueAnimator.ofFloat(from, end)
         playback = animator
-        animator.duration = maxOf(160L, (maxOf(200, durationMs()) * abs(end - plot.progress)).roundToLong())
+        playingButton = button
+        animator.duration = maxOf(160L, (totalMs * abs(end - from)).roundToLong())
         animator.interpolator = LinearInterpolator()
-        animator.addUpdateListener { plot.progress = it.animatedValue as Float }
+        animator.addUpdateListener { update(it.animatedValue as Float) }
         animator.doOnEnd { if (playback === animator) stop() }
-        (play.getChildAt(0) as ImageView).setImageResource(R.drawable.ic_pause_24)
-        play.contentDescription = text("暂停曲线")
-        tooltipTextCompat(play, play.contentDescription)
+        (button.getChildAt(0) as ImageView).setImageResource(R.drawable.ic_pause_24)
+        button.contentDescription = text("暂停曲线")
+        tooltipTextCompat(button, button.contentDescription)
         animator.start()
     }
 
@@ -194,9 +239,11 @@ internal class WallpaperCurveEditor(
         val previous = playback ?: return
         playback = null
         previous.cancel()
-        (play.getChildAt(0) as ImageView).setImageResource(R.drawable.ic_play_arrow_24)
-        play.contentDescription = text("播放曲线")
-        tooltipTextCompat(play, play.contentDescription)
+        val button = requireNotNull(playingButton)
+        playingButton = null
+        (button.getChildAt(0) as ImageView).setImageResource(R.drawable.ic_play_arrow_24)
+        button.contentDescription = text("播放曲线")
+        tooltipTextCompat(button, button.contentDescription)
     }
 
     override fun onDetachedFromWindow() {

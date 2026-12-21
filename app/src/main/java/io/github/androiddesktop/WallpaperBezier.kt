@@ -35,6 +35,26 @@ data class WallpaperBezier(
     }
 
     fun valid() = validAxis(x1, x2, true) && validAxis(y1, y2, false)
+    internal fun pointX(t: Double) = component(x1, x2, t)
+    internal fun pointY(t: Double) = component(y1, y2, t)
+
+    internal fun moveHandle(index: Int, x: Double, y: Double): WallpaperBezier {
+        fun limit(a: Double, b: Double, target: Double, horizontal: Boolean): Double {
+            fun accepts(v: Double) = if (index == 0) validAxis(v, b, horizontal) else validAxis(a, v, horizontal)
+            var low = if (index == 0) a else b
+            if (!target.isFinite()) return low
+            if (accepts(target)) return target
+            var high = target
+            repeat(24) {
+                val trial = (low + high) / 2
+                if (accepts(trial)) low = trial else high = trial
+            }
+            return low
+        }
+        val nextX = limit(x1, x2, x, true)
+        val nextY = limit(y1, y2, y, false)
+        return if (index == 0) copy(x1 = nextX, y1 = nextY) else copy(x2 = nextX, y2 = nextY)
+    }
     fun flipped() = WallpaperBezier(1-x2, 1-y2, 1-x1, 1-y1)
     fun values() = listOf(x1, y1, x2, y2)
     fun encode() = values().joinToString(",")
