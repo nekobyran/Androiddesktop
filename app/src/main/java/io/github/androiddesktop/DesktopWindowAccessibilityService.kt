@@ -41,6 +41,12 @@ class DesktopWindowAccessibilityService : AccessibilityService() {
     companion object {
         @Volatile private var activeService: DesktopWindowAccessibilityService? = null
 
+        internal fun lockAvailable() = Build.VERSION.SDK_INT >= 28 && activeService != null
+
+        /** Only called from the foreground lock activity after the user confirms. */
+        internal fun lockFromUserAction(): Boolean = Build.VERSION.SDK_INT >= 28 &&
+            activeService?.performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN) == true
+
         @RequiresApi(Build.VERSION_CODES.R)
         internal fun observe(context: Context, displayId: Int): JSONObject {
             val enabled = try {

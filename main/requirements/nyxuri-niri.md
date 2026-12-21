@@ -87,6 +87,18 @@ Rust 的 4 个用例覆盖顺序、移动边界、空区清理和历史目标。
 
 Android 保留宿主窗口控制按钮、窄屏返回操作和跟随系统的主题开关。蓝牙、语言与地区使用 Android 已开放的系统入口。逐帧曲线采样可验证时序和数学参数，不能替代同条件的渲染画面对比。
 
+## 0.3.8 的锁屏样式
+
+打开「设置 → 主题 → 锁屏」，选择默认或 Caelestia。当前页面沿用打开时的样式，重置后下次使用默认样式。启动器的 `/lock-preview` 只预览，不锁定设备。默认样式下点击时钟、按空格或回车显示账户区域，按 Esc 返回时钟，再按一次退出。Caelestia 将时钟和操作放在中间，横屏空间足够时显示天气缓存、系统、媒体状态、电池、温度、内存和存储卡片。
+
+「锁定设备」或 `/lock` 会先请求确认。尚未设置系统 PIN 码、密码或图案时，只提供系统安全设置和预览。Android 9 及以上可在已有 Androiddesktop 无障碍服务处于连接状态时，经确认调用 [Android 锁屏操作](https://developer.android.com/reference/android/accessibilityservice/AccessibilityService#GLOBAL_ACTION_LOCK_SCREEN)。否则需按电源键并等待系统锁定，打开页面本身不锁定设备。没有新增设备管理员、悬浮窗或读取密码的权限。
+
+锁定状态来自 [Android KeyguardManager](https://developer.android.com/reference/android/app/KeyguardManager)。真正的锁屏会话使用独立的非导出窗口，验证由系统处理。应用不收集解锁凭据，不显示通知正文、曲目名称或个人资料。返回键可退出该页面，设备是否仍需验证由系统决定。该样式用于从本桌面主动发起的会话，不替换厂商锁屏或息屏显示。Android 8.0 以下返回原生锁屏操作。
+
+参照 [Nyxuri 锁屏模块](https://github.com/ech678/Nyxuri/tree/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/plugins/lock) 的 DefaultLock、DefaultLockContent 和 CaelestiaLock 实现。为避免露出桌面窗口，过渡使用静态壁纸或内置波浪，不截取锁定前的应用画面。Android 12 起用 RenderEffect 模糊壁纸，更早版本用暗色遮罩。Caelestia 在窄屏隐藏侧栏，在竖屏按可用空间调整卡片比例。图标来自 [Material Icons 的 lock](https://github.com/google/material-design-icons/blob/master/src/action/lock/materialicons/24px.svg)。
+
+Android 15 预览中实际检查了两种布局、样式重置、键盘切换、关闭动效和未设置安全锁时的提示。按 60、90、120 Hz 在进入与退出时间轴上共取 327 个时点，每个时点比较 21 个动画参数，另比较四种屏幕尺寸的布局比例和时钟字号。Qt 与 Android 的输出共 54,968 字节相同。该范围不是整屏像素比较。测试设备未设置安全锁，尚未验证实际熄屏、唤醒、系统凭据验证与厂商限制。
+
 ## 0.3.7 的桌面光标
 
 打开「设置 → 主题 → 光标主题」，或搜索 `cursor`。默认跟随系统，大小 24 像素，按键隐藏和闲置隐藏默认关闭。可选浅色、深色或主题色箭头。大小从 12 到 128 像素，每次调整 1 像素。保留系统样式且大小为 24 时沿用设备自身箭头，系统实际显示尺寸也受辅助功能设置影响。其余大小由桌面绘制。菜单保持打开，选择后可继续切换，按 Esc 或点击外部收起。

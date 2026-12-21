@@ -320,6 +320,20 @@ internal object LauncherSearchCatalog {
             execute = { host -> host.setLauncherSearchText("窗口") },
         ),
         LauncherSlashCommandSpec(
+            "lock", listOf("锁屏", "锁定设备"), "锁定设备", "确认后使用 Android 系统锁屏", R.drawable.ic_lock_24,
+            execute = { host ->
+                closeLauncherForSearchAction(host)
+                DesktopLockActivity.confirmLock(host.hostActivity)
+            },
+        ),
+        LauncherSlashCommandSpec(
+            "lock-preview", listOf("预览锁屏"), "预览锁屏", "仅预览当前锁屏样式", R.drawable.ic_schedule_24,
+            execute = { host ->
+                closeLauncherForSearchAction(host)
+                DesktopLockActivity.preview(host.hostActivity)
+            },
+        ),
+        LauncherSlashCommandSpec(
             "weather", listOf("天气", "预报"), "天气", "查看已选城市的天气和预报", R.drawable.ic_wb_sunny_24,
             execute = { host ->
                 closeLauncherForSearchAction(host)

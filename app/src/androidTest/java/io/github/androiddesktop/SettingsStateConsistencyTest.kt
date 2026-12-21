@@ -47,6 +47,37 @@ class SettingsStateConsistencyTest {
     }
 
     @Test
+    fun lockStyleAndFrames() {
+        assertEquals(DesktopLockStyle.Default, DesktopLockStyle.fromKey(null))
+        assertEquals(DesktopLockStyle.Default, DesktopLockStyle.fromKey("unknown"))
+        for (style in DesktopLockStyle.entries) {
+            store.save(originalCustomization.copy(lockStyle = style))
+            assertEquals(style, DesktopCustomizationStore(context).load().lockStyle)
+        }
+        val motion = SettingsCurves.load(context).lock
+        java.io.DataOutputStream(context.openFileOutput("lock149.bin", Context.MODE_PRIVATE)).use { output ->
+            for ((width, height) in listOf(1200f to 540f, 1920f to 1080f, 2560f to 1440f, 390f to 844f)) {
+                output.writeFloat(LockMotion.scale(width, height))
+                output.writeFloat(LockMotion.clockSize(width, height))
+            }
+            with(motion) {
+                for (hz in listOf(60, 90, 120)) {
+                    for (index in 0..(hz * 1200 + 999) / 1000) {
+                        val ms = minOf(1200L, (1000L * index + hz / 2) / hz)
+                        val frame = enter(ms)
+                        val exit = exit(ms)
+                        listOf(reveal.at(ms), fadeOut.at(ms), clockTravel.at(ms), authTravel.at(ms),
+                            clockFade.at(ms), authFade.at(ms), frame.blur, frame.scale, frame.angle,
+                            frame.progress, frame.iconAngle, frame.iconAlpha, frame.contentAlpha,
+                            frame.contentScale, exit.blur, exit.progress, exit.iconAngle, exit.iconAlpha,
+                            exit.contentAlpha, exit.contentScale, exit.opacity).forEach(output::writeDouble)
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
     fun searchableFontGeometry() {
         java.io.DataOutputStream(context.openFileOutput("font-menu147.bin", Context.MODE_PRIVATE)).use { out ->
             for (density in 1..3) for (top in listOf(20, 265, 266, 267, 470)) {

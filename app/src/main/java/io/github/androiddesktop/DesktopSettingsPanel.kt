@@ -912,6 +912,17 @@ class DesktopSettingsPanel(
         addView(infoRow("当前颜色源", colorSourceSummary()))
         if (state.colorSource == DesktopColorSource.Custom) addView(customMonetPalette())
         addSurfaceControls(this)
+        addView(sectionHeader("锁屏"))
+        addView(choiceRow("锁屏样式", DesktopLockStyle.entries, state.lockStyle,
+            { it.label }, default = DesktopLockStyle.Default) { style ->
+            update { copy(lockStyle = style) }
+        })
+        addView(actionRow("预览锁屏", "查看时钟和解锁过渡，不会锁定设备", R.drawable.ic_schedule_24) {
+            DesktopLockActivity.preview(context)
+        })
+        addView(actionRow("锁定设备", "使用 Android 系统锁屏和身份验证", R.drawable.ic_lock_24) {
+            DesktopLockActivity.confirmLock(context)
+        })
         addCursorControls(this)
         addView(sectionHeader("图标主题"))
         addView(toggleRow(

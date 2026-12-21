@@ -44,6 +44,7 @@ internal object SettingsSearch {
             "跟随系统", "配色方案", "Material 莫奈取色", "当前颜色源",
             "透明度与模糊", "背景不透明度", "背景模糊", "仅模糊壁纸",
             "光标主题", "光标大小", "输入时隐藏光标", "闲置后隐藏光标",
+            "锁屏样式", "预览锁屏", "锁定设备",
             "图标主题", "形状与表面", "前景层对比度", "圆角程度",
             "字体", "界面字体", "等宽字体", "数字字体", "表现字体", "文本渲染器", "字体微调", "界面字重",
             "边框不透明度", "表面边框", "全图标纯色模式", "从壁纸提取 M3 颜色",
@@ -152,6 +153,9 @@ internal object SettingsSearch {
     )
 
     private val synonyms = mapOf(
+        "锁屏样式" to "lock screen style caelestia 锁屏时钟",
+        "预览锁屏" to "lock preview",
+        "锁定设备" to "lock device screen",
         "光标主题" to "cursor theme pointer 鼠标指针",
         "光标大小" to "cursor size pointer pixels 鼠标大小",
         "输入时隐藏光标" to "hide while typing cursor 键盘",
