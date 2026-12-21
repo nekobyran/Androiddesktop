@@ -154,7 +154,7 @@ internal object SettingsSearch {
         Category.Terminal to listOf(
             "背景不透明度", "终端字号", "模拟透明背景", "生效方式",
         ),
-        Category.Plugins to listOf("内置插件", "第三方插件", "安装与管理插件", "桌面卡片", "领航工作台"),
+        Category.Plugins to listOf("内置插件", "第三方插件", "安装插件", "安装与管理插件", "桌面卡片", "领航工作台"),
         Category.Diagnostics to listOf(
             "模块与依赖", "启动阶段", "会话日志", "资源采样", "显示资源占用",
             "配置与路径", "诊断", "导出脱敏诊断",
@@ -169,6 +169,7 @@ internal object SettingsSearch {
     private val synonyms = mapOf(
         "内置插件" to "built-in plugins 模块 禁用 启用 恢复默认配置",
         "安装与管理插件" to "install plugin 插件管理器 导入 扩展 ZIP JSON 回退",
+        "安装插件" to "GitHub 仓库 来源 选择插件包 安装后启用 repository archive",
         "显示资源占用" to "CPU RSS memory system monitor 进程内存 处理器",
         "导出脱敏诊断" to "diagnostics json export 诊断文件",
         "图标主题" to "图标包 桌面图标 icon theme icon pack appfilter",

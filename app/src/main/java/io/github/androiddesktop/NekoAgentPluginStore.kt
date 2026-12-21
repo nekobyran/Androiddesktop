@@ -33,6 +33,21 @@ internal data class NekoAgentPlugin(
 
 /** Installed user plugins available to the trusted Web application host. */
 object NekoSharedPlugins {
+    internal val executionGate = java.util.concurrent.locks.ReentrantReadWriteLock(true)
+
+    internal fun installDisabled(store: NekoAgentPluginStore, candidate: NekoAgentPluginStore.Candidate) {
+        require(!candidate.plugin.enabled)
+        mutate {
+            val gate = executionGate.writeLock()
+            gate.lockInterruptibly()
+            try {
+                store.commit(candidate)
+            } finally {
+                gate.unlock()
+            }
+        }
+        notifyChanged()
+    }
     private val changeListeners = java.util.concurrent.CopyOnWriteArraySet<() -> Unit>()
     private val mutations = java.util.concurrent.locks.ReentrantLock(true)
 
@@ -114,17 +129,24 @@ internal class NekoAgentPluginStore(context: Context) {
     }
 
     /** Prepare without changing the installed record, snapshot or tool registry. */
-    fun prepare(input: InputStream, expectedMarketItem: Pair<String, String>? = null): Candidate = synchronized(lock) {
-        val parsed = validate(unpack(input))
+    fun prepare(
+        input: InputStream,
+        expectedMarketItem: Pair<String, String>? = null,
+        repositoryArchive: Boolean = false,
+    ): Candidate {
+        val parsed = validate(unpack(input, repositoryArchive))
         if (expectedMarketItem != null) {
             require(parsed.id == expectedMarketItem.first && parsed.version == expectedMarketItem.second) {
                 "下载的插件 ID 或版本与市场条目不一致"
             }
         }
-        val existing = list()
-        checkTools(parsed, existing)
-        val current = existing.firstOrNull { it.id == parsed.id }
-        Candidate(parsed.copy(enabled = current?.enabled ?: true), signature(current), null, false, current, snapshotFile(parsed.id)?.let { readPlugin(it) })
+        return synchronized(lock) {
+            val existing = committedList()
+            checkTools(parsed, existing)
+            val current = existing.firstOrNull { it.id == parsed.id }
+            Candidate(parsed.copy(enabled = current?.enabled ?: true), signature(current), null, false, current,
+                snapshotFile(parsed.id)?.let { readPlugin(it) })
+        }
     }
 
     fun prepareRollback(id: String): Candidate = synchronized(lock) {
@@ -206,17 +228,21 @@ internal class NekoAgentPluginStore(context: Context) {
 
     // ---- 解包与校验 ----
 
-    private fun unpack(input: InputStream): JSONObject {
+    private fun unpack(input: InputStream, repositoryArchive: Boolean): JSONObject {
         val bytes = readCapped(input, MAX_TOTAL_BYTES)
         require(bytes.isNotEmpty()) { "插件内容为空" }
-        if (bytes.size >= 4 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte()) return readZip(bytes)
+        if (bytes.size >= 4 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte()) {
+            return readZip(bytes, repositoryArchive)
+        }
+        require(!repositoryArchive) { "插件仓库未返回 ZIP" }
         val text = String(bytes, Charsets.UTF_8).trim()
         require(text.isNotEmpty()) { "插件 JSON 为空" }
         return runCatching { JSONObject(text) }
             .getOrElse { throw IllegalArgumentException("插件 JSON 解析失败：${it.message}") }
     }
 
-    private fun readZip(bytes: ByteArray): JSONObject {
+    private fun readZip(bytes: ByteArray, repositoryArchive: Boolean): JSONObject {
+        var root: String? = null
         var manifest: JSONObject? = null
         var panelHtml: String? = null
         var mainJs: String? = null
@@ -225,7 +251,14 @@ internal class NekoAgentPluginStore(context: Context) {
         ZipInputStream(bytes.inputStream()).use { zip ->
             while (true) {
                 val entry = zip.nextEntry ?: break
-                val name = entry.name.replace('\\', '/').trimStart('/')
+                val path = entry.name.replace('\\', '/')
+                val name = if (repositoryArchive) {
+                    val prefix = path.substringBefore('/', "")
+                    require(prefix.isNotBlank() && prefix != "." && prefix != ".." &&
+                        (root == null || root == prefix)) { "插件仓库根目录不唯一" }
+                    root = prefix
+                    path.substringAfter('/')
+                } else path.trimStart('/')
                 val data = readEntry(zip) { remaining -> total + remaining <= MAX_TOTAL_BYTES }
                 total += data.size
                 if (entry.isDirectory) { zip.closeEntry(); continue }

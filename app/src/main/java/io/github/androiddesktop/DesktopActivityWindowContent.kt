@@ -227,6 +227,22 @@ private fun MainActivity.DesktopHost.buildColumnView(window: DesktopWindow, init
                         DesktopFeedback.show(rootLayer, desktopText("无法打开插件管理器"))
                     }
                 },
+                onSelectPlugin = { selected ->
+                    officeFilePicker.open(desktopText("选择插件包"), setOf("json", "zip")) { source ->
+                        selected(source.uri, source.title)
+                    }
+                },
+                onPluginHost = {
+                    runCatching {
+                        agentPanels.entries.firstOrNull {
+                            it.key !in closingWindowIds && columnViews.containsKey(it.key)
+                        }?.value ?: run {
+                            lateinit var opened: NekoAgentPanel
+                            withWebAgent { opened = it }.getOrThrow()
+                            opened
+                        }
+                    }
+                },
                 onAddDesktopWidget = { type -> desktopWidgetHost.add(type) },
                 onShowAppWidgetPicker = { desktopAppWidgetController?.showPicker() },
                 shortcutStore = shortcutStore,

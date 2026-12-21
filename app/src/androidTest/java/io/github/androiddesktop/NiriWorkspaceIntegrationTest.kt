@@ -1840,6 +1840,121 @@ class NiriWorkspaceIntegrationTest {
     }
 
     @Test
+    fun settingsPluginInstallLifecycle() {
+        val store = DesktopCustomizationStore(context)
+        val original = store.load()
+        val onboarding = context.getSharedPreferences("androiddesktop.onboarding", Context.MODE_PRIVATE)
+        val old = onboarding.all["onboarding_complete_v1"] as Boolean?
+        val id = "fixture-" + java.util.UUID.randomUUID().toString().take(8)
+        // The Android storage monitor may evict cache files while the picker is open.
+        val packageFile = java.io.File(context.filesDir, "$id.json")
+        val plugins = NekoAgentPluginStore(context)
+        fun write(version: String) {
+            packageFile.writeText("""{"id":"$id","name":"$id","version":"$version","theme":{"accent":"#b388ff"}}""")
+        }
+        try {
+            write("1")
+            store.save(original.copy(displayMode = DesktopDisplayMode.Desktop))
+            assertTrue(onboarding.edit().putBoolean("onboarding_complete_v1", true).commit())
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                lateinit var host: MainActivity.DesktopHost
+                lateinit var panel: DesktopSettingsPanel
+                scenario.onActivity { activity ->
+                    host = readField(activity, "desktopHost")
+                    panel = DesktopSettingsPanel(activity, store, {}, {}, onAddDesktopWidget = {},
+                        onShowAppWidgetPicker = {}, shortcutStore = DesktopShortcutStore(activity),
+                        onShortcutsChanged = {}, dialogHost = activity, onManageFileApplications = {},
+                        onSelectPlugin = { it(android.net.Uri.fromFile(packageFile), packageFile.name) },
+                        onPluginHost = {
+                            host.withWebAgent { }.map { host.agentPanels.values.first() }
+                        })
+                    activity.addContentView(panel, FrameLayout.LayoutParams(-1, -1))
+                    panel.openPage("Plugins")
+                }
+                fun matches(name: String, flags: Int): List<View> = ArrayList<View>().also {
+                    panel.findViewsWithText(it, panel.context.desktopText(name), flags)
+                }
+                fun control(name: String) = matches(name, View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION)
+                fun header() = control("安装插件").filterIsInstance<PreferenceRow>().single()
+                fun button(name: String) = matches(name, View.FIND_VIEWS_WITH_TEXT)
+                    .filterIsInstance<com.google.android.material.button.MaterialButton>().single()
+                fun choose() {
+                    header().performClick()
+                    control("选择插件包").single().performClick()
+                    assertTrue(button("安装").isEnabled)
+                }
+                await("install form") { runOnMain { control("安装插件").any { it is PreferenceRow } } }
+                runOnMain {
+                    header().performClick()
+                    val input = control("插件来源").filterIsInstance<android.widget.EditText>().single()
+                    input.setText("https://github.com/example/demo")
+                    assertTrue(button("安装").isEnabled)
+                    control("清除输入").single().performClick()
+                    assertTrue(input.text.isNullOrEmpty())
+                    assertFalse(button("安装").isEnabled)
+                    button("取消").performClick()
+                    choose()
+                    control("安装后启用").filterIsInstance<SettingsSwitch>().single().performClick()
+                }
+                await("install form layout") { runOnMain { button("安装").width > 0 } }
+                runOnMain {
+                    val input = control("插件来源").filterIsInstance<android.widget.EditText>().single()
+                    val density = input.resources.displayMetrics.density
+                    assertTrue(input.width <= 250f * density + 1f)
+                    assertEquals(34f * density, input.height.toFloat(), 1f)
+                    val content = readField<android.widget.ScrollView>(panel, "renderedPage").getChildAt(0)
+                    val image = android.graphics.Bitmap.createBitmap(content.width, content.height,
+                        android.graphics.Bitmap.Config.ARGB_8888)
+                    val canvas = android.graphics.Canvas(image)
+                    canvas.drawColor(Material3Tokens.Surface)
+                    content.draw(canvas)
+                    context.openFileOutput("install173.png", Context.MODE_PRIVATE).use {
+                        assertTrue(image.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+                    }
+                    button("安装").performClick()
+                }
+                await("disabled install") { runOnMain { control(id).any { it is SettingsSwitch } } }
+                assertFalse(plugins.committedList().single { it.id == id }.enabled)
+                assertTrue(runOnMain { host.agentPanels.isEmpty() })
+                write("2")
+                runOnMain {
+                    choose()
+                    control("安装后启用").filterIsInstance<SettingsSwitch>().single().performClick()
+                    button("安装").performClick()
+                }
+                await("confirm replacement") { runOnMain {
+                    matches("确认替换", View.FIND_VIEWS_WITH_TEXT).isNotEmpty()
+                } }
+                assertEquals("1", plugins.committedList().single { it.id == id }.version)
+                runOnMain { button("确认替换").performClick() }
+                fun active() = runOnMain {
+                    host.agentPanels.values.firstOrNull()?.let {
+                        readField<Map<String, NekoAgentPlugin>>(it, "runtimePlugins")[id]?.enabled
+                    } == true
+                }
+                await("activated by live host") { active() }
+                await("enabled row") { runOnMain { control(id).filterIsInstance<SettingsSwitch>().singleOrNull()?.isChecked == true } }
+                assertEquals("2", plugins.committedList().single { it.id == id }.version)
+                runOnMain { control(id).filterIsInstance<SettingsSwitch>().single().performClick() }
+                await("host dropped disabled plugin") { !active() && plugins.committedList().none { it.id == id && it.enabled } }
+            }
+        } finally {
+            store.save(original)
+            val edit = onboarding.edit()
+            if (old == null) edit.remove("onboarding_complete_v1") else edit.putBoolean("onboarding_complete_v1", old)
+            assertTrue(edit.commit())
+            plugins.committedList().firstOrNull { it.id == id }?.let { fixture ->
+                NekoSharedPlugins.mutate { plugins.remove(id, fixture) }
+                NekoSharedPlugins.notifyChanged()
+            }
+            if (packageFile.exists()) {
+                check(packageFile.canonicalFile == java.io.File(context.filesDir.canonicalFile, "$id.json"))
+                check(packageFile.delete())
+            }
+        }
+    }
+
+    @Test
     fun pluginControlsAndReset() {
         val store = DesktopCustomizationStore(context)
         val original = store.load()

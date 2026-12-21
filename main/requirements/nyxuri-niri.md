@@ -593,3 +593,14 @@ Rust centering 的四个测试通过。Android 15 的 columnLayoutPreferencesAnd
 - 「安装与管理插件」打开现有 hegimi 插件管理器，继续使用本地 JSON、ZIP 和已有网络来源的包校验与试运行。Android 不执行 Nyxuri 的 QML 插件，未提供对任意 Git 仓库的直接安装、上游目录浏览或 Git 更新检查。
 
 Android 15 上 pluginControlsAndReset 验证了搜索、顶部 Dock 占位释放、卡片层隐藏与恢复、单项二次确认，以及 Dock 重置不改变顶栏高度和卡片开关。内容区原尺寸见 test/longterm/plugins172.png。sharedToggleVisibility 和 staleUninstallDoesNotRemoveReplacement 使用隔离的测试插件，验证共享列表、过期确认拒绝及当前版本与备份移除。未操作用户插件，未验证联网安装、真实第三方脚本运行、跨宿主实时刷新或上游整屏逐帧效果。
+
+## 0.6.2 从设置安装共享插件
+
+在「设置 → 插件 → 第三方插件」展开「安装插件」。可以输入公开 GitHub 仓库主页、以 .git 结尾的 GitHub HTTPS 地址或插件包的 HTTPS 直链，也可以点文件夹选择本地 JSON 或 ZIP。仓库默认分支的根目录应包含 Androiddesktop 格式的 manifest.json，可同时提供 panel.html 和 main.js。仓库必须是可信来源，不能直接运行 Linux QML 插件。
+
+- 公开仓库通过 [GitHub 归档接口](https://docs.github.com/en/rest/repos/contents#download-a-repository-archive-zip) 获取默认分支。只去掉归档最外面的一层目录，拒绝不同仓库根目录混在同一个压缩包的情况。普通 ZIP 仍要求清单在顶层。沿用既有 2 MiB 压缩包和解包大小限制、工具名检查以及只允许 HTTPS 的下载链路。
+- 「安装后启用」默认开启。启用时由 hegimi 先验证候选再激活，失败时沿用原有回退流程。关闭时只校验并保存为停用，不提交脚本给运行时。不保存来源网址。插件标识与已安装记录相同时先显示前后版本，只有再次确认才提交。修改输入或开关会使确认失效。
+- [插件安装表单](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/plugins/settings/PluginsPage.qml) 和 [紧凑输入框](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/ui/PreferenceInput.qml) 是布局基准。输入框宽度上限 250 dp，高 34 dp。Android 额外保留文件选择按钮。聚焦时边框从 1 dp 增至 2 dp，使用 200 毫秒效果曲线，清除按钮淡入 150 毫秒。
+- 这不是通用 Git 客户端。不支持 SSH、私有仓库授权、其他 Git 服务的仓库克隆、本地目录导入和自动检查远端版本。可通过手动再次选择同一插件包更新。
+
+Android 15 的 settingsPluginInstallLifecycle 使用真实设置面板和 hegimi 宿主，以测试回调代替系统选文件操作。检查输入框高度和宽度上限、清空禁用安装、取消、停用安装不启动宿主、二次确认前旧版保留、替换后运行时激活、从设置停用后运行时移除。样本只含主题颜色，无脚本。githubPluginArchive 通过仓库地址转换、单目录解包、混合根目录和深层文件拒绝。原图为 test/longterm/install173.png。测试只读模拟器曾在低存储下回收测试包，移到应用私有文件目录后通过。另观察到 ShellCoreMain.runRelay 连接被拒的独立进程日志，未对特权通道作通过声明。桌面端请求归档地址返回 302 后为 ZIP，未验证 Android 联网安装、浏览器和其他网页窗口刷新、系统文件选择交互或与上游逐帧画面一致。

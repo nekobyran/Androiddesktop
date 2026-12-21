@@ -79,6 +79,7 @@ internal fun DesktopSettingsPanel.buildPlugins(parent: LinearLayout, snapshot: D
     }
 
     parent.addView(sectionHeader(ui("第三方插件")))
+    val install = SettingsPluginInstall(this, parent)
     val manage = actionRow(ui("安装与管理插件"), ui("在 hegimi 中导入、更新、回退或卸载共享插件"),
         R.drawable.ic_add_24) { onManagePlugins?.invoke() }
     manage.isEnabled = onManagePlugins != null
@@ -102,7 +103,8 @@ internal fun DesktopSettingsPanel.buildPlugins(parent: LinearLayout, snapshot: D
                     append(note("无法读取已安装的插件", R.drawable.ic_info_24))
                     return@post
                 }
-                if (plugins.isEmpty()) append(note("尚未安装第三方插件", R.drawable.ic_apps_24))
+                install.empty = if (plugins.isEmpty()) note("尚未安装第三方插件", R.drawable.ic_apps_24)
+                    .also(::append) else null
                 var pending: PreferenceRow? = null
                 fun arm(button: PreferenceRow?) {
                     pending?.showAction(ui("卸载插件"), ui("移除第三方插件和旧版本备份"), R.drawable.ic_chevron_right_24)

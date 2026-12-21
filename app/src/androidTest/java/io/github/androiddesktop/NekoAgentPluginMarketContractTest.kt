@@ -14,6 +14,30 @@ import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
 class NekoAgentPluginMarketContractTest {
+    @Test fun githubPluginArchive() {
+        val app = ApplicationProvider.getApplicationContext<Context>()
+        val source = PluginSource.parse("https://github.com/example/demo.git")
+        assertEquals("https://api.github.com/repos/example/demo/zipball", source.url)
+        assertTrue(source.repository)
+        assertTrue(!PluginSource.parse("https://example.org/plugin.json").repository)
+        assertTrue(runCatching { PluginSource.parse("http://example.org/plugin.json") }.isFailure)
+        fun prepare(extra: String) = java.io.ByteArrayOutputStream().let { bytes ->
+            java.util.zip.ZipOutputStream(bytes).use { zip ->
+                fun part(path: String, content: String) {
+                    zip.putNextEntry(java.util.zip.ZipEntry(path))
+                    zip.write(content.toByteArray())
+                    zip.closeEntry()
+                }
+                part("owner-name-revision/manifest.json", """{"id":"test-archive","version":"1"}""")
+                part(extra, "<p>Sample</p>")
+            }
+            NekoAgentPluginStore(app).prepare(bytes.toByteArray().inputStream(), repositoryArchive = true)
+        }
+        assertEquals("<p>Sample</p>", prepare("owner-name-revision/panel.html").plugin.html)
+        assertTrue(runCatching { prepare("other/panel.html") }.isFailure)
+        assertTrue(runCatching { prepare("owner-name-revision/nested/panel.html") }.isFailure)
+    }
+
     @Test fun sharedToggleVisibility() {
         val app = ApplicationProvider.getApplicationContext<Context>()
         val isolated = File(app.cacheDir, "settings-plugin-${UUID.randomUUID()}")

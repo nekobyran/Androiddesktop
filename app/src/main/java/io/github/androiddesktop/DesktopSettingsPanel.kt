@@ -69,6 +69,8 @@ class DesktopSettingsPanel(
     private val onBackdrop: (PanelAppearance) -> Unit = {},
     private val onCursorPreview: (DesktopCursor) -> Unit = {},
     internal val onManagePlugins: (() -> Unit)? = null,
+    internal val onSelectPlugin: (((android.net.Uri, String) -> Unit) -> Unit)? = null,
+    internal val onPluginHost: (() -> Result<NekoAgentPanel>)? = null,
 ) : LinearLayout(context) {
     internal enum class Category(val menuId: Int, val label: String, val subtitle: String) {
         Account(4123, "账户", "个人资料、头像与封面"),

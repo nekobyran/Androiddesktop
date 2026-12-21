@@ -15,9 +15,6 @@ import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import io.github.androiddesktop.media.BuiltinMediaKind
 import java.io.ByteArrayInputStream
-import java.io.InputStream
-import java.net.HttpURLConnection
-import java.net.URL
 import java.util.UUID
 import java.util.concurrent.CancellationException
 import java.util.concurrent.CompletableFuture
@@ -150,6 +147,7 @@ class NekoAgentPanel(
     @Volatile private var pageReady = false
     private val pendingDrafts = java.util.ArrayDeque<Pair<String, String>>()
     private var pendingPluginManager = false
+    @Volatile private var pluginHostReady = CompletableFuture<Unit>()
     private var channelBound = false
     @Volatile private var disposed = false
 
@@ -298,6 +296,8 @@ class NekoAgentPanel(
 
     private fun closePort() {
         val port = synchronized(portLock) {
+            if (disposed) pluginHostReady.cancel(false)
+            else if (pluginHostReady.isDone) pluginHostReady = CompletableFuture()
             pageReady = false
             portReady = false
             val previous = messagePort
@@ -332,6 +332,7 @@ class NekoAgentPanel(
         when (val action = message.optString("action")) {
             "ready" -> {
                 pageReady = true
+                pluginHostReady.complete(Unit)
                 sendState()
                 refreshDisplayProfile()
                 deliverDraft()
@@ -1727,35 +1728,6 @@ class NekoAgentPanel(
         }, "neko-plugin-download").apply { isDaemon = true }.start()
     }
 
-    /** 逐跳校验重定向，禁止任何 http 或非 https 终点。 */
-    private fun openHttpsStream(url: String): InputStream {
-        var current = url
-        repeat(MAX_REDIRECTS) {
-            require(current.startsWith("https://", ignoreCase = true)) { "插件地址必须是 https" }
-            val connection = URL(current).openConnection() as HttpURLConnection
-            try {
-                connection.instanceFollowRedirects = false
-                connection.connectTimeout = 15_000
-                connection.readTimeout = 30_000
-                connection.setRequestProperty("Accept", "application/zip, application/json, */*")
-                val code = connection.responseCode
-                if (code in 300..399) {
-                    val location = connection.getHeaderField("Location")
-                        ?: throw IllegalStateException("重定向缺少 Location")
-                    current = URL(URL(current), location).toString()
-                    connection.disconnect()
-                    return@repeat
-                }
-                if (code !in 200..299) throw IllegalStateException("HTTP $code")
-                return DisconnectingInputStream(connection, connection.inputStream)
-            } catch (error: Exception) {
-                connection.disconnect()
-                throw error
-            }
-        }
-        throw IllegalStateException("重定向次数过多")
-    }
-
     private fun installPluginFromText(packageJson: JSONObject?) {
         if (packageJson == null) {
             notice("插件包 JSON 无效", error = true)
@@ -1847,6 +1819,13 @@ class NekoAgentPanel(
     private fun visiblePlugins(): List<NekoAgentPlugin> {
         val committed = pluginStore.committedList().associateBy { it.id }
         return runtimePlugins.values.filter { committed[it.id]?.enabled == true }
+    }
+
+    /** Wait off the UI thread, outside the mutation lock, while a newly opened host connects. */
+    internal fun activateSettingsPlugin(candidate: NekoAgentPluginStore.Candidate) {
+        require(candidate.plugin.enabled)
+        pluginHostReady.get(PLUGIN_STAGE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        runPluginTransaction { candidate }
     }
 
     private fun runPluginTransaction(prepare: () -> NekoAgentPluginStore.Candidate): NekoAgentPlugin = withPluginMutation {
@@ -2294,23 +2273,6 @@ class NekoAgentPanel(
         var turnThread: Thread? = null
     }
 
-    /** 关闭 HTTPS 响应流时一并断开连接，避免连接滞留。 */
-    private class DisconnectingInputStream(
-        private val connection: HttpURLConnection,
-        private val delegate: InputStream,
-    ) : InputStream() {
-        override fun read(): Int = delegate.read()
-        override fun read(b: ByteArray, off: Int, len: Int): Int = delegate.read(b, off, len)
-        override fun available(): Int = delegate.available()
-        override fun close() {
-            try {
-                delegate.close()
-            } finally {
-                connection.disconnect()
-            }
-        }
-    }
-
     private companion object {
         const val OFFICIAL_LINUX_PANEL_ID = "official-linux-panel"
         const val OFFICIAL_ACTIVITY_PANEL_ID = "official-activity-panel"
@@ -2326,8 +2288,7 @@ class NekoAgentPanel(
         const val PLUGIN_STAGE_TIMEOUT_MS = 25_000L
         const val PLUGIN_SYNC_WAIT_MS = 90_000L
         const val WEB_APP_ACTION_TIMEOUT_MS = 30_000L
-        val pluginExecutionGate = java.util.concurrent.locks.ReentrantReadWriteLock(true)
-        const val MAX_REDIRECTS = 5
+        val pluginExecutionGate = NekoSharedPlugins.executionGate
 
         /** 只服务打包页面自身需要的资源，路径逐一对应 assets。 */
         val ASSET_WHITELIST = mapOf(
