@@ -604,6 +604,32 @@ class SettingsStateConsistencyTest {
     }
 
     @Test
+    fun overviewScreenOverrides() {
+        val paper = OverviewPaper(enabled = true, follow = false, perDisplay = true, source = "red")
+            .choose("primary", "blue", WallpaperScaleMode.Fit)
+            .choose("name:office", mode = WallpaperScaleMode.Stretch)
+        store.save(originalCustomization.copy(displayMode = DesktopDisplayMode.Desktop, overviewPaper = paper))
+        val restored = DesktopCustomizationStore(context).load().overviewPaper
+        assertEquals(paper, restored)
+        val images = listOf("red", "blue")
+        assertEquals(ScreenPaper("blue", WallpaperScaleMode.Fit), restored.resolve("primary", images))
+        assertEquals(ScreenPaper("red", WallpaperScaleMode.Stretch), restored.resolve("name:office", images))
+        assertEquals(ScreenPaper("red", WallpaperScaleMode.Fit), restored.resolve("primary", listOf("red")))
+        assertEquals(ScreenPaper(null, WallpaperScaleMode.Fit), restored.copy(follow = true).resolve("primary", images))
+        onMain {
+            val settings = panel(mutableListOf())
+            settings.openPage("Window")
+            selectChoice(settings, settings.context.desktopText("配置显示器"), 1)
+            val rows = ArrayList<View>()
+            settings.findViewsWithText(rows, settings.context.desktopText("恢复全局壁纸和缩放"), View.FIND_VIEWS_WITH_TEXT)
+            assertTrue(rows.isNotEmpty())
+            val reset = generateSequence(rows.first()) { it.parent as? View }.first { it.isClickable }
+            assertTrue(reset.performClick())
+            assertEquals(paper.screens - "primary", store.load().overviewPaper.screens)
+        }
+    }
+
+    @Test
     fun overviewWallpaperControlsAndEffects() {
         val paper = OverviewPaper(enabled = true, follow = false, dim = 50, saturation = 0,
             contrast = 125, blur = 27, scale = WallpaperScaleMode.Fit)

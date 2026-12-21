@@ -49,11 +49,7 @@ class DisplayOutputController(
 
     fun availableDisplays(): List<Display> = manager
         .getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION)
-        .filter { display ->
-            display.displayId != Display.DEFAULT_DISPLAY &&
-                listOf("Androiddesktop-trusted-", "Androiddesktop-shell-", "Androiddesktop-mirror-")
-                    .none(display.name::startsWith)
-        }
+        .filter { it.isDesktopOutput() }
         .toList()
 
     fun start(displayId: Int) {

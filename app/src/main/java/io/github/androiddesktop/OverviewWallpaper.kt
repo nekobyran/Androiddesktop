@@ -8,7 +8,6 @@ import android.graphics.drawable.Drawable
 import android.os.Build
 import android.widget.FrameLayout
 import android.widget.ImageView
-import androidx.core.view.doOnAttach
 import kotlin.math.roundToInt
 
 data class OverviewPaper(
@@ -20,8 +19,26 @@ data class OverviewPaper(
     val dim: Int = 0,
     val saturation: Int = 100,
     val contrast: Int = 100,
+    val perDisplay: Boolean = false,
+    val screens: Map<String, ScreenPaper> = emptyMap(),
 ) {
+    internal fun resolve(key: String, images: List<String>): ScreenPaper {
+        val override = if (perDisplay) screens[key] else null
+        val sourceId = sequenceOf(override?.source, source).filterNotNull()
+            .firstOrNull { it == BUILT_IN_WALLPAPER_ID || it in images }
+        return ScreenPaper(if (follow) null else sourceId, override?.scale ?: scale)
+    }
+
+    internal fun choose(key: String, image: String? = null, mode: WallpaperScaleMode? = null): OverviewPaper {
+        if (key.isEmpty()) return copy(source = image ?: source, scale = mode ?: scale)
+        val old = screens[key] ?: ScreenPaper()
+        val next = ScreenPaper(image ?: old.source, mode ?: old.scale)
+        return copy(screens = screens + (key to next))
+    }
+
     internal fun save(editor: SharedPreferences.Editor) = editor
+        .putBoolean("overview_per_display", perDisplay)
+        .putString("overview_screens", ScreenPaper.encode(screens))
         .putBoolean("overview_enabled", enabled)
         .putBoolean("overview_follow", follow)
         .putString("overview_source", source)
@@ -33,6 +50,8 @@ data class OverviewPaper(
 
     companion object {
         internal fun load(prefs: SharedPreferences) = OverviewPaper(
+            perDisplay = prefs.getBoolean("overview_per_display", false),
+            screens = ScreenPaper.decode(prefs.getString("overview_screens", null) ?: "{}"),
             enabled = prefs.getBoolean("overview_enabled", false),
             follow = prefs.getBoolean("overview_follow", true),
             source = prefs.getString("overview_source", null) ?: BUILT_IN_WALLPAPER_ID,
@@ -54,6 +73,9 @@ internal class OverviewWallpaper(
     private val controller: DesktopWallpaperController? = null,
 ) : FrameLayout(context) {
     private val style = state.overviewPaper
+    private val images = state.wallpaperUris
+    private var selection = style.resolve("", images)
+    private var screen: String? = null
     val image = ImageView(context)
     private val overflow = if (style.blur > 0 && Build.VERSION.SDK_INT >= 31)
         (64 * resources.displayMetrics.density).roundToInt() else 0
@@ -85,27 +107,43 @@ internal class OverviewWallpaper(
         addView(image, LayoutParams(-1, -1).apply {
             setMargins(-overflow, -overflow, -overflow, -overflow)
         })
-        if (!style.follow) {
-            val source = style.source.takeIf { it in state.wallpaperUris } ?: BUILT_IN_WALLPAPER_ID
-            image.doOnAttach {
-                loadStillWallpaper(image, source) { bitmap -> image.setImageBitmap(bitmap) }
-            }
-        }
     }
 
     private val refresh: () -> Unit = {
-        if (controller != null) image.setImageDrawable(controller.overviewImage(style.scale))
+        if (controller != null) image.setImageDrawable(controller.overviewImage(selection.scale ?: style.scale))
     }
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        if (style.follow && controller != null) {
-            controller.overviewChanged = refresh
+        bindDisplay()
+    }
+
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        super.onLayout(changed, left, top, right, bottom)
+        if (isAttachedToWindow) bindDisplay()
+    }
+
+    private fun bindDisplay() {
+        val key = display?.overviewKey() ?: return
+        if (screen == key) return
+        screen = key
+        val selected = style.resolve(key, images)
+        selection = selected
+        image.scaleType = WallpaperRenderSettings(scaleMode = selected.scale ?: style.scale).imageScaleType()
+        if (selected.source == null) {
+            controller?.overviewChanged = refresh
             refresh()
+        } else {
+            if (controller != null && controller.overviewChanged === refresh) controller.overviewChanged = null
+            image.setImageDrawable(DesktopWallpaperDrawable())
+            loadStillWallpaper(image, selected.source) { bitmap ->
+                if (selection === selected) image.setImageBitmap(bitmap)
+            }
         }
     }
 
     override fun onDetachedFromWindow() {
+        screen = null
         if (controller != null && controller.overviewChanged === refresh) controller.overviewChanged = null
         super.onDetachedFromWindow()
     }

@@ -21,9 +21,60 @@ import org.junit.Test
 import java.util.concurrent.atomic.AtomicReference
 import org.junit.runner.RunWith
 
-/** Requires a running authenticated shell core on the selected emulator. */
 @RunWith(AndroidJUnit4::class)
 class OutputDisplayRuntimeTest {
+    @Test
+    fun overviewUsesHostingDisplay() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        fun fixture(name: String, color: Int): String {
+            val bitmap = android.graphics.Bitmap.createBitmap(48, 32, android.graphics.Bitmap.Config.ARGB_8888)
+            bitmap.eraseColor(color)
+            context.openFileOutput(name, Context.MODE_PRIVATE).use {
+                assertTrue(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+            }
+            return android.net.Uri.fromFile(context.getFileStreamPath(name)).toString()
+        }
+        val red = fixture("overview-global.png", Color.RED)
+        val blue = fixture("overview-local.png", Color.BLUE)
+        val manager = context.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+        val reader = ImageReader.newInstance(640, 360, PixelFormat.RGBA_8888, 3)
+        val output = requireNotNull(manager.createVirtualDisplay("Overview verification", 640, 360, 160,
+            reader.surface, DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY or
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION))
+        var presentation: android.app.Presentation? = null
+        try {
+            val key = output.display.overviewKey()
+            val paper = OverviewPaper(enabled = true, follow = false, perDisplay = true, source = red)
+                .choose(key, blue, WallpaperScaleMode.Fit)
+            assertTrue(key in OverviewDisplays(context).choices(OverviewPaper()))
+            fun show(config: OverviewPaper, scale: android.widget.ImageView.ScaleType, color: Int) {
+                lateinit var layer: OverviewWallpaper
+                instrumentation.runOnMainSync {
+                    val window = presentation ?: android.app.Presentation(context, output.display).also {
+                        presentation = it
+                        it.show()
+                    }
+                    val state = DesktopCustomization.Default.copy(wallpaperUris = listOf(red, blue), overviewPaper = config)
+                    layer = OverviewWallpaper(window.context, state, null)
+                    window.setContentView(layer)
+                }
+                awaitColor(reader, color, "overview wallpaper") { key }
+                instrumentation.runOnMainSync {
+                    org.junit.Assert.assertEquals(output.display.displayId, layer.display.displayId)
+                    org.junit.Assert.assertEquals(scale, layer.image.scaleType)
+                }
+            }
+            show(paper, android.widget.ImageView.ScaleType.FIT_CENTER, Color.BLUE)
+            show(paper.copy(perDisplay = false), android.widget.ImageView.ScaleType.CENTER_CROP, Color.RED)
+        } finally {
+            instrumentation.runOnMainSync { presentation?.dismiss() }
+            output.release()
+            reader.close()
+        }
+    }
+
+    /** Requires a running authenticated shell core on the selected emulator. */
     @Test
     fun mirrorsHostChangesToRealVirtualDisplayAndReleasesIt() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()

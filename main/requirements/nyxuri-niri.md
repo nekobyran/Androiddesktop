@@ -500,3 +500,11 @@ Android 15 的 overviewWallpaperControlsAndEffects、independentOverviewImage、
 对应 [Nyxuri OverviewWallpaper](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/plugins/wallpaper/OverviewWallpaper.qml) 的来源更新。Android 12 及以上在硬件画布复用现有 [BlurTarget](https://github.com/Dimezis/BlurView/blob/version-3.2.0/library/src/main/java/eightbitlab/com/blurview/BlurTarget.java) 的壁纸绘制节点。该节点不含应用窗口、图标和概览层。动态来源沿用桌面缩放，静态图缩放设置不同时单独绘制图片。旧系统使用壁纸视图绘制路径，未在旧版设备验证动态输出。
 
 Android 15 的 liveOverviewWallpaper 在同一次概览中依次切换视频、图片、网页。以 PixelCopy 读取窗口左侧距边缘 6 dp 处的一个像素，视频和网页均检测到青色与黄色，静态图片为品红色，退出后监听解除。测试仅确认画面变化和来源切换，不代表逐帧时序或上游着色器一致。
+
+## 0.5.3 的按显示器概览壁纸
+
+在「设置 → 窗口管理 → niri 工作区」开启「概览壁纸」和「按显示器设置概览壁纸」，再从「配置显示器」选择全局默认、主显示器或外接屏。关闭「跟随桌面壁纸」后可以单独选图。可分别指定图片和缩放，未指定的项目沿用全局值。「恢复全局壁纸和缩放」只移除所选显示器的独立记录。关闭按屏设置保留记录，重新打开后继续生效。
+
+参照 [PersonalizationConfig](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/services/PersonalizationConfig.qml) 和 [WallpaperService](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/plugins/wallpaper/WallpaperService.qml)。主显示器单独识别，其他显示器按 Android 提供的名称匹配。同名外接屏共用记录。已从图片列表移除的选图回退到全局图，若全局图也已移除则跟随桌面。动态来源仍沿用桌面缩放。内部托管、镜像与网页壁纸使用的虚拟屏不列为配置目标。
+
+按屏选择取决于实际承载概览视图的显示器。整屏镜像传输已合成的画面，接收端不再单独替换背景。Android 15 的 overviewUsesHostingDisplay 在 640 × 360 的独立虚拟显示器上使用 Presentation 承载真实壁纸视图，读取输出中心像素并核对显示器编号和缩放。独立配置为蓝图完整适配，关闭后为红图裁切铺满。overviewScreenOverrides 检查配置保存、图片和缩放分别继承及按屏重置，liveOverviewWallpaper 检查动态跟随。未验证物理外接屏及多台显示器同时运行完整桌面。

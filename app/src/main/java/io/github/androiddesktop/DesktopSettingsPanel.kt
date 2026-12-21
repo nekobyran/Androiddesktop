@@ -1767,6 +1767,8 @@ class DesktopSettingsPanel(
         })
     }
 
+    private val overviewDisplays by lazy { OverviewDisplays(context) }
+
     private fun addOverviewPaper(parent: LinearLayout) = with(parent) {
         val paper = state.overviewPaper
         val defaults = OverviewPaper()
@@ -1781,16 +1783,34 @@ class DesktopSettingsPanel(
         addView(toggleRow(ui("跟随桌面壁纸"), ui("同步桌面图片、轮换、视频和网页。动态壁纸沿用桌面缩放。"), paper.follow, defaults.follow) {
             change(true) { copy(follow = it) }
         })
+        addView(toggleRow(ui("按显示器设置概览壁纸"), ui("独立选择图片和缩放。镜像输出沿用主画面。"), paper.perDisplay, false) {
+            change(true) { copy(perDisplay = it) }
+        })
+        val key = if (paper.perDisplay) overviewDisplays.editing else ""
+        val selected = paper.resolve(key, state.wallpaperUris)
+        if (paper.perDisplay) {
+            val picker = choiceRow(ui("配置显示器"), overviewDisplays.choices(paper), key, overviewDisplays::label) {
+                overviewDisplays.editing = it
+                renderCategory(Category.Window, false)
+            }
+            overviewDisplays.observe(picker) {
+                if (selectedCategory == Category.Window) renderCategory(Category.Window, false)
+            }
+            addView(picker)
+            if (key in paper.screens) addView(actionRow(ui("恢复全局壁纸和缩放"), overviewDisplays.label(key)) {
+                change(true) { copy(screens = screens - key) }
+            })
+        }
         if (!paper.follow) {
             val images = wallpaperCandidateIds().filter { WallpaperSourceKind.of(it) == WallpaperSourceKind.Image }
-            val active = paper.source.takeIf { it in images } ?: BUILT_IN_WALLPAPER_ID
-            addView(wallpaperSelectionStrip(ui("概览背景图片"), setOf(active), false, candidates = images) { id ->
-                change(true) { copy(source = id) }
+            addView(wallpaperSelectionStrip(ui("概览背景图片"), setOfNotNull(selected.source), false, candidates = images) { id ->
+                change(true) { choose(key, image = id) }
             })
             addView(actionRow(ui("管理壁纸图片"), ui("在壁纸设置中添加本地图片")) { openPage(Category.Wallpaper.name) })
         }
-        addView(choiceRow(ui("概览壁纸缩放"), WallpaperScaleMode.entries, paper.scale, ::wallpaperScaleModeLabel, defaults.scale) {
-            change { copy(scale = it) }
+        addView(choiceRow(ui("概览壁纸缩放"), WallpaperScaleMode.entries, selected.scale ?: paper.scale,
+            ::wallpaperScaleModeLabel, defaults.scale.takeIf { key.isEmpty() }) {
+            change(key.isNotEmpty()) { choose(key, mode = it) }
         })
         if (android.os.Build.VERSION.SDK_INT >= 31) {
             addView(sliderRow(ui("概览壁纸模糊"), paper.blur, 0, 100, "%", defaults.blur) {
