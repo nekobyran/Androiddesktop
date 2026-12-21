@@ -32,6 +32,8 @@ import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.ui.DefaultTimeBar
+import androidx.media3.ui.TimeBar
 import androidx.media3.ui.PlayerView
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.slider.Slider
@@ -83,18 +85,15 @@ class NativeMediaPlayerPanel(
         setTextColor(Material3Tokens.Error)
         visibility = View.GONE
     }
-    private val seekSlider = Slider(activity).apply {
-        labelBehavior = com.google.android.material.slider.LabelFormatter.LABEL_GONE
-        isTickVisible = false
-        trackStopIndicatorSize = 0
-        trackHeight = mediaDp(4)
-        trackCornerSize = mediaDp(4)
-        trackInsideCornerSize = mediaDp(4)
-        thumbHeight = mediaDp(24)
-        valueFrom = 0f
-        valueTo = 1f
+    private val timeBar = DefaultTimeBar(activity).apply {
+        setPlayedColor(Material3Tokens.Primary)
+        setScrubberColor(Material3Tokens.Primary)
+        setBufferedColor(Material3Tokens.Outline)
+        setUnplayedColor(Material3Tokens.SurfaceContainerHighest)
         isEnabled = false
     }
+    private var scrubPositionMs = 0L
+    private var scrubStartMs = 0L
     private val elapsed = statusLabel(activity).apply { text = "0:00" }
     private val duration = statusLabel(activity).apply { text = "0:00" }
     private lateinit var playButton: MaterialButton
@@ -209,7 +208,7 @@ class NativeMediaPlayerPanel(
             setPadding(mediaDp(8), 0, mediaDp(8), 0)
         }
         progressRow.addView(elapsed, LinearLayout.LayoutParams(mediaDp(70), mediaDp(42)))
-        progressRow.addView(seekSlider, LinearLayout.LayoutParams(0, mediaDp(48), 1f))
+        progressRow.addView(timeBar, LinearLayout.LayoutParams(0, mediaDp(48), 1f))
         progressRow.addView(duration, LinearLayout.LayoutParams(mediaDp(70), mediaDp(42)))
         column.addView(progressRow)
         if (!audioOnly) previewControls += progressRow
@@ -288,29 +287,29 @@ class NativeMediaPlayerPanel(
         retry.visibility = View.GONE
         // 重试按钮放在系统兜底之前，主按钮仍是「重试」。
         column.addView(retry, column.indexOfChild(systemOpen), LinearLayout.LayoutParams(-1, mediaDp(48)))
-        seekSlider.addOnSliderTouchListener(object : Slider.OnSliderTouchListener {
-            override fun onStartTrackingTouch(slider: Slider) {
+        timeBar.addListener(object : TimeBar.OnScrubListener {
+            override fun onScrubStart(timeBar: TimeBar, position: Long) {
                 tracking = true
+                scrubStartMs = player.currentPosition
                 resumeAfterScrub = player.playWhenReady
+                if (!audioOnly) player.pause()
+                onScrubMove(timeBar, position)
+            }
+
+            override fun onScrubMove(timeBar: TimeBar, position: Long) {
+                scrubPositionMs = position
+                elapsed.text = formatTime(position)
                 if (!audioOnly) {
-                    player.pause()
-                    requestScrubFrame((slider.value * 1000f).toLong())
+                    if (scrubbingWithPlayer) player.seekTo(position) else requestScrubFrame(position)
                 }
             }
-            override fun onStopTrackingTouch(slider: Slider) {
+
+            override fun onScrubStop(timeBar: TimeBar, position: Long, canceled: Boolean) {
+                scrubPositionMs = if (canceled) scrubStartMs else position
                 finishScrub(resumePlayback = true)
                 updateProgress()
             }
         })
-        seekSlider.addOnChangeListener { _, value, fromUser ->
-            if (fromUser) {
-                val position = (value * 1000f).toLong()
-                elapsed.text = formatTime(position)
-                if (tracking && !audioOnly) {
-                    if (scrubbingWithPlayer) player.seekTo(position) else requestScrubFrame(position)
-                }
-            }
-        }
 
         player.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -371,7 +370,7 @@ class NativeMediaPlayerPanel(
                 cancelPendingScrubHandoff()
                 scrubFrames?.cancel()
                 player.setScrubbingModeEnabled(true)
-                player.seekTo((seekSlider.value * 1000f).toLong())
+                player.seekTo(scrubPositionMs)
             }
         }.also { scrubFrames = it }
         val durationMs = player.duration
@@ -386,7 +385,7 @@ class NativeMediaPlayerPanel(
             if (scrubbingWithPlayer) player.setScrubbingModeEnabled(false)
             scrubbingWithPlayer = false
         }
-        val targetMs = (seekSlider.value * 1000f).toLong()
+        val targetMs = scrubPositionMs
         if (audioOnly) player.seekTo(targetMs) else seekWithScrubHandoff(targetMs)
         if (resumePlayback && resumeAfterScrub && foreground && userWantsPlayback) player.play()
         resumeAfterScrub = false
@@ -535,13 +534,12 @@ class NativeMediaPlayerPanel(
 
     private fun updateProgress() {
         val maxMs = player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
-        val maxSeconds = max(1f, maxMs / 1000f)
-        if (seekSlider.value > maxSeconds) seekSlider.value = 0f
-        if (seekSlider.valueTo != maxSeconds) seekSlider.valueTo = maxSeconds
-        seekSlider.isEnabled = maxMs > 0
+        timeBar.setDuration(maxMs)
+        timeBar.setBufferedPosition(player.bufferedPosition)
+        timeBar.isEnabled = maxMs > 0
         if (!tracking) {
             val time = player.currentPosition.coerceAtLeast(0L)
-            seekSlider.value = (time / 1000f).coerceIn(0f, maxSeconds)
+            timeBar.setPosition(time)
             elapsed.text = formatTime(time)
         }
         duration.text = if (maxMs > 0) formatTime(maxMs) else "--:--"

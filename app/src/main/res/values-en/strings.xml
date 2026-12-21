@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="directory_empty">This folder is empty</string>
+    <string name="directory_no_results">No matches for “%1$s”</string>
     <string name="app_name">Androiddesktop</string>
     <string name="desktop_new_folder">New folder</string>
     <string name="desktop_add_app">Add app to desktop</string>

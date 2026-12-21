@@ -1,0 +1,14 @@
+<resources>
+    <!-- Resource names required by LibreCuts export_screen and circular_progress_bar. -->
+    <color name="surfaceContainerHigh">@color/md_theme_surfaceContainerHigh</color>
+    <color name="surfaceVariant">@color/md_theme_surfaceVariant</color>
+    <color name="outlineVariant">@color/md_theme_outlineVariant</color>
+    <color name="outline">@color/md_theme_outline</color>
+    <color name="textColor">@color/md_theme_onSurface</color>
+    <color name="colorPrimary">@color/md_theme_primary</color>
+    <color name="colorPrimaryVariant">@color/md_theme_tertiary</color>
+    <string name="str_saving_video">@string/video_editor_export_title</string>
+    <string name="str_please_don_t_close_the_app">@string/video_editor_export_background</string>
+    <string name="str_0" translatable="false">0%</string>
+    <string name="cancel">@string/video_editor_cancel</string>
+</resources>

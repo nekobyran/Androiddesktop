@@ -1,0 +1,5 @@
+DocumentsUI, Copyright The Android Open Source Project.
+Licensed under the Apache License, Version 2.0.
+The complete terms are bundled in ../blurview/LICENSE.txt.
+https://github.com/LineageOS/android_packages_apps_DocumentsUI/tree/5ca1f8493f546a5ead58eae4d364375bb3abac70
+item_doc_inflated_message_content.xml, empty_m3.xml, empty_search.xml

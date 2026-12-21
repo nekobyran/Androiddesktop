@@ -20,6 +20,7 @@ import android.opengl.EGLSurface
 import android.opengl.GLES20
 import android.os.SystemClock
 import android.view.MotionEvent
+import androidx.media3.ui.DefaultTimeBar
 import android.view.Surface
 import android.view.TextureView
 import android.view.View
@@ -344,6 +345,40 @@ class BuiltinMediaTest {
         }
     }
 
+    private fun verifyTimeBar(panel: NativeMediaPlayerPanel, player: ExoPlayer) {
+        val bar = field<DefaultTimeBar>(panel, "timeBar")
+        val reference = DefaultTimeBar(panel.context).apply {
+            setPlayedColor(Material3Tokens.Primary)
+            setScrubberColor(Material3Tokens.Primary)
+            setBufferedColor(Material3Tokens.Outline)
+            setUnplayedColor(Material3Tokens.SurfaceContainerHighest)
+            measure(View.MeasureSpec.makeMeasureSpec(bar.width, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(bar.height, View.MeasureSpec.EXACTLY))
+            layout(0, 0, bar.width, bar.height)
+        }
+        val duration = player.duration
+        val buffered = player.bufferedPosition
+        val position = player.currentPosition
+        assertTrue("media duration", duration > 0)
+        fun draw(view: DefaultTimeBar): Bitmap {
+            view.setDuration(duration)
+            view.setBufferedPosition(buffered)
+            view.setPosition(position)
+            return Bitmap.createBitmap(bar.width, bar.height, Bitmap.Config.ARGB_8888).also { view.draw(Canvas(it)) }
+        }
+        assertTrue("Media3 time bar pixels", draw(bar).sameAs(draw(reference)))
+        val now = SystemClock.uptimeMillis()
+        fun touch(action: Int, fraction: Float) {
+            val event = MotionEvent.obtain(now, now, action, bar.width * fraction, bar.height / 2f, 0)
+            assertTrue(bar.dispatchTouchEvent(event))
+            event.recycle()
+        }
+        touch(MotionEvent.ACTION_DOWN, .25f)
+        touch(MotionEvent.ACTION_MOVE, .5f)
+        touch(MotionEvent.ACTION_UP, .5f)
+        assertTrue("drag to midpoint", kotlin.math.abs(player.currentPosition - duration / 2) < 100L)
+    }
+
     @Test
     fun generatedPcmWavReallyPlaysPausesRestoresAndReleases() {
         val waveFile = File(folder, "tone-440hz.wav")
@@ -362,7 +397,9 @@ class BuiltinMediaTest {
                 onMain { player.playbackState == Player.STATE_READY && player.playerError == null }
             }
             await("WAV audio clock running") { onMain { player.isPlaying } }
+            await("audio time bar") { onMain { field<DefaultTimeBar>(panel, "timeBar").isEnabled } }
             onMainAction {
+                verifyTimeBar(panel, player)
                 field<MaterialButton>(panel, "muteButton").performClick()
                 assertEquals(0f, player.volume, 0.001f)
                 field<MaterialButton>(panel, "muteButton").performClick()
@@ -434,6 +471,8 @@ class BuiltinMediaTest {
             }
             assertTrue("Media3 must render a decoded video frame", renderedFirstFrame.await(30, TimeUnit.SECONDS))
             await("video clock running") { onMain { player.isPlaying } }
+            await("video time bar") { onMain { field<DefaultTimeBar>(panel, "timeBar").isEnabled } }
+            onMainAction { verifyTimeBar(panel, player) }
             File(folder, "video-window.png").outputStream().use { output ->
                 requireNotNull(instrumentation.uiAutomation.takeScreenshot()).let { bitmap -> bitmap.compress(Bitmap.CompressFormat.PNG, 100, output); bitmap.recycle() }
             }

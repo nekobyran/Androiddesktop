@@ -917,7 +917,7 @@ class FileManagerPanel(
         }
         listMessageHost.removeAllViews()
         if (visibleEntries.isEmpty()) {
-            listMessageHost.addView(emptyState(if (query.isEmpty()) "此文件夹为空" else "没有匹配“$query”的项目"))
+            listMessageHost.addView(DirectoryMessage(activity, query))
         }
         val dirs = visibleEntries.count { it.isDirectory }
         val files = visibleEntries.size - dirs
@@ -1242,7 +1242,7 @@ class FileManagerPanel(
     private fun showLoading(message: String) {
         if (directoryAdapter.itemCount == 0) {
             listMessageHost.removeAllViews()
-            listMessageHost.addView(emptyState(message))
+            listMessageHost.addView(loadingLabel(message))
         }
         statusView.text = message
         baseStatusText = message
@@ -1282,7 +1282,7 @@ class FileManagerPanel(
         onMessage("文件管理器：$message")
     }
 
-    private fun emptyState(message: String): View = TextView(activity).apply {
+    private fun loadingLabel(message: String): View = TextView(activity).apply {
         text = message
         textSize = 11f
         setTextColor(Material3Tokens.OnSurfaceVariant)

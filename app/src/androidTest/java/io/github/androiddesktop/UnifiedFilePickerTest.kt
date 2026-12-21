@@ -1,6 +1,10 @@
 package io.github.androiddesktop
 
 import android.app.Activity
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.widget.ImageView
+import android.widget.TextView
 import android.content.Intent
 import android.net.Uri
 import android.os.SystemClock
@@ -17,6 +21,7 @@ import com.google.android.material.tabs.TabLayout
 import com.google.android.material.textfield.TextInputEditText
 import com.google.android.material.textfield.TextInputLayout
 import io.github.androiddesktop.files.AndroidFileManagerController
+import io.github.androiddesktop.files.DirectoryMessage
 import io.github.androiddesktop.files.FileManagerPanel
 import io.github.androiddesktop.files.TabbedFileManagerPanel
 import io.github.androiddesktop.office.OfficeFilePicker
@@ -31,6 +36,56 @@ import java.util.concurrent.atomic.AtomicReference
 @RunWith(AndroidJUnit4::class)
 class UnifiedFilePickerTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
+
+    @Test fun documentsUiEmptyAndSearch() = withFixture { activity, controller, fixture ->
+        val title = "DocumentsUI"
+        onMain { OfficeFilePicker(activity, activity, controller).open(title, setOf("txt")) {} }
+        val picker = awaitValue("file picker") { findPicker(activity, title) }
+        val tabs = onMainValue { descendants(picker).filterIsInstance<TabbedFileManagerPanel>().single() }
+        onMain { tabs.openLocation(fixture.path) }
+        fun waitForLabel(expected: String) = awaitValue(expected) {
+            descendants(tabs).filterIsInstance<DirectoryMessage>().firstOrNull {
+                it.isShown && it.height > 0 && it.findViewById<TextView>(R.id.message).text == expected
+            }
+        }
+        waitForLabel(activity.getString(R.string.directory_empty))
+        onMain {
+            val panel = descendants(tabs).filterIsInstance<FileManagerPanel>().first { it.isShown }
+            descendants(panel).filterIsInstance<TextInputEditText>().first().setText("abc")
+        }
+        waitForLabel(activity.getString(R.string.directory_no_results, "abc"))
+        onMain {
+            val density = activity.resources.displayMetrics.density
+            val w = (400 * density).toInt()
+            fun render(view: View, height: Int): Bitmap {
+                view.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
+                view.layout(0, 0, w, height)
+                return Bitmap.createBitmap(w, height, Bitmap.Config.ARGB_8888).also { view.draw(Canvas(it)) }
+            }
+            for (query in listOf("", "abc")) {
+                val actual = DirectoryMessage(activity, query)
+                val expected = android.widget.FrameLayout(activity)
+                val body = activity.layoutInflater.inflate(R.layout.item_doc_inflated_message_content, expected, false)
+                (body.layoutParams as android.widget.FrameLayout.LayoutParams).gravity = android.view.Gravity.CENTER
+                expected.addView(body)
+                body.findViewById<ImageView>(R.id.artwork).setImageResource(
+                    if (query.isEmpty()) R.drawable.empty_m3 else R.drawable.empty_search)
+                body.findViewById<TextView>(R.id.message).text = if (query.isEmpty())
+                    activity.getString(R.string.directory_empty) else activity.getString(R.string.directory_no_results, query)
+                val height = (360 * density).toInt()
+                val image = render(actual, height)
+                assertTrue("DocumentsUI pixels", image.sameAs(render(expected, height)))
+                val name = if (query.isEmpty()) "empty187.png" else "search187.png"
+                activity.openFileOutput(name, 0).use { assertTrue(image.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+                render(actual, (72 * density).toInt())
+                assertEquals(View.GONE, actual.findViewById<ImageView>(R.id.artwork).visibility)
+                assertTrue(actual.findViewById<TextView>(R.id.message).height > 0)
+                assertTrue(image.sameAs(render(actual, height)))
+            }
+            button(picker, activity.getString(R.string.app_file_picker_cancel)).performClick()
+        }
+    }
 
     @Test fun openUsesFileWindowAndWaitsForConfirm() = withFixture { activity, controller, fixture ->
         val result = AtomicReference<OfficeSource?>()

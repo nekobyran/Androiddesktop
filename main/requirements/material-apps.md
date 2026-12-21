@@ -60,3 +60,38 @@ SelfOfficeWindowPanel 的文档和表格正文由网页编辑器绘制，仅原�
 Android 15 模拟器调试包在 240 dpi 下通过两项控件验收。文本窗口从 640 × 300 dp 缩到 320 × 160 dp 后仍能显示一行并查找文字。导出卡验证排队、63% 进度、圆弧主色像素、居中位置、取消按钮大小、缩小恢复及收起重开。最初离屏绘制的圆环缺失，改用挂到窗口的控件取图。原尺寸文件为 test/longterm/text177.png 和 test/longterm/export177.png。63% 为指定测试值，没有用它代表真实编码速度。两款参考应用均未在相同环境中整屏逐像素比对。
 
 真实导出首轮出现音轨误判。现按 [MediaExtractor](https://developer.android.com/reference/android/media/MediaExtractor#getSampleTrackIndex()) 的轨道索引一次遍历两条轨道，保留无音频样本时的导出失败检查。修正后，托管窗口从预览、剪辑、最小化与还原到 MP4 导出通过。输出音频和视频样本数均大于零，时长偏差小于 150 毫秒。导出期间的新编辑保留未保存状态，撤销回导出内容后恢复已保存。
+
+## 0.7.6 自有应用界面迁移
+
+按 DesktopActivityApps.defaultBuiltinDesktopApps 计数。16 个入口含设置，其余 15 个中，本版改到 5 个。视频剪辑属于视频，打开文档或表格复用文件管理的选择器。以下记录取代前文对应部位仅参照尺寸的说明。
+
+| 入口 | 采用的开源实现 | 实际范围 |
+| --- | --- | --- |
+| 音乐、视频 | [AndroidX Media3 1.11.0](https://github.com/androidx/media/blob/1.11.0/libraries/ui/src/main/java/androidx/media3/ui/DefaultTimeBar.java) | 直接使用已有依赖的 DefaultTimeBar，显示缓冲、播放位置和拖动手柄，保留视频抽帧预览。比 Auxio 的进度条参数更适合直接接入现有 ExoPlayer，不增加播放器依赖。 |
+| 视频剪辑 | [LibreCuts 导出页](https://github.com/tharunbirla/LibreCuts/blob/a510390371fae96f0b44b833c941213bba8f3570/app/src/main/res/layout/export_screen.xml) 和 [圆环](https://github.com/tharunbirla/LibreCuts/blob/a510390371fae96f0b44b833c941213bba8f3570/app/src/main/res/drawable/circular_progress_bar.xml) | 直接加载两份原始 XML，替代手工拼装的卡片和单色进度环。原始 MIT 许可在 app/src/main/assets/licenses/librecuts。主题色、文案、排队状态和小窗口收起由宿主控制。 |
+| 文件管理、文档、表格 | [DocumentsUI 消息布局](https://github.com/LineageOS/android_packages_apps_DocumentsUI/blob/5ca1f8493f546a5ead58eae4d364375bb3abac70/res/layout/item_doc_inflated_message_content.xml) 和 [Material 3 插画](https://github.com/LineageOS/android_packages_apps_DocumentsUI/tree/5ca1f8493f546a5ead58eae4d364375bb3abac70/res/flag%28com.android.documentsui.flags.use_material3%29/drawable) | 空目录和搜索无结果页使用 AOSP 的布局、empty_m3.xml 与 empty_search.xml。可独立加载，无需引入另一套文件管理器或存储服务。保留 Apache 2.0 版权头和来源说明。文档和表格正文没有改动。 |
+
+五份 XML 与固定提交的上游原件通过 cmp 逐字节比较。Git 保留换行和空白。Android 编译后的资源与原始文本是不同格式。运行时文案和颜色由本项目提供，未将源文件相同计为整屏像素相同。
+
+### 其他十个入口的参照和范围
+
+下列项目按应用用途及可复用边界选择，仍未迁移。实际复制文件前需核对对应版本的文件许可及依赖。既有固定版本链接见上表。
+
+| 入口 | 参考项目 | 核对范围 |
+| --- | --- | --- |
+| 浏览器 | [Fulguris](https://github.com/Slion/Fulguris) | 标签、地址输入、收藏和下载。项目有多种许可，按文件核对。 |
+| 应用市场 | [Droid-ify](https://github.com/Droid-ify/client) | 搜索、目录、详情和安装进度 |
+| 终端 | [Termux](https://github.com/termux/termux-app) | 会话切换和扩展键，不替换终端核心 |
+| hegimi | [RikkaHub](https://github.com/rikkahub/rikkahub) | 会话列表、输入区和工具结果，仅在插件内实现 |
+| Android IDE | [CodeAssist](https://github.com/tyron12233/CodeAssist) | 项目、文件树、编辑页和构建输出 |
+| 截图与录屏 | [FadCam](https://github.com/anonfaded/FadCam) | 录屏参数、录制状态和控制按钮 |
+| Windows 应用 | [Winlator](https://github.com/brunodev85/winlator) | 容器、快捷方式和环境配置，保留本项目 ASW 运行时 |
+| 电脑窗口 | [RustDesk](https://github.com/rustdesk/rustdesk) | 主机列表和连接操作，不迁移远程协议 |
+| 图片 | [Image Toolbox](https://github.com/T8RIN/ImageToolbox) | 预览、调整面板和导出 |
+| 文本 | [Xed-Editor](https://github.com/Xed-Editor/Xed-Editor) | 查找替换、编辑操作和保存 |
+
+### 验收
+
+音乐播放生成的 WAV，视频播放实际编码的 AVC MP4。两次均在同尺寸、同主题及相同进度下与独立构建的 Media3 时间轴进行 Bitmap.sameAs 比较，并拖动至中点，验证最小化、恢复和释放。导出卡检查排队、63% 示例进度、取消、收起、恢复及窄窗处理。见 test/longterm/export187.png。
+
+统一文件选择器进入实际空目录并输入搜索词。独立绘制 400 × 360 dp 的两种状态，与同主题下直接载入 DocumentsUI 的布局及插画逐像素相同。缩小到 72 dp 高时隐藏插画，保留消息，恢复后画面仍相同。原尺寸局部图见 test/longterm/empty187.png 和 test/longterm/search187.png。以上均未验证其他应用的整屏和动效。

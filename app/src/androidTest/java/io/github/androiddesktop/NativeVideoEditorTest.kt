@@ -126,7 +126,7 @@ class NativeVideoEditorTest {
             scenario.onActivity { activity ->
                 var cancelled = false
                 val overlay = VideoExportOverlay(activity) { cancelled = true }
-                val ring = field<com.google.android.material.progressindicator.CircularProgressIndicator>(overlay, "ring")
+                val ring = overlay.findViewById<android.widget.ProgressBar>(R.id.exportProgressBar)
                 val card = field<View>(overlay, "card")
                 val percent = field<android.widget.TextView>(overlay, "percent")
                 val w = overlay.mediaDp(500)
@@ -152,15 +152,17 @@ class NativeVideoEditorTest {
                 val cx = card.left + card.width / 2
                 val meter = ring.parent as View
                 val cy = card.top + (meter.parent as View).top + meter.top + meter.height / 2
-                File(activity.filesDir, "export177.png").outputStream().use {
+                File(activity.filesDir, "export187.png").outputStream().use {
                     assertTrue(frame.compress(Bitmap.CompressFormat.PNG, 100, it))
                 }
-                assertEquals(Material3Tokens.Primary, frame.getPixel(cx + overlay.mediaDp(30), cy))
+                val arc = frame.getPixel(cx + overlay.mediaDp(30), cy)
+                assertTrue("progress arc must differ from the remaining track",
+                    arc != frame.getPixel(cx - overlay.mediaDp(30), cy))
                 overlay.fitWindow(w, overlay.mediaDp(160))
                 assertEquals(View.GONE, overlay.visibility)
                 overlay.fitWindow(w, h)
                 assertEquals(View.VISIBLE, overlay.visibility)
-                overlay.performClick()
+                overlay.findViewById<View>(R.id.exportScreen).performClick()
                 overlay.fitWindow(w, h)
                 assertEquals(View.GONE, overlay.visibility)
                 assertFalse(cancelled)
@@ -237,11 +239,11 @@ class NativeVideoEditorTest {
                 editor.completeExport(Uri.fromFile(destination))
                 val overlay = (0 until editor.childCount).map(editor::getChildAt).filterIsInstance<VideoExportOverlay>().single()
                 if (overlay.visibility == View.VISIBLE) {
-                    overlay.performClick()
+                    overlay.findViewById<View>(R.id.exportScreen).performClick()
                     assertTrue(editor.isExporting)
                     assertTrue(field<View>(editor, "status").performClick())
                     assertEquals(View.VISIBLE, overlay.visibility)
-                    overlay.performClick()
+                    overlay.findViewById<View>(R.id.exportScreen).performClick()
                 }
                 editor.setSelectedSpeed(1.5f)
             }

@@ -3,6 +3,12 @@
 /verification/shell-core/02-apk.txt export-ignore
 
 # Preserve the upstream license text, including line endings and spacing.
+/app/src/main/assets/licenses/librecuts/LICENSE.txt -text -whitespace
+/app/src/main/res/layout/export_screen.xml -text -whitespace
+/app/src/main/res/drawable/circular_progress_bar.xml -text -whitespace
+/app/src/main/res/layout/item_doc_inflated_message_content.xml -text -whitespace
+/app/src/main/res/drawable/empty_m3.xml -text -whitespace
+/app/src/main/res/drawable/empty_search.xml -text -whitespace
 /app/src/main/assets/licenses/junrar/LICENSE.txt -text -whitespace
 /app/src/main/assets/licenses/slf4j/LICENSE.txt -text -whitespace
 /app/src/main/assets/licenses/desugar_jdk_libs/*.txt -text -whitespace
