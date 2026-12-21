@@ -1812,6 +1812,10 @@ class DesktopSettingsPanel(
             addView(toggleRow("多指手势", "三指左右切换列，上下切换工作区。四指上滑打开概览。", state.workspaceGestures, default = DesktopCustomization.Default.workspaceGestures) {
                 update { copy(workspaceGestures = it) }
             })
+            addView(toggleRow("移动后切换工作区", "移动窗口或整列时跟随到目标工作区。关闭后留在当前工作区。",
+                state.followWorkspaceMove, default = DesktopCustomization.Default.followWorkspaceMove) {
+                update { copy(followWorkspaceMove = it) }
+            })
             addView(sectionHeader("热角"))
             addCornerActions(this)
             addView(actionRow("窗口与工作区快捷键", "查看或更改移列、合并、标签和工作区操作") {

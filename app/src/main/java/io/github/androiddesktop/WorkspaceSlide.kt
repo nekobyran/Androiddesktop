@@ -31,8 +31,8 @@ internal class WorkspaceSlide {
         layer = null
     }
 
-    private fun populate(host: MainActivity.DesktopHost, space: Int?) {
-        if (layer === host.windowLayer && previewId == space && animator == null) return
+    private fun populate(host: MainActivity.DesktopHost, space: Int?, only: Set<Int>? = null) {
+        if (only == null && layer === host.windowLayer && previewId == space && animator == null) return
         clear()
         val parent = host.windowLayer
         layer = parent
@@ -44,6 +44,7 @@ internal class WorkspaceSlide {
         val viewport = Rect(0, 0, parent.width, parent.height)
         for (window in snapshot.windows.sortedBy { it.floating }) {
             val id = window.windowId
+            if (only != null && id !in only) continue
             if (state.space(id) != space || id in host.closingWindowIds || id in host.minimizedWindowIds) continue
             val selected = state.tabs[space to window.columnId]
             if (!window.floating && selected != null && selected != id) continue
@@ -86,6 +87,15 @@ internal class WorkspaceSlide {
 
     fun outgoing(host: MainActivity.DesktopHost, current: Int) = populate(host, current)
 
+    fun send(host: MainActivity.DesktopHost, space: Int, moving: Set<Int>, direction: Int) {
+        populate(host, space, moving)
+        val scene = preview ?: return
+        val distance = direction * stride(host.windowLayer)
+        play(NiriDesktopSpring(800.0)) { progress ->
+            scene.translationY = (distance * progress).toFloat()
+        }
+    }
+
     fun settle(host: MainActivity.DesktopHost, direction: Int, progress: Float, velocity: Float) {
         val parent = host.windowLayer
         val offset = stride(parent)
@@ -107,12 +117,20 @@ internal class WorkspaceSlide {
         val spring = NiriDesktopSpring(1000.0, speed.toDouble())
         parent.translationY = stride(parent) * from
         preview?.translationY = parent.translationY + relativeY
-        animator = ValueAnimator.ofFloat(parent.translationY, 0f).apply {
+        val startOffset = parent.translationY
+        play(spring) { progress ->
+            parent.translationY = (startOffset * (1.0 - progress)).toFloat()
+            preview?.translationY = parent.translationY + relativeY
+        }
+    }
+
+    private fun play(spring: NiriDesktopSpring, render: (Double) -> Unit) {
+        animator = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = spring.durationMs
-            interpolator = spring
+            interpolator = android.view.animation.LinearInterpolator()
             addUpdateListener {
-                parent.translationY = it.animatedValue as Float
-                preview?.translationY = parent.translationY + relativeY
+                val ms = (it.animatedFraction * duration).roundToInt()
+                render(spring.progressAtMillis(ms))
             }
             addListener(object : android.animation.AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: android.animation.Animator) {

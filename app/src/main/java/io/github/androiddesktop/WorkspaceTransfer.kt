@@ -1,0 +1,99 @@
+package io.github.androiddesktop
+
+internal const val NEW_SPACE_ABOVE = -4
+internal const val NEW_SPACE_BELOW = -5
+
+internal fun MainActivity.DesktopHost.workspaceMoveMenu(
+    id: Int,
+    wholeColumn: Boolean,
+    enabled: Boolean,
+    fromOverview: Boolean = false,
+): KotlinDesignActionMenu.Item {
+    val spaces = windowManagementState.spaces
+    val source = spaces.space(id)
+    val menuId = if (wholeColumn) 30_012 else 30_011
+    val ids = spaces.orderedIds()
+    fun destination(key: Int, title: String, new: Boolean = false): KotlinDesignActionMenu.Item {
+        val current = key == source
+        return KotlinDesignActionMenu.Item(
+            id = menuId * 1000 + if (new) key else ids.indexOf(key),
+            label = title,
+            enabled = !current,
+            groupId = if (new) 0 else 1,
+            iconRes = when {
+                new -> R.drawable.ic_add_24
+                current -> R.drawable.ic_settings_check_24
+                else -> R.drawable.ic_workspace_24
+            },
+            onInvoke = {
+                if (id in columnViews && (fromOverview || id !in minimizedWindowIds) && id !in closingWindowIds &&
+                    spaces.space(id) == source && (new || key in spaces.orderedIds())) {
+                    if (fromOverview) spaces.overview?.dismiss()
+                    switchSpace(key, moving = id, wholeColumn = wholeColumn)
+                }
+            },
+        )
+    }
+    return KotlinDesignActionMenu.Item(
+        id = menuId,
+        label = if (wholeColumn) "移动整列到工作区" else "移动单个窗口到工作区",
+        enabled = enabled,
+        iconRes = R.drawable.ic_workspace_24,
+        children = buildList {
+            add(destination(NEW_SPACE_ABOVE, "在上方新建工作区", true))
+            add(destination(NEW_SPACE_BELOW, "在下方新建工作区", true))
+            ids.forEachIndexed { index, key ->
+                val name = spaces.name(key)
+                val suffix = when {
+                    name.isNotEmpty() -> " · $name"
+                    key !in spaces.assigned.values -> " · 空"
+                    else -> ""
+                }
+                add(destination(key, "工作区 ${index + 1}$suffix"))
+            }
+        },
+    )
+}
+
+/** Transfer membership and tab selection before the destination is laid out. */
+internal fun MainActivity.DesktopHost.transferToSpace(
+    snapshot: NiriWorkspaceState,
+    moving: NiriWindowState,
+    destination: Int,
+    wholeColumn: Boolean,
+): NiriWorkspaceState {
+    val state = windowManagementState.spaces
+    val id = moving.windowId
+    val source = state.space(id)
+    val column = moving.columnId
+    val key = source to column
+    val members = snapshot.windows.filter {
+        !it.floating && it.columnId == column && state.space(it.windowId) == source
+    }.sortedBy { it.rowIndex }
+    val movingColumn = wholeColumn && !moving.floating
+    val moved = if (movingColumn) members.map { it.windowId }.toSet() else setOf(id)
+    val targets = snapshot.windows.filter {
+        !it.floating && state.space(it.windowId) == destination &&
+            it.windowId !in minimizedWindowIds && it.windowId !in closingWindowIds
+    }
+    val anchor = targets.firstOrNull { it.windowId == state.focus[destination] }
+        ?: targets.maxByOrNull { it.columnSeq }
+    val next = if (moving.floating) snapshot
+        else niriManager.transferWorkspace(id, anchor?.windowId, movingColumn)
+    moved.forEach { state.assigned[it] = destination }
+    if (movingColumn) {
+        state.tabs.remove(key)?.let { state.tabs[destination to column] = it }
+        state.tabOrder.remove(key)?.let { state.tabOrder[destination to column] = it }
+    } else if (!moving.floating && state.tabs[key] == id) {
+        val remaining = members.filter {
+            it.windowId != id && it.windowId !in minimizedWindowIds && it.windowId !in closingWindowIds
+        }
+        val neighbor = remaining.firstOrNull { it.rowIndex > moving.rowIndex } ?: remaining.lastOrNull()
+        if (neighbor != null) state.tabs[key] = neighbor.windowId
+    }
+    if (state.focus[source] in moved) {
+        state.focus.remove(source)
+        state.tabs[key]?.takeUnless { it in moved }?.let { state.focus[source] = it }
+    }
+    return next
+}

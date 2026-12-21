@@ -336,6 +336,7 @@ data class DesktopCustomization(
     val doubleClickOpen: Boolean = false,
     val clockFormat: DesktopClockMode = DesktopClockMode.System,
     val workspaceGestures: Boolean = true,
+    val followWorkspaceMove: Boolean = true,
     val corners: Map<DesktopCorner, CornerAction> = DesktopCorner.entries.associateWith { it.defaultAction },
     val windowSnappingEnabled: Boolean = true,
     val windowTransitionStyle: DesktopWindowTransitionStyle = DesktopWindowTransitionStyle.OvershootScale,
@@ -522,6 +523,7 @@ class DesktopCustomizationStore(context: Context) {
         doubleClickOpen = prefs.getBoolean(PREF_DOUBLE_CLICK_OPEN, DesktopCustomization.Default.doubleClickOpen),
         clockFormat = clockMode(),
         workspaceGestures = prefs.getBoolean(PREF_WORKSPACE_GESTURES, DesktopCustomization.Default.workspaceGestures),
+        followWorkspaceMove = prefs.getBoolean(PREF_FOLLOW_WORKSPACE_MOVE, DesktopCustomization.Default.followWorkspaceMove),
         corners = DesktopCorner.entries.associateWith { corner ->
             val key = prefs.getString("hot_corner_${corner.key}", null)
             CornerAction.entries.find { it.key == key } ?: when {
@@ -709,6 +711,7 @@ class DesktopCustomizationStore(context: Context) {
             .putBoolean(PREF_DOUBLE_CLICK_OPEN, value.doubleClickOpen)
             .putString(PREF_CLOCK_FORMAT, value.clockFormat.name)
             .putBoolean(PREF_WORKSPACE_GESTURES, value.workspaceGestures)
+            .putBoolean(PREF_FOLLOW_WORKSPACE_MOVE, value.followWorkspaceMove)
             .apply {
                 for ((corner, action) in value.corners) putString("hot_corner_${corner.key}", action.key)
             }
@@ -1053,6 +1056,7 @@ class DesktopCustomizationStore(context: Context) {
         const val PREF_DOUBLE_CLICK_OPEN = "double_click_open"
         const val PREF_CLOCK_FORMAT = "desktop_clock_format"
         const val PREF_WORKSPACE_GESTURES = "workspace_gestures"
+        const val PREF_FOLLOW_WORKSPACE_MOVE = "follow_workspace_move"
         const val PREF_OVERVIEW_CORNER = "overview_hot_corner"
         const val PREF_WINDOW_SNAPPING = "window_snapping_enabled"
         const val PREF_WINDOW_TRANSITION_STYLE = "window_transition_style"

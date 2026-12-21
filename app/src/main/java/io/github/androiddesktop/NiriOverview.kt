@@ -44,7 +44,8 @@ internal class NiriOverview(
     private val frameOf: (Int) -> View?,
     private val desktop: View,
     private val onPick: (space: Int, windowId: Int?) -> Unit,
-    private val onMove: (windowId: Int, space: Int) -> Unit,
+    private val moveMenu: (windowId: Int, wholeColumn: Boolean) -> KotlinDesignActionMenu.Item,
+    private val onMove: (windowId: Int, space: Int, wholeColumn: Boolean) -> Unit,
     private val onDismiss: () -> Unit,
 ) : FrameLayout(context) {
     private var spaces = catalog.orderedIds()
@@ -177,7 +178,7 @@ internal class NiriOverview(
                 ViewCompat.setAccessibilityHeading(this, true)
             })
             addView(TextView(context).apply {
-                text = if (hasWindows) "点编号命名，长按拖动编号或窗口" else "点编号命名，长按编号调整顺序"
+                text = if (hasWindows) "点编号命名，长按拖动。窗口右上角可移动单窗或整列。" else "点编号命名，长按编号调整顺序"
                 with(M3) { bodyStyle(12f) }
             })
         }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
@@ -313,12 +314,28 @@ internal class NiriOverview(
             }
             foreground = M3.ripple(ColorUtils.setAlphaComponent(M3.Primary, 0), radius)
             setPadding(dp(4), dp(4), dp(4), dp(4))
-            addView(ImageView(context).apply {
-                scaleType = ImageView.ScaleType.FIT_CENTER
-                background = M3.surface(M3.SurfaceContainerLowest, dp(8))
-                clipToOutline = true
-                importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
-                doOnLayout { bindPreview(this, window) }
+            addView(FrameLayout(context).apply {
+                addView(ImageView(context).apply {
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                    background = M3.surface(M3.SurfaceContainerLowest, dp(8))
+                    clipToOutline = true
+                    importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+                    doOnLayout { bindPreview(this, window) }
+                }, MATCH_PARENT, MATCH_PARENT)
+                addView(DesktopCapsuleControls.capsuleButton(
+                    context, R.drawable.ic_drive_file_move_24, "移动到工作区，${window.app.label}",
+                    dp(36), widthRatio = 1f,
+                ) { anchor ->
+                    if (!closing) {
+                        val single = moveMenu(window.windowId, false)
+                        val actions = if (window.floating) single.children else
+                            listOf(single, moveMenu(window.windowId, true))
+                        KotlinDesignActionMenu.show(anchor, actions, Gravity.END)
+                    }
+                }, FrameLayout.LayoutParams(dp(36), dp(36), Gravity.END or Gravity.TOP).apply {
+                    topMargin = dp(4)
+                    marginEnd = dp(4)
+                })
             }, MATCH_PARENT, previewHeight)
             addView(TextView(context).apply {
                 text = window.app.label
@@ -337,7 +354,7 @@ internal class NiriOverview(
             fun moveAction(offset: Int, label: Int) {
                 val destination = spaces.getOrNull(position + offset) ?: return
                 ViewCompat.addAccessibilityAction(this, context.getString(label)) { _, _ ->
-                    if (!closing) onMove(window.windowId, destination)
+                    if (!closing) onMove(window.windowId, destination, false)
                     true
                 }
             }
@@ -467,7 +484,7 @@ internal class NiriOverview(
                 when (drag) {
                     is WindowDrag -> {
                         if (space == drag.from) return false
-                        onMove(drag.windowId, space)
+                        onMove(drag.windowId, space, false)
                     }
                     is WorkspaceDrag -> {
                         if (space == drag.from) return false
@@ -559,13 +576,15 @@ internal class NiriOverview(
         return true
     }
 
-    private fun moveFocusedWindow(offset: Int, event: KeyEvent): Boolean {
+    private fun moveFocusedWindow(offset: Int, event: KeyEvent, page: Boolean = false): Boolean {
         val target = focusedWorkspaceTarget() ?: return false
         val entry = workspaces.getOrNull(target.slot) ?: return false
         val tile = entry.tiles.getOrNull(target.tile) ?: return true
         if (event.repeatCount > 0) return true
-        val destination = workspaces.getOrNull(target.slot + offset) ?: return true
-        if (!closing) onMove(tile.window.windowId, destination.space)
+        val destination = if (page && event.isCtrlPressed) {
+            if (offset < 0) NEW_SPACE_ABOVE else NEW_SPACE_BELOW
+        } else workspaces.getOrNull(target.slot + offset)?.space ?: return true
+        if (!closing) onMove(tile.window.windowId, destination, page && event.isShiftPressed)
         return true
     }
 
@@ -592,6 +611,8 @@ internal class NiriOverview(
         }
         val move = event.isCtrlPressed || event.isShiftPressed
         return when (event.keyCode) {
+            KeyEvent.KEYCODE_PAGE_UP -> if (move) moveFocusedWindow(-1, event, page = true) else navigateVertical(-1)
+            KeyEvent.KEYCODE_PAGE_DOWN -> if (move) moveFocusedWindow(1, event, page = true) else navigateVertical(1)
             KeyEvent.KEYCODE_DPAD_LEFT -> if (move) true else navigateHorizontal(-1)
             KeyEvent.KEYCODE_DPAD_RIGHT -> if (move) true else navigateHorizontal(1)
             KeyEvent.KEYCODE_DPAD_UP -> if (move) moveFocusedWindow(-1, event) else navigateVertical(-1)

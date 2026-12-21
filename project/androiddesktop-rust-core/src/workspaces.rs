@@ -16,10 +16,11 @@ fn workspace_plan(
     target_index: i32,
 ) -> Vec<i32> {
     let occupied: BTreeSet<i32> = occupied.iter().copied().collect();
-    let next_id = order
+    let mut next_id = order
         .iter()
-        .chain(occupied.iter())
         .copied()
+        .chain(occupied.iter().copied())
+        .chain(std::iter::once(current))
         .max()
         .map_or(0, |id| id + 1);
 
@@ -56,9 +57,27 @@ fn workspace_plan(
         .collect();
     if occupied.contains(ids.last().unwrap()) {
         ids.push(next_id);
+        next_id += 1;
     }
 
-    let destination = if moving >= 0 {
+    let inserted = if moving < 0 && matches!(action, -4 | -5) {
+        let reference = if target_index >= 0 { target_index } else { current };
+        let index = ids
+            .iter()
+            .position(|&id| id == reference)
+            .or_else(|| ids.iter().position(|&id| id == current))
+            .unwrap();
+        let id = next_id;
+        let target = if action == -4 { index } else { index + 1 };
+        ids.insert(target, id);
+        Some(id)
+    } else {
+        None
+    };
+
+    let destination = if let Some(id) = inserted {
+        id
+    } else if moving >= 0 {
         current
     } else {
         let index = ids.iter().position(|&id| id == current).unwrap();
@@ -141,6 +160,48 @@ mod tests {
         assert_eq!(
             workspace_plan(0, -1, &[0, 1, 2], 0, &[0, 1, 2], 2, -5),
             [0, -1, 2, 0, 1, 3]
+        );
+    }
+
+    #[test]
+    fn niri_workspace_insert_uses_reference_and_reclaims_empty_slots() {
+        let reordered = [2, 0, 1, 3];
+        assert_eq!(
+            workspace_plan(0, -1, &[0, 1, 2], -4, &reordered, -1, -1),
+            [4, 0, 2, 4, 0, 1, 3]
+        );
+        assert_eq!(
+            workspace_plan(0, -1, &[0, 1, 2], -5, &reordered, -1, -1),
+            [4, 0, 2, 0, 4, 1, 3]
+        );
+        assert_eq!(
+            workspace_plan(0, -1, &[0, 1, 2], -4, &reordered, -1, 1),
+            [4, 0, 2, 0, 4, 1, 3]
+        );
+        assert_eq!(
+            workspace_plan(0, -1, &[0, 1, 2], -5, &reordered, -1, 2),
+            [4, 0, 2, 4, 0, 1, 3]
+        );
+        assert_eq!(
+            workspace_plan(3, 1, &[0, 1, 2], -5, &[0, 1, 2, 3], -1, -1),
+            [4, 3, 0, 1, 2, 3, 4]
+        );
+        assert_eq!(
+            workspace_plan(6, 0, &[0], -4, &[5, 0], -1, -1),
+            [7, 6, 0, 7, 6]
+        );
+        assert_eq!(
+            workspace_plan(1, 0, &[0, 1], -5, &[0, 1], -1, -1),
+            [3, 1, 0, 1, 3, 2]
+        );
+        let inserted = [2, 0, 4, 1, 3];
+        assert_eq!(
+            workspace_plan(4, 0, &[0, 1, 2, 4], 4, &inserted, -1, -1),
+            [4, 0, 2, 0, 4, 1, 3]
+        );
+        assert_eq!(
+            workspace_plan(4, 1, &[1, 2, 4], 4, &inserted, -1, -1),
+            [4, 1, 2, 4, 1, 3]
         );
     }
 

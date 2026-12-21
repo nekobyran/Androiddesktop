@@ -481,6 +481,49 @@ fn move_focused_column_to_slot(
     state.focused_window_id = focused.id;
 }
 
+// The packed state spans all workspaces. A transferred tile must never share
+// column geometry with the rows left behind, including minimized or hidden tabs.
+fn transfer_workspace(
+    state: &mut NiriState,
+    visible: &HashSet<i32>,
+    id: i32,
+    anchor_id: i32,
+    whole_column: bool,
+) {
+    let Some(index) = state.window_index(id) else { return };
+    let source = state.windows[index].clone();
+    if source.floating {
+        return;
+    }
+    let anchor = state.windows.iter().find(|w| {
+        w.id == anchor_id && !w.floating && w.column_id != source.column_id
+    }).map(|w| w.column_sequence);
+    let split = !whole_column && state.windows.iter().any(|w| {
+        w.id != id && !w.floating && w.column_id == source.column_id
+    });
+    if split {
+        let focus = state.focused_window_id;
+        extract_focused_to_new_column(
+            state, index, source.column_id, anchor.unwrap_or(source.column_sequence),
+            width_fraction(&source), source.maximized, true, visible,
+        );
+        state.focused_window_id = focus;
+    } else if let Some(after) = anchor {
+        // Reuse existing sequence slots instead of growing gaps on every transfer.
+        let from = source.column_sequence;
+        let to = if from < after { after } else { after + 1 };
+        for w in state.windows.iter_mut().filter(|w| !w.floating) {
+            if w.column_id == source.column_id {
+                w.column_sequence = to;
+            } else if from < w.column_sequence && w.column_sequence <= to {
+                w.column_sequence -= 1;
+            } else if to <= w.column_sequence && w.column_sequence < from {
+                w.column_sequence += 1;
+            }
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn niri_transition(
     packed: &[i32],
@@ -503,6 +546,9 @@ pub fn niri_transition(
     state.resolve_focus(&visible);
 
     match action {
+        NIRI_ACTION_TRANSFER_WORKSPACE => {
+            transfer_workspace(&mut state, &visible, target_id, arg0, arg1 != 0);
+        }
         NIRI_ACTION_ADD => {
             if target_id <= 0 {
                 return Err("niri add requires a positive window id".into());
@@ -1622,6 +1668,41 @@ mod tests {
 
     fn column_sequence(state: &[i32], id: i32) -> i32 {
         window(state, id).column_sequence
+    }
+
+    #[test]
+    fn niri_transfer_workspace_splits_a_hidden_tab_and_isolates_width() {
+        let state = add(&empty(), 10, -1);
+        let column = window(&state, 10).column_id;
+        let state = add(&add(&add(&state, 11, column), 20, -1), 30, -1);
+        let state = focus_window(&state, &[10, 20, 30], 20);
+        let moved = transition(&state, &[10, 20, 30], NIRI_ACTION_TRANSFER_WORKSPACE, 11, 20);
+        assert_ne!(window(&moved, 11).column_id, column);
+        assert_eq!(window(&moved, 10).column_id, column);
+        assert_eq!(niri_snapshot(&moved).unwrap().focused_window_id, 20);
+        assert!(column_sequence(&moved, 20) < column_sequence(&moved, 11));
+        assert!(column_sequence(&moved, 11) < column_sequence(&moved, 30));
+        let resized = niri_transition(
+            &moved, &[11], NIRI_ACTION_SET_COLUMN_WIDTH, 0, 2, 3, 0, 0,
+            VIEWPORT_WIDTH, VIEWPORT_HEIGHT, GAP,
+        ).unwrap();
+        assert_eq!(window(&resized, 10).width_numerator, 1);
+        assert_eq!(window(&resized, 11).width_numerator, 2);
+    }
+
+    #[test]
+    fn niri_transfer_workspace_whole_column_preserves_hidden_rows() {
+        let state = add(&empty(), 10, -1);
+        let column = window(&state, 10).column_id;
+        let state = add(&add(&add(&state, 11, column), 20, -1), 30, -1);
+        let moved = niri_transition(
+            &state, &[10, 20], NIRI_ACTION_TRANSFER_WORKSPACE, 10, 30, 1, 0, 0,
+            VIEWPORT_WIDTH, VIEWPORT_HEIGHT, GAP,
+        ).unwrap();
+        assert_eq!(window(&moved, 11).column_id, column);
+        assert_eq!(column_sequence(&moved, 10), column_sequence(&moved, 11));
+        assert!(column_sequence(&moved, 30) < column_sequence(&moved, 10));
+        assert_eq!(window(&moved, 11).row_index, 1);
     }
 
     #[test]

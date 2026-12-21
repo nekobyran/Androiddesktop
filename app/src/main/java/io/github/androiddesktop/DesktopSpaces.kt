@@ -273,35 +273,50 @@ internal fun MainActivity.DesktopHost.switchSpace(
     wholeColumn: Boolean = false,
     progress: Float = 0f,
     velocity: Float = 0f,
+    follow: Boolean = customization.followWorkspaceMove,
 ) {
-    val plan = spaces.plan(action)
+    val before = niriManager.snapshot()
+    val row = moving?.let { id ->
+        before.windows.firstOrNull { it.windowId == id && id !in closingWindowIds } ?: return
+    }
+    val inserting = action == NEW_SPACE_ABOVE || action == NEW_SPACE_BELOW
+    if (inserting && row == null) return
+    val reference = if (inserting) spaces.space(requireNotNull(row).windowId) else -1
+    val plan = spaces.plan(action, targetIndex = reference)
     val old = spaces.current
-    val next = plan[0]
+    val destination = plan[0]
+    if (row != null && (spaces.space(row.windowId) == destination || action >= 0 && destination != action)) return
+    val next = if (row != null && !follow) old else destination
     if (next == old && moving == null) {
         spaces.slide.clear()
         return
     }
-    val snapshot = niriManager.snapshot()
-    val animate = old != next && spaces.overview == null && !AppMotion.reducedMotion(hostActivity)
-    if (animate) spaces.slide.outgoing(this, old) else spaces.slide.clear()
-    spaces.viewportOffsets[old] = snapshot.scrollX
-    val focused = snapshot.focusedWindowId
-    if (focused >= 0 && focused != moving) spaces.focus[old] = focused
-    if (moving != null) {
-        val source = spaces.space(moving)
-        val column = snapshot.windows.firstOrNull { it.windowId == moving && !it.floating }?.columnId
-        if (wholeColumn && column != null) {
-            snapshot.windows.filter { !it.floating && it.columnId == column && spaces.space(it.windowId) == source }
-                .forEach { spaces.assigned[it.windowId] = next }
-            spaces.tabs.remove(source to column)?.let { spaces.tabs[next to column] = it }
-            spaces.tabOrder.remove(source to column)?.let { spaces.tabOrder[next to column] = it }
-        } else {
-            spaces.assigned[moving] = next
-        }
-    }
+    spaces.viewportOffsets[old] = before.scrollX
+    if (before.focusedWindowId >= 0) spaces.focus[old] = before.focusedWindowId
+    val animate = spaces.overview == null && !AppMotion.reducedMotion(hostActivity)
+    val order = plan.drop(2)
+    val direction = order.indexOf(destination).compareTo(order.indexOf(old))
+    val frames = if (animate && row != null && spaces.space(row.windowId) == old) {
+        before.windows.filter { item ->
+            item.windowId == row.windowId || wholeColumn && !row.floating && !item.floating &&
+                item.columnId == row.columnId && spaces.space(item.windowId) == old
+        }.mapNotNull { item ->
+            val frame = columnViews[item.windowId] as? BorderlessDesktopWindow
+            if (frame == null || frame.fullscreen || frame.visibility != View.VISIBLE) null
+            else frame to frame.currentBounds()
+        }.toMap()
+    } else emptyMap()
+    if (next == old && frames.isNotEmpty()) {
+        spaces.slide.send(this, old, frames.keys.map { it.windowId }.toSet(), direction)
+    } else spaces.slide.clear()
+    val snapshot = if (row != null) transferToSpace(before, row, destination, wholeColumn) else before
+    if (animate && old != next) spaces.slide.outgoing(this, old)
     spaces.current = next
-    spaces.previous = plan[1]
-    val target = focusId ?: moving ?: spaces.focus[next]
+    if (next != old) spaces.previous = plan[1]
+    val target = focusId ?: moving?.takeIf { follow } ?: spaces.focus[next]
+    if (row != null && wholeColumn && follow && moving !in minimizedWindowIds) {
+        spaces.tabs.replace(next to row.columnId, row.windowId)
+    }
     syncSpaces(snapshot)
     val visible = snapshot.windows.map { it.windowId }.filter {
         it !in minimizedWindowIds && it !in closingWindowIds && columnViews[it]?.visibility == View.VISIBLE
@@ -310,10 +325,18 @@ internal fun MainActivity.DesktopHost.switchSpace(
         visible.toIntArray(), windowLayer.width, windowLayer.height,
         restoreScroll = spaces.viewportOffsets[next] ?: 0, restoreFocus = target,
     )
-    applyWorkspaceState(layout, animateLayout = false)
-    if (animate) {
-        val order = plan.drop(2)
-        spaces.slide.settle(this, order.indexOf(next).compareTo(order.indexOf(old)), progress, velocity)
+    applyWorkspaceState(layout, animateLayout = row != null && old == next)
+    if (animate && old != next) {
+        spaces.slide.settle(this, direction, progress, velocity)
+        // The workspace enters from one stride away. Compensate the live tile's
+        // original position by the same distance, then use the same spring.
+        for ((frame, from) in frames) {
+            if (frame.visibility != View.VISIBLE) continue
+            NiriWindowMotion.animateBounds(
+                frame, from, frame.currentBounds(),
+                sourceOffsetY = -windowLayer.translationY.toInt(), followWorkspace = true,
+            ) { frame.applyRuleBounds(it) }
+        }
     }
     refreshDockApps()
 }
@@ -351,14 +374,15 @@ internal fun MainActivity.DesktopHost.createSpaceOverview(): NiriOverview {
         niriManager.snapshot().windows.filterNot { it.windowId in closingWindowIds },
         spaces::space, columnViews::get,
         desktop = windowLayer,
+        moveMenu = { id, whole -> workspaceMoveMenu(id, whole, enabled = true, fromOverview = true) },
         onPick = { space, id ->
             spaces.overview?.dismiss()
             switchSpace(space, focusId = id)
             if (id != null) focusColumn(id)
         },
-        onMove = { id, space ->
+        onMove = { id, space, wholeColumn ->
             spaces.overview?.dismiss()
-            if (id in columnViews) switchSpace(space, moving = id)
+            if (id in columnViews) switchSpace(space, moving = id, wholeColumn = wholeColumn)
         },
         onDismiss = {
             spaces.overview?.let { rootLayer.removeView(it) }

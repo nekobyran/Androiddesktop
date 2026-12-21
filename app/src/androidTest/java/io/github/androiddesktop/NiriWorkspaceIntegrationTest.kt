@@ -167,15 +167,17 @@ class NiriWorkspaceIntegrationTest {
         }
     }
 
-    @Test
-    fun tabbedColumnsAndIndexedActions() {
+    private fun withTabbedWorkspace(
+        afterMove: (() -> Unit)? = null,
+        check: (MainActivity.DesktopHost, DesktopSpaces, NiriStyleWindowManager) -> Unit,
+    ) {
         val store = DesktopCustomizationStore(context)
         val original = store.load()
         val onboarding = context.getSharedPreferences("androiddesktop.onboarding", Context.MODE_PRIVATE)
         val old = onboarding.all["onboarding_complete_v1"] as Boolean?
         try {
             store.save(original.copy(displayMode = DesktopDisplayMode.Desktop, windowMode = DesktopWindowMode.Rules,
-                tabStyle = NiriTabStyle()))
+                tabStyle = NiriTabStyle(), followWorkspaceMove = true))
             assertTrue(onboarding.edit().putBoolean("onboarding_complete_v1", true).commit())
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                 lateinit var host: MainActivity.DesktopHost
@@ -211,30 +213,8 @@ class NiriWorkspaceIntegrationTest {
                     bar != null && bar.childCount == 3 && bar.height == frame.height &&
                         bar.getChildAt(0).height > frame.height / 7
                 } }
-                scenario.onActivity {
-                    val bar = spaces.indicators.values.single()
-                    assertEquals(setOf(31,33), spaces.hidden)
-                    assertTrue(bar.getChildAt(1).isSelected)
-                    assertEquals(host.dp(4), bar.width)
-                    assertTrue(bar.getChildAt(2).performClick())
-                    assertEquals(33, manager.snapshot().focusedWindowId)
-                    assertTrue(bar === spaces.indicators.values.single())
-                    host.executeDesktopAction(DesktopShortcutAction.MoveUp, 33)
-                    assertEquals(listOf(31,33,32), manager.snapshot().columns.first().windows.map { it.windowId })
-                    host.columnMenu(33, ColumnRequest.Row).children.first().onInvoke()
-                    assertEquals(31, manager.snapshot().focusedWindowId)
-                    assertEquals(setOf(32,33), spaces.hidden)
-                    host.columnMenu(31, ColumnRequest.Move).children.last().onInvoke()
-                    assertEquals(40, manager.snapshot().columns.first().windows.single().windowId)
-                    host.columnMenu(31, ColumnRequest.Focus).children.first().onInvoke()
-                    assertEquals(40, manager.snapshot().focusedWindowId)
-                    host.columnMenu(40, ColumnRequest.Focus).children.last().onInvoke()
-                    assertEquals(31, manager.snapshot().focusedWindowId)
-                    host.executeDesktopAction(DesktopShortcutAction.ExpelWindow, 31)
-                    assertEquals(3, manager.snapshot().columns.size)
-                    assertEquals(2, spaces.indicators.values.single().childCount)
-                    assertEquals(1, spaces.hidden.size)
-                }
+                scenario.onActivity { check(host, spaces, manager) }
+                afterMove?.invoke()
             }
         } finally {
             store.save(original)
@@ -242,6 +222,129 @@ class NiriWorkspaceIntegrationTest {
             if (old == null) edit.remove("onboarding_complete_v1") else edit.putBoolean("onboarding_complete_v1", old)
             assertTrue(edit.commit())
         }
+    }
+
+    @Test
+    fun tabbedColumnsAndIndexedActions() = withTabbedWorkspace { host, spaces, manager ->
+        val bar = spaces.indicators.values.single()
+        assertEquals(setOf(31,33), spaces.hidden)
+        assertTrue(bar.getChildAt(1).isSelected)
+        assertEquals(host.dp(4), bar.width)
+        assertTrue(bar.getChildAt(2).performClick())
+        assertEquals(33, manager.snapshot().focusedWindowId)
+        assertTrue(bar === spaces.indicators.values.single())
+        host.executeDesktopAction(DesktopShortcutAction.MoveUp, 33)
+        assertEquals(listOf(31,33,32), manager.snapshot().columns.first().windows.map { it.windowId })
+        host.columnMenu(33, ColumnRequest.Row).children.first().onInvoke()
+        assertEquals(31, manager.snapshot().focusedWindowId)
+        assertEquals(setOf(32,33), spaces.hidden)
+        host.columnMenu(31, ColumnRequest.Move).children.last().onInvoke()
+        assertEquals(40, manager.snapshot().columns.first().windows.single().windowId)
+        host.columnMenu(31, ColumnRequest.Focus).children.first().onInvoke()
+        assertEquals(40, manager.snapshot().focusedWindowId)
+        host.columnMenu(40, ColumnRequest.Focus).children.last().onInvoke()
+        assertEquals(31, manager.snapshot().focusedWindowId)
+        host.executeDesktopAction(DesktopShortcutAction.ExpelWindow, 31)
+        assertEquals(3, manager.snapshot().columns.size)
+        assertEquals(2, spaces.indicators.values.single().childCount)
+        assertEquals(1, spaces.hidden.size)
+    }
+
+    @Test
+    fun workspaceTransferFrameContinuity() {
+        assumeFalse(AppMotion.reducedMotion(context))
+        val finished = java.util.concurrent.CountDownLatch(1)
+        val frames = mutableListOf<FloatArray>()
+        withTabbedWorkspace(afterMove = {
+            assertTrue("No settled workspace frame", finished.await(6, java.util.concurrent.TimeUnit.SECONDS))
+            val rows = frames.joinToString("\n") { it.joinToString(",") }
+            context.openFileOutput("transfer154.csv", Context.MODE_PRIVATE).bufferedWriter().use {
+                it.write("remaining,expectedX,expectedY,actualX,actualY\n")
+                it.write(rows)
+            }
+            assertTrue("No intermediate frames", frames.any { it[0] > 0f && it[0] < 1f })
+            for ((remaining, x, y, actualX, actualY) in frames) {
+                assertEquals("x at $remaining", x, actualX, 1f)
+                assertEquals("y at $remaining", y, actualY, 1f)
+            }
+        }) { host, _, manager ->
+            host.applyWorkspaceState(manager.snapshot(), animateLayout = false)
+            val tile = host.columnViews.getValue(32) as BorderlessDesktopWindow
+            val layer = host.windowLayer
+            val start = tile.currentBounds()
+            host.switchSpace(NEW_SPACE_BELOW, moving = 32)
+            val end = tile.currentBounds()
+            val stride = layer.translationY
+            assertTrue(stride > 0f)
+            layer.viewTreeObserver.addOnPreDrawListener(object : android.view.ViewTreeObserver.OnPreDrawListener {
+                override fun onPreDraw(): Boolean {
+                    val remaining = layer.translationY / stride
+                    val x = end.left + (start.left - end.left) * remaining
+                    val y = end.top + (start.top - end.top) * remaining
+                    frames.add(floatArrayOf(remaining, x, y,
+                        tile.x + tile.pivotX * (1f - tile.scaleX),
+                        tile.y + tile.pivotY * (1f - tile.scaleY) + layer.translationY))
+                    if (remaining == 0f) {
+                        layer.viewTreeObserver.removeOnPreDrawListener(this)
+                        finished.countDown()
+                    }
+                    return true
+                }
+            })
+        }
+    }
+
+    @Test
+    fun transferTabsAcrossWorkspaces() = withTabbedWorkspace { host, spaces, manager ->
+        val source = spaces.current
+        val column = manager.snapshot().focusedWindow!!.columnId
+        val original = manager.snapshot().windows.single { it.windowId == 31 }
+        val start = (host.columnViews.getValue(32) as BorderlessDesktopWindow).currentBounds()
+        val menu = host.workspaceMoveMenu(32, wholeColumn = false, enabled = true)
+        menu.children.single { it.label == "在上方新建工作区" }.onInvoke()
+        val above = spaces.current
+        assertEquals(listOf(above, source), spaces.orderedIds().take(2))
+        assertEquals(32, manager.snapshot().focusedWindowId)
+        assertTrue(manager.snapshot().focusedWindow!!.columnId != column)
+        assertEquals(source, spaces.previous)
+        if (!AppMotion.reducedMotion(host.hostActivity)) {
+            val tile = host.columnViews.getValue(32) as BorderlessDesktopWindow
+            val pos = tile.currentBounds().top + tile.translationY + tile.pivotY * (1f - tile.scaleY)
+            assertEquals(start.top.toFloat(), host.windowLayer.translationY + pos, 1f)
+        }
+        manager.setColumnWidth(NiriColumnWidth.Third)
+        val retained = manager.snapshot().windows.single { it.windowId == 31 }
+        assertEquals(original.widthNumerator, retained.widthNumerator)
+        assertEquals(original.widthDenominator, retained.widthDenominator)
+        assertEquals(3, manager.snapshot().focusedWindow!!.widthDenominator)
+        host.switchSpace(-3)
+        assertEquals(source, spaces.current)
+        assertEquals(33, manager.snapshot().focusedWindowId)
+        assertEquals(listOf(31, 33), spaces.tabOrder[source to column])
+        host.customization = host.customization.copy(followWorkspaceMove = false)
+        host.workspaceMoveMenu(33, wholeColumn = true, enabled = true)
+            .children.single { it.label == "在下方新建工作区" }.onInvoke()
+        val below = spaces.space(33)
+        assertEquals(listOf(above, source, below), spaces.orderedIds().take(3))
+        assertEquals(source, spaces.current)
+        assertEquals(above, spaces.previous)
+        assertEquals(40, manager.snapshot().focusedWindowId)
+        assertEquals(below, spaces.space(31))
+        assertEquals(listOf(31, 33), spaces.tabOrder[below to column])
+        host.switchSpace(below)
+        assertEquals(33, manager.snapshot().focusedWindowId)
+        assertEquals(2, spaces.indicators.values.single().childCount)
+        host.switchSpace(NEW_SPACE_BELOW, moving = 32, follow = false)
+        assertEquals(below, spaces.current)
+        assertEquals(33, manager.snapshot().focusedWindowId)
+        val order = spaces.orderedIds()
+        assertTrue(above !in order)
+        assertEquals(spaces.space(32), order[order.indexOf(source) - 1])
+        host.switchSpace(below, moving = 32, follow = true)
+        assertEquals(32, manager.snapshot().focusedWindowId)
+        assertEquals(2, manager.snapshot().windows.filter { spaces.space(it.windowId) == below }
+            .map { it.columnId }.distinct().size)
+        assertEquals(setOf(31, 40), spaces.hidden)
     }
 
     @Test

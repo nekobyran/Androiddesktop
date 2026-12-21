@@ -191,6 +191,11 @@ class NiriStyleWindowManager(private val gapPx: Int) {
 
     fun focusRowIndex(index: Int) = commit(nativeTransition(ACTION_FOCUS_ROW_INDEX, arg0 = index))
 
+    internal fun transferWorkspace(id: Int, anchor: Int?, whole: Boolean): NiriWorkspaceState {
+        adaptiveGrid = false
+        return commit(nativeTransition(ACTION_TRANSFER_WORKSPACE, id, anchor ?: -1, if (whole) 1 else 0))
+    }
+
     fun moveColumnIndex(index: Int): NiriWorkspaceState {
         adaptiveGrid = false
         return commit(nativeTransition(ACTION_MOVE_COLUMN_INDEX, arg0 = index))
@@ -504,5 +509,6 @@ class NiriStyleWindowManager(private val gapPx: Int) {
         const val ACTION_FOCUS_COLUMN_INDEX = 36
         const val ACTION_FOCUS_ROW_INDEX = 37
         const val ACTION_MOVE_COLUMN_INDEX = 38
+        const val ACTION_TRANSFER_WORKSPACE = 39
     }
 }

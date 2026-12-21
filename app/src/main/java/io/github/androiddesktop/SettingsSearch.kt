@@ -96,7 +96,7 @@ internal object SettingsSearch {
             "默认分页",
         ),
         Category.Window to listOf(
-            "niri 工作区", "管理工作区", "多指手势", "热角",
+            "niri 工作区", "管理工作区", "多指手势", "移动后切换工作区", "热角",
             "列内标签", "标签指示器", "单个标签时隐藏", "在列内预留空间", "标签位置",
             "指示器宽度", "指示器长度", "指示器与窗口间距", "标签间距", "标签圆角",
             "窗口快捷键",
@@ -197,6 +197,7 @@ internal object SettingsSearch {
         "配对新设备" to "pair new device bluetooth pairing 添加设备",
         "附近蓝牙设备" to "搜索附近蓝牙设备 nearby scan 蓝牙扫描",
         "管理工作区" to "workspace 重排 命名 顺序",
+        "移动后切换工作区" to "follow workspace move focus 移动窗口 整列 跟随 新建工作区",
         "多指手势" to "gesture swipe 三指 四指",
         "窗口预览" to "preview",
         "预览圆角" to "preview corner radius",

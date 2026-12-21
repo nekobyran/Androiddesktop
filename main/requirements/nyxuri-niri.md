@@ -87,6 +87,29 @@ Rust 的 4 个用例覆盖顺序、移动边界、空区清理和历史目标。
 
 Android 保留宿主窗口控制按钮、窄屏返回操作和跟随系统的主题开关。蓝牙、语言与地区使用 Android 已开放的系统入口。逐帧曲线采样可验证时序和数学参数，不能替代同条件的渲染画面对比。
 
+## 0.4.3 的窗口与整列跨工作区移动
+
+点窗口手柄进入「工作区」，选择「移动单个窗口到工作区」或「移动整列到工作区」。概览的窗口预览右上角也有移动入口。可以选择已有工作区、末尾空位，或在来源工作区紧邻的上方或下方插入新工作区。命名和重排后的工作区按稳定编号定位。浮动窗口不属于平铺列，只移动自身。
+
+在「设置 → niri 窗口管理」搜索 `follow`。默认开启「移动后切换工作区」，关闭后当前工作区保持不变。标签移出后独立成列，原列优先选择下一个标签，最后一个移出时选择前一个。整列移动会带走隐藏的标签、列宽与顺序。
+
+| 概览中的操作 | 结果 |
+| --- | --- |
+| Page Up 或 Page Down | 将键盘焦点移到上方或下方工作区 |
+| Shift 加 Page Up 或 Page Down | 把当前列移到相邻工作区 |
+| Ctrl 加 Page Up 或 Page Down | 在来源上方或下方新建工作区并移入当前窗口 |
+| Ctrl 加 Shift 加 Page Up 或 Page Down | 在来源上方或下方新建工作区并移入当前列 |
+| Ctrl 或 Shift 加上下方向键 | 保留原有的单窗移动 |
+| Ctrl 加 Shift 加上下方向键 | 保留工作区重排 |
+
+行为参照 [niri 工作区创建](https://github.com/niri-wm/niri/blob/87b894424e1e190517690de099542679a0eddb97/src/layout/mod.rs)、[跨工作区移动](https://github.com/niri-wm/niri/blob/87b894424e1e190517690de099542679a0eddb97/src/layout/monitor.rs) 与 [动画参数](https://github.com/niri-wm/niri/blob/87b894424e1e190517690de099542679a0eddb97/niri-config/src/animations.rs)。跟随时用刚度 1000 的临界阻尼弹簧，窗口起始位置抵消工作区的进场位移。不跟随时在来源层用刚度 800 的弹簧移动窗口预览。Android 没有 Wayland 合成器的跨工作区表面，预览无法取得时显示应用图标。概览内移动后收起概览，不额外叠加工作区滑动。
+
+### 跨工作区验收
+
+Rust 的三项测试覆盖稳定编号插入与空位回收、隐藏标签拆出后的列宽隔离、整列移动后的行序。Android 15 的 `transferTabsAcrossWorkspaces` 覆盖三标签列、相邻窗口、返回上一个工作区、不跟随发送整列、相对非当前工作区插入和移回原工作区。另在模拟器用概览菜单移动设置窗口、用窗口菜单移动终端整列，并检查切换跟随设置前后的焦点。
+
+`workspaceTransferFrameContinuity` 从三标签列中移动当前标签到下方新工作区，采集 Android 绘制前的窗口位置和工作区位移。该场景的起止左上角相同，均为 (36, 36) 像素。一次实测的 9 帧包含 7 帧中间状态，补偿工作区滑动后，横纵坐标最大偏差均为 0 像素。这是窗口位置连续性检查，未比较两端合成器的完整像素，也未覆盖不同起止坐标的外观差异。
+
 ## 0.4.2 的 Super 键和蓝牙开关
 
 在「设置 → 主题 → Super 键外观」选择 `Super` 或 `⌘ Command`。也可搜索 `command`、`meta` 或「键帽」。默认显示 Super，选择值按 [PersonalizationConfig.qml](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/services/PersonalizationConfig.qml) 保存为 `text` 或 `command`。该设置只影响显示，Android 仍按 Meta 修饰位匹配。映射页、编辑器、窗口菜单和系统栏快捷键随之更新。窗口页的说明读取实际快捷键，包括 niri 键位和手动修改的组合。

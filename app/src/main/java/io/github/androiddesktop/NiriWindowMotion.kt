@@ -51,6 +51,7 @@ object NiriWindowMotion {
     // critically damped spring: damping ratio 1.0, mass 1, stiffness 800, epsilon 0.0001.
     // src/animation/spring.rs and mod.rs define the solution and its settle duration.
     private val boundsSpring = NiriDesktopSpring(800.0)
+    private val workspaceSpring = NiriDesktopSpring(1000.0)
     private const val WindowSpringMs = 325L
         private const val DockGenieOpenMs = 450L
     private const val DockGenieCloseMs = 450L
@@ -346,6 +347,7 @@ object NiriWindowMotion {
         sourceOffsetX: Int = 0,
         sourceOffsetY: Int = 0,
         onFinished: (() -> Unit)? = null,
+        followWorkspace: Boolean = false,
         apply: (Rect) -> Unit,
     ) {
         val running = activeBounds[view]
@@ -402,9 +404,10 @@ object NiriWindowMotion {
         }
         if (sizeChanges) apply(Rect(to))
         val base = if (sizeChanges) Rect(to) else layoutBefore
-        val motion = BoundsMotion(view, base, Rect(to), apply, onFinished, visualFrom, resize, oldContent)
+        val spring = if (followWorkspace) workspaceSpring else boundsSpring
+        val motion = BoundsMotion(view, base, Rect(to), apply, onFinished, visualFrom, resize, oldContent, spring)
         val animator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = boundsSpring.durationMs
+            duration = spring.durationMs
             interpolator = android.view.animation.LinearInterpolator()
             addUpdateListener {
                 if (activeBounds[view] === motion) {
@@ -1280,6 +1283,7 @@ object NiriWindowMotion {
         private val from: VisualBounds,
         private val resize: Boolean,
         private val oldContent: NiriResizeLayer?,
+        private val spring: NiriDesktopSpring,
     ) {
         var animator: ValueAnimator? = null
         var current = from
@@ -1290,7 +1294,7 @@ object NiriWindowMotion {
         }
 
         fun render(ms: Int) {
-            val progress = boundsSpring.progressAtMillis(ms)
+            val progress = spring.progressAtMillis(ms)
             val remaining = 1.0 - progress
             val left = target.left + (from.left - target.left) * remaining
             val top = target.top + (from.top - target.top) * remaining

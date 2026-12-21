@@ -985,6 +985,8 @@ internal fun MainActivity.DesktopHost.buildWindowActionItems(windowId: Int): Lis
                     actionItem(DesktopShortcutAction.WorkspaceDown),
                     actionItem(DesktopShortcutAction.MoveWorkspaceUp),
                     actionItem(DesktopShortcutAction.MoveWorkspaceDown),
+                    workspaceMoveMenu(windowId, wholeColumn = false, enabled = moveActionsEnabled),
+                    workspaceMoveMenu(windowId, wholeColumn = true, enabled = tiledActionsEnabled),
                     actionItem(DesktopShortcutAction.WorkspacePrevious),
                     actionItem(DesktopShortcutAction.Overview),
                     actionItem(DesktopShortcutAction.ToggleTabs, tiledOnly = true).copy(
