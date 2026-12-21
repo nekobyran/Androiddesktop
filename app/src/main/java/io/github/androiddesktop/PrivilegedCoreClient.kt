@@ -34,6 +34,7 @@ class PrivilegedCoreClient(context: Context) {
         val response: String,
     )
 
+    private val application = context.applicationContext
     private val authToken = CoreAuthTokenStore(context.applicationContext).ensureToken()
 
     fun connectBondedBluetooth(address: String): Result {
@@ -121,7 +122,7 @@ class PrivilegedCoreClient(context: Context) {
     }
 
 
-    fun createTrustedDisplay(width: Int, height: Int, densityDpi: Int, fps: Int, remote: Boolean = false): TrustedDisplayCreateResult {
+    fun createTrustedDisplay(width: Int, height: Int, densityDpi: Int, fps: Int, remote: Boolean = false, localSurface: Boolean = false): TrustedDisplayCreateResult {
         require(width in 160..4096) { "invalid trusted display width=$width" }
         require(height in 160..4096) { "invalid trusted display height=$height" }
         require(densityDpi in 80..1000) { "invalid trusted display density=$densityDpi" }
@@ -129,6 +130,21 @@ class PrivilegedCoreClient(context: Context) {
         val reclaim = reclaimOrphanSessionsOnce()
         if (!reclaim.success) {
             return TrustedDisplayCreateResult(false, null, "trusted display orphan reclaim failed: ${reclaim.response}")
+        }
+        if (localSurface && !remote) {
+            val service = ShizukuCoreBridge.get(application).surfaceService
+            if (service != null) {
+                val reply = try {
+                    service.createSurfaceDisplay(authToken, width, height, densityDpi, fps)
+                } catch (e: android.os.RemoteException) {
+                    android.util.Log.w("AndroiddesktopRender", "Surface service unavailable", e)
+                    null
+                }
+                if (reply != null && reply.startsWith("OK ")) return parseTrustedDisplay(reply)
+                if (reply != null && reply != "unavailable") {
+                    android.util.Log.w("AndroiddesktopRender", "Using AVC after $reply")
+                }
+            }
         }
         val command = "display-create|$width|$height|$densityDpi|$fps" + if (remote) "|remote" else ""
         val raw = request(
@@ -173,6 +189,9 @@ class PrivilegedCoreClient(context: Context) {
         if (!raw.success) return TrustedDisplayCreateResult(false, null, raw.response)
         return parseTrustedDisplay(raw.response)
     }
+
+    fun bindSurface(id: Int, surface: android.view.Surface): Boolean =
+        ShizukuCoreBridge.get(application).surfaceService?.bindDisplaySurface(authToken, id, surface) == true
 
     fun openDisplayStream(streamName: String, readTimeoutMs: Int): CoreLocalTransport.Connection =
         CoreLocalTransport.connectStream(streamName, authToken, readTimeoutMs)
@@ -422,7 +441,7 @@ class PrivilegedCoreClient(context: Context) {
             }
             val codec = fields.getValue("codec")
 
-            check(codec == "avc") { "unsupported codec=$codec" }
+            check(codec == "avc" || codec == "surface") { "unsupported codec=$codec" }
             val info = TrustedDisplayInfo(
                 displayId = fields.getValue("displayId").toInt(),
                 streamName = fields.getValue("streamName"),
@@ -434,7 +453,7 @@ class PrivilegedCoreClient(context: Context) {
                 trusted = trusted,
             )
             check(info.displayId >= 0) { "displayId=${info.displayId}" }
-            check(info.streamName.startsWith("adesktop_stream_")) { "invalid stream socket name" }
+            check(if (codec == "surface") info.streamName == "surface_${info.displayId}" else info.streamName.startsWith("adesktop_stream_")) { "invalid display endpoint" }
             check(info.width in 160..4096 && info.height in 160..4096) { "size=${info.width}x${info.height}" }
             check(info.densityDpi in 80..1000) { "density=${info.densityDpi}" }
             check(info.fps in 15..120) { "fps=${info.fps}" }

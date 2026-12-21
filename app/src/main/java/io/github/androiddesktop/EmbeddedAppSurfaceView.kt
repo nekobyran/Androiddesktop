@@ -81,6 +81,12 @@ class EmbeddedAppSurfaceView(
      */
     private var sessionDensityDpi = initialDensityDpi
     private var sessionFontScale = initialFontScale
+
+    // A small external display still needs a phone-sized logical short edge.
+    // Never change the device density or enlarge the backing buffer.
+    private fun fittedDensity(width: Int, height: Int): Int =
+        minOf(sessionDensityDpi, minOf(width, height) * 160 / 360).coerceIn(80, 1000)
+
     private val output = EmbeddedDisplayOutput.create(
         context,
         object : EmbeddedDisplayOutput.Listener {
@@ -113,6 +119,10 @@ class EmbeddedAppSurfaceView(
     private var workerCpuPercent = 100
     @Volatile private var resourcePolicyGeneration = 0L
     private val frameLimitLock = Any()
+    private var appliedDisplay = -1
+    private var appliedLimit = -1
+    private var appliedCpu = -1
+    private var lastInteractionMs = 0L
     private val displayVisibilityLock = Any()
     private var minimizedReleaseDelayMs = 8_000L
     private var unfocusedSinceMs = 0L
@@ -134,6 +144,8 @@ class EmbeddedAppSurfaceView(
     private var sessionInfo: PrivilegedCoreClient.TrustedDisplayInfo? = null
 
     private var decoder: TrustedDisplayDecoder? = null
+    private var directAttached = false
+    private val outputAttached get() = directAttached || decoder != null
     private var decoderGeneration = 0L
     private val codecOwnership = Any()
     private val debugLogging = context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
@@ -159,7 +171,7 @@ class EmbeddedAppSurfaceView(
     /** Actual fitted Surface size. Touch events arrive in this coordinate space. */
     private var lastViewWidth = 0
     private var lastViewHeight = 0
-            private val touchQueueLock = Any()
+    private val touchQueueLock = Any()
     private val touchQueue = ArrayDeque<TouchInput>()
     private var touchDrainScheduled = false
 
@@ -220,7 +232,7 @@ class EmbeddedAppSurfaceView(
             }
             existing != null -> {
                 updateOutputBufferSize(existing)
-                if (decoder == null && !frozen && !renderingSuspended &&
+                if (!outputAttached && !frozen && !renderingSuspended &&
                     (foregroundRequested || !launchAccepted)
                 ) startDecoder(existing, "reused display after output recreation")
             }
@@ -380,7 +392,7 @@ class EmbeddedAppSurfaceView(
                 coreClient.createTrustedDisplay(
                     requestedWidth,
                     requestedHeight,
-                    sessionDensityDpi.coerceIn(80, 1000),
+                    fittedDensity(requestedWidth, requestedHeight),
                     requestedFps,
                 )
             }.getOrElse { error ->
@@ -420,7 +432,7 @@ class EmbeddedAppSurfaceView(
                 return@executeWindowStart
             }
 
-            val profile = coreClient.setDisplayProfile(info.displayId, sessionDensityDpi, sessionFontScale)
+            val profile = coreClient.setDisplayProfile(info.displayId, info.densityDpi, sessionFontScale)
             if (!profile.success) {
                 releaseBackgroundDisplay(info.displayId)
                 post {
@@ -605,9 +617,8 @@ class EmbeddedAppSurfaceView(
 
         val requestedWidth = alignEven(viewWidth.coerceIn(MIN_DISPLAY_EDGE, MAX_DISPLAY_EDGE))
         val requestedHeight = alignEven(viewHeight.coerceIn(MIN_DISPLAY_EDGE, MAX_DISPLAY_EDGE))
-        val requestedFps = (display?.refreshRate ?: DEFAULT_FPS.toFloat())
-            .roundToInt()
-            .coerceIn(MIN_FPS, MAX_FPS)
+        val requestedFps = (sharedFrameBudgetFps.takeIf { it > 0 }
+            ?: display?.refreshRate?.roundToInt() ?: DEFAULT_FPS).coerceIn(15, MAX_FPS)
 
         CoreIoDispatcher.executeWindowStart {
             val coreStatus = ensureShellCore()
@@ -653,8 +664,9 @@ class EmbeddedAppSurfaceView(
                 coreClient.createTrustedDisplay(
                     requestedWidth,
                     requestedHeight,
-                    sessionDensityDpi.coerceIn(80, 1000),
+                    fittedDensity(requestedWidth, requestedHeight),
                     requestedFps,
+                    localSurface = !output.sameLayer,
                 )
             }.getOrElse { error ->
                 postTerminal(
@@ -673,7 +685,7 @@ class EmbeddedAppSurfaceView(
                 return@executeWindowStart
             }
 
-            val profile = coreClient.setDisplayProfile(info.displayId, sessionDensityDpi, sessionFontScale)
+            val profile = coreClient.setDisplayProfile(info.displayId, info.densityDpi, sessionFontScale)
             if (!profile.success) {
                 coreClient.releaseTrustedDisplay(info.displayId)
                 postTerminal("显示 DPI/文字配置失败：${profile.response}", coreConnected = true)
@@ -765,7 +777,7 @@ class EmbeddedAppSurfaceView(
         }
         // 50 ms perceived resize: the last confirmed frame already covers the new bounds, so the
         // window never flashes stale-size or black content while the core rebuilds the encoder.
-        showResizeSnapshot()
+        if (!directAttached) showResizeSnapshot()
         if (requestNanos > 0L) {
             // Perceived resize ends when the cached-frame overlay is presented, not when the
             // encoder finishes: the vsync timestamp of the next frame is the honest measure.
@@ -784,7 +796,7 @@ class EmbeddedAppSurfaceView(
                     packageName = targetPackage,
                     width = requestedWidth,
                     height = requestedHeight,
-                    densityDpi = sessionDensityDpi.coerceIn(80, 1000),
+                    densityDpi = fittedDensity(requestedWidth, requestedHeight),
                     fps = requestedFps,
                     live = true,
                 )
@@ -846,6 +858,7 @@ class EmbeddedAppSurfaceView(
                     "resizeLatency coreMs=${"%.2f".format(elapsedMs)} visualMs=${"%.2f".format(visualMs)}",
                 )
                 resizeSnapshotCoreDone = true
+                if (directAttached) hideResizeSnapshot()
                 requestLayout()
                 lastDisplayCreateMs = elapsedMs
                 publish(
@@ -939,6 +952,28 @@ class EmbeddedAppSurfaceView(
             terminalAndRelease("${displayLabel(info)} 已创建，但解码 Surface 无效", true)
             return
         }
+        if (info.codec == "surface") {
+            val generation = renderingGeneration
+            dispatchVisibility(windowFocused, generation) {
+                val attached = try {
+                    coreClient.bindSurface(info.displayId, surface)
+                } catch (e: Exception) {
+                    Log.w("AndroiddesktopRender", "Surface attach failed", e)
+                    false
+                }
+                post {
+                    if (released || decoderEpoch != decoderGeneration || generation != renderingGeneration) return@post
+                    if (!attached) {
+                        terminalAndRelease("虚拟显示无法绑定窗口画面", true)
+                        return@post
+                    }
+                    directAttached = true
+                    drainTouches(info.displayId)
+                    if (launchAccepted) verifyFirstFrame(info, 0) else launchOnTrustedDisplay(info, coreDetail)
+                }
+            }
+            return
+        }
         val physicalSize = android.graphics.Point().also { display?.getRealSize(it) }
         val activeDecoder = TrustedDisplayDecoder(
             streamName = info.streamName,
@@ -1010,7 +1045,11 @@ class EmbeddedAppSurfaceView(
                         decodedFrameSeen = true
                         if (confirmedDecoderGeneration == decoderGeneration &&
                             confirmedRenderingGeneration == renderingGeneration
-                        ) cacheConfirmedSurfaceFrame() else verifyFirstFrame(info, 0)
+                        ) {
+                            if (windowFocused && SystemClock.uptimeMillis() - lastInteractionMs < 2500L) {
+                                cacheConfirmedSurfaceFrame()
+                            }
+                        } else verifyFirstFrame(info, 0)
                         if (resizeSnapshotShown && resizeSnapshotCoreDone) hideResizeSnapshot()
                     }
                 }
@@ -1130,7 +1169,7 @@ class EmbeddedAppSurfaceView(
     }
 
     private fun verifyFirstFrame(info: PrivilegedCoreClient.TrustedDisplayInfo, attempt: Int) {
-        if (renderingSuspended || decoder == null) return
+        if (renderingSuspended || !outputAttached) return
         if (released || sessionInfo?.displayId != info.displayId || !launchAccepted) return
         if (hasConfirmedSurface()) return
         val probeEpoch = decoderGeneration
@@ -1145,7 +1184,9 @@ class EmbeddedAppSurfaceView(
             retryFirstFrame(info, attempt, "Surface 无效")
             return
         }
-        val bitmap = Bitmap.createBitmap(FRAME_PROBE_SIZE, FRAME_PROBE_SIZE, Bitmap.Config.ARGB_8888)
+        // Portrait-only apps can be letterboxed into a small strip on wide tiles.
+        val probeSize = if (directAttached && attempt >= 6) 128 else FRAME_PROBE_SIZE
+        val bitmap = Bitmap.createBitmap(probeSize, probeSize, Bitmap.Config.ARGB_8888)
         output.copyFrame(bitmap) { copied ->
             if (released || probeEpoch != decoderGeneration || renderEpoch != renderingGeneration ||
                 sessionInfo?.displayId != info.displayId
@@ -1156,7 +1197,7 @@ class EmbeddedAppSurfaceView(
             val visible = copied && WindowFrameCache.isVisibleFrame(bitmap)
             bitmap.recycle()
             val diagnostic = "copy=$copied visible=$visible decodedFrame=$decodedFrameSeen"
-            if (visible && decodedFrameSeen) {
+            if (visible && (decodedFrameSeen || directAttached)) {
                 confirmFirstFrameTask(info, attempt, diagnostic)
             } else {
                 retryFirstFrame(info, attempt, diagnostic)
@@ -1165,12 +1206,13 @@ class EmbeddedAppSurfaceView(
     }
 
     private fun completeFirstFrame(info: PrivilegedCoreClient.TrustedDisplayInfo, detail: String? = null) {
-        if (renderingSuspended || decoder == null) return
+        if (renderingSuspended || !outputAttached) return
         if (released || sessionInfo?.displayId != info.displayId || !launchAccepted) return
         if (confirmedDecoderGeneration == decoderGeneration && confirmedRenderingGeneration == renderingGeneration) return
         confirmedDecoderGeneration = decoderGeneration
         confirmedRenderingGeneration = renderingGeneration
         sessionFirstFrameConfirmed = true
+        if (directAttached) decodedFrameSeen = true
         cacheConfirmedSurfaceFrame()
         firstFrameDecoderRecoveryAttempts = 0
         firstFrameRelaunchAttempts = 0
@@ -1205,7 +1247,7 @@ class EmbeddedAppSurfaceView(
         attempt: Int,
         diagnostic: String,
     ) {
-        if (renderingSuspended || decoder == null) return
+        if (renderingSuspended || !outputAttached) return
         val probeEpoch = decoderGeneration
         val renderEpoch = renderingGeneration
         CoreIoDispatcher.execute {
@@ -1229,14 +1271,14 @@ class EmbeddedAppSurfaceView(
         attempt: Int,
         diagnostic: String,
     ) {
-        if (renderingSuspended || decoder == null) return
+        if (renderingSuspended || !outputAttached) return
         if (released || sessionInfo?.displayId != info.displayId) return
         if (attempt < FRAME_PROBE_RETRIES) {
             val probeEpoch = decoderGeneration
             val renderEpoch = renderingGeneration
             mainHandler.postDelayed(
                 { if (probeEpoch == decoderGeneration && renderEpoch == renderingGeneration) verifyFirstFrame(info, attempt + 1) },
-                FRAME_PROBE_DELAY_MS,
+                if (attempt < 5) 32L else if (directAttached && attempt < 11) 64L else FRAME_PROBE_DELAY_MS,
             )
             return
         }
@@ -1260,8 +1302,19 @@ class EmbeddedAppSurfaceView(
                     return@post
                 }
                 val taskStillPresent = taskStatus.success
-                if (renderingSuspended || decoder == null) return@post
+                if (renderingSuspended || !outputAttached) return@post
                 when {
+                    taskStillPresent && directAttached -> {
+                        // No decoder callback exists on this path. Leave the live surface
+                        // exposed even for an all-black app, without reporting a false first frame.
+                        if (launchPlaceholder.visibility == VISIBLE) hideLaunchPlaceholder()
+                        mainHandler.postDelayed({
+                            if (probeEpoch == decoderGeneration && renderEpoch == renderingGeneration) {
+                                verifyFirstFrame(info, FRAME_PROBE_RETRIES)
+                            }
+                        }, 2000L)
+                    }
+
                     taskStillPresent &&
                         firstFrameDecoderRecoveryAttempts < MAX_FIRST_FRAME_DECODER_RECOVERY_ATTEMPTS -> {
                         firstFrameDecoderRecoveryAttempts += 1
@@ -1383,7 +1436,7 @@ class EmbeddedAppSurfaceView(
             ) {
                 if (frameCache.put(frame)) {
                     sessionFrameCaptured = true
-                    if (decoder == null && foregroundRequested && !frozen) showLaunchPlaceholder()
+                    if (!outputAttached && foregroundRequested && !frozen) showLaunchPlaceholder()
                 } else frame.recycle()
             } else frame.recycle()
         }
@@ -1399,6 +1452,12 @@ class EmbeddedAppSurfaceView(
 
     private fun hideLaunchPlaceholder() {
         launchPlaceholder.animate().cancel()
+        if (directAttached) {
+            launchPlaceholder.visibility = GONE
+            launchPlaceholder.alpha = 1f
+            frameCache.unbind(snapshotView)
+            return
+        }
         launchPlaceholder.animate()
             .alpha(0f)
             .setDuration(180L)
@@ -1510,26 +1569,28 @@ class EmbeddedAppSurfaceView(
         if (frozen || !foregroundRequested || sharedFrameBudgetFps == 0) return
         val info = sessionInfo ?: return
         if (released) return
+        if (info.codec == "surface") return
         val elapsed = if (windowFocused) 0L else SystemClock.uptimeMillis() - unfocusedSinceMs
-        // A shared workspace budget already covers every visible producer. Letting
-        // the per-window idle limit change it on focus would replace the AVC codec
-        // during every handoff. Standalone windows without a shared budget keep
-        // their own idle setting.
-        val limit = if (sharedFrameBudgetFps > 0) {
-            sharedFrameBudgetFps
-        } else if (!windowFocused && elapsed >= unfocusedDelayMs) {
-            unfocusedFps
-        } else {
-            info.fps
-        }
+        // Rapid switches stay on the same codec. A genuinely idle tile honours
+        // the configured ceiling without displacing other windows' allocations.
+        val activeLimit = sharedFrameBudgetFps.takeIf { it > 0 } ?: info.fps
+        val limit = if (!windowFocused && elapsed >= unfocusedDelayMs) {
+            minOf(activeLimit, unfocusedFps)
+        } else activeLimit
         val focused = windowFocused
         val cpuPercent = workerCpuPercent
         val delayMs = unfocusedDelayMs
         WindowFrameLimitDispatcher.execute(focused) {
             synchronized(frameLimitLock) {
                 if (policyGeneration != resourcePolicyGeneration || released || !foregroundRequested || frozen) return@synchronized
+                if (appliedDisplay == info.displayId && appliedLimit == limit && appliedCpu == cpuPercent) {
+                    return@synchronized
+                }
                 val result = coreClient.setDisplayFrameLimit(info.displayId, limit, cpuPercent)
                 if (result.success) {
+                    appliedDisplay = info.displayId
+                    appliedLimit = limit
+                    appliedCpu = cpuPercent
                     Log.i(
                         "AndroiddesktopRender",
                         "frameLimit display=${info.displayId} fps=$limit workerCpuPercent=$cpuPercent focused=$focused " +
@@ -1540,7 +1601,7 @@ class EmbeddedAppSurfaceView(
                 }
             }
         }
-        if (sharedFrameBudgetFps <= 0 && !windowFocused && elapsed < unfocusedDelayMs) {
+        if (activeLimit > unfocusedFps && !windowFocused && elapsed < unfocusedDelayMs) {
             val task = Runnable { unfocusedRunnable = null; scheduleWindowResourcePolicy() }
             unfocusedRunnable = task
             mainHandler.postDelayed(task, unfocusedDelayMs - elapsed)
@@ -1582,6 +1643,10 @@ class EmbeddedAppSurfaceView(
                     "decoder=${decoder != null} suspended=$renderingSuspended",
             )
         } else {
+            renderingGeneration++
+            if (foregroundRequested) {
+                foregroundResumeStartNanos = SystemClock.elapsedRealtimeNanos()
+            }
             if (onResumedFrame != null) freezeResumeCallbacks += onResumedFrame
             Log.i(
                 "AndroiddesktopRender",
@@ -1626,7 +1691,7 @@ class EmbeddedAppSurfaceView(
             decoderGeneration++
             decoder = null
         }
-        if (foreground && !frozen && !renderingSuspended && decoder != null && currentState.launched) {
+        if (foreground && !frozen && !renderingSuspended && outputAttached && currentState.launched) {
             confirmedRenderingGeneration = renderingGeneration
             foregroundResumeStartNanos = 0L
             val requested = requestedSize()
@@ -1792,14 +1857,15 @@ class EmbeddedAppSurfaceView(
         sessionDensityDpi = densityDpi
         sessionFontScale = fontScale
         val info = sessionInfo ?: return
+        val fitted = fittedDensity(info.width, info.height)
         CoreIoDispatcher.executeDisplay {
-            val result = coreClient.setDisplayProfile(info.displayId, densityDpi, fontScale)
+            val result = coreClient.setDisplayProfile(info.displayId, fitted, fontScale)
             post {
                 val currentInfo = sessionInfo ?: return@post
                 if (released || currentInfo.displayId != info.displayId ||
                     sessionDensityDpi != densityDpi || sessionFontScale != fontScale) return@post
                 if (result.success) {
-                    sessionInfo = currentInfo.copy(densityDpi = densityDpi)
+                    sessionInfo = currentInfo.copy(densityDpi = fitted)
                     Log.i("AndroiddesktopScale", "displayProfile display=${info.displayId} density=$densityDpi fontScale=$fontScale taskRetained=true")
                 } else publish(currentState.copy(message = "显示配置更新失败：${result.response}"))
             }
@@ -1831,10 +1897,11 @@ class EmbeddedAppSurfaceView(
                     requiresDisplayResize(info, requestedWidth, requestedHeight)
                 ) {
                     coreClient.resizeTrustedDisplay(info.displayId, targetPackage,
-                        requestedWidth, requestedHeight, sessionDensityDpi, info.fps)
+                        requestedWidth, requestedHeight, fittedDensity(requestedWidth, requestedHeight), info.fps)
                         .takeIf { it.success }?.info
                 } else null
-                val result = coreClient.setDisplayVisible(info.displayId, true)
+                val result = if (info.codec == "surface") PrivilegedCoreClient.Result(true, "attach on output ready")
+                    else coreClient.setDisplayVisible(info.displayId, true)
                 post {
                     val currentInfo = sessionInfo ?: return@post
                     if (released || generation != renderingGeneration || currentInfo.displayId != info.displayId) return@post
@@ -1855,8 +1922,8 @@ class EmbeddedAppSurfaceView(
                         decodedFrameSeen = false
                     }
                     showLaunchPlaceholder()
-                    if (decoder == null && output.isReady) startDecoder(resumedInfo, "foreground restore")
-                    else if (decoder != null) verifyFirstFrame(resumedInfo, 0)
+                    if (!outputAttached && output.isReady) startDecoder(resumedInfo, "foreground restore")
+                    else if (outputAttached) verifyFirstFrame(resumedInfo, 0)
                     scheduleTrustedResize(requested[0], requested[1])
                 }
             }
@@ -1900,6 +1967,8 @@ class EmbeddedAppSurfaceView(
             if (released || (foregroundRequested && !frozen) || generation != renderingGeneration) return
             showLaunchPlaceholder()
             decoderGeneration++
+            directAttached = false
+            synchronized(touchQueueLock) { touchQueue.clear() }
             decoder?.stop()
             decoder = null
             renderingSuspended = true
@@ -1928,7 +1997,12 @@ class EmbeddedAppSurfaceView(
         val info = sessionInfo ?: return
         val action = event.actionMasked
         if (action !in SUPPORTED_TOUCH_ACTIONS) return
-        if (action == MotionEvent.ACTION_DOWN) requestFocus()
+        lastInteractionMs = event.eventTime
+        if (action == MotionEvent.ACTION_DOWN) {
+            var ancestor = parent
+            while (ancestor != null && ancestor !is NiriWindowLayer) ancestor = ancestor.parent
+            if (ancestor !is NiriWindowLayer || ancestor.ownsFocusGesture(event)) requestFocus()
+        }
 
         val viewWidth = lastViewWidth.coerceAtLeast(1)
         val viewHeight = lastViewHeight.coerceAtLeast(1)
@@ -1966,6 +2040,7 @@ class EmbeddedAppSurfaceView(
             .put("foreground_requested", foregroundRequested)
             .put("frozen", frozen)
             .put("rendering_suspended", renderingSuspended)
+            .put("direct_surface_attached", directAttached)
             .put("decoder_reference_attached", decoder != null)
             .put("decoder_running", decoder?.isRunning == true)
             .put("decoder_native_release", "unverified")
@@ -2122,7 +2197,7 @@ class EmbeddedAppSurfaceView(
                 done(ShellCommandResult(false, "错误：Android 窗口不支持操作 $action")); return
             }
         }
-        CoreIoDispatcher.executeInput {
+        CoreIoDispatcher.executeInput(info.displayId) {
             val result = runCatching(operation)
             mainHandler.post {
                 done(result.fold(
@@ -2146,20 +2221,23 @@ class EmbeddedAppSurfaceView(
     }
 
     private fun enqueueTouch(input: TouchInput) {
-        val scheduleDrain = synchronized(touchQueueLock) {
+        synchronized(touchQueueLock) {
             if (input.action == MotionEvent.ACTION_MOVE && touchQueue.lastOrNull()?.action == MotionEvent.ACTION_MOVE) {
                 touchQueue.removeLast()
             }
             touchQueue.addLast(input)
-            if (touchDrainScheduled) {
-                false
-            } else {
-                touchDrainScheduled = true
-                true
-            }
         }
-        if (!scheduleDrain) return
-        CoreIoDispatcher.executeInput {
+        // A waking direct display must get its real surface first. Sending DOWN
+        // earlier would attach the hidden automation sink and block the rebind.
+        if (sessionInfo?.codec != "surface" || directAttached) drainTouches(input.displayId)
+    }
+
+    private fun drainTouches(displayId: Int) {
+        synchronized(touchQueueLock) {
+            if (touchDrainScheduled || touchQueue.isEmpty()) return
+            touchDrainScheduled = true
+        }
+        CoreIoDispatcher.executeInput(displayId) {
             while (true) {
                 val next = synchronized(touchQueueLock) {
                     if (touchQueue.isEmpty()) {
@@ -2192,10 +2270,10 @@ class EmbeddedAppSurfaceView(
                 "touch failed display=${input.displayId} action=${input.action}: ${result.response}",
             )
         }
-        if (elapsedMs >= 8.0) {
+        if ((debugLogging && input.action == MotionEvent.ACTION_DOWN) || elapsedMs >= 8.0) {
             Log.d(
                 "AndroiddesktopPerf",
-                "input display=${input.displayId} target=$targetPackage action=${input.action} roundTripMs=${"%.2f".format(elapsedMs)}",
+                "input display=${input.displayId} target=$targetPackage action=${input.action} eventMs=${input.eventTimeMs} roundTripMs=${"%.2f".format(elapsedMs)}",
             )
         }
     }
@@ -2212,7 +2290,7 @@ class EmbeddedAppSurfaceView(
         val eventTime = event.eventTime.coerceAtLeast(downTime)
         val metaState = event.metaState
         val repeatCount = event.repeatCount
-        CoreIoDispatcher.executeInput {
+        CoreIoDispatcher.executeInput(info.displayId) {
             val result = coreClient.keyEvent(
                 info.displayId,
                 action,
@@ -2261,6 +2339,7 @@ class EmbeddedAppSurfaceView(
             showLaunchPlaceholder()
         }
         decoderGeneration++
+        directAttached = false
         resizeRunnable?.let(mainHandler::removeCallbacks)
         resizeRunnable = null
         decoder?.stop()
@@ -2315,6 +2394,8 @@ class EmbeddedAppSurfaceView(
     }
 
     private fun releaseCurrentDisplay() {
+        directAttached = false
+        synchronized(touchQueueLock) { touchQueue.clear() }
 
         decoder?.stop()
         decoder = null
@@ -2334,7 +2415,7 @@ class EmbeddedAppSurfaceView(
         currentState = state
         Log.i(
             "AndroiddesktopEmbed",
-            "target=$targetPackage displayId=${state.displayId} densityDpi=$sessionDensityDpi core=${state.coreConnected} launched=${state.launched} " +
+            "target=$targetPackage displayId=${state.displayId} densityDpi=${sessionInfo?.densityDpi ?: sessionDensityDpi} core=${state.coreConnected} launched=${state.launched} " +
                 "terminal=${state.terminalFailure} displayCreateMs=${state.displayCreateMs?.let { "%.2f".format(it) }} " +
                 "sessionReadyMs=${state.sessionReadyMs?.let { "%.2f".format(it) }} " +
                 "foregroundResumeMs=${state.foregroundResumeMs?.let { "%.2f".format(it) }} message=${state.message}",
@@ -2347,7 +2428,7 @@ class EmbeddedAppSurfaceView(
         super.onDetachedFromWindow()
     }
 
-    private fun alignEven(value: Int): Int = if (value and 1 == 0) value else value - 1
+    private fun alignEven(value: Int): Int = value and -2
     private fun applyLaunchSurfaceColors() {
         setBackgroundColor(Material3Tokens.SurfaceContainerLowest)
         // The SurfaceView owns a separate compositor layer. An opaque View background paints
@@ -2403,7 +2484,7 @@ class EmbeddedAppSurfaceView(
         const val MIN_FPS = 30
         const val MAX_FPS = 120
         const val FRAME_PROBE_SIZE = 48
-        const val FRAME_PROBE_RETRIES = 16
+        const val FRAME_PROBE_RETRIES = 20
         const val FRAME_PROBE_DELAY_MS = 220L
         const val MAX_FIRST_FRAME_DECODER_RECOVERY_ATTEMPTS = 1
         const val MAX_FIRST_FRAME_RELAUNCH_ATTEMPTS = 1

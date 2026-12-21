@@ -814,7 +814,7 @@ internal fun MainActivity.DesktopHost.buildWindowFreezeTarget(): WindowFreezeCon
                 val win = columnViews[windowId] as? BorderlessDesktopWindow ?: return
                 // SurfaceView 会「挖洞」把内容画在窗口层之上，仅靠 ImageView 盖不住它；
                 // 冻结时先把内嵌 Surface 隐藏，再由静态帧顶替，视觉上是一张定格的窗口画面。
-                embeddedSessions[windowId]?.visibility = View.GONE
+                embeddedSessions[windowId]?.visibility = View.INVISIBLE
                 // 需求 01：面板宿主（WebView / TextureView）也一并隐藏，避免冻结帧下透出仍在刷新的内容。
                 browserPanels[windowId]?.visibility = View.INVISIBLE
                 officePanels[windowId]?.visibility = View.INVISIBLE

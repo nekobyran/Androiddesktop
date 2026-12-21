@@ -1,6 +1,7 @@
 package io.github.androiddesktop;
 
 import android.os.ParcelFileDescriptor;
+import android.view.Surface;
 
 interface IShizukuCoreService {
     /**
@@ -19,5 +20,7 @@ interface IShizukuCoreService {
     String awaitCoreState(int timeoutMs) = 6;
     /** Connect in the authorized shell domain and transfer the connected socket through Binder. */
     ParcelFileDescriptor openCoreSocket(String name, int readTimeoutMs) = 7;
+    String createSurfaceDisplay(String token, int width, int height, int density, int fps) = 8;
+    boolean bindDisplaySurface(String token, int displayId, in Surface surface) = 9;
     void destroy() = 16777114;
 }

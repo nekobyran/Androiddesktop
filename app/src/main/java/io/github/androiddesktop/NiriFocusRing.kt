@@ -8,6 +8,7 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Shader
+import android.view.MotionEvent
 import android.view.ViewTreeObserver
 import android.widget.FrameLayout
 import kotlin.math.abs
@@ -125,6 +126,16 @@ internal class FocusRingPainter {
 
 /** Draw behind the real window children. No extra input surface, layout margin or z-order change. */
 internal class NiriWindowLayer(context: Context) : FrameLayout(context), ViewTreeObserver.OnPreDrawListener {
+    private var primaryPointer = MotionEvent.INVALID_POINTER_ID
+
+    // Android splits multi-touch into separate DOWN events for sibling windows.
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) primaryPointer = event.getPointerId(0)
+        return super.dispatchTouchEvent(event)
+    }
+
+    fun ownsFocusGesture(event: MotionEvent) = event.getPointerId(0) == primaryPointer
+
     private val painter = FocusRingPainter()
     private val viewport = RectF()
     private val bounds = RectF()

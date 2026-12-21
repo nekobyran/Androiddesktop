@@ -52,6 +52,27 @@ class ShizukuCoreUserService() : IShizukuCoreService.Stub() {
 
     override fun getCoreState(): String = currentCoreState()
 
+    override fun createSurfaceDisplay(token: String, width: Int, height: Int, density: Int, fps: Int): String {
+        if (coreThread?.isAlive != true) return "unavailable"
+        require(width in 160..4096 && height in 160..4096 && density in 80..1000 && fps in 15..120)
+        val identity = android.os.Binder.clearCallingIdentity()
+        try {
+            return ShellCoreMain.createSurfaceDisplay(token, width, height, density, fps)
+        } finally {
+            android.os.Binder.restoreCallingIdentity(identity)
+        }
+    }
+
+    override fun bindDisplaySurface(token: String, displayId: Int, surface: android.view.Surface): Boolean {
+        val identity = android.os.Binder.clearCallingIdentity()
+        try {
+            return ShellCoreMain.bindDisplaySurface(token, displayId, surface)
+        } finally {
+            surface.release()
+            android.os.Binder.restoreCallingIdentity(identity)
+        }
+    }
+
     override fun openCoreSocket(name: String, readTimeoutMs: Int): ParcelFileDescriptor {
         require(name == CoreLocalTransport.CONTROL_SOCKET || name.matches(Regex("adesktop_stream_[0-9]+_[0-9]+"))) {
             "Only desktop core sockets may be transferred"

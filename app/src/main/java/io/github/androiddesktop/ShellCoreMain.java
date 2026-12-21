@@ -59,7 +59,7 @@ import java.util.concurrent.TimeUnit;
  * third-party activities on current Android releases.
  */
 public final class ShellCoreMain {
-    private static String coreAuthToken;
+    private static volatile String coreAuthToken;
     /**
      * A released virtual display keeps its framework display id reserved by the input and window
      * services until every window hosted on it is gone. Releasing the display while its tasks are
@@ -543,7 +543,7 @@ public final class ShellCoreMain {
                             + " height=" + session.height
                             + " density=" + session.density
                             + " fps=" + session.fps
-                            + " codec=avc trusted=" + session.trusted;
+                            + " codec=" + (session.direct ? "surface" : "avc") + " trusted=" + session.trusted;
                 } catch (Throwable error) {
                     if (session != null) session.close();
                     return "ERR trusted-display-create " + errorChain(error);
@@ -624,7 +624,7 @@ public final class ShellCoreMain {
                             + " height=" + session.height
                             + " density=" + session.density
                             + " fps=" + session.fps
-                            + " codec=avc trusted=" + session.trusted;
+                            + " codec=" + (session.direct ? "surface" : "avc") + " trusted=" + session.trusted;
                 } catch (Throwable error) {
                     return "ERR trusted-display-resize " + errorChain(error);
                 }
@@ -2435,6 +2435,27 @@ public final class ShellCoreMain {
             }
         }
         throw new IllegalStateException("legacy mirror session ids exhausted");
+    }
+
+    static String createSurfaceDisplay(String token, int width, int height, int density, int fps) {
+        if (coreAuthToken == null || !validStreamToken(token)) return "unavailable";
+        try {
+            TrustedDisplaySession session = TrustedDisplaySession.createSurfaceDisplay(width, height, density, fps);
+            synchronized (DISPLAY_SESSIONS) {
+                DISPLAY_SESSIONS.put(session.displayId, session);
+            }
+            return "OK trustedDisplay displayId=" + session.displayId + " streamName=" + session.streamName
+                    + " width=" + width + " height=" + height + " density=" + density + " fps=" + fps
+                    + " codec=surface trusted=" + session.trusted;
+        } catch (Exception error) {
+            return "ERR direct display " + errorChain(error);
+        }
+    }
+
+    static boolean bindDisplaySurface(String token, int id, android.view.Surface surface) {
+        if (coreAuthToken == null || !validStreamToken(token)) return false;
+        TrustedDisplaySession session = displaySession(id);
+        return session != null && session.bindSurface(surface);
     }
 
     static boolean validStreamToken(String supplied) {

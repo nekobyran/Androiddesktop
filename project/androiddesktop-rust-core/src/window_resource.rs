@@ -65,7 +65,11 @@ pub(crate) fn plan(
     // visible producer at a usable minimum and never exceed its display rate.
     // Extra frames on uneven splits follow protected then window-id order.
     let floor = MIN_BACKGROUND_FPS.min(refresh);
-    let budget = (cpus * FRAME_BUDGET_PER_CORE)
+    // Four interactive tiles on an eight-core device can each use a full
+    // 60 Hz display. Keep the split unchanged across focus handoffs. Beyond
+    // four, reserve capacity for the compositor and the other app processes.
+    let per_core = if cpus >= 8 && live <= 4 { 30 } else { FRAME_BUDGET_PER_CORE };
+    let budget = (cpus * per_core)
         .min(live.saturating_mul(refresh))
         .max(live.saturating_mul(floor));
     let base = budget / live;
@@ -221,8 +225,8 @@ mod tests {
             VISIBLE | CONTROLLED, VISIBLE | CONTROLLED];
         let first = plan(&ids, &focused_first, &[4, 3, 2, 1], 8, 60);
         let second = plan(&ids, &focused_second, &[3, 4, 2, 1], 8, 60);
-        assert_eq!(&first[2..6], &[30, 30, 30, 30]);
-        assert_eq!(&second[2..6], &[30, 30, 30, 30]);
+        assert_eq!(&first[2..6], &[60, 60, 60, 60]);
+        assert_eq!(&second[2..6], &[60, 60, 60, 60]);
         assert_eq!(first, second);
     }
 

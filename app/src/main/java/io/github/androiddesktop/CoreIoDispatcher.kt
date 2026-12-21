@@ -37,14 +37,15 @@ object CoreIoDispatcher {
             }
         },
     )
-    private val inputExecutor: ExecutorService = Executors.newSingleThreadExecutor(
-        ThreadFactory { runnable ->
-            Thread(runnable, "Androiddesktop-core-input").apply {
+    // Preserve order per display without serializing independent gestures.
+    private val inputLanes = Array(2) { lane ->
+        Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "Androiddesktop-core-input-$lane").apply {
                 priority = Thread.NORM_PRIORITY + 1
                 isDaemon = true
             }
-        },
-    )
+        }
+    }
 
     fun execute(block: () -> Unit) {
         executor.execute(block)
@@ -62,7 +63,7 @@ object CoreIoDispatcher {
         windowStartExecutor.execute(block)
     }
 
-    fun executeInput(block: () -> Unit) {
-        inputExecutor.execute(block)
+    fun executeInput(displayId: Int, block: () -> Unit) {
+        inputLanes[displayId and 1].execute(block)
     }
 }

@@ -50,7 +50,7 @@ import java.util.concurrent.TimeUnit;
 
 /** Privileged capture, encoding and lifecycle of one retained Android display. */
 final class TrustedDisplaySession implements AutoCloseable {
-    private static final DisplayEncoderSlots ENCODERS = new DisplayEncoderSlots(6);
+    private static final DisplayEncoderSlots ENCODERS = new DisplayEncoderSlots(9);
     private static final int MIRROR_SOURCE_DISPLAY_ID = 0;
     private static final int STREAM_MAGIC = 0x41445631; // "ADV1"
     private static final int MAX_STREAM_PACKET_BYTES = 8 * 1024 * 1024;
@@ -94,6 +94,7 @@ final class TrustedDisplaySession implements AutoCloseable {
     volatile Surface encoderSurface;
     volatile VirtualDisplay virtualDisplay;
     volatile LegacyMirrorOutput legacyMirrorOutput;
+    final boolean direct;
     final LocalServerSocket streamServer;
     final Thread acceptThread;
     volatile Thread encodeThread;
@@ -159,9 +160,43 @@ final class TrustedDisplaySession implements AutoCloseable {
             throw new IllegalArgumentException("task display must not target the physical display");
         }
         this.streamServer = streamServer;
+        this.direct = streamServer == null;
+        if (direct) {
+            streamName = "surface_" + displayId;
+            acceptThread = null;
+            visible = false;
+            codedWidth = codedHeight = codedFrameLimit = 0;
+            return;
+        }
         this.streamName = streamServer.getLocalSocketAddress().getName();
         this.acceptThread = new Thread(this::acceptLoop, "Androiddesktop-display-accept-" + displayId);
         this.acceptThread.setDaemon(true);
+    }
+
+    // Local Binder clients can give the display compositor the real window
+    // Surface. There is no stream, encoder lease or decoder in this mode.
+    static TrustedDisplaySession createSurfaceDisplay(int width, int height, int density, int fps) throws Exception {
+        int uid = Process.myUid();
+        if (uid != Process.SHELL_UID && uid != Process.SYSTEM_UID && uid != 0) {
+            throw new SecurityException("invalid display owner");
+        }
+        boolean trusted = ShellContext.INSTANCE.checkPermission(
+                ADD_TRUSTED_DISPLAY_PERMISSION, Process.myPid(), uid) == PackageManager.PERMISSION_GRANTED;
+        int flags = buildDisplayFlags(trusted);
+        VirtualDisplay display = displayManager().createVirtualDisplay(
+                "Androiddesktop-local-" + Process.myPid() + "-" + System.nanoTime(),
+                width, height, density, null, flags);
+        if (display == null) throw new IllegalStateException("direct display creation rejected");
+        return new TrustedDisplaySession(width, height, density, fps, false, trusted, false,
+                null, null, display, null, display.getDisplay().getDisplayId(), flags, null);
+    }
+
+    synchronized boolean bindSurface(Surface target) {
+        if (!direct || closed || !target.isValid()) return false;
+        releaseHiddenInputLocked();
+        virtualDisplay.setSurface(target);
+        visible = true;
+        return true;
     }
 
     static TrustedDisplaySession create(int width, int height, int density, int fps, boolean replayRemoteGop) throws Exception {
@@ -185,7 +220,7 @@ final class TrustedDisplaySession implements AutoCloseable {
             try {
                 return allocate.call();
             } catch (MediaCodec.CodecException error) {
-                // Some OEM codecs exhaust their own capacity before the desktop reaches six.
+                // Some OEM codecs exhaust their own capacity before the desktop fills the 3x3 grid.
                 if (error.getErrorCode() != MediaCodec.CodecException.ERROR_INSUFFICIENT_RESOURCE
                         || !ENCODERS.reclaimOneIdle()) throw error;
             }
@@ -209,7 +244,7 @@ final class TrustedDisplaySession implements AutoCloseable {
             format.setInteger(MediaFormat.KEY_BIT_RATE, bitrate);
             format.setInteger(MediaFormat.KEY_FRAME_RATE, fps);
             format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
-            format.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000L);
+            if (replayRemoteGop) format.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000L);
             encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
             inputSurface = encoder.createInputSurface();
             encoder.start();
@@ -590,7 +625,7 @@ final class TrustedDisplaySession implements AutoCloseable {
     synchronized void resize(int width, int height, int density) throws Exception {
         if (closed) throw new IllegalStateException("display session already closed id=" + displayId);
         final boolean geometryChanged = width != this.width || height != this.height;
-        final boolean recreateEncoder = !mirror && geometryChanged && visible;
+        final boolean recreateEncoder = !direct && !mirror && geometryChanged && visible;
         if (recreateEncoder && encoder != null) {
             visible = false;
             virtualDisplay.setSurface(null);
@@ -619,7 +654,7 @@ final class TrustedDisplaySession implements AutoCloseable {
             // The config change is only meaningful when density actually changes: unrelated
             // geometry drags must not re-apply display configuration on every step.
             if (densityChanged) ActivityTaskRouter.applyDisplayConfiguration(displayId, density, fontScale);
-            if (geometryChanged && visible) {
+            if (geometryChanged && visible && !direct) {
                 // Live resize: swapEncoder moves the display and the new input surface itself,
                 // and the retired codec must not be drained (no join) on the interaction path.
                 swapEncoder(width, height, frameLimit, density, false, false);
@@ -650,7 +685,7 @@ final class TrustedDisplaySession implements AutoCloseable {
         workerCpuPercent = cpuPercent;
         encoderBudget.setPercent(cpuPercent);
         if (limit == frameLimit) return;
-        if (visible) replaceEncoder(width, height, limit, density);
+        if (visible && !direct) swapEncoder(width, height, limit, density, false, false);
         frameLimit = limit;
     }
 
@@ -682,12 +717,10 @@ final class TrustedDisplaySession implements AutoCloseable {
             format.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
             format.setInteger(MediaFormat.KEY_BIT_RATE, (int) Math.max(1_500_000L, Math.min(40_000_000L, (long) nextWidth * nextHeight * limit / 5)));
             format.setInteger(MediaFormat.KEY_FRAME_RATE, limit);
-            format.setInteger(MediaFormat.KEY_PRIORITY, limit < fps ? 1 : 0);
+            format.setInteger(MediaFormat.KEY_PRIORITY, 0);
             if (Build.VERSION.SDK_INT >= 29) format.setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, limit);
             format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
-            // Static windows keep their last decoded frame without asking hardware
-            // encoders to resend it continuously. New content still produces frames
-            // immediately and is capped by KEY_MAX_FPS_TO_ENCODER above.
+            if (mirror || replayRemoteGop) format.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000L);
             next.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
             nextSurface = next.createInputSurface();
             next.start();
@@ -706,10 +739,6 @@ final class TrustedDisplaySession implements AutoCloseable {
         codedFrameLimit = limit;
         encoderReleaseConfirmed = false;
         encoder = target.codec;
-    }
-
-    private void replaceEncoder(int nextWidth, int nextHeight, int limit, int nextDensity) throws Exception {
-        swapEncoder(nextWidth, nextHeight, limit, nextDensity, false);
     }
 
     private void swapEncoder(int nextWidth, int nextHeight, int limit, int nextDensity, boolean newProjection) throws Exception {
@@ -845,6 +874,10 @@ final class TrustedDisplaySession implements AutoCloseable {
                     for (EncodedPacket packet : remoteGop) {
                         writePacketLocked(output, packet.flags, packet.ptsUs, packet.data);
                     }
+                    if (!replayRemoteGop) {
+                        remoteGop.clear();
+                        remoteGopBytes = 0;
+                    }
                     requestSyncFrame();
                 }
             } catch (IOException error) {
@@ -864,17 +897,10 @@ final class TrustedDisplaySession implements AutoCloseable {
         synchronized (clientLock) {
             generation = ++encodeGeneration;
         }
-        final boolean background = codedFrameLimit < fps;
         encodeThread = new Thread(() -> {
             synchronized (clientLock) {
                 if (generation != encodeGeneration) return;
                 encoderTid = Process.myTid();
-            }
-            if (background) {
-                try { Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND); }
-                catch (SecurityException | IllegalArgumentException error) {
-                    System.err.println("display-encoder-priority display=" + displayId + " " + errorChain(error));
-                }
             }
             encodeLoop(codec, generation, budget);
         }, "Androiddesktop-display-encode-" + displayId);
@@ -985,6 +1011,14 @@ final class TrustedDisplaySession implements AutoCloseable {
 
     synchronized void setVisible(boolean requested, long releaseDelayMs) throws Exception {
         if (closed) throw new IllegalStateException("display session closed");
+        if (direct) {
+            // Showing requires the current Surface from the Binder owner.
+            if (!requested && visible) {
+                virtualDisplay.setSurface(null);
+                visible = false;
+            }
+            return;
+        }
         long releaseGeneration = ++idleReleaseGeneration;
         if (idleRelease != null) { idleRelease.cancel(false); idleRelease = null; }
         if (!requested) {
@@ -1096,7 +1130,7 @@ final class TrustedDisplaySession implements AutoCloseable {
         return "OK displayStats displayId=" + displayId
                 + " logicalWidth=" + width + " logicalHeight=" + height
                 + " codedWidth=" + codedWidth + " codedHeight=" + codedHeight
-                + " visible=" + visible + " encoderLive=" + (encoder != null)
+                + " direct=" + direct + " visible=" + visible + " encoderLive=" + (encoder != null)
                 + " encoderReleasePending=" + encoderReleasePending
                 + " encoderReleaseConfirmed=" + encoderReleaseConfirmed
                 + " frameLimitFps=" + frameLimit + " codedFrameLimitFps=" + codedFrameLimit
@@ -1318,7 +1352,7 @@ final class TrustedDisplaySession implements AutoCloseable {
                 }
                 if (closed || generation != encodeGeneration) break;
                 budget.beginWork();
-                final int index = codec.dequeueOutputBuffer(info, 10_000L);
+                final int index = codec.dequeueOutputBuffer(info, 250_000L);
                 if (generation != encodeGeneration) {
                     if (index >= 0) codec.releaseOutputBuffer(index, false);
                     break;
@@ -1415,7 +1449,10 @@ final class TrustedDisplaySession implements AutoCloseable {
                 ptsUs += mirrorPtsOffsetUs;
                 lastMirrorPtsUs = Math.max(lastMirrorPtsUs, ptsUs);
             }
-            if (replayRemoteGop && (flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
+            // A newly attached decoder must not wait for another UI change to
+            // receive the first keyframe of a static app.
+            if ((replayRemoteGop || (!mirror && streamOutput == null)) &&
+                    (flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
                 if ((flags & MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0) {
                     remoteGop.clear();
                     remoteGopBytes = 0;
@@ -1470,7 +1507,7 @@ final class TrustedDisplaySession implements AutoCloseable {
             remoteGopBytes = 0;
         }
         synchronized (renderLock) { renderLock.notifyAll(); }
-        closeQuietly(streamServer);
+        if (streamServer != null) closeQuietly(streamServer);
         synchronized (clientLock) {
             closeClientLocked();
         }

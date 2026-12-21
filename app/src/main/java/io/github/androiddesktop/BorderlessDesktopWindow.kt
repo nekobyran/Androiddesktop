@@ -594,12 +594,17 @@ class BorderlessDesktopWindow(
             // A scrolling child can disallow interception; a deliberate edge drag takes priority.
             super.requestDisallowInterceptTouchEvent(false)
         }
+        // Reattach the input target before Android hit-tests a frozen window.
+        val waking = event.actionMasked == MotionEvent.ACTION_DOWN && freezeOverlay?.visibility == View.VISIBLE
+        if (waking) onFocusRequested(windowId)
         val handled = super.dispatchTouchEvent(event)
         if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
             pendingResizeEdges = 0
         }
         when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> post(focusAfterTouch)
+            MotionEvent.ACTION_DOWN -> if (!waking && (parent as? NiriWindowLayer)?.ownsFocusGesture(event) != false) {
+                post(focusAfterTouch)
+            }
             // DesktopSwipe takes over the stream. A delayed focus would reopen the old workspace.
             MotionEvent.ACTION_CANCEL -> removeCallbacks(focusAfterTouch)
         }
