@@ -10,6 +10,14 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.random.Random
 
+internal data class WallpaperGeometry(
+    val angleDegrees: Double = Random.nextDouble(360.0),
+    val centerX: Float = Random.nextFloat(),
+    val centerY: Float = Random.nextFloat(),
+    val direction: Float = Random.nextFloat() * 4,
+    val count: Int = (4f + Random.nextFloat() * 20f).roundToInt(),
+)
+
 /** Independent AGSL implementation of Nyxuri's transition masks, using pre-scaled layers. */
 @RequiresApi(33)
 internal class WallpaperMask(
@@ -17,15 +25,11 @@ internal class WallpaperMask(
     private val outgoing: ImageView,
     private val effect: PaperEffect,
     settings: WallpaperRenderSettings,
-    random: Random = Random.Default,
+    private val geometry: WallpaperGeometry,
 ) {
     private val radius = settings.blurRadiusDp * image.resources.displayMetrics.density
     private val blur = if (radius > 0) RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP) else null
-    private val angle = random.nextDouble(2 * Math.PI)
-    private val centerX = random.nextFloat()
-    private val centerY = random.nextFloat()
-    private val direction = random.nextFloat() * 4
-    private val count = (4f + random.nextFloat() * 20f).roundToInt()
+    private val angle = Math.toRadians(geometry.angleDegrees)
 
     private fun shader(old: Boolean) = RuntimeShader(MASK).apply {
         setFloatUniform("mode", when (effect) {
@@ -37,10 +41,11 @@ internal class WallpaperMask(
             PaperEffect.Stripes -> if (old) 7f else 6f
             else -> error("Not a spatial transition")
         })
-        setFloatUniform("origin", centerX, centerY)
+        setFloatUniform("origin", geometry.centerX, geometry.centerY)
         setFloatUniform("axis", cos(angle).toFloat(), sin(angle).toFloat())
-        setFloatUniform("count", count.toFloat())
-        setFloatUniform("direction", direction)
+        setFloatUniform("count", geometry.count.toFloat())
+        setFloatUniform("direction", geometry.direction)
+        setFloatUniform("fillMode", ((image as? WallpaperImageView)?.mode ?: WallpaperScaleMode.Crop).shaderId.toFloat())
     }
 
     private val next = shader(false)
@@ -64,6 +69,7 @@ internal class WallpaperMask(
             uniform float2 origin;
             uniform float2 axis;
             uniform float direction;
+            uniform float fillMode;
             uniform float count;
             uniform float mode;
             uniform float p;
@@ -99,7 +105,12 @@ internal class WallpaperMask(
                 } else if (mode == 5.0) {
                     float stepPx = max(1.0, ceil(mix(min(size.x,size.y)*0.17, 1.0, p)));
                     float2 q = (floor(point / stepPx) + 0.5) * stepPx;
-                    half4 block = source.eval(clamp(q, float2(0.5), size-0.5));
+                    // Quantizing a partial cell may move its center past the texture.
+                    bool tile = fillMode >= 3.0 && fillMode <= 5.0;
+                    if (fillMode == 3.0 || fillMode == 5.0) q.x = mod(q.x, size.x);
+                    if (fillMode == 3.0 || fillMode == 4.0) q.y = mod(q.y, size.y);
+                    half4 block = !tile && (q.x > size.x || q.y > size.y)
+                        ? half4(0, 0, 0, 1) : source.eval(clamp(q, float2(0.5), size-0.5));
                     color = mix(block, color, half(smoothstep(0.75,1.0,p)));
                     mask = eased;
                 } else {
@@ -108,7 +119,8 @@ internal class WallpaperMask(
                     float range = abs(normal.x) + abs(normal.y);
                     float distanceAlong = dot(uv-0.5,normal);
                     if (mod(floor(lane * count),2.0) != 0.0) distanceAlong = -distanceAlong;
-                    float part = clamp((p - 0.1 * clamp(lane,0.0,1.0)) / 0.9, 0.0, 1.0);
+                    float delay = 0.1 * clamp(lane,0.0,1.0);
+                    float part = smoothstep(delay, delay + 0.9, p);
                     float d = distanceAlong - (part-0.5) * (range+0.01596);
                     float strength = 1.0-abs(2.0*part-1.0);
                     float shadow = 1.0 - smoothstep(0.0,0.009975,abs(d));

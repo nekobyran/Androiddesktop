@@ -614,3 +614,31 @@ Android 15 的 settingsPluginInstallLifecycle 使用真实设置面板和 hegimi
 [转场选择区](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/plugins/wallpaper/WallpaperPage.qml#L805-L838) 使用两行 [分段按钮](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/ui/StyledButtonGroup.qml)。首行五项、次行四项。按钮高 40 dp，间隔 4 dp，文字两侧共留 24 dp。按下增加 10 dp 宽度并缩至 0.97。300 毫秒形状动画使用 Qt 6.10.2 的双段 emphasized 曲线，色彩过渡为 200 毫秒。窄窗允许横向滚动。settings-motion.dat 末尾追加 301 个双精度采样和长度字段，新增 2412 字节，已有部分逐字节不变。
 
 Android 15 验收共七项。wallpaperTransitionPreferences 验证两处选择和单项还原。transitionSegmentLayout 检查布局、按压尺寸、缩放和九项文字像素，原尺寸见 test/longterm/effects174.png。overviewTransitionOutput 在桌面转场关闭时用 PixelCopy 分别读取七种效果的中间帧，检查颜色范围、最后请求、退出清理。wallpaperTransitionOutput 检查复用后的桌面输出。overviewWallpaperControlsAndEffects、independentOverviewImage 和 liveOverviewWallpaper 分别覆盖颜色处理、独立位图及视频与网页来源切换。中点检查不能证明 Qt 与 Android 的整段动画逐帧相同。
+
+## 0.6.4 壁纸转场逐帧核对
+
+以 [Nyxuri 的原始 QSB 着色器](https://github.com/ech678/Nyxuri/tree/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/plugins/wallpaper/shaders/qsb) 为参照。测试用的 [纹理输入](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/plugins/wallpaper/WallpaperTransitionSurface.qml#L286-L306) 使用 Qt Quick ShaderEffectSource，不用普通 Item 图层替代。两者对像素块中心处的插值不同。Android 使用原生 AGSL，不打包上游 QSB。
+
+- 条纹在各自的延迟之后再次缓动，修复条纹过早或过迟扫过部分区域的现象。
+- 像素化遇到不完整的末行、末列时，按填充模式在平铺方向回绕，非平铺模式中超出纹理的采样点填黑。保留相邻像素插值。
+- 淡入淡出按最接近的 8 位透明度取整，减少 Android 直接截断的偏差。
+
+### 测试条件和结果
+
+Qt Quick 6.10.2 使用 D3D11，Android 15 只读模拟器用 PixelCopy 抓取实际窗口。两端均为 64 × 40 像素，旧图纯红，新图为蓝与青色交替的 8 × 5 像素方块，裁切铺满。时长 1000 毫秒，线性进度，60 Hz 时间点取最接近的毫秒，包含首尾。固定角度 37 度、条纹 11 条、方向 1、圆心 (0.375, 0.625)，光圈按上游固定居中。通过设置进度并等到提交后取帧，不是屏幕录制，不评价掉帧或触摸延迟。
+
+| 效果 | 存在差异的帧数，共 61 帧 | 不同像素采样数 | 不同 RGBA 字节数 | 最大通道差 |
+| --- | ---: | ---: | ---: | ---: |
+| 淡入淡出 | 6 | 12903 | 19406 | 3 |
+| 擦除 | 4 | 160 | 200 | 1 |
+| 圆形展开 | 19 | 145 | 194 | 1 |
+| 条纹 | 48 | 1734 | 2253 | 1 |
+| 光圈绽放 | 10 | 66 | 80 | 1 |
+| 像素化 | 8 | 18201 | 19293 | 1 |
+| 传送门 | 12 | 72 | 93 | 1 |
+
+427 帧共 4372480 字节，不同 41519 字节。淡入淡出的不同字节数由 173006 降到 19406。像素化的最大通道差从 217 降到 1。仍有淡入淡出首帧的 40 个边缘像素通道差超过 1，未证实原因。没有对其他几何参数、铺图模式、多种屏幕尺寸、整屏、90 Hz 和 120 Hz 做同等验证。
+
+### 复现资料
+
+取上述固定提交的 wp_*.frag.qsb 放在 test/shortterm，按工程规则创建测试文件。用 command/longterm/Compare-WallpaperFrames.py 的 render 模式生成 test/longterm/wallpaper175-qt.rgba。Android 的 wallpaperFrameSequence 生成 wallpaper175.rgba，导出为 test/longterm/wallpaper175-android.rgba。compare 模式对照所有效果。此次初次取帧已经包含条纹缓动修正，随后只复验发生变化的淡入淡出和像素化，wallpaperEdgeFrames 输出 test/longterm/edges175.rgba，edges 模式用这两组新帧替换初次采样对应的两组。所有文件未缩放、未压缩，RGBA 每通道 8 位。

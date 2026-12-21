@@ -8,6 +8,7 @@ import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.pow
 import kotlin.math.sqrt
+import kotlin.math.roundToInt
 
 enum class PaperEffect(val key: String, val label: String) {
     Random("random", "随机"), None("none", "无转场"), Fade("fade", "淡入淡出"),
@@ -87,9 +88,10 @@ internal fun wallpaperBlend(
     effect: PaperEffect,
     durationMs: Int,
     settings: WallpaperRenderSettings,
+    geometry: WallpaperGeometry? = null,
 ): android.animation.ValueAnimator {
     val shader = if (Build.VERSION.SDK_INT >= 33 && effect != PaperEffect.Fade && incoming.isHardwareAccelerated)
-        WallpaperMask(incoming, outgoing, effect, settings) else null
+        WallpaperMask(incoming, outgoing, effect, settings, geometry ?: WallpaperGeometry()) else null
     return android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
         duration = durationMs.toLong()
         interpolator = android.view.animation.LinearInterpolator()
@@ -99,7 +101,10 @@ internal fun wallpaperBlend(
             if (Build.VERSION.SDK_INT >= 33 && shader != null) {
                 shader.render(p)
                 incoming.alpha = 1f
-            } else incoming.alpha = p
+            } else {
+                // View alpha is truncated when converted to the 8-bit surface opacity.
+                incoming.alpha = (p * 255f).roundToInt() / 255f
+            }
         }
     }
 }

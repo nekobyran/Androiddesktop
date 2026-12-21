@@ -236,6 +236,105 @@ class NiriWorkspaceIntegrationTest {
     @Test
     fun overviewTransitionOutput() = checkWallpaperOutput(false, overview = true)
 
+    private fun captureWallpaperFrame(
+        desktop: MainActivity.DesktopHost, surface: View, output: android.graphics.Bitmap,
+        animation: () -> android.animation.ValueAnimator, ms: Int,
+    ): IntArray {
+        val width = output.width
+        val height = output.height
+        val committed = java.util.concurrent.CountDownLatch(1)
+        runOnMain {
+            animation().currentPlayTime = ms.toLong()
+            surface.viewTreeObserver.registerFrameCommitCallback { committed.countDown() }
+            surface.invalidate()
+        }
+        assertTrue(committed.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        val done = java.util.concurrent.CountDownLatch(1)
+        val status = AtomicInteger(-1)
+        runOnMain {
+            val xy = IntArray(2)
+            surface.getLocationInWindow(xy)
+            android.view.PixelCopy.request(desktop.hostActivity.window,
+                Rect(xy[0], xy[1], xy[0]+width, xy[1]+height), output, {
+                    status.set(it)
+                    done.countDown()
+                }, android.os.Handler(android.os.Looper.getMainLooper()))
+        }
+        assertTrue(done.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        assertEquals(android.view.PixelCopy.SUCCESS, status.get())
+        return IntArray(width*height).also { output.getPixels(it,0,width,0,0,width,height) }
+    }
+
+    @Test
+    fun wallpaperFrameSequence() = captureSequence(PaperEffect.pool, "wallpaper175.rgba")
+
+    @Test
+    fun wallpaperEdgeFrames() = captureSequence(listOf(PaperEffect.Fade, PaperEffect.Pixelate), "edges175.rgba")
+
+    private fun captureSequence(effects: List<PaperEffect>, filename: String) {
+        assumeTrue(android.os.Build.VERSION.SDK_INT >= 33)
+        assumeFalse(AppMotion.reducedMotion(context))
+        val width = 64
+        val height = 40
+        val output = android.graphics.Bitmap.createBitmap(width, height, android.graphics.Bitmap.Config.ARGB_8888)
+        val pattern = android.graphics.Bitmap.createBitmap(width, height, android.graphics.Bitmap.Config.ARGB_8888)
+        for (y in 0 until height) for (x in 0 until width) {
+            val green = (x / 8 + y / 5) % 2
+            pattern.setPixel(x, y, android.graphics.Color.rgb(0, green * 255, 255))
+        }
+        lateinit var desktop: MainActivity.DesktopHost
+        lateinit var surface: FrameLayout
+        lateinit var incoming: WallpaperImageView
+        lateinit var outgoing: WallpaperImageView
+        lateinit var motion: android.animation.ValueAnimator
+        val geometry = WallpaperGeometry(37.0, .375f, .625f, 1f, 11)
+        withTabbedWorkspace(afterMove = {
+            try {
+                await("transition layers ready") { runOnMain { incoming.width == width && incoming.isHardwareAccelerated } }
+                await("transition window focused") { runOnMain { surface.hasWindowFocus() } }
+                context.openFileOutput(filename, Context.MODE_PRIVATE).buffered().use { stream ->
+                    val bytes = ByteArray(width * height * 4)
+                    for (effect in effects) {
+                        runOnMain {
+                            incoming.setRenderEffect(null)
+                            outgoing.setRenderEffect(null)
+                            incoming.alpha = 0f
+                            motion = wallpaperBlend(incoming, outgoing, WallpaperTransitions(effect, PaperEasing.Linear),
+                                effect, 1000, WallpaperRenderSettings.Default, geometry)
+                            motion.start()
+                            motion.pause()
+                        }
+                        for (i in 0..60) {
+                            val pixels = captureWallpaperFrame(desktop, surface, output, { motion }, (i * 1000 + 30) / 60)
+                            for ((j, color) in pixels.withIndex()) {
+                                bytes[j * 4] = (color ushr 16).toByte()
+                                bytes[j * 4 + 1] = (color ushr 8).toByte()
+                                bytes[j * 4 + 2] = color.toByte()
+                                bytes[j * 4 + 3] = (color ushr 24).toByte()
+                            }
+                            stream.write(bytes)
+                        }
+                        runOnMain { motion.cancel() }
+                    }
+                }
+            } finally {
+                runOnMain { desktop.rootLayer.removeView(surface) }
+            }
+        }) { host, _, _ ->
+            desktop = host
+            outgoing = WallpaperImageView(host.hostActivity).apply {
+                setImageDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.RED))
+            }
+            incoming = WallpaperImageView(host.hostActivity).apply { setImageBitmap(pattern) }
+            surface = FrameLayout(host.hostActivity).apply {
+                elevation = host.dp(80).toFloat()
+                addView(outgoing, FrameLayout.LayoutParams(-1, -1))
+                addView(incoming, FrameLayout.LayoutParams(-1, -1))
+            }
+            host.rootLayer.addView(surface, FrameLayout.LayoutParams(width, height, android.view.Gravity.CENTER))
+        }
+    }
+
     private fun checkWallpaperOutput(custom: Boolean, overview: Boolean = false) {
         assumeTrue(android.os.Build.VERSION.SDK_INT >= 33)
         assumeFalse(AppMotion.reducedMotion(context))
@@ -254,29 +353,7 @@ class NiriWorkspaceIntegrationTest {
         val width = 128
         val height = 80
         val output = android.graphics.Bitmap.createBitmap(width, height, android.graphics.Bitmap.Config.ARGB_8888)
-        fun frame(ms: Int): IntArray {
-            val committed = java.util.concurrent.CountDownLatch(1)
-            runOnMain {
-                animation().currentPlayTime = ms.toLong()
-                surface.viewTreeObserver.registerFrameCommitCallback { committed.countDown() }
-                surface.invalidate()
-            }
-            assertTrue(committed.await(5, java.util.concurrent.TimeUnit.SECONDS))
-            val done = java.util.concurrent.CountDownLatch(1)
-            val status = AtomicInteger(-1)
-            runOnMain {
-                val xy = IntArray(2)
-                surface.getLocationInWindow(xy)
-                android.view.PixelCopy.request(desktop.hostActivity.window,
-                    Rect(xy[0], xy[1], xy[0]+width, xy[1]+height), output, {
-                        status.set(it)
-                        done.countDown()
-                    }, android.os.Handler(android.os.Looper.getMainLooper()))
-            }
-            assertTrue(done.await(5, java.util.concurrent.TimeUnit.SECONDS))
-            assertEquals(android.view.PixelCopy.SUCCESS, status.get())
-            return IntArray(width*height).also { output.getPixels(it,0,width,0,0,width,height) }
-        }
+        fun frame(ms: Int) = captureWallpaperFrame(desktop, surface, output, ::animation, ms)
         withTabbedWorkspace(afterMove = {
             try {
                 await("wallpaper output ready") { runOnMain { surface.width == width && surface.isHardwareAccelerated } }
