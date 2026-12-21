@@ -126,6 +126,7 @@ internal class NiriTabIndicator(
     private var style = NiriTabStyle()
     private var owner: BorderlessDesktopWindow? = null
     private var focused = false
+    var dragged = false
     private var selectedId = -1
     private var centerOffset = 0
     private val thickness get() = (style.width * density).roundToInt().coerceAtLeast(1)
@@ -232,7 +233,7 @@ internal class NiriTabIndicator(
         }
         scaleX = frame.scaleX
         scaleY = frame.scaleY
-        alpha = frame.alpha
+        alpha = if (dragged) 0f else frame.alpha
         x = frame.x + frame.pivotX * (1f - scaleX) + dx * scaleX
         y = frame.y + frame.pivotY * (1f - scaleY) + dy * scaleY
         return true

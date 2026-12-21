@@ -113,6 +113,9 @@ class BorderlessDesktopWindow(
     private var handleStartLeft = 0
     private var handleStartTop = 0
     private var handleMoved = false
+    internal var tiledMove: NiriTileDrag? = null
+    private var tiledPress = false
+    private var ignoreHandle = false
     private var resizeEdges = 0
     private var pendingResizeEdges = 0
     private var resizeDownRawX = 0f
@@ -568,7 +571,7 @@ class BorderlessDesktopWindow(
         handle.contentDescription = context.desktopText(when {
             fullscreen -> "窗口操作：当前全屏，点击打开最小化、全屏还原、关闭菜单"
             freeformEnabled -> "窗口操作：自由模式，拖动移动，点击打开最小化、全屏、关闭菜单"
-            else -> "窗口操作：规则模式由窗口管理器排列，点击打开最小化、全屏、关闭菜单"
+            else -> "拖动手柄可插入其他列或拆成新列，点击打开窗口菜单"
         })
     }
 
@@ -702,6 +705,7 @@ class BorderlessDesktopWindow(
     }
 
     override fun onDetachedFromWindow() {
+        tiledMove?.detach(this)
         dismissActionMenu()
         resizeHud.animate().cancel()
         super.onDetachedFromWindow()
@@ -709,7 +713,7 @@ class BorderlessDesktopWindow(
 
     private fun handleTouch(view: View, event: MotionEvent): Boolean {
         when (event.actionMasked) {
-                        MotionEvent.ACTION_DOWN -> {
+            MotionEvent.ACTION_DOWN -> {
                 dismissActionMenu()
                 NiriWindowMotion.cancelBounds(this)
                 onFocusRequested(windowId)
@@ -720,26 +724,37 @@ class BorderlessDesktopWindow(
                 handleStartLeft = bounds.left
                 handleStartTop = bounds.top
                 handleMoved = false
+                tiledPress = !freeformEnabled && !fullscreen
+                ignoreHandle = false
                 parent?.requestDisallowInterceptTouchEvent(true)
                 return true
             }
+            MotionEvent.ACTION_POINTER_DOWN -> if (tiledPress) {
+                ignoreHandle = true
+                tiledMove?.cancel()
+                return true
+            }
             MotionEvent.ACTION_MOVE -> {
-                                if (fullscreen || !freeformEnabled) return true
-
+                if (fullscreen || ignoreHandle) return true
                 val dx = event.rawX - handleDownRawX
                 val dy = event.rawY - handleDownRawY
                 if (!handleMoved && (abs(dx) > touchSlop || abs(dy) > touchSlop)) handleMoved = true
-                if (handleMoved) {
+                if (handleMoved && tiledPress) {
+                    ignoreHandle = tiledMove?.move(this, event.rawX, event.rawY, dx, dy) != true
+                } else if (handleMoved && freeformEnabled) {
                     val left = handleStartLeft + dx.roundToInt()
                     val top = handleStartTop + dy.roundToInt()
                     applyWindowPosition(left, top)
                 }
                 return true
             }
-                        MotionEvent.ACTION_UP -> {
+            MotionEvent.ACTION_UP -> {
                 parent?.requestDisallowInterceptTouchEvent(false)
+                if (ignoreHandle) return true
                 if (!handleMoved) {
                     view.performClick()
+                } else if (tiledPress) {
+                    tiledMove?.drop(this, event.rawX, event.rawY)
                 } else {
                     notifyBoundsChanged()
                     onMoveFinished(windowId, currentBounds())
@@ -748,10 +763,15 @@ class BorderlessDesktopWindow(
             }
             MotionEvent.ACTION_CANCEL -> {
                 parent?.requestDisallowInterceptTouchEvent(false)
+                if (tiledPress) tiledMove?.cancel()
                 return true
             }
         }
         return false
+    }
+
+    internal fun cancelTiledPress() {
+        ignoreHandle = true
     }
 
     private fun showActionMenu(anchor: View = handle) {

@@ -773,6 +773,7 @@ internal fun MainActivity.DesktopHost.createManagedWindow(id: Int, content: View
         immersiveControls = windowApps[id]?.let(::mediaKind) in setOf(BuiltinMediaKind.Image, BuiltinMediaKind.Video),
     ).apply {
         tag = id
+        tiledMove = tileDrag
         setContent(content)
         if (settingsPanels.containsKey(id)) background.alpha = 0
         setTitleBarEffects(

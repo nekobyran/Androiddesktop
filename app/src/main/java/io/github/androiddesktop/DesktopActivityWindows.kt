@@ -501,6 +501,7 @@ internal fun MainActivity.DesktopHost.applyWorkspaceState(
     openingWindowId: Int? = null,
     animateLayout: Boolean = true,
 ) {
+    tileDrag.beforeLayout()
     with(windowManagementState) {
         with(hostActivity) {
             if (!isWindowLayerInitialized) return

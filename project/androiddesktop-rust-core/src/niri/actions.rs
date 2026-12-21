@@ -576,6 +576,67 @@ fn transfer_workspace(
     }
 }
 
+// Place one tile relative to a stable window id. The preview may omit its source
+// column, so a transient preview column number would be ambiguous here.
+fn place_window(
+    state: &mut NiriState,
+    visible: &HashSet<i32>,
+    source_id: i32,
+    anchor_id: i32,
+    position: i32,
+) {
+    if source_id == anchor_id || !visible.contains(&source_id) || !visible.contains(&anchor_id)
+        || !(0..=3).contains(&position)
+    {
+        return;
+    }
+    let (Some(index), Some(anchor_index)) = (state.window_index(source_id), state.window_index(anchor_id)) else {
+        return;
+    };
+    let source = state.windows[index].clone();
+    let anchor = state.windows[anchor_index].clone();
+    if source.floating || anchor.floating || source.maximized_to_edges || anchor.maximized_to_edges {
+        return;
+    }
+    let after = position % 2 == 1;
+    state.focused_window_id = source_id;
+    if position < 2 {
+        let has_siblings = state.windows.iter().any(|w| {
+            !w.floating && w.id != source_id && w.column_id == source.column_id
+        });
+        if has_siblings {
+            extract_focused_to_new_column(
+                state, index, source.column_id, anchor.column_sequence, width_fraction(&source),
+                source.maximized, after, visible,
+            );
+        } else {
+            let columns = state.columns(visible);
+            let from = target_column(&columns, &source).unwrap();
+            let to = target_column(&columns, &anchor).unwrap();
+            let slot = to + usize::from(after) - usize::from(from < to);
+            move_focused_column_to_slot(state, visible, |_| slot);
+        }
+        return;
+    }
+
+    if source.column_id != anchor.column_id {
+        append_to_column(state, index, anchor.column_id, anchor.column_sequence, width_fraction(&anchor));
+        reset_remaining_weight_if_alone(state, source.column_id, visible);
+    }
+    // Keep minimized rows in their slots even for a reorder within one column.
+    let mut order: Vec<_> = state.windows.iter().enumerate()
+        .filter(|(_, w)| !w.floating && w.column_id == anchor.column_id && visible.contains(&w.id))
+        .map(|(idx, w)| (w.row_index, idx))
+        .collect();
+    order.sort_unstable();
+    let mut ids: Vec<_> = order.iter().map(|&(_, idx)| idx).filter(|&idx| idx != index).collect();
+    let destination = ids.iter().position(|&idx| idx == anchor_index).unwrap() + usize::from(after);
+    ids.insert(destination, index);
+    for ((slot, _), idx) in order.into_iter().zip(ids) {
+        state.windows[idx].row_index = slot;
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn niri_transition(
     packed: &[i32],
@@ -598,6 +659,7 @@ pub fn niri_transition(
     state.resolve_focus(&visible);
 
     match action {
+        NIRI_ACTION_PLACE_WINDOW => place_window(&mut state, &visible, target_id, arg0, arg1),
         NIRI_ACTION_TRANSFER_WORKSPACE => {
             transfer_workspace(&mut state, &visible, target_id, arg0, arg1 != 0);
         }
@@ -1751,6 +1813,45 @@ mod tests {
             GAP,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn drag_places_rows_reorders_and_splits() {
+        let state = add(&add(&add(&empty(), 10, -1), 20, -1), 30, -1);
+        let ids = [10, 20, 30];
+        let place = |state: &[i32], id, anchor, side| {
+            niri_transition(state, &ids, NIRI_ACTION_PLACE_WINDOW, id, anchor, side, 0, 0,
+                VIEWPORT_WIDTH, VIEWPORT_HEIGHT, GAP).unwrap()
+        };
+        let before = place(&state, 30, 10, 0);
+        assert_eq!(window(&state, 30).column_id, window(&before, 30).column_id);
+        assert!(column_sequence(&before, 30) < column_sequence(&before, 10));
+        let joined = place(&before, 30, 10, 2);
+        assert_eq!(window(&joined, 30).column_id, window(&joined, 10).column_id);
+        assert_eq!(window(&joined, 30).row_index, 0);
+        let below = place(&joined, 30, 10, 3);
+        assert_eq!(window(&below, 30).row_index, 1);
+        let split = place(&below, 30, 20, 1);
+        assert!(column_sequence(&split, 30) > column_sequence(&split, 20));
+        assert_eq!(niri_snapshot(&split).unwrap().focused_window_id, 30);
+    }
+
+    #[test]
+    fn drag_rejects_hidden_anchors_and_preserves_minimized_row() {
+        let first = add(&empty(), 10, -1);
+        let col = window(&first, 10).column_id;
+        let state = add(&add(&first, 11, col), 12, col);
+        let ids = [10, 12];
+        let place = |state: &[i32], anchor| {
+            niri_transition(state, &ids, NIRI_ACTION_PLACE_WINDOW, 12, anchor, 2, 0, 0,
+                VIEWPORT_WIDTH, VIEWPORT_HEIGHT, GAP).unwrap()
+        };
+        let ignored = place(&state, 11);
+        assert_eq!(window(&ignored, 12).row_index, window(&state, 12).row_index);
+        let moved = place(&ignored, 10);
+        assert_eq!(window(&moved, 11).row_index, 1);
+        assert_eq!(window(&moved, 12).row_index, 0);
+        assert_eq!(window(&moved, 10).row_index, 2);
     }
 
     #[test]

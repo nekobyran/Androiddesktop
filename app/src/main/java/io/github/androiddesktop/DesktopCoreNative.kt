@@ -530,6 +530,10 @@ object DesktopCoreNative {
     external fun niriSwipe(distance: Float, velocity: Float, span: Float, low: Float, high: Float): FloatArray
 
     @JvmStatic
+    external fun niriDropTarget(rows: IntArray, x: Float, y: Float, scroll: Int, width: Int,
+                                height: Int, gap: Int, density: Float): IntArray
+
+    @JvmStatic
     external fun workspacePlan(
         current: Int, previous: Int, occupied: IntArray, action: Int,
         order: IntArray, moving: Int, targetIndex: Int, aboveFirst: Boolean,

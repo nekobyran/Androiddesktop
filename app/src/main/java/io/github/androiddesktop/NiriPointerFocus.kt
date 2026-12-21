@@ -113,7 +113,7 @@ internal class NiriPointerFocus {
         val spaces = windowManagementState.spaces
         if (!workspaceStarted || !isNiriManagerInitialized || !isWindowLayerInitialized ||
             !hostActivity.hasWindowFocus() || hasDismissibleDesktopOverlay() || KotlinDesignActionMenu.isOpen ||
-            spaces.swipe.inProgress || spaces.space(id) != spaces.current || id in spaces.hidden ||
+            spaces.swipe.inProgress || tileDrag.active || spaces.space(id) != spaces.current || id in spaces.hidden ||
             id in minimizedWindowIds || id in closingWindowIds || id in windowManagementState.fullscreenTransitions ||
             columnViews[id] !== frame || niriManager.isFocused(id)) return@with
         if (windowApps.any { (key, app) ->

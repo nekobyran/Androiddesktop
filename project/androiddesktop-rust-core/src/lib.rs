@@ -14,6 +14,7 @@ mod desktop_identity_migration;
 mod dock_windows;
 mod file_signature;
 mod niri;
+mod niri_drag;
 mod niri_gesture;
 mod shell_sampler;
 mod workspaces;

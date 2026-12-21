@@ -1811,6 +1811,7 @@ class DesktopSettingsPanel(
                 openPage(Category.Shortcuts.name)
             })
             addColumnSettings(this, state.columnLayout, state.tabStyle)
+            addDragSettings(this, state.tiledDrag)
             addPointerFocusSettings(this, state.pointerFocus)
             addFocusRingSettings(this, state.focusRing)
             addView(sectionHeader(ui("布局与动画")))

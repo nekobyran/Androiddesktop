@@ -74,6 +74,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         val applicationsState = DesktopActivityAppsState()
         val servicesState = DesktopActivityServicesState()
         val windowManagementState = DesktopActivityWindowsState()
+        val tileDrag = NiriTileDrag(this)
         val dockState = DesktopActivityDockState()
         val launcherState = DesktopActivityLauncherState()
         var rootLayer by this@MainActivity::rootLayer
@@ -1688,7 +1689,10 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (!hasFocus) desktopHost.windowManagementState.pointer.reset()
+        if (!hasFocus) {
+            desktopHost.windowManagementState.pointer.reset()
+            desktopHost.tileDrag.cancel()
+        }
         if (hasFocus) {
             applySystemBarVisibility(customization)
             scheduleShizukuCoreRecovery("window-focus-regained")
@@ -1767,6 +1771,10 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.keyCode == KeyEvent.KEYCODE_ESCAPE && desktopHost.tileDrag.active) {
+            if (event.action == KeyEvent.ACTION_DOWN) desktopHost.tileDrag.cancel()
+            return true
+        }
         if (::rootLayer.isInitialized) (rootLayer as? DesktopPointerRoot)?.key(event)
         if (event.keyCode == KeyEvent.KEYCODE_SHIFT_LEFT || event.keyCode == KeyEvent.KEYCODE_SHIFT_RIGHT) {
             dockShiftSlowMinimize = event.action == KeyEvent.ACTION_DOWN

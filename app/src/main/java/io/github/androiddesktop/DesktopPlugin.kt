@@ -112,6 +112,7 @@ internal enum class DesktopPlugin(val title: String) {
                 columnLayout = defaults.columnLayout,
                 pointerFocus = defaults.pointerFocus,
                 focusRing = defaults.focusRing,
+                tiledDrag = defaults.tiledDrag,
                 workspaceGestures = defaults.workspaceGestures,
                 followWorkspaceMove = defaults.followWorkspaceMove,
                 workspaceAboveFirst = defaults.workspaceAboveFirst,

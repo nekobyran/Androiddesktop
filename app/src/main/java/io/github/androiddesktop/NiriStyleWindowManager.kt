@@ -384,7 +384,20 @@ class NiriStyleWindowManager(private var gapPx: Int) {
         return commit(nativeTransition(ACTION_CONSUME_WINDOW))
     }
 
-    fun snapshot(): NiriWorkspaceState {
+    internal fun previewWithout(visible: IntArray): NiriWorkspaceState = snapshotOf(
+        DesktopCoreNative.niriLayout(packedState, visible, viewportWidth, viewportHeight,
+            gapPx, centerMode.code, centerSingle),
+    )
+
+    internal fun placeWindow(id: Int, anchor: Int, position: Int): NiriWorkspaceState {
+        val next = nativeTransition(ACTION_PLACE_WINDOW, id, anchor, position)
+        adaptiveGrid = false
+        return commit(next)
+    }
+
+    fun snapshot(): NiriWorkspaceState = snapshotOf(packedState)
+
+    private fun snapshotOf(packedState: IntArray): NiriWorkspaceState {
         require(packedState.size >= STATE_HEADER_WIDTH) { "Rust Niri state header is missing" }
         require(packedState[0] == STATE_SCHEMA) { "Unsupported Rust Niri schema ${packedState[0]}" }
         require((packedState.size - STATE_HEADER_WIDTH) % WINDOW_RECORD_WIDTH == 0) {
@@ -476,7 +489,7 @@ class NiriStyleWindowManager(private var gapPx: Int) {
         when (action) {
             ACTION_MOVE_UP, ACTION_MOVE_DOWN, ACTION_CONSUME_LEFT, ACTION_CONSUME_RIGHT,
             ACTION_SWAP_WINDOW_LEFT, ACTION_SWAP_WINDOW_RIGHT,
-            ACTION_EXPEL_WINDOW, ACTION_FOCUS_ROW_INDEX ->
+            ACTION_EXPEL_WINDOW, ACTION_FOCUS_ROW_INDEX, ACTION_PLACE_WINDOW ->
                 if (collapsedTabs.isEmpty()) visibleWindowIds else visibleWindowIds + collapsedTabs
             else -> visibleWindowIds
         },
@@ -552,5 +565,6 @@ class NiriStyleWindowManager(private var gapPx: Int) {
         const val ACTION_TRANSFER_WORKSPACE = 39
         const val ACTION_SWAP_WINDOW_LEFT = 40
         const val ACTION_SWAP_WINDOW_RIGHT = 41
+        const val ACTION_PLACE_WINDOW = 42
     }
 }
