@@ -3,6 +3,13 @@ package io.github.androiddesktop
 internal const val NEW_SPACE_ABOVE = -4
 internal const val NEW_SPACE_BELOW = -5
 
+internal data class OverviewDrop(
+    val space: Int,
+    val anchor: Int? = null,
+    val position: Int = 0,
+    val relativeTo: Int? = null,
+)
+
 internal fun MainActivity.DesktopHost.workspaceMoveMenu(
     id: Int,
     wholeColumn: Boolean,
@@ -61,6 +68,7 @@ internal fun MainActivity.DesktopHost.transferToSpace(
     moving: NiriWindowState,
     destination: Int,
     wholeColumn: Boolean,
+    placement: OverviewDrop? = null,
 ): NiriWorkspaceState {
     val state = windowManagementState.spaces
     val id = moving.windowId
@@ -78,15 +86,22 @@ internal fun MainActivity.DesktopHost.transferToSpace(
     }
     val anchor = targets.firstOrNull { it.windowId == state.focus[destination] }
         ?: targets.maxByOrNull { it.columnSeq }
-    val next = if (moving.floating) snapshot
-        else niriManager.transferWorkspace(id, anchor?.windowId, movingColumn)
+    val next = when {
+        moving.floating -> snapshot
+        placement?.anchor != null -> {
+            val scope = (targets.map { it.windowId } + id).distinct().toIntArray()
+            niriManager.placeWindow(id, placement.anchor, placement.position, scope)
+        }
+        else -> niriManager.transferWorkspace(id, anchor?.windowId, movingColumn)
+    }
     moved.forEach { state.assigned[it] = destination }
     if (movingColumn) {
         state.knownColumns.remove(key)
         state.knownColumns.add(destination to column)
         state.tabs.remove(key)?.let { state.tabs[destination to column] = it }
         state.tabOrder.remove(key)?.let { state.tabOrder[destination to column] = it }
-    } else if (!moving.floating && state.tabs[key] == id) {
+    } else if (!moving.floating && state.tabs[key] == id &&
+        (source != destination || next.focusedWindow?.columnId != column)) {
         val remaining = members.filter {
             it.windowId != id && it.windowId !in minimizedWindowIds && it.windowId !in closingWindowIds
         }
@@ -96,6 +111,13 @@ internal fun MainActivity.DesktopHost.transferToSpace(
     if (state.focus[source] in moved) {
         state.focus.remove(source)
         state.tabs[key]?.takeUnless { it in moved }?.let { state.focus[source] = it }
+    }
+    if (placement?.anchor != null) {
+        val placed = next.windows.first { it.windowId == id }
+        val targetKey = destination to placed.columnId
+        state.tabs.replace(targetKey, id)
+        state.activeRows[targetKey] = id
+        state.focus[destination] = id
     }
     return next
 }

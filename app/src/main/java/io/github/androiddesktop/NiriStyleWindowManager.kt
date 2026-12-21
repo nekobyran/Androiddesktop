@@ -389,8 +389,8 @@ class NiriStyleWindowManager(private var gapPx: Int) {
             gapPx, centerMode.code, centerSingle),
     )
 
-    internal fun placeWindow(id: Int, anchor: Int, position: Int): NiriWorkspaceState {
-        val next = nativeTransition(ACTION_PLACE_WINDOW, id, anchor, position)
+    internal fun placeWindow(id: Int, anchor: Int, position: Int, placementIds: IntArray? = null): NiriWorkspaceState {
+        val next = nativeTransition(ACTION_PLACE_WINDOW, id, anchor, position, scope = placementIds)
         adaptiveGrid = false
         return commit(next)
     }
@@ -484,9 +484,10 @@ class NiriStyleWindowManager(private var gapPx: Int) {
         arg1: Int = 0,
         arg2: Int = 0,
         arg3: Int = 0,
+        scope: IntArray? = null,
     ): IntArray = DesktopCoreNative.niriTransition(
         packedState,
-        when (action) {
+        scope ?: when (action) {
             ACTION_MOVE_UP, ACTION_MOVE_DOWN, ACTION_CONSUME_LEFT, ACTION_CONSUME_RIGHT,
             ACTION_SWAP_WINDOW_LEFT, ACTION_SWAP_WINDOW_RIGHT,
             ACTION_EXPEL_WINDOW, ACTION_FOCUS_ROW_INDEX, ACTION_PLACE_WINDOW ->

@@ -3,6 +3,8 @@ package io.github.androiddesktop
 import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Point
+import android.graphics.Rect
+import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.StateListDrawable
 import android.text.TextUtils
@@ -43,6 +45,9 @@ internal class NiriOverview(
     workspaceOf: (Int) -> Int,
     private val frameOf: (Int) -> View?,
     private val desktop: View,
+    private val dragStyle: NiriDragStyle,
+    private val canPlace: (Int) -> Boolean,
+    private val onDropWindow: (Int, OverviewDrop) -> Unit,
     private val wallpaper: OverviewWallpaper?,
     private val onPick: (space: Int, windowId: Int?) -> Unit,
     private val moveMenu: (windowId: Int, wholeColumn: Boolean) -> KotlinDesignActionMenu.Item,
@@ -52,9 +57,17 @@ internal class NiriOverview(
     private var spaces = catalog.orderedIds()
     private val current get() = catalog.current
     private val focusSurface = ColorUtils.blendARGB(M3.SurfaceContainer, M3.Primary, 0.12f)
-    private val grouped = windows.groupBy { workspaceOf(it.windowId) }
+    private var grouped = windows.groupBy { workspaceOf(it.windowId) }
     private val panel = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
     private val scroll = ScrollView(context)
+    private val instructions = TextView(context).apply {
+        with(M3) { bodyStyle(12f) }
+        maxLines = 1
+        ellipsize = TextUtils.TruncateAt.END
+        accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
+    }
+    private val help = context.desktopText(if (windows.isEmpty()) "点编号命名，长按编号调整顺序"
+        else "长按窗口拖放，上下合列，左右分列。拖入工作区间隙可新建工作区。")
     private val rows = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
         gravity = Gravity.CENTER_VERTICAL
@@ -97,7 +110,7 @@ internal class NiriOverview(
             insets
         }
         addView(panel, LayoutParams(MATCH_PARENT, MATCH_PARENT, Gravity.CENTER))
-        panel.addView(header(windows.isNotEmpty()), MATCH_PARENT, WRAP_CONTENT)
+        panel.addView(header(), MATCH_PARENT, WRAP_CONTENT)
         panel.addView(scroll, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
         scroll.isFillViewport = true
         scroll.isVerticalScrollBarEnabled = false
@@ -125,6 +138,14 @@ internal class NiriOverview(
             })
         }
         selected = initialSelection()
+    }
+
+    internal fun refreshDrop(windows: List<NiriWindowState>, windowId: Int) {
+        grouped = windows.groupBy { catalog.space(it.windowId) }
+        val id = catalog.space(windowId)
+        refreshRows(id)
+        val entry = workspaces.firstOrNull { it.space == id } ?: return
+        selected = Target(entry.index, entry.tiles.indexOfFirst { it.window.windowId == windowId })
     }
 
     internal fun refreshRows(id: Int) {
@@ -171,9 +192,10 @@ internal class NiriOverview(
             MeasureSpec.makeMeasureSpec(measuredHeight, MeasureSpec.EXACTLY))
     }
 
-    private fun header(hasWindows: Boolean) = LinearLayout(context).apply {
+    private fun header() = LinearLayout(context).apply {
         gravity = Gravity.CENTER_VERTICAL
-        setPaddingRelative(dp(8), 0, 0, dp(6))
+        background = M3.surface(M3.SurfaceContainer, dp(24))
+        setPaddingRelative(dp(16), dp(6), dp(6), dp(6))
         addView(LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             addView(TextView(context).apply {
@@ -181,10 +203,8 @@ internal class NiriOverview(
                 with(M3) { titleStyle(20f) }
                 ViewCompat.setAccessibilityHeading(this, true)
             })
-            addView(TextView(context).apply {
-                text = if (hasWindows) context.desktopText("点编号命名，长按拖动。窗口右上角可移动单窗或整列。") else context.desktopText("点编号命名，长按编号调整顺序")
-                with(M3) { bodyStyle(12f) }
-            })
+            instructions.text = help
+            addView(instructions)
         }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         addView(DesktopCapsuleControls.capsuleButton(
             context, R.drawable.ic_close_24, context.desktopText("关闭工作区概览"),
@@ -295,12 +315,18 @@ internal class NiriOverview(
         private val drag = DragStartHelper(this) { view, helper ->
             val hotspot = Point().also(helper::getTouchPosition)
             val shadow = object : View.DragShadowBuilder(view) {
+                override fun onDrawShadow(canvas: android.graphics.Canvas) {
+                    val save = canvas.saveLayerAlpha(null, 191)
+                    super.onDrawShadow(canvas)
+                    canvas.restoreToCount(save)
+                }
+
                 override fun onProvideShadowMetrics(size: Point, touch: Point) {
                     super.onProvideShadowMetrics(size, touch)
                     touch.set(hotspot.x.coerceIn(0, size.x), hotspot.y.coerceIn(0, size.y))
                 }
             }
-            !closing && view.startDragAndDrop(null, shadow, WindowDrag(window.windowId, space), 0)
+            !closing && view.startDragAndDrop(null, shadow, WindowDrag(window.windowId, space, view), View.DRAG_FLAG_OPAQUE)
         }
 
         init {
@@ -428,33 +454,38 @@ internal class NiriOverview(
         }
     }
 
-    private class WindowDrag(val windowId: Int, val from: Int)
+    private class WindowDrag(val windowId: Int, val from: Int, val source: View)
     private class WorkspaceDrag(val from: Int)
 
     private var dropRow: View? = null
-    private var dragY = 0
-    private var workspaceDrag: WorkspaceDrag? = null
-    private var scrollStep = 0
-    private val edgeScroll = object : Runnable {
-        override fun run() {
-            if (!scroll.canScrollVertically(scrollStep)) return
-            scroll.scrollBy(0, scrollStep)
-            highlight(rowAt(dragY))
-            scroll.postOnAnimation(this)
-        }
+    private var dragX = 0f
+    private var dragY = 0f
+    private var moving: WindowDrag? = null
+    private var reordering: WorkspaceDrag? = null
+    private var placement: OverviewDrop? = null
+    private var announced: OverviewDrop? = null
+    private var nextHint: Rect? = null
+    private val vertical = OverviewEdgeScroll(dragStyle.workspaceDelay, false, ::updateDrop)
+    private val horizontal = OverviewEdgeScroll(dragStyle.delay, true, ::updateDrop)
+    private val hint = GradientDrawable().apply {
+        setColor(0x807fc8ff.toInt())
+        cornerRadius = dp(12).toFloat()
+    }
+    private var hintVisible = false
+
+    private fun boundsOf(child: View) = Rect(0, 0, child.width, child.height).apply {
+        rows.offsetDescendantRectToMyCoords(child, this)
     }
 
-    private fun rowAt(y: Int): View? {
-        val position = y + scroll.scrollY - rows.top
-        for (index in spaces.indices) {
-            val row = rows.getChildAt(index)
-            if (position >= row.top && position < row.bottom) {
-                val drag = workspaceDrag
-                if (drag != null && (drag.from == spaces[index] || !catalog.movable(spaces[index]))) return null
-                return row
-            }
+    private fun showHint(rect: Rect?) {
+        if (rect == null || !dragStyle.hint) {
+            if (hintVisible) rows.overlay.remove(hint)
+            hintVisible = false
+            return
         }
-        return null
+        if (hint.bounds != rect) hint.bounds = rect
+        if (!hintVisible) rows.overlay.add(hint)
+        hintVisible = true
     }
 
     private fun highlight(row: View?) {
@@ -465,45 +496,147 @@ internal class NiriOverview(
     }
 
     private fun stopScrolling() {
-        workspaceDrag = null
-        scroll.removeCallbacks(edgeScroll)
-        scrollStep = 0
+        vertical.stop()
+        horizontal.stop()
+        moving = null
+        reordering = null
+        placement = null
+        announced = null
+        instructions.text = help
         highlight(null)
+        showHint(null)
+    }
+
+    private fun gapTarget(y: Int): OverviewDrop? {
+        val next = workspaces.firstOrNull { it.row.top > y }
+        val previous = workspaces.lastOrNull { it.row.bottom <= y }
+        val lower = previous?.row?.bottom ?: 0
+        val upper = next?.row?.top ?: rows.height
+        if (upper <= lower || y !in lower until upper) return null
+        val center = (lower + upper) / 2
+        val half = minOf(dp(4), (upper - lower) / 2)
+        nextHint = Rect(dp(12), center - half, rows.width - dp(12), center + half)
+        return when {
+            next == null -> previous?.let { OverviewDrop(NEW_SPACE_BELOW, relativeTo = it.space) }
+            previous == null -> OverviewDrop(NEW_SPACE_ABOVE, relativeTo = next.space)
+            else -> OverviewDrop(NEW_SPACE_BELOW, relativeTo = previous.space)
+        }
+    }
+
+    private fun tileTarget(entry: WorkspaceEntry, drag: WindowDrag, x: Int, y: Int): OverviewDrop? {
+        val strip = entry.strip ?: return null
+        val viewport = boundsOf(strip)
+        if (!viewport.contains(x, y)) return null
+        val source = grouped[drag.from]?.firstOrNull { it.windowId == drag.windowId } ?: return null
+        if (!dragStyle.enabled || source.floating || source.maximizedToEdges || !canPlace(drag.windowId)) return null
+        for (tile in entry.tiles) {
+            val window = tile.window
+            val bounds = boundsOf(tile)
+            if (x < bounds.left - dp(5) || x >= bounds.right + dp(5) || y !in bounds.top until bounds.bottom) continue
+            if (window.windowId == drag.windowId || window.floating || window.maximizedToEdges ||
+                !canPlace(window.windowId)) return null
+            // Each overview card represents one row (including inactive tabs).
+            // Ask the same Rust hit test as the normal desktop which edge is closest.
+            val row = intArrayOf(window.windowId, window.columnId, bounds.left, bounds.top,
+                bounds.right, bounds.bottom, 1)
+            val side = DesktopCoreNative.niriDropTarget(row, x.toFloat(), y.toFloat(), 0,
+                rows.width, rows.height, 0, resources.displayMetrics.density)[1]
+            val band = Rect(bounds)
+            when (side) {
+                0 -> band.right = band.left + band.width() / 3
+                1 -> band.left = band.right - band.width() / 3
+                2 -> band.bottom = band.top + band.height() / 3
+                3 -> band.top = band.bottom - band.height() / 3
+            }
+            if (band.intersect(viewport)) nextHint = band
+            return OverviewDrop(entry.space, window.windowId, side)
+        }
+        return null
+    }
+
+    private fun describeDrop(target: OverviewDrop?): String {
+        if (target == null) return help
+        val relative = target.relativeTo
+        if (relative != null) {
+            val label = if (target.space == NEW_SPACE_ABOVE) "在工作区 %d 上方新建工作区" else "在工作区 %d 下方新建工作区"
+            return context.desktopText(label).format(spaces.indexOf(relative) + 1)
+        }
+        val number = spaces.indexOf(target.space) + 1
+        val anchor = target.anchor ?: return context.desktopText("移到工作区 %d").format(number)
+        val name = grouped[target.space].orEmpty().first { it.windowId == anchor }.app.label
+        val label = when (target.position) {
+            0 -> "工作区 %d · 在 %s 左侧新建列"
+            1 -> "工作区 %d · 在 %s 右侧新建列"
+            2 -> "工作区 %d · 插入 %s 上方"
+            else -> "工作区 %d · 插入 %s 下方"
+        }
+        return context.desktopText(label).format(number, name)
+    }
+
+    private fun updateDrop() {
+        val x = dragX.toInt() + scroll.scrollX - rows.left
+        val y = dragY.toInt() + scroll.scrollY - rows.top
+        val entry = workspaces.firstOrNull { y in it.row.top until it.row.bottom }
+        val reorder = reordering
+        val drag = moving
+        placement = null
+        nextHint = null
+        when {
+            reorder != null -> highlight(entry?.takeIf {
+                it.space != reorder.from && catalog.movable(it.space)
+            }?.row)
+            drag != null && entry == null -> {
+                highlight(null)
+                placement = gapTarget(y)
+            }
+            drag != null && entry != null -> {
+                val target = tileTarget(entry, drag, x, y)
+                placement = target ?: OverviewDrop(entry.space).takeIf { entry.space != drag.from }
+                highlight(entry.row.takeIf { placement != null && dragStyle.hint })
+            }
+        }
+        showHint(nextHint)
+        if (announced != placement) {
+            announced = placement
+            instructions.text = describeDrop(placement)
+        }
+        val strip = entry?.strip
+        if (drag != null && strip != null) {
+            val box = boundsOf(strip)
+            val velocity = if (y in box.top until box.bottom) OverviewEdgeScroll.factor(
+                (x - box.left).toFloat(), box.width(), dp(dragStyle.edge)
+            ) * resources.displayMetrics.density * dragStyle.speed else 0f
+            horizontal.update(strip, velocity)
+        } else horizontal.stop()
+        val direction = if (dragX >= 0 && dragX < scroll.width)
+            OverviewEdgeScroll.factor(dragY, scroll.height, dp(dragStyle.workspaceEdge)) else 0f
+        // niri advances one workspace per 1500 logical units, before overview zoom.
+        val stride = (entry?.row?.height ?: workspaces.first().row.height) + dp(12)
+        val zoom = (1f - progress * 0.5f).coerceAtLeast(0.01f)
+        vertical.update(scroll, direction * stride * dragStyle.workspaceSpeed / (1500f * zoom))
     }
 
     private fun handleDrag(event: DragEvent): Boolean {
         val drag = event.localState
-        if (drag !is WindowDrag && drag !is WorkspaceDrag) return false
-        if (closing) return false
+        if (event.action == DragEvent.ACTION_DRAG_ENDED && drag is WindowDrag) drag.source.alpha = 1f
+        if (closing || drag !is WindowDrag && drag !is WorkspaceDrag) return false
         when (event.action) {
-            DragEvent.ACTION_DRAG_LOCATION -> {
-                workspaceDrag = drag as? WorkspaceDrag
-                dragY = event.y.toInt()
-                highlight(rowAt(dragY))
-                val edge = dp(40)
-                val step = when {
-                    dragY < edge -> -dp(6)
-                    dragY > scroll.height - edge -> dp(6)
-                    else -> 0
-                }
-                if (step != scrollStep) {
-                    scroll.removeCallbacks(edgeScroll)
-                    scrollStep = step
-                    if (step != 0) scroll.postOnAnimation(edgeScroll)
-                }
-            }
-            DragEvent.ACTION_DROP -> {
-                val row = rowAt(event.y.toInt())
-                stopScrolling()
-                val index = rows.indexOfChild(row ?: return false)
-                val space = spaces[index]
-                when (drag) {
-                    is WindowDrag -> {
-                        if (space == drag.from) return false
-                        onMove(drag.windowId, space, false)
-                    }
-                    is WorkspaceDrag -> {
-                        if (space == drag.from || !catalog.movable(space)) return false
+            DragEvent.ACTION_DRAG_STARTED -> if (drag is WindowDrag) drag.source.alpha = 0f
+            DragEvent.ACTION_DRAG_LOCATION, DragEvent.ACTION_DROP -> {
+                moving = drag as? WindowDrag
+                reordering = drag as? WorkspaceDrag
+                dragX = event.x
+                dragY = event.y
+                updateDrop()
+                if (event.action == DragEvent.ACTION_DROP) {
+                    val target = placement
+                    val row = dropRow
+                    stopScrolling()
+                    if (drag is WindowDrag) {
+                        if (target == null || catalog.space(drag.windowId) != drag.from) return false
+                        onDropWindow(drag.windowId, target)
+                    } else if (drag is WorkspaceDrag) {
+                        val space = spaces.getOrNull(rows.indexOfChild(row ?: return false)) ?: return false
                         post { if (isAttachedToWindow && !closing) reorder(drag.from, spaces.indexOf(space)) }
                     }
                 }

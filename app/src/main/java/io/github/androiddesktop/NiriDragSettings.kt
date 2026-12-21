@@ -9,6 +9,10 @@ data class NiriDragStyle(
     val edge: Int = 30,
     val delay: Int = 100,
     val speed: Int = 1500,
+    val workspaceEdge: Int = 50,
+    val workspaceDelay: Int = 100,
+    val workspaceSpeed: Int = 1500,
+    val keepOverview: Boolean = true,
 ) {
     fun write(editor: SharedPreferences.Editor) {
         editor.putBoolean("tiled_drag", enabled)
@@ -16,6 +20,10 @@ data class NiriDragStyle(
             .putInt("dnd_edge_width", edge)
             .putInt("dnd_edge_delay", delay)
             .putInt("dnd_edge_speed", speed)
+            .putInt("dnd_workspace_edge", workspaceEdge)
+            .putInt("dnd_workspace_delay", workspaceDelay)
+            .putInt("dnd_workspace_speed", workspaceSpeed)
+            .putBoolean("dnd_keep_overview", keepOverview)
     }
 
     companion object {
@@ -27,6 +35,10 @@ data class NiriDragStyle(
                 prefs.getInt("dnd_edge_width", defaults.edge).coerceIn(0, 120),
                 prefs.getInt("dnd_edge_delay", defaults.delay).coerceIn(0, 1000),
                 prefs.getInt("dnd_edge_speed", defaults.speed).coerceIn(100, 4000),
+                prefs.getInt("dnd_workspace_edge", defaults.workspaceEdge).coerceIn(0, 160),
+                prefs.getInt("dnd_workspace_delay", defaults.workspaceDelay).coerceIn(0, 1000),
+                prefs.getInt("dnd_workspace_speed", defaults.workspaceSpeed).coerceIn(100, 4000),
+                prefs.getBoolean("dnd_keep_overview", defaults.keepOverview),
             )
         }
     }
@@ -50,4 +62,13 @@ internal fun DesktopSettingsPanel.addDragSettings(parent: LinearLayout, style: N
     parent.addView(sliderRow(ui("边缘滚动最大速度"), style.speed, 100, 4000, " dp/s", defaults.speed, step = 50) {
         value -> save { copy(speed = value) }
     })
+    parent.addView(sectionHeader(ui("概览拖放")))
+    parent.addView(toggleRow(ui("松手后保留概览"), ui("拖放不切换当前工作区。关闭后退出概览，并按移动窗口的设置切换。"),
+        style.keepOverview, defaults.keepOverview) { value -> save { copy(keepOverview = value) } })
+    parent.addView(sliderRow(ui("工作区边缘触发高度"), style.workspaceEdge, 0, 160, " dp",
+        defaults.workspaceEdge, zeroLabel = ui("已关闭")) { value -> save { copy(workspaceEdge = value) } })
+    parent.addView(sliderRow(ui("工作区滚动延迟"), style.workspaceDelay, 0, 1000, " ms",
+        defaults.workspaceDelay, step = 10) { value -> save { copy(workspaceDelay = value) } })
+    parent.addView(sliderRow(ui("工作区滚动最大速度"), style.workspaceSpeed, 100, 4000, " dp/s",
+        defaults.workspaceSpeed, step = 50) { value -> save { copy(workspaceSpeed = value) } })
 }

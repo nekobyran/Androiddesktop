@@ -357,6 +357,7 @@ internal fun MainActivity.DesktopHost.switchSpace(
     progress: Float = 0f,
     velocity: Float = 0f,
     follow: Boolean = customization.followWorkspaceMove,
+    placement: OverviewDrop? = null,
 ) {
     val before = niriManager.snapshot()
     val row = moving?.let { id ->
@@ -364,11 +365,19 @@ internal fun MainActivity.DesktopHost.switchSpace(
     }
     val inserting = action == NEW_SPACE_ABOVE || action == NEW_SPACE_BELOW
     if (inserting && row == null) return
-    val reference = if (inserting) spaces.space(requireNotNull(row).windowId) else -1
+    val reference = if (inserting) placement?.relativeTo ?: spaces.space(requireNotNull(row).windowId) else -1
+    if (placement?.anchor != null) {
+        val target = before.windows.firstOrNull { it.windowId == placement.anchor } ?: return
+        if (target.floating || target.maximizedToEdges || target.windowId == moving ||
+            target.windowId in closingWindowIds || target.windowId in minimizedWindowIds ||
+            spaces.space(target.windowId) != action || row == null || row.floating ||
+            row.maximizedToEdges || row.windowId in minimizedWindowIds) return
+    }
     val plan = spaces.plan(action, targetIndex = reference)
     val old = spaces.current
     val destination = plan[0]
-    if (row != null && (spaces.space(row.windowId) == destination || action >= 0 && destination != action)) return
+    if (row != null && (spaces.space(row.windowId) == destination && placement?.anchor == null ||
+        action >= 0 && destination != action)) return
     val next = if (row != null && !follow) old else destination
     if (next == old && moving == null) {
         spaces.slide.clear()
@@ -389,10 +398,10 @@ internal fun MainActivity.DesktopHost.switchSpace(
             else frame to frame.currentBounds()
         }.toMap()
     } else emptyMap()
-    if (next == old && frames.isNotEmpty()) {
+    if (next == old && destination != old && frames.isNotEmpty()) {
         spaces.slide.send(this, old, frames.keys.map { it.windowId }.toSet(), direction)
     } else spaces.slide.clear()
-    val snapshot = if (row != null) transferToSpace(before, row, destination, wholeColumn) else before
+    val snapshot = if (row != null) transferToSpace(before, row, destination, wholeColumn, placement) else before
     if (animate && old != next) spaces.slide.outgoing(this, old)
     spaces.current = next
     if (next != old) spaces.previous = plan[1]
@@ -457,6 +466,26 @@ internal fun MainActivity.DesktopHost.createSpaceOverview(): NiriOverview {
         niriManager.snapshot().windows.filterNot { it.windowId in closingWindowIds },
         spaces::space, columnViews::get,
         desktop = windowLayer,
+        dragStyle = customization.tiledDrag,
+        canPlace = { id -> id !in minimizedWindowIds && id !in closingWindowIds &&
+            (columnViews[id] as? BorderlessDesktopWindow)?.fullscreen == false },
+        onDropWindow = { id, target ->
+            val overview = spaces.overview
+            if (id in columnViews && overview != null) {
+                val keep = customization.tiledDrag.keepOverview
+                if (!keep) overview.dismiss()
+                switchSpace(target.space, moving = id, placement = target,
+                    follow = !keep && customization.followWorkspaceMove)
+                // Do not replace the Android drag source before its end event is dispatched.
+                if (keep) overview.post {
+                    if (spaces.overview === overview && overview.openTarget) {
+                        overview.refreshDrop(niriManager.snapshot().windows.filterNot {
+                            it.windowId in closingWindowIds
+                        }, id)
+                    }
+                }
+            }
+        },
         wallpaper = if (customization.overviewPaper.enabled) OverviewWallpaper(
             hostActivity, customization, current = null,
             controller = if (isWallpaperControllerInitialized)

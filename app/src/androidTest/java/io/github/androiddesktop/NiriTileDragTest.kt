@@ -41,6 +41,231 @@ class NiriTileDragTest {
     }
 
     @Test
+    fun overviewPlacementAndWorkspaceGaps() {
+        val store = DesktopCustomizationStore(context)
+        val previous = store.load()
+        val workspaces = context.getSharedPreferences("androiddesktop.workspaces", Context.MODE_PRIVATE)
+        val named = workspaces.getString("named", null)
+        val onboarding = context.getSharedPreferences("androiddesktop.onboarding", Context.MODE_PRIVATE)
+        val old = onboarding.all["onboarding_complete_v1"] as Boolean?
+        try {
+            store.save(previous.copy(displayMode = DesktopDisplayMode.Desktop, windowMode = DesktopWindowMode.Rules,
+                workspaceAboveFirst = false, followWorkspaceMove = true, columnLayout = NiriColumnLayout(),
+                tiledDrag = NiriDragStyle(), tabStyle = NiriTabStyle()))
+            assertTrue(workspaces.edit().remove("named").commit())
+            assertTrue(onboarding.edit().putBoolean("onboarding_complete_v1", true).commit())
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                lateinit var host: MainActivity.DesktopHost
+                scenario.onActivity {
+                    host = field(it, "desktopHost") as MainActivity.DesktopHost
+                    host.openSettingsPage("Window", "工作区边缘触发高度")
+                }
+                val spaces = host.windowManagementState.spaces
+                val manager = host.niriManager
+                await("settings ready") { host.settingsPanels.isNotEmpty() && host.windowLayer.width > 0 &&
+                    host.hostActivity.hasWindowFocus() }
+                val first = main { host.settingsPanels.keys.first() }
+                val second = 91003
+                val start = spaces.current
+                val destination = main {
+                    val target = spaces.orderedIds().last()
+                    val app = DesktopApp("Notebook", "test.notebook", "N", "Overview placement")
+                    host.windowApps[second] = app
+                    val frame = host.createManagedWindow(second, TextView(host.hostActivity).apply {
+                        text = "Notebook"
+                        gravity = android.view.Gravity.CENTER
+                    })
+                    host.attachManagedWindow(second, frame, Rect(0, 0, 850, 450))
+                    val next = manager.addWindow(second, app, frame.currentBounds(), false, width = NiriColumnWidth.Half)
+                    host.applyWorkspaceState(next, animateLayout = false)
+                    host.switchSpace(target, moving = second, follow = false)
+                    assertEquals(start, spaces.current)
+                    assertEquals(target, spaces.space(second))
+                    spaces.tabs[target to manager.snapshot().windows.single { it.windowId == second }.columnId] = second
+                    target
+                }
+                lateinit var overview: NiriOverview
+                fun open() {
+                    main {
+                        overview = host.createSpaceOverview()
+                        overview.applyProgress(1f)
+                    }
+                    await("overview layout") { overview.isLaidOut && overview.height > 0 && host.hostActivity.hasWindowFocus() }
+                }
+                fun tile(id: Int): View {
+                    val list = field(overview, "workspaces") as List<*>
+                    return list.flatMap { (field(requireNotNull(it), "tiles") as List<*>).filterIsInstance<View>() }
+                        .single { (field(it, "window") as NiriWindowState).windowId == id }
+                }
+                fun rect(view: View): Rect {
+                    val loc = IntArray(2).also(view::getLocationOnScreen)
+                    return Rect(loc[0], loc[1], loc[0] + view.width, loc[1] + view.height)
+                }
+                var down = 0L
+                fun send(action: Int, x: Int, y: Int) {
+                    val now = SystemClock.uptimeMillis()
+                    if (action == MotionEvent.ACTION_DOWN) down = now
+                    val event = MotionEvent.obtain(down, now, action, x.toFloat(), y.toFloat(), 0)
+                    event.source = android.view.InputDevice.SOURCE_TOUCHSCREEN
+                    try { assertTrue(instrumentation.uiAutomation.injectInputEvent(event, true)) }
+                    finally { event.recycle() }
+                }
+                fun begin(id: Int) {
+                    val source = main { rect(tile(id)) }
+                    send(MotionEvent.ACTION_DOWN, source.centerX(), source.top + source.height() / 3)
+                    SystemClock.sleep(android.view.ViewConfiguration.getLongPressTimeout() + 300L)
+                    send(MotionEvent.ACTION_MOVE, source.centerX(), source.centerY())
+                    await("native drag started") { field(overview, "moving") != null }
+                }
+                fun placement() = field(overview, "placement") as? OverviewDrop
+                open()
+                val target = main { rect(tile(second)) }
+                val nearTop = target.top + 12
+                begin(first)
+                send(MotionEvent.ACTION_MOVE, target.left + 12, target.centerY())
+                await("left column preview") { placement() == OverviewDrop(destination, second, 0) }
+                send(MotionEvent.ACTION_MOVE, target.centerX(), nearTop)
+                await("insert above notebook") { placement() == OverviewDrop(destination, second, 2) }
+                val ready = java.util.concurrent.CountDownLatch(1)
+                main {
+                    assertEquals(0f, tile(first).alpha, 0f)
+                    assertTrue(field(overview, "hintVisible") as Boolean)
+                    val subtitle = field(overview, "instructions") as TextView
+                    assertEquals(overview.context.desktopText("工作区 %d · 插入 %s 上方").format(2, "Notebook"),
+                        subtitle.text.toString())
+                    overview.postOnAnimation { overview.postOnAnimation { ready.countDown() } }
+                }
+                assertTrue(ready.await(3, java.util.concurrent.TimeUnit.SECONDS))
+                assertEquals(start, spaces.space(first))
+                val capture = requireNotNull(instrumentation.uiAutomation.takeScreenshot())
+                context.openFileOutput("overview183.png", Context.MODE_PRIVATE).use {
+                    assertTrue(capture.compress(Bitmap.CompressFormat.PNG, 100, it))
+                }
+                send(MotionEvent.ACTION_UP, target.centerX(), nearTop)
+                await("placed across workspaces") {
+                    spaces.overview === overview && spaces.space(first) == destination &&
+                        field(tile(first), "space") == destination && tile(first).isLaidOut
+                }
+                main {
+                    val layout = manager.snapshot()
+                    val column = layout.windows.single { it.windowId == second }.columnId
+                    assertEquals(first, spaces.focus[destination])
+                    assertEquals(first, spaces.tabs[destination to column])
+                    assertTrue(second in spaces.hidden)
+                    assertEquals(listOf(first, second), layout.columns.single { it.columnId == column }.windows.map { it.windowId })
+                    assertEquals(start, spaces.current)
+                }
+                val gap = main {
+                    val rows = field(overview, "rows") as android.view.ViewGroup
+                    val index = spaces.orderedIds().indexOf(destination)
+                    val top = rect(rows.getChildAt(index))
+                    val bottom = rect(rows.getChildAt(index + 1))
+                    top.centerX() to (top.bottom + bottom.top) / 2
+                }
+                begin(first)
+                send(MotionEvent.ACTION_MOVE, gap.first, gap.second)
+                await("insert between workspaces") { placement()?.relativeTo == destination }
+                send(MotionEvent.ACTION_UP, gap.first, gap.second)
+                await("new workspace") {
+                    spaces.space(first) != destination && field(tile(first), "space") == spaces.space(first) &&
+                        tile(first).isLaidOut
+                }
+                main {
+                    assertEquals(start, spaces.current)
+                    assertEquals(destination, spaces.space(second))
+                    assertEquals(spaces.orderedIds().indexOf(destination) + 1, spaces.orderedIds().indexOf(spaces.space(first)))
+                    val current = manager.snapshot().windows.single { it.windowId == second }
+                    assertEquals(second, spaces.tabs[destination to current.columnId])
+                    assertNotEquals(current.columnId, manager.snapshot().windows.single { it.windowId == first }.columnId)
+                    assertTrue(spaces.orderedIds().last() !in spaces.assigned.values)
+                    repeat(6) { assertTrue(spaces.rename(spaces.orderedIds().last(), "Extra $it")) }
+                    overview.refreshRows(spaces.space(first))
+                }
+                await("overview ready for edge scroll") { tile(first).isLaidOut && tile(first).getGlobalVisibleRect(Rect()) }
+                val scroll = field(overview, "scroll") as android.widget.ScrollView
+                val edge = main { rect(scroll) }
+                val originalY = main { scroll.scrollY }
+                val originalSpace = spaces.space(first)
+                begin(first)
+                send(MotionEvent.ACTION_MOVE, edge.centerX(), edge.bottom - 2)
+                await("drag edge scroll") { scroll.scrollY > originalY + 30 }
+                send(MotionEvent.ACTION_CANCEL, edge.centerX(), edge.bottom - 2)
+                await("cancel drag") { field(overview, "moving") == null }
+                main {
+                    assertEquals(originalSpace, spaces.space(first))
+                    assertEquals(1f, tile(first).alpha, 0f)
+                    assertFalse(field(overview, "hintVisible") as Boolean)
+                    assertEquals(start, spaces.current)
+                    assertNull(placement())
+                    assertTrue(spaces.overview === overview)
+                }
+            }
+        } finally {
+            store.save(previous)
+            assertTrue(workspaces.edit().putString("named", named).commit())
+            val edit = onboarding.edit()
+            if (old == null) edit.remove("onboarding_complete_v1") else edit.putBoolean("onboarding_complete_v1", old)
+            assertTrue(edit.commit())
+        }
+    }
+
+    @Test
+    fun closeOverviewAndFollowEmptyDrop() {
+        val store = DesktopCustomizationStore(context)
+        val original = store.load()
+        val onboarding = context.getSharedPreferences("androiddesktop.onboarding", Context.MODE_PRIVATE)
+        val old = onboarding.all["onboarding_complete_v1"] as Boolean?
+        try {
+            store.save(original.copy(displayMode = DesktopDisplayMode.Desktop, windowMode = DesktopWindowMode.Rules,
+                followWorkspaceMove = true, workspaceAboveFirst = false, tiledDrag = NiriDragStyle()))
+            assertTrue(onboarding.edit().putBoolean("onboarding_complete_v1", true).commit())
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                lateinit var host: MainActivity.DesktopHost
+                scenario.onActivity {
+                    host = field(it, "desktopHost") as MainActivity.DesktopHost
+                    host.openSettingsPage("Window", "松手后保留概览")
+                }
+                fun switch(): SettingsSwitch? {
+                    val settings = host.settingsPanels.values.firstOrNull() ?: return null
+                    val hits = ArrayList<View>()
+                    settings.findViewsWithText(hits, settings.context.desktopText("松手后保留概览"),
+                        View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION)
+                    return hits.filterIsInstance<SettingsSwitch>().singleOrNull()
+                }
+                await("overview preference") { switch()?.getGlobalVisibleRect(Rect()) == true }
+                val spaces = host.windowManagementState.spaces
+                val window = main { host.settingsPanels.keys.first() }
+                val destination = main { spaces.orderedIds().last() }
+                val overview = main {
+                    requireNotNull(switch()).performClick()
+                    assertFalse(store.load().tiledDrag.keepOverview)
+                    assertTrue(SettingsSearch.find(host.hostActivity, "dnd-edge-workspace-switch", DesktopDisplayMode.Desktop)
+                        .any { it.anchor == "工作区边缘触发高度" })
+                    host.createSpaceOverview().apply { applyProgress(1f) }
+                }
+                await("ready to move") { overview.isLaidOut }
+                main {
+                    @Suppress("UNCHECKED_CAST")
+                    val drop = field(overview, "onDropWindow") as (Int, OverviewDrop) -> Unit
+                    drop(window, OverviewDrop(destination))
+                }
+                await("overview closes and follows") { spaces.overview == null && spaces.current == destination }
+                main {
+                    assertTrue(host.niriManager.isFocused(window))
+                    assertTrue(host.columnViews.getValue(window).isShown)
+                    assertEquals(destination, spaces.space(window))
+                    assertNotEquals(destination, spaces.orderedIds().last())
+                }
+            }
+        } finally {
+            store.save(original)
+            val edit = onboarding.edit()
+            if (old == null) edit.remove("onboarding_complete_v1") else edit.putBoolean("onboarding_complete_v1", old)
+            assertTrue(edit.commit())
+        }
+    }
+
+    @Test
     fun handleDragAndDrop() {
         val store = DesktopCustomizationStore(context)
         val previous = store.load()
