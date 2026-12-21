@@ -235,6 +235,7 @@ internal class DesktopShortcutMap(
             ToggleFullscreen, MinimizeWindow, CloseWindow, ToggleFloating, SwitchFloatingTilingFocus,
             ToggleTabs, MaximizeEdges -> "窗口与标签"
             FocusPrevious, FocusNext, FocusUp, FocusDown, FocusFirst, FocusLast,
+            SwapWindowLeft, SwapWindowRight, SwapLeftStay, SwapRightStay,
             MovePrevious, MoveNext, MoveUp, MoveDown, MoveFirst, MoveLast,
             CenterColumn, CenterVisible -> "聚焦与移动"
             ColumnThird, ColumnHalf, ColumnTwoThirds, ColumnFull, CycleWidth, CycleWidthBack,
@@ -242,6 +243,7 @@ internal class DesktopShortcutMap(
             HeightThird, HeightHalf, HeightTwoThirds, HeightFull, CycleHeight, ResetHeight,
             GrowHeight, ShrinkHeight -> "行高"
             ConsumeWindow, ExpelWindow, ConsumeLeft, ConsumeRight -> "合并与拆列"
+            FocusWindowOrWorkspaceUp, FocusWindowOrWorkspaceDown,
             WorkspaceUp, WorkspaceDown, MoveWorkspaceUp, MoveWorkspaceDown, WorkspacePrevious -> "工作区"
             FocusSpace1, FocusSpace2, FocusSpace3, FocusSpace4, FocusSpace5,
             FocusSpace6, FocusSpace7, FocusSpace8, FocusSpace9 -> "切换工作区"

@@ -1280,6 +1280,9 @@ pub fn shortcut_default(action: i32) -> Result<i64, String> {
         68 => shortcut_pack(34, true, false, false, true), // Expand column to available width
         69 => shortcut_pack(41, false, false, false, true), // Maximize window to edges
         70 => shortcut_pack(76, false, false, true, true), // Show shortcut map
+        71 | 72 => shortcut_pack(21 + action - 71, false, false, true, true), // Swap and follow
+        73 | 74 => shortcut_pack(21 + action - 73, true, false, true, true), // Swap in place
+        75 | 76 => shortcut_pack(19 + action - 75, false, false, true, true), // Window or workspace
         _ => return Err(format!("unknown shortcut action id: {action}")),
     };
     Ok(packed)

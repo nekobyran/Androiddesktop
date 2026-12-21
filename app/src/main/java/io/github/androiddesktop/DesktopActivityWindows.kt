@@ -850,6 +850,9 @@ internal fun MainActivity.DesktopHost.isRepeatableDesktopAction(action: DesktopS
     when (action) {
         DesktopShortcutAction.FocusPrevious, DesktopShortcutAction.FocusNext,
         DesktopShortcutAction.FocusUp, DesktopShortcutAction.FocusDown,
+        DesktopShortcutAction.FocusWindowOrWorkspaceUp, DesktopShortcutAction.FocusWindowOrWorkspaceDown,
+        DesktopShortcutAction.SwapWindowLeft, DesktopShortcutAction.SwapWindowRight,
+        DesktopShortcutAction.SwapLeftStay, DesktopShortcutAction.SwapRightStay,
         DesktopShortcutAction.MovePrevious, DesktopShortcutAction.MoveNext,
         DesktopShortcutAction.GrowWidth, DesktopShortcutAction.ShrinkWidth,
         DesktopShortcutAction.GrowHeight, DesktopShortcutAction.ShrinkHeight,
@@ -891,9 +894,17 @@ internal fun MainActivity.DesktopHost.buildWindowActionItems(windowId: Int): Lis
             actionItem(DesktopShortcutAction.FocusNext),
             actionItem(DesktopShortcutAction.FocusUp),
             actionItem(DesktopShortcutAction.FocusDown),
+            actionItem(DesktopShortcutAction.FocusWindowOrWorkspaceUp),
+            actionItem(DesktopShortcutAction.FocusWindowOrWorkspaceDown),
             actionItem(DesktopShortcutAction.SwitchFloatingTilingFocus),
         )
+        val left = tiledActionsEnabled && swapNeighbor(windowId, false) != null
+        val right = tiledActionsEnabled && swapNeighbor(windowId, true) != null
         val moveItems = listOf(
+            actionItem(DesktopShortcutAction.SwapWindowLeft).copy(enabled = left),
+            actionItem(DesktopShortcutAction.SwapWindowRight).copy(enabled = right),
+            actionItem(DesktopShortcutAction.SwapLeftStay).copy(enabled = left),
+            actionItem(DesktopShortcutAction.SwapRightStay).copy(enabled = right),
             columnMenu(windowId, ColumnRequest.Move),
             actionItem(DesktopShortcutAction.MoveFirst, tiledOnly = true),
             actionItem(DesktopShortcutAction.MoveLast, tiledOnly = true),
@@ -1072,6 +1083,12 @@ internal fun MainActivity.DesktopHost.executeDesktopAction(
             if (action == DesktopShortcutAction.FocusDown && stepTab(targetId, 1)) return true
         }
         val next = when (action) {
+            DesktopShortcutAction.FocusWindowOrWorkspaceUp -> return focusWindowOrWorkspace(targetId, false)
+            DesktopShortcutAction.FocusWindowOrWorkspaceDown -> return focusWindowOrWorkspace(targetId, true)
+            DesktopShortcutAction.SwapWindowLeft -> return exchangeWindows(targetId ?: return false, false, true)
+            DesktopShortcutAction.SwapWindowRight -> return exchangeWindows(targetId ?: return false, true, true)
+            DesktopShortcutAction.SwapLeftStay -> return exchangeWindows(targetId ?: return false, false, false)
+            DesktopShortcutAction.SwapRightStay -> return exchangeWindows(targetId ?: return false, true, false)
             DesktopShortcutAction.FocusFirst -> niriManager.focusEdge(false)
             DesktopShortcutAction.FocusLast -> niriManager.focusEdge(true)
             DesktopShortcutAction.MoveFirst -> niriManager.moveToEdge(false)
@@ -1150,6 +1167,10 @@ private fun MainActivity.DesktopHost.requiresTiledWindow(action: DesktopShortcut
     when (action) {
         DesktopShortcutAction.FocusFirst,
         DesktopShortcutAction.FocusLast,
+        DesktopShortcutAction.SwapWindowLeft,
+        DesktopShortcutAction.SwapWindowRight,
+        DesktopShortcutAction.SwapLeftStay,
+        DesktopShortcutAction.SwapRightStay,
         DesktopShortcutAction.MoveFirst,
         DesktopShortcutAction.MoveLast,
         DesktopShortcutAction.CenterColumn,

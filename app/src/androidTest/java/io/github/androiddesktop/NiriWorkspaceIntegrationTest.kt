@@ -225,6 +225,87 @@ class NiriWorkspaceIntegrationTest {
     }
 
     @Test
+    fun swapActiveTabsAndFocusAcrossWorkspaceEdges() = withTabbedWorkspace { host, spaces, manager ->
+        val bindings = DesktopShortcutStore(context).load()
+        fun press(action: DesktopShortcutAction) {
+            val key = bindings.getValue(action)
+            assertEquals(1, bindings.values.count { it == key })
+            val event = shortcutEvent(key)
+            assertTrue(host.hostActivity.dispatchKeyEvent(event))
+            assertTrue(host.hostActivity.dispatchKeyEvent(KeyEvent.changeAction(event, KeyEvent.ACTION_UP)))
+        }
+        fun menu(id: Int, action: DesktopShortcutAction) =
+            host.buildWindowActionItems(id).first { it.id == 30_002 }.children
+                .single { it.id == 10_000 + action.ordinal }
+        val original = spaces.current
+        fun rows() = manager.snapshot().columns.map { column -> column.windows.map { it.windowId } }
+        assertFalse(menu(32, DesktopShortcutAction.SwapWindowLeft).enabled)
+        assertTrue(menu(32, DesktopShortcutAction.SwapWindowRight).enabled)
+        press(DesktopShortcutAction.SwapWindowRight)
+        assertEquals(listOf(listOf(31,40,33), listOf(32)), rows())
+        assertEquals(32, manager.snapshot().focusedWindowId)
+        assertEquals(40, spaces.tabs.values.single())
+        assertEquals(setOf(31,33), spaces.hidden)
+        menu(32, DesktopShortcutAction.SwapLeftStay).onInvoke()
+        assertEquals(listOf(listOf(31,32,33), listOf(40)), rows())
+        assertEquals(40, manager.snapshot().focusedWindowId)
+        assertEquals(32, spaces.tabs.values.single())
+        press(DesktopShortcutAction.SwapWindowLeft)
+        assertEquals(40, spaces.tabs.values.single())
+        press(DesktopShortcutAction.SwapRightStay)
+        assertEquals(32, manager.snapshot().focusedWindowId)
+        assertEquals(32, spaces.tabs.values.single())
+        press(DesktopShortcutAction.FocusWindowOrWorkspaceDown)
+        assertEquals(33, manager.snapshot().focusedWindowId)
+        assertEquals(original, spaces.current)
+        press(DesktopShortcutAction.FocusWindowOrWorkspaceDown)
+        assertTrue(spaces.current != original)
+        press(DesktopShortcutAction.FocusWindowOrWorkspaceUp)
+        assertEquals(original, spaces.current)
+        assertEquals(33, manager.snapshot().focusedWindowId)
+        press(DesktopShortcutAction.FocusWindowOrWorkspaceUp)
+        assertEquals(32, manager.snapshot().focusedWindowId)
+        assertEquals(setOf(31,33), spaces.hidden)
+    }
+
+    @Test
+    fun swappedWindowFrameContinuity() {
+        assumeFalse(AppMotion.reducedMotion(context))
+        val settled = java.util.concurrent.CountDownLatch(1)
+        val samples = mutableListOf<FloatArray>()
+        withTabbedWorkspace(afterMove = {
+            assertTrue("Window exchange did not settle", settled.await(6, java.util.concurrent.TimeUnit.SECONDS))
+            context.openFileOutput("swap158.csv", Context.MODE_PRIVATE).bufferedWriter().use { output ->
+                output.write("startA,startB,xA,xB\n")
+                for (frame in samples) output.write(frame.joinToString(",") + "\n")
+            }
+            assertTrue(samples.any { (a,b,x,_) -> x > a + 1 && x < b - 1 })
+            for ((a,b,x,y) in samples) assertEquals("Exchange desynchronized", a + b, x + y, 1f)
+        }) { host, _, manager ->
+            host.applyWorkspaceState(manager.snapshot(), animateLayout = false)
+            val left = host.columnViews.getValue(32) as BorderlessDesktopWindow
+            val right = host.columnViews.getValue(40) as BorderlessDesktopWindow
+            val a = left.currentBounds().left.toFloat()
+            val b = right.currentBounds().left.toFloat()
+            assertTrue(a < b)
+            assertTrue(host.executeDesktopAction(DesktopShortcutAction.SwapRightStay, 32))
+            val layer = host.windowLayer
+            layer.viewTreeObserver.addOnPreDrawListener(object : android.view.ViewTreeObserver.OnPreDrawListener {
+                override fun onPreDraw(): Boolean {
+                    val x = left.x + left.pivotX * (1f - left.scaleX)
+                    val y = right.x + right.pivotX * (1f - right.scaleX)
+                    samples.add(floatArrayOf(a,b,x,y))
+                    if (x == b && y == a) {
+                        layer.viewTreeObserver.removeOnPreDrawListener(this)
+                        settled.countDown()
+                    }
+                    return true
+                }
+            })
+        }
+    }
+
+    @Test
     fun tabbedColumnsAndIndexedActions() = withTabbedWorkspace { host, spaces, manager ->
         val bar = spaces.indicators.values.single()
         assertEquals(setOf(31,33), spaces.hidden)

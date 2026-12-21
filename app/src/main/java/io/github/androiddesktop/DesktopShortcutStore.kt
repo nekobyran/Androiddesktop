@@ -76,6 +76,12 @@ enum class DesktopShortcutAction(@StringRes val titleRes: Int) {
     ExpandColumn(R.string.shortcut_action_expand_column),
     MaximizeEdges(R.string.shortcut_action_maximize_edges),
     ShortcutMap(R.string.shortcut_action_map),
+    SwapWindowLeft(R.string.shortcut_action_swap_left),
+    SwapWindowRight(R.string.shortcut_action_swap_right),
+    SwapLeftStay(R.string.shortcut_action_swap_left_stay),
+    SwapRightStay(R.string.shortcut_action_swap_right_stay),
+    FocusWindowOrWorkspaceUp(R.string.shortcut_action_window_workspace_up),
+    FocusWindowOrWorkspaceDown(R.string.shortcut_action_window_workspace_down),
 }
 
 data class DesktopShortcut(

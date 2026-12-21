@@ -439,3 +439,17 @@ Android 15 模拟器上的 nyxuriSwipeAndFrameContract 已覆盖三指工作区�
 | 120 Hz | 61 | 26 | 592 | 438 |
 
 Android 15 的 preferenceSurfaceFrames 采样由 command/longterm/Compare-SettingsSurface.py 与 Qt 比较。共 1,130,496 个像素样本，原始差异由 33,869 降至 1,328。138 帧的半径和状态透明度参数全部相同。起始帧原始差异为零。每组结束帧仍有 8 个像素不同，透明度同为 20，绿色通道在 Android 为 26，在 Qt 为 25。两个值重新预乘后都为 2。预乘统计仅供定位，不替代原始字节比较。动画中间仍有覆盖率差异，不能推及整页、真实显示帧率或硬件合成。
+
+## 0.4.7 的窗口交换和连续导航
+
+对照 niri [滚动布局](https://github.com/niri-wm/niri/blob/87b894424e1e190517690de099542679a0eddb97/src/layout/scrolling.rs) 的 swap_window_in_direction、[显示器工作区](https://github.com/niri-wm/niri/blob/87b894424e1e190517690de099542679a0eddb97/src/layout/monitor.rs) 的 focus_window_or_workspace_up 和 focus_window_or_workspace_down。以下是 Android 桌面的默认绑定，可以在设置中修改。原有操作的编号和快捷键保持不变。
+
+| 操作 | 默认按键 | 窗口菜单 |
+| --- | --- | --- |
+| 与左列或右列交换，焦点跟随原窗口 | Meta + Shift + ← 或 → | 移动 |
+| 与左列或右列交换，焦点留在原列 | Meta + Ctrl + Shift + ← 或 → | 移动 |
+| 上下导航，到达边缘后切换工作区 | Meta + Shift + ↑ 或 ↓ | 聚焦 |
+
+交换以相邻列的选中标签或上次聚焦窗口为目标。两列各只有一个可用窗口时整列移动，否则只交换这两个窗口的位置。最小化窗口、其他工作区和浮动窗口不成为交换目标。没有相邻列时对应菜单项不可用。上下导航先切换标签或寻找当前方向的窗口，找不到时才切换工作区。原有的聚焦上方和下方窗口操作仍然停留在当前工作区。
+
+Android 15 的 swapActiveTabsAndFocusAcrossWorkspaceEdges 通过真实 Activity 的按键分发和菜单回调，验证三标签列与单窗口列的双向交换、两种焦点策略、边界菜单禁用以及上下工作区的焦点恢复。swappedWindowFrameContinuity 在绘制前采集 11 帧，两个窗口的左边缘从 36 和 1138 像素交换到 1138 和 36 像素。两者相向移动的水平位移量之差最大约 0.00008 像素。测试只验证 Android 同一次交换的同步性，不是与 niri 的同条件录屏比较。

@@ -231,6 +231,15 @@ class NiriStyleWindowManager(private val gapPx: Int) {
         )
     }
 
+    internal fun swapWindow(right: Boolean, follow: Boolean, other: Int): NiriWorkspaceState {
+        adaptiveGrid = false
+        return commit(nativeTransition(
+            if (right) ACTION_SWAP_WINDOW_RIGHT else ACTION_SWAP_WINDOW_LEFT,
+            arg0 = if (follow) 0 else 1,
+            arg1 = other,
+        ))
+    }
+
     fun consume(direction: NiriDirection): NiriWorkspaceState {
         require(direction == NiriDirection.Left || direction == NiriDirection.Right) {
             "Niri consumes only an adjacent column"
@@ -442,6 +451,7 @@ class NiriStyleWindowManager(private val gapPx: Int) {
         packedState,
         when (action) {
             ACTION_MOVE_UP, ACTION_MOVE_DOWN, ACTION_CONSUME_LEFT, ACTION_CONSUME_RIGHT,
+            ACTION_SWAP_WINDOW_LEFT, ACTION_SWAP_WINDOW_RIGHT,
             ACTION_EXPEL_WINDOW, ACTION_FOCUS_ROW_INDEX ->
                 if (collapsedTabs.isEmpty()) visibleWindowIds else visibleWindowIds + collapsedTabs
             else -> visibleWindowIds
@@ -514,5 +524,7 @@ class NiriStyleWindowManager(private val gapPx: Int) {
         const val ACTION_FOCUS_ROW_INDEX = 37
         const val ACTION_MOVE_COLUMN_INDEX = 38
         const val ACTION_TRANSFER_WORKSPACE = 39
+        const val ACTION_SWAP_WINDOW_LEFT = 40
+        const val ACTION_SWAP_WINDOW_RIGHT = 41
     }
 }

@@ -37,6 +37,12 @@
 
     <string name="shortcut_action_search">Global search</string>
     <string name="shortcut_action_map">Show shortcut map</string>
+    <string name="shortcut_action_swap_left">Swap left and follow window</string>
+    <string name="shortcut_action_swap_right">Swap right and follow window</string>
+    <string name="shortcut_action_swap_left_stay">Swap left and stay in column</string>
+    <string name="shortcut_action_swap_right_stay">Swap right and stay in column</string>
+    <string name="shortcut_action_window_workspace_up">Focus window above or previous workspace</string>
+    <string name="shortcut_action_window_workspace_down">Focus window below or next workspace</string>
     <string name="shortcut_action_launcher">Show / hide launchpad</string>
     <string name="shortcut_action_focus_previous">Focus window to the left</string>
     <string name="shortcut_action_focus_next">Focus window to the right</string>

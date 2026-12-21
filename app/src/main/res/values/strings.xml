@@ -37,6 +37,12 @@
 
     <string name="shortcut_action_search">全局搜索</string>
     <string name="shortcut_action_map">显示快捷键映射</string>
+    <string name="shortcut_action_swap_left">和左列窗口交换并跟随</string>
+    <string name="shortcut_action_swap_right">和右列窗口交换并跟随</string>
+    <string name="shortcut_action_swap_left_stay">和左列窗口交换，焦点留在本列</string>
+    <string name="shortcut_action_swap_right_stay">和右列窗口交换，焦点留在本列</string>
+    <string name="shortcut_action_window_workspace_up">聚焦上方窗口或上一个工作区</string>
+    <string name="shortcut_action_window_workspace_down">聚焦下方窗口或下一个工作区</string>
     <string name="shortcut_action_launcher">显示 / 隐藏启动台</string>
     <string name="shortcut_action_focus_previous">聚焦左侧窗口</string>
     <string name="shortcut_action_focus_next">聚焦右侧窗口</string>

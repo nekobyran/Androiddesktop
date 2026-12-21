@@ -481,6 +481,58 @@ fn move_focused_column_to_slot(
     state.focused_window_id = focused.id;
 }
 
+fn swap_window_in_direction(
+    state: &mut NiriState,
+    visible: &HashSet<i32>,
+    delta: i32,
+    preferred_target_id: i32,
+    follow_focused: bool,
+) {
+    let Some(focused_index) = state.window_index(0) else {
+        return;
+    };
+    let focused = state.windows[focused_index].clone();
+    if focused.floating {
+        return;
+    }
+    let columns = state.columns(visible);
+    let Some(source_position) = target_column(&columns, &focused) else {
+        return;
+    };
+    let Some(target_position) = adjacent_column(&columns, &focused, delta) else {
+        return;
+    };
+    let source_column = &columns[source_position];
+    let target_column = &columns[target_position];
+    let target_index = target_column
+        .rows
+        .iter()
+        .copied()
+        .find(|&index| state.windows[index].id == preferred_target_id)
+        .unwrap_or_else(|| nearest_row(target_column, &state.windows, focused.row_index));
+    let target_id = state.windows[target_index].id;
+
+    // Both columns contain one visible row: preserve their identities and move
+    // the complete columns, keeping any collapsed tabs attached to them.
+    if source_column.rows.len() == 1 && target_column.rows.len() == 1 {
+        move_focused_column_to_slot(state, visible, |_| target_position);
+        state.focused_window_id = if follow_focused { focused.id } else { target_id };
+        return;
+    }
+
+    // Exchange only the two selected window slots. Unselected visible and
+    // hidden rows retain their column, sequence, row, weight and bounds.
+    let source_slot = state.windows[focused_index].clone();
+    let target_slot = state.windows[target_index].clone();
+    let mut source_window = target_slot;
+    source_window.id = focused.id;
+    let mut target_window = source_slot;
+    target_window.id = target_id;
+    state.windows[focused_index] = source_window;
+    state.windows[target_index] = target_window;
+    state.focused_window_id = if follow_focused { focused.id } else { target_id };
+}
+
 // The packed state spans all workspaces. A transferred tile must never share
 // column geometry with the rows left behind, including minimized or hidden tabs.
 fn transfer_workspace(
@@ -1230,6 +1282,14 @@ pub fn niri_transition(
                 clamp_one_based_index(arg0, len).unwrap_or(0)
             });
         }
+        NIRI_ACTION_SWAP_WINDOW_LEFT | NIRI_ACTION_SWAP_WINDOW_RIGHT => {
+            let delta = if action == NIRI_ACTION_SWAP_WINDOW_LEFT {
+                -1
+            } else {
+                1
+            };
+            swap_window_in_direction(&mut state, &visible, delta, arg1, arg0 == 0);
+        }
         NIRI_ACTION_CYCLE_WIDTH => {
             let backward = arg0 != 0;
             if let Some(focused_index) = state.window_index(0) {
@@ -1670,6 +1730,29 @@ mod tests {
         window(state, id).column_sequence
     }
 
+    fn swap(
+        state: &[i32],
+        visible: &[i32],
+        action: i32,
+        arg0: i32,
+        arg1: i32,
+    ) -> Vec<i32> {
+        niri_transition(
+            state,
+            visible,
+            action,
+            0,
+            arg0,
+            arg1,
+            0,
+            0,
+            VIEWPORT_WIDTH,
+            VIEWPORT_HEIGHT,
+            GAP,
+        )
+        .unwrap()
+    }
+
     #[test]
     fn niri_transfer_workspace_splits_a_hidden_tab_and_isolates_width() {
         let state = add(&empty(), 10, -1);
@@ -1806,5 +1889,214 @@ mod tests {
         assert_eq!(column_sequence(&last, 10), 2);
         assert_eq!(column_sequence(&last, 30), 3);
         assert_eq!(window(&last, 20), hidden_before);
+    }
+
+    #[test]
+    fn niri_swap_window_uses_direction_preferred_target_and_focus() {
+        let mut state = empty();
+        state = add(&state, 10, -1);
+        let first_column = window(&state, 10).column_id;
+        state = add(&state, 11, first_column);
+        state = add(&state, 20, -1);
+        let second_column = window(&state, 20).column_id;
+        state = add(&state, 21, second_column);
+        let visible = [10, 11, 20, 21];
+
+        let focused_left = focus_window(&state, &visible, 21);
+        let left_follow = swap(
+            &focused_left,
+            &visible,
+            NIRI_ACTION_SWAP_WINDOW_LEFT,
+            0,
+            10,
+        );
+        assert_eq!(
+            niri_snapshot(&left_follow).unwrap().focused_window_id,
+            21
+        );
+        assert_eq!(window(&left_follow, 21).column_id, first_column);
+        assert_eq!(window(&left_follow, 21).row_index, 0);
+        assert_eq!(window(&left_follow, 10).column_id, second_column);
+        assert_eq!(window(&left_follow, 10).row_index, 1);
+        assert_eq!(window(&left_follow, 11), window(&focused_left, 11));
+        assert_eq!(window(&left_follow, 20), window(&focused_left, 20));
+
+        let left_stay = swap(
+            &focused_left,
+            &visible,
+            NIRI_ACTION_SWAP_WINDOW_LEFT,
+            1,
+            10,
+        );
+        assert_eq!(niri_snapshot(&left_stay).unwrap().focused_window_id, 10);
+        assert_eq!(window(&left_stay, 21).column_id, first_column);
+        assert_eq!(window(&left_stay, 10).column_id, second_column);
+
+        let focused_right = focus_window(&state, &visible, 10);
+        let right = swap(
+            &focused_right,
+            &visible,
+            NIRI_ACTION_SWAP_WINDOW_RIGHT,
+            0,
+            21,
+        );
+        assert_eq!(niri_snapshot(&right).unwrap().focused_window_id, 10);
+        assert_eq!(window(&right, 10).column_id, second_column);
+        assert_eq!(window(&right, 10).row_index, 1);
+        assert_eq!(window(&right, 21).column_id, first_column);
+        assert_eq!(window(&right, 21).row_index, 0);
+
+        let fallback = swap(
+            &focused_left,
+            &visible,
+            NIRI_ACTION_SWAP_WINDOW_LEFT,
+            1,
+            999,
+        );
+        assert_eq!(niri_snapshot(&fallback).unwrap().focused_window_id, 11);
+        assert_eq!(window(&fallback, 11).column_id, second_column);
+        assert_eq!(window(&fallback, 21).column_id, first_column);
+
+        let hidden_preferred = swap(
+            &focused_left,
+            &[10, 20, 21],
+            NIRI_ACTION_SWAP_WINDOW_LEFT,
+            1,
+            11,
+        );
+        assert_eq!(
+            niri_snapshot(&hidden_preferred).unwrap().focused_window_id,
+            10
+        );
+        assert_eq!(
+            window(&hidden_preferred, 10).column_id,
+            second_column
+        );
+        assert_eq!(window(&hidden_preferred, 11), window(&focused_left, 11));
+    }
+
+    #[test]
+    fn niri_swap_window_moves_single_row_columns_and_preserves_hidden() {
+        let mut state = empty();
+        state = add(&state, 10, -1);
+        let first_column = window(&state, 10).column_id;
+        state = add(&state, 11, first_column);
+        state = add(&state, 20, -1);
+        state = add(&state, 30, -1);
+        let last_column = window(&state, 30).column_id;
+        let visible = [10, 30];
+        let hidden_column_before = window(&state, 20);
+
+        let followed = swap(&state, &visible, NIRI_ACTION_SWAP_WINDOW_LEFT, 0, 0);
+        assert_eq!(
+            niri_snapshot(&followed).unwrap().focused_window_id,
+            30
+        );
+        assert_eq!(window(&followed, 30).column_id, last_column);
+        assert_eq!(window(&followed, 30).column_sequence, 0);
+        assert_eq!(window(&followed, 10).column_id, first_column);
+        assert_eq!(window(&followed, 10).column_sequence, 2);
+        assert_eq!(window(&followed, 11).column_id, first_column);
+        assert_eq!(window(&followed, 11).column_sequence, 2);
+        assert_eq!(window(&followed, 11).row_index, 1);
+        assert_eq!(window(&followed, 20), hidden_column_before);
+
+        let stayed = swap(&state, &visible, NIRI_ACTION_SWAP_WINDOW_LEFT, 1, 0);
+        assert_eq!(
+            niri_snapshot(&stayed).unwrap().focused_window_id,
+            10
+        );
+        assert_eq!(window(&stayed, 10).column_id, first_column);
+        // Staying changes focus only. Both policies exchange the same slots.
+        assert_eq!(window(&stayed, 10).column_sequence, window(&followed, 10).column_sequence);
+        assert_eq!(window(&stayed, 30).column_sequence, window(&followed, 30).column_sequence);
+        assert_eq!(window(&stayed, 20), hidden_column_before);
+    }
+
+    #[test]
+    fn niri_swap_window_ignores_floating_and_boundaries() {
+        let state = add(&empty(), 10, -1);
+        let visible = [10];
+        let boundary = niri_snapshot(&state).unwrap();
+        assert_eq!(
+            niri_snapshot(&swap(
+                &state,
+                &visible,
+                NIRI_ACTION_SWAP_WINDOW_LEFT,
+                0,
+                0
+            ))
+            .unwrap(),
+            boundary
+        );
+        assert_eq!(
+            niri_snapshot(&swap(
+                &state,
+                &visible,
+                NIRI_ACTION_SWAP_WINDOW_RIGHT,
+                0,
+                0
+            ))
+            .unwrap(),
+            boundary
+        );
+
+        let state = add(&state, 20, -1);
+        let visible = [10, 20];
+        let floating = transition(
+            &state,
+            &visible,
+            NIRI_ACTION_TOGGLE_FLOATING,
+            20,
+            0,
+        );
+        let floating_before = niri_snapshot(&floating).unwrap();
+        assert_eq!(
+            niri_snapshot(&swap(
+                &floating,
+                &visible,
+                NIRI_ACTION_SWAP_WINDOW_LEFT,
+                0,
+                0
+            ))
+            .unwrap(),
+            floating_before
+        );
+        assert_eq!(
+            niri_snapshot(&swap(
+                &floating,
+                &visible,
+                NIRI_ACTION_SWAP_WINDOW_RIGHT,
+                0,
+                0
+            ))
+            .unwrap(),
+            floating_before
+        );
+
+        let tiled = focus_window(&floating, &visible, 10);
+        let tiled_before = niri_snapshot(&tiled).unwrap();
+        assert_eq!(
+            niri_snapshot(&swap(
+                &tiled,
+                &visible,
+                NIRI_ACTION_SWAP_WINDOW_LEFT,
+                0,
+                0
+            ))
+            .unwrap(),
+            tiled_before
+        );
+        assert_eq!(
+            niri_snapshot(&swap(
+                &tiled,
+                &visible,
+                NIRI_ACTION_SWAP_WINDOW_RIGHT,
+                0,
+                0
+            ))
+            .unwrap(),
+            tiled_before
+        );
     }
 }

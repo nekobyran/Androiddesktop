@@ -23,6 +23,7 @@ internal class DesktopSpaces {
     val assigned = mutableMapOf<Int, Int>()
     val focus = mutableMapOf<Int, Int>()
     val tabs = mutableMapOf<Pair<Int, Int>, Int>()
+    val activeRows = mutableMapOf<Pair<Int, Int>, Int>()
     val hidden = mutableSetOf<Int>()
     val indicators = mutableMapOf<Pair<Int, Int>, NiriTabIndicator>()
     val tabOrder = mutableMapOf<Pair<Int, Int>, List<Int>>()
@@ -109,6 +110,10 @@ internal fun MainActivity.DesktopHost.syncSpaces(state: NiriWorkspaceState) {
     val groups = state.windows.filterNot { it.floating || it.windowId in closingWindowIds }
         .groupBy { spaces.space(it.windowId) to it.columnId }
     spaces.tabs.keys.retainAll(groups.keys)
+    spaces.activeRows.keys.retainAll(groups.keys)
+    state.focusedWindow?.takeUnless { it.floating }?.let {
+        spaces.activeRows[spaces.space(it.windowId) to it.columnId] = it.windowId
+    }
     spaces.tabOrder.keys.retainAll(spaces.tabs.keys)
     val collapsed = mutableListOf<Int>()
     val hide = mutableSetOf<Int>()
@@ -197,6 +202,53 @@ internal fun MainActivity.DesktopHost.stepTab(id: Int, delta: Int): Boolean {
     val rows = tabRows(state, row.columnId)
     val next = rows.getOrNull(rows.indexOf(row) + delta) ?: return false
     focusColumn(next.windowId)
+    return true
+}
+
+internal fun MainActivity.DesktopHost.swapNeighbor(id: Int, right: Boolean): Int? {
+    val columns = niriManager.snapshot().columns.filter { column ->
+        column.windows.any {
+            spaces.space(it.windowId) == spaces.current && it.windowId !in minimizedWindowIds &&
+                it.windowId !in closingWindowIds && it.windowId !in spaces.hidden
+        }
+    }
+    val source = columns.indexOfFirst { col -> col.windows.any { it.windowId == id } }
+    if (source < 0) return null
+    val other = columns.getOrNull(source + if (right) 1 else -1) ?: return null
+    val key = spaces.current to other.columnId
+    val selected = spaces.tabs[key] ?: spaces.activeRows[key]
+    val rows = other.windows.filter {
+        spaces.space(it.windowId) == spaces.current && it.windowId !in minimizedWindowIds &&
+            it.windowId !in closingWindowIds && it.windowId !in spaces.hidden
+    }
+    val target = rows.firstOrNull { it.windowId == selected } ?: rows.first()
+    return target.windowId.takeUnless { (columnViews[it] as? BorderlessDesktopWindow)?.fullscreen == true }
+}
+
+internal fun MainActivity.DesktopHost.exchangeWindows(id: Int, right: Boolean, follow: Boolean): Boolean {
+    val other = swapNeighbor(id, right) ?: return false
+    val state = niriManager.swapWindow(right, follow, other)
+    for (row in state.windows) {
+        if (row.windowId != id && row.windowId != other) continue
+        val key = spaces.current to row.columnId
+        spaces.activeRows[key] = row.windowId
+        spaces.tabs.replace(key, row.windowId)
+    }
+    applyWorkspaceState(state)
+    return true
+}
+
+internal fun MainActivity.DesktopHost.focusWindowOrWorkspace(id: Int?, down: Boolean): Boolean {
+    if (customization.displayMode != DesktopDisplayMode.Desktop || !isWindowLayerInitialized) return false
+    if (id != null) {
+        if (stepTab(id, if (down) 1 else -1)) return true
+        val state = niriManager.focus(if (down) NiriDirection.Down else NiriDirection.Up)
+        if (state.focusedWindowId != id) {
+            applyWorkspaceState(state)
+            return true
+        }
+    }
+    switchSpace(if (down) -2 else -1)
     return true
 }
 
