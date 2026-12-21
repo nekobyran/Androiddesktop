@@ -918,7 +918,7 @@ pub fn adaptive_desktop_metrics(width_dp: i32, height_dp: i32) -> [i32; 16] {
 pub fn normalize_customization_int(setting: i32, value: i32) -> Result<i32, String> {
     let range = match setting {
         CUSTOMIZATION_WALLPAPER_REFRESH_MINUTES => 1..=1440,
-        CUSTOMIZATION_WALLPAPER_CROSSFADE_MS => 120..=1500,
+        CUSTOMIZATION_WALLPAPER_CROSSFADE_MS => 0..=5000,
         CUSTOMIZATION_LAUNCHER_COLUMNS => 3..=12,
         CUSTOMIZATION_LAUNCHER_ROWS => 2..=8,
         CUSTOMIZATION_LAUNCHER_BLUR_RADIUS_DP => 8..=40,

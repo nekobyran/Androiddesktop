@@ -31,6 +31,7 @@ internal class SettingsCurves private constructor(input: DataInputStream) {
     val standardDecel = SettingsCurve(input)
     val lock = LockMotion(input, spatial, defaultSpatial)
     val slowEffects = SettingsCurve(input)
+    val wallpaper = SettingsCurve(input)
 
     companion object {
         private var cached: SettingsCurves? = null

@@ -604,6 +604,35 @@ class SettingsStateConsistencyTest {
     }
 
     @Test
+    fun wallpaperTransitionPreferences() {
+        org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT >= 33)
+        val random = WallpaperTransitions(PaperEffect.Random, PaperEasing.Bezier, setOf(PaperEffect.Iris))
+        for (duration in listOf(0, 1000, 5000, 420)) {
+            store.save(originalCustomization.copy(wallpaperCrossfadeMs = duration, wallpaperTransitions = random))
+            val loaded = store.load()
+            assertEquals(duration, loaded.wallpaperCrossfadeMs)
+            assertEquals(random, loaded.wallpaperTransitions)
+            assertEquals(PaperEffect.Iris, loaded.wallpaperTransitions.pick())
+        }
+        onMain {
+            val settings = panel(mutableListOf())
+            renderCategory(settings, "Wallpaper")
+            assertEquals(420, store.load().wallpaperCrossfadeMs)
+            selectChoice(settings, settings.context.desktopText("壁纸转场"), PaperEffect.available.indexOf(PaperEffect.Wipe))
+            assertEquals(PaperEffect.Wipe, store.load().wallpaperTransitions.effect)
+        }
+    }
+
+    @Test
+    fun wallpaperEasingSamples() {
+        context.openFileOutput("easing166.csv", Context.MODE_PRIVATE).bufferedWriter().use { stream ->
+            for (curve in PaperEasing.entries) for (ms in 0..1000) {
+                stream.write("${curve.key},$ms,${curve.sample(context, ms / 1000.0).toFloat()}\n")
+            }
+        }
+    }
+
+    @Test
     fun wallpaperFillModes() {
         val source = Bitmap.createBitmap(24,16,Bitmap.Config.ARGB_8888)
         for (y in 0 until 16) for (x in 0 until 24) {

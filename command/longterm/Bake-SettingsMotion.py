@@ -24,6 +24,8 @@ curves = [
     (200, (0.2, 0.0), (0.0, 1.0)),
     # VerticalFadeFlickable, Animations.expressiveSlowEffects
     (300, (0.34, 0.88), (0.34, 1.0)),
+    # PersonalizationConfig.transitionBezierCurve, maximum duration 5000 ms
+    (5000, (0.43, 1.19), (1.0, 0.4)),
 ]
 with output.open("wb") as stream:
     for duration, start, end in curves:

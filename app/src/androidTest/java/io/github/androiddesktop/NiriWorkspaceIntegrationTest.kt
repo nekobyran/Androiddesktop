@@ -18,6 +18,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeFalse
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -221,6 +222,99 @@ class NiriWorkspaceIntegrationTest {
             val edit = onboarding.edit()
             if (old == null) edit.remove("onboarding_complete_v1") else edit.putBoolean("onboarding_complete_v1", old)
             assertTrue(edit.commit())
+        }
+    }
+
+    @Test
+    fun wallpaperTransitionOutput() {
+        assumeTrue(android.os.Build.VERSION.SDK_INT >= 33)
+        assumeFalse(AppMotion.reducedMotion(context))
+        lateinit var desktop: MainActivity.DesktopHost
+        lateinit var surface: FrameLayout
+        lateinit var controller: DesktopWallpaperController
+        val show = DesktopWallpaperController::class.java.getDeclaredMethod("showDrawable",
+            android.graphics.drawable.Drawable::class.java, Int::class.javaPrimitiveType).apply { isAccessible = true }
+        val motion = DesktopWallpaperController::class.java.getDeclaredField("motion").apply { isAccessible = true }
+        fun display(color: Int, duration: Int) {
+            show.invoke(controller, android.graphics.drawable.ColorDrawable(color), duration)
+        }
+        fun animation() = motion.get(controller) as android.animation.ValueAnimator
+        val width = 128
+        val height = 80
+        val output = android.graphics.Bitmap.createBitmap(width, height, android.graphics.Bitmap.Config.ARGB_8888)
+        fun frame(ms: Int): IntArray {
+            val committed = java.util.concurrent.CountDownLatch(1)
+            runOnMain {
+                animation().currentPlayTime = ms.toLong()
+                surface.viewTreeObserver.registerFrameCommitCallback { committed.countDown() }
+                surface.invalidate()
+            }
+            assertTrue(committed.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            val done = java.util.concurrent.CountDownLatch(1)
+            val status = AtomicInteger(-1)
+            runOnMain {
+                val xy = IntArray(2)
+                surface.getLocationInWindow(xy)
+                android.view.PixelCopy.request(desktop.hostActivity.window,
+                    Rect(xy[0], xy[1], xy[0]+width, xy[1]+height), output, {
+                        status.set(it)
+                        done.countDown()
+                    }, android.os.Handler(android.os.Looper.getMainLooper()))
+            }
+            assertTrue(done.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            assertEquals(android.view.PixelCopy.SUCCESS, status.get())
+            return IntArray(width*height).also { output.getPixels(it,0,width,0,0,width,height) }
+        }
+        withTabbedWorkspace(afterMove = {
+            try {
+                await("wallpaper output ready") { runOnMain { surface.width == width && surface.isHardwareAccelerated } }
+                val red = android.graphics.Color.RED
+                val blue = android.graphics.Color.BLUE
+                for (effect in PaperEffect.pool) {
+                    runOnMain {
+                        val config = desktop.customization.copy(wallpaperCrossfadeMs = 1000,
+                            wallpaperTransitions = WallpaperTransitions(effect, PaperEasing.Sine))
+                        controller.updateTransitions(config)
+                        display(red, 0)
+                        display(blue, 1000)
+                        animation().pause()
+                    }
+                    val mid = frame(500)
+                    val min = mid.minOf { android.graphics.Color.blue(it) }
+                    val max = mid.maxOf { android.graphics.Color.blue(it) }
+                    if (effect == PaperEffect.Fade || effect == PaperEffect.Pixelate) {
+                        assertTrue("$effect midpoint $min..$max", min >= 125 && max <= 130)
+                    } else assertTrue("$effect spatial mask $min..$max", min < 20 && max > 180)
+                    assertTrue("$effect background leak", mid.all {
+                        android.graphics.Color.red(it) + android.graphics.Color.blue(it) >=
+                            if (effect == PaperEffect.Stripes) 175 else 250
+                    })
+                    runOnMain { animation().end() }
+                }
+                runOnMain {
+                    controller.updateTransitions(desktop.customization.copy(wallpaperTransitions = WallpaperTransitions()))
+                    display(red, 1000)
+                    val first = animation()
+                    first.pause()
+                    first.currentPlayTime = 350
+                    display(blue, 1000)
+                    display(android.graphics.Color.GREEN, 1000)
+                    assertTrue(first === animation())
+                    first.end()
+                    animation().end()
+                    val current = surface.getChildAt(surface.childCount-1) as android.widget.ImageView
+                    assertEquals(android.graphics.Color.GREEN, (current.drawable as android.graphics.drawable.ColorDrawable).color)
+                    display(red, 0)
+                    assertTrue(motion.get(controller) == null)
+                }
+            } finally {
+                runOnMain { controller.dispose(); desktop.rootLayer.removeView(surface) }
+            }
+        }) { host, _, _ ->
+            desktop = host
+            surface = FrameLayout(host.hostActivity).apply { elevation = host.dp(80).toFloat() }
+            host.rootLayer.addView(surface, FrameLayout.LayoutParams(width,height,android.view.Gravity.CENTER))
+            controller = DesktopWallpaperController(host.hostActivity, surface) {}
         }
     }
 

@@ -47,7 +47,8 @@ internal class SettingsSlider(
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
             valueFrom = low.toFloat()
             valueTo = high.toFloat()
-            stepSize = step.toFloat()
+            // Keep values saved before the step changed, such as 420 ms, until the next edit.
+            stepSize = if ((committed - low) % step == 0) step.toFloat() else 0f
             value = committed.toFloat()
             isTickVisible = false
             trackHeight = dp(12f)
@@ -80,7 +81,7 @@ internal class SettingsSlider(
     private fun snap(raw: Float) = (low + ((raw - low) / step).roundToInt() * step).coerceIn(low, high)
 
     private fun setPosition(raw: Float, settled: Boolean) {
-        slider.stepSize = if (settled) step.toFloat() else 0f
+        slider.stepSize = if (settled && (raw - low) % step == 0f) step.toFloat() else 0f
         slider.value = raw.coerceIn(low.toFloat(), high.toFloat())
         val remaining = (1f - (slider.value - low) / (high - low)) * slider.trackWidth - dp(4f)
         slider.trackStopIndicatorSize = dp(4 * (remaining / (12 * density)).coerceIn(0f, 1f))

@@ -45,7 +45,8 @@ class DesktopWallpaperController(
         Thread(task, "AndroiddesktopWallpaper").apply { isDaemon = true }
     }
             private val requestGeneration = AtomicLong(0L)
-    private val renderGeneration = AtomicLong(0L)
+    private var motion: android.animation.ValueAnimator? = null
+    private var pending: Drawable? = null
     private val remoteCache = File(context.filesDir, "wallpaper/remote-last.img")
     /** 数据包壁纸覆盖来源：filesDir/datapacks/versions/<version>/wallpaper/default.*。 */
     private val dataPacks = DataPackUpdater(context)
@@ -100,6 +101,7 @@ class DesktopWallpaperController(
     }
 
     fun dispose() {
+        stopTransition()
         host.removeCallbacks(remoteRefreshRunnable)
         host.removeCallbacks(localRotationRunnable)
         requestGeneration.incrementAndGet()
@@ -134,8 +136,7 @@ class DesktopWallpaperController(
     }
 
     private fun hideImageLayers() {
-        front.animate().cancel()
-        back.animate().cancel()
+        stopTransition()
         front.alpha = 0f
         back.alpha = 0f
         front.setImageDrawable(null)
@@ -538,44 +539,75 @@ class DesktopWallpaperController(
         return DesktopCoreNative.monetSeedFromPixels(pixels)
     }
 
-                private fun showDrawable(drawable: Drawable, durationMs: Int) {
-        host.visibility = View.VISIBLE
-        host.alpha = 1f
-        // 图片层接管时，视频/HTML 层必须退出，避免两套渲染叠加。
-        if (videoWallpaper != null) releaseVideoWallpaper()
-        if (htmlWallpaper != null) releaseHtmlWallpaper()
-        val transition = renderGeneration.incrementAndGet()
-        back.animate().cancel()
-        front.animate().cancel()
+    internal fun updateTransitions(value: DesktopCustomization) {
+        state = state.copy(wallpaperTransitions = value.wallpaperTransitions,
+            wallpaperCrossfadeMs = value.wallpaperCrossfadeMs)
+        if (value.wallpaperCrossfadeMs == 0 || value.wallpaperTransitions.effect == PaperEffect.None) {
+            motion?.end()
+        }
+    }
+
+    private fun stopTransition() {
+        pending = null
+        motion?.removeAllListeners()
+        motion?.cancel()
+        motion = null
+        front.alpha = 1f
+        back.alpha = 0f
+        back.setImageDrawable(null)
         renderSettings.applyToView(front)
         renderSettings.applyToView(back)
+    }
 
-        if (front.drawable == null) {
+    private fun showDrawable(drawable: Drawable, durationMs: Int) {
+        if (motion != null) {
+            pending = drawable
+            return
+        }
+        host.visibility = View.VISIBLE
+        host.alpha = 1f
+        if (videoWallpaper != null) releaseVideoWallpaper()
+        if (htmlWallpaper != null) releaseHtmlWallpaper()
+        val config = state.wallpaperTransitions
+        val effect = config.pick()
+        val immediate = front.drawable == null || durationMs <= 0 || effect == PaperEffect.None ||
+            AppMotion.reducedMotion(context)
+        if (immediate) {
             front.setImageDrawable(drawable)
-            renderSettings.applyToView(front) // 位图落地后再套 antiAlias（paint 需在 drawable 上）
+            renderSettings.applyToView(front)
             front.alpha = 1f
-            back.setImageDrawable(null)
-            back.alpha = 0f
         } else {
             val outgoing = front
             val incoming = back
             incoming.setImageDrawable(drawable)
+            incoming.bringToFront()
             renderSettings.applyToView(incoming)
+            outgoing.alpha = 1f
             incoming.alpha = 0f
-            val duration = if (AppMotion.reducedMotion(context)) 0L else durationMs.coerceIn(120, 1500).toLong()
-            incoming.animate().alpha(1f).setDuration(duration).start()
-            outgoing.animate()
-                .alpha(0f)
-                .setDuration(duration)
-                .withEndAction {
-                    if (transition == renderGeneration.get() && back === outgoing) {
-                        outgoing.setImageDrawable(null)
-                        outgoing.alpha = 0f
-                    }
-                }
-                .start()
             front = incoming
             back = outgoing
+            val shader = if (Build.VERSION.SDK_INT >= 33 && effect != PaperEffect.Fade && host.isHardwareAccelerated)
+                WallpaperMask(incoming, outgoing, effect, renderSettings) else null
+            val animation = android.animation.ValueAnimator.ofFloat(0f, 1f)
+            motion = animation
+            animation.duration = durationMs.toLong()
+            animation.interpolator = android.view.animation.LinearInterpolator()
+            animation.addUpdateListener {
+                val elapsed = kotlin.math.round(it.animatedFraction.toDouble() * durationMs)
+                val p = config.easing.sample(context, elapsed / durationMs).toFloat()
+                if (Build.VERSION.SDK_INT >= 33 && shader != null) {
+                    shader.render(p)
+                    incoming.alpha = 1f
+                } else incoming.alpha = p
+            }
+            animation.addListener(object : android.animation.AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: android.animation.Animator) {
+                    val next = pending
+                    stopTransition()
+                    if (next != null) showDrawable(next, state.wallpaperCrossfadeMs)
+                }
+            })
+            animation.start()
         }
 
         overviewChanged?.invoke()

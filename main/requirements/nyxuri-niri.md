@@ -516,3 +516,11 @@ Android 15 的 liveOverviewWallpaper 在同一次概览中依次切换视频、�
 静态图以 [Qt 6.10.2 Image](https://github.com/qt/qtdeclarative/blob/v6.10.2/src/quick/items/qquickimage.cpp) 为参照，平铺从居中位置向外重复，裁切按整数源矩形取样。视频采样参照 [wp_fade.frag](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/plugins/wallpaper/shaders/frag/wp_fade.frag) 的坐标规则。网页仅调整背景样式，不复制网页中的脚本、视频或交互元素。程序绘制的波浪壁纸仍按视口生成。
 
 Android 15 的 wallpaperFillModes 验证桌面和概览七种选项的保存与读回。Compare-WallpaperFill.py 使用 Qt Quick Direct3D 11 对照同一张 24 × 16 色块图片，在 96 × 80、密度 1、关闭过滤、黑底的条件下，七种模式共 53,760 个 RGBA 像素全部相同。首轮完整适配和裁切铺满分别有 764 和 4,080 个像素不同，修正原图尺寸和裁切取整后归零。videoWallpaperFillModes 仅在实际窗口输出中检查原尺寸与双向平铺的边缘和中心颜色。未验证所有密度、开启过滤时的采样、网页输出或视频逐帧一致。全景跨屏拼接和壁纸着色器转场仍未完成。
+
+## 0.5.5 的图片壁纸转场
+
+在「设置 → 壁纸」选择壁纸转场、缓动和时长。参照 [WallpaperTransitionSurface](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/plugins/wallpaper/WallpaperTransitionSurface.qml) 和 [PersonalizationConfig](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/services/PersonalizationConfig.qml)。新配置默认淡入淡出、正弦缓动、1000 毫秒。已有时长保留。滑块采用上游界面的 0 至 5000 毫秒、每步 50 毫秒。上游配置文件校验下限另为 150 毫秒，Android 保留运行时的 0 毫秒立即切换语义。系统关闭动画或选择无转场也会直接换图。
+
+Android 13 及以上的硬件画布支持淡入淡出、擦除、圆形展开、条纹、光圈绽放、像素化和传送门。随机模式可选择参与的效果，全部取消时恢复完整集合。使用 Android RuntimeShader 独立实现遮罩，按当前视图尺寸取样。早期系统保留无转场和淡入淡出。旧图在淡入时保持不透明，连选时先完成当前过渡，再处理最后一个候选。切换到视频或网页时停止图片过渡。
+
+Android 15 的 wallpaperTransitionOutput 用 PixelCopy 在 128 × 80 的红蓝图层间采集七种转场的中点，检查空间遮罩、亮度和淡入混合，另检查连选及立即切换。wallpaperTransitionPreferences 验收设置和时长读回。wallpaperEasingSamples 与 Compare-WallpaperEasing.py 对照 Qt 6.10.2，在 1000 毫秒内每毫秒取样。九条曲线共 9009 个单精度数，36036 字节相同。贝塞尔使用上游默认控制点，不含可拖动曲线编辑器。此结果不代表任意时长的实际显示时刻、独立概览转场或七种着色器整段画面逐帧相同。

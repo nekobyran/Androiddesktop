@@ -924,7 +924,6 @@ private fun MainActivity.DesktopHost.applyDesktopCustomizationNow(updated: Deskt
                 previous.wallpaperNightStartHour != updated.wallpaperNightStartHour ||
                 previous.wallpaperUrl != updated.wallpaperUrl ||
                 previous.wallpaperRefreshMinutes != updated.wallpaperRefreshMinutes ||
-                previous.wallpaperCrossfadeMs != updated.wallpaperCrossfadeMs ||
                 // 需求 17：帧率 / 抗锯齿 / 模糊 / 缩放调整后必须重新下发渲染设置。
                 previous.wallpaperTargetFps != updated.wallpaperTargetFps ||
                 previous.wallpaperAntiAlias != updated.wallpaperAntiAlias ||
@@ -1009,6 +1008,9 @@ private fun MainActivity.DesktopHost.applyDesktopCustomizationNow(updated: Deskt
             if (workspaceStarted) syncCoreWorkspaceVisibility()
             if (wallpaperChanged && isWallpaperControllerInitialized) {
                 wallpaperController.apply(updated, updated.wallpaperRenderSettings())
+            } else if (isWallpaperControllerInitialized && (previous.wallpaperCrossfadeMs != updated.wallpaperCrossfadeMs ||
+                    previous.wallpaperTransitions != updated.wallpaperTransitions)) {
+                wallpaperController.updateTransitions(updated)
             }
             if (colorSchemeChanged) {
                 recreate()

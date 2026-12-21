@@ -52,7 +52,7 @@ internal object SettingsSearch {
         ),
         Category.Wallpaper to listOf(
             "壁纸来源", "壁纸轮换", "壁纸轮换间隔", "昼夜不同轮换",
-            "白天开始", "夜间开始", "壁纸渐隐切换", "壁纸缩放方式",
+            "白天开始", "夜间开始", "壁纸转场", "转场缓动", "壁纸转场时长", "壁纸缩放方式",
             "壁纸目标帧率", "壁纸抗锯齿", "壁纸模糊半径", "壁纸支持",
             "材质设置", "当前壁纸", "参与轮换", "白天轮换", "夜间轮换", "网络图片 / 图片 API",
         ),
@@ -190,6 +190,9 @@ internal object SettingsSearch {
         "背景不透明度" to "透明度 opacity transparency shell background",
         "背景模糊" to "background blur 高斯 毛玻璃",
         "壁纸缩放方式" to "双向平铺 横向平铺 纵向平铺 原尺寸居中 tile horizontally vertically pad",
+        "壁纸转场时长" to "壁纸渐隐切换 crossfade duration",
+        "壁纸转场" to "随机 淡入淡出 擦除 圆形展开 条纹 光圈绽放 像素化 传送门 random fade wipe disc stripes iris bloom pixelate portal",
+        "转场缓动" to "正弦 贝塞尔曲线 缓动 easing sine bezier",
         "概览壁纸缩放" to "双向平铺 横向平铺 纵向平铺 原尺寸居中 tile horizontally vertically pad",
         "仅模糊壁纸" to "wallpaper only xray x-ray",
         "内核版本" to "kernel linux",

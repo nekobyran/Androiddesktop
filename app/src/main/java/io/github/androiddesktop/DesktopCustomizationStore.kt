@@ -240,7 +240,8 @@ data class DesktopCustomization(
     val wallpaperUrl: String = "",
 
     val wallpaperRefreshMinutes: Int = 15,
-    val wallpaperCrossfadeMs: Int = 420,
+    val wallpaperCrossfadeMs: Int = 1000,
+    val wallpaperTransitions: WallpaperTransitions = WallpaperTransitions(),
     val wallpaperActiveUri: String = "",
     val wallpaperRotationEnabled: Boolean = true,
     val wallpaperRotationUris: List<String> = emptyList(),
@@ -438,6 +439,7 @@ class DesktopCustomizationStore(context: Context) {
 
                 wallpaperRefreshMinutes = normalizedInt(PREF_WALLPAPER_REFRESH, DesktopCustomization.Default.wallpaperRefreshMinutes, SETTING_WALLPAPER_REFRESH_MINUTES),
         wallpaperCrossfadeMs = normalizedInt(PREF_WALLPAPER_CROSSFADE, DesktopCustomization.Default.wallpaperCrossfadeMs, SETTING_WALLPAPER_CROSSFADE_MS),
+        wallpaperTransitions = WallpaperTransitions.load(prefs),
         wallpaperActiveUri = prefs.getString(PREF_WALLPAPER_ACTIVE_URI, DesktopCustomization.Default.wallpaperActiveUri).orEmpty(),
         wallpaperRotationEnabled = prefs.getBoolean(PREF_WALLPAPER_ROTATION_ENABLED, DesktopCustomization.Default.wallpaperRotationEnabled),
         wallpaperRotationUris = wallpaperSubsetValue(PREF_WALLPAPER_ROTATION_URIS),
@@ -627,6 +629,7 @@ class DesktopCustomizationStore(context: Context) {
 
             .putInt(PREF_WALLPAPER_REFRESH, value.wallpaperRefreshMinutes)
             .putInt(PREF_WALLPAPER_CROSSFADE, value.wallpaperCrossfadeMs)
+            .apply { value.wallpaperTransitions.save(this) }
             .putString(PREF_WALLPAPER_ACTIVE_URI, value.wallpaperActiveUri)
             .putBoolean(PREF_WALLPAPER_ROTATION_ENABLED, value.wallpaperRotationEnabled)
             .putString(PREF_WALLPAPER_ROTATION_URIS, encodeWallpaperUris(value.wallpaperRotationUris))

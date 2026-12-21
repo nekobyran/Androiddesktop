@@ -15,6 +15,10 @@ import android.widget.ImageView
 
 /** Static Qt Quick Image modes. One source pixel occupies one logical unit. */
 internal class WallpaperImageView(context: Context) : ImageView(context) {
+    init {
+        // Opaque media letterbox, including the uncovered part of a Pad transition.
+        setBackgroundColor(android.graphics.Color.BLACK)
+    }
     private val paint = Paint()
     private val transform = Matrix()
     private val crop = Rect()

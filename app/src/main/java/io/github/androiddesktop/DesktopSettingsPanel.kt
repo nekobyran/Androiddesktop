@@ -841,7 +841,11 @@ class DesktopSettingsPanel(
             })
         }
         if (state.wallpaperMode == DesktopWallpaperMode.Remote) addView(remoteWallpaperEditor())
-        addView(sliderRow(ui("壁纸渐隐切换"), state.wallpaperCrossfadeMs, 120, 1500, " ms", default = DesktopCustomization.Default.wallpaperCrossfadeMs) {
+        transitionRows(state.wallpaperTransitions, ::preferenceRow, ::resetControl) { next ->
+            update { copy(wallpaperTransitions = next) }
+            renderCategory(Category.Wallpaper, false)
+        }
+        addView(sliderRow(ui("壁纸转场时长"), state.wallpaperCrossfadeMs, 0, 5000, " ms", default = DesktopCustomization.Default.wallpaperCrossfadeMs, step = 50) {
             update { copy(wallpaperCrossfadeMs = it) }
         })
         addView(choiceRow(ui("壁纸缩放方式"), WallpaperScaleMode.ordered, state.wallpaperScaleMode, ::wallpaperScaleModeLabel, default = DesktopCustomization.Default.wallpaperScaleMode) {
