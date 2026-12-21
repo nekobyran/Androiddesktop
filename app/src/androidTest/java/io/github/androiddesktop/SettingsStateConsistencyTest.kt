@@ -483,6 +483,128 @@ class SettingsStateConsistencyTest {
     }
 
     @Test
+    fun pairedControlsAndConfirmation() {
+        val client = PrivilegedCoreClient(context)
+        val invalid = "not-a-device"
+        assertTrue(!client.forgetBondedBluetooth(invalid).success)
+        assertTrue(!client.disconnectBondedBluetooth(invalid).success)
+        assertTrue(CoreBluetoothConnection.forget(context, invalid).startsWith("ERR bluetooth-forget"))
+        assertTrue(CoreBluetoothConnection.disconnect(context, invalid).startsWith("ERR bluetooth-disconnect"))
+        onMain {
+            val settings = panel(mutableListOf())
+            val paired = PairedBluetooth(settings, {}, { _, _ -> error("unexpected request") })
+            val device = "example"
+            assertEquals(PairedAction.Connect, paired.action(device))
+            paired.observe(device, android.content.Intent(android.bluetooth.BluetoothDevice.ACTION_ACL_CONNECTED))
+            assertEquals(PairedAction.Disconnect, paired.action(device))
+            assertEquals(PairedAction.Connect, paired.action("other"))
+            paired.observe(device, android.content.Intent(android.bluetooth.BluetoothDevice.ACTION_ACL_DISCONNECTED))
+            assertEquals(PairedAction.Connect, paired.action(device))
+            val choices = mutableListOf<PairedAction>()
+            lateinit var spec: DesktopMaterialDialogSpec
+            val dialogs = object : DesktopMaterialDialogHost {
+                override fun showDesktopMaterialDialog(value: DesktopMaterialDialogSpec): DesktopMaterialDialogHandle {
+                    spec = value
+                    return DesktopMaterialDialogHandle()
+                }
+            }
+            val density = themedContext.resources.displayMetrics.density
+            fun dp(n: Int) = (density * n).toInt()
+            val group = android.widget.LinearLayout(themedContext).apply {
+                orientation = android.widget.LinearLayout.VERTICAL
+            }
+            fun row(name: String, kind: Int, connected: Boolean, busy: Boolean = false): PreferenceRow {
+                val op = if (connected) PairedAction.Disconnect else PairedAction.Connect
+                val view = settings.preferenceRow().pairedDevice(name, context.desktopText(if (connected) "已连接" else "已配对"),
+                    kind, op, busy, dialogs) { choices.add(it) }
+                view.first = group.childCount == 0
+                view.setLast(busy)
+                group.addView(view)
+                return view
+            }
+            val audio = row("Studio headphones", 0x0418, true)
+            val keys = row("Keyboard", 0x0540, false)
+            val mouse = row("Travel mouse", 0x0580, false, true)
+            fun layout(width: Int) {
+                group.measure(View.MeasureSpec.makeMeasureSpec(dp(width), View.MeasureSpec.EXACTLY), View.MeasureSpec.UNSPECIFIED)
+                group.layout(0, 0, group.measuredWidth, group.measuredHeight)
+            }
+            layout(480)
+            val image = Bitmap.createBitmap(group.width, group.height, Bitmap.Config.ARGB_8888)
+            group.draw(Canvas(image))
+            context.openFileOutput("paired179.png", Context.MODE_PRIVATE).use {
+                assertTrue(image.compress(Bitmap.CompressFormat.PNG, 100, it))
+            }
+            val more = audio.getChildAt(3)
+            assertEquals(Material3Tokens.OnSurfaceVariant,
+                image.getPixel(more.left + more.width / 2, more.top + more.height / 2))
+            assertEquals(Material3Tokens.Primary, (audio.getChildAt(2) as MaterialButton).currentTextColor)
+            layout(280)
+            assertEquals(dp(34), audio.getChildAt(2).height)
+            assertEquals(dp(34), audio.getChildAt(3).width)
+            assertTrue(audio.getChildAt(1).width > 0)
+            assertTrue(audio.getChildAt(3).right <= audio.width - dp(20))
+            assertTrue(!mouse.getChildAt(2).isEnabled && !mouse.getChildAt(3).isEnabled)
+            assertTrue(audio.getChildAt(2).performClick())
+            assertTrue(keys.getChildAt(2).performClick())
+            audio.confirmForgetDevice("Studio headphones", dialogs) { choices.add(it) }
+            assertTrue(spec.title.contains("Studio headphones"))
+            requireNotNull(spec.negativeAction).onClick(DesktopMaterialDialogHandle())
+            assertEquals(listOf(PairedAction.Disconnect, PairedAction.Connect), choices)
+            requireNotNull(spec.positiveAction).onClick(DesktopMaterialDialogHandle())
+            assertEquals(PairedAction.Forget, choices.last())
+        }
+    }
+
+    @Test
+    fun accountWallpaperVideoAndGrid() {
+        val file = java.io.File(context.filesDir, "sample179.mp4")
+        VideoEditorFixture.create(file)
+        val source = android.net.Uri.fromFile(file).toString()
+        val web = android.net.Uri.fromFile(java.io.File(context.filesDir, "site.html")).toString()
+        val ids = listOf(source, BUILT_IN_WALLPAPER_ID, web)
+        val clicks = mutableListOf<String>()
+        androidx.test.core.app.ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var grid: AccountWallpaperGrid
+            scenario.onActivity { activity ->
+                grid = AccountWallpaperGrid(activity, ids) { clicks.add(it) }
+                activity.addContentView(grid, ViewGroup.LayoutParams((600 * grid.resources.displayMetrics.density).toInt(), -2))
+            }
+            fun card(i: Int) = grid.getChildAt(i) as com.google.android.material.card.MaterialCardView
+            fun thumb(i: Int) = card(i).getChildAt(0) as android.widget.ImageView
+            val deadline = android.os.SystemClock.uptimeMillis() + 10000
+            while (android.os.SystemClock.uptimeMillis() < deadline && !onMain {
+                thumb(0).drawable is android.graphics.drawable.BitmapDrawable && grid.isLaidOut &&
+                    thumb(2).scaleType == android.widget.ImageView.ScaleType.CENTER
+            }) android.os.SystemClock.sleep(50)
+            scenario.onActivity {
+                val dp = grid.resources.displayMetrics.density
+                assertTrue(thumb(0).drawable is android.graphics.drawable.BitmapDrawable)
+                assertTrue(thumb(1).drawable is DesktopWallpaperDrawable)
+                assertEquals(android.widget.ImageView.ScaleType.CENTER, thumb(2).scaleType)
+                assertTrue(card(0).contentDescription.contains("sample179.mp4"))
+                assertEquals(12 * dp, card(0).radius, 0.5f)
+                assertEquals((2 * dp).toInt(), card(0).strokeWidth)
+                assertEquals(0, card(1).strokeWidth)
+                assertEquals(grid.width, card(2).right)
+                val image = Bitmap.createBitmap(grid.width, grid.height, Bitmap.Config.ARGB_8888)
+                grid.draw(Canvas(image))
+                context.openFileOutput("grid179.png", Context.MODE_PRIVATE).use { out ->
+                    assertTrue(image.compress(Bitmap.CompressFormat.PNG, 100, out))
+                }
+                assertEquals(0, android.graphics.Color.alpha(image.getPixel(0, 0)))
+                assertEquals(0, android.graphics.Color.alpha(image.getPixel(card(1).left, 0)))
+                assertTrue(android.graphics.Color.red(image.getPixel(card(0).width / 2, grid.height / 2)) > 200)
+                grid.measure(View.MeasureSpec.makeMeasureSpec((640 * dp).toInt(), View.MeasureSpec.EXACTLY), View.MeasureSpec.UNSPECIFIED)
+                grid.layout(0, 0, grid.measuredWidth, grid.measuredHeight)
+                assertTrue(card(2).right <= grid.width / 2)
+                card(1).performClick()
+                assertEquals(listOf(BUILT_IN_WALLPAPER_ID), clicks)
+            }
+        }
+    }
+
+    @Test
     fun liveAccountNetworkRefreshDoesNotReplaceHeader() {
         androidx.test.core.app.ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             lateinit var settings: DesktopSettingsPanel

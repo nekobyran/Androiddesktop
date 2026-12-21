@@ -675,3 +675,19 @@ Android 15 只读模拟器在 240 dpi 下通过 SettingsStateConsistencyTest 的
 | 120 Hz | 57 | 0 | 0 |
 
 首轮最大通道差为 8。复用 Qt 圆角覆盖数据，并分开计算前景预乘和背景衰减后，8,211,456 个像素字节均相同。只验证该尺寸和色对的背景状态层，不含原生水波纹、内容、屏幕合成、实时帧调度或完整 Quickshell 页面。
+
+## 0.6.8 蓝牙设备和账户壁纸
+
+在「设置 → 账户」开启蓝牙并授予附近设备权限后，已配对设备按名称排列。耳机、键盘、鼠标、手机与其他设备用不同图标。行尾可连接或断开，更多菜单提供取消配对。取消配对需要再确认设备名。也可以从「设置 → 蓝牙」打开已保存设备的详情页查看地址和系统反馈。
+
+控件参照 Nyxuri 的 [AccountPage](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/plugins/settings/AccountPage.qml)、[ActionButton](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/ui/ActionButton.qml) 和 [IconButton](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/ui/IconButton.qml)。左右边距 20 dp，上下 12 dp，间距 8 dp，设备图标 24 dp，主副文字分别 14 和 11 sp。按 Metrics 的 0.85 比例，操作高度为 34 dp，文字按钮最小宽度 64 dp。字体保留 Android 系统缩放。危险操作保留二次确认。
+
+直接管理使用当前已授权的 CORE。只允许对系统已配对且地址相符的设备提交操作。调用权限和返回值参考 [Android 蓝牙模块的 BluetoothDevice](https://github.com/LineageOS/android_packages_modules_Bluetooth/blob/lineage-22.2/framework/java/android/bluetooth/BluetoothDevice.java)。Android 12 以前、系统接口不兼容、权限不足或 CORE 不支持时，请求失败后提供系统蓝牙设置入口。系统已受理不表示操作成功。连接状态来自已配对设备查询和 Android 广播。无法读取初始连接状态时先显示已配对。
+
+账户壁纸缩略图按 [NexusStyle](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/commons/NexusStyle.qml) 使用 12 dp 圆角和 2 dp 选中描边。账户页和壁纸设置复用后台解码。视频显示首帧，HTML 使用网页图标，不加载网页。封面跟随桌面时支持读取本地视频首帧和最近缓存的网络图像。首帧不代表实时播放，缓存也不保证与正在切换的桌面帧相同。
+
+### 蓝牙与壁纸验收范围
+
+Android 15，240 dpi。pairedControlsAndConfirmation 用模拟连接和断开广播检查不同设备的状态、连接和断开按钮回调、忙碌禁用、280 dp 窄窗排布、更多图标中心像素、主色和确认对话框的取消与确认回调。使用非法地址验证客户端与 CORE 均拒绝提交。没有向任何已配对设备发送指令。没有验证真实蓝牙权限、外设状态、菜单弹出定位或不同厂商的系统接口。
+
+accountWallpaperVideoAndGrid 使用生成的 MP4、内置波浪和 HTML 地址，检查真实首帧颜色、卡片角落透明、使用壁纸的无障碍说明、选中描边、点击回调以及 600 dp 三列和 640 dp 六列。原图为 test/longterm/paired179.png 和 test/longterm/grid179.png。未对整个账户页或设备按钮做上游逐帧像素一致声明。

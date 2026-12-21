@@ -2,6 +2,7 @@ package io.github.androiddesktop
 
 import android.content.Context
 import android.graphics.Rect
+import android.util.Log
 
 
 import java.io.BufferedReader
@@ -44,6 +45,67 @@ class PrivilegedCoreClient(context: Context) {
             result.response.startsWith("SocketTimeoutException") -> Result(false, "CORE 未在时限内返回结果，连接状态请以系统反馈为准")
             else -> Result(false, "已授权的 CORE 未连接或版本不支持蓝牙连接")
         }
+    }
+
+    fun disconnectBondedBluetooth(address: String): Result = bondedDeviceOperation(
+        address = address,
+        operation = "bluetooth-disconnect",
+        acceptedMessage = "系统已受理断开请求",
+        timeoutMessage = "CORE 未在时限内返回结果，断开状态请以系统反馈为准",
+        unavailableMessage = "已授权的 CORE 未连接或版本不支持蓝牙断开",
+    )
+
+    fun forgetBondedBluetooth(address: String): Result = bondedDeviceOperation(
+        address = address,
+        operation = "bluetooth-forget",
+        acceptedMessage = "系统已受理取消配对请求",
+        timeoutMessage = "CORE 未在时限内返回结果，配对状态请以系统反馈为准",
+        unavailableMessage = "已授权的 CORE 未连接或版本不支持取消配对",
+    )
+
+    private fun bondedDeviceOperation(
+        address: String,
+        operation: String,
+        acceptedMessage: String,
+        timeoutMessage: String,
+        unavailableMessage: String,
+    ): Result {
+        if (!android.bluetooth.BluetoothAdapter.checkBluetoothAddress(address)) {
+            return Result(false, "蓝牙设备地址无效")
+        }
+        val result = request("$operation|$address", readTimeoutMs = 8_000)
+        return when {
+            result.response == "OK $operation" -> Result(true, acceptedMessage)
+            result.response.startsWith("ERR $operation ") ->
+                Result(false, result.response.removePrefix("ERR $operation "))
+            result.response.startsWith("SocketTimeoutException") -> Result(false, timeoutMessage)
+            else -> Result(false, unavailableMessage)
+        }
+    }
+
+    fun connectedBondedBluetooth(): Set<String>? {
+        val response = request("bluetooth-connected", readTimeoutMs = 8_000).response
+        if (response == "OK bluetooth-connected") return emptySet()
+        if (response.startsWith("OK bluetooth-connected ")) {
+            val addresses = linkedSetOf<String>()
+            val tokens = response.removePrefix("OK bluetooth-connected ").split(',')
+            for (token in tokens) {
+                if (!android.bluetooth.BluetoothAdapter.checkBluetoothAddress(token) || !addresses.add(token)) {
+                    Log.w(BLUETOOTH_TAG, "connectedBondedBluetooth 不可用：CORE 返回了无效地址列表")
+                    return null
+                }
+            }
+            return addresses
+        }
+        val reason = when {
+            response.startsWith("ERR bluetooth-connected ") ->
+                response.removePrefix("ERR bluetooth-connected ").take(120)
+            response.startsWith("SocketTimeoutException") -> "查询超时"
+            response == "empty response" -> "CORE 无响应"
+            else -> "CORE 未连接、版本不支持或返回格式无效"
+        }
+        Log.w(BLUETOOTH_TAG, "connectedBondedBluetooth 不可用：$reason")
+        return null
     }
 
         fun ping(timeoutMs: Int = 1_500): Result {
@@ -500,6 +562,7 @@ class PrivilegedCoreClient(context: Context) {
     companion object {
         private val PROCESS_SESSION_LOCK = Any()
         private val PROCESS_INPUT_LOCK = Any()
+        private const val BLUETOOTH_TAG = "DesktopBluetooth"
         @Volatile private var orphanSessionsReclaimed = false
         private var processInputChannel: InputChannel? = null
 

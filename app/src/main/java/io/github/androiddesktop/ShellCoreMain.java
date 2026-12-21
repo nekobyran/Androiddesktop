@@ -494,6 +494,18 @@ public final class ShellCoreMain {
                 if (parts.length != 2) return "ERR bluetooth-connect 请选择一个已配对蓝牙设备";
                 return CoreBluetoothConnection.connect(ShellContext.INSTANCE, parts[1]);
 
+            case "bluetooth-disconnect":
+                if (parts.length != 2) return "ERR bluetooth-disconnect 请选择一个已配对蓝牙设备";
+                return CoreBluetoothConnection.disconnect(ShellContext.INSTANCE, parts[1]);
+
+            case "bluetooth-forget":
+                if (parts.length != 2) return "ERR bluetooth-forget 请选择一个已配对蓝牙设备";
+                return CoreBluetoothConnection.forget(ShellContext.INSTANCE, parts[1]);
+
+            case "bluetooth-connected":
+                if (parts.length != 1) return "ERR bluetooth-connected 该查询不接受参数";
+                return CoreBluetoothConnection.connected(ShellContext.INSTANCE);
+
             case "workspace-visibility": {
                 if (parts.length != 3 || !("true".equals(parts[1]) || "false".equals(parts[1]))) {
                     return "ERR usage workspace-visibility|visible|fontScale";

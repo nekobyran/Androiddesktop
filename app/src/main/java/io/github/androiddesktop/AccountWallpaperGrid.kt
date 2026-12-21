@@ -1,7 +1,10 @@
 package io.github.androiddesktop
 
 import android.content.Context
-import android.graphics.BitmapFactory
+import android.content.res.ColorStateList
+import android.graphics.Canvas
+import android.graphics.Path
+import androidx.core.graphics.ColorUtils
 import android.net.Uri
 import android.view.View
 import android.view.ViewGroup
@@ -21,52 +24,44 @@ internal class AccountWallpaperGrid(
 
     init {
         choices.forEachIndexed { index, id ->
-            val thumbnail = ImageView(context).apply {
+            val thumbnail = object : ImageView(context) {
+                private val mask = Path()
+
+                override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+                    super.onSizeChanged(w, h, oldw, oldh)
+                    val corner = dp(12).toFloat()
+                    mask.rewind()
+                    mask.addRoundRect(0f, 0f, w.toFloat(), h.toFloat(), corner, corner, Path.Direction.CW)
+                }
+
+                override fun onDraw(canvas: Canvas) {
+                    val saved = canvas.save()
+                    canvas.clipPath(mask)
+                    super.onDraw(canvas)
+                    canvas.restoreToCount(saved)
+                }
+            }.apply {
                 scaleType = ImageView.ScaleType.CENTER_CROP
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                if (id == BUILT_IN_WALLPAPER_ID) {
-                    observeWallpaperClock()
-                    setImageDrawable(DesktopWallpaperDrawable())
-                } else {
-                    loadPreview(this, Uri.parse(id))
-                }
+                if (id == BUILT_IN_WALLPAPER_ID) observeWallpaperClock()
+                showWallpaperPreview(id, 216)
             }
             addView(MaterialCardView(context).apply {
-                radius = dp(16).toFloat()
+                radius = dp(12).toFloat()
                 cardElevation = 0f
+                setCardBackgroundColor(Material3Tokens.SurfaceContainer)
+                rippleColor = ColorStateList.valueOf(ColorUtils.setAlphaComponent(Material3Tokens.OnSurface, 26))
+                isFocusable = true
                 isSelected = index == 0
                 strokeColor = Material3Tokens.Primary
                 strokeWidth = if (isSelected) dp(2) else 0
-                contentDescription = if (id == BUILT_IN_WALLPAPER_ID) "默认壁纸" else "壁纸 ${index + 1}"
+                val name = if (id == BUILT_IN_WALLPAPER_ID) context.desktopText("默认壁纸")
+                    else Uri.parse(id).lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+                        ?: context.desktopText("壁纸 %d").format(index + 1)
+                contentDescription = context.desktopText("使用壁纸 %s").format(name)
                 addView(thumbnail, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
                 setOnClickListener { select(id) }
             })
-        }
-    }
-
-    private fun loadPreview(image: ImageView, uri: Uri) {
-        val resolver = context.contentResolver
-        val target = dp(216)
-        CoreIoDispatcher.execute {
-            val bitmap = try {
-                val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
-                options.inJustDecodeBounds = false
-                while (minOf(options.outWidth, options.outHeight) / options.inSampleSize >= target * 2) {
-                    options.inSampleSize *= 2
-                }
-                resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
-            } catch (error: java.io.IOException) {
-                android.util.Log.w("AccountWallpaper", "无法读取壁纸预览", error)
-                null
-            } catch (error: SecurityException) {
-                android.util.Log.w("AccountWallpaper", "壁纸读取授权已失效", error)
-                null
-            }
-            image.post {
-                if (bitmap == null) image.setImageResource(R.drawable.ic_wallpaper_24)
-                else image.setImageBitmap(bitmap)
-            }
         }
     }
 

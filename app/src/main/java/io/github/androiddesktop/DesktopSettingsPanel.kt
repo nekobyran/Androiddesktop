@@ -128,12 +128,15 @@ class DesktopSettingsPanel(
     private var bluetoothScroll = 0
     private var pendingScan = false
     private var pendingBluetoothPermission = 0
-    private inner class BluetoothConnection(val address: String, val name: String) {
-        var waiting = true
-        var request = ui("正在向 CORE 提交连接请求")
-        var observed: String? = null
+    private val pairedBluetooth = PairedBluetooth(this, ::refreshPairedDevices) { title, message ->
+        offerRadioSettings(title, message, Settings.ACTION_BLUETOOTH_SETTINGS)
     }
-    private var bluetoothConnection: BluetoothConnection? = null
+
+    private fun refreshPairedDevices() {
+        if (isAttachedToWindow && (selectedCategory == Category.Bluetooth || selectedCategory == Category.Account)) {
+            renderCategory(selectedCategory, false)
+        }
+    }
     private var bluetoothReceiverRegistered = false
     private val bluetoothReceiver = object : android.content.BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -143,43 +146,21 @@ class DesktopSettingsPanel(
                 if (!discovery.scanning) return
                 discovery.finished()
             } else if (intent.action == BluetoothAdapter.ACTION_STATE_CHANGED) {
-                if (DesktopRadioState.bluetooth(context) != DesktopRadioState.On) discovery.leave()
+                if (DesktopRadioState.bluetooth(context) != DesktopRadioState.On) {
+                    discovery.leave()
+                    pairedBluetooth.clear()
+                }
             } else if (device == null) return
             when (intent.action) {
                 BluetoothAdapter.ACTION_DISCOVERY_FINISHED, BluetoothAdapter.ACTION_STATE_CHANGED -> Unit
                 android.bluetooth.BluetoothDevice.ACTION_FOUND -> if (device == null || !discovery.found(device)) return
                 android.bluetooth.BluetoothDevice.ACTION_BOND_STATE_CHANGED -> if (device != null) {
                     discovery.bondChanged(device, intent.getIntExtra(android.bluetooth.BluetoothDevice.EXTRA_BOND_STATE, -1))
+                    pairedBluetooth.observe(device.address, intent)
                 }
-                else -> {
-                    val current = bluetoothConnection?.takeIf { it.address == device?.address } ?: return
-                    current.observed = when (intent.action) {
-                        android.bluetooth.BluetoothDevice.ACTION_ACL_CONNECTED -> ui("蓝牙链路已连接")
-                        android.bluetooth.BluetoothDevice.ACTION_ACL_DISCONNECTED -> ui("蓝牙链路已断开")
-                        android.bluetooth.BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED,
-                        android.bluetooth.BluetoothHeadset.ACTION_CONNECTION_STATE_CHANGED,
-                        BluetoothAdapter.ACTION_CONNECTION_STATE_CHANGED -> {
-                            val (profile, extra) = when (intent.action) {
-                                android.bluetooth.BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED -> ui("媒体音频") to android.bluetooth.BluetoothProfile.EXTRA_STATE
-                                android.bluetooth.BluetoothHeadset.ACTION_CONNECTION_STATE_CHANGED -> ui("通话音频") to android.bluetooth.BluetoothProfile.EXTRA_STATE
-                                else -> ui("蓝牙配置") to BluetoothAdapter.EXTRA_CONNECTION_STATE
-                            }
-                            val value = when (intent.getIntExtra(extra, -1)) {
-                                android.bluetooth.BluetoothProfile.STATE_CONNECTED -> ui("已连接")
-                                android.bluetooth.BluetoothProfile.STATE_DISCONNECTED -> ui("已断开")
-                                android.bluetooth.BluetoothProfile.STATE_CONNECTING -> ui("正在连接")
-                                android.bluetooth.BluetoothProfile.STATE_DISCONNECTING -> ui("正在断开")
-                                else -> return
-                            }
-                            profile + value
-                        }
-                        else -> return
-                    }
-                }
+                else -> if (device != null) pairedBluetooth.observe(device.address, intent)
             }
-            if (isAttachedToWindow && (selectedCategory == Category.Bluetooth || selectedCategory == Category.Account)) {
-                renderCategory(selectedCategory, false)
-            }
+            refreshPairedDevices()
         }
     }
     private var state = store.load()
@@ -379,6 +360,7 @@ class DesktopSettingsPanel(
         pendingScan = false
         pendingBluetoothPermission = 0
         wifiConnections.detach()
+        pairedBluetooth.clear()
         if (bluetoothReceiverRegistered) {
             context.unregisterReceiver(bluetoothReceiver)
             bluetoothReceiverRegistered = false
@@ -474,14 +456,8 @@ class DesktopSettingsPanel(
                 gravity = Gravity.CENTER
                 addView(label(ui("没有已配对设备"), 14f, false, onSurfaceVariant()))
             })
-            for (device in paired.sortedBy { it.name }) {
-                val name = device.name ?: ui("蓝牙设备")
-                val address = device.address
-                val current = bluetoothConnection?.takeIf { it.address == address }
-                parent.addView(actionRow(name, current?.observed ?: current?.request ?: ui("点击连接"), R.drawable.ic_bluetooth_24) {
-                    connectBondedBluetooth(name, address)
-                })
-            }
+            if (paired.isNotEmpty()) pairedBluetooth.readInitialLinks()
+            for (device in paired.sortedBy { it.name }) parent.addView(pairedDeviceRow(device))
         } catch (error: SecurityException) {
             parent.addView(infoRow(ui("蓝牙"), ui("读取配对列表需要附近设备权限")))
         }
@@ -583,11 +559,11 @@ class DesktopSettingsPanel(
                     setImageDrawable(android.graphics.drawable.ColorDrawable(profilePrefs.getInt("bannerColor", 0)))
                 cover.isFile && !profilePrefs.getBoolean("followWallpaper", false) -> setImageURI(Uri.fromFile(cover))
                 else -> {
-                    val wallpaper = activeWallpaperId()
-                    if (state.wallpaperMode == DesktopWallpaperMode.Local && wallpaper != BUILT_IN_WALLPAPER_ID) {
-                        setImageURI(Uri.parse(wallpaper))
-                    }
-                    if (drawable == null) setImageDrawable(DesktopWallpaperDrawable())
+                    val wallpaper = if (state.wallpaperMode == DesktopWallpaperMode.Remote) {
+                        val cache = java.io.File(context.filesDir, "wallpaper/remote-last.img")
+                        if (cache.isFile) Uri.fromFile(cache).toString() else BUILT_IN_WALLPAPER_ID
+                    } else activeWallpaperId()
+                    showWallpaperPreview(wallpaper, 800, cover = true)
                 }
             }
         }
@@ -1636,12 +1612,12 @@ class DesktopSettingsPanel(
                     BluetoothPage.Overview -> {
                         val saved = adapter.bondedDevices.orEmpty().sortedBy { it.name ?: it.address }
                         if (saved.isEmpty()) addView(infoRow(ui("已配对设备"), ui("没有已配对设备")))
+                        if (saved.isNotEmpty()) pairedBluetooth.readInitialLinks()
                         for (device in saved) {
-                            val name = device.name ?: ui("蓝牙设备")
+                            val name = device.name ?: ui("未命名设备")
                             val address = device.address
-                            val connection = bluetoothConnection?.takeIf { it.address == address }
-                            addView(actionRow(name, connection?.observed ?: connection?.request ?: address,
-                                R.drawable.ic_bluetooth_24) {
+                            addView(actionRow(name, pairedBluetooth.status(address),
+                                pairedDeviceIcon(device.bluetoothClass?.deviceClass ?: 0)) {
                                 openBluetoothChild(BluetoothPage.Saved(name, address))
                             })
                         }
@@ -1650,12 +1626,12 @@ class DesktopSettingsPanel(
                     is BluetoothPage.Saved -> {
                         val saved = adapter.bondedDevices.orEmpty().firstOrNull { it.address == leaf.address }
                         addView(sectionHeader(ui("连接")))
-                        val status = bluetoothConnection?.takeIf { it.address == leaf.address }
                         if (saved == null) addView(infoRow(ui("配对状态"), ui("设备不在已配对列表中")))
-                        else addView(actionRow(ui("连接"), status?.request ?: ui("请求连接已配对设备"), R.drawable.ic_bluetooth_24) {
-                            connectBondedBluetooth(leaf.name, leaf.address)
-                        }.apply { isEnabled = status?.waiting != true })
-                        status?.observed?.let { addView(infoRow(ui("系统反馈"), it)) }
+                        else {
+                            pairedBluetooth.readInitialLinks()
+                            addView(pairedDeviceRow(saved))
+                            pairedBluetooth.systemFeedback[leaf.address]?.let { addView(infoRow(ui("系统反馈"), it)) }
+                        }
                         addView(sectionHeader(ui("设备信息")))
                         addView(infoRow(ui("地址"), leaf.address))
                         addView(infoRow(ui("蓝牙适配器"), adapter.name ?: ui("本机")))
@@ -1713,30 +1689,15 @@ class DesktopSettingsPanel(
         }
     }
 
-    private fun connectBondedBluetooth(name: String, address: String) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-            ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
-        ) {
-            renderCategory(selectedCategory, false)
-            requestBluetoothPermission(false)
-            return
-        }
-        if (bluetoothConnection?.let { it.address == address && it.waiting } == true) return
-        observeBluetooth()
-        val selection = BluetoothConnection(address, name)
-        bluetoothConnection = selection
-        renderCategory(selectedCategory, false)
-        CoreIoDispatcher.execute {
-            val result = try { PrivilegedCoreClient(context.applicationContext).connectBondedBluetooth(address) }
-                catch (error: Exception) { PrivilegedCoreClient.Result(false, ui("无法访问已授权的 CORE（%s）").format(error.javaClass.simpleName)) }
-            post {
-                if (bluetoothConnection !== selection) return@post
-                selection.waiting = false
-                selection.request = result.response
-                if (isAttachedToWindow && (selectedCategory == Category.Bluetooth || selectedCategory == Category.Account)) {
-                    renderCategory(selectedCategory, false)
-                    if (!result.success) offerRadioSettings(ui("连接 %s").format(name), result.response, Settings.ACTION_BLUETOOTH_SETTINGS)
-                }
+    private fun pairedDeviceRow(device: android.bluetooth.BluetoothDevice): View {
+        val name = device.name?.takeIf(String::isNotBlank) ?: ui("未命名设备")
+        val address = device.address
+        return preferenceRow().pairedDevice(name, pairedBluetooth.status(address), device.bluetoothClass?.deviceClass ?: 0,
+            pairedBluetooth.action(address), pairedBluetooth.busy, dialogHost) { action ->
+            if (DesktopRadioState.bluetooth(context) == DesktopRadioState.NearbyPermission) {
+                requestBluetoothPermission(false)
+            } else {
+                pairedBluetooth.submit(name, address, action)
             }
         }
     }
@@ -2650,12 +2611,8 @@ class DesktopSettingsPanel(
                 val frame = FrameLayout(context)
                 frame.addView(ImageView(context).apply {
                     scaleType = ImageView.ScaleType.CENTER_CROP
-                    if (id == BUILT_IN_WALLPAPER_ID) {
-                        observeWallpaperClock()
-                        setImageDrawable(DesktopWallpaperDrawable())
-                    } else {
-                        runCatching { setImageURI(Uri.parse(id)) }
-                    }
+                    if (id == BUILT_IN_WALLPAPER_ID) observeWallpaperClock()
+                    showWallpaperPreview(id, 216)
                     importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
                 }, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
                 frame.addView(label(

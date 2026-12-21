@@ -23,6 +23,9 @@ device/signal_wifi_off
 device/wifi_find
 notification/vpn_lock
 social/public
+hardware/headphones
+hardware/mouse
+navigation/more_horiz
 
 Converted from Material Symbols Outlined, fill 1, 24px.
 symbols/web/signal_wifi_statusbar_not_connected
