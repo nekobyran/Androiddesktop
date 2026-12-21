@@ -33,6 +33,7 @@ internal class SettingsCurves private constructor(input: DataInputStream) {
     val slowEffects = SettingsCurve(input)
     val wallpaper = SettingsCurve(input)
     val elementResize = SettingsCurve(input)
+    val clickBounce = SettingsCurve(input)
 
     companion object {
         private var cached: SettingsCurves? = null

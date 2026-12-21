@@ -783,3 +783,17 @@ Android 15 只读模拟器使用 2400 × 1080 屏幕。NiriTileDragTest.overview
 颜色通过 [Material Components 1.13.0 的资源覆盖机制](https://github.com/material-components/material-components-android/blob/1.13.0/lib/java/com/google/android/material/color/DynamicColors.java) 写入主题。九种变体使用该版本库组内部接口，升级依赖时需核对兼容性。Android 继续使用本项目的壁纸取色，不启动 matugen。没有将 Android 与 matugen 的整套颜色输出、字体栅格、按压逐帧画面视作相同。
 
 Android 15 模拟器通过 SettingsStateConsistencyTest.themeSchemeSelection。固定种子色 #6750A4，浅色和深色各检查九种变体、四个色彩角色组成的色板差异。逐个点击九个按钮核对持久化，再启动主界面，验证彩虹方案实际主色与表面色。中文控件在 720 dp 页面宽度下无省略，取色标题对比度至少 4.5，图标占位 18 dp。原始局部渲染见 test/longterm/theme184.png，不含系统窗口。
+
+## 0.7.4 分段按钮短按
+
+主题配色和壁纸过渡共用的分段按钮现在分别控制宽度、圆角、缩放、底色和文字色。松手选中时，圆角继续原来的 300 毫秒动画。缩放按 400 毫秒的曲线逐毫秒采样。颜色动画按 [Qt 6.10.2 的 QColor 插值规则](https://github.com/qt/qtbase/blob/v6.10.2/src/gui/animation/qguivariantanimation.cpp) 截断通道值。
+
+在 240 dpi 模拟器运行 SettingsStateConsistencyTest.segmentPressFrames，按下中间的未选按钮，100 毫秒时松开并选中，记录至 500 毫秒。用 command/longterm/Compare-Segments.py 读取 test/longterm/segments185.bin.gz，按上节 StyledButtonGroup 的参数在 Segment185.qml 中重放。两端使用相同的 Android 起止宽度和主题色。采样时间由测试指定，不代表设备实际刷新率。
+
+| 采样频率 | 帧数 | 五项参数不一致的帧数 | 透明度不同的像素累计数 | 差异像素中心距轮廓最远值 |
+| --- | --- | --- | --- | --- |
+| 60 Hz | 31 | 0 | 7692 | 0.838 px |
+| 90 Hz | 46 | 0 | 11528 | 0.899 px |
+| 120 Hz | 61 | 0 | 15317 | 0.869 px |
+
+双方均完全不透明的背景像素一致。138 帧背景均有边缘差异。未比较文字绘制、整页布局或实际显示帧间隔。

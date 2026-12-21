@@ -1,6 +1,5 @@
 package io.github.androiddesktop
 
-import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.drawable.GradientDrawable
 import android.text.TextUtils
@@ -10,7 +9,6 @@ import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.LinearLayout.LayoutParams
 import android.widget.TextView
-import androidx.core.graphics.ColorUtils
 import io.github.androiddesktop.Material3Tokens as M3
 import kotlin.math.ceil
 import kotlin.math.roundToInt
@@ -72,16 +70,28 @@ internal open class SettingsSegmentGroup<T>(
     private inner class Segment(val effect: T, val first: Boolean, val last: Boolean) :
         androidx.appcompat.widget.AppCompatTextView(context) {
         private val box = GradientDrawable()
-        private var sizeMotion: ValueAnimator? = null
-        private var inkMotion: ValueAnimator? = null
-        private var bounce: ValueAnimator? = null
-        private var pressedBefore = false
-        private var leftRadius = 0f
-        private var rightRadius = 0f
-        private var expansion = 0f
-        private var fill = 0
+        private val corners = SegmentMotion(curves.elementResize, 6.0, ::segmentNumber) { radius ->
+            val l = ((if (first) 20.0 else radius) * density).toFloat()
+            val r = ((if (last) 20.0 else radius) * density).toFloat()
+            box.cornerRadii = floatArrayOf(l, l, r, r, r, r, l, l)
+        }
+        private val widthMotion = SegmentMotion(curves.elementResize, 0.0, ::segmentNumber) { width ->
+            layoutParams?.let {
+                val pixels = width.roundToInt()
+                if (it.width != pixels) {
+                    it.width = pixels
+                    requestLayout()
+                }
+            }
+        }
+        private val bounce = SegmentMotion(curves.clickBounce, 1.0, ::segmentNumber) {
+            scaleX = it.toFloat()
+            scaleY = scaleX
+        }
+        private val backgroundMotion = SegmentMotion(curves.effects, 0, ::segmentColor, box::setColor)
+        private val textMotion = SegmentMotion(curves.effects, 0, ::segmentColor, ::setTextColor)
         private var ready = false
-        val baseWidth: Int
+        val baseWidth get() = widthMotion.value.roundToInt()
 
         init {
             text = context.desktopText(label(effect))
@@ -94,8 +104,6 @@ internal open class SettingsSegmentGroup<T>(
             isFocusable = true
             background = box
             setOnClickListener { select(effect) }
-            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
-            baseWidth = ceil(paint.measureText(text.toString())).toInt() + dp(24)
             ready = true
             update(false)
         }
@@ -109,70 +117,32 @@ internal open class SettingsSegmentGroup<T>(
             val active = effect == current
             if (isSelected != active) {
                 isSelected = active
-                return
+                if (animate) return
             }
             val animateNow = animate && isLaidOut && isShown && !AppMotion.reducedMotion(context)
             typeface = android.graphics.Typeface.create(if (active) "sans-serif-medium" else "sans-serif", android.graphics.Typeface.NORMAL)
             val base = if (active) M3.Primary else M3.SecondaryContainer
             val ink = if (active) M3.OnPrimary else M3.OnSecondaryContainer
-            val overlay = if (active) ColorUtils.blendARGB(M3.SurfaceContainer, M3.OnSurfaceVariant, if (isPressed) .15f else .08f) else ink
-            val nextFill = ColorUtils.blendARGB(base, overlay, when {
-                isPressed -> if (active) .30f else .46f
-                isHovered || isFocused -> if (active) .13f else .10f
-                else -> 0f
+            val overlay = if (active) segmentMix(M3.SurfaceContainer, M3.OnSurfaceVariant, if (isPressed) .15 else .08) else ink
+            val nextFill = segmentMix(base, overlay, when {
+                isPressed -> if (active) .30 else .46
+                isHovered || isFocused -> if (active) .13 else .10
+                else -> 0.0
             })
-            val fromFill = fill
-            val fromInk = currentTextColor
-            fun color(t: Float) {
-                fill = ColorUtils.blendARGB(fromFill, nextFill, t)
-                box.setColor(fill)
-                setTextColor(ColorUtils.blendARGB(fromInk, ink, t))
-            }
-            inkMotion?.cancel()
-            if (animateNow) inkMotion = curves.effects.animate { color(it.toFloat()) } else color(1f)
-
-            val fromLeft = leftRadius
-            val fromRight = rightRadius
-            val fromExpansion = expansion
-            val targetLeft = if (active || first || isPressed) 20f else 6f
-            val targetRight = if (active || last || isPressed) 20f else 6f
-            val targetExpansion = if (isPressed) 1f else 0f
-            if (pressedBefore != isPressed) {
-                pressedBefore = isPressed
-                bounce?.cancel()
-                val startScale = scaleX
-                val endScale = if (isPressed) .97f else 1f
-                fun scale(t: Float) {
-                    scaleX = startScale + (endScale - startScale) * t
-                    scaleY = scaleX
-                }
-                if (animateNow) {
-                    bounce = curves.defaultSpatial.animate { scale(it.toFloat()) }.setDuration(400)
-                } else scale(1f)
-            }
-            fun shape(t: Float) {
-                leftRadius = fromLeft + (targetLeft - fromLeft) * t
-                rightRadius = fromRight + (targetRight - fromRight) * t
-                expansion = fromExpansion + (targetExpansion - fromExpansion) * t
-                val l = leftRadius * density
-                val r = rightRadius * density
-                box.cornerRadii = floatArrayOf(l, l, r, r, r, r, l, l)
-                val w = baseWidth + (dp(10) * expansion).roundToInt()
-                layoutParams?.let {
-                    if (it.width != w) {
-                        it.width = w
-                        requestLayout()
-                    }
-                }
-            }
-            sizeMotion?.cancel()
-            if (animateNow) sizeMotion = curves.elementResize.animate { shape(it.toFloat()) } else shape(1f)
+            backgroundMotion.move(nextFill, animateNow)
+            textMotion.move(ink, animateNow)
+            corners.move(if (active || isPressed) 20.0 else 6.0, animateNow)
+            val textWidth = ceil(paint.measureText(text.toString()).toDouble())
+            widthMotion.move(textWidth + dp(24) + if (isPressed) dp(10) else 0, animateNow)
+            bounce.move(if (isPressed) .97 else 1.0, animateNow)
         }
 
         override fun onDetachedFromWindow() {
-            bounce?.cancel()
-            sizeMotion?.cancel()
-            inkMotion?.cancel()
+            corners.finish()
+            bounce.finish()
+            widthMotion.finish()
+            backgroundMotion.finish()
+            textMotion.finish()
             super.onDetachedFromWindow()
         }
     }

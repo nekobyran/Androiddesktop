@@ -1404,6 +1404,100 @@ class SettingsStateConsistencyTest {
     }
 
     @Test
+    fun segmentPressFrames() {
+        val prefs = context.getSharedPreferences("androiddesktop.onboarding", Context.MODE_PRIVATE)
+        val before = prefs.all["onboarding_complete_v1"] as Boolean?
+        try {
+            assertTrue(prefs.edit().putBoolean("onboarding_complete_v1", true).commit())
+            androidx.test.core.app.ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { activity ->
+                    val bytes = java.io.ByteArrayOutputStream()
+                    val out = java.io.DataOutputStream(bytes)
+                    val density = activity.resources.displayMetrics.density
+                    out.writeFloat(density)
+                    with(Material3Tokens) {
+                        listOf(SecondaryContainer, OnSecondaryContainer, Primary, OnPrimary).forEach(out::writeInt)
+                    }
+                    for (hz in listOf(60, 90, 120)) {
+                        val group = SettingsSegmentGroup(activity, "Scheme", DesktopColorScheme.Content,
+                            DesktopColorScheme.entries, DesktopColorScheme::label, android.view.Gravity.START) {}
+                        activity.addContentView(group, ViewGroup.LayoutParams(-1, -2))
+                        fun layout() {
+                            group.measure(View.MeasureSpec.makeMeasureSpec((720 * density).toInt(), View.MeasureSpec.EXACTLY),
+                                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+                            group.layout(0, 0, group.measuredWidth, group.measuredHeight)
+                        }
+                        layout()
+                        val strip = (group.getChildAt(0) as ViewGroup).getChildAt(0) as ViewGroup
+                        val button = strip.getChildAt(1) as android.widget.TextView
+                        val box = button.background as android.graphics.drawable.GradientDrawable
+                        fun track(name: String) = button.javaClass.getDeclaredField(name).run {
+                            isAccessible = true
+                            get(button) as SegmentMotion<*>
+                        }
+                        val corners = track("corners")
+                        val width = track("widthMotion")
+                        val bounce = track("bounce")
+                        val fill = track("backgroundMotion")
+                        val ink = track("textMotion")
+                        val surface = Bitmap.createBitmap(256, button.height, Bitmap.Config.ARGB_8888)
+                        val canvas = Canvas(surface)
+                        val pixels = IntArray(surface.width * surface.height)
+                        out.writeInt(button.width)
+                        button.isPressed = true
+                        val originalCorners = requireNotNull(corners.animator)
+                        assertEquals(300L, originalCorners.duration)
+                        assertEquals(400L, requireNotNull(bounce.animator).duration)
+                        assertEquals(200L, requireNotNull(fill.animator).duration)
+                        fun seek(ms: Long) {
+                            for (track in listOf(width, bounce, fill, ink)) {
+                                track.animator?.let { it.currentPlayTime = minOf(it.duration, ms) }
+                            }
+                        }
+                        for (frame in 0..hz / 2) {
+                            val ms = (1000L * frame + hz / 2) / hz
+                            originalCorners.currentPlayTime = minOf(300L, ms)
+                            if (ms == 100L) {
+                                seek(100)
+                                button.performClick()
+                                button.isPressed = false
+                                assertTrue(button.isSelected)
+                                assertTrue(originalCorners === corners.animator)
+                                val normal = kotlin.math.ceil(button.paint.measureText(button.text.toString())).toInt()
+                                out.writeInt(normal + (24 * density).toInt())
+                            }
+                            seek(if (ms < 100) ms else ms - 100)
+                            layout()
+                            surface.eraseColor(0)
+                            canvas.save()
+                            canvas.concat(button.matrix)
+                            box.setBounds(0, 0, button.width, button.height)
+                            box.draw(canvas)
+                            canvas.restore()
+                            out.writeInt(ms.toInt())
+                            out.writeInt(button.width)
+                            out.writeFloat(button.scaleX)
+                            out.writeFloat(requireNotNull(box.cornerRadii)[0])
+                            out.writeInt(requireNotNull(box.color).defaultColor)
+                            out.writeInt(button.currentTextColor)
+                            surface.getPixels(pixels, 0, surface.width, 0, 0, surface.width, surface.height)
+                            pixels.forEach(out::writeInt)
+                        }
+                        (group.parent as ViewGroup).removeView(group)
+                    }
+                    java.util.zip.GZIPOutputStream(context.openFileOutput("segments185.bin.gz", 0)).use {
+                        bytes.writeTo(it)
+                    }
+                }
+            }
+        } finally {
+            val edit = prefs.edit()
+            if (before == null) edit.remove("onboarding_complete_v1") else edit.putBoolean("onboarding_complete_v1", before)
+            assertTrue(edit.commit())
+        }
+    }
+
+    @Test
     fun transitionSegmentLayout() {
         org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT >= 33)
         onMain {

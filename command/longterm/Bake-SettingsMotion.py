@@ -41,3 +41,9 @@ with output.open("wb") as stream:
     stream.write(struct.pack(">i", 300))
     for ms in range(301):
         stream.write(struct.pack(">d", curve.valueForProgress(ms / 300)))
+    # clickBounce uses the default spatial spline, sampled at its own 400 ms duration.
+    bounce = QEasingCurve(QEasingCurve.Type.BezierSpline)
+    bounce.addCubicBezierSegment(QPointF(.38, 1.21), QPointF(.22, 1), QPointF(1, 1))
+    stream.write(struct.pack(">i", 400))
+    for ms in range(401):
+        stream.write(struct.pack(">d", bounce.valueForProgress(ms / 400)))
