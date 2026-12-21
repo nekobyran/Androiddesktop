@@ -997,7 +997,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
             }
         )
                 super.onCreate(savedInstanceState)
-        desktopHost.windowManagementState.spaces.restore(this)
+        desktopHost.windowManagementState.spaces.restore(this, customization.workspaceAboveFirst)
         applyMaterialDynamicColors(customization)
         runCatching { Material3Tokens.applyPackAccent(Material3Tokens.readPackAccent(this)) }
         Material3Tokens.bind(this)

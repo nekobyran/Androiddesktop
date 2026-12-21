@@ -33,7 +33,7 @@ import kotlin.math.roundToInt
 /**
  * 交互参考 niri-wm/niri 的 docs/wiki/Overview.md，背景分层参考
  * ech678/Nyxuri 的 shell/plugins/wallpaper/OverviewWallpaper.qml。
- * 空间顺序和尾部空工作区来自 workspacePlan，序号只用于显示。
+ * 工作区顺序和首尾空位来自 workspacePlan，序号只用于显示。
  * 概览预览复用 NiriWindowMotion 的现有预览缓存，隐藏工作区也读取缓存或即时抓帧。
  */
 internal class NiriOverview(
@@ -127,7 +127,7 @@ internal class NiriOverview(
         selected = initialSelection()
     }
 
-    private fun refreshRows(id: Int) {
+    internal fun refreshRows(id: Int) {
         stopScrolling()
         spaces = catalog.orderedIds()
         rows.removeAllViews()
@@ -145,8 +145,7 @@ internal class NiriOverview(
 
     private fun reorder(id: Int, index: Int) {
         if (index !in spaces.indices || id == spaces[index]) return
-        catalog.reorder(id, index)
-        refreshRows(id)
+        if (catalog.reorder(id, index)) refreshRows(id)
     }
 
     override fun onAttachedToWindow() {
@@ -203,7 +202,7 @@ internal class NiriOverview(
             setPaddingRelative(dp(12), dp(12), dp(12), dp(12))
             minimumHeight = dp(96)
             contentDescription = buildString {
-                append("工作区 $number")
+                append(context.desktopText("工作区 %d").format(number))
                 if (name.isNotEmpty()) append("，$name")
                 if (active) append(context.desktopText("，当前工作区"))
                 if (members.isEmpty()) append(context.desktopText("，空工作区"))
@@ -237,16 +236,18 @@ internal class NiriOverview(
                 setPadding(dp(8), dp(6), dp(8), dp(6))
                 background = M3.surface(if (active) M3.Primary else M3.SurfaceContainerHighest, dp(16))
                 setTextColor(if (active) M3.OnPrimary else M3.OnSurface)
-                contentDescription = if (name.isEmpty()) "命名工作区 $number" else "重命名工作区 $number，$name"
+                contentDescription = if (name.isEmpty()) context.desktopText("命名工作区 %d").format(number)
+                    else context.desktopText("重命名工作区 %d，%s").format(number, name)
                 setOnClickListener { if (!closing) rename(space) }
                 setOnLongClickListener { view ->
-                    !closing && view.startDragAndDrop(null, View.DragShadowBuilder(view), WorkspaceDrag(space), 0)
+                    !closing && catalog.movable(space) &&
+                        view.startDragAndDrop(null, View.DragShadowBuilder(view), WorkspaceDrag(space), 0)
                 }
             }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginEnd = dp(12) })
         }
         val content = if (members.isEmpty()) {
             TextView(context).apply {
-                text = context.desktopText("空工作区")
+                text = context.desktopText(catalog.emptyLabel(space, spaces))
                 with(M3) { bodyStyle(14f) }
                 gravity = Gravity.CENTER_VERTICAL
                 compoundDrawablePadding = dp(8)
@@ -270,8 +271,12 @@ internal class NiriOverview(
         val strip = LinearLayout(context)
         addView(strip, WRAP_CONTENT, WRAP_CONTENT)
         members.forEachIndexed { index, window ->
-            val ratio = window.bounds.run { width().toFloat() / height().coerceAtLeast(1) }
-            val width = (previewHeight * ratio.coerceIn(0.8f, 1.85f)).roundToInt().coerceAtLeast(dp(116))
+            val frame = frameOf(window.windowId)
+            val ratio = if (frame != null && frame.width > 0 && frame.height > 0) {
+                frame.width.toFloat() / frame.height
+            } else window.bounds.run { width().toFloat() / height().coerceAtLeast(1) }
+            val width = ((previewHeight * ratio).roundToInt() + dp(8))
+                .coerceIn(dp(116), (desktop.width - dp(224)).coerceAtLeast(dp(116)))
             val tile = WindowTile(entry.index, entry.space, window, index)
             entry.tiles.add(tile)
             strip.addView(tile, LinearLayout.LayoutParams(width, WRAP_CONTENT).apply {
@@ -327,8 +332,20 @@ internal class NiriOverview(
                     importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
                     doOnLayout { bindPreview(this, window) }
                 }, MATCH_PARENT, MATCH_PARENT)
+            }, MATCH_PARENT, previewHeight)
+            addView(LinearLayout(context).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                addView(TextView(context).apply {
+                    text = window.app.label
+                    with(M3) { bodyStyle(13f) }
+                    setTextColor(if (focused) M3.Primary else M3.OnSurface)
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                    setPaddingRelative(dp(8), 0, dp(4), 0)
+                    importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+                }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
                 addView(DesktopCapsuleControls.capsuleButton(
-                    context, R.drawable.ic_drive_file_move_24, "移动到工作区，${window.app.label}",
+                    context, R.drawable.ic_drive_file_move_24, context.desktopText("移动到工作区，%s").format(window.app.label),
                     dp(36), widthRatio = 1f,
                 ) { anchor ->
                     if (!closing) {
@@ -337,20 +354,7 @@ internal class NiriOverview(
                             listOf(single, moveMenu(window.windowId, true))
                         KotlinDesignActionMenu.show(anchor, actions, Gravity.END)
                     }
-                }, FrameLayout.LayoutParams(dp(36), dp(36), Gravity.END or Gravity.TOP).apply {
-                    topMargin = dp(4)
-                    marginEnd = dp(4)
-                })
-            }, MATCH_PARENT, previewHeight)
-            addView(TextView(context).apply {
-                text = window.app.label
-                with(M3) { bodyStyle(13f) }
-                setTextColor(if (focused) M3.Primary else M3.OnSurface)
-                setSingleLine()
-                ellipsize = TextUtils.TruncateAt.END
-                gravity = Gravity.CENTER
-                setPadding(dp(6), dp(6), dp(6), dp(2))
-                importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+                }, dp(36), dp(36))
             }, MATCH_PARENT, WRAP_CONTENT)
             setOnClickListener { if (!closing) onPick(space, window.windowId) }
             setOnLongClickListener(drag::onLongClick)
@@ -390,9 +394,9 @@ internal class NiriOverview(
             // 缓存淘汰帧时由 WindowFrameStore 自动切回图标。
             val fallback = icon.toBitmap(size, size)
             image.doOnDetach { NiriWindowMotion.unbindPreview(image) }
-            if (NiriWindowMotion.bindMinimizedPreview(source, image, fallback, inset)) return
+            if (NiriWindowMotion.bindMinimizedPreview(source, image, fallback, inset, ImageView.ScaleType.FIT_CENTER)) return
             val pendingFallback = image.drawable
-            NiriWindowMotion.captureHoverPreview(source, image, fallback, inset) {
+            NiriWindowMotion.captureHoverPreview(source, image, fallback, inset, ImageView.ScaleType.FIT_CENTER) {
                 image.isAttachedToWindow && !closing && frameOf(window.windowId) === source
             }
             loadExternalIcon(image, app, builtin, pendingFallback)
@@ -429,6 +433,7 @@ internal class NiriOverview(
 
     private var dropRow: View? = null
     private var dragY = 0
+    private var workspaceDrag: WorkspaceDrag? = null
     private var scrollStep = 0
     private val edgeScroll = object : Runnable {
         override fun run() {
@@ -443,7 +448,11 @@ internal class NiriOverview(
         val position = y + scroll.scrollY - rows.top
         for (index in spaces.indices) {
             val row = rows.getChildAt(index)
-            if (position >= row.top && position < row.bottom) return row
+            if (position >= row.top && position < row.bottom) {
+                val drag = workspaceDrag
+                if (drag != null && (drag.from == spaces[index] || !catalog.movable(spaces[index]))) return null
+                return row
+            }
         }
         return null
     }
@@ -456,6 +465,7 @@ internal class NiriOverview(
     }
 
     private fun stopScrolling() {
+        workspaceDrag = null
         scroll.removeCallbacks(edgeScroll)
         scrollStep = 0
         highlight(null)
@@ -467,6 +477,7 @@ internal class NiriOverview(
         if (closing) return false
         when (event.action) {
             DragEvent.ACTION_DRAG_LOCATION -> {
+                workspaceDrag = drag as? WorkspaceDrag
                 dragY = event.y.toInt()
                 highlight(rowAt(dragY))
                 val edge = dp(40)
@@ -492,8 +503,8 @@ internal class NiriOverview(
                         onMove(drag.windowId, space, false)
                     }
                     is WorkspaceDrag -> {
-                        if (space == drag.from) return false
-                        post { if (isAttachedToWindow && !closing) reorder(drag.from, index) }
+                        if (space == drag.from || !catalog.movable(space)) return false
+                        post { if (isAttachedToWindow && !closing) reorder(drag.from, spaces.indexOf(space)) }
                     }
                 }
             }

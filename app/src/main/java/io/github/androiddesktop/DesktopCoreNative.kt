@@ -532,7 +532,7 @@ object DesktopCoreNative {
     @JvmStatic
     external fun workspacePlan(
         current: Int, previous: Int, occupied: IntArray, action: Int,
-        order: IntArray, moving: Int, targetIndex: Int,
+        order: IntArray, moving: Int, targetIndex: Int, aboveFirst: Boolean,
     ): IntArray
 
     @JvmStatic

@@ -24,7 +24,7 @@ internal fun editWorkspaceName(context: Context, state: DesktopSpaces, id: Int, 
     input.selectAll()
     input.imeOptions = EditorInfo.IME_ACTION_DONE
     val dialog = MaterialAlertDialogBuilder(context)
-        .setTitle("命名工作区 ${index + 1}")
+        .setTitle(context.desktopText("命名工作区 %d").format(index + 1))
         .setView(LinearLayout(context).apply {
             setPadding(inset, inset / 2, inset, 0)
             addView(field, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
@@ -69,9 +69,8 @@ internal fun showWorkspaceManager(context: Context, state: DesktopSpaces) {
         list.removeAllViews()
         ids.forEachIndexed { index, id ->
             val name = state.name(id)
-            val label = name.ifEmpty { "工作区 ${index + 1}" }
+            val label = name.ifEmpty { context.desktopText("工作区 %d").format(index + 1) }
             val empty = id !in state.assigned.values
-            val spare = name.isEmpty() && empty && id != state.current
             val active = id == state.current
             val row = LinearLayout(context).apply {
                 gravity = Gravity.CENTER_VERTICAL
@@ -93,12 +92,11 @@ internal fun showWorkspaceManager(context: Context, state: DesktopSpaces) {
                 })
                 addView(TextView(context).apply {
                     text = listOfNotNull(
-                        "第 ${index + 1} 位",
+                        context.desktopText("第 %d 位").format(index + 1),
                         if (active) context.desktopText("当前") else null,
                         when {
-                            !empty -> "${state.assigned.values.count { it == id }} 个窗口"
-                            name.isNotEmpty() -> context.desktopText("保留空区")
-                            else -> context.desktopText("空工作区")
+                            !empty -> context.desktopText("%d 个窗口").format(state.assigned.values.count { it == id })
+                            else -> context.desktopText(state.emptyLabel(id, ids))
                         },
                     ).joinToString(" · ")
                     setTextColor(if (active) ink else Material3Tokens.OnSurfaceVariant)
@@ -107,7 +105,8 @@ internal fun showWorkspaceManager(context: Context, state: DesktopSpaces) {
                 setOnClickListener { editWorkspaceName(context, state, id) { render(id) } }
             }
             row.addView(title, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-            row.addView(BuiltinMaterialActions.icon(context, R.drawable.ic_edit_24, "命名$label").apply {
+            row.addView(BuiltinMaterialActions.icon(context, R.drawable.ic_edit_24,
+                context.desktopText("命名工作区 %d").format(index + 1)).apply {
                 setOnClickListener { title.performClick() }
             }, dp(48), dp(48))
             for (offset in listOf(-1, 1)) {
@@ -116,8 +115,7 @@ internal fun showWorkspaceManager(context: Context, state: DesktopSpaces) {
                 row.addView(BuiltinMaterialActions.icon(context, R.drawable.ic_arrow_up_24, description + label).apply {
                     if (offset > 0) rotation = 180f
                     val neighbor = ids.getOrNull(destination)
-                    isEnabled = !spare && neighbor != null && (neighbor == state.current ||
-                        state.name(neighbor).isNotEmpty() || neighbor in state.assigned.values)
+                    isEnabled = state.movable(id) && neighbor != null && state.movable(neighbor)
                     setOnClickListener {
                         state.reorder(id, destination)
                         render(id)

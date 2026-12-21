@@ -1826,6 +1826,14 @@ class DesktopSettingsPanel(
                 state.followWorkspaceMove, default = DesktopCustomization.Default.followWorkspaceMove) {
                 update { copy(followWorkspaceMove = it) }
             })
+            addView(toggleRow(ui("顶部保留空工作区"), ui("首个工作区上方也保留一个空位。全部清空时只留一个工作区。"),
+                state.workspaceAboveFirst, false) { enabled ->
+                update { copy(workspaceAboveFirst = enabled) }
+            })
+            addView(toggleRow(ui("再按编号返回上次工作区"), ui("再次按当前工作区的数字快捷键，在最近两个工作区之间切换。"),
+                state.workspaceAutoReturn, false) { enabled ->
+                update { copy(workspaceAutoReturn = enabled) }
+            })
             addOverviewPaper(this)
             addView(sectionHeader(ui("热角")))
             addCornerActions(this)

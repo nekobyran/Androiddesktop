@@ -1,12 +1,12 @@
 use super::{jni_int_array, jni_read_int_array};
 use jni::objects::{JClass, JIntArray};
-use jni::sys::{jint, jintArray};
+use jni::sys::{jboolean, jint, jintArray};
 use jni::JNIEnv;
 use std::collections::BTreeSet;
 
 // Stable workspace IDs keep the remembered focus and tab groups valid after
 // empty workspaces disappear. A trailing empty workspace is always available.
-fn workspace_plan(
+fn plan_with_edges(
     current: i32,
     previous: i32,
     occupied: &[i32],
@@ -14,6 +14,7 @@ fn workspace_plan(
     order: &[i32],
     moving: i32,
     target_index: i32,
+    above_first: bool,
 ) -> Vec<i32> {
     let occupied: BTreeSet<i32> = occupied.iter().copied().collect();
     let mut next_id = order
@@ -52,12 +53,23 @@ fn workspace_plan(
         .into_iter()
         .enumerate()
         .filter_map(|(index, id)| {
-            (index == last_index || id == current || occupied.contains(&id)).then_some(id)
+            (index == last_index || (above_first && index == 0) || id == current || occupied.contains(&id))
+                .then_some(id)
         })
         .collect();
     if occupied.contains(ids.last().unwrap()) {
         ids.push(next_id);
         next_id += 1;
+    }
+    if above_first {
+        if occupied.is_empty() {
+            // The single empty workspace must still own the current focus and viewport.
+            ids.clear();
+            ids.push(current);
+        } else if occupied.contains(&ids[0]) {
+            ids.insert(0, next_id);
+            next_id += 1;
+        }
     }
 
     let inserted = if moving < 0 && matches!(action, -4 | -5) {
@@ -67,10 +79,16 @@ fn workspace_plan(
             .position(|&id| id == reference)
             .or_else(|| ids.iter().position(|&id| id == current))
             .unwrap();
-        let id = next_id;
         let target = if action == -4 { index } else { index + 1 };
-        ids.insert(target, id);
-        Some(id)
+        let edge = match action {
+            -4 if above_first && index == 1 => Some(ids[0]),
+            -5 if above_first && target == ids.len() - 1 => ids.last().copied(),
+            _ => None,
+        };
+        Some(edge.unwrap_or_else(|| {
+            ids.insert(target, next_id);
+            next_id
+        }))
     } else {
         None
     };
@@ -96,16 +114,53 @@ fn workspace_plan(
 }
 
 #[cfg(test)]
+fn workspace_plan(
+    current: i32,
+    previous: i32,
+    occupied: &[i32],
+    action: i32,
+    order: &[i32],
+    moving: i32,
+    target_index: i32,
+) -> Vec<i32> {
+    plan_with_edges(current, previous, occupied, action, order, moving, target_index, false)
+}
+
+#[cfg(test)]
 fn transition(current: i32, previous: i32, occupied: &[i32], action: i32) -> Vec<i32> {
     workspace_plan(current, previous, occupied, action, &[], -1, -1)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{transition, workspace_plan};
+    use super::{plan_with_edges, transition, workspace_plan};
     use crate::niri::*;
     use crate::shortcut_default;
     use std::collections::HashSet;
+
+    #[test]
+    fn niri_workspace_edges_are_stable_and_refill_after_move() {
+        let initial = plan_with_edges(0, -1, &[0], -1, &[], -1, -1, true);
+        assert_eq!(initial, [2, 0, 2, 0, 1]);
+        let ids = &initial[2..];
+        assert_eq!(plan_with_edges(2, 0, &[0], -3, ids, -1, -1, true), [0, 2, 2, 0, 1]);
+        assert_eq!(plan_with_edges(0, -1, &[0], -4, ids, -1, 0, true), initial);
+        assert_eq!(plan_with_edges(0, -1, &[0], -5, ids, -1, 0, true), [1, 0, 2, 0, 1]);
+        let filled = plan_with_edges(2, 0, &[0, 2], 2, ids, -1, -1, true);
+        assert_eq!(filled, [2, 0, 3, 2, 0, 1]);
+        assert_eq!(plan_with_edges(0, 2, &[0], 0, &filled[2..], -1, -1, true), [0, 2, 3, 0, 1]);
+    }
+
+    #[test]
+    fn niri_workspace_edges_toggle_reorder_and_collapse() {
+        let ids = [4, 1, 2, 3];
+        assert_eq!(plan_with_edges(2, 1, &[1, 2], 2, &ids, 2, 1, true), [2, 1, 4, 2, 1, 3]);
+        assert_eq!(plan_with_edges(2, 1, &[1, 2], 2, &ids, -1, -1, false), [2, 1, 1, 2, 3]);
+        assert_eq!(plan_with_edges(4, 1, &[1, 2], 4, &ids, -1, -1, false), [4, 1, 4, 1, 2, 3]);
+        for id in ids {
+            assert_eq!(plan_with_edges(id, -1, &[], -1, &ids, -1, -1, true), [id, -1, id]);
+        }
+    }
 
     #[test]
     fn niri_space_history_and_empty_tail() {
@@ -242,6 +297,7 @@ pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_workspace
     order: JIntArray,
     moving: jint,
     target_index: jint,
+    above_first: jboolean,
 ) -> jintArray {
     let ids = match jni_read_int_array(&env, &occupied) {
         Ok(ids) => ids,
@@ -259,7 +315,7 @@ pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_workspace
     };
     jni_int_array(
         &mut env,
-        &workspace_plan(
+        &plan_with_edges(
             current,
             previous,
             &ids,
@@ -267,6 +323,7 @@ pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_workspace
             &display_order,
             moving,
             target_index,
+            above_first != 0,
         ),
         "workspace plan",
     )

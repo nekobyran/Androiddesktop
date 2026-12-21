@@ -724,10 +724,13 @@ object NiriWindowMotion {
     }
 
     /** Keep the window's icon visible whenever its frame is missing or evicted. */
-    fun bindMinimizedPreview(view: View, target: ImageView, fallback: Bitmap?, iconInsetPx: Int): Boolean {
+    fun bindMinimizedPreview(
+        view: View, target: ImageView, fallback: Bitmap?, iconInsetPx: Int,
+        frameScale: ImageView.ScaleType = ImageView.ScaleType.CENTER_CROP,
+    ): Boolean {
         invalidatePreviewRequest(target)
         val identity = minimizedSnapshots[view] ?: minimizedIdentity(view)
-        previewStore.bind(identity, target, fallback = WindowFrameStore.IconFallback(fallback, iconInsetPx))
+        previewStore.bind(identity, target, fallback = WindowFrameStore.IconFallback(fallback, iconInsetPx, frameScale))
         return previewStore.get(identity) != null
     }
 
@@ -748,9 +751,10 @@ object NiriWindowMotion {
         target: ImageView,
         fallback: Bitmap?,
         iconInsetPx: Int,
+        frameScale: ImageView.ScaleType = ImageView.ScaleType.CENTER_CROP,
         isCurrent: () -> Boolean,
     ) = captureHoverPreviewInternal(
-        view, target, WindowFrameStore.IconFallback(fallback, iconInsetPx), isCurrent, null,
+        view, target, WindowFrameStore.IconFallback(fallback, iconInsetPx, frameScale), isCurrent, null,
     )
 
     private fun captureHoverPreviewInternal(
@@ -764,7 +768,7 @@ object NiriWindowMotion {
         val generation = invalidatePreviewRequest(target)
         hoverRequests[target] = HoverRequest(WeakReference(view), generation)
         val identity = hoverSnapshots.getOrPut(view) { previewIdentity(view, HOVER_PREVIEW_IDENTITY_PREFIX) }
-        val captureScale = previewTargetScale(view, target, ImageView.ScaleType.CENTER_CROP)
+        val captureScale = previewTargetScale(view, target, fallback?.frameScale ?: ImageView.ScaleType.CENTER_CROP)
         previewStore.bind(identity, target, fallback = fallback)
         captureLiveSnapshot(view, captureScale) { frame ->
             val currentRequest = hoverRequests[target]

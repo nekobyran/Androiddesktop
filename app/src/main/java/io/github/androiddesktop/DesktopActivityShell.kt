@@ -955,6 +955,7 @@ private fun MainActivity.DesktopHost.applyDesktopCustomizationNow(updated: Deskt
                 previous.monochromeIcons != updated.monochromeIcons
             val iconThemeChanged = previous.iconTheme != updated.iconTheme
             customization = updated
+            windowManagementState.spaces.setLeadingEmpty(updated.workspaceAboveFirst)
             if (!updated.workbenchEnabled && previous.workbenchEnabled) voyageWorkbench?.close()
             if (previous.desktopCardsEnabled != updated.desktopCardsEnabled && isDesktopWidgetLayerInitialized) {
                 desktopWidgetLayer.visibility = if (updated.desktopCardsEnabled) View.VISIBLE else View.GONE

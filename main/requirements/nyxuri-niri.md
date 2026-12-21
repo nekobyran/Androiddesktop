@@ -642,3 +642,14 @@ Qt Quick 6.10.2 使用 D3D11，Android 15 只读模拟器用 PixelCopy 抓取实
 ### 复现资料
 
 取上述固定提交的 wp_*.frag.qsb 放在 test/shortterm，按工程规则创建测试文件。用 command/longterm/Compare-WallpaperFrames.py 的 render 模式生成 test/longterm/wallpaper175-qt.rgba。Android 的 wallpaperFrameSequence 生成 wallpaper175.rgba，导出为 test/longterm/wallpaper175-android.rgba。compare 模式对照所有效果。此次初次取帧已经包含条纹缓动修正，随后只复验发生变化的淡入淡出和像素化，wallpaperEdgeFrames 输出 test/longterm/edges175.rgba，edges 模式用这两组新帧替换初次采样对应的两组。所有文件未缩放、未压缩，RGBA 每通道 8 位。
+
+## 0.6.5 顶部空工作区和编号往返
+
+在「设置 → niri 窗口管理 → niri 工作区」中启用，两项默认均关闭。
+
+- 「顶部保留空工作区」对应 [empty-workspace-above-first](https://github.com/niri-wm/niri/blob/87b894424e1e190517690de099542679a0eddb97/src/layout/monitor.rs#L664-L694)。有窗口或名称时，首尾都保留空位。在顶部空位放入窗口或为它命名后，顶部再补一个空位。全部无窗口且无名称时合并为一个，Android 保留当前工作区的标识。停用时如果仍在顶部空区，会等离开后再回收。
+- 「再按编号返回上次工作区」对应 [workspace-auto-back-and-forth](https://github.com/niri-wm/niri/blob/87b894424e1e190517690de099542679a0eddb97/src/input/mod.rs#L1893-L1917)。按当前工作区的数字快捷键返回上一个仍存在的工作区。没有历史记录时保持不动。移动窗口或整列的数字键不触发往返。
+- 编号是显示位置，不是稳定标识。启用顶部空位后，原第一个有窗口的工作区显示为 2，焦点、名称和窗口仍属于原工作区。概览和管理器均不允许把非当前的无名备用空区作为工作区重排的来源或目标。仍可把窗口移入空位或为其命名。
+- 概览缩略图按实际窗口比例布局，缩略图区完整容纳内容。移动按钮在标题旁，不再盖住窗口右上角。Dock 继续使用原有裁切方式。
+
+Rust 的七项工作区用例覆盖首尾补位、全部清空、关闭开关、命名保留、重排、历史和插入目标。Android 15 的 dynamicWorkspaceEdgesAndReturn 验收真实设置开关、三指下滑到顶部、按当前编号返回、窗口焦点、整列发送不触发往返、命名后重新读取保存的工作区顺序、概览和关闭开关。重新读取使用新建的工作区对象，未重启操作系统。evictedAndClearedFramesRestoreEachWindowsIcon 检查 Dock 仍按原方式裁切并在缓存回收后恢复图标。概览全行原图与预览局部见 test/longterm/workspaces176.png、test/longterm/workspaces176-preview.png。未验证多显示器或与 niri 合成器逐帧画面一致。

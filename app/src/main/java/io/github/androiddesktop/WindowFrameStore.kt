@@ -8,7 +8,11 @@ import java.lang.ref.WeakReference
 
 /** Main-thread owner of bounded frames and every weak View binding that displays them. */
 internal class WindowFrameStore(private val budgetBytes: Int) {
-    data class IconFallback(val bitmap: Bitmap?, val insetPx: Int)
+    data class IconFallback(
+        val bitmap: Bitmap?,
+        val insetPx: Int,
+        val frameScale: ImageView.ScaleType = ImageView.ScaleType.CENTER_CROP,
+    )
 
     private data class Binding(
         val image: WeakReference<ImageView>,
@@ -67,7 +71,7 @@ internal class WindowFrameStore(private val budgetBytes: Int) {
         val fallback = binding.fallback
         if (fallback != null) {
             val inset = if (frame == null) fallback.insetPx else 0
-            view.scaleType = if (frame == null) ImageView.ScaleType.FIT_CENTER else ImageView.ScaleType.CENTER_CROP
+            view.scaleType = if (frame == null) ImageView.ScaleType.FIT_CENTER else fallback.frameScale
             view.setPadding(inset, inset, inset, inset)
             view.setImageBitmap(frame ?: fallback.bitmap)
         } else if (frame == null) {

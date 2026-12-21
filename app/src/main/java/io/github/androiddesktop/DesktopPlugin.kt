@@ -112,6 +112,8 @@ internal enum class DesktopPlugin(val title: String) {
                 columnLayout = defaults.columnLayout,
                 workspaceGestures = defaults.workspaceGestures,
                 followWorkspaceMove = defaults.followWorkspaceMove,
+                workspaceAboveFirst = defaults.workspaceAboveFirst,
+                workspaceAutoReturn = defaults.workspaceAutoReturn,
             )
         }
     }

@@ -344,6 +344,8 @@ data class DesktopCustomization(
     val workspaceGestures: Boolean = true,
     val resourceSampling: Boolean = false,
     val followWorkspaceMove: Boolean = true,
+    val workspaceAboveFirst: Boolean = false,
+    val workspaceAutoReturn: Boolean = false,
     val overviewPaper: OverviewPaper = OverviewPaper(),
     val corners: Map<DesktopCorner, CornerAction> = DesktopCorner.entries.associateWith { it.defaultAction },
     val windowSnappingEnabled: Boolean = true,
@@ -544,6 +546,8 @@ class DesktopCustomizationStore(context: Context) {
         workspaceGestures = prefs.getBoolean(PREF_WORKSPACE_GESTURES, DesktopCustomization.Default.workspaceGestures),
         resourceSampling = prefs.getBoolean(PREF_RESOURCE_SAMPLING, false),
         followWorkspaceMove = prefs.getBoolean(PREF_FOLLOW_WORKSPACE_MOVE, DesktopCustomization.Default.followWorkspaceMove),
+        workspaceAboveFirst = prefs.getBoolean(PREF_WORKSPACE_ABOVE_FIRST, false),
+        workspaceAutoReturn = prefs.getBoolean(PREF_WORKSPACE_AUTO_RETURN, false),
         overviewPaper = OverviewPaper.load(prefs),
         corners = DesktopCorner.entries.associateWith { corner ->
             val key = prefs.getString("hot_corner_${corner.key}", null)
@@ -740,6 +744,8 @@ class DesktopCustomizationStore(context: Context) {
             .putBoolean(PREF_WORKSPACE_GESTURES, value.workspaceGestures)
             .putBoolean(PREF_RESOURCE_SAMPLING, value.resourceSampling)
             .putBoolean(PREF_FOLLOW_WORKSPACE_MOVE, value.followWorkspaceMove)
+            .putBoolean(PREF_WORKSPACE_ABOVE_FIRST, value.workspaceAboveFirst)
+            .putBoolean(PREF_WORKSPACE_AUTO_RETURN, value.workspaceAutoReturn)
             .apply { value.overviewPaper.save(this) }
             .apply {
                 for ((corner, action) in value.corners) putString("hot_corner_${corner.key}", action.key)
@@ -1086,6 +1092,8 @@ class DesktopCustomizationStore(context: Context) {
         const val PREF_WORKSPACE_GESTURES = "workspace_gestures"
         const val PREF_RESOURCE_SAMPLING = "shell_resource_sampling"
         const val PREF_FOLLOW_WORKSPACE_MOVE = "follow_workspace_move"
+        const val PREF_WORKSPACE_ABOVE_FIRST = "empty_workspace_above_first"
+        const val PREF_WORKSPACE_AUTO_RETURN = "workspace_auto_back_and_forth"
         const val PREF_OVERVIEW_CORNER = "overview_hot_corner"
         const val PREF_WINDOW_SNAPPING = "window_snapping_enabled"
         const val PREF_WINDOW_TRANSITION_STYLE = "window_transition_style"

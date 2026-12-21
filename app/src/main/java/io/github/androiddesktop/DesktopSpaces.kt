@@ -33,10 +33,13 @@ internal class DesktopSpaces {
     fun space(id: Int) = assigned[id] ?: current
 
     private var order = intArrayOf()
+    var aboveFirst = false
+        private set
     private val names = linkedMapOf<Int, String>()
     private lateinit var preferences: android.content.SharedPreferences
 
-    fun restore(context: android.content.Context) {
+    fun restore(context: android.content.Context, leadingEmpty: Boolean = false) {
+        aboveFirst = leadingEmpty
         preferences = context.getSharedPreferences("androiddesktop.workspaces", android.content.Context.MODE_PRIVATE)
         val saved = org.json.JSONArray(preferences.getString("named", "[]"))
         order = IntArray(saved.length()) { index ->
@@ -69,9 +72,15 @@ internal class DesktopSpaces {
         return true
     }
 
-    fun reorder(id: Int, target: Int) {
+    fun movable(id: Int) = id == current || id in names || id in assigned.values
+
+    fun reorder(id: Int, target: Int): Boolean {
+        val ids = orderedIds()
+        val neighbor = ids.getOrNull(target) ?: return false
+        if (id == neighbor || id !in ids || !movable(id) || !movable(neighbor)) return false
         plan(moving = id, targetIndex = target)
         persistNames()
+        return true
     }
 
     private fun persistNames() {
@@ -85,9 +94,23 @@ internal class DesktopSpaces {
 
     fun orderedIds() = plan().drop(2)
 
+    fun emptyLabel(id: Int, ids: List<Int>): String = when {
+        name(id).isNotEmpty() -> "保留空区"
+        aboveFirst && ids.size > 1 && ids.first() == id -> "顶部空工作区"
+        aboveFirst && ids.size > 1 && ids.last() == id -> "底部空工作区"
+        else -> "空工作区"
+    }
+
+    fun setLeadingEmpty(enabled: Boolean) {
+        if (enabled == aboveFirst) return
+        aboveFirst = enabled
+        plan()
+        overview?.refreshRows(current)
+    }
+
     fun plan(action: Int = current, moving: Int = -1, targetIndex: Int = -1): IntArray {
         val keep = (assigned.values + names.keys).distinct().toIntArray()
-        val result = DesktopCoreNative.workspacePlan(current, previous, keep, action, order, moving, targetIndex)
+        val result = DesktopCoreNative.workspacePlan(current, previous, keep, action, order, moving, targetIndex, aboveFirst)
         order = result.copyOfRange(2, result.size)
         val remaining = order.toSet()
         focus.keys.retainAll(remaining)
@@ -525,8 +548,10 @@ internal fun MainActivity.DesktopHost.runNumberedWorkspace(action: DesktopShortc
     val moving = action in DesktopShortcutAction.SendColumn1..DesktopShortcutAction.SendColumn9
     val first = if (moving) DesktopShortcutAction.SendColumn1 else DesktopShortcutAction.FocusSpace1
     val index = action.ordinal - first.ordinal
-    val space = spaces.plan().drop(2).getOrNull(index) ?: return false
+    val ids = spaces.orderedIds()
+    val space = ids.getOrNull(index) ?: return false
     if (moving) switchSpace(space, id ?: return false, wholeColumn = true)
+    else if (customization.workspaceAutoReturn && space == spaces.current) switchSpace(-3)
     else switchSpace(space)
     return true
 }

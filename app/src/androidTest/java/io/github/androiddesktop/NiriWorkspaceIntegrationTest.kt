@@ -2311,6 +2311,167 @@ class NiriWorkspaceIntegrationTest {
         }
     }
 
+    private fun dispatchWorkspaceSwipe(
+        host: MainActivity.DesktopHost, count: Int, distanceDp: Float, cancel: Boolean = false,
+    ) = runOnMain {
+        val activity = host.hostActivity
+        val states = host.windowManagementState.spaces
+        val density = activity.resources.displayMetrics.density
+        val down = SystemClock.uptimeMillis()
+        fun dispatch(n: Int, action: Int, dy: Float, elapsed: Long) {
+            val props = Array(n) { id -> MotionEvent.PointerProperties().apply {
+                this.id = id
+                toolType = MotionEvent.TOOL_TYPE_FINGER
+            } }
+            val points = Array(n) { i -> MotionEvent.PointerCoords().apply {
+                x = activity.window.decorView.width / 2f + i * 24f * density
+                y = activity.window.decorView.height / 2f - dy * density
+                pressure = 1f
+                size = 1f
+            } }
+            val event = MotionEvent.obtain(down, down + elapsed, action, n, props, points,
+                0, 0, 1f, 1f, 0, 0, android.view.InputDevice.SOURCE_TOUCHSCREEN, 0)
+            activity.dispatchTouchEvent(event)
+            event.recycle()
+        }
+        val overviewStart = states.overview?.progress ?: 0f
+        dispatch(1, MotionEvent.ACTION_DOWN, 0f, 0L)
+        for (n in 2..count) dispatch(n, MotionEvent.ACTION_POINTER_DOWN or ((n - 1) shl 8), 0f, n.toLong())
+        dispatch(count, MotionEvent.ACTION_MOVE, distanceDp, 100L)
+        if (count == 4 && !AppMotion.reducedMotion(activity)) {
+            val progress = overviewStart + distanceDp / 300f
+            val overview = requireNotNull(states.overview)
+            assertEquals("interactive overview", progress, overview.progress, 0.0001f)
+            assertEquals("desktop zoom", 1f - progress * 0.5f, host.windowLayer.scaleX, 0.0001f)
+            assertEquals("overview zoom", 2f - progress, overview.scaleY, 0.0001f)
+        }
+        if (count == 3 && !AppMotion.reducedMotion(activity)) {
+            val height = host.windowLayer.height
+            val expected = -distanceDp / 300f * (height + Math.round(height * 0.1f))
+            assertEquals(expected, host.windowLayer.translationY, 1f)
+        }
+        if (cancel) dispatch(count, MotionEvent.ACTION_CANCEL, distanceDp, 120L)
+        else {
+            for (n in count downTo 2) dispatch(n, MotionEvent.ACTION_POINTER_UP or ((n - 1) shl 8), distanceDp, 270L)
+            dispatch(1, MotionEvent.ACTION_UP, distanceDp, 280L)
+        }
+    }
+
+    @Test
+    fun dynamicWorkspaceEdgesAndReturn() {
+        val store = DesktopCustomizationStore(context)
+        val original = store.load()
+        val workspaces = context.getSharedPreferences("androiddesktop.workspaces", Context.MODE_PRIVATE)
+        val saved = workspaces.getString("named", null)
+        val onboarding = context.getSharedPreferences("androiddesktop.onboarding", Context.MODE_PRIVATE)
+        val old = onboarding.all["onboarding_complete_v1"] as Boolean?
+        try {
+            assertTrue(workspaces.edit().remove("named").commit())
+            store.save(original.copy(displayMode = DesktopDisplayMode.Desktop,
+                windowMode = DesktopWindowMode.Rules, workspaceGestures = true,
+                workspaceAboveFirst = false, workspaceAutoReturn = false))
+            assertTrue(onboarding.edit().putBoolean("onboarding_complete_v1", true).commit())
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                lateinit var host: MainActivity.DesktopHost
+                scenario.onActivity {
+                    host = readField(it, "desktopHost")
+                    host.openSettingsPage("Window")
+                }
+                val spaces = host.windowManagementState.spaces
+                fun toggle(name: String): SettingsSwitch? {
+                    val hits = ArrayList<View>()
+                    host.settingsPanels.values.firstOrNull()?.let {
+                        it.findViewsWithText(hits, it.context.desktopText(name), View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION)
+                    }
+                    return hits.filterIsInstance<SettingsSwitch>().singleOrNull()
+                }
+                await("workspace settings") { runOnMain { toggle("顶部保留空工作区")?.isShown == true } }
+                val window = runOnMain { host.niriManager.snapshot().focusedWindowId }
+                val home = runOnMain { spaces.current }
+                val top = runOnMain {
+                    assertEquals(2, spaces.orderedIds().size)
+                    requireNotNull(toggle("顶部保留空工作区")).performClick()
+                    requireNotNull(toggle("再按编号返回上次工作区")).performClick()
+                    val options = store.load()
+                    assertTrue(options.workspaceAboveFirst && options.workspaceAutoReturn)
+                    val ids = spaces.orderedIds()
+                    assertEquals(3, ids.size)
+                    assertEquals(home, ids[1])
+                    assertFalse(spaces.reorder(home, 0))
+                    assertFalse(spaces.reorder(ids.last(), 1))
+                    assertEquals(ids, spaces.orderedIds())
+                    ids.first()
+                }
+                fun settled(id: Int) = await("settle at workspace $id") {
+                    runOnMain { spaces.current == id && host.windowLayer.translationY == 0f }
+                }
+                dispatchWorkspaceSwipe(host, 3, -175f)
+                settled(top)
+                runOnMain {
+                    assertTrue(window in spaces.hidden)
+                    assertTrue(host.runNumberedWorkspace(DesktopShortcutAction.FocusSpace1, null))
+                }
+                settled(home)
+                runOnMain {
+                    assertTrue(host.niriManager.isFocused(window))
+                    assertTrue(host.runNumberedWorkspace(DesktopShortcutAction.SendColumn2, window))
+                    assertEquals(home, spaces.current)
+                    assertEquals(home, spaces.space(window))
+                    assertTrue(spaces.rename(top, "Study"))
+                    val ids = spaces.orderedIds()
+                    assertEquals(4, ids.size)
+                    assertEquals(top, ids[1])
+                    assertEquals(home, ids[2])
+                    val restored = DesktopSpaces().apply { restore(context, store.load().workspaceAboveFirst) }
+                    assertEquals(listOf("", "Study", ""), restored.orderedIds().map(restored::name))
+                    assertTrue(spaces.rename(top, ""))
+                    assertEquals(3, spaces.orderedIds().size)
+                    val overview = host.createSpaceOverview()
+                    overview.applyProgress(1f)
+                }
+                await("three overview rows") { runOnMain {
+                    val overview = spaces.overview ?: return@runOnMain false
+                    val labels = ArrayList<View>()
+                    overview.findViewsWithText(labels, overview.context.desktopText("顶部空工作区"), View.FIND_VIEWS_WITH_TEXT)
+                    labels.size == 1 && labels.first().width > 0
+                } }
+                runOnMain {
+                    val overview = requireNotNull(spaces.overview)
+                    val rows = readField<android.widget.LinearLayout>(overview, "rows")
+                    assertEquals(3, rows.childCount)
+                    val moves = ArrayList<View>()
+                    rows.findViewsWithText(moves, overview.context.desktopText("移动到工作区，%s")
+                        .format(host.windowApps.getValue(window).label), View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION)
+                    val footer = moves.single().parent as ViewGroup
+                    val tile = footer.parent as ViewGroup
+                    val preview = (tile.getChildAt(0) as ViewGroup).getChildAt(0) as android.widget.ImageView
+                    assertEquals(android.widget.ImageView.ScaleType.FIT_CENTER, preview.scaleType)
+                    assertTrue(footer.top >= tile.getChildAt(0).bottom)
+                    val source = host.columnViews.getValue(window)
+                    assertEquals(source.width.toFloat() / source.height, preview.width.toFloat() / preview.height, .02f)
+                    val image = android.graphics.Bitmap.createBitmap(rows.width, rows.height,
+                        android.graphics.Bitmap.Config.ARGB_8888)
+                    val canvas = android.graphics.Canvas(image)
+                    canvas.drawColor(Material3Tokens.Surface)
+                    rows.draw(canvas)
+                    context.openFileOutput("workspaces176.png", Context.MODE_PRIVATE).use {
+                        assertTrue(image.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+                    }
+                    overview.dismiss()
+                    requireNotNull(toggle("顶部保留空工作区")).performClick()
+                    assertEquals(2, spaces.orderedIds().size)
+                    assertEquals(home, spaces.orderedIds().first())
+                }
+            }
+        } finally {
+            store.save(original)
+            assertTrue(workspaces.edit().putString("named", saved).commit())
+            val edit = onboarding.edit()
+            if (old == null) edit.remove("onboarding_complete_v1") else edit.putBoolean("onboarding_complete_v1", old)
+            assertTrue(edit.commit())
+        }
+    }
+
     @Test
     fun nyxuriSwipeAndFrameContract() {
         val store = DesktopCustomizationStore(context)
@@ -2322,7 +2483,8 @@ class NiriWorkspaceIntegrationTest {
         try {
             assertTrue(workspaces.edit().remove("named").commit())
             store.save(original.copy(displayMode = DesktopDisplayMode.Desktop,
-                windowMode = DesktopWindowMode.Rules, workspaceGestures = true))
+                windowMode = DesktopWindowMode.Rules, workspaceGestures = true,
+                workspaceAboveFirst = false, workspaceAutoReturn = false))
             assertTrue(onboarding.edit().putBoolean("onboarding_complete_v1", true).commit())
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                 lateinit var activity: MainActivity
@@ -2354,47 +2516,8 @@ class NiriWorkspaceIntegrationTest {
                 }
                 val states = host.windowManagementState.spaces
                 val initial = runOnMain { niriManager(activity).snapshot().focusedWindowId }
-                fun swipe(count: Int, distanceDp: Float, cancel: Boolean = false) = runOnMain {
-                    val density = activity.resources.displayMetrics.density
-                    val down = SystemClock.uptimeMillis()
-                    fun dispatch(n: Int, action: Int, dy: Float, elapsed: Long) {
-                        val props = Array(n) { id -> MotionEvent.PointerProperties().apply {
-                            this.id = id
-                            toolType = MotionEvent.TOOL_TYPE_FINGER
-                        } }
-                        val points = Array(n) { i -> MotionEvent.PointerCoords().apply {
-                            x = activity.window.decorView.width / 2f + i * 24f * density
-                            y = activity.window.decorView.height / 2f - dy * density
-                            pressure = 1f
-                            size = 1f
-                        } }
-                        val event = MotionEvent.obtain(down, down + elapsed, action, n, props, points,
-                            0, 0, 1f, 1f, 0, 0, android.view.InputDevice.SOURCE_TOUCHSCREEN, 0)
-                        activity.dispatchTouchEvent(event)
-                        event.recycle()
-                    }
-                    val overviewStart = states.overview?.progress ?: 0f
-                    dispatch(1, MotionEvent.ACTION_DOWN, 0f, 0L)
-                    for (n in 2..count) dispatch(n, MotionEvent.ACTION_POINTER_DOWN or ((n - 1) shl 8), 0f, n.toLong())
-                    dispatch(count, MotionEvent.ACTION_MOVE, distanceDp, 100L)
-                    if (count == 4 && !AppMotion.reducedMotion(activity)) {
-                        val progress = overviewStart + distanceDp / 300f
-                        val overview = requireNotNull(states.overview)
-                        assertEquals("interactive overview", progress, overview.progress, 0.0001f)
-                        assertEquals("desktop zoom", 1f - progress * 0.5f, host.windowLayer.scaleX, 0.0001f)
-                        assertEquals("overview zoom", 2f - progress, overview.scaleY, 0.0001f)
-                    }
-                    if (count == 3 && !AppMotion.reducedMotion(activity)) {
-                        val height = host.windowLayer.height
-                        val expected = -distanceDp / 300f * (height + Math.round(height * 0.1f))
-                        assertEquals(expected, host.windowLayer.translationY, 1f)
-                    }
-                    if (cancel) dispatch(count, MotionEvent.ACTION_CANCEL, distanceDp, 120L)
-                    else {
-                        for (n in count downTo 2) dispatch(n, MotionEvent.ACTION_POINTER_UP or ((n - 1) shl 8), distanceDp, 270L)
-                        dispatch(1, MotionEvent.ACTION_UP, distanceDp, 280L)
-                    }
-                }
+                fun swipe(count: Int, distanceDp: Float, cancel: Boolean = false) =
+                    dispatchWorkspaceSwipe(host, count, distanceDp, cancel)
                 swipe(3, 90f, cancel = true)
                 await("cancel drag") { runOnMain { host.windowLayer.translationY == 0f && states.current == 0 } }
                 swipe(3, 175f)

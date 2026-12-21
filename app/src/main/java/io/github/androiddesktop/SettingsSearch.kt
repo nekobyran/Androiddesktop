@@ -99,6 +99,7 @@ internal object SettingsSearch {
         ),
         Category.Window to listOf(
             "niri 工作区", "管理工作区", "多指手势", "移动后切换工作区", "热角",
+            "顶部保留空工作区", "再按编号返回上次工作区",
             "滚动平铺布局", "窗口间距", "焦点列居中", "单列始终居中", "新列默认使用标签",
             "概览壁纸", "跟随桌面壁纸", "概览背景图片", "概览壁纸缩放", "概览壁纸模糊",
             "概览壁纸调暗", "概览壁纸饱和度", "概览壁纸对比度",
@@ -223,6 +224,8 @@ internal object SettingsSearch {
         "配对新设备" to "pair new device bluetooth pairing 添加设备",
         "附近蓝牙设备" to "搜索附近蓝牙设备 nearby scan 蓝牙扫描",
         "管理工作区" to "workspace 重排 命名 顺序",
+        "顶部保留空工作区" to "empty-workspace-above-first 顶端 上方空位",
+        "再按编号返回上次工作区" to "workspace-auto-back-and-forth 自动往返 数字键",
         "窗口间距" to "gaps niri 平铺边距 列间距 行间距",
         "焦点列居中" to "center-focused-column on-overflow 自动居中 放不下 相邻列",
         "单列始终居中" to "always-center-single-column 单个窗口",
