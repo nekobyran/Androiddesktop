@@ -36,14 +36,23 @@ internal class SettingsRowSurface(context: Context, private val ink: Int) {
             canvas.drawRect(right - radius, top + radius, right, bottom - radius, paint)
         }
     }
-    val drawable = LayerDrawable(arrayOf(panel, state, spans))
+    private val painter = SettingsCornerPainter(context.assets)
+    val drawable: LayerDrawable = object : LayerDrawable(arrayOf(panel, state, spans)) {
+        override fun draw(canvas: Canvas) {
+            val level = (opacityValue * 256).toInt()
+            if (!bordered && alpha == 255 && Color.alpha(base) == 255 && Color.alpha(ink) == 255 &&
+                painter.draw(canvas, bounds, top, bottom, this@SettingsRowSurface.state.cornerRadius,
+                    base, ink, level, composite(level, pixmap = false))) return
+            super.draw(canvas)
+        }
+    }
     private val radii = FloatArray(8)
     private var top = 0f
     private var bottom = 0f
     private var targetTop = 0f
     private var targetBottom = 0f
-    private var opacity = 0f
-    val stateAlpha get() = (opacity * 255).roundToInt()
+    private var opacityValue = 0f
+    val stateAlpha get() = (opacityValue * 255).roundToInt()
     private var targetOpacity = 0f
     var corners: ValueAnimator? = null
         private set
@@ -94,7 +103,7 @@ internal class SettingsRowSurface(context: Context, private val ink: Int) {
         if (next == targetOpacity) return
         targetOpacity = next
         effects?.cancel()
-        val from = opacity
+        val from = opacityValue
         if (!animate) {
             setOpacity(next)
             return
@@ -105,14 +114,14 @@ internal class SettingsRowSurface(context: Context, private val ink: Int) {
     }
 
     private fun setOpacity(value: Float) {
-        opacity = value
+        opacityValue = value
         updateColors()
     }
 
     private fun updateColors() {
         // Qt 6.10 raster paint engine converts painter opacity to a 0..256 integer
         // before premultiplying the source and attenuating the destination.
-        val level = (opacity * 256).toInt()
+        val level = (opacityValue * 256).toInt()
         if (level == 0 || bordered || Color.alpha(base) != 255 || Color.alpha(ink) != 255) {
             spans.color = Color.TRANSPARENT
             panel.setColor(base)

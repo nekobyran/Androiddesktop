@@ -14,6 +14,15 @@ from PySide6.QtGui import QGuiApplication, QImage, QColor
 from PySide6.QtQuick import QQuickView
 
 
+def premultiplied(pixels):
+    alpha = pixels >> 24
+    result = alpha << 24
+    for shift in (0, 8, 16):
+        channel = (pixels >> shift) & 255
+        result |= ((channel * alpha + 127) // 255) << shift
+    return result
+
+
 def compare(stream):
     app = QGuiApplication([])
     window = QQuickView()
@@ -31,6 +40,8 @@ def compare(stream):
         mismatched_parameters = 0
         changed_pixels = 0
         center_differences = 0
+        premul_changes = 0
+        equal_frames = 0
         for frame in range(frames):
             ms, radius, alpha = struct.unpack(">ifi", stream.read(12))
             assert ms == (frame * 1000 + hz // 2) // hz
@@ -44,11 +55,17 @@ def compare(stream):
             reference = struct.pack(">fi", root.property("topLeftRadius"), opacity)
             mismatched_parameters += int(struct.pack(">fi", radius, alpha) != reference)
             differences = android != qt
+            premul = np.count_nonzero(premultiplied(android) != premultiplied(qt))
+            premul_changes += int(premul)
+            equal_frames += int(not differences.any())
+            if frame in (0, frames - 1):
+                print(f"{ms} ms  raw {np.count_nonzero(differences)}  premultiplied {premul}")
             changed_pixels += int(np.count_nonzero(differences))
             center_differences += int(np.count_nonzero(differences[:, 30:98]))
         print(f"{hz} Hz  {frames} frames  parameter differences {mismatched_parameters}  "
               f"pixel differences {changed_pixels} / {frames * 128 * 64}  "
-              f"center differences {center_differences}")
+              f"center differences {center_differences}  premultiplied differences {premul_changes}  "
+              f"identical frames {equal_frames}")
     assert not stream.read()
     window.close()
 
