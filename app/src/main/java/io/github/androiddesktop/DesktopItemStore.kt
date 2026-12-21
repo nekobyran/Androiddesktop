@@ -914,6 +914,7 @@ class DesktopItemHost(
             recycleBinView = created
             layer.addView(created, FrameLayout.LayoutParams(iconSide, iconSide))
         }
+        view.contentDescription = context.desktopText("回收站")
         val margin = dp(14)
         val params = view.layoutParams as FrameLayout.LayoutParams
         val oldLeft = params.leftMargin
@@ -952,13 +953,13 @@ class DesktopItemHost(
     }
 
     private fun buildRecycleBinIcon(side: Int): View = FrameLayout(context).apply {
-        contentDescription = "回收站"
+        contentDescription = context.desktopText("回收站")
         tag = RecycleBinStore.ICON_ID
         elevation = dp(4).toFloat()
         addView(ImageView(context).apply {
             scaleType = ImageView.ScaleType.FIT_CENTER
             setImageDrawable(SvgAppIconRenderer.recycleBinDrawable())
-            contentDescription = "回收站"
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }, FrameLayout.LayoutParams(side, side, Gravity.CENTER))
 
         // 手势：位移超过 touchSlop 才算拖动；单击/长按仍打开面板，拖动松手不触发点击。

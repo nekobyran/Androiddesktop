@@ -36,20 +36,20 @@ internal fun MainActivity.DesktopHost.workspaceMoveMenu(
     }
     return KotlinDesignActionMenu.Item(
         id = menuId,
-        label = if (wholeColumn) "移动整列到工作区" else "移动单个窗口到工作区",
+        label = if (wholeColumn) hostActivity.desktopText("移动整列到工作区") else hostActivity.desktopText("移动单个窗口到工作区"),
         enabled = enabled,
         iconRes = R.drawable.ic_workspace_24,
         children = buildList {
-            add(destination(NEW_SPACE_ABOVE, "在上方新建工作区", true))
-            add(destination(NEW_SPACE_BELOW, "在下方新建工作区", true))
+            add(destination(NEW_SPACE_ABOVE, hostActivity.desktopText("在上方新建工作区"), true))
+            add(destination(NEW_SPACE_BELOW, hostActivity.desktopText("在下方新建工作区"), true))
             ids.forEachIndexed { index, key ->
                 val name = spaces.name(key)
                 val suffix = when {
                     name.isNotEmpty() -> " · $name"
-                    key !in spaces.assigned.values -> " · 空"
+                    key !in spaces.assigned.values -> hostActivity.desktopText(" · 空")
                     else -> ""
                 }
-                add(destination(key, "工作区 ${index + 1}$suffix"))
+                add(destination(key, hostActivity.desktopText("工作区") + " ${index + 1}$suffix"))
             }
         },
     )

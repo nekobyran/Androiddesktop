@@ -126,6 +126,8 @@ internal open class PreferenceRow(
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         var current = selected
+        minimumHeight = 0
+        setPadding(dp(20), 0, dp(20), 0)
         val field = DesktopDropdownField(context).apply {
             setHint(name)
             setValue(labeler(current))
@@ -153,7 +155,7 @@ internal open class PreferenceRow(
             DesktopDropdown.show(field, values, current, labeler, searchable)
         }
         if (reset != null) field.insertReset(reset)
-        addView(field, LayoutParams(LayoutParams.MATCH_PARENT, if (description.isEmpty()) dp(36) else LayoutParams.WRAP_CONTENT))
+        addView(field, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
     }
 
     private var shape = -1

@@ -17,8 +17,8 @@ internal fun editWorkspaceName(context: Context, state: DesktopSpaces, id: Int, 
     val index = state.orderedIds().indexOf(id)
     if (index < 0) return
     val inset = MaterialSurfaceControls.dp(context, 24)
-    val field = MaterialSurfaceControls.inputField(context, "工作区名称")
-    field.helperText = "有名称的工作区会保留。留空可移除名称。"
+    val field = MaterialSurfaceControls.inputField(context, context.desktopText("工作区名称"))
+    field.helperText = context.desktopText("有名称的工作区会保留。留空可移除名称。")
     val input = requireNotNull(field.editText)
     input.setText(state.name(id))
     input.selectAll()
@@ -29,13 +29,13 @@ internal fun editWorkspaceName(context: Context, state: DesktopSpaces, id: Int, 
             setPadding(inset, inset / 2, inset, 0)
             addView(field, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         })
-        .setNegativeButton("取消", null)
-        .setPositiveButton("保存", null)
+        .setNegativeButton(context.desktopText("取消"), null)
+        .setPositiveButton(context.desktopText("保存"), null)
         .show()
     val save = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
     input.doAfterTextChanged {
         val duplicate = state.nameTaken(id, it.toString())
-        field.error = if (duplicate) "这个名称已被其他工作区使用" else null
+        field.error = if (duplicate) context.desktopText("这个名称已被其他工作区使用") else null
         save.isEnabled = !duplicate
     }
     save.setOnClickListener {
@@ -43,7 +43,7 @@ internal fun editWorkspaceName(context: Context, state: DesktopSpaces, id: Int, 
             dialog.dismiss()
             onSaved()
         } else {
-            field.error = "工作区已变化，请重新选择"
+            field.error = context.desktopText("工作区已变化，请重新选择")
         }
     }
     input.setOnEditorActionListener { _, action, _ ->
@@ -94,11 +94,11 @@ internal fun showWorkspaceManager(context: Context, state: DesktopSpaces) {
                 addView(TextView(context).apply {
                     text = listOfNotNull(
                         "第 ${index + 1} 位",
-                        if (active) "当前" else null,
+                        if (active) context.desktopText("当前") else null,
                         when {
                             !empty -> "${state.assigned.values.count { it == id }} 个窗口"
-                            name.isNotEmpty() -> "保留空区"
-                            else -> "空工作区"
+                            name.isNotEmpty() -> context.desktopText("保留空区")
+                            else -> context.desktopText("空工作区")
                         },
                     ).joinToString(" · ")
                     setTextColor(if (active) ink else Material3Tokens.OnSurfaceVariant)
@@ -112,7 +112,7 @@ internal fun showWorkspaceManager(context: Context, state: DesktopSpaces) {
             }, dp(48), dp(48))
             for (offset in listOf(-1, 1)) {
                 val destination = index + offset
-                val description = if (offset < 0) "上移" else "下移"
+                val description = if (offset < 0) context.desktopText("上移") else context.desktopText("下移")
                 row.addView(BuiltinMaterialActions.icon(context, R.drawable.ic_arrow_up_24, description + label).apply {
                     if (offset > 0) rotation = 180f
                     val neighbor = ids.getOrNull(destination)
@@ -130,8 +130,8 @@ internal fun showWorkspaceManager(context: Context, state: DesktopSpaces) {
     }
     render(state.current)
     MaterialAlertDialogBuilder(context)
-        .setTitle("管理工作区")
+        .setTitle(context.desktopText("管理工作区"))
         .setView(scroll)
-        .setPositiveButton("完成", null)
+        .setPositiveButton(context.desktopText("完成"), null)
         .show()
 }

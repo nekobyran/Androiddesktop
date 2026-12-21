@@ -87,6 +87,20 @@ Rust 的 4 个用例覆盖顺序、移动边界、空区清理和历史目标。
 
 Android 保留宿主窗口控制按钮、窄屏返回操作和跟随系统的主题开关。蓝牙、语言与地区使用 Android 已开放的系统入口。逐帧曲线采样可验证时序和数学参数，不能替代同条件的渲染画面对比。
 
+## 0.4.4 的桌面界面语言
+
+「账户 → 显示语言」与「语言与地区 → 界面语言」现在共用下拉选择器。对应 [AccountPage.qml](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/plugins/settings/AccountPage.qml) 与 [LanguageAndRegionPage.qml](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/plugins/settings/LanguageAndRegionPage.qml)。选项顺序、名称和保存值采用 [I18nService.qml](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/services/I18nService.qml) 的 English（en_US）与简体中文（zh_CN）。保留 Androiddesktop 原有中文作为未设置时的默认界面。「系统语言」仍打开设备设置。
+
+切换时刷新桌面上下文、设置面板、内置应用的默认标题、系统栏和启动器。不重建主活动，不把文档标题、用户改过的应用名称或 Wi-Fi 名称当作界面文案翻译。应用的桌面语言不会修改 Android 系统语言。中英文搜索共用原有分类和位置标识，在任一语言下都可以搜索 `interface language` 或「界面语言」。
+
+新增 155 个英文 Android 字符串资源。桌面词表含 1,154 项，覆盖设置导航、偏好、系统栏、窗口菜单和启动器等。此数量是资源清点，不代表所有界面都已完成本地化。内置应用各自的内容页、部分动态消息、外部网页和系统权限对话框不在本次全量验收范围。
+
+### 语言选择器验收
+
+Android 15 调试包的 `languagePickerPersistenceAndSearch` 验证了两页的选择写回、其他偏好保持、英文快捷键资源、21 个分类的英文标题及说明、英文搜索定位和系统语言不变。另在模拟器从启动器按英文搜索进入中文账户页，切换为英文，确认原窗口、顶栏和 Dock 使用英文名称。切回中文后重启应用，仍按中文启动。
+
+在 Qt 离屏使用 [PreferenceSelect.qml](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/ui/PreferenceSelect.qml) 的列布局和间距，替换外壳依赖，固定 725 逻辑像素宽、112 逻辑像素按钮宽、Noto Sans 和两倍密度。分别记录行宽、行高、标题左偏移、标题上偏移、标题宽、标题高及文字区高。账户行的实测值为 1450、86、40、26、1130、38、38，语言与地区行为 1450、116、104、24、1066、38、68。Android 与 Qt 的 14 个 32 位整数共 56 字节一致，未据此判定字形或整屏像素完全相同。
+
 ## 0.4.3 的窗口与整列跨工作区移动
 
 点窗口手柄进入「工作区」，选择「移动单个窗口到工作区」或「移动整列到工作区」。概览的窗口预览右上角也有移动入口。可以选择已有工作区、末尾空位，或在来源工作区紧邻的上方或下方插入新工作区。命名和重排后的工作区按稳定编号定位。浮动窗口不属于平铺列，只移动自身。

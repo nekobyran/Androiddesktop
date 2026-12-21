@@ -41,6 +41,7 @@ internal class DesktopDropdownField(context: Context) : LinearLayout(context) {
     private val trailing = Segment()
     private val hintView = TextView(context).apply {
         textSize = 14f
+        includeFontPadding = false
         setTextColor(Material3Tokens.OnSurface)
         maxLines = 1
         ellipsize = android.text.TextUtils.TruncateAt.END
@@ -108,6 +109,22 @@ internal class DesktopDropdownField(context: Context) : LinearLayout(context) {
         setInset(false)
     }
 
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        super.onLayout(changed, left, top, right, bottom)
+        if (!inset) return
+        // The QML RowLayout and its children each center in logical pixels.
+        val scale = resources.displayMetrics.density
+        val rowHeight = (0 until childCount).maxOf { getChildAt(it).measuredHeight }
+        fun centered(space: Int) = (space / (2f * scale)).roundToInt()
+        val rowTop = centered(height - rowHeight)
+        for (index in 0 until childCount) {
+            val child = getChildAt(index)
+            if (child.visibility == View.GONE) continue
+            val y = ((rowTop + centered(rowHeight - child.measuredHeight)) * scale).roundToInt()
+            child.offsetTopAndBottom(y - child.top)
+        }
+    }
+
     fun setHint(text: CharSequence) {
         hintView.text = text
         if (valueView.text.isNotEmpty()) contentDescription = "$text，${valueView.text}"
@@ -118,21 +135,22 @@ internal class DesktopDropdownField(context: Context) : LinearLayout(context) {
         removeView(hintView)
         if (icon != null) addView(ImageView(context).apply {
             setImageResource(icon)
-            imageTintList = ColorStateList.valueOf(Material3Tokens.Primary)
+            imageTintList = ColorStateList.valueOf(Material3Tokens.OnSurfaceVariant)
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
-        }, position, LayoutParams(dp(22), dp(22)))
+        }, position, LayoutParams(dp(24), dp(24)))
         addView(LinearLayout(context).apply {
             orientation = VERTICAL
             addView(hintView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
             addView(TextView(context).apply {
                 text = description
                 textSize = 11f
+                includeFontPadding = false
                 setTextColor(Material3Tokens.Outline)
-                maxLines = 2
+                maxLines = 1
                 ellipsize = android.text.TextUtils.TruncateAt.END
             })
         }, position + (if (icon == null) 0 else 1), LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
-            marginStart = if (icon == null) 0 else dp(12)
+            marginStart = if (icon == null) 0 else dp(8)
             marginEnd = dp(8)
         })
     }
@@ -147,6 +165,11 @@ internal class DesktopDropdownField(context: Context) : LinearLayout(context) {
         val width = textWidth + valueView.paddingLeft + valueView.paddingRight + dp(2) + dp(34)
         pill.layoutParams.width = width.coerceIn(dp(112), dp(172))
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+        if (inset) {
+            val textColumn = if (hintView.parent === this) hintView else hintView.parent as View
+            val height = maxOf(pill.measuredHeight, textColumn.measuredHeight + dp(24))
+            setMeasuredDimension(measuredWidth, View.resolveSize(height, heightMeasureSpec))
+        }
     }
 
     /** 卡片内的选项与操作按钮使用同一层按键色。 */
@@ -421,7 +444,7 @@ internal object DesktopDropdown {
         fun option(index: Int, recycled: View? = null): LinearLayout {
             val checked = values[index] == selected
             if (recycled is LinearLayout) {
-                recycled.contentDescription = if (checked) "${labels[index]}，已选中" else labels[index]
+                recycled.contentDescription = if (checked) labels[index] + context.desktopText("，已选中") else labels[index]
                 (recycled.getChildAt(1) as TextView).text = labels[index]
                 return recycled
             }
@@ -446,7 +469,7 @@ internal object DesktopDropdown {
                 isClickable = !searchable
                 isFocusable = !searchable
                 isSelected = checked
-                contentDescription = if (checked) "${labels[index]}，已选中" else labels[index]
+                contentDescription = if (checked) labels[index] + context.desktopText("，已选中") else labels[index]
                 addView(ImageView(context).apply {
                     setImageResource(R.drawable.ic_settings_check_24)
                     imageTintList = ColorStateList.valueOf(Material3Tokens.OnSecondaryContainer)
@@ -563,7 +586,7 @@ internal object DesktopDropdown {
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             }, LinearLayout.LayoutParams(dp(18), dp(18)))
             val empty = TextView(context).apply {
-                text = "未找到匹配的字体"
+                text = context.desktopText("未找到匹配的字体")
                 setTextColor(Material3Tokens.OnSurfaceVariant)
                 gravity = Gravity.CENTER
                 visibility = View.GONE
@@ -575,7 +598,7 @@ internal object DesktopDropdown {
                 setSingleLine()
                 textSize = 14f
                 gravity = Gravity.CENTER_VERTICAL
-                hint = "搜索字体"
+                hint = context.desktopText("搜索字体")
                 contentDescription = hint
                 setTextColor(Material3Tokens.OnSurface)
                 setHintTextColor(Material3Tokens.OnSurfaceVariant)
@@ -587,7 +610,7 @@ internal object DesktopDropdown {
             val clear = android.widget.ImageButton(context).apply {
                 setImageResource(R.drawable.ic_close_24)
                 setColorFilter(Material3Tokens.OnSurfaceVariant)
-                contentDescription = "清除字体搜索"
+                contentDescription = context.desktopText("清除字体搜索")
                 setPadding(dp(6), dp(6), dp(6), dp(6))
                 background = Material3Tokens.ripple(Color.TRANSPARENT, dp(16))
                 visibility = View.GONE

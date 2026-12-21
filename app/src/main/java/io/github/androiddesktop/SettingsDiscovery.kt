@@ -14,7 +14,7 @@ internal class SettingsDiscovery(private val context: Context) {
     val devices get() = nearby.values
     private var owned: BluetoothAdapter? = null
     private var bonding: String? = null
-    var message = "点按搜索以查找附近的蓝牙设备"
+    var message = context.desktopText("点按搜索以查找附近的蓝牙设备")
         private set
     val scanning get() = owned != null
 
@@ -32,16 +32,16 @@ internal class SettingsDiscovery(private val context: Context) {
         if (scanning) return
         message = try {
             when {
-                adapter.isDiscovering -> "其他应用正在搜索，请稍后重试"
-                !adapter.startDiscovery() -> "搜索未启动，请检查蓝牙状态"
+                adapter.isDiscovering -> context.desktopText("其他应用正在搜索，请稍后重试")
+                !adapter.startDiscovery() -> context.desktopText("搜索未启动，请检查蓝牙状态")
                 else -> {
                     nearby.clear()
                     owned = adapter
-                    "正在搜索附近设备"
+                    context.desktopText("正在搜索附近设备")
                 }
             }
         } catch (_: SecurityException) {
-            "系统拒绝了蓝牙搜索，请检查附近设备权限"
+            context.desktopText("系统拒绝了蓝牙搜索，请检查附近设备权限")
         }
     }
 
@@ -51,7 +51,7 @@ internal class SettingsDiscovery(private val context: Context) {
             if (device.bondState == BluetoothDevice.BOND_BONDED) false
             else nearby.put(device.address, device) == null
         } catch (_: SecurityException) {
-            message = "读取设备信息需要附近设备权限"
+            message = context.desktopText("读取设备信息需要附近设备权限")
             true
         }
     }
@@ -59,17 +59,17 @@ internal class SettingsDiscovery(private val context: Context) {
     fun finished() {
         if (!scanning) return
         owned = null
-        message = if (nearby.isEmpty()) "未找到附近设备" else "搜索完成，找到 ${nearby.size} 台设备"
+        message = if (nearby.isEmpty()) context.desktopText("未找到附近设备") else "搜索完成，找到 ${nearby.size} 台设备"
     }
 
     fun stop() {
         val adapter = owned ?: return
         owned = null
         message = try {
-            if (!adapter.isDiscovering || adapter.cancelDiscovery()) "已停止搜索"
-            else "未能停止搜索，请检查系统蓝牙状态"
+            if (!adapter.isDiscovering || adapter.cancelDiscovery()) context.desktopText("已停止搜索")
+            else context.desktopText("未能停止搜索，请检查系统蓝牙状态")
         } catch (_: SecurityException) {
-            "停止搜索需要附近设备权限"
+            context.desktopText("停止搜索需要附近设备权限")
         }
     }
 
@@ -78,10 +78,10 @@ internal class SettingsDiscovery(private val context: Context) {
         message = try {
             if (device.createBond()) {
                 bonding = device.address
-                "正在配对，请确认系统提示"
-            } else "无法发起配对，请使用系统蓝牙设置"
+                context.desktopText("正在配对，请确认系统提示")
+            } else context.desktopText("无法发起配对，请使用系统蓝牙设置")
         } catch (_: SecurityException) {
-            "配对需要附近设备权限"
+            context.desktopText("配对需要附近设备权限")
         }
     }
 
@@ -89,8 +89,8 @@ internal class SettingsDiscovery(private val context: Context) {
         if (state == BluetoothDevice.BOND_BONDED) nearby.remove(device.address)
         if (device.address != bonding) return
         message = when (state) {
-            BluetoothDevice.BOND_BONDED -> "配对成功，设备已加入已配对列表"
-            BluetoothDevice.BOND_NONE -> "未完成配对，可重新选择设备"
+            BluetoothDevice.BOND_BONDED -> context.desktopText("配对成功，设备已加入已配对列表")
+            BluetoothDevice.BOND_NONE -> context.desktopText("未完成配对，可重新选择设备")
             else -> return
         }
         bonding = null
@@ -100,6 +100,6 @@ internal class SettingsDiscovery(private val context: Context) {
         stop()
         nearby.clear()
         bonding = null
-        message = "点按搜索以查找附近的蓝牙设备"
+        message = context.desktopText("点按搜索以查找附近的蓝牙设备")
     }
 }

@@ -369,6 +369,37 @@ class SettingsStateConsistencyTest {
     }
 
     @Test
+    fun languagePickerPersistenceAndSearch() {
+        val system = android.content.res.Resources.getSystem().configuration.locales[0]
+        val original = originalCustomization.copy(interfaceLanguage = DesktopLanguage.Chinese)
+        store.save(original)
+        val changes = mutableListOf<DesktopCustomization>()
+        onMain {
+            themedContext = ContextThemeWrapper(GlobalUiScale.wrap(context), R.style.AppTheme)
+            val chinese = panel(changes)
+            assertEquals("zh_CN", themedContext.resources.configuration.locales[0].toString())
+            selectChoice(chinese, "显示语言", 0)
+            assertEquals(original.copy(interfaceLanguage = DesktopLanguage.English), store.load())
+            themedContext = ContextThemeWrapper(GlobalUiScale.wrap(context), R.style.AppTheme)
+            val english = panel(changes)
+            assertEquals("en_US", themedContext.resources.configuration.locales[0].toString())
+            assertEquals("Previous workspace", themedContext.getString(R.string.shortcut_action_workspace_up))
+            assertEquals("Display language", themedContext.desktopText("显示语言"))
+            val hit = SettingsSearch.find(themedContext, "interface language", DesktopDisplayMode.Desktop).first()
+            assertEquals(DesktopSettingsPanel.Category.Region, hit.page)
+            assertEquals("界面语言", hit.anchor)
+            for (page in DesktopSettingsPanel.Category.entries) {
+                assertTrue("English title for $page", themedContext.desktopText(page.label).none { it in '一'..'龥' })
+                assertTrue("English description for $page", themedContext.desktopText(page.subtitle).none { it in '一'..'龥' })
+            }
+            renderCategory(english, "Region")
+            selectChoice(english, "Interface language", 1)
+            assertEquals(original, store.load())
+            assertEquals(system, android.content.res.Resources.getSystem().configuration.locales[0])
+        }
+    }
+
+    @Test
     fun superKeySelectionAndGeometry() {
         val shortcut = DesktopShortcut(KeyEvent.KEYCODE_SLASH, shift = true, meta = true)
         val packed = shortcut.packed()

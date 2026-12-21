@@ -208,6 +208,7 @@ data class PanelAppearance(
 
 data class DesktopCustomization(
     val displayMode: DesktopDisplayMode = DesktopDisplayMode.Android,
+    val interfaceLanguage: DesktopLanguage = DesktopLanguage.Chinese,
     val androidLaunchStyle: AndroidAppLaunchStyle = AndroidAppLaunchStyle.Direct,
         val windowMode: DesktopWindowMode = DesktopWindowMode.Rules,
     val windowOpenAnimation: DesktopWindowTransitionStyle = DesktopWindowTransitionStyle.Niri,
@@ -375,6 +376,11 @@ class DesktopCustomizationStore(context: Context) {
 
     fun displayMode(): DesktopDisplayMode = enumValue(ENUM_DESKTOP_DISPLAY_MODE, PREF_DESKTOP_DISPLAY_MODE, DesktopCustomization.Default.displayMode)
 
+    internal fun interfaceLanguage(): DesktopLanguage {
+        val code = prefs.getString(PREF_INTERFACE_LANGUAGE, null)
+        return DesktopLanguage.entries.firstOrNull { it.code == code } ?: DesktopCustomization.Default.interfaceLanguage
+    }
+
     internal fun clockMode(): DesktopClockMode =
         prefs.getString(PREF_CLOCK_FORMAT, null)?.let(DesktopClockMode::valueOf) ?: DesktopClockMode.System
 
@@ -386,6 +392,7 @@ class DesktopCustomizationStore(context: Context) {
         val oldFinderDefaults = finderCornerRadius == 24 && finderOpacity == 88 && finderSurface == DesktopSurfaceStyle.Gaussian
         return DesktopCustomization(
         displayMode = enumValue(ENUM_DESKTOP_DISPLAY_MODE, PREF_DESKTOP_DISPLAY_MODE, DesktopCustomization.Default.displayMode),
+        interfaceLanguage = interfaceLanguage(),
         androidLaunchStyle = enumValue(ENUM_ANDROID_LAUNCH_STYLE, PREF_ANDROID_LAUNCH_STYLE, DesktopCustomization.Default.androidLaunchStyle),
                 windowMode = enumValue(ENUM_WINDOW_MODE, PREF_WINDOW_MODE, DesktopCustomization.Default.windowMode),
         windowOpenAnimation = enumValue(ENUM_WINDOW_TRANSITION_STYLE, PREF_WINDOW_OPEN_ANIMATION, DesktopCustomization.Default.windowOpenAnimation),
@@ -576,6 +583,7 @@ class DesktopCustomizationStore(context: Context) {
     fun save(value: DesktopCustomization) {
         prefs.edit()
             .putString(PREF_DESKTOP_DISPLAY_MODE, value.displayMode.name)
+            .putString(PREF_INTERFACE_LANGUAGE, value.interfaceLanguage.code)
             .putString(PREF_ANDROID_LAUNCH_STYLE, value.androidLaunchStyle.name)
                                                 .putString(PREF_WINDOW_MODE, value.windowMode.name)
             .putString(PREF_WINDOW_OPEN_ANIMATION, value.windowOpenAnimation.name)
@@ -933,6 +941,7 @@ class DesktopCustomizationStore(context: Context) {
 
 
         const val PREF_DESKTOP_DISPLAY_MODE = "desktop_display_mode"
+        const val PREF_INTERFACE_LANGUAGE = "interface_language"
         const val PREF_ANDROID_LAUNCH_STYLE = "android_launch_style"
                                 const val PREF_WINDOW_MODE = "window_mode"
         const val PREF_WINDOW_OPEN_ANIMATION = "window_open_animation"

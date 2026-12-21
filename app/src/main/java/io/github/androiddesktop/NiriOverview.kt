@@ -178,12 +178,12 @@ internal class NiriOverview(
                 ViewCompat.setAccessibilityHeading(this, true)
             })
             addView(TextView(context).apply {
-                text = if (hasWindows) "点编号命名，长按拖动。窗口右上角可移动单窗或整列。" else "点编号命名，长按编号调整顺序"
+                text = if (hasWindows) context.desktopText("点编号命名，长按拖动。窗口右上角可移动单窗或整列。") else context.desktopText("点编号命名，长按编号调整顺序")
                 with(M3) { bodyStyle(12f) }
             })
         }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         addView(DesktopCapsuleControls.capsuleButton(
-            context, R.drawable.ic_close_24, "关闭工作区概览",
+            context, R.drawable.ic_close_24, context.desktopText("关闭工作区概览"),
             dp(MaterialSurfaceControls.TOUCH_TARGET_DP), widthRatio = 1f,
         ) { dismiss() }, WRAP_CONTENT, WRAP_CONTENT)
     }
@@ -200,8 +200,8 @@ internal class NiriOverview(
             contentDescription = buildString {
                 append("工作区 $number")
                 if (name.isNotEmpty()) append("，$name")
-                if (active) append("，当前工作区")
-                if (members.isEmpty()) append("，空工作区")
+                if (active) append(context.desktopText("，当前工作区"))
+                if (members.isEmpty()) append(context.desktopText("，空工作区"))
             }
             background = StateListDrawable().apply {
                 addState(intArrayOf(android.R.attr.state_activated),
@@ -241,7 +241,7 @@ internal class NiriOverview(
         }
         val content = if (members.isEmpty()) {
             TextView(context).apply {
-                text = "空工作区"
+                text = context.desktopText("空工作区")
                 with(M3) { bodyStyle(14f) }
                 gravity = Gravity.CENTER_VERTICAL
                 compoundDrawablePadding = dp(8)

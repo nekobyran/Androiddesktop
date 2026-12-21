@@ -50,7 +50,7 @@ internal class DesktopShortcutMap(
             clipToOutline = true
         }
         val header = FrameLayout(context).apply {
-            addView(text("快捷键映射", 28, true).apply {
+            addView(text(context.desktopText("快捷键映射"), 28, true).apply {
                 gravity = Gravity.CENTER
                 maxLines = 1
                 ellipsize = android.text.TextUtils.TruncateAt.END
@@ -62,7 +62,7 @@ internal class DesktopShortcutMap(
                 setImageResource(R.drawable.ic_close_24)
                 setColorFilter(ink)
                 background = Material3Tokens.ripple(Color.TRANSPARENT, dp(20))
-                contentDescription = "关闭快捷键映射"
+                contentDescription = context.desktopText("关闭快捷键映射")
                 setOnClickListener { dismiss() }
             }, FrameLayout.LayoutParams(dp(40), dp(40), Gravity.END or Gravity.CENTER_VERTICAL))
         }
@@ -106,7 +106,7 @@ internal class DesktopShortcutMap(
             isFocusableInTouchMode = true
             if (android.os.Build.VERSION.SDK_INT >= 26) setDefaultFocusHighlightEnabled(false)
             descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
-            contentDescription = "快捷键分组"
+            contentDescription = context.desktopText("快捷键分组")
         }
         card.addView(pages, LinearLayout.LayoutParams(-1, 0, 1f))
         val backdrop = object : FrameLayout(context) {
@@ -164,7 +164,7 @@ internal class DesktopShortcutMap(
             for (block in columns[position]) {
                 var y = block.y
                 if (block.heading != null) {
-                    column.addView(text(block.heading, 24, true), at(y, 56))
+                    column.addView(text(context.desktopText(block.heading), 24, true), at(y, 56))
                     y += 56
                 }
                 for (action in block.actions) {

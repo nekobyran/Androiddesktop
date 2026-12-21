@@ -823,7 +823,8 @@ internal fun MainActivity.DesktopHost.applyUiDisplayProfile(profile: GlobalUiSca
     with(hostActivity) {
         val config = resources.configuration
         val before = android.util.DisplayMetrics().apply { setTo(appliedUiMetrics) }
-        if (config.densityDpi != profile.densityDpi || config.fontScale != profile.fontScale) {
+        if (config.densityDpi != profile.densityDpi || config.fontScale != profile.fontScale ||
+            config.locales[0] != customization.interfaceLanguage.locale) {
             resources.updateConfiguration(GlobalUiScale.configuration(platformContext, profile), resources.displayMetrics)
         }
         val densityChanged = before.densityDpi != resources.displayMetrics.densityDpi
@@ -929,7 +930,9 @@ private fun MainActivity.DesktopHost.applyDesktopCustomizationNow(updated: Deskt
                 previous.wallpaperAntiAlias != updated.wallpaperAntiAlias ||
                 previous.wallpaperBlurRadiusDp != updated.wallpaperBlurRadiusDp ||
                 previous.wallpaperScaleMode != updated.wallpaperScaleMode
-                    val launcherChanged = displayModeChanged || previous.launcherPresentation != updated.launcherPresentation ||
+            val languageChanged = previous.interfaceLanguage != updated.interfaceLanguage
+            val previousBuiltins = if (languageChanged) builtinDesktopApps() else emptyList()
+            val launcherChanged = languageChanged || displayModeChanged || previous.launcherPresentation != updated.launcherPresentation ||
                 previous.launcherLayoutMode != updated.launcherLayoutMode ||
                 previous.launcherColumns != updated.launcherColumns ||
                 previous.launcherRows != updated.launcherRows ||
@@ -988,6 +991,10 @@ private fun MainActivity.DesktopHost.applyDesktopCustomizationNow(updated: Deskt
             }
             if (colorSchemeChanged) wallpaperThemeRecreatePosted = true
             applyRuntimeCustomization(updated)
+            if (languageChanged) {
+                refreshInterfaceLanguage(previousBuiltins)
+                settingsPanels.values.toList().forEach { it.refreshFromStore() }
+            }
             if (titleBarEffectsChanged) {
                 columnViews.values.forEach { view ->
                     (view as? BorderlessDesktopWindow)?.setTitleBarEffects(

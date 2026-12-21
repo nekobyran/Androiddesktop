@@ -61,7 +61,7 @@ internal fun openWifiSettings(context: Context, panel: Boolean = false, allNetwo
             continue
         }
     }
-    Toast.makeText(context, "设备未提供网络设置入口", Toast.LENGTH_SHORT).show()
+    Toast.makeText(context, context.desktopText("设备未提供网络设置入口"), Toast.LENGTH_SHORT).show()
 }
 
 private fun Context.px(dp: Int) = (dp * resources.displayMetrics.density).roundToInt()
@@ -87,7 +87,7 @@ internal fun nearbyWifiList(
     val viewport = rowHeight * 5 + spacing * 4
     if (networks.isNullOrEmpty()) {
         list.addView(TextView(context).apply {
-            text = if (networks == null) "无法读取扫描结果，请检查位置权限和位置服务" else "未找到附近网络"
+            text = if (networks == null) context.desktopText("无法读取扫描结果，请检查位置权限和位置服务") else context.desktopText("未找到附近网络")
             gravity = Gravity.CENTER
             textSize = 14f
             setTextColor(Material3Tokens.OnSurfaceVariant)
@@ -175,41 +175,41 @@ internal fun showNetworkEditor(
     val hidden = SettingsSwitch(context)
     var security = initial
     val types = listOf(Security.Psk, Security.Open)
-    fun title(type: Security) = if (type == Security.Psk) "WPA/WPA2 个人" else "无 / 开放"
+    fun title(type: Security) = if (type == Security.Psk) context.desktopText("WPA/WPA2 个人") else context.desktopText("无 / 开放")
     val selector = DesktopDropdownField(context)
     if (ssid == null) {
         form.addView(LinearLayout(context).apply {
             gravity = Gravity.CENTER_VERTICAL
             addView(TextView(context).apply {
-                text = "隐藏网络"
+                text = context.desktopText("隐藏网络")
                 textSize = 14f
                 setTextColor(Material3Tokens.OnSurface)
             }, LayoutParams(0, -2, 1f))
-            hidden.contentDescription = "隐藏网络"
+            hidden.contentDescription = context.desktopText("隐藏网络")
             addView(hidden, LayoutParams(context.px(39), context.px(24)))
             setOnClickListener { hidden.performClick() }
         }, LayoutParams(-1, context.px(56)))
-        selector.setHint("安全类型")
+        selector.setHint(context.desktopText("安全类型"))
         selector.setValue(title(security))
         selector.setOnClickListener { DesktopDropdown.show(selector, types, security, ::title) }
         form.addView(selector, LayoutParams(-1, context.px(48)))
     }
-    val password = field("密码", true)
+    val password = field(context.desktopText("密码"), true)
     val dialog = MaterialAlertDialogBuilder(context)
-        .setTitle(if (ssid == null) "添加网络" else "连接 $ssid")
+        .setTitle(if (ssid == null) context.desktopText("添加网络") else "连接 $ssid")
         .setView(ScrollView(context).apply { addView(form) })
-        .setNegativeButton("取消", null)
-        .setPositiveButton(if (ssid == null) "连接并添加" else "连接") { _, _ ->
+        .setNegativeButton(context.desktopText("取消"), null)
+        .setPositiveButton(if (ssid == null) context.desktopText("连接并添加") else context.desktopText("连接")) { _, _ ->
             connections.connect(ssid ?: name?.editText?.text.toString(), security,
                 if (security.needsPassword) password.editText?.text.toString() else "", hidden.isChecked)
         }.create()
     fun validate() {
         val bytes = (ssid ?: name?.editText?.text.toString()).toByteArray(Charsets.UTF_8).size
-        name?.error = if (bytes > 32) "网络名称最多 32 个 UTF-8 字节" else null
+        name?.error = if (bytes > 32) context.desktopText("网络名称最多 32 个 UTF-8 字节") else null
         val length = password.editText?.length() ?: 0
         val valid = !security.needsPassword || length in 8..63
         password.visibility = if (security.needsPassword) View.VISIBLE else View.GONE
-        password.error = if (!valid && length > 0) "请输入 8 至 63 个字符的密码" else null
+        password.error = if (!valid && length > 0) context.desktopText("请输入 8 至 63 个字符的密码") else null
         dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE)?.isEnabled = bytes in 1..32 && valid
     }
     selector.onItemSelected = { index ->

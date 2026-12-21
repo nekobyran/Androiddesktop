@@ -51,11 +51,11 @@ internal class NyxuriAccountHeader(
         Material3Tokens.SurfaceContainerLowest
     }
     val banner: ImageView = Photo(portrait = false).apply {
-        contentDescription = "更换封面"
+        contentDescription = context.desktopText("更换封面")
         action(onBanner)
     }
     val avatar: ImageView = Photo(portrait = true).apply {
-        contentDescription = "更换头像"
+        contentDescription = context.desktopText("更换头像")
         action(onAvatar)
     }
     val nameView: TextView = label(name, 22, Material3Tokens.OnSurface).apply {

@@ -101,6 +101,8 @@ class BorderlessDesktopWindow(
     private var titleEffects: WindowTitleEffects? = null
     private var windowControls: LinearLayout? = null
     private var fullscreenButton: ImageButton? = null
+    private var minimizeButton: ImageButton? = null
+    private var closeButton: ImageButton? = null
     private var controlsFocused = true
     private var titleLabel: TextView? = null
         private var actionMenu: KotlinDesignActionMenu.Handle? = null
@@ -175,7 +177,7 @@ class BorderlessDesktopWindow(
         handle.apply {
             isClickable = true
             isFocusable = true
-            contentDescription = "窗口操作：拖动移动，点击打开最小化、全屏、关闭菜单"
+            contentDescription = context.desktopText("窗口操作：拖动移动，点击打开最小化、全屏、关闭菜单")
             addView(pill, LayoutParams(dp(68), dp(5), Gravity.CENTER))
             setOnClickListener { showActionMenu() }
             setOnTouchListener { view, event -> handleTouch(view, event) }
@@ -285,14 +287,14 @@ class BorderlessDesktopWindow(
             gravity = Gravity.CENTER_VERTICAL
             isClickable = true
             isFocusable = true
-            contentDescription = "窗口标题与操作菜单"
+            contentDescription = context.desktopText("窗口标题与操作菜单")
             setOnClickListener { showActionMenu(this) }
             setOnTouchListener { view, event -> handleTouch(view, event) }
             if (icon != null) {
                 addView(ImageView(context).apply {
                     setImageDrawable(icon)
                     scaleType = ImageView.ScaleType.FIT_CENTER
-                    contentDescription = "窗口应用图标"
+                    contentDescription = context.desktopText("窗口应用图标")
                 }, LinearLayout.LayoutParams(dp(24), dp(24)).apply { marginEnd = dp(9) })
             }
             addView(TextView(context).apply {
@@ -318,16 +320,20 @@ class BorderlessDesktopWindow(
                 )
                 background = Material3Tokens.ripple(Color.TRANSPARENT, dp(14))
                 setPadding(dp(8), dp(8), dp(8), dp(8))
-                contentDescription = description
+                contentDescription = context.desktopText(description)
                 setOnClickListener { click() }
             }
-        addView(action(R.drawable.ic_minimize_24, "最小化") { onMinimizeRequested(this@BorderlessDesktopWindow.windowId) }, LinearLayout.LayoutParams(dp(36), dp(36)))
+        addView(action(R.drawable.ic_minimize_24, "最小化") {
+            onMinimizeRequested(this@BorderlessDesktopWindow.windowId)
+        }.also { minimizeButton = it }, LinearLayout.LayoutParams(dp(36), dp(36)))
         if (!dialogStyle) {
             val button = action(R.drawable.ic_fullscreen_24, "全屏") { onFullscreenRequested(this@BorderlessDesktopWindow.windowId) }
             fullscreenButton = button
             addView(button, LinearLayout.LayoutParams(dp(36), dp(36)))
         }
-        addView(action(R.drawable.ic_close_24, "关闭", destructive = true) { onCloseRequested(this@BorderlessDesktopWindow.windowId) }, LinearLayout.LayoutParams(dp(36), dp(36)))
+        addView(action(R.drawable.ic_close_24, "关闭", destructive = true) {
+            onCloseRequested(this@BorderlessDesktopWindow.windowId)
+        }.also { closeButton = it }, LinearLayout.LayoutParams(dp(36), dp(36)))
     }
     fun enforceVisualPolicy() {
         if (!dialogStyle) return
@@ -463,7 +469,7 @@ class BorderlessDesktopWindow(
         if (fullscreen == value) return
         pendingResizeEdges = 0
         fullscreen = value
-        fullscreenButton?.contentDescription = if (value) "退出全屏" else "全屏"
+        fullscreenButton?.contentDescription = context.desktopText(if (value) "退出全屏" else "全屏")
         updateImmersiveControls()
         updateHandleDescription()
     }
@@ -535,12 +541,19 @@ class BorderlessDesktopWindow(
         layoutParams = params
     }
 
+    internal fun refreshLanguage() {
+        updateHandleDescription()
+        minimizeButton?.contentDescription = context.desktopText("最小化")
+        fullscreenButton?.contentDescription = context.desktopText(if (fullscreen) "退出全屏" else "全屏")
+        closeButton?.contentDescription = context.desktopText("关闭")
+    }
+
     private fun updateHandleDescription() {
-        handle.contentDescription = when {
+        handle.contentDescription = context.desktopText(when {
             fullscreen -> "窗口操作：当前全屏，点击打开最小化、全屏还原、关闭菜单"
             freeformEnabled -> "窗口操作：自由模式，拖动移动，点击打开最小化、全屏、关闭菜单"
             else -> "窗口操作：规则模式由窗口管理器排列，点击打开最小化、全屏、关闭菜单"
-        }
+        })
     }
 
 
@@ -727,15 +740,15 @@ class BorderlessDesktopWindow(
             ?.hide(androidx.core.view.WindowInsetsCompat.Type.ime())
         val items = buildList {
             addAll(windowActionItems(windowId))
-            add(KotlinDesignActionMenu.Item(1, "最小化", groupId = 10, iconRes = R.drawable.ic_minimize_24) {
+            add(KotlinDesignActionMenu.Item(1, context.desktopText("最小化"), groupId = 10, iconRes = R.drawable.ic_minimize_24) {
                 android.util.Log.i("AndroiddesktopMotion", "action minimize windowId=$windowId")
                 onMinimizeRequested(this@BorderlessDesktopWindow.windowId)
             })
 
             if (!dialogStyle) {
-                add(KotlinDesignActionMenu.Item(2, if (fullscreen) "退出全屏" else "全屏", groupId = 10, iconRes = R.drawable.ic_fullscreen_24) { onFullscreenRequested(this@BorderlessDesktopWindow.windowId) })
+                add(KotlinDesignActionMenu.Item(2, context.desktopText(if (fullscreen) "退出全屏" else "全屏"), groupId = 10, iconRes = R.drawable.ic_fullscreen_24) { onFullscreenRequested(this@BorderlessDesktopWindow.windowId) })
             }
-            add(KotlinDesignActionMenu.Item(3, "关闭", groupId = 11, iconRes = R.drawable.ic_close_24, destructive = true) {
+            add(KotlinDesignActionMenu.Item(3, context.desktopText("关闭"), groupId = 11, iconRes = R.drawable.ic_close_24, destructive = true) {
                 android.util.Log.i("AndroiddesktopMotion", "action close windowId=$windowId")
                 onCloseRequested(this@BorderlessDesktopWindow.windowId)
             })

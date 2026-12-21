@@ -124,7 +124,7 @@ internal fun MainActivity.DesktopHost.buildTopBar(): View {
                             it.packageName.isNotBlank() && !it.packageName.startsWith("io.github.androiddesktop.internal.")
                         }
                         KeymapEditorPanel.show(hostActivity, apps) {
-                            DesktopFeedback.show(rootLayer, "键位映射已保存，重新打开该应用窗口后生效")
+                            DesktopFeedback.show(rootLayer, hostActivity.desktopText("键位映射已保存，重新打开该应用窗口后生效"))
                         }
                     }
                     override fun openPerformance() = showPerformanceSnapshot()
@@ -204,10 +204,10 @@ private fun MainActivity.DesktopHost.showDisplayOutputDialog() {
         val displays = controller.availableDisplays()
         val builder = com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
             .setTitle("外接显示器\n$displayOutputStatus")
-            .setNegativeButton("关闭", null)
-            .setNeutralButton("停止输出") { _, _ ->
+            .setNegativeButton(hostActivity.desktopText("关闭"), null)
+            .setNeutralButton(hostActivity.desktopText("停止输出")) { _, _ ->
                 controller.stop()
-                displayOutputStatus = "桌面输出已停止"
+                displayOutputStatus = hostActivity.desktopText("桌面输出已停止")
                 DesktopFeedback.show(rootLayer, displayOutputStatus)
             }
         if (displays.isNotEmpty()) {
@@ -215,7 +215,7 @@ private fun MainActivity.DesktopHost.showDisplayOutputDialog() {
                 controller.start(displays[index].displayId)
             }
         } else {
-            builder.setMessage("未发现可用显示器")
+            builder.setMessage(hostActivity.desktopText("未发现可用显示器"))
         }
         builder.show()
     }
@@ -282,7 +282,7 @@ private fun MainActivity.DesktopHost.toggleWorkbench(forceVisible: Boolean? = nu
     with(hostActivity) {
         if (customization.displayMode == DesktopDisplayMode.Android) return
         if (!customization.workbenchEnabled) {
-            DesktopFeedback.show(rootLayer, "领航工作台已在设置中关闭")
+            DesktopFeedback.show(rootLayer, hostActivity.desktopText("领航工作台已在设置中关闭"))
             return
         }
         val workbench = voyageWorkbench ?: VoyageWorkbenchView(
@@ -451,7 +451,7 @@ private fun MainActivity.DesktopHost.currentBatteryText(): String {
         val level = battery?.getIntExtra("level", -1) ?: -1
         val scale = battery?.getIntExtra("scale", 100) ?: 100
         val percent = if (level >= 0 && scale > 0) (level * 100 / scale).coerceIn(0, 100) else -1
-        return if (percent >= 0) "电量 $percent%" else "电量 --"
+        return if (percent >= 0) "电量 $percent%" else hostActivity.desktopText("电量 --")
     }
 }
 
@@ -485,9 +485,9 @@ internal fun MainActivity.DesktopHost.buildBottomBar(): View {
             gravity = Gravity.CENTER
             setPadding(scaled(4), scaled(3), scaled(4), scaled(3))
         }
-        systemGroup.addView(taskbarButton("开始", vertical, scale, R.drawable.ic_material_apps_24) { toggleStartMenu() })
-        systemGroup.addView(taskbarButton("启动台", vertical, scale, R.drawable.ic_launchpad_apps_24) { toggleLauncher() })
-        systemGroup.addView(taskbarButton("设置", vertical, scale, R.drawable.ic_settings_24) { anchor -> openAppFromChrome(settingsApp(), anchor) })
+        systemGroup.addView(taskbarButton(hostActivity.desktopText("开始"), vertical, scale, R.drawable.ic_material_apps_24) { toggleStartMenu() })
+        systemGroup.addView(taskbarButton(hostActivity.desktopText("启动台"), vertical, scale, R.drawable.ic_launchpad_apps_24) { toggleLauncher() })
+        systemGroup.addView(taskbarButton(hostActivity.desktopText("设置"), vertical, scale, R.drawable.ic_settings_24) { anchor -> openAppFromChrome(settingsApp(), anchor) })
         bottomBarSystemGroup = systemGroup
         bottomBarAppsRow = if (customization.bottomBarShowRunningApps) LinearLayout(this).apply {
             orientation = if (vertical) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
@@ -499,7 +499,7 @@ internal fun MainActivity.DesktopHost.buildBottomBar(): View {
             gravity = Gravity.CENTER
             setPadding(scaled(4), scaled(3), scaled(4), scaled(3))
         }
-        trayGroup.addView(taskbarButton("桌面", vertical, scale, R.drawable.ic_desktop_24) { minimizeAllWindowsToDesktop() })
+        trayGroup.addView(taskbarButton(hostActivity.desktopText("桌面"), vertical, scale, R.drawable.ic_desktop_24) { minimizeAllWindowsToDesktop() })
         bottomBarTrayGroup = trayGroup
         if (customization.bottomBarShowClock || customization.bottomBarShowSystemInfo) {
             bottomBarInfo = BottomBarInfo(
@@ -761,8 +761,8 @@ private fun MainActivity.DesktopHost.showBottomBarWindowsMenu(anchor: View, ids:
                 val app = windowApps[id] ?: return@forEachIndexed
                 val title = buildString {
                     append(app.label)
-                    if (id in minimizedWindowIds) append("（已最小化）")
-                    if (id == focusedId) append(" · 当前")
+                    if (id in minimizedWindowIds) append(hostActivity.desktopText("（已最小化）"))
+                    if (id == focusedId) append(hostActivity.desktopText(" · 当前"))
                 }
                 menu.add(Menu.NONE, id, index, title)
             }
@@ -797,9 +797,9 @@ internal fun MainActivity.DesktopHost.buildStartMenuPanel(): View {
             clipChildren = false
             clipToPadding = false
         }
-        content.addView(text("开始", 19f, bold = true, color = Material3Tokens.OnSurface))
+        content.addView(text(hostActivity.desktopText("开始"), 19f, bold = true, color = Material3Tokens.OnSurface))
         content.addView(text(
-            if (customization.startMenuStyle == DesktopStartMenuStyle.Windows11) "固定的应用" else "磁贴",
+            if (customization.startMenuStyle == DesktopStartMenuStyle.Windows11) hostActivity.desktopText("固定的应用") else hostActivity.desktopText("磁贴"),
             10.5f,
             color = Material3Tokens.OnSurfaceVariant,
         ).apply { setPadding(0, dp(2), 0, dp(10)) })
@@ -1005,12 +1005,12 @@ private fun MainActivity.DesktopHost.buildStartMenuEmptyState(): View = with(hos
             LinearLayout.LayoutParams(dp(30), dp(30)).apply { bottomMargin = dp(10) },
         )
         addView(
-            text("没有可用的应用", 15f, bold = true, color = Material3Tokens.OnSurface).apply {
+            text(hostActivity.desktopText("没有可用的应用"), 15f, bold = true, color = Material3Tokens.OnSurface).apply {
                 gravity = Gravity.CENTER
             },
         )
         addView(
-            text("安装的第三方应用会显示在这里", 11.5f, color = Material3Tokens.OnSurfaceVariant).apply {
+            text(hostActivity.desktopText("安装的第三方应用会显示在这里"), 11.5f, color = Material3Tokens.OnSurfaceVariant).apply {
                 gravity = Gravity.CENTER
                 setPadding(0, dp(6), 0, 0)
             },
@@ -1207,10 +1207,10 @@ internal fun MainActivity.DesktopHost.buildToolsPanel(): View {
             gravity = Gravity.CENTER_VERTICAL
         }
         header.addView(
-            text("工具", if (layoutMetrics.compactPhone) 16f else 18f, bold = true, color = Material3Tokens.OnSurface),
+            text(hostActivity.desktopText("工具"), if (layoutMetrics.compactPhone) 16f else 18f, bold = true, color = Material3Tokens.OnSurface),
             LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         )
-        header.addView(smallButton("关闭") { toggleToolsPanel(false) })
+        header.addView(smallButton(hostActivity.desktopText("关闭")) { toggleToolsPanel(false) })
         panel.addView(header)
 
         val grid = GridLayout(this).apply {
@@ -1222,33 +1222,33 @@ internal fun MainActivity.DesktopHost.buildToolsPanel(): View {
         fun addTool(label: String, glyph: String, action: () -> Unit) {
             grid.addView(toolTile(label, glyph, action), ViewGroup.LayoutParams(dp(tileWidth), dp(tileHeight)))
         }
-        addTool("核心", "◆") {
+        addTool(hostActivity.desktopText("核心"), "◆") {
             toggleToolsPanel(false)
             showDiagnosticConsole(corePlanner.principle())
         }
-        addTool("会话", "▤") {
+        addTool(hostActivity.desktopText("会话"), "▤") {
             toggleToolsPanel(false)
             showCoreSessionContract()
             showDiagnosticConsole()
         }
-                addTool("性能", "⌁") {
+                addTool(hostActivity.desktopText("性能"), "⌁") {
             toggleToolsPanel(false)
             showPerformanceSnapshot()
         }
-        addTool("无线调试", "⇄") {
+        addTool(hostActivity.desktopText("无线调试"), "⇄") {
             toggleToolsPanel(false)
             showWirelessDebugGuide()
         }
-        addTool("桌面角色", "⌂") {
+        addTool(hostActivity.desktopText("桌面角色"), "⌂") {
             toggleToolsPanel(false)
             requestHomeRole()
         }
-        addTool("复制脚本", "⧉") {
+        addTool(hostActivity.desktopText("复制脚本"), "⧉") {
             toggleToolsPanel(false)
             copyCoreCommands()
         }
         if (customization.displayMode == DesktopDisplayMode.Desktop) {
-            addTool("移动模式", "▭") {
+            addTool(hostActivity.desktopText("移动模式"), "▭") {
                 toggleToolsPanel(false)
                 openMobileWorkbenchMode()
             }
@@ -1316,10 +1316,10 @@ internal fun MainActivity.DesktopHost.buildScalePanel(): View {
                 gravity = Gravity.CENTER_VERTICAL
             }
             header.addView(
-                text("当前模式缩放", if (layoutMetrics.compactPhone) 16f else 18f, bold = true, color = Material3Tokens.OnSurface),
+                text(hostActivity.desktopText("当前模式缩放"), if (layoutMetrics.compactPhone) 16f else 18f, bold = true, color = Material3Tokens.OnSurface),
                 LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             )
-            header.addView(smallButton("关闭") { toggleScalePanel(false) })
+            header.addView(smallButton(hostActivity.desktopText("关闭")) { toggleScalePanel(false) })
             panel.addView(header)
 
             scaleValueView = text(
@@ -1333,7 +1333,7 @@ internal fun MainActivity.DesktopHost.buildScalePanel(): View {
             panel.addView(scaleValueView)
             panel.addView(
                 text(
-                    "桌面与移动模式分别保存 DPI 和字号；Windows 桌面以 100% 逻辑像素为基准。",
+                    hostActivity.desktopText("桌面与移动模式分别保存 DPI 和字号；Windows 桌面以 100% 逻辑像素为基准。"),
                     if (layoutMetrics.compactPhone) 9.5f else 10.5f,
                     color = Material3Tokens.OnSurfaceVariant
                 )
@@ -1366,10 +1366,10 @@ internal fun MainActivity.DesktopHost.buildScalePanel(): View {
             presets.addView(smallButton("−5%") {
                 applyGlobalScale(GlobalUiScale.percent(this) - GlobalUiScale.StepPercent)
             }.apply { contentDescription = "androiddesktop-scale-minus" })
-            presets.addView(smallButton("模式默认") {
+            presets.addView(smallButton(hostActivity.desktopText("模式默认")) {
                 applyGlobalScale(GlobalUiScale.defaultPercent(this))
             }.apply { contentDescription = "androiddesktop-scale-desktop" })
-            presets.addView(smallButton("系统 100%") {
+            presets.addView(smallButton(hostActivity.desktopText("系统 100%")) {
                 applyGlobalScale(GlobalUiScale.SystemPercent)
             }.apply { contentDescription = "androiddesktop-scale-system" })
             presets.addView(smallButton("+5%") {
@@ -1489,19 +1489,19 @@ internal fun MainActivity.DesktopHost.text(value: String, size: Float, bold: Boo
 
 internal fun MainActivity.DesktopHost.automationId(label: String): String? = with(hostActivity) {
     when (label) {
-        "启动台" -> "androiddesktop-dock-launcher"
-        "左移" -> "androiddesktop-dock-prev"
-        "右移" -> "androiddesktop-dock-next"
-                "工具" -> "androiddesktop-dock-tools"
-        "缩放" -> "androiddesktop-dock-scale"
-        "核心" -> "androiddesktop-tool-core"
+        hostActivity.desktopText("启动台") -> "androiddesktop-dock-launcher"
+        hostActivity.desktopText("左移") -> "androiddesktop-dock-prev"
+        hostActivity.desktopText("右移") -> "androiddesktop-dock-next"
+                hostActivity.desktopText("工具") -> "androiddesktop-dock-tools"
+        hostActivity.desktopText("缩放") -> "androiddesktop-dock-scale"
+        hostActivity.desktopText("核心") -> "androiddesktop-tool-core"
 
-        "会话" -> "androiddesktop-tool-session"
-        "性能" -> "androiddesktop-tool-performance"
-        "无线调试", "无线导引" -> "androiddesktop-tool-wireless"
-        "桌面角色", "设为桌面" -> "androiddesktop-tool-home"
-        "复制脚本", "脚本" -> "androiddesktop-tool-script"
-        "关闭" -> "androiddesktop-close"
+        hostActivity.desktopText("会话") -> "androiddesktop-tool-session"
+        hostActivity.desktopText("性能") -> "androiddesktop-tool-performance"
+        hostActivity.desktopText("无线调试"), hostActivity.desktopText("无线导引") -> "androiddesktop-tool-wireless"
+        hostActivity.desktopText("桌面角色"), hostActivity.desktopText("设为桌面") -> "androiddesktop-tool-home"
+        hostActivity.desktopText("复制脚本"), hostActivity.desktopText("脚本") -> "androiddesktop-tool-script"
+        hostActivity.desktopText("关闭") -> "androiddesktop-close"
         else -> null
     }
 }

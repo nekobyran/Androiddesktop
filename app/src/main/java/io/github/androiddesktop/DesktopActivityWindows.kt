@@ -905,14 +905,14 @@ internal fun MainActivity.DesktopHost.buildWindowActionItems(windowId: Int): Lis
             actionItem(DesktopShortcutAction.MoveDown, tiledOnly = true),
             KotlinDesignActionMenu.Item(
                 id = 20_003,
-                label = "贴左半屏",
+                label = hostActivity.desktopText("贴左半屏"),
                 iconRes = R.drawable.ic_flip_24,
                 enabled = moveActionsEnabled && window?.floating == true && customization.windowSnappingEnabled,
                 onInvoke = { snapWindowToHalf(windowId, left = true) },
             ),
             KotlinDesignActionMenu.Item(
                 id = 20_004,
-                label = "贴右半屏",
+                label = hostActivity.desktopText("贴右半屏"),
                 iconRes = R.drawable.ic_flip_24,
                 enabled = moveActionsEnabled && window?.floating == true && customization.windowSnappingEnabled,
                 onInvoke = { snapWindowToHalf(windowId, left = false) },
@@ -977,7 +977,7 @@ internal fun MainActivity.DesktopHost.buildWindowActionItems(windowId: Int): Lis
             ),
             KotlinDesignActionMenu.Item(
                 id = 30_005,
-                label = "工作区",
+                label = hostActivity.desktopText("工作区"),
                 groupId = 5,
                 iconRes = R.drawable.ic_workspace_24,
                 children = listOf(
@@ -991,13 +991,13 @@ internal fun MainActivity.DesktopHost.buildWindowActionItems(windowId: Int): Lis
                     actionItem(DesktopShortcutAction.Overview),
                     actionItem(DesktopShortcutAction.ToggleTabs, tiledOnly = true).copy(
                         label = if (window != null && (windowManagementState.spaces.current to window.columnId)
-                            in windowManagementState.spaces.tabs) "切换为纵向平铺" else "切换为标签列",
+                            in windowManagementState.spaces.tabs) hostActivity.desktopText("切换为纵向平铺") else hostActivity.desktopText("切换为标签列"),
                     ),
                 ),
             ),
             actionItem(DesktopShortcutAction.MaximizeEdges).copy(
                 groupId = 5,
-                label = if (window?.maximizedToEdges == true) "还原窗口" else "铺到工作区边缘",
+                label = if (window?.maximizedToEdges == true) hostActivity.desktopText("还原窗口") else hostActivity.desktopText("铺到工作区边缘"),
                 enabled = moveActionsEnabled,
                 iconRes = R.drawable.ic_fullscreen_24,
             ),

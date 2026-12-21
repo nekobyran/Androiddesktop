@@ -84,6 +84,7 @@ object GlobalUiScale {
         return Profile(mode, scale, font, values[0], values[1] / 1000f, values[2], values[3])
     }
     fun configuration(platform: Context, profile: Profile): Configuration = Configuration(platform.resources.configuration).apply {
+        setLocale(DesktopCustomizationStore(platform).interfaceLanguage().locale)
         densityDpi = profile.densityDpi
         fontScale = profile.fontScale
         screenWidthDp = profile.widthDp

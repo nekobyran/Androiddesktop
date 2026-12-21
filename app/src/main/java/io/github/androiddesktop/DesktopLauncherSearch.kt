@@ -522,18 +522,19 @@ private fun MainActivity.DesktopHost.buildSlashResults(query: String): LauncherU
         val score = if (needle.isEmpty()) 0 else {
             launcherQueryScore(
                 needle,
-                listOf("/${spec.name}", spec.name, spec.title, spec.description) + spec.aliases,
+                listOf("/${spec.name}", spec.name, spec.title, spec.description,
+                    host.hostActivity.desktopText(spec.title), host.hostActivity.desktopText(spec.description)) + spec.aliases,
             ) ?: continue
         }
         val subtitle = if (available) {
-            "斜杠命令 · /${spec.name} · ${spec.description}"
+            host.hostActivity.desktopText("斜杠命令") + " · /${spec.name} · " + host.hostActivity.desktopText(spec.description)
         } else {
-            "斜杠命令 · /${spec.name} · 当前不可用"
+            host.hostActivity.desktopText("斜杠命令") + " · /${spec.name} · " + host.hostActivity.desktopText("当前不可用")
         }
         scored += score to LauncherSearchResult(
             id = "command:${spec.name}",
             kind = LauncherSearchKind.Command,
-            title = spec.title,
+            title = host.hostActivity.desktopText(spec.title),
             subtitle = subtitle,
             iconRes = spec.iconRes,
             available = available,
@@ -564,13 +565,14 @@ internal fun MainActivity.DesktopHost.buildLauncherUnifiedResults(
         if (!spec.available(this)) continue
         val score = launcherQueryScore(
             normalized,
-            listOf(spec.title, spec.description, spec.id) + spec.keywords,
+            listOf(spec.title, spec.description, spec.id, host.hostActivity.desktopText(spec.title),
+                host.hostActivity.desktopText(spec.description)) + spec.keywords,
         ) ?: continue
         actionMatches += score to LauncherSearchResult(
             id = "action:${spec.id}",
             kind = LauncherSearchKind.Action,
-            title = spec.title,
-            subtitle = "操作 · ${spec.description}",
+            title = host.hostActivity.desktopText(spec.title),
+            subtitle = host.hostActivity.desktopText("操作") + " · " + host.hostActivity.desktopText(spec.description),
             iconRes = spec.iconRes,
             activate = { spec.execute(host) },
         )
@@ -606,7 +608,7 @@ internal fun MainActivity.DesktopHost.buildLauncherUnifiedResults(
                     id = "window:$id",
                     kind = LauncherSearchKind.Window,
                     title = label,
-                    subtitle = "窗口 · $status",
+                    subtitle = host.hostActivity.desktopText("窗口") + " · " + host.hostActivity.desktopText(status),
                     iconRes = R.drawable.ic_desktop_24,
                     iconApp = state.app.takeIf { it.packageName.isNotBlank() },
                     activate = {
@@ -631,8 +633,9 @@ internal fun MainActivity.DesktopHost.buildLauncherUnifiedResults(
         special += LauncherSearchResult(
             id = if (hit.anchor == null) "setting:$page" else "setting:$page:${hit.anchor}",
             kind = LauncherSearchKind.Setting,
-            title = hit.anchor ?: spec?.title ?: hit.page.label,
-            subtitle = if (hit.anchor == null) "设置分类 · ${hit.page.subtitle}" else "设置 · ${hit.page.label}",
+            title = host.hostActivity.desktopText(hit.anchor ?: hit.page.label),
+            subtitle = if (hit.anchor == null) host.hostActivity.desktopText("设置分类") + " · " + host.hostActivity.desktopText(hit.page.subtitle)
+                else host.hostActivity.desktopText("设置") + " · " + host.hostActivity.desktopText(hit.page.label),
             iconRes = spec?.iconRes ?: categoryIcon(hit.page),
             activate = { host.openSettingsPage(page, hit.anchor) },
         )
@@ -646,7 +649,7 @@ internal fun MainActivity.DesktopHost.buildLauncherUnifiedResults(
             id = "app:${app.instanceKey}",
             kind = LauncherSearchKind.App,
             title = app.label,
-            subtitle = "应用 · ${app.packageName.ifBlank { "内置应用" }}",
+            subtitle = host.hostActivity.desktopText("应用") + " · " + app.packageName.ifBlank { host.hostActivity.desktopText("内置应用") },
             iconApp = app,
             activate = {
                 host.openAppFromChrome(app, if (host.isLauncherSearchInputInitialized) host.launcherSearchInput else null)
@@ -715,20 +718,20 @@ internal fun MainActivity.DesktopHost.renderLauncherUnifiedSearch(
             if (search.showOverlay && search.results.isNotEmpty()) View.VISIBLE else View.GONE
         launcherUnifiedEmpty?.apply {
             text = if (search.slashMode) {
-                "未找到匹配的斜杠命令，输入 / 查看全部命令"
+                hostActivity.desktopText("未找到匹配的斜杠命令，输入 / 查看全部命令")
             } else {
-                "没有匹配结果"
+                hostActivity.desktopText("没有匹配结果")
             }
             visibility = if (search.showOverlay && search.results.isEmpty()) View.VISIBLE else View.GONE
         }
         if (search.showOverlay && isLauncherCountViewInitialized) {
             launcherCountView.text = if (search.slashMode) {
-                "斜杠命令 ${search.results.size} 项"
+                hostActivity.desktopText("斜杠命令") + " " + search.results.size
             } else {
                 val summary = search.results.groupingBy { it.kind }.eachCount().entries.joinToString(" · ") {
-                    "${it.key.label} ${it.value}"
+                    "${hostActivity.desktopText(it.key.label)} ${it.value}"
                 }
-                "${search.results.size} 项 · $summary"
+                "${search.results.size} ${hostActivity.desktopText("项")} · $summary"
             }
         }
     }
@@ -905,7 +908,7 @@ private class LauncherUnifiedRow(
     ) {
         title.text = result.title
         subtitle.text = result.subtitle
-        badge.text = result.kind.label
+        badge.text = host.hostActivity.desktopText(result.kind.label)
         alpha = if (result.available) 1f else 0.56f
         val app = result.iconApp
         if (app != null) {
@@ -918,7 +921,7 @@ private class LauncherUnifiedRow(
             )
         }
         contentDescription = buildString {
-            append(result.kind.label)
+            append(badge.text)
             append(" · ")
             append(result.title)
             if (result.subtitle.isNotBlank()) append(" · ").append(result.subtitle)

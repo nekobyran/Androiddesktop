@@ -114,7 +114,7 @@ internal fun MainActivity.DesktopHost.buildLauncherPanel(): View {
                 clipChildren = false
                 clipToPadding = false
             }
-            launcherCountView = text("正在读取应用缓存…", if (layoutMetrics.compactPhone) 10f else 12f, color = Material3Tokens.OnSurfaceVariant).apply {
+            launcherCountView = text(hostActivity.desktopText("正在读取应用缓存…"), if (layoutMetrics.compactPhone) 10f else 12f, color = Material3Tokens.OnSurfaceVariant).apply {
                 visibility = if (fullscreenLauncher) View.GONE else View.VISIBLE
             }
             header.addView(launcherCountView, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.START or Gravity.CENTER_VERTICAL).apply {
@@ -125,7 +125,7 @@ internal fun MainActivity.DesktopHost.buildLauncherPanel(): View {
                 imageTintList = ColorStateList.valueOf(if (wallpaperLauncher) Color.WHITE else Material3Tokens.OnSurface)
                 background = Material3Tokens.ripple(Color.TRANSPARENT, dp(22))
                 setPadding(dp(11), dp(11), dp(11), dp(11))
-                contentDescription = "关闭启动台"
+                contentDescription = hostActivity.desktopText("关闭启动台")
                 minimumWidth = dp(44)
                 minimumHeight = dp(44)
                 alpha = if (wallpaperLauncher) 0.68f else 1f
@@ -170,7 +170,7 @@ internal fun MainActivity.DesktopHost.buildLauncherPanel(): View {
                     setStroke(dp(1).coerceAtLeast(1), pillStrokeColor)
                 }
                 isClickable = true
-                contentDescription = "Launchpad 搜索"
+                contentDescription = hostActivity.desktopText("Launchpad 搜索")
             }
             val searchGroup = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -187,7 +187,7 @@ internal fun MainActivity.DesktopHost.buildLauncherPanel(): View {
                 imeOptions = android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI or
                     android.view.inputmethod.EditorInfo.IME_FLAG_NO_FULLSCREEN
                 background = null
-                hint = "搜索"
+                hint = hostActivity.desktopText("搜索")
                 textSize = if (layoutMetrics.compactPhone) 14f else 15f
                 includeFontPadding = false
                 minHeight = 0
@@ -315,7 +315,7 @@ internal fun MainActivity.DesktopHost.buildLauncherPanel(): View {
             panel.addView(launcherPageIndicator, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(4) })
             panel.addView(
                 text(
-                    if (mobileLauncher) "点击打开 · 长按并拖到桌面" else "点击打开 · 长按：卸载 / 重命名 / 更换图标 / 添加到 Dock",
+                    if (mobileLauncher) hostActivity.desktopText("点击打开 · 长按并拖到桌面") else hostActivity.desktopText("点击打开 · 长按：卸载 / 重命名 / 更换图标 / 添加到 Dock"),
                     if (layoutMetrics.compactPhone) 9f else 10.5f,
                     color = Material3Tokens.OnSurfaceVariant,
                 ).apply { gravity = Gravity.CENTER },
@@ -379,7 +379,7 @@ internal fun MainActivity.DesktopHost.refreshLauncherApps(query: String = "") {
             if (cached == null) {
                 val unifiedShown = renderLauncherUnifiedSearch(emptyList(), query)
                 updateLauncherLayoutMode()
-                if (!unifiedShown && isLauncherCountViewInitialized) launcherCountView.text = "正在读取应用缓存…"
+                if (!unifiedShown && isLauncherCountViewInitialized) launcherCountView.text = hostActivity.desktopText("正在读取应用缓存…")
                 loadLauncherAppsAsync()
                 return
             }
@@ -549,7 +549,8 @@ internal fun MainActivity.DesktopHost.renderLauncherApps(allApps: List<DesktopAp
             launcherRenderedQuery = normalized
             val unifiedShown = renderLauncherUnifiedSearch(visible, query)
             if (!unifiedShown) {
-                launcherCountView.text = if (normalized.isEmpty()) "${visible.size} 个可启动应用" else "${visible.size} / ${candidates.size} 个应用"
+                launcherCountView.text = if (normalized.isEmpty()) hostActivity.desktopText("%d 个可启动应用").format(visible.size)
+                    else hostActivity.desktopText("%d / %d 个应用").format(visible.size, candidates.size)
             }
             updateLauncherLayoutMode()
             if (!unifiedShown) {
@@ -567,7 +568,7 @@ private fun MainActivity.DesktopHost.updateLauncherPageIndicator(page: Int) {
         val pages = launcherPagedAdapter.itemCount
         val selected = page.coerceIn(0, (pages - 1).coerceAtLeast(0))
         launcherPageIndicator.text = if (pages <= 1) "" else (0 until pages).joinToString("  ") { if (it == selected) "●" else "○" }
-        launcherPageIndicator.contentDescription = if (pages <= 1) "单页启动台" else "启动台第 ${selected + 1} 页，共 $pages 页"
+        launcherPageIndicator.contentDescription = if (pages <= 1) hostActivity.desktopText("单页启动台") else "启动台第 ${selected + 1} 页，共 $pages 页"
     }
 }
 
@@ -758,34 +759,34 @@ private fun MainActivity.DesktopHost.showMobileLauncherItemMenu(app: DesktopApp,
         val builtIn = isHostedToolApp(app)
         val localApp = app.userId == android.os.Process.myUid() / 100_000
         val items = mutableListOf<KotlinDesignActionMenu.Item>()
-        items += KotlinDesignActionMenu.Item(1, "打开", iconRes = R.drawable.ic_open_24) {
+        items += KotlinDesignActionMenu.Item(1, hostActivity.desktopText("打开"), iconRes = R.drawable.ic_open_24) {
             openAppFromChrome(app, anchor)
         }
-        items += KotlinDesignActionMenu.Item(6, "添加到桌面", iconRes = R.drawable.ic_desktop_24) {
+        items += KotlinDesignActionMenu.Item(6, hostActivity.desktopText("添加到桌面"), iconRes = R.drawable.ic_desktop_24) {
             hideLauncher(onHidden = { addLauncherAppToDesktop(app) })
         }
         items += mobileLibrary.menuItems(app)
         val customize = buildList {
             if (builtIn && defaultBuiltinDesktopApps().any { it.instanceKey == app.instanceKey }) {
-                add(KotlinDesignActionMenu.Item(21, "重命名", iconRes = R.drawable.ic_edit_24) {
+                add(KotlinDesignActionMenu.Item(21, hostActivity.desktopText("重命名"), iconRes = R.drawable.ic_edit_24) {
                     hideLauncher(onHidden = { renameBuiltinApp(app) })
                 })
             } else if (!builtIn && localApp) {
-                add(KotlinDesignActionMenu.Item(22, "重命名", iconRes = R.drawable.ic_edit_24) {
+                add(KotlinDesignActionMenu.Item(22, hostActivity.desktopText("重命名"), iconRes = R.drawable.ic_edit_24) {
                     hideLauncher(onHidden = { renameLauncherApp(app) })
                 })
-                add(KotlinDesignActionMenu.Item(23, "更换图标", iconRes = R.drawable.ic_wallpaper_24) {
+                add(KotlinDesignActionMenu.Item(23, hostActivity.desktopText("更换图标"), iconRes = R.drawable.ic_wallpaper_24) {
                     pickLauncherIcon(app)
                 })
             }
             val pinned = app.instanceKey in pinnedDockIdentities
-            add(KotlinDesignActionMenu.Item(24, if (pinned) "从 Dock 移除" else "添加到 Dock", iconRes = R.drawable.ic_pin_24) {
+            add(KotlinDesignActionMenu.Item(24, if (pinned) hostActivity.desktopText("从 Dock 移除") else hostActivity.desktopText("添加到 Dock"), iconRes = R.drawable.ic_pin_24) {
                 togglePinnedDockApp(app)
             })
         }
-        items += KotlinDesignActionMenu.Item(20, "个性化", iconRes = R.drawable.ic_edit_24, children = customize)
+        items += KotlinDesignActionMenu.Item(20, hostActivity.desktopText("个性化"), iconRes = R.drawable.ic_edit_24, children = customize)
         if (!builtIn && localApp) {
-            items += KotlinDesignActionMenu.Item(8, "应用信息", iconRes = R.drawable.ic_info_24) {
+            items += KotlinDesignActionMenu.Item(8, hostActivity.desktopText("应用信息"), iconRes = R.drawable.ic_info_24) {
                 hideLauncher(onHidden = {
                     startActivity(
                         Intent(
@@ -795,7 +796,7 @@ private fun MainActivity.DesktopHost.showMobileLauncherItemMenu(app: DesktopApp,
                     )
                 })
             }
-            items += KotlinDesignActionMenu.Item(4, "卸载", iconRes = R.drawable.ic_delete_24, destructive = true) {
+            items += KotlinDesignActionMenu.Item(4, hostActivity.desktopText("卸载"), iconRes = R.drawable.ic_delete_24, destructive = true) {
                 hideLauncher(onHidden = { uninstallLauncherApp(app) })
             }
         }
@@ -808,17 +809,17 @@ private fun MainActivity.DesktopHost.showLauncherItemMenu(app: DesktopApp, ancho
         val builtIn = isHostedToolApp(app)
         val localApp = app.userId == android.os.Process.myUid() / 100_000
         val items = mutableListOf<KotlinDesignActionMenu.Item>()
-        items += KotlinDesignActionMenu.Item(6, "添加到桌面", iconRes = R.drawable.ic_desktop_24) { addLauncherAppToDesktop(app) }
-        items += KotlinDesignActionMenu.Item(1, if (app.instanceKey in pinnedDockIdentities) "从 Dock 移除" else "添加到 Dock", iconRes = R.drawable.ic_pin_24) { togglePinnedDockApp(app) }
+        items += KotlinDesignActionMenu.Item(6, hostActivity.desktopText("添加到桌面"), iconRes = R.drawable.ic_desktop_24) { addLauncherAppToDesktop(app) }
+        items += KotlinDesignActionMenu.Item(1, if (app.instanceKey in pinnedDockIdentities) hostActivity.desktopText("从 Dock 移除") else hostActivity.desktopText("添加到 Dock"), iconRes = R.drawable.ic_pin_24) { togglePinnedDockApp(app) }
         if (builtIn && defaultBuiltinDesktopApps().any { it.instanceKey == app.instanceKey }) {
-            items += KotlinDesignActionMenu.Item(2, "重命名", iconRes = R.drawable.ic_edit_24) { hideLauncher(onHidden = { renameBuiltinApp(app) }) }
+            items += KotlinDesignActionMenu.Item(2, hostActivity.desktopText("重命名"), iconRes = R.drawable.ic_edit_24) { hideLauncher(onHidden = { renameBuiltinApp(app) }) }
         }
         if (!builtIn && (localApp || launcherRepository.cloneApps().any { it.instanceKey == app.instanceKey })) {
             items += KotlinDesignActionMenu.Item(5, getString(R.string.clone_create), iconRes = R.drawable.ic_copy_24) { hideLauncher(onHidden = { createAppClone(app) }) }
-            items += KotlinDesignActionMenu.Item(2, "重命名", iconRes = R.drawable.ic_edit_24) { hideLauncher(onHidden = { renameLauncherApp(app) }) }
+            items += KotlinDesignActionMenu.Item(2, hostActivity.desktopText("重命名"), iconRes = R.drawable.ic_edit_24) { hideLauncher(onHidden = { renameLauncherApp(app) }) }
             if (localApp) {
-                items += KotlinDesignActionMenu.Item(3, "更换图标", iconRes = R.drawable.ic_wallpaper_24) { pickLauncherIcon(app) }
-                items += KotlinDesignActionMenu.Item(4, "卸载", iconRes = R.drawable.ic_delete_24, destructive = true) { uninstallLauncherApp(app) }
+                items += KotlinDesignActionMenu.Item(3, hostActivity.desktopText("更换图标"), iconRes = R.drawable.ic_wallpaper_24) { pickLauncherIcon(app) }
+                items += KotlinDesignActionMenu.Item(4, hostActivity.desktopText("卸载"), iconRes = R.drawable.ic_delete_24, destructive = true) { uninstallLauncherApp(app) }
             }
         }
         KotlinDesignActionMenu.show(anchor, items, Gravity.CENTER)
@@ -899,7 +900,7 @@ internal fun MainActivity.DesktopHost.showDesktopItemProperties(record: DesktopI
             icon = icon,
             onChooseIcon = { image ->
                 val targetProfile = desktopItemStore.profile
-                officeFilePicker.open("选择图标", BuiltinMediaKind.Image.extensions) { source ->
+                officeFilePicker.open(hostActivity.desktopText("选择图标"), BuiltinMediaKind.Image.extensions) { source ->
                     runCatching {
                         image.setImageDrawable(desktopItemStore.saveIcon(record.id, source.uri, targetProfile))
                         if (isDesktopItemHostInitialized && desktopItemStore.profile == targetProfile) {
@@ -911,9 +912,9 @@ internal fun MainActivity.DesktopHost.showDesktopItemProperties(record: DesktopI
             },
             onOpenLocation = { path ->
                 val windowId = windowSeq
-                addWindow(fileManagerApp(), DisplayMode.PlaceholderSurface, "打开项目位置", allowDuplicate = true)
+                addWindow(fileManagerApp(), DisplayMode.PlaceholderSurface, hostActivity.desktopText("打开项目位置"), allowDuplicate = true)
                 val panel = fileManagerPanels[windowId]
-                if (panel == null) showDesktopFileError(IllegalStateException("无法打开文件管理器窗口"))
+                if (panel == null) showDesktopFileError(IllegalStateException(hostActivity.desktopText("无法打开文件管理器窗口")))
                 else panel.openLocation(path)
             },
             onSave = { name, done ->
@@ -953,8 +954,8 @@ private fun MainActivity.DesktopHost.createAppClone(app: DesktopApp) {
         showDesktopMaterialDialog(DesktopMaterialDialogSpec(
             title = getString(R.string.clone_create_title, app.label),
             message = getString(R.string.clone_create_message), content = field.layout,
-            negativeAction = DesktopMaterialDialogAction("cancel", "取消"),
-            positiveAction = DesktopMaterialDialogAction("create", "创建", dismissAfterClick = false) { handle ->
+            negativeAction = DesktopMaterialDialogAction("cancel", hostActivity.desktopText("取消")),
+            positiveAction = DesktopMaterialDialogAction("create", hostActivity.desktopText("创建"), dismissAfterClick = false) { handle ->
                 val label = field.input.text?.toString()?.trim().orEmpty().ifEmpty { defaultLabel }
                 handle.setActionEnabled("create", false); handle.setActionEnabled("cancel", false)
                 field.input.isEnabled = false
@@ -969,7 +970,7 @@ private fun MainActivity.DesktopHost.createAppClone(app: DesktopApp) {
                         }, onFailure = { error ->
                             showDesktopMaterialDialog(DesktopMaterialDialogSpec(
                                 title = getString(R.string.clone_create_failed), message = error.message,
-                                positiveAction = DesktopMaterialDialogAction("close", "关闭"), preferredHeightDp = 320,
+                                positiveAction = DesktopMaterialDialogAction("close", hostActivity.desktopText("关闭")), preferredHeightDp = 320,
                             ))
                         })
                 }
@@ -983,8 +984,8 @@ internal fun MainActivity.DesktopHost.showAppLaunchFailureDialog(app: DesktopApp
         showDesktopMaterialDialog(
             DesktopMaterialDialogSpec(
                 title = "${app.label}应用启动失败",
-                message = "Androiddesktop 无法创建该应用窗口。请检查特权授权或应用状态后重试。",
-                positiveAction = DesktopMaterialDialogAction("close", "关闭"),
+                message = hostActivity.desktopText("Androiddesktop 无法创建该应用窗口。请检查特权授权或应用状态后重试。"),
+                positiveAction = DesktopMaterialDialogAction("close", hostActivity.desktopText("关闭")),
                 preferredWidthDp = 440,
                 preferredHeightDp = 260,
             ),
@@ -995,11 +996,11 @@ internal fun MainActivity.DesktopHost.showAppLaunchFailureDialog(app: DesktopApp
 private fun MainActivity.DesktopHost.renameBuiltinApp(app: DesktopApp) {
     with(hostActivity) {
         val defaultApp = defaultBuiltinDesktopApps().first { it.instanceKey == app.instanceKey }
-        val field = createDesktopMaterialTextField(this, "名称（留空恢复默认）", app.label)
+        val field = createDesktopMaterialTextField(this, hostActivity.desktopText("名称（留空恢复默认）"), app.label)
         showDesktopMaterialDialog(DesktopMaterialDialogSpec(
-            title = "重命名应用", content = field.layout,
-            negativeAction = DesktopMaterialDialogAction("cancel", "取消"),
-            positiveAction = DesktopMaterialDialogAction("save", "保存") {
+            title = hostActivity.desktopText("重命名应用"), content = field.layout,
+            negativeAction = DesktopMaterialDialogAction("cancel", hostActivity.desktopText("取消")),
+            positiveAction = DesktopMaterialDialogAction("save", hostActivity.desktopText("保存")) {
                 val newLabel = field.input.text?.toString().orEmpty().trim().ifBlank { defaultApp.label }
                 val oldLabel = launcherRepository.labelOverride(app.packageName).ifBlank { defaultApp.label }
                 listOf(DesktopItemStore.PROFILE_MOBILE, DesktopItemStore.PROFILE_DESKTOP).forEach { profile ->
@@ -1026,14 +1027,14 @@ private fun MainActivity.DesktopHost.renameBuiltinApp(app: DesktopApp) {
 
 private fun MainActivity.DesktopHost.renameLauncherApp(app: DesktopApp) {
     with(hostActivity) {
-        val field = createDesktopMaterialTextField(this, "名称", app.label)
+        val field = createDesktopMaterialTextField(this, hostActivity.desktopText("名称"), app.label)
         field.input.contentDescription = "重命名 ${app.label}"
         showDesktopMaterialDialog(
             DesktopMaterialDialogSpec(
-                title = "重命名启动台项目",
+                title = hostActivity.desktopText("重命名启动台项目"),
                 content = field.layout,
-                negativeAction = DesktopMaterialDialogAction("cancel", "取消"),
-                positiveAction = DesktopMaterialDialogAction("save", "保存") {
+                negativeAction = DesktopMaterialDialogAction("cancel", hostActivity.desktopText("取消")),
+                positiveAction = DesktopMaterialDialogAction("save", hostActivity.desktopText("保存")) {
                     if (app.userId != android.os.Process.myUid() / 100_000) {
                         val name = field.input.text?.toString()?.trim().orEmpty().ifEmpty { app.label }
                         appCloneController.rename(app, name) { renamed ->
@@ -1041,7 +1042,7 @@ private fun MainActivity.DesktopHost.renameLauncherApp(app: DesktopApp) {
                                 if (renamed.isSuccess) {
                                     val originals = launchableAppsCache.orEmpty().filter { it.userId == android.os.Process.myUid() / 100_000 && !it.packageName.startsWith("io.github.androiddesktop.internal.") }
                                     publishLauncherSnapshot(withInternalLauncherApps(originals), launcherRecords, "clone-renamed")
-                                } else DesktopFeedback.show(rootLayer, renamed.exceptionOrNull()?.message ?: "重命名失败", longDuration = true)
+                                } else DesktopFeedback.show(rootLayer, renamed.exceptionOrNull()?.message ?: hostActivity.desktopText("重命名失败"), longDuration = true)
                         }
                         return@DesktopMaterialDialogAction
                     }
@@ -1064,7 +1065,7 @@ private fun MainActivity.DesktopHost.pickLauncherIcon(app: DesktopApp) {
     with(hostActivity) {
         val targetPackage = app.packageName
         toggleLauncher(false)
-        officeFilePicker.open("选择应用图标", BuiltinMediaKind.Image.extensions) { source ->
+        officeFilePicker.open(hostActivity.desktopText("选择应用图标"), BuiltinMediaKind.Image.extensions) { source ->
             CoreIoDispatcher.execute {
                 val result = runCatching { launcherRepository.setIconOverride(targetPackage, source.uri) }
                 runOnUiThread {

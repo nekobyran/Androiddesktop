@@ -215,13 +215,13 @@ internal fun MainActivity.DesktopHost.columnMenu(id: Int, request: ColumnRequest
         tabRows(state, source.columnId) else columns
     return KotlinDesignActionMenu.Item(
         id = request.menuId,
-        label = request.title,
+        label = hostActivity.desktopText(request.title),
         iconRes = R.drawable.ic_workspace_24,
         enabled = items.size > 1 && (columnViews[id] as? BorderlessDesktopWindow)?.fullscreen == false,
         children = items.mapIndexed { index, item ->
             val inColumn = request == ColumnRequest.Row
             val selected = if (inColumn) item.windowId == id else item.columnId == source?.columnId
-            val prefix = if (inColumn) "${index + 1}" else "第 ${index + 1} 列"
+            val prefix = if (inColumn) "${index + 1}" else hostActivity.desktopText("第 %d 列").format(index + 1)
             KotlinDesignActionMenu.Item(
                 id = request.menuId * 1000 + index,
                 label = "$prefix · ${item.app.label}",

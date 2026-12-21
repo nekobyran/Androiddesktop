@@ -249,11 +249,11 @@ internal fun MainActivity.DesktopHost.resolveAppIdentity(identity: String): Desk
     }
 }
 
-private fun MainActivity.DesktopHost.captureApp() = with(hostActivity) { DesktopApp("截图与录屏", capturePackage, "", "桌面截图和窗口录制") }
+private fun MainActivity.DesktopHost.captureApp() = with(hostActivity) { DesktopApp(hostActivity.desktopText("截图与录屏"), capturePackage, "", hostActivity.desktopText("桌面截图和窗口录制")) }
 
-private fun MainActivity.DesktopHost.aswApp() = with(hostActivity) { DesktopApp("Windows 应用", aswPackage, "", "共享 Linux 环境中的 Windows 应用") }
+private fun MainActivity.DesktopHost.aswApp() = with(hostActivity) { DesktopApp(hostActivity.desktopText("Windows 应用"), aswPackage, "", hostActivity.desktopText("共享 Linux 环境中的 Windows 应用")) }
 
-private fun MainActivity.DesktopHost.remoteHostApp() = with(hostActivity) { DesktopApp("电脑窗口", remoteHostPackage, "", "查看连接电脑共享的窗口") }
+private fun MainActivity.DesktopHost.remoteHostApp() = with(hostActivity) { DesktopApp(hostActivity.desktopText("电脑窗口"), remoteHostPackage, "", hostActivity.desktopText("查看连接电脑共享的窗口")) }
 
 internal fun MainActivity.DesktopHost.openAswPath(path: String) {
     with(hostActivity) {
@@ -330,10 +330,10 @@ internal fun MainActivity.DesktopHost.openSettingsPage(page: String, anchor: Str
 internal fun MainActivity.DesktopHost.settingsApp(): DesktopApp = with(applicationsState) {
     with(hostActivity) {
         DesktopApp(
-            "设置",
+            hostActivity.desktopText("设置"),
             internalSettingsPackage,
             "⚙",
-            "Androiddesktop 桌面外观与行为设置",
+            hostActivity.desktopText("Androiddesktop 桌面外观与行为设置"),
         )
     }
 }
@@ -343,10 +343,10 @@ internal fun MainActivity.DesktopHost.isSettingsApp(app: DesktopApp): Boolean = 
 internal fun MainActivity.DesktopHost.fileManagerApp(): DesktopApp = with(applicationsState) {
     with(hostActivity) {
         DesktopApp(
-            "文件管理",
+            hostActivity.desktopText("文件管理"),
             internalFileManagerPackage,
             "▰",
-            "Androiddesktop 内建文件管理器 · 共享存储与 Android/data",
+            hostActivity.desktopText("Androiddesktop 内建文件管理器 · 共享存储与 Android/data"),
         )
     }
 }
@@ -356,38 +356,38 @@ internal fun MainActivity.DesktopHost.isFileManagerApp(app: DesktopApp): Boolean
 internal fun MainActivity.DesktopHost.browserApp(): DesktopApp = with(applicationsState) {
     with(hostActivity) {
         DesktopApp(
-            "浏览器",
+            hostActivity.desktopText("浏览器"),
             internalBrowserPackage,
             "◎",
-            "Androiddesktop 内建浏览器 · 原生主页 / 系统 WebView / 多标签窗口",
+            hostActivity.desktopText("Androiddesktop 内建浏览器 · 原生主页 / 系统 WebView / 多标签窗口"),
         )
     }
 }
 
 internal fun MainActivity.DesktopHost.isBrowserApp(app: DesktopApp): Boolean = with(applicationsState) { with(hostActivity) { app.packageName == internalBrowserPackage } }
 
-private fun MainActivity.DesktopHost.officeApp(): DesktopApp = with(applicationsState) { with(hostActivity) { DesktopApp("文档", internalOfficePackage, "▤", "自研本地 DOCX / ODT 文本编辑") } }
+private fun MainActivity.DesktopHost.officeApp(): DesktopApp = with(applicationsState) { with(hostActivity) { DesktopApp(hostActivity.desktopText("文档"), internalOfficePackage, "▤", hostActivity.desktopText("自研本地 DOCX / ODT 文本编辑")) } }
 
-internal fun MainActivity.DesktopHost.spreadsheetApp(): DesktopApp = with(hostActivity) { DesktopApp("表格", internalSpreadsheetPackage, "▦", "自研本地 XLSX 表格编辑") }
+internal fun MainActivity.DesktopHost.spreadsheetApp(): DesktopApp = with(hostActivity) { DesktopApp(hostActivity.desktopText("表格"), internalSpreadsheetPackage, "▦", hostActivity.desktopText("自研本地 XLSX 表格编辑")) }
 
 internal fun MainActivity.DesktopHost.isOfficeApp(app: DesktopApp): Boolean = with(applicationsState) { with(hostActivity) { app.packageName == internalOfficePackage || app.packageName == internalSpreadsheetPackage } }
 
 /** 需求 16：自有应用市场入口。 */
-private fun MainActivity.DesktopHost.marketApp(): DesktopApp = with(applicationsState) { with(hostActivity) { DesktopApp("应用市场", internalMarketPackage, "◫", "自有应用市场 · 静态仓库一键安装") } }
+private fun MainActivity.DesktopHost.marketApp(): DesktopApp = with(applicationsState) { with(hostActivity) { DesktopApp(hostActivity.desktopText("应用市场"), internalMarketPackage, "◫", hostActivity.desktopText("自有应用市场 · 静态仓库一键安装")) } }
 
 internal fun MainActivity.DesktopHost.isMarketApp(app: DesktopApp): Boolean = with(applicationsState) { with(hostActivity) { app.packageName == internalMarketPackage } }
 
 /** 需求 18：独立命令行 / 终端应用。 */
-internal fun MainActivity.DesktopHost.terminalApp(): DesktopApp = with(applicationsState) { with(hostActivity) { DesktopApp("终端", internalTerminalPackage, "❯", "命令行终端 · Shell 与 neko 系统命令") } }
+internal fun MainActivity.DesktopHost.terminalApp(): DesktopApp = with(applicationsState) { with(hostActivity) { DesktopApp(hostActivity.desktopText("终端"), internalTerminalPackage, "❯", hostActivity.desktopText("命令行终端 · Shell 与 neko 系统命令")) } }
 
 internal fun MainActivity.DesktopHost.isTerminalApp(app: DesktopApp): Boolean = with(applicationsState) { with(hostActivity) { app.packageName == internalTerminalPackage } }
 
 /** 需求 19：NEKO AGENT 智能体应用。 */
-internal fun MainActivity.DesktopHost.agentApp(): DesktopApp = with(applicationsState) { with(hostActivity) { DesktopApp("hegimi", internalAgentPackage, "✳", "AI 智能体 · 桌面操作与应用/窗口控制") } }
+internal fun MainActivity.DesktopHost.agentApp(): DesktopApp = with(applicationsState) { with(hostActivity) { DesktopApp("hegimi", internalAgentPackage, "✳", hostActivity.desktopText("AI 智能体 · 桌面操作与应用/窗口控制")) } }
 
 internal fun MainActivity.DesktopHost.isAgentApp(app: DesktopApp): Boolean = with(applicationsState) { with(hostActivity) { app.packageName == internalAgentPackage } }
 
-private fun MainActivity.DesktopHost.ideApp() = with(hostActivity) { DesktopApp("Android IDE", internalIdePackage, "", "工程开发、代码编辑与内置终端") }
+private fun MainActivity.DesktopHost.ideApp() = with(hostActivity) { DesktopApp("Android IDE", internalIdePackage, "", hostActivity.desktopText("工程开发、代码编辑与内置终端")) }
 
 internal fun MainActivity.DesktopHost.isIdeApp(app: DesktopApp): Boolean = with(hostActivity) { app.packageName == internalIdePackage }
 
@@ -817,6 +817,27 @@ internal fun MainActivity.DesktopHost.openInstalledMarketApp(packageName: String
             }
         }
     }
+}
+
+internal fun MainActivity.DesktopHost.refreshInterfaceLanguage(previous: List<DesktopApp>) {
+    val old = previous.associateBy { it.instanceKey }
+    val localized = builtinDesktopApps().associateBy { it.instanceKey }
+    fun localize(app: DesktopApp): DesktopApp {
+        val initial = old[app.instanceKey] ?: return app
+        val next = localized[app.instanceKey] ?: return app
+        if (app.label != initial.label) return app
+        return app.copy(label = next.label)
+    }
+    launchableAppsCache = launchableAppsCache?.map(::localize)
+    windowApps.entries.toList().forEach { (id, app) ->
+        val next = localize(app)
+        if (next.label != app.label) {
+            updateBuiltinWindowTitle(id, next.label)
+            niriManager.updateAppLabel(id, next.label)
+        }
+        (columnViews[id] as? BorderlessDesktopWindow)?.refreshLanguage()
+    }
+    if (isDesktopItemHostInitialized) desktopItemHost.refresh(animate = false)
 }
 
 internal fun MainActivity.DesktopHost.updateBuiltinWindowTitle(id: Int, title: String) {

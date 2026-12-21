@@ -245,23 +245,23 @@ internal class DesktopWifiConnections(
     fun accountNetwork(): Pair<String, String> {
         val caps = connectivity.getNetworkCapabilities(connectivity.activeNetwork)
         return when {
-            caps == null -> "网络" to "未连接"
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "以太网" to "有线连接"
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> "VPN" to "虚拟专用网络"
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "移动网络" to "蜂窝数据"
+            caps == null -> context.desktopText("网络") to context.desktopText("未连接")
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> context.desktopText("以太网") to context.desktopText("有线连接")
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> "VPN" to context.desktopText("虚拟专用网络")
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> context.desktopText("移动网络") to context.desktopText("蜂窝数据")
             caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> {
                 val info = if (Build.VERSION.SDK_INT >= 31) caps.transportInfo as? WifiInfo else null
-                val name = networkName(info) ?: networkName(manager?.connectionInfo) ?: "无线局域网"
+                val name = networkName(info) ?: networkName(manager?.connectionInfo) ?: context.desktopText("无线局域网")
                 val detail = if (Build.VERSION.SDK_INT >= 31 && info != null) {
                     when (info.currentSecurityType) {
-                        WifiInfo.SECURITY_TYPE_OPEN -> "开放网络"
-                        WifiInfo.SECURITY_TYPE_UNKNOWN -> "Wi-Fi 已连接"
-                        else -> "加密网络"
+                        WifiInfo.SECURITY_TYPE_OPEN -> context.desktopText("开放网络")
+                        WifiInfo.SECURITY_TYPE_UNKNOWN -> context.desktopText("Wi-Fi 已连接")
+                        else -> context.desktopText("加密网络")
                     }
-                } else "Wi-Fi 已连接"
+                } else context.desktopText("Wi-Fi 已连接")
                 name to detail
             }
-            else -> "网络" to "已连接"
+            else -> context.desktopText("网络") to context.desktopText("已连接")
         }
     }
 
@@ -276,15 +276,15 @@ internal class DesktopWifiConnections(
         val transport = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) wifi?.transportInfo as? WifiInfo else null
         val link = try { manager?.connectionInfo } catch (_: SecurityException) { null }
         val ssid = networkName(transport) ?: networkName(link)
-        if (wifi != null) ssid ?: "已连接，系统未提供网络名称" else when (link?.supplicantState) {
-            SupplicantState.COMPLETED -> "${ssid ?: "Wi-Fi"} 已关联，尚未确认网络可用"
+        if (wifi != null) ssid ?: context.desktopText("已连接，系统未提供网络名称") else when (link?.supplicantState) {
+            SupplicantState.COMPLETED -> (ssid ?: "Wi-Fi") + context.desktopText(" 已关联，尚未确认网络可用")
             SupplicantState.ASSOCIATING, SupplicantState.ASSOCIATED, SupplicantState.AUTHENTICATING,
-            SupplicantState.FOUR_WAY_HANDSHAKE, SupplicantState.GROUP_HANDSHAKE -> "正在连接"
-            SupplicantState.INVALID, SupplicantState.UNINITIALIZED, null -> "系统暂未提供连接状态"
-            else -> "未连接"
+            SupplicantState.FOUR_WAY_HANDSHAKE, SupplicantState.GROUP_HANDSHAKE -> context.desktopText("正在连接")
+            SupplicantState.INVALID, SupplicantState.UNINITIALIZED, null -> context.desktopText("系统暂未提供连接状态")
+            else -> context.desktopText("未连接")
         }
     } catch (_: SecurityException) {
-        "系统拒绝读取当前 Wi-Fi 连接状态"
+        context.desktopText("系统拒绝读取当前 Wi-Fi 连接状态")
     }
 
     fun security(scan: ScanResult): Security {
@@ -326,9 +326,9 @@ internal class DesktopWifiConnections(
 
     @Suppress("DEPRECATION")
     fun connect(ssid: String, security: Security, password: String, hidden: Boolean = false) {
-        val manager = manager ?: return report("系统未提供 Wi-Fi 服务。")
+        val manager = manager ?: return report(context.desktopText("系统未提供 Wi-Fi 服务。"))
         if (security == Security.System) {
-            systemSettings("此网络的认证方式需要在系统 Wi-Fi 设置中配置。")
+            systemSettings(context.desktopText("此网络的认证方式需要在系统 Wi-Fi 设置中配置。"))
             return
         }
         try {
@@ -362,9 +362,9 @@ internal class DesktopWifiConnections(
                     else "系统未接受 $ssid 的连接请求。")
             }
         } catch (_: IllegalArgumentException) {
-            report("系统不接受此网络名称、认证方式或密码格式。")
+            report(context.desktopText("系统不接受此网络名称、认证方式或密码格式。"))
         } catch (_: SecurityException) {
-            systemSettings("系统拒绝本应用发起这次 Wi-Fi 连接。")
+            systemSettings(context.desktopText("系统拒绝本应用发起这次 Wi-Fi 连接。"))
         }
     }
 
@@ -393,7 +393,7 @@ internal class DesktopWifiConnections(
     private fun requestApproval(ssid: String, suggestion: WifiNetworkSuggestion) {
         val launcher = approvalLauncher()
         if (launcher == null) {
-            systemSettings("此窗口无法接收系统的 Wi-Fi 确认结果。")
+            systemSettings(context.desktopText("此窗口无法接收系统的 Wi-Fi 确认结果。"))
             return
         }
         submittedSsid?.let { report("请先完成 $it 的系统确认。"); return }
@@ -401,7 +401,7 @@ internal class DesktopWifiConnections(
         val handler = context.packageManager.queryIntentActivities(intent, PackageManager.MATCH_SYSTEM_ONLY or PackageManager.MATCH_DEFAULT_ONLY)
             .firstOrNull { it.activityInfo.exported }?.activityInfo
         if (handler == null) {
-            systemSettings("此设备没有向应用提供可确认添加 Wi-Fi 网络的系统界面。")
+            systemSettings(context.desktopText("此设备没有向应用提供可确认添加 Wi-Fi 网络的系统界面。"))
             return
         }
         intent.component = ComponentName(handler.packageName, handler.name)
@@ -412,10 +412,10 @@ internal class DesktopWifiConnections(
             launcher.launch(intent.putParcelableArrayListExtra(Settings.EXTRA_WIFI_NETWORK_LIST, arrayListOf(suggestion)))
         } catch (_: ActivityNotFoundException) {
             submittedSsid = null
-            systemSettings("此设备没有用于确认添加 Wi-Fi 网络的系统界面。")
+            systemSettings(context.desktopText("此设备没有用于确认添加 Wi-Fi 网络的系统界面。"))
         } catch (_: SecurityException) {
             submittedSsid = null
-            systemSettings("系统拒绝打开 Wi-Fi 网络确认界面。")
+            systemSettings(context.desktopText("系统拒绝打开 Wi-Fi 网络确认界面。"))
         }
     }
 

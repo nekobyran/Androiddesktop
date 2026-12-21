@@ -235,7 +235,7 @@ class DesktopSystemUiController(
             elevation = 0f
             clipChildren = true
             clipToPadding = true
-            contentDescription = "Android 桌面系统栏"
+            contentDescription = activity.desktopText("Android 桌面系统栏")
         }
 
         dmsBarColor = if (config.finderSurfaceStyle == DesktopSurfaceStyle.Transparent) Color.TRANSPARENT
@@ -296,7 +296,7 @@ class DesktopSystemUiController(
             gravity = Gravity.CENTER_VERTICAL
             clipChildren = true
             clipToPadding = true
-            contentDescription = "Android Material 3 系统栏"
+            contentDescription = activity.desktopText("Android Material 3 系统栏")
         }
 
         val leftCluster = LinearLayout(activity).apply {
@@ -304,19 +304,19 @@ class DesktopSystemUiController(
             gravity = Gravity.START or Gravity.CENTER_VERTICAL
             clipChildren = true
             clipToPadding = true
-            contentDescription = "系统栏左侧：应用与运行任务"
+            contentDescription = activity.desktopText("系统栏左侧：应用与运行任务")
         }
         // The compact capsule has no spare width while its contents change. Keep its measured
         // width in sync with the running entries instead of clipping them during layout changes.
         if (!compactRunningApps) AppMotion.installTopBarStructureMotion(leftCluster)
-        val launcherButton = topBarIconButton(R.drawable.ic_launchpad_apps_24, "应用启动器", leftCapsuleOnColor) { callbacks.showLauncher(false) }
+        val launcherButton = topBarIconButton(R.drawable.ic_launchpad_apps_24, activity.desktopText("应用启动器"), leftCapsuleOnColor) { callbacks.showLauncher(false) }
         mergedLauncherButton = launcherButton
         val launcherWorkspace = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             addView(topBarRegion(launcherButton, config), LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(28)))
             if (!compactPortrait && config.displayMode == DesktopDisplayMode.Desktop) {
-                val workspace = topBarIconButton(R.drawable.ic_workspace_24, "工作区概览", leftCapsuleOnColor) { callbacks.workspaceAction(DesktopShortcutAction.Overview) }
+                val workspace = topBarIconButton(R.drawable.ic_workspace_24, activity.desktopText("工作区概览"), leftCapsuleOnColor) { callbacks.workspaceAction(DesktopShortcutAction.Overview) }
                 addView(topBarRegion(workspace, config), LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(28)).apply {
                     marginStart = dp(4)
                 })
@@ -329,7 +329,7 @@ class DesktopSystemUiController(
             gravity = Gravity.CENTER_VERTICAL
             clipChildren = true
             clipToPadding = true
-            contentDescription = "运行中的应用"
+            contentDescription = activity.desktopText("运行中的应用")
         }
         runningAppsHost = runningHost
         if (!compactRunningApps) AppMotion.installTopBarStructureMotion(runningHost)
@@ -404,11 +404,11 @@ class DesktopSystemUiController(
             gravity = Gravity.CENTER_VERTICAL
             clipChildren = true
             clipToPadding = true
-            contentDescription = "系统栏中央：时间与实时通知"
+            contentDescription = activity.desktopText("系统栏中央：时间与实时通知")
         }
         clockView = label(buildClockText(), 12f, true, Material3Tokens.OnSurface).apply {
             gravity = Gravity.CENTER
-            contentDescription = "时间"
+            contentDescription = activity.desktopText("时间")
             setPadding(dp(8), 0, dp(8), 0)
             DesktopTypography.bind(this, DesktopFontRole.Numeric, 600)
             background = Material3Tokens.ripple(Color.TRANSPARENT, dp(8))
@@ -418,7 +418,7 @@ class DesktopSystemUiController(
         liveIsland?.dispose()
         var notificationCenterAnchor: View = launcherButton
         liveIsland = DesktopLiveIsland(activity, ::animateCenterRegionWidth) {
-            if (!topBarPopout.isShowing || activePanelTitle != "通知中心") {
+            if (!topBarPopout.isShowing || activePanelTitle != activity.desktopText("通知中心")) {
                 showNotificationCenter(notificationCenterAnchor.takeIf { it.isShown } ?: launcherButton)
             }
         }.also { island ->
@@ -451,12 +451,12 @@ class DesktopSystemUiController(
             gravity = Gravity.END or Gravity.CENTER_VERTICAL
             clipChildren = false
             clipToPadding = false
-            contentDescription = "系统栏右侧：通知与系统状态"
+            contentDescription = activity.desktopText("系统栏右侧：通知与系统状态")
         }
         notificationAppsHost = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            contentDescription = "应用通知托盘"
+            contentDescription = activity.desktopText("应用通知托盘")
             // The first child reserves the existing dynamic notification list's anchor slot.
             addView(View(activity).apply { visibility = View.GONE })
         }
@@ -468,10 +468,10 @@ class DesktopSystemUiController(
         val statusCapsuleLayout = {
             LinearLayout.LayoutParams(statusCapsuleWidth, capsuleHeight).apply { marginStart = statusCapsuleMargin }
         }
-        val performanceButton = topBarIconButton(R.drawable.ic_speed_24, "系统性能", controlsCapsuleOnColor) { callbacks.openPerformance() }
+        val performanceButton = topBarIconButton(R.drawable.ic_speed_24, activity.desktopText("系统性能"), controlsCapsuleOnColor) { callbacks.openPerformance() }
         val performanceSurface = topBarRegion(performanceButton, config, statusCapsule = true)
         rightCluster.addView(performanceSurface, statusCapsuleLayout())
-        val notificationButton = topBarIconButton(R.drawable.ic_notifications_24, "通知中心", rightCapsuleOnColor) { anchor -> showNotificationCenter(anchor) }
+        val notificationButton = topBarIconButton(R.drawable.ic_notifications_24, activity.desktopText("通知中心"), rightCapsuleOnColor) { anchor -> showNotificationCenter(anchor) }
         notificationCenterAnchor = notificationButton
         val notificationButtonSurface = topBarRegion(notificationButton, config, statusCapsule = true)
         rightCluster.addView(notificationButtonSurface, statusCapsuleLayout())
@@ -486,13 +486,13 @@ class DesktopSystemUiController(
             } else {
                 coreView = null
             }
-            wifiView = topBarIconButton(R.drawable.ic_wifi_24, "无线局域网", controlsCapsuleOnColor) { anchor -> showWifiPanel(anchor) }.also(controls::addView)
-            bluetoothView = topBarIconButton(R.drawable.ic_bluetooth_24, "蓝牙", controlsCapsuleOnColor) { anchor -> showBluetoothPanel(anchor) }.also(controls::addView)
-            soundView = topBarIconButton(R.drawable.ic_volume_up_24, "声音", controlsCapsuleOnColor) { anchor -> showSoundPanel(anchor) }.also(controls::addView)
+            wifiView = topBarIconButton(R.drawable.ic_wifi_24, activity.desktopText("无线局域网"), controlsCapsuleOnColor) { anchor -> showWifiPanel(anchor) }.also(controls::addView)
+            bluetoothView = topBarIconButton(R.drawable.ic_bluetooth_24, activity.desktopText("蓝牙"), controlsCapsuleOnColor) { anchor -> showBluetoothPanel(anchor) }.also(controls::addView)
+            soundView = topBarIconButton(R.drawable.ic_volume_up_24, activity.desktopText("声音"), controlsCapsuleOnColor) { anchor -> showSoundPanel(anchor) }.also(controls::addView)
         }
         // 控制中心入口保持正圆图标（与通知/性能等右上入口区分：需求 02 的胶囊只落在右上状态入口）。
         controls.addView(
-            topBarIconButton(R.drawable.ic_tune_24, "控制中心", controlsCapsuleOnColor) { anchor ->
+            topBarIconButton(R.drawable.ic_tune_24, activity.desktopText("控制中心"), controlsCapsuleOnColor) { anchor ->
                 showControlCenter(anchor)
             },
         )
@@ -602,7 +602,7 @@ class DesktopSystemUiController(
                 runningStructureGeneration++
                 runningAppsMerged = merged
                 masterMenu = includeSystem
-                launcherButton.contentDescription = if (masterMenu) "应用启动器与系统菜单" else if (merged) "应用启动器与运行应用" else "应用启动器"
+                launcherButton.contentDescription = if (masterMenu) activity.desktopText("应用启动器与系统菜单") else if (merged) activity.desktopText("应用启动器与运行应用") else activity.desktopText("应用启动器")
                 launcherButton.setOnClickListener { anchor ->
                     if (runningAppsMerged) showLauncherAndRunningAppsMenu(anchor, masterMenu) else callbacks.showLauncher(false)
                 }
@@ -794,11 +794,11 @@ class DesktopSystemUiController(
         runningAppsMenu?.dismiss()
         val apps = callbacks.runningApps()
         runningAppsMenu = PopupMenu(activity, anchor).apply {
-            menu.add(android.view.Menu.NONE, 0, 0, "应用启动器")
+            menu.add(android.view.Menu.NONE, 0, 0, activity.desktopText("应用启动器"))
             apps.forEachIndexed { index, app -> menu.add(android.view.Menu.NONE, index + 1, index + 1, topBarAppMenuLabel(app)) }
             if (includeSystem) {
-                menu.add(android.view.Menu.NONE, apps.size + 1, apps.size + 1, "控制中心")
-                menu.add(android.view.Menu.NONE, apps.size + 2, apps.size + 2, "通知中心")
+                menu.add(android.view.Menu.NONE, apps.size + 1, apps.size + 1, activity.desktopText("控制中心"))
+                menu.add(android.view.Menu.NONE, apps.size + 2, apps.size + 2, activity.desktopText("通知中心"))
             }
             setOnMenuItemClickListener { item ->
                 if (item.itemId == 0) callbacks.showLauncher(false)
@@ -897,7 +897,7 @@ class DesktopSystemUiController(
     }
 
     private fun topBarAppDescription(app: DesktopApp, focused: Boolean): String =
-        if (focused) "${app.label}，当前焦点" else "切换到 ${app.label}"
+        if (focused) app.label + activity.desktopText("，当前焦点") else activity.desktopText("切换到") + " " + app.label
 
         private fun refreshNotificationAppIcons(entries: List<DesktopNotificationRepository.Entry>) {
         val host = notificationAppsHost ?: return
@@ -1129,7 +1129,7 @@ class DesktopSystemUiController(
      * 把视图的实际触达范围向外扩到至少 [minimumDp]（两个方向）。
      *
      * 顶栏胶囊对照参考做成细条后，单个按钮的可视高度只有 ~24–34dp，低于 Material 3
-     * 建议的 48dp。这里保持视觉不变，只在测量后把命中矩形撑开，避免"看得见点不准"。
+     * 建议的 48dp。这里保持视觉不变，只在测量后把命中矩形撑开，避免activity.desktopText("看得见点不准")。
      */
     private fun View.expandTouchTargetToMinimum(minimumDp: Int) {
         val minimumPx = dp(minimumDp)
@@ -1230,12 +1230,12 @@ class DesktopSystemUiController(
         val wifi = DesktopRadioState.wifi(wifiManager)
         wifiView?.apply {
             alpha = if (wifi == DesktopRadioState.Off) 0.46f else 1f
-            contentDescription = "无线局域网，${wifi.label}"
+            contentDescription = activity.desktopText("无线局域网") + activity.desktopText("，") + activity.desktopText(wifi.label)
         }
         val bluetooth = DesktopRadioState.bluetooth(activity)
         bluetoothView?.apply {
             alpha = if (bluetooth == DesktopRadioState.Off) 0.46f else 1f
-            contentDescription = "蓝牙，${bluetooth.label}"
+            contentDescription = activity.desktopText("蓝牙") + activity.desktopText("，") + activity.desktopText(bluetooth.label)
         }
         val current = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
         soundView?.apply {
@@ -1244,7 +1244,7 @@ class DesktopSystemUiController(
                     if (current > 0) R.drawable.ic_volume_up_24 else R.drawable.ic_volume_off_24,
                 )
             }
-            contentDescription = if (current > 0) "声音，媒体音量已开启" else "声音，静音"
+            contentDescription = if (current > 0) activity.desktopText("声音，媒体音量已开启") else activity.desktopText("声音，静音")
         }
         coreView?.apply {
             contentDescription = callbacks.coreStatusDescription()
@@ -1326,85 +1326,85 @@ class DesktopSystemUiController(
             CornerAction.Microphone -> showControlCenter(expanded = ControlCenterDetail.AudioInput)
             CornerAction.Idle -> showIdlePanel()
             CornerAction.Night -> showNightPanel()
-            else -> error("该动作不属于控制中心")
+            else -> error(activity.desktopText("该动作不属于控制中心"))
         }
     }
 
     private fun showIdlePanel() {
-        showCompactPanel(null, "休眠管理") { body ->
+        showCompactPanel(null, activity.desktopText("休眠管理")) { body ->
             val enabled = callbacks.customization().keepScreenOn
-            val status = label(if (enabled) "桌面运行时保持唤醒" else "按系统设置休眠",
+            val status = label(if (enabled) activity.desktopText("桌面运行时保持唤醒") else activity.desktopText("按系统设置休眠"),
                 13f, false, Material3Tokens.OnSurfaceVariant)
             val toggle = SettingsSwitch(activity).apply {
-                contentDescription = "保持屏幕常亮"
+                contentDescription = activity.desktopText("保持屏幕常亮")
                 isChecked = enabled
                 setOnCheckedChangeListener { _, checked ->
-                    status.text = if (checked) "桌面运行时保持唤醒" else "按系统设置休眠"
+                    status.text = if (checked) activity.desktopText("桌面运行时保持唤醒") else activity.desktopText("按系统设置休眠")
                     callbacks.keepAwake(checked)
                 }
             }
             body.addView(LinearLayout(activity).apply {
                 gravity = Gravity.CENTER_VERTICAL
                 minimumHeight = dp(56)
-                addView(label("保持屏幕常亮", 16f, true, Material3Tokens.OnSurface),
+                addView(label(activity.desktopText("保持屏幕常亮"), 16f, true, Material3Tokens.OnSurface),
                     LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
                 addView(toggle)
                 setOnClickListener { toggle.performClick() }
             })
             body.addView(status)
             val timeout = Settings.System.getInt(activity.contentResolver, Settings.System.SCREEN_OFF_TIMEOUT, -1)
-            body.addView(infoRow("系统休眠时间", if (timeout > 0) "${timeout / 1000} 秒" else "由系统管理"), marginTop(12))
-            body.addView(actionButton("显示和休眠设置") {
+            body.addView(infoRow(activity.desktopText("系统休眠时间"), if (timeout > 0) "${timeout / 1000} 秒" else activity.desktopText("由系统管理")), marginTop(12))
+            body.addView(actionButton(activity.desktopText("显示和休眠设置")) {
                 handoffFromActivePanel { activity.startActivity(Intent(Settings.ACTION_DISPLAY_SETTINGS)) }
             }, marginTop(12))
         }
     }
 
     private fun showNightPanel() {
-        showCompactPanel(null, "夜间护眼") { body ->
+        showCompactPanel(null, activity.desktopText("夜间护眼")) { body ->
             val supported = nightLightSupported()
-            body.addView(infoRow("护眼模式", when {
-                !supported -> "请在系统显示设置中查看"
-                nightLightEnabled() -> "已开启"
-                else -> "已关闭"
+            body.addView(infoRow(activity.desktopText("护眼模式"), when {
+                !supported -> activity.desktopText("请在系统显示设置中查看")
+                nightLightEnabled() -> activity.desktopText("已开启")
+                else -> activity.desktopText("已关闭")
             }))
-            body.addView(actionButton(if (supported) "调整护眼强度和时间" else "打开显示设置") {
+            body.addView(actionButton(if (supported) activity.desktopText("调整护眼强度和时间") else activity.desktopText("打开显示设置")) {
                 handoffFromActivePanel(::openNightLightSettings)
             }, marginTop(12))
         }
     }
 
     private fun showWifiPanel(anchor: View? = null) {
-        showCompactPanel(anchor, "无线局域网") { body -> fillWifiPanel(body) }
+        showCompactPanel(anchor, activity.desktopText("无线局域网")) { body -> fillWifiPanel(body) }
     }
 
     private fun fillWifiPanel(body: LinearLayout) {
         val state = DesktopRadioState.wifi(wifiManager)
-        body.addView(radioStatusRow("无线局域网", state) { handoffFromActivePanel(::openInternetSettings) })
+        body.addView(radioStatusRow(activity.desktopText("无线局域网"), state) { handoffFromActivePanel(::openInternetSettings) })
         body.addView(divider())
-        if (state.checked != null) body.addView(infoRow("当前网络", if (state.checked) "无线局域网已开启" else "未连接"))
-        body.addView(actionButton("网络设置…") { handoffFromActivePanel(::openInternetSettings) })
+        if (state.checked != null) body.addView(infoRow(activity.desktopText("当前网络"), if (state.checked) activity.desktopText("无线局域网已开启") else activity.desktopText("未连接")))
+        body.addView(actionButton(activity.desktopText("网络设置…")) { handoffFromActivePanel(::openInternetSettings) })
     }
 
     private fun showBluetoothPanel(anchor: View? = null) {
-        showCompactPanel(anchor, "蓝牙") { body -> fillBluetoothPanel(body) }
+        showCompactPanel(anchor, activity.desktopText("蓝牙")) { body -> fillBluetoothPanel(body) }
     }
 
     private fun fillBluetoothPanel(body: LinearLayout) {
         val state = DesktopRadioState.bluetooth(activity)
-        body.addView(radioStatusRow("蓝牙", state) { handoffFromActivePanel(::openBluetoothSettings) })
+        body.addView(radioStatusRow(activity.desktopText("蓝牙"), state) { handoffFromActivePanel(::openBluetoothSettings) })
         body.addView(divider())
         if (state == DesktopRadioState.NearbyPermission) {
-            body.addView(actionButton("授予附近设备权限") { handoffFromActivePanel(::ensureBluetoothPermission) })
+            body.addView(actionButton(activity.desktopText("授予附近设备权限")) { handoffFromActivePanel(::ensureBluetoothPermission) })
         } else if (state.checked != null) {
             val count = bondedBluetoothDeviceCount()
-            body.addView(infoRow("设备", count?.let { "$it 个已配对设备" } ?: "无法读取已配对设备"))
+            body.addView(infoRow(activity.desktopText("设备"), count?.let { "$it 个已配对设备" } ?: activity.desktopText("无法读取已配对设备")))
         }
-        body.addView(actionButton("蓝牙设置…") { handoffFromActivePanel(::openBluetoothSettings) })
+        body.addView(actionButton(activity.desktopText("蓝牙设置…")) { handoffFromActivePanel(::openBluetoothSettings) })
     }
 
     private fun showSoundPanel(anchor: View? = null) {
-        showCompactPanel(anchor, "声音") { body -> fillSoundPanel(body) }
+        showCompactPanel(anchor, activity.desktopText("声音")) { body -> fillSoundPanel(body) }
     }
 
     private fun fillSoundPanel(body: LinearLayout) {
@@ -1430,11 +1430,11 @@ class DesktopSystemUiController(
     }
 
         private fun showBatteryPanel(anchor: View? = null) {
-        showCompactPanel(anchor, "电池") { body ->
+        showCompactPanel(anchor, activity.desktopText("电池")) { body ->
             val percent = batteryPercent()
             body.addView(label(if (percent >= 0) "$percent%" else "--", 30f, true, Material3Tokens.OnSurface))
-            body.addView(infoRow("状态", batteryStatusText()))
-            body.addView(infoRow("配件电量", "由 Android 输入设备与蓝牙系统报告"))
+            body.addView(infoRow(activity.desktopText("状态"), batteryStatusText()))
+            body.addView(infoRow(activity.desktopText("配件电量"), activity.desktopText("由 Android 输入设备与蓝牙系统报告")))
         }
     }
 
@@ -1443,14 +1443,14 @@ class DesktopSystemUiController(
             audioManager.getDevices(AudioManager.GET_DEVICES_INPUTS).toList()
         }.getOrDefault(emptyList())
         if (inputs.isEmpty()) {
-            body.addView(label("暂无可用输入设备", 13f, false, Material3Tokens.OnSurfaceVariant))
+            body.addView(label(activity.desktopText("暂无可用输入设备"), 13f, false, Material3Tokens.OnSurfaceVariant))
         } else {
             inputs.forEach { device ->
-                body.addView(infoRow(deviceLabel(device), "输入"))
+                body.addView(infoRow(deviceLabel(device), activity.desktopText("输入")))
             }
         }
         body.addView(divider())
-        body.addView(actionButton("麦克风隐私设置…") {
+        body.addView(actionButton(activity.desktopText("麦克风隐私设置…")) {
             runCatching {
                 activity.startActivity(Intent(Settings.ACTION_PRIVACY_SETTINGS))
             }.onFailure {
@@ -1464,19 +1464,19 @@ class DesktopSystemUiController(
             audioManager.getDevices(AudioManager.GET_DEVICES_INPUTS)
         }.getOrDefault(emptyArray())
         return when (inputs.size) {
-            0 -> "无输入设备"
+            0 -> activity.desktopText("无输入设备")
             1 -> deviceLabel(inputs[0])
             else -> "${inputs.size} 个输入设备"
         }
     }
 
     private fun deviceLabel(device: AudioDeviceInfo): String = when (device.type) {
-        AudioDeviceInfo.TYPE_BUILTIN_MIC -> "内置麦克风"
-        AudioDeviceInfo.TYPE_BLUETOOTH_SCO -> "蓝牙麦克风"
-        AudioDeviceInfo.TYPE_WIRED_HEADSET -> "有线耳麦"
-        AudioDeviceInfo.TYPE_USB_DEVICE -> "USB 音频"
-        AudioDeviceInfo.TYPE_USB_HEADSET -> "USB 耳麦"
-        else -> device.productName?.toString()?.takeIf { it.isNotBlank() } ?: "音频输入"
+        AudioDeviceInfo.TYPE_BUILTIN_MIC -> activity.desktopText("内置麦克风")
+        AudioDeviceInfo.TYPE_BLUETOOTH_SCO -> activity.desktopText("蓝牙麦克风")
+        AudioDeviceInfo.TYPE_WIRED_HEADSET -> activity.desktopText("有线耳麦")
+        AudioDeviceInfo.TYPE_USB_DEVICE -> activity.desktopText("USB 音频")
+        AudioDeviceInfo.TYPE_USB_HEADSET -> activity.desktopText("USB 耳麦")
+        else -> device.productName?.toString()?.takeIf { it.isNotBlank() } ?: activity.desktopText("音频输入")
     }
 
     /** 夜间/护眼显示是否有系统实现；无实现时回退到显示设置，避免伪造开启状态。 */
@@ -1505,7 +1505,7 @@ class DesktopSystemUiController(
     }
 
     private fun showDateTimePanel(anchor: View? = null) {
-        showCompactPanel(anchor, "日期与时间", widthDp = 700) { body ->
+        showCompactPanel(anchor, activity.desktopText("日期与时间"), widthDp = 700) { body ->
             // 上游 DmsDashView 自身不含外圈留白，这里统一用 16dp 有效边距，去掉旧的内层重复内缩。
             body.setPadding(dp(16), dp(16), dp(16), dp(16))
             val now = Calendar.getInstance()
@@ -1521,7 +1521,7 @@ class DesktopSystemUiController(
             dateTimeDashView = dash
             dash.updateMedia(liveIsland?.dashMedia())
             body.addView(dash, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-            body.addView(actionButton("天气") {
+            body.addView(actionButton(activity.desktopText("天气")) {
                 handoffFromActivePanel { DesktopWeatherDialog(activity).show() }
             }, marginTop(12))
             if (callbacks.customization().finderShowLunar) {
@@ -1533,25 +1533,25 @@ class DesktopSystemUiController(
     /** 顶栏 ticker 每秒调用；仅当日期面板可见时刷新媒体快照，关闭后不做额外轮询。 */
     private fun refreshDashMediaIfVisible() {
         val dash = dateTimeDashView ?: return
-        if (activePanelTitle != "日期与时间" || !dash.isShown) return
+        if (activePanelTitle != activity.desktopText("日期与时间") || !dash.isShown) return
         val media = liveIsland?.dashMedia()
         dash.updateMedia(media)
     }
     private fun showNotificationCenter(anchor: View? = null) {
         val listenerEnabled = NotificationManagerCompat.getEnabledListenerPackages(activity).contains(activity.packageName)
         val entries = if (listenerEnabled) DesktopNotificationRepository.snapshot() else emptyList()
-        showLargePanel(anchor, "通知中心", 416) { body ->
+        showLargePanel(anchor, activity.desktopText("通知中心"), 416) { body ->
             if (!listenerEnabled) {
                 body.gravity = Gravity.CENTER_HORIZONTAL
-                body.addView(label("暂无通知", 20f, true, Material3Tokens.OnSurface))
-                body.addView(label("开启通知使用权后，Androiddesktop 会在这里显示当前系统通知。", 12f, false, Material3Tokens.OnSurfaceVariant), marginTop(8))
-                body.addView(actionButton("前往设置") {
+                body.addView(label(activity.desktopText("暂无通知"), 20f, true, Material3Tokens.OnSurface))
+                body.addView(label(activity.desktopText("开启通知使用权后，Androiddesktop 会在这里显示当前系统通知。"), 12f, false, Material3Tokens.OnSurfaceVariant), marginTop(8))
+                body.addView(actionButton(activity.desktopText("前往设置")) {
                     activity.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
                 })
             } else if (entries.isEmpty()) {
                 body.gravity = Gravity.CENTER_HORIZONTAL
-                body.addView(label("暂无通知", 20f, true, Material3Tokens.OnSurface))
-                body.addView(label("当前没有可显示的系统通知。", 12f, false, Material3Tokens.OnSurfaceVariant), marginTop(8))
+                body.addView(label(activity.desktopText("暂无通知"), 20f, true, Material3Tokens.OnSurface))
+                body.addView(label(activity.desktopText("当前没有可显示的系统通知。"), 12f, false, Material3Tokens.OnSurfaceVariant), marginTop(8))
             } else {
                                 entries.take(12).forEach { entry ->
                     val card = LinearLayout(activity).apply {
@@ -1649,7 +1649,7 @@ class DesktopSystemUiController(
                             background = Material3Tokens.ripple(Material3Tokens.SurfaceContainerHigh, dp(12))
                             setOnClickListener {
                                 runCatching { entry.contentIntent.send() }
-                                    .onFailure { DesktopFeedback.show(activity.window.decorView, "通知已失效") }
+                                    .onFailure { DesktopFeedback.show(activity.window.decorView, activity.desktopText("通知已失效")) }
                             }
                         }
                     }
@@ -1668,7 +1668,7 @@ class DesktopSystemUiController(
     }
 
     private fun showControlCenter(anchor: View? = null, expanded: ControlCenterDetail? = null) {
-        showLargePanel(anchor, "控制中心", 550) { body ->
+        showLargePanel(anchor, activity.desktopText("控制中心"), 550) { body ->
             val wifi = DesktopRadioState.wifi(wifiManager)
             val bluetooth = DesktopRadioState.bluetooth(activity)
             val darkMode = (activity.resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
@@ -1680,7 +1680,7 @@ class DesktopSystemUiController(
             val brightness = runCatching { Settings.System.getInt(activity.contentResolver, Settings.System.SCREEN_BRIGHTNESS) }.getOrDefault(128) * 100f / 255f
             // 亮度权限请求收进滑块左图标，滑动仅在允许时写系统亮度，否则保留窗口亮度。
             val brightnessControl = DmsPanelCards.controlCenterSlider(
-                activity, R.drawable.ic_brightness_24, "亮度", brightness,
+                activity, R.drawable.ic_brightness_24, activity.desktopText("亮度"), brightness,
                 onIconClick = if (!Settings.System.canWrite(activity)) {
                     { handoffFromActivePanel(::requestWriteSettings) }
                 } else null,
@@ -1692,7 +1692,7 @@ class DesktopSystemUiController(
                 }
             }
             val volumeControl = DmsPanelCards.controlCenterSlider(
-                activity, R.drawable.ic_volume_up_24, "音量", volume,
+                activity, R.drawable.ic_volume_up_24, activity.desktopText("音量"), volume,
             ) { value, fromUser ->
                 if (fromUser) {
                     audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, value * maxVolume / 100, 0)
@@ -1706,35 +1706,35 @@ class DesktopSystemUiController(
             }
             val networkTiles = listOf(
                 DmsPanelCards.TileSpec(
-                    R.drawable.ic_wifi_24, "无线局域网", wifi.label, wifi.checked == true, compound = wifi.checked != null,
+                    R.drawable.ic_wifi_24, activity.desktopText("无线局域网"), wifi.label, wifi.checked == true, compound = wifi.checked != null,
                     onToggle = { handoffFromActivePanel(::openInternetSettings) }, onClick = { toggle(ControlCenterDetail.Wifi) },
                 ),
                 DmsPanelCards.TileSpec(
-                    R.drawable.ic_bluetooth_24, "蓝牙", bluetooth.label, bluetooth.checked == true, compound = bluetooth.checked != null,
+                    R.drawable.ic_bluetooth_24, activity.desktopText("蓝牙"), bluetooth.label, bluetooth.checked == true, compound = bluetooth.checked != null,
                     onToggle = if (bluetooth.checked != null) ({ handoffFromActivePanel(::openBluetoothSettings) }) else null,
                     onClick = { toggle(ControlCenterDetail.Bluetooth) },
                 ),
             )
             val audioTiles = listOf(
                 DmsPanelCards.TileSpec(
-                    R.drawable.ic_volume_up_24, "音频输出", "媒体音量 ${volume.toInt()}%", volume > 0,
+                    R.drawable.ic_volume_up_24, activity.desktopText("音频输出"), "媒体音量 ${volume.toInt()}%", volume > 0,
                     onClick = { toggle(ControlCenterDetail.AudioOutput) },
                 ),
                 DmsPanelCards.TileSpec(
-                    R.drawable.ic_mic_24, "音频输入", audioInputSummary(), false,
+                    R.drawable.ic_mic_24, activity.desktopText("音频输入"), audioInputSummary(), false,
                     onClick = { toggle(ControlCenterDetail.AudioInput) },
                 ),
             )
             val displayTiles = listOf(
                 DmsPanelCards.TileSpec(
                     R.drawable.ic_night_light_24,
-                    if (nightLightSupported) "护眼模式" else "显示设置",
+                    if (nightLightSupported) activity.desktopText("护眼模式") else activity.desktopText("显示设置"),
                     active = nightLightOn,
                     compound = false,
                     onClick = { handoffFromActivePanel(::openNightLightSettings) },
                 ),
                 DmsPanelCards.TileSpec(
-                    R.drawable.ic_dark_mode_24, "深色模式", active = darkMode, compound = false,
+                    R.drawable.ic_dark_mode_24, activity.desktopText("深色模式"), active = darkMode, compound = false,
                     onClick = { handoffFromActivePanel { callbacks.toggleTheme() } },
                 ),
             )
@@ -1766,7 +1766,7 @@ class DesktopSystemUiController(
         orientation = LinearLayout.VERTICAL
         setPadding(dp(12), dp(8), dp(12), dp(12))
         background = DmsPanelCards.cardBackground(activity)
-        addView(label(detail.label, 12f, true, Material3Tokens.OnSurfaceVariant))
+        addView(label(activity.desktopText(detail.label), 12f, true, Material3Tokens.OnSurfaceVariant))
         fill(this)
     }
 
@@ -1774,18 +1774,18 @@ class DesktopSystemUiController(
     private fun showDesktopActionsMenu(anchor: View?) {
         val target = anchor ?: dmsBarSurface ?: activity.window.decorView
         val items = listOf(
-            "领航工作台" to { handoffFromActivePanel { callbacks.openWorkbench() } },
-            "移动模式" to { handoffFromActivePanel { callbacks.openMobileWorkbench() } },
-            "投屏与显示" to { handoffFromActivePanel { callbacks.showDisplayOutput() } },
-            "通知设置" to { handoffFromActivePanel { activity.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) } },
-            "启动台" to { handoffFromActivePanel { callbacks.showLauncher(false) } },
-            "显示桌面" to { handoffFromActivePanel { callbacks.showDesktop() } },
-            "搜索" to { handoffFromActivePanel { callbacks.showLauncher(true) } },
-            "网络设置" to { handoffFromActivePanel { openInternetSettings() } },
-            "设置" to { handoffFromActivePanel { callbacks.openSettings() } },
-            "工具" to { handoffFromActivePanel { callbacks.openTools() } },
-            "系统性能" to { handoffFromActivePanel { callbacks.openPerformance() } },
-            "核心状态" to { handoffFromActivePanel { callbacks.openCoreSetup() } },
+            activity.desktopText("领航工作台") to { handoffFromActivePanel { callbacks.openWorkbench() } },
+            activity.desktopText("移动模式") to { handoffFromActivePanel { callbacks.openMobileWorkbench() } },
+            activity.desktopText("投屏与显示") to { handoffFromActivePanel { callbacks.showDisplayOutput() } },
+            activity.desktopText("通知设置") to { handoffFromActivePanel { activity.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) } },
+            activity.desktopText("启动台") to { handoffFromActivePanel { callbacks.showLauncher(false) } },
+            activity.desktopText("显示桌面") to { handoffFromActivePanel { callbacks.showDesktop() } },
+            activity.desktopText("搜索") to { handoffFromActivePanel { callbacks.showLauncher(true) } },
+            activity.desktopText("网络设置") to { handoffFromActivePanel { openInternetSettings() } },
+            activity.desktopText("设置") to { handoffFromActivePanel { callbacks.openSettings() } },
+            activity.desktopText("工具") to { handoffFromActivePanel { callbacks.openTools() } },
+            activity.desktopText("系统性能") to { handoffFromActivePanel { callbacks.openPerformance() } },
+            activity.desktopText("核心状态") to { handoffFromActivePanel { callbacks.openCoreSetup() } },
         )
         PopupMenu(activity, target).apply {
             items.forEachIndexed { index, (label, action) ->
@@ -1818,16 +1818,16 @@ class DesktopSystemUiController(
             anchor = menuAnchor,
             gravity = Gravity.START,
             items = listOf(
-                KotlinDesignActionMenu.Item(1, "添加桌面组件", groupId = 1, onInvoke = { showWidgetPalette(menuAnchor) }),
+                KotlinDesignActionMenu.Item(1, activity.desktopText("添加桌面组件"), groupId = 1, onInvoke = { showWidgetPalette(menuAnchor) }),
                 KotlinDesignActionMenu.Item(2, activity.getString(R.string.desktop_new_folder), groupId = 1, onInvoke = { callbacks.createDesktopFolder() }),
                 KotlinDesignActionMenu.Item(3, activity.getString(R.string.desktop_add_app), groupId = 1, onInvoke = { callbacks.addAppToDesktop() }),
                 KotlinDesignActionMenu.Item(4, activity.getString(R.string.desktop_arrange_items), groupId = 1, onInvoke = { callbacks.arrangeDesktopItems() }),
                 KotlinDesignActionMenu.Item(5, activity.getString(R.string.desktop_refresh), groupId = 2, onInvoke = { callbacks.refreshDesktop() }),
-                KotlinDesignActionMenu.Item(6, "更改壁纸…", groupId = 2, onInvoke = { callbacks.pickWallpaper() }),
+                KotlinDesignActionMenu.Item(6, activity.desktopText("更改壁纸…"), groupId = 2, onInvoke = { callbacks.pickWallpaper() }),
                 KotlinDesignActionMenu.Item(7, "显示启动台    ${callbacks.shortcutLabel(DesktopShortcutAction.ToggleLauncher)}", groupId = 3, onInvoke = { callbacks.showLauncher(false) }),
                 KotlinDesignActionMenu.Item(8, "全局搜索    ${callbacks.shortcutLabel(DesktopShortcutAction.Search)}", groupId = 3, onInvoke = { callbacks.showLauncher(true) }),
                 KotlinDesignActionMenu.Item(
-                    14, "工作区", groupId = 4, iconRes = R.drawable.ic_workspace_24,
+                    14, activity.desktopText("工作区"), groupId = 4, iconRes = R.drawable.ic_workspace_24,
                     children = listOf(
                         DesktopShortcutAction.Overview, DesktopShortcutAction.WorkspaceUp,
                         DesktopShortcutAction.WorkspaceDown, DesktopShortcutAction.WorkspacePrevious,
@@ -1840,15 +1840,15 @@ class DesktopSystemUiController(
                     },
                 ),
                 KotlinDesignActionMenu.Item(
-                    15, "浮动终端", groupId = 4,
+                    15, activity.desktopText("浮动终端"), groupId = 4,
                     shortcut = callbacks.shortcutLabel(DesktopShortcutAction.Scratchpad),
                     onInvoke = { callbacks.workspaceAction(DesktopShortcutAction.Scratchpad) },
                 ),
-                KotlinDesignActionMenu.Item(9, "领航工作台", groupId = 4, onInvoke = { callbacks.openWorkbench() }),
-                KotlinDesignActionMenu.Item(12, "移动模式工作台", groupId = 4, onInvoke = { callbacks.openMobileWorkbench() }),
-                KotlinDesignActionMenu.Item(13, "键位映射…", groupId = 4, onInvoke = { callbacks.openKeymapEditor() }),
-                KotlinDesignActionMenu.Item(11, "外接显示器…", groupId = 4, onInvoke = { callbacks.showDisplayOutput() }),
-                KotlinDesignActionMenu.Item(10, "系统设置…", groupId = 5, onInvoke = { callbacks.openSettings() }),
+                KotlinDesignActionMenu.Item(9, activity.desktopText("领航工作台"), groupId = 4, onInvoke = { callbacks.openWorkbench() }),
+                KotlinDesignActionMenu.Item(12, activity.desktopText("移动模式工作台"), groupId = 4, onInvoke = { callbacks.openMobileWorkbench() }),
+                KotlinDesignActionMenu.Item(13, activity.desktopText("键位映射…"), groupId = 4, onInvoke = { callbacks.openKeymapEditor() }),
+                KotlinDesignActionMenu.Item(11, activity.desktopText("外接显示器…"), groupId = 4, onInvoke = { callbacks.showDisplayOutput() }),
+                KotlinDesignActionMenu.Item(10, activity.desktopText("系统设置…"), groupId = 5, onInvoke = { callbacks.openSettings() }),
             ).filter { item ->
                 callbacks.customization().displayMode != DesktopDisplayMode.Android || item.id !in setOf(9, 12, 14, 15)
             },
@@ -1864,12 +1864,12 @@ class DesktopSystemUiController(
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(12), dp(16), dp(16))
             background = Material3Tokens.surface(Material3Tokens.SurfaceContainer, dp(18))
-            addView(label("添加桌面组件", 16f, true, Material3Tokens.OnSurface))
-            addView(actionButton("时钟") { callbacks.addDesktopWidget(DesktopWidgetType.Clock) })
-            addView(actionButton("电量") { callbacks.addDesktopWidget(DesktopWidgetType.Battery) })
-            addView(actionButton("应用小组件…") { callbacks.showAppWidgetPicker() })
-            addView(label("应用小组件由已安装应用提供，首次添加时系统会请求绑定授权。", 11f, false, Material3Tokens.OnSurfaceVariant), marginTop(8))
-            addView(label("时钟与电量组件可拖动，长按可移除；应用小组件可在长按菜单中调整大小（由提供方支持时）。", 11f, false, Material3Tokens.OnSurfaceVariant), marginTop(4))
+            addView(label(activity.desktopText("添加桌面组件"), 16f, true, Material3Tokens.OnSurface))
+            addView(actionButton(activity.desktopText("时钟")) { callbacks.addDesktopWidget(DesktopWidgetType.Clock) })
+            addView(actionButton(activity.desktopText("电量")) { callbacks.addDesktopWidget(DesktopWidgetType.Battery) })
+            addView(actionButton(activity.desktopText("应用小组件…")) { callbacks.showAppWidgetPicker() })
+            addView(label(activity.desktopText("应用小组件由已安装应用提供，首次添加时系统会请求绑定授权。"), 11f, false, Material3Tokens.OnSurfaceVariant), marginTop(8))
+            addView(label(activity.desktopText("时钟与电量组件可拖动，长按可移除；应用小组件可在长按菜单中调整大小（由提供方支持时）。"), 11f, false, Material3Tokens.OnSurfaceVariant), marginTop(4))
         }
         val popup = PopupWindow(body, minOf(dp(320), activity.window.decorView.width), ViewGroup.LayoutParams.WRAP_CONTENT, true).apply {
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
@@ -1912,13 +1912,13 @@ class DesktopSystemUiController(
             setPadding(dp(16), dp(4), dp(16), dp(16))
         }
         build(body)
-        val header: View? = if (title == "日期与时间") null else if (title == "控制中心") FrameLayout(activity).apply {
+        val header: View? = if (title == activity.desktopText("日期与时间")) null else if (title == activity.desktopText("控制中心")) FrameLayout(activity).apply {
             setPadding(dp(16), dp(16), dp(16), 0)
             addView(DmsPanelCards.controlCenterHeader(
                 activity, DmsPanelCards.deviceDisplayName(activity), DmsPanelCards.sessionUptimeText(activity),
                 listOf(
-                    DmsPanelCards.HeaderAction(R.drawable.ic_desktop_24, "桌面操作") { showDesktopActionsMenu(barSurface) },
-                    DmsPanelCards.HeaderAction(R.drawable.ic_settings_24, "设置") { handoffFromActivePanel { callbacks.openSettings() } },
+                    DmsPanelCards.HeaderAction(R.drawable.ic_desktop_24, activity.desktopText("桌面操作")) { showDesktopActionsMenu(barSurface) },
+                    DmsPanelCards.HeaderAction(R.drawable.ic_settings_24, activity.desktopText("设置")) { handoffFromActivePanel { callbacks.openSettings() } },
                     DmsPanelCards.HeaderAction(R.drawable.ic_close_24, "关闭$title") { dismissTopBarPanel() },
                 ),
             ), FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
@@ -1928,8 +1928,8 @@ class DesktopSystemUiController(
             setPadding(dp(16), dp(8), dp(8), dp(4))
             addView(label(title, 16f, true, Material3Tokens.OnSurface).apply { DmsTypography.apply(this, 600) },
                 LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            if (title == "通知中心") {
-                addView(islandIconButton(R.drawable.ic_settings_24, "通知设置") {
+            if (title == activity.desktopText("通知中心")) {
+                addView(islandIconButton(R.drawable.ic_settings_24, activity.desktopText("通知设置")) {
                     handoffFromActivePanel { activity.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
                 })
             }
@@ -2016,11 +2016,11 @@ class DesktopSystemUiController(
 
     private fun lunarDateText(timeMs: Long): String {
         val calendar = ChineseCalendar().apply { timeInMillis = timeMs }
-        val months = arrayOf("正月", "二月", "三月", "四月", "五月", "六月", "七月", "八月", "九月", "十月", "冬月", "腊月")
+        val months = arrayOf(activity.desktopText("正月"), activity.desktopText("二月"), activity.desktopText("三月"), activity.desktopText("四月"), activity.desktopText("五月"), activity.desktopText("六月"), activity.desktopText("七月"), activity.desktopText("八月"), activity.desktopText("九月"), activity.desktopText("十月"), activity.desktopText("冬月"), activity.desktopText("腊月"))
         val days = arrayOf(
-            "初一", "初二", "初三", "初四", "初五", "初六", "初七", "初八", "初九", "初十",
-            "十一", "十二", "十三", "十四", "十五", "十六", "十七", "十八", "十九", "二十",
-            "廿一", "廿二", "廿三", "廿四", "廿五", "廿六", "廿七", "廿八", "廿九", "三十",
+            activity.desktopText("初一"), activity.desktopText("初二"), activity.desktopText("初三"), activity.desktopText("初四"), activity.desktopText("初五"), activity.desktopText("初六"), activity.desktopText("初七"), activity.desktopText("初八"), activity.desktopText("初九"), activity.desktopText("初十"),
+            activity.desktopText("十一"), activity.desktopText("十二"), activity.desktopText("十三"), activity.desktopText("十四"), activity.desktopText("十五"), activity.desktopText("十六"), activity.desktopText("十七"), activity.desktopText("十八"), activity.desktopText("十九"), activity.desktopText("二十"),
+            activity.desktopText("廿一"), activity.desktopText("廿二"), activity.desktopText("廿三"), activity.desktopText("廿四"), activity.desktopText("廿五"), activity.desktopText("廿六"), activity.desktopText("廿七"), activity.desktopText("廿八"), activity.desktopText("廿九"), activity.desktopText("三十"),
         )
         val month = calendar.get(Calendar.MONTH).coerceIn(0, 11)
         val day = calendar.get(Calendar.DAY_OF_MONTH).coerceIn(1, 30)
@@ -2035,13 +2035,13 @@ class DesktopSystemUiController(
     }
 
     private fun batteryStatusText(): String {
-        val intent = activity.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) ?: return "未知"
+        val intent = activity.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) ?: return activity.desktopText("未知")
         return when (intent.getIntExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_UNKNOWN)) {
-            BatteryManager.BATTERY_STATUS_CHARGING -> "正在充电"
-            BatteryManager.BATTERY_STATUS_FULL -> "已充满"
-            BatteryManager.BATTERY_STATUS_DISCHARGING -> "正在使用电池"
-            BatteryManager.BATTERY_STATUS_NOT_CHARGING -> "未充电"
-            else -> "未知"
+            BatteryManager.BATTERY_STATUS_CHARGING -> activity.desktopText("正在充电")
+            BatteryManager.BATTERY_STATUS_FULL -> activity.desktopText("已充满")
+            BatteryManager.BATTERY_STATUS_DISCHARGING -> activity.desktopText("正在使用电池")
+            BatteryManager.BATTERY_STATUS_NOT_CHARGING -> activity.desktopText("未充电")
+            else -> activity.desktopText("未知")
         }
     }
 

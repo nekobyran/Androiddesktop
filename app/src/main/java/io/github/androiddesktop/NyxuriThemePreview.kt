@@ -70,7 +70,7 @@ internal class NyxuriThemePreview(
             textAlign = Paint.Align.CENTER
             textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 14f, resources.displayMetrics)
         }
-        private val title = if (dark) "深色" else "浅色"
+        private val title = if (dark) context.desktopText("深色") else context.desktopText("浅色")
         private val check = requireNotNull(context.getDrawable(R.drawable.ic_check_24)).mutate().apply {
             setBounds(-8, -8, 8, 8)
         }

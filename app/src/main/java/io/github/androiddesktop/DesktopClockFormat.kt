@@ -56,14 +56,14 @@ internal object DesktopClockFormat {
 
     @Synchronized
     fun date(context: Context, millis: Long): String =
-        dateFormats().date.format(Date(millis))
+        dateFormats(context).date.format(Date(millis))
 
     @Synchronized
     fun monthYear(context: Context, millis: Long): String =
-        dateFormats().monthYear.format(Date(millis))
+        dateFormats(context).monthYear.format(Date(millis))
 
-    private fun dateFormats(): DateFormats {
-        val locale = Locale.getDefault()
+    private fun dateFormats(context: Context): DateFormats {
+        val locale = context.resources.configuration.locales[0]
         val zoneId = TimeZone.getDefault().id
         val key = DateKey(locale, zoneId)
         return dateCache?.takeIf { it.key == key } ?: run {
@@ -86,7 +86,7 @@ internal object DesktopClockFormat {
     }
 
     private fun timeFormats(context: Context): TimeFormats {
-        val locale = Locale.getDefault()
+        val locale = context.resources.configuration.locales[0]
         val zoneId = TimeZone.getDefault().id
         val use24Hour = resolve24Hour(context)
         val key = TimeKey(locale, zoneId, use24Hour)

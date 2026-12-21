@@ -136,9 +136,9 @@ internal fun MainActivity.DesktopHost.buildDock(): View {
                 clipChildren = false
                 clipToPadding = false
                 contentDescription = if (customization.displayMode == DesktopDisplayMode.Android) {
-                    "Android 桌面任务栏"
+                    hostActivity.desktopText("Android 桌面任务栏")
                 } else {
-                    "桌面 Dock"
+                    hostActivity.desktopText("桌面 Dock")
                 }
             }
 
@@ -152,7 +152,7 @@ internal fun MainActivity.DesktopHost.buildDock(): View {
 
             dockContentBar.addView(
                 dockButton(
-                    "启动台",
+                    hostActivity.desktopText("启动台"),
                     R.drawable.ic_launchpad_apps_24,
                     dockContentColor,
                     iconDrawable = SvgAppIconRenderer.launcherDrawable(),
@@ -1452,7 +1452,7 @@ private fun MainActivity.DesktopHost.dockButton(
             scaleType = ImageView.ScaleType.FIT_CENTER
             contentDescription = label
         }
-        if (label == "启动台" && iconDrawable == null) {
+        if (label == hostActivity.desktopText("启动台") && iconDrawable == null) {
             dockLauncherIcon = icon
         }
         box.addView(

@@ -59,7 +59,10 @@ internal class SettingsReveal {
                 return
             }
             val list = scroll.getChildAt(0) as ViewGroup
-            fun row(name: String) = list.children.firstOrNull { it.hasLabel(name) }
+            fun row(name: String): View? {
+                val translated = scroll.context.desktopText(name)
+                return list.children.firstOrNull { it.hasLabel(translated) || translated != name && it.hasLabel(name) }
+            }
             var name = label
             var target = row(name)
             while (target == null) {
@@ -74,7 +77,7 @@ internal class SettingsReveal {
                 Toast.makeText(scroll.context, message, Toast.LENGTH_SHORT).show()
             }
             if (target != null) {
-                target.announceForAccessibility(name)
+                target.announceForAccessibility(scroll.context.desktopText(name))
                 highlight(target, density)
             }
         }

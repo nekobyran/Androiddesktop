@@ -164,6 +164,10 @@ class NiriStyleWindowManager(private val gapPx: Int) {
         return snapshot()
     }
 
+    internal fun updateAppLabel(id: Int, label: String) {
+        appsByWindowId[id]?.let { appsByWindowId[id] = it.copy(label = label) }
+    }
+
     fun removeWindow(id: Int): NiriWorkspaceState {
         collapsedTabs = collapsedTabs.filterNot { it == id }.toIntArray()
         val next = nativeTransition(ACTION_REMOVE, id)

@@ -135,7 +135,7 @@ internal object SettingsSearch {
             "输入设备", "按键测试",
         ),
         Category.Region to listOf(
-            "语言", "系统语言", "地区与天气位置", "坐标", "天气位置",
+            "语言", "界面语言", "系统语言", "地区与天气位置", "坐标", "天气位置",
             "单位", "天气温度单位", "硬件温度单位", "风速单位",
             "时间与日期", "时间格式", "本地时间", "地区与日期",
         ),
@@ -156,6 +156,8 @@ internal object SettingsSearch {
     )
 
     private val synonyms = mapOf(
+        "显示语言" to "English 简体中文 zh_CN en_US display language",
+        "界面语言" to "English 简体中文 zh_CN en_US interface language",
         "添加网络" to "Wi-Fi wifi SSID 隐藏网络 add network",
         "Wi-Fi" to "无线局域网 wifi",
         "已保存的网络" to "saved networks",
@@ -236,8 +238,8 @@ internal object SettingsSearch {
         for (page in Category.entries) {
             if (page == Category.MobileApps && mode != DesktopDisplayMode.Android) continue
             val spec = aliases[page.name]
-            val name = "${page.label} ${page.name}".lowercase()
-            val category = listOfNotNull(name, page.subtitle, spec?.title, spec?.description,
+            val name = "${page.label} ${page.name} ${DesktopText.english(context, page.label)}".lowercase()
+            val category = listOfNotNull(name, page.subtitle, DesktopText.english(context, page.subtitle), spec?.title, spec?.description,
                 spec?.keywords?.joinToString(" ")).joinToString(" ").lowercase()
             if (terms.all { it in category }) {
                 val rank = when {
@@ -250,11 +252,12 @@ internal object SettingsSearch {
             }
             for (label in labels(context, page).distinct()) {
                 val title = normalized(label)
-                val keys = title + " " + synonyms[label].orEmpty()
+                val translated = normalized(DesktopText.english(context, label))
+                val keys = "$title $translated " + synonyms[label].orEmpty()
                 if (terms.none { it in keys } || !terms.all { it in keys || it in name }) continue
                 val rank = when {
-                    phrase == title -> 1
-                    title.startsWith(phrase) -> 3
+                    phrase == title || phrase == translated -> 1
+                    title.startsWith(phrase) || translated.startsWith(phrase) -> 3
                     terms.any { it in title } -> 4
                     else -> 5
                 }
