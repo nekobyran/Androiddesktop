@@ -123,21 +123,35 @@ internal class SettingsCornerPainter(private val assets: AssetManager) {
         }
     }
 
-    private companion object {
-        const val MAX_RADIUS = 112
-        const val PATH_COUNT = 32 * 256 + (MAX_RADIUS - 32) * 32
-        const val HEADER = (PATH_COUNT + MAX_RADIUS) * 4
-        var atlas: ByteBuffer? = null
-        val cache = object : LruCache<Tile, Bitmap>(1024 * 1024) {
+    companion object {
+        private const val MAX_RADIUS = 112
+        private const val PATH_COUNT = 32 * 256 + (MAX_RADIUS - 32) * 32
+        private const val HEADER = (PATH_COUNT + MAX_RADIUS) * 4
+        private var atlas: ByteBuffer? = null
+        private val cache = object : LruCache<Tile, Bitmap>(1024 * 1024) {
             override fun sizeOf(key: Tile, value: Bitmap) = value.byteCount
         }
 
-        fun index(r: Float) = if (r <= 32) (r * 256).roundToInt() else 8192 + ((r - 32) * 32).roundToInt()
-        fun extent(i: Int) = when {
+        fun circleMask(assets: AssetManager, radius: Int): IntArray {
+            val data = atlas ?: ByteBuffer.wrap(assets.open("settings-corners.dat").use { it.readBytes() })
+                .also { atlas = it }
+            val mask = Mask(data, PATH_COUNT + radius, radius)
+            val side = radius * 2
+            val row = IntArray(side)
+            val coverage = IntArray(side * side)
+            repeat(side) {
+                mask.read(row)
+                row.copyInto(coverage, it * side)
+            }
+            return coverage
+        }
+
+        private fun index(r: Float) = if (r <= 32) (r * 256).roundToInt() else 8192 + ((r - 32) * 32).roundToInt()
+        private fun extent(i: Int) = when {
             i > PATH_COUNT -> i - PATH_COUNT
             i <= 8192 -> (i + 255) / 256
             else -> 32 + (i - 8192 + 31) / 32
         }
-        fun mul(a: Int, b: Int) = (a * b + 127) / 255
+        private fun mul(a: Int, b: Int) = (a * b + 127) / 255
     }
 }

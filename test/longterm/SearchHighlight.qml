@@ -17,7 +17,9 @@ Rectangle {
         opacity: 0
     }
     AnimationController {
-        progress: root.elapsed / 1300
+        // AnimationController truncates to integer milliseconds. Use the middle
+        // of the millisecond so floating point division cannot step back one tick.
+        progress: Math.min(1, (root.elapsed + 0.5) / 1300)
         animation: SequentialAnimation {
             NumberAnimation {
                 target: shade

@@ -3,15 +3,12 @@ package io.github.androiddesktop
 import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
-import android.graphics.drawable.GradientDrawable
-import android.graphics.drawable.LayerDrawable
 import android.view.View
 import android.view.ViewGroup
 import android.view.animation.LinearInterpolator
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
-import androidx.core.graphics.ColorUtils
 import androidx.core.view.children
 import androidx.core.view.doOnPreDraw
 import kotlin.math.roundToInt
@@ -96,31 +93,19 @@ internal class SettingsReveal {
     internal fun highlight(row: View, density: Float) {
         val color = Material3Tokens.Primary
         // SettingsSearchAnchor uses Metrics.cornerM, independent of ConnectedRect.
-        val radius = kotlin.math.floor(17 * 0.85f * density)
-        val stroke = density.roundToInt()
-        // Qt paints the border instead of the fill along the edge.
-        val fill = GradientDrawable().apply {
-            cornerRadius = radius - stroke
-            setColor(ColorUtils.setAlphaComponent(color, 26))
-        }
-        val border = GradientDrawable().apply {
-            // GradientDrawable strokes on the inset path. Qt measures the outside edge.
-            cornerRadius = radius - stroke / 2f
-            setStroke(stroke, ColorUtils.setAlphaComponent(color, 97))
-        }
-        val shape = LayerDrawable(arrayOf(fill, border)).apply {
-            setLayerInset(0, stroke, stroke, stroke, stroke)
-            setBounds(0, 0, row.width, row.height)
-            alpha = 0
-        }
+        val radius = minOf((17 * 0.85f * density).toInt(), row.width / 2, row.height / 2, 112)
+        val stroke = density.roundToInt().coerceAtLeast(1)
+        if (radius <= stroke) return
+        val shape = SettingsSearchHighlight(row.resources.assets, color, radius, stroke)
+        shape.setBounds(0, 0, row.width, row.height)
         row.overlay.add(shape)
-        animation = ValueAnimator.ofInt(0, 1300).apply {
+        animation = ValueAnimator.ofFloat(0f, 1300f).apply {
             duration = 1300L
             interpolator = LinearInterpolator()
             addUpdateListener {
-                val time = it.currentPlayTime.coerceIn(0, 1300)
-                val level = (256 * minOf(time, 200L, 1300L - time) / 200).toInt()
-                shape.alpha = (level * 255 + 127) / 256
+                val time = (it.animatedValue as Float).roundToInt()
+                val level = 256 * minOf(time, 200, 1300 - time) / 200
+                shape.intensity(level)
             }
             addListener(object : AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animator: Animator) {

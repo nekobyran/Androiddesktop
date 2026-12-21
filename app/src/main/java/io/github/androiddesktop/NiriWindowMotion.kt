@@ -340,6 +340,13 @@ object NiriWindowMotion {
         }
     }
 
+    internal fun fullscreenAmount(frame: BorderlessDesktopWindow): Float {
+        val target = if (frame.fullscreen) 1f else 0f
+        val motion = activeBounds[frame] ?: return target
+        val from = motion.fullscreenFrom ?: return target
+        return (from + (target - from) * motion.progress).coerceIn(0f, 1f)
+    }
+
     fun animateBounds(
         view: View,
         from: Rect,
@@ -348,6 +355,7 @@ object NiriWindowMotion {
         sourceOffsetY: Int = 0,
         onFinished: (() -> Unit)? = null,
         followWorkspace: Boolean = false,
+        fullscreenFrom: Float? = null,
         apply: (Rect) -> Unit,
     ) {
         val running = activeBounds[view]
@@ -405,7 +413,7 @@ object NiriWindowMotion {
         if (sizeChanges) apply(Rect(to))
         val base = if (sizeChanges) Rect(to) else layoutBefore
         val spring = if (followWorkspace) workspaceSpring else boundsSpring
-        val motion = BoundsMotion(view, base, Rect(to), apply, onFinished, visualFrom, resize, oldContent, spring)
+        val motion = BoundsMotion(view, base, Rect(to), apply, onFinished, visualFrom, resize, oldContent, spring, fullscreenFrom)
         val animator = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = spring.durationMs
             interpolator = android.view.animation.LinearInterpolator()
@@ -1288,7 +1296,10 @@ object NiriWindowMotion {
         private val resize: Boolean,
         private val oldContent: NiriResizeLayer?,
         private val spring: NiriDesktopSpring,
+        val fullscreenFrom: Float?,
     ) {
+        var progress = 0f
+            private set
         var animator: ValueAnimator? = null
         var current = from
             private set
@@ -1299,6 +1310,7 @@ object NiriWindowMotion {
 
         fun render(ms: Int) {
             val progress = spring.progressAtMillis(ms)
+            this.progress = progress.toFloat()
             val remaining = 1.0 - progress
             val left = target.left + (from.left - target.left) * remaining
             val top = target.top + (from.top - target.top) * remaining

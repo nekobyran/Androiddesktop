@@ -1001,6 +1001,11 @@ private fun MainActivity.DesktopHost.applyDesktopCustomizationNow(updated: Deskt
             }
             if (colorSchemeChanged) wallpaperThemeRecreatePosted = true
             applyRuntimeCustomization(updated)
+            if (isNiriManagerInitialized && isWindowLayerInitialized &&
+                (previous.focusRing != updated.focusRing || displayModeChanged || colorSchemeChanged)) {
+                syncFocusRing(niriManager.snapshot())
+                windowLayer.invalidate()
+            }
             if (previous.pointerFocus != updated.pointerFocus || displayModeChanged) {
                 windowManagementState.pointer.reset()
             }

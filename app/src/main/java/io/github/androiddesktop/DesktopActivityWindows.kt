@@ -24,7 +24,7 @@ internal class DesktopActivityWindowsState {
 
 internal fun MainActivity.DesktopHost.buildWindowWorkspace(): View {
     with(hostActivity) {
-        windowLayer = FrameLayout(this).apply {
+        windowLayer = NiriWindowLayer(this).apply {
             clipChildren = false
             clipToPadding = false
             addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
@@ -298,6 +298,7 @@ internal fun MainActivity.DesktopHost.toggleFullscreenWindow(id: Int) {
             }
             val transition = ++fullscreenTransitionSequence
             fullscreenTransitions[id] = transition
+            val previousExpansion = NiriWindowMotion.fullscreenAmount(frame)
             frame.setFullscreenState(entering)
             refreshFullscreenFront()
 
@@ -320,6 +321,7 @@ internal fun MainActivity.DesktopHost.toggleFullscreenWindow(id: Int) {
                     frame, from, target,
                     sourceOffsetX = originalOrigin[0] - origin[0],
                     sourceOffsetY = originalOrigin[1] - origin[1],
+                    fullscreenFrom = previousExpansion,
                     onFinished = {
                         if (fullscreenTransitions[id] == transition) {
                             fullscreenTransitions.remove(id)
@@ -526,6 +528,7 @@ internal fun MainActivity.DesktopHost.applyWorkspaceState(
                 pendingWorkspaceOpeningWindowId = null
             }
             val laidOut = layoutWorkspace(state)
+            syncFocusRing(laidOut)
             if (dockPreviewWindowId == laidOut.focusedWindowId && dockPreviewWindowId >= 0) hideDockWindowPreview()
             syncWindowFreezeFocus(laidOut)
             applyWorkspaceResources(laidOut)
@@ -554,6 +557,15 @@ internal fun MainActivity.DesktopHost.applyWorkspaceState(
             refreshDockApps()
         }
     }
+}
+
+internal fun MainActivity.DesktopHost.syncFocusRing(state: NiriWorkspaceState) {
+    val focused = state.focusedWindow
+    val frame = if (customization.displayMode == DesktopDisplayMode.Desktop && focused != null &&
+        !focused.maximizedToEdges && !focused.app.packageName.startsWith(internalDialogPackagePrefix) &&
+        focused.windowId !in minimizedWindowIds && focused.windowId !in closingWindowIds
+    ) columnViews[focused.windowId] as? BorderlessDesktopWindow else null
+    (windowLayer as? NiriWindowLayer)?.bind(frame, customization.focusRing)
 }
 
 internal fun MainActivity.DesktopHost.applyWorkspaceResources(state: NiriWorkspaceState) {

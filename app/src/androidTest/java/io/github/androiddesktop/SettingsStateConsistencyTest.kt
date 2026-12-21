@@ -605,14 +605,155 @@ class SettingsStateConsistencyTest {
     }
 
     @Test
+    fun focusRingOptionsAndPixels() {
+        val defaults = FocusRingStyle()
+        assertEquals(0xff7fc8ff.toInt(), defaults.color(true))
+        assertEquals(0xff505050.toInt(), defaults.color(false))
+        assertTrue(defaults.enabled && !defaults.gradient && !defaults.workspace)
+        assertEquals(4, defaults.width)
+        assertEquals(180, defaults.angle)
+        val custom = defaults.copy(palette = FocusRingPalette.Custom, active = 0xff8f00e1.toInt(),
+            inactive = 0xff773400.toInt(), end = 0xff994400.toInt(), width = 8, gradient = true, angle = 90)
+        store.save(originalCustomization.copy(focusRing = custom))
+        assertEquals(custom, store.load().focusRing)
+        assertTrue(SettingsSearch.find(context, "focus-ring", DesktopDisplayMode.Desktop)
+            .any { it.anchor == "显示焦点环" })
+        onMain {
+            val painter = FocusRingPainter()
+            val viewport = android.graphics.RectF(0f, 0f, 320f, 200f)
+            val rect = android.graphics.RectF(48f, 36f, 272f, 164f)
+            val image = Bitmap.createBitmap(320, 200, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(image)
+            fun render(style: FocusRingStyle, active: Boolean, density: Float) {
+                image.eraseColor(0)
+                painter.draw(canvas, rect, viewport, 12f, density, style, active, 1f)
+            }
+            for (density in listOf(1f, 1.5f, 2f, 3f)) {
+                for (active in listOf(false, true)) {
+                    render(defaults, active, density)
+                    val stroke = (4 * density).toInt()
+                    for (x in 0 until image.width) {
+                        val inside = x in 48 - stroke until 48 || x in 272 until 272 + stroke
+                        assertEquals(if (inside) defaults.color(active) else 0, image.getPixel(x, 100))
+                    }
+                }
+            }
+            render(custom, true, 1f)
+            val first = image.getPixel(40, 100)
+            assertTrue(first != image.getPixel(279, 100))
+            render(custom.copy(workspace = true), true, 1f)
+            assertTrue(first != image.getPixel(40, 100))
+            render(defaults.copy(enabled = false), true, 1f)
+            assertEquals(0, image.getPixel(47, 100))
+        }
+    }
+
+    @Test
+    fun focusRingManagedWindow() {
+        val onboarding = context.getSharedPreferences("androiddesktop.onboarding", Context.MODE_PRIVATE)
+        val saved = onboarding.all["onboarding_complete_v1"] as Boolean?
+        try {
+            store.save(originalCustomization.copy(displayMode = DesktopDisplayMode.Desktop,
+                windowMode = DesktopWindowMode.Rules, focusRing = FocusRingStyle(),
+                tabStyle = NiriTabStyle(), columnLayout = NiriColumnLayout()))
+            assertTrue(onboarding.edit().putBoolean("onboarding_complete_v1", true).commit())
+            androidx.test.core.app.ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                lateinit var host: MainActivity.DesktopHost
+                fun field(value: Any, key: String) = value.javaClass.getDeclaredField(key).run {
+                    isAccessible = true
+                    get(value)
+                }
+                fun waitUntil(name: String, ready: () -> Boolean) {
+                    val deadline = android.os.SystemClock.uptimeMillis() + 12000
+                    while (android.os.SystemClock.uptimeMillis() < deadline) {
+                        if (onMain(ready)) return
+                        android.os.SystemClock.sleep(50)
+                    }
+                    error(name)
+                }
+                scenario.onActivity {
+                    host = field(it, "desktopHost") as MainActivity.DesktopHost
+                    host.openSettingsPage("Window", "显示焦点环")
+                }
+                fun toggle(key: String): SettingsSwitch? {
+                    val settings = host.settingsPanels.values.firstOrNull() ?: return null
+                    val hits = ArrayList<View>()
+                    settings.findViewsWithText(hits, settings.context.desktopText(key), View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION)
+                    return hits.filterIsInstance<SettingsSwitch>().singleOrNull()
+                }
+                fun owner() = field(host.windowLayer, "target") as? BorderlessDesktopWindow
+                waitUntil("settings and focus layer") {
+                    val frame = owner()
+                    frame != null && frame.isShown && frame.width > 0 && frame.scaleX == 1f &&
+                        frame.alpha == 1f && host.hostActivity.hasWindowFocus() &&
+                        toggle("显示焦点环")?.getGlobalVisibleRect(Rect()) == true
+                }
+                val first = onMain { requireNotNull(owner()) }
+                val before = onMain { first.currentBounds() }
+                val capture = requireNotNull(instrumentation.uiAutomation.takeScreenshot())
+                context.openFileOutput("ring181.png", Context.MODE_PRIVATE).use {
+                    assertTrue(capture.compress(Bitmap.CompressFormat.PNG, 100, it))
+                }
+                onMain {
+                    val point = IntArray(2).also(first::getLocationOnScreen)
+                    val edge = (4 * first.resources.displayMetrics.density).toInt()
+                    assertEquals(FocusRingStyle.ACTIVE, capture.getPixel(point[0] - edge / 2, point[1] + first.height / 2))
+                    val corner = first.visibleCornerRadius()
+                    val offset = (corner - (corner + edge / 2f) / kotlin.math.sqrt(2f)).toInt()
+                    assertEquals(FocusRingStyle.ACTIVE, capture.getPixel(point[0] + offset, point[1] + offset))
+                    requireNotNull(toggle("显示焦点环")).performClick()
+                    assertEquals(null, owner())
+                    requireNotNull(toggle("显示焦点环")).performClick()
+                    assertTrue(owner() === first)
+                    requireNotNull(toggle("渐变焦点环")).performClick()
+                    requireNotNull(toggle("相对工作区渐变")).performClick()
+                    assertTrue(store.load().focusRing.run { enabled && gradient && workspace })
+                    assertEquals(before, first.currentBounds())
+                    val manager = host.niriManager
+                    val row = requireNotNull(manager.snapshot().focusedWindow)
+                    val second = 90001
+                    val app = DesktopApp("Ring test", "test.ring", "R", "Ring test")
+                    val frame = host.createManagedWindow(second, View(host.hostActivity))
+                    host.windowApps[second] = app
+                    host.attachManagedWindow(second, frame, before)
+                    val next = manager.addWindow(second, app, before, false, columnId = row.columnId)
+                    val spaces = host.windowManagementState.spaces
+                    spaces.tabs[spaces.current to row.columnId] = second
+                    host.applyWorkspaceState(next, animateLayout = false)
+                    assertTrue(owner() === frame)
+                    assertTrue(first.windowId in spaces.hidden)
+                    assertTrue(host.stepTab(second, -1))
+                    assertTrue(owner() === first)
+                    assertTrue(second in spaces.hidden)
+                    host.toggleFullscreenWindow(first.windowId)
+                }
+                waitUntil("fullscreen hides focus ring") {
+                    first.fullscreen && host.windowManagementState.fullscreenTransitions.isEmpty() &&
+                        field(host.windowLayer, "opacity") == 0f
+                }
+                onMain { host.toggleFullscreenWindow(first.windowId) }
+                waitUntil("restored ring") {
+                    !first.fullscreen && host.windowManagementState.fullscreenTransitions.isEmpty() &&
+                        field(host.windowLayer, "opacity") == 1f
+                }
+            }
+        } finally {
+            val edit = onboarding.edit()
+            if (saved == null) edit.remove("onboarding_complete_v1") else edit.putBoolean("onboarding_complete_v1", saved)
+            assertTrue(edit.commit())
+        }
+    }
+
+    @Test
     fun searchHighlightFrames() {
         val reveal = SettingsReveal()
-        val output = context.openFileOutput("reveal180.bin", Context.MODE_PRIVATE)
-        java.io.DataOutputStream(output.buffered()).use { data ->
+        val output = context.openFileOutput("reveal181.bin.gz", Context.MODE_PRIVATE)
+        java.io.DataOutputStream(java.util.zip.GZIPOutputStream(output).buffered()).use { data ->
             onMain {
                 val width = 240
                 val height = 112
                 val target = View(themedContext)
+                val rgba = java.nio.ByteBuffer.allocate(width * height * 4)
                 target.layout(0, 0, width, height)
                 val base = Material3Tokens.SurfaceContainer
                 data.writeInt(base)
@@ -637,6 +778,11 @@ class SettingsStateConsistencyTest {
                         if (time == 200L) assertTrue(pixels[width * height / 2 + width / 2] != base)
                         data.writeInt(time.toInt())
                         for (pixel in pixels) data.writeInt(pixel)
+                        bitmap.eraseColor(0)
+                        target.draw(canvas)
+                        rgba.rewind()
+                        bitmap.copyPixelsToBuffer(rgba)
+                        data.write(rgba.array())
                     }
                     reveal.cancel()
                 }

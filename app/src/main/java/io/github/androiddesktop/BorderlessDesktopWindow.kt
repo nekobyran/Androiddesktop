@@ -355,6 +355,15 @@ class BorderlessDesktopWindow(
         )
     }
 
+    internal fun visibleCornerRadius(): Float {
+        val outline = background as? android.graphics.drawable.GradientDrawable
+        val frame = outline?.cornerRadius ?: DesktopShape.px(context).toFloat()
+        if (outline?.alpha != 0) return frame
+        val content = contentHost.getChildAt(0)
+        val inner = content?.background as? android.graphics.drawable.GradientDrawable
+        return if (content?.clipToOutline == true && inner != null) maxOf(frame, inner.cornerRadius) else frame
+    }
+
     fun setContent(content: View) {
         (content.parent as? ViewGroup)?.removeView(content)
         contentHost.removeAllViews()
