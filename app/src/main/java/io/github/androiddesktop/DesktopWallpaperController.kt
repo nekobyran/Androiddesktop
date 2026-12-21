@@ -509,10 +509,9 @@ class DesktopWallpaperController(
         }
     }
 
-    internal fun overviewImage(scale: WallpaperScaleMode): Drawable {
-        // Preserve independent still-image framing when it differs from the desktop.
-        if (videoWallpaper == null && htmlWallpaper == null &&
-            (scale != renderSettings.scaleMode || renderSettings.blurRadiusDp != 0)) {
+    internal fun overviewImage(): Drawable {
+        // Share decoded pixels, not the desktop transition or its scale and blur.
+        if (videoWallpaper == null && htmlWallpaper == null) {
             return front.drawable?.constantState?.newDrawable(context.resources)?.mutate()
                 ?: DesktopWallpaperDrawable()
         }
@@ -586,20 +585,8 @@ class DesktopWallpaperController(
             incoming.alpha = 0f
             front = incoming
             back = outgoing
-            val shader = if (Build.VERSION.SDK_INT >= 33 && effect != PaperEffect.Fade && host.isHardwareAccelerated)
-                WallpaperMask(incoming, outgoing, effect, renderSettings) else null
-            val animation = android.animation.ValueAnimator.ofFloat(0f, 1f)
+            val animation = wallpaperBlend(incoming, outgoing, config, effect, durationMs, renderSettings)
             motion = animation
-            animation.duration = durationMs.toLong()
-            animation.interpolator = android.view.animation.LinearInterpolator()
-            animation.addUpdateListener {
-                val elapsed = kotlin.math.round(it.animatedFraction.toDouble() * durationMs)
-                val p = config.progress(context, elapsed / durationMs).toFloat()
-                if (Build.VERSION.SDK_INT >= 33 && shader != null) {
-                    shader.render(p)
-                    incoming.alpha = 1f
-                } else incoming.alpha = p
-            }
             animation.addListener(object : android.animation.AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: android.animation.Animator) {
                     val next = pending

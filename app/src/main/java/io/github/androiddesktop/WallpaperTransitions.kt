@@ -80,18 +80,46 @@ data class WallpaperTransitions(
     }
 }
 
+internal fun wallpaperBlend(
+    incoming: android.widget.ImageView,
+    outgoing: android.widget.ImageView,
+    config: WallpaperTransitions,
+    effect: PaperEffect,
+    durationMs: Int,
+    settings: WallpaperRenderSettings,
+): android.animation.ValueAnimator {
+    val shader = if (Build.VERSION.SDK_INT >= 33 && effect != PaperEffect.Fade && incoming.isHardwareAccelerated)
+        WallpaperMask(incoming, outgoing, effect, settings) else null
+    return android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
+        duration = durationMs.toLong()
+        interpolator = android.view.animation.LinearInterpolator()
+        addUpdateListener {
+            val elapsed = kotlin.math.round(it.animatedFraction.toDouble() * durationMs)
+            val p = config.progress(incoming.context, elapsed / durationMs).toFloat()
+            if (Build.VERSION.SDK_INT >= 33 && shader != null) {
+                shader.render(p)
+                incoming.alpha = 1f
+            } else incoming.alpha = p
+        }
+    }
+}
+
 internal fun LinearLayout.transitionRows(
     config: WallpaperTransitions,
     row: () -> PreferenceRow,
     reset: (String, Boolean, () -> Unit) -> View,
     dialogs: DesktopMaterialDialogHost,
     duration: () -> Int,
+    overviewRandom: Boolean,
     change: (Boolean, WallpaperTransitions.() -> WallpaperTransitions) -> Unit,
 ) {
     fun text(label: String) = context.desktopText(label)
-    addView(row().choice(reset, text("壁纸转场"), PaperEffect.available, config.effect,
-        { text(it.label) }, PaperEffect.Fade) { effect -> change(true) { copy(effect = effect) } })
-    if (config.effect == PaperEffect.Random) {
+    effectRows("壁纸转场", config.effect, row, reset) { next ->
+        change(!overviewRandom && (next == PaperEffect.Random || config.effect == PaperEffect.Random)) {
+            copy(effect = next)
+        }
+    }
+    if (config.effect == PaperEffect.Random || overviewRandom) {
         for (item in PaperEffect.pool) {
             addView(row().toggle(reset, text(item.label), null, item in config.included, true) { button ->
                 button.setOnCheckedChangeListener { _, enabled ->

@@ -849,13 +849,18 @@ class DesktopSettingsPanel(
         }
         if (state.wallpaperMode == DesktopWallpaperMode.Remote) addView(remoteWallpaperEditor())
         transitionRows(state.wallpaperTransitions, ::preferenceRow, ::resetControl, dialogHost,
-            { state.wallpaperCrossfadeMs }) { rebuild, transform ->
+            { state.wallpaperCrossfadeMs }, state.overviewPaper.enabled && state.overviewPaper.effect == PaperEffect.Random) { rebuild, transform ->
             update { copy(wallpaperTransitions = wallpaperTransitions.transform()) }
             if (rebuild) renderCategory(Category.Wallpaper, false)
         }
         addView(sliderRow(ui("壁纸转场时长"), state.wallpaperCrossfadeMs, 0, 5000, " ms", default = DesktopCustomization.Default.wallpaperCrossfadeMs, step = 50) {
             update { copy(wallpaperCrossfadeMs = it) }
         })
+        if (state.displayMode == DesktopDisplayMode.Desktop) {
+            addView(actionRow(ui("概览壁纸"), ui("单独设置概览图片、缩放与转场类型"), R.drawable.ic_wallpaper_24) {
+                openPage(Category.Window.name, "概览壁纸")
+            })
+        }
         addView(choiceRow(ui("壁纸缩放方式"), WallpaperScaleMode.ordered, state.wallpaperScaleMode, ::wallpaperScaleModeLabel, default = DesktopCustomization.Default.wallpaperScaleMode) {
             update { copy(wallpaperScaleMode = it) }
         })
@@ -1784,6 +1789,12 @@ class DesktopSettingsPanel(
             })
             addView(actionRow(ui("管理壁纸图片"), ui("在壁纸设置中添加本地图片")) { openPage(Category.Wallpaper.name) })
         }
+        effectRows("概览壁纸转场", paper.effect, ::preferenceRow, ::resetControl) { next ->
+            change { copy(effect = next) }
+        }
+        addView(actionRow(ui("共用转场参数"), ui("在壁纸页调整时长、缓动曲线和随机候选"), R.drawable.ic_tune_24) {
+            openPage(Category.Wallpaper.name, "壁纸转场")
+        })
         addView(choiceRow(ui("概览壁纸缩放"), WallpaperScaleMode.ordered, selected.scale ?: paper.scale,
             ::wallpaperScaleModeLabel, defaults.scale.takeIf { key.isEmpty() }) {
             change(key.isNotEmpty()) { choose(key, mode = it) }

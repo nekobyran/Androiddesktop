@@ -872,6 +872,55 @@ class SettingsStateConsistencyTest {
     }
 
     @Test
+    fun transitionSegmentLayout() {
+        org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT >= 33)
+        onMain {
+            val group = PaperEffectGroup(themedContext, "Overview", PaperEffect.Fade) {}
+            val density = group.resources.displayMetrics.density
+            val width = (720 * density).toInt()
+            fun layout() {
+                group.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+                group.layout(0, 0, width, group.measuredHeight)
+            }
+            layout()
+            assertEquals(2, group.childCount)
+            val top = (group.getChildAt(0) as ViewGroup).getChildAt(0) as ViewGroup
+            val bottom = (group.getChildAt(1) as ViewGroup).getChildAt(0) as ViewGroup
+            assertEquals(5, top.childCount)
+            assertEquals(4, bottom.childCount)
+            assertEquals(84 * density, group.height.toFloat(), 1.5f)
+            val target = top.getChildAt(3)
+            val initial = target.width
+            val image = Bitmap.createBitmap(width, group.height * 2, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(image)
+            canvas.drawColor(Material3Tokens.SurfaceContainer)
+            group.draw(canvas)
+            for (strip in listOf(top, bottom)) {
+                for (i in 0 until strip.childCount) {
+                    val button = strip.getChildAt(i) as android.widget.TextView
+                    val bounds = Rect(0, 0, button.width, button.height)
+                    group.offsetDescendantRectToMyCoords(button, bounds)
+                    val ink = button.currentTextColor
+                    val inkPixels = (bounds.top until bounds.bottom).sumOf { y ->
+                        (bounds.left until bounds.right).count { x -> image.getPixel(x, y) == ink }
+                    }
+                    assertTrue("Missing label ${button.text} in $bounds", inkPixels > 4)
+                }
+            }
+            target.isPressed = true
+            layout()
+            assertEquals(10 * density, (target.width - initial).toFloat(), 1f)
+            assertEquals(.97f, target.scaleX, .0001f)
+            canvas.translate(0f, group.height.toFloat())
+            group.draw(canvas)
+            context.openFileOutput("effects174.png", Context.MODE_PRIVATE).use {
+                assertTrue(image.compress(Bitmap.CompressFormat.PNG, 100, it))
+            }
+        }
+    }
+
+    @Test
     fun wallpaperTransitionPreferences() {
         org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT >= 33)
         val random = WallpaperTransitions(PaperEffect.Random, PaperEasing.Bezier, setOf(PaperEffect.Iris))
@@ -886,7 +935,22 @@ class SettingsStateConsistencyTest {
             val settings = panel(mutableListOf())
             renderCategory(settings, "Wallpaper")
             assertEquals(420, store.load().wallpaperCrossfadeMs)
-            selectChoice(settings, settings.context.desktopText("壁纸转场"), PaperEffect.available.indexOf(PaperEffect.Wipe))
+            val label = settings.context.desktopText("壁纸转场") + " · " + settings.context.desktopText("擦除")
+            requireNotNull(panelContentDescription(settings, label)).performClick()
+            assertEquals(PaperEffect.Wipe, store.load().wallpaperTransitions.effect)
+            store.save(store.load().copy(displayMode = DesktopDisplayMode.Desktop,
+                overviewPaper = OverviewPaper(enabled = true)))
+            val window = panel(mutableListOf())
+            renderCategory(window, "Window")
+            val title = window.context.desktopText("概览壁纸转场")
+            val disc = requireNotNull(panelContentDescription(window, title + " · " + window.context.desktopText("圆形展开")))
+            assertTrue(disc.performClick())
+            assertTrue(disc.isSelected)
+            assertEquals(PaperEffect.Disc, store.load().overviewPaper.effect)
+            assertEquals(PaperEffect.Wipe, store.load().wallpaperTransitions.effect)
+            assertEquals(random.included, store.load().wallpaperTransitions.included)
+            requireNotNull(panelContentDescription(window, window.context.desktopText("恢复默认值，%s").format(title))).performClick()
+            assertEquals(PaperEffect.Fade, store.load().overviewPaper.effect)
             assertEquals(PaperEffect.Wipe, store.load().wallpaperTransitions.effect)
         }
     }

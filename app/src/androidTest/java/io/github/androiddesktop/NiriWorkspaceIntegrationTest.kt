@@ -233,7 +233,10 @@ class NiriWorkspaceIntegrationTest {
     @Test
     fun editedWallpaperTransitionOutput() = checkWallpaperOutput(true)
 
-    private fun checkWallpaperOutput(custom: Boolean) {
+    @Test
+    fun overviewTransitionOutput() = checkWallpaperOutput(false, overview = true)
+
+    private fun checkWallpaperOutput(custom: Boolean, overview: Boolean = false) {
         assumeTrue(android.os.Build.VERSION.SDK_INT >= 33)
         assumeFalse(AppMotion.reducedMotion(context))
         lateinit var desktop: MainActivity.DesktopHost
@@ -242,10 +245,12 @@ class NiriWorkspaceIntegrationTest {
         val show = DesktopWallpaperController::class.java.getDeclaredMethod("showDrawable",
             android.graphics.drawable.Drawable::class.java, Int::class.javaPrimitiveType).apply { isAccessible = true }
         val motion = DesktopWallpaperController::class.java.getDeclaredField("motion").apply { isAccessible = true }
+        var backdrop: OverviewWallpaper? = null
         fun display(color: Int, duration: Int) {
             show.invoke(controller, android.graphics.drawable.ColorDrawable(color), duration)
         }
-        fun animation() = motion.get(controller) as android.animation.ValueAnimator
+        fun animation(): android.animation.ValueAnimator = if (overview) readField(requireNotNull(backdrop), "motion")
+            else motion.get(controller) as android.animation.ValueAnimator
         val width = 128
         val height = 80
         val output = android.graphics.Bitmap.createBitmap(width, height, android.graphics.Bitmap.Config.ARGB_8888)
@@ -283,9 +288,20 @@ class NiriWorkspaceIntegrationTest {
                             wallpaperTransitions = if (custom) WallpaperTransitions(
                                 effect, PaperEasing.Bezier, curve = WallpaperBezier(.25,.1,.25,1.0)
                             ) else WallpaperTransitions(effect, PaperEasing.Sine))
-                        controller.updateTransitions(config)
+                        backdrop?.let { surface.removeView(it) }
+                        controller.updateTransitions(if (overview) config.copy(
+                            wallpaperTransitions = config.wallpaperTransitions.copy(effect = PaperEffect.None)
+                        ) else config)
                         display(red, 0)
+                        if (overview) {
+                            backdrop = OverviewWallpaper(desktop.hostActivity, config.copy(
+                                wallpaperTransitions = config.wallpaperTransitions.copy(effect = PaperEffect.None),
+                                overviewPaper = OverviewPaper(enabled = true, effect = effect),
+                            ), null, controller)
+                            surface.addView(backdrop, FrameLayout.LayoutParams(-1, -1))
+                        }
                         display(blue, 1000)
+                        if (overview) assertTrue(motion.get(controller) == null)
                         animation().pause()
                     }
                     val mid = frame(500)
@@ -302,7 +318,23 @@ class NiriWorkspaceIntegrationTest {
                     })
                     runOnMain { animation().end() }
                 }
-                if (!custom) runOnMain {
+                if (overview) runOnMain {
+                    display(red, 1000)
+                    val first = animation()
+                    first.pause()
+                    display(blue, 1000)
+                    display(android.graphics.Color.GREEN, 1000)
+                    first.end()
+                    animation().end()
+                    val active = requireNotNull(backdrop)
+                    assertEquals(android.graphics.Color.GREEN,
+                        (active.image.drawable as android.graphics.drawable.ColorDrawable).color)
+                    display(red, 1000)
+                    val last = animation()
+                    surface.removeView(active)
+                    assertFalse(last.isRunning)
+                    assertTrue(controller.overviewChanged == null)
+                } else if (!custom) runOnMain {
                     controller.updateTransitions(desktop.customization.copy(wallpaperTransitions = WallpaperTransitions()))
                     display(red, 1000)
                     val first = animation()

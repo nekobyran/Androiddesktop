@@ -5,6 +5,9 @@ import android.content.SharedPreferences
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.drawable.Drawable
+import android.graphics.drawable.BitmapDrawable
+import android.animation.ValueAnimator
+import androidx.core.animation.doOnEnd
 import android.os.Build
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -21,6 +24,7 @@ data class OverviewPaper(
     val contrast: Int = 100,
     val perDisplay: Boolean = false,
     val screens: Map<String, ScreenPaper> = emptyMap(),
+    val effect: PaperEffect = PaperEffect.Fade,
 ) {
     internal fun resolve(key: String, images: List<String>): ScreenPaper {
         val override = if (perDisplay) screens[key] else null
@@ -40,6 +44,7 @@ data class OverviewPaper(
         .putBoolean("overview_per_display", perDisplay)
         .putString("overview_screens", ScreenPaper.encode(screens))
         .putBoolean("overview_enabled", enabled)
+        .putString("overview_transition", effect.key)
         .putBoolean("overview_follow", follow)
         .putString("overview_source", source)
         .putString("overview_scale", scale.name)
@@ -53,6 +58,8 @@ data class OverviewPaper(
             perDisplay = prefs.getBoolean("overview_per_display", false),
             screens = ScreenPaper.decode(prefs.getString("overview_screens", null) ?: "{}"),
             enabled = prefs.getBoolean("overview_enabled", false),
+            effect = PaperEffect.available.firstOrNull { it.key == prefs.getString("overview_transition", null) }
+                ?: PaperEffect.Fade,
             follow = prefs.getBoolean("overview_follow", true),
             source = prefs.getString("overview_source", null) ?: BUILT_IN_WALLPAPER_ID,
             scale = WallpaperScaleMode.parse(prefs.getString("overview_scale", null))
@@ -77,6 +84,13 @@ internal class OverviewWallpaper(
     private var selection = style.resolve("", images)
     private var screen: String? = null
     val image = WallpaperImageView(context)
+    private val outgoing = WallpaperImageView(context).apply { visibility = INVISIBLE }
+    private val composition = FrameLayout(context)
+    private val transition = state.wallpaperTransitions.copy(effect = style.effect)
+    private val durationMs = state.wallpaperCrossfadeMs
+    private var motion: ValueAnimator? = null
+    private var queued: Drawable? = null
+    private var showingSource = current != null
     private val overflow = if (style.blur > 0 && Build.VERSION.SDK_INT >= 31)
         (64 * resources.displayMetrics.density).roundToInt() else 0
 
@@ -98,19 +112,68 @@ internal class OverviewWallpaper(
         )))
         if (style.saturation != 100 || style.contrast != 100 || style.dim != 0) {
             image.colorFilter = ColorMatrixColorFilter(colors)
+            outgoing.colorFilter = ColorMatrixColorFilter(colors)
         }
         if (Build.VERSION.SDK_INT >= 31 && overflow > 0) {
             val radius = 64f * style.blur / 100f
-            image.setRenderEffect(android.graphics.RenderEffect.createBlurEffect(
+            composition.setRenderEffect(android.graphics.RenderEffect.createBlurEffect(
                 radius, radius, android.graphics.Shader.TileMode.CLAMP))
         }
-        addView(image, LayoutParams(-1, -1).apply {
+        composition.addView(outgoing, LayoutParams(-1, -1))
+        composition.addView(image, LayoutParams(-1, -1))
+        addView(composition, LayoutParams(-1, -1).apply {
             setMargins(-overflow, -overflow, -overflow, -overflow)
         })
     }
 
     private val refresh: () -> Unit = {
-        if (controller != null) image.setImageDrawable(controller.overviewImage(selection.scale ?: style.scale))
+        if (controller != null) show(controller.overviewImage())
+    }
+
+    private fun show(next: Drawable) {
+        val previous = image.drawable
+        // A live wallpaper layer points to the current video/WebView, never to a frozen outgoing frame.
+        val live = next is eightbitlab.com.blurview.WallpaperLayerDrawable ||
+            previous is eightbitlab.com.blurview.WallpaperLayerDrawable
+        if (motion != null && !live) {
+            queued = next
+            return
+        }
+        if (showingSource && ((previous is BitmapDrawable && next is BitmapDrawable && previous.bitmap === next.bitmap) ||
+            (previous is DesktopWallpaperDrawable && next is DesktopWallpaperDrawable))) return
+        val effect = transition.pick()
+        val animate = showingSource && previous != null && !live && durationMs > 0 &&
+            effect != PaperEffect.None && !AppMotion.reducedMotion(context)
+        showingSource = true
+        stopBlend()
+        image.setImageDrawable(next)
+        if (!animate) return
+        outgoing.mode = image.mode
+        outgoing.setImageDrawable(previous)
+        outgoing.visibility = VISIBLE
+        image.alpha = 0f
+        val animation = wallpaperBlend(image, outgoing, transition, effect, durationMs, WallpaperRenderSettings.Default)
+        motion = animation
+        animation.doOnEnd {
+            val pending = queued
+            stopBlend()
+            if (pending != null) show(pending)
+        }
+        animation.start()
+    }
+
+    private fun stopBlend() {
+        queued = null
+        motion?.removeAllListeners()
+        motion?.cancel()
+        motion = null
+        if (Build.VERSION.SDK_INT >= 31) {
+            image.setRenderEffect(null)
+            outgoing.setRenderEffect(null)
+        }
+        image.alpha = 1f
+        outgoing.visibility = INVISIBLE
+        outgoing.setImageDrawable(null)
     }
 
     override fun onAttachedToWindow() {
@@ -135,14 +198,15 @@ internal class OverviewWallpaper(
             refresh()
         } else {
             if (controller != null && controller.overviewChanged === refresh) controller.overviewChanged = null
-            image.setImageDrawable(DesktopWallpaperDrawable())
+            if (!showingSource || selected.source == BUILT_IN_WALLPAPER_ID) show(DesktopWallpaperDrawable())
             loadStillWallpaper(image, selected.source) { bitmap ->
-                if (selection === selected) image.setImageBitmap(bitmap)
+                if (isAttachedToWindow && selection === selected) show(BitmapDrawable(resources, bitmap))
             }
         }
     }
 
     override fun onDetachedFromWindow() {
+        stopBlend()
         screen = null
         if (controller != null && controller.overviewChanged === refresh) controller.overviewChanged = null
         super.onDetachedFromWindow()

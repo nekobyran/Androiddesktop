@@ -604,3 +604,13 @@ Android 15 上 pluginControlsAndReset 验证了搜索、顶部 Dock 占位释放
 - 这不是通用 Git 客户端。不支持 SSH、私有仓库授权、其他 Git 服务的仓库克隆、本地目录导入和自动检查远端版本。可通过手动再次选择同一插件包更新。
 
 Android 15 的 settingsPluginInstallLifecycle 使用真实设置面板和 hegimi 宿主，以测试回调代替系统选文件操作。检查输入框高度和宽度上限、清空禁用安装、取消、停用安装不启动宿主、二次确认前旧版保留、替换后运行时激活、从设置停用后运行时移除。样本只含主题颜色，无脚本。githubPluginArchive 通过仓库地址转换、单目录解包、混合根目录和深层文件拒绝。原图为 test/longterm/install173.png。测试只读模拟器曾在低存储下回收测试包，移到应用私有文件目录后通过。另观察到 ShellCoreMain.runRelay 连接被拒的独立进程日志，未对特权通道作通过声明。桌面端请求归档地址返回 302 后为 ZIP，未验证 Android 联网安装、浏览器和其他网页窗口刷新、系统文件选择交互或与上游逐帧画面一致。
+
+## 0.6.3 概览壁纸转场与分段按钮
+
+在「设置 → niri 窗口管理」启用概览壁纸后，可单独选择概览的转场类型。壁纸页也有跳转入口。默认淡入淡出。参照 [概览背景层](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/plugins/wallpaper/OverviewWallpaper.qml) 和 [配置](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/services/PersonalizationConfig.qml#L198-L214)，桌面和概览分别保存效果，共用时长、缓动和随机候选。任一已启用的背景使用随机模式时，壁纸页都能修改候选范围。单项还原不改另一处选择。
+
+跟随桌面图片时复用解码后的位图，单独执行概览的缩放和转场，不采集桌面窗口，也不对桌面合成中的中间帧再做一次转场。概览转场期间只保留最后一次待切换图片，退出释放旧图和回调。模糊施加在合成结果上。视频和网页仍复用实时图层，切入和切出动态来源时直接切换。Android 13 及以上硬件加速时提供七种效果及随机、无转场，旧系统提供淡入淡出和无转场。Android 的背景随概览窗口挂载，不像上游那样在独立 Wayland 层常驻，概览关闭期间不播放切换动画。
+
+[转场选择区](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/plugins/wallpaper/WallpaperPage.qml#L805-L838) 使用两行 [分段按钮](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/ui/StyledButtonGroup.qml)。首行五项、次行四项。按钮高 40 dp，间隔 4 dp，文字两侧共留 24 dp。按下增加 10 dp 宽度并缩至 0.97。300 毫秒形状动画使用 Qt 6.10.2 的双段 emphasized 曲线，色彩过渡为 200 毫秒。窄窗允许横向滚动。settings-motion.dat 末尾追加 301 个双精度采样和长度字段，新增 2412 字节，已有部分逐字节不变。
+
+Android 15 验收共七项。wallpaperTransitionPreferences 验证两处选择和单项还原。transitionSegmentLayout 检查布局、按压尺寸、缩放和九项文字像素，原尺寸见 test/longterm/effects174.png。overviewTransitionOutput 在桌面转场关闭时用 PixelCopy 分别读取七种效果的中间帧，检查颜色范围、最后请求、退出清理。wallpaperTransitionOutput 检查复用后的桌面输出。overviewWallpaperControlsAndEffects、independentOverviewImage 和 liveOverviewWallpaper 分别覆盖颜色处理、独立位图及视频与网页来源切换。中点检查不能证明 Qt 与 Android 的整段动画逐帧相同。

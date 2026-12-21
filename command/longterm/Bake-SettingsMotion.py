@@ -34,3 +34,10 @@ with output.open("wb") as stream:
         stream.write(struct.pack(">i", duration))
         for ms in range(duration + 1):
             stream.write(struct.pack(">d", curve.valueForProgress(ms / duration)))
+    # StyledButtonGroup uses elementResize, the two segments of Animations.emphasized.
+    curve = QEasingCurve(QEasingCurve.Type.BezierSpline)
+    curve.addCubicBezierSegment(QPointF(.05, 0), QPointF(.1333, .06), QPointF(.1667, .4))
+    curve.addCubicBezierSegment(QPointF(.2083, .82), QPointF(.25, 1), QPointF(1, 1))
+    stream.write(struct.pack(">i", 300))
+    for ms in range(301):
+        stream.write(struct.pack(">d", curve.valueForProgress(ms / 300)))
