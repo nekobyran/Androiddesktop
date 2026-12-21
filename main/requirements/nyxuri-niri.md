@@ -524,3 +524,11 @@ Android 15 的 wallpaperFillModes 验证桌面和概览七种选项的保存与�
 Android 13 及以上的硬件画布支持淡入淡出、擦除、圆形展开、条纹、光圈绽放、像素化和传送门。随机模式可选择参与的效果，全部取消时恢复完整集合。使用 Android RuntimeShader 独立实现遮罩，按当前视图尺寸取样。早期系统保留无转场和淡入淡出。旧图在淡入时保持不透明，连选时先完成当前过渡，再处理最后一个候选。切换到视频或网页时停止图片过渡。
 
 Android 15 的 wallpaperTransitionOutput 用 PixelCopy 在 128 × 80 的红蓝图层间采集七种转场的中点，检查空间遮罩、亮度和淡入混合，另检查连选及立即切换。wallpaperTransitionPreferences 验收设置和时长读回。wallpaperEasingSamples 与 Compare-WallpaperEasing.py 对照 Qt 6.10.2，在 1000 毫秒内每毫秒取样。九条曲线共 9009 个单精度数，36036 字节相同。贝塞尔使用上游默认控制点，不含可拖动曲线编辑器。此结果不代表任意时长的实际显示时刻、独立概览转场或七种着色器整段画面逐帧相同。
+
+## 0.5.6 的转场曲线编辑器
+
+「设置 → 壁纸 → 转场缓动」可正向播放、暂停和反向播放。选择「贝塞尔曲线」后可拖动两个方形控制点、翻转、复制坐标或打开编辑窗口。输入四个坐标或 cubic-bezier(...)，终点固定为 (1, 1)。控制点纵坐标可越界，但整条曲线须留在单位方框内，横向不得折返。直接拖动在松手时提交，取消手势时恢复原值。编辑窗口中的修改需按保存才提交。切换预设后仍保留之前的自定义值。
+
+参照 [BezierCurveEditor](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/plugins/wallpaper/BezierCurveEditor.qml) 的 14 dp 图内留白、120 段曲线、18 dp 命中距离和播放规则。宽窗图表最大 420 dp，控制栏宽 172 dp，内容不足 428 dp 时改为上下排列。自定义曲线反解使用 Cardano 方法，数值精度参照 [Qt 6.10.2 QEasingCurve](https://github.com/qt/qtbase/blob/v6.10.2/src/corelib/tools/qeasingcurve.cpp#L598-L846) 的立方根初值、单次 Halley 修正、三实根拟合和降阶阈值。
+
+Android 15 的 editWallpaperCurve 验收拖动、取消、翻转、预设切换、坐标校验及保存，360 和 720 dp 原图为 test/longterm/curve167-360.png 与 curve167-720.png。editedWallpaperTransitionOutput 通过实际窗口红蓝淡入中点验证自定义曲线生效。editedCurveSamples 与 Compare-EditedBezier.py 在六条曲线上各取 1001 个时刻，6006 个单精度样本共 24024 字节相同。此结论不涵盖任意输入、编辑窗口缩放平移、翻转过程和整屏逐帧渲染。

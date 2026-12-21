@@ -49,7 +49,12 @@ data class WallpaperTransitions(
     val effect: PaperEffect = PaperEffect.Fade,
     val easing: PaperEasing = PaperEasing.Sine,
     val included: Set<PaperEffect> = PaperEffect.pool.toSet(),
+    val curve: WallpaperBezier = WallpaperBezier.Default,
 ) {
+    fun progress(context: android.content.Context, t: Double): Double =
+        if (easing == PaperEasing.Bezier && curve != WallpaperBezier.Default) curve.valueAt(t)
+        else easing.sample(context, t)
+
     fun pick(): PaperEffect = when {
         effect !in PaperEffect.available -> PaperEffect.Fade
         effect == PaperEffect.Random -> included.ifEmpty { PaperEffect.pool }.random()
@@ -59,6 +64,7 @@ data class WallpaperTransitions(
     internal fun save(editor: SharedPreferences.Editor) = editor
         .putString("wallpaper_transition", effect.key)
         .putString("wallpaper_easing", easing.key)
+        .putString("wallpaper_bezier", curve.encode())
         .putStringSet("wallpaper_included", included.map { it.key }.toSet())
 
     companion object {
@@ -68,6 +74,7 @@ data class WallpaperTransitions(
                 PaperEffect.entries.firstOrNull { it.key == prefs.getString("wallpaper_transition", null) } ?: PaperEffect.Fade,
                 PaperEasing.entries.firstOrNull { it.key == prefs.getString("wallpaper_easing", null) } ?: PaperEasing.Sine,
                 PaperEffect.pool.filter { it.key in included }.ifEmpty { PaperEffect.pool }.toSet(),
+                WallpaperBezier.parse(prefs.getString("wallpaper_bezier", null)) ?: WallpaperBezier.Default,
             )
         }
     }
@@ -77,21 +84,28 @@ internal fun LinearLayout.transitionRows(
     config: WallpaperTransitions,
     row: () -> PreferenceRow,
     reset: (String, Boolean, () -> Unit) -> View,
-    change: (WallpaperTransitions) -> Unit,
+    dialogs: DesktopMaterialDialogHost,
+    duration: () -> Int,
+    change: (Boolean, WallpaperTransitions.() -> WallpaperTransitions) -> Unit,
 ) {
     fun text(label: String) = context.desktopText(label)
     addView(row().choice(reset, text("壁纸转场"), PaperEffect.available, config.effect,
-        { text(it.label) }, PaperEffect.Fade) { change(config.copy(effect = it)) })
+        { text(it.label) }, PaperEffect.Fade) { effect -> change(true) { copy(effect = effect) } })
     if (config.effect == PaperEffect.Random) {
         for (item in PaperEffect.pool) {
             addView(row().toggle(reset, text(item.label), null, item in config.included, true) { button ->
                 button.setOnCheckedChangeListener { _, enabled ->
                     val items = if (enabled) config.included + item else config.included - item
-                    change(config.copy(included = items.ifEmpty { PaperEffect.pool.toSet() }))
+                    change(true) { copy(included = items.ifEmpty { PaperEffect.pool.toSet() }) }
                 }
             })
         }
     }
-    addView(row().choice(reset, text("转场缓动"), PaperEasing.entries, config.easing,
-        { text(it.label) }, PaperEasing.Sine) { change(config.copy(easing = it)) })
+    addView(row().apply {
+        orientation = LinearLayout.VERTICAL
+        addView(WallpaperCurveEditor(context, config, dialogs, duration,
+            setMode = { mode -> change(true) { copy(easing = mode) } },
+            save = { shape -> change(false) { copy(curve = shape) } }
+        ), LinearLayout.LayoutParams(-1, -2))
+    })
 }

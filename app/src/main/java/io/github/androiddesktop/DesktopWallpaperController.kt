@@ -594,7 +594,7 @@ class DesktopWallpaperController(
             animation.interpolator = android.view.animation.LinearInterpolator()
             animation.addUpdateListener {
                 val elapsed = kotlin.math.round(it.animatedFraction.toDouble() * durationMs)
-                val p = config.easing.sample(context, elapsed / durationMs).toFloat()
+                val p = config.progress(context, elapsed / durationMs).toFloat()
                 if (Build.VERSION.SDK_INT >= 33 && shader != null) {
                     shader.render(p)
                     incoming.alpha = 1f

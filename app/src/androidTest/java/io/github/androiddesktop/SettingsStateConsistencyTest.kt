@@ -604,6 +604,102 @@ class SettingsStateConsistencyTest {
     }
 
     @Test
+    fun editWallpaperCurve() {
+        assertTrue(WallpaperBezier.Default.valid())
+        assertTrue(WallpaperBezier.parse("1.5,0,-1,1") == null)
+        assertTrue(WallpaperBezier.parse("0.2,5,0.9,1") == null)
+        assertTrue(WallpaperBezier.parse("0,0,NaN,1") == null)
+        val custom = requireNotNull(WallpaperBezier.parse("cubic-bezier(0.25,0.1,0.25,1)"))
+        assertEquals(custom, WallpaperBezier.parse("[0.25, 0.1, 0.25, 1, 1, 1]"))
+        val config = WallpaperTransitions(easing = PaperEasing.Bezier, curve = custom)
+        store.save(originalCustomization.copy(wallpaperTransitions = config))
+        assertEquals(config, store.load().wallpaperTransitions)
+        onMain {
+            val settings = panel(mutableListOf())
+            renderCategory(settings, "Wallpaper")
+            val edit = requireNotNull(panelContentDescription(settings, themedContext.desktopText("编辑贝塞尔曲线")))
+            assertTrue(edit.isEnabled)
+            val flip = requireNotNull(panelContentDescription(settings, themedContext.desktopText("翻转曲线")))
+            assertTrue(flip.performClick())
+            assertEquals(custom.flipped(), store.load().wallpaperTransitions.curve)
+            selectChoice(settings, themedContext.desktopText("转场缓动"), PaperEasing.Quad.ordinal)
+            assertEquals(custom.flipped(), store.load().wallpaperTransitions.curve)
+            assertEquals(PaperEasing.Quad, store.load().wallpaperTransitions.easing)
+            lateinit var dialog: DesktopMaterialDialogSpec
+            val host = object : DesktopMaterialDialogHost {
+                override fun showDesktopMaterialDialog(spec: DesktopMaterialDialogSpec): DesktopMaterialDialogHandle {
+                    dialog = spec
+                    return DesktopMaterialDialogHandle()
+                }
+            }
+            var saved = custom
+            val editor = WallpaperCurveEditor(themedContext, config, host, { 1000 }, {}, { saved = it })
+            fun button(name: String) = requireNotNull(panelContentDescription(editor, themedContext.desktopText(name)))
+            val density = editor.resources.displayMetrics.density
+            val section = editor.getChildAt(1) as ViewGroup
+            val plot = section.getChildAt(0) as WallpaperCurvePlot
+            for (width in listOf(360, 720)) {
+                val w = (width * density).toInt()
+                editor.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+                editor.layout(0, 0, w, editor.measuredHeight)
+                assertEquals(plot.width, plot.height)
+                assertTrue(section.getChildAt(1).right <= w)
+                val pixels = Bitmap.createBitmap(w, editor.height, Bitmap.Config.ARGB_8888)
+                val canvas = Canvas(pixels)
+                canvas.drawColor(Material3Tokens.SurfaceContainer)
+                editor.draw(canvas)
+                context.openFileOutput("curve167-$width.png", Context.MODE_PRIVATE).use {
+                    assertTrue(pixels.compress(Bitmap.CompressFormat.PNG, 100, it))
+                }
+            }
+            fun touch(action: Int, x: Float, y: Float) {
+                val inset = density * 14
+                val side = plot.width - 2 * inset
+                val e = MotionEvent.obtain(0,10,action,inset+x*side,inset+(1-y)*side,0)
+                assertTrue(plot.dispatchTouchEvent(e))
+                e.recycle()
+            }
+            touch(MotionEvent.ACTION_DOWN, .25f,.1f)
+            touch(MotionEvent.ACTION_MOVE, .5f,.5f)
+            touch(MotionEvent.ACTION_CANCEL,.5f,.5f)
+            assertEquals(custom, plot.curve)
+            touch(MotionEvent.ACTION_DOWN, .25f,.1f)
+            touch(MotionEvent.ACTION_MOVE, .5f,.5f)
+            touch(MotionEvent.ACTION_UP,.5f,.5f)
+            assertEquals(.5, saved.x1, .0001)
+            button("播放曲线").performClick()
+            if (!AppMotion.reducedMotion(themedContext)) button("暂停曲线").performClick()
+            button("反向播放").performClick()
+            if (!AppMotion.reducedMotion(themedContext)) button("暂停曲线").performClick()
+            button("编辑贝塞尔曲线").performClick()
+            val body = dialog.content as ViewGroup
+            val field = body.getChildAt(1) as com.google.android.material.textfield.TextInputLayout
+            field.editText!!.setText("2,0,3,0")
+            requireNotNull(dialog.positiveAction).onClick(DesktopMaterialDialogHandle())
+            assertTrue(field.error != null)
+            assertEquals(.5, saved.x1, .0001)
+            field.editText!!.setText(custom.encode())
+            requireNotNull(dialog.positiveAction).onClick(DesktopMaterialDialogHandle())
+            assertEquals(custom, saved)
+        }
+    }
+
+    @Test
+    fun editedCurveSamples() {
+        val curves = listOf(WallpaperBezier(.25,.1,.25,1.0), WallpaperBezier.Default.flipped(),
+            WallpaperBezier(0.0,0.0,1.0,1.0), WallpaperBezier(.2,.8,.2+1.0/3,.7),
+            WallpaperBezier(1.0/3,0.0,2.0/3,1.0), WallpaperBezier(.8,.1,.2,.9))
+        context.openFileOutput("bezier167.csv", Context.MODE_PRIVATE).bufferedWriter().use { out ->
+            for (shape in curves) {
+                assertTrue(shape.valid())
+                val config = WallpaperTransitions(easing = PaperEasing.Bezier, curve = shape)
+                for (ms in 0..1000) out.write("${shape.encode()},$ms,${config.progress(context,ms/1000.0).toFloat()}\n")
+            }
+        }
+    }
+
+    @Test
     fun wallpaperTransitionPreferences() {
         org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT >= 33)
         val random = WallpaperTransitions(PaperEffect.Random, PaperEasing.Bezier, setOf(PaperEffect.Iris))

@@ -841,9 +841,10 @@ class DesktopSettingsPanel(
             })
         }
         if (state.wallpaperMode == DesktopWallpaperMode.Remote) addView(remoteWallpaperEditor())
-        transitionRows(state.wallpaperTransitions, ::preferenceRow, ::resetControl) { next ->
-            update { copy(wallpaperTransitions = next) }
-            renderCategory(Category.Wallpaper, false)
+        transitionRows(state.wallpaperTransitions, ::preferenceRow, ::resetControl, dialogHost,
+            { state.wallpaperCrossfadeMs }) { rebuild, transform ->
+            update { copy(wallpaperTransitions = wallpaperTransitions.transform()) }
+            if (rebuild) renderCategory(Category.Wallpaper, false)
         }
         addView(sliderRow(ui("壁纸转场时长"), state.wallpaperCrossfadeMs, 0, 5000, " ms", default = DesktopCustomization.Default.wallpaperCrossfadeMs, step = 50) {
             update { copy(wallpaperCrossfadeMs = it) }

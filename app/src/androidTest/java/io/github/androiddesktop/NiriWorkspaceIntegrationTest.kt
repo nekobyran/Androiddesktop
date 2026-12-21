@@ -226,7 +226,12 @@ class NiriWorkspaceIntegrationTest {
     }
 
     @Test
-    fun wallpaperTransitionOutput() {
+    fun wallpaperTransitionOutput() = checkWallpaperOutput(false)
+
+    @Test
+    fun editedWallpaperTransitionOutput() = checkWallpaperOutput(true)
+
+    private fun checkWallpaperOutput(custom: Boolean) {
         assumeTrue(android.os.Build.VERSION.SDK_INT >= 33)
         assumeFalse(AppMotion.reducedMotion(context))
         lateinit var desktop: MainActivity.DesktopHost
@@ -270,10 +275,12 @@ class NiriWorkspaceIntegrationTest {
                 await("wallpaper output ready") { runOnMain { surface.width == width && surface.isHardwareAccelerated } }
                 val red = android.graphics.Color.RED
                 val blue = android.graphics.Color.BLUE
-                for (effect in PaperEffect.pool) {
+                for (effect in if (custom) listOf(PaperEffect.Fade) else PaperEffect.pool) {
                     runOnMain {
                         val config = desktop.customization.copy(wallpaperCrossfadeMs = 1000,
-                            wallpaperTransitions = WallpaperTransitions(effect, PaperEasing.Sine))
+                            wallpaperTransitions = if (custom) WallpaperTransitions(
+                                effect, PaperEasing.Bezier, curve = WallpaperBezier(.25,.1,.25,1.0)
+                            ) else WallpaperTransitions(effect, PaperEasing.Sine))
                         controller.updateTransitions(config)
                         display(red, 0)
                         display(blue, 1000)
@@ -282,7 +289,9 @@ class NiriWorkspaceIntegrationTest {
                     val mid = frame(500)
                     val min = mid.minOf { android.graphics.Color.blue(it) }
                     val max = mid.maxOf { android.graphics.Color.blue(it) }
-                    if (effect == PaperEffect.Fade || effect == PaperEffect.Pixelate) {
+                    if (custom) {
+                        assertTrue("custom midpoint $min..$max", min >= 202 && max <= 207)
+                    } else if (effect == PaperEffect.Fade || effect == PaperEffect.Pixelate) {
                         assertTrue("$effect midpoint $min..$max", min >= 125 && max <= 130)
                     } else assertTrue("$effect spatial mask $min..$max", min < 20 && max > 180)
                     assertTrue("$effect background leak", mid.all {
@@ -291,7 +300,7 @@ class NiriWorkspaceIntegrationTest {
                     })
                     runOnMain { animation().end() }
                 }
-                runOnMain {
+                if (!custom) runOnMain {
                     controller.updateTransitions(desktop.customization.copy(wallpaperTransitions = WallpaperTransitions()))
                     display(red, 1000)
                     val first = animation()

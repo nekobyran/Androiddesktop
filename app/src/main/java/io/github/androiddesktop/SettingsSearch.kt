@@ -192,7 +192,7 @@ internal object SettingsSearch {
         "壁纸缩放方式" to "双向平铺 横向平铺 纵向平铺 原尺寸居中 tile horizontally vertically pad",
         "壁纸转场时长" to "壁纸渐隐切换 crossfade duration",
         "壁纸转场" to "随机 淡入淡出 擦除 圆形展开 条纹 光圈绽放 像素化 传送门 random fade wipe disc stripes iris bloom pixelate portal",
-        "转场缓动" to "正弦 贝塞尔曲线 缓动 easing sine bezier",
+        "转场缓动" to "正弦 贝塞尔曲线 缓动 编辑贝塞尔曲线 翻转曲线 曲线坐标 反向播放 easing sine bezier bézier control points coordinates reverse playback",
         "概览壁纸缩放" to "双向平铺 横向平铺 纵向平铺 原尺寸居中 tile horizontally vertically pad",
         "仅模糊壁纸" to "wallpaper only xray x-ray",
         "内核版本" to "kernel linux",
