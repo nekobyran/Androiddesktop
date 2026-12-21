@@ -605,6 +605,46 @@ class SettingsStateConsistencyTest {
     }
 
     @Test
+    fun searchHighlightFrames() {
+        val reveal = SettingsReveal()
+        val output = context.openFileOutput("reveal180.bin", Context.MODE_PRIVATE)
+        java.io.DataOutputStream(output.buffered()).use { data ->
+            onMain {
+                val width = 240
+                val height = 112
+                val target = View(themedContext)
+                target.layout(0, 0, width, height)
+                val base = Material3Tokens.SurfaceContainer
+                data.writeInt(base)
+                data.writeInt(Material3Tokens.Primary)
+                val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                val canvas = Canvas(bitmap)
+                val pixels = IntArray(width * height)
+                for (hz in listOf(60, 90, 120)) {
+                    reveal.highlight(target, 2f)
+                    val animator = SettingsReveal::class.java.getDeclaredField("animation").run {
+                        isAccessible = true
+                        get(reveal) as android.animation.ValueAnimator
+                    }
+                    assertEquals(1300L, animator.duration)
+                    for (i in 0..hz * 13 / 10) {
+                        val time = (i * 1000L + hz / 2) / hz
+                        animator.currentPlayTime = time
+                        canvas.drawColor(base)
+                        target.draw(canvas)
+                        bitmap.getPixels(pixels, 0, width, 0, 0, width, height)
+                        if (time == 0L || time == 1300L) assertTrue(pixels.all { it == base })
+                        if (time == 200L) assertTrue(pixels[width * height / 2 + width / 2] != base)
+                        data.writeInt(time.toInt())
+                        for (pixel in pixels) data.writeInt(pixel)
+                    }
+                    reveal.cancel()
+                }
+            }
+        }
+    }
+
+    @Test
     fun liveAccountNetworkRefreshDoesNotReplaceHeader() {
         androidx.test.core.app.ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             lateinit var settings: DesktopSettingsPanel

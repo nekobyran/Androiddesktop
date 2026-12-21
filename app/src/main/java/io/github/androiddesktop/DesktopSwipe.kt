@@ -9,6 +9,7 @@ internal class DesktopSwipe {
     private val history = ArrayDeque<Sample>()
     private lateinit var start: Sample
     private var fingers = 0
+    val inProgress get() = fingers > 0
     private var density = 1f
     private var axis = 0
     private var before = false

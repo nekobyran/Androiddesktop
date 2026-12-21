@@ -736,6 +736,7 @@ internal fun MainActivity.DesktopHost.createManagedWindow(id: Int, content: View
     BorderlessDesktopWindow(
         context = this,
         windowId = id,
+        onPointerHover = windowManagementState.pointer::offer,
         onFocusRequested = { focusColumn(it) },
         onMinimizeRequested = { minimizeWindow(it) },
         onFullscreenRequested = { toggleFullscreenWindow(it) },

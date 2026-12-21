@@ -43,6 +43,7 @@ class BorderlessDesktopWindow(
     private val immersiveControls: Boolean = false,
     private val onUserResize: (Int, Int, Int) -> Unit = { _, _, _ -> },
     private val edgeResizeAllowed: () -> Boolean = { true },
+    private val onPointerHover: ((BorderlessDesktopWindow) -> Boolean)? = null,
 ) : FrameLayout(context) {
     private val density get() = resources.displayMetrics.density
     private val edgeHitPx get() = dp(28)
@@ -597,7 +598,11 @@ class BorderlessDesktopWindow(
         if (immersiveControls && fullscreen) {
             updateImmersiveControls(peek = event.actionMasked != MotionEvent.ACTION_HOVER_EXIT && event.y <= dp(44))
         }
-        return super.dispatchHoverEvent(event)
+        // Android can send a final MOVE outside the old child's bounds before HOVER_EXIT.
+        val target = event.actionMasked != MotionEvent.ACTION_HOVER_EXIT &&
+            event.x >= 0f && event.y >= 0f && event.x < width && event.y < height &&
+            onPointerHover?.invoke(this) == true
+        return super.dispatchHoverEvent(event) || target
     }
 
     override fun onInterceptTouchEvent(event: MotionEvent): Boolean {

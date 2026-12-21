@@ -15,6 +15,7 @@ import kotlin.math.roundToInt
 
 internal class DesktopActivityWindowsState {
     val spaces = DesktopSpaces()
+    val pointer = NiriPointerFocus()
     var pendingWorkspaceLayout: Runnable? = null
     var pendingWorkspaceOpeningWindowId: Int? = null
     val fullscreenTransitions = mutableMapOf<Int, Int>()
@@ -347,6 +348,10 @@ internal fun MainActivity.DesktopHost.focusColumn(id: Int, restoreOrigin: RectF?
         val restoring = id in minimizedWindowIds
         val wasStillVisible = restoring && view.visibility == View.VISIBLE
         if (!restoring && niriManager.isFocused(id)) {
+            if (windowManagementState.pointer.unraised == id) {
+                windowManagementState.pointer.unraised = null
+                applyWindowStacking(niriManager.snapshot())
+            }
             var previousElevation = Float.NEGATIVE_INFINITY
             for (index in 0 until windowLayer.childCount) {
                 val child = windowLayer.getChildAt(index)
@@ -666,6 +671,9 @@ private fun MainActivity.DesktopHost.applyWindowLayout(
 }
 
 private fun MainActivity.DesktopHost.applyWindowStacking(state: NiriWorkspaceState) {
+    val pointer = windowManagementState.pointer
+    if (state.focusedWindowId == pointer.unraised) return
+    pointer.unraised = null
     with(hostActivity) {
         val visible = state.windows.filter {
             it.windowId !in minimizedWindowIds && it.windowId !in closingWindowIds &&

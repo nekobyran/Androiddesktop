@@ -1811,6 +1811,7 @@ class DesktopSettingsPanel(
                 openPage(Category.Shortcuts.name)
             })
             addColumnSettings(this, state.columnLayout, state.tabStyle)
+            addPointerFocusSettings(this, state.pointerFocus)
             addView(sectionHeader(ui("布局与动画")))
         }
         addView(choiceRow(ui("窗口管理方式"), DesktopWindowMode.entries, state.windowMode, ::windowModeLabel, default = DesktopCustomization.Default.windowMode) {

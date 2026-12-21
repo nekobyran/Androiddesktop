@@ -2358,6 +2358,153 @@ class NiriWorkspaceIntegrationTest {
     }
 
     @Test
+    fun pointerFocusScrollContract() {
+        val manager = NiriStyleWindowManager(0)
+        manager.layout(intArrayOf(), 1000, 600)
+        val ids = intArrayOf(1, 2, 3)
+        for (id in ids) manager.addWindow(id, app("column-$id"), Rect(), false, width = NiriColumnWidth.Half)
+        manager.layout(ids, 1000, 600)
+        val initial = manager.focusWindow(1)
+        assertEquals(0, initial.scrollX)
+        val before = readField<IntArray>(manager, "packedState").clone()
+        assertEquals(null, manager.focusFromPointer(3, 49))
+        assertTrue(before.contentEquals(readField(manager, "packedState")))
+        assertEquals(0, requireNotNull(manager.focusFromPointer(2, 0)).scrollX)
+        assertEquals(500, requireNotNull(manager.focusFromPointer(3, 50)).scrollX)
+        assertEquals(0, requireNotNull(manager.focusFromPointer(1, null)).scrollX)
+        manager.configure(NiriColumnLayout(gap = 0, center = ColumnCenter.Always), 0)
+        val centered = manager.focusWindow(1)
+        assertEquals(-250, centered.scrollX)
+        assertEquals(null, manager.focusFromPointer(2, 49))
+        assertEquals(centered, manager.snapshot())
+        assertEquals(250, requireNotNull(manager.focusFromPointer(2, 50)).scrollX)
+        manager.layout(intArrayOf(1, 2), 1000, 600)
+        assertEquals(null, manager.focusFromPointer(3, null))
+        assertTrue(SettingsSearch.find(context, "focus-follows-mouse", DesktopDisplayMode.Desktop)
+            .any { it.anchor == "焦点跟随鼠标" })
+        assertTrue(SettingsSearch.find(context, "max-scroll-amount", DesktopDisplayMode.Desktop)
+            .any { it.anchor == "最大滚动距离" })
+    }
+
+    @Test
+    fun pointerFocusWindowEntry() {
+        val store = DesktopCustomizationStore(context)
+        val original = store.load()
+        val onboarding = context.getSharedPreferences("androiddesktop.onboarding", Context.MODE_PRIVATE)
+        val old = onboarding.all["onboarding_complete_v1"] as Boolean?
+        try {
+            store.save(original.copy(displayMode = DesktopDisplayMode.Desktop, windowMode = DesktopWindowMode.Freeform,
+                pointerFocus = PointerFocusOptions()))
+            assertTrue(onboarding.edit().putBoolean("onboarding_complete_v1", true).commit())
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                lateinit var host: MainActivity.DesktopHost
+                scenario.onActivity {
+                    host = readField(it, "desktopHost")
+                    host.openSettingsPage("Window", "焦点跟随鼠标")
+                }
+                fun toggle(name: String): SettingsSwitch? {
+                    val hits = ArrayList<View>()
+                    host.settingsPanels.values.firstOrNull()?.let {
+                        it.findViewsWithText(hits, it.context.desktopText(name), View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION)
+                    }
+                    return hits.filterIsInstance<SettingsSwitch>().singleOrNull()
+                }
+                await("pointer settings") { runOnMain { toggle("焦点跟随鼠标")?.isShown == true } }
+                val first = runOnMain {
+                    requireNotNull(toggle("焦点跟随鼠标")).performClick()
+                    requireNotNull(toggle("限制自动滚动")).performClick()
+                    assertEquals(PointerFocusOptions(true, true, 0), store.load().pointerFocus)
+                    host.settingsPanels.keys.first()
+                }
+                await("toggle animation") { runOnMain {
+                    val toggle = requireNotNull(toggle("焦点跟随鼠标"))
+                    toggle.getGlobalVisibleRect(Rect()) && host.hostActivity.hasWindowFocus()
+                } }
+                runOnMain {
+                    val row = requireNotNull(toggle("焦点跟随鼠标")).parent as View
+                    val group = row.parent as ViewGroup
+                    val index = group.indexOfChild(row)
+                    val top = group.getChildAt(index - 1).top
+                    val bottom = group.getChildAt(index + 2).bottom
+                    val image = android.graphics.Bitmap.createBitmap(group.width, bottom - top, android.graphics.Bitmap.Config.ARGB_8888)
+                    group.draw(android.graphics.Canvas(image).apply { translate(0f, -top.toFloat()) })
+                    context.openFileOutput("pointer180.png", Context.MODE_PRIVATE).use {
+                        assertTrue(image.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+                    }
+                    openBuiltIn(host.hostActivity, filesApp())
+                }
+                await("second floating window") { runOnMain {
+                    host.niriManager.snapshot().focusedWindowId != first && host.columnViews.size >= 2
+                } }
+                val second = runOnMain { host.niriManager.snapshot().focusedWindowId }
+                val layer = host.windowLayer
+                val width = layer.width
+                val height = layer.height
+                val left = Rect(0, 0, width * 2 / 3, height)
+                val right = Rect(width / 3, 0, width, height)
+                runOnMain {
+                    val manager = host.niriManager
+                    for ((id, rect) in listOf(first to left, second to right)) {
+                        val frame = host.columnViews.getValue(id) as BorderlessDesktopWindow
+                        NiriWindowMotion.cancelWindowMotion(frame)
+                        frame.visibility = View.VISIBLE
+                        frame.alpha = 1f
+                        manager.setFloating(id, true)
+                        manager.updateBounds(id, rect)
+                    }
+                    host.applyWorkspaceState(manager.focusWindow(second), animateLayout = false)
+                }
+                await("floating geometry") { runOnMain {
+                    val a = host.columnViews.getValue(first)
+                    val b = host.columnViews.getValue(second)
+                    a.isShown && b.isShown && a.width > 0 && a.x < b.x && host.hostActivity.hasWindowFocus()
+                } }
+                runOnMain {
+                    val origin = IntArray(2).also(layer::getLocationOnScreen)
+                    fun hover(x: Int, source: Int = android.view.InputDevice.SOURCE_MOUSE, buttons: Int = 0) {
+                        val time = SystemClock.uptimeMillis()
+                        val props = MotionEvent.PointerProperties().apply {
+                            id = 0
+                            toolType = if (source == android.view.InputDevice.SOURCE_MOUSE)
+                                MotionEvent.TOOL_TYPE_MOUSE else MotionEvent.TOOL_TYPE_FINGER
+                        }
+                        val coords = MotionEvent.PointerCoords().apply {
+                            this.x = (origin[0] + x).toFloat()
+                            y = (origin[1] + height / 2).toFloat()
+                        }
+                        val event = MotionEvent.obtain(time, time, MotionEvent.ACTION_HOVER_MOVE, 1,
+                            arrayOf(props), arrayOf(coords), 0, buttons, 1f, 1f, 1, 0, source, 0)
+                        try { host.hostActivity.dispatchGenericMotionEvent(event) } finally { event.recycle() }
+                    }
+                    val a = host.columnViews.getValue(first)
+                    val b = host.columnViews.getValue(second)
+                    assertTrue(layer.indexOfChild(a) < layer.indexOfChild(b))
+                    hover(width * 5 / 6)
+                    hover(width / 6, android.view.InputDevice.SOURCE_TOUCHSCREEN)
+                    hover(width / 6, buttons = MotionEvent.BUTTON_PRIMARY)
+                    assertTrue(host.niriManager.isFocused(second))
+                    hover(width / 6)
+                    assertTrue("mouse entry activates rear window", host.niriManager.isFocused(first))
+                    assertTrue("hover must not raise", layer.indexOfChild(a) < layer.indexOfChild(b))
+                    host.focusColumn(first)
+                    assertTrue("explicit activation raises", layer.indexOfChild(b) < layer.indexOfChild(a))
+                    hover(width * 5 / 6)
+                    assertTrue("return hover, layer ${layer.width}x${layer.height}, a=${visibleScreenBounds(a)}, b=${visibleScreenBounds(b)}",
+                        host.niriManager.isFocused(second))
+                    host.focusColumn(first)
+                    hover(width * 5 / 6 + 1)
+                    assertTrue("motion within one window must not steal focus", host.niriManager.isFocused(first))
+                }
+            }
+        } finally {
+            store.save(original)
+            val edit = onboarding.edit()
+            if (old == null) edit.remove("onboarding_complete_v1") else edit.putBoolean("onboarding_complete_v1", old)
+            assertTrue(edit.commit())
+        }
+    }
+
+    @Test
     fun dynamicWorkspaceEdgesAndReturn() {
         val store = DesktopCustomizationStore(context)
         val original = store.load()

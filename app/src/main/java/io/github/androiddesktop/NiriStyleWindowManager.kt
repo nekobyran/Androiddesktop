@@ -205,6 +205,16 @@ class NiriStyleWindowManager(private var gapPx: Int) {
 
     fun focusWindow(id: Int): NiriWorkspaceState = commit(nativeTransition(ACTION_FOCUS_WINDOW, id))
 
+    internal fun focusFromPointer(id: Int, limitPercent: Int?): NiriWorkspaceState? {
+        if (id == packedState[1] || id !in visibleWindowIds) return null
+        // Preview the actual Rust layout, including column centering, before committing focus.
+        val next = nativeTransition(ACTION_FOCUS_WINDOW, id)
+        if (next[1] != id) return null
+        val distance = kotlin.math.abs(next[2].toLong() - packedState[2])
+        if (limitPercent != null && distance * 100L > viewportWidth.toLong() * limitPercent) return null
+        return commit(next)
+    }
+
     fun focusColumnIndex(index: Int) = commit(nativeTransition(ACTION_FOCUS_COLUMN_INDEX, arg0 = index))
 
     fun focusRowIndex(index: Int) = commit(nativeTransition(ACTION_FOCUS_ROW_INDEX, arg0 = index))

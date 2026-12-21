@@ -1688,6 +1688,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus) desktopHost.windowManagementState.pointer.reset()
         if (hasFocus) {
             applySystemBarVisibility(customization)
             scheduleShizukuCoreRecovery("window-focus-regained")
@@ -1754,6 +1755,14 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
             event.actionMasked == MotionEvent.ACTION_HOVER_ENTER ||
             event.actionMasked == MotionEvent.ACTION_HOVER_EXIT
         ) desktopHost.trackDockEdge(event)
+        if (customization.pointerFocus.enabled && customization.displayMode == DesktopDisplayMode.Desktop) {
+            val pointer = desktopHost.windowManagementState.pointer
+            if (pointer.begin(event)) {
+                val handled = super.dispatchGenericMotionEvent(event)
+                pointer.finish(desktopHost, event)
+                return handled
+            }
+        }
         return super.dispatchGenericMotionEvent(event)
     }
 

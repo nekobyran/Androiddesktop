@@ -691,3 +691,29 @@ Android 15 只读模拟器在 240 dpi 下通过 SettingsStateConsistencyTest 的
 Android 15，240 dpi。pairedControlsAndConfirmation 用模拟连接和断开广播检查不同设备的状态、连接和断开按钮回调、忙碌禁用、280 dp 窄窗排布、更多图标中心像素、主色和确认对话框的取消与确认回调。使用非法地址验证客户端与 CORE 均拒绝提交。没有向任何已配对设备发送指令。没有验证真实蓝牙权限、外设状态、菜单弹出定位或不同厂商的系统接口。
 
 accountWallpaperVideoAndGrid 使用生成的 MP4、内置波浪和 HTML 地址，检查真实首帧颜色、卡片角落透明、使用壁纸的无障碍说明、选中描边、点击回调以及 600 dp 三列和 640 dp 六列。原图为 test/longterm/paired179.png 和 test/longterm/grid179.png。未对整个账户页或设备按钮做上游逐帧像素一致声明。
+
+## 0.6.9 焦点跟随鼠标
+
+在桌面模式打开「设置 → niri 窗口管理 → 指针与焦点」。默认仍用点击聚焦。开启「焦点跟随鼠标」后，指针进入另一扇窗口时切换焦点，浮动窗口保持原来的叠放顺序，点击仍可将其置顶。仅在同一窗口内移动，不会抢回由快捷键切走的焦点。鼠标按键拖动、触摸滑动、概览、标签指示条和其他工作区中的窗口不参与悬停切换。设置搜索也接受 focus-follows-mouse 和 max-scroll-amount。
+
+「限制自动滚动」默认关闭。打开后，按窗口工作区宽度的百分比限制切换焦点所需的水平位移。比如宽度为 1000 像素，设为 50% 时允许移动 500 像素，超过 500 像素则保留当前焦点和滚动位置。设为 0% 只切换无需滚动的窗口。这个上限不影响点击和键盘操作。
+
+参照 niri 的 [指针入口](https://github.com/niri-wm/niri/blob/87b894424e1e190517690de099542679a0eddb97/src/niri.rs#L7657-L7712)、[工作区限制](https://github.com/niri-wm/niri/blob/87b894424e1e190517690de099542679a0eddb97/src/layout/mod.rs#L1531-L1564) 和 [滚动量计算](https://github.com/niri-wm/niri/blob/87b894424e1e190517690de099542679a0eddb97/src/layout/scrolling.rs)。由现有 Rust 布局计算目标位置，包括负偏移和列居中，按整数交叉相乘判断是否超出百分比，超出则不提交新状态。Android 的 [ViewGroup](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/core/java/android/view/ViewGroup.java) 在离开子窗口时可能向旧窗口补发一次移动事件。只接受命中窗口内部的事件，并按最新布局重新判断前一个指针位置。
+
+当前范围为单个 Android 桌面工作区内的托管窗口。内部模态对话框打开时不切换，保留 Android 的对话框输入约束。未实现 Wayland 输出间的焦点路由或独立图层协议。系统未投递到桌面 Activity 的外部应用和硬件指针事件不在此路径内。
+
+### 指针验收与搜索定位
+
+Android 15 的 pointerFocusScrollContract 调用实际布局，检查 1000 像素工作区中的 500 像素边界。49% 拒绝并保持整个原生状态数组逐项不变，50% 允许。另覆盖 0% 下无位移切换、负偏移居中、隐藏窗口和中英文搜索索引。pointerFocusWindowEntry 打开设置更改两项开关并读回配置，向两个真实重叠的托管窗口注入 Android 悬停事件，检查触屏和按住鼠标键时不抢焦点、悬停不置顶、显式激活后置顶、返回另一窗口和窗口内部移动不抢回焦点。未接入真实外设，未验证硬件键盘在所有外部应用中的路由。test/longterm/pointer180.png 是发现定位高亮半径差异时的中间版本局部图。
+
+更正 0.2.4 的高亮半径记录。[SettingsSearchAnchor](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/services/SettingsSearchAnchor.qml) 使用独立圆角，[Metrics](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/commons/Metrics.qml) 的 cornerM 为 17 乘 0.85，换算为 14.45 dp。Qt 6.10.2 软件渲染在物理像素下向下取整。填充为主色 10%，边框为主色 38%，按 200 毫秒线性淡入、900 毫秒停留、200 毫秒线性淡出。不同于按偏好行外形裁切的状态层。
+
+searchHighlightFrames 在深色实底上绘制实际 Android 高亮，将 files/reveal180.bin 导出至 test/longterm 后运行 python command/longterm/Compare-SearchHighlight.py 即可对照独立的 Qt Quick 图元。画布 240 × 112，1 dp 对应 2 像素。这是受控时刻的渲染，未测量实时显示延迟。
+
+| 速率 | 高亮采样帧数 | 完全相同帧数 | 差异像素字节数 | 最大通道差 |
+| --- | ---: | ---: | ---: | ---: |
+| 60 Hz | 79 | 2 | 419791 | 24 |
+| 90 Hz | 118 | 2 | 850215 | 24 |
+| 120 Hz | 157 | 2 | 838359 | 24 |
+
+只修正缩放时，第一轮的最大通道差为 68。对齐物理半径的取整及描边路径后，38,062,080 个像素字节中的差异数由 2,284,619 降至 2,108,365。每档仅首尾透明帧完全一致，淡入淡出的颜色混合与圆角抗锯齿仍不相同。上述数量不能用于推断整页的相似程度。

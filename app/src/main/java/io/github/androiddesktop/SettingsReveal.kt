@@ -93,9 +93,10 @@ internal class SettingsReveal {
         }
     }
 
-    private fun highlight(row: View, density: Float) {
+    internal fun highlight(row: View, density: Float) {
         val color = Material3Tokens.Primary
-        val radius = 17 * density
+        // SettingsSearchAnchor uses Metrics.cornerM, independent of ConnectedRect.
+        val radius = kotlin.math.floor(17 * 0.85f * density)
         val stroke = density.roundToInt()
         // Qt paints the border instead of the fill along the edge.
         val fill = GradientDrawable().apply {
@@ -103,7 +104,8 @@ internal class SettingsReveal {
             setColor(ColorUtils.setAlphaComponent(color, 26))
         }
         val border = GradientDrawable().apply {
-            cornerRadius = radius
+            // GradientDrawable strokes on the inset path. Qt measures the outside edge.
+            cornerRadius = radius - stroke / 2f
             setStroke(stroke, ColorUtils.setAlphaComponent(color, 97))
         }
         val shape = LayerDrawable(arrayOf(fill, border)).apply {
@@ -112,12 +114,13 @@ internal class SettingsReveal {
             alpha = 0
         }
         row.overlay.add(shape)
-        animation = ValueAnimator.ofFloat(0f, 1300f).apply {
+        animation = ValueAnimator.ofInt(0, 1300).apply {
             duration = 1300L
             interpolator = LinearInterpolator()
             addUpdateListener {
-                val time = it.animatedValue as Float
-                shape.alpha = (255 * minOf(time / 200, 1f, (1300 - time) / 200)).roundToInt()
+                val time = it.currentPlayTime.coerceIn(0, 1300)
+                val level = (256 * minOf(time, 200L, 1300L - time) / 200).toInt()
+                shape.alpha = (level * 255 + 127) / 256
             }
             addListener(object : AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animator: Animator) {

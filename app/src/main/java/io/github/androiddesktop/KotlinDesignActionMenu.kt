@@ -39,6 +39,7 @@ object KotlinDesignActionMenu {
     private const val OpenMs = 180L
     private const val CloseMs = 150L
     private var active: Handle? = null
+    internal val isOpen get() = active?.isShowing == true
 
     data class Item(
         val id: Int,

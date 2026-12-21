@@ -1001,6 +1001,9 @@ private fun MainActivity.DesktopHost.applyDesktopCustomizationNow(updated: Deskt
             }
             if (colorSchemeChanged) wallpaperThemeRecreatePosted = true
             applyRuntimeCustomization(updated)
+            if (previous.pointerFocus != updated.pointerFocus || displayModeChanged) {
+                windowManagementState.pointer.reset()
+            }
             if (isNiriManagerInitialized && previous.columnLayout != updated.columnLayout) {
                 val layout = updated.columnLayout
                 niriManager.configure(layout, dp(layout.gap))

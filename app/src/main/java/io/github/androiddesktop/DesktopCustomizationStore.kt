@@ -231,6 +231,7 @@ data class DesktopCustomization(
     val lockStyle: DesktopLockStyle = DesktopLockStyle.Default,
     val tabStyle: NiriTabStyle = NiriTabStyle(),
     val columnLayout: NiriColumnLayout = NiriColumnLayout(),
+    val pointerFocus: PointerFocusOptions = PointerFocusOptions(),
     val superKeyStyle: SuperKeyStyle = SuperKeyStyle.Text,
 
     val colorSource: DesktopColorSource = DesktopColorSource.Custom,
@@ -423,6 +424,7 @@ class DesktopCustomizationStore(context: Context) {
         lockStyle = DesktopLockStyle.fromKey(prefs.getString("lock_screen_style", null)),
         tabStyle = NiriTabStyle.read(prefs),
         columnLayout = NiriColumnLayout.read(prefs),
+        pointerFocus = PointerFocusOptions.read(prefs),
         superKeyStyle = superKeyStyleValue(),
         surfaces = DesktopCustomization.Default.surfaces.run {
             PanelAppearance(
@@ -623,6 +625,7 @@ class DesktopCustomizationStore(context: Context) {
             .putString("lock_screen_style", value.lockStyle.key)
             .also { value.tabStyle.write(it) }
             .also { value.columnLayout.write(it) }
+            .also { value.pointerFocus.write(it) }
             .putString(PREF_SUPER_KEY_STYLE, value.superKeyStyle.key)
             .putInt("surface_contrast", value.surfaces.contrast)
             .putInt("surface_roundness", value.surfaces.roundness)
