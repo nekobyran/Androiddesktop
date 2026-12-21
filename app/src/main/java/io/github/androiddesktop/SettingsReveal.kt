@@ -34,6 +34,9 @@ internal class SettingsReveal {
     }
 
     private fun controlFor(label: String) = when (label) {
+        "安全类型", "频率", "链路速度" -> "连接信息"
+        "当前网络", "附近网络" -> "Wi-Fi"
+        "刷新附近网络" -> "附近网络"
         "边框不透明度" -> "表面边框"
         "白天开始", "夜间开始", "白天轮换", "夜间轮换" -> "昼夜不同轮换"
         "壁纸轮换间隔", "昼夜不同轮换", "参与轮换" -> "壁纸轮换"
@@ -46,11 +49,15 @@ internal class SettingsReveal {
         else -> null
     }
 
-    fun show(scroll: ScrollView, label: String) {
+    fun show(scroll: ScrollView, label: String, onLocated: () -> Unit) {
         cancel()
         val current = request
-        scroll.doOnPreDraw {
-            if (current != request) return@doOnPreDraw
+        fun locate() {
+            if (current != request) return
+            if (!scroll.isLaidOut || scroll.height == 0 || !scroll.isShown) {
+                scroll.doOnPreDraw { locate() }
+                return
+            }
             val list = scroll.getChildAt(0) as ViewGroup
             fun row(name: String) = list.children.firstOrNull { it.hasLabel(name) }
             var name = label
@@ -61,6 +68,7 @@ internal class SettingsReveal {
             }
             val density = scroll.resources.displayMetrics.density
             scroll.scrollTo(0, ((target?.top ?: 0) - 12 * density).roundToInt())
+            onLocated()
             if (name != label || target == null) {
                 val message = if (target == null) "当前模式下不显示“$label”" else "要查看“$label”，请先检查“$name”"
                 Toast.makeText(scroll.context, message, Toast.LENGTH_SHORT).show()
@@ -69,6 +77,11 @@ internal class SettingsReveal {
                 target.announceForAccessibility(name)
                 highlight(target, density)
             }
+        }
+        scroll.doOnPreDraw {
+            // Focus restoration in a newly opened window can still scroll the first
+            // child into view during traversal. Locate after that traversal finishes.
+            scroll.post { locate() }
         }
     }
 

@@ -111,8 +111,9 @@ internal object SettingsSearch {
             "niri 键位",
         ),
         Category.Wifi to listOf(
-            "无线局域网", "当前网络", "连接请求", "附近网络",
-            "刷新附近网络", "系统网络设置",
+            "Wi-Fi", "当前网络", "连接请求", "附近网络",
+            "刷新附近网络", "已保存的网络", "添加网络", "系统网络设置",
+            "连接信息", "接口", "IP 地址", "网关", "DNS", "MAC", "安全类型", "频率", "链路速度",
         ),
         Category.Bluetooth to listOf(
             "已配对设备", "配对新设备", "附近蓝牙设备", "蓝牙",
@@ -155,6 +156,12 @@ internal object SettingsSearch {
     )
 
     private val synonyms = mapOf(
+        "添加网络" to "Wi-Fi wifi SSID 隐藏网络 add network",
+        "Wi-Fi" to "无线局域网 wifi",
+        "已保存的网络" to "saved networks",
+        "连接信息" to "network details 有线连接 Ethernet",
+        "网关" to "gateway",
+        "频率" to "frequency MHz",
         "标签指示器" to "tab indicator tabbed column 标签模式",
         "在列内预留空间" to "place within column",
         "标签位置" to "tab position left right top bottom",

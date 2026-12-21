@@ -15,7 +15,6 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
 import android.net.Uri
-import android.net.wifi.WifiManager
 
 import android.os.BatteryManager
 import android.os.Build
@@ -82,7 +81,7 @@ class DesktopSettingsPanel(
         Launcher(4118, "启动器", "应用排列、搜索与背景"),
         Window(4117, "niri 窗口管理", "滚动平铺、工作区与手势"),
         Shortcuts(4113, "快捷键", "查看和修改键盘映射"),
-        Wifi(4105, "网络", "无线局域网与连接设置"),
+        Wifi(4105, "网络", "Wi-Fi、有线网络与连接信息"),
         Bluetooth(4106, "已连接设备", "蓝牙、已配对设备与配对"),
         Remote(4112, "远程配对", "配对码与信任的设备"),
         Display(4101, "显示", "常亮、方向、刷新率与缩放"),
@@ -189,6 +188,8 @@ class DesktopSettingsPanel(
     private val pageBody = SettingsPageHost(context)
     private lateinit var pageTitle: TextView
     private val searchReveal = SettingsReveal()
+    private var pendingReveal: Pair<Category, String>? = null
+    private var pendingScrollY = 0
     private var searchHits = emptyList<SettingsHit>()
     private lateinit var navigation: DesktopNavList
     private lateinit var navigationSide: LinearLayout
@@ -742,15 +743,18 @@ class DesktopSettingsPanel(
     }
 
     private fun renderCategory(category: Category, animate: Boolean, direction: Int = 1, anchor: String? = null) {
+        // Radio broadcasts can rebuild the page before the first layout of a search hit.
+        pendingReveal = anchor?.let { category to it } ?: pendingReveal?.takeIf { it.first == category }
         // Re-rendering the same category (for example after the Root grant) must not jump the page
         // back to the top: keep the scroll offset of the page that is currently visible.
         val leaf = bluetoothPage
         val restoreY = when {
             category == Category.Bluetooth && leaf != renderedBluetoothPage ->
                 if (leaf == BluetoothPage.Overview) bluetoothScroll else 0
-            category == renderedCategory -> renderedPage?.scrollY ?: 0
+            category == renderedCategory -> renderedPage?.takeIf { it.isLaidOut }?.scrollY ?: pendingScrollY
             else -> 0
         }
+        pendingScrollY = restoreY
         pageTitle.text = when (leaf) {
             BluetoothPage.Overview -> category.label
             BluetoothPage.Pairing -> "配对新设备"
@@ -763,8 +767,12 @@ class DesktopSettingsPanel(
             renderedCategory = category
             renderedBluetoothPage = leaf
             renderedPage = content
-            if (anchor != null) searchReveal.show(content, anchor)
-            else if (restoreY > 0) content.doOnPreDraw { content.scrollTo(0, restoreY) }
+            val target = pendingReveal?.second
+            if (target != null) {
+                searchReveal.show(content, target) {
+                    if (content === renderedPage) pendingReveal = null
+                }
+            } else if (restoreY > 0) content.doOnPreDraw { content.scrollTo(0, restoreY) }
             content
         }
     }
@@ -1469,64 +1477,68 @@ class DesktopSettingsPanel(
     }
 
     private fun buildWifiPage(parent: LinearLayout) = with(parent) {
-        val manager = wifiConnections.manager ?: run {
-            addView(infoRow("无线局域网", "设备未提供 Wi-Fi 服务"))
-            return@with
-        }
         wifiConnections.observe()
-        addView(infoRow("无线局域网", DesktopRadioState.wifi(manager).label))
-        addView(infoRow("当前网络", wifiConnections.currentNetwork()))
-        wifiConnections.notice?.let { addView(infoRow("连接请求", it)) }
-        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
-        if (!granted) {
-            addView(radioPermissionRow("授予位置权限", "扫描附近的 Wi-Fi 网络需要位置权限。") {
-                awaitingRadioPermission = true
-                (context as? Activity)?.requestPermissions(
-                    arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION), 4209,
-                )
-            })
+        val details = wifiConnections.activeDetails()
+        if (details?.type == "wired") {
+            addView(sectionHeader("有线连接"))
+            addView(identityRow(details.interfaceName ?: "有线网络", "已连接"))
+        }
+        addView(sectionHeader("Wi-Fi"))
+        val manager = wifiConnections.manager
+        if (manager == null) {
+            addView(infoRow("无线局域网", "设备未提供 Wi-Fi 服务"))
         } else {
-            val networks = try {
-                manager.scanResults.filter { it.SSID.isNotBlank() }.sortedByDescending { it.level }
-                    .map { it to wifiConnections.security(it) }.distinctBy { it.first.SSID to it.second }
-            } catch (_: SecurityException) {
-                addView(infoRow("附近网络", "系统拒绝读取扫描结果，请检查位置权限和位置服务。"))
-                null
+            val radio = DesktopRadioState.wifi(manager)
+            addView(boundToggleRow("Wi-Fi", radio.label, radio.checked == true) { toggle ->
+                toggle.isEnabled = radio.checked != null
+                toggle.setOnCheckedChangeListener { _, _ ->
+                    toggle.isChecked = radio.checked == true
+                    openWifiSettings(context, panel = true)
+                }
+            })
+            if (radio.checked == true) {
+                addView(identityRow("当前网络", wifiConnections.currentNetwork()))
+                addView(sectionHeader("附近网络"))
+                if (ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+                    addView(radioPermissionRow("授予位置权限", "扫描附近的 Wi-Fi 网络需要位置权限。") {
+                        awaitingRadioPermission = true
+                        (context as? Activity)?.requestPermissions(
+                            arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION), 4209,
+                        )
+                    })
+                } else {
+                    addView(nearbyWifiList(context, manager, wifiConnections, { state.surfaces }))
+                    addView(actionRow("刷新附近网络", "系统可能限制扫描频率", R.drawable.ic_refresh_24) {
+                        val message = try {
+                            if (manager.startScan()) "已请求扫描，收到结果后会更新列表。" else "系统暂未启动扫描，请稍后再试。"
+                        } catch (_: SecurityException) { "系统拒绝扫描，请检查位置权限和位置服务。" }
+                        DesktopFeedback.show(this@DesktopSettingsPanel, message)
+                    })
+                }
             }
-            if (networks != null && networks.isEmpty()) addView(infoRow("附近网络", "暂无扫描结果；请开启位置服务并刷新"))
-            networks.orEmpty().forEach { (network, security) ->
-                addView(actionRow(network.SSID, "${security.label} · 信号 ${WifiManager.calculateSignalLevel(network.level, 5) + 1}/5 · 点击连接") {
-                    connectWifi(network.SSID, security)
-                })
-            }
-            addView(actionRow("刷新附近网络", "系统可能限制扫描频率") {
-                val message = try {
-                    if (manager.startScan()) "已请求扫描，列表将在系统返回结果后更新。" else "系统暂未启动扫描，请稍后再试。"
-                } catch (_: SecurityException) { "系统拒绝扫描，请检查 Wi-Fi 位置权限和位置服务。" }
-                DesktopFeedback.show(this@DesktopSettingsPanel, message)
+            wifiConnections.notice?.let { addView(infoRow("连接请求", it)) }
+            addView(sectionHeader("其他设置"))
+            addView(actionRow("已保存的网络", "在系统 Wi-Fi 设置中管理", R.drawable.ic_save_24) {
+                openWifiSettings(context)
+            })
+            addView(actionRow("添加网络", "按名称添加 Wi-Fi 或隐藏网络", R.drawable.ic_add_24) {
+                showNetworkEditor(context, wifiConnections)
             })
         }
-        addView(actionRow("系统网络设置", "查看系统保存的网络和连接状态") {
-            context.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS))
+        addView(actionRow("系统网络设置", "管理设备的网络与互联网连接", R.drawable.ic_wifi_24) {
+            openWifiSettings(context, allNetworks = true)
         })
-    }
-
-    private fun connectWifi(ssid: String, security: DesktopWifiConnections.Security) {
-        if (security == DesktopWifiConnections.Security.System) {
-            wifiConnections.connect(ssid, security, "")
-            return
+        addView(sectionHeader("连接信息"))
+        for ((name, value) in networkFields(details)) {
+            addView(infoRow(name, value) { text ->
+                (text.layoutParams as LayoutParams).topMargin = 0
+                text.maxLines = 1
+                text.ellipsize = android.text.TextUtils.TruncateAt.END
+                text.setOnClickListener {
+                    text.maxLines = if (text.maxLines == 1) Int.MAX_VALUE else 1
+                }
+            }.apply { setPaddingRelative(dp(20), dp(12), dp(28), dp(12)) })
         }
-        val input = TextInputEditText(context).apply {
-            hint = "网络密码"
-            isSaveEnabled = false
-            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
-        }
-        val dialog = com.google.android.material.dialog.MaterialAlertDialogBuilder(context)
-            .setTitle("连接 $ssid")
-            .setNegativeButton("取消", null)
-            .setPositiveButton("连接") { _, _ -> wifiConnections.connect(ssid, security, input.text?.toString().orEmpty()) }
-        if (security.needsPassword) dialog.setView(input)
-        dialog.show()
     }
 
     private fun offerRadioSettings(title: String, reason: String, settingsAction: String) {

@@ -400,6 +400,14 @@ internal object DesktopDropdown {
         val bounds = Rect()
         field.getWindowVisibleDisplayFrame(bounds)
         val button = field.pillBounds()
+        // Button and safe bounds are in screen coordinates. PopupWindow expects the
+        // offset from its parent window, which is nonzero in a floating dialog.
+        val origin = IntArray(2)
+        val local = IntArray(2)
+        field.getLocationOnScreen(origin)
+        field.getLocationInWindow(local)
+        val windowX = origin[0] - local[0]
+        val windowY = origin[1] - local[1]
         val labelWidth = labels.maxOf { labelPaint.measureText(it) }
         val menu = menuBounds(bounds, button, labelWidth, values.size, density, searchable)
         val stateLayerColor = ColorUtils.setAlphaComponent(
@@ -597,7 +605,7 @@ internal object DesktopDropdown {
                 empty.visibility = if (matches.isEmpty()) View.VISIBLE else View.GONE
                 results.setSelection(0)
                 val next = menuBounds(bounds, button, labelWidth, matches.size, density, true)
-                popup?.update(next.left, next.top, next.width(), next.height())
+                popup?.update(next.left - windowX, next.top - windowY, next.width(), next.height())
             }
             input.setOnEditorActionListener { _, action, _ ->
                 if (action != android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH) return@setOnEditorActionListener false
@@ -645,7 +653,7 @@ internal object DesktopDropdown {
         val reducedMotion = AppMotion.reducedMotion(context)
         field.setMenuVisible(true, animate = true)
         card.alpha = if (reducedMotion) 1f else 0f
-        popupWindow.showAtLocation(field, Gravity.TOP or Gravity.LEFT, menu.left, menu.top)
+        popupWindow.showAtLocation(field, Gravity.TOP or Gravity.LEFT, menu.left - windowX, menu.top - windowY)
         if (searchable) {
             card.findViewById<View>(searchId)?.requestFocusFromTouch()
         } else if (selectedIndex >= 0) scroll.doOnLayout {
