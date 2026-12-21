@@ -492,3 +492,11 @@ Android 15 的 pageTitleAndBodyMoveTogether 每 10 毫秒采样一次，核对�
 支持裁切铺满、完整适配、拉伸铺满。默认裁切铺满。调暗和模糊为 0% 至 100%，默认均为 0%。饱和度为 0% 至 200%，对比度为 50% 至 200%，默认均为 100%。Android 12 及以上显示模糊选项。参照 [OverviewWallpaper](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/plugins/wallpaper/OverviewWallpaper.qml)，背景覆盖概览窗口并抵消前景缩放。Android 使用 RenderEffect 和颜色矩阵，未验证与 Qt MultiEffect 逐像素相同。
 
 Android 15 的 overviewWallpaperControlsAndEffects、independentOverviewImage、stationaryOverviewWallpaper 分别验收开关与持久化、搜索、灰度与调暗、独立 PNG 加载、关闭时移除背景及 61 个进度点的缩放抵消。跟随模式在进入时取当前静态图，不在概览内同步视频、网页或轮换过程。视频、网页和已失效的独立图片使用默认背景。不读取应用窗口画面。尚未实现按显示器分配概览壁纸和上游着色器转场。
+
+## 0.5.2 的动态概览背景
+
+本版替换 0.5.1 中跟随模式只取进入时静态图的行为。「跟随桌面壁纸」开启时，视频与网页使用已有播放器和 WebView 的输出，不另开解码器或重新加载页面。概览开启期间，桌面切换壁纸也会更新概览。关闭跟随后仍可独立选择静态图片。
+
+对应 [Nyxuri OverviewWallpaper](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/plugins/wallpaper/OverviewWallpaper.qml) 的来源更新。Android 12 及以上在硬件画布复用现有 [BlurTarget](https://github.com/Dimezis/BlurView/blob/version-3.2.0/library/src/main/java/eightbitlab/com/blurview/BlurTarget.java) 的壁纸绘制节点。该节点不含应用窗口、图标和概览层。动态来源沿用桌面缩放，静态图缩放设置不同时单独绘制图片。旧系统使用壁纸视图绘制路径，未在旧版设备验证动态输出。
+
+Android 15 的 liveOverviewWallpaper 在同一次概览中依次切换视频、图片、网页。以 PixelCopy 读取窗口左侧距边缘 6 dp 处的一个像素，视频和网页均检测到青色与黄色，静态图片为品红色，退出后监听解除。测试仅确认画面变化和来源切换，不代表逐帧时序或上游着色器一致。

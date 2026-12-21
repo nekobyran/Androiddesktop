@@ -344,7 +344,7 @@
   "niri 工作区": "niri workspaces",
   "概览壁纸": "Overview wallpaper",
   "在工作区概览中显示独立的壁纸层": "Show a separate wallpaper layer in the workspace overview",
-  "使用当前桌面图片。视频和网页壁纸使用默认背景。": "Use the current desktop image. Videos and web wallpapers use the default background.",
+  "同步桌面图片、轮换、视频和网页。动态壁纸沿用桌面缩放。": "Follow images, rotation, videos and web wallpapers. Live sources use desktop scaling.",
   "概览背景图片": "Overview background image",
   "管理壁纸图片": "Manage wallpaper images",
   "在壁纸设置中添加本地图片": "Add local images in wallpaper settings",

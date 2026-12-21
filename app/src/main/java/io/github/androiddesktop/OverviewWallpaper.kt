@@ -51,6 +51,7 @@ internal class OverviewWallpaper(
     context: Context,
     state: DesktopCustomization,
     current: Drawable?,
+    private val controller: DesktopWallpaperController? = null,
 ) : FrameLayout(context) {
     private val style = state.overviewPaper
     val image = ImageView(context)
@@ -73,7 +74,9 @@ internal class OverviewWallpaper(
             0f,0f,gain,0f,bias,
             0f,0f,0f,1f,0f,
         )))
-        image.colorFilter = ColorMatrixColorFilter(colors)
+        if (style.saturation != 100 || style.contrast != 100 || style.dim != 0) {
+            image.colorFilter = ColorMatrixColorFilter(colors)
+        }
         if (Build.VERSION.SDK_INT >= 31 && overflow > 0) {
             val radius = 64f * style.blur / 100f
             image.setRenderEffect(android.graphics.RenderEffect.createBlurEffect(
@@ -88,5 +91,22 @@ internal class OverviewWallpaper(
                 loadStillWallpaper(image, source) { bitmap -> image.setImageBitmap(bitmap) }
             }
         }
+    }
+
+    private val refresh: () -> Unit = {
+        if (controller != null) image.setImageDrawable(controller.overviewImage(style.scale))
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        if (style.follow && controller != null) {
+            controller.overviewChanged = refresh
+            refresh()
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        if (controller != null && controller.overviewChanged === refresh) controller.overviewChanged = null
+        super.onDetachedFromWindow()
     }
 }

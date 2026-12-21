@@ -225,6 +225,89 @@ class NiriWorkspaceIntegrationTest {
     }
 
     @Test
+    fun liveOverviewWallpaper() {
+        lateinit var host: MainActivity.DesktopHost
+        lateinit var overview: NiriOverview
+        val video = "overview163.mp4"
+        val html = "overview163.html"
+        val still = "overview163.png"
+        context.openFileOutput(video, Context.MODE_PRIVATE).use { output ->
+            instrumentation.context.assets.open("builtin-media/overview.mp4").use { it.copyTo(output) }
+        }
+        context.openFileOutput(html, Context.MODE_PRIVATE).bufferedWriter().use {
+            it.write("""<html><body style="background:cyan"><script>
+                setInterval(function() {
+                    document.body.style.background = document.body.style.background == 'cyan' ? 'yellow' : 'cyan'
+                }, 800)
+                </script></body></html>""")
+        }
+        context.openFileOutput(still, Context.MODE_PRIVATE).use { output ->
+            val pixels = android.graphics.Bitmap.createBitmap(64, 36, android.graphics.Bitmap.Config.ARGB_8888)
+            pixels.eraseColor(android.graphics.Color.MAGENTA)
+            assertTrue(pixels.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, output))
+        }
+        fun change(name: String) {
+            val uri = android.net.Uri.fromFile(context.getFileStreamPath(name)).toString()
+            host.wallpaperController.apply(host.customization.copy(
+                wallpaperMode = DesktopWallpaperMode.Local, wallpaperActiveUri = uri,
+                wallpaperUris = listOf(uri), wallpaperRotationEnabled = false, wallpaperDayNightEnabled = false,
+            ))
+        }
+        val sample = android.graphics.Bitmap.createBitmap(1, 1, android.graphics.Bitmap.Config.ARGB_8888)
+        fun pixel(): Int {
+            val done = java.util.concurrent.CountDownLatch(1)
+            val result = AtomicInteger(-1)
+            runOnMain {
+                val position = IntArray(2)
+                overview.getLocationInWindow(position)
+                val x = position[0] + host.dp(6)
+                val y = position[1] + overview.height / 2
+                android.view.PixelCopy.request(host.hostActivity.window, Rect(x,y,x+1,y+1), sample, {
+                    result.set(it)
+                    done.countDown()
+                }, android.os.Handler(android.os.Looper.getMainLooper()))
+            }
+            assertTrue(done.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            assertEquals(android.view.PixelCopy.SUCCESS, result.get())
+            return sample.getPixel(0,0)
+        }
+        fun verifyMoving(source: String) {
+            var cyan = false
+            var yellow = false
+            var color = 0
+            val deadline = SystemClock.uptimeMillis() + 16000
+            while ((!cyan || !yellow) && SystemClock.uptimeMillis() < deadline) {
+                SystemClock.sleep(130)
+                color = pixel()
+                if (android.graphics.Color.green(color) > 190) {
+                    cyan = cyan || android.graphics.Color.red(color) < 50 && android.graphics.Color.blue(color) > 190
+                    yellow = yellow || android.graphics.Color.blue(color) < 50 && android.graphics.Color.red(color) > 190
+                }
+            }
+            assertTrue("$source cyan=$cyan yellow=$yellow last=${color.toUInt().toString(16)}", cyan && yellow)
+        }
+        withTabbedWorkspace(afterMove = {
+            await("overview ready") { runOnMain { overview.width > 0 && overview.isShown } }
+            verifyMoving(video)
+            runOnMain { change(still) }
+            await("still image replaces video") { pixel() == android.graphics.Color.MAGENTA }
+            runOnMain { change(html) }
+            verifyMoving(html)
+            runOnMain {
+                overview.applyProgress(0f)
+                overview.settle(false)
+                assertTrue(host.wallpaperController.overviewChanged == null)
+            }
+        }) { desktop, _, _ ->
+            host = desktop
+            host.customization = host.customization.copy(overviewPaper = OverviewPaper(enabled = true))
+            change(video)
+            overview = host.createSpaceOverview()
+            overview.applyProgress(1f)
+        }
+    }
+
+    @Test
     fun independentOverviewImage() {
         val bitmap = android.graphics.Bitmap.createBitmap(24, 16, android.graphics.Bitmap.Config.ARGB_8888)
         bitmap.eraseColor(android.graphics.Color.CYAN)

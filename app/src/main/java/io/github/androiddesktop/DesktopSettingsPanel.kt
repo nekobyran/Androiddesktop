@@ -1778,7 +1778,7 @@ class DesktopSettingsPanel(
             change(true) { copy(enabled = it) }
         })
         if (!paper.enabled) return@with
-        addView(toggleRow(ui("跟随桌面壁纸"), ui("使用当前桌面图片。视频和网页壁纸使用默认背景。"), paper.follow, defaults.follow) {
+        addView(toggleRow(ui("跟随桌面壁纸"), ui("同步桌面图片、轮换、视频和网页。动态壁纸沿用桌面缩放。"), paper.follow, defaults.follow) {
             change(true) { copy(follow = it) }
         })
         if (!paper.follow) {

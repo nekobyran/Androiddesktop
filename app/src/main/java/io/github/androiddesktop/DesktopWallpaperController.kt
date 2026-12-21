@@ -37,6 +37,7 @@ class DesktopWallpaperController(
     private var state = DesktopCustomization.Default
     private var renderSettings = WallpaperRenderSettings.Default
     private var resumed = false
+    internal var overviewChanged: (() -> Unit)? = null
     /** 视频/HTML 壁纸是独立展示层，与图片层互斥，切走时立即释放解码器或 WebView 时钟。 */
     private var videoWallpaper: DesktopVideoWallpaperView? = null
     private var htmlWallpaper: DesktopHtmlWallpaperView? = null
@@ -115,6 +116,7 @@ class DesktopWallpaperController(
         normalized.applyToView(back)
         videoWallpaper?.setRenderSettings(normalized)
         htmlWallpaper?.setRenderSettings(normalized)
+        overviewChanged?.invoke()
     }
 
     /** 桌面可见时恢复视频/HTML 壁纸（图片壁纸无需 resume）。 */
@@ -325,6 +327,7 @@ class DesktopWallpaperController(
         video.visibility = View.VISIBLE
         video.setSource(uri, renderSettings, muted = true)
         if (resumed) video.play() else video.pause()
+        overviewChanged?.invoke()
         Log.i(TAG, "video wallpaper selected id=$selectedId")
     }
 
@@ -347,6 +350,7 @@ class DesktopWallpaperController(
         html.setSource(uri)
         html.setRenderSettings(renderSettings)
         if (resumed) html.play() else html.pause()
+        overviewChanged?.invoke()
         Log.i(TAG, "html wallpaper selected id=$selectedId")
     }
 
@@ -504,9 +508,15 @@ class DesktopWallpaperController(
         }
     }
 
-    internal fun overviewImage(): Drawable? {
-        if (videoWallpaper != null || htmlWallpaper != null) return null
-        return front.drawable?.constantState?.newDrawable(context.resources)?.mutate()
+    internal fun overviewImage(scale: WallpaperScaleMode): Drawable {
+        // Preserve independent still-image framing when it differs from the desktop.
+        if (videoWallpaper == null && htmlWallpaper == null &&
+            (scale != renderSettings.scaleMode || renderSettings.blurRadiusDp != 0)) {
+            return front.drawable?.constantState?.newDrawable(context.resources)?.mutate()
+                ?: DesktopWallpaperDrawable()
+        }
+        val target = host.parent as eightbitlab.com.blurview.BlurTarget
+        return eightbitlab.com.blurview.WallpaperLayerDrawable(target)
     }
 
     fun currentImageSeed(): Int? {
@@ -568,6 +578,7 @@ class DesktopWallpaperController(
             back = outgoing
         }
 
+        overviewChanged?.invoke()
         // The generated palette already depends on the theme. Never feed it back into Monet.
         if (drawable is DesktopWallpaperDrawable) return
         runCatching { onMonetSeedChanged(sampleMonetSeed(drawable)) }
