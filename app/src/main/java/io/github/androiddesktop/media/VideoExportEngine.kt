@@ -162,18 +162,27 @@ object VideoExportEngine {
             require(videoIndex >= 0) { "导出文件没有视频轨道" }
             val format = extractor.getTrackFormat(videoIndex)
             extractor.selectTrack(videoIndex)
-            var samples = 0; var lastTime = 0L
-            while (extractor.sampleTime >= 0) { samples++; lastTime = maxOf(lastTime, extractor.sampleTime); if (!extractor.advance()) break }
+            if (audioIndex >= 0) extractor.selectTrack(audioIndex)
+            var samples = 0
+            var audioSamples = 0
+            var lastTime = 0L
+            // AAC priming can precede time zero. The track index, not the timestamp, signals EOF.
+            while (true) {
+                when (extractor.sampleTrackIndex) {
+                    -1 -> break
+                    videoIndex -> {
+                        samples++
+                        lastTime = maxOf(lastTime, extractor.sampleTime)
+                    }
+                    audioIndex -> audioSamples++
+                }
+                if (!extractor.advance()) break
+            }
             val duration = if (format.containsKey(MediaFormat.KEY_DURATION)) format.getLong(MediaFormat.KEY_DURATION) else lastTime
             // MP4 may represent a lossless quarter-turn in its track matrix. Report display geometry.
             val rotation = if (format.containsKey(MediaFormat.KEY_ROTATION)) format.getInteger(MediaFormat.KEY_ROTATION) else 0
             val codedWidth = format.getInteger(MediaFormat.KEY_WIDTH)
             val codedHeight = format.getInteger(MediaFormat.KEY_HEIGHT)
-            var audioSamples = 0
-            if (audioIndex >= 0) {
-                extractor.unselectTrack(videoIndex); extractor.selectTrack(audioIndex); extractor.seekTo(0, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
-                while (extractor.sampleTime >= 0) { audioSamples++; if (!extractor.advance()) break }
-            }
             return VideoExportResult(if (rotation % 180 == 0) codedWidth else codedHeight,
                 if (rotation % 180 == 0) codedHeight else codedWidth,
                 duration, file.length(), samples, audioIndex >= 0, revision, rotation, audioSamples)

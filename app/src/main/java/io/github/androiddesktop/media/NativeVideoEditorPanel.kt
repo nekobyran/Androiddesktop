@@ -59,6 +59,7 @@ class NativeVideoEditorPanel(
     private val status = statusLabel(activity)
     private val rangeLabel = statusLabel(activity)
     private val exportProgress = LinearProgressIndicator(activity).apply { visibility = View.GONE; max = 100 }
+    private val exportOverlay by lazy { VideoExportOverlay(activity, ::cancelExport) }
     private val texture = TextureView(activity).apply {
         contentDescription = activity.getString(R.string.video_editor_preview)
         isOpaque = true
@@ -177,6 +178,9 @@ class NativeVideoEditorPanel(
         column.addView(rangeLabel, LinearLayout.LayoutParams(-1, -2))
         column.addView(exportProgress, LinearLayout.LayoutParams(-1, mediaDp(4)))
         column.addView(status, LinearLayout.LayoutParams(-1, -2))
+        addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            if (isExporting) exportOverlay.fitWindow(width, height)
+        }
         texture.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
             override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
                 previewSurface = Surface(surface); attachOutput(width, height)
@@ -352,9 +356,16 @@ class NativeVideoEditorPanel(
         if (disposed || isExporting || project.clips.isEmpty()) return
         val snapshot = project
         val closeAfter = pendingAfterExport; pendingAfterExport = null
-        exportProgress.visibility = View.VISIBLE; exportProgress.isIndeterminate = true
+        exportProgress.visibility = View.VISIBLE
+        exportProgress.isIndeterminate = true
+        if (exportOverlay.parent == null) addView(exportOverlay, LayoutParams(-1, -1))
+        exportOverlay.update(-1)
+        exportOverlay.show(width, height)
+        status.setOnClickListener { exportOverlay.show(width, height) }
+        status.text = activity.getString(R.string.video_editor_export_title)
         exportTask = VideoExportEngine.export(activity, snapshot, target, progress = { percentage ->
             if (!disposed) {
+                exportOverlay.update(percentage)
                 exportProgress.isIndeterminate = percentage < 0
                 if (percentage >= 0) exportProgress.setProgressCompat(percentage, false)
                 status.text = if (percentage < 0) activity.getString(R.string.video_editor_waiting)
@@ -362,7 +373,11 @@ class NativeVideoEditorPanel(
             }
         }) { result ->
             if (disposed) return@export
-            exportTask = null; exportProgress.visibility = View.GONE
+            exportTask = null
+            exportProgress.visibility = View.GONE
+            exportOverlay.visibility = View.GONE
+            status.setOnClickListener(null)
+            status.isClickable = false
             result.onSuccess {
                 project = project.markExported(snapshot.revision, snapshot.clips, snapshot.outputResolution); refreshControls()
                 status.text = activity.getString(R.string.video_editor_exported, it.width, it.height, time(it.durationUs))

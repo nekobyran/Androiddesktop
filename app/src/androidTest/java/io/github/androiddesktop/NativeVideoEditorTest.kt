@@ -121,6 +121,58 @@ class NativeVideoEditorTest {
     }
 
     @Test
+    fun exportCardFollowsWindowAndEncoder() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity ->
+                var cancelled = false
+                val overlay = VideoExportOverlay(activity) { cancelled = true }
+                val ring = field<com.google.android.material.progressindicator.CircularProgressIndicator>(overlay, "ring")
+                val card = field<View>(overlay, "card")
+                val percent = field<android.widget.TextView>(overlay, "percent")
+                val w = overlay.mediaDp(500)
+                val h = overlay.mediaDp(420)
+                activity.addContentView(overlay, ViewGroup.LayoutParams(w, h))
+                overlay.update(-1)
+                overlay.show(w, h)
+                assertTrue(ring.isIndeterminate)
+                assertEquals(View.INVISIBLE, percent.visibility)
+                overlay.update(63)
+                overlay.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY))
+                overlay.layout(0, 0, w, h)
+                assertEquals(overlay.mediaDp(320), card.width)
+                assertEquals((w - card.width) / 2, card.left)
+                assertEquals(63, ring.progress)
+                assertEquals("63%", percent.text.toString())
+                val action = requireNotNull(button(overlay, activity.getString(R.string.video_editor_cancel)))
+                assertEquals(overlay.mediaDp(160), action.width)
+                assertEquals(overlay.mediaDp(44), action.height)
+                val frame = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                overlay.draw(android.graphics.Canvas(frame))
+                val cx = card.left + card.width / 2
+                val meter = ring.parent as View
+                val cy = card.top + (meter.parent as View).top + meter.top + meter.height / 2
+                File(activity.filesDir, "export177.png").outputStream().use {
+                    assertTrue(frame.compress(Bitmap.CompressFormat.PNG, 100, it))
+                }
+                assertEquals(Material3Tokens.Primary, frame.getPixel(cx + overlay.mediaDp(30), cy))
+                overlay.fitWindow(w, overlay.mediaDp(160))
+                assertEquals(View.GONE, overlay.visibility)
+                overlay.fitWindow(w, h)
+                assertEquals(View.VISIBLE, overlay.visibility)
+                overlay.performClick()
+                overlay.fitWindow(w, h)
+                assertEquals(View.GONE, overlay.visibility)
+                assertFalse(cancelled)
+                overlay.show(w, h)
+                assertEquals(63, ring.progress)
+                action.performClick()
+                assertTrue(cancelled)
+            }
+        }
+    }
+
+    @Test
     fun managedEditorPreviewsRealTextureEditsExportsAndRestores() {
         val source = File(folder, "interactive-video.mp4"); VideoEditorFixture.create(source)
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
@@ -183,12 +235,22 @@ class NativeVideoEditorTest {
             onMain {
                 exportedDuration = editor.project.durationUs
                 editor.completeExport(Uri.fromFile(destination))
+                val overlay = (0 until editor.childCount).map(editor::getChildAt).filterIsInstance<VideoExportOverlay>().single()
+                if (overlay.visibility == View.VISIBLE) {
+                    overlay.performClick()
+                    assertTrue(editor.isExporting)
+                    assertTrue(field<View>(editor, "status").performClick())
+                    assertEquals(View.VISIBLE, overlay.visibility)
+                    overlay.performClick()
+                }
                 editor.setSelectedSpeed(1.5f)
             }
             await("actual edited MP4 export") { main { !editor.isExporting } }
             val exportStatus = onMainText { field<android.widget.TextView>(editor, "status").text.toString() }
             assertTrue("real export failed: $exportStatus", destination.length() > 1000)
-            assertTrue(abs(VideoExportEngine.inspect(destination).durationUs - exportedDuration) < 150000)
+            val output = VideoExportEngine.inspect(destination)
+            assertTrue(output.audioSamples > 0 && output.videoSamples > 0)
+            assertTrue(abs(output.durationUs - exportedDuration) < 150000)
             onMain {
                 assertTrue("new edits during export remain dirty", editor.hasUnsavedChanges)
                 editor.undo()

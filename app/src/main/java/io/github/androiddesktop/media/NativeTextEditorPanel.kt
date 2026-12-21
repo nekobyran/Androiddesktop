@@ -11,7 +11,8 @@ import android.view.ViewGroup
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
-import android.widget.TextView
+import androidx.appcompat.widget.Toolbar
+import com.google.android.material.appbar.MaterialToolbar
 import androidx.appcompat.app.AlertDialog
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -65,13 +66,13 @@ class NativeTextEditorPanel(
     private var loadGeneration = 0
     private var revision = 0L
     private var savedRevision = 0L
-    private val heading = TextView(activity).apply {
-        text = title
-        textSize = 17f
-        setTextColor(Material3Tokens.OnSurface)
-        setSingleLine(true)
-        ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
-        setPadding(mediaDp(16), mediaDp(10), mediaDp(16), mediaDp(6))
+    private val topBar = MaterialToolbar(activity).apply {
+        setTitleTextColor(Material3Tokens.OnSurface)
+        setTitleTextAppearance(activity, com.google.android.material.R.style.TextAppearance_Material3_TitleLarge)
+        setBackgroundColor(Material3Tokens.Surface)
+        setContentInsetsRelative(mediaDp(16), mediaDp(4))
+        minimumHeight = 0
+        this.title = documentTitle
     }
     private val status = statusLabel(activity)
     private val editor = TextInputEditText(activity).apply {
@@ -101,8 +102,6 @@ class NativeTextEditorPanel(
         visibility = View.GONE
     }
     private lateinit var content: LinearLayout
-    private lateinit var toolbar: LinearLayout
-    private lateinit var toolbarScroll: HorizontalScrollView
     private var compactLayout = false
     private var searchDialog: AlertDialog? = null
     private lateinit var saveButton: MaterialButton
@@ -120,34 +119,30 @@ class NativeTextEditorPanel(
         setBackgroundColor(Material3Tokens.Surface)
         content = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         addView(content, LayoutParams(-1, -1))
-        content.addView(heading, LinearLayout.LayoutParams(-1, mediaDp(46)))
-
-        toolbar = toolStrip(activity)
-        saveButton = materialAction(activity, activity.getString(R.string.media_text_save), io.github.androiddesktop.R.drawable.ic_save_24) {
+        val toolbar = LinearLayout(activity).apply { gravity = Gravity.CENTER_VERTICAL }
+        saveButton = materialIconAction(activity, activity.getString(R.string.media_text_save), R.drawable.ic_save_24) {
             save()
         }
-        toolbar.addView(saveButton)
-        saveAsButton = materialIconAction(activity, activity.getString(R.string.media_text_save_as), io.github.androiddesktop.R.drawable.ic_save_24) {
+        saveAsButton = materialIconAction(activity, activity.getString(R.string.media_text_save_as), R.drawable.ic_save_as_24) {
             requestSaveAs()
         }
-        toolbar.addView(saveAsButton)
         encodingButton = materialIconAction(activity, activity.getString(R.string.media_text_encoding), io.github.androiddesktop.R.drawable.ic_tune_24) {
             showEncodingMenu()
         }
-        toolbar.addView(encodingButton)
         findButton = materialIconAction(activity, activity.getString(R.string.media_text_find), io.github.androiddesktop.R.drawable.ic_search_24) {
             showSearch(replace = false)
         }
-        toolbar.addView(findButton)
         replaceButton = materialIconAction(activity, activity.getString(R.string.media_text_replace), io.github.androiddesktop.R.drawable.ic_edit_24) {
             showSearch(replace = true)
         }
-        toolbar.addView(replaceButton)
-        toolbarScroll = HorizontalScrollView(activity).apply {
-            isHorizontalScrollBarEnabled = false
-            addView(toolbar, LayoutParams(LayoutParams.WRAP_CONTENT, mediaDp(56)))
+        for (button in listOf(findButton, replaceButton, encodingButton, saveAsButton, saveButton)) {
+            toolbar.addView(button, LinearLayout.LayoutParams(mediaDp(48), mediaDp(48)))
         }
-        content.addView(toolbarScroll, LinearLayout.LayoutParams(-1, mediaDp(56)))
+        topBar.addView(HorizontalScrollView(activity).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(toolbar, LayoutParams(LayoutParams.WRAP_CONTENT, mediaDp(48)))
+        }, Toolbar.LayoutParams(LayoutParams.WRAP_CONTENT, mediaDp(48), Gravity.END or Gravity.CENTER_VERTICAL))
+        content.addView(topBar, LinearLayout.LayoutParams(-1, mediaDp(64)))
         content.addView(searchPanel, LinearLayout.LayoutParams(-1, LinearLayout.LayoutParams.WRAP_CONTENT))
         createSearchControls()
         content.addView(editor, LinearLayout.LayoutParams(-1, 0, 1f).apply {
@@ -179,15 +174,16 @@ class NativeTextEditorPanel(
         loadText()
     }
 
-    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
-        super.onSizeChanged(w, h, oldw, oldh)
-        val compact = h < mediaDp(220)
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        syncTitle(MeasureSpec.getSize(widthMeasureSpec))
+        updateCompactLayout(MeasureSpec.getSize(heightMeasureSpec) < mediaDp(220))
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+    }
+
+    private fun updateCompactLayout(compact: Boolean) {
         if (compact == compactLayout) return
         compactLayout = compact
-        heading.visibility = if (compact) View.GONE else View.VISIBLE
-        (toolbarScroll.layoutParams as LinearLayout.LayoutParams).height = mediaDp(if (compact) 48 else 56)
-        toolbar.layoutParams = toolbar.layoutParams.apply { height = mediaDp(if (compact) 48 else 56) }
-        toolbar.setPadding(mediaDp(8), mediaDp(if (compact) 0 else 4), mediaDp(8), mediaDp(if (compact) 0 else 4))
+        topBar.layoutParams.height = mediaDp(if (compact) 48 else 64)
         (status.layoutParams as LinearLayout.LayoutParams).height = mediaDp(if (compact) 28 else 36)
         status.setPadding(mediaDp(12), mediaDp(if (compact) 0 else 6), mediaDp(12), mediaDp(if (compact) 0 else 6))
         status.setSingleLine(compact)
@@ -196,7 +192,6 @@ class NativeTextEditorPanel(
         status.isClickable = compact
         editor.setPadding(mediaDp(18), mediaDp(if (compact) 4 else 14), mediaDp(18), mediaDp(if (compact) 4 else 14))
         if (compact && searchDialog == null) searchPanel.visibility = View.GONE
-        requestLayout()
     }
 
     private fun showSearch(replace: Boolean) {
@@ -312,7 +307,7 @@ class NativeTextEditorPanel(
                     hasLoadedDocument = true
                     currentEncoding = loaded.encoding
                     desiredEncoding = preferred
-                    heading.text = documentTitle
+                    syncTitle()
                     setControlsEnabled(true)
                     updateStatus()
                     if (wasDirty) onDirtyChanged?.invoke(false)
@@ -519,7 +514,7 @@ class NativeTextEditorPanel(
                             ?: destination.lastPathSegment?.substringAfterLast('/')
                         shownTitle?.takeIf { it.isNotBlank() }?.let {
                             documentTitle = it
-                            heading.text = it
+                            syncTitle()
                             onSourceChanged?.invoke(it)
                         }
                     }
@@ -578,6 +573,13 @@ class NativeTextEditorPanel(
         } finally {
             staging.delete()
         }
+    }
+
+    private fun syncTitle(availableWidth: Int = width) {
+        val showTitle = availableWidth >= mediaDp(384)
+        val title = documentTitle.takeIf { showTitle }
+        if (topBar.title != title) topBar.title = title
+        topBar.contentDescription = documentTitle.takeUnless { showTitle }
     }
 
     override fun confirmClose(close: () -> Unit) {

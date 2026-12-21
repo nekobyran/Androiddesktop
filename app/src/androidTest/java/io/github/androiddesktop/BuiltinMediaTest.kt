@@ -81,13 +81,33 @@ class BuiltinMediaTest {
             scenario.onActivity { activity ->
                 panel = NativeTextEditorPanel(activity, activity, Uri.fromFile(input), input.name)
                 val density = activity.resources.displayMetrics.density
-                activity.addContentView(panel, ViewGroup.LayoutParams((320 * density).toInt(), (160 * density).toInt()))
+                activity.addContentView(panel, ViewGroup.LayoutParams((640 * density).toInt(), (300 * density).toInt()))
             }
             val editor = field<TextInputEditText>(panel, "editor")
-            await("compact text loaded and laid out") {
+            val bar = field<com.google.android.material.appbar.MaterialToolbar>(panel, "topBar")
+            val density = panel.resources.displayMetrics.density
+            await("text loaded and laid out") {
                 onMain { editor.isEnabled && editor.height > 0 && !panel.isLayoutRequested && editor.text.toString().contains("要查找") }
             }
             onMainAction {
+                assertEquals(input.name, bar.title)
+                assertEquals((64 * density).toInt(), bar.height)
+                val frame = android.graphics.Bitmap.createBitmap(panel.width, panel.height, android.graphics.Bitmap.Config.ARGB_8888)
+                panel.draw(android.graphics.Canvas(frame))
+                File(panel.context.filesDir, "text177.png").outputStream().use {
+                    assertTrue(frame.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+                }
+                panel.layoutParams = panel.layoutParams.apply {
+                    width = (320 * density).toInt()
+                    height = (160 * density).toInt()
+                }
+            }
+            await("compact toolbar") {
+                onMain { !panel.isLayoutRequested && bar.height == (48 * density).toInt() }
+            }
+            onMainAction {
+                assertTrue(bar.title.isNullOrEmpty())
+                assertEquals(input.name, bar.contentDescription)
                 assertTrue("compact window must show a complete text line",
                     editor.height >= editor.lineHeight + editor.paddingTop + editor.paddingBottom)
                 assertTrue(field<MaterialButton>(panel, "findButton").performClick())
