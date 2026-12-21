@@ -68,6 +68,7 @@ class DesktopSettingsPanel(
     private val onAddMobileBuiltin: (DesktopApp) -> Unit = {},
     private val onBackdrop: (PanelAppearance) -> Unit = {},
     private val onCursorPreview: (DesktopCursor) -> Unit = {},
+    internal val onManagePlugins: (() -> Unit)? = null,
 ) : LinearLayout(context) {
     internal enum class Category(val menuId: Int, val label: String, val subtitle: String) {
         Account(4123, "账户", "个人资料、头像与封面"),
@@ -90,6 +91,7 @@ class DesktopSettingsPanel(
         MobileApps(4122, "自有应用", "移动模式中的应用"),
         FileApplications(4119, "默认应用", "文件类型与打开方式"),
         Terminal(4121, "终端", "字号与背景透明度"),
+        Plugins(4127, "插件", "内置桌面功能与第三方插件"),
         Diagnostics(4126, "系统状态与诊断", "模块、会话日志与资源采样"),
         Updates(4120, "关于", "设备、系统版本、更新与重置");
 
@@ -99,7 +101,7 @@ class DesktopSettingsPanel(
             Window, Shortcuts -> 2
             Wifi, Bluetooth, Remote -> 3
             Display, Battery, Gamepad -> 4
-            Diagnostics, Updates -> 6
+            Plugins, Diagnostics, Updates -> 6
             else -> 5
         }
     }
@@ -761,6 +763,7 @@ class DesktopSettingsPanel(
                 Category.MobileApps -> buildMobileAppsSettings(section)
                 Category.FileApplications -> section.addView(actionRow(ui("文件打开方式"), ui("按后缀选择内置程序或已安装应用")) { onManageFileApplications() })
                 Category.Terminal -> buildTerminalAppearancePage(section)
+                Category.Plugins -> buildPlugins(section, state)
                 Category.Diagnostics -> buildDiagnostics(section, state)
                 Category.Updates -> {
                     buildUpdatesPage(section)

@@ -1047,7 +1047,7 @@ private fun MainActivity.DesktopHost.positionDockPreviewPopup(popup: AttachedBar
 
 internal fun MainActivity.DesktopHost.trackDockEdge(event: MotionEvent) {
     with(hostActivity) {
-        if (!isDockHolderInitialized || !customization.autoHideDock || chromeSuppressed ||
+        if (!customization.dockEnabled || !isDockHolderInitialized || !customization.autoHideDock || chromeSuppressed ||
             customization.displayMode != DesktopDisplayMode.Desktop || dockWindowMenu != null
         ) return
         val vertical = customization.dockDirection.vertical
@@ -1070,7 +1070,7 @@ internal fun MainActivity.DesktopHost.trackDockEdge(event: MotionEvent) {
 
 internal fun MainActivity.DesktopHost.updateDockAutoVisibility(knownVisibleWindow: Boolean = false) {
     with(hostActivity) {
-        if (!isDockHolderInitialized) return
+        if (!customization.dockEnabled || !isDockHolderInitialized) return
         if (chromeSuppressed) return
         val hasVisibleWindow = knownVisibleWindow || niriManager.snapshot().windows.any { column ->
             column.windowId !in minimizedWindowIds && columnViews[column.windowId]?.visibility == View.VISIBLE

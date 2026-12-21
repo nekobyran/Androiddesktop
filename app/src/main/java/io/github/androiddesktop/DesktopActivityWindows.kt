@@ -44,7 +44,8 @@ internal fun MainActivity.DesktopHost.applyWindowWorkspaceChromeInsets() {
         val desktopMode = customization.displayMode == DesktopDisplayMode.Desktop
         val topBarHeightPx = if (customization.finderEnabled) topBarContentHeightPx() else 0
         // dockHolder consumes the safe top inset; reserve only its content-relative bottom here.
-        val topDockBottomPx = if (customization.dockDirection == DesktopBarDirection.Top && !customization.autoHideDock) {
+        val topDockBottomPx = if (customization.dockEnabled &&
+            customization.dockDirection == DesktopBarDirection.Top && !customization.autoHideDock) {
             dp(customization.dockOffsetDp) + dp(customization.dockEdgeMarginDp.coerceIn(0, 120)) +
                 (if (customization.finderEnabled) topBarHeightPx + dp(4) else 0) + dockSurfaceThicknessPx()
         } else 0

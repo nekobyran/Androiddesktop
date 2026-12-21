@@ -254,7 +254,8 @@ internal fun MainActivity.DesktopHost.buildDesktopShell(): View {
                 handler = ::onMobileSwitchRequest,
                 onChanged = { voyageWorkbench?.refreshMobileWindows() },
             )
-                            desktopWidgetLayer = FrameLayout(this).apply {
+            desktopWidgetLayer = FrameLayout(this).apply {
+                visibility = if (customization.desktopCardsEnabled) View.VISIBLE else View.GONE
                 clipChildren = false
                 clipToPadding = false
             }
@@ -598,7 +599,7 @@ internal fun MainActivity.DesktopHost.measureDesktopChromeInsets(layer: View, in
     with(hostActivity) {
         val bars = buildList {
             finderBar?.let { add(it to DesktopBarDirection.Top) }
-            if (isDockGlassInitialized && (includeAutoHiddenDock || !customization.autoHideDock)) {
+            if (customization.dockEnabled && isDockGlassInitialized && (includeAutoHiddenDock || !customization.autoHideDock)) {
                 add(dockGlass to customization.dockDirection)
             }
             (bottomBar as? ViewGroup)?.let { holder ->
@@ -674,7 +675,7 @@ internal fun MainActivity.DesktopHost.rebuildDesktopChrome() {
         }
 
         dockHolder = buildDock()
-        if (customization.displayMode == DesktopDisplayMode.Desktop) {
+        if (customization.displayMode == DesktopDisplayMode.Desktop && customization.dockEnabled) {
             rootLayer.addView(
                 dockHolder,
                 FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
@@ -954,6 +955,10 @@ private fun MainActivity.DesktopHost.applyDesktopCustomizationNow(updated: Deskt
                 previous.monochromeIcons != updated.monochromeIcons
             val iconThemeChanged = previous.iconTheme != updated.iconTheme
             customization = updated
+            if (!updated.workbenchEnabled && previous.workbenchEnabled) voyageWorkbench?.close()
+            if (previous.desktopCardsEnabled != updated.desktopCardsEnabled && isDesktopWidgetLayerInitialized) {
+                desktopWidgetLayer.visibility = if (updated.desktopCardsEnabled) View.VISIBLE else View.GONE
+            }
             if (colorSchemeChanged) ShellSession.record(ShellEvent.Theme)
             if (windowModeChanged || previous.columnLayout != updated.columnLayout) ShellSession.record(ShellEvent.Layout)
             if (wallpaperChanged) ShellSession.record(ShellEvent.Wallpaper)

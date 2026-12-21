@@ -34,6 +34,21 @@ internal data class NekoAgentPlugin(
 /** Installed user plugins available to the trusted Web application host. */
 object NekoSharedPlugins {
     private val changeListeners = java.util.concurrent.CopyOnWriteArraySet<() -> Unit>()
+    private val mutations = java.util.concurrent.locks.ReentrantLock(true)
+
+    internal fun <T> mutate(block: () -> T): T {
+        mutations.lockInterruptibly()
+        try {
+            return block()
+        } finally {
+            mutations.unlock()
+        }
+    }
+
+    internal fun setEnabled(store: NekoAgentPluginStore, id: String, enabled: Boolean) = mutate {
+        check(store.committedList().any { it.id == id }) { "插件不存在" }
+        store.setEnabled(id, enabled)
+    }
 
     fun addChangeListener(listener: () -> Unit) { changeListeners.add(listener) }
     fun removeChangeListener(listener: () -> Unit) { changeListeners.remove(listener) }
@@ -173,11 +188,19 @@ internal class NekoAgentPluginStore(context: Context) {
         }
     }
 
-    fun remove(id: String) {
+    fun remove(id: String, expected: NekoAgentPlugin? = null) {
         synchronized(lock) {
-            val file = pluginFile(id) ?: return
+            val file = requireNotNull(pluginFile(id))
+            val previous = requireNotNull(snapshotFile(id))
+            val root = File(requireNotNull(dir.parentFile).canonicalFile, DIR_NAME)
+            check(dir.canonicalFile == root) { "插件目录不在应用目录内" }
+            for (target in listOf(file, previous)) {
+                check(target.canonicalFile == File(root, target.name)) { "插件文件指向其他位置" }
+            }
+            if (expected != null) check(signature(readPlugin(file)) == signature(expected)) { "插件已更改" }
             if (file.exists()) AtomicFile(file).delete()
-            snapshotFile(id)?.delete()
+            check(!file.exists()) { "无法删除插件" }
+            if (previous.exists()) check(previous.delete()) { "无法删除插件快照" }
         }
     }
 

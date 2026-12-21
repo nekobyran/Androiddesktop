@@ -169,8 +169,10 @@ class NekoAgentPanel(
         if (isAttachedToWindow) sendState()
     }
 
+    private val pluginChangeListener: () -> Unit = { sendState() }
+
     init {
-        synchronized(pluginHosts) { pluginHosts.add(this) }
+        NekoSharedPlugins.addChangeListener(pluginChangeListener)
         setBackgroundColor(Material3Tokens.Surface)
         webView.setBackgroundColor(Material3Tokens.Surface)
         addView(webView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
@@ -1798,7 +1800,7 @@ class NekoAgentPanel(
             broadcastPluginState(); return
         }
         Thread({
-            val result = runCatching { withPluginMutation { pluginStore.setEnabled(id, enabled) } }
+            val result = runCatching { NekoSharedPlugins.setEnabled(pluginStore, id, enabled) }
             runOnUi {
                 result.onFailure { notice("插件状态更新失败：${it.message}", error = true) }
                 broadcastPluginState()
@@ -1817,14 +1819,9 @@ class NekoAgentPanel(
         }, "neko-plugin-remove").apply { isDaemon = true }.start()
     }
 
-    private inline fun <T> withPluginMutation(block: () -> T): T {
-        pluginMutationLock.lockInterruptibly()
-        try { return block() } finally { pluginMutationLock.unlock() }
-    }
+    private fun <T> withPluginMutation(block: () -> T): T = NekoSharedPlugins.mutate(block)
 
     private fun broadcastPluginState() {
-        val hosts = synchronized(pluginHosts) { pluginHosts.toList() }
-        hosts.forEach { it.sendState() }
         NekoSharedPlugins.notifyChanged()
     }
 
@@ -2097,7 +2094,7 @@ class NekoAgentPanel(
                         officialPluginPrefs.edit().putBoolean(id, enabled).apply()
                         providerChanged(id, enabled)
                     }
-                    else withPluginMutation { require(pluginStore.list().any { it.id == id }) { "插件不存在" }; pluginStore.setEnabled(id, args.getBoolean("enabled")) }
+                    else NekoSharedPlugins.setEnabled(pluginStore, id, args.getBoolean("enabled"))
                     broadcastPluginState()
                     "插件状态已更新"
                 }
@@ -2255,7 +2252,7 @@ class NekoAgentPanel(
         }
         disposed = true
         chatgptAccount.removeListener(chatgptListener)
-        synchronized(pluginHosts) { pluginHosts.remove(this) }
+        NekoSharedPlugins.removeChangeListener(pluginChangeListener)
         pendingDrafts.clear()
         pendingPluginManager = false
         pendingPluginCalls.values.forEach { it.future.cancel(true) }
@@ -2329,9 +2326,7 @@ class NekoAgentPanel(
         const val PLUGIN_STAGE_TIMEOUT_MS = 25_000L
         const val PLUGIN_SYNC_WAIT_MS = 90_000L
         const val WEB_APP_ACTION_TIMEOUT_MS = 30_000L
-        val pluginMutationLock = java.util.concurrent.locks.ReentrantLock(true)
         val pluginExecutionGate = java.util.concurrent.locks.ReentrantReadWriteLock(true)
-        val pluginHosts = LinkedHashSet<NekoAgentPanel>()
         const val MAX_REDIRECTS = 5
 
         /** 只服务打包页面自身需要的资源，路径逐一对应 assets。 */

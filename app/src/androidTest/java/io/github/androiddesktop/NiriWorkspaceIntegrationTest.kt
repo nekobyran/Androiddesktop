@@ -1840,6 +1840,94 @@ class NiriWorkspaceIntegrationTest {
     }
 
     @Test
+    fun pluginControlsAndReset() {
+        val store = DesktopCustomizationStore(context)
+        val original = store.load()
+        val onboarding = context.getSharedPreferences("androiddesktop.onboarding", Context.MODE_PRIVATE)
+        val old = onboarding.all["onboarding_complete_v1"] as Boolean?
+        try {
+            store.save(original.copy(displayMode = DesktopDisplayMode.Desktop,
+                dockEnabled = true, desktopCardsEnabled = true, dockIconSizeDp = 52, finderHeightDp = 64,
+                dockDirection = DesktopBarDirection.Top, autoHideDock = false))
+            assertTrue(onboarding.edit().putBoolean("onboarding_complete_v1", true).commit())
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                lateinit var host: MainActivity.DesktopHost
+                scenario.onActivity {
+                    host = readField(it, "desktopHost")
+                    host.openSettingsPage("Plugins")
+                }
+                await("plugins page") { runOnMain {
+                    host.settingsPanels.values.firstOrNull()?.let {
+                        val hits = ArrayList<View>()
+                        it.findViewsWithText(hits, it.context.desktopText("尚未安装第三方插件"), View.FIND_VIEWS_WITH_TEXT)
+                        hits.isNotEmpty() && hits.first().width > 0
+                    } == true
+                } }
+                val panel = runOnMain { host.settingsPanels.values.first() }
+                fun toggle(label: String): SettingsSwitch {
+                    val hits = ArrayList<View>()
+                    panel.findViewsWithText(hits, panel.context.desktopText(label), View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION)
+                    return hits.filterIsInstance<SettingsSwitch>().single()
+                }
+                fun inset() = (host.windowLayer.layoutParams as FrameLayout.LayoutParams).topMargin
+                await("top Dock measured") { runOnMain { inset() > host.dp(64) } }
+                val withDock = runOnMain { inset() }
+                runOnMain {
+                    assertTrue(SettingsSearch.find(context, "plugins", DesktopDisplayMode.Desktop).any {
+                        it.page == DesktopSettingsPanel.Category.Plugins
+                    })
+                    val dock = toggle("Dock")
+                    assertTrue(dock.isChecked)
+                    assertTrue(host.dockHolder.isAttachedToWindow)
+                    dock.performClick()
+                    assertFalse(dock.isChecked)
+                    assertFalse(store.load().dockEnabled)
+                }
+                await("disabled Dock releases top inset") { runOnMain {
+                    !host.dockHolder.isAttachedToWindow && inset() < withDock && inset() <= host.dp(64)
+                } }
+                runOnMain {
+                    val dock = toggle("Dock")
+                    toggle("桌面卡片").performClick()
+                    assertEquals(View.GONE, host.desktopWidgetLayer.visibility)
+                    val content = readField<android.widget.ScrollView>(panel, "renderedPage").getChildAt(0) as ViewGroup
+                    val row = dock.parent as View
+                    val reset = content.getChildAt(content.indexOfChild(row) + 1)
+                    assertTrue(reset.performClick())
+                    assertEquals(52, store.load().dockIconSizeDp)
+                    assertTrue(reset.contentDescription.startsWith(panel.context.desktopText("确认恢复默认配置？")))
+                    assertTrue(reset.performClick())
+                    assertEquals(DesktopCustomization.Default.dockIconSizeDp, store.load().dockIconSizeDp)
+                    assertEquals(64, store.load().finderHeightDp)
+                    assertFalse(store.load().desktopCardsEnabled)
+                }
+                await("plugins refreshed") { runOnMain {
+                    val content = readField<android.widget.ScrollView>(panel, "renderedPage").getChildAt(0)
+                    content.isLaidOut && !content.isLayoutRequested && toggle("Dock").isChecked && host.dockHolder.isAttachedToWindow
+                } }
+                runOnMain {
+                    val content = readField<android.widget.ScrollView>(panel, "renderedPage").getChildAt(0)
+                    val image = android.graphics.Bitmap.createBitmap(content.width, content.height,
+                        android.graphics.Bitmap.Config.ARGB_8888)
+                    val canvas = android.graphics.Canvas(image)
+                    canvas.drawColor(Material3Tokens.Surface)
+                    content.draw(canvas)
+                    context.openFileOutput("plugins172.png", Context.MODE_PRIVATE).use {
+                        assertTrue(image.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+                    }
+                    toggle("桌面卡片").performClick()
+                    assertEquals(View.VISIBLE, host.desktopWidgetLayer.visibility)
+                }
+            }
+        } finally {
+            store.save(original)
+            val edit = onboarding.edit()
+            if (old == null) edit.remove("onboarding_complete_v1") else edit.putBoolean("onboarding_complete_v1", old)
+            assertTrue(edit.commit())
+        }
+    }
+
+    @Test
     fun diagnosticsSamplingAndExport() {
         val store = DesktopCustomizationStore(context)
         val original = store.load()

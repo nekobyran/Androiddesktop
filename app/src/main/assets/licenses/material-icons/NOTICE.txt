@@ -8,3 +8,4 @@ image/center_focus_strong
 hardware/keyboard_double_arrow_left
 action/swap_vert
 editor/edit_note
+action/verified_user

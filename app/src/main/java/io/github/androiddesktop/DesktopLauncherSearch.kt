@@ -98,6 +98,10 @@ internal object LauncherSearchCatalog {
             R.drawable.ic_language_24, listOf("语言", "地区", "语言与地区", "时区", "时间格式", "language", "locale", "region", "设置", "settings"),
         ),
         LauncherSettingSpec(
+            "Plugins", "插件", "内置桌面功能与第三方插件",
+            R.drawable.ic_dashboard_24, listOf("插件", "管理插件", "扩展", "plugins", "extensions", "settings"),
+        ),
+        LauncherSettingSpec(
             "Diagnostics", "系统状态与诊断", "模块、会话日志与资源采样",
             R.drawable.ic_speed_24, listOf("系统状态", "诊断", "资源采样", "日志", "diagnostics", "rss", "cpu", "settings"),
         ),

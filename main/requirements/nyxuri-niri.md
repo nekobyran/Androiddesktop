@@ -582,3 +582,14 @@ Rust centering 的四个测试通过。Android 15 的 columnLayoutPreferencesAnd
 - 「导出脱敏诊断」原子写入应用私有 cache/diagnostics。成功后可点「复制诊断内容」手动复制同一份 JSON。导出只组装固定字段，不导出环境变量、绝对路径、配置内容、窗口标题、剪贴板或会话日志。格式参考 [ShellDiagnostics](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/plugins/settings/ShellDiagnostics.js)。Android 无独立 Wayland 合成器或对应的 IPC，未测时刻填 -1。配置使用 Android 偏好存储，不提供 TOML 合并。
 
 验收包含 Rust 的状态解析、CPU 算法和部分读取失败三个用例。Android 15 的 diagnosticsSamplingAndExport 在实际桌面窗口启用采样，验证首次 RSS、第二次 CPU、切页清空、返回后基线重建、关闭开关，以及导出的字段、路径过滤和复制入口。测试未写系统剪贴板。原尺寸内容区为 test/longterm/diagnostics171.png，截取于导出前。不代表已和上游整页做同条件像素比较。
+
+## 0.6.1 插件管理
+
+「设置 → 插件」按 [Nyxuri 插件页](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/plugins/settings/PluginsPage.qml) 的内置插件、第三方插件顺序呈现。复用项目现有的分组、开关、行反馈和启动器搜索。内置提示卡使用 [Google Material Icons verified_user](https://github.com/google/material-design-icons/blob/master/src/action/verified_user/materialicons/24px.svg)，Apache 2.0 许可，转换为可着色的 24 dp 矢量图。
+
+- 内置六项对应顶栏、Dock、底栏、桌面卡片、领航工作台、niri 滚动平铺。关闭 Dock 会移除桌面上的 Dock 并释放工作区预留位置。桌面卡片开关控制卡片和 Android 小组件所在层的可见性，不删除卡片或取消系统绑定。关闭 niri 滚动平铺将使用自由窗口。移动模式中仅桌面卡片立即适用，其余开关调整桌面模式偏好。
+- 点击单个模块的「恢复默认配置」，确认文字和图标会在原位替换，再点一次才重置。切换到其他模块的重置操作会撤销上一个待确认状态。保留通知名单、固定应用、工作区名称及卡片内容。
+- 第三方列表只读取已提交的共享插件。启停与安装、回退共用互斥锁，状态变更通过已有通知机制同步给 hegimi 和网页宿主。卸载需要二次确认，会永久删除当前插件与备份。若记录在确认前变化，拒绝旧确认，重新显示最新状态。
+- 「安装与管理插件」打开现有 hegimi 插件管理器，继续使用本地 JSON、ZIP 和已有网络来源的包校验与试运行。Android 不执行 Nyxuri 的 QML 插件，未提供对任意 Git 仓库的直接安装、上游目录浏览或 Git 更新检查。
+
+Android 15 上 pluginControlsAndReset 验证了搜索、顶部 Dock 占位释放、卡片层隐藏与恢复、单项二次确认，以及 Dock 重置不改变顶栏高度和卡片开关。内容区原尺寸见 test/longterm/plugins172.png。sharedToggleVisibility 和 staleUninstallDoesNotRemoveReplacement 使用隔离的测试插件，验证共享列表、过期确认拒绝及当前版本与备份移除。未操作用户插件，未验证联网安装、真实第三方脚本运行、跨宿主实时刷新或上游整屏逐帧效果。

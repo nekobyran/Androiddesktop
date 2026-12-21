@@ -14,6 +14,47 @@ import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
 class NekoAgentPluginMarketContractTest {
+    @Test fun sharedToggleVisibility() {
+        val app = ApplicationProvider.getApplicationContext<Context>()
+        val isolated = File(app.cacheDir, "settings-plugin-${UUID.randomUUID()}")
+        val context = object : ContextWrapper(app) {
+            override fun getApplicationContext(): Context = this
+            override fun getFilesDir(): File = isolated
+        }
+        val store = NekoAgentPluginStore(context)
+        val id = "settings-fixture"
+        val candidate = """{"id":"$id","name":"Fixture","version":"1","html":"<p>fixture</p>"}"""
+            .byteInputStream().use { store.prepare(it) }
+        store.commit(candidate)
+        assertEquals(1, NekoSharedPlugins.list(context).length())
+        NekoSharedPlugins.setEnabled(store, id, false)
+        assertEquals(0, NekoSharedPlugins.list(context).length())
+        assertEquals(id, store.committedList().single().id)
+        NekoSharedPlugins.setEnabled(store, id, true)
+        assertEquals(id, NekoSharedPlugins.list(context).getJSONObject(0).getString("id"))
+    }
+
+    @Test fun staleUninstallDoesNotRemoveReplacement() {
+        val app = ApplicationProvider.getApplicationContext<Context>()
+        val isolated = File(app.cacheDir, "uninstall-fixture-${UUID.randomUUID()}")
+        val context = object : ContextWrapper(app) {
+            override fun getApplicationContext(): Context = this
+            override fun getFilesDir(): File = isolated
+        }
+        val store = NekoAgentPluginStore(context)
+        fun install(version: String) = """{"id":"temporary","version":"$version","html":"<p>sample</p>"}"""
+            .byteInputStream().use { store.commit(store.prepare(it)) }
+        val previous = install("1")
+        val current = install("2")
+        val result = runCatching { NekoSharedPlugins.mutate { store.remove(previous.id, previous) } }
+        assertEquals("插件已更改", result.exceptionOrNull()?.message)
+        assertEquals("2", store.committedList().single().version)
+        assertTrue(store.hasSnapshot(current.id))
+        NekoSharedPlugins.mutate { store.remove(current.id, current) }
+        assertTrue(store.committedList().isEmpty())
+        assertTrue(!store.hasSnapshot(current.id))
+    }
+
     @Test fun marketIdentityIsCheckedBeforeReplacingInstalledPlugin() {
         val app = ApplicationProvider.getApplicationContext<Context>()
         val cache = app.cacheDir.canonicalFile

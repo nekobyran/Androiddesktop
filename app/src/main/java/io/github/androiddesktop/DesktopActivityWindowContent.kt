@@ -222,6 +222,11 @@ private fun MainActivity.DesktopHost.buildColumnView(window: DesktopWindow, init
                 onPickWallpaper = { pickDesktopWallpaper() },
                 onExtractWallpaper = { wallpaperController.currentImageSeed() },
                 onManageWorkspaces = { showWorkspaceManager(this, windowManagementState.spaces) },
+                onManagePlugins = {
+                    withWebAgent { it.showPluginManager() }.onFailure {
+                        DesktopFeedback.show(rootLayer, desktopText("无法打开插件管理器"))
+                    }
+                },
                 onAddDesktopWidget = { type -> desktopWidgetHost.add(type) },
                 onShowAppWidgetPicker = { desktopAppWidgetController?.showPicker() },
                 shortcutStore = shortcutStore,

@@ -333,6 +333,8 @@ data class DesktopCustomization(
     val lockLandscape: Boolean = true,
     val highRefreshRate: Boolean = false,
     val workbenchEnabled: Boolean = true,
+    val dockEnabled: Boolean = true,
+    val desktopCardsEnabled: Boolean = true,
     /** 全图标纯色模式：所有应用图标改画成 Material 层级色的单色字形。 */
     val monochromeIcons: Boolean = false,
     val iconTheme: String = "",
@@ -532,6 +534,8 @@ class DesktopCustomizationStore(context: Context) {
         lockLandscape = prefs.getBoolean(PREF_LOCK_LANDSCAPE, DesktopCustomization.Default.lockLandscape),
         highRefreshRate = prefs.getBoolean(PREF_HIGH_REFRESH_RATE, DesktopCustomization.Default.highRefreshRate),
         workbenchEnabled = prefs.getBoolean(PREF_WORKBENCH_ENABLED, DesktopCustomization.Default.workbenchEnabled),
+        dockEnabled = prefs.getBoolean(PREF_DOCK_ENABLED, true),
+        desktopCardsEnabled = prefs.getBoolean(PREF_DESKTOP_CARDS_ENABLED, true),
         monochromeIcons = prefs.getBoolean(PREF_MONOCHROME_ICONS, DesktopCustomization.Default.monochromeIcons),
         iconTheme = prefs.getString(PREF_ICON_THEME, "").orEmpty(),
         autoHideDock = prefs.getBoolean(PREF_AUTO_HIDE_DOCK, DesktopCustomization.Default.autoHideDock),
@@ -726,6 +730,8 @@ class DesktopCustomizationStore(context: Context) {
             .putBoolean(PREF_LOCK_LANDSCAPE, value.lockLandscape)
             .putBoolean(PREF_HIGH_REFRESH_RATE, value.highRefreshRate)
             .putBoolean(PREF_WORKBENCH_ENABLED, value.workbenchEnabled)
+            .putBoolean(PREF_DOCK_ENABLED, value.dockEnabled)
+            .putBoolean(PREF_DESKTOP_CARDS_ENABLED, value.desktopCardsEnabled)
             .putBoolean(PREF_MONOCHROME_ICONS, value.monochromeIcons)
             .putString(PREF_ICON_THEME, value.iconTheme)
             .putBoolean(PREF_AUTO_HIDE_DOCK, value.autoHideDock)
@@ -1070,6 +1076,8 @@ class DesktopCustomizationStore(context: Context) {
         const val PREF_LOCK_LANDSCAPE = "lock_landscape"
         const val PREF_HIGH_REFRESH_RATE = "high_refresh_rate"
         const val PREF_WORKBENCH_ENABLED = "workbench_enabled"
+        const val PREF_DOCK_ENABLED = "dock_enabled"
+        const val PREF_DESKTOP_CARDS_ENABLED = "desktop_cards_enabled"
         const val PREF_MONOCHROME_ICONS = "monochrome_icons"
         const val PREF_ICON_THEME = "icon_theme"
         const val PREF_AUTO_HIDE_DOCK = "auto_hide_dock"

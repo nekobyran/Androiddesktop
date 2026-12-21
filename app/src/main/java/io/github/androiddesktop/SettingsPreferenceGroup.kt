@@ -39,6 +39,20 @@ internal open class PreferenceRow(
     private val ink: Int,
 ) : LinearLayout(context) {
     var first = true
+    private var actionTitle: TextView? = null
+    private var summary: TextView? = null
+    private var trailing: ImageView? = null
+
+    fun showAction(name: String, detail: String, icon: Int) {
+        actionTitle?.text = name
+        summary?.text = detail
+        trailing?.setImageResource(icon)
+        contentDescription = "$name · $detail"
+    }
+
+    fun showStatus(detail: String) {
+        summary?.text = detail
+    }
     private fun actionText(value: String, size: Float, color: Int) = TextView(context).apply {
         text = value
         textSize = size
@@ -63,9 +77,9 @@ internal open class PreferenceRow(
             }, LayoutParams(dp(24), dp(24)))
             addView(LinearLayout(context).apply {
                 orientation = VERTICAL
-                addView(actionText(name, 14f, ink))
+                addView(actionText(name, 14f, ink).also { actionTitle = it })
                 if (supportingText.isNotBlank()) {
-                    addView(actionText(supportingText, 11f, Material3Tokens.Outline))
+                    addView(actionText(supportingText, 11f, Material3Tokens.Outline).also { summary = it })
                 }
             }, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
                 marginStart = dp(8)
@@ -73,6 +87,7 @@ internal open class PreferenceRow(
             })
             addView(ImageView(context).apply {
                 setImageResource(R.drawable.ic_chevron_right_24)
+                trailing = this
                 imageTintList = ColorStateList.valueOf(Material3Tokens.OnSurfaceVariant)
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             }, LayoutParams(dp(24), dp(24)))
@@ -91,7 +106,10 @@ internal open class PreferenceRow(
                 orientation = VERTICAL
                 addView(actionText(name, 14f, ink))
                 if (!supportingText.isNullOrBlank()) {
-                    addView(actionText(supportingText, 11f, Material3Tokens.Outline).apply { maxLines = Int.MAX_VALUE })
+                    addView(actionText(supportingText, 11f, Material3Tokens.Outline).apply {
+                        maxLines = Int.MAX_VALUE
+                        summary = this
+                    })
                 }
             }, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
             val toggle = SettingsSwitch(context).apply {
@@ -192,6 +210,7 @@ internal open class PreferenceRow(
     override fun setEnabled(enabled: Boolean) {
         if (enabled == isEnabled) return
         super.setEnabled(enabled)
+        toggle?.isEnabled = enabled
         if (!actionFeedback) return
         enabledMotion?.cancel()
         val from = alpha

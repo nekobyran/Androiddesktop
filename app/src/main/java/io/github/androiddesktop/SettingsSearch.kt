@@ -19,6 +19,7 @@ internal fun categoryIcon(category: Category): Int = when (category) {
     Category.FileApplications -> R.drawable.ic_folder_24
     Category.Terminal -> R.drawable.ic_terminal_24
     Category.Diagnostics -> R.drawable.ic_speed_24
+    Category.Plugins -> R.drawable.ic_dashboard_24
     Category.Updates -> R.drawable.ic_info_24
     Category.Shortcuts -> R.drawable.ic_keyboard_24
     Category.Battery -> R.drawable.ic_battery_24
@@ -153,6 +154,7 @@ internal object SettingsSearch {
         Category.Terminal to listOf(
             "背景不透明度", "终端字号", "模拟透明背景", "生效方式",
         ),
+        Category.Plugins to listOf("内置插件", "第三方插件", "安装与管理插件", "桌面卡片", "领航工作台"),
         Category.Diagnostics to listOf(
             "模块与依赖", "启动阶段", "会话日志", "资源采样", "显示资源占用",
             "配置与路径", "诊断", "导出脱敏诊断",
@@ -165,6 +167,8 @@ internal object SettingsSearch {
     )
 
     private val synonyms = mapOf(
+        "内置插件" to "built-in plugins 模块 禁用 启用 恢复默认配置",
+        "安装与管理插件" to "install plugin 插件管理器 导入 扩展 ZIP JSON 回退",
         "显示资源占用" to "CPU RSS memory system monitor 进程内存 处理器",
         "导出脱敏诊断" to "diagnostics json export 诊断文件",
         "图标主题" to "图标包 桌面图标 icon theme icon pack appfilter",
