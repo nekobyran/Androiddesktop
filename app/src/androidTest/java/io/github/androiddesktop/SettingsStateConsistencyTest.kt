@@ -521,6 +521,111 @@ class SettingsStateConsistencyTest {
     }
 
     @Test
+    fun navTypographyAndFadeFrames() {
+        onMain {
+            val theme = ContextThemeWrapper(context.createConfigurationContext(
+                Configuration(context.resources.configuration).apply { densityDpi = 320 }
+            ), R.style.AppTheme)
+            val nav = DesktopNavList(theme, iconSizeDp = 24, onSelected = {})
+            val row = nav.javaClass.declaredMethods.single { it.name == "buildRow" }.run {
+                isAccessible = true
+                invoke(nav, DesktopNavList.Item(1, "账户", R.drawable.ic_account_circle_24, "个人资料"),
+                    false, true, false) as ViewGroup
+            }
+            val badge = row.getChildAt(0)
+            val labels = row.getChildAt(1) as ViewGroup
+            val exact = View.MeasureSpec.EXACTLY
+            for (size in listOf(14f, 21f)) {
+                (labels.getChildAt(0) as android.widget.TextView).textSize = size
+                row.measure(View.MeasureSpec.makeMeasureSpec(480, exact), View.MeasureSpec.makeMeasureSpec(0, 0))
+                row.layout(0, 0, 480, row.measuredHeight)
+                assertEquals(labels.height + 64, row.height)
+                assertEquals(labels.height + 4, badge.height)
+                assertEquals(badge.height, badge.width)
+                assertEquals(labels.top - 2, badge.top)
+                assertEquals(24, labels.left - badge.right)
+            }
+            val root = android.widget.FrameLayout(theme)
+            val scroll = SettingsNavScroll(theme).apply { fadeEdges = true }
+            val swatch = View(theme).apply {
+                setBackgroundColor(android.graphics.Color.WHITE)
+                minimumHeight = 600
+            }
+            scroll.addView(swatch, android.widget.FrameLayout.LayoutParams(64, ViewGroup.LayoutParams.WRAP_CONTENT))
+            root.addView(scroll, android.widget.FrameLayout.LayoutParams(64, 200))
+            fun layout() {
+                root.measure(View.MeasureSpec.makeMeasureSpec(64, exact), View.MeasureSpec.makeMeasureSpec(200, exact))
+                root.layout(0, 0, 64, 200)
+            }
+            layout()
+            val frame = Bitmap.createBitmap(64, 200, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(frame)
+            fun alpha(y: Int) = android.graphics.Color.alpha(frame.getPixel(32, y))
+            fun draw() {
+                frame.eraseColor(0)
+                root.draw(canvas)
+            }
+            fun motion(name: String): android.animation.ValueAnimator {
+                val edge = scroll.javaClass.getDeclaredField(name).apply { isAccessible = true }.get(scroll)!!
+                return edge.javaClass.getDeclaredField("animator").apply { isAccessible = true }
+                    .get(edge) as android.animation.ValueAnimator
+            }
+            assertEquals(600, swatch.height)
+            motion("lower").end()
+            draw()
+            assertEquals(255, alpha(0))
+            assertTrue(alpha(199) < 5)
+            scroll.scrollTo(0, 400)
+            val top = motion("upper")
+            val bottom = motion("lower")
+            assertEquals(300L, top.duration)
+            assertEquals(300L, bottom.duration)
+            val bytes = java.io.ByteArrayOutputStream()
+            val out = java.io.DataOutputStream(bytes)
+            for (ms in 0..300 step 5) {
+                top.currentPlayTime = ms.toLong()
+                bottom.currentPlayTime = ms.toLong()
+                draw()
+                out.writeDouble(SettingsCurves.load(theme).slowEffects.sample(ms / 300f))
+                for (y in 0 until 200) out.writeByte(alpha(y))
+                assertEquals(255, alpha(40))
+                assertEquals(255, alpha(159))
+            }
+            assertTrue(alpha(0) < 5)
+            assertEquals(255, alpha(199))
+            context.openFileOutput("navfade160.bin", Context.MODE_PRIVATE).use(bytes::writeTo)
+            swatch.minimumHeight = 160
+            layout()
+            draw()
+            assertEquals(255, alpha(0))
+        }
+    }
+
+    @Test
+    fun navTransparentEdgesPreserveWallpaper() {
+        onMain {
+            val fill = Material3Tokens.SurfaceContainerHigh
+            val translucent = androidx.core.graphics.ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerLow, 128)
+            for (density in listOf(1f, 1.5f, 2.625f, 4f)) {
+                val w = (240 * density).toInt()
+                val h = (68 * density).toInt()
+                val image = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                val painter = SettingsNavCorners(density)
+                painter.setRadii(28f * density, 4f * density)
+                painter.draw(Canvas(image), Rect(0,0,w,h), fill, translucent)
+                assertEquals(0, image.getPixel(0,0))
+                assertEquals(0, image.getPixel(w-1,0))
+                assertEquals(fill, image.getPixel(w/2,0))
+                assertEquals(fill, image.getPixel(0,h/2))
+                assertEquals(fill, image.getPixel(w/2,h-1))
+                val edge = (0 until w/2).map { android.graphics.Color.alpha(image.getPixel(it,0)) }
+                assertTrue(edge.any { it in 1..254 })
+                assertTrue(edge.zipWithNext().all { (a,b) -> a <= b })
+            }
+        }
+    }
+
+    @Test
     fun navShapeAndColorFrames() {
         val frames = Bitmap.createBitmap(480, 136 * 102, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(frames)

@@ -344,7 +344,8 @@ class DesktopSettingsPanel(
     internal fun applyBackdrop(style: PanelAppearance) {
         val color = themeColor(com.google.android.material.R.attr.colorSurface, Material3Tokens.Surface)
         setBackgroundColor(ColorUtils.setAlphaComponent(color, style.alpha()))
-        navigationSide.setBackgroundColor(ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerLow, style.alpha()))
+        navigation.backdrop = ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerLow, style.alpha())
+        navigationSide.setBackgroundColor(navigation.backdrop)
         onBackdrop(style)
     }
 

@@ -22,6 +22,8 @@ curves = [
     (600, (0.2, 0.0), (0.0, 1.0)),
     (400, (0.0, 0.0), (0.0, 1.0)),
     (200, (0.2, 0.0), (0.0, 1.0)),
+    # VerticalFadeFlickable, Animations.expressiveSlowEffects
+    (300, (0.34, 0.88), (0.34, 1.0)),
 ]
 with output.open("wb") as stream:
     for duration, start, end in curves:

@@ -8,7 +8,12 @@ import android.graphics.drawable.GradientDrawable
 import kotlin.math.roundToInt
 
 /** StateLayer has its own uniform radius, independent of the connected base corners. */
-internal class SettingsStateSurface(private val context: Context, capsule: Boolean = false) : GradientDrawable() {
+internal class SettingsStateSurface(
+    private val context: Context,
+    capsule: Boolean = false,
+    private val navBackdrop: (() -> Int)? = null,
+) : GradientDrawable() {
+    private val nav = navBackdrop?.let { SettingsNavCorners(context.resources.displayMetrics.density) }
     private val painter = if (capsule) SettingsCornerPainter(context.assets) else null
     private val ink = Paint(Paint.ANTI_ALIAS_FLAG)
     private var target = 0f
@@ -37,13 +42,22 @@ internal class SettingsStateSurface(private val context: Context, capsule: Boole
         }
     }
 
+    fun setConnectedCorners(top: Float, bottom: Float) {
+        nav?.setRadii(top, bottom)
+        cornerRadii = floatArrayOf(top, top, top, top, bottom, bottom, bottom, bottom)
+    }
+
     override fun draw(canvas: Canvas) {
         if (painter != null && alpha == 255) {
             val r = minOf(bounds.width(), bounds.height()) / 2f
             if (painter.draw(canvas, bounds, r, r, r, requireNotNull(color).defaultColor,
                     Material3Tokens.OnSurface, (opacity * 256).toInt(), uniform = true)) return
         }
-        super.draw(canvas)
+        if (nav != null && navBackdrop != null && alpha == 255) {
+            nav.draw(canvas, bounds, requireNotNull(color).defaultColor, navBackdrop.invoke())
+        } else {
+            super.draw(canvas)
+        }
         if (opacity <= 0f) return
         ink.color = Material3Tokens.OnSurface
         ink.alpha = (opacity * alpha).roundToInt()

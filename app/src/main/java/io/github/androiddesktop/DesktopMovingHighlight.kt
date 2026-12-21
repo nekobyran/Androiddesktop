@@ -8,7 +8,6 @@ import android.view.View
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.graphics.ColorUtils
 
@@ -105,17 +104,7 @@ internal class DesktopNavList(
         addView(highlight, LayoutParams(LayoutParams.MATCH_PARENT, dp(rowHeightDp)))
         addView(rows, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
     }
-    private val scroll = object : ScrollView(context) {
-        override fun getTopFadingEdgeStrength() = if (canScrollVertically(-1)) 1f else 0f
-        override fun getBottomFadingEdgeStrength() = if (canScrollVertically(1)) 1f else 0f
-
-        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
-            super.onSizeChanged(w, h, oldw, oldh)
-            if (isVerticalFadingEdgeEnabled) setFadingEdgeLength(h / 5)
-        }
-    }.apply {
-        isVerticalScrollBarEnabled = false
-        overScrollMode = OVER_SCROLL_IF_CONTENT_SCROLLS
+    private val scroll = SettingsNavScroll(context).apply {
         addView(content, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
     }
 
@@ -123,6 +112,12 @@ internal class DesktopNavList(
     private var selectedId: Int? = null
     private var pendingAnimate = false
     private val rowStates = mutableListOf<RowState>()
+    var backdrop = Material3Tokens.SurfaceContainerLow
+        set(value) {
+            if (field == value) return
+            field = value
+            rowStates.forEach { it.root.invalidate() }
+        }
     private val curves by lazy { SettingsCurves.load(context) }
 
     init {
@@ -141,8 +136,7 @@ internal class DesktopNavList(
         // The margin scrolls with the rows. Padding the viewport would leave an
         // unfaded strip of the previous row above the mask.
         rows.setPadding(0, inset, 0, inset)
-        scroll.isVerticalFadingEdgeEnabled = grouped
-        if (grouped && scroll.height > 0) scroll.setFadingEdgeLength(scroll.height / 5)
+        scroll.fadeEdges = grouped
         fun append(index: Int) {
             val item = next[index]
             val hasDescription = describedFlags[index]
@@ -318,7 +312,7 @@ internal class DesktopNavList(
 
         private fun applyCorners(values: FloatArray) {
             if (values !== radii) values.copyInto(radii)
-            contentShape?.cornerRadii = FloatArray(8) { radii[it / 2] }
+            contentShape?.setConnectedCorners(radii[0], radii[2])
         }
     }
 
@@ -391,7 +385,7 @@ internal class DesktopNavList(
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
         }
-        val badgeSize = titleView.lineHeight + descriptionView.lineHeight + dp(2)
+        val bleed = dp(1)
         val badgeShape = GradientDrawable().apply { shape = GradientDrawable.OVAL }
         val iconView = ImageView(context).apply {
             setImageResource(item.iconRes)
@@ -409,9 +403,19 @@ internal class DesktopNavList(
             addView(titleView, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
             addView(descriptionView, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         }
-        val contentShape = SettingsStateSurface(context)
+        val contentShape = SettingsStateSurface(context, navBackdrop = { backdrop })
         val row = object : LinearLayout(context) {
             var interaction: (() -> Unit)? = null
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+                val side = textColumn.measuredHeight + 2 * bleed
+                val size = badge.layoutParams
+                if (size.width == side) return
+                size.width = side
+                size.height = side
+                super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+            }
+
             override fun drawableStateChanged() {
                 super.drawableStateChanged()
                 interaction?.invoke()
@@ -426,8 +430,10 @@ internal class DesktopNavList(
             contentDescription = item.label
             isClickable = true
             isFocusable = true
-            addView(badge, LinearLayout.LayoutParams(badgeSize, badgeSize).apply {
-                rightMargin = dp(12)
+            addView(badge, LinearLayout.LayoutParams(0, 0).apply {
+                topMargin = -bleed
+                bottomMargin = -bleed
+                marginEnd = dp(12)
             })
             addView(textColumn, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
                 gravity = Gravity.CENTER_VERTICAL
@@ -462,8 +468,8 @@ internal class DesktopNavList(
                     val top = scroll.scrollY
                     val viewport = scroll.height
                     val y = when {
-                        row.top < top + rows.paddingTop -> row.top - rows.paddingTop
-                        row.bottom > top + viewport - rows.paddingBottom -> row.bottom + rows.paddingBottom - viewport
+                        row.top < top -> row.top
+                        row.bottom > top + viewport -> row.bottom - viewport
                         else -> top
                     }
                     // An active ScrollView scroller consumes the next DOWN even at zero distance.

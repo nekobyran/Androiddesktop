@@ -468,3 +468,11 @@ Android 15 的 searchFocusAndStateFrames 在 180 × 56 的背景上每 5 毫秒�
 | 深色 | 75 / 93 | 124 | 0 | 102 |
 
 原始 RGBA 共 1,874,880 个像素样本，其中 321 个不同，最大单通道偏差 1。所有帧中心颜色一致，按透明度重新预乘后整张背景的差异为零。该统计不含文字、图标、光标、输入法、整窗及设备呈现时序。真实窗口的 searchResolvesRowAndScrolls 另验收清除按钮、输入焦点与跳到 Dock 预览圆角。
+
+## 0.4.9 的设置导航
+
+导航行按 [NexusNavRow](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/plugins/settings/NexusNavRow.qml) 用实际文字高度确定图标圆底尺寸，上下各伸出 1 dp，不再撑高整行。按 [NexusNavPane](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/plugins/settings/NexusNavPane.qml) 只在选中行超出视口时滚动到可见边界。Android 15 在两种字号下核对行高、圆底尺寸和图文间距，另在四种密度下检查半透明背景。
+
+参考 [Qt Quick 6.10.2 圆角几何](https://github.com/qt/qtdeclarative/blob/v6.10.2/src/quick/scenegraph/qsgbasicinternalrectanglenode.cpp) 和 [平滑着色器](https://github.com/qt/qtdeclarative/blob/v6.10.2/src/quick/scenegraph/shaders_ng/smoothcolor.vert)，按物理像素对角线计算边缘覆盖率，半透明底色不预先混入圆角。Compare-NavFrames.py 将 android-nav160 与 qt-nav138 在两倍密度下的 102 帧背景对照。半径与颜色共 1,632 字节一致，6,658,560 个像素样本内差异由 35,626 降至 8,636，最大单通道差值由 7 降至 1。此组不含文字、图标和按压态。
+
+[VerticalFadeFlickable](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/ui/VerticalFadeFlickable.qml) 的上下渐变各占视口的 20%，使用 300 毫秒 expressiveSlowEffects 曲线，内容无需滚动时取消遮罩。Compare-NavFade.py 比较 64 × 200 视口从顶部到底部的渐变，Qt Quick 使用 Direct3D 11，Android 使用 Bitmap Canvas。每 5 毫秒采样，61 帧曲线值共 488 字节一致，中心列 12,200 个透明度样本有 295 个不同，最大偏差 2。该测试不测量真实滚动帧率或全屏合成。
