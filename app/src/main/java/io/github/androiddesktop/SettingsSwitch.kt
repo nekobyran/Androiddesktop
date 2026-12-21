@@ -41,6 +41,13 @@ internal class SettingsSwitch(context: Context) : MaterialSwitch(context) {
         updateTarget()
     }
 
+    var onInteractionChanged: (() -> Unit)? = null
+
+    override fun drawableStateChanged() {
+        super.drawableStateChanged()
+        onInteractionChanged?.invoke()
+    }
+
     override fun setChecked(checked: Boolean) {
         super.setChecked(checked)
         if (ready) {

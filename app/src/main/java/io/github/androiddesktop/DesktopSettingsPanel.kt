@@ -1531,13 +1531,12 @@ class DesktopSettingsPanel(
         addView(sectionHeader("连接信息"))
         for ((name, value) in networkFields(details)) {
             addView(infoRow(name, value) { text ->
-                (text.layoutParams as LayoutParams).topMargin = 0
                 text.maxLines = 1
                 text.ellipsize = android.text.TextUtils.TruncateAt.END
                 text.setOnClickListener {
                     text.maxLines = if (text.maxLines == 1) Int.MAX_VALUE else 1
                 }
-            }.apply { setPaddingRelative(dp(20), dp(12), dp(28), dp(12)) })
+            })
         }
     }
 
@@ -2504,31 +2503,7 @@ class DesktopSettingsPanel(
 
     /** 面板内的跳转/操作入口：图标 + 文案 + 尾部箭头，保持 Material 列表行的可读性。 */
     private fun actionRow(name: String, supportingText: String, icon: Int = R.drawable.ic_open_24, onClick: () -> Unit): View =
-        preferenceRow().apply {
-            orientation = HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            contentDescription = "$name · $supportingText"
-            isFocusable = true
-            addView(ImageView(context).apply {
-                setImageResource(icon)
-                imageTintList = ColorStateList.valueOf(themeColor(androidx.appcompat.R.attr.colorPrimary, Material3Tokens.Primary))
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            }, LayoutParams(dp(22), dp(22)))
-            addView(LinearLayout(context).apply {
-                orientation = VERTICAL
-                addView(label(name, 14f, false, onSurface()))
-                if (supportingText.isNotBlank()) {
-                    addView(label(supportingText, 11f, false, Material3Tokens.Outline), LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = dp(2) })
-                }
-            }, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(12) })
-            addView(ImageView(context).apply {
-                setImageResource(R.drawable.ic_chevron_right_24)
-                imageTintList = ColorStateList.valueOf(onSurfaceVariant())
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            }, LayoutParams(dp(20), dp(20)))
-            setOnClickListener { onClick() }
-            DesktopCapsuleControls.installPressFeedback(this)
-        }
+        preferenceRow().action(name, supportingText, icon, onClick)
 
 
     private fun scalePresetLabel(value: Int): String = when (value) {
@@ -2755,6 +2730,7 @@ class DesktopSettingsPanel(
         name: String, supportingText: String?, checked: Boolean, default: Boolean? = null, bind: (MaterialSwitch) -> Unit,
     ): View =
         preferenceRow().apply {
+            minimumHeight = 0
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             addView(LinearLayout(context).apply {
@@ -2776,6 +2752,7 @@ class DesktopSettingsPanel(
                     reset.visibility = if (applied == default) View.GONE else View.VISIBLE
                 }
             }
+            attachSwitch(toggle)
             addView(toggle, LayoutParams(dp(39), dp(24)).apply { marginStart = dp(8) })
             setOnClickListener { if (toggle.isEnabled) toggle.performClick() }
         }
@@ -2787,10 +2764,12 @@ class DesktopSettingsPanel(
      * 取值挤成逐字换行的竖排，行高暴涨到数千像素并顶飞后续所有设置分组。
      */
     private fun infoRow(name: String, value: String, bindValue: ((TextView) -> Unit)? = null): View = preferenceRow().apply {
+        minimumHeight = 0
+        setPaddingRelative(dp(20), dp(12), dp(28), dp(12))
         orientation = VERTICAL
         addView(label(name, 14f, false, onSurface()), LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         val valueView = label(value, 11f, false, Material3Tokens.Outline)
-        addView(valueView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = dp(2) })
+        addView(valueView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         bindValue?.invoke(valueView)
     }
 

@@ -206,7 +206,7 @@ internal object SettingsSearch {
         "终端字号" to "font size",
         "时间格式" to "clock 12小时 24小时",
         "高帧率（90 / 120 Hz）" to "刷新率 fps",
-    )
+    ).mapValues { (_, terms) -> normalized(terms) }
 
     private fun labels(context: Context, page: Category): List<String> {
         val fixed = rows.getValue(page)

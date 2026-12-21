@@ -2,11 +2,11 @@ package io.github.androiddesktop
 
 import android.content.Context
 import android.content.res.ColorStateList
-import android.graphics.drawable.GradientDrawable
+import android.widget.ImageView
+import android.widget.TextView
 import android.view.View
 import android.view.Gravity
 import android.widget.LinearLayout
-import androidx.core.graphics.ColorUtils
 
 private fun View.dp(value: Int) = (value * resources.displayMetrics.density).toInt()
 
@@ -38,6 +38,46 @@ internal open class PreferenceRow(
     private val ink: Int,
 ) : LinearLayout(context) {
     var first = true
+    private fun actionText(value: String, size: Float, color: Int) = TextView(context).apply {
+        text = value
+        textSize = size
+        includeFontPadding = false
+        setTextColor(color)
+        maxLines = 1
+        ellipsize = android.text.TextUtils.TruncateAt.END
+    }
+
+    fun action(name: String, supportingText: String, icon: Int, onClick: () -> Unit): View =
+        apply {
+            actionFeedback = true
+            minimumHeight = 0
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            contentDescription = if (supportingText.isBlank()) name else "$name · $supportingText"
+            isFocusable = true
+            addView(ImageView(context).apply {
+                setImageResource(icon)
+                imageTintList = ColorStateList.valueOf(Material3Tokens.OnSurfaceVariant)
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }, LayoutParams(dp(24), dp(24)))
+            addView(LinearLayout(context).apply {
+                orientation = VERTICAL
+                addView(actionText(name, 14f, ink))
+                if (supportingText.isNotBlank()) {
+                    addView(actionText(supportingText, 11f, Material3Tokens.Outline))
+                }
+            }, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = dp(8)
+                marginEnd = dp(8)
+            })
+            addView(ImageView(context).apply {
+                setImageResource(R.drawable.ic_chevron_right_24)
+                imageTintList = ColorStateList.valueOf(Material3Tokens.OnSurfaceVariant)
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }, LayoutParams(dp(24), dp(24)))
+            setOnClickListener { onClick() }
+        }
+
     fun <T> choice(
         resetControl: (String, Boolean, () -> Unit) -> View,
         name: String,
@@ -84,6 +124,10 @@ internal open class PreferenceRow(
     }
 
     private var shape = -1
+    private var actionFeedback = false
+    private var enabledMotion: android.animation.ValueAnimator? = null
+    private val surface = SettingsRowSurface(context, ink)
+    private var toggle: SettingsSwitch? = null
 
     init {
         minimumHeight = dp(56)
@@ -94,20 +138,59 @@ internal open class PreferenceRow(
     fun setLast(last: Boolean) {
         val next = (if (first) 1 else 0) + (if (last) 2 else 0)
         if (shape == next) return
+        val animate = shape != -1 && isLaidOut && isShown && !AppMotion.reducedMotion(context)
         shape = next
         (layoutParams as LayoutParams).topMargin = if (first) 0 else dp(2)
-        applyStyle(appearance())
+        surface.style(appearance(), first, last, animate)
+        if (background !== surface.drawable) background = surface.drawable
     }
 
     fun applyStyle(style: PanelAppearance) {
-        val top = dp(if (first) 28 else 4) * style.roundness / 100f
-        val bottom = dp(if (shape and 2 != 0) 28 else 4) * style.roundness / 100f
-        val fill = GradientDrawable().apply {
-            cornerRadii = floatArrayOf(top, top, top, top, bottom, bottom, bottom, bottom)
-            Material3Tokens.stylePanel(this, style)
+        surface.style(style, first, shape and 2 != 0, false)
+    }
+
+    fun attachSwitch(control: SettingsSwitch) {
+        toggle = control
+        control.onInteractionChanged = ::updateInteraction
+    }
+
+    override fun setEnabled(enabled: Boolean) {
+        if (enabled == isEnabled) return
+        super.setEnabled(enabled)
+        if (!actionFeedback) return
+        enabledMotion?.cancel()
+        val from = alpha
+        val target = if (enabled) 1f else 0.5f
+        if (!isLaidOut || !isShown || AppMotion.reducedMotion(context)) {
+            alpha = target
+            return
         }
-        background = if (isClickable) android.graphics.drawable.RippleDrawable(
-            ColorStateList.valueOf(ColorUtils.setAlphaComponent(ink, 31)), fill, null
-        ) else fill
+        enabledMotion = SettingsCurves.load(context).fastEffects.animate { progress ->
+            alpha = (from + (target - from) * progress).toFloat()
+        }
+    }
+
+    override fun drawableStateChanged() {
+        super.drawableStateChanged()
+        if (isClickable && background is android.graphics.drawable.LayerDrawable) updateInteraction()
+    }
+
+    private fun updateInteraction() {
+        val control = toggle
+        surface.interact(
+            isEnabled && control?.isEnabled != false,
+            isPressed || control?.isPressed == true,
+            isHovered || control?.isHovered == true,
+            isFocused || control?.isFocused == true,
+            isLaidOut && isShown && !AppMotion.reducedMotion(context),
+        )
+    }
+
+    override fun onDetachedFromWindow() {
+        super.onDetachedFromWindow()
+        enabledMotion?.end()
+        enabledMotion = null
+        surface.interact(false, false, false, false, false)
+        surface.finish()
     }
 }

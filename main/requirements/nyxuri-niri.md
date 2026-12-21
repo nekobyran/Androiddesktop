@@ -87,6 +87,24 @@ Rust 的 4 个用例覆盖顺序、移动边界、空区清理和历史目标。
 
 Android 保留宿主窗口控制按钮、窄屏返回操作和跟随系统的主题开关。蓝牙、语言与地区使用 Android 已开放的系统入口。逐帧曲线采样可验证时序和数学参数，不能替代同条件的渲染画面对比。
 
+## 0.4.1 的设置行与交互动画
+
+操作行参照 [PreferenceAction.qml](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/ui/PreferenceAction.qml)。两端图标均为 24 dp，使用次要前景色，图文间距 8 dp，双行文字之间不再加额外空隙。开关行参照 [PreferenceToggle.qml](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/ui/PreferenceToggle.qml)，行高随文字和开关自然尺寸变化，上下内边距各为 12 dp。单行开关的正常高度为 48 dp。鼠标指向开关、直接按下开关及按下整行都会改变行背景。禁用的操作行降至 50% 不透明度。
+
+分组使用 [ConnectedRect.qml](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/ui/ConnectedRect.qml) 的圆角切换规则。相邻行出现或消失时，保留行从当前半径过渡到新的 4 或 28 dp，默认时长 500 毫秒。按 [StateLayer.qml](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/ui/StateLayer.qml) 设置悬停 8%、按下 10%，过渡 150 毫秒。减少动效时直接更新。普通不透明表面参照 Qt 6.10.2 [绘制引擎](https://github.com/qt/qtbase/blob/v6.10.2/src/gui/painting/qpaintengine_raster.cpp) 和 [软件矩形节点](https://github.com/qt/qtdeclarative/blob/v6.10.2/src/quick/scenegraph/adaptations/software/qsgsoftwareinternalrectanglenode.cpp) 分别处理矩形和圆角的色值取整。自定义边框和半透明色仍使用 Android 原生合成。
+
+在隔离测试包运行 `SettingsStateConsistencyTest.preferenceSurfaceFrames`，将应用私有文件 `files/preference152.bin` 原样导出。使用 PySide6 6.10.2 与 NumPy 执行 `python command/longterm/Compare-SettingsSurface.py <导出的文件>`。程序使用 [Qt 离屏参考组件](../../test/longterm/SettingsSurface.qml) 逐帧比较 128 × 64 像素的背景，不含文字与图标。按 60、90、120 Hz 采样从组中间行变为单独一组的前 500 毫秒，同时依次悬停、按下、移出。
+
+本次使用 Android 15 调试包与 Qt 6.10.2 软件渲染，背景色为 `#211F26`，前景色为 `#E6E1E5`。圆角按 32 位浮点数、状态层透明度按 0 到 255 的整数核对，合计 138 帧的两项参数全部相同。画面按 ARGB 四通道逐像素比较，任何通道不同即计一次。中央 68 列未发现不同，两侧仍有 33,869 个像素样本不同。此结果不能代表完整页面、实际显示时序或 GPU 渲染已一致。
+
+| 采样率 | 帧数 | 差异像素样本 | 总像素样本 |
+| --- | --- | --- | --- |
+| 60 Hz | 31 | 7,562 | 253,952 |
+| 90 Hz | 46 | 11,263 | 376,832 |
+| 120 Hz | 61 | 15,044 | 499,712 |
+
+在两倍密度下，按下「单个标签时隐藏」开关时整行响应，重置后恢复默认状态。未修改时该行高度为 96 像素，修改后随 28 dp 重置按钮变为 104 像素。另修复了设置搜索别名未统一大小写的问题，在启动器搜索 `ssid` 已能定位「添加网络」。
+
 ## 0.4.0 的网络设置
 
 在启动器或设置中搜索 `DNS`、`gateway`、`SSID`。网络页按 [NetworkPage.qml](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/plugins/settings/NetworkPage.qml) 区分有线连接、Wi-Fi、其他设置和连接信息。附近网络的可滚动区域按五行计算，单行 53 dp，行间 2 dp。没有位置权限时只显示授权入口，不自动请求。默认网络改变时更新详情。接口、地址、网关、DNS 和 MAC 取自同一默认网络，VPN 不回填底层 Wi-Fi 信息。可用的 MAC 仅显示前三组，不可用的值显示破折号。安全类型和频率仅属于 Wi-Fi，有线链路速度在系统未提供时不显示估算值。

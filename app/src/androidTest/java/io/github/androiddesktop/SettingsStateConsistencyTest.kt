@@ -47,6 +47,64 @@ class SettingsStateConsistencyTest {
     }
 
     @Test
+    fun preferenceSurfaceFrames() {
+        val config = android.content.res.Configuration(context.resources.configuration).apply { densityDpi = 160 }
+        val unit = context.createConfigurationContext(config)
+        val image = android.graphics.Bitmap.createBitmap(128, 64, android.graphics.Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(image)
+        val pixels = IntArray(128 * 64)
+        val bytes = java.io.ByteArrayOutputStream()
+        instrumentation.runOnMainSync {
+            val out = java.io.DataOutputStream(bytes)
+            out.writeInt(Material3Tokens.SurfaceContainer)
+            out.writeInt(Material3Tokens.OnSurface)
+            for (hz in listOf(60, 90, 120)) {
+                val surface = SettingsRowSurface(unit, Material3Tokens.OnSurface)
+                surface.drawable.setBounds(0, 0, 128, 64)
+                surface.style(PanelAppearance(), false, false, false)
+                surface.style(PanelAppearance(), true, true, true)
+                surface.interact(true, false, true, false, true)
+                val corners = requireNotNull(surface.corners)
+                val hover = requireNotNull(surface.effects)
+                assertEquals(500L, corners.duration)
+                assertEquals(150L, hover.duration)
+                var pressing = false
+                var releasing = false
+                for (frame in 0..hz / 2) {
+                    val ms = (frame * 1000L + hz / 2) / hz
+                    corners.currentPlayTime = ms
+                    if (!pressing && ms >= 150) {
+                        hover.currentPlayTime = 150
+                        surface.interact(true, true, true, false, true)
+                        pressing = true
+                    }
+                    if (!releasing && ms >= 300) {
+                        requireNotNull(surface.effects).currentPlayTime = 150
+                        surface.interact(true, false, false, false, true)
+                        releasing = true
+                    }
+                    val local = ms - if (releasing) 300 else if (pressing) 150 else 0
+                    requireNotNull(surface.effects).currentPlayTime = minOf(150, local)
+                    image.eraseColor(0)
+                    surface.drawable.draw(canvas)
+                    image.getPixels(pixels, 0, 128, 0, 0, 128, 64)
+                    val shape = surface.drawable.getDrawable(0) as android.graphics.drawable.GradientDrawable
+                    out.writeInt(ms.toInt())
+                    out.writeFloat(requireNotNull(shape.cornerRadii)[0])
+                    out.writeInt(surface.stateAlpha)
+                    pixels.forEach(out::writeInt)
+                }
+                surface.finish()
+                surface.interact(true, false, true, false, false)
+                assertEquals(20, surface.stateAlpha)
+                surface.interact(false, true, true, true, false)
+                assertEquals(0, surface.stateAlpha)
+            }
+        }
+        context.openFileOutput("preference152.bin", Context.MODE_PRIVATE).use(bytes::writeTo)
+    }
+
+    @Test
     fun lockStyleAndFrames() {
         assertEquals(DesktopLockStyle.Default, DesktopLockStyle.fromKey(null))
         assertEquals(DesktopLockStyle.Default, DesktopLockStyle.fromKey("unknown"))
