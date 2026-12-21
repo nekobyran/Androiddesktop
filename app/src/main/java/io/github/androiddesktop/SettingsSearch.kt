@@ -156,6 +156,7 @@ internal object SettingsSearch {
     )
 
     private val synonyms = mapOf(
+        "图标主题" to "图标包 桌面图标 icon theme icon pack appfilter",
         "显示语言" to "English 简体中文 zh_CN en_US display language",
         "界面语言" to "English 简体中文 zh_CN en_US interface language",
         "添加网络" to "Wi-Fi wifi SSID 隐藏网络 add network",

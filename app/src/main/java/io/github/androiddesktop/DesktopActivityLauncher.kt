@@ -1460,6 +1460,14 @@ private fun MainActivity.DesktopHost.loadLauncherIconBlocking(app: DesktopApp): 
     }
 }
 
+internal fun MainActivity.DesktopHost.applyIconTheme(reload: Boolean = false) {
+    iconPreloader.selectTheme(customization.iconTheme, reload)
+    dockSharedIconBitmaps.clear()
+    val candidates = launchableAppsCache.orEmpty() + windowApps.values
+    iconPreloader.preloadAll(candidates.distinctBy { it.instanceKey }.filterNot { isHostedToolApp(it) })
+    scheduleLauncherIconRefresh()
+}
+
 /** Coalesced full refresh after new icons land: at most one rebind per frame. */
 internal fun MainActivity.DesktopHost.scheduleLauncherIconRefresh() {
     with(launcherState) {
@@ -1472,8 +1480,14 @@ internal fun MainActivity.DesktopHost.scheduleLauncherIconRefresh() {
                     if (isFinishing || isDestroyed) return@postOnAnimation
                     if (isLauncherPagedAdapterInitialized) launcherPagedAdapter.notifyDataSetChanged()
                     if (isLauncherListAdapterInitialized) launcherListAdapter.notifyDataSetChanged()
-                    pinnedDockViews.forEach { (identity, view) ->
-                        resolveAppIdentity(identity)?.let { app -> view.findViewWithTag<ImageView>("dock-app-icon")?.setImageDrawable(resolveAppIcon(app)) }
+                    if (launcherUnifiedVisible) launcherUnifiedAdapter?.notifyDataSetChanged()
+                    val keys = iconPreloader.takeChanges()
+                    refreshChangedDockIcons(keys)
+                    desktopSystemUi?.refreshRunningIcons(keys)
+                    windowApps.forEach { (id, app) ->
+                        if (app.instanceKey in keys) {
+                            (columnViews[id] as? BorderlessDesktopWindow)?.refreshTitleIcon { resolveAppIcon(app) }
+                        }
                     }
                     voyageWorkbench?.refreshIcons()
                     if (isDesktopItemHostInitialized) desktopItemHost.refreshIcons()

@@ -333,6 +333,7 @@ data class DesktopCustomization(
     val workbenchEnabled: Boolean = true,
     /** 全图标纯色模式：所有应用图标改画成 Material 层级色的单色字形。 */
     val monochromeIcons: Boolean = false,
+    val iconTheme: String = "",
     val autoHideDock: Boolean = false,
     val doubleClickOpen: Boolean = false,
     val clockFormat: DesktopClockMode = DesktopClockMode.System,
@@ -526,6 +527,7 @@ class DesktopCustomizationStore(context: Context) {
         highRefreshRate = prefs.getBoolean(PREF_HIGH_REFRESH_RATE, DesktopCustomization.Default.highRefreshRate),
         workbenchEnabled = prefs.getBoolean(PREF_WORKBENCH_ENABLED, DesktopCustomization.Default.workbenchEnabled),
         monochromeIcons = prefs.getBoolean(PREF_MONOCHROME_ICONS, DesktopCustomization.Default.monochromeIcons),
+        iconTheme = prefs.getString(PREF_ICON_THEME, "").orEmpty(),
         autoHideDock = prefs.getBoolean(PREF_AUTO_HIDE_DOCK, DesktopCustomization.Default.autoHideDock),
         doubleClickOpen = prefs.getBoolean(PREF_DOUBLE_CLICK_OPEN, DesktopCustomization.Default.doubleClickOpen),
         clockFormat = clockMode(),
@@ -715,6 +717,7 @@ class DesktopCustomizationStore(context: Context) {
             .putBoolean(PREF_HIGH_REFRESH_RATE, value.highRefreshRate)
             .putBoolean(PREF_WORKBENCH_ENABLED, value.workbenchEnabled)
             .putBoolean(PREF_MONOCHROME_ICONS, value.monochromeIcons)
+            .putString(PREF_ICON_THEME, value.iconTheme)
             .putBoolean(PREF_AUTO_HIDE_DOCK, value.autoHideDock)
             .putBoolean(PREF_DOUBLE_CLICK_OPEN, value.doubleClickOpen)
             .putString(PREF_CLOCK_FORMAT, value.clockFormat.name)
@@ -1061,6 +1064,7 @@ class DesktopCustomizationStore(context: Context) {
         const val PREF_HIGH_REFRESH_RATE = "high_refresh_rate"
         const val PREF_WORKBENCH_ENABLED = "workbench_enabled"
         const val PREF_MONOCHROME_ICONS = "monochrome_icons"
+        const val PREF_ICON_THEME = "icon_theme"
         const val PREF_AUTO_HIDE_DOCK = "auto_hide_dock"
         const val PREF_DOUBLE_CLICK_OPEN = "double_click_open"
         const val PREF_CLOCK_FORMAT = "desktop_clock_format"

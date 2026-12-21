@@ -87,6 +87,16 @@ Rust 的 4 个用例覆盖顺序、移动边界、空区清理和历史目标。
 
 Android 保留宿主窗口控制按钮、窄屏返回操作和跟随系统的主题开关。蓝牙、语言与地区使用 Android 已开放的系统入口。逐帧曲线采样可验证时序和数学参数，不能替代同条件的渲染画面对比。
 
+## 0.4.5 的图标主题
+
+在「设置 → 主题 → 图标主题」选择已安装的 Android 图标包，或从启动器搜索 `icon pack`。选项按 [ThemePage.qml](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/plugins/settings/ThemePage.qml) 与 [ThemeService.qml](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/services/ThemeService.qml) 的方式排列。系统默认排在首位，其余按名称排序。选择项暂时不可用时保留包名并标出不可用，可以单独重置。
+
+Android 使用声明了兼容启动器主题入口的应用，参考 [Lawnchair 的图标包资源映射](https://github.com/LawnchairLauncher/lawnchair/blob/b4c1d3930c38a9e0c5f82a999fe0eafbaa448109/lawnchair/src/app/lawnchair/icons/iconpack/CustomIconPack.kt)，独立读取 `res/xml/appfilter.xml` 或 `assets/appfilter.xml` 中的静态条目。优先使用用户单独指定的图片，其次查找启动组件对应的主题图标。没有匹配时回退到系统图标，不覆盖原有磁盘缓存。图标包变更后，旧加载请求不能写回当前缓存。内置应用保留动态配色 SVG，工作资料继续使用带资料标记的图标。纯色模式在所选图标上应用。
+
+在只读 Android 15 模拟器安装独立测试 APK。测试包通过两个入口声明相同主题，列表只显示一项。验证同包不同活动的图标匹配、主题缺失时回退、磁盘原图保留和旧请求失效。实际在桌面、Dock 和启动器切换系统设置应用的图标，重启后仍使用所选主题，单项重置后恢复原图。叠加纯色模式时，Dock 也能显示重新着色的图标。
+
+原始画面为 2400 × 1080。以还原默认主题前的初始图标为基准，Dock 中 80 × 78 像素的取样区共 24,960 个 RGBA 字节一致。启动器中 100 × 98 的取样区有 30 个像素不同。该对照只验证本机切换和恢复，不代表与 Linux 桌面逐像素一致。实际测试使用编译后的 XML，未实测仅带 assets 的第三方主题、动态日历和时钟图标。
+
 ## 0.4.4 的桌面界面语言
 
 「账户 → 显示语言」与「语言与地区 → 界面语言」现在共用下拉选择器。对应 [AccountPage.qml](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/plugins/settings/AccountPage.qml) 与 [LanguageAndRegionPage.qml](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/plugins/settings/LanguageAndRegionPage.qml)。选项顺序、名称和保存值采用 [I18nService.qml](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/services/I18nService.qml) 的 English（en_US）与简体中文（zh_CN）。保留 Androiddesktop 原有中文作为未设置时的默认界面。「系统语言」仍打开设备设置。

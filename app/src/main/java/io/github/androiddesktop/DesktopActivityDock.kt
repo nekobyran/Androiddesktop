@@ -780,6 +780,7 @@ private fun MainActivity.DesktopHost.dockMinimizedPreview(id: Int, app: DesktopA
         val badgeSize = minOf(dp(18), thumbHeight / 2, thumbWidth / 2).coerceAtLeast(1)
         holder.addView(
             ImageView(this).apply {
+                tag = "dock-minimized-badge"
                 setImageBitmap(dockSharedIconBitmap(app, badgeSize))
                 scaleType = ImageView.ScaleType.FIT_CENTER
                 background = GradientDrawable().apply {
@@ -1287,6 +1288,27 @@ private fun MainActivity.DesktopHost.dockSharedIconBitmap(app: DesktopApp, sizeP
                 drawable.draw(Canvas(bitmap))
             }
         }
+}
+
+internal fun MainActivity.DesktopHost.refreshChangedDockIcons(keys: Set<String>) {
+    if (keys.isEmpty()) return
+    dockSharedIconBitmaps.keys.removeAll(keys)
+    fun rebind(views: Map<String, View>) {
+        for ((identity, view) in views) {
+            if (identity !in keys) continue
+            val app = resolveAppIdentity(identity) ?: windowApps.values.firstOrNull { it.instanceKey == identity } ?: continue
+            val icon = view.findViewWithTag<ImageView>("dock-app-icon") ?: continue
+            icon.setImageBitmap(dockSharedIconBitmap(app, icon.layoutParams.width))
+        }
+    }
+    rebind(pinnedDockViews)
+    rebind(runningDockViews)
+    for ((id, view) in previewDockViews) {
+        val app = windowApps[id] ?: continue
+        if (app.instanceKey !in keys) continue
+        val badge = view.findViewWithTag<ImageView>("dock-minimized-badge") ?: continue
+        badge.setImageBitmap(dockSharedIconBitmap(app, badge.layoutParams.width))
+    }
 }
 
 private fun MainActivity.DesktopHost.appDockButton(

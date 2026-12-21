@@ -23,6 +23,80 @@ class LauncherAppRepositoryTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
 
     @Test
+    fun installedThemeSelectionAndFallback() {
+        val pkg = InstrumentationRegistry.getInstrumentation().context.packageName
+        val themes = IconThemeCatalog.installed(context)
+        assertEquals(1, themes.count { it.packageName == pkg })
+        val options = IconThemeCatalog.options(context, themes, "fixture.missing.pack")
+        assertEquals("", options[0].packageName)
+        assertEquals("fixture.missing.pack", options[1].packageName)
+        val theme = InstalledIconPack(context, pkg)
+        assertEquals(2, theme.mappedPackages)
+        assertEquals(null, theme.load("not.in.the.pack"))
+        assertEquals(null, InstalledIconPack(context, "fixture.missing.pack").load("com.android.settings"))
+        val target = DesktopApp("Settings", "com.android.settings", "", "")
+        val root = File(context.cacheDir, "icon-theme-${System.nanoTime()}").apply { check(mkdirs()) }
+        val repository = repository(root)
+        val cache = java.util.concurrent.ConcurrentHashMap<String, android.graphics.drawable.Drawable>()
+        val loader = LauncherIconPreloader(repository, cache, {})
+        fun center(drawable: android.graphics.drawable.Drawable?): Int {
+            val bitmap = android.graphics.Bitmap.createBitmap(48, 48, android.graphics.Bitmap.Config.ARGB_8888)
+            requireNotNull(drawable).apply {
+                setBounds(0, 0, 48, 48)
+                draw(android.graphics.Canvas(bitmap))
+            }
+            return bitmap.getPixel(24, 24)
+        }
+        try {
+            assertNotNull(loader.loadBlocking(target))
+            val original = center(repository.loadCachedIcon(target.packageName, allowSystemFallback = false))
+            val system = iconFile(root, target.packageName)
+            assertTrue(system.isFile)
+            val modified = system.lastModified()
+            loader.selectTheme(pkg)
+            loader.prepareCachedOnly(listOf(target))
+            assertTrue(cache.isEmpty())
+            val themed = center(loader.loadBlocking(target))
+            assertEquals(0xff087f74.toInt(), themed)
+            assertTrue(themed != original)
+            assertEquals(modified, system.lastModified())
+            loader.selectTheme("fixture.missing.pack")
+            assertEquals(original, center(loader.loadBlocking(target)))
+            loader.selectTheme("")
+            assertEquals(original, center(loader.loadBlocking(target)))
+        } finally {
+            loader.dispose()
+        }
+    }
+
+    @Test
+    fun iconThemeRejectsInFlightOldResult() {
+        val app = DesktopApp("Profile", "fixture.other.profile", "", "", android.os.Process.myUid() / 100_000 + 1)
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val cache = java.util.concurrent.ConcurrentHashMap<String, android.graphics.drawable.Drawable>()
+        val loader = LauncherIconPreloader(LauncherAppRepository(context), cache, {}, loadProfileIcon = {
+            started.countDown()
+            check(release.await(5, TimeUnit.SECONDS))
+            android.graphics.drawable.ColorDrawable(android.graphics.Color.RED)
+        })
+        val worker = Executors.newSingleThreadExecutor()
+        try {
+            val pending = worker.submit<android.graphics.drawable.Drawable?> { loader.loadBlocking(app) }
+            assertTrue(started.await(5, TimeUnit.SECONDS))
+            loader.selectTheme(InstrumentationRegistry.getInstrumentation().context.packageName)
+            release.countDown()
+            assertEquals(null, pending.get(5, TimeUnit.SECONDS))
+            assertFalse(cache.containsKey(app.instanceKey))
+            assertNotNull(loader.loadBlocking(app))
+        } finally {
+            release.countDown()
+            loader.dispose()
+            worker.shutdownNow()
+        }
+    }
+
+    @Test
     fun packageRefreshKeepsTheLauncherActivityLabelUsedByReconcile() {
         val testContext = InstrumentationRegistry.getInstrumentation().context
         val fixturePackage = testContext.packageName

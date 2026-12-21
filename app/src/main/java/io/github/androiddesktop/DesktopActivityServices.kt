@@ -633,6 +633,8 @@ internal fun MainActivity.DesktopHost.handleLauncherPackageEvent(action: String,
             iconPreloader.preloadAll(systemApps.filter { it.packageName == packageName })
             runOnUiThread {
                 if (!isFinishing && !isDestroyed) {
+                    if (customization.iconTheme == packageName) applyIconTheme(reload = true)
+                    settingsPanels.values.forEach { it.refreshIconThemes() }
                     publishLauncherSnapshot(
                         withInternalLauncherApps(systemApps),
                         next,

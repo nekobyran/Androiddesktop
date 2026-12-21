@@ -953,7 +953,9 @@ private fun MainActivity.DesktopHost.applyDesktopCustomizationNow(updated: Deskt
             // 全图标纯色模式：所有图标解析器读同一个全局开关，切换后由下方 post 重刷一遍图标。
             val iconStyleChanged = MonochromeIconTint.setEnabled(updated.monochromeIcons) ||
                 previous.monochromeIcons != updated.monochromeIcons
+            val iconThemeChanged = previous.iconTheme != updated.iconTheme
             customization = updated
+            if (iconThemeChanged) applyIconTheme()
             if (isRootLayerInitialized) (rootLayer as? DesktopPointerRoot)?.configure(updated.cursor)
             if (previous.surfaces != updated.surfaces) {
                 settingsPanels.values.forEach { it.applyBackdrop(updated.surfaces) }
@@ -1015,7 +1017,7 @@ private fun MainActivity.DesktopHost.applyDesktopCustomizationNow(updated: Deskt
             rootLayer.post {
                 rebuildDesktopChrome()
                 applyWindowManagementMode(animated = true)
-                if (iconStyleChanged) {
+                if (iconStyleChanged && !iconThemeChanged) {
                     iconPreloader.invalidate(iconCache.keys.toList())
                     scheduleLauncherIconRefresh()
                 }

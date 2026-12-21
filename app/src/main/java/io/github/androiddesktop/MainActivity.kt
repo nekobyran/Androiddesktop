@@ -648,6 +648,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         LauncherIconPreloader(
             launcherRepository, iconCache, ::scheduleLauncherIconRefresh,
             loadProfileIcon = desktopProfileApps::loadIcon,
+            initialTheme = customization.iconTheme,
         )
     }
 

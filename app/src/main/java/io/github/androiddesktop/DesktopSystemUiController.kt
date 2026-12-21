@@ -658,6 +658,15 @@ class DesktopSystemUiController(
         val contentWidth = if (statusCapsule) ViewGroup.LayoutParams.MATCH_PARENT else ViewGroup.LayoutParams.WRAP_CONTENT
         addView(content, FrameLayout.LayoutParams(contentWidth, ViewGroup.LayoutParams.MATCH_PARENT))
     }
+    internal fun refreshRunningIcons(keys: Set<String>) {
+        if (disposed || keys.isEmpty()) return
+        for (app in callbacks.runningApps()) {
+            if (app.instanceKey in keys) {
+                runningAppButtons[app.instanceKey]?.setImageDrawable(callbacks.resolveAppIcon(app, leftCapsuleOnColor))
+            }
+        }
+    }
+
     internal fun refreshRunningApps(force: Boolean = false) {
         if (disposed) return
         val apps = callbacks.runningApps()

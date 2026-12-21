@@ -381,6 +381,10 @@ class DesktopSettingsPanel(
         super.onDetachedFromWindow()
     }
 
+    internal fun refreshIconThemes() {
+        findViewWithTag<IconThemeSelector>(IconThemeSelector.TAG)?.refresh()
+    }
+
     fun refreshFromStore() {
         state = store.load()
         searchInput.hint = ui("搜索设置")
@@ -946,6 +950,9 @@ class DesktopSettingsPanel(
         })
         addCursorControls(this)
         addView(sectionHeader(ui("图标主题")))
+        addView(IconThemeSelector(context, { state.surfaces }, state.iconTheme, ::resetControl) { pack ->
+            update { copy(iconTheme = pack) }
+        })
         addView(toggleRow(
             ui("全图标纯色模式"),
             ui("应用图标使用与自有图标相同的主题底色，保留原图形状和单色层次"),

@@ -98,6 +98,7 @@ class BorderlessDesktopWindow(
     private var dialogChromeVisible = true
     private val handle = FrameLayout(context)
     private var titleBar: View? = null
+    private var titleIcon: ImageView? = null
     private var titleEffects: WindowTitleEffects? = null
     private var windowControls: LinearLayout? = null
     private var fullscreenButton: ImageButton? = null
@@ -293,6 +294,7 @@ class BorderlessDesktopWindow(
             if (icon != null) {
                 addView(ImageView(context).apply {
                     setImageDrawable(icon)
+                    titleIcon = this
                     scaleType = ImageView.ScaleType.FIT_CENTER
                     contentDescription = context.desktopText("窗口应用图标")
                 }, LinearLayout.LayoutParams(dp(24), dp(24)).apply { marginEnd = dp(9) })
@@ -404,6 +406,10 @@ class BorderlessDesktopWindow(
         val overlay = freezeOverlay ?: return
         overlay.setImageDrawable(null)
         overlay.visibility = View.GONE
+    }
+
+    internal fun refreshTitleIcon(resolve: () -> Drawable) {
+        titleIcon?.setImageDrawable(resolve())
     }
 
     fun updateTitle(value: String) {

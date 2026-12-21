@@ -1,4 +1,6 @@
 {
+  "系统默认": "System default",
+  "不可用 · %s": "Unavailable · %s",
   "保存图片失败，%s": "Could not save image. %s",
   "已提取 %s": "Extracted %s",
   "未检测到可报告电量的配件。\n手写笔需 Android 12 及以上并已连接；蓝牙耳机需支持电量上报，并已在系统蓝牙中配对连接。": "No accessory battery readings available.\nConnect a stylus on Android 12 or later, or pair and connect headphones that report battery levels.",

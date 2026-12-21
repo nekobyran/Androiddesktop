@@ -32,6 +32,11 @@
             android:exported="true"
             android:documentLaunchMode="always"
             android:label="File drop test fixture">
+            <intent-filter android:label="Desktop Icons Test">
+                <action android:name="org.adw.launcher.THEMES" />
+                <action android:name="com.novalauncher.THEME" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

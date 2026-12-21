@@ -23,6 +23,7 @@ class LauncherIconPreloader(
     private val onIconLoaded: () -> Unit,
     threadCount: Int = 4,
     private val loadProfileIcon: (DesktopApp) -> Drawable? = { null },
+    initialTheme: String = "",
 ) {
     private val workers: ExecutorService = Executors.newFixedThreadPool(threadCount.coerceIn(1, 6)) { runnable ->
         Thread(runnable, "AndroiddesktopIconPreload").apply {
@@ -32,11 +33,29 @@ class LauncherIconPreloader(
     }
     private val lock = Any()
     private val generations = mutableMapOf<String, Int>()
-    private val inFlight = mutableSetOf<Pair<String, Int>>()
+    private val inFlight = mutableSetOf<Pair<String, Long>>()
+    private var theme = repository.iconPack(initialTheme)
+    private var themeEpoch = 0L
+    private val changed = mutableSetOf<String>()
     private val loadedCount = AtomicInteger(0)
     @Volatile private var disposed = false
 
     fun cacheKey(app: DesktopApp): String = app.instanceKey
+
+    private fun generation(key: String) = (themeEpoch shl 32) or ((generations[key] ?: 0).toLong() and 0xffffffffL)
+
+    internal fun selectTheme(packageName: String, reload: Boolean = false) = synchronized(lock) {
+        if (!reload && theme?.packageName.orEmpty() == packageName) return@synchronized
+        theme = repository.iconPack(packageName)
+        themeEpoch++
+        changed.addAll(cache.keys)
+        cache.clear()
+        generations.clear()
+    }
+
+    internal fun takeChanges(): Set<String> = synchronized(lock) {
+        changed.toSet().also { changed.clear() }
+    }
 
     fun invalidatePackages(packages: Collection<String>, userId: Int = android.os.Process.myUid() / 100_000) =
         invalidate(packages.map { DesktopCoreNative.desktopAppIdentity(it, userId) })
@@ -60,14 +79,15 @@ class LauncherIconPreloader(
         apps.forEach { app ->
             if (app.packageName.isBlank() || app.userId != currentUserId) return@forEach
             val key = cacheKey(app)
-            val shouldLoad = synchronized(lock) { !disposed && !cache.containsKey(key) }
-            if (!shouldLoad) return@forEach
-            val generation = synchronized(lock) { generations[key] ?: 0 }
+            val stamp = synchronized(lock) {
+                if (disposed || theme != null) return
+                if (cache.containsKey(key)) null else generation(key)
+            } ?: return@forEach
             val resolved = runCatching {
                 repository.loadCachedIcon(app.packageName, allowSystemFallback = false)
             }.getOrNull() ?: return@forEach
             val inserted = synchronized(lock) {
-                if (disposed || (generations[key] ?: 0) != generation || cache.containsKey(key)) {
+                if (disposed || generation(key) != stamp || cache.containsKey(key)) {
                     false
                 } else {
                     cache[key] = resolved
@@ -80,30 +100,33 @@ class LauncherIconPreloader(
 
     /** 同步载入一个图标（阻塞）；命中缓存直接返回。 */
     fun loadBlocking(app: DesktopApp): Drawable? {
+        if (app.packageName.startsWith("io.github.androiddesktop.internal.")) return null
         val key = cacheKey(app)
-        val generation = synchronized(lock) {
+        val (stamp, selected) = synchronized(lock) {
+            if (disposed) return null
             cache[key]?.let { return it }
-            val current = generations[key] ?: 0
+            val current = generation(key)
             if (!inFlight.add(key to current)) return null
-            current
+            current to theme
         }
         try {
             // Cache misses fall back to a system read inside loadCachedIcon. A failed prefetch
             // must not enter the explicit refresh/reconcile epoch path.
             val resolved = runCatching {
-                if (app.userId == android.os.Process.myUid() / 100_000) repository.loadCachedIcon(app.packageName)
+                if (app.userId == android.os.Process.myUid() / 100_000) repository.loadLauncherIcon(app.packageName, true, selected)
                 else loadProfileIcon(app) ?: repository.loadCachedIcon(app.packageName, allowSystemFallback = false)
             }.onFailure { android.util.Log.w("AndroiddesktopLauncher", "Icon load failed for $key", it) }
                 .getOrNull() ?: return null
             synchronized(lock) {
-                if (disposed || (generations[key] ?: 0) != generation) return null
+                if (disposed || generation(key) != stamp) return null
                 cache[key] = resolved
+                changed.add(key)
             }
             loadedCount.incrementAndGet()
             onIconLoaded()
             return resolved
         } finally {
-            synchronized(lock) { inFlight.remove(key to generation) }
+            synchronized(lock) { inFlight.remove(key to stamp) }
         }
     }
 

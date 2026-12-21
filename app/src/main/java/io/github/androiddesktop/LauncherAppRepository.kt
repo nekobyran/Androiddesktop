@@ -163,11 +163,20 @@ class LauncherAppRepository internal constructor(
         persistSnapshot(records)
     }
 
-    fun loadCachedIcon(packageName: String, allowSystemFallback: Boolean = true): Drawable? {
+    internal fun iconPack(name: String) = name.takeIf { it.isNotBlank() }?.let {
+        InstalledIconPack(context.applicationContext, it)
+    }
+
+    fun loadCachedIcon(packageName: String, allowSystemFallback: Boolean = true): Drawable? =
+        loadLauncherIcon(packageName, allowSystemFallback, null)
+
+    internal fun loadLauncherIcon(packageName: String, allowSystemFallback: Boolean, theme: InstalledIconPack?): Drawable? {
         val overrideUri = iconOverride(packageName)
         if (overrideUri.isNotBlank()) {
             decodeUriDrawable(Uri.parse(overrideUri))?.let { return it }
         }
+        // The system cache must stay independent of a removable icon pack.
+        theme?.load(packageName)?.let { return it }
         // 先读磁盘缓存：启动时绝大多数图标应直接命中缓存、零 PackageManager 调用，
         // 这是「每次启动都慢」的根因修复——旧实现每次都先 getApplicationIcon，自适应图标
         // 还永不落盘，于是每次启动都要为每个应用重新向系统取图标。
