@@ -80,7 +80,19 @@ data class NiriWorkspaceState(
 }
 
 /** Android DTO adapter for the Rust-owned scrolling-column and row state machine. */
-class NiriStyleWindowManager(private val gapPx: Int) {
+class NiriStyleWindowManager(private var gapPx: Int) {
+    private var centerMode = ColumnCenter.Never
+    private var centerSingle = false
+
+    internal fun configure(layout: NiriColumnLayout, gap: Int) {
+        if (centerMode != layout.center || centerSingle != layout.single || gapPx != gap) {
+            packedState[2] = 0
+        }
+        gapPx = gap
+        centerMode = layout.center
+        centerSingle = layout.single
+    }
+
     private val appsByWindowId = linkedMapOf<Int, DesktopApp>()
     private var packedState = intArrayOf(1, -1, 0, 1, 1, gapPx, 0, 0)
     private var visibleWindowIds = intArrayOf()
@@ -123,6 +135,8 @@ class NiriStyleWindowManager(private val gapPx: Int) {
             viewportWidth,
             viewportHeight,
             gapPx,
+            centerMode.code,
+            centerSingle,
         )
         return snapshot()
     }
@@ -465,6 +479,8 @@ class NiriStyleWindowManager(private val gapPx: Int) {
         viewportWidth,
         viewportHeight,
         gapPx,
+        centerMode.code,
+        centerSingle,
     )
 
     private fun commit(next: IntArray): NiriWorkspaceState {

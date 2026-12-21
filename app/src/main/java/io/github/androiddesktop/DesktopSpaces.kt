@@ -23,6 +23,7 @@ internal class DesktopSpaces {
     val assigned = mutableMapOf<Int, Int>()
     val focus = mutableMapOf<Int, Int>()
     val tabs = mutableMapOf<Pair<Int, Int>, Int>()
+    val knownColumns = mutableSetOf<Pair<Int, Int>>()
     val activeRows = mutableMapOf<Pair<Int, Int>, Int>()
     val hidden = mutableSetOf<Int>()
     val indicators = mutableMapOf<Pair<Int, Int>, NiriTabIndicator>()
@@ -110,6 +111,13 @@ internal fun MainActivity.DesktopHost.syncSpaces(state: NiriWorkspaceState) {
     val groups = state.windows.filterNot { it.floating || it.windowId in closingWindowIds }
         .groupBy { spaces.space(it.windowId) to it.columnId }
     spaces.tabs.keys.retainAll(groups.keys)
+    spaces.knownColumns.retainAll(groups.keys)
+    for ((key, members) in groups) {
+        if (!spaces.knownColumns.add(key) || !customization.columnLayout.tabbed ||
+            customization.displayMode != DesktopDisplayMode.Desktop) continue
+        val activeRow = members.firstOrNull { it.windowId == state.focusedWindowId } ?: members.first()
+        spaces.tabs.putIfAbsent(key, activeRow.windowId)
+    }
     spaces.activeRows.keys.retainAll(groups.keys)
     state.focusedWindow?.takeUnless { it.floating }?.let {
         spaces.activeRows[spaces.space(it.windowId) to it.columnId] = it.windowId

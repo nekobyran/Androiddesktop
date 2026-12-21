@@ -1736,42 +1736,6 @@ class DesktopSettingsPanel(
         ContextCompat.registerReceiver(context, bluetoothReceiver, filter, ContextCompat.RECEIVER_EXPORTED)
         bluetoothReceiverRegistered = true
     }
-    private fun addTabSettings(parent: LinearLayout) = with(parent) {
-        val style = state.tabStyle
-        val defaults = NiriTabStyle()
-        fun save(change: NiriTabStyle.() -> NiriTabStyle) {
-            update { copy(tabStyle = tabStyle.change()) }
-        }
-        addView(sectionHeader(ui("列内标签")))
-        addView(toggleRow(ui("标签指示器"), ui("从窗口菜单或快捷键切换标签模式"), style.enabled, defaults.enabled) { next ->
-            save { copy(enabled = next) }
-        })
-        addView(toggleRow(ui("单个标签时隐藏"), null, style.hideSingle, defaults.hideSingle) { next ->
-            save { copy(hideSingle = next) }
-        })
-        addView(toggleRow(ui("在列内预留空间"), ui("从列的内容区留出指示器和间隙"), style.within, defaults.within) { next ->
-            save { copy(within = next) }
-        })
-        addView(choiceRow(ui("标签位置"), TabEdge.entries, style.edge, { ui(it.label) }, defaults.edge) { next ->
-            save { copy(edge = next) }
-        })
-        addView(sliderRow(ui("指示器宽度"), style.width, 1, 16, " dp", defaults.width) { next ->
-            save { copy(width = next) }
-        })
-        addView(sliderRow(ui("指示器长度"), style.length, 0, 200, " %", defaults.length) { next ->
-            save { copy(length = next) }
-        })
-        addView(sliderRow(ui("指示器与窗口间距"), style.gap, -16, 24, " dp", defaults.gap) { next ->
-            save { copy(gap = next) }
-        })
-        addView(sliderRow(ui("标签间距"), style.spacing, 0, 24, " dp", defaults.spacing) { next ->
-            save { copy(spacing = next) }
-        })
-        addView(sliderRow(ui("标签圆角"), style.radius, 0, 16, " dp", defaults.radius) { next ->
-            save { copy(radius = next) }
-        })
-    }
-
     private val overviewDisplays by lazy { OverviewDisplays(context) }
 
     private fun addOverviewPaper(parent: LinearLayout) = with(parent) {
@@ -1850,7 +1814,7 @@ class DesktopSettingsPanel(
             addView(actionRow(ui("窗口与工作区快捷键"), ui("查看或更改移列、合并、标签和工作区操作")) {
                 openPage(Category.Shortcuts.name)
             })
-            addTabSettings(this)
+            addColumnSettings(this, state.columnLayout, state.tabStyle)
             addView(sectionHeader(ui("布局与动画")))
         }
         addView(choiceRow(ui("窗口管理方式"), DesktopWindowMode.entries, state.windowMode, ::windowModeLabel, default = DesktopCustomization.Default.windowMode) {
@@ -2681,14 +2645,14 @@ class DesktopSettingsPanel(
             addView(row, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
         }, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
     }
-    private fun update(transform: DesktopCustomization.() -> DesktopCustomization) {
+    internal fun update(transform: DesktopCustomization.() -> DesktopCustomization) {
         state = store.load().transform()
         store.save(state)
         onCustomizationChanged(state)
         applyAdaptiveLayout()
     }
 
-    private fun <T> choiceRow(
+    internal fun <T> choiceRow(
         name: String,
         values: List<T>,
         selected: T,
@@ -2718,7 +2682,7 @@ class DesktopSettingsPanel(
             }
         }
 
-    private fun sliderRow(
+    internal fun sliderRow(
         name: String,
         value: Int,
         min: Int,
@@ -2787,7 +2751,7 @@ class DesktopSettingsPanel(
                 .start()
         }
     }
-    private fun toggleRow(
+    internal fun toggleRow(
         name: String, supportingText: String?, checked: Boolean, default: Boolean? = null, onChanged: (Boolean) -> Unit,
     ): View = boundToggleRow(name, supportingText, checked, default) { toggle ->
         toggle.setOnCheckedChangeListener { _, enabled -> onChanged(enabled) }
@@ -2815,7 +2779,7 @@ class DesktopSettingsPanel(
 
     private fun LinearLayout.addDivider() = Unit
 
-    private fun sectionHeader(text: String): TextView = label(text, 12f, false, onSurfaceVariant()).apply {
+    internal fun sectionHeader(text: String): TextView = label(text, 12f, false, onSurfaceVariant()).apply {
         typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         setPadding(dp(4), dp(12), dp(4), dp(4))
     }
@@ -2832,7 +2796,7 @@ class DesktopSettingsPanel(
         if (bold) typeface = Typeface.DEFAULT_BOLD
     }
 
-    private fun ui(label: String) = context.desktopText(label)
+    internal fun ui(label: String) = context.desktopText(label)
 
     private fun languageChoice(account: Boolean): View = choiceRow(
         ui(if (account) "显示语言" else "界面语言"), DesktopLanguage.entries, state.interfaceLanguage,

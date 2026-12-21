@@ -3995,6 +3995,8 @@ pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_niriTrans
     viewport_width: jint,
     viewport_height: jint,
     gap_px: jint,
+    center_mode: jint,
+    center_single: jboolean,
 ) -> jintArray {
     let result = (|| {
         let packed = jni_read_int_array(&env, &state)?;
@@ -4012,6 +4014,7 @@ pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_niriTrans
             viewport_height,
             gap_px,
         )
+        .and_then(|next| niri::centering::apply(&packed, next, &visible, center_mode, center_single != 0))
     })();
     match result {
         Ok(result) => jni_int_array(&mut env, &result, "niri transition"),
@@ -4031,11 +4034,14 @@ pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_niriLayou
     viewport_width: jint,
     viewport_height: jint,
     gap_px: jint,
+    center_mode: jint,
+    center_single: jboolean,
 ) -> jintArray {
     let result = (|| {
         let packed = jni_read_int_array(&env, &state)?;
         let visible = jni_read_int_array(&env, &visible_ids)?;
         niri::niri_layout(&packed, &visible, viewport_width, viewport_height, gap_px)
+            .and_then(|next| niri::centering::apply(&packed, next, &visible, center_mode, center_single != 0))
     })();
     match result {
         Ok(result) => jni_int_array(&mut env, &result, "niri layout"),

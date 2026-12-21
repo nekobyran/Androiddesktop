@@ -82,6 +82,8 @@ internal fun MainActivity.DesktopHost.transferToSpace(
         else niriManager.transferWorkspace(id, anchor?.windowId, movingColumn)
     moved.forEach { state.assigned[it] = destination }
     if (movingColumn) {
+        state.knownColumns.remove(key)
+        state.knownColumns.add(destination to column)
         state.tabs.remove(key)?.let { state.tabs[destination to column] = it }
         state.tabOrder.remove(key)?.let { state.tabOrder[destination to column] = it }
     } else if (!moving.floating && state.tabs[key] == id) {

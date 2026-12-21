@@ -170,6 +170,7 @@ class NiriWorkspaceIntegrationTest {
 
     private fun withTabbedWorkspace(
         afterMove: (() -> Unit)? = null,
+        defaultTabs: Boolean = false,
         check: (MainActivity.DesktopHost, DesktopSpaces, NiriStyleWindowManager) -> Unit,
     ) {
         val store = DesktopCustomizationStore(context)
@@ -178,7 +179,8 @@ class NiriWorkspaceIntegrationTest {
         val old = onboarding.all["onboarding_complete_v1"] as Boolean?
         try {
             store.save(original.copy(displayMode = DesktopDisplayMode.Desktop, windowMode = DesktopWindowMode.Rules,
-                tabStyle = NiriTabStyle(), followWorkspaceMove = true))
+                columnLayout = NiriColumnLayout(tabbed = defaultTabs),
+                tabStyle = NiriTabStyle(hideSingle = defaultTabs), followWorkspaceMove = true))
             assertTrue(onboarding.edit().putBoolean("onboarding_complete_v1", true).commit())
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                 lateinit var host: MainActivity.DesktopHost
@@ -206,7 +208,7 @@ class NiriWorkspaceIntegrationTest {
                     insert(33, column)
                     insert(40, -1)
                     host.applyWorkspaceState(manager.focusWindow(32), animateLayout = false)
-                    assertTrue(host.executeDesktopAction(DesktopShortcutAction.ToggleTabs, 32))
+                    if (!defaultTabs) assertTrue(host.executeDesktopAction(DesktopShortcutAction.ToggleTabs, 32))
                 }
                 await("tab indicator tracks the selected frame") { runOnMain {
                     val frame = host.columnViews.getValue(32)
@@ -591,6 +593,17 @@ class NiriWorkspaceIntegrationTest {
                 }
             })
         }
+    }
+
+    @Test
+    fun defaultTabsRespectManualOverride() = withTabbedWorkspace(defaultTabs = true) { host, spaces, manager ->
+        assertEquals(setOf(31, 33), spaces.hidden)
+        assertEquals(2, spaces.tabs.size)
+        assertEquals(host.dp(16), manager.snapshot().gap)
+        assertTrue(host.executeDesktopAction(DesktopShortcutAction.ToggleTabs, 32))
+        host.applyWorkspaceState(manager.focusWindow(31), animateLayout = false)
+        assertTrue(spaces.hidden.isEmpty())
+        assertEquals(listOf(40), spaces.tabs.values.toList())
     }
 
     @Test

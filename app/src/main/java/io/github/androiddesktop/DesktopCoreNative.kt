@@ -501,6 +501,8 @@ object DesktopCoreNative {
         viewportWidth: Int,
         viewportHeight: Int,
         gapPx: Int,
+        centerMode: Int,
+        centerSingle: Boolean,
     ): IntArray
 
     @JvmStatic
@@ -510,6 +512,8 @@ object DesktopCoreNative {
         viewportWidth: Int,
         viewportHeight: Int,
         gapPx: Int,
+        centerMode: Int,
+        centerSingle: Boolean,
     ): IntArray
 
     @JvmStatic

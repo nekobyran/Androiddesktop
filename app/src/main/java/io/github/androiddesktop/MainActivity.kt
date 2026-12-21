@@ -1019,7 +1019,10 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         }
                 corePlanner = ContainerCorePlanner(packageName, GlobalUiScale.effectiveDensityDpi(this))
 
-                niriManager = NiriStyleWindowManager(dp(18))
+        val columns = customization.columnLayout
+        niriManager = NiriStyleWindowManager(dp(columns.gap)).apply {
+            configure(columns, dp(columns.gap))
+        }
 
                 registerCoreStateReceiver()
         registerLauncherPackageReceiver()

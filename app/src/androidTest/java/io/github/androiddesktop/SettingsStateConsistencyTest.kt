@@ -604,6 +604,48 @@ class SettingsStateConsistencyTest {
     }
 
     @Test
+    fun columnLayoutPreferencesAndFocus() {
+        store.save(originalCustomization.copy(displayMode = DesktopDisplayMode.Desktop, columnLayout = NiriColumnLayout()))
+        onMain {
+            val settings = panel(mutableListOf())
+            renderCategory(settings, "Window")
+            fun setting(name: String) = requireNotNull(panelContentDescription(settings, themedContext.desktopText(name)))
+            (setting("窗口间距") as SettingsSlider).select(20)
+            selectChoice(settings, themedContext.desktopText("焦点列居中"), 2)
+            (setting("单列始终居中") as SettingsSwitch).performClick()
+            (setting("新列默认使用标签") as SettingsSwitch).performClick()
+            val options = store.load().columnLayout
+            assertEquals(NiriColumnLayout(20, ColumnCenter.OnOverflow, true, true), options)
+            assertTrue(SettingsSearch.find(context, "center-focused-column", DesktopDisplayMode.Desktop)
+                .any { it.anchor == "焦点列居中" })
+            val manager = NiriStyleWindowManager(18)
+            manager.configure(options, options.gap)
+            manager.layout(intArrayOf(), 1220, 720)
+            fun add(id: Int, width: NiriColumnWidth) = manager.addWindow(
+                id, DesktopApp("Test $id", "test.layout.$id", "", ""), Rect(0, 0, 400, 300), false, width = width,
+            )
+            fun NiriWorkspaceState.bounds(id: Int) = windows.single { it.windowId == id }.bounds
+            val one = add(1, NiriColumnWidth.Half)
+            assertEquals(Rect(320, 20, 900, 700), one.bounds(1))
+            add(2, NiriColumnWidth.TwoThirds)
+            val first = manager.focusWindow(1)
+            assertEquals(610, first.bounds(1).centerX())
+            val second = manager.focusWindow(2)
+            assertEquals(610, second.bounds(2).centerX())
+            assertEquals(20, second.bounds(2).left - second.bounds(1).right)
+            assertEquals(second.bounds(2), manager.layout(intArrayOf(1, 2), 1220, 720).bounds(2))
+            selectChoice(settings, themedContext.desktopText("焦点列居中"), 1)
+            manager.configure(store.load().columnLayout, 20)
+            manager.setColumnWidth(NiriColumnWidth.Third)
+            assertEquals(610, manager.focusWindow(1).bounds(1).centerX())
+            selectChoice(settings, themedContext.desktopText("焦点列居中"), 0)
+            manager.configure(store.load().columnLayout, 20)
+            assertEquals(20, manager.layout(intArrayOf(1, 2), 1220, 720).bounds(1).left)
+            assertEquals(610, manager.layout(intArrayOf(1), 1220, 720).bounds(1).centerX())
+        }
+    }
+
+    @Test
     fun editWallpaperCurve() {
         assertTrue(WallpaperBezier.Default.valid())
         assertTrue(WallpaperBezier.parse("1.5,0,-1,1") == null)

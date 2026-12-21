@@ -992,6 +992,14 @@ private fun MainActivity.DesktopHost.applyDesktopCustomizationNow(updated: Deskt
             }
             if (colorSchemeChanged) wallpaperThemeRecreatePosted = true
             applyRuntimeCustomization(updated)
+            if (isNiriManagerInitialized && previous.columnLayout != updated.columnLayout) {
+                val layout = updated.columnLayout
+                niriManager.configure(layout, dp(layout.gap))
+                windowManagementState.spaces.viewportOffsets.clear()
+                if (isWindowLayerInitialized && columnViews.isNotEmpty()) {
+                    applyWorkspaceState(niriManager.snapshot())
+                }
+            }
             if (languageChanged) {
                 refreshInterfaceLanguage(previousBuiltins)
                 settingsPanels.values.toList().forEach { it.refreshFromStore() }
