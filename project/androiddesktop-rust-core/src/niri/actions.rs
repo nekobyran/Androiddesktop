@@ -436,6 +436,51 @@ fn expand_column_to_available_width(
     Ok(())
 }
 
+fn clamp_one_based_index(index: i32, len: usize) -> Option<usize> {
+    if len == 0 {
+        return None;
+    }
+    let zero_based = index.saturating_sub(1).max(0) as usize;
+    Some(zero_based.min(len - 1))
+}
+
+fn move_focused_column_to_slot(
+    state: &mut NiriState,
+    visible: &HashSet<i32>,
+    destination: impl FnOnce(usize) -> usize,
+) {
+    let Some(focused_index) = state.window_index(0) else {
+        return;
+    };
+    let focused = state.windows[focused_index].clone();
+    if focused.floating {
+        return;
+    }
+    let columns = state.columns(visible);
+    let Some(position) = target_column(&columns, &focused) else {
+        return;
+    };
+    let destination = destination(columns.len()).min(columns.len() - 1);
+    if destination == position {
+        return;
+    }
+    let slots: Vec<i32> = columns.iter().map(|column| column.sequence).collect();
+    let mut column_ids: Vec<i32> = columns.iter().map(|column| column.id).collect();
+    let moved_column = column_ids.remove(position);
+    column_ids.insert(destination, moved_column);
+    for (slot_index, column_id) in column_ids.iter().enumerate() {
+        let sequence = slots[slot_index];
+        for window in state
+            .windows
+            .iter_mut()
+            .filter(|window| !window.floating && window.column_id == *column_id)
+        {
+            window.column_sequence = sequence;
+        }
+    }
+    state.focused_window_id = focused.id;
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn niri_transition(
     packed: &[i32],
@@ -1100,32 +1145,44 @@ pub fn niri_transition(
         }
         NIRI_ACTION_MOVE_TO_EDGE => {
             let to_last = arg0 != 0;
+            move_focused_column_to_slot(&mut state, &visible, |len| {
+                if to_last {
+                    len - 1
+                } else {
+                    0
+                }
+            });
+        }
+        NIRI_ACTION_FOCUS_COLUMN_INDEX => {
             if let Some(focused_index) = state.window_index(0) {
                 let focused = state.windows[focused_index].clone();
                 if !focused.floating {
                     let columns = state.columns(&visible);
-                    if let Some(position) = target_column(&columns, &focused) {
-                        let destination = if to_last { columns.len() - 1 } else { 0 };
-                        if destination != position && !columns.is_empty() {
-                            let slots: Vec<i32> =
-                                columns.iter().map(|column| column.sequence).collect();
-                            let mut column_ids: Vec<i32> =
-                                columns.iter().map(|column| column.id).collect();
-                            let moved_column = column_ids.remove(position);
-                            column_ids.insert(destination, moved_column);
-                            for (slot_index, column_id) in column_ids.iter().enumerate() {
-                                let sequence = slots[slot_index];
-                                for window in state.windows.iter_mut().filter(|window| {
-                                    !window.floating && window.column_id == *column_id
-                                }) {
-                                    window.column_sequence = sequence;
-                                }
-                            }
-                            state.focused_window_id = focused.id;
+                    if let Some(index) = clamp_one_based_index(arg0, columns.len()) {
+                        let row = nearest_row(&columns[index], &state.windows, focused.row_index);
+                        state.focused_window_id = state.windows[row].id;
+                    }
+                }
+            }
+        }
+        NIRI_ACTION_FOCUS_ROW_INDEX => {
+            if let Some(focused_index) = state.window_index(0) {
+                let focused = state.windows[focused_index].clone();
+                if !focused.floating {
+                    let columns = state.columns(&visible);
+                    if let Some(column_index) = target_column(&columns, &focused) {
+                        let rows = &columns[column_index].rows;
+                        if let Some(index) = clamp_one_based_index(arg0, rows.len()) {
+                            state.focused_window_id = state.windows[rows[index]].id;
                         }
                     }
                 }
             }
+        }
+        NIRI_ACTION_MOVE_COLUMN_INDEX => {
+            move_focused_column_to_slot(&mut state, &visible, |len| {
+                clamp_one_based_index(arg0, len).unwrap_or(0)
+            });
         }
         NIRI_ACTION_CYCLE_WIDTH => {
             let backward = arg0 != 0;
@@ -1485,4 +1542,188 @@ pub fn niri_transition(
     state.normalize_structure(&visible);
     state.layout_visible(visible_ids)?;
     Ok(state.encode())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::*;
+
+    const VIEWPORT_WIDTH: i32 = 900;
+    const VIEWPORT_HEIGHT: i32 = 600;
+    const GAP: i32 = 12;
+
+    fn empty() -> Vec<i32> {
+        niri_empty_state(VIEWPORT_WIDTH, VIEWPORT_HEIGHT, GAP)
+    }
+
+    fn transition(
+        state: &[i32],
+        visible: &[i32],
+        action: i32,
+        target_id: i32,
+        arg0: i32,
+    ) -> Vec<i32> {
+        niri_transition(
+            state,
+            visible,
+            action,
+            target_id,
+            arg0,
+            0,
+            0,
+            0,
+            VIEWPORT_WIDTH,
+            VIEWPORT_HEIGHT,
+            GAP,
+        )
+        .unwrap()
+    }
+
+    fn act(state: &[i32], visible: &[i32], action: i32, arg0: i32) -> Vec<i32> {
+        transition(state, visible, action, 0, arg0)
+    }
+
+    fn add(state: &[i32], id: i32, column: i32) -> Vec<i32> {
+        let mut visible: Vec<i32> = niri_snapshot(state)
+            .unwrap()
+            .windows
+            .into_iter()
+            .map(|window| window.id)
+            .collect();
+        visible.push(id);
+        niri_transition(
+            state,
+            &visible,
+            NIRI_ACTION_ADD,
+            id,
+            column,
+            1,
+            2,
+            NIRI_HEIGHT_HALF,
+            VIEWPORT_WIDTH,
+            VIEWPORT_HEIGHT,
+            GAP,
+        )
+        .unwrap()
+    }
+
+    fn focus_window(state: &[i32], visible: &[i32], id: i32) -> Vec<i32> {
+        transition(state, visible, NIRI_ACTION_FOCUS_WINDOW, id, 0)
+    }
+
+    fn window(state: &[i32], id: i32) -> NiriWindowSnapshot {
+        niri_snapshot(state)
+            .unwrap()
+            .windows
+            .into_iter()
+            .find(|window| window.id == id)
+            .unwrap()
+    }
+
+    fn column_sequence(state: &[i32], id: i32) -> i32 {
+        window(state, id).column_sequence
+    }
+
+    #[test]
+    fn niri_indexed_focus_column_clamps_and_uses_nearest_row() {
+        let mut state = empty();
+        for (id, column) in [(10, -1), (11, 0), (20, -1), (21, 1), (30, -1)] {
+            state = add(&state, id, column);
+        }
+        let visible = [10, 11, 20, 21, 30];
+        state = focus_window(&state, &visible, 11);
+
+        let second = act(&state, &visible, NIRI_ACTION_FOCUS_COLUMN_INDEX, 2);
+        assert_eq!(niri_snapshot(&second).unwrap().focused_window_id, 21);
+        let first = act(&second, &visible, NIRI_ACTION_FOCUS_COLUMN_INDEX, i32::MIN);
+        assert_eq!(niri_snapshot(&first).unwrap().focused_window_id, 11);
+        let last = act(&first, &visible, NIRI_ACTION_FOCUS_COLUMN_INDEX, i32::MAX);
+        assert_eq!(niri_snapshot(&last).unwrap().focused_window_id, 30);
+        let zero = act(&last, &visible, NIRI_ACTION_FOCUS_COLUMN_INDEX, 0);
+        assert_eq!(niri_snapshot(&zero).unwrap().focused_window_id, 10);
+
+        let floating_state = add(&state, 40, -1);
+        let with_float = [10, 11, 20, 21, 30, 40];
+        let floating = transition(
+            &floating_state,
+            &with_float,
+            NIRI_ACTION_TOGGLE_FLOATING,
+            40,
+            0,
+        );
+        assert!(window(&floating, 40).floating);
+        let before = niri_snapshot(&floating).unwrap();
+        for (action, arg0) in [
+            (NIRI_ACTION_FOCUS_COLUMN_INDEX, 1),
+            (NIRI_ACTION_FOCUS_ROW_INDEX, 1),
+            (NIRI_ACTION_MOVE_COLUMN_INDEX, 1),
+        ] {
+            let after = act(&floating, &with_float, action, arg0);
+            assert_eq!(niri_snapshot(&after).unwrap(), before);
+        }
+    }
+
+    #[test]
+    fn niri_indexed_focus_row_clamps_to_current_visible_column() {
+        let mut state = empty();
+        for (id, column) in [(10, -1), (11, 0), (20, -1), (21, 1), (30, -1)] {
+            state = add(&state, id, column);
+        }
+        let visible = [10, 11, 20, 21, 30];
+        state = focus_window(&state, &visible, 11);
+
+        let first = act(&state, &visible, NIRI_ACTION_FOCUS_ROW_INDEX, 0);
+        assert_eq!(niri_snapshot(&first).unwrap().focused_window_id, 10);
+        let second = act(&first, &visible, NIRI_ACTION_FOCUS_ROW_INDEX, 2);
+        assert_eq!(niri_snapshot(&second).unwrap().focused_window_id, 11);
+        let huge = act(&second, &visible, NIRI_ACTION_FOCUS_ROW_INDEX, i32::MAX);
+        assert_eq!(niri_snapshot(&huge).unwrap().focused_window_id, 11);
+        let minimum = act(&second, &visible, NIRI_ACTION_FOCUS_ROW_INDEX, i32::MIN);
+        assert_eq!(niri_snapshot(&minimum).unwrap().focused_window_id, 10);
+
+        let hidden_visible = [11, 30];
+        let hidden_row = act(&state, &hidden_visible, NIRI_ACTION_FOCUS_ROW_INDEX, 1);
+        assert_eq!(niri_snapshot(&hidden_row).unwrap().focused_window_id, 11);
+        let hidden_row_last = act(&state, &hidden_visible, NIRI_ACTION_FOCUS_ROW_INDEX, 999);
+        assert_eq!(niri_snapshot(&hidden_row_last).unwrap().focused_window_id, 11);
+        let hidden_column = act(&state, &hidden_visible, NIRI_ACTION_FOCUS_COLUMN_INDEX, 2);
+        assert_eq!(niri_snapshot(&hidden_column).unwrap().focused_window_id, 30);
+        let huge_column = act(&state, &hidden_visible, NIRI_ACTION_FOCUS_COLUMN_INDEX, i32::MAX);
+        assert_eq!(niri_snapshot(&huge_column).unwrap().focused_window_id, 30);
+    }
+
+    #[test]
+    fn niri_indexed_move_column_clamps_and_preserves_hidden_positions() {
+        let mut state = empty();
+        for id in [10, 20, 30, 40] {
+            state = add(&state, id, -1);
+        }
+        let visible = [10, 30, 40];
+        let hidden_before = window(&state, 20);
+
+        let first = act(&state, &visible, NIRI_ACTION_MOVE_COLUMN_INDEX, 0);
+        assert_eq!(niri_snapshot(&first).unwrap().focused_window_id, 40);
+        assert_eq!(column_sequence(&first, 40), 0);
+        assert_eq!(column_sequence(&first, 20), 1);
+        assert_eq!(column_sequence(&first, 10), 2);
+        assert_eq!(column_sequence(&first, 30), 3);
+        assert_eq!(window(&first, 20), hidden_before);
+
+        let focused = focus_window(&first, &visible, 30);
+        let middle = act(&focused, &visible, NIRI_ACTION_MOVE_COLUMN_INDEX, 2);
+        assert_eq!(niri_snapshot(&middle).unwrap().focused_window_id, 30);
+        assert_eq!(column_sequence(&middle, 40), 0);
+        assert_eq!(column_sequence(&middle, 20), 1);
+        assert_eq!(column_sequence(&middle, 30), 2);
+        assert_eq!(column_sequence(&middle, 10), 3);
+        assert_eq!(window(&middle, 20), hidden_before);
+
+        let last = act(&middle, &visible, NIRI_ACTION_MOVE_COLUMN_INDEX, i32::MAX);
+        assert_eq!(niri_snapshot(&last).unwrap().focused_window_id, 30);
+        assert_eq!(column_sequence(&last, 40), 0);
+        assert_eq!(column_sequence(&last, 20), 1);
+        assert_eq!(column_sequence(&last, 10), 2);
+        assert_eq!(column_sequence(&last, 30), 3);
+        assert_eq!(window(&last, 20), hidden_before);
+    }
 }

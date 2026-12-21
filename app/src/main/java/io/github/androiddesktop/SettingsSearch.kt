@@ -97,6 +97,8 @@ internal object SettingsSearch {
         ),
         Category.Window to listOf(
             "niri 工作区", "管理工作区", "多指手势", "热角",
+            "列内标签", "标签指示器", "单个标签时隐藏", "在列内预留空间", "标签位置",
+            "指示器宽度", "指示器长度", "指示器与窗口间距", "标签间距", "标签圆角",
             "窗口快捷键",
             "列宽与窗口边缘",
             "窗口与工作区快捷键", "布局与动画", "窗口管理方式", "窗口弹出动画",
@@ -153,6 +155,10 @@ internal object SettingsSearch {
     )
 
     private val synonyms = mapOf(
+        "标签指示器" to "tab indicator tabbed column 标签模式",
+        "在列内预留空间" to "place within column",
+        "标签位置" to "tab position left right top bottom",
+        "单个标签时隐藏" to "hide when single tab",
         "锁屏样式" to "lock screen style caelestia 锁屏时钟",
         "预览锁屏" to "lock preview",
         "锁定设备" to "lock device screen",

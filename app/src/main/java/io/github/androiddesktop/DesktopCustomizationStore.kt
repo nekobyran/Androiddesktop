@@ -223,6 +223,7 @@ data class DesktopCustomization(
     val fonts: DesktopFonts = DesktopFonts(),
     val cursor: DesktopCursor = DesktopCursor(),
     val lockStyle: DesktopLockStyle = DesktopLockStyle.Default,
+    val tabStyle: NiriTabStyle = NiriTabStyle(),
 
     val colorSource: DesktopColorSource = DesktopColorSource.Custom,
     val customColorSeedArgb: Int = 0xFF6750A4.toInt(),
@@ -397,6 +398,7 @@ class DesktopCustomizationStore(context: Context) {
         fonts = DesktopFonts.read(prefs),
         cursor = DesktopCursor.read(prefs),
         lockStyle = DesktopLockStyle.fromKey(prefs.getString("lock_screen_style", null)),
+        tabStyle = NiriTabStyle.read(prefs),
         surfaces = DesktopCustomization.Default.surfaces.run {
             PanelAppearance(
                 prefs.getInt("surface_contrast", contrast),
@@ -584,6 +586,7 @@ class DesktopCustomizationStore(context: Context) {
             .also { value.fonts.write(it) }
             .also { value.cursor.write(it) }
             .putString("lock_screen_style", value.lockStyle.key)
+            .also { value.tabStyle.write(it) }
             .putInt("surface_contrast", value.surfaces.contrast)
             .putInt("surface_roundness", value.surfaces.roundness)
             .putBoolean("surface_borders", value.surfaces.borders)

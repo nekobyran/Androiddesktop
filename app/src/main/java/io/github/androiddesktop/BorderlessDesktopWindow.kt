@@ -723,6 +723,8 @@ class BorderlessDesktopWindow(
 
     private fun showActionMenu(anchor: View = handle) {
         dismissActionMenu()
+        androidx.core.view.ViewCompat.getWindowInsetsController(anchor)
+            ?.hide(androidx.core.view.WindowInsetsCompat.Type.ime())
         val items = buildList {
             addAll(windowActionItems(windowId))
             add(KotlinDesignActionMenu.Item(1, "最小化", groupId = 10, iconRes = R.drawable.ic_minimize_24) {

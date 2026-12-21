@@ -84,6 +84,18 @@ class NiriStyleWindowManager(private val gapPx: Int) {
     private val appsByWindowId = linkedMapOf<Int, DesktopApp>()
     private var packedState = intArrayOf(1, -1, 0, 1, 1, gapPx, 0, 0)
     private var visibleWindowIds = intArrayOf()
+    private var collapsedTabs = intArrayOf()
+
+    // A tab hidden by its own column still participates in row edits. Windows on
+    // other workspaces, minimized windows and closing windows must never be added.
+    internal fun setCollapsedTabs(ids: IntArray) {
+        collapsedTabs = ids
+        if (ids.isNotEmpty()) adaptiveGrid = false
+    }
+
+    internal fun keepManualColumns() {
+        adaptiveGrid = false
+    }
     private var viewportWidth = 1
     private var viewportHeight = 1
     /** True until the user edits the tiled layout; automatic opening uses it to keep a grid. */
@@ -153,6 +165,7 @@ class NiriStyleWindowManager(private val gapPx: Int) {
     }
 
     fun removeWindow(id: Int): NiriWorkspaceState {
+        collapsedTabs = collapsedTabs.filterNot { it == id }.toIntArray()
         val next = nativeTransition(ACTION_REMOVE, id)
         appsByWindowId.remove(id)
         previousFloatingBounds.remove(id)
@@ -173,6 +186,15 @@ class NiriStyleWindowManager(private val gapPx: Int) {
     fun focusPrevious(): NiriWorkspaceState = commit(nativeTransition(ACTION_FOCUS_PREVIOUS))
 
     fun focusWindow(id: Int): NiriWorkspaceState = commit(nativeTransition(ACTION_FOCUS_WINDOW, id))
+
+    fun focusColumnIndex(index: Int) = commit(nativeTransition(ACTION_FOCUS_COLUMN_INDEX, arg0 = index))
+
+    fun focusRowIndex(index: Int) = commit(nativeTransition(ACTION_FOCUS_ROW_INDEX, arg0 = index))
+
+    fun moveColumnIndex(index: Int): NiriWorkspaceState {
+        adaptiveGrid = false
+        return commit(nativeTransition(ACTION_MOVE_COLUMN_INDEX, arg0 = index))
+    }
 
     fun focus(direction: NiriDirection): NiriWorkspaceState = commit(
         nativeTransition(
@@ -409,7 +431,12 @@ class NiriStyleWindowManager(private val gapPx: Int) {
         arg3: Int = 0,
     ): IntArray = DesktopCoreNative.niriTransition(
         packedState,
-        visibleWindowIds,
+        when (action) {
+            ACTION_MOVE_UP, ACTION_MOVE_DOWN, ACTION_CONSUME_LEFT, ACTION_CONSUME_RIGHT,
+            ACTION_EXPEL_WINDOW, ACTION_FOCUS_ROW_INDEX ->
+                if (collapsedTabs.isEmpty()) visibleWindowIds else visibleWindowIds + collapsedTabs
+            else -> visibleWindowIds
+        },
         action,
         targetId,
         arg0,
@@ -474,5 +501,8 @@ class NiriStyleWindowManager(private val gapPx: Int) {
         const val ACTION_PACK_GRID = 33
         const val ACTION_EXPAND_COLUMN = 34
         const val ACTION_MAXIMIZE_EDGES = 35
+        const val ACTION_FOCUS_COLUMN_INDEX = 36
+        const val ACTION_FOCUS_ROW_INDEX = 37
+        const val ACTION_MOVE_COLUMN_INDEX = 38
     }
 }

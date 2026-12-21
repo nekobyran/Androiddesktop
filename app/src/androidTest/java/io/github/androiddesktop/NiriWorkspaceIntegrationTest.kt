@@ -168,6 +168,126 @@ class NiriWorkspaceIntegrationTest {
     }
 
     @Test
+    fun tabbedColumnsAndIndexedActions() {
+        val store = DesktopCustomizationStore(context)
+        val original = store.load()
+        val onboarding = context.getSharedPreferences("androiddesktop.onboarding", Context.MODE_PRIVATE)
+        val old = onboarding.all["onboarding_complete_v1"] as Boolean?
+        try {
+            store.save(original.copy(displayMode = DesktopDisplayMode.Desktop, windowMode = DesktopWindowMode.Rules,
+                tabStyle = NiriTabStyle()))
+            assertTrue(onboarding.edit().putBoolean("onboarding_complete_v1", true).commit())
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                lateinit var host: MainActivity.DesktopHost
+                scenario.onActivity { host = readField(it, "desktopHost") }
+                await("window layer measured") { runOnMain { host.windowLayer.width > 0 } }
+                val spaces = host.windowManagementState.spaces
+                val manager = host.niriManager
+                scenario.onActivity { activity ->
+                    fun insert(id: Int, column: Int): NiriWorkspaceState {
+                        val app = app("row$id")
+                        val frame = BorderlessDesktopWindow(activity, id, {}, {}, {}, {}, { _, _ -> },
+                            { _, _ -> }, { _, _ -> })
+                        frame.setContent(TextView(activity).apply {
+                            text = app.label
+                            gravity = android.view.Gravity.CENTER
+                        })
+                        host.columnViews[id] = frame
+                        host.windowApps[id] = app
+                        spaces.assigned[id] = spaces.current
+                        host.windowLayer.addView(frame, FrameLayout.LayoutParams(200,200))
+                        return manager.addWindow(id, app, Rect(0,0,200,200), false, columnId = column)
+                    }
+                    val column = insert(31, -1).columns.single().columnId
+                    insert(32, column)
+                    insert(33, column)
+                    insert(40, -1)
+                    host.applyWorkspaceState(manager.focusWindow(32), animateLayout = false)
+                    assertTrue(host.executeDesktopAction(DesktopShortcutAction.ToggleTabs, 32))
+                }
+                await("tab indicator tracks the selected frame") { runOnMain {
+                    val frame = host.columnViews.getValue(32)
+                    val bar = spaces.indicators.values.singleOrNull()
+                    bar != null && bar.childCount == 3 && bar.height == frame.height &&
+                        bar.getChildAt(0).height > frame.height / 7
+                } }
+                scenario.onActivity {
+                    val bar = spaces.indicators.values.single()
+                    assertEquals(setOf(31,33), spaces.hidden)
+                    assertTrue(bar.getChildAt(1).isSelected)
+                    assertEquals(host.dp(4), bar.width)
+                    assertTrue(bar.getChildAt(2).performClick())
+                    assertEquals(33, manager.snapshot().focusedWindowId)
+                    assertTrue(bar === spaces.indicators.values.single())
+                    host.executeDesktopAction(DesktopShortcutAction.MoveUp, 33)
+                    assertEquals(listOf(31,33,32), manager.snapshot().columns.first().windows.map { it.windowId })
+                    host.columnMenu(33, ColumnRequest.Row).children.first().onInvoke()
+                    assertEquals(31, manager.snapshot().focusedWindowId)
+                    assertEquals(setOf(32,33), spaces.hidden)
+                    host.columnMenu(31, ColumnRequest.Move).children.last().onInvoke()
+                    assertEquals(40, manager.snapshot().columns.first().windows.single().windowId)
+                    host.columnMenu(31, ColumnRequest.Focus).children.first().onInvoke()
+                    assertEquals(40, manager.snapshot().focusedWindowId)
+                    host.columnMenu(40, ColumnRequest.Focus).children.last().onInvoke()
+                    assertEquals(31, manager.snapshot().focusedWindowId)
+                    host.executeDesktopAction(DesktopShortcutAction.ExpelWindow, 31)
+                    assertEquals(3, manager.snapshot().columns.size)
+                    assertEquals(2, spaces.indicators.values.single().childCount)
+                    assertEquals(1, spaces.hidden.size)
+                }
+            }
+        } finally {
+            store.save(original)
+            val edit = onboarding.edit()
+            if (old == null) edit.remove("onboarding_complete_v1") else edit.putBoolean("onboarding_complete_v1", old)
+            assertTrue(edit.commit())
+        }
+    }
+
+    @Test
+    fun tabIndicatorViewportEdges() {
+        val style = NiriTabStyle()
+        val viewport = Rect(0, 0, 540, 740)
+        for (edge in TabEdge.entries) {
+            val row = style.copy(edge = edge)
+            val inset = row.copy(within = true).content(viewport, 2f, 540, 740)
+            assertEquals(inset, row.content(viewport, 2f, 540, 740))
+            assertEquals(inset, row.content(inset, 2f, 540, 740))
+        }
+        assertEquals(Rect(18, 0, 540, 740), style.content(Rect(6, 0, 540, 740), 2f, 540, 740))
+        val scrolling = Rect(-31, 0, 509, 740)
+        assertEquals(scrolling, style.content(scrolling, 2f, 540, 740))
+    }
+
+    @Test
+    fun tabIndicatorFrames() {
+        val spring = NiriDesktopSpring(800.0)
+        val defaults = NiriTabStyle()
+        assertTrue(defaults.visible(1))
+        assertFalse(defaults.copy(hideSingle = true).visible(1))
+        assertFalse(defaults.copy(enabled = false).visible(3))
+        java.io.DataOutputStream(context.openFileOutput("tabs150.bin", Context.MODE_PRIVATE)).use { bytes ->
+            for (density in 1..3) for (hz in listOf(60,90,120)) for (count in listOf(1,2,3,7)) {
+                for (index in 0..(spring.durationMs.toInt()*hz + 999)/1000) {
+                    val t = (1000*index + hz/2)/hz
+                    for (spacing in listOf(0,3)) {
+                        TabSegments.layout(641*density, count, defaults.copy(spacing=spacing), density.toFloat(),
+                            spring.progressAtMillis(t)) { _, start, end ->
+                            bytes.writeInt(start)
+                            bytes.writeInt(end)
+                        }
+                    }
+                }
+            }
+            for (edge in TabEdge.entries) {
+                val bounds = defaults.copy(edge=edge, within=true).content(Rect(20,20,520,720), 2f, 540, 740)
+                assertEquals(if (edge.vertical) 482 else 500, bounds.width())
+                assertEquals(if (edge.vertical) 700 else 682, bounds.height())
+            }
+        }
+    }
+
+    @Test
     fun cursorSearchAndWindowEdges() {
         val mode = DesktopDisplayMode.Desktop
         val theme = SettingsSearch.find(context, "theme", mode).first()

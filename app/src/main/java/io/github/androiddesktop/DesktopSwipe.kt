@@ -107,7 +107,6 @@ internal class DesktopSwipe {
                 before = i > 0
                 after = i < ordered.lastIndex
                 columns.addAll(visible.mapNotNull { columnViews[it.windowId] })
-                columns.addAll(state.indicators)
                 distance = focused.bounds.width().toFloat() + snapshot.gap
                 span = 1200f * distance / windowLayer.width.coerceAtLeast(1)
             }

@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.drawable.GradientDrawable
 import android.view.View
+import android.view.Gravity
 import android.widget.LinearLayout
 import androidx.core.graphics.ColorUtils
 
@@ -37,6 +38,51 @@ internal open class PreferenceRow(
     private val ink: Int,
 ) : LinearLayout(context) {
     var first = true
+    fun <T> choice(
+        resetControl: (String, Boolean, () -> Unit) -> View,
+        name: String,
+        values: List<T>,
+        selected: T,
+        labeler: (T) -> String,
+        default: T? = null,
+        icon: Int? = null,
+        description: String = "",
+        searchable: Boolean = false,
+        onSelected: (T) -> Unit,
+    ): View = apply {
+        orientation = HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        var current = selected
+        val field = DesktopDropdownField(context).apply {
+            setHint(name)
+            setValue(labeler(current))
+            setInset(true)
+            if (description.isNotEmpty()) {
+                minimumHeight = dp(36)
+                addDescription(icon, description)
+            }
+        }
+        val reset = default?.let { initial ->
+            resetControl(name, current != initial) {
+                current = initial
+                field.setValue(labeler(initial))
+                onSelected(initial)
+            }
+        }
+        field.onItemSelected = { index ->
+            val next = values[index]
+            current = next
+            field.setValue(labeler(next))
+            reset?.visibility = if (next != default) View.VISIBLE else View.GONE
+            onSelected(next)
+        }
+        field.setOnClickListener {
+            DesktopDropdown.show(field, values, current, labeler, searchable)
+        }
+        if (reset != null) field.insertReset(reset)
+        addView(field, LayoutParams(LayoutParams.MATCH_PARENT, if (description.isEmpty()) dp(36) else LayoutParams.WRAP_CONTENT))
+    }
+
     private var shape = -1
 
     init {

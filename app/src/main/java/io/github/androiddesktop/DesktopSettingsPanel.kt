@@ -1726,6 +1726,42 @@ class DesktopSettingsPanel(
         ContextCompat.registerReceiver(context, bluetoothReceiver, filter, ContextCompat.RECEIVER_EXPORTED)
         bluetoothReceiverRegistered = true
     }
+    private fun addTabSettings(parent: LinearLayout) = with(parent) {
+        val style = state.tabStyle
+        val defaults = NiriTabStyle()
+        fun save(change: NiriTabStyle.() -> NiriTabStyle) {
+            update { copy(tabStyle = tabStyle.change()) }
+        }
+        addView(sectionHeader("列内标签"))
+        addView(toggleRow("标签指示器", "从窗口菜单或快捷键切换标签模式", style.enabled, defaults.enabled) { next ->
+            save { copy(enabled = next) }
+        })
+        addView(toggleRow("单个标签时隐藏", null, style.hideSingle, defaults.hideSingle) { next ->
+            save { copy(hideSingle = next) }
+        })
+        addView(toggleRow("在列内预留空间", "从列的内容区留出指示器和间隙", style.within, defaults.within) { next ->
+            save { copy(within = next) }
+        })
+        addView(choiceRow("标签位置", TabEdge.entries, style.edge, { it.label }, defaults.edge) { next ->
+            save { copy(edge = next) }
+        })
+        addView(sliderRow("指示器宽度", style.width, 1, 16, " dp", defaults.width) { next ->
+            save { copy(width = next) }
+        })
+        addView(sliderRow("指示器长度", style.length, 0, 200, " %", defaults.length) { next ->
+            save { copy(length = next) }
+        })
+        addView(sliderRow("指示器与窗口间距", style.gap, -16, 24, " dp", defaults.gap) { next ->
+            save { copy(gap = next) }
+        })
+        addView(sliderRow("标签间距", style.spacing, 0, 24, " dp", defaults.spacing) { next ->
+            save { copy(spacing = next) }
+        })
+        addView(sliderRow("标签圆角", style.radius, 0, 16, " dp", defaults.radius) { next ->
+            save { copy(radius = next) }
+        })
+    }
+
     private fun buildWindowSettings(parent: LinearLayout) = with(parent) {
         if (state.displayMode == DesktopDisplayMode.Desktop) {
             addView(sectionHeader("niri 工作区"))
@@ -1740,6 +1776,7 @@ class DesktopSettingsPanel(
             addView(actionRow("窗口与工作区快捷键", "查看或更改移列、合并、标签和工作区操作") {
                 openPage(Category.Shortcuts.name)
             })
+            addTabSettings(this)
             addView(sectionHeader("布局与动画"))
         }
         addView(choiceRow("窗口管理方式", DesktopWindowMode.entries, state.windowMode, ::windowModeLabel, default = DesktopCustomization.Default.windowMode) {
@@ -2607,39 +2644,9 @@ class DesktopSettingsPanel(
         description: String = "",
         searchable: Boolean = false,
         onSelected: (T) -> Unit,
-    ): View = preferenceRow().apply {
-        orientation = HORIZONTAL
-        gravity = Gravity.CENTER_VERTICAL
-        var current = selected
-        val field = DesktopDropdownField(context).apply {
-            setHint(name)
-            setValue(labeler(current))
-            setInset(true)
-            if (description.isNotEmpty()) {
-                minimumHeight = dp(36)
-                addDescription(icon, description)
-            }
-        }
-        val reset = default?.let { initial ->
-            resetControl(name, current != initial) {
-                current = initial
-                field.setValue(labeler(initial))
-                onSelected(initial)
-            }
-        }
-        field.onItemSelected = { index ->
-            val next = values[index]
-            current = next
-            field.setValue(labeler(next))
-            reset?.visibility = if (next != default) View.VISIBLE else View.GONE
-            onSelected(next)
-        }
-        field.setOnClickListener {
-            DesktopDropdown.show(field, values, current, labeler, searchable)
-        }
-        if (reset != null) field.insertReset(reset)
-        addView(field, LayoutParams(LayoutParams.MATCH_PARENT, if (description.isEmpty()) dp(36) else LayoutParams.WRAP_CONTENT))
-    }
+    ): View = preferenceRow().choice(
+        ::resetControl, name, values, selected, labeler, default, icon, description, searchable, onSelected,
+    )
 
     private fun resetControl(name: String, modified: Boolean, reset: () -> Unit): View =
         ImageView(context).apply {

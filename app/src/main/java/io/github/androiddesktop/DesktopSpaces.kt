@@ -4,8 +4,7 @@ import android.animation.TimeInterpolator
 import android.view.MotionEvent
 import android.view.View
 import android.widget.FrameLayout
-import android.widget.LinearLayout
-import android.widget.TextView
+import android.graphics.Rect
 import kotlin.math.exp
 import kotlin.math.sqrt
 import kotlin.math.ln
@@ -25,7 +24,8 @@ internal class DesktopSpaces {
     val focus = mutableMapOf<Int, Int>()
     val tabs = mutableMapOf<Pair<Int, Int>, Int>()
     val hidden = mutableSetOf<Int>()
-    val indicators = mutableListOf<View>()
+    val indicators = mutableMapOf<Pair<Int, Int>, NiriTabIndicator>()
+    val tabOrder = mutableMapOf<Pair<Int, Int>, List<Int>>()
     var overview: NiriOverview? = null
 
     fun space(id: Int) = assigned[id] ?: current
@@ -109,17 +109,28 @@ internal fun MainActivity.DesktopHost.syncSpaces(state: NiriWorkspaceState) {
     val groups = state.windows.filterNot { it.floating || it.windowId in closingWindowIds }
         .groupBy { spaces.space(it.windowId) to it.columnId }
     spaces.tabs.keys.retainAll(groups.keys)
+    spaces.tabOrder.keys.retainAll(spaces.tabs.keys)
+    val collapsed = mutableListOf<Int>()
     val hide = mutableSetOf<Int>()
     if (customization.displayMode == DesktopDisplayMode.Desktop) {
         state.windows.filter { spaces.space(it.windowId) != active }.forEach { hide.add(it.windowId) }
         for ((key, selected) in spaces.tabs) {
             if (key.first != active) continue
-            val rows = groups.getValue(key).filterNot { it.windowId in minimizedWindowIds }
-            val tab = rows.firstOrNull { it.windowId == selected } ?: rows.firstOrNull() ?: continue
-            spaces.tabs[key] = tab.windowId
-            rows.filterNot { it == tab }.forEach { hide.add(it.windowId) }
+            val ids = tabRows(state, key.second).map { it.windowId }
+            if (ids.isEmpty()) continue
+            val previous = spaces.tabOrder.put(key, ids).orEmpty()
+            val tab = when {
+                state.focusedWindowId in ids && previous.isNotEmpty() && state.focusedWindowId !in previous ->
+                    state.focusedWindowId
+                selected in ids -> selected
+                else -> ids[previous.indexOf(selected).coerceIn(0, ids.lastIndex)]
+            }
+            spaces.tabs[key] = tab
+            ids.filterTo(collapsed) { it != tab }
         }
     }
+    niriManager.setCollapsedTabs(collapsed.toIntArray())
+    hide.addAll(collapsed)
     for (id in spaces.hidden - hide) {
         if (id !in minimizedWindowIds && id !in closingWindowIds) columnViews[id]?.visibility = View.VISIBLE
     }
@@ -134,40 +145,41 @@ internal fun MainActivity.DesktopHost.syncSpaces(state: NiriWorkspaceState) {
     spaces.hidden.addAll(hide)
 }
 
-internal fun MainActivity.DesktopHost.showTabIndicators(state: NiriWorkspaceState) {
-    spaces.indicators.forEach { windowLayer.removeView(it) }
-    spaces.indicators.clear()
-    if (customization.displayMode != DesktopDisplayMode.Desktop) return
-    for ((key, selected) in spaces.tabs) {
-        if (key.first != spaces.current) continue
-        val rows = state.windows.filter {
-            !it.floating && it.columnId == key.second && spaces.space(it.windowId) == key.first &&
-                it.windowId !in minimizedWindowIds && it.windowId !in closingWindowIds
-        }.sortedBy { it.rowIndex }
-        val current = rows.firstOrNull { it.windowId == selected } ?: continue
-        if (rows.size < 2 || (columnViews[selected] as? BorderlessDesktopWindow)?.fullscreen == true) continue
-        val bar = LinearLayout(hostActivity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            elevation = dp(32).toFloat()
-            rows.forEach { row ->
-                val chosen = row == current
-                addView(TextView(context).apply {
-                    contentDescription = row.app.label
-                    background = Material3Tokens.ripple(
-                        if (chosen) Material3Tokens.Primary else Material3Tokens.OutlineVariant, dp(6)
-                    )
-                    isSelected = chosen
-                    setOnClickListener { focusColumn(row.windowId) }
-                }, LinearLayout.LayoutParams(0, dp(10), 1f).apply { marginEnd = dp(3) })
+internal fun MainActivity.DesktopHost.showTabIndicators(state: NiriWorkspaceState): Map<Int, Rect> {
+    val style = customization.tabStyle
+    val retain = mutableSetOf<Pair<Int, Int>>()
+    val content = mutableMapOf<Int, Rect>()
+    if (customization.displayMode == DesktopDisplayMode.Desktop && style.enabled) {
+        for ((key, selected) in spaces.tabs) {
+            if (key.first != spaces.current) continue
+            val rows = tabRows(state, key.second)
+            val current = rows.firstOrNull { it.windowId == selected } ?: continue
+            val frame = columnViews[selected] as? BorderlessDesktopWindow ?: continue
+            if (frame.fullscreen || current.maximizedToEdges || !style.visible(rows.size)) continue
+            retain += key
+            content[selected] = style.content(
+                current.bounds, hostActivity.resources.displayMetrics.density, windowLayer.width, windowLayer.height,
+            )
+            val bar = spaces.indicators.getOrPut(key) {
+                NiriTabIndicator(hostActivity, key, { id -> focusColumn(id) }, { id, delta -> stepTab(id, delta) }).also {
+                    it.elevation = frame.elevation + 1f
+                    windowLayer.addView(it, FrameLayout.LayoutParams(1, 1))
+                }
             }
+            bar.bind(frame, rows, style, state.focusedWindowId == selected)
         }
-        spaces.indicators.add(bar)
-        windowLayer.addView(bar, FrameLayout.LayoutParams(current.bounds.width(), dp(10)).apply {
-            leftMargin = current.bounds.left
-            topMargin = current.bounds.top - dp(14)
-        })
     }
+    for (key in spaces.indicators.keys - retain) {
+        spaces.indicators.remove(key)?.let { (it.parent as? android.view.ViewGroup)?.removeView(it) }
+    }
+    return content
 }
+
+private fun MainActivity.DesktopHost.tabRows(state: NiriWorkspaceState, column: Int) =
+    state.windows.filter {
+        !it.floating && spaces.space(it.windowId) == spaces.current && it.columnId == column &&
+            it.windowId !in minimizedWindowIds && it.windowId !in closingWindowIds
+    }.sortedBy { it.rowIndex }
 
 internal fun MainActivity.DesktopHost.selectWindowSpace(id: Int) {
     if (customization.displayMode != DesktopDisplayMode.Desktop) return
@@ -182,13 +194,56 @@ internal fun MainActivity.DesktopHost.stepTab(id: Int, delta: Int): Boolean {
     val state = niriManager.snapshot()
     val row = state.windows.firstOrNull { it.windowId == id } ?: return false
     if (row.floating || (spaces.current to row.columnId) !in spaces.tabs) return false
-    val rows = state.windows.filter {
-        !it.floating && spaces.space(it.windowId) == spaces.current && it.columnId == row.columnId &&
-            it.windowId !in minimizedWindowIds && it.windowId !in closingWindowIds
-    }.sortedBy { it.rowIndex }
+    val rows = tabRows(state, row.columnId)
     val next = rows.getOrNull(rows.indexOf(row) + delta) ?: return false
     focusColumn(next.windowId)
     return true
+}
+
+internal enum class ColumnRequest(val menuId: Int, val title: String) {
+    Focus(31_001, "聚焦指定列"), Row(31_002, "聚焦列内窗口"), Move(31_003, "移动到指定列"),
+}
+
+internal fun MainActivity.DesktopHost.columnMenu(id: Int, request: ColumnRequest): KotlinDesignActionMenu.Item {
+    val state = niriManager.snapshot()
+    val source = state.windows.firstOrNull { it.windowId == id && !it.floating }
+    val columns = state.columns.mapNotNull { column ->
+        column.windows.firstOrNull { it.windowId !in minimizedWindowIds && it.windowId !in closingWindowIds &&
+            spaces.space(it.windowId) == spaces.current && columnViews[it.windowId]?.visibility == View.VISIBLE }
+    }
+    val items = if (source == null) emptyList() else if (request == ColumnRequest.Row)
+        tabRows(state, source.columnId) else columns
+    return KotlinDesignActionMenu.Item(
+        id = request.menuId,
+        label = request.title,
+        iconRes = R.drawable.ic_workspace_24,
+        enabled = items.size > 1 && (columnViews[id] as? BorderlessDesktopWindow)?.fullscreen == false,
+        children = items.mapIndexed { index, item ->
+            val inColumn = request == ColumnRequest.Row
+            val selected = if (inColumn) item.windowId == id else item.columnId == source?.columnId
+            val prefix = if (inColumn) "${index + 1}" else "第 ${index + 1} 列"
+            KotlinDesignActionMenu.Item(
+                id = request.menuId * 1000 + index,
+                label = "$prefix · ${item.app.label}",
+                iconRes = if (selected) R.drawable.ic_settings_check_24 else R.drawable.ic_workspace_24,
+                enabled = !selected || request != ColumnRequest.Move,
+                onInvoke = {
+                    if (id in columnViews && id !in closingWindowIds && id !in minimizedWindowIds) {
+                        if (!niriManager.isFocused(id)) focusColumn(id)
+                        val next = when (request) {
+                            ColumnRequest.Focus -> niriManager.focusColumnIndex(index + 1)
+                            ColumnRequest.Row -> niriManager.focusRowIndex(index + 1)
+                            ColumnRequest.Move -> niriManager.moveColumnIndex(index + 1)
+                        }
+                        if (inColumn && source != null) {
+                            spaces.tabs.replace(spaces.current to source.columnId, next.focusedWindowId)
+                        }
+                        applyWorkspaceState(next)
+                    }
+                },
+            )
+        },
+    )
 }
 
 // niri 87b8944, niri-config/src/animations.rs and src/animation/spring.rs.
@@ -239,6 +294,7 @@ internal fun MainActivity.DesktopHost.switchSpace(
             snapshot.windows.filter { !it.floating && it.columnId == column && spaces.space(it.windowId) == source }
                 .forEach { spaces.assigned[it.windowId] = next }
             spaces.tabs.remove(source to column)?.let { spaces.tabs[next to column] = it }
+            spaces.tabOrder.remove(source to column)?.let { spaces.tabOrder[next to column] = it }
         } else {
             spaces.assigned[moving] = next
         }
@@ -274,6 +330,7 @@ internal fun MainActivity.DesktopHost.runWorkspaceAction(action: DesktopShortcut
             val state = niriManager.snapshot()
             val row = state.windows.firstOrNull { it.windowId == id && !it.floating } ?: return false
             val key = spaces.current to row.columnId
+            niriManager.keepManualColumns()
             if (spaces.tabs.remove(key) == null) spaces.tabs[key] = row.windowId
             applyWorkspaceState(state)
         }

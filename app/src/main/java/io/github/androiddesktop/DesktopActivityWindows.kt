@@ -622,11 +622,12 @@ private fun MainActivity.DesktopHost.applyWindowLayout(
                     window.windowId !in closingWindowIds &&
                     columnViews[window.windowId]?.visibility == View.VISIBLE
             }
-            showTabIndicators(state)
+            val tabBounds = showTabIndicators(state)
             if (visible.isEmpty()) return
             val tiled = visible.filterNot { it.floating }
             val floating = visible.filter { it.floating }
-            tiled.forEach { window ->
+            tiled.forEach { tile ->
+                val window = tabBounds[tile.windowId]?.let { tile.copy(bounds = it) } ?: tile
                 val frame = columnViews[window.windowId] as? BorderlessDesktopWindow ?: return@forEach
                 frame.setFreeformEnabled(false)
                 if (frame.fullscreen || window.windowId in fullscreenTransitions) return@forEach
@@ -880,6 +881,8 @@ internal fun MainActivity.DesktopHost.buildWindowActionItems(windowId: Int): Lis
             )
 
         val focusItems = listOf(
+            columnMenu(windowId, ColumnRequest.Focus),
+            columnMenu(windowId, ColumnRequest.Row),
             actionItem(DesktopShortcutAction.FocusFirst, tiledOnly = true),
             actionItem(DesktopShortcutAction.FocusLast, tiledOnly = true),
             actionItem(DesktopShortcutAction.CenterColumn, tiledOnly = true),
@@ -891,6 +894,7 @@ internal fun MainActivity.DesktopHost.buildWindowActionItems(windowId: Int): Lis
             actionItem(DesktopShortcutAction.SwitchFloatingTilingFocus),
         )
         val moveItems = listOf(
+            columnMenu(windowId, ColumnRequest.Move),
             actionItem(DesktopShortcutAction.MoveFirst, tiledOnly = true),
             actionItem(DesktopShortcutAction.MoveLast, tiledOnly = true),
             actionItem(DesktopShortcutAction.ConsumeWindow, tiledOnly = true),
@@ -983,7 +987,10 @@ internal fun MainActivity.DesktopHost.buildWindowActionItems(windowId: Int): Lis
                     actionItem(DesktopShortcutAction.MoveWorkspaceDown),
                     actionItem(DesktopShortcutAction.WorkspacePrevious),
                     actionItem(DesktopShortcutAction.Overview),
-                    actionItem(DesktopShortcutAction.ToggleTabs),
+                    actionItem(DesktopShortcutAction.ToggleTabs, tiledOnly = true).copy(
+                        label = if (window != null && (windowManagementState.spaces.current to window.columnId)
+                            in windowManagementState.spaces.tabs) "切换为纵向平铺" else "切换为标签列",
+                    ),
                 ),
             ),
             actionItem(DesktopShortcutAction.MaximizeEdges).copy(
