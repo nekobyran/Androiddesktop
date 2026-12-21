@@ -4,11 +4,26 @@ import android.view.View
 import android.graphics.drawable.BitmapDrawable
 import android.widget.ImageView
 
-/** 壁纸缩放方式：裁切铺满、完整适配、拉伸铺满。 */
-enum class WallpaperScaleMode {
-    Crop,
-    Fit,
-    Stretch,
+/** Keep Android's stored names stable and expose the Nyxuri shader numbers separately. */
+enum class WallpaperScaleMode(val shaderId: Int, val label: String) {
+    Crop(2, "裁切铺满"),
+    Fit(1, "完整适配"),
+    Stretch(0, "拉伸铺满"),
+    Tile(3, "双向平铺"),
+    TileVertically(4, "纵向平铺"),
+    TileHorizontally(5, "横向平铺"),
+    Pad(6, "原尺寸居中");
+
+    val nativeSize get() = shaderId >= 3
+
+    companion object {
+        val ordered = entries.sortedBy { it.shaderId }
+        fun parse(name: String?): WallpaperScaleMode? = when {
+            name.equals("Fill", true) || name.equals("PreserveAspectCrop", true) -> Crop
+            name.equals("PreserveAspectFit", true) -> Fit
+            else -> entries.firstOrNull { it.name.equals(name, true) }
+        }
+    }
 }
 
 /**
@@ -35,6 +50,7 @@ data class WallpaperRenderSettings(
         WallpaperScaleMode.Crop -> ImageView.ScaleType.CENTER_CROP
         WallpaperScaleMode.Fit -> ImageView.ScaleType.FIT_CENTER
         WallpaperScaleMode.Stretch -> ImageView.ScaleType.FIT_XY
+        else -> ImageView.ScaleType.CENTER
     }
 
     /** 把缩放/抗锯齿/模糊套到展示层；模糊需要 API 31 的 RenderEffect，低版本安静忽略。 */
@@ -50,6 +66,7 @@ data class WallpaperRenderSettings(
                 return
             }
             is ImageView -> {
+                if (view is WallpaperImageView) view.mode = scaleMode
                 view.scaleType = imageScaleType()
                 // antiAlias 落到 BitmapDrawable 的 paint，关闭后缩放边缘更锐利。
                 (view.drawable as? BitmapDrawable)?.paint?.isFilterBitmap = antiAlias
@@ -83,9 +100,7 @@ data class WallpaperRenderSettings(
                 targetFps = targetFps,
                 antiAlias = antiAlias,
                 blurRadiusDp = blurRadiusDp,
-                scaleMode = scaleMode?.let { name ->
-                    WallpaperScaleMode.values().firstOrNull { it.name.equals(name, ignoreCase = true) }
-                } ?: WallpaperScaleMode.Crop,
+                scaleMode = WallpaperScaleMode.parse(scaleMode) ?: WallpaperScaleMode.Crop,
             ).sanitized()
     }
 }

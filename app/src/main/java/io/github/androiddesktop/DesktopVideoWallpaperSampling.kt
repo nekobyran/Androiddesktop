@@ -10,20 +10,22 @@ import androidx.media3.effect.BaseGlShaderProgram
 import androidx.media3.effect.GlEffect
 import androidx.media3.effect.GlShaderProgram
 
-/** Nearest-neighbour scale to the view before TextureView composition. */
+/** Media3 samples the decoded texture once per output pixel, including repeated tiles. */
 @UnstableApi
-internal data class WallpaperNearestEffect(
+internal data class WallpaperSamplingEffect(
     val outputWidth: Int,
     val outputHeight: Int,
     val scaleMode: WallpaperScaleMode,
+    val smooth: Boolean,
+    val density: Float,
 ) : GlEffect {
     override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram =
-        WallpaperNearestProgram(this, useHdr)
+        WallpaperSamplingProgram(this, useHdr)
 }
 
 @UnstableApi
-private class WallpaperNearestProgram(
-    private val effect: WallpaperNearestEffect,
+private class WallpaperSamplingProgram(
+    private val effect: WallpaperSamplingEffect,
     useHdr: Boolean,
 ) : BaseGlShaderProgram(useHdr, 1) {
     private val program = GlProgram(VERTEX, FRAGMENT).apply {
@@ -36,14 +38,18 @@ private class WallpaperNearestProgram(
         val scaleX = when (effect.scaleMode) {
             WallpaperScaleMode.Fit -> maxOf(1f, outputAspect / inputAspect)
             WallpaperScaleMode.Crop -> minOf(1f, outputAspect / inputAspect)
-            WallpaperScaleMode.Stretch -> 1f
+            WallpaperScaleMode.TileVertically, WallpaperScaleMode.Stretch -> 1f
+            else -> effect.outputWidth / (effect.density * inputWidth)
         }
         val scaleY = when (effect.scaleMode) {
             WallpaperScaleMode.Fit -> maxOf(1f, inputAspect / outputAspect)
             WallpaperScaleMode.Crop -> minOf(1f, inputAspect / outputAspect)
-            WallpaperScaleMode.Stretch -> 1f
+            WallpaperScaleMode.TileHorizontally, WallpaperScaleMode.Stretch -> 1f
+            else -> effect.outputHeight / (effect.density * inputHeight)
         }
         program.setFloatsUniform("uScale", floatArrayOf(scaleX, scaleY))
+        program.setFloatUniform("uMode", effect.scaleMode.shaderId.toFloat())
+        program.setFloatUniform("uSmooth", if (effect.smooth) 1f else 0f)
         program.setFloatsUniform("uInputSize", floatArrayOf(inputWidth.toFloat(), inputHeight.toFloat()))
         return Size(effect.outputWidth, effect.outputHeight)
     }
@@ -76,14 +82,18 @@ precision highp float;
 uniform sampler2D uTexture;
 uniform vec2 uScale;
 uniform vec2 uInputSize;
+uniform float uMode;
+uniform float uSmooth;
 varying vec2 vTex;
 void main() {
     vec2 p = (vTex - 0.5) * uScale + 0.5;
+    if (uMode == 3.0 || uMode == 5.0) p.x = fract(vTex.x * uScale.x);
+    if (uMode == 3.0 || uMode == 4.0) p.y = 1.0 - fract((1.0 - vTex.y) * uScale.y);
     if (any(lessThan(p, vec2(0.0))) || any(greaterThan(p, vec2(1.0)))) {
         gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0);
     } else {
         vec2 nearest = (floor(p * uInputSize) + 0.5) / uInputSize;
-        gl_FragColor = texture2D(uTexture, nearest);
+        gl_FragColor = texture2D(uTexture, mix(nearest, p, uSmooth));
     }
 }
 """

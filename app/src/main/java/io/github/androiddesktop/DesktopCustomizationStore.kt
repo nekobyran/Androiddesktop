@@ -854,12 +854,7 @@ class DesktopCustomizationStore(context: Context) {
             PREF_WALLPAPER_SCALE_MODE,
             DesktopCustomization.Default.wallpaperScaleMode.name,
         ).orEmpty()
-        val normalized = WallpaperScaleMode.entries.firstOrNull { it.name == stored }
-            ?: DesktopCustomization.Default.wallpaperScaleMode
-        if (stored != normalized.name) {
-            prefs.edit().putString(PREF_WALLPAPER_SCALE_MODE, normalized.name).apply()
-        }
-        return normalized
+        return WallpaperScaleMode.parse(stored) ?: DesktopCustomization.Default.wallpaperScaleMode
     }
         private inline fun <reified T : Enum<T>> enumValue(setting: Int, key: String, fallback: T): T {
         val stored = prefs.getString(key, fallback.name).orEmpty()

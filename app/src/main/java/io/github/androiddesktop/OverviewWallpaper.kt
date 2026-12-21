@@ -55,7 +55,7 @@ data class OverviewPaper(
             enabled = prefs.getBoolean("overview_enabled", false),
             follow = prefs.getBoolean("overview_follow", true),
             source = prefs.getString("overview_source", null) ?: BUILT_IN_WALLPAPER_ID,
-            scale = WallpaperScaleMode.entries.firstOrNull { it.name == prefs.getString("overview_scale", null) }
+            scale = WallpaperScaleMode.parse(prefs.getString("overview_scale", null))
                 ?: WallpaperScaleMode.Crop,
             blur = prefs.getInt("overview_blur", 0).coerceIn(0, 100),
             dim = prefs.getInt("overview_dim", 0).coerceIn(0, 100),
@@ -76,14 +76,14 @@ internal class OverviewWallpaper(
     private val images = state.wallpaperUris
     private var selection = style.resolve("", images)
     private var screen: String? = null
-    val image = ImageView(context)
+    val image = WallpaperImageView(context)
     private val overflow = if (style.blur > 0 && Build.VERSION.SDK_INT >= 31)
         (64 * resources.displayMetrics.density).roundToInt() else 0
 
     init {
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         setBackgroundColor(Material3Tokens.SurfaceContainerLowest)
-        image.scaleType = WallpaperRenderSettings(scaleMode = style.scale).imageScaleType()
+        image.mode = style.scale
         image.setImageDrawable(if (style.follow && current != null) current else DesktopWallpaperDrawable())
         val colors = ColorMatrix().apply { setSaturation(style.saturation / 100f) }
         val contrast = style.contrast / 100f
@@ -129,7 +129,7 @@ internal class OverviewWallpaper(
         screen = key
         val selected = style.resolve(key, images)
         selection = selected
-        image.scaleType = WallpaperRenderSettings(scaleMode = selected.scale ?: style.scale).imageScaleType()
+        image.mode = selected.scale ?: style.scale
         if (selected.source == null) {
             controller?.overviewChanged = refresh
             refresh()

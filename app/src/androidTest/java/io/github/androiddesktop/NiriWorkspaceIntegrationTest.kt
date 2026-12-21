@@ -225,6 +225,53 @@ class NiriWorkspaceIntegrationTest {
     }
 
     @Test
+    fun videoWallpaperFillModes() {
+        val name = "wallpaper165.mp4"
+        context.openFileOutput(name, Context.MODE_PRIVATE).use { output ->
+            instrumentation.context.assets.open("builtin-media/overview.mp4").use { it.copyTo(output) }
+        }
+        lateinit var host: MainActivity.DesktopHost
+        lateinit var video: DesktopVideoWallpaperView
+        fun settings(mode: WallpaperScaleMode) = WallpaperRenderSettings(scaleMode = mode)
+        val strip = android.graphics.Bitmap.createBitmap(360,1,android.graphics.Bitmap.Config.ARGB_8888)
+        fun verify(mode: WallpaperScaleMode) {
+            runOnMain { video.setRenderSettings(settings(mode)) }
+            await("video mode $mode") {
+                val done = java.util.concurrent.CountDownLatch(1)
+                val status = AtomicInteger(-1)
+                runOnMain {
+                    val pos = IntArray(2)
+                    video.getLocationInWindow(pos)
+                    val y = pos[1] + video.height / 2
+                    android.view.PixelCopy.request(host.hostActivity.window, Rect(pos[0], y, pos[0]+360, y+1),
+                        strip, { status.set(it); done.countDown() }, android.os.Handler(android.os.Looper.getMainLooper()))
+                }
+                assertTrue(done.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                val center = android.graphics.Color.green(strip.getPixel(180,0))
+                val edge = android.graphics.Color.green(strip.getPixel(4,0))
+                status.get() == android.view.PixelCopy.SUCCESS && center > 180 &&
+                    (if (mode == WallpaperScaleMode.Pad) edge < 30 else edge > 180)
+            }
+        }
+        withTabbedWorkspace(afterMove = {
+            try {
+                await("video layout") { runOnMain { video.width == 360 } }
+                verify(WallpaperScaleMode.Pad)
+                verify(WallpaperScaleMode.Tile)
+            } finally {
+                runOnMain { video.dispose(); host.rootLayer.removeView(video) }
+            }
+        }) { desktop, _, _ ->
+            host = desktop
+            video = DesktopVideoWallpaperView(host.hostActivity)
+            video.elevation = host.dp(80).toFloat()
+            host.rootLayer.addView(video, FrameLayout.LayoutParams(360,240,android.view.Gravity.CENTER))
+            video.setSource(android.net.Uri.fromFile(context.getFileStreamPath(name)), settings(WallpaperScaleMode.Pad))
+            video.play()
+        }
+    }
+
+    @Test
     fun liveOverviewWallpaper() {
         lateinit var host: MainActivity.DesktopHost
         lateinit var overview: NiriOverview

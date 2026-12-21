@@ -189,6 +189,8 @@ internal object SettingsSearch {
         "界面字重" to "font weight 粗细 medium",
         "背景不透明度" to "透明度 opacity transparency shell background",
         "背景模糊" to "background blur 高斯 毛玻璃",
+        "壁纸缩放方式" to "双向平铺 横向平铺 纵向平铺 原尺寸居中 tile horizontally vertically pad",
+        "概览壁纸缩放" to "双向平铺 横向平铺 纵向平铺 原尺寸居中 tile horizontally vertically pad",
         "仅模糊壁纸" to "wallpaper only xray x-ray",
         "内核版本" to "kernel linux",
         "设备架构" to "architecture abi arm64 x86",

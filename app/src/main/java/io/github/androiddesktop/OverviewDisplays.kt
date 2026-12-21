@@ -24,7 +24,7 @@ data class ScreenPaper(val source: String? = null, val scale: WallpaperScaleMode
             return json.keys().asSequence().associateWith { key ->
                 val item = json.getJSONObject(key)
                 ScreenPaper(item.optString("image").takeIf { it.isNotEmpty() },
-                    WallpaperScaleMode.entries.firstOrNull { it.name == item.optString("scale") })
+                    WallpaperScaleMode.parse(item.optString("scale")))
             }
         }
     }

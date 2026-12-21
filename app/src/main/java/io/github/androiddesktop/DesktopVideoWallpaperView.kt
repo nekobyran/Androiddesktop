@@ -45,7 +45,7 @@ class DesktopVideoWallpaperView(context: Context) : FrameLayout(context) {
     private var sourceUri: Uri? = null
     private var videoWidth = 0f
     private var videoHeight = 0f
-    private var samplingEffect: WallpaperNearestEffect? = null
+    private var samplingEffect: WallpaperSamplingEffect? = null
     private var wantPlaying = false
     private var muted = true
     private var settings = WallpaperRenderSettings.Default
@@ -69,7 +69,7 @@ class DesktopVideoWallpaperView(context: Context) : FrameLayout(context) {
 
     fun setRenderSettings(renderSettings: WallpaperRenderSettings) {
         val next = renderSettings.sanitized()
-        val restart = settings.antiAlias != next.antiAlias && player != null
+        val restart = settings.needsShader != next.needsShader && player != null
         val positionMs = if (restart) player!!.currentPosition else 0L
         settings = next
         targetFps.set(settings.targetFps)
@@ -117,7 +117,7 @@ class DesktopVideoWallpaperView(context: Context) : FrameLayout(context) {
                 if (player === created) releasePlayer()
             }
         })
-        if (!settings.antiAlias) {
+        if (settings.needsShader) {
             // The effect pipeline must be selected before prepare, even before layout.
             created.setVideoEffects(emptyList())
             updateSamplingEffect()
@@ -142,12 +142,12 @@ class DesktopVideoWallpaperView(context: Context) : FrameLayout(context) {
     }
 
     private fun updateSamplingEffect() {
-        if (settings.antiAlias) return
+        if (!settings.needsShader) return
         val current = player ?: return
         val width = textureView.width
         val height = textureView.height
         val next = if (width > 0 && height > 0) {
-            WallpaperNearestEffect(width, height, settings.scaleMode)
+            WallpaperSamplingEffect(width, height, settings.scaleMode, settings.antiAlias, resources.displayMetrics.density)
         } else {
             null
         }
@@ -156,9 +156,11 @@ class DesktopVideoWallpaperView(context: Context) : FrameLayout(context) {
         current.setVideoEffects(next?.let { listOf(it) } ?: emptyList())
     }
 
-    /** 默认路径由 TextureView 缩放；最近邻路径已在 GPU 处理为视图尺寸。 */
+    private val WallpaperRenderSettings.needsShader get() = !antiAlias || scaleMode.nativeSize
+
+    /** 平铺、原尺寸和最近邻路径已在 GPU 处理为视图尺寸。 */
     private fun applyScaleTransform() {
-        if (!settings.antiAlias) {
+        if (settings.needsShader) {
             textureView.setTransform(null)
             return
         }
@@ -174,6 +176,7 @@ class DesktopVideoWallpaperView(context: Context) : FrameLayout(context) {
             WallpaperScaleMode.Crop -> maxOf(sx, sy)
             WallpaperScaleMode.Fit -> minOf(sx, sy)
             WallpaperScaleMode.Stretch -> 0f
+            else -> return
         }
         val matrix = android.graphics.Matrix()
         if (settings.scaleMode != WallpaperScaleMode.Stretch) {

@@ -165,7 +165,7 @@ class DesktopWallpaperController(
         front.alpha = 1f
     }
 
-        private fun wallpaperView(): ImageView = ImageView(context).apply {
+    private fun wallpaperView(): ImageView = WallpaperImageView(context).apply {
         observeWallpaperClock()
         scaleType = ImageView.ScaleType.CENTER_CROP
         isClickable = false

@@ -508,3 +508,11 @@ Android 15 的 liveOverviewWallpaper 在同一次概览中依次切换视频、�
 参照 [PersonalizationConfig](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/services/PersonalizationConfig.qml) 和 [WallpaperService](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/plugins/wallpaper/WallpaperService.qml)。主显示器单独识别，其他显示器按 Android 提供的名称匹配。同名外接屏共用记录。已从图片列表移除的选图回退到全局图，若全局图也已移除则跟随桌面。动态来源仍沿用桌面缩放。内部托管、镜像与网页壁纸使用的虚拟屏不列为配置目标。
 
 按屏选择取决于实际承载概览视图的显示器。整屏镜像传输已合成的画面，接收端不再单独替换背景。Android 15 的 overviewUsesHostingDisplay 在 640 × 360 的独立虚拟显示器上使用 Presentation 承载真实壁纸视图，读取输出中心像素并核对显示器编号和缩放。独立配置为蓝图完整适配，关闭后为红图裁切铺满。overviewScreenOverrides 检查配置保存、图片和缩放分别继承及按屏重置，liveOverviewWallpaper 检查动态跟随。未验证物理外接屏及多台显示器同时运行完整桌面。
+
+## 0.5.4 的壁纸显示模式
+
+「壁纸 → 壁纸缩放方式」与「窗口管理 → 概览壁纸缩放」采用 [Nyxuri 通用选项](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/services/PersonalizationConfig.qml) 的顺序，支持拉伸铺满、完整适配、裁切铺满、双向平铺、纵向平铺、横向平铺和原尺寸居中。单向平铺时另一轴拉伸，原尺寸居中时超出视口的部分裁掉。旧版存储的 Crop、Fit 和 Stretch 保持有效。单屏概览也可以选用新增模式。
+
+静态图以 [Qt 6.10.2 Image](https://github.com/qt/qtdeclarative/blob/v6.10.2/src/quick/items/qquickimage.cpp) 为参照，平铺从居中位置向外重复，裁切按整数源矩形取样。视频采样参照 [wp_fade.frag](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/plugins/wallpaper/shaders/frag/wp_fade.frag) 的坐标规则。网页仅调整背景样式，不复制网页中的脚本、视频或交互元素。程序绘制的波浪壁纸仍按视口生成。
+
+Android 15 的 wallpaperFillModes 验证桌面和概览七种选项的保存与读回。Compare-WallpaperFill.py 使用 Qt Quick Direct3D 11 对照同一张 24 × 16 色块图片，在 96 × 80、密度 1、关闭过滤、黑底的条件下，七种模式共 53,760 个 RGBA 像素全部相同。首轮完整适配和裁切铺满分别有 764 和 4,080 个像素不同，修正原图尺寸和裁切取整后归零。videoWallpaperFillModes 仅在实际窗口输出中检查原尺寸与双向平铺的边缘和中心颜色。未验证所有密度、开启过滤时的采样、网页输出或视频逐帧一致。全景跨屏拼接和壁纸着色器转场仍未完成。

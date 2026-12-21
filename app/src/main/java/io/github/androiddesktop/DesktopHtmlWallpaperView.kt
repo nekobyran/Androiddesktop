@@ -353,6 +353,14 @@ class DesktopHtmlWallpaperView(context: Context) : FrameLayout(context) {
             WallpaperScaleMode.Crop -> "cover"
             WallpaperScaleMode.Fit -> "contain"
             WallpaperScaleMode.Stretch -> "fill"
+            else -> "none"
+        }
+        val backgroundStyle = when (renderSettings.scaleMode) {
+            WallpaperScaleMode.Tile -> "background-repeat:repeat;background-size:auto;"
+            WallpaperScaleMode.TileVertically -> "background-repeat:repeat-y;background-size:100% auto;"
+            WallpaperScaleMode.TileHorizontally -> "background-repeat:repeat-x;background-size:auto 100%;"
+            WallpaperScaleMode.Pad -> "background-repeat:no-repeat;background-size:auto;"
+            else -> ""
         }
         // antiAlias 在 HTML 层平台不支持（无底层 paint 句柄）。
         val imageRendering = if (renderSettings.antiAlias) "auto" else "pixelated"
@@ -373,7 +381,7 @@ class DesktopHtmlWallpaperView(context: Context) : FrameLayout(context) {
               var id='__ad_wallpaper_style';
               var s=document.getElementById(id);
               if(!s){s=document.createElement('style');s.id=id;document.head.appendChild(s);}
-              s.textContent='html,body{width:100%;height:100%;margin:0;overflow:hidden;}'+
+              s.textContent='html,body{width:100%;height:100%;margin:0;overflow:hidden;$backgroundStyle}'+
                 'img,video,canvas,body>*{width:100%;height:100%;object-fit:$objectFit;image-rendering:$imageRendering;}';
               window.__adRafInterval=$rafInterval;
               if(!window.__adRafThrottled){

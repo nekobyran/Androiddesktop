@@ -844,7 +844,7 @@ class DesktopSettingsPanel(
         addView(sliderRow(ui("壁纸渐隐切换"), state.wallpaperCrossfadeMs, 120, 1500, " ms", default = DesktopCustomization.Default.wallpaperCrossfadeMs) {
             update { copy(wallpaperCrossfadeMs = it) }
         })
-        addView(choiceRow(ui("壁纸缩放方式"), WallpaperScaleMode.entries, state.wallpaperScaleMode, ::wallpaperScaleModeLabel, default = DesktopCustomization.Default.wallpaperScaleMode) {
+        addView(choiceRow(ui("壁纸缩放方式"), WallpaperScaleMode.ordered, state.wallpaperScaleMode, ::wallpaperScaleModeLabel, default = DesktopCustomization.Default.wallpaperScaleMode) {
             update { copy(wallpaperScaleMode = it) }
         })
         addView(sliderRow(ui("壁纸目标帧率"), state.wallpaperTargetFps, 1, 120, " fps", default = DesktopCustomization.Default.wallpaperTargetFps) {
@@ -1808,7 +1808,7 @@ class DesktopSettingsPanel(
             })
             addView(actionRow(ui("管理壁纸图片"), ui("在壁纸设置中添加本地图片")) { openPage(Category.Wallpaper.name) })
         }
-        addView(choiceRow(ui("概览壁纸缩放"), WallpaperScaleMode.entries, selected.scale ?: paper.scale,
+        addView(choiceRow(ui("概览壁纸缩放"), WallpaperScaleMode.ordered, selected.scale ?: paper.scale,
             ::wallpaperScaleModeLabel, defaults.scale.takeIf { key.isEmpty() }) {
             change(key.isNotEmpty()) { choose(key, mode = it) }
         })
@@ -2966,11 +2966,7 @@ class DesktopSettingsPanel(
         DesktopTopBarLayoutStyle.TripleSection -> ui("三段式（左中右分离）")
     }
 
-    private fun wallpaperScaleModeLabel(value: WallpaperScaleMode): String = when (value) {
-        WallpaperScaleMode.Crop -> ui("裁切铺满")
-        WallpaperScaleMode.Fit -> ui("完整适配")
-        WallpaperScaleMode.Stretch -> ui("拉伸铺满")
-    }
+    private fun wallpaperScaleModeLabel(value: WallpaperScaleMode) = ui(value.label)
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 

@@ -604,6 +604,47 @@ class SettingsStateConsistencyTest {
     }
 
     @Test
+    fun wallpaperFillModes() {
+        val source = Bitmap.createBitmap(24,16,Bitmap.Config.ARGB_8888)
+        for (y in 0 until 16) for (x in 0 until 24) {
+            source.setPixel(x, y, android.graphics.Color.rgb(10*x, 15*y, 4*(x+y)))
+        }
+        val modes = WallpaperScaleMode.ordered
+        assertEquals((0..6).toList(), modes.map { it.shaderId })
+        val frames = Bitmap.createBitmap(96,80*modes.size, Bitmap.Config.ARGB_8888)
+        frames.eraseColor(android.graphics.Color.BLACK)
+        onMain {
+            val unit = context.createConfigurationContext(Configuration(context.resources.configuration).apply {
+                densityDpi = 160
+            })
+            val image = WallpaperImageView(unit)
+            image.setImageBitmap(source)
+            val canvas = Canvas(frames)
+            for (mode in modes) {
+                val paper = OverviewPaper(enabled = true, scale = mode)
+                store.save(originalCustomization.copy(wallpaperScaleMode = mode, overviewPaper = paper))
+                val saved = store.load()
+                assertEquals(mode, saved.wallpaperScaleMode)
+                assertEquals(mode, saved.overviewPaper.scale)
+                WallpaperRenderSettings(antiAlias = false, scaleMode = mode).applyToView(image)
+                image.measure(View.MeasureSpec.makeMeasureSpec(96, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(80, View.MeasureSpec.EXACTLY))
+                image.layout(0,0,96,80)
+                canvas.save()
+                canvas.translate(0f, 80f * mode.shaderId)
+                canvas.clipRect(0,0,96,80)
+                image.draw(canvas)
+                canvas.restore()
+            }
+        }
+        for ((name,bitmap) in listOf("input" to source, "frames" to frames)) {
+            context.openFileOutput("wallpaper165-$name.png", Context.MODE_PRIVATE).use {
+                assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it))
+            }
+        }
+    }
+
+    @Test
     fun overviewScreenOverrides() {
         val paper = OverviewPaper(enabled = true, follow = false, perDisplay = true, source = "red")
             .choose("primary", "blue", WallpaperScaleMode.Fit)
