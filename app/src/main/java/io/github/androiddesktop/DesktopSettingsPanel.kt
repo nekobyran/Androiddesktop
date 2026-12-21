@@ -192,8 +192,8 @@ class DesktopSettingsPanel(
     private var searchHits = emptyList<SettingsHit>()
     private lateinit var navigation: DesktopNavList
     private lateinit var navigationSide: LinearLayout
-    private lateinit var searchInput: TextInputEditText
-    private lateinit var searchClear: ImageView
+    private lateinit var searchField: SettingsSearchField
+    private val searchInput get() = searchField.input
     private var pageBack: View? = null
     private lateinit var emptySearch: TextView
     private var compactDetailOpen = false
@@ -217,8 +217,9 @@ class DesktopSettingsPanel(
             val input = findFocus() as? android.widget.EditText
             if (input != null) {
                 val box = android.graphics.Rect()
-                input.getDrawingRect(box)
-                offsetDescendantRectToMyCoords(input, box)
+                val boundary = if (input === searchInput) searchField else input
+                boundary.getDrawingRect(box)
+                offsetDescendantRectToMyCoords(boundary, box)
                 if (!box.contains(event.x.toInt(), event.y.toInt())) {
                     context.getSystemService(android.view.inputmethod.InputMethodManager::class.java)
                         ?.hideSoftInputFromWindow(input.windowToken, 0)
@@ -387,9 +388,7 @@ class DesktopSettingsPanel(
 
     fun refreshFromStore() {
         state = store.load()
-        searchInput.hint = ui("搜索设置")
-        searchInput.contentDescription = searchInput.hint
-        searchClear.contentDescription = ui("清除搜索")
+        searchField.refresh()
         emptySearch.text = ui("未找到匹配的设置")
         applyCategoryFilter(searchInput.text.toString())
         applyBackdrop(state.surfaces)
@@ -654,70 +653,18 @@ class DesktopSettingsPanel(
             setBackgroundColor(Material3Tokens.SurfaceContainerLow)
             setPadding(dp(16), dp(16), dp(16), dp(16))
         }
-        searchInput = TextInputEditText(context).apply {
-            hint = ui("搜索设置")
-            contentDescription = ui("搜索设置")
-            setSingleLine()
-            imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
-            textSize = 16f
-            includeFontPadding = false
-            setTextColor(onSurface())
-            setHintTextColor(onSurfaceVariant())
-            highlightColor = ColorUtils.setAlphaComponent(Material3Tokens.Primary, 102)
-            background = null
-            minimumHeight = 0
-            setPadding(0, dp(16), 0, dp(16))
-        }
-        val clear = ImageView(context).apply {
-            setImageResource(R.drawable.ic_close_24)
-            contentDescription = ui("清除搜索")
-            setPadding(dp(8), dp(8), dp(8), dp(8))
-            imageTintList = ColorStateList.valueOf(onSurfaceVariant())
-            background = Material3Tokens.ripple(Color.TRANSPARENT, dp(18))
-            visibility = View.INVISIBLE
-            alpha = 0f
-            setOnClickListener { searchInput.text?.clear() }
-        }
-        searchClear = clear
-        val searchField = LinearLayout(context).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            background = Material3Tokens.ripple(Material3Tokens.SurfaceContainerLowest, dp(60))
-            setPaddingRelative(dp(20), 0, dp(12), 0)
-            setOnClickListener {
-                searchInput.requestFocus()
-                context.getSystemService(android.view.inputmethod.InputMethodManager::class.java)
-                    ?.showSoftInput(searchInput, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
+        searchField = SettingsSearchField(context, ::applyCategoryFilter, move = { delta ->
+            val index = selectedHitIndex()
+            if (index !in searchHits.indices) false else {
+                val next = (index + delta).coerceIn(searchHits.indices)
+                if (next != index) navigation.check(-next - 1)
+                true
             }
-            addView(ImageView(context).apply {
-                setImageResource(R.drawable.ic_search_24)
-                imageTintList = ColorStateList.valueOf(onSurface())
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            }, LayoutParams(dp(22), dp(22)))
-            addView(searchInput, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginStart = dp(12)
-                marginEnd = dp(12)
-            })
-            addView(clear, LayoutParams(dp(36), dp(36)))
-        }
-        searchInput.addTextChangedListener(object : android.text.TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
-            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
-            override fun afterTextChanged(s: android.text.Editable?) {
-                val shown = !s.isNullOrEmpty()
-                clear.animate().cancel()
-                clear.visibility = View.VISIBLE
-                clear.animate().alpha(if (shown) 1f else 0f)
-                    .setDuration(AppMotion.duration(context, 150L))
-                    .setInterpolator(SettingsCurves.load(context).fastEffects)
-                    .withEndAction { if (!shown) clear.visibility = View.INVISIBLE }.start()
-                applyCategoryFilter(s?.toString().orEmpty())
-            }
+        }, submit = {
+            val hit = searchHits.getOrNull(selectedHitIndex())
+            if (hit != null) openPage(hit.page.name, hit.anchor)
+            hit != null
         })
-        searchInput.setOnEditorActionListener { _, _, _ ->
-            val first = searchHits.firstOrNull()
-            if (first != null) openPage(first.page.name, first.anchor)
-            first != null
-        }
         emptySearch = label(ui("未找到匹配的设置"), 14f, false, onSurfaceVariant()).apply {
             visibility = View.GONE
             gravity = Gravity.CENTER
@@ -742,6 +689,8 @@ class DesktopSettingsPanel(
 
     private fun navItems(categories: List<Category>): List<DesktopNavList.Item> =
         categories.map { DesktopNavList.Item(it.menuId, ui(it.label), categoryIcon(it), ui(it.subtitle), it.group) }
+
+    private fun selectedHitIndex() = -(navigation.currentId() ?: 0) - 1
 
     private fun applyCategoryFilter(query: String) {
         searchHits = SettingsSearch.find(context, query, state.displayMode)

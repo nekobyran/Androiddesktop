@@ -453,3 +453,18 @@ Android 15 的 preferenceSurfaceFrames 采样由 command/longterm/Compare-Settin
 交换以相邻列的选中标签或上次聚焦窗口为目标。两列各只有一个可用窗口时整列移动，否则只交换这两个窗口的位置。最小化窗口、其他工作区和浮动窗口不成为交换目标。没有相邻列时对应菜单项不可用。上下导航先切换标签或寻找当前方向的窗口，找不到时才切换工作区。原有的聚焦上方和下方窗口操作仍然停留在当前工作区。
 
 Android 15 的 swapActiveTabsAndFocusAcrossWorkspaceEdges 通过真实 Activity 的按键分发和菜单回调，验证三标签列与单窗口列的双向交换、两种焦点策略、边界菜单禁用以及上下工作区的焦点恢复。swappedWindowFrameContinuity 在绘制前采集 11 帧，两个窗口的左边缘从 36 和 1138 像素交换到 1138 和 36 像素。两者相向移动的水平位移量之差最大约 0.00008 像素。测试只验证 Android 同一次交换的同步性，不是与 niri 的同条件录屏比较。
+
+## 0.4.8 的设置搜索与导航反馈
+
+搜索框采用 [NexusSearchBar](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/ui/NexusSearchBar.qml) 的图标颜色、留白和焦点规则。输入框、两边留白及清除按钮共用焦点边界。未聚焦时悬停与按压的状态层分别为 8% 和 10%，聚焦后淡出。清空文字时立即禁用清除按钮，保留输入焦点。使用上下键可以选择搜索结果，回车和输入法搜索键打开选中项。快捷键和底栏资源标题可跨中英文检索，定位使用当前界面的文字。
+
+导航行参照 [NexusNavRow](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/plugins/settings/NexusNavRow.qml) 将状态层与底色分开。状态层按压半径 12，选中 32，分组首尾 28，中间 4。102 个选中及取消选中样本的圆角和背景、徽章颜色共 1632 字节与原 Qt 参照相同。背景仍有 35,626 个像素样本不同，最大通道偏差 7。此组不含按压。
+
+Android 15 的 searchFocusAndStateFrames 在 180 × 56 的背景上每 5 毫秒采样。使用 command/longterm/Compare-SettingsSearch.py 在 Qt Quick 6.10.2 软件渲染下按相同时刻核对。每段 150 毫秒，含首尾采样点。
+
+| 主题 | 逐像素相同的帧 | 悬停差异像素样本 | 按压差异像素样本 | 聚焦差异像素样本 |
+| --- | --- | --- | --- | --- |
+| 浅色 | 85 / 93 | 53 | 0 | 42 |
+| 深色 | 75 / 93 | 124 | 0 | 102 |
+
+原始 RGBA 共 1,874,880 个像素样本，其中 321 个不同，最大单通道偏差 1。所有帧中心颜色一致，按透明度重新预乘后整张背景的差异为零。该统计不含文字、图标、光标、输入法、整窗及设备呈现时序。真实窗口的 searchResolvesRowAndScrolls 另验收清除按钮、输入焦点与跳到 Dock 预览圆角。

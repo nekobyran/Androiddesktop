@@ -42,7 +42,7 @@ internal class SettingsRowSurface(context: Context, private val ink: Int) {
             val level = (opacityValue * 256).toInt()
             if (!bordered && alpha == 255 && Color.alpha(base) == 255 && Color.alpha(ink) == 255 &&
                 painter.draw(canvas, bounds, top, bottom, this@SettingsRowSurface.state.cornerRadius,
-                    base, ink, level, composite(level, pixmap = false))) return
+                    base, ink, level)) return
             super.draw(canvas)
         }
     }
@@ -132,12 +132,12 @@ internal class SettingsRowSurface(context: Context, private val ink: Int) {
         if (maxOf(top, bottom) > state.cornerRadius + 1f) {
             // A group is shrinking. Keep the moving outline intact.
             spans.color = Color.TRANSPARENT
-            panel.setColor(composite(level, pixmap = false))
+            panel.setColor(settingsComposite(base, ink, level, pixmap = false))
             state.alpha = 0
             return
         }
-        val solid = composite(level, pixmap = false)
-        val corners = composite(level, pixmap = true)
+        val solid = settingsComposite(base, ink, level, pixmap = false)
+        val corners = settingsComposite(base, ink, level, pixmap = true)
         spans.color = if (solid != corners) solid else Color.TRANSPARENT
         // Preserve the small inner corners of a group. When the state layer
         // covers the entire fill, avoid rasterizing the same rounded edge twice.
@@ -145,18 +145,6 @@ internal class SettingsRowSurface(context: Context, private val ink: Int) {
         panel.setColor(if (covers) corners else base)
         state.setColor(corners)
         state.alpha = if (covers) 0 else 255
-    }
-
-    private fun composite(level: Int, pixmap: Boolean): Int {
-        val alpha = if (pixmap) level * 255 / 256 else level
-        val denominator = if (pixmap) 255 else 256
-        fun channel(src: Int, dst: Int): Int =
-            (src * alpha + 127) / denominator + (dst * (255 - alpha) + 127) / 255
-        return Color.rgb(
-            channel(Color.red(ink), Color.red(base)),
-            channel(Color.green(ink), Color.green(base)),
-            channel(Color.blue(ink), Color.blue(base)),
-        )
     }
 
     fun finish() {
@@ -167,4 +155,16 @@ internal class SettingsRowSurface(context: Context, private val ink: Int) {
         setCorners(targetTop, targetBottom)
         setOpacity(targetOpacity)
     }
+}
+
+internal fun settingsComposite(base: Int, ink: Int, level: Int, pixmap: Boolean): Int {
+    val alpha = if (pixmap) level * 255 / 256 else level
+    val denominator = if (pixmap) 255 else 256
+    fun channel(src: Int, dst: Int): Int =
+        (src * alpha + 127) / denominator + (dst * (255 - alpha) + 127) / 255
+    return Color.rgb(
+        channel(Color.red(ink), Color.red(base)),
+        channel(Color.green(ink), Color.green(base)),
+        channel(Color.blue(ink), Color.blue(base)),
+    )
 }

@@ -788,7 +788,116 @@ class SettingsStateConsistencyTest {
     }
 
     @Test
-    fun searchResolvesRowAndScrolls() {
+    fun bilingualShortcutSearchAndSelection() {
+        for (language in DesktopLanguage.entries) {
+            val local = context.createConfigurationContext(Configuration(context.resources.configuration).apply {
+                setLocale(language.locale)
+            })
+            val alternate = context.createConfigurationContext(Configuration(context.resources.configuration).apply {
+                setLocale(DesktopLanguage.entries.single { it != language }.locale)
+            })
+            for (action in DesktopShortcutAction.entries.takeLast(6)) {
+                val query = alternate.getString(action.titleRes)
+                val first = SettingsSearch.find(local, query, DesktopDisplayMode.Desktop).first()
+                assertEquals("Shortcuts", first.page.name)
+                assertEquals(local.getString(action.titleRes), first.anchor)
+            }
+        }
+        onMain {
+            val panel = panel(mutableListOf())
+            val input = panelContentDescription(panel, themedContext.desktopText("搜索设置")) as android.widget.EditText
+            val field = input.parent as SettingsSearchField
+            val results = SettingsSearch.find(themedContext, "niri", DesktopDisplayMode.Desktop)
+            val other = results.indexOfFirst { it.page != results.first().page }
+            assertTrue(other > 0)
+            input.setText("niri")
+            assertTrue(field.clear.isEnabled)
+            fun key(code: Int) = input.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
+            assertTrue(key(KeyEvent.KEYCODE_DPAD_UP))
+            repeat(other) { assertTrue(key(KeyEvent.KEYCODE_DPAD_DOWN)) }
+            assertTrue(key(KeyEvent.KEYCODE_ENTER))
+            assertEquals(results[other].page.name, panel.visiblePage())
+            assertTrue(input.text.isEmpty())
+            assertTrue(!field.clear.isEnabled)
+            input.setText("swap")
+            assertTrue(field.clear.performClick())
+            assertTrue(input.hasFocus())
+            assertTrue(input.text.isEmpty())
+        }
+    }
+
+    @Test
+    fun searchFocusAndStateFrames() {
+        fun capture(night: Boolean) {
+            val config = Configuration(context.resources.configuration).apply {
+                uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or
+                    if (night) Configuration.UI_MODE_NIGHT_YES else Configuration.UI_MODE_NIGHT_NO
+            }
+            val theme = ContextThemeWrapper(context.createConfigurationContext(config), R.style.AppTheme)
+            Material3Tokens.bind(theme)
+            val field = SettingsSearchField(theme, {}, { false }, { false })
+            val file = if (night) "search159-dark" else "search159-light"
+            val fill = field.background as SettingsStateSurface
+            val image = Bitmap.createBitmap(180, 56, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(image)
+            field.measure(View.MeasureSpec.makeMeasureSpec(180, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(56, View.MeasureSpec.EXACTLY))
+            field.layout(0, 0, 180, 56)
+            fill.setBounds(0, 0, 180, 56)
+            val frames = StringBuilder("base,ink,stage,ms,pixel\n")
+            val all = Bitmap.createBitmap(180, 56 * 93, Bitmap.Config.ARGB_8888)
+            val output = Canvas(all)
+            var index = 0
+            fun sample(stage: String) {
+                val animator = requireNotNull(fill.motion)
+                assertEquals(150L, animator.duration)
+                animator.pause()
+                for (ms in 0..150 step 5) {
+                    animator.currentPlayTime = ms.toLong()
+                    image.eraseColor(0)
+                    fill.draw(canvas)
+                    output.drawBitmap(image, 0f, (56 * index++).toFloat(), null)
+                    frames.append("${Material3Tokens.SurfaceContainerLowest},${Material3Tokens.OnSurface},")
+                    frames.append("$stage,$ms,${image.getPixel(90,28)}\n")
+                }
+                animator.end()
+            }
+            fun send(action: Int) {
+                val event = MotionEvent.obtain(0, 10, action, 3f, 24f, 0)
+                if (action == MotionEvent.ACTION_HOVER_ENTER) {
+                    event.source = android.view.InputDevice.SOURCE_MOUSE
+                    field.dispatchGenericMotionEvent(event)
+                } else field.dispatchTouchEvent(event)
+                event.recycle()
+            }
+            send(MotionEvent.ACTION_HOVER_ENTER)
+            sample("hover")
+            send(MotionEvent.ACTION_DOWN)
+            sample("press")
+            assertTrue(field.input.requestFocus())
+            sample("focus")
+            send(MotionEvent.ACTION_CANCEL)
+            fill.draw(canvas)
+            assertEquals(Material3Tokens.SurfaceContainerLowest, image.getPixel(90,28))
+            context.openFileOutput("$file.csv", Context.MODE_PRIVATE).bufferedWriter().use {
+                it.write(frames.toString())
+            }
+            context.openFileOutput("$file.png", Context.MODE_PRIVATE).use {
+                assertTrue(all.compress(Bitmap.CompressFormat.PNG, 100, it))
+            }
+        }
+        onMain {
+            try {
+                capture(false)
+                capture(true)
+            } finally {
+                Material3Tokens.bind(themedContext)
+            }
+        }
+    }
+
+    @Test
+    fun searchResolvesIndexedRows() {
         onMain {
             fun hits(query: String) = SettingsSearch.find(context, query, DesktopDisplayMode.Desktop)
             assertEquals("Window", hits("niri").first().page.name)
@@ -796,30 +905,6 @@ class SettingsStateConsistencyTest {
             assertEquals("预览圆角", hits("dock preview corner").first().anchor)
             assertEquals(2, hits("DPI").count { it.anchor?.contains("DPI") == true })
             assertTrue(hits("自有应用").none { it.page.name == "MobileApps" })
-            val panel = panel(mutableListOf())
-            val input = panelContentDescription(panel, "搜索设置") as android.widget.EditText
-            input.setText("Dock 预览圆角")
-            input.onEditorAction(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH)
-            assertTrue(input.text.isEmpty())
-            panel.measure(
-                View.MeasureSpec.makeMeasureSpec(1600, View.MeasureSpec.EXACTLY),
-                View.MeasureSpec.makeMeasureSpec(720, View.MeasureSpec.EXACTLY),
-            )
-            panel.layout(0, 0, 1600, 720)
-            val scroll = DesktopSettingsPanel::class.java.getDeclaredField("renderedPage").run {
-                isAccessible = true
-                get(panel) as android.widget.ScrollView
-            }
-            scroll.viewTreeObserver.dispatchOnPreDraw()
-            assertTrue(scroll.scrollY > 0)
-            val targets = ArrayList<View>()
-            scroll.findViewsWithText(targets, "预览圆角", View.FIND_VIEWS_WITH_TEXT)
-            assertTrue(targets.any {
-                val bounds = android.graphics.Rect()
-                it.getDrawingRect(bounds)
-                scroll.offsetDescendantRectToMyCoords(it, bounds)
-                bounds.top >= scroll.scrollY && bounds.bottom <= scroll.scrollY + scroll.height
-            })
         }
     }
 

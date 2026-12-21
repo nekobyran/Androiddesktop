@@ -1539,6 +1539,70 @@ class NiriWorkspaceIntegrationTest {
     }
 
     @Test
+    fun searchResolvesRowAndScrolls() {
+        val store = DesktopCustomizationStore(context)
+        val original = store.load()
+        val onboarding = context.getSharedPreferences("androiddesktop.onboarding", Context.MODE_PRIVATE)
+        val old = onboarding.all["onboarding_complete_v1"] as Boolean?
+        try {
+            store.save(original.copy(displayMode = DesktopDisplayMode.Desktop, windowMode = DesktopWindowMode.Rules))
+            assertTrue(onboarding.edit().putBoolean("onboarding_complete_v1", true).commit())
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                lateinit var host: MainActivity.DesktopHost
+                scenario.onActivity {
+                    host = readField(it, "desktopHost")
+                    openBuiltIn(it, settingsApp())
+                }
+                await("settings navigation") { runOnMain {
+                    host.settingsPanels.values.firstOrNull()?.let {
+                        readField<SettingsSearchField>(it, "searchField").isShown && it.width > 0
+                    } == true
+                } }
+                val panel = runOnMain { host.settingsPanels.values.first() }
+                val field = runOnMain { readField<SettingsSearchField>(panel, "searchField") }
+                runOnMain {
+                    assertTrue(field.input.requestFocus())
+                    field.input.setText("Dock")
+                }
+                await("clear button visible") { runOnMain { field.clear.alpha == 1f && field.clear.width > 0 } }
+                runOnMain {
+                    val box = Rect()
+                    field.clear.getDrawingRect(box)
+                    panel.offsetDescendantRectToMyCoords(field.clear, box)
+                    val t = SystemClock.uptimeMillis()
+                    for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+                        val e = MotionEvent.obtain(t, t, action, box.exactCenterX(), box.exactCenterY(), 0)
+                        assertTrue(panel.dispatchTouchEvent(e))
+                        e.recycle()
+                    }
+                }
+                await("clear keeps focus") { runOnMain { field.input.hasFocus() && field.input.text.isNullOrEmpty() } }
+                runOnMain {
+                    field.input.setText("Dock 预览圆角")
+                    field.input.onEditorAction(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH)
+                    assertTrue(field.input.text.isNullOrEmpty())
+                }
+                await("selected row visible after page presentation") { runOnMain {
+                    val scroll = readField<android.widget.ScrollView>(panel, "renderedPage")
+                    val targets = ArrayList<View>()
+                    scroll.findViewsWithText(targets, panel.context.desktopText("预览圆角"), View.FIND_VIEWS_WITH_TEXT)
+                    !field.input.hasFocus() && scroll.scrollY > 0 && targets.any {
+                        val bounds = Rect()
+                        it.getDrawingRect(bounds)
+                        scroll.offsetDescendantRectToMyCoords(it, bounds)
+                        bounds.top >= scroll.scrollY && bounds.bottom <= scroll.scrollY + scroll.height
+                    }
+                } }
+            }
+        } finally {
+            store.save(original)
+            val edit = onboarding.edit()
+            if (old == null) edit.remove("onboarding_complete_v1") else edit.putBoolean("onboarding_complete_v1", old)
+            assertTrue(edit.commit())
+        }
+    }
+
+    @Test
     fun nyxuriSwipeAndFrameContract() {
         val store = DesktopCustomizationStore(context)
         val original = store.load()

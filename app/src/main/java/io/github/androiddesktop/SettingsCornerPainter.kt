@@ -18,13 +18,16 @@ internal class SettingsCornerPainter(private val assets: AssetManager) {
     private val dst = Rect()
 
     fun draw(canvas: Canvas, bounds: Rect, top: Float, bottom: Float, radius: Float,
-             base: Int, ink: Int, level: Int, solid: Int): Boolean {
+             base: Int, ink: Int, level: Int, uniform: Boolean = false): Boolean {
         val limit = minOf(bounds.width(), bounds.height()) / 2
         if (limit == 0 || minOf(limit.toFloat(), maxOf(top, bottom, radius)) > MAX_RADIUS) return false
-        val key = Tile(
-            index(minOf(top, limit.toFloat())), index(minOf(bottom, limit.toFloat())),
-            minOf(radius.toInt(), limit), base, ink, level
-        )
+        val overlay = minOf(radius.toInt(), limit)
+        val key = if (uniform) {
+            Tile(PATH_COUNT + overlay, PATH_COUNT + overlay, overlay, base, ink, level)
+        } else {
+            Tile(index(minOf(top, limit.toFloat())), index(minOf(bottom, limit.toFloat())),
+                overlay, base, ink, level)
+        }
         val n = key.size
         if (n == 0) return false
         val tile = cache[key] ?: key.render(assets).also { cache.put(key, it) }
@@ -32,7 +35,7 @@ internal class SettingsCornerPainter(private val assets: AssetManager) {
         val right = bounds.right
         val upper = bounds.top
         val lower = bounds.bottom
-        paint.color = solid
+        paint.color = settingsComposite(base, ink, level, pixmap = false)
         canvas.drawRect((left+n).toFloat(), upper.toFloat(), (right-n).toFloat(), lower.toFloat(), paint)
         canvas.drawRect(left.toFloat(), (upper+n).toFloat(), (left+n).toFloat(), (lower-n).toFloat(), paint)
         canvas.drawRect((right-n).toFloat(), (upper+n).toFloat(), right.toFloat(), (lower-n).toFloat(), paint)
@@ -130,7 +133,11 @@ internal class SettingsCornerPainter(private val assets: AssetManager) {
         }
 
         fun index(r: Float) = if (r <= 32) (r * 256).roundToInt() else 8192 + ((r - 32) * 32).roundToInt()
-        fun extent(i: Int) = if (i <= 8192) (i + 255) / 256 else 32 + (i - 8192 + 31) / 32
+        fun extent(i: Int) = when {
+            i > PATH_COUNT -> i - PATH_COUNT
+            i <= 8192 -> (i + 255) / 256
+            else -> 32 + (i - 8192 + 31) / 32
+        }
         fun mul(a: Int, b: Int) = (a * b + 127) / 255
     }
 }

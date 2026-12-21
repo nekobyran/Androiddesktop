@@ -213,14 +213,38 @@ internal object SettingsSearch {
         "高帧率（90 / 120 Hz）" to "刷新率 fps",
     ).mapValues { (_, terms) -> normalized(terms) }
 
+    // Keep the anchor in the displayed language. The other locale is a search key only.
+    @Volatile private var alternateLabels: Map<String, String>? = null
+
+    private fun alternate(context: Context): Map<String, String> = alternateLabels ?: synchronized(this) {
+        alternateLabels ?: run {
+            fun localized(locale: java.util.Locale) = context.createConfigurationContext(
+                android.content.res.Configuration(context.resources.configuration).apply { setLocale(locale) }
+            )
+            val zh = localized(DesktopLanguage.Chinese.locale)
+            val en = localized(DesktopLanguage.English.locale)
+            val ids = DesktopShortcutAction.entries.map { it.titleRes } + bottomBarTitles
+            buildMap {
+                for (id in ids) {
+                    val chinese = zh.getString(id)
+                    val english = en.getString(id)
+                    put(chinese, english)
+                    put(english, chinese)
+                }
+            }.also { alternateLabels = it }
+        }
+    }
+
+    private val bottomBarTitles = listOf(
+        R.string.bottom_bar_show_clock, R.string.bottom_bar_show_system, R.string.bottom_bar_show_running,
+    )
+
     private fun labels(context: Context, page: Category): List<String> {
         val fixed = rows.getValue(page)
         return when (page) {
             Category.Account, Category.Window -> fixed + DesktopCorner.entries.map { it.label }
             Category.Shortcuts -> fixed + DesktopShortcutAction.entries.map { context.getString(it.titleRes) }
-            Category.BottomBar -> fixed + listOf(
-                R.string.bottom_bar_show_clock, R.string.bottom_bar_show_system, R.string.bottom_bar_show_running,
-            ).map { context.getString(it) }
+            Category.BottomBar -> fixed + bottomBarTitles.map { context.getString(it) }
             else -> fixed
         }
     }
@@ -235,6 +259,7 @@ internal object SettingsSearch {
         val phrase = normalized(query).trim()
         if (phrase.isEmpty()) return emptyList()
         val terms = phrase.split(spaces)
+        val otherLanguage = alternate(context)
         val matches = mutableListOf<Pair<Int, SettingsHit>>()
         for (page in Category.entries) {
             if (page == Category.MobileApps && mode != DesktopDisplayMode.Android) continue
@@ -253,7 +278,7 @@ internal object SettingsSearch {
             }
             for (label in labels(context, page).distinct()) {
                 val title = normalized(label)
-                val translated = normalized(DesktopText.english(context, label))
+                val translated = normalized(otherLanguage[label] ?: DesktopText.english(context, label))
                 val keys = "$title $translated " + synonyms[label].orEmpty()
                 if (terms.none { it in keys } || !terms.all { it in keys || it in name }) continue
                 val rank = when {

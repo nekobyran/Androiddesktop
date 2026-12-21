@@ -193,7 +193,7 @@ internal class DesktopNavList(
         val root: View,
         val icon: ImageView,
         val title: TextView,
-        val contentShape: GradientDrawable? = null,
+        val contentShape: SettingsStateSurface? = null,
         val badgeShape: GradientDrawable? = null,
         val first: Boolean = false,
         val last: Boolean = false,
@@ -202,9 +202,6 @@ internal class DesktopNavList(
         val described: Boolean get() = contentShape != null
         private var active = initialActive
         private var pressed = false
-        private var overlay = 0f
-        private var overlayTarget = 0f
-        private var overlayAnimator: android.animation.ValueAnimator? = null
         private var colorMotion: android.animation.ValueAnimator? = null
         private var cornerMotion: android.animation.ValueAnimator? = null
         private var color = 0
@@ -219,6 +216,7 @@ internal class DesktopNavList(
         fun setActive(checked: Boolean, animate: Boolean) {
             if (!described || active == checked) return
             active = checked
+            updateInteraction()
             animateToTarget(animate)
             if (animate && !AppMotion.reducedMotion(root.context)) animateColors()
         }
@@ -235,22 +233,17 @@ internal class DesktopNavList(
                 root.isFocused -> 0.10f
                 else -> 0f
             }
-            if (next == overlayTarget) return
-            overlayTarget = next
-            overlayAnimator?.cancel()
-            overlayAnimator = android.animation.ValueAnimator.ofFloat(overlay, next).apply {
-                duration = AppMotion.duration(root.context, 150L)
-                interpolator = curves.fastEffects
-                addUpdateListener {
-                    overlay = it.animatedValue as Float
-                    contentShape?.setColor(ColorUtils.blendARGB(color, Material3Tokens.OnSurface, overlay))
-                }
-                start()
+            val radius = when {
+                pressed -> 12f
+                active -> 32f
+                first || last -> 28f
+                else -> 4f
             }
+            contentShape?.interact(next, dp(radius))
         }
 
         fun cancelAnimation() {
-            overlayAnimator?.cancel()
+            contentShape?.resetInteraction()
             colorMotion?.cancel()
             cornerMotion?.cancel()
         }
@@ -318,7 +311,7 @@ internal class DesktopNavList(
             color = fill
             badgeColor = badge
             iconColor = glyph
-            contentShape?.setColor(ColorUtils.blendARGB(color, Material3Tokens.OnSurface, overlay))
+            contentShape?.setColor(color)
             badgeShape?.setColor(badgeColor)
             icon.imageTintList = ColorStateList.valueOf(iconColor)
         }
@@ -416,7 +409,7 @@ internal class DesktopNavList(
             addView(titleView, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
             addView(descriptionView, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         }
-        val contentShape = GradientDrawable().apply { shape = GradientDrawable.RECTANGLE }
+        val contentShape = SettingsStateSurface(context)
         val row = object : LinearLayout(context) {
             var interaction: (() -> Unit)? = null
             override fun drawableStateChanged() {
