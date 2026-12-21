@@ -771,3 +771,15 @@ Rust 四项用例通过，覆盖间隙中心、首尾边界、滚动偏移、标
 Android 15 只读模拟器使用 2400 × 1080 屏幕。NiriTileDragTest.overviewPlacementAndWorkspaceGaps 经 UiAutomation 注入长按、移动、松开和取消事件。检查左侧新列提示、上方合列、跨区标签选择、拖放后概览保留、再次拖到两行之间新建工作区、源标签恢复、底部滚动及取消后窗口归属不变。拖动时临时隐藏源卡片，预览使用自身 75% 不透明度，标题下的文字会跟随落点改变。原图 test/longterm/overview183.png 捕获的是左侧新列预览。closeOverviewAndFollowEmptyDrop 通过设置开关关闭保留概览，调用实际落位回调将窗口送入空工作区，检查退出、焦点、可见性、末尾补位与英文配置名搜索。
 
 未用硬件触控板或跨显示器拖动。概览以卡片代表窗口，提示占目标对应方向的三分之一，不能据此认定与上游原生合成场景等像素。未逐帧核验系统拖影或超宽工作区横向滚动。
+
+## 0.7.3 主题配色
+
+在「设置 → 主题 → 配色方案」中，选用壁纸或自定义颜色时，可在取色按钮下方选择九种方案。默认「内容」沿用先前种子色配色算法。切换到 Android 系统动态色会隐藏这两行，切回来恢复原选择。Android 11 以下没有所用资源加载接口，不显示这两行。
+
+逐项核对了 [Nyxuri 方案表](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/services/PersonalizationConfig.qml) 和 [中文翻译](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/commons/i18n/zh_CN.toml)。九个存储标识和各九个中英文名称共 27 项字符串相同，包括原译「音色斑点」。[主题页](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/plugins/settings/ThemePage.qml) 上排五项，下排四项，靠左排列。窄窗口每排独立横向滚动。
+
+复用壁纸过渡控件，按 [StyledButtonGroup](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/ui/StyledButtonGroup.qml) 设高 40、间距 4、内角 6、外角 20、按压增宽 10、缩放至 0.97。缩放使用 400 毫秒，宽度和圆角使用 300 毫秒，颜色使用 200 毫秒。图标取自 [Material Icons colorize](https://github.com/google/material-design-icons/blob/master/src/image/colorize/materialicons/24px.svg)，Apache 2.0。
+
+颜色通过 [Material Components 1.13.0 的资源覆盖机制](https://github.com/material-components/material-components-android/blob/1.13.0/lib/java/com/google/android/material/color/DynamicColors.java) 写入主题。九种变体使用该版本库组内部接口，升级依赖时需核对兼容性。Android 继续使用本项目的壁纸取色，不启动 matugen。没有将 Android 与 matugen 的整套颜色输出、字体栅格、按压逐帧画面视作相同。
+
+Android 15 模拟器通过 SettingsStateConsistencyTest.themeSchemeSelection。固定种子色 #6750A4，浅色和深色各检查九种变体、四个色彩角色组成的色板差异。逐个点击九个按钮核对持久化，再启动主界面，验证彩虹方案实际主色与表面色。中文控件在 720 dp 页面宽度下无省略，取色标题对比度至少 4.5，图标占位 18 dp。原始局部渲染见 test/longterm/theme184.png，不含系统窗口。

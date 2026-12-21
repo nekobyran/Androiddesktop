@@ -905,6 +905,7 @@ private fun MainActivity.DesktopHost.applyDesktopCustomizationNow(updated: Deskt
             Material3Tokens.surfaces = updated.surfaces
             DesktopTypography.configure(updated.fonts)
             val colorSchemeChanged = previous.themeMode != updated.themeMode ||
+                previous.colorScheme != updated.colorScheme ||
                 (updated.colorSource == DesktopColorSource.Wallpaper && previous.wallpaperColorSeedArgb != updated.wallpaperColorSeedArgb) ||
                 previous.colorSource != updated.colorSource ||
                 (updated.colorSource == DesktopColorSource.Custom && previous.customColorSeedArgb != updated.customColorSeedArgb)

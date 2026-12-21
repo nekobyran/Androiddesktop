@@ -154,6 +154,100 @@ class SettingsStateConsistencyTest {
     }
 
     @Test
+    @Suppress("RestrictedApi")
+    fun themeSchemeSelection() {
+        org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT >= 30)
+        val seed = 0xff6750a4.toInt()
+        val choices = DesktopColorScheme.entries
+        assertEquals(listOf("scheme-tonal-spot",
+            "scheme-vibrant",
+            "scheme-content",
+            "scheme-expressive",
+            "scheme-fidelity",
+            "scheme-fruit-salad",
+            "scheme-monochrome",
+            "scheme-neutral",
+            "scheme-rainbow"), choices.map { it.id })
+        assertEquals(DesktopColorScheme.Content, DesktopColorScheme.fromId(null))
+        for (dark in listOf(false, true)) {
+            val palettes = choices.map { choice ->
+                val actual = choice.palette(seed, dark, 0.0)
+                assertEquals(choice.id.removePrefix("scheme-").replace('-', '_'), actual.variant.name.lowercase())
+                listOf(actual.primary, actual.secondary, actual.tertiary, actual.surface)
+            }
+            assertEquals(9, palettes.distinct().size)
+        }
+        store.save(originalCustomization.copy(colorSource = DesktopColorSource.Custom, customColorSeedArgb = seed,
+            colorScheme = DesktopColorScheme.Content))
+        onMain {
+            val chinese = Configuration(context.resources.configuration).apply {
+                setLocale(java.util.Locale.SIMPLIFIED_CHINESE)
+            }
+            themedContext = ContextThemeWrapper(context.createConfigurationContext(chinese), R.style.AppTheme)
+            Material3Tokens.bind(themedContext)
+            val settings = panel(mutableListOf())
+            renderCategory(settings, "Appearance")
+            val buttons = choices.map {
+                requireNotNull(panelContentDescription(settings, themedContext.desktopText("配色方案") +
+                    " · " + themedContext.desktopText(it.label)))
+            }
+            assertEquals(buttons[2], buttons.single { it.isSelected })
+            val strip = buttons.first().parent as ViewGroup
+            val group = strip.parent.parent as ViewGroup
+            val density = settings.resources.displayMetrics.density
+            val row = group.parent as PreferenceRow
+            val page = row.parent as ViewGroup
+            val extract = page.getChildAt(page.indexOfChild(row) - 1) as PreferenceRow
+            page.layoutDirection = View.LAYOUT_DIRECTION_LTR
+            page.measure(View.MeasureSpec.makeMeasureSpec((720 * density).toInt(), View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+            page.layout(0, 0, page.measuredWidth, page.measuredHeight)
+            assertEquals(5, strip.childCount)
+            assertEquals(4, (buttons.last().parent as ViewGroup).childCount)
+            assertEquals((84 * density).toInt(), group.height)
+            for (button in buttons) {
+                val label = button as android.widget.TextView
+                assertEquals(label.text.toString(), 0, label.layout.getEllipsisCount(0))
+            }
+            val bmp = Bitmap.createBitmap(row.width, row.bottom - extract.top, Bitmap.Config.ARGB_8888)
+            page.draw(Canvas(bmp).apply { translate(-row.left.toFloat(), -extract.top.toFloat()) })
+            context.openFileOutput("theme184.png", 0).use {
+                assertTrue(bmp.compress(Bitmap.CompressFormat.PNG, 100, it))
+            }
+            val action = extract.getChildAt(2) as MaterialButton
+            val icon = requireNotNull(action.compoundDrawablesRelative[0]) { "missing colorize icon" }
+            assertEquals((18 * density).toInt(), icon.bounds.width())
+            assertTrue("colorize drawable not resolved", action.compoundPaddingLeft >= action.paddingLeft + icon.bounds.width())
+            val title = (extract.getChildAt(1) as ViewGroup).getChildAt(0) as android.widget.TextView
+            assertTrue(androidx.core.graphics.ColorUtils.calculateContrast(
+                title.currentTextColor, Material3Tokens.SurfaceContainer) >= 4.5)
+            for ((i, button) in buttons.withIndex()) {
+                button.performClick()
+                assertEquals(button, buttons.single { it.isSelected })
+                assertEquals(choices[i], store.load().colorScheme)
+            }
+        }
+        val prefs = context.getSharedPreferences("androiddesktop.onboarding", Context.MODE_PRIVATE)
+        val before = prefs.all["onboarding_complete_v1"] as Boolean?
+        try {
+            assertTrue(prefs.edit().putBoolean("onboarding_complete_v1", true).commit())
+            androidx.test.core.app.ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity {
+                    val dark = it.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+                    val expected = DesktopColorScheme.Rainbow.palette(seed, dark, 0.0)
+                    val primary = com.google.android.material.color.MaterialColors.getColor(it, androidx.appcompat.R.attr.colorPrimary, 0)
+                    assertEquals(expected.primary, primary)
+                    assertEquals(expected.surface, Material3Tokens.Surface)
+                }
+            }
+        } finally {
+            val edit = prefs.edit()
+            if (before == null) edit.remove("onboarding_complete_v1") else edit.putBoolean("onboarding_complete_v1", before)
+            assertTrue(edit.commit())
+        }
+    }
+
+    @Test
     fun themeFontRolesAndReset() {
         val defaults = DesktopFonts()
         store.save(originalCustomization.copy(fonts = defaults))

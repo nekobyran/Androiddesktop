@@ -237,6 +237,7 @@ data class DesktopCustomization(
     val superKeyStyle: SuperKeyStyle = SuperKeyStyle.Text,
 
     val colorSource: DesktopColorSource = DesktopColorSource.Custom,
+    val colorScheme: DesktopColorScheme = DesktopColorScheme.Content,
     val customColorSeedArgb: Int = 0xFF6750A4.toInt(),
     val wallpaperColorSeedArgb: Int = 0xFF4E6478.toInt(),
     val wallpaperMode: DesktopWallpaperMode = DesktopWallpaperMode.BuiltIn,
@@ -443,6 +444,7 @@ class DesktopCustomizationStore(context: Context) {
         },
 
         colorSource = enumValue(ENUM_COLOR_SOURCE, PREF_COLOR_SOURCE, DesktopCustomization.Default.colorSource),
+        colorScheme = DesktopColorScheme.fromId(prefs.getString(PREF_COLOR_SCHEME, null)),
         customColorSeedArgb = prefs.getInt(PREF_CUSTOM_COLOR_SEED, DesktopCustomization.Default.customColorSeedArgb),
         wallpaperColorSeedArgb = prefs.getInt(PREF_WALLPAPER_COLOR_SEED, DesktopCustomization.Default.wallpaperColorSeedArgb),
         wallpaperMode = enumValue(ENUM_WALLPAPER_MODE, PREF_WALLPAPER_MODE, DesktopCustomization.Default.wallpaperMode),
@@ -642,6 +644,7 @@ class DesktopCustomizationStore(context: Context) {
             .putBoolean("surface_wallpaper_only", value.surfaces.wallpaperOnly)
 
             .putString(PREF_COLOR_SOURCE, value.colorSource.name)
+            .putString(PREF_COLOR_SCHEME, value.colorScheme.id)
             .putInt(PREF_CUSTOM_COLOR_SEED, value.customColorSeedArgb)
             .putInt(PREF_WALLPAPER_COLOR_SEED, value.wallpaperColorSeedArgb)
             .putString(PREF_WALLPAPER_MODE, value.wallpaperMode.name)
@@ -992,6 +995,7 @@ class DesktopCustomizationStore(context: Context) {
         const val PREF_THEME_MODE = "theme_mode"
 
         const val PREF_COLOR_SOURCE = "color_source"
+        const val PREF_COLOR_SCHEME = "material_color_scheme"
         const val PREF_CUSTOM_COLOR_SEED = "custom_color_seed_argb"
         const val PREF_WALLPAPER_COLOR_SEED = "wallpaper_color_seed_argb"
         const val PREF_WALLPAPER_MODE = "wallpaper_mode"

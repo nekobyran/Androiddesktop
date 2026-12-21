@@ -879,6 +879,10 @@ class DesktopSettingsPanel(
         }.apply { (layoutParams as LayoutParams).bottomMargin = dp(2) })
         addView(sectionHeader(ui("配色方案")))
         addView(wallpaperExtractRow())
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && state.colorSource != DesktopColorSource.System) {
+            addView(schemePicker(state.colorScheme))
+        }
+        addView(android.widget.Space(context), LayoutParams(-1, dp(12)))
         addView(choiceRow(ui("Material 莫奈取色"), DesktopColorSource.entries, state.colorSource, ::colorSourceLabel, default = DesktopCustomization.Default.colorSource) {
             update { copy(colorSource = it) }
         })
@@ -973,15 +977,26 @@ class DesktopSettingsPanel(
         gravity = Gravity.CENTER_VERTICAL
         addView(ImageView(context).apply {
             setImageResource(R.drawable.ic_palette_24)
-            imageTintList = ColorStateList.valueOf(onSurface())
+            imageTintList = ColorStateList.valueOf(Material3Tokens.Primary)
         }, LayoutParams(dp(24), dp(24)).apply { marginEnd = dp(12) })
         addView(LinearLayout(context).apply {
             orientation = VERTICAL
-            addView(label(ui("从壁纸提取 M3 颜色"), 14f, true, onSurface()))
-            addView(label(ui("用当前壁纸重新生成动态配色"), 12f, false, Material3Tokens.OnSurfaceVariant))
+            addView(label(ui("从当前壁纸提取配色 (M3)"), 14f, false, Material3Tokens.OnSurface).apply {
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            })
+            addView(label(ui("基于当前桌面壁纸重新生成 Material 3 动态色彩体系"), 12f, false, Material3Tokens.OnSurfaceVariant),
+                LayoutParams(-1, -2).apply { topMargin = dp(2) })
         }, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
         addView(MaterialButton(context).apply {
             text = ui("立即提取")
+            isAllCaps = false
+            iconGravity = MaterialButton.ICON_GRAVITY_TEXT_START
+            iconSize = dp(18)
+            iconPadding = dp(4)
+            insetTop = 0
+            insetBottom = 0
+            setPaddingRelative(dp(16), 0, dp(16), 0)
+            setIconResource(R.drawable.ic_colorize_24)
             setOnClickListener {
                 val seed = onExtractWallpaper()
                 if (seed == null) {
@@ -992,7 +1007,7 @@ class DesktopSettingsPanel(
                     android.widget.Toast.makeText(context, ui("已提取 %s").format(formatSeed(seed)), android.widget.Toast.LENGTH_SHORT).show()
                 }
             }
-        }, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply { marginStart = dp(12) })
+        }, LayoutParams(LayoutParams.WRAP_CONTENT, dp(40)).apply { marginStart = dp(12) })
     }
 
     private fun addSurfaceControls(parent: LinearLayout) = with(parent) {

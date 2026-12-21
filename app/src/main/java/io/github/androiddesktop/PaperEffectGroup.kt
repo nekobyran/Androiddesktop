@@ -15,12 +15,24 @@ import io.github.androiddesktop.Material3Tokens as M3
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
-/** A pair of centered rows. Narrow windows scroll each row rather than truncating labels. */
+/** Narrow windows scroll each row rather than truncating labels. */
 internal class PaperEffectGroup(
     context: Context,
-    private val name: String,
+    name: String,
     selected: PaperEffect,
-    private val changed: (PaperEffect) -> Unit,
+    changed: (PaperEffect) -> Unit,
+) : SettingsSegmentGroup<PaperEffect>(
+    context, name, selected, PaperEffect.available, PaperEffect::label, Gravity.CENTER, changed,
+)
+
+internal open class SettingsSegmentGroup<T>(
+    context: Context,
+    private val name: String,
+    selected: T,
+    items: List<T>,
+    private val label: (T) -> String,
+    alignment: Int,
+    private val changed: (T) -> Unit,
 ) : LinearLayout(context) {
     private val density = resources.displayMetrics.density
     private fun dp(n: Int) = (density * n).roundToInt()
@@ -30,9 +42,9 @@ internal class PaperEffectGroup(
 
     init {
         orientation = VERTICAL
-        for ((index, effects) in PaperEffect.available.chunked(5).withIndex()) {
+        for ((index, effects) in items.chunked(5).withIndex()) {
             val strip = LinearLayout(context).apply {
-                gravity = Gravity.CENTER
+                gravity = alignment or Gravity.CENTER_VERTICAL
                 clipChildren = false
             }
             for ((i, effect) in effects.withIndex()) {
@@ -50,18 +62,20 @@ internal class PaperEffectGroup(
         }
     }
 
-    fun select(effect: PaperEffect) {
+    fun select(effect: T) {
         if (current == effect) return
         current = effect
         buttons.forEach { it.update() }
         changed(effect)
     }
 
-    private inner class Segment(val effect: PaperEffect, val first: Boolean, val last: Boolean) :
+    private inner class Segment(val effect: T, val first: Boolean, val last: Boolean) :
         androidx.appcompat.widget.AppCompatTextView(context) {
         private val box = GradientDrawable()
         private var sizeMotion: ValueAnimator? = null
         private var inkMotion: ValueAnimator? = null
+        private var bounce: ValueAnimator? = null
+        private var pressedBefore = false
         private var leftRadius = 0f
         private var rightRadius = 0f
         private var expansion = 0f
@@ -70,7 +84,7 @@ internal class PaperEffectGroup(
         val baseWidth: Int
 
         init {
-            text = context.desktopText(effect.label)
+            text = context.desktopText(label(effect))
             contentDescription = "$name · $text"
             textSize = 14f
             maxLines = 1
@@ -80,6 +94,7 @@ internal class PaperEffectGroup(
             isFocusable = true
             background = box
             setOnClickListener { select(effect) }
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
             baseWidth = ceil(paint.measureText(text.toString())).toInt() + dp(24)
             ready = true
             update(false)
@@ -97,11 +112,13 @@ internal class PaperEffectGroup(
                 return
             }
             val animateNow = animate && isLaidOut && isShown && !AppMotion.reducedMotion(context)
+            typeface = android.graphics.Typeface.create(if (active) "sans-serif-medium" else "sans-serif", android.graphics.Typeface.NORMAL)
             val base = if (active) M3.Primary else M3.SecondaryContainer
             val ink = if (active) M3.OnPrimary else M3.OnSecondaryContainer
-            val nextFill = ColorUtils.blendARGB(base, ink, when {
-                isPressed -> .10f
-                isHovered || isFocused -> .08f
+            val overlay = if (active) ColorUtils.blendARGB(M3.SurfaceContainer, M3.OnSurfaceVariant, if (isPressed) .15f else .08f) else ink
+            val nextFill = ColorUtils.blendARGB(base, overlay, when {
+                isPressed -> if (active) .30f else .46f
+                isHovered || isFocused -> if (active) .13f else .10f
                 else -> 0f
             })
             val fromFill = fill
@@ -120,6 +137,19 @@ internal class PaperEffectGroup(
             val targetLeft = if (active || first || isPressed) 20f else 6f
             val targetRight = if (active || last || isPressed) 20f else 6f
             val targetExpansion = if (isPressed) 1f else 0f
+            if (pressedBefore != isPressed) {
+                pressedBefore = isPressed
+                bounce?.cancel()
+                val startScale = scaleX
+                val endScale = if (isPressed) .97f else 1f
+                fun scale(t: Float) {
+                    scaleX = startScale + (endScale - startScale) * t
+                    scaleY = scaleX
+                }
+                if (animateNow) {
+                    bounce = curves.defaultSpatial.animate { scale(it.toFloat()) }.setDuration(400)
+                } else scale(1f)
+            }
             fun shape(t: Float) {
                 leftRadius = fromLeft + (targetLeft - fromLeft) * t
                 rightRadius = fromRight + (targetRight - fromRight) * t
@@ -127,8 +157,6 @@ internal class PaperEffectGroup(
                 val l = leftRadius * density
                 val r = rightRadius * density
                 box.cornerRadii = floatArrayOf(l, l, r, r, r, r, l, l)
-                scaleX = 1f - .03f * expansion
-                scaleY = scaleX
                 val w = baseWidth + (dp(10) * expansion).roundToInt()
                 layoutParams?.let {
                     if (it.width != w) {
@@ -142,6 +170,7 @@ internal class PaperEffectGroup(
         }
 
         override fun onDetachedFromWindow() {
+            bounce?.cancel()
             sizeMotion?.cancel()
             inkMotion?.cancel()
             super.onDetachedFromWindow()

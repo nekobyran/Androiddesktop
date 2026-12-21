@@ -50,7 +50,6 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.viewpager2.widget.ViewPager2
 import com.google.android.material.color.DynamicColors
-import com.google.android.material.color.DynamicColorsOptions
 import eightbitlab.com.blurview.BlurTarget
 import io.github.androiddesktop.browser.AndroidDesktopBrowserPanel
 import io.github.androiddesktop.browser.BrowserTabTransfer
@@ -956,21 +955,14 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         super.attachBaseContext(wrapped)
     }
 
-        private fun applyMaterialDynamicColors(value: DesktopCustomization) {
-        when (value.colorSource) {
-            DesktopColorSource.System -> DynamicColors.applyToActivityIfAvailable(this)
-            DesktopColorSource.Wallpaper -> DynamicColors.applyToActivityIfAvailable(
-                this,
-                DynamicColorsOptions.Builder()
-                    .setContentBasedSource(value.wallpaperColorSeedArgb)
-                    .build(),
-            )
-            DesktopColorSource.Custom -> DynamicColors.applyToActivityIfAvailable(
-                this,
-                DynamicColorsOptions.Builder()
-                    .setContentBasedSource(value.customColorSeedArgb)
-                    .build(),
-            )
+    private fun applyMaterialDynamicColors(value: DesktopCustomization) {
+        if (value.colorSource == DesktopColorSource.System) {
+            DynamicColors.applyToActivityIfAvailable(this)
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val seed = if (value.colorSource == DesktopColorSource.Wallpaper) {
+                value.wallpaperColorSeedArgb
+            } else value.customColorSeedArgb
+            value.colorScheme.applyTo(this, seed)
         }
     }
 
