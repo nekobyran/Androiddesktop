@@ -476,3 +476,11 @@ Android 15 的 searchFocusAndStateFrames 在 180 × 56 的背景上每 5 毫秒�
 参考 [Qt Quick 6.10.2 圆角几何](https://github.com/qt/qtdeclarative/blob/v6.10.2/src/quick/scenegraph/qsgbasicinternalrectanglenode.cpp) 和 [平滑着色器](https://github.com/qt/qtdeclarative/blob/v6.10.2/src/quick/scenegraph/shaders_ng/smoothcolor.vert)，按物理像素对角线计算边缘覆盖率，半透明底色不预先混入圆角。Compare-NavFrames.py 将 android-nav160 与 qt-nav138 在两倍密度下的 102 帧背景对照。半径与颜色共 1,632 字节一致，6,658,560 个像素样本内差异由 35,626 降至 8,636，最大单通道差值由 7 降至 1。此组不含文字、图标和按压态。
 
 [VerticalFadeFlickable](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/ui/VerticalFadeFlickable.qml) 的上下渐变各占视口的 20%，使用 300 毫秒 expressiveSlowEffects 曲线，内容无需滚动时取消遮罩。Compare-NavFade.py 比较 64 × 200 视口从顶部到底部的渐变，Qt Quick 使用 Direct3D 11，Android 使用 Bitmap Canvas。每 5 毫秒采样，61 帧曲线值共 488 字节一致，中心列 12,200 个透明度样本有 295 个不同，最大偏差 2。该测试不测量真实滚动帧率或全屏合成。
+
+## 0.5.0 的详情页标题和返回按钮
+
+0.2.3 的标题先行切换方式已替换。[ControlCenterWindow](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/plugins/settings/ControlCenterWindow.qml) 的独立标题只用于没有自带标题的页面。[账户](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/plugins/settings/AccountPage.qml) 和 [主题](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/plugins/settings/ThemePage.qml) 等页面使用 [NexusPageBase](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/ui/NexusPageBase.qml) 自带的标题。
+
+Android 详情页现在把标题、返回按钮和正文放在同一容器内。旧页淡出 80 毫秒后替换整页，新页从相距 28 dp 的位置滑入并淡入 140 毫秒。淡出期间，返回按钮仍按正在显示的页面决定是否可见。桌面模式保留窗口操作按钮所需的右侧空间。
+
+Android 15 的 pageTitleAndBodyMoveTogether 每 10 毫秒采样一次，核对账户与语言地区之间双向切换的 46 个时刻。检查标题内容、正文归属、共同容器的透明度与位移以及标题下方间距。bluetoothSubpageAndBackStack 检查 440 和 960 dp 下的返回行为。searchResolvesRowAndScrolls 在实际窗口中验证搜索跳转与定位。上述结果不包含与上游完整文字和图标画面的逐像素比对。

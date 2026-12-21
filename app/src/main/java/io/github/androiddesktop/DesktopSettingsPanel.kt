@@ -185,7 +185,6 @@ class DesktopSettingsPanel(
     private var renderedPage: ScrollView? = null
     private val contentHost = FrameLayout(context)
     private val pageBody = SettingsPageHost(context)
-    private lateinit var pageTitle: TextView
     private val searchReveal = SettingsReveal()
     private var pendingReveal: Pair<Category, String>? = null
     private var pendingScrollY = 0
@@ -292,10 +291,7 @@ class DesktopSettingsPanel(
             LayoutParams.MATCH_PARENT,
         )
         contentHost.layoutParams = LayoutParams(if (compact) LayoutParams.MATCH_PARENT else 0, LayoutParams.MATCH_PARENT, if (compact) 0f else 1f)
-        pageBack?.apply {
-            visibility = if (compact || onBluetoothChild()) View.VISIBLE else View.GONE
-            contentDescription = if (onBluetoothChild()) ui("返回已连接设备") else ui("返回设置分类")
-        }
+        pageBack?.let { configurePageBack(it, renderedCategory, renderedBluetoothPage) }
         if (!compact) {
             for (pane in listOf(navigationSide, contentHost)) {
                 pane.animate().cancel()
@@ -593,7 +589,13 @@ class DesktopSettingsPanel(
         if (file.isFile) avatar.imageTintList = null
     }
 
-    private fun pageFrame(): View = LinearLayout(context).apply {
+    private fun configurePageBack(back: View, category: Category, leaf: BluetoothPage) {
+        val child = category == Category.Bluetooth && leaf != BluetoothPage.Overview
+        back.visibility = if (compactSettings() || child) View.VISIBLE else View.GONE
+        back.contentDescription = if (child) ui("返回已连接设备") else ui("返回设置分类")
+    }
+
+    private fun pageFrame(category: Category, leaf: BluetoothPage, content: ScrollView): View = LinearLayout(context).apply {
         orientation = VERTICAL
         setPadding(0, dp(28), 0, dp(28))
         val header = LinearLayout(context).apply {
@@ -605,20 +607,24 @@ class DesktopSettingsPanel(
                 imageTintList = ColorStateList.valueOf(Material3Tokens.OnSecondaryContainer)
                 background = Material3Tokens.ripple(Material3Tokens.SecondaryContainer, dp(20))
                 setPadding(dp(8), dp(8), dp(8), dp(8))
-                contentDescription = ui("返回设置分类")
-                visibility = if (compactSettings()) View.VISIBLE else View.GONE
+                configurePageBack(this, category, leaf)
                 setOnClickListener { handleBack() }
             }
             pageBack = back
             addView(back, LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(12) })
-            pageTitle = title(ui(selectedCategory.label)).apply {
+            val heading = when (leaf) {
+                BluetoothPage.Overview -> ui(category.label)
+                BluetoothPage.Pairing -> ui("配对新设备")
+                is BluetoothPage.Saved -> leaf.name
+            }
+            val pageTitle = title(heading).apply {
                 setSingleLine()
                 ellipsize = android.text.TextUtils.TruncateAt.END
             }
             addView(pageTitle, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
         }
         addView(header, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-        addView(pageBody, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f).apply { topMargin = dp(20) })
+        addView(content, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f).apply { topMargin = dp(20) })
     }
 
     private fun buildBody(): View = LinearLayout(context).apply {
@@ -678,7 +684,7 @@ class DesktopSettingsPanel(
 
         contentHost.isFocusableInTouchMode = true
         contentHost.setBackgroundColor(Color.TRANSPARENT)
-        contentHost.addView(pageFrame(), FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        contentHost.addView(pageBody, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         addView(contentHost, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
         navigation.check(selectedCategory.menuId, animate = false)
         renderCategory(selectedCategory, animate = false)
@@ -716,15 +722,11 @@ class DesktopSettingsPanel(
             else -> 0
         }
         pendingScrollY = restoreY
-        pageTitle.text = when (leaf) {
-            BluetoothPage.Overview -> ui(category.label)
-            BluetoothPage.Pairing -> ui("配对新设备")
-            is BluetoothPage.Saved -> leaf.name
-        }
         searchReveal.cancel()
         pageBody.show(direction, animate) {
             val content = page(category)
-            DesktopTypography.bindSettings(content)
+            val frame = pageFrame(category, leaf, content)
+            DesktopTypography.bindSettings(frame)
             renderedCategory = category
             renderedBluetoothPage = leaf
             renderedPage = content
@@ -734,7 +736,7 @@ class DesktopSettingsPanel(
                     if (content === renderedPage) pendingReveal = null
                 }
             } else if (restoreY > 0) content.doOnPreDraw { content.scrollTo(0, restoreY) }
-            content
+            frame
         }
     }
 

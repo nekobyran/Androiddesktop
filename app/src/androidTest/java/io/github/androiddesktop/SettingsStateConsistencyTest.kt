@@ -499,9 +499,10 @@ class SettingsStateConsistencyTest {
             settings.openPage(hit.page.name, hit.anchor)
             layout(440)
             assertEquals("BluetoothPairing", settings.visiblePage())
-            val back = requireNotNull(panelContentDescription(settings, "返回已连接设备"))
+            fun button(label: String) = requireNotNull(panelContentDescription(settings, settings.context.desktopText(label)))
+            val back = button("返回已连接设备")
             assertEquals(View.VISIBLE, back.visibility)
-            assertTrue(settings.handleBack())
+            assertTrue(back.performClick())
             assertEquals("Bluetooth", settings.visiblePage())
             assertTrue(settings.handleBack())
             assertEquals(null, settings.visiblePage())
@@ -509,13 +510,14 @@ class SettingsStateConsistencyTest {
             settings.openPage("BluetoothPairing")
             layout(960)
             assertEquals("BluetoothPairing", settings.visiblePage())
+            assertEquals(View.VISIBLE, button("返回已连接设备").visibility)
             assertTrue(settings.handleBack())
             assertEquals("Bluetooth", settings.visiblePage())
             assertTrue(!settings.handleBack())
             settings.openPage("Bluetooth", "附近蓝牙设备")
             settings.openPage("Appearance")
             assertEquals("Appearance", settings.visiblePage())
-            assertEquals(View.GONE, back.visibility)
+            assertEquals(View.GONE, button("返回设置分类").visibility)
             assertTrue(!settings.handleBack())
         }
     }
@@ -1010,6 +1012,59 @@ class SettingsStateConsistencyTest {
             assertEquals("预览圆角", hits("dock preview corner").first().anchor)
             assertEquals(2, hits("DPI").count { it.anchor?.contains("DPI") == true })
             assertTrue(hits("自有应用").none { it.page.name == "MobileApps" })
+        }
+    }
+
+    @Test
+    fun pageTitleAndBodyMoveTogether() {
+        onMain {
+            val settings = panel(mutableListOf())
+            val host = settings.javaClass.getDeclaredField("pageBody").run {
+                isAccessible = true
+                get(settings) as SettingsPageHost
+            }
+            val render = settings.javaClass.declaredMethods.single {
+                it.name == "renderCategory" && it.parameterCount == 4
+            }.apply { isAccessible = true }
+            val animation = host.javaClass.getDeclaredField("motion").apply { isAccessible = true }
+            val density = settings.resources.displayMetrics.density
+            fun layout() {
+                val width = (960 * density).toInt()
+                val height = (540 * density).toInt()
+                settings.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
+                settings.layout(0, 0, width, height)
+            }
+            layout()
+            val account = DesktopSettingsPanel.Category.Account
+            val region = DesktopSettingsPanel.Category.Region
+            for (direction in listOf(1, -1)) {
+                val from = if (direction == 1) account else region
+                val to = if (direction == 1) region else account
+                render.invoke(settings, to, true, direction, null)
+                val motion = animation.get(host) as android.animation.ValueAnimator
+                motion.pause()
+                for (ms in 0..220 step 10) {
+                    motion.currentPlayTime = ms.toLong()
+                    layout()
+                    val frame = host.getChildAt(0) as ViewGroup
+                    val header = frame.getChildAt(0) as ViewGroup
+                    val title = header.getChildAt(1) as android.widget.TextView
+                    val body = frame.getChildAt(1) as android.widget.ScrollView
+                    val expected = if (ms < 80) from else to
+                    assertEquals("title at $ms", settings.context.desktopText(expected.label), title.text.toString())
+                    assertTrue(settings.javaClass.getDeclaredField("renderedPage").apply {
+                        isAccessible = true
+                    }.get(settings) === body)
+                    val remaining = if (ms < 80) 1 - ms / 80.0 else 1 - (ms - 80) / 140.0
+                    val cube = remaining * remaining * remaining
+                    assertEquals((if (ms < 80) cube else 1 - cube).toFloat(), frame.alpha, 0.00001f)
+                    val shift = if (ms < 80) 0f else (direction * 28 * density * cube).toFloat()
+                    assertEquals(shift, frame.translationY, 0.0001f)
+                    assertEquals(header.bottom + (20 * density).toInt(), body.top)
+                }
+                motion.end()
+            }
         }
     }
 

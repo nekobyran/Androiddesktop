@@ -8,7 +8,7 @@ import android.view.animation.LinearInterpolator
 import android.widget.FrameLayout
 import kotlin.math.roundToInt
 
-/** Nyxuri 31d080c ControlCenterWindow.qml. The title is outside the moving viewport. */
+/** ControlCenterWindow moves the entire page, including the title owned by NexusPageBase. */
 internal class SettingsPageHost(context: Context) : FrameLayout(context) {
     private var motion: ValueAnimator? = null
     private var pending: (() -> View)? = null
