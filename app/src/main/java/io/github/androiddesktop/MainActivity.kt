@@ -1225,7 +1225,8 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     private val finderClockTicker = object : Runnable {
         override fun run() {
             val clock = finderClockView ?: return
-            clock.text = currentFinderClockText()
+            val text = currentFinderClockText()
+            if (clock.text.toString() != text) clock.text = text
             clock.postDelayed(this, if (customization.finderShowSeconds) 1000L else 15_000L)
         }
     }

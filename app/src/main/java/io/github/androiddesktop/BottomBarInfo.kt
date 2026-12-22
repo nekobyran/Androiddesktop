@@ -6,8 +6,6 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
-import android.os.Handler
-import android.os.Looper
 import android.provider.Settings
 import android.view.Gravity
 import android.view.View
@@ -35,15 +33,13 @@ internal class BottomBarInfo(
     private var clockCardView: TextView? = null
     private var overlay: FrameLayout? = null
     private var receiverRegistered = false
-    private val handler = Handler(Looper.getMainLooper())
-    private val clockTicker = object : Runnable {
-        override fun run() {
-            updateClock()
-            handler.postDelayed(this, 1_000L)
-        }
-    }
     private val receiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) = refreshStatus()
+        override fun onReceive(context: Context, intent: Intent) {
+            when (intent.action) {
+                Intent.ACTION_TIME_TICK, Intent.ACTION_TIME_CHANGED, Intent.ACTION_TIMEZONE_CHANGED -> updateClock()
+                else -> refreshStatus()
+            }
+        }
     }
 
     init {
@@ -81,23 +77,25 @@ internal class BottomBarInfo(
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        if (clockView == null && statusView == null) return
+        val filter = IntentFilter()
         if (clockView != null) {
-            handler.removeCallbacks(clockTicker)
-            handler.post(clockTicker)
+            filter.addAction(Intent.ACTION_TIME_TICK)
+            filter.addAction(Intent.ACTION_TIME_CHANGED)
+            filter.addAction(Intent.ACTION_TIMEZONE_CHANGED)
+            updateClock()
         }
         if (statusView != null) {
-            val filter = IntentFilter(Intent.ACTION_BATTERY_CHANGED).apply {
-                @Suppress("DEPRECATION")
-                addAction(ConnectivityManager.CONNECTIVITY_ACTION)
-            }
-            ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_EXPORTED)
-            receiverRegistered = true
+            filter.addAction(Intent.ACTION_BATTERY_CHANGED)
+            @Suppress("DEPRECATION")
+            filter.addAction(ConnectivityManager.CONNECTIVITY_ACTION)
             refreshStatus()
         }
+        ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_EXPORTED)
+        receiverRegistered = true
     }
 
     override fun onDetachedFromWindow() {
-        handler.removeCallbacks(clockTicker)
         dismiss()
         if (receiverRegistered) {
             context.unregisterReceiver(receiver)

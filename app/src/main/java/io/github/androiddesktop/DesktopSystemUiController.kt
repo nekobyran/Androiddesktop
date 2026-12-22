@@ -123,7 +123,8 @@ class DesktopSystemUiController(
     private var batteryView: View? = null
     private var wifiView: View? = null
     private var bluetoothView: View? = null
-    private var soundView: View? = null
+    private var soundView: FrameLayout? = null
+    private var soundMuted = false
     private var coreView: View? = null
         private var clockView: TextView? = null
         private var runningAppsHost: LinearLayout? = null
@@ -488,6 +489,7 @@ class DesktopSystemUiController(
             }
             wifiView = topBarIconButton(R.drawable.ic_wifi_24, activity.desktopText("无线局域网"), controlsCapsuleOnColor) { anchor -> showWifiPanel(anchor) }.also(controls::addView)
             bluetoothView = topBarIconButton(R.drawable.ic_bluetooth_24, activity.desktopText("蓝牙"), controlsCapsuleOnColor) { anchor -> showBluetoothPanel(anchor) }.also(controls::addView)
+            soundMuted = false
             soundView = topBarIconButton(R.drawable.ic_volume_up_24, activity.desktopText("声音"), controlsCapsuleOnColor) { anchor -> showSoundPanel(anchor) }.also(controls::addView)
         }
         // 控制中心入口保持正圆图标（与通知/性能等右上入口区分：需求 02 的胶囊只落在右上状态入口）。
@@ -1246,14 +1248,15 @@ class DesktopSystemUiController(
             alpha = if (bluetooth == DesktopRadioState.Off) 0.46f else 1f
             contentDescription = activity.desktopText("蓝牙") + activity.desktopText("，") + activity.desktopText(bluetooth.label)
         }
-        val current = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
         soundView?.apply {
-            (this as? FrameLayout)?.getChildAt(0)?.let { iconHost ->
-                (iconHost as? ImageView)?.setImageResource(
-                    if (current > 0) R.drawable.ic_volume_up_24 else R.drawable.ic_volume_off_24,
+            val muted = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC) == 0
+            if (soundMuted != muted) {
+                soundMuted = muted
+                (getChildAt(0) as ImageView).setImageResource(
+                    if (muted) R.drawable.ic_volume_off_24 else R.drawable.ic_volume_up_24,
                 )
             }
-            contentDescription = if (current > 0) activity.desktopText("声音，媒体音量已开启") else activity.desktopText("声音，静音")
+            contentDescription = if (muted) activity.desktopText("声音，静音") else activity.desktopText("声音，媒体音量已开启")
         }
         coreView?.apply {
             contentDescription = callbacks.coreStatusDescription()

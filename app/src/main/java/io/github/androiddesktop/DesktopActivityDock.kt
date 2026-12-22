@@ -539,6 +539,14 @@ private fun MainActivity.DesktopHost.updateDockTarget(view: View, id: Int, label
                 dockPreviewPopup?.contentDescription = getString(R.string.bottom_bar_window_preview, label)
             }
             view.findViewWithTag<View>("dock-app-icon")?.contentDescription = label
+            // A live tile already gives immediate feedback through its focus ring.
+            // Do not stack 440 ms launch bounces across a row of running apps.
+            val focusSwitch = embeddedSessions.size > 1 && id in embeddedSessions && id !in minimizedWindowIds
+            if (view.isActivated != focusSwitch) {
+                view.isActivated = focusSwitch
+                if (focusSwitch) view.setOnTouchListener(null) else AppMotion.installPressFeedback(view)
+                view.background = if (focusSwitch) null else Material3Tokens.ripple(Color.TRANSPARENT, dp(14))
+            }
             val indicator = view.findViewWithTag<View>("dock-running-indicator")
             val focusedIdentity = niriManager.focusedId
                 .takeIf { it >= 0 }?.let { windowApps[it]?.instanceKey }
@@ -1354,7 +1362,7 @@ private fun MainActivity.DesktopHost.appDockButton(
 
             AppMotion.installPressFeedback(this)
             setOnClickListener {
-                dockState.feedback.bounce(it)
+                if (it.isActivated) dockState.feedback.hide() else dockState.feedback.bounce(it)
                 onClick()
             }
             if (onLongClick != null) {
