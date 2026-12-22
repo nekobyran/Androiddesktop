@@ -896,7 +896,8 @@ public final class ShellCoreMain {
                 return ActivityTaskRouter.moveTaskToDisplay(source, target, pkg, userId);
             }
 
-                        case "task-status": {
+            case "task-cpu":
+            case "task-status": {
                 if (parts.length != 4) return "ERR usage task-status|displayId|package|userId";
                 final Integer displayId = parseInt(parts[1]);
                 final String pkg = validPackage(parts[2]);
@@ -906,6 +907,14 @@ public final class ShellCoreMain {
                 if (userId == null || userId < 0) return "ERR invalid userId";
                 if (!ownsTaskDisplay(displayId)) return "ERR trusted display not owned id=" + displayId;
                 try {
+                    if ("task-cpu".equals(parts[0])) {
+                        final TrustedDisplaySession session = displaySession(displayId);
+                        if (session == null || !session.direct ||
+                                !ActivityTaskRouter.isTaskOnDisplay(displayId, pkg, userId)) {
+                            return "ERR not a local display task";
+                        }
+                        return taskCpuSample(pkg, userId);
+                    }
                     return ActivityTaskRouter.taskStatus(displayId, pkg, userId);
                 } catch (Throwable error) {
                     return "ERR task-router " + errorChain(error);
@@ -2435,6 +2444,31 @@ public final class ShellCoreMain {
             }
         }
         throw new IllegalStateException("legacy mirror session ids exhausted");
+    }
+
+    // Read only the named display owner's process, using the kernel's clock
+    // rate as in AOSP ProcessCpuTracker. No per-frame work or persistent poller.
+    @SuppressLint("PrivateApi")
+    private static String taskCpuSample(String pkg, int userId) throws Exception {
+        final Method pidsForCommands = Process.class.getMethod("getPidsForCommands", String[].class);
+        final int[] pids = (int[]) pidsForCommands.invoke(null, (Object) new String[] {pkg});
+        if (pids == null) return "ERR no process for task";
+        for (int pid : pids) {
+            final String path = "/proc/" + pid;
+            if (Os.stat(path).st_uid / 100000 != userId) continue;
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(
+                    new FileInputStream(path + "/stat"), StandardCharsets.US_ASCII))) {
+                final String stat = reader.readLine();
+                if (stat == null) continue;
+                // Field 3 starts after the parenthesized command. Fields 14/15
+                // are user/system time and 22 is the process start tick.
+                final String[] fields = stat.substring(stat.lastIndexOf(')') + 2).split(" ");
+                final long ticks = Long.parseLong(fields[11]) + Long.parseLong(fields[12]);
+                final long hz = Os.sysconf(android.system.OsConstants._SC_CLK_TCK);
+                return "OK " + fields[19] + " " + (ticks * 1000L / hz) + " " + android.os.SystemClock.uptimeMillis();
+            }
+        }
+        return "ERR no matching task process";
     }
 
     static String createSurfaceDisplay(String token, int width, int height, int density, int fps) {

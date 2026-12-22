@@ -145,6 +145,7 @@ class EmbeddedAppSurfaceView(
 
     private var decoder: TrustedDisplayDecoder? = null
     private var directAttached = false
+    private var awaitingTouchTarget = false
     private val outputAttached get() = directAttached || decoder != null
     private var decoderGeneration = 0L
     private val codecOwnership = Any()
@@ -968,7 +969,9 @@ class EmbeddedAppSurfaceView(
                         return@post
                     }
                     directAttached = true
-                    drainTouches(info.displayId)
+                    // setSurface returns before Android has restored the application's
+                    // input window. Wait for a frame from this attachment, not the old snapshot.
+                    awaitingTouchTarget = launchAccepted
                     if (launchAccepted) verifyFirstFrame(info, 0) else launchOnTrustedDisplay(info, coreDetail)
                 }
             }
@@ -1212,7 +1215,10 @@ class EmbeddedAppSurfaceView(
         confirmedDecoderGeneration = decoderGeneration
         confirmedRenderingGeneration = renderingGeneration
         sessionFirstFrameConfirmed = true
-        if (directAttached) decodedFrameSeen = true
+        if (directAttached) {
+            decodedFrameSeen = true
+            resumeTouchTarget(info.displayId)
+        }
         cacheConfirmedSurfaceFrame()
         firstFrameDecoderRecoveryAttempts = 0
         firstFrameRelaunchAttempts = 0
@@ -1308,6 +1314,8 @@ class EmbeddedAppSurfaceView(
                         // No decoder callback exists on this path. Leave the live surface
                         // exposed even for an all-black app, without reporting a false first frame.
                         if (launchPlaceholder.visibility == VISIBLE) hideLaunchPlaceholder()
+                        // An intentionally black app must still accept input.
+                        resumeTouchTarget(info.displayId)
                         mainHandler.postDelayed({
                             if (probeEpoch == decoderGeneration && renderEpoch == renderingGeneration) {
                                 verifyFirstFrame(info, FRAME_PROBE_RETRIES)
@@ -1711,6 +1719,50 @@ class EmbeddedAppSurfaceView(
         applyRenderingPolicy()
     }
 
+    // A quiet direct display has no codec pump. Power cycling it may move
+    // controls under the first tap. Measure actual work, not identical pixels:
+    // a stationary sensor dial can still consume most of a core.
+    internal fun checkIdleOutput(onBusy: (Boolean) -> Unit) {
+        val info = sessionInfo
+        if (!directAttached || info == null) {
+            onBusy(true)
+            return
+        }
+        val attachment = decoderGeneration
+        val rendering = renderingGeneration
+        fun current() = !released && attachment == decoderGeneration && rendering == renderingGeneration &&
+            !windowFocused && foregroundRequested && directAttached && output.isReady
+        fun sample(done: (PrivilegedCoreClient.CpuSample?) -> Unit) {
+            CoreIoDispatcher.execute {
+                val measured = coreClient.taskCpuSample(info.displayId, targetPackage, targetUserId)
+                mainHandler.post {
+                    if (current()) done(measured) else onBusy(false)
+                }
+            }
+        }
+        sample { first ->
+            if (first == null) {
+                onBusy(true)
+                return@sample
+            }
+            mainHandler.postDelayed({
+                if (!current()) {
+                    onBusy(false)
+                    return@postDelayed
+                }
+                sample { last ->
+                    val busy = last == null || last.started != first.started ||
+                        (last.cpuMs - first.cpuMs) * 100 >= (last.elapsedMs - first.elapsedMs) * IDLE_CORE_PERCENT
+                    if (debugLogging) {
+                        Log.i("AndroiddesktopRender", "idle check display=" + info.displayId + " busy=" + busy +
+                            " cpuMs=" + last?.let { it.cpuMs - first.cpuMs })
+                    }
+                    onBusy(busy)
+                }
+            }, 1250L)
+        }
+    }
+
     /** Captured Surface pixels are private; cached placeholder pixels remain owned by WindowFrameCache. */
     internal data class PreviewPixels(val bitmap: Bitmap, val callerOwned: Boolean)
 
@@ -2006,16 +2058,27 @@ class EmbeddedAppSurfaceView(
 
         val viewWidth = lastViewWidth.coerceAtLeast(1)
         val viewHeight = lastViewHeight.coerceAtLeast(1)
-        enqueueTouch(
-            TouchInput(
-                displayId = info.displayId,
-                action = action,
-                x = (event.x / viewWidth * info.width).roundToInt().coerceIn(0, info.width - 1),
-                y = (event.y / viewHeight * info.height).roundToInt().coerceIn(0, info.height - 1),
-                downTimeMs = event.downTime,
-                eventTimeMs = event.eventTime.coerceAtLeast(event.downTime),
-            ),
-        )
+        fun forward(sampleX: Float, sampleY: Float, time: Long) {
+            enqueueTouch(
+                TouchInput(
+                    displayId = info.displayId,
+                    action = action,
+                    x = (sampleX / viewWidth * info.width).roundToInt().coerceIn(0, info.width - 1),
+                    y = (sampleY / viewHeight * info.height).roundToInt().coerceIn(0, info.height - 1),
+                    downTimeMs = event.downTime,
+                    eventTimeMs = time.coerceAtLeast(event.downTime),
+                ),
+            )
+        }
+        // A restore can batch the entire swipe into one MOVE. Preserve its path
+        // across touch slop without sending the entire stale history.
+        if (action == MotionEvent.ACTION_MOVE && event.historySize > 1 &&
+            event.eventTime - event.getHistoricalEventTime(0) >= 32L
+        ) {
+            val middle = event.historySize / 2
+            forward(event.getHistoricalX(middle), event.getHistoricalY(middle), event.getHistoricalEventTime(middle))
+        }
+        forward(event.x, event.y, event.eventTime)
     }
 
     /** 返回实际核心统计与该虚拟显示的系统无障碍树，不更改窗口焦点或最小化状态。 */
@@ -2220,16 +2283,26 @@ class EmbeddedAppSurfaceView(
         else -> false
     }
 
+    private fun resumeTouchTarget(displayId: Int) {
+        awaitingTouchTarget = false
+        drainTouches(displayId)
+    }
+
     private fun enqueueTouch(input: TouchInput) {
+        val waiting = sessionInfo?.codec == "surface" && (!directAttached || awaitingTouchTarget)
         synchronized(touchQueueLock) {
-            if (input.action == MotionEvent.ACTION_MOVE && touchQueue.lastOrNull()?.action == MotionEvent.ACTION_MOVE) {
+            // Keep the opening motion while waking. A single coalesced MOVE at
+            // the lift position may cross touch slop without ever scrolling.
+            if (input.action == MotionEvent.ACTION_MOVE && touchQueue.lastOrNull()?.action == MotionEvent.ACTION_MOVE &&
+                touchQueue.size >= 4
+            ) {
                 touchQueue.removeLast()
             }
             touchQueue.addLast(input)
         }
         // A waking direct display must get its real surface first. Sending DOWN
         // earlier would attach the hidden automation sink and block the rebind.
-        if (sessionInfo?.codec != "surface" || directAttached) drainTouches(input.displayId)
+        if (!waiting) drainTouches(input.displayId)
     }
 
     private fun drainTouches(displayId: Int) {
@@ -2395,6 +2468,7 @@ class EmbeddedAppSurfaceView(
 
     private fun releaseCurrentDisplay() {
         directAttached = false
+        awaitingTouchTarget = false
         synchronized(touchQueueLock) { touchQueue.clear() }
 
         decoder?.stop()
@@ -2478,6 +2552,7 @@ class EmbeddedAppSurfaceView(
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     private companion object {
+        const val IDLE_CORE_PERCENT = 5L
         const val MIN_DISPLAY_EDGE = 160
         const val MAX_DISPLAY_EDGE = 4096
         const val DEFAULT_FPS = 60

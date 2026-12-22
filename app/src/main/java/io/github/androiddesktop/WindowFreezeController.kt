@@ -156,12 +156,12 @@ class WindowFreezeController(
             }
             if (remainingThisTick <= 0) return
             val now = clock()
-            val found = entries.entries.firstOrNull { (entryId, candidateEntry) ->
+            val found = entries.entries.asSequence().filter { (entryId, candidateEntry) ->
                 candidateEntry.visible && entryId != focusedId && candidateEntry.state == State.Idle &&
                     entryId !in capturing && entryId !in attemptedThisTick &&
                     now - candidateEntry.lastFocusAt >= idleTimeoutMs &&
                     captureRetryDelay(candidateEntry, now) == 0L
-            } ?: return
+            }.minByOrNull { it.value.lastCaptureAttemptAt ?: Long.MIN_VALUE } ?: return
             val id = found.key
             capturing.add(id)
             attemptedThisTick.add(id)

@@ -86,7 +86,7 @@ internal fun MainActivity.DesktopHost.applyWindowWorkspaceChromeInsets() {
 internal fun MainActivity.DesktopHost.refreshFullscreenFront(force: Boolean = false) {
     with(hostActivity) {
         if (!isWindowLayerInitialized) return
-        val focusedId = niriManager.snapshot().focusedWindowId
+        val focusedId = niriManager.focusedId
         val focusedFrame = columnViews[focusedId] as? BorderlessDesktopWindow
         val active = focusedFrame != null && focusedFrame.fullscreen &&
             focusedId !in minimizedWindowIds && focusedId !in closingWindowIds &&
@@ -386,7 +386,18 @@ internal fun MainActivity.DesktopHost.focusColumn(id: Int, restoreOrigin: RectF?
             refreshDockApps()
             layoutWorkspace(niriManager.snapshot())
         }
-        applyWorkspaceState(niriManager.focusWindow(id))
+        val previous = niriManager.focusedId
+        val focused = niriManager.focusWindow(id)
+        val focusOnly = !restoring && updateTiledFocus(focused, previous)
+        if (!focusOnly) {
+            // Restore owns the transition. Lay the other tiles out at their final
+            // positions before they can intercept input intended for the returning app.
+            applyWorkspaceState(focused, animateLayout = !restoring || id !in embeddedSessions)
+        }
+        if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) {
+            android.util.Log.i("AndroiddesktopFocus", "request=$id selected=" + niriManager.focusedId +
+                " focusOnly=$focusOnly time=" + android.os.SystemClock.uptimeMillis())
+        }
         if (restoring && !wasStillVisible) {
             AppMotion.cancel(view)
             view.alpha = 0f
@@ -399,11 +410,46 @@ internal fun MainActivity.DesktopHost.focusColumn(id: Int, restoreOrigin: RectF?
                         sourceRect = restoreRect,
                         root = rootLayer,
                         style = customization.windowRestoreAnimation,
+                        interactive = id in embeddedSessions,
                     )
                 }
             }
         }
     }
+}
+
+// The native focus transition already laid out the tiles. A stable, fully visible
+// external workspace needs no second layout, window stacking or dock reconstruction.
+private fun MainActivity.DesktopHost.updateTiledFocus(state: NiriWorkspaceState, previous: Int): Boolean {
+    val focus = state.focusedWindow ?: return false
+    val management = windowManagementState
+    if (!workspaceStarted || previous !in embeddedSessions || state.visibleTiledCount != state.windows.size ||
+        management.pendingWorkspaceLayout != null || management.fullscreenTransitions.isNotEmpty() ||
+        management.spaces.tabs.isNotEmpty() || management.pointer.unraised != null ||
+        minimizedWindowIds.isNotEmpty() || closingWindowIds.isNotEmpty() ||
+        state.viewportWidth != windowLayer.width || state.viewportHeight != windowLayer.height ||
+        state.gap <= 0 || state.scrollX != 0
+    ) return false
+    for (tile in state.windows) {
+        val frame = columnViews[tile.windowId] as? BorderlessDesktopWindow ?: return false
+        if (tile.windowId !in embeddedSessions || tile.floating || tile.maximizedToEdges ||
+            frame.fullscreen || frame.visibility != View.VISIBLE || frame.currentBounds() != tile.bounds ||
+            tile.bounds.left < 0 || tile.bounds.right > state.viewportWidth
+        ) return false
+    }
+    management.spaces.activeRows[management.spaces.current to focus.columnId] = focus.windowId
+    syncFocusRing(state)
+    if (dockPreviewWindowId == focus.windowId) hideDockWindowPreview()
+    syncWindowFreezeFocus(state)
+    applyWorkspaceResources(state)
+    for (id in intArrayOf(previous, focus.windowId)) {
+        val frame = columnViews[id] as BorderlessDesktopWindow
+        val selected = id == focus.windowId
+        frame.setWindowControlsFocused(selected)
+        NiriWindowMotion.focusColumn(frame, selected, false)
+    }
+    refreshDockFocus(previous, focus.windowId)
+    return true
 }
 
 internal fun MainActivity.DesktopHost.removeColumn(id: Int) {

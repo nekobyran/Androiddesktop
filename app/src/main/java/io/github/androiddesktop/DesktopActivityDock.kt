@@ -500,7 +500,7 @@ internal fun MainActivity.DesktopHost.dockWindowPlan(): DesktopDockModel {
         return DesktopDockModel.decode(DesktopCoreNative.dockWindowPlan(
             windows.map { it.key }.toIntArray(), windows.map { it.value.instanceKey }.toTypedArray(),
             windows.map { (id, app) -> (if (isHostedToolApp(app)) 1 else 0) or (if (id in minimizedWindowIds) 2 else 0) }.toIntArray(),
-            niriManager.snapshot().focusedWindowId, pinnedDockIdentities.toTypedArray(), customization.dockMinimizeToAppIcon))
+            niriManager.focusedId, pinnedDockIdentities.toTypedArray(), customization.dockMinimizeToAppIcon))
     }
 }
 
@@ -540,7 +540,7 @@ private fun MainActivity.DesktopHost.updateDockTarget(view: View, id: Int, label
             }
             view.findViewWithTag<View>("dock-app-icon")?.contentDescription = label
             val indicator = view.findViewWithTag<View>("dock-running-indicator")
-            val focusedIdentity = niriManager.snapshot().focusedWindowId
+            val focusedIdentity = niriManager.focusedId
                 .takeIf { it >= 0 }?.let { windowApps[it]?.instanceKey }
             val focusIdentity = dockMagnificationItems.firstOrNull { it.container === view }
                 ?.let { windowApps[it.windowId]?.instanceKey }
@@ -561,19 +561,12 @@ private fun MainActivity.DesktopHost.updateDockTarget(view: View, id: Int, label
                         )
                     }
                 }
-                val params = indicator.layoutParams as? FrameLayout.LayoutParams
-                if (params != null) {
-                    val verticalBar = customization.dockDirection.vertical
-                    val longSide = if (focused) dp(16) else dp(6)
-                    val shortSide = dp(3)
-                    val width = if (verticalBar) shortSide else longSide
-                    val height = if (verticalBar) longSide else shortSide
-                    if (params.width != width || params.height != height) {
-                        params.width = width
-                        params.height = height
-                        indicator.layoutParams = params
-                    }
-                }
+                // Scale within a fixed slot. Changing LayoutParams here used to
+                // trigger LayoutTransition on the whole row on every focus switch.
+                val vertical = customization.dockDirection.vertical
+                val length = if (focused) 1f else 6f / 16f
+                indicator.scaleX = if (vertical) 1f else length
+                indicator.scaleY = if (vertical) length else 1f
             }
         }
     }
@@ -589,7 +582,7 @@ private fun MainActivity.DesktopHost.showDockWindowMenu(anchor: View, app: Deskt
         val windows = windowApps.entries
             .filter { it.value.instanceKey == app.instanceKey && it.key !in closingWindowIds }
             .map { it.key to it.value.label }
-        val focusedId = niriManager.snapshot().focusedWindowId
+        val focusedId = niriManager.focusedId
         dockWindowMenu = PopupMenu(this, anchor).apply {
             if (windows.isEmpty()) {
                 menu.add(Menu.NONE, -2, 0, "打开 ${app.label}")
@@ -626,6 +619,33 @@ private fun MainActivity.DesktopHost.showDockWindowMenu(anchor: View, app: Deskt
             }
             show()
         }
+    }
+}
+
+internal fun MainActivity.DesktopHost.refreshDockFocus(previous: Int, current: Int) {
+    with(hostActivity) {
+        desktopSystemUi?.refreshRunningApps()
+        if (!dockState.isDockAppsRowInitialized) return
+        val oldKey = windowApps[previous]?.instanceKey
+        val newKey = windowApps[current]?.instanceKey
+        if (oldKey != newKey || windowApps.values.count { it.instanceKey == newKey } > 1) {
+            // Preserve native target selection for multiple instances sharing one icon.
+            val plan = dockWindowPlan()
+            for (id in plan.running) {
+                val app = windowApps[id] ?: continue
+                if (app.instanceKey != oldKey && app.instanceKey != newKey) continue
+                runningDockViews[app.instanceKey]?.let { updateDockTarget(it, id, app.label) }
+            }
+            pinnedDockIdentities.forEachIndexed { index, key ->
+                if (key == oldKey || key == newKey) {
+                    val id = plan.pinnedTargets[index]
+                    val app = windowApps[id] ?: return@forEachIndexed
+                    pinnedDockViews[key]?.let { updateDockTarget(it, id, app.label) }
+                }
+            }
+        }
+        refreshBottomBarApps()
+        updateDockAutoVisibility(knownVisibleWindow = true)
     }
 }
 
@@ -1078,8 +1098,9 @@ internal fun MainActivity.DesktopHost.updateDockAutoVisibility(knownVisibleWindo
         val hide = customization.autoHideDock && hasVisibleWindow && !dockState.edgeRevealed &&
             dockWindowMenu == null && !dockHolder.hasFocus()
         val targetAlpha = if (hide) 0f else 1f
-        dockHolder.animate().cancel()
         dockIdleHideToken += 1
+        dockHolder.animate().cancel()
+        if (!hide && dockHolder.visibility == View.VISIBLE && dockHolder.alpha == 1f) return
         if (!hide) {
             dockHolder.visibility = View.VISIBLE
             dockHolder.animate()
@@ -1393,8 +1414,8 @@ private fun MainActivity.DesktopHost.appDockButton(
             box.addView(
                 indicator,
                 FrameLayout.LayoutParams(
-                    if (verticalBar) dp(3) else dp(6),
-                    if (verticalBar) dp(6) else dp(3),
+                    if (verticalBar) dp(3) else dp(16),
+                    if (verticalBar) dp(16) else dp(3),
                     indicatorGravity,
                 ).apply {
                     when (customization.dockDirection) {

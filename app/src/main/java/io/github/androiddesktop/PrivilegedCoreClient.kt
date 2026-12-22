@@ -318,6 +318,18 @@ class PrivilegedCoreClient(context: Context) {
         )
     }
 
+    internal data class CpuSample(val started: Long, val cpuMs: Long, val elapsedMs: Long)
+
+    internal fun taskCpuSample(displayId: Int, packageName: String, userId: Int): CpuSample? {
+        val result = request("task-cpu|$displayId|" + sanitizePackage(packageName) + "|$userId", readTimeoutMs = 2000)
+        if (!result.success) {
+            android.util.Log.w("AndroiddesktopRender", "Task CPU unavailable on display $displayId: " + result.response)
+            return null
+        }
+        val fields = result.response.split(' ')
+        return CpuSample(fields[1].toLong(), fields[2].toLong(), fields[3].toLong())
+    }
+
     fun taskStatus(displayId: Int, packageName: String, userId: Int = android.os.Process.myUid() / 100_000): Result =
         request(
             "task-status|$displayId|${sanitizePackage(packageName)}|$userId",
@@ -334,13 +346,13 @@ class PrivilegedCoreClient(context: Context) {
         y: Int,
         downTimeMs: Long,
         eventTimeMs: Long,
-    ): Result = requestInput(
+    ): Result = requestInput(displayId,
         "touch|$displayId|$action|${x.coerceAtLeast(0)}|${y.coerceAtLeast(0)}|${downTimeMs.coerceAtLeast(0L)}|${eventTimeMs.coerceAtLeast(downTimeMs)}",
         readTimeoutMs = 1_200,
     )
 
     fun key(displayId: Int, keyCode: Int): Result =
-        requestInput("key|$displayId|${keyCode.coerceAtLeast(0)}")
+        requestInput(displayId, "key|$displayId|${keyCode.coerceAtLeast(0)}")
 
     fun keyEvent(
         displayId: Int,
@@ -350,7 +362,7 @@ class PrivilegedCoreClient(context: Context) {
         eventTimeMs: Long,
         metaState: Int,
         repeatCount: Int,
-    ): Result = requestInput(
+    ): Result = requestInput(displayId,
         "key-event|$displayId|$action|${keyCode.coerceAtLeast(0)}|${downTimeMs.coerceAtLeast(0L)}|${eventTimeMs.coerceAtLeast(downTimeMs)}|$metaState|${repeatCount.coerceAtLeast(0)}",
         readTimeoutMs = 1_200,
     )
@@ -370,7 +382,7 @@ class PrivilegedCoreClient(context: Context) {
         require(x >= 0 && y >= 0 && buttons >= 0 && actionButton >= 0 && metaState >= 0) {
             "invalid pointer state"
         }
-        return requestInput(
+        return requestInput(displayId,
             "pointer|$displayId|$action|$x|$y|$buttons|$actionButton|$metaState",
             readTimeoutMs = 1_200,
         )
@@ -388,7 +400,7 @@ class PrivilegedCoreClient(context: Context) {
         require(x >= 0 && y >= 0 && hScroll.isFinite() && vScroll.isFinite() && buttons >= 0 && metaState >= 0) {
             "invalid scroll state"
         }
-        return requestInput(
+        return requestInput(displayId,
             "scroll|$displayId|$x|$y|$hScroll|$vScroll|$buttons|$metaState",
             readTimeoutMs = 1_200,
         )
@@ -403,14 +415,14 @@ class PrivilegedCoreClient(context: Context) {
     ): Result {
         require(action == android.view.KeyEvent.ACTION_DOWN || action == android.view.KeyEvent.ACTION_UP)
         require(keyCode >= 0 && metaState >= 0 && repeatCount >= 0) { "invalid keyboard state" }
-        return requestInput(
+        return requestInput(displayId,
             "keyboard|$displayId|$action|$keyCode|$metaState|$repeatCount",
             readTimeoutMs = 1_200,
         )
     }
 
     fun releaseInput(displayId: Int): Result =
-        requestInput("release-input|$displayId", readTimeoutMs = 1_200)
+        requestInput(displayId, "release-input|$displayId", readTimeoutMs = 1_200)
 
     private fun reclaimOrphanSessionsOnce(): Result = synchronized(PROCESS_SESSION_LOCK) {
         if (orphanSessionsReclaimed) return@synchronized Result(true, "OK display orphan reclaim already completed")
@@ -520,41 +532,48 @@ class PrivilegedCoreClient(context: Context) {
         val writer: OutputStreamWriter,
     )
 
-    private fun requestInput(
-        command: String,
-        readTimeoutMs: Int = 1_200,
-    ): Result = synchronized(PROCESS_INPUT_LOCK) {
-        try {
-            val channel = processInputChannel ?: CoreLocalTransport.connectTrusted(CoreLocalTransport.CONTROL_SOCKET, readTimeoutMs).let { socket ->
-                InputChannel(
-                    socket = socket,
-                    reader = BufferedReader(InputStreamReader(socket.inputStream, Charsets.UTF_8)),
-                    writer = OutputStreamWriter(socket.outputStream, Charsets.UTF_8),
-                ).also { processInputChannel = it }
-            }
-            channel.socket.soTimeout = readTimeoutMs
-            channel.writer.write(authToken)
-            channel.writer.write('|'.code)
-            channel.writer.write(command)
-            channel.writer.write("\n")
-            channel.writer.flush()
-            val response = channel.reader.readLine()
-            if (response == null) {
-                closeInputChannelLocked()
-                Result(false, "empty response")
-            } else {
-                Result(response.startsWith("OK"), response)
-            }
-        } catch (error: Exception) {
-            closeInputChannelLocked()
-            Result(false, "${error.javaClass.simpleName}: ${error.message}")
+    private class InputLane {
+        var connection: InputChannel? = null
+        fun close() {
+            val old = connection
+            connection = null
+            old?.socket?.close()
         }
     }
 
-    private fun closeInputChannelLocked() {
-        val channel = processInputChannel
-        processInputChannel = null
-        channel?.socket?.close()
+    private fun requestInput(
+        displayId: Int,
+        command: String,
+        readTimeoutMs: Int = 1_200,
+    ): Result {
+        val lane = inputLanes[displayId and 1]
+        return synchronized(lane) {
+            try {
+                val channel = lane.connection ?: CoreLocalTransport.connectTrusted(CoreLocalTransport.CONTROL_SOCKET, readTimeoutMs).let { socket ->
+                    InputChannel(
+                        socket = socket,
+                        reader = BufferedReader(InputStreamReader(socket.inputStream, Charsets.UTF_8)),
+                        writer = OutputStreamWriter(socket.outputStream, Charsets.UTF_8),
+                    ).also { lane.connection = it }
+                }
+                channel.socket.soTimeout = readTimeoutMs
+                channel.writer.write(authToken)
+                channel.writer.write('|'.code)
+                channel.writer.write(command)
+                channel.writer.write("\n")
+                channel.writer.flush()
+                val response = channel.reader.readLine()
+                if (response == null) {
+                    lane.close()
+                    Result(false, "empty response")
+                } else {
+                    Result(response.startsWith("OK"), response)
+                }
+            } catch (error: Exception) {
+                lane.close()
+                Result(false, "${error.javaClass.simpleName}: ${error.message}")
+            }
+        }
     }
 
             private fun request(
@@ -580,10 +599,9 @@ class PrivilegedCoreClient(context: Context) {
 
     companion object {
         private val PROCESS_SESSION_LOCK = Any()
-        private val PROCESS_INPUT_LOCK = Any()
+        private val inputLanes = Array(2) { InputLane() }
         private const val BLUETOOTH_TAG = "DesktopBluetooth"
         @Volatile private var orphanSessionsReclaimed = false
-        private var processInputChannel: InputChannel? = null
 
         const val CORE_PROTOCOL_VERSION = 24
 

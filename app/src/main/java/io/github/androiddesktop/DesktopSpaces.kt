@@ -220,6 +220,7 @@ private fun MainActivity.DesktopHost.tabRows(state: NiriWorkspaceState, column: 
 internal fun MainActivity.DesktopHost.selectWindowSpace(id: Int) {
     if (customization.displayMode != DesktopDisplayMode.Desktop) return
     val space = spaces.space(id)
+    if (space == spaces.current && spaces.tabs.isEmpty() && id !in spaces.hidden) return
     val row = niriManager.snapshot().windows.firstOrNull { it.windowId == id } ?: return
     if (!row.floating) spaces.tabs.replace(space to row.columnId, id)
     if (space != spaces.current) switchSpace(space, focusId = id)

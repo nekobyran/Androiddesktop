@@ -799,6 +799,7 @@ object NiriWindowMotion {
         sourceRect: RectF?,
         root: ViewGroup,
         style: DesktopWindowRestoreStyle,
+        interactive: Boolean = false,
         onRestored: () -> Unit = {},
     ) {
         // A pending PixelCopy from minimize must never hide a window after it is restored.
@@ -836,7 +837,7 @@ object NiriWindowMotion {
                     dockRect = sourceRect ?: dockRect(null, root),
                     fromProgress = 1f,
                     toProgress = 0f,
-                    durationMs = DockGenieOpenMs,
+                    durationMs = if (interactive) 200L else DockGenieOpenMs,
                     generation = generation,
                     recycleBitmap = false,
                     effect = restoreEffect,
@@ -852,6 +853,11 @@ object NiriWindowMotion {
                 openScaleMoveFromAnchor(view, source, root, generation, onRestored)
             }
         }
+    }
+
+    fun finishRestoreOnInput(view: View) {
+        // A minimizing window is invisible and still owns its stored snapshot.
+        if (view !in minimizedSnapshots) activeMorphs[view]?.end()
     }
 
     fun discardSnapshot(view: View) {
@@ -901,7 +907,14 @@ object NiriWindowMotion {
         if (embedded != null && !embedded.hasConfirmedSurface()) { callback(null); return }
         val longest = maxOf(view.width, view.height).coerceAtLeast(1)
         val scale = minOf(1f, SNAPSHOT_MAX_EDGE_PX.toFloat() / longest)
-        captureLiveSnapshot(view, scale, liveOnly = true, callback = callback)
+        if (embedded == null) {
+            captureLiveSnapshot(view, scale, liveOnly = true, callback = callback)
+        } else {
+            embedded.checkIdleOutput { busy ->
+                if (busy) captureLiveSnapshot(view, scale, liveOnly = true, callback = callback)
+                else callback(null)
+            }
+        }
     }
 
     /**

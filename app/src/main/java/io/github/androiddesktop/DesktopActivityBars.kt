@@ -57,7 +57,7 @@ internal fun MainActivity.DesktopHost.buildTopBar(): View {
                 blurTarget = if (customization.surfaces.wallpaperOnly) shellLayoutState.wallpaperBlurTarget else desktopBlurTarget,
                 callbacks = object : DesktopSystemUiController.Callbacks {
                                     override fun activeAppTitle(): String {
-                        val focusedId = niriManager.snapshot().focusedWindowId
+                        val focusedId = niriManager.focusedId
                         return focusedId?.let { windowApps[it]?.label } ?: "Androiddesktop"
                     }
                                     override fun runningAppCount(): Int = niriManager.snapshot().windows.size
@@ -65,7 +65,7 @@ internal fun MainActivity.DesktopHost.buildTopBar(): View {
                         .filter { it.packageName.isNotBlank() }
                         .distinctBy { it.instanceKey }
                         .map(::builtinDisplayApp)
-                    override fun focusedAppIdentity(): String? = niriManager.snapshot().focusedWindowId.takeIf { it >= 0 }?.let { windowApps[it]?.instanceKey }
+                    override fun focusedAppIdentity(): String? = niriManager.focusedId.takeIf { it >= 0 }?.let { windowApps[it]?.instanceKey }
                     override fun focusRunningApp(identity: String, anchor: View) {
                         val id = windowApps.entries.lastOrNull { it.value.instanceKey == identity }?.key ?: return
                         if (columnViews.containsKey(id)) {
@@ -648,9 +648,16 @@ internal fun MainActivity.DesktopHost.refreshBottomBarApps() {
             val visible = grouped.take(maxVisible)
             val hidden = grouped.drop(maxVisible)
             val signature = grouped.map { (app, ids) ->
-                "${app.instanceKey}:${app.label}:${ids.joinToString(",")}:${ids.any { id -> id == focusedId }}"
+                "${app.instanceKey}:${app.label}:${ids.joinToString(",")}"
             } + listOf("capacity:$maxVisible") + if (hidden.isEmpty()) emptyList() else listOf("overflow:${hidden.sumOf { it.second.size }}")
-            if (signature == bottomBarIdentitySignature && row.childCount == visible.size + hidden.size.coerceAtMost(1)) return
+            if (signature == bottomBarIdentitySignature && row.childCount == visible.size + hidden.size.coerceAtMost(1)) {
+                visible.forEachIndexed { index, (app, _) ->
+                    val item = row.getChildAt(index) as FrameLayout
+                    val selected = app.instanceKey == focusedIdentity
+                    if (item.isSelected != selected) setBottomBarFocus(item, selected, vertical)
+                }
+                return
+            }
             bottomBarIdentitySignature = signature
             row.removeAllViews()
             val scale = customization.bottomBarSizePercent / 100f
@@ -698,13 +705,6 @@ private fun MainActivity.DesktopHost.bottomBarAppItem(
         val iconSize = ((22 * scale).toInt()).coerceIn(18, 32)
         val item = FrameLayout(this).apply {
             contentDescription = "androiddesktop-taskbar-running-${app.instanceKey}"
-            background = Material3Tokens.ripple(
-                ColorUtils.setAlphaComponent(
-                    if (focused) Material3Tokens.PrimaryContainer else Material3Tokens.SurfaceContainerHighest,
-                    96,
-                ),
-                dp(10),
-            )
             AppMotion.installPressFeedback(this)
             setOnClickListener {
                 if (ids.size > 1) {
@@ -726,7 +726,7 @@ private fun MainActivity.DesktopHost.bottomBarAppItem(
             iconView(app, iconSize).apply { (layoutParams as? LinearLayout.LayoutParams)?.bottomMargin = 0 },
             FrameLayout.LayoutParams(dp(iconSize), dp(iconSize), Gravity.CENTER),
         )
-        val barLong = if (focused) dp(14) else dp(6)
+        val barLong = dp(14)
         val barShort = dp(3)
         item.addView(
             View(this).apply {
@@ -742,6 +742,7 @@ private fun MainActivity.DesktopHost.bottomBarAppItem(
                 Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL,
             ).apply { bottomMargin = dp(4) },
         )
+        setBottomBarFocus(item, focused, vertical)
         item.layoutParams = LinearLayout.LayoutParams(
             dp(((if (vertical) 38 else 42) * scale).toInt().coerceAtLeast(48)),
             dp(((if (vertical) 42 else 38) * scale).toInt().coerceAtLeast(48)),
@@ -752,10 +753,25 @@ private fun MainActivity.DesktopHost.bottomBarAppItem(
     }
 }
 
+private fun MainActivity.DesktopHost.setBottomBarFocus(item: FrameLayout, focused: Boolean, vertical: Boolean) {
+    with(hostActivity) {
+        item.isSelected = focused
+        val color = if (focused) Material3Tokens.PrimaryContainer else Material3Tokens.SurfaceContainerHighest
+        item.background = Material3Tokens.ripple(ColorUtils.setAlphaComponent(color, 96), dp(10))
+        val bar = item.getChildAt(1)
+        val length = if (focused) 1f else 6f / 14f
+        bar.scaleX = if (vertical) 1f else length
+        bar.scaleY = if (vertical) length else 1f
+        (bar.background as GradientDrawable).setColor(
+            if (focused) Material3Tokens.Primary else ColorUtils.setAlphaComponent(Material3Tokens.OnSurfaceVariant, 170),
+        )
+    }
+}
+
 private fun MainActivity.DesktopHost.showBottomBarWindowsMenu(anchor: View, ids: List<Int>) {
     with(hostActivity) {
         dockWindowMenu?.dismiss()
-        val focusedId = niriManager.snapshot().focusedWindowId
+        val focusedId = niriManager.focusedId
         dockWindowMenu = PopupMenu(this, anchor).apply {
             ids.forEachIndexed { index, id ->
                 val app = windowApps[id] ?: return@forEachIndexed

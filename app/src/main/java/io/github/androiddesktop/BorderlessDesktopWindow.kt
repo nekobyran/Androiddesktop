@@ -594,6 +594,7 @@ class BorderlessDesktopWindow(
             // A scrolling child can disallow interception; a deliberate edge drag takes priority.
             super.requestDisallowInterceptTouchEvent(false)
         }
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) NiriWindowMotion.finishRestoreOnInput(this)
         // Reattach the input target before Android hit-tests a frozen window.
         val waking = event.actionMasked == MotionEvent.ACTION_DOWN && freezeOverlay?.visibility == View.VISIBLE
         if (waking) onFocusRequested(windowId)

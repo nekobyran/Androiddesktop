@@ -276,7 +276,8 @@ class NiriStyleWindowManager(private var gapPx: Int) {
         )
     }
 
-    fun isFocused(id: Int): Boolean = packedState[1] == id
+    internal val focusedId: Int get() = packedState[1]
+    fun isFocused(id: Int): Boolean = focusedId == id
 
     fun moveFocused(forward: Boolean): NiriWorkspaceState =
         move(if (forward) NiriDirection.Right else NiriDirection.Left)
