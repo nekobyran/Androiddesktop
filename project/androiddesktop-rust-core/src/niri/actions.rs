@@ -1676,19 +1676,22 @@ pub fn niri_transition(
                 .map(|(index, _)| index)
                 .collect();
             let all_visible = tiled.iter().all(|&index| visible.contains(&state.windows[index].id));
-            if all_visible && (2..=9).contains(&tiled.len()) {
+            if all_visible && tiled.len() >= 2 {
                 // Window ids increase in opening order, so adding a fourth tile cannot
                 // reorder the three already placed above/left of it.
                 tiled.sort_by_key(|&index| state.windows[index].id);
                 // Discard horizontal scroll accumulated by ADD before columns were packed.
                 state.scroll_x = 0;
                 // On a wide phone desktop three rows leave less than one toolbar of
-                // content in a portrait-only app. Keep at most two rows there.
+                // content in a portrait-only app. Keep two rows through sixteen windows,
+                // then use three rows so an extreme window count stays on screen.
                 let columns = if state.viewport_width / 2 >= state.viewport_height {
-                    match tiled.len() {
-                        2..=4 => tiled.len(),
+                    let count = tiled.len();
+                    match count {
+                        2..=4 => count,
                         5..=8 => 4,
-                        _ => 5,
+                        9..=16 => (count + 1) / 2,
+                        _ => (count + 2) / 3,
                     }
                 } else if tiled.len() <= 4 {
                     2

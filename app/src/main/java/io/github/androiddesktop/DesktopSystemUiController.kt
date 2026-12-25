@@ -847,16 +847,14 @@ class DesktopSystemUiController(
         runningAppsFocusLayoutListener?.let(rail::removeOnLayoutChangeListener)
         runningAppsFocusLayoutListener = null
 
-        val positionIndicator = {
-            rail.post {
-                if (disposed) return@post
-                val animateChrome = runningAppButtons.size <= 1
-                val target = focusTarget(focusedIdentity)
-                if (target == null) {
-                    AppMotion.hideTopBarFocusIndicator(indicator, animateChrome)
-                } else {
-                    AppMotion.moveTopBarFocusIndicator(indicator, (host.left + target.left).toFloat(), animateChrome)
-                }
+        fun positionIndicator() {
+            if (disposed) return
+            val animateChrome = runningAppButtons.size <= 1
+            val target = focusTarget(focusedIdentity)
+            if (target == null) {
+                AppMotion.hideTopBarFocusIndicator(indicator, animateChrome)
+            } else {
+                AppMotion.moveTopBarFocusIndicator(indicator, (host.left + target.left).toFloat(), animateChrome)
             }
         }
         if (waitForLayout && rail.isLayoutRequested) {
@@ -880,6 +878,8 @@ class DesktopSystemUiController(
             }
             runningAppsFocusLayoutListener = listener
             rail.addOnLayoutChangeListener(listener)
+        } else if (waitForLayout || rail.isLayoutRequested) {
+            rail.post { positionIndicator() }
         } else {
             positionIndicator()
         }

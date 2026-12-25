@@ -144,6 +144,7 @@ internal class NiriWindowLayer(context: Context) : FrameLayout(context), ViewTre
     private var style = FocusRingStyle()
     private var opacity = 0f
     private var radius = 0f
+    private var bindDrawScheduled = false
 
     fun bind(frame: BorderlessDesktopWindow?, options: FocusRingStyle) {
         val owner = frame.takeIf { options.enabled }
@@ -151,6 +152,10 @@ internal class NiriWindowLayer(context: Context) : FrameLayout(context), ViewTre
         target = owner
         style = options
         setWillNotDraw(owner == null)
+        // bind() already invalidated this layer. onPreDraw() runs before that draw and
+        // updates the cached bounds, so invalidating again would schedule a duplicate frame
+        // for the same static focus ring. Later animation-driven changes still invalidate.
+        bindDrawScheduled = true
         invalidate()
     }
 
@@ -181,7 +186,9 @@ internal class NiriWindowLayer(context: Context) : FrameLayout(context), ViewTre
             opacity = alpha
             bounds.set(next)
             radius = corner
-            invalidate()
+            if (bindDrawScheduled) bindDrawScheduled = false else invalidate()
+        } else {
+            bindDrawScheduled = false
         }
         return true
     }

@@ -2170,6 +2170,37 @@ mod tests {
     }
 
     #[test]
+    fn niri_pack_grid_extreme_counts_stay_on_screen() {
+        let cases = [
+            (10, 5, 2),
+            (12, 6, 2),
+            (16, 8, 2),
+            (17, 6, 3),
+            (24, 8, 3),
+            (30, 10, 3),
+        ];
+        for (count, columns, rows) in cases {
+            let mut state = empty();
+            let ids: Vec<i32> = (10..10 + count).collect();
+            for &id in &ids {
+                state = add(&state, id, -1, 1, 2, 2);
+            }
+            let packed = niri_transition(&state, &ids, NIRI_ACTION_PACK_GRID, 18, 0, 0, 0, 0,
+                2374, 964, 32).unwrap();
+            let snapshot = niri_snapshot(&packed).unwrap();
+            assert_eq!(snapshot.scroll_x, 0, "count={count}");
+            assert_eq!(snapshot.visible_tiled_count, count, "count={count}");
+            for window in snapshot.windows {
+                assert_eq!(window.width_denominator, columns, "count={count}");
+                assert!(window.row_index < rows, "count={count} row={}", window.row_index);
+                assert!(window.bounds.left >= 32 && window.bounds.right <= 2342, "count={count}");
+                assert!(window.bounds.top >= 32 && window.bounds.bottom <= 932, "count={count}");
+                assert!(window.bounds.width() > 100 && window.bounds.height() > 100, "count={count}");
+            }
+        }
+    }
+
+    #[test]
     fn niri_pack_grid_fits_four_half_windows_into_two_columns() {
         let mut state = empty();
         for id in 10..14 {
