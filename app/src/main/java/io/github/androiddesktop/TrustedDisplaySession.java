@@ -95,6 +95,7 @@ final class TrustedDisplaySession implements AutoCloseable {
     volatile VirtualDisplay virtualDisplay;
     volatile LegacyMirrorOutput legacyMirrorOutput;
     final boolean direct;
+    private final DirectDisplayOutput localOutput;
     final LocalServerSocket streamServer;
     final Thread acceptThread;
     volatile Thread encodeThread;
@@ -105,6 +106,10 @@ final class TrustedDisplaySession implements AutoCloseable {
     volatile boolean encoderReleaseConfirmed;
     final Object renderLock = new Object();
     ScheduledFuture<?> idleRelease;
+    final long instanceNanos = android.os.SystemClock.elapsedRealtimeNanos();
+    private String taskPackage;
+    private int taskUser;
+    private volatile boolean taskRemoved;
     long hiddenSinceMs;
     long idleReleaseGeneration;
     volatile ImageReader hiddenInputReader;
@@ -161,6 +166,7 @@ final class TrustedDisplaySession implements AutoCloseable {
         }
         this.streamServer = streamServer;
         this.direct = streamServer == null;
+        localOutput = direct ? new DirectDisplayOutput(virtualDisplay) : null;
         if (direct) {
             streamName = "surface_" + displayId;
             acceptThread = null;
@@ -193,10 +199,64 @@ final class TrustedDisplaySession implements AutoCloseable {
 
     synchronized boolean bindSurface(Surface target) {
         if (!direct || closed || !target.isValid()) return false;
+        cancelStandby();
         releaseHiddenInputLocked();
-        virtualDisplay.setSurface(target);
+        localOutput.bind(target);
         visible = true;
         return true;
+    }
+
+    // Stable across a UI process restart. Only the authenticated desktop can
+    // request this list. No file intents or captured pixels are serialized.
+    synchronized String retainedSurface() {
+        if (closed || !direct || taskPackage == null) return null;
+        return taskPackage + " " + taskUser + " " + surfaceDescription();
+    }
+
+    synchronized String surfaceDescription() {
+        return "OK trustedDisplay displayId=" + displayId + " streamName=" + streamName
+                + " width=" + width + " height=" + height + " density=" + density + " fps=" + fps
+                + " codec=surface trusted=" + trusted + " instance=" + instanceNanos;
+    }
+
+    synchronized void setTaskOwner(String pkg, int userId) {
+        taskPackage = pkg;
+        taskUser = userId;
+        taskRemoved = false;
+    }
+
+    void invalidateTouchOwner() {
+        taskRemoved = true;
+    }
+
+    // A launcher trampoline can disappear while the actual task stays on the
+    // same display. Check only after a removal event, never on ordinary taps.
+    boolean hasTouchOwner() {
+        if (!taskRemoved) return true;
+        final String pkg;
+        final int user;
+        synchronized (this) {
+            pkg = taskPackage;
+            user = taskUser;
+        }
+        if (pkg == null) return false;
+        if (!ActivityTaskRouter.taskStatus(displayId, pkg, user).startsWith("OK ")) return false;
+        taskRemoved = false;
+        return true;
+    }
+
+    synchronized boolean canRestoreTask(String pkg, int userId) {
+        return direct && visible && !closed && pkg.equals(taskPackage) && userId == taskUser;
+    }
+
+    synchronized boolean setIdleComposition(boolean idle) throws ReflectiveOperationException {
+        if (!direct || !visible || closed) return false;
+        localOutput.setParked(idle);
+        return true;
+    }
+
+    private void wakeComposition() throws ReflectiveOperationException {
+        if (direct && visible && localOutput.isParked()) localOutput.setParked(false);
     }
 
     static TrustedDisplaySession create(int width, int height, int density, int fps, boolean replayRemoteGop) throws Exception {
@@ -588,10 +648,15 @@ final class TrustedDisplaySession implements AutoCloseable {
         }
     }
 
-    InputPoint mapInput(int videoX, int videoY, boolean clampToSourceEdge) {
-        if (!mirror) return new InputPoint(videoX, videoY);
-        final int sourceW = sourceWidth;
-        final int sourceH = sourceHeight;
+    private final android.graphics.Point inputViewport = new android.graphics.Point();
+
+    // The app can rotate its logical display without changing the output buffer.
+    // Sample once on contact and use the same transform for the whole gesture.
+    synchronized InputPoint mapInput(int videoX, int videoY, boolean clampToSourceEdge) {
+        if (direct && !clampToSourceEdge) virtualDisplay.getDisplay().getRealSize(inputViewport);
+        final int sourceW = direct ? inputViewport.x : sourceWidth;
+        final int sourceH = direct ? inputViewport.y : sourceHeight;
+        if (!mirror && (!direct || (sourceW == width && sourceH == height))) return new InputPoint(videoX, videoY);
         if (sourceW <= 0 || sourceH <= 0) return null;
         final float scale = Math.min((float) width / sourceW, (float) height / sourceH);
         final float contentWidth = sourceW * scale;
@@ -624,6 +689,7 @@ final class TrustedDisplaySession implements AutoCloseable {
 
     synchronized void resize(int width, int height, int density) throws Exception {
         if (closed) throw new IllegalStateException("display session already closed id=" + displayId);
+        wakeComposition();
         final boolean geometryChanged = width != this.width || height != this.height;
         final boolean recreateEncoder = !direct && !mirror && geometryChanged && visible;
         if (recreateEncoder && encoder != null) {
@@ -646,6 +712,7 @@ final class TrustedDisplaySession implements AutoCloseable {
 
     synchronized void resizeLive(int width, int height, int density) throws Exception {
         if (closed) throw new IllegalStateException("display session closed");
+        wakeComposition();
         final long startedNanos = System.nanoTime();
         final boolean geometryChanged = width != this.width || height != this.height;
         final boolean densityChanged = density != this.density;
@@ -846,6 +913,7 @@ final class TrustedDisplaySession implements AutoCloseable {
     float fontScale = 1f;
     synchronized void setProfile(int density, float fontScale) throws Exception {
         if (mirror) throw new UnsupportedOperationException("display profile unsupported for mirror id=" + displayId);
+        wakeComposition();
         ActivityTaskRouter.applyDisplayConfiguration(displayId, density, fontScale);
         virtualDisplay.resize(width, height, density);
         this.density = density;
@@ -915,6 +983,7 @@ final class TrustedDisplaySession implements AutoCloseable {
      */
     private void prepareHiddenInputLocked() throws Exception {
         if (mirror || visible) return;
+        if (direct && localOutput.isParked()) cancelStandby();
         cancelHiddenInputReleaseLocked();
         try {
             if (hiddenInputReader == null) {
@@ -1005,6 +1074,50 @@ final class TrustedDisplaySession implements AutoCloseable {
         if (reader != null) reader.close();
     }
 
+    // Stop compositing immediately, but avoid turning a static application's display off.
+    // SurfaceView can now destroy its producer without taking down the task's input window.
+    private boolean standby(long releaseDelayMs) {
+        try {
+            localOutput.setParked(true);
+            localOutput.release();
+            long generation = ++idleReleaseGeneration;
+            long firstCheck = Math.min(releaseDelayMs, 2_000L);
+            idleRelease = IDLE_ENCODER_REAPER.schedule(
+                    () -> checkStandby(generation, null), firstCheck, TimeUnit.MILLISECONDS);
+            return true;
+        } catch (ReflectiveOperationException | SecurityException unavailable) {
+            System.err.println("display-standby unsupported display=" + displayId + " " + unavailable);
+            return false;
+        }
+    }
+
+    private synchronized void checkStandby(long generation, TaskCpuSample previous) {
+        if (generation != idleReleaseGeneration || closed || visible || !localOutput.isParked()) return;
+        TaskCpuSample usage;
+        try {
+            usage = TaskCpuSample.read(taskPackage, taskUser);
+        } catch (Exception error) {
+            System.err.println("display-standby sample display=" + displayId + " " + error);
+            usage = null;
+        }
+        if (usage == null || (previous != null && usage.warrantsSleepSince(previous))) {
+            idleRelease = null;
+            localOutput.bind(null);
+            return;
+        }
+        TaskCpuSample sample = usage;
+        idleRelease = IDLE_ENCODER_REAPER.schedule(
+                () -> checkStandby(generation, sample), previous == null ? 1_250L : 120_000L, TimeUnit.MILLISECONDS);
+    }
+
+    private void cancelStandby() {
+        ++idleReleaseGeneration;
+        if (idleRelease != null) {
+            idleRelease.cancel(false);
+            idleRelease = null;
+        }
+    }
+
     synchronized void setVisible(boolean requested) throws Exception {
         setVisible(requested, 8_000L);
     }
@@ -1013,8 +1126,11 @@ final class TrustedDisplaySession implements AutoCloseable {
         if (closed) throw new IllegalStateException("display session closed");
         if (direct) {
             // Showing requires the current Surface from the Binder owner.
-            if (!requested && visible) {
-                virtualDisplay.setSurface(null);
+            if (!requested && (visible || localOutput.isParked())) {
+                cancelStandby();
+                if (releaseDelayMs == 0 || taskPackage == null || !standby(releaseDelayMs)) {
+                    localOutput.bind(null);
+                }
                 visible = false;
             }
             return;
@@ -1131,6 +1247,7 @@ final class TrustedDisplaySession implements AutoCloseable {
                 + " logicalWidth=" + width + " logicalHeight=" + height
                 + " codedWidth=" + codedWidth + " codedHeight=" + codedHeight
                 + " direct=" + direct + " visible=" + visible + " encoderLive=" + (encoder != null)
+                + " parked=" + (direct && localOutput.isParked())
                 + " encoderReleasePending=" + encoderReleasePending
                 + " encoderReleaseConfirmed=" + encoderReleaseConfirmed
                 + " frameLimitFps=" + frameLimit + " codedFrameLimitFps=" + codedFrameLimit
@@ -1180,6 +1297,7 @@ final class TrustedDisplaySession implements AutoCloseable {
     /** Keep a hidden task display active until its complete atomic tap is dispatched. */
     synchronized String tap(int x, int y) throws Exception {
         if (closed) throw new IllegalStateException("display session closed");
+        wakeComposition();
         if (mirror || visible) {
             final long now = android.os.SystemClock.uptimeMillis();
             final String down = InputInjector.touch(inputSourceDisplayId, MotionEvent.ACTION_DOWN, x, y, now, now);
@@ -1199,10 +1317,12 @@ final class TrustedDisplaySession implements AutoCloseable {
         }
     }
 
-    synchronized String touch(int action, int x, int y, long downTime, long eventTime) throws Exception {
+    synchronized String touch(int action, int x, int y, long downTime, long eventTime, boolean keepFocus) throws Exception {
         if (closed) throw new IllegalStateException("display session closed");
+        wakeComposition();
         if (mirror || visible) {
-            return InputInjector.touch(inputSourceDisplayId, action, x, y, downTime, eventTime);
+            return InputInjector.touch(inputSourceDisplayId, action, x, y, downTime, eventTime, false,
+                    direct && keepFocus);
         }
         prepareHiddenInputLocked();
         try {
@@ -1216,6 +1336,7 @@ final class TrustedDisplaySession implements AutoCloseable {
             int action, int keyCode, long downTime, long eventTime, int metaState, int repeatCount
     ) throws Exception {
         if (closed) throw new IllegalStateException("display session closed");
+        wakeComposition();
         if (!mirror && !visible) prepareHiddenInputLocked();
         try {
             return InputInjector.key(
@@ -1229,6 +1350,7 @@ final class TrustedDisplaySession implements AutoCloseable {
             int action, int x, int y, int buttons, int actionButton, int metaState
     ) throws Exception {
         if (closed) throw new IllegalStateException("display session closed");
+        wakeComposition();
         if (!mirror && !visible) prepareHiddenInputLocked();
         try {
             return InputInjector.pointer(
@@ -1242,6 +1364,7 @@ final class TrustedDisplaySession implements AutoCloseable {
             int x, int y, float hScroll, float vScroll, int buttons, int metaState
     ) throws Exception {
         if (closed) throw new IllegalStateException("display session closed");
+        wakeComposition();
         if (!mirror && !visible) prepareHiddenInputLocked();
         try {
             return InputInjector.scroll(
@@ -1255,6 +1378,7 @@ final class TrustedDisplaySession implements AutoCloseable {
             int action, int keyCode, int metaState, int repeatCount
     ) throws Exception {
         if (closed) throw new IllegalStateException("display session closed");
+        wakeComposition();
         if (!mirror && !visible) prepareHiddenInputLocked();
         try {
             return InputInjector.keyboard(
@@ -1277,6 +1401,7 @@ final class TrustedDisplaySession implements AutoCloseable {
     /** Capture this display, temporarily attaching an image surface only while it is hidden. */
     synchronized String capturePng() throws Exception {
         if (closed) throw new IllegalStateException("display session closed");
+        wakeComposition();
         final boolean hidden = !visible;
         final boolean restoreHiddenInput = hidden && hiddenInputReader != null;
         final float scale = Math.min(1f, 1280f / Math.max(width, height));
@@ -1515,6 +1640,7 @@ final class TrustedDisplaySession implements AutoCloseable {
         if (encodeThread != null) encodeThread.interrupt();
         final VirtualDisplay display = virtualDisplay;
         final LegacyMirrorOutput legacy = legacyMirrorOutput;
+        if (direct) localOutput.release();
         if (display != null) runQuietly(display::release);
         if (legacy != null) releaseLegacyOutput(legacy);
         if (encoder != null) { runQuietly(encoder::stop); runQuietly(encoder::release); }

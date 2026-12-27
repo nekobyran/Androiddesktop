@@ -289,6 +289,7 @@ internal fun MainActivity.DesktopHost.requestDesktopModeAuthorization() {
 }
 
 internal fun MainActivity.DesktopHost.detectCoreOnStartup() {
+    if (windowRecovery.waitingForService) return
     with(servicesState) {
         with(hostActivity) {
             if (!desktopWindowModeActive()) {
@@ -346,6 +347,7 @@ internal fun MainActivity.DesktopHost.detectCoreOnStartup() {
 }
 
 internal fun MainActivity.DesktopHost.probeCoreOnly(resetGuideDismissal: Boolean = false) {
+    if (windowRecovery.waitingForService) return
     with(servicesState) {
         with(hostActivity) {
             if (!desktopWindowModeActive()) {
@@ -391,6 +393,7 @@ internal fun MainActivity.DesktopHost.probeCoreOnly(resetGuideDismissal: Boolean
 
 internal fun MainActivity.DesktopHost.markCoreReady(message: String, channel: String = "CORE") {
     with(hostActivity) {
+        windowRecovery.reconnect()
         syncCoreWorkspaceVisibility()
         onboardingPrefs.edit()
             .putBoolean("core_setup_complete_v2", true)
@@ -521,6 +524,9 @@ internal fun MainActivity.DesktopHost.scheduleShizukuCoreRecovery(reason: String
     with(servicesState) {
         with(hostActivity) {
             if (!isRootLayerInitialized || isFinishing || isDestroyed) return
+            // A reconnect uses the already authorized daemon. It need not wait
+            // behind an unrelated wireless ADB attempt or a full core probe.
+            windowRecovery.reconnect()
             shizukuRecoveryRunnable?.let(rootLayer::removeCallbacks)
             val task = Runnable {
                 shizukuRecoveryRunnable = null

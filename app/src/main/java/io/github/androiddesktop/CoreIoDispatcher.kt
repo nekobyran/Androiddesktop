@@ -3,6 +3,7 @@ package io.github.androiddesktop
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.ThreadFactory
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -37,9 +38,12 @@ object CoreIoDispatcher {
             }
         },
     )
-    // Preserve order per display without serializing independent gestures.
-    private val inputLanes = Array(2) { lane ->
-        Executors.newSingleThreadExecutor { runnable ->
+    // Independent four-finger streams use the same lanes as their socket writers.
+    internal const val INPUT_LANE_COUNT = 4
+    internal fun inputLane(displayId: Int) = displayId and (INPUT_LANE_COUNT - 1)
+
+    private val inputLanes = Array(INPUT_LANE_COUNT) { lane ->
+        Executors.newSingleThreadScheduledExecutor { runnable ->
             Thread(runnable, "Androiddesktop-core-input-$lane").apply {
                 priority = Thread.NORM_PRIORITY + 1
                 isDaemon = true
@@ -63,7 +67,11 @@ object CoreIoDispatcher {
         windowStartExecutor.execute(block)
     }
 
+    fun continueInputAfter(displayId: Int, delayMs: Long, block: () -> Unit) {
+        inputLanes[inputLane(displayId)].schedule(Runnable(block), delayMs, TimeUnit.MILLISECONDS)
+    }
+
     fun executeInput(displayId: Int, block: () -> Unit) {
-        inputLanes[displayId and 1].execute(block)
+        inputLanes[inputLane(displayId)].execute(block)
     }
 }

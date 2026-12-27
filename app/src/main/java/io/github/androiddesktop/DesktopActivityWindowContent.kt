@@ -41,8 +41,10 @@ internal fun MainActivity.DesktopHost.addWindow(
     webAppEntry: String? = null,
     initialDocument: DesktopDocumentRequest? = null,
     scratchpad: Boolean = false,
+    restored: RestoredSurface? = null,
 ) {
     with(hostActivity) {
+        val openRequestedAt = SystemClock.uptimeMillis()
         val app = if (officeInitial == null && officeCreate == null && mediaInitial == null) {
             builtinDisplayApp(requestedApp)
         } else requestedApp
@@ -80,7 +82,7 @@ internal fun MainActivity.DesktopHost.addWindow(
 
         val id = windowSeq++
         val cascadeIndex = columnViews.size
-        val initialBounds = if (scratchpad) {
+        val initialBounds = restored?.floatingBounds ?: if (scratchpad) {
             windowManagementState.spaces.scratchpadId = id
             val inset = windowLayer.width / 10
             Rect(inset, dp(12), windowLayer.width - inset, windowLayer.height * 3 / 5)
@@ -89,7 +91,7 @@ internal fun MainActivity.DesktopHost.addWindow(
             id = id,
             app = app,
             initialFloatingBounds = initialBounds,
-            openFloating = scratchpad || customization.windowMode == DesktopWindowMode.Freeform,
+            openFloating = scratchpad || restored?.floatingBounds != null || customization.windowMode == DesktopWindowMode.Freeform,
             packGrid = !scratchpad && customization.windowMode == DesktopWindowMode.Rules &&
                 !isAgentApp(app) && minimizedWindowIds.isEmpty() && closingWindowIds.isEmpty(),
             // Keep settings in the narrowest preset that still fits the 800dp Nexus layout.
@@ -122,13 +124,14 @@ internal fun MainActivity.DesktopHost.addWindow(
         if (builtInOffice && officeCreate != null) pendingOfficeCreates[id] = officeCreate
         // 需求 16：本地 Web 应用入口必须挂在 addWindow 真正分配的 id 上。
         if (webAppEntry != null) pendingWebAppEntries[id] = webAppEntry
-        val view = buildColumnView(window, initialDocument)
+        val view = buildColumnView(window, initialDocument, openRequestedAt, restored)
         attachManagedWindow(id, view, initialBounds)
+        if (restored != null) return
         if (builtIn && customization.displayMode == DesktopDisplayMode.Android) {
             setMobileHostedFullscreen(id, view, true)
         }
 
-        refreshDockApps()
+        // applyWorkspaceState updates the dock once, after the final geometry is known.
         // Opening motion cancels bounds motion, so settle this new frame before animating its entrance.
         applyWorkspaceState(state, openingWindowId = id)
         if (workspaceStarted) animateWindowOpen(view, launchOriginRect)
@@ -200,7 +203,12 @@ private fun MainActivity.DesktopHost.attachKeymapOverlay(surface: FrameLayout, w
     }
 }
 
-private fun MainActivity.DesktopHost.buildColumnView(window: DesktopWindow, initialDocument: DesktopDocumentRequest?): BorderlessDesktopWindow {
+private fun MainActivity.DesktopHost.buildColumnView(
+    window: DesktopWindow,
+    initialDocument: DesktopDocumentRequest?,
+    openRequestedAt: Long,
+    restored: RestoredSurface?,
+): BorderlessDesktopWindow {
     with(hostActivity) {
         val surface = FrameLayout(this).apply {
             background = Material3Tokens.surface(Material3Tokens.Surface, dp(18))
@@ -528,6 +536,7 @@ private fun MainActivity.DesktopHost.buildColumnView(window: DesktopWindow, init
         } else if (targetPackage.isNotEmpty()) {
             val route = effectiveWindowRoute()
             var launchFailurePresented = false
+            var firstCommitPending = true
             val displayProfile = GlobalUiScale.profile(platformContext, customization.displayMode)
             val embedded = EmbeddedAppSurfaceView(
                 this, targetPackage, route, customization.privilegeChannel, window.app.userId,
@@ -538,9 +547,25 @@ private fun MainActivity.DesktopHost.buildColumnView(window: DesktopWindow, init
                 },
             ) { state ->
                 Log.i("AndroiddesktopRoute", "embedded windowId=${window.id} target=$targetPackage route=$route displayId=${state.displayId ?: -1} core=${state.coreConnected} launched=${state.launched} terminal=${state.terminalFailure} message=${state.message.take(480)}")
-                if (state.launched && isLauncherPanelInitialized && launcherPanel.visibility == View.VISIBLE) {
-                    toggleLauncher(false)
+                if (state.launched && windowFreezeController.onSurfaceReady(window.id)) {
+                    scheduleWindowFreezeCheck()
                 }
+                if (firstCommitPending && state.launched && state.sessionReadyMs != null &&
+                    android.os.Build.VERSION.SDK_INT >= 29 && windowLayer.isHardwareAccelerated
+                ) {
+                    firstCommitPending = false
+                    // Include view creation and layout, not just the virtual display session.
+                    windowLayer.viewTreeObserver.registerFrameCommitCallback {
+                        val elapsed = SystemClock.uptimeMillis() - openRequestedAt
+                        Log.i("AndroiddesktopPerf", "windowFirstCommit display=${state.displayId} " +
+                            "target=$targetPackage startMs=$openRequestedAt elapsedMs=$elapsed")
+                    }
+                    // A late Surface frame can arrive after its placeholder has
+                    // already been removed, leaving the host otherwise idle.
+                    windowLayer.invalidate()
+                }
+                // The originating launch already closed its own panel. A later frame
+                // or resize must not dismiss a search opened for the next window.
                 if (state.terminalFailure && !launchFailurePresented) {
                     if (!workspaceStarted) {
                         launchFailurePresented = true
@@ -568,7 +593,20 @@ private fun MainActivity.DesktopHost.buildColumnView(window: DesktopWindow, init
                 }
                 wirelessGuidePanel?.refreshStatus()
             }
+            if (restored != null) embedded.adoptSurface(restored.info, restored.portrait)
             embeddedSessions[window.id] = embedded
+            // Keep top-corner toolbar buttons inside a scaled-down application.
+            // Reuse the configured Material radius when the tile grows again.
+            val backdrop = surface.background as android.graphics.drawable.GradientDrawable
+            val normalRadius = backdrop.cornerRadius
+            surface.addOnLayoutChangeListener { view, left, top, right, bottom, _, _, _, _ ->
+                val shortEdge = minOf(right - left, bottom - top)
+                val radius = minOf(normalRadius, shortEdge * 0.07f)
+                if (shortEdge > 0 && radius != backdrop.cornerRadius) {
+                    backdrop.cornerRadius = radius
+                    view.invalidateOutline()
+                }
+            }
             surface.addView(
                 embedded,
                 FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
@@ -720,6 +758,10 @@ internal fun MainActivity.DesktopHost.createManagedWindow(id: Int, content: View
         context = this,
         windowId = id,
         onPointerHover = windowManagementState.pointer::offer,
+        onSecondaryWake = if (id in embeddedSessions) { windowId ->
+            windowFreezeController.wakeForInput(windowId)
+            scheduleWindowFreezeCheck()
+        } else null,
         onFocusRequested = { focusColumn(it) },
         onMinimizeRequested = { minimizeWindow(it) },
         onFullscreenRequested = { toggleFullscreenWindow(it) },

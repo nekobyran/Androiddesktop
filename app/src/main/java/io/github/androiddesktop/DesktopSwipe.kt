@@ -1,5 +1,6 @@
 package io.github.androiddesktop
 
+import android.graphics.Rect
 import android.view.MotionEvent
 import android.view.View
 import kotlin.math.abs
@@ -9,6 +10,7 @@ internal class DesktopSwipe {
     private val history = ArrayDeque<Sample>()
     private lateinit var start: Sample
     private var fingers = 0
+    private var splitAcrossApps = false
     val inProgress get() = fingers > 0
     private var density = 1f
     private var axis = 0
@@ -28,13 +30,22 @@ internal class DesktopSwipe {
 
     fun dispatch(host: MainActivity.DesktopHost, event: MotionEvent, cancelChild: (MotionEvent) -> Unit): Boolean {
         val action = event.actionMasked
-        if (action == MotionEvent.ACTION_DOWN) fingers = 0
+        if (action == MotionEvent.ACTION_DOWN) {
+            fingers = 0
+            splitAcrossApps = false
+        }
+        if (splitAcrossApps) return false
         if (action == MotionEvent.ACTION_POINTER_DOWN && fingers >= 0 && event.pointerCount in 3..4 &&
             host.isNiriManagerInitialized && host.isWindowLayerInitialized &&
             host.customization.workspaceGestures && host.customization.displayMode == DesktopDisplayMode.Desktop &&
             (!host.hasDismissibleDesktopOverlay() || host.windowManagementState.spaces.overview != null)
         ) {
             if (fingers == 0) {
+                if (host.windowManagementState.spaces.overview == null && independentAppTouches(host, event)) {
+                    // Preserve Android's per-child streams until all pointers lift.
+                    splitAcrossApps = true
+                    return false
+                }
                 val cancel = MotionEvent.obtain(event)
                 cancel.action = MotionEvent.ACTION_CANCEL
                 cancelChild(cancel)
@@ -67,6 +78,26 @@ internal class DesktopSwipe {
                 if (fingers > 0) finish(host, cancelled = true)
                 fingers = 0
             }
+        }
+        return true
+    }
+
+    private fun independentAppTouches(host: MainActivity.DesktopHost, event: MotionEvent): Boolean {
+        if (host.fullscreenFront || host.embeddedSessions.size < event.pointerCount) return false
+        val layer = host.windowLayer
+        val bounds = Rect()
+        val owners = HashSet<Int>(event.pointerCount)
+        for (i in 0 until event.pointerCount) {
+            val x = event.getX(i).toInt()
+            val y = event.getY(i).toInt()
+            for (index in layer.childCount - 1 downTo 0) {
+                val frame = layer.getChildAt(index) as? BorderlessDesktopWindow ?: continue
+                if (!frame.getGlobalVisibleRect(bounds) || !bounds.contains(x, y)) continue
+                if (frame.windowId !in host.embeddedSessions || y < bounds.top + frame.contentTopInsetPx()) return false
+                owners.add(frame.windowId)
+                break
+            }
+            if (owners.size != i + 1) return false
         }
         return true
     }

@@ -618,6 +618,7 @@ public final class ShellCoreMain {
                 try {
                     if ("display-resize-live".equals(parts[0])) session.resizeLive(width, height, density);
                     else session.resize(width, height, density);
+                    if (session.direct) return session.surfaceDescription();
                     return "OK trustedDisplay displayId=" + session.displayId
                             + " streamName=" + session.streamName
                             + " width=" + session.width
@@ -642,6 +643,20 @@ public final class ShellCoreMain {
                 try { session.setFrameLimit(limit, cpuPercent); return session.stats(); }
                 catch (Exception error) { return "ERR display-frame-limit " + errorChain(error); }
             }
+            case "display-idle-output": {
+                if (parts.length != 3 || !("true".equals(parts[2]) || "false".equals(parts[2]))) {
+                    return "ERR usage display-idle-output|displayId|idle";
+                }
+                final Integer id = parseInt(parts[1]);
+                final TrustedDisplaySession session = id == null ? null : displaySession(id);
+                if (session == null) return "ERR display session not found";
+                try {
+                    return session.setIdleComposition(Boolean.parseBoolean(parts[2]))
+                            ? "OK displayIdleOutput" : "ERR display not active";
+                } catch (ReflectiveOperationException | SecurityException error) {
+                    return "ERR display-idle-output " + error.getClass().getSimpleName();
+                }
+            }
             case "display-visibility": {
                 if (parts.length != 3 && parts.length != 4) return "ERR usage display-visibility|displayId|visible[|releaseDelayMs]";
                 final Integer id = parseInt(parts[1]);
@@ -655,6 +670,16 @@ public final class ShellCoreMain {
                     session.setVisible(Boolean.parseBoolean(parts[2]), delay);
                     return session.stats();
                 } catch (Exception error) { return "ERR display-visibility " + errorChain(error); }
+            }
+            case "display-retained": {
+                final List<TrustedDisplaySession> sessions;
+                synchronized (DISPLAY_SESSIONS) { sessions = new ArrayList<>(DISPLAY_SESSIONS.values()); }
+                StringBuilder reply = new StringBuilder("OK retained");
+                for (TrustedDisplaySession session : sessions) {
+                    String record = session.retainedSurface();
+                    if (record != null) reply.append('|').append(record);
+                }
+                return reply.toString();
             }
             case "display-stats": {
                 if (parts.length != 2) return "ERR usage display-stats|displayId";
@@ -729,12 +754,26 @@ public final class ShellCoreMain {
                         + " tasksRemoved=" + removedTasks
                         + " cleared=" + cleared;
             }
+            case "display-release-unclaimed":
             case "display-release-all": {
-                if (parts.length != 1) return "ERR usage display-release-all";
-                final List<TrustedDisplaySession> sessions;
+                boolean selective = "display-release-unclaimed".equals(operation);
+                if (parts.length != (selective ? 2 : 1)) return "ERR invalid reclaim arguments";
+                final HashSet<String> keep = new HashSet<>();
+                if (selective) {
+                    for (String key : parts[1].split(",", -1)) {
+                        if (!key.matches("[0-9]+:[0-9]+")) return "ERR invalid retained display";
+                        keep.add(key);
+                    }
+                }
+                final List<TrustedDisplaySession> sessions = new ArrayList<>();
                 synchronized (DISPLAY_SESSIONS) {
-                    sessions = new ArrayList<>(DISPLAY_SESSIONS.values());
-                    DISPLAY_SESSIONS.clear();
+                    Iterator<TrustedDisplaySession> it = DISPLAY_SESSIONS.values().iterator();
+                    while (it.hasNext()) {
+                        TrustedDisplaySession candidate = it.next();
+                        if (candidate.direct && keep.contains(candidate.displayId + ":" + candidate.instanceNanos)) continue;
+                        sessions.add(candidate);
+                        it.remove();
+                    }
                 }
                 for (TrustedDisplaySession session : sessions) {
                     if (!session.mirror) {
@@ -828,6 +867,7 @@ public final class ShellCoreMain {
                 }
             }
 
+            case "restore-task":
             case "launch": {
                 if (parts.length != 4) return "ERR usage launch|displayId|package|userId";
                 final Integer displayId = parseInt(parts[1]);
@@ -840,6 +880,10 @@ public final class ShellCoreMain {
                 if (session == null || session.mirror) return "ERR trusted display not owned id=" + displayId;
 
                 try {
+                    if ("restore-task".equals(parts[0])) {
+                        if (!session.canRestoreTask(pkg, userId)) return "ERR inactive or different display owner";
+                        if (!ActivityTaskRouter.canRelaunch(displayId, pkg, userId)) return "ERR task already exists";
+                    }
                     final String result = ActivityTaskRouter.launchOnDisplay(displayId, pkg, userId);
                     if (result.startsWith("OK")) {
                         ActivityTaskRouter.applyDisplayConfiguration(displayId, session.density, session.fontScale);
@@ -913,9 +957,16 @@ public final class ShellCoreMain {
                                 !ActivityTaskRouter.isTaskOnDisplay(displayId, pkg, userId)) {
                             return "ERR not a local display task";
                         }
-                        return taskCpuSample(pkg, userId);
+                        TaskCpuSample usage = TaskCpuSample.read(pkg, userId);
+                        return usage == null ? "ERR no matching task process"
+                                : "OK " + usage.started + " " + usage.cpuMs + " " + usage.elapsedMs;
                     }
-                    return ActivityTaskRouter.taskStatus(displayId, pkg, userId);
+                    String result = ActivityTaskRouter.taskStatus(displayId, pkg, userId);
+                    if (result.startsWith("OK")) {
+                        TrustedDisplaySession session = displaySession(displayId);
+                        if (session != null && session.direct) session.setTaskOwner(pkg, userId);
+                    }
+                    return result;
                 } catch (Throwable error) {
                     return "ERR task-router " + errorChain(error);
                 }
@@ -955,7 +1006,8 @@ public final class ShellCoreMain {
                 catch (Exception error) { return "ERR tap " + errorChain(error); }
             }
             case "touch": {
-                if (parts.length != 7) return "ERR usage touch|displayId|action|x|y|downTime|eventTime";
+                final boolean keepFocus = parts.length == 8 && "keep-focus".equals(parts[7]);
+                if (parts.length != 7 && !keepFocus) return "ERR usage touch|displayId|action|x|y|downTime|eventTime[|keep-focus]";
                 final Integer displayId = parseInt(parts[1]);
                 final Integer action = parseInt(parts[2]);
                 final Integer x = parseInt(parts[3]);
@@ -971,13 +1023,7 @@ public final class ShellCoreMain {
                     if (displayId != 0) return "ERR trusted display not owned id=" + displayId;
                     return InputInjector.touch(displayId, action, x, y, downTime, eventTime);
                 }
-                final InputPoint point = session.mapInput(x, y, false);
-                if (point == null) return "ERR touch outside mirrored content";
-                try {
-                    return session.touch(action, point.x, point.y, downTime, eventTime);
-                } catch (Exception error) {
-                    return "ERR touch " + errorChain(error);
-                }
+                return deliverTouch(session, action, x, y, downTime, eventTime, keepFocus);
             }
             case "key": {
                 if (parts.length != 3) return "ERR usage key|displayId|keyCode";
@@ -1388,6 +1434,10 @@ public final class ShellCoreMain {
                     @Override public boolean restore(int taskId, int displayId) {
                         return restoreTaskDisplay(taskId, displayId);
                     }
+                    @Override public void onTaskRemoved(int displayId) {
+                        TrustedDisplaySession session = displaySession(displayId);
+                        if (session != null && session.direct) session.invalidateTouchOwner();
+                    }
                 });
 
             } catch (Throwable error) {
@@ -1435,9 +1485,8 @@ public final class ShellCoreMain {
         static String launchOnDisplay(int displayId, String packageName, int userId) {
             try { CloneProvisioner.ensureStartedForLaunch(userId, packageName); }
             catch (Exception error) { return "ERR clone-profile-start " + errorChain(error); }
-            final Intent launchIntent = resolveLaunchIntent(packageName, userId);
+            final Intent launchIntent = displayLaunchIntent(packageName, userId);
             if (launchIntent == null) return "ERR launcher activity not found for " + packageName;
-            launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
             final Bundle options = new Bundle();
             options.putInt(KEY_LAUNCH_DISPLAY_ID, displayId);
             final int startResult;
@@ -1597,6 +1646,9 @@ public final class ShellCoreMain {
                 return "ERR task-status target=" + packageName + " root=" + safe(nodeName(base, baseComponent))
                         + " top=" + safe(top.flattenToShortString()) + " on display=" + displayId;
             }
+            // A launcher trampoline can finish and leave a new task on the same
+            // owned display. Follow the actual task confirmed at first draw.
+            TASK_OWNERSHIP.own(taskId(task), displayId);
             final boolean redirected = !topMatches;
             return "OK taskStatus displayId=" + displayId
                     + " taskId=" + taskId(task)
@@ -1816,6 +1868,28 @@ public final class ShellCoreMain {
             }
             return task.id;
         }
+        private static Intent displayLaunchIntent(String packageName, int userId) {
+            // AOSP DocumentsUI's launcher restores a recent Files task, even on
+            // another display. Its exported MAIN activity accepts a separate task.
+            if (packageName.equals("com.android.documentsui") || packageName.equals("com.google.android.documentsui")) {
+                Intent files = new Intent(Intent.ACTION_MAIN).setClassName(
+                        packageName, "com.android.documentsui.files.FilesActivity");
+                try {
+                    PackageManager pm = contextForUser(userId).getPackageManager();
+                    android.content.pm.ResolveInfo target = pm.resolveActivity(files, 0);
+                    if (target != null && target.activityInfo != null && target.activityInfo.exported) {
+                        return files.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NEW_DOCUMENT
+                                | Intent.FLAG_ACTIVITY_MULTIPLE_TASK);
+                    }
+                } catch (ReflectiveOperationException error) {
+                    throw new IllegalStateException("cannot resolve Files activity", error);
+                }
+            }
+            Intent launch = resolveLaunchIntent(packageName, userId);
+            return launch == null ? null : launch.addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+        }
+
         private static Intent resolveLaunchIntent(String packageName, int userId) {
             try {
                 final Context userContext = contextForUser(userId);
@@ -1885,6 +1959,18 @@ public final class ShellCoreMain {
                 if (belongsToPackage(task, packageName)) return task;
             }
             return null;
+        }
+
+        // Never move a surviving app from the phone or replace another task.
+        static boolean canRelaunch(int displayId, String packageName, int userId) throws Exception {
+            final List<?> tasks = (List<?>) getTasks(-1);
+            for (Object item : tasks) {
+                if (!(item instanceof ActivityManager.RunningTaskInfo)) continue;
+                ActivityManager.RunningTaskInfo task = (ActivityManager.RunningTaskInfo) item;
+                if (TASK_DISPLAY_ID.getInt(task) == displayId ||
+                        (TASK_USER_ID.getInt(task) == userId && belongsToPackage(task, packageName))) return false;
+            }
+            return true;
         }
 
         static boolean isTaskOnDisplay(int displayId, String packageName, int userId) {
@@ -2000,14 +2086,30 @@ public final class ShellCoreMain {
         }
 
         static String touch(int displayId, int action, int x, int y, long downTime, long eventTime, boolean waitForFinish) {
-            final MotionEvent event = MotionEvent.obtain(
-                    downTime,
-                    eventTime,
-                    action,
-                    Math.max(0, x),
-                    Math.max(0, y),
-                    0
-            );
+            return touch(displayId, action, x, y, downTime, eventTime, waitForFinish, false);
+        }
+
+        // AOSP MotionEvent.FLAG_NO_FOCUS_CHANGE (API 31). Without it a second
+        // display can clear the first app's pressed state before ACTION_UP.
+        private static final int NO_FOCUS_CHANGE = 0x40;
+
+        static String touch(int displayId, int action, int x, int y, long downTime, long eventTime,
+                            boolean waitForFinish, boolean keepFocus) {
+            final MotionEvent event;
+            if (keepFocus && action == MotionEvent.ACTION_DOWN && Build.VERSION.SDK_INT >= 31) {
+                MotionEvent.PointerProperties finger = new MotionEvent.PointerProperties();
+                finger.id = 0;
+                finger.toolType = MotionEvent.TOOL_TYPE_FINGER;
+                MotionEvent.PointerCoords point = new MotionEvent.PointerCoords();
+                point.x = x;
+                point.y = y;
+                point.size = point.pressure = 1f;
+                event = MotionEvent.obtain(downTime, eventTime, action, 1,
+                        new MotionEvent.PointerProperties[]{finger}, new MotionEvent.PointerCoords[]{point},
+                        0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, NO_FOCUS_CHANGE);
+            } else {
+                event = MotionEvent.obtain(downTime, eventTime, action, Math.max(0, x), Math.max(0, y), 0);
+            }
             try {
                 event.setSource(InputDevice.SOURCE_TOUCHSCREEN);
                 SET_DISPLAY_ID.invoke(event, displayId);
@@ -2446,31 +2548,6 @@ public final class ShellCoreMain {
         throw new IllegalStateException("legacy mirror session ids exhausted");
     }
 
-    // Read only the named display owner's process, using the kernel's clock
-    // rate as in AOSP ProcessCpuTracker. No per-frame work or persistent poller.
-    @SuppressLint("PrivateApi")
-    private static String taskCpuSample(String pkg, int userId) throws Exception {
-        final Method pidsForCommands = Process.class.getMethod("getPidsForCommands", String[].class);
-        final int[] pids = (int[]) pidsForCommands.invoke(null, (Object) new String[] {pkg});
-        if (pids == null) return "ERR no process for task";
-        for (int pid : pids) {
-            final String path = "/proc/" + pid;
-            if (Os.stat(path).st_uid / 100000 != userId) continue;
-            try (BufferedReader reader = new BufferedReader(new InputStreamReader(
-                    new FileInputStream(path + "/stat"), StandardCharsets.US_ASCII))) {
-                final String stat = reader.readLine();
-                if (stat == null) continue;
-                // Field 3 starts after the parenthesized command. Fields 14/15
-                // are user/system time and 22 is the process start tick.
-                final String[] fields = stat.substring(stat.lastIndexOf(')') + 2).split(" ");
-                final long ticks = Long.parseLong(fields[11]) + Long.parseLong(fields[12]);
-                final long hz = Os.sysconf(android.system.OsConstants._SC_CLK_TCK);
-                return "OK " + fields[19] + " " + (ticks * 1000L / hz) + " " + android.os.SystemClock.uptimeMillis();
-            }
-        }
-        return "ERR no matching task process";
-    }
-
     static String createSurfaceDisplay(String token, int width, int height, int density, int fps) {
         if (coreAuthToken == null || !validStreamToken(token)) return "unavailable";
         try {
@@ -2478,9 +2555,7 @@ public final class ShellCoreMain {
             synchronized (DISPLAY_SESSIONS) {
                 DISPLAY_SESSIONS.put(session.displayId, session);
             }
-            return "OK trustedDisplay displayId=" + session.displayId + " streamName=" + session.streamName
-                    + " width=" + width + " height=" + height + " density=" + density + " fps=" + fps
-                    + " codec=surface trusted=" + session.trusted;
+            return session.surfaceDescription();
         } catch (Exception error) {
             return "ERR direct display " + errorChain(error);
         }
@@ -2490,6 +2565,31 @@ public final class ShellCoreMain {
         if (coreAuthToken == null || !validStreamToken(token)) return false;
         TrustedDisplaySession session = displaySession(id);
         return session != null && session.bindSurface(surface);
+    }
+
+    static String touchSurface(String token, int id, int action, int x, int y, long downTime,
+                               long eventTime, boolean keepFocus) {
+        if (coreAuthToken == null || !validStreamToken(token)) return "ERR auth";
+        final TrustedDisplaySession session = displaySession(id);
+        if (session == null || !session.direct) return "ERR inactive local display";
+        if (action < MotionEvent.ACTION_DOWN || action > MotionEvent.ACTION_CANCEL ||
+                x < 0 || y < 0 || downTime < 0 || eventTime < downTime) return "ERR invalid touch";
+        if (action == MotionEvent.ACTION_DOWN && !session.hasTouchOwner()) return "ERR task-ended";
+        synchronized (session) {
+            if (!session.visible) return "ERR inactive local display";
+            return deliverTouch(session, action, x, y, downTime, eventTime, keepFocus);
+        }
+    }
+
+    private static String deliverTouch(TrustedDisplaySession session, int action, int x, int y,
+                                       long downTime, long eventTime, boolean keepFocus) {
+        try {
+            InputPoint point = session.mapInput(x, y, session.direct && action != MotionEvent.ACTION_DOWN);
+            if (point == null) return "ERR touch outside display content";
+            return session.touch(action, point.x, point.y, downTime, eventTime, keepFocus);
+        } catch (Exception error) {
+            return "ERR touch " + errorChain(error);
+        }
     }
 
     static boolean validStreamToken(String supplied) {

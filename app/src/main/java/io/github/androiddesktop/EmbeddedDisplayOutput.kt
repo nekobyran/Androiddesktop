@@ -16,6 +16,7 @@ import android.view.SurfaceView
 import android.view.TextureView
 import android.view.View
 import androidx.annotation.RequiresApi
+import java.util.concurrent.Executors
 
 /**
  * Window output for decoded third-party frames.
@@ -97,7 +98,16 @@ private class SurfaceDisplayOutput(
     override val sameLayer: Boolean get() = false
     override val surface: Surface? get() = surfaceView.holder.surface.takeIf { it.isValid }
 
-    override fun setBufferSize(width: Int, height: Int) = Unit
+    private var bufferWidth = 0
+    private var bufferHeight = 0
+
+    override fun setBufferSize(width: Int, height: Int) {
+        if (bufferWidth == width && bufferHeight == height) return
+        bufferWidth = width
+        bufferHeight = height
+        if (width == 0 || height == 0) surfaceView.holder.setSizeFromLayout()
+        else surfaceView.holder.setFixedSize(width, height)
+    }
 
     override fun surfaceCreated(holder: SurfaceHolder) {
         if (Build.VERSION.SDK_INT >= 30) {
@@ -128,19 +138,22 @@ private class SurfaceDisplayOutput(
             onResult(false)
             return
         }
-        try {
-            PixelCopy.request(
-                current,
-                target,
-                { result -> onResult(result == PixelCopy.SUCCESS) },
-                mainHandler,
-            )
-        } catch (error: IllegalArgumentException) {
-            Log.w(TAG, "PixelCopy rejected target=${target.width}x${target.height}", error)
-            onResult(false)
-        } catch (error: IllegalStateException) {
-            Log.w(TAG, "PixelCopy failed for current surface", error)
-            onResult(false)
+        // Android 12 copies synchronously in request(), then posts the listener.
+        // Keep readback off the UI and input queues, including during mass restores.
+        copies.execute {
+            if (!current.isValid) {
+                mainHandler.post { onResult(false) }
+                return@execute
+            }
+            try {
+                PixelCopy.request(current, target, { onResult(it == PixelCopy.SUCCESS) }, mainHandler)
+            } catch (error: IllegalArgumentException) {
+                Log.w(TAG, "PixelCopy rejected target=${target.width}x${target.height}", error)
+                mainHandler.post { onResult(false) }
+            } catch (error: IllegalStateException) {
+                Log.w(TAG, "PixelCopy failed for current surface", error)
+                mainHandler.post { onResult(false) }
+            }
         }
     }
 
@@ -150,6 +163,9 @@ private class SurfaceDisplayOutput(
 
     private companion object {
         const val TAG = "EmbeddedDisplayOutput"
+        val copies = Executors.newSingleThreadExecutor { task ->
+            Thread(task, "Androiddesktop-frame-copy").apply { isDaemon = true }
+        }
     }
 }
 

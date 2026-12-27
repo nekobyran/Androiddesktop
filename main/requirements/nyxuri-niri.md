@@ -828,7 +828,7 @@ Android 15 模拟器通过 SettingsStateConsistencyTest.themeSchemeSelection。�
 
 对照程序 Compare-WallpaperFrames.py 的 compat 模式读取 [Qt 原始参考帧](../../test/longterm/wallpaper-qt.rgba.gz)及本次的安卓帧。两者均为无损压缩。每种效果按 60 Hz 取 61 个时间点，画面 64 × 40 像素，红色底图切换到蓝青棋盘图。七组参考帧的头尾均与源图一致。
 
-## 0.8.3 真机与 Qt 的字节核对
+## 0.8.5 真机与 Qt 的字节核对
 
 在 Android 12 的独立测试包采集图层数据。设置行和分段按钮与 Qt Quick 6.10.2 软件绘制结果比较，兼容壁纸转场与原 QSB 经 Qt 的 D3D11 后端绘制的参考帧比较。原始图层数据均使用无损压缩。
 

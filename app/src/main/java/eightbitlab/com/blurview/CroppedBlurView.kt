@@ -74,6 +74,9 @@ class CroppedBlurView(context: Context) : BlurView(context) {
     ) : BlurController {
         private val node = RenderNode("Desktop chrome cropped blur")
         private val targetToView = Matrix()
+        private val recordedTransform = Matrix()
+        private var recordedTarget: RenderNode? = null
+        private var recordedEffect: RenderEffect? = null
         private val targetBounds = RectF()
         private var enabled = true
         private var overlay = Color.TRANSPARENT
@@ -111,18 +114,28 @@ class CroppedBlurView(context: Context) : BlurView(context) {
                 node.discardDisplayList()
                 return
             }
-            node.setPosition(left, top, right, bottom)
+            // A display list references the live target node. Pure focus changes do
+            // not alter the crop; custom painting and frame drawables still rerecord.
+            val source = target.renderNode
+            val cacheable = view.drawBelow == null && clear == null
+            val moved = node.setPosition(left, top, right, bottom)
+            if (cacheable && !moved && node.hasDisplayList() && recordedTarget === source &&
+                recordedEffect === effect && recordedTransform == targetToView
+            ) return
             val recording = node.beginRecording()
             recording.translate(-left.toFloat(), -top.toFloat())
             val checkpoint = recording.save()
             recording.concat(targetToView)
             clear?.draw(recording)
-            recording.drawRenderNode(target.renderNode)
+            recording.drawRenderNode(source)
             recording.restoreToCount(checkpoint)
             view.drawBelow?.invoke(recording)
             node.endRecording()
             // Reapply the cached effect for Android 12's RenderNode transform invalidation.
             node.setRenderEffect(effect)
+            recordedTarget = if (cacheable) source else null
+            recordedEffect = effect
+            recordedTransform.set(targetToView)
         }
 
         override fun draw(canvas: Canvas): Boolean {

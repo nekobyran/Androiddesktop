@@ -4,6 +4,7 @@ import android.app.KeyguardManager
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.pm.ApplicationInfo
 import android.graphics.Bitmap
 import android.graphics.Paint
@@ -59,15 +60,6 @@ class EmbeddedAppSurfaceView(
         val foregroundResumeMs: Double? = null,
     )
 
-    private data class TouchInput(
-        val displayId: Int,
-        val action: Int,
-        val x: Int,
-        val y: Int,
-        val downTimeMs: Long,
-        val eventTimeMs: Long,
-    )
-
     private val coreClient = PrivilegedCoreClient(context)
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -82,10 +74,30 @@ class EmbeddedAppSurfaceView(
     private var sessionDensityDpi = initialDensityDpi
     private var sessionFontScale = initialFontScale
 
-    // A small external display still needs a phone-sized logical short edge.
-    // Never change the device density or enlarge the backing buffer.
-    private fun fittedDensity(width: Int, height: Int): Int =
-        minOf(sessionDensityDpi, minOf(width, height) * 160 / 360).coerceIn(80, 1000)
+    private var needsLargerViewport = false
+    private var portraitLauncher = false
+    private val portraitTile get() = portraitLauncher && compactViewport && !output.sameLayer
+    private fun fixedPortraitLauncher(): Boolean {
+        if (output.sameLayer || targetUserId != android.os.Process.myUid() / 100_000) return false
+        val pm = context.packageManager
+        return when (pm.getLaunchIntentForPackage(targetPackage)?.resolveActivityInfo(pm, 0)?.screenOrientation) {
+            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT, ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT,
+            ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT, ActivityInfo.SCREEN_ORIENTATION_USER_PORTRAIT -> true
+            else -> false
+        }
+    }
+    // An app can draw its old page for several seconds during a configuration
+    // change. On three-row grids use a usable layout from the outset instead
+    // of assuming the first nonblack buffer belongs to the new configuration.
+    private val compactViewport get() = outerWidth >= outerHeight && outerHeight in 1 until COMPACT_HEIGHT &&
+        (needsLargerViewport || (outerHeight < SMALL_TILE_HEIGHT && !output.sameLayer))
+    private fun fittedDensity(width: Int, height: Int): Int {
+        val shortEdge = minOf(width, height)
+        // Keep controls usable after compositor downscaling, without making a
+        // tablet layout out of a small tile.
+        val targetDp = if (compactViewport) 480 else 360
+        return minOf(sessionDensityDpi, shortEdge * 160 / targetDp).coerceIn(80, 1000)
+    }
 
     private val output = EmbeddedDisplayOutput.create(
         context,
@@ -123,9 +135,13 @@ class EmbeddedAppSurfaceView(
     private var appliedLimit = -1
     private var appliedCpu = -1
     private var lastInteractionMs = 0L
+    private val idleSampler = DirectIdleSampler(mainHandler, coreClient, targetPackage, targetUserId,
+        context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0)
+    internal val idleRetryDelayMs get() = idleSampler.retryDelayMs
+    @Volatile private var idleOutputRequested = false
     private val displayVisibilityLock = Any()
     private var minimizedReleaseDelayMs = 8_000L
-    private var unfocusedSinceMs = 0L
+    private var unfocusedSinceMs = SystemClock.uptimeMillis()
     /** 需求 01：失焦冻结是独立维度，不覆盖最小化（foregroundRequested）与失焦限帧状态。 */
     @Volatile private var frozen = false
     private val freezeResumeCallbacks = mutableListOf<() -> Unit>()
@@ -157,6 +173,7 @@ class EmbeddedAppSurfaceView(
     private var foregroundResumeStartNanos = 0L
     private var lastForegroundResumeMs: Double? = null
         private var lastDisplayCreateMs: Double? = null
+    private var pendingLaunchDisplay: Int? = null
     private var launchAccepted = false
     private var lastLaunchResponse = ""
     private var decodedFrameSeen = false
@@ -172,9 +189,12 @@ class EmbeddedAppSurfaceView(
     /** Actual fitted Surface size. Touch events arrive in this coordinate space. */
     private var lastViewWidth = 0
     private var lastViewHeight = 0
-    private val touchQueueLock = Any()
-    private val touchQueue = ArrayDeque<TouchInput>()
-    private var touchDrainScheduled = false
+    private val touches = WindowTouchQueue(coreClient, targetPackage, debugLogging) { display ->
+        mainHandler.post { handleMissingTouchTarget(display) }
+    }
+    private var requireFreshTouch = false
+    private var lastTouchX = -1
+    private var lastTouchY = -1
 
 
 
@@ -193,7 +213,7 @@ class EmbeddedAppSurfaceView(
             forwardTouch(event)
             true
         }
-        addView(output.view, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        addView(output.view, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT, Gravity.CENTER))
 
         launchPlaceholder.apply {
             alpha = 1f
@@ -222,9 +242,9 @@ class EmbeddedAppSurfaceView(
 
     private fun onOutputReady(width: Int, height: Int) {
         if (released) return
-        lastViewWidth = width.coerceAtLeast(1)
-        lastViewHeight = height.coerceAtLeast(1)
-        if (sessionInfo == null) sessionStartNanos = SystemClock.elapsedRealtimeNanos()
+        // A fixed-size buffer can be larger than the view receiving MotionEvents.
+        lastViewWidth = output.view.width.takeIf { it > 0 } ?: width.coerceAtLeast(1)
+        lastViewHeight = output.view.height.takeIf { it > 0 } ?: height.coerceAtLeast(1)
         val existing = sessionInfo
         when {
             existing == null && !startInFlight -> {
@@ -244,13 +264,52 @@ class EmbeddedAppSurfaceView(
         super.onSizeChanged(width, height, oldWidth, oldHeight)
         outerWidth = width
         outerHeight = height
+        lastViewWidth = width
+        lastViewHeight = height
         output.view.requestLayout()
-        if (launchAccepted && sessionInfo != null) scheduleTrustedResize(width, height)
+        if (launchAccepted && sessionInfo != null) {
+            val size = requestedSize()
+            scheduleTrustedResize(size[0], size[1])
+        }
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+        val w = measuredWidth - paddingLeft - paddingRight
+        val h = measuredHeight - paddingTop - paddingBottom
+        if (portraitLauncher && !output.sameLayer && w > h && h in 1 until COMPACT_HEIGHT &&
+            (needsLargerViewport || h < SMALL_TILE_HEIGHT)
+        ) {
+            // Use the same centered fit as Android's rotated display, without
+            // an orientation change interrupting the first gesture on focus.
+            output.view.measure(MeasureSpec.makeMeasureSpec((h.toFloat() * h / w).roundToInt(), MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY))
+        }
     }
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
         super.onLayout(changed, left, top, right, bottom)
-        output.view.layout(paddingLeft, paddingTop, width - paddingRight, height - paddingBottom)
+        lastViewWidth = output.view.width
+        lastViewHeight = output.view.height
+    }
+
+    // Only ordinary direct-display windows can rejoin a surviving service.
+    // Never replay a file, share intent or the gesture preceding process death.
+    internal fun retainedSurface() = sessionInfo?.takeIf {
+        !released && initialLaunch == null && it.codec == "surface" && it.instanceNanos > 0L &&
+            sessionFirstFrameConfirmed && launchAccepted
+    }
+    internal val portraitOnLaunch get() = portraitLauncher
+
+    internal fun adoptSurface(info: PrivilegedCoreClient.TrustedDisplayInfo, portrait: Boolean) {
+        check(sessionInfo == null && !isAttachedToWindow && info.codec == "surface")
+        sessionInfo = info
+        portraitLauncher = portrait
+        launchAccepted = true
+        sessionFirstFrameConfirmed = true
+        sessionStartNanos = SystemClock.elapsedRealtimeNanos()
+        foregroundResumeStartNanos = sessionStartNanos
+        currentState = State(info.displayId, true, false, "正在接回原应用窗口")
     }
 
     fun releaseSession() {
@@ -599,6 +658,11 @@ class EmbeddedAppSurfaceView(
         mainHandler.postDelayed(runnable, 3_000L)
     }
 
+    private val coldStart = LocalWindowStart(targetPackage)
+    private val warmStart = LocalWindowStart(resuming = true)
+    private var attachingGeneration = -1L
+    private var startWhenVisible = false
+
     private fun startTrustedSession(viewWidth: Int, viewHeight: Int) {
         if (released || startInFlight || !output.isReady) return
         startInFlight = true
@@ -616,11 +680,28 @@ class EmbeddedAppSurfaceView(
         lastForegroundResumeMs = null
         publish(State(null, false, false, "正在验证 uid=2000 shell core…"))
 
+        startWhenVisible = false
+        coldStart.finish()
+        coldStart.submit(context) {
+            if (released || !output.isReady || !foregroundRequested) {
+                startWhenVisible = !released
+                startInFlight = false
+                coldStart.finish()
+            } else {
+                // A burst may have changed the grid before this app got its turn.
+                val size = requestedSize()
+                createWindowDisplay(size[0].takeIf { it > 0 } ?: viewWidth, size[1].takeIf { it > 0 } ?: viewHeight)
+            }
+        }
+    }
+
+    private fun createWindowDisplay(viewWidth: Int, viewHeight: Int) {
         val requestedWidth = alignEven(viewWidth.coerceIn(MIN_DISPLAY_EDGE, MAX_DISPLAY_EDGE))
         val requestedHeight = alignEven(viewHeight.coerceIn(MIN_DISPLAY_EDGE, MAX_DISPLAY_EDGE))
         val requestedFps = (sharedFrameBudgetFps.takeIf { it > 0 }
             ?: display?.refreshRate?.roundToInt() ?: DEFAULT_FPS).coerceIn(15, MAX_FPS)
 
+        val compact = compactViewport
         CoreIoDispatcher.executeWindowStart {
             val coreStatus = ensureShellCore()
             if (!coreStatus.ready) {
@@ -629,6 +710,7 @@ class EmbeddedAppSurfaceView(
                     post {
                         startInFlight = false
                         if (released) return@post
+                        coldStart.finish()
                         publish(State(null, false, false, "CORE 启动仍在继续 · ${coreStatus.detail}"))
                         // Settlement may arrive while this UI commit is queued. Do not lose its
                         // retry edge merely because startInFlight was true when it was delivered.
@@ -639,6 +721,7 @@ class EmbeddedAppSurfaceView(
                 post {
                     startInFlight = false
                     if (released) return@post
+                    coldStart.finish()
                     // CORE 未就绪不是窗口的终态：保留窗口与占位图，等授权/Shizuku 起来后
                     // 自动重试。此前这里直接 terminal，第三方窗口会一直停在应用图标。
                     publish(
@@ -660,11 +743,13 @@ class EmbeddedAppSurfaceView(
                 return@executeWindowStart
             }
 
+            val portrait = fixedPortraitLauncher()
+            val swap = portrait && compact && requestedWidth > requestedHeight
             val createStart = SystemClock.elapsedRealtimeNanos()
             val created = runCatching {
                 coreClient.createTrustedDisplay(
-                    requestedWidth,
-                    requestedHeight,
+                    if (swap) requestedHeight else requestedWidth,
+                    if (swap) requestedWidth else requestedHeight,
                     fittedDensity(requestedWidth, requestedHeight),
                     requestedFps,
                     localSurface = !output.sameLayer,
@@ -696,27 +781,46 @@ class EmbeddedAppSurfaceView(
             post {
                 if (released || !output.isReady) {
                     startInFlight = false
+                    coldStart.finish()
                     CoreIoDispatcher.executeDisplay { coreClient.releaseTrustedDisplay(info.displayId) }
                     return@post
                 }
                 sessionInfo = info
                 updateOutputBufferSize(info)
                 scheduleWindowResourcePolicy()
-                requestLayout()
+                portraitLauncher = portrait
+                if (info.codec != "surface" || portraitTile) requestLayout()
                 lastDisplayCreateMs = createMs
                 publish(
                     State(
                         displayId = info.displayId,
                         coreConnected = true,
                         launched = false,
-                        message = "${displayLabel(info)} · ${info.width}×${info.height}@${info.fps} · 正在连接 AVC 流…",
+                        message = if (info.codec == "surface") "${displayLabel(info)} · 正在连接窗口画面…"
+                            else "${displayLabel(info)} · ${info.width}×${info.height}@${info.fps} · 正在连接 AVC 流…",
                         displayCreateMs = createMs,
                     ),
                 )
                 startDecoder(info, coreStatus.detail)
             }
         }
-        }
+    }
+
+    private var gridResizeAfter = 0L
+    private var contentChangedAtMs = 0L
+    @Volatile private var gridRevision = 0
+
+    // The view follows the open animation immediately. Collapse consecutive
+    // grid changes into a single VirtualDisplay configuration for older tiles.
+    internal fun deferGridResize() {
+        if (sessionInfo?.codec != "surface") return
+        gridRevision++
+        // Under pressure Android can deliver successive opens half a second
+        // apart. Reconfiguring between them can tear down an app mid-launch.
+        gridResizeAfter = SystemClock.uptimeMillis() + 680L
+        resizeRunnable?.let(output.view::removeCallbacks)
+        resizeRunnable = null
+    }
 
     private fun scheduleTrustedResize(viewWidth: Int, viewHeight: Int) {
         if (renderingSuspended || resizeRunnable != null || resizeInFlight) return
@@ -751,7 +855,9 @@ class EmbeddedAppSurfaceView(
             resizeTrustedSession(latestPlan[0], latestPlan[1])
         }
         resizeRunnable = task
-        output.view.postOnAnimation(task)
+        val wait = gridResizeAfter - SystemClock.uptimeMillis()
+        if (wait > 0L) output.view.postOnAnimationDelayed(task, wait)
+        else output.view.postOnAnimation(task)
     }
 
     private fun resizeTrustedSession(requestedWidth: Int, requestedHeight: Int) {
@@ -759,6 +865,7 @@ class EmbeddedAppSurfaceView(
         if (released || resizeInFlight || !foregroundRequested || renderingSuspended ||
             !launchAccepted || !output.isReady) return
         if (!requiresDisplayResize(previous, requestedWidth, requestedHeight)) return
+        resumeIdleOutput()
         resizeInFlight = true
         performTrustedResize(previous, requestedWidth, requestedHeight)
     }
@@ -790,7 +897,16 @@ class EmbeddedAppSurfaceView(
                 }
             }
         }
+        val revision = gridRevision
         CoreIoDispatcher.executeDisplay {
+            if (revision != gridRevision) {
+                post {
+                    resizeInFlight = false
+                    val latest = requestedSize()
+                    scheduleTrustedResize(latest[0], latest[1])
+                }
+                return@executeDisplay
+            }
             val resized = runCatching {
                 coreClient.resizeTrustedDisplay(
                     displayId = previous.displayId,
@@ -846,6 +962,8 @@ class EmbeddedAppSurfaceView(
                 }
 
                 sessionInfo = next
+                contentChangedAtMs = SystemClock.uptimeMillis()
+                idleSampler.reset()
                 updateOutputBufferSize(next)
                 WindowPerfMetrics.recordResizeCoreMs(elapsedMs)
                 val visualMs = if (requestNanos > 0L) {
@@ -859,8 +977,10 @@ class EmbeddedAppSurfaceView(
                     "resizeLatency coreMs=${"%.2f".format(elapsedMs)} visualMs=${"%.2f".format(visualMs)}",
                 )
                 resizeSnapshotCoreDone = true
-                if (directAttached) hideResizeSnapshot()
-                requestLayout()
+                if (directAttached) {
+                    hideResizeSnapshot()
+                    if (sessionFirstFrameConfirmed) checkCompactContent(next)
+                } else requestLayout()
                 lastDisplayCreateMs = elapsedMs
                 publish(
                     currentState.copy(
@@ -882,6 +1002,33 @@ class EmbeddedAppSurfaceView(
                 if (requested[0] > 0 && requested[1] > 0) scheduleTrustedResize(requested[0], requested[1])
             }
         }
+    }
+
+    private fun checkCompactContent(info: PrivilegedCoreClient.TrustedDisplayInfo, settled: Boolean = false) {
+        if (compactViewport || info.height >= COMPACT_HEIGHT || info.width < info.height) return
+        // Only retry small, blank, still-current surfaces. Most tiles need no extra
+        // graphics memory. Do not reconfigure a window in the middle of a gesture.
+        val render = renderingGeneration
+        val gesture = lastInteractionMs
+        fun current() = !released && sessionInfo === info && render == renderingGeneration &&
+            gesture == lastInteractionMs && directAttached && !resizeInFlight && foregroundRequested && !frozen
+        mainHandler.postDelayed({
+            if (!current() || compactViewport) return@postDelayed
+            val sample = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888)
+            output.copyFrame(sample) { copied ->
+                val blank = copied && current() && !WindowFrameCache.isVisibleFrame(sample)
+                sample.recycle()
+                if (blank) expandCompactViewport()
+                else if (!settled && current()) checkCompactContent(info, settled = true)
+            }
+        }, if (settled) 7_500L else 850L)
+    }
+
+    private fun expandCompactViewport() {
+        if (compactViewport || outerHeight !in 1 until COMPACT_HEIGHT || outerWidth < outerHeight) return
+        needsLargerViewport = true
+        val size = requestedSize()
+        scheduleTrustedResize(size[0], size[1])
     }
 
     private fun requiresDisplayResize(
@@ -945,6 +1092,7 @@ class EmbeddedAppSurfaceView(
             }
             return
         }
+        if (info.codec == "surface" && attachingGeneration == renderingGeneration) return
         val decoderEpoch = ++decoderGeneration
         decodedFrameSeen = false
         updateOutputBufferSize(info)
@@ -955,26 +1103,36 @@ class EmbeddedAppSurfaceView(
         }
         if (info.codec == "surface") {
             val generation = renderingGeneration
-            dispatchVisibility(windowFocused, generation) {
-                val attached = try {
-                    coreClient.bindSurface(info.displayId, surface)
-                } catch (e: Exception) {
-                    Log.w("AndroiddesktopRender", "Surface attach failed", e)
-                    false
-                }
-                post {
-                    if (released || decoderEpoch != decoderGeneration || generation != renderingGeneration) return@post
-                    if (!attached) {
-                        terminalAndRelease("虚拟显示无法绑定窗口画面", true)
-                        return@post
+            attachingGeneration = generation
+            fun attach(urgent: Boolean) {
+                dispatchVisibility(urgent, generation, attaching = true) {
+                    val attached = try {
+                        coreClient.bindSurface(info.displayId, surface)
+                    } catch (e: Exception) {
+                        Log.w("AndroiddesktopRender", "Surface attach failed", e)
+                        false
                     }
-                    directAttached = true
-                    // setSurface returns before Android has restored the application's
-                    // input window. Wait for a frame from this attachment, not the old snapshot.
-                    awaitingTouchTarget = launchAccepted
-                    if (launchAccepted) verifyFirstFrame(info, 0) else launchOnTrustedDisplay(info, coreDetail)
+                    post {
+                        if (released || decoderEpoch != decoderGeneration || generation != renderingGeneration) return@post
+                        attachingGeneration = -1L
+                        if (!attached) {
+                            terminalAndRelease("虚拟显示无法绑定窗口画面", true)
+                            return@post
+                        }
+                        directAttached = true
+                        // setSurface returns before Android has restored the application's
+                        // input window. Wait for a frame from this attachment, not the old snapshot.
+                        awaitingTouchTarget = launchAccepted
+                        if (launchAccepted) verifyFirstFrame(info, 0) else launchOnTrustedDisplay(info, coreDetail)
+                    }
                 }
             }
+            // An activity returning with dozens of windows can otherwise
+            // block the pressed window behind every other rebind and probe.
+            if (launchAccepted && foregroundResumeStartNanos != 0L &&
+                !windowFocused && !touches.hasPendingGesture()
+            ) warmStart.submit { urgent -> attach(urgent || windowFocused || touches.hasPendingGesture()) }
+            else attach(windowFocused || touches.hasPendingGesture())
             return
         }
         val physicalSize = android.graphics.Point().also { display?.getRealSize(it) }
@@ -1104,7 +1262,7 @@ class EmbeddedAppSurfaceView(
         launchAccepted = false
         lastLaunchResponse = ""
         decodedFrameSeen = false
-        synchronized(touchQueueLock) { touchQueue.clear() }
+        touches.clear()
         sessionStartNanos = SystemClock.elapsedRealtimeNanos()
         lastDisplayCreateMs = null
         publish(
@@ -1141,12 +1299,16 @@ class EmbeddedAppSurfaceView(
         initialLaunch?.invoke(displayId) ?: coreClient.launch(displayId, targetPackage, targetUserId)
 
     private fun launchOnTrustedDisplay(info: PrivilegedCoreClient.TrustedDisplayInfo, coreDetail: String) {
-        CoreIoDispatcher.execute {
+        // A layout pass can reattach a Surface while the launch intent is in flight.
+        if (pendingLaunchDisplay == info.displayId) return
+        pendingLaunchDisplay = info.displayId
+        CoreIoDispatcher.executeWindowStart {
             val launchStarted = SystemClock.elapsedRealtimeNanos()
             val launch = launchTarget(info.displayId)
             val launchMs = nanosToMs(SystemClock.elapsedRealtimeNanos() - launchStarted)
             post {
                 if (released || sessionInfo?.displayId != info.displayId) return@post
+                pendingLaunchDisplay = null
                 if (!launch.success) {
                     terminalAndRelease(
                         "${displayLabel(info)} 已创建，但 $targetPackage 启动失败：${launch.response} · launchMs=${"%.1f".format(launchMs)} · $coreDetail",
@@ -1214,10 +1376,14 @@ class EmbeddedAppSurfaceView(
         if (confirmedDecoderGeneration == decoderGeneration && confirmedRenderingGeneration == renderingGeneration) return
         confirmedDecoderGeneration = decoderGeneration
         confirmedRenderingGeneration = renderingGeneration
+        if (!sessionFirstFrameConfirmed) contentChangedAtMs = SystemClock.uptimeMillis()
         sessionFirstFrameConfirmed = true
+        coldStart.finish()
+        warmStart.finish()
         if (directAttached) {
             decodedFrameSeen = true
             resumeTouchTarget(info.displayId)
+            checkCompactContent(info)
         }
         cacheConfirmedSurfaceFrame()
         firstFrameDecoderRecoveryAttempts = 0
@@ -1279,12 +1445,25 @@ class EmbeddedAppSurfaceView(
     ) {
         if (renderingSuspended || !outputAttached) return
         if (released || sessionInfo?.displayId != info.displayId) return
-        if (attempt < FRAME_PROBE_RETRIES) {
+        // A cold external app may take several seconds at high window counts.
+        // Continue short probes after the task check instead of losing two seconds
+        // between the app's first draw and our first confirmation.
+        val lateProbe = directAttached && attempt in (FRAME_PROBE_RETRIES + 1) until DIRECT_PROBE_LIMIT
+        val resumingApp = directAttached && foregroundResumeStartNanos != 0L && sessionFirstFrameConfirmed &&
+            firstFrameRelaunchAttempts == 0 && initialLaunch == null
+        val checkResume = resumingApp && attempt == 6
+        if (!checkResume && (attempt < FRAME_PROBE_RETRIES || lateProbe)) {
             val probeEpoch = decoderGeneration
             val renderEpoch = renderingGeneration
+            val delay = when {
+                attempt < 5 -> 32L
+                directAttached && attempt < 11 -> 64L
+                lateProbe -> 250L
+                else -> FRAME_PROBE_DELAY_MS
+            }
             mainHandler.postDelayed(
                 { if (probeEpoch == decoderGeneration && renderEpoch == renderingGeneration) verifyFirstFrame(info, attempt + 1) },
-                if (attempt < 5) 32L else if (directAttached && attempt < 11) 64L else FRAME_PROBE_DELAY_MS,
+                delay,
             )
             return
         }
@@ -1310,7 +1489,12 @@ class EmbeddedAppSurfaceView(
                 val taskStillPresent = taskStatus.success
                 if (renderingSuspended || !outputAttached) return@post
                 when {
+                    resumingApp && !taskStillPresent && taskStatus.response.startsWith("ERR task-status package=") -> {
+                        restoreReclaimedTask(info, attempt, diagnostic)
+                    }
+                    checkResume -> retryFirstFrame(info, attempt + 1, diagnostic)
                     taskStillPresent && directAttached -> {
+                        if (sessionFirstFrameConfirmed || attempt >= DIRECT_PROBE_LIMIT) expandCompactViewport()
                         // No decoder callback exists on this path. Leave the live surface
                         // exposed even for an all-black app, without reporting a false first frame.
                         if (launchPlaceholder.visibility == VISIBLE) hideLaunchPlaceholder()
@@ -1318,9 +1502,9 @@ class EmbeddedAppSurfaceView(
                         resumeTouchTarget(info.displayId)
                         mainHandler.postDelayed({
                             if (probeEpoch == decoderGeneration && renderEpoch == renderingGeneration) {
-                                verifyFirstFrame(info, FRAME_PROBE_RETRIES)
+                                verifyFirstFrame(info, (attempt + 1).coerceAtMost(DIRECT_PROBE_LIMIT))
                             }
-                        }, 2000L)
+                        }, if (attempt == FRAME_PROBE_RETRIES) 250L else 2000L)
                     }
 
                     taskStillPresent &&
@@ -1366,6 +1550,10 @@ class EmbeddedAppSurfaceView(
                         )
                     }
 
+                    !taskStillPresent && sessionFirstFrameConfirmed &&
+                        taskStatus.response.startsWith("ERR task-status package=") -> {
+                        terminalAndRelease("应用任务已离开此窗口，未向其他屏幕发送操作", coreConnected = true)
+                    }
                     taskStillPresent || sessionFirstFrameConfirmed -> {
                         // 允许慢启动应用在后续上屏通知时继续确认，不把任务存在当成画面就绪。
                         probingDecoder = -1L
@@ -1417,6 +1605,47 @@ class EmbeddedAppSurfaceView(
                         "启动命令已接受且 AVC=${if (decodedFrameSeen) "有帧" else "无帧"}，但 ${displayLabel(info)} 仍无可见应用首帧（$diagnostic）",
                         coreConnected = true,
                     )
+                }
+            }
+        }
+    }
+
+    private fun handleMissingTouchTarget(display: Int) {
+        val info = sessionInfo ?: return
+        if (released || !directAttached || !foregroundRequested || frozen || info.displayId != display ||
+            !hasConfirmedSurface() || firstFrameRelaunchAttempts != 0 || initialLaunch != null) return
+        // A visible application can also disappear between two interactions.
+        // A fresh task must never receive a gesture aimed at the old one.
+        requireFreshTouch = true
+        confirmedDecoderGeneration = -1L
+        showLaunchPlaceholder()
+        restoreReclaimedTask(info, 0, "task ended before touch")
+    }
+
+    private fun restoreReclaimedTask(info: PrivilegedCoreClient.TrustedDisplayInfo, attempt: Int, diagnostic: String) {
+        val generation = renderingGeneration
+        val attachment = decoderGeneration
+        firstFrameRelaunchAttempts++
+        CoreIoDispatcher.executeWindowStart {
+            if (released || generation != renderingGeneration || !foregroundRequested || frozen) return@executeWindowStart
+            val result = coreClient.restoreTask(info.displayId, targetPackage, targetUserId)
+            post {
+                if (released || attachment != decoderGeneration || generation != renderingGeneration ||
+                    sessionInfo?.displayId != info.displayId) return@post
+                if (result.success) {
+                    // A fresh task may have different controls. Never replay an old
+                    // gesture against it or label a cold start as a warm resume.
+                    touches.clear()
+                    requireFreshTouch = true
+                    foregroundResumeStartNanos = 0L
+                    lastForegroundResumeMs = null
+                    firstFrameRelaunchEvents++
+                    probingDecoder = -1L
+                    Log.i("AndroiddesktopEmbedRecovery", "target=$targetPackage displayId=${info.displayId} coldTaskRestart")
+                    verifyFirstFrame(info, 0)
+                } else {
+                    Log.w("AndroiddesktopEmbedRecovery", "displayId=${info.displayId} recovery: ${result.response}")
+                    retryFirstFrame(info, attempt + 1, diagnostic)
                 }
             }
         }
@@ -1531,6 +1760,25 @@ class EmbeddedAppSurfaceView(
             .start()
     }
 
+    private var elevatedSurface = false
+
+    internal fun setOverlapSurface(above: Boolean) {
+        val view = output.view as? SurfaceView ?: return
+        if (elevatedSurface == above || released) return
+        elevatedSurface = above
+        // Media overlays stay below desktop controls but above ordinary SurfaceViews.
+        // Android reads this flag on attachment. Rebind just this output; the app's
+        // display and task stay alive throughout the transition.
+        removeView(view)
+        view.setZOrderMediaOverlay(above)
+        addView(view, 0)
+    }
+
+    internal fun updateTiledFocus(focused: Boolean) {
+        setWindowResourcePolicy(focused, unfocusedFps, unfocusedDelayMs, minimizedReleaseDelayMs,
+            sharedFrameBudgetFps, workerCpuPercent)
+    }
+
     fun setWindowResourcePolicy(
         focused: Boolean,
         unfocusedFps: Int,
@@ -1548,7 +1796,12 @@ class EmbeddedAppSurfaceView(
             this.sharedFrameBudgetFps == nextBudget && this.workerCpuPercent == workerCpuPercent
         ) return
         val releaseDelayChanged = this.minimizedReleaseDelayMs != nextRelease
-        if (windowFocused != focused) unfocusedSinceMs = if (focused) 0L else SystemClock.uptimeMillis()
+        val focusChanged = windowFocused != focused
+        if (focusChanged) {
+            if (focused) resumeIdleOutput()
+            unfocusedSinceMs = if (focused) 0L else SystemClock.uptimeMillis()
+            idleSampler.reset()
+        }
         windowFocused = focused
         this.unfocusedFps = nextFps
         this.unfocusedDelayMs = nextDelay
@@ -1556,7 +1809,9 @@ class EmbeddedAppSurfaceView(
         this.sharedFrameBudgetFps = nextBudget
         this.workerCpuPercent = workerCpuPercent
         decoder?.setWorkerCpuPercent(workerCpuPercent)
-        scheduleWindowResourcePolicy()
+        // A sibling freezing redistributes the encoder budget. It must not
+        // wake an idle direct display or restart its five-minute timer.
+        if (focusChanged || sessionInfo?.codec != "surface") scheduleWindowResourcePolicy()
         if (focused && restoreFailed && foregroundRequested && !frozen) applyRenderingPolicy()
         val info = sessionInfo
         if (releaseDelayChanged && info != null && renderingSuspended && !foregroundRequested && !frozen) {
@@ -1577,7 +1832,17 @@ class EmbeddedAppSurfaceView(
         if (frozen || !foregroundRequested || sharedFrameBudgetFps == 0) return
         val info = sessionInfo ?: return
         if (released) return
-        if (info.codec == "surface") return
+        if (info.codec == "surface") {
+            if (windowFocused && !idleOutputRequested) {
+                val task = Runnable {
+                    unfocusedRunnable = null
+                    if (policyGeneration == resourcePolicyGeneration) checkFocusedIdle()
+                }
+                unfocusedRunnable = task
+                mainHandler.postDelayed(task, WindowFreezeController.DEFAULT_IDLE_TIMEOUT_MS)
+            }
+            return
+        }
         val elapsed = if (windowFocused) 0L else SystemClock.uptimeMillis() - unfocusedSinceMs
         // Rapid switches stay on the same codec. A genuinely idle tile honours
         // the configured ceiling without displacing other windows' allocations.
@@ -1631,6 +1896,9 @@ class EmbeddedAppSurfaceView(
             return
         }
         this.frozen = frozen
+        if (frozen) warmStart.finish()
+        idleOutputRequested = false
+        idleSampler.reset()
         if (frozen) {
             // 进入冻结说明上一轮解冻不会再产生首帧：回调必须被执行而非丢弃，
             // 否则宿主手里的定格位图无人回收、覆盖层也可能滞留。宿主自身比对句柄，
@@ -1687,8 +1955,17 @@ class EmbeddedAppSurfaceView(
         backgroundSuspendRunnable?.let(mainHandler::removeCallbacks)
         backgroundSuspendRunnable = null
         foregroundRequested = foreground
+        if (foreground && !windowFocused) unfocusedSinceMs = SystemClock.uptimeMillis()
+        if (!foreground) warmStart.finish()
+        idleSampler.reset()
         renderingGeneration++
+        if (foreground && startWhenVisible && sessionInfo == null && output.isReady) {
+            val size = requestedSize()
+            startTrustedSession(size[0], size[1])
+            return
+        }
         if (foreground) {
+            resumeIdleOutput()
             scheduleWindowResourcePolicy()
         } else {
             resourcePolicyGeneration++
@@ -1719,52 +1996,165 @@ class EmbeddedAppSurfaceView(
         applyRenderingPolicy()
     }
 
-    // A quiet direct display has no codec pump. Power cycling it may move
-    // controls under the first tap. Measure actual work, not identical pixels:
+    internal fun resumeIdleOutput() {
+        warmStart.prioritize()
+        if (!idleOutputRequested) return
+        requestIdleOutput(false)
+        if (windowFocused) scheduleWindowResourcePolicy()
+    }
+
+    // A visible, focused video, recording or changing view must stay live. Compare
+    // two tiny samples only after a full idle period, never during normal input.
+    private fun checkFocusedIdle() {
+        if (!windowFocused || !foregroundRequested || released || frozen) return
+        val timeout = WindowFreezeController.DEFAULT_IDLE_TIMEOUT_MS
+        val elapsed = SystemClock.uptimeMillis() - lastInteractionMs
+        if (elapsed < timeout) {
+            val later = Runnable { unfocusedRunnable = null; checkFocusedIdle() }
+            unfocusedRunnable = later
+            mainHandler.postDelayed(later, timeout - elapsed)
+            return
+        }
+        var owner = parent
+        while (owner != null && owner !is BorderlessDesktopWindow) owner = owner.parent
+        val frame = owner as? BorderlessDesktopWindow ?: return
+        val interaction = lastInteractionMs
+        val generation = resourcePolicyGeneration
+        fun available() = generation == resourcePolicyGeneration && !released && windowFocused &&
+            foregroundRequested && !frozen && directAttached && hasConfirmedSurface() && output.isReady &&
+            lastInteractionMs == interaction && !frame.fullscreen && !DesktopCapturePanel.isRecording(frame.windowId) &&
+            context.getSystemService(android.media.AudioManager::class.java)?.isMusicActive == false
+        fun retry() {
+            if (generation == resourcePolicyGeneration && !released) scheduleWindowResourcePolicy()
+        }
+        if (!available()) return retry()
+        val first = Bitmap.createBitmap(FRAME_PROBE_SIZE, FRAME_PROBE_SIZE, Bitmap.Config.ARGB_8888)
+        output.copyFrame(first) { copied ->
+            if (!copied || !available()) {
+                first.recycle()
+                retry()
+                return@copyFrame
+            }
+            checkIdleOutput(focused = true) { busy ->
+                if (busy != false || !available()) {
+                    first.recycle()
+                    retry()
+                    return@checkIdleOutput
+                }
+                val last = Bitmap.createBitmap(first.width, first.height, Bitmap.Config.ARGB_8888)
+                output.copyFrame(last) { success ->
+                    val quiet = success && available() && WindowFrameCache.isVisibleFrame(first) && first.sameAs(last)
+                    first.recycle()
+                    last.recycle()
+                    if (quiet) requestIdleOutput(true) else retry()
+                }
+            }
+        }
+    }
+
+    private fun requestIdleOutput(idle: Boolean) {
+        val info = sessionInfo ?: return
+        if (idleOutputRequested == idle || info.codec != "surface") return
+        idleOutputRequested = idle
+        val generation = renderingGeneration
+        dispatchVisibility(!idle, generation) {
+            if (idleOutputRequested != idle || frozen || !foregroundRequested) return@dispatchVisibility
+            val result = coreClient.setDisplayIdleOutput(info.displayId, idle)
+            if (!result.success) {
+                Log.w("AndroiddesktopRender", "display=${info.displayId} idle=$idle ${result.response}")
+                mainHandler.post {
+                    if (generation == renderingGeneration && idleOutputRequested == idle && sessionInfo === info) {
+                        idleOutputRequested = !idle
+                    }
+                }
+            } else if (debugLogging) {
+                Log.i("AndroiddesktopRender", "idle output display=${info.displayId} parked=$idle")
+            }
+        }
+    }
+
+    // Power cycling a quiet display may move controls under the first tap.
+    // Measure actual work, not identical pixels:
     // a stationary sensor dial can still consume most of a core.
-    internal fun checkIdleOutput(onBusy: (Boolean) -> Unit) {
+    private fun checkIdleOutput(focused: Boolean, onBusy: (Boolean?) -> Unit) {
         val info = sessionInfo
         if (!directAttached || info == null) {
             onBusy(true)
             return
         }
+        var parentView = parent
+        while (parentView != null && parentView !is BorderlessDesktopWindow) parentView = parentView.parent
+        val ownerId = (parentView as? BorderlessDesktopWindow)?.windowId
         val attachment = decoderGeneration
         val rendering = renderingGeneration
-        fun current() = !released && attachment == decoderGeneration && rendering == renderingGeneration &&
-            !windowFocused && foregroundRequested && directAttached && output.isReady
-        fun sample(done: (PrivilegedCoreClient.CpuSample?) -> Unit) {
-            CoreIoDispatcher.execute {
-                val measured = coreClient.taskCpuSample(info.displayId, targetPackage, targetUserId)
-                mainHandler.post {
-                    if (current()) done(measured) else onBusy(false)
-                }
-            }
+        val interaction = lastInteractionMs
+        fun current() = sessionInfo === info && !resizeInFlight && (ownerId == null || !DesktopCapturePanel.isRecording(ownerId)) &&
+            context.getSystemService(android.media.AudioManager::class.java)?.isMusicActive == false &&
+            !released && attachment == decoderGeneration && rendering == renderingGeneration &&
+            lastInteractionMs == interaction && windowFocused == focused && foregroundRequested && directAttached && output.isReady
+        if (!current() || (interaction > 0L && SystemClock.uptimeMillis() - interaction < WindowFreezeController.DEFAULT_IDLE_TIMEOUT_MS)) {
+            onBusy(null)
+            return
         }
-        sample { first ->
-            if (first == null) {
-                onBusy(true)
-                return@sample
+        idleSampler.check(info.displayId, focused, idleOutputRequested, ::current, onBusy)
+    }
+
+    // A detached producer is no longer a reliable PixelCopy source. Take a
+    // valid current sample first and keep it until the second CPU decision.
+    internal fun captureIdleFrame(done: (Bitmap?) -> Unit, capture: ((Bitmap?) -> Unit) -> Unit) {
+        idleSampler.retryDelayMs = WindowFreezeController.CAPTURE_RETRY_DELAY_MS
+        if (!directAttached) return capture(done)
+        val info = sessionInfo
+        val gesture = lastInteractionMs
+        val epoch = renderingGeneration
+        val attached = decoderGeneration
+        fun current() = !released && info === sessionInfo && epoch == renderingGeneration &&
+            attached == decoderGeneration && directAttached && hasConfirmedSurface() && !windowFocused &&
+            gesture == lastInteractionMs && foregroundRequested && !frozen && !resizeInFlight &&
+            context.getSystemService(android.media.AudioManager::class.java)?.isMusicActive == false
+        if (!current()) return done(null)
+        val now = SystemClock.uptimeMillis()
+        val quietAfter = maxOf(contentChangedAtMs + 12_000L,
+            if (gesture > 0L) gesture + WindowFreezeController.DEFAULT_IDLE_TIMEOUT_MS else 0L)
+        if (now < quietAfter) {
+            idleSampler.retryDelayMs = quietAfter - now
+            return done(null)
+        }
+        val sleepAfter = maxOf(unfocusedSinceMs + unfocusedDelayMs.coerceAtLeast(15_000L), coldStart.sleepDeadline(now))
+        checkIdleOutput(focused = false) { busy ->
+            if (busy == null || !current()) return@checkIdleOutput done(null)
+            if (idleOutputRequested) {
+                if (!busy || now < sleepAfter) {
+                    idleSampler.retryDelayMs = if (busy) sleepAfter - now else 120_000L
+                    return@checkIdleOutput done(null)
+                }
+                // Never transfer cache ownership to an overlay that recycles its image.
+                val frame = frameCache.get()
+                if (frame == null) resumeIdleOutput()
+                return@checkIdleOutput done(frame?.copy(Bitmap.Config.ARGB_8888, false))
             }
-            mainHandler.postDelayed({
+            capture captured@{ frame ->
+                if (frame == null) return@captured done(null)
                 if (!current()) {
-                    onBusy(false)
-                    return@postDelayed
+                    frame.recycle()
+                    return@captured done(null)
                 }
-                sample { last ->
-                    val busy = last == null || last.started != first.started ||
-                        (last.cpuMs - first.cpuMs) * 100 >= (last.elapsedMs - first.elapsedMs) * IDLE_CORE_PERCENT
-                    if (debugLogging) {
-                        Log.i("AndroiddesktopRender", "idle check display=" + info.displayId + " busy=" + busy +
-                            " cpuMs=" + last?.let { it.cpuMs - first.cpuMs })
-                    }
-                    onBusy(busy)
-                }
-            }, 1250L)
+                if (!idleSampler.hasSample && now >= sleepAfter) return@captured done(frame)
+                if (frameCache.put(frame)) {
+                    sessionFrameCaptured = true
+                    requestIdleOutput(true)
+                    idleSampler.retryDelayMs = if (busy) maxOf(1_250L, sleepAfter - now) else 120_000L
+                } else frame.recycle()
+                done(null)
+            }
         }
     }
 
     /** Captured Surface pixels are private; cached placeholder pixels remain owned by WindowFrameCache. */
     internal data class PreviewPixels(val bitmap: Bitmap, val callerOwned: Boolean)
+
+    internal fun canCheckEarly() = directAttached && hasConfirmedSurface() && !resizeInFlight &&
+        context.getSystemService(android.media.AudioManager::class.java)?.isMusicActive == false
 
     internal fun hasConfirmedSurface(): Boolean = currentState.launched &&
         confirmedDecoderGeneration == decoderGeneration && confirmedRenderingGeneration == renderingGeneration
@@ -1879,7 +2269,11 @@ class EmbeddedAppSurfaceView(
 
     private fun updateOutputBufferSize(info: PrivilegedCoreClient.TrustedDisplayInfo) {
         if (decoder != null) return
-        output.setBufferSize(info.width, info.height)
+        if (output.sameLayer || (info.codec == "surface" && compactViewport)) {
+            output.setBufferSize(info.width, info.height)
+        } else {
+            output.setBufferSize(0, 0)
+        }
     }
 
     private fun compositePreview(source: Bitmap, width: Int, height: Int, fullResolution: Boolean = false): Bitmap {
@@ -1924,12 +2318,15 @@ class EmbeddedAppSurfaceView(
         }
     }
 
-    private fun dispatchVisibility(focused: Boolean, generation: Long, work: () -> Unit) {
-        WindowFrameLimitDispatcher.execute(focused) {
+    private fun dispatchVisibility(focused: Boolean, generation: Long, attaching: Boolean = false, work: () -> Unit) {
+        val current: () -> Unit = {
             synchronized(displayVisibilityLock) {
                 if (!released && generation == renderingGeneration) work()
             }
         }
+        // New display attachments must not queue behind every existing tile's resize.
+        if (attaching && !focused) CoreIoDispatcher.executeWindowStart(current)
+        else WindowFrameLimitDispatcher.execute(focused, current)
     }
 
     private fun applyRenderingPolicy() {
@@ -1940,14 +2337,21 @@ class EmbeddedAppSurfaceView(
         val generation = renderingGeneration
         if (shouldRender) {
             restoreFailed = false
+            val requested = requestedSize()
+            val requestedWidth = alignEven(requested[0].coerceIn(MIN_DISPLAY_EDGE, MAX_DISPLAY_EDGE))
+            val requestedHeight = alignEven(requested[1].coerceIn(MIN_DISPLAY_EDGE, MAX_DISPLAY_EDGE))
+            val resize = requested[0] > 0 && requested[1] > 0 &&
+                requiresDisplayResize(info, requestedWidth, requestedHeight)
+            if (info.codec == "surface" && !resize) {
+                // No visibility IPC is required before attaching the real surface.
+                renderingSuspended = false
+                if (outputAttached) verifyFirstFrame(info, 0)
+                else if (output.isReady) startDecoder(info, "foreground restore")
+                return
+            }
             dispatchVisibility(windowFocused, generation) {
                 if (!foregroundRequested || frozen) return@dispatchVisibility
-                val requested = requestedSize()
-                val requestedWidth = alignEven(requested[0].coerceIn(MIN_DISPLAY_EDGE, MAX_DISPLAY_EDGE))
-                val requestedHeight = alignEven(requested[1].coerceIn(MIN_DISPLAY_EDGE, MAX_DISPLAY_EDGE))
-                val resized = if (requested[0] > 0 && requested[1] > 0 &&
-                    requiresDisplayResize(info, requestedWidth, requestedHeight)
-                ) {
+                val resized = if (resize) {
                     coreClient.resizeTrustedDisplay(info.displayId, targetPackage,
                         requestedWidth, requestedHeight, fittedDensity(requestedWidth, requestedHeight), info.fps)
                         .takeIf { it.success }?.info
@@ -2019,14 +2423,16 @@ class EmbeddedAppSurfaceView(
             if (released || (foregroundRequested && !frozen) || generation != renderingGeneration) return
             showLaunchPlaceholder()
             decoderGeneration++
+            idleOutputRequested = false
             directAttached = false
-            synchronized(touchQueueLock) { touchQueue.clear() }
+            touches.clear()
             decoder?.stop()
             decoder = null
             renderingSuspended = true
             dispatchVisibility(false, generation) {
                 if (foregroundRequested && !frozen) return@dispatchVisibility
-                val paused = coreClient.setDisplayVisible(info.displayId, false, releaseDelayMs)
+                val keepWarm = if (frozen && info.codec == "surface") 0L else releaseDelayMs
+                val paused = coreClient.setDisplayVisible(info.displayId, false, keepWarm)
                 post {
                     if (released || generation != renderingGeneration || sessionInfo?.displayId != info.displayId) return@post
                     if (paused.success) {
@@ -2049,31 +2455,49 @@ class EmbeddedAppSurfaceView(
         val info = sessionInfo ?: return
         val action = event.actionMasked
         if (action !in SUPPORTED_TOUCH_ACTIONS) return
+        if (requireFreshTouch) {
+            if (action != MotionEvent.ACTION_DOWN || !hasConfirmedSurface()) return
+            requireFreshTouch = false
+        }
         lastInteractionMs = event.eventTime
+        idleSampler.reset()
+        var keepFocus = false
         if (action == MotionEvent.ACTION_DOWN) {
+            resumeIdleOutput()
             var ancestor = parent
             while (ancestor != null && ancestor !is NiriWindowLayer) ancestor = ancestor.parent
-            if (ancestor !is NiriWindowLayer || ancestor.ownsFocusGesture(event)) requestFocus()
+            keepFocus = ancestor is NiriWindowLayer && !ancestor.ownsFocusGesture(event)
+            if (!keepFocus) requestFocus()
         }
 
         val viewWidth = lastViewWidth.coerceAtLeast(1)
         val viewHeight = lastViewHeight.coerceAtLeast(1)
         fun forward(sampleX: Float, sampleY: Float, time: Long) {
-            enqueueTouch(
-                TouchInput(
+            val x = (sampleX / viewWidth * info.width).roundToInt().coerceIn(0, info.width - 1)
+            val y = (sampleY / viewHeight * info.height).roundToInt().coerceIn(0, info.height - 1)
+            // Split pointer events produce a MOVE in every sibling, including
+            // fingers that have not changed position. Do not send empty moves.
+            if (action == MotionEvent.ACTION_MOVE && x == lastTouchX && y == lastTouchY) return
+            lastTouchX = x
+            lastTouchY = y
+            touches.enqueue(
+                WindowTouch(
                     displayId = info.displayId,
                     action = action,
-                    x = (sampleX / viewWidth * info.width).roundToInt().coerceIn(0, info.width - 1),
-                    y = (sampleY / viewHeight * info.height).roundToInt().coerceIn(0, info.height - 1),
+                    x = x,
+                    y = y,
                     downTimeMs = event.downTime,
                     eventTimeMs = time.coerceAtLeast(event.downTime),
+                    keepFocus = keepFocus,
+                    localSurface = info.codec == "surface",
                 ),
+                waiting = info.codec == "surface" && (!directAttached || awaitingTouchTarget),
             )
         }
         // A restore can batch the entire swipe into one MOVE. Preserve its path
         // across touch slop without sending the entire stale history.
-        if (action == MotionEvent.ACTION_MOVE && event.historySize > 1 &&
-            event.eventTime - event.getHistoricalEventTime(0) >= 32L
+        if (action == MotionEvent.ACTION_MOVE && event.historySize > 0 &&
+            event.eventTime - event.getHistoricalEventTime(0) >= 16L
         ) {
             val middle = event.historySize / 2
             forward(event.getHistoricalX(middle), event.getHistoricalY(middle), event.getHistoricalEventTime(middle))
@@ -2179,6 +2603,9 @@ class EmbeddedAppSurfaceView(
             done(ShellCommandResult(false, "错误：目标 Android 窗口没有可用的显示会话"))
             return
         }
+        lastInteractionMs = SystemClock.uptimeMillis()
+        idleSampler.reset()
+        resumeIdleOutput()
         val viewWidth = lastViewWidth
         val viewHeight = lastViewHeight
         val useDisplayCoordinates = args.optString("coordinate_space") == "display"
@@ -2285,78 +2712,17 @@ class EmbeddedAppSurfaceView(
 
     private fun resumeTouchTarget(displayId: Int) {
         awaitingTouchTarget = false
-        drainTouches(displayId)
+        touches.drainTouches(displayId)
     }
-
-    private fun enqueueTouch(input: TouchInput) {
-        val waiting = sessionInfo?.codec == "surface" && (!directAttached || awaitingTouchTarget)
-        synchronized(touchQueueLock) {
-            // Keep the opening motion while waking. A single coalesced MOVE at
-            // the lift position may cross touch slop without ever scrolling.
-            if (input.action == MotionEvent.ACTION_MOVE && touchQueue.lastOrNull()?.action == MotionEvent.ACTION_MOVE &&
-                touchQueue.size >= 4
-            ) {
-                touchQueue.removeLast()
-            }
-            touchQueue.addLast(input)
-        }
-        // A waking direct display must get its real surface first. Sending DOWN
-        // earlier would attach the hidden automation sink and block the rebind.
-        if (!waiting) drainTouches(input.displayId)
-    }
-
-    private fun drainTouches(displayId: Int) {
-        synchronized(touchQueueLock) {
-            if (touchDrainScheduled || touchQueue.isEmpty()) return
-            touchDrainScheduled = true
-        }
-        CoreIoDispatcher.executeInput(displayId) {
-            while (true) {
-                val next = synchronized(touchQueueLock) {
-                    if (touchQueue.isEmpty()) {
-                        touchDrainScheduled = false
-                        null
-                    } else {
-                        touchQueue.removeFirst()
-                    }
-                } ?: break
-                sendTouch(next)
-            }
-        }
-    }
-
-
-    private fun sendTouch(input: TouchInput) {
-        val started = SystemClock.elapsedRealtimeNanos()
-        val result = coreClient.touch(
-            input.displayId,
-            input.action,
-            input.x,
-            input.y,
-            input.downTimeMs,
-            input.eventTimeMs,
-        )
-        val elapsedMs = nanosToMs(SystemClock.elapsedRealtimeNanos() - started)
-        if (!result.success) {
-            Log.w(
-                "AndroiddesktopEmbed",
-                "touch failed display=${input.displayId} action=${input.action}: ${result.response}",
-            )
-        }
-        if ((debugLogging && input.action == MotionEvent.ACTION_DOWN) || elapsedMs >= 8.0) {
-            Log.d(
-                "AndroiddesktopPerf",
-                "input display=${input.displayId} target=$targetPackage action=${input.action} eventMs=${input.eventTimeMs} roundTripMs=${"%.2f".format(elapsedMs)}",
-            )
-        }
-    }
-
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val info = sessionInfo
         if (info == null || event.action !in SUPPORTED_KEY_ACTIONS) {
             return super.dispatchKeyEvent(event)
         }
+        lastInteractionMs = event.eventTime
+        idleSampler.reset()
+        resumeIdleOutput()
         val action = event.action
         val keyCode = event.keyCode
         val downTime = event.downTime
@@ -2382,6 +2748,8 @@ class EmbeddedAppSurfaceView(
 
 
     private fun terminalAndRelease(message: String, coreConnected: Boolean) {
+        warmStart.finish()
+        coldStart.finish()
         val displayId = sessionInfo?.displayId
         startInFlight = false
         publish(
@@ -2408,6 +2776,10 @@ class EmbeddedAppSurfaceView(
     }
 
     private fun detachDecoderForSurfaceLoss() {
+        attachingGeneration = -1L
+        warmStart.finish()
+        idleOutputRequested = false
+        idleSampler.reset()
         if (!released && foregroundRequested && !frozen && sessionFrameCaptured && frameCache.get() != null) {
             showLaunchPlaceholder()
         }
@@ -2432,6 +2804,7 @@ class EmbeddedAppSurfaceView(
 
     private fun stopActiveSession(permanent: Boolean) {
         if (permanent) released = true
+        coldStart.finish()
         coreRetryRunnable?.let(mainHandler::removeCallbacks)
         coreRetryRunnable = null
         coreRetryAttempts = 0
@@ -2454,7 +2827,7 @@ class EmbeddedAppSurfaceView(
         decoder?.stop()
         decoder = null
 
-        synchronized(touchQueueLock) { touchQueue.clear() }
+        touches.clear()
         releaseCurrentDisplay()
         lastViewWidth = 0
 
@@ -2467,9 +2840,11 @@ class EmbeddedAppSurfaceView(
     }
 
     private fun releaseCurrentDisplay() {
+        attachingGeneration = -1L
+        warmStart.finish()
         directAttached = false
         awaitingTouchTarget = false
-        synchronized(touchQueueLock) { touchQueue.clear() }
+        touches.clear()
 
         decoder?.stop()
         decoder = null
@@ -2546,13 +2921,21 @@ class EmbeddedAppSurfaceView(
     private fun requestedSize(): IntArray {
         val width = outerWidth.takeIf { it > 0 } ?: lastViewWidth
         val height = outerHeight.takeIf { it > 0 } ?: lastViewHeight
+        if (compactViewport) {
+            val scale = minOf(COMPACT_LOGICAL_HEIGHT.toFloat() / height, MAX_DISPLAY_EDGE.toFloat() / width)
+            val w = (width * scale).roundToInt()
+            val h = (height * scale).roundToInt()
+            return if (portraitTile) intArrayOf(h, w) else intArrayOf(w, h)
+        }
         return intArrayOf(width, height)
     }
     private fun nanosToMs(nanos: Long): Double = nanos / 1_000_000.0
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     private companion object {
-        const val IDLE_CORE_PERCENT = 5L
+        const val SMALL_TILE_HEIGHT = 224
+        const val COMPACT_HEIGHT = 320
+        const val COMPACT_LOGICAL_HEIGHT = 360
         const val MIN_DISPLAY_EDGE = 160
         const val MAX_DISPLAY_EDGE = 4096
         const val DEFAULT_FPS = 60
@@ -2560,6 +2943,7 @@ class EmbeddedAppSurfaceView(
         const val MAX_FPS = 120
         const val FRAME_PROBE_SIZE = 48
         const val FRAME_PROBE_RETRIES = 20
+        const val DIRECT_PROBE_LIMIT = 48
         const val FRAME_PROBE_DELAY_MS = 220L
         const val MAX_FIRST_FRAME_DECODER_RECOVERY_ATTEMPTS = 1
         const val MAX_FIRST_FRAME_RELAUNCH_ATTEMPTS = 1

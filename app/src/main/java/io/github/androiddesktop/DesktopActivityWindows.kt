@@ -300,6 +300,9 @@ internal fun MainActivity.DesktopHost.toggleFullscreenWindow(id: Int) {
             fullscreenTransitions[id] = transition
             val previousExpansion = NiriWindowMotion.fullscreenAmount(frame)
             frame.setFullscreenState(entering)
+            // Tiled focus can leave child order unchanged. Raise the expanding frame
+            // before its first animation frame, even while the tiles still fit side by side.
+            applyWindowStacking(niriManager.snapshot())
             refreshFullscreenFront()
 
             fun startTransition() {
@@ -348,6 +351,7 @@ internal fun MainActivity.DesktopHost.focusColumn(id: Int, restoreOrigin: RectF?
         val view = columnViews[id] ?: return
         selectWindowSpace(id)
         val restoring = id in minimizedWindowIds
+        embeddedSessions[id]?.resumeIdleOutput()
         val wasStillVisible = restoring && view.visibility == View.VISIBLE
         if (!restoring && niriManager.isFocused(id)) {
             if (windowManagementState.pointer.unraised == id) {
@@ -440,11 +444,16 @@ private fun MainActivity.DesktopHost.updateTiledFocus(state: NiriWorkspaceState,
     management.spaces.activeRows[management.spaces.current to focus.columnId] = focus.windowId
     syncFocusRing(state)
     if (dockPreviewWindowId == focus.windowId) hideDockWindowPreview()
-    syncWindowFreezeFocus(state)
-    applyWorkspaceResources(state)
+    // The native budget is independent of focus. All tile bounds and visibility
+    // were checked above, so only the previous and next policies can change.
+    val thawing = windowFreezeController.isFrozen(focus.windowId)
+    windowFreezeController.onFocusChanged(focus.windowId, focused = true)
+    scheduleWindowFreezeCheck()
+    if (thawing) applyWorkspaceResources(state)
     for (id in intArrayOf(previous, focus.windowId)) {
         val frame = columnViews[id] as BorderlessDesktopWindow
         val selected = id == focus.windowId
+        if (!thawing) embeddedSessions[id]?.updateTiledFocus(selected)
         frame.setWindowControlsFocused(selected)
         NiriWindowMotion.focusColumn(frame, selected, false)
     }
@@ -687,8 +696,18 @@ private fun MainActivity.DesktopHost.applyWindowLayout(
                     window.windowId !in closingWindowIds &&
                     columnViews[window.windowId]?.visibility == View.VISIBLE
             }
-            val tabBounds = showTabIndicators(state)
             if (visible.isEmpty()) return
+            // Hiding the top bar changes the workspace height. Do not resize every
+            // covered virtual display twice on a round trip through fullscreen.
+            val front = columnViews[state.focusedWindowId] as? BorderlessDesktopWindow
+            if (front?.fullscreen == true && front.visibility == View.VISIBLE &&
+                state.focusedWindowId !in minimizedWindowIds && state.focusedWindowId !in closingWindowIds &&
+                visible.none { it.app.packageName.startsWith(internalDialogPackagePrefix) }
+            ) {
+                applyWindowStacking(state)
+                return
+            }
+            val tabBounds = showTabIndicators(state)
             val tiled = visible.filterNot { it.floating }
             val floating = visible.filter { it.floating }
             tiled.forEach { tile ->
@@ -697,7 +716,12 @@ private fun MainActivity.DesktopHost.applyWindowLayout(
                 frame.setFreeformEnabled(false)
                 if (frame.fullscreen || window.windowId in fullscreenTransitions) return@forEach
                 val from = frame.currentBounds()
-                if (animated && window.windowId != immediateWindowId && !AppMotion.reducedMotion(this)) {
+                if (immediateWindowId != null && window.windowId != immediateWindowId && tiled.size > 4 &&
+                    (from.width() != window.bounds.width() || from.height() != window.bounds.height())
+                ) {
+                    embeddedSessions[window.windowId]?.deferGridResize()
+                }
+                if (animated && frame.isLaidOut && window.windowId != immediateWindowId && !AppMotion.reducedMotion(this)) {
                     NiriWindowMotion.animateBounds(frame, from, window.bounds) { bounds ->
                         frame.applyRuleBounds(bounds)
                     }
@@ -743,6 +767,10 @@ private fun MainActivity.DesktopHost.applyWindowStacking(state: NiriWorkspaceSta
         val ordered = (ordinary.filterNot { it.focused } + ordinary.filter { it.focused } +
             dialogs.filterNot { it.focused } + dialogs.filter { it.focused })
             .mapNotNull { columnViews[it.windowId] }
+        val hasFullscreen = ordered.any { it is BorderlessDesktopWindow && it.fullscreen }
+        embeddedSessions.forEach { (id, output) ->
+            output.setOverlapSurface(hasFullscreen && id == state.focusedWindowId)
+        }
         if (ordered.size < 2) return
         val desiredIndex = HashMap<View, Int>(ordered.size)
         ordered.forEachIndexed { index, view -> desiredIndex[view] = index }
@@ -752,8 +780,11 @@ private fun MainActivity.DesktopHost.applyWindowStacking(state: NiriWorkspaceSta
             if (child in desiredIndex) current += child
         }
         val bounds = ordered.associateWith { view ->
-            (view as? BorderlessDesktopWindow)?.currentBounds()
-                ?: Rect(view.left, view.top, view.right, view.bottom)
+            when {
+                view !is BorderlessDesktopWindow -> Rect(view.left, view.top, view.right, view.bottom)
+                view.fullscreen -> Rect(0, 0, windowLayer.width, windowLayer.height)
+                else -> view.currentBounds()
+            }
         }
         // Non-overlapping tiled windows have no visible stacking order. Moving them
         // to the front only causes four relayouts on every focus change.
@@ -767,7 +798,12 @@ private fun MainActivity.DesktopHost.applyWindowStacking(state: NiriWorkspaceSta
             }
         }
         if (inversionVisible) {
-            ordered.forEach(View::bringToFront)
+            // The longest already ordered prefix can stay where it is.
+            var prefix = 0
+            for (view in current) {
+                if (view === ordered[prefix]) prefix++
+            }
+            for (index in prefix until ordered.size) ordered[index].bringToFront()
         }
     }
 }
@@ -776,10 +812,19 @@ private fun MainActivity.DesktopHost.applyWindowStacking(state: NiriWorkspaceSta
 internal fun MainActivity.DesktopHost.syncWindowFreezeFocus(state: NiriWorkspaceState) {
     with(hostActivity) {
         val focusedId = state.focusedWindowId
+        // In a three-row grid stop feeding inactive compositors first.
+        // Only a later load check can turn a display off.
+        val crowded = workspaceStarted && state.visibleTiledCount >= 17 && state.windows.count {
+            !it.floating && it.windowId in embeddedSessions && it.windowId !in minimizedWindowIds &&
+                it.windowId !in closingWindowIds && columnViews[it.windowId]?.visibility == View.VISIBLE
+        } >= 17
+        val groupDelay = (customization.unfocusedWindowDelaySeconds * 1000L).coerceAtLeast(15_000L)
         state.windows.forEach { window ->
             val id = window.windowId
             val visible = workspaceStarted && columnViews[id]?.visibility == View.VISIBLE && id !in minimizedWindowIds && id !in closingWindowIds
-            windowFreezeController.onVisibilityChanged(id, visible)
+            val early = crowded && !window.floating && id in embeddedSessions
+            val delay = if (early) groupDelay else WindowFreezeController.DEFAULT_IDLE_TIMEOUT_MS
+            windowFreezeController.onVisibilityChanged(id, visible, delay)
             windowFreezeController.onFocusChanged(id, focused = visible && id == focusedId)
         }
         scheduleWindowFreezeCheck()
@@ -809,6 +854,7 @@ internal fun MainActivity.DesktopHost.onRecordingWindowChanged(windowId: Int?) {
             syncWindowFreezeFocus(niriManager.snapshot())
             return
         }
+        embeddedSessions[windowId]?.resumeIdleOutput()
         if (!windowFreezeController.isFrozen(windowId)) return
         val actualFocused = niriManager.snapshot().focusedWindowId
         windowFreezeController.onFocusChanged(windowId, focused = true)
@@ -830,6 +876,13 @@ internal fun MainActivity.DesktopHost.onRecordingWindowChanged(windowId: Int?) {
  */
 internal fun MainActivity.DesktopHost.buildWindowFreezeTarget(): WindowFreezeController.FreezeTarget = with(hostActivity) {
     object : WindowFreezeController.FreezeTarget {
+            override fun nextCaptureDelayMs(windowId: Int) =
+                embeddedSessions[windowId]?.idleRetryDelayMs ?: WindowFreezeController.CAPTURE_RETRY_DELAY_MS
+
+            override fun canCheckEarly(windowId: Int) =
+                (columnViews[windowId] as? BorderlessDesktopWindow)?.fullscreen == false &&
+                    embeddedSessions[windowId]?.canCheckEarly() == true
+
             override fun captureFrozenFrame(windowId: Int, callback: (android.graphics.Bitmap?) -> Unit) {
                 // 已最小化/关闭的窗口不截帧：它们没有可见内容，冻结无意义。
                 if (!workspaceStarted || windowId in minimizedWindowIds || windowId in closingWindowIds) {
@@ -849,7 +902,8 @@ internal fun MainActivity.DesktopHost.buildWindowFreezeTarget(): WindowFreezeCon
                     return
                 }
                 NiriWindowMotion.captureIdleFreezeFrame(view) { frame ->
-                    if (!workspaceStarted || windowId in minimizedWindowIds || windowId in closingWindowIds) {
+                    if (!workspaceStarted || DesktopCapturePanel.isRecording(windowId) ||
+                        windowId in minimizedWindowIds || windowId in closingWindowIds) {
                         frame?.recycle()
                         callback(null)
                     } else callback(frame)
@@ -896,6 +950,7 @@ internal fun MainActivity.DesktopHost.buildWindowFreezeTarget(): WindowFreezeCon
                     frame.recycle()
                 }
                 if (embedded != null && win != null) {
+                    if (focused) embedded.updateTiledFocus(true)
                     embedded.visibility = View.VISIBLE
                     embedded.setFrozen(false, clearOverlay)
                 } else clearOverlay()
