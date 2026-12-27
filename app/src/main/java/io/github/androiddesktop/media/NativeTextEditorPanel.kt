@@ -17,11 +17,15 @@ import androidx.appcompat.app.AlertDialog
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.textfield.TextInputEditText
-import com.google.android.material.textfield.TextInputLayout
+import io.github.androiddesktop.DesktopCoreNative
+import io.github.androiddesktop.media.EditorSearchBar.Action
 import io.github.androiddesktop.DesktopMaterialDialogAction
 import io.github.androiddesktop.DesktopMaterialDialogHost
 import io.github.androiddesktop.DesktopMaterialDialogSpec
 import io.github.androiddesktop.Material3Tokens
+import io.github.androiddesktop.BuiltinDisplayTarget
+import io.github.androiddesktop.DesktopDisplayMode
+import io.github.androiddesktop.GlobalUiScale
 import io.github.androiddesktop.MaterialSurfaceControls
 import io.github.androiddesktop.R
 import java.io.ByteArrayOutputStream
@@ -47,7 +51,10 @@ class NativeTextEditorPanel(
     uri: Uri,
     title: String,
     private val onSaveAs: ((NativeTextEditorPanel, String) -> Unit)? = null,
-) : BuiltinMediaPanel(activity) {
+) : BuiltinMediaPanel(activity), BuiltinDisplayTarget {
+    private var phone = false
+    private val actionStrip = HorizontalScrollView(activity).apply { isHorizontalScrollBarEnabled = false }
+
     private val backgroundWorker = Executors.newSingleThreadExecutor { action ->
         Thread(action, "androiddesktop-text-io").apply { isDaemon = true }
     }
@@ -95,12 +102,10 @@ class NativeTextEditorPanel(
         isHorizontalScrollBarEnabled = false
         isEnabled = false
     }
-    private lateinit var searchInput: TextInputEditText
-    private lateinit var replaceInput: TextInputEditText
-    private val searchPanel = LinearLayout(activity).apply {
-        orientation = LinearLayout.VERTICAL
-        visibility = View.GONE
-    }
+    private val searchPanel = EditorSearchBar(activity, ::search)
+    private val searchInput = searchPanel.query
+    private val replaceInput = searchPanel.replacement
+    private var searchGeneration = 0L
     private lateinit var content: LinearLayout
     private var compactLayout = false
     private var searchDialog: AlertDialog? = null
@@ -138,13 +143,9 @@ class NativeTextEditorPanel(
         for (button in listOf(findButton, replaceButton, encodingButton, saveAsButton, saveButton)) {
             toolbar.addView(button, LinearLayout.LayoutParams(mediaDp(48), mediaDp(48)))
         }
-        topBar.addView(HorizontalScrollView(activity).apply {
-            isHorizontalScrollBarEnabled = false
-            addView(toolbar, LayoutParams(LayoutParams.WRAP_CONTENT, mediaDp(48)))
-        }, Toolbar.LayoutParams(LayoutParams.WRAP_CONTENT, mediaDp(48), Gravity.END or Gravity.CENTER_VERTICAL))
+        actionStrip.addView(toolbar, LayoutParams(LayoutParams.WRAP_CONTENT, mediaDp(48)))
         content.addView(topBar, LinearLayout.LayoutParams(-1, mediaDp(64)))
         content.addView(searchPanel, LinearLayout.LayoutParams(-1, LinearLayout.LayoutParams.WRAP_CONTENT))
-        createSearchControls()
         content.addView(editor, LinearLayout.LayoutParams(-1, 0, 1f).apply {
             leftMargin = mediaDp(10); rightMargin = mediaDp(10); topMargin = mediaDp(4); bottomMargin = mediaDp(4)
         })
@@ -156,6 +157,7 @@ class NativeTextEditorPanel(
             }
         }
         status.isClickable = false
+        applyBuiltinMode(GlobalUiScale.mode(activity))
 
         editor.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
@@ -164,6 +166,7 @@ class NativeTextEditorPanel(
                 if (!suppressChanges && !loading && !disposed) {
                     val wasDirty = hasUnsavedChanges
                     revision++
+                    searchPanel.refresh()
                     updateStatus()
                     if (wasDirty != hasUnsavedChanges) onDirtyChanged?.invoke(hasUnsavedChanges)
                 }
@@ -174,9 +177,37 @@ class NativeTextEditorPanel(
         loadText()
     }
 
+    override fun applyBuiltinMode(mode: DesktopDisplayMode) {
+        val mobile = mode == DesktopDisplayMode.Android
+        if (phone == mobile && actionStrip.parent != null) return
+        phone = mobile
+        (actionStrip.parent as? ViewGroup)?.removeView(actionStrip)
+        actionStrip.isFillViewport = phone
+        (actionStrip.getChildAt(0) as LinearLayout).gravity =
+            if (phone) Gravity.CENTER else Gravity.CENTER_VERTICAL
+        if (phone) {
+            actionStrip.setBackgroundColor(Material3Tokens.SurfaceContainer)
+            content.addView(actionStrip, LinearLayout.LayoutParams(-1, mediaDp(52)))
+        } else {
+            actionStrip.background = null
+            topBar.addView(actionStrip, Toolbar.LayoutParams(-2, mediaDp(48), Gravity.END or Gravity.CENTER_VERTICAL))
+        }
+        syncTitle()
+        requestLayout()
+    }
+
+    override fun handleMobileBack(): Boolean {
+        if (searchPanel.visibility != View.VISIBLE && searchDialog == null) return false
+        search(Action.Close)
+        return true
+    }
+
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         syncTitle(MeasureSpec.getSize(widthMeasureSpec))
-        updateCompactLayout(MeasureSpec.getSize(heightMeasureSpec) < mediaDp(220))
+        val available = MeasureSpec.getSize(heightMeasureSpec)
+        updateCompactLayout(available < mediaDp(300))
+        // With the phone action bar, keep a complete editable line above the keyboard.
+        status.visibility = if (phone && available < mediaDp(168) + editor.lineHeight) GONE else VISIBLE
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
     }
 
@@ -195,11 +226,15 @@ class NativeTextEditorPanel(
     }
 
     private fun showSearch(replace: Boolean) {
+        searchPanel.showReplace(replace)
         if (!compactLayout) {
             MaterialSurfaceControls.crossFade(this) {
                 searchPanel.visibility = if (!replace && searchPanel.visibility == View.VISIBLE) View.GONE else View.VISIBLE
             }
-            if (searchPanel.visibility == View.VISIBLE) (if (replace) replaceInput else searchInput).requestFocus()
+            if (searchPanel.visibility == View.VISIBLE) {
+                searchPanel.refresh()
+                (if (replace && !searchInput.text.isNullOrEmpty()) replaceInput else searchInput).requestFocus()
+            }
             return
         }
         if (searchDialog != null) return
@@ -220,46 +255,8 @@ class NativeTextEditorPanel(
             searchDialog = null
         }
         dialog.show()
-        (if (replace) replaceInput else searchInput).requestFocus()
-    }
-
-    private fun createSearchControls() {
-        val firstRow = LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(mediaDp(8), 0, mediaDp(8), 0)
-        }
-        val searchField = MaterialSurfaceControls.inputField(
-            context = activity,
-            hint = activity.getString(R.string.media_text_search_hint),
-            contentDescription = activity.getString(R.string.media_text_search_hint),
-        )
-        searchInput = requireNotNull(searchField.editText as? TextInputEditText)
-        firstRow.addView(searchField, LinearLayout.LayoutParams(0, mediaDp(64), 1f).apply { marginEnd = mediaDp(6) })
-        firstRow.addView(materialIconAction(activity, activity.getString(R.string.media_text_find_next), io.github.androiddesktop.R.drawable.ic_search_24) {
-            findNext()
-        }, LinearLayout.LayoutParams(mediaDp(48), mediaDp(48)))
-        searchPanel.addView(firstRow)
-
-        val secondRow = LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(mediaDp(8), 0, mediaDp(8), 0)
-        }
-        val replaceField = MaterialSurfaceControls.inputField(
-            context = activity,
-            hint = activity.getString(R.string.media_text_replace_hint),
-            contentDescription = activity.getString(R.string.media_text_replace_hint),
-        )
-        replaceInput = requireNotNull(replaceField.editText as? TextInputEditText)
-        secondRow.addView(replaceField, LinearLayout.LayoutParams(0, mediaDp(64), 1f).apply { marginEnd = mediaDp(6) })
-        secondRow.addView(materialIconAction(activity, activity.getString(R.string.media_text_replace_one), io.github.androiddesktop.R.drawable.ic_edit_24) {
-            replaceCurrent()
-        }, LinearLayout.LayoutParams(mediaDp(48), mediaDp(48)))
-        secondRow.addView(materialIconAction(activity, activity.getString(R.string.media_text_replace_all), io.github.androiddesktop.R.drawable.ic_swap_24) {
-            replaceAll()
-        }, LinearLayout.LayoutParams(mediaDp(48), mediaDp(48)))
-        searchPanel.addView(secondRow)
+        searchPanel.refresh()
+        (if (replace && !searchInput.text.isNullOrEmpty()) replaceInput else searchInput).requestFocus()
     }
 
     private fun setControlsEnabled(enabled: Boolean) {
@@ -309,6 +306,7 @@ class NativeTextEditorPanel(
                     desiredEncoding = preferred
                     syncTitle()
                     setControlsEnabled(true)
+                    searchPanel.refresh()
                     updateStatus()
                     if (wasDirty) onDirtyChanged?.invoke(false)
                 }.onFailure { cause ->
@@ -381,75 +379,86 @@ class NativeTextEditorPanel(
             })
     }
 
-    private fun findNext() {
-        if (loading) return
-        val needle = searchInput.text?.toString().orEmpty()
-        if (needle.isEmpty()) return
-        val text = editor.text?.toString().orEmpty()
-        val from = editor.selectionEnd.coerceIn(0, text.length)
-        val found = text.indexOf(needle, from).takeIf { it >= 0 } ?: text.indexOf(needle)
-        searchDialog?.dismiss()
-        if (found < 0) {
-            updateStatus(activity.getString(R.string.media_text_not_found))
+    private fun search(action: Action) {
+        if (action == Action.Close) {
+            searchGeneration++
+            searchDialog?.dismiss()
+            searchPanel.visibility = View.GONE
+            editor.requestFocus()
             return
         }
-        editor.requestFocus()
-        editor.setSelection(found, found + needle.length)
-        updateStatus()
-    }
+        val replace = action == Action.Replace || action == Action.ReplaceAll
+        if (disposed || loading || (saving && replace)) return
+        val query = searchInput.text.toString()
+        if (query.isEmpty()) return
+        val generation = if (action == Action.Count) searchGeneration else ++searchGeneration
+        val version = revision
+        val document = loadGeneration
+        val ignoreCase = searchPanel.ignoreCase
+        val mode = searchPanel.mode.ordinal
+        val start = minOf(editor.selectionStart, editor.selectionEnd).coerceAtLeast(0)
+        val end = maxOf(editor.selectionStart, editor.selectionEnd).coerceAtLeast(0)
+        val snapshot = editor.text.toString()
+        val replacement = replaceInput.text.toString()
 
-    private fun replaceCurrent() {
-        if (loading || saving) return
-        val needle = searchInput.text?.toString().orEmpty()
-        if (needle.isEmpty()) return
-        val content = editor.text ?: return
-        val start = editor.selectionStart
-        val end = editor.selectionEnd
-        if (start >= 0 && end >= start && end - start == needle.length &&
-            content.subSequence(start, end).toString() == needle
-        ) {
-            val replacement = replaceInput.text?.toString().orEmpty()
-            content.replace(start, end, replacement)
-            editor.setSelection((start + replacement.length).coerceAtMost(content.length))
-            findNext()
-        } else {
-            findNext()
+        fun find(direction: Int) =
+            DesktopCoreNative.editorSearch(snapshot, query, ignoreCase, mode, start, end, direction)
+
+        fun evaluate(): Pair<IntArray, String?> {
+            val match = find(when (action) {
+                Action.Next -> 1
+                Action.Previous -> -1
+                else -> 0
+            })
+            if (!replace || match[0] == 0) return match to null
+            if (action == Action.Replace && match[1] == 0) return find(1) to null
+            return match to DesktopCoreNative.editorReplacement(
+                snapshot, query, ignoreCase, mode, start, end, replacement, action == Action.ReplaceAll,
+            )
         }
-    }
 
-    private fun replaceAll() {
-        if (loading || saving) return
-        val needle = searchInput.text?.toString().orEmpty()
-        if (needle.isEmpty()) return
-        val replacement = replaceInput.text?.toString().orEmpty()
-        val snapshot = editor.text?.toString().orEmpty()
-        val originalRevision = revision
-        searchDialog?.dismiss()
-        status.text = activity.getString(R.string.media_text_replace_all) + "…"
-        backgroundWorker.execute {
-            val transformed = StringBuilder(snapshot.length)
-            var cursor = 0
-            var occurrences = 0
-            while (true) {
-                val next = snapshot.indexOf(needle, cursor)
-                if (next < 0) break
-                transformed.append(snapshot, cursor, next).append(replacement)
-                cursor = next + needle.length
-                occurrences++
+        fun display(result: Pair<IntArray, String?>?) {
+            if (disposed || loading || version != revision || document != loadGeneration ||
+                generation != searchGeneration || searchInput.text.toString() != query ||
+                searchPanel.mode.ordinal != mode || searchPanel.ignoreCase != ignoreCase) return
+            if (result == null) {
+                searchPanel.showCount(0, 0, invalid = true)
+                return
             }
-            transformed.append(snapshot, cursor, snapshot.length)
-            val result = transformed.toString()
-            post {
-                if (disposed || loading || revision != originalRevision) return@post
-                if (occurrences > 0) {
-                    val oldSelection = editor.selectionStart
-                    editor.setText(result)
-                    editor.setSelection(oldSelection.coerceIn(0, result.length))
-                }
-                updateStatus(
-                    if (occurrences > 0) activity.getString(R.string.media_text_replaced_count, occurrences)
-                    else activity.getString(R.string.media_text_not_found)
-                )
+            val (match, output) = result
+            searchPanel.showCount(match[1], match[0])
+            if (action == Action.Count) return
+            if (match[0] == 0) {
+                updateStatus(activity.getString(R.string.media_text_not_found))
+                return
+            }
+            searchDialog?.dismiss()
+            if (output == null) {
+                editor.requestFocus()
+                editor.setSelection(match[2], match[3])
+                updateStatus()
+            } else if (action == Action.ReplaceAll) {
+                editor.setText(output)
+                editor.setSelection(start.coerceAtMost(output.length))
+                updateStatus(activity.getString(R.string.media_text_replaced_count, match[0]))
+            } else {
+                editor.text!!.replace(start, end, output)
+                editor.setSelection(start + output.length)
+                search(Action.Next)
+            }
+        }
+
+        fun execute() = try {
+            evaluate()
+        } catch (_: IllegalArgumentException) {
+            null
+        }
+        if (snapshot.length < 32768 && mode != EditorSearchBar.Mode.Regex.ordinal && action != Action.ReplaceAll) {
+            display(execute())
+        } else {
+            backgroundWorker.execute {
+                val result = execute()
+                post { display(result) }
             }
         }
     }
@@ -576,7 +585,7 @@ class NativeTextEditorPanel(
     }
 
     private fun syncTitle(availableWidth: Int = width) {
-        val showTitle = availableWidth >= mediaDp(384)
+        val showTitle = phone || availableWidth >= mediaDp(384)
         val title = documentTitle.takeIf { showTitle }
         if (topBar.title != title) topBar.title = title
         topBar.contentDescription = documentTitle.takeUnless { showTitle }

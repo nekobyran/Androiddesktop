@@ -1,15 +1,14 @@
-"""Bake theme-independent quarter-circle coverage with Qt 6.10.2's raster painter."""
+"""Render Qt uniform integer-radius masks for state layers and search highlights."""
 from pathlib import Path
-from PySide6.QtGui import QImage, QPainter, QPainterPath
+from PySide6.QtGui import QImage, QPainter
 from PySide6.QtCore import Qt, QRectF
 import numpy as np
 import io
 import struct
 
 
-def coverage(radius, uniform):
-    size = int(np.ceil(radius))
-    side = 2 * size
+def coverage(radius):
+    side = 2 * radius
     rect = QRectF(0, 0, side, side)
     img = QImage(side, side, QImage.Format_ARGB32_Premultiplied)
     img.fill(0)
@@ -17,17 +16,7 @@ def coverage(radius, uniform):
         painter.setRenderHint(QPainter.Antialiasing)
         painter.setBrush(Qt.white)
         painter.setPen(Qt.NoPen)
-        if uniform:
-            painter.drawRoundedRect(rect, radius, radius)
-        else:
-            path = QPainterPath()
-            path.moveTo(side - radius, 0)
-            d = 2 * radius
-            for x, y, angle in [(side-d, 0, 90), (side-d, side-d, 0),
-                                (0, side-d, -90), (0, 0, -180)]:
-                path.arcTo(QRectF(x, y, d, d), angle, -90)
-            path.closeSubpath()
-            painter.drawPath(path)
+        painter.drawRoundedRect(rect, radius, radius)
     return np.frombuffer(img.bits(), dtype=np.uint8).reshape(side, side, 4)[:, :, 3].copy()
 
 
@@ -46,24 +35,9 @@ def write_mask(stream, mask):
 
 if __name__ == "__main__":
     output = Path(__file__).resolve().parents[2] / "app/src/main/assets/settings-corners.dat"
-    masks = {}
     offsets = []
     data = io.BytesIO()
-    def add(radius, uniform=False):
-        block = io.BytesIO()
-        write_mask(block, coverage(radius, uniform))
-        value = block.getvalue()
-        if value not in masks:
-            masks[value] = data.tell()
-            data.write(value)
-        offsets.append(masks[value])
-
-    for step in range(1, 32 * 256 + 1):
-        add(step / 256)
-    for step in range(32 * 32 + 1, 112 * 32 + 1):
-        add(step / 32)
     for radius in range(1, 113):
-        add(radius, True)
-    with output.open("wb") as stream:
-        stream.write(struct.pack(f">{len(offsets)}I", *offsets))
-        stream.write(data.getvalue())
+        offsets.append(data.tell())
+        write_mask(data, coverage(radius))
+    output.write_bytes(struct.pack(">112I", *offsets) + data.getvalue())

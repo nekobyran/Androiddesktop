@@ -1,3 +1,6 @@
+import javax.xml.parsers.DocumentBuilderFactory
+import org.w3c.dom.Element
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -15,8 +18,8 @@ android {
                 applicationId = "io.github.androiddesktop"
         minSdk = 24
         targetSdk = 36
-        versionCode = 191
-        versionName = "0.8.0"
+        versionCode = 194
+        versionName = "0.8.3"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -115,6 +118,95 @@ android {
     }
 }
 
+// Only the pinned Files / WinUI resources are parsed. The window still uses native Android views.
+abstract class GenerateFileTabResources : DefaultTask() {
+    @get:InputDirectory
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val templates: DirectoryProperty
+
+    @get:OutputDirectory
+    abstract val outputDirectory: DirectoryProperty
+
+    @TaskAction
+    fun generate() {
+        val parser = DocumentBuilderFactory.newInstance().newDocumentBuilder()
+        fun elements(name: String): List<Element> {
+            val xml = parser.parse(templates.get().file(name).asFile).getElementsByTagName("*")
+            return List(xml.length) { xml.item(it) as Element }
+        }
+        fun List<Element>.named(name: String) = single { it.getAttribute("x:Name") == name }
+        val navigation = elements("NavigationToolbar.xaml")
+        val nav = navigation.single { it.tagName == "Grid" && it.parentNode === navigation.first() }
+        val navStyle = navigation.single { it.getAttribute("x:Key") == "AddressToolbarButtonStyle" }
+        val setters = navStyle.getElementsByTagName("Setter")
+        fun navDimension(name: String) = (0 until setters.length).map { setters.item(it) as Element }
+            .single { it.getAttribute("Property") == name }.getAttribute("Value").toInt()
+        val actions = navigation.filter { it.getAttribute("Style") == "{StaticResource AddressToolbarButtonStyle}" }
+            .map { it.getAttribute("x:Name") }.filter { it in setOf("Back", "Forward", "Up", "Refresh") }
+        val barHeight = nav.getAttribute("Height").toInt()
+        val buttonWidth = navDimension("Width")
+        val buttonHeight = navDimension("Height")
+        val gap = nav.getAttribute("ColumnSpacing").toInt()
+        val arrow = navigation.named("Back").getElementsByTagName("FontIcon").item(0) as Element
+        val wide = navigation.named("Wide").getElementsByTagName("AdaptiveTrigger").item(0) as Element
+        val navigationSizes = linkedMapOf(
+            "wide" to wide.getAttribute("MinWindowWidth").toInt(),
+            "height" to barHeight,
+            "target" to buttonWidth + gap,
+            "inset_x" to gap / 2,
+            "inset_y" to (barHeight - buttonHeight) / 2,
+            "padding" to nav.getAttribute("Padding").substringBefore(",").toInt(),
+            // The Material arrow occupies 16 units inside its 24-unit viewport.
+            "arrow" to arrow.getAttribute("FontSize").toInt() * 24 / 16,
+        )
+        val bar = elements("TabBar.xaml")
+        val style = elements("TabBarStyles.xaml")
+        val theme = elements("TabView_themeresources.xaml").associateBy { it.getAttribute("x:Key") }
+        fun metric(name: String, component: Int = 0) =
+            theme.getValue("TabViewItem$name").textContent.trim().split(",")[component]
+        val corners = elements("CornerRadius_themeresources.xaml").associateBy { it.getAttribute("x:Key") }
+        val add = bar.named("TabBarAddNewTabButton")
+        val sizes = linkedMapOf(
+            "radius" to corners.getValue("OverlayCornerRadius").textContent.substringBefore(","),
+            "control_radius" to corners.getValue("ControlCornerRadius").textContent.substringBefore(","),
+            "top" to bar.named("HorizontalTabView").getAttribute("Margin").split(",")[1],
+            "add" to add.getAttribute("Width"),
+            "plus" to (add.getElementsByTagName("FontIcon").item(0) as Element).getAttribute("FontSize"),
+            "height" to metric("MinHeight"),
+            "min_width" to metric("MinWidth"),
+            "max_width" to metric("MaxWidth"),
+            "start" to metric("HeaderPadding"),
+            "end" to metric("HeaderPadding", 2),
+            "icon" to metric("HeaderIconSize"),
+            "gap" to metric("HeaderIconMargin", 2),
+            "close_width" to metric("HeaderCloseButtonWidth"),
+            "close_height" to metric("HeaderCloseButtonHeight"),
+            "close_gap" to metric("HeaderCloseMargin"),
+            "close" to metric("HeaderCloseFontSize"),
+            "separator" to style.named("TabSeparator").getAttribute("Width"),
+            "separator_inset" to metric("SeparatorMargin", 1),
+            "foot" to style.named("LeftRadiusRenderArc").getAttribute("Width"),
+        )
+        val xml = buildString {
+            appendLine("<resources>")
+            for ((name, size) in sizes) appendLine("""    <dimen name="files_tab_$name">${size}dp</dimen>""")
+            for ((name, size) in navigationSizes) appendLine("""    <dimen name="files_nav_$name">${size}dp</dimen>""")
+            appendLine("""    <string-array name="files_nav_order" translatable="false">""")
+            for (name in actions) appendLine("        <item>$name</item>")
+            appendLine("    </string-array>")
+            appendLine("""    <dimen name="files_tab_label">${metric("HeaderFontSize")}sp</dimen>""")
+            for (side in listOf("Left", "Right")) {
+                val path = style.named("${side}RadiusRenderArc").getAttribute("Data")
+                appendLine("""    <string name="files_tab_${side.lowercase()}_arc" translatable="false">$path</string>""")
+            }
+            appendLine("</resources>")
+        }
+        val directory = outputDirectory.dir("values").get().asFile
+        directory.mkdirs()
+        directory.resolve("files_tab.xml").writeText(xml)
+    }
+}
+
 abstract class GenerateIdeWrapperAsset : DefaultTask() {
     @get:InputFile
     @get:PathSensitive(PathSensitivity.NONE)
@@ -140,6 +232,49 @@ abstract class GenerateIdeWrapperAsset : DefaultTask() {
     }
 }
 
+// Chromium WebUI uses GRIT platform conditions before wrapping CSS in Lit modules.
+// Our WebView loads the Android branches directly into shadow roots.
+abstract class GenerateBrowserAssets : DefaultTask() {
+    @get:InputDirectory
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val styles: DirectoryProperty
+
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.NAME_ONLY)
+    abstract val icons: ConfigurableFileCollection
+
+    @get:OutputDirectory
+    abstract val outputDirectory: DirectoryProperty
+
+    @TaskAction
+    fun generate() {
+        val output = outputDirectory.dir("neko-web-app").get().asFile
+        output.mkdirs()
+        val platform = Regex("""(?ms)^<if expr="([^"]+)">\n(.*?)^</if>\n?""")
+        styles.get().asFile.listFiles { file -> file.extension == "css" }!!.forEach { file ->
+            val css = platform.replace(file.readText()) { match ->
+                when (val expression = match.groupValues[1]) {
+                    "is_android" -> match.groupValues[2]
+                    "not is_android", "is_macosx" -> ""
+                    else -> error("Unsupported Chromium condition $expression")
+                }
+            }
+            check("<if " !in css && "</if>" !in css)
+            output.resolve(file.name).writeText(css)
+        }
+        val pathData = Regex("""android:pathData="([^"]+)"\s*""")
+        for (icon in icons) {
+            val shape = pathData.findAll(icon.readText()).joinToString("") {
+                """<path d="${it.groupValues[1]}"/>"""
+            }
+            check(shape.isNotEmpty()) { icon.name }
+            output.resolve(icon.nameWithoutExtension + ".svg").writeText(
+                """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">$shape</svg>"""
+            )
+        }
+    }
+}
+
 androidComponents {
     onVariants(selector().withBuildType("release")) { variant ->
         val version = variant.outputs.first().versionName
@@ -155,6 +290,17 @@ androidComponents {
 
     onVariants { variant ->
         val variantName = variant.name.replaceFirstChar { it.uppercaseChar() }
+        val tabResources = tasks.register<GenerateFileTabResources>("generate${variantName}FileTabResources") {
+            templates.set(layout.projectDirectory.dir("src/fileTabs"))
+        }
+        variant.sources.res?.addGeneratedSourceDirectory(tabResources, GenerateFileTabResources::outputDirectory)
+        val browserAssets = tasks.register<GenerateBrowserAssets>("generate${variantName}BrowserAssets") {
+            styles.set(layout.projectDirectory.dir("src/chromium"))
+            icons.from(fileTree("src/main/res/drawable") {
+                include("ic_browser_*_24.xml", "ic_public_24.xml", "ic_download_24.xml")
+            })
+        }
+        variant.sources.assets?.addGeneratedSourceDirectory(browserAssets, GenerateBrowserAssets::outputDirectory)
         val asset = tasks.register<GenerateIdeWrapperAsset>("generate${variantName}IdeWrapperAsset") {
             // Gradle v8.14.3, Apache-2.0. The launcher includes the upstream license.
             wrapper.set(layout.projectDirectory.file("ide/gradle-wrapper-8.14.3.jar"))

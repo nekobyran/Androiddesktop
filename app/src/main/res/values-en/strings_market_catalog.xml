@@ -1,0 +1,8 @@
+<resources>
+    <string name="market_expand_details">Show app details</string>
+    <string name="market_collapse_details">Hide app details</string>
+    <string name="market_catalog">App market</string>
+    <string name="market_available_updates">Updates</string>
+    <string name="market_empty_catalog">No apps in this catalog yet</string>
+    <string name="market_return">Back to apps</string>
+</resources>

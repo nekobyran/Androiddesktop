@@ -9,10 +9,9 @@ import android.view.Gravity
 import android.view.Surface
 import android.view.TextureView
 import android.view.View
-import android.widget.ArrayAdapter
 import android.widget.FrameLayout
-import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
+import android.widget.TextView
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -23,21 +22,27 @@ import androidx.media3.common.util.Size
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.transformer.CompositionPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.DefaultTimeBar
+import androidx.media3.ui.TimeBar
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.progressindicator.LinearProgressIndicator
 import com.google.android.material.slider.RangeSlider
-import com.google.android.material.slider.Slider
-import com.google.android.material.textfield.MaterialAutoCompleteTextView
-import com.google.android.material.textfield.TextInputLayout
+import io.github.androiddesktop.DesktopCapsuleControls
+import io.github.androiddesktop.MaterialSurfaceControls
 import io.github.androiddesktop.DesktopMaterialDialogAction
 import io.github.androiddesktop.DesktopMaterialDialogHost
 import io.github.androiddesktop.DesktopMaterialDialogSpec
 import io.github.androiddesktop.Material3Tokens
+import io.github.androiddesktop.BuiltinDisplayTarget
+import io.github.androiddesktop.DesktopDisplayMode
+import io.github.androiddesktop.GlobalUiScale
 import io.github.androiddesktop.R
 import java.util.ArrayDeque
 import java.util.Locale
 import java.util.concurrent.CancellationException
 import java.util.concurrent.Executors
+import javax.xml.parsers.DocumentBuilderFactory
+import org.w3c.dom.Element
 
 /** A hosted timeline editor: Media3 owns all decoding, effects, mixing, preview and encoding. */
 @OptIn(UnstableApi::class, ExperimentalApi::class)
@@ -49,7 +54,7 @@ class NativeVideoEditorPanel(
     private val onPickClip: (((Uri, String) -> Unit) -> Unit)?,
     private val onPickExportTarget: ((String, (Uri) -> Unit) -> Unit)?,
     private val onBack: () -> Unit,
-) : BuiltinMediaPanel(activity) {
+) : BuiltinMediaPanel(activity), BuiltinDisplayTarget {
     var project = VideoEditorProject()
         private set
     private val main = Handler(Looper.getMainLooper())
@@ -65,11 +70,67 @@ class NativeVideoEditorPanel(
         isOpaque = true
     }
     private val aspect = AspectRatioFrameLayout(activity).apply { resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT }
-    private val clipInput = MaterialAutoCompleteTextView(activity).apply { inputType = 0 }
-    private val speedInput = MaterialAutoCompleteTextView(activity).apply { inputType = 0 }
-    private val resolutionInput = MaterialAutoCompleteTextView(activity).apply { inputType = 0 }
-    private val range = RangeSlider(activity).apply { valueFrom = 0f; valueTo = 1f; values = listOf(0f, 1f) }
-    private val playhead = Slider(activity).apply { valueFrom = 0f; valueTo = 1f }
+    private val preview = FrameLayout(activity).apply { setBackgroundColor(Material3Tokens.SurfaceContainerLowest) }
+    private val workbench = MediaWorkbench(activity, preview)
+    private val workspace = mediaColumn(activity)
+    private val timeline = mediaColumn(activity).apply {
+        setBackgroundColor(Material3Tokens.SurfaceContainer)
+        visibility = View.GONE
+    }
+    private val timelineBar = mediaRow(activity)
+    private val transport = mediaRow(activity)
+    private val sourceForm by lazy { OpenRvSourceForm(activity, ::trimSelected, ::time) }
+    private val clips = VideoClipStrip(activity, importer, ::selectClip)
+    private val range = RangeSlider(activity).apply {
+        valueFrom = 0f
+        valueTo = 1f
+        values = listOf(0f, 1f)
+        trackHeight = mediaDp(10)
+        trackCornerSize = mediaDp(5)
+        trackInsideCornerSize = mediaDp(5)
+        trackStopIndicatorSize = 0
+        setLabelFormatter { time((it * 1_000_000).toLong()) }
+    }
+    private val speedChoices = listOf(0.25f, 0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f, 3f, 4f)
+    private val speeds = mediaRow(activity)
+    private val resolutions = mediaRow(activity)
+    private val sections = mediaRow(activity)
+    private val desktopTabs = sections.scrollingRow()
+    private val editing = mediaRow(activity)
+    private val editStrip = editing.scrollingRow()
+    private val sequence = mediaRow(activity)
+    private val sectionItems = listOf(
+        "修剪" to R.drawable.ic_crop_24,
+        "速度" to R.drawable.ic_speed_24,
+        "画布" to R.drawable.ic_fullscreen_24,
+    )
+    private var selectedSection: Int? = null
+    private val navigation = mediaNavigation(activity,
+        listOf("片段" to R.drawable.ic_desktop_file_video_24) + sectionItems,
+    ) { index ->
+        if (index == 0) showClips() else selectSection(index - 1)
+    }
+    private val sectionContents = FrameLayout(activity).apply {
+        background = Material3Tokens.surface(Material3Tokens.SurfaceContainer, 20)
+    }
+    private val playhead = DefaultTimeBar(activity).apply {
+        setPlayedColor(Material3Tokens.Primary)
+        setScrubberColor(Material3Tokens.Primary)
+        setUnplayedColor(Material3Tokens.SurfaceContainerHighest)
+        setAdMarkerColor(Material3Tokens.OnSurfaceVariant)
+    }
+    private val positionLabel = statusLabel(activity).apply {
+        typeface = android.graphics.Typeface.MONOSPACE
+        setPadding(mediaDp(6), 0, mediaDp(6), 0)
+        setTextColor(Material3Tokens.Primary)
+        setSingleLine()
+        maxWidth = mediaDp(104)
+    }
+    private lateinit var splitButton: MaterialButton
+    private lateinit var rotateButton: MaterialButton
+    private lateinit var leftButton: MaterialButton
+    private lateinit var rightButton: MaterialButton
+    private lateinit var deleteButton: MaterialButton
     private lateinit var exportButton: MaterialButton
     private lateinit var playButton: MaterialButton
     private lateinit var undoButton: MaterialButton
@@ -80,7 +141,6 @@ class NativeVideoEditorPanel(
     private var wantsPlayback = false
     private var savedPositionMs = 0L
     private var disposed = false
-    private var syncing = false
     private var rangeTracking = false
     private var seekTracking = false
     private var exportTask: VideoExportTask? = null
@@ -92,7 +152,7 @@ class NativeVideoEditorPanel(
             if (disposed || !foreground) return
             val player = previewPlayer
             if (player != null && !seekTracking && project.clips.isNotEmpty()) {
-                playhead.value = (player.currentPosition / 1000f).coerceIn(0f, playhead.valueTo)
+                showPosition(player.currentPosition)
             }
             updatePlayButton()
             main.postDelayed(this, if (player?.isPlaying == true) 100 else 500)
@@ -101,83 +161,47 @@ class NativeVideoEditorPanel(
 
     init {
         setBackgroundColor(Material3Tokens.Surface)
-        val column = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-        addView(column, LayoutParams(-1, -1))
-        val tools = toolStrip(activity)
-        exportButton = materialAction(activity, activity.getString(R.string.video_editor_export), io.github.androiddesktop.R.drawable.ic_save_24) {
+        aspect.addView(texture, FrameLayout.LayoutParams(-1, -1))
+        preview.addView(aspect, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
+        addView(workspace, LayoutParams(-1, -1))
+        workspace.addView(workbench, LinearLayout.LayoutParams(-1, 0, 1f))
+        workspace.addView(timeline, LinearLayout.LayoutParams(-1, -2))
+        timeline.addView(timelineBar)
+        val body = workbench.tools
+        val back = materialIconAction(activity, activity.getString(R.string.video_editor_back),
+            R.drawable.ic_browser_back_24) { confirmClose(onBack) }
+        exportButton = materialAction(activity, activity.getString(R.string.video_editor_export), R.drawable.ic_save_24) {
             if (isExporting) cancelExport() else requestExport()
+        }.asMediaPrimary()
+        body.addView(mediaHeading(activity, title, status, back, exportButton))
+        body.addView(exportProgress, LinearLayout.LayoutParams(-1, mediaDp(4)))
+        buildPlayback(body)
+        sequence.apply {
+            setPadding(0, 0, mediaDp(4), 0)
+            addView(clips, LinearLayout.LayoutParams(0, -2, 1f))
         }
-        tools.addView(exportButton)
-        action(tools, R.string.video_editor_back, R.drawable.ic_browser_back_24) { confirmClose(onBack) }
-        playButton = action(tools, R.string.media_play, R.drawable.ic_play_arrow_24) {
-            wantsPlayback = !wantsPlayback
-            previewPlayer?.let {
-                if (it.playbackState == Player.STATE_ENDED) it.seekTo(0)
-                if (wantsPlayback && foreground) it.play() else it.pause()
-            }
-            updatePlayButton()
-        }
-        action(tools, R.string.video_editor_add, R.drawable.ic_add_24) {
+        action(sequence, R.string.video_editor_add, R.drawable.ic_add_24) {
             onPickClip?.invoke { uri, name -> addClip(uri, name) }
-        }
-        action(tools, R.string.video_editor_split, R.drawable.ic_crop_24) {
+        }.isEnabled = onPickClip != null
+        body.addView(sequence)
+        splitButton = action(editing, R.string.video_editor_split, R.drawable.ic_content_cut_24) {
             val clip = project.selected ?: return@action
             val offset = project.offsetUs(clip.id)
             val position = ((previewPlayer?.currentPosition ?: savedPositionMs) * 1000 - offset) * clip.speed
-            mutate { it.split(clip.id, clip.startUs + position.toLong()) }
+            splitSelected(clip.startUs + position.toLong())
         }
-        action(tools, R.string.video_editor_move_left, R.drawable.ic_skip_previous_24) { moveSelected(-1) }
-        action(tools, R.string.video_editor_move_right, R.drawable.ic_skip_next_24) { moveSelected(1) }
-        action(tools, R.string.video_editor_delete, R.drawable.ic_delete_24) {
+        leftButton = action(editing, R.string.video_editor_move_left, R.drawable.ic_skip_previous_24) { moveSelected(-1) }
+        rightButton = action(editing, R.string.video_editor_move_right, R.drawable.ic_skip_next_24) { moveSelected(1) }
+        rotateButton = action(editing, R.string.video_editor_rotate, R.drawable.ic_rotate_24) { rotateSelected() }
+        deleteButton = action(editing, R.string.video_editor_delete, R.drawable.ic_delete_24) {
             project.selected?.let { clip -> mutate { it.remove(clip.id) } }
         }
-        action(tools, R.string.video_editor_rotate, io.github.androiddesktop.R.drawable.ic_rotate_24) { rotateSelected() }
-        undoButton = action(tools, R.string.image_editor_undo, R.drawable.ic_undo_24) { undo() }
-        redoButton = action(tools, R.string.image_editor_redo, R.drawable.ic_redo_24) { redo() }
-        column.addView(HorizontalScrollView(activity).apply { isHorizontalScrollBarEnabled = false; addView(tools) },
-            LinearLayout.LayoutParams(-1, mediaDp(56)))
-
-        val options = toolStrip(activity)
-        dropdown(options, clipInput, R.string.video_editor_clip, 240)
-        clipInput.setOnItemClickListener { _, _, index, _ ->
-            project = project.select(project.clips[index].id)
-            savedPositionMs = project.offsetUs(requireNotNull(project.selectedClipId)) / 1000
-            previewPlayer?.seekTo(savedPositionMs); refreshControls()
-        }
-        dropdown(options, speedInput, R.string.video_editor_speed, 120)
-        val speeds = listOf(0.25f, 0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f, 3f, 4f)
-        speedInput.setAdapter(ArrayAdapter(activity, android.R.layout.simple_dropdown_item_1line, speeds.map { "$it×" }))
-        speedInput.setOnItemClickListener { _, _, index, _ -> setSelectedSpeed(speeds[index]) }
-        dropdown(options, resolutionInput, R.string.video_editor_resolution, 155)
-        val resolutions = listOf(activity.getString(R.string.video_editor_preserve), "720p", "1080p", "4K")
-        resolutionInput.setAdapter(ArrayAdapter(activity, android.R.layout.simple_dropdown_item_1line, resolutions))
-        resolutionInput.setText(resolutions.first(), false)
-        resolutionInput.setOnItemClickListener { _, _, index, _ -> mutate { it.setOutputResolution(VideoOutputResolution.entries[index]) } }
-        column.addView(HorizontalScrollView(activity).apply { isHorizontalScrollBarEnabled = false; addView(options, LayoutParams(-2, -2)) },
-            LinearLayout.LayoutParams(-1, -2))
-        val preview = FrameLayout(activity).apply { setBackgroundColor(android.graphics.Color.BLACK) }
-        aspect.addView(texture, FrameLayout.LayoutParams(-1, -1))
-        preview.addView(aspect, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
-        column.addView(preview, LinearLayout.LayoutParams(-1, 0, 1f))
-        playhead.contentDescription = activity.getString(R.string.video_editor_playhead)
-        playhead.addOnSliderTouchListener(object : Slider.OnSliderTouchListener {
-            override fun onStartTrackingTouch(slider: Slider) { seekTracking = true }
-            override fun onStopTrackingTouch(slider: Slider) { seekTracking = false; seek(slider.value) }
-        })
-        playhead.addOnChangeListener { _, value, user -> if (user && !seekTracking) seek(value) }
-        column.addView(playhead, LinearLayout.LayoutParams(-1, mediaDp(48)))
-        range.contentDescription = activity.getString(R.string.video_editor_range)
-        range.addOnSliderTouchListener(object : RangeSlider.OnSliderTouchListener {
-            override fun onStartTrackingTouch(slider: RangeSlider) { rangeTracking = true }
-            override fun onStopTrackingTouch(slider: RangeSlider) { rangeTracking = false; commitRange() }
-        })
-        range.addOnChangeListener { _, _, user -> if (user && !syncing) {
-            updateRangeLabel(); if (!rangeTracking) commitRange()
-        } }
-        column.addView(range, LinearLayout.LayoutParams(-1, mediaDp(48)))
-        column.addView(rangeLabel, LinearLayout.LayoutParams(-1, -2))
-        column.addView(exportProgress, LinearLayout.LayoutParams(-1, mediaDp(4)))
-        column.addView(status, LinearLayout.LayoutParams(-1, -2))
+        undoButton = action(editing, R.string.image_editor_undo, R.drawable.ic_undo_24) { undo() }
+        redoButton = action(editing, R.string.image_editor_redo, R.drawable.ic_redo_24) { redo() }
+        body.addView(editStrip)
+        buildSections(body)
+        workbench.installMobileBar(navigation)
+        applyBuiltinMode(GlobalUiScale.mode(context))
         addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
             if (isExporting) exportOverlay.fitWindow(width, height)
         }
@@ -197,14 +221,195 @@ class NativeVideoEditorPanel(
         main.post(ticker)
     }
 
-    private fun action(parent: LinearLayout, label: Int, icon: Int, click: () -> Unit) =
-        materialIconAction(activity, activity.getString(label), icon, click).also { parent.addView(it) }
+    /** Keep the viewer attached while docking the timeline beneath both viewer and inspector. */
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val dock = !workbench.mobile && MeasureSpec.getSize(widthMeasureSpec) >= mediaDp(680) &&
+            MeasureSpec.getSize(heightMeasureSpec) >= mediaDp(340)
+        if (dock != (timeline.visibility == View.VISIBLE)) placeTimeline(dock)
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+    }
 
-    private fun dropdown(parent: LinearLayout, input: MaterialAutoCompleteTextView, label: Int, width: Int) {
-        input.contentDescription = activity.getString(label)
-        parent.addView(TextInputLayout(activity).apply {
-            hint = activity.getString(label); endIconMode = TextInputLayout.END_ICON_DROPDOWN_MENU; addView(input)
-        }, LinearLayout.LayoutParams(mediaDp(width), -2).apply { marginEnd = mediaDp(8) })
+    private fun placeTimeline(dock: Boolean) {
+        val body = workbench.tools
+        timeline.visibility = if (dock) View.VISIBLE else View.GONE
+        if (dock) {
+            body.removeView(transport)
+            body.removeView(editStrip)
+            body.removeView(sequence)
+            timelineBar.addView(transport, LinearLayout.LayoutParams(0, -2, 1f))
+            timelineBar.addView(editStrip, LinearLayout.LayoutParams(-2, -2))
+            timeline.addView(sequence, LinearLayout.LayoutParams(-1, -2))
+        } else {
+            timelineBar.removeView(transport)
+            timelineBar.removeView(editStrip)
+            timeline.removeView(sequence)
+            val at = body.indexOfChild(desktopTabs)
+            body.addView(transport, at, LinearLayout.LayoutParams(-1, -2))
+            body.addView(sequence, at + 1, LinearLayout.LayoutParams(-1, -2))
+            body.addView(editStrip, at + 2, LinearLayout.LayoutParams(-1, -2))
+        }
+    }
+
+    private fun action(parent: LinearLayout, label: Int, icon: Int, click: () -> Unit) =
+        materialIconAction(activity, activity.getString(label), icon, click).also {
+            DesktopCapsuleControls.installPressFeedback(it)
+            parent.addView(it)
+        }
+
+    private fun buildPlayback(body: LinearLayout) {
+        playButton = action(transport, R.string.media_play, R.drawable.ic_play_arrow_24) {
+            wantsPlayback = !wantsPlayback
+            previewPlayer?.let {
+                if (it.playbackState == Player.STATE_ENDED) it.seekTo(0)
+                if (wantsPlayback && foreground) it.play() else it.pause()
+            }
+            updatePlayButton()
+        }.asMediaPrimary()
+        playhead.contentDescription = activity.getString(R.string.video_editor_playhead)
+        playhead.addListener(object : TimeBar.OnScrubListener {
+            override fun onScrubStart(timeBar: TimeBar, position: Long) {
+                seekTracking = true
+                previewPlayer?.pause()
+                onScrubMove(timeBar, position)
+            }
+
+            override fun onScrubMove(timeBar: TimeBar, position: Long) {
+                positionLabel.text = time(position * 1000)
+            }
+
+            override fun onScrubStop(timeBar: TimeBar, position: Long, canceled: Boolean) {
+                seekTracking = false
+                if (!canceled) {
+                    savedPositionMs = position
+                    previewPlayer?.seekTo(position)
+                }
+                showPosition(previewPlayer?.currentPosition ?: savedPositionMs)
+                if (foreground && wantsPlayback) previewPlayer?.play()
+            }
+        })
+        transport.addView(playhead, LinearLayout.LayoutParams(0, mediaDp(48), 1f))
+        transport.addView(positionLabel)
+        body.addView(transport)
+    }
+
+    private fun showPosition(ms: Long) {
+        playhead.setPosition(ms)
+        positionLabel.text = time(ms * 1000)
+    }
+
+    private fun buildSections(body: LinearLayout) {
+        sectionItems.forEachIndexed { index, (label, icon) ->
+            sections.addView(mediaOption(activity, label, icon) { selectSection(index) })
+        }
+        body.addView(desktopTabs)
+        range.contentDescription = activity.getString(R.string.video_editor_range)
+        range.addOnSliderTouchListener(object : RangeSlider.OnSliderTouchListener {
+            override fun onStartTrackingTouch(slider: RangeSlider) { rangeTracking = true }
+            override fun onStopTrackingTouch(slider: RangeSlider) {
+                rangeTracking = false
+                commitRange()
+            }
+        })
+        range.addOnChangeListener { _, _, user ->
+            if (user) {
+                updateRangeLabel()
+                if (!rangeTracking) commitRange()
+            }
+        }
+        sectionContents.addView(mediaColumn(activity).apply {
+            addView(range, LinearLayout.LayoutParams(-1, mediaDp(48)))
+            rangeLabel.maxLines = Int.MAX_VALUE
+            addView(rangeLabel)
+            addView(sourceForm)
+        })
+        speeds.contentDescription = activity.getString(R.string.video_editor_speed)
+        speedChoices.forEach { speed ->
+            speeds.addView(mediaOption(activity, "${speed.toString().removeSuffix(".0")}×") { setSelectedSpeed(speed) })
+        }
+        sectionContents.addView(speeds.scrollingRow().apply { visibility = View.GONE })
+        resolutions.contentDescription = activity.getString(R.string.video_editor_resolution)
+        val labels = listOf(activity.getString(R.string.video_editor_preserve), "720p", "1080p", "4K")
+        labels.forEachIndexed { index, label ->
+            resolutions.addView(mediaOption(activity, label) {
+                mutate { it.setOutputResolution(VideoOutputResolution.entries[index]) }
+            })
+        }
+        sectionContents.addView(resolutions.scrollingRow().apply { visibility = View.GONE })
+        sections.selectMediaItem(0)
+        body.addView(sectionContents, LinearLayout.LayoutParams(-1, -2).apply {
+            marginStart = mediaDp(8)
+            marginEnd = mediaDp(8)
+            bottomMargin = mediaDp(8)
+        })
+    }
+
+    override fun applyBuiltinMode(mode: DesktopDisplayMode) {
+        val mobile = mode == DesktopDisplayMode.Android
+        if (workbench.mobile == mobile) return
+        workbench.applyMode(mode)
+        desktopTabs.visibility = if (mobile) View.GONE else View.VISIBLE
+        sourceForm.visibility = if (mobile) View.GONE else View.VISIBLE
+        clips.setMobile(mobile)
+        val size = mediaDp(if (mobile) 56 else 48)
+        for (i in 0 until editing.childCount) {
+            editing.getChildAt(i).layoutParams.apply {
+                width = size
+                height = size
+            }
+        }
+        playButton.layoutParams.apply {
+            width = size
+            height = size
+        }
+        editing.requestLayout()
+        playButton.requestLayout()
+        showSectionLayout()
+        if (mobile) workbench.reveal(if (selectedSection == null) editStrip else sectionContents)
+    }
+
+    override fun handleMobileBack(): Boolean {
+        if (!workbench.mobile) return false
+        when {
+            isExporting && exportOverlay.visibility == View.VISIBLE ->
+                exportOverlay.findViewById<View>(R.id.exportScreen).performClick()
+            selectedSection != null -> showClips()
+            else -> confirmClose(onBack)
+        }
+        return true
+    }
+
+    private fun showSectionLayout() {
+        val inTool = workbench.mobile && selectedSection != null
+        sequence.visibility = if (inTool) View.GONE else View.VISIBLE
+        editStrip.visibility = sequence.visibility
+        sectionContents.visibility = if (!workbench.mobile || inTool) View.VISIBLE else View.GONE
+        if (workbench.mobile) navigation.menu.getItem((selectedSection ?: -1) + 1).isChecked = true
+    }
+
+    private fun showClips() {
+        selectedSection = null
+        showSectionLayout()
+        workbench.reveal(editStrip)
+    }
+
+    private fun selectSection(index: Int) {
+        selectedSection = index
+        showSectionLayout()
+        sections.selectMediaItem(index)
+        MaterialSurfaceControls.crossFade(sectionContents) {
+            for (i in 0 until sectionContents.childCount) {
+                sectionContents.getChildAt(i).visibility = if (i == index) View.VISIBLE else View.GONE
+            }
+        }
+        workbench.reveal(sectionContents)
+    }
+
+    private fun selectClip(id: Long) {
+        if (project.clips.none { it.id == id }) return
+        project = project.select(id)
+        savedPositionMs = project.offsetUs(id) / 1000
+        previewPlayer?.seekTo(savedPositionMs)
+        refreshControls()
     }
 
     fun addClip(uri: Uri, name: String, initial: Boolean = false) {
@@ -264,12 +469,8 @@ class NativeVideoEditorPanel(
         val values = range.values
         val start = (values[0] * 1_000_000).toLong().coerceAtLeast(0)
         val end = (values[1] * 1_000_000).toLong().coerceAtMost(clip.sourceDurationUs)
-        trimSelected(start, end)
-    }
-
-    private fun seek(seconds: Float) {
-        savedPositionMs = (seconds * 1000).toLong()
-        previewPlayer?.seekTo(savedPositionMs)
+        if (start < end) trimSelected(start, end)
+        else refreshControls()
     }
 
     private fun rebuildPreview() {
@@ -282,6 +483,10 @@ class NativeVideoEditorPanel(
                     addListener(object : Player.Listener {
                         override fun onPlayerError(error: PlaybackException) {
                             status.text = activity.getString(R.string.video_editor_preview_failed, error.errorCodeName)
+                        }
+                        override fun onPlaybackStateChanged(playbackState: Int) {
+                            if (playbackState == Player.STATE_ENDED) wantsPlayback = false
+                            updatePlayButton()
                         }
                         override fun onIsPlayingChanged(isPlaying: Boolean) { texture.keepScreenOn = isPlaying && foreground; updatePlayButton() }
                     })
@@ -300,30 +505,39 @@ class NativeVideoEditorPanel(
     }
 
     private fun refreshControls() {
-        syncing = true
-        val labels = project.clips.mapIndexed { index, clip -> "${index + 1} · ${clip.displayName} · ${time(clip.outputDurationUs)}" }
-        clipInput.setAdapter(ArrayAdapter(activity, android.R.layout.simple_dropdown_item_1line, labels))
+        clips.display(project, ::time)
         val selectedIndex = project.clips.indexOfFirst { it.id == project.selectedClipId }
-        clipInput.setText(labels.getOrNull(selectedIndex).orEmpty(), false)
-        resolutionInput.setText(if (project.outputResolution == VideoOutputResolution.Preserve)
-            activity.getString(R.string.video_editor_preserve) else listOf("", "720p", "1080p", "4K")[project.outputResolution.ordinal], false)
         val clip = project.selected
-        range.isEnabled = clip != null; speedInput.isEnabled = clip != null
+        sourceForm.bind(clip)
+        playButton.isEnabled = clip != null
+        range.isEnabled = clip != null
+        rotateButton.isEnabled = clip != null
+        splitButton.isEnabled = clip != null
+        deleteButton.isEnabled = clip != null
+        leftButton.isEnabled = selectedIndex > 0
+        rightButton.isEnabled = selectedIndex in 0 until project.clips.lastIndex
+        for (i in speedChoices.indices) speeds.getChildAt(i).isEnabled = clip != null
+        speeds.selectMediaItem(speedChoices.indexOfFirst { it == clip?.speed })
+        resolutions.selectMediaItem(project.outputResolution.ordinal)
         if (clip != null) {
             // Set values before reducing valueTo, so no old thumb lies outside the new bounds.
             range.values = listOf(0f, 0f)
             range.valueTo = (clip.sourceDurationUs / 1_000_000f).coerceAtLeast(0.001f)
             range.values = listOf(clip.startUs / 1_000_000f, clip.endUs / 1_000_000f)
-            speedInput.setText("${clip.speed}×", false)
         }
-        playhead.value = 0f
-        playhead.valueTo = (project.durationUs / 1_000_000f).coerceAtLeast(0.001f)
-        playhead.value = (savedPositionMs / 1000f).coerceIn(0f, playhead.valueTo)
+        playhead.setDuration(project.durationUs / 1000)
+        var offset = 0L
+        val boundaries = LongArray((project.clips.size - 1).coerceAtLeast(0)) { i ->
+            offset += project.clips[i].outputDurationUs
+            offset / 1000
+        }
+        playhead.setAdGroupTimesMs(boundaries, BooleanArray(boundaries.size), boundaries.size)
+        showPosition(savedPositionMs.coerceIn(0L, project.durationUs / 1000))
         playhead.isEnabled = project.clips.isNotEmpty()
         exportButton.isEnabled = isExporting || (project.clips.isNotEmpty() && onPickExportTarget != null)
         exportButton.text = activity.getString(if (isExporting) R.string.video_editor_cancel else R.string.video_editor_export)
         undoButton.isEnabled = previous.isNotEmpty(); redoButton.isEnabled = future.isNotEmpty()
-        syncing = false
+        exportButton.setIconResource(if (isExporting) R.drawable.ic_close_24 else R.drawable.ic_save_24)
         updateRangeLabel(); updatePlayButton()
         if (!isExporting) status.text = if (project.clips.isEmpty()) activity.getString(R.string.video_editor_empty)
             else activity.getString(R.string.video_editor_ready, project.clips.size, time(project.durationUs),
@@ -340,8 +554,11 @@ class NativeVideoEditorPanel(
 
     private fun updatePlayButton() {
         val playing = previewPlayer?.isPlaying == true
+        val label = activity.getString(if (playing) R.string.media_pause else R.string.media_play)
+        if (playButton.contentDescription == label) return
         playButton.setIconResource(if (playing) R.drawable.ic_pause_24 else R.drawable.ic_play_arrow_24)
-        playButton.contentDescription = activity.getString(if (playing) R.string.media_pause else R.string.media_play)
+        playButton.contentDescription = label
+        androidx.appcompat.widget.TooltipCompat.setTooltipText(playButton, label)
     }
 
     private fun requestExport(after: (() -> Unit)? = null) {
@@ -356,6 +573,7 @@ class NativeVideoEditorPanel(
         if (disposed || isExporting || project.clips.isEmpty()) return
         val snapshot = project
         val closeAfter = pendingAfterExport; pendingAfterExport = null
+        workbench.reveal(workbench.tools.getChildAt(0))
         exportProgress.visibility = View.VISIBLE
         exportProgress.isIndeterminate = true
         if (exportOverlay.parent == null) addView(exportOverlay, LayoutParams(-1, -1))
@@ -418,6 +636,7 @@ class NativeVideoEditorPanel(
     override fun dispose() {
         if (disposed) return
         disposed = true; cancelExport(); pendingAfterExport = null
+        clips.adapter = null
         main.removeCallbacks(ticker); importer.shutdownNow()
         previewPlayer?.release(); previewPlayer = null
         previewSurface?.release(); previewSurface = null
@@ -428,5 +647,106 @@ class NativeVideoEditorPanel(
     private fun time(us: Long): String {
         val ms = us / 1000
         return String.format(Locale.ROOT, "%d:%02d.%03d", ms / 60000, ms / 1000 % 60, ms % 1000)
+    }
+}
+
+/**
+ * OpenRV d96c62cb40517e0e4a41151db478a9f288652690, session_manager/source.ui (Apache-2.0).
+ * Read Qt Designer's actual form rows. The host owns one timeline, so there is no second
+ * session-manager view to synchronize with the source.
+ */
+private class OpenRvSourceForm(
+    private val activity: Activity,
+    private val trim: (Long, Long) -> Unit,
+    private val time: (Long) -> String,
+) : LinearLayout(activity) {
+    private val inputs = mutableListOf<Endpoint>()
+    private var clip: VideoClip? = null
+    private lateinit var reset: MaterialButton
+
+    init {
+        orientation = VERTICAL
+        val document = activity.assets.open("media-ui-desktop/openrv/source.ui").use {
+            DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(it)
+        }
+        val form = document.getElementsByTagName("layout").item(0) as Element
+        val items = form.getElementsByTagName("item")
+        val rows = sortedMapOf<Int, LinearLayout>()
+        for (i in 0 until items.length) {
+            val item = items.item(i) as Element
+            val widget = item.getElementsByTagName("widget").item(0) as? Element ?: continue
+            val key = widget.getAttribute("name")
+            if (key == "syncCheckBox") continue
+            val row = rows.getOrPut(item.getAttribute("row").toInt()) { mediaRow(activity) }
+            when (widget.getAttribute("class")) {
+                "QLabel" -> row.addView(statusLabel(activity).apply {
+                    text = translated(widget)
+                    setTextColor(Material3Tokens.OnSurface)
+                }, LayoutParams(-2, -2, 1f))
+                "QSpinBox" -> {
+                    val width = widget.getElementsByTagName("width").item(0).textContent.toInt()
+                    val label = (row.getChildAt(0) as TextView).text.toString()
+                    inputs += Endpoint(key, label, width, row)
+                }
+                "QPushButton" -> {
+                    reset = materialAction(activity, translated(widget), R.drawable.ic_refresh_24) {
+                        clip?.let { trim(0L, it.sourceDurationUs) }
+                    }
+                    reset.tag = key
+                    row.addView(reset)
+                }
+            }
+        }
+        rows.values.forEach { addView(it.scrollingRow(), LayoutParams(-1, -2)) }
+    }
+
+    private fun translated(widget: Element): String {
+        val text = widget.getElementsByTagName("string").item(0).textContent.trim()
+        return when (text) {
+            "Cut In" -> "入点"
+            "Cut Out" -> "出点"
+            "Clear In/Out" -> "清除入点和出点"
+            else -> text
+        }
+    }
+
+    fun bind(value: VideoClip?) {
+        clip = value
+        inputs.forEach { it.sync(value) }
+        reset.isEnabled = value != null && (value.startUs > 0 || value.endUs < value.sourceDurationUs)
+    }
+
+    private inner class Endpoint(key: String, label: String, minWidth: Int, row: LinearLayout) {
+        private val start = key == "cutInEdit"
+        private val readout = statusLabel(activity).apply {
+            tag = key
+            gravity = Gravity.CENTER
+            typeface = android.graphics.Typeface.MONOSPACE
+            setPadding(0, 0, 0, 0)
+            minimumWidth = mediaDp(minWidth)
+        }
+        private val earlier = materialIconAction(activity, "${label}前移一帧", R.drawable.ic_chevron_left_24) { move(-1) }
+        private val later = materialIconAction(activity, "${label}后移一帧", R.drawable.ic_chevron_right_24) { move(1) }
+
+        init {
+            row.addView(earlier)
+            row.addView(readout)
+            row.addView(later)
+        }
+
+        fun sync(value: VideoClip?) {
+            readout.text = if (value == null) "—" else time(if (start) value.startUs else value.endUs)
+            earlier.isEnabled = value != null && if (start) value.startUs > 0
+                else value.endUs - value.startUs > value.frameDurationUs
+            later.isEnabled = value != null && if (start) value.endUs - value.startUs > value.frameDurationUs
+                else value.endUs < value.sourceDurationUs
+        }
+
+        private fun move(direction: Int) {
+            val value = clip ?: return
+            val delta = value.frameDurationUs * direction
+            if (start) trim((value.startUs + delta).coerceAtLeast(0L), value.endUs)
+            else trim(value.startUs, (value.endUs + delta).coerceAtMost(value.sourceDurationUs))
+        }
     }
 }

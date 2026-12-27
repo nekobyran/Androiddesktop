@@ -1,0 +1,13 @@
+<resources>
+    <string name="files_new_tab">New tab</string>
+    <string name="files_close_tab">Close tab</string>
+    <string name="files_this_device">This PC</string>
+    <string name="files_tab_title">File tab %1$s</string>
+    <string name="files_tab_duplicate">Duplicate tab</string>
+    <string name="files_tab_detach">Move to new window</string>
+    <string name="files_tab_close_left">Close tabs to the left</string>
+    <string name="files_tab_close_right">Close tabs to the right</string>
+    <string name="files_tab_close_others">Close other tabs</string>
+    <string name="files_tab_open_directory">Open in new tab</string>
+    <string name="files_tab_open_folders">Open tabs</string>
+</resources>

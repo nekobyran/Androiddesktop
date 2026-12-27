@@ -16,42 +16,26 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
-import android.widget.ScrollView
-import android.widget.TextView
-import com.google.android.material.button.MaterialButton
 import kotlin.math.min
 
 /** Lists the windows published by connected desktop clients. */
-class RemoteHostPanel(context: Context, private val open: (RemoteHostWindows.Window) -> Unit) : LinearLayout(context) {
-    private val list = LinearLayout(context).apply { orientation = VERTICAL }
-    private val observer: () -> Unit = { refresh() }
+class RemoteHostPanel(context: Context, open: (RemoteHostWindows.Window) -> Unit) : LinearLayout(context) {
+    private val catalog = RemoteWindowCatalog(context, open)
+    private val observer: () -> Unit = { catalog.submit(RemoteHostWindows.list()) }
+
     init {
-        orientation = VERTICAL
-        val inset = (16 * resources.displayMetrics.density + 0.5f).toInt()
-        setPadding(inset, inset, inset, inset)
-        setBackgroundColor(Material3Tokens.Surface)
-        addView(TextView(context).apply {
-            text = "电脑窗口"
-            setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_TitleLarge)
-            setTextColor(Material3Tokens.OnSurface)
-            setPadding(0, 0, 0, inset)
-        })
-        addView(ScrollView(context).apply { addView(list) }, LayoutParams(-1, 0, 1f))
-        refresh()
+        addView(catalog, LayoutParams(-1, -1))
     }
-    override fun onAttachedToWindow() { super.onAttachedToWindow(); RemoteHostWindows.observeOffers(observer); refresh() }
-    override fun onDetachedFromWindow() { RemoteHostWindows.removeOfferObserver(observer); super.onDetachedFromWindow() }
-    private fun refresh() {
-        list.removeAllViews()
-        val windows = RemoteHostWindows.list()
-        if (windows.isEmpty()) list.addView(TextView(context).apply { text = "连接电脑并共享窗口后会显示在这里"; setTextColor(Material3Tokens.OnSurfaceVariant) })
-        windows.forEach { window ->
-            list.addView(BuiltinMaterialActions.tonal(context).apply {
-                text = window.title
-                gravity = android.view.Gravity.START or android.view.Gravity.CENTER_VERTICAL
-                setOnClickListener { open(window) }
-            }, LayoutParams(-1, -2))
-        }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        RemoteHostWindows.observeOffers(observer)
+        observer()
+    }
+
+    override fun onDetachedFromWindow() {
+        RemoteHostWindows.removeOfferObserver(observer)
+        super.onDetachedFromWindow()
     }
 }
 

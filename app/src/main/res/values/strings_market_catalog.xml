@@ -1,0 +1,8 @@
+<resources>
+    <string name="market_expand_details">展开应用详情</string>
+    <string name="market_collapse_details">收起应用详情</string>
+    <string name="market_catalog">应用市场</string>
+    <string name="market_available_updates">可更新</string>
+    <string name="market_empty_catalog">当前目录还没有应用</string>
+    <string name="market_return">返回应用列表</string>
+</resources>

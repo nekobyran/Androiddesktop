@@ -22,12 +22,8 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
-import android.widget.ArrayAdapter
 import android.widget.FrameLayout
 import android.widget.LinearLayout
-import android.widget.Spinner
-import android.widget.TextView
-import com.google.android.material.button.MaterialButton
 import java.io.File
 import java.util.concurrent.Executors
 import kotlin.math.max
@@ -45,10 +41,10 @@ class DesktopCapturePanel(
 
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
-    private val selector = Spinner(context)
-    private val status = TextView(context)
-    private val recordButton = MaterialButton(context)
-    private var targets = emptyList<WindowTarget>()
+    private val dashboard = CaptureDashboard(context, ::selectArea, ::refreshTargets) {
+        if (recording == null) startRecording() else stopRecording()
+    }
+    private val status get() = dashboard.status
     private var recording: Recording? = null
     /**
      * 需求 01：正在录制的窗口必须保持实时画面，主代理据此跳过失焦暂冻。
@@ -64,40 +60,17 @@ class DesktopCapturePanel(
 
     init {
         orientation = VERTICAL
-        setPadding(dp(20), dp(20), dp(20), dp(20))
-        addView(TextView(context).apply {
-            text = context.getString(R.string.desktop_capture_title)
-            textSize = 22f
-            setTextColor(Material3Tokens.OnSurface)
-        })
-        addView(BuiltinMaterialActions.tonal(context).apply {
-            setText(R.string.desktop_capture_area)
-            setOnClickListener { selectArea() }
-        }, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-        addView(TextView(context).apply {
-            setText(R.string.desktop_capture_window)
-            setTextColor(Material3Tokens.OnSurfaceVariant)
-        })
-        addView(selector, LayoutParams(LayoutParams.MATCH_PARENT, dp(56)))
-        addView(BuiltinMaterialActions.text(context).apply {
-            setText(R.string.desktop_capture_refresh)
-            setOnClickListener { refreshTargets() }
-        }, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-        addView(recordButton.apply {
-            setText(R.string.desktop_capture_start)
-            setOnClickListener { if (recording == null) startRecording() else stopRecording() }
-        }, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-        addView(status.apply { setTextColor(Material3Tokens.OnSurfaceVariant) })
+        addView(dashboard, LayoutParams(-1, -1))
         refreshTargets()
     }
 
     private fun refreshTargets() {
-        targets = windows().filter { target ->
+        val targets = windows().filter { target ->
             var ancestor: View? = this
             while (ancestor != null && ancestor !== target.view) ancestor = ancestor.parent as? View
             ancestor == null && target.view.isShown && target.view.width > 0 && target.view.height > 0
         }
-        selector.adapter = ArrayAdapter(context, android.R.layout.simple_spinner_dropdown_item, targets.map { it.title })
+        dashboard.updateTargets(targets)
     }
 
     override fun onAttachedToWindow() {
@@ -182,24 +155,21 @@ class DesktopCapturePanel(
     }
 
     private fun startRecording() {
-        val target = targets.getOrNull(selector.selectedItemPosition)
+        val target = dashboard.selected
         if (target == null) {
             status.setText(R.string.desktop_capture_no_window)
             return
         }
-        val scale = min(1f, 1280f / max(target.view.width, target.view.height))
-        val width = (target.view.width * scale).toInt().coerceAtLeast(2) and -2
-        val height = (target.view.height * scale).toInt().coerceAtLeast(2) and -2
-        val session = Recording(target, width, height)
+        val dimensions = CaptureOutput.size(target.view)
+        val session = Recording(target, dimensions.width, dimensions.height)
         recording = session
         recordingWindowId = target.id
         onRecordingTargetChanged?.invoke(target.id)
-        selector.isEnabled = false
-        recordButton.setText(R.string.desktop_capture_stop)
+        dashboard.recording(true)
         status.text = context.getString(R.string.desktop_capture_recording, target.title)
         worker.execute {
             try {
-                session.encoder = WindowEncoder(File(context.cacheDir, "desktop-recording-${System.currentTimeMillis()}.mp4"), width, height)
+                session.encoder = WindowEncoder(File(context.cacheDir, "desktop-recording-${System.currentTimeMillis()}.mp4"), session.width, session.height)
                 main.post { captureFrame(session) }
             } catch (error: Exception) {
                 main.post { failRecording(session, error) }
@@ -221,14 +191,14 @@ class DesktopCapturePanel(
                 return@captureWindowScreenshot
             }
             if (frame == null) {
-                main.postDelayed({ captureFrame(session) }, 100)
+                main.postDelayed({ captureFrame(session) }, 1000L / CaptureOutput.FPS)
             } else {
                 val timestamp = SystemClock.elapsedRealtimeNanos() / 1000
                 worker.execute {
                     try {
                         session.encoder!!.frame(frame, timestamp)
                         frame.recycle()
-                        main.postDelayed({ captureFrame(session) }, 100)
+                        main.postDelayed({ captureFrame(session) }, 1000L / CaptureOutput.FPS)
                     } catch (error: Exception) {
                         frame.recycle()
                         main.post { failRecording(session, error) }
@@ -249,8 +219,8 @@ class DesktopCapturePanel(
         recording = null
         if (recordingWindowId == session.target.id) recordingWindowId = null
         onRecordingTargetChanged?.invoke(null)
-        selector.isEnabled = true
-        recordButton.setText(R.string.desktop_capture_start)
+        dashboard.recording(false)
+        refreshTargets()
         worker.execute {
             val result = runCatching {
                 val encoder = session.encoder ?: error("Encoder unavailable")
@@ -368,7 +338,7 @@ private class WindowEncoder(val file: File, private val width: Int, private val 
         val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible)
             setInteger(MediaFormat.KEY_BIT_RATE, (width * height * 4).coerceIn(1_000_000, 8_000_000))
-            setInteger(MediaFormat.KEY_FRAME_RATE, 10)
+            setInteger(MediaFormat.KEY_FRAME_RATE, CaptureOutput.FPS)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
         }
         codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)

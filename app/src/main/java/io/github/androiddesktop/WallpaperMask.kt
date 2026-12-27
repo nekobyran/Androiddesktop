@@ -18,6 +18,19 @@ internal data class WallpaperGeometry(
     val count: Int = (4f + Random.nextFloat() * 20f).roundToInt(),
 )
 
+// The same mode numbers are used by the hardware shader and the Rust mask.
+internal val PaperEffect.maskNumber: Int
+    get() = when (this) {
+        PaperEffect.Fade -> 0
+        PaperEffect.Wipe -> 1
+        PaperEffect.Disc -> 2
+        PaperEffect.Iris -> 3
+        PaperEffect.Portal -> 4
+        PaperEffect.Pixelate -> 5
+        PaperEffect.Stripes -> 6
+        else -> error("Resolve the wallpaper effect before drawing")
+    }
+
 /** Independent AGSL implementation of Nyxuri's transition masks, using pre-scaled layers. */
 @RequiresApi(33)
 internal class WallpaperMask(
@@ -32,15 +45,7 @@ internal class WallpaperMask(
     private val angle = Math.toRadians(geometry.angleDegrees)
 
     private fun shader(old: Boolean) = RuntimeShader(MASK).apply {
-        setFloatUniform("mode", when (effect) {
-            PaperEffect.Wipe -> 1f
-            PaperEffect.Disc -> 2f
-            PaperEffect.Iris -> 3f
-            PaperEffect.Portal -> 4f
-            PaperEffect.Pixelate -> 5f
-            PaperEffect.Stripes -> if (old) 7f else 6f
-            else -> error("Not a spatial transition")
-        })
+        setFloatUniform("mode", if (old) 7f else effect.maskNumber.toFloat())
         setFloatUniform("origin", geometry.centerX, geometry.centerY)
         setFloatUniform("axis", cos(angle).toFloat(), sin(angle).toFloat())
         setFloatUniform("count", geometry.count.toFloat())

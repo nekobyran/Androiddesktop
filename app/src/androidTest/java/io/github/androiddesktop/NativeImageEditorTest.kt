@@ -138,9 +138,6 @@ class NativeImageEditorTest {
     @Test
     fun tinyCropAspectVerticalCornersNearestEdgesAndPointerSwitchStayStable() {
         val source = File(folder, "tiny-crop.png"); createImage(source, 100, 100)
-        instrumentation.uiAutomation.serviceInfo = instrumentation.uiAutomation.serviceInfo.apply {
-            flags = flags or android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
-        }
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             lateinit var panel: NativeImageViewerPanel
             scenario.onActivity { activity ->
@@ -151,19 +148,11 @@ class NativeImageEditorTest {
             await("tiny source preview") { main { field<Bitmap?>(surface, "image") != null && surface.width > 0 } }
             onMain {
                 panel.applyCrop(ImageCrop(0f, 0f, 0.01f, 0.01f))
-                val ratio = field<com.google.android.material.textfield.MaterialAutoCompleteTextView>(panel, "aspectInput")
-                ratio.showDropDown()
+                requireNotNull(button(panel, panel.context.getString(R.string.image_editor_crop))).performClick()
+                val option = requireNotNull(button(panel, "16:9"))
+                assertTrue(option.performClick())
+                assertTrue(option.isSelected)
             }
-            var option: android.view.accessibility.AccessibilityNodeInfo? = null
-            await("actual Material crop ratio menu") {
-                option = instrumentation.uiAutomation.windows.asSequence().mapNotNull { it.root }
-                    .flatMap { it.findAccessibilityNodeInfosByText("16:9").asSequence() }
-                    .firstOrNull { it.text?.toString() == "16:9" && it.isVisibleToUser }
-                option != null
-            }
-            val optionBounds = android.graphics.Rect()
-            requireNotNull(option).getBoundsInScreen(optionBounds)
-            injectTap(optionBounds.exactCenterX(), optionBounds.exactCenterY())
             await("16:9 crop constrained") { main { panel.editState.cropAspect == 16f / 9f } }
             onMain {
                 val before = panel.editState.crop
@@ -232,9 +221,7 @@ class NativeImageEditorTest {
                 panel.completeSaveCopy(Uri.fromFile(File(folder, "interactive-export.png")))
             }
             await("image export complete") { main { !panel.isExporting && !panel.hasUnsavedChanges } }
-            val screenshot = requireNotNull(instrumentation.uiAutomation.takeScreenshot())
-            try { File(folder, "image-editor-window.png").outputStream().use { screenshot.compress(Bitmap.CompressFormat.PNG, 100, it) } }
-            finally { screenshot.recycle() }
+            onMain { captureMediaPanel(panel, File(folder, "image-editor-window.png")) }
             assertTrue(File(folder, "interactive-export.png").length() > 1000)
             onMain { invoke(activity, "removeColumn", windowId) }
             await("image editor disposed") { main { !panels(activity).containsKey(windowId) } }
@@ -260,13 +247,6 @@ class NativeImageEditorTest {
             abs(Color.green(expected) - Color.green(actual)) <= tolerance && abs(Color.blue(expected) - Color.blue(actual)) <= tolerance)
     }
     private fun View.mediaTestDp(value: Int) = value * resources.displayMetrics.density
-    private fun injectTap(x: Float, y: Float) {
-        val start = SystemClock.uptimeMillis()
-        for (action in intArrayOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
-            val event = MotionEvent.obtain(start, SystemClock.uptimeMillis(), action, x, y, 0)
-            try { assertTrue(instrumentation.uiAutomation.injectInputEvent(event, true)) } finally { event.recycle() }
-        }
-    }
     private fun drag(surface: View, x: Float, y: Float, dx: Float, dy: Float) {
         val start = SystemClock.uptimeMillis()
         for ((action, factor, elapsed) in listOf(Triple(MotionEvent.ACTION_DOWN, 0f, 0L),

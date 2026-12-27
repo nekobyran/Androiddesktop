@@ -1,5 +1,6 @@
 """Render Nyxuri's unmodified QSBs and compare opaque RGBA frames from Android PixelCopy."""
 from pathlib import Path
+import gzip
 import os
 import sys
 import numpy as np
@@ -124,8 +125,16 @@ Item {
     sequence.tofile(files / "wallpaper175-qt.rgba")
 
 def compare():
-    reference = np.fromfile(files / "wallpaper175-qt.rgba", np.uint8).reshape(shape)
-    actual = np.fromfile(files / "wallpaper175-android.rgba", np.uint8).reshape(shape)
+    def archive(name):
+        with gzip.open(files / name, "rb") as stream:
+            return np.frombuffer(stream.read(), np.uint8).reshape(shape)
+
+    if sys.argv[1] == "compat":
+        reference = archive("wallpaper-qt.rgba.gz")
+        actual = archive("wallpaper-compat.rgba.gz")
+    else:
+        reference = np.fromfile(files / "wallpaper175-qt.rgba", np.uint8).reshape(shape)
+        actual = np.fromfile(files / "wallpaper175-android.rgba", np.uint8).reshape(shape)
     if sys.argv[1] == "edges":
         actual[[0, 5]] = np.fromfile(files / "edges175.rgba", np.uint8).reshape((2,) + shape[1:])
     total = 0
@@ -140,6 +149,11 @@ def compare():
               "peak", diff.max(), "over1", np.count_nonzero(pixels > 1),
               "abs", diff.sum(), "ends", np.count_nonzero(pixels[[0, -1]]))
     print("different bytes", total, "of", reference.size, "peak", max_delta)
+    if sys.argv[1] == "compat":
+        assert np.array_equal(reference[:, [0, -1]], actual[:, [0, -1]])
+        for name, source, rendered in zip(names, reference, actual):
+            assert np.any(rendered[30] != rendered[0]), name
+            assert np.any(rendered[30] != rendered[-1]), name
 
 if sys.argv[1] == "render":
     render()

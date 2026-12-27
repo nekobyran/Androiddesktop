@@ -31,9 +31,47 @@
 .browser-library-search { display:block; width:100%; min-height:38px; margin:4px 0; padding:7px 10px; border:1px solid var(--outline); border-radius:10px; color:var(--on-surface); background:var(--surface); font:inherit; }
 .browser-list-controls, .browser-row-actions { display:flex; align-items:center; flex-wrap:wrap; gap:4px; }
 .browser-list-controls button, .browser-row-actions button { min-height:32px; padding:0 9px; font-size:12px; }
-.browser-list { display:grid; gap:3px; }
-.browser-list-row { display:flex; flex-wrap:wrap; align-items:center; gap:4px 10px; padding:8px 6px; border-bottom:1px solid color-mix(in srgb, var(--outline) 20%, transparent); }
-.browser-row-info { display:grid; flex:1 1 180px; min-width:0; gap:2px; }
-.browser-row-info strong { overflow:hidden; font-size:13px; text-overflow:ellipsis; white-space:nowrap; }
-.browser-row-url { overflow:hidden; color:var(--on-surface-variant); text-overflow:ellipsis; white-space:nowrap; }
+.browser-list { display:grid; gap:2px; grid-template-columns:minmax(0, 1fr); }
+.browser-record { min-width:0; }
+.browser-record .browser-row-actions { justify-content:flex-end; padding:4px; }
+.browser-record .browser-row-actions[hidden] { display:none; }
+.browser-record .browser-row-actions button:last-child:not(:first-child) { color:var(--on-surface-variant); }
+.browser .tab-close, #browser-new-tab, .browser-toolbar > button, .browser-find > button {
+  display:grid; place-items:center; font-size:0; padding:0; min-width:40px;
+}
+#browser-new-tab { --glyph:url(ic_browser_add_24.svg); }
+.tab-close, #browser-find-close { --glyph:url(ic_browser_close_24.svg); }
+#back, #browser-find-prev { --glyph:url(ic_browser_back_24.svg); }
+#browser-forward, #browser-find-next { --glyph:url(ic_browser_forward_24.svg); }
+#reload { --glyph:url(ic_browser_refresh_24.svg); }
+#browser-home { --glyph:url(ic_browser_home_24.svg); }
+#browser-menu-button { --glyph:url(ic_browser_more_24.svg); }
+.browser .tab-close::before, #browser-new-tab::before, .browser-toolbar > button::before, .browser-find > button::before {
+  content:""; width:22px; height:22px; background:currentColor; -webkit-mask:var(--glyph) center / contain no-repeat;
+}
+.browser .tab-close::before { width:18px; height:18px; }
 @media (max-width:430px) { .browser-toolbar > #browser-forward, .browser-toolbar > #browser-home { display:none; } .tab { flex-basis:160px; } }
+
+/* Phone chrome has a single toolbar. Tab management uses the shell's native-backed drawer. */
+.phone .tab-strip, .phone #browser-forward, .phone #browser-home { display:none; }
+.phone .browser-toolbar { padding:4px; gap:0; }
+.phone .browser-toolbar > button, .phone .browser-find button { min-width:48px; min-height:48px; }
+.phone #browser-address { font-size:16px; padding-inline:12px; }
+.phone #mobile-tabs::before { display:none; }
+.phone #mobile-tabs span {
+  display:inline-grid; place-items:center; min-width:23px; height:23px; padding-inline:3px;
+  border:2px solid currentColor; border-radius:7px; font-size:12px; font-weight:600;
+}
+.phone .browser-menu { top:52px; right:6px; max-height:calc(100vh - 60px); width:min(310px,94vw); }
+.phone .browser-menu button { min-height:48px; font-size:15px; }
+.phone .browser-actions { display:grid; grid-template-columns:minmax(0,1fr); padding:0; }
+.phone .drawer { margin:0; border-radius:22px 22px 0 0; }
+.phone .drawer-body { max-height:calc(100vh - 130px); }
+.phone .drawer-heading button, .phone .drawer-body > button, .phone .browser-row-actions button { min-height:48px; }
+.phone-tab-list { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr)); gap:8px; margin-top:12px; }
+.phone-tab { display:flex; align-items:center; min-width:0; border-radius:16px; background:var(--surface-container); }
+.phone-tab > button { min-height:52px; }
+.phone-tab > button:first-child { flex:1; min-width:0; text-align:start; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.phone-tab > button[aria-pressed=true] { background:var(--primary-container); color:var(--on-primary-container); }
+.phone-tab .tab-close { width:48px; }
+.phone .browser-start { padding:24px 16px; }

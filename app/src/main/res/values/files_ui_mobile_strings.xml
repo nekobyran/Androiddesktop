@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="files_ui_open_locations">打开位置</string>
+    <string name="files_ui_exit_selection">退出选择</string>
+    <string name="files_ui_selected_items">已选择 %1$d 项</string>
+    <string name="files_play_video">播放视频</string>
+    <string name="files_pause_video">暂停视频</string>
+    <string name="files_preview_video_error">此视频无法预览（%1$s）</string>
+</resources>

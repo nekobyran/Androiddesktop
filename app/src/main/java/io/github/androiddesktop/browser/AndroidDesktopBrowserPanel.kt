@@ -45,6 +45,9 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.doOnPreDraw
 import androidx.core.graphics.ColorUtils
 import com.google.android.material.button.MaterialButton
+import io.github.androiddesktop.BuiltinDisplayTarget
+import io.github.androiddesktop.DesktopDisplayMode
+import io.github.androiddesktop.GlobalUiScale
 import io.github.androiddesktop.DesktopMaterialDialogHost
 import io.github.androiddesktop.DesktopCoreNative
 import io.github.androiddesktop.AppMotion
@@ -91,7 +94,25 @@ class AndroidDesktopBrowserPanel(
     private val onSourceInvalidated: (Int, String) -> Unit = { _, _ -> },
     /** 需求 08：拖到第三方浏览器窗口时的宿主投送能力；未接线时退回全屏 ACTION_VIEW。 */
     private val desktopDropHost: BrowserTabDropHost? = null,
-) : LinearLayout(context) {
+) : LinearLayout(context), BuiltinDisplayTarget {
+    private var phone = GlobalUiScale.mode(context) == DesktopDisplayMode.Android
+
+    override fun applyBuiltinMode(mode: DesktopDisplayMode) {
+        val next = mode == DesktopDisplayMode.Android
+        if (next == phone) return
+        phone = next
+        publishBrowserState()
+    }
+
+    override fun handleMobileBack(): Boolean {
+        if (findBar.visibility == VISIBLE) {
+            closeFind()
+            return true
+        }
+        if (toolPanel == null && activeTab?.isHome != false) return false
+        goBack()
+        return true
+    }
 
         private data class SearchEngine(
         val id: Int,
@@ -1332,7 +1353,7 @@ class AndroidDesktopBrowserPanel(
         tabs.forEach { tabList.put(JSONObject().put("id", it.id).put("title", it.title).put("active", it === tab)) }
         val engines = JSONArray()
         searchEngines.forEach { engines.put(JSONObject().put("id", it.id).put("title", it.title)) }
-        shell.updateState(JSONObject().put("mode", "browser").put("instanceId", tab.instanceId)
+        shell.updateState(JSONObject().put("mode", "browser").put("phone", phone).put("instanceId", tab.instanceId)
             .put("title", tab.title).put("url", tab.url).put("isHome", tab.isHome)
             .put("canGoBack", !tab.isHome).put("canGoForward", !tab.isHome && tab.webView.canGoForward())
             .put("canSend", !tab.isHome && tab.url.isNotBlank() && tab.webView.url == tab.url && tab.webView.progress == 100)

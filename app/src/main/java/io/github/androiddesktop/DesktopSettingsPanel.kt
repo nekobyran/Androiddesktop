@@ -71,7 +71,7 @@ class DesktopSettingsPanel(
     internal val onManagePlugins: (() -> Unit)? = null,
     internal val onSelectPlugin: (((android.net.Uri, String) -> Unit) -> Unit)? = null,
     internal val onPluginHost: (() -> Result<NekoAgentPanel>)? = null,
-) : LinearLayout(context) {
+) : LinearLayout(context), BuiltinDisplayTarget {
     internal enum class Category(val menuId: Int, val label: String, val subtitle: String) {
         Account(4123, "账户", "个人资料、头像与封面"),
         Appearance(4100, "主题", "取色、模糊、圆角与字体"),
@@ -187,8 +187,7 @@ class DesktopSettingsPanel(
     private var narrowPanel = false
 
     private fun compactSettings(): Boolean =
-        narrowPanel || state.displayMode == DesktopDisplayMode.Android &&
-            resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
+        narrowPanel || state.displayMode == DesktopDisplayMode.Android
 
     internal fun visiblePage(): String? {
         if (compactSettings() && !compactDetailOpen) return null
@@ -372,8 +371,17 @@ class DesktopSettingsPanel(
         findViewWithTag<IconThemeSelector>(IconThemeSelector.TAG)?.refresh()
     }
 
-    fun refreshFromStore() {
-        state = store.load()
+    override fun applyBuiltinMode(mode: DesktopDisplayMode) {
+        if (state.displayMode != mode) refreshPanel(store.load().copy(displayMode = mode))
+    }
+
+    fun refreshFromStore() = refreshPanel(store.load())
+
+    private fun refreshPanel(updated: DesktopCustomization) {
+        state = updated
+        if (selectedCategory == Category.MobileApps && state.displayMode == DesktopDisplayMode.Desktop) {
+            selectedCategory = Category.Desktop
+        }
         searchField.refresh()
         emptySearch.text = ui("未找到匹配的设置")
         applyCategoryFilter(searchInput.text.toString())
@@ -2656,8 +2664,10 @@ class DesktopSettingsPanel(
         }, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
     }
     internal fun update(transform: DesktopCustomization.() -> DesktopCustomization) {
+        val oldMode = state.displayMode
         state = store.load().transform()
         store.save(state)
+        if (state.displayMode != oldMode) applyCategoryFilter(searchInput.text.toString())
         onCustomizationChanged(state)
         applyAdaptiveLayout()
     }

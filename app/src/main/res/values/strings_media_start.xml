@@ -1,0 +1,4 @@
+<resources>
+    <string name="media_pick_source">选择%1$s</string>
+    <string name="media_supported_formats">支持的格式</string>
+</resources>

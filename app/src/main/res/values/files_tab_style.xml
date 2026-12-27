@@ -1,0 +1,31 @@
+<resources>
+    <style name="FileTabTheme">
+        <item name="tabStyle">@style/FileTabLayout</item>
+    </style>
+    <style name="FileTabLayout" parent="Widget.Material3.TabLayout">
+        <item name="tabMinWidth">0dp</item>
+        <!-- FileTabStrip applies the XAML cap using the active display density. -->
+        <item name="tabMaxWidth">1024dp</item>
+        <item name="tabPadding">0dp</item>
+        <item name="tabPaddingStart">0dp</item>
+        <item name="tabPaddingEnd">0dp</item>
+        <item name="tabPaddingTop">0dp</item>
+        <item name="tabPaddingBottom">0dp</item>
+        <item name="tabIndicatorHeight">0dp</item>
+        <item name="tabIndicatorColor">@android:color/transparent</item>
+        <item name="tabRippleColor">@null</item>
+        <item name="tabContentStart">0dp</item>
+        <item name="android:background">@null</item>
+    </style>
+    <string name="files_tab_restore">重新打开关闭的标签页</string>
+    <string name="files_nav_forward">前进</string>
+    <string name="files_nav_address">文件夹路径</string>
+    <string name="files_nav_absolute_path">请输入完整路径</string>
+    <string name="files_tab_duplicate">复制标签页</string>
+    <string name="files_tab_detach">移至新窗口</string>
+    <string name="files_tab_close_left">关闭左侧标签页</string>
+    <string name="files_tab_close_right">关闭右侧标签页</string>
+    <string name="files_tab_close_others">关闭其他标签页</string>
+    <string name="files_tab_open_directory">在新标签页中打开</string>
+    <string name="files_tab_open_folders">打开的标签页</string>
+</resources>

@@ -1,0 +1,90 @@
+/* Copyright 2025 The Chromium Authors
+ * Use of this source code is governed by a BSD-style license that can be
+ * found in the LICENSE file. */
+
+/* #css_wrapper_metadata_start
+ * #type=style-lit
+ * #import=chrome://resources/cr_elements/cr_shared_vars.css.js
+ * #import=chrome://resources/cr_elements/cr_icons_lit.css.js
+ * #import=./shared_style_lit.css.js
+ * #include=shared-style-lit cr-icons-lit
+ * #css_wrapper_metadata_end */
+
+:host {
+  --cr-icon-button-focus-outline-color: var(
+      --color-bookmark-manager-item-outline);
+  --iron-icon-fill-color: var(--color-bookmark-manager-item-text);
+  align-items: center;
+  color: var(--color-bookmark-manager-item-text);
+  display: flex;
+  flex-direction: row;
+  height: 40px;
+  padding-inline-start: 20px;
+  position: relative;
+  text-decoration: none;
+  user-select: none;
+}
+
+:host([is-selected-item_]) {
+  background-color: var(--color-bookmark-manager-item-background-selected);
+}
+
+<if expr="is_macosx">
+.folder-icon {
+  margin: 2px;
+}
+</if>
+
+#website-text {
+  display: flex;
+  flex: 1;
+  overflow: hidden;
+}
+
+#website-title {
+  color: var(--color-bookmark-manager-item-title);
+  flex: 1;
+  margin-inline-start: 20px;
+  text-decoration: none;
+}
+
+:host([is-selected-item_]) #website-title {
+  flex: 0 auto;
+}
+
+#website-url {
+  color: var(--color-bookmark-manager-item-text);
+  display: none;
+  flex: 1;
+  margin-inline-start: 20px;
+  min-width: 100px;
+}
+
+:host([is-selected-item_]) #website-url {
+  display: block;
+}
+
+#icon {
+  flex: none;
+}
+
+cr-icon-button {
+  --cr-icon-button-fill-color: var(--color-bookmark-manager-item-text);
+  margin-inline-end: 12px;
+  margin-inline-start: 0;
+}
+
+:host(:focus) {
+  z-index: 1;
+}
+
+:host(:focus-visible) {
+  outline: solid 2px var(--cr-focus-outline-color);
+  outline-offset: -2px;
+}
+
+.elided-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

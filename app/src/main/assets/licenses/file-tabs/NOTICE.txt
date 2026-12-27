@@ -1,0 +1,20 @@
+Files for Windows
+Copyright (c) 2018 - present Files Community
+https://github.com/files-community/Files/tree/11acf0e84f6d301fb2c17269d13cd6e9f6ad44b9
+src/Files.App/UserControls/NavigationToolbar.xaml
+src/Files.App/UserControls/TabBar/TabBar.xaml
+src/Files.App/Styles/TabBarStyles.xaml
+LICENSE-MIT and LICENSE-MPL are distributed with these sources.
+
+Microsoft WinUI
+Copyright (c) Microsoft Corporation. All rights reserved.
+https://github.com/microsoft/microsoft-ui-xaml/tree/bfb1ed6c4835fd76abc1bf667641f0ff4a18347d/controls/dev/TabView
+TabView_themeresources.xaml, ../CommonStyles/CornerRadius_themeresources.xaml
+and the tab outline in TabViewItem.cpp
+MIT. See LICENSE-WinUI.
+
+The five original XAML files are distributed in app/src/fileTabs.
+Androiddesktop reads the navigation order, hit sizes, tab dimensions and
+both arc paths at build time.
+FileTabStrip draws the selected outline using the WinUI tab geometry.
+Navigation, drag operations, icons, theme and input targets use the Android host.

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="files_ui_open_locations">Open locations</string>
+    <string name="files_ui_exit_selection">Clear selection</string>
+    <string name="files_ui_selected_items">%1$d selected</string>
+    <string name="files_play_video">Play video</string>
+    <string name="files_pause_video">Pause video</string>
+    <string name="files_preview_video_error">Video preview unavailable (%1$s)</string>
+</resources>

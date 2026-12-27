@@ -57,8 +57,9 @@ class NekoAgentPanel(
     private val onWebAppAction: (Int, String, String, JSONObject, (JSONObject) -> Unit) -> Unit =
         { _, _, _, _, done -> done(JSONObject().put("ok", false).put("error", "Web 应用操作不可用")) },
     private val onWebAppAgentResult: (Int, String, JSONObject) -> Unit = { _, _, _ -> },
-) : FrameLayout(context) {
+) : FrameLayout(context), BuiltinDisplayTarget {
 
+    private var displayMode = GlobalUiScale.mode(context)
     private val engine = AgentEngine(bus, context)
     private val imageViews = NekoAgentImageViews(context)
     private val userImages = NekoAgentUserImages(engine, imageViews)
@@ -2182,17 +2183,24 @@ class NekoAgentPanel(
         }
     }
 
+    override fun applyBuiltinMode(mode: DesktopDisplayMode) {
+        if (displayMode == mode) return
+        displayMode = mode
+        refreshDisplayProfile()
+    }
+
     /** Match the host's active DPI and font profile without reloading the conversation. */
     fun refreshDisplayProfile() {
         runOnUi {
             // The panel's Activity context already carries the applied profile; use the
             // unwrapped application resources so GlobalUiScale does not scale twice.
-            val profile = GlobalUiScale.profile(context.applicationContext)
+            val profile = GlobalUiScale.profile(context.applicationContext, displayMode)
             val density = profile.densityDpi / 160f
             val zoom = (profile.fontScale * 100).roundToInt().coerceAtLeast(1)
             if (webView.settings.textZoom != zoom) webView.settings.textZoom = zoom
             if (pageReady && webView.width > 0) {
                 postEvent(JSONObject().put("event", "display-profile")
+                    .put("displayMode", profile.mode.name)
                     .put("widthPx", (profile.widthDp * density).roundToInt())
                     .put("heightPx", (profile.heightDp * density).roundToInt())
                     .put("widthDp", profile.widthDp).put("heightDp", profile.heightDp)
@@ -2302,6 +2310,7 @@ class NekoAgentPanel(
             "/agent/agent-workspace.css" to "neko-agent/agent-workspace.css",
             "/agent/agent-settings.js" to "neko-agent/agent-settings.js",
             "/agent/official-model-provider.js" to "neko-agent/official-model-provider.js",
+            "/agent/official-model-provider.css" to "neko-agent/official-model-provider.css",
             "/agent/official-commands.js" to "neko-agent/official-commands.js",
             "/agent/official-session-tools.js" to "neko-agent/official-session-tools.js",
             "/agent/agent-settings.css" to "neko-agent/agent-settings.css",
@@ -2321,6 +2330,7 @@ class NekoAgentPanel(
             "/agent/agent-workspace.css" to "text/css",
             "/agent/agent-settings.js" to "application/javascript",
             "/agent/official-model-provider.js" to "application/javascript",
+            "/agent/official-model-provider.css" to "text/css",
             "/agent/official-commands.js" to "application/javascript",
             "/agent/official-session-tools.js" to "application/javascript",
             "/agent/agent-settings.css" to "text/css",

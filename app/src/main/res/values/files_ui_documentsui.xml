@@ -1,0 +1,205 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Copyright (C) 2024 The Android Open Source Project
+
+     Licensed under the Apache License, Version 2.0 (the "License");
+     you may not use this file except in compliance with the License.
+     You may obtain a copy of the License at
+
+          http://www.apache.org/licenses/LICENSE-2.0
+
+     Unless required by applicable law or agreed to in writing, software
+     distributed under the License is distributed on an "AS IS" BASIS,
+     WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+     See the License for the specific language governing permissions and
+     limitations under the License.
+-->
+
+<!-- Androiddesktop subset of DocumentsUI dimensions, colors and thumbnail styles with scoped names. -->
+<resources>
+    <dimen name="files_ui_icon_size_m3">40dp</dimen>
+    <dimen name="files_ui_root_icon_size_m3">24dp</dimen>
+    <dimen name="files_ui_list_item_thumbnail_corner_radius">8dp</dimen>
+    <dimen name="files_ui_grid_width_m3">144dp</dimen>
+    <dimen name="files_ui_list_header_cell_radius">8dp</dimen>
+    <dimen name="files_ui_list_item_height_m3">56dp</dimen>
+    <dimen name="files_ui_list_item_padding_start">16dp</dimen>
+    <dimen name="files_ui_list_item_padding_end">8dp</dimen>
+    <dimen name="files_ui_list_item_padding_vertical">4dp</dimen>
+    <dimen name="files_ui_list_item_icon_wrapper_margin_end">12dp</dimen>
+    <dimen name="files_ui_list_item_icon_wrapper_size">35dp</dimen>
+    <dimen name="files_ui_list_item_icon_size">32dp</dimen>
+    <dimen name="files_ui_list_item_preview_icon_size">48dp</dimen>
+    <dimen name="files_ui_breadcrumb_item_padding_horizontal">12dp</dimen>
+    <dimen name="files_ui_breadcrumb_item_padding_vertical">6dp</dimen>
+    <dimen name="files_ui_breadcrumb_item_height_m3">32dp</dimen>
+    <dimen name="files_ui_breadcrumb_height">48dp</dimen>
+    <dimen name="files_ui_breadcrumb_item_arrow_size">20sp</dimen>
+    <dimen name="files_ui_breadcrumb_item_max_width">275dp</dimen>
+    <dimen name="files_ui_grid_item_thumbnail_width">128dp</dimen>
+    <dimen name="files_ui_grid_item_thumbnail_height">128dp</dimen>
+    <dimen name="files_ui_grid_item_thumbnail_radius">20dp</dimen>
+    <dimen name="files_ui_grid_item_icon_width">112dp</dimen>
+    <dimen name="files_ui_grid_item_icon_height">112dp</dimen>
+    <dimen name="files_ui_grid_item_nameplate_width">142dp</dimen>
+    <dimen name="files_ui_grid_item_nameplate_padding">4dp</dimen>
+    <dimen name="files_ui_grid_item_nameplate_radius">8dp</dimen>
+    <dimen name="files_ui_grid_item_nameplate_inner_radius">4dp</dimen>
+    <dimen name="files_ui_drawer_item_height">56dp</dimen>
+    <dimen name="files_ui_drawer_item_text_margin_start">12dp</dimen>
+    <dimen name="files_ui_doc_header_height_m3">48dp</dimen>
+    <dimen name="files_ui_profile_tab_radius">12dp</dimen>
+    <dimen name="files_ui_focus_ring_width">3dp</dimen>
+    <dimen name="files_ui_focus_ring_gap">5dp</dimen>
+    <color name="files_ui_overlay_hover_color_percentage">#14000000</color>
+
+    <style name="files_ui_thumbnail" parent="@style/Widget.Material3.CardView.Outlined">
+        <item name="cardBackgroundColor">?attr/colorSurfaceContainerLowest</item>
+        <item name="cardPreventCornerOverlap">false</item>
+        <item name="cardElevation">0dp</item>
+        <item name="strokeWidth">0dp</item>
+    </style>
+    <style name="files_ui_list_thumbnail" parent="@style/files_ui_thumbnail">
+        <item name="cardCornerRadius">@dimen/files_ui_list_item_thumbnail_corner_radius</item>
+    </style>
+    <style name="files_ui_cell_value" parent="@style/TextAppearance.Material3.BodySmall">
+        <item name="android:layout_width">0dp</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:maxLines">1</item>
+        <item name="android:ellipsize">end</item>
+        <item name="android:paddingStart">6dp</item>
+        <item name="android:textColor">?attr/colorOnSurfaceVariant</item>
+    </style>
+
+    <!-- Original DocumentsUI layouts and state lists keep their upstream resource names. -->
+    <item type="color" name="breadcrumb_item_ripple_color">@color/files_ui_breadcrumb_item_ripple_color</item>
+    <item type="color" name="grid_item_ripple_color">@color/files_ui_grid_item_ripple_color</item>
+    <item type="color" name="list_item_ripple_color">@color/files_ui_list_item_ripple_color</item>
+    <item type="color" name="overlay_hover_color_percentage">@color/files_ui_overlay_hover_color_percentage</item>
+    <item type="color" name="profile_tab_ripple_color">@color/files_ui_profile_tab_ripple_color</item>
+    <item type="color" name="sort_icon_ripple_color">@color/files_ui_sort_icon_ripple_color</item>
+    <item type="dimen" name="breadcrumb_item_height_m3">@dimen/files_ui_breadcrumb_item_height_m3</item>
+    <item type="dimen" name="breadcrumb_item_max_width">@dimen/files_ui_breadcrumb_item_max_width</item>
+    <item type="dimen" name="breadcrumb_item_padding_horizontal">@dimen/files_ui_breadcrumb_item_padding_horizontal</item>
+    <item type="dimen" name="breadcrumb_item_padding_vertical">@dimen/files_ui_breadcrumb_item_padding_vertical</item>
+    <item type="dimen" name="focus_ring_gap">@dimen/files_ui_focus_ring_gap</item>
+    <item type="dimen" name="focus_ring_width">@dimen/files_ui_focus_ring_width</item>
+    <item type="dimen" name="grid_item_nameplate_inner_radius">@dimen/files_ui_grid_item_nameplate_inner_radius</item>
+    <item type="dimen" name="grid_item_nameplate_radius">@dimen/files_ui_grid_item_nameplate_radius</item>
+    <item type="dimen" name="grid_item_thumbnail_radius">@dimen/files_ui_grid_item_thumbnail_radius</item>
+    <item type="dimen" name="list_header_cell_radius">@dimen/files_ui_list_header_cell_radius</item>
+    <item type="dimen" name="list_item_height_m3">@dimen/files_ui_list_item_height_m3</item>
+    <item type="dimen" name="profile_tab_radius">@dimen/files_ui_profile_tab_radius</item>
+    <item type="drawable" name="breadcrumb_item_background_m3">@drawable/files_ui_breadcrumb_item_background_m3</item>
+    <item type="drawable" name="breadcrumb_item_mask">@drawable/files_ui_breadcrumb_item_mask</item>
+    <item type="drawable" name="grid_item_mask">@drawable/files_ui_grid_item_mask</item>
+    <item type="drawable" name="list_item_mask">@drawable/files_ui_list_item_mask</item>
+    <item type="drawable" name="profile_tab_mask">@drawable/files_ui_profile_tab_mask</item>
+    <item type="dimen" name="ripple_overlay_alpha" format="float">0.10</item>
+    <dimen name="space_extra_small_4">8dp</dimen>
+    <dimen name="space_small_1">16dp</dimen>
+    <style name="BreadcrumbTextM3" parent="@style/TextAppearance.Material3.TitleSmall" />
+    <style name="TextAppearance.DocumentsUI.BodyMedium" parent="@style/TextAppearance.Material3.BodyMedium" />
+    <style name="TextAppearance.DocumentsUI.BodyMedium.Emphasized" parent="@style/TextAppearance.Material3.BodyMedium">
+        <item name="fontFamily">sans-serif-medium</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+    </style>
+
+    <!-- The three DocumentsUI row layouts use these names before the desktop binds its actions. -->
+    <dimen name="briefcase_icon_grid_margin">8dp</dimen>
+    <dimen name="briefcase_icon_grid_padding">2dp</dimen>
+    <dimen name="briefcase_icon_grid_size">16dp</dimen>
+    <dimen name="briefcase_icon_margin_m3">12dp</dimen>
+    <dimen name="briefcase_icon_size_m3">14dp</dimen>
+    <dimen name="button_container_size">34dp</dimen>
+    <dimen name="check_icon_size_m3">20dp</dimen>
+    <dimen name="drawer_item_height">@dimen/files_ui_drawer_item_height</dimen>
+    <dimen name="drawer_item_text_margin_start">@dimen/files_ui_drawer_item_text_margin_start</dimen>
+    <dimen name="grid_inline_circular_icon_size">17dp</dimen>
+    <dimen name="grid_inline_sync_cloud_icon_size">19dp</dimen>
+    <dimen name="grid_inline_sync_error_inner_icon_size">15dp</dimen>
+    <dimen name="grid_inline_sync_error_margin">8dp</dimen>
+    <dimen name="grid_inline_sync_inner_cloud_icon_size">16dp</dimen>
+    <dimen name="grid_inline_sync_progress_margin">8dp</dimen>
+    <dimen name="grid_item_icon_height">@dimen/files_ui_grid_item_icon_height</dimen>
+    <dimen name="grid_item_icon_width">@dimen/files_ui_grid_item_icon_width</dimen>
+    <dimen name="grid_item_margin_m3">@dimen/space_extra_small_4</dimen>
+    <dimen name="grid_item_nameplate_marginTop">@dimen/space_extra_small_2</dimen>
+    <dimen name="grid_item_nameplate_padding">@dimen/files_ui_grid_item_nameplate_padding</dimen>
+    <dimen name="grid_item_nameplate_width">@dimen/files_ui_grid_item_nameplate_width</dimen>
+    <dimen name="grid_item_thumbnail_height">@dimen/files_ui_grid_item_thumbnail_height</dimen>
+    <dimen name="grid_item_thumbnail_width">@dimen/files_ui_grid_item_thumbnail_width</dimen>
+    <dimen name="grid_width_m3">@dimen/files_ui_grid_width_m3</dimen>
+    <dimen name="icon_size_m3">@dimen/files_ui_icon_size_m3</dimen>
+    <dimen name="list_inline_circular_icon_size">15dp</dimen>
+    <dimen name="list_inline_sync_cloud_icon_size">17dp</dimen>
+    <dimen name="list_inline_sync_error_icon_size">14dp</dimen>
+    <dimen name="list_inline_sync_error_inner_icon_size">12dp</dimen>
+    <dimen name="list_inline_sync_inner_cloud_icon_size">14dp</dimen>
+    <dimen name="list_item_icon_size">@dimen/files_ui_list_item_icon_size</dimen>
+    <dimen name="list_item_icon_wrapper_margin_end">@dimen/files_ui_list_item_icon_wrapper_margin_end</dimen>
+    <dimen name="list_item_icon_wrapper_size">@dimen/files_ui_list_item_icon_wrapper_size</dimen>
+    <dimen name="list_item_padding_end">@dimen/files_ui_list_item_padding_end</dimen>
+    <dimen name="list_item_padding_start">@dimen/files_ui_list_item_padding_start</dimen>
+    <dimen name="list_item_padding_vertical">@dimen/files_ui_list_item_padding_vertical</dimen>
+    <dimen name="list_item_preview_icon_size">@dimen/files_ui_list_item_preview_icon_size</dimen>
+    <dimen name="preview_icon_circle_size">20dp</dimen>
+    <dimen name="preview_icon_eye_size">14dp</dimen>
+    <dimen name="preview_icon_margin">4dp</dimen>
+    <dimen name="root_icon_size_m3">@dimen/files_ui_root_icon_size_m3</dimen>
+    <dimen name="selection_circle_margin">1dp</dimen>
+    <dimen name="summary_drawable_padding">0dp</dimen>
+    <dimen name="selection_circle_shadow_bottom_offset">6dp</dimen>
+    <dimen name="selection_circle_shadow_left_offset">8dp</dimen>
+    <dimen name="selection_circle_shadow_right_offset">6dp</dimen>
+    <dimen name="selection_circle_shadow_top_offset">8dp</dimen>
+    <dimen name="selection_stroke_size">2dp</dimen>
+    <dimen name="selection_circle_offset">7dp</dimen>
+    <dimen name="icon_check_stroke_size">8dp</dimen>
+    <dimen name="space_extra_small_2">4dp</dimen>
+    <dimen name="drawer_item_action_icon_margin_start">4dp</dimen>
+    <item type="drawable" name="ic_briefcase_m3">@drawable/ic_workspace_24</item>
+    <item type="drawable" name="ic_check_circle_m3">@drawable/ic_check_circle_24</item>
+    <item type="drawable" name="ic_cloud_m3">@drawable/ic_cloud_24</item>
+    <item type="drawable" name="ic_sync_circle_background_m3">@drawable/icon_check_background</item>
+    <item type="drawable" name="ic_sync_error_m3">@drawable/ic_info_24</item>
+    <item type="drawable" name="ic_sync_progress_m3">@drawable/ic_refresh_24</item>
+    <item type="drawable" name="ic_tick_m3">@drawable/ic_check_24</item>
+    <item type="drawable" name="ic_upload_m3">@drawable/ic_arrow_up_24</item>
+    <item type="drawable" name="ic_zoom_out_m3">@drawable/ic_zoom_out_24</item>
+    <item type="drawable" name="grid_thumbnail_background">@drawable/files_ui_grid_thumbnail_background</item>
+    <item type="drawable" name="grid_nameplate_background">@drawable/files_ui_grid_nameplate_background</item>
+    <item type="drawable" name="list_item_background_m3">@drawable/files_ui_list_item_background_m3</item>
+
+    <color name="briefcase_icon_color">@color/md_theme_onSurfaceVariant</color>
+    <color name="doc_list_item_badge_icon_color">@color/md_theme_onSurfaceVariant</color>
+    <color name="doc_list_item_subtitle_color_m3">@color/md_theme_onSurfaceVariant</color>
+    <color name="peek_circle_black">#99000000</color>
+    <color name="selection_shadow_black">#33000000</color>
+    <color name="selection_circle_black">#0D000000</color>
+    <string name="a11y_work" translatable="false">工作资料</string>
+    <string name="bullet" translatable="false">·</string>
+    <style name="DrawerItemStyle" parent="">
+        <item name="android:paddingStart">16dp</item>
+        <item name="android:paddingEnd">4dp</item>
+    </style>
+    <style name="DrawerItemActionIconStyle" parent="@style/Widget.Material3.Button.IconButton">
+        <item name="android:layout_marginStart">@dimen/drawer_item_action_icon_margin_start</item>
+        <item name="strokeColor">?attr/colorSecondary</item>
+    </style>
+    <style name="DrawerMenuPrimaryM3" parent="@style/TextAppearance.Material3.LabelLarge" />
+    <style name="DrawerMenuSecondaryM3" parent="@style/TextAppearance.Material3.BodySmall" />
+    <style name="FileItemLabelText" parent="@style/TextAppearance.Material3.TitleSmall" />
+    <style name="ItemCaptionTextM3" parent="@style/TextAppearance.Material3.LabelSmall">
+        <item name="android:textColor">?attr/colorOnSurfaceVariant</item>
+    </style>
+    <style name="GridThumbnailCardViewStyle" parent="@style/files_ui_thumbnail" />
+    <style name="ListThumbnailCardViewStyle" parent="@style/files_ui_list_thumbnail" />
+    <style name="GridThumbnailImageViewStyle" parent="">
+        <item name="shapeAppearance">?attr/shapeAppearanceCornerMedium</item>
+    </style>
+    <style name="ListThumbnailImageViewStyle" parent="">
+        <item name="shapeAppearance">?attr/shapeAppearanceCornerSmall</item>
+    </style>
+    <item type="id" name="files_ui_check" />
+    <item type="id" name="files_ui_detail_columns" />
+</resources>

@@ -22,6 +22,9 @@ import io.github.androiddesktop.DesktopMaterialDialogAction
 import io.github.androiddesktop.DesktopMaterialDialogHandle
 import io.github.androiddesktop.DesktopMaterialDialogHost
 import io.github.androiddesktop.DesktopMaterialDialogSpec
+import io.github.androiddesktop.BuiltinDisplayTarget
+import io.github.androiddesktop.DesktopDisplayMode
+import io.github.androiddesktop.GlobalUiScale
 import io.github.androiddesktop.Material3Tokens
 import io.github.androiddesktop.MaterialSurfaceControls
 import io.github.androiddesktop.R
@@ -43,7 +46,8 @@ internal class NativeFileManagerPicker(
     private val saveName: String? = null,
     private val requiredExtension: String? = null,
     private val selected: (List<OfficeSource>) -> Unit,
-) : LinearLayout(activity) {
+) : LinearLayout(activity), BuiltinDisplayTarget {
+    private var mobile = GlobalUiScale.mode(context) == DesktopDisplayMode.Android
     private var selectedEntries = emptyList<AndroidFileManagerController.FileEntry>()
     private var generation = 0
     private var preparing = false
@@ -53,6 +57,7 @@ internal class NativeFileManagerPicker(
     private lateinit var handle: DesktopMaterialDialogHandle
     private lateinit var footer: LinearLayout
     private lateinit var cancelButton: MaterialButton
+    private lateinit var actions: LinearLayout
     private lateinit var cancelMetrics: IntArray
     private var shortLayout = false
     private var ultraCompactLayout = false
@@ -60,7 +65,10 @@ internal class NativeFileManagerPicker(
 
     private val selectionLabel = TextView(activity).apply {
         setText(R.string.app_file_picker_none)
-        textSize = 12f
+        textSize = 14f
+        accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        gravity = Gravity.CENTER_VERTICAL
+        minimumHeight = dp(32)
         maxLines = 1
         ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
         setTextColor(Material3Tokens.OnSurfaceVariant)
@@ -103,7 +111,7 @@ internal class NativeFileManagerPicker(
 
     init {
         orientation = VERTICAL
-        setBackgroundColor(Material3Tokens.Surface)
+        setBackgroundColor(Material3Tokens.SurfaceContainerLow)
         isFocusable = true
         isFocusableInTouchMode = true
         contentDescription = title
@@ -111,6 +119,7 @@ internal class NativeFileManagerPicker(
         footer = LinearLayout(activity).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            setBackgroundResource(R.drawable.files_ui_pick_dialog_background)
             setPadding(dp(16), dp(8), dp(16), dp(8))
             addView(nameField ?: selectionLabel, LayoutParams(0, -2, 1f))
             cancelButton = io.github.androiddesktop.BuiltinMaterialActions.text(activity).apply {
@@ -120,8 +129,12 @@ internal class NativeFileManagerPicker(
                 setOnClickListener { handle.dismiss() }
             }
             cancelMetrics = buttonMetrics(cancelButton)
-            addView(cancelButton, LayoutParams(-2, -2).apply { marginStart = dp(8) })
-            addView(confirmButton, LayoutParams(-2, -2).apply { marginStart = dp(8) })
+            actions = LinearLayout(activity).apply {
+                gravity = Gravity.END or Gravity.CENTER_VERTICAL
+                addView(cancelButton, LayoutParams(-2, -2).apply { marginStart = dp(8) })
+                addView(confirmButton, LayoutParams(-2, -2).apply { marginStart = dp(8) })
+            }
+            addView(actions, LayoutParams(-2, -2))
         }
         addView(footer, LayoutParams(-1, -2))
         manager.onLocationChanged = {
@@ -157,22 +170,38 @@ internal class NativeFileManagerPicker(
         installKeyboardInsets()
     }
 
+    override fun applyBuiltinMode(mode: DesktopDisplayMode) {
+        mobile = mode == DesktopDisplayMode.Android
+        manager.applyBuiltinMode(mode)
+        requestLayout()
+    }
+
+    override fun handleMobileBack(): Boolean = mobile && manager.handleMobileBack()
+
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val width = MeasureSpec.getSize(widthMeasureSpec)
         val height = MeasureSpec.getSize(heightMeasureSpec)
-        // Reserve a file row after the ordinary header, footer and file-manager controls.
-        val narrowControls = if (width < dp(720)) 60 + 56 else 0
-        val regularHeight = dp(52 + 64 + 56 + narrowControls + 56 + 34 + 31 + 12 + 5 + 48)
-        val short = MeasureSpec.getMode(heightMeasureSpec) != MeasureSpec.UNSPECIFIED && height < regularHeight
-        if (short != shortLayout) {
-            shortLayout = short
-            footer.setPadding(dp(16), if (short) dp(4) else dp(8), dp(16), if (short) dp(4) else dp(8))
-            manager.setShortPickerLayout(short)
+        val available = height - paddingBottom
+        val limited = MeasureSpec.getMode(heightMeasureSpec) != MeasureSpec.UNSPECIFIED
+        val scale = resources.configuration.fontScale.coerceAtLeast(1f)
+        val stacked = (width < dp((392 * scale).toInt()) || mobile && width < dp(600)) &&
+            (!limited || available >= dp(320))
+        val desiredOrientation = if (stacked) VERTICAL else HORIZONTAL
+        if (footer.orientation != desiredOrientation) {
+            footer.orientation = desiredOrientation
+            val leading = nameField ?: selectionLabel
+            leading.layoutParams = if (stacked) LayoutParams(-1, -2) else LayoutParams(0, -2, 1f)
+            actions.layoutParams = LayoutParams(if (stacked) -1 else -2, -2)
         }
-        val ultra = MeasureSpec.getMode(heightMeasureSpec) != MeasureSpec.UNSPECIFIED &&
-            height > 0 && height - paddingBottom < dp(220)
-        if (ultra != ultraCompactLayout) {
+        val rowBudget = if (mobile || width < dp(720)) 104 else 56
+        val tabsBudget = if (mobile) 0 else 52
+        val footerBudget = if (stacked) 128 else 72
+        val short = limited && available < dp(tabsBudget + rowBudget + footerBudget + 48 + 96 + (48 * (scale - 1)).toInt())
+        val ultra = limited && height > 0 && available < dp(224)
+        if (short != shortLayout || ultra != ultraCompactLayout) {
+            shortLayout = short
             ultraCompactLayout = ultra
+            manager.setShortPickerLayout(short)
             manager.setUltraCompactPickerLayout(ultra)
             updateCompactFooter(ultra)
         }
@@ -188,6 +217,7 @@ internal class NativeFileManagerPicker(
         footer.layoutParams = footerParams
         footer.setPadding(if (compact) dp(4) else dp(16), if (compact) 0 else dp(if (shortLayout) 4 else 8),
             if (compact) dp(4) else dp(16), if (compact) 0 else dp(if (shortLayout) 4 else 8))
+        actions.layoutParams.height = if (compact) LayoutParams.MATCH_PARENT else LayoutParams.WRAP_CONTENT
         fun resizeButton(button: MaterialButton, original: IntArray) {
             button.minHeight = if (compact) dp(44) else original[0]
             button.minimumHeight = if (compact) dp(44) else original[1]
@@ -244,6 +274,7 @@ internal class NativeFileManagerPicker(
             multiple -> activity.getString(R.string.app_file_picker_count, entries.size)
             else -> entries.single().name
         }
+        selectionLabel.setTextColor(if (entries.isEmpty()) Material3Tokens.OnSurfaceVariant else Material3Tokens.OnSurface)
         if (saveName != null && entries.size == 1) nameField?.editText?.setText(entries.single().name)
         confirmButton.setText(if (saveName != null) R.string.app_file_picker_save else if (multiple && allowEmpty && entries.isEmpty()) R.string.app_file_picker_clear else R.string.app_file_picker_select)
         updateConfirmButton()
@@ -416,7 +447,7 @@ internal class NativeFileManagerPicker(
                 focused?.clearFocus()
                 return true
             }
-            handle.dismiss()
+            if (!handleMobileBack()) handle.dismiss()
             return true
         }
         return super.dispatchKeyEvent(event)

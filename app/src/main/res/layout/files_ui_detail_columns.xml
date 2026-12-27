@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@id/files_ui_detail_columns"
+    android:layout_width="0dp"
+    android:layout_height="wrap_content"
+    android:layout_weight="3.55"
+    android:gravity="center_vertical"
+    android:baselineAligned="false"
+    android:orientation="horizontal">
+    <TextView
+        android:id="@+id/files_ui_date"
+        style="@style/files_ui_cell_value"
+        android:layout_weight="1.6" />
+    <TextView
+        android:id="@+id/files_ui_type"
+        style="@style/files_ui_cell_value"
+        android:layout_weight="1.1" />
+    <TextView
+        android:id="@+id/files_ui_size"
+        style="@style/files_ui_cell_value"
+        android:layout_weight="0.85" />
+</LinearLayout>

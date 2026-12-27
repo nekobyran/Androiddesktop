@@ -1,0 +1,7 @@
+<resources>
+    <string name="remote_window_list">电脑窗口</string>
+    <string name="remote_filter">搜索共享窗口</string>
+    <string name="remote_empty">在已连接的电脑上共享窗口，即可在这里打开。</string>
+    <string name="remote_no_matches">没有匹配的共享窗口</string>
+    <string name="remote_window_pixels">%1$d × %2$d</string>
+</resources>

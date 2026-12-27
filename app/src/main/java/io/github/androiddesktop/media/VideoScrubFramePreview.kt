@@ -78,17 +78,21 @@ internal class VideoScrubFramePreview(
             }
             retriever = created
         }
-        if (Build.VERSION.SDK_INT >= 27) {
-            return decoder.getScaledFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST, width, height)
-        }
-        val frame = decoder.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST) ?: return null
-        val scale = minOf(1f, width.toFloat() / frame.width, height.toFloat() / frame.height)
-        if (scale == 1f) return frame
-        val scaled = Bitmap.createScaledBitmap(
-            frame, (frame.width * scale).toInt().coerceAtLeast(1),
-            (frame.height * scale).toInt().coerceAtLeast(1), true,
-        )
-        if (scaled !== frame) frame.recycle()
-        return scaled
+        return decoder.previewFrame(timeUs, width, height)
     }
+}
+
+internal fun MediaMetadataRetriever.previewFrame(timeUs: Long, width: Int, height: Int): Bitmap? {
+    if (Build.VERSION.SDK_INT >= 27) {
+        return getScaledFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST, width, height)
+    }
+    val frame = getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST) ?: return null
+    val scale = minOf(1f, width.toFloat() / frame.width, height.toFloat() / frame.height)
+    if (scale == 1f) return frame
+    val scaled = Bitmap.createScaledBitmap(
+        frame, (frame.width * scale).toInt().coerceAtLeast(1),
+        (frame.height * scale).toInt().coerceAtLeast(1), true,
+    )
+    if (scaled !== frame) frame.recycle()
+    return scaled
 }

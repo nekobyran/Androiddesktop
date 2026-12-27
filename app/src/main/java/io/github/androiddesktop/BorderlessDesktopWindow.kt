@@ -88,7 +88,7 @@ class BorderlessDesktopWindow(
         canvas.drawRenderNode(node)
     }
     /** 36dp 窗控胶囊上下各留 5dp，会话栏和工作区从胶囊下方开始。 */
-    private val chromeHeightPx = when {
+    private val chromeHeightPx: Int get() = when {
         integratedControls && integratedControlsInset -> dp(titleBarHeightDp.coerceIn(46, 72))
         !integratedControls && chromeStyle == DesktopWindowChromeStyle.TitleBar ->
             dp(titleBarHeightDp.coerceIn(32, 72))
@@ -397,7 +397,7 @@ class BorderlessDesktopWindow(
      * 应用内部自有坐标体系仍由应用自身负责。
      */
     fun contentPointToLocal(x: Int, y: Int): PointF =
-        PointF(x + contentHost.paddingLeft.toFloat(), chromeHeightPx + contentHost.paddingTop + y.toFloat())
+        PointF(x + contentHost.paddingLeft.toFloat(), contentTopInsetPx() + contentHost.paddingTop + y.toFloat())
 
     /** 需求 01：冻结时盖在内容层上的最后一帧静态图（仅遮住内容，不动标题栏/操作手柄）。 */
     private var freezeOverlay: ImageView? = null
@@ -860,7 +860,7 @@ class BorderlessDesktopWindow(
             else bottom = (top + minHeightPx).coerceAtMost(parentView.height)
         }
         applyWindowBounds(Rect(left, top, right, bottom))
-        onUserResize(windowId, right - left, (bottom - top - chromeHeightPx).coerceAtLeast(1))
+        onUserResize(windowId, right - left, (bottom - top - contentTopInsetPx()).coerceAtLeast(1))
     }
 
     private fun notifyBoundsChanged() = onBoundsChanged(windowId, currentBounds())

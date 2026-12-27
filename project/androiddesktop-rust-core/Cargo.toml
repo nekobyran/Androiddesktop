@@ -11,6 +11,7 @@ crate-type = ["cdylib", "rlib"]
 androiddesktop-pairing-core = { path = "../androiddesktop-pairing-core" }
 jni = { version = "0.21.1", default-features = false }
 libc = "0.2"
+regex = "1.13.2"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 bzip2 = "0.6.1"

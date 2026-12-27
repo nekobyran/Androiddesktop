@@ -16,7 +16,7 @@ enum class PaperEffect(val key: String, val label: String) {
     Iris("iris bloom", "光圈绽放"), Pixelate("pixelate", "像素化"), Portal("portal", "传送门");
 
     companion object {
-        val available get() = if (Build.VERSION.SDK_INT >= 33) entries else listOf(None, Fade)
+        val available get() = entries
         val pool = entries.filterNot { it == None || it == Random }
     }
 }
@@ -57,7 +57,6 @@ data class WallpaperTransitions(
         else easing.sample(context, t)
 
     fun pick(): PaperEffect = when {
-        effect !in PaperEffect.available -> PaperEffect.Fade
         effect == PaperEffect.Random -> included.ifEmpty { PaperEffect.pool }.random()
         else -> effect
     }
@@ -90,8 +89,14 @@ internal fun wallpaperBlend(
     settings: WallpaperRenderSettings,
     geometry: WallpaperGeometry? = null,
 ): android.animation.ValueAnimator {
-    val shader = if (Build.VERSION.SDK_INT >= 33 && effect != PaperEffect.Fade && incoming.isHardwareAccelerated)
+    val spatial = effect != PaperEffect.Fade && effect != PaperEffect.None
+    val shader = if (Build.VERSION.SDK_INT >= 33 && spatial && incoming.isHardwareAccelerated)
         WallpaperMask(incoming, outgoing, effect, settings, geometry ?: WallpaperGeometry()) else null
+    val layer = incoming as? WallpaperImageView
+    val useCanvas = spatial || (effect == PaperEffect.Fade && Build.VERSION.SDK_INT < 33)
+    val mask = if (layer != null && shader == null && useCanvas)
+        CanvasWallpaperMask(layer, effect, geometry ?: WallpaperGeometry()) else null
+    layer?.canvasMask = mask
     return android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
         duration = durationMs.toLong()
         interpolator = android.view.animation.LinearInterpolator()
@@ -101,6 +106,8 @@ internal fun wallpaperBlend(
             if (Build.VERSION.SDK_INT >= 33 && shader != null) {
                 shader.render(p)
                 incoming.alpha = 1f
+            } else if (mask != null) {
+                mask.render(p)
             } else {
                 // View alpha is truncated when converted to the 8-bit surface opacity.
                 incoming.alpha = (p * 255f).roundToInt() / 255f

@@ -34,6 +34,15 @@ internal class ImageEditorSurface(context: Context) : View(context) {
     private val framePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Material3Tokens.Primary; strokeWidth = mediaDp(2).toFloat(); style = Paint.Style.STROKE
     }
+    private val guidePaint = Paint(framePaint).apply {
+        color = Material3Tokens.Surface
+        strokeWidth = mediaDp(1).toFloat()
+        alpha = 190
+    }
+    private val gripPaint = Paint(framePaint).apply {
+        strokeWidth = mediaDp(4).toFloat()
+        strokeCap = Paint.Cap.ROUND
+    }
     private val shadePaint = Paint().apply { color = Material3Tokens.Surface; alpha = 160 }
     private val bitmapToView = Matrix()
     private val fullImageInView = RectF()
@@ -74,7 +83,7 @@ internal class ImageEditorSurface(context: Context) : View(context) {
             panX -= distanceX; panY -= distanceY; updateMatrix(); invalidate(); onTransformChanged?.invoke()
             return true
         }
-        override fun onSingleTapConfirmed(e: MotionEvent): Boolean { onPreviewTap?.invoke(); return true }
+        override fun onSingleTapConfirmed(e: MotionEvent) = performClick()
         override fun onLongPress(e: MotionEvent) { onPreviewLongPress?.invoke() }
         override fun onDoubleTap(e: MotionEvent): Boolean {
             zoomAt(if (zoom > 1.5f) 1f else 2.5f, e.x, e.y)
@@ -160,10 +169,19 @@ internal class ImageEditorSurface(context: Context) : View(context) {
             canvas.drawRect(cropInView.right, cropInView.top, fullImageInView.right, cropInView.bottom, shadePaint)
             canvas.drawRect(cropInView, framePaint)
             val thirdX = cropInView.width() / 3f; val thirdY = cropInView.height() / 3f
-            canvas.drawLine(cropInView.left + thirdX, cropInView.top, cropInView.left + thirdX, cropInView.bottom, framePaint)
-            canvas.drawLine(cropInView.right - thirdX, cropInView.top, cropInView.right - thirdX, cropInView.bottom, framePaint)
-            canvas.drawLine(cropInView.left, cropInView.top + thirdY, cropInView.right, cropInView.top + thirdY, framePaint)
-            canvas.drawLine(cropInView.left, cropInView.bottom - thirdY, cropInView.right, cropInView.bottom - thirdY, framePaint)
+            canvas.drawLine(cropInView.left + thirdX, cropInView.top, cropInView.left + thirdX, cropInView.bottom, guidePaint)
+            canvas.drawLine(cropInView.right - thirdX, cropInView.top, cropInView.right - thirdX, cropInView.bottom, guidePaint)
+            canvas.drawLine(cropInView.left, cropInView.top + thirdY, cropInView.right, cropInView.top + thirdY, guidePaint)
+            canvas.drawLine(cropInView.left, cropInView.bottom - thirdY, cropInView.right, cropInView.bottom - thirdY, guidePaint)
+            val arm = min(mediaDp(16).toFloat(), min(thirdX, thirdY))
+            fun grip(x: Float, y: Float, dx: Float, dy: Float) {
+                canvas.drawLine(x, y, x + dx, y, gripPaint)
+                canvas.drawLine(x, y, x, y + dy, gripPaint)
+            }
+            grip(cropInView.left, cropInView.top, arm, arm)
+            grip(cropInView.right, cropInView.top, -arm, arm)
+            grip(cropInView.left, cropInView.bottom, arm, -arm)
+            grip(cropInView.right, cropInView.bottom, -arm, -arm)
         } else {
             val checkpoint = canvas.save()
             canvas.clipRect(cropInView); canvas.drawBitmap(bitmap, bitmapToView, drawPaint)
@@ -177,7 +195,9 @@ internal class ImageEditorSurface(context: Context) : View(context) {
         if (event.actionMasked == MotionEvent.ACTION_DOWN) parent?.requestDisallowInterceptTouchEvent(true)
         val scaled = scaleDetector.onTouchEvent(event)
         val tapped = if (!scaleDetector.isInProgress) gestures.onTouchEvent(event) else false
-        if (event.actionMasked == MotionEvent.ACTION_UP) { performClick(); parent?.requestDisallowInterceptTouchEvent(false) }
+        if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+            parent?.requestDisallowInterceptTouchEvent(false)
+        }
         return scaled || tapped || event.actionMasked == MotionEvent.ACTION_DOWN
     }
 
@@ -308,7 +328,11 @@ internal class ImageEditorSurface(context: Context) : View(context) {
         else -> super.performAccessibilityAction(action, arguments)
     }
 
-    override fun performClick(): Boolean { super.performClick(); return true }
+    override fun performClick(): Boolean {
+        super.performClick()
+        if (!cropMode) onPreviewTap?.invoke()
+        return true
+    }
 
     fun release() {
         image?.recycle(); image = null; sourceInfo = null

@@ -13,10 +13,12 @@ import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.graphics.ColorUtils
+import androidx.core.view.doOnAttach
+import androidx.core.view.doOnNextLayout
+import androidx.core.view.isVisible
 import androidx.core.widget.doAfterTextChanged
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.chip.Chip
-import com.google.android.material.checkbox.MaterialCheckBox
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.progressindicator.LinearProgressIndicator
 import com.google.android.material.textfield.TextInputEditText
@@ -40,19 +42,31 @@ class AppMarketPanel(
     private val onRequestRegisterDesktopApp: ((name: String, entryPath: String) -> Unit)? = null,
     private val onInstallApk: ((File) -> Boolean)? = null,
     private val onOpenAndroidApp: ((String) -> Unit)? = null,
-) : LinearLayout(context) {
+) : LinearLayout(context), BuiltinDisplayTarget {
+
+    private val scroll = ScrollView(context)
+    private val filters = LinearLayout(context).apply { orientation = VERTICAL }
+    private val toolbar = LinearLayout(context)
+    private val catalogTitle = TextView(context)
+    private val backButton = iconAction(R.drawable.ic_browser_back_24, context.getString(R.string.market_return)) {
+        handleMobileBack()
+    }
+    private var phone = GlobalUiScale.mode(context) == DesktopDisplayMode.Android
+    private var detailId: String? = null
+    private var listOffset = 0
 
     private val statusView = TextView(context)
     private val listHost = LinearLayout(context)
     private val searchInput = TextInputEditText(context)
     private val chipHost = LinearLayout(context)
-    private val updateOnlyCheck = MaterialCheckBox(context)
+    private val updateOnlyCheck = BuiltinMaterialActions.filterChip(chipHost)
+    private val expandedIds = mutableSetOf<String>()
     private val refreshButton: MaterialButton
     private var index: AppMarketIndex? = null
     private val cardProgress = HashMap<String, LinearProgressIndicator>()
     private val cardAction = HashMap<String, MaterialButton>()
     private var installedBlock: View? = null
-    private val busy = HashSet<String>()
+    private val busy = mutableMapOf<String, Int>()
     private var query: String = ""
     private var selectedCategory: String = CATEGORY_ALL
     private var updateOnly: Boolean = false
@@ -61,44 +75,28 @@ class AppMarketPanel(
     init {
         orientation = VERTICAL
         background = Material3Tokens.surface(Material3Tokens.Surface, dp(18))
-        setPadding(dp(18), dp(14), dp(18), dp(10))
-
-        addView(TextView(context).apply {
-            text = "自有应用市场"
-            textSize = 20f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Material3Tokens.OnSurface)
-            includeFontPadding = false
-        })
-        addView(TextView(context).apply {
-            text = "浏览官方目录，安装应用和插件。"
-            textSize = 11f
-            setTextColor(Material3Tokens.OnSurfaceVariant)
-            setPadding(0, dp(4), 0, dp(10))
-        })
-
         refreshButton = iconAction(R.drawable.ic_refresh_24, "刷新官方目录") { loadIndex(force = true) }
-
-        val selfRow = LinearLayout(context).apply {
-            orientation = HORIZONTAL
+        toolbar.apply {
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(8), 0, 0)
+            setPadding(dp(16), 0, dp(8), 0)
         }
-        selfRow.addView(
-            iconAction(R.drawable.ic_add_24, "新建 Web 应用") { createBlankWebApp() },
-            LayoutParams(dp(48), dp(48)),
-        )
-        selfRow.addView(TextView(context).apply {
-            text = "免构建，直接编辑本地 index.html"
-            textSize = 10.5f
-            setTextColor(Material3Tokens.OnSurfaceVariant)
-            setPadding(dp(10), 0, 0, 0)
-        }, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-        selfRow.addView(refreshButton, LayoutParams(dp(48), dp(48)))
-        selfRow.addView(iconAction(R.drawable.ic_send_24, "提交应用或插件审核") { openSubmission() },
+        backButton.isVisible = false
+        toolbar.addView(backButton, LayoutParams(dp(48), dp(48)))
+        toolbar.addView(catalogTitle.apply {
+            setText(R.string.market_catalog)
+            setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_TitleLarge)
+            setTextColor(Material3Tokens.OnSurface)
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }, LayoutParams(0, -2, 1f))
+        toolbar.addView(iconAction(R.drawable.ic_add_24, "新建 Web 应用") { createBlankWebApp() },
             LayoutParams(dp(48), dp(48)))
-        addView(selfRow)
+        toolbar.addView(refreshButton, LayoutParams(dp(48), dp(48)))
+        toolbar.addView(iconAction(R.drawable.ic_send_24, "提交应用或插件审核") { openSubmission() },
+            LayoutParams(dp(48), dp(48)))
+        addView(toolbar, LayoutParams(-1, dp(56)))
 
+        val body = LinearLayout(context).apply { orientation = VERTICAL }
         val searchLayout = TextInputLayout(context).apply {
             isHintEnabled = false
             boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_NONE
@@ -119,57 +117,87 @@ class AppMarketPanel(
                 }
             })
         }
-        addView(searchLayout, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-            topMargin = dp(10)
+        filters.addView(searchLayout, LayoutParams(-1, -2).apply {
+            marginStart = dp(16)
+            marginEnd = dp(16)
         })
         bindSearchMotion(searchLayout)
 
-        chipHost.apply {
-            orientation = HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(8), 0, 0)
-        }
-        val chipScroll = HorizontalScrollView(context).apply {
-            isHorizontalScrollBarEnabled = false
-            addView(chipHost)
-        }
-        addView(chipScroll)
-
+        chipHost.gravity = Gravity.CENTER_VERTICAL
+        chipHost.setPadding(dp(16), dp(8), dp(16), 0)
         updateOnlyCheck.apply {
-            text = "仅看可更新"
-            textSize = 11.5f
-            setTextColor(Material3Tokens.OnSurfaceVariant)
-            isChecked = false
-            setPadding(0, dp(4), 0, 0)
+            setText(R.string.market_available_updates)
+            isCheckable = true
             setOnCheckedChangeListener { _, checked ->
                 updateOnly = checked
                 renderList()
             }
         }
-        addView(updateOnlyCheck)
+        filters.addView(HorizontalScrollView(context).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(chipHost)
+        }, LayoutParams(-1, -2))
 
         statusView.apply {
-            textSize = 11f
+            setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_BodySmall)
             setTextColor(Material3Tokens.OnSurfaceVariant)
-            setPadding(0, dp(8), 0, dp(4))
+            setPadding(dp(16), dp(8), dp(16), dp(8))
         }
-        addView(statusView)
+        filters.addView(statusView)
+        body.addView(filters, LayoutParams(-1, -2))
+        listHost.orientation = VERTICAL
+        listHost.setPadding(0, 0, 0, dp(16))
+        body.addView(listHost, LayoutParams(-1, -2))
+        scroll.addView(body)
+        addView(scroll, LayoutParams(-1, 0, 1f))
 
-        val scroll = ScrollView(context).apply { isFillViewport = false }
-        listHost.apply {
-            orientation = VERTICAL
-            setPadding(0, dp(4), 0, dp(16))
-        }
-        scroll.addView(listHost, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        addView(scroll, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+        (repository.cachedIndex() ?: repository.builtinIndex())?.let { render(it, fromCache = true) }
+        doOnAttach { loadIndex(force = true) }
+    }
 
-        val cached = repository.cachedIndex()
-        if (cached != null) {
-            render(cached, fromCache = true)
-            loadIndex(force = true)
-        } else {
-            loadIndex()
+    override fun applyBuiltinMode(mode: DesktopDisplayMode) {
+        val mobile = mode == DesktopDisplayMode.Android
+        if (phone == mobile) return
+        phone = mobile
+        val current = expandedIds.lastOrNull { id -> index?.apps?.any { it.id == id && matchesFilter(it) } == true }
+        showDetail(if (phone) current else null)
+    }
+
+    override fun handleMobileBack(): Boolean {
+        if (!phone) return false
+        val id = detailId
+        if (id != null) {
+            expandedIds.remove(id)
+            showDetail(null)
+        } else if (!searchInput.text.isNullOrEmpty()) {
+            searchInput.text?.clear()
+        } else return false
+        return true
+    }
+
+    private fun showDetail(id: String?) {
+        val wasDetail = detailId != null
+        detailId = id
+        if (id != null && !wasDetail) {
+            listOffset = scroll.scrollY
+            searchInput.clearFocus()
+            scroll.scrollTo(0, 0)
         }
+        backButton.isVisible = id != null
+        filters.isVisible = id == null
+        for (i in 0 until toolbar.childCount) {
+            val child = toolbar.getChildAt(i)
+            if (child !== backButton && child !== catalogTitle) child.isVisible = id == null
+        }
+        catalogTitle.text = index?.apps?.find { it.id == id }?.name ?: context.getString(R.string.market_catalog)
+        for (i in 0 until listHost.childCount) {
+            val item = listHost.getChildAt(i)
+            if (item is MarketCatalogItem) {
+                item.isVisible = id == null || item.manifest.id == id
+                item.setExpanded(if (phone) item.manifest.id == id else item.manifest.id in expandedIds)
+            } else item.isVisible = id == null
+        }
+        if (id == null && wasDetail) scroll.doOnNextLayout { scroll.scrollTo(0, listOffset) }
     }
 
     private fun openSubmission() {
@@ -255,8 +283,8 @@ class AppMarketPanel(
     private fun renderInstalledSection() {
         installedBlock?.let { listHost.removeView(it) }
         installedBlock = null
-        val installed = repository.installedWebApps()
-        if (installed.isEmpty()) return
+        val installed = repository.installedWebApps().filter { it.name.contains(query, ignoreCase = true) }
+        if (installed.isEmpty() || updateOnly || selectedCategory != CATEGORY_ALL) return
         val block = LinearLayout(context).apply {
             orientation = VERTICAL
             background = Material3Tokens.surface(
@@ -455,8 +483,6 @@ class AppMarketPanel(
 
     private fun render(data: AppMarketIndex, fromCache: Boolean) {
         index = data
-        cardProgress.clear()
-        cardAction.clear()
         val time = repository.cachedUpdatedAtMs().takeIf { it > 0 }
             ?.let { SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(it)) }
         statusView.text = buildString {
@@ -475,67 +501,46 @@ class AppMarketPanel(
         val categories = data.apps.map { it.category.ifEmpty { "未分类" } }.distinct().sorted()
         val all = listOf(CATEGORY_ALL) + categories
         if (selectedCategory != CATEGORY_ALL && selectedCategory !in categories) selectedCategory = CATEGORY_ALL
-        all.forEachIndexed { position, category ->
-            // 分类筛选是单选语义，直接用 Material 3 Chip，形状与间距都由组件负责。
-            val chip = Chip(context).apply {
+        chipHost.addView(updateOnlyCheck, LayoutParams(-2, -2))
+        all.forEach { category ->
+            val chip = BuiltinMaterialActions.filterChip(chipHost).apply {
                 text = category
                 isCheckable = true
                 isChecked = category == selectedCategory
-                isClickable = true
-                textSize = 11.5f
-                // 48dp 高胶囊，圆角取一半；Chip 自身负责按压/选中态。
-                chipMinHeight = dp(48).toFloat()
-                chipCornerRadius = dp(24).toFloat()
-                setTextColor(Material3Tokens.OnSurface)
-                chipBackgroundColor = android.content.res.ColorStateList(
-                    arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
-                    intArrayOf(
-                        Material3Tokens.SecondaryContainer,
-                        ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHigh, 235),
-                    ),
-                )
-                chipStrokeColor = android.content.res.ColorStateList.valueOf(
-                    ColorUtils.setAlphaComponent(Material3Tokens.Outline, 90),
-                )
-                chipStrokeWidth = dp(1).toFloat()
-                checkedIconTint = android.content.res.ColorStateList.valueOf(Material3Tokens.OnSurface)
-                rippleColor = android.content.res.ColorStateList.valueOf(
-                    ColorUtils.setAlphaComponent(Material3Tokens.Primary, 48),
-                )
                 setOnClickListener {
                     selectedCategory = category
-                    buildCategoryChips(data)
+                    for (index in 1 until chipHost.childCount) {
+                        val sibling = chipHost.getChildAt(index) as Chip
+                        sibling.isChecked = sibling === this
+                    }
                     renderList()
                 }
             }
-            chipHost.addView(chip, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-                if (position > 0) leftMargin = dp(6)
-            })
+            chipHost.addView(chip, LayoutParams(-2, -2).apply { marginStart = dp(8) })
         }
     }
 
     private fun renderList() {
         val data = index ?: return
         listHost.removeAllViews()
+        cardAction.clear()
+        cardProgress.clear()
         installedBlock = null
         val visible = data.apps.filter(::matchesFilter)
+        if (detailId != null && visible.none { it.id == detailId }) showDetail(null)
         if (data.apps.isEmpty()) {
             renderInstalledSection()
-            listHost.addView(hintText("这个仓库还没有应用。把 index.json 和安装包推到 GitHub 即可上线。"))
+            listHost.addView(hintText(context.getString(R.string.market_empty_catalog)))
             return
         }
         if (visible.isEmpty()) {
             renderInstalledSection()
-            listHost.addView(hintText("没有符合筛选条件的应用。"))
+            if (installedBlock == null) listHost.addView(hintText("没有符合筛选条件的应用。"))
             return
         }
-        visible.forEachIndexed { position, manifest ->
-            if (position > 0) listHost.addView(View(context).apply {
-                setBackgroundColor(ColorUtils.setAlphaComponent(Material3Tokens.Outline, 48))
-            }, LayoutParams(LayoutParams.MATCH_PARENT, dp(1)))
-            listHost.addView(appCard(manifest))
-        }
+        visible.forEach { listHost.addView(appCard(it)) }
         renderInstalledSection()
+        showDetail(detailId)
     }
 
     private fun matchesFilter(manifest: AppManifest): Boolean {
@@ -559,52 +564,25 @@ class AppMarketPanel(
         text = message
         textSize = 12f
         setTextColor(Material3Tokens.OnSurfaceVariant)
-        setPadding(0, dp(16), 0, 0)
+        setPadding(dp(16), dp(16), dp(16), 0)
     }
 
     private fun appCard(manifest: AppManifest): View {
-        val card = LinearLayout(context).apply {
-            orientation = VERTICAL
-            setPadding(dp(4), dp(12), dp(4), dp(12))
-            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(10)
-            }
+        val appIcon = requireNotNull(SvgAppIconRenderer.drawableFor(
+            if (manifest.isWeb) "io.github.androiddesktop.internal.webapp" else "io.github.androiddesktop.internal.market",
+        ))
+        val item = MarketCatalogItem(context, manifest, appIcon, manifest.id in expandedIds) { expanded ->
+            if (expanded) expandedIds.add(manifest.id) else expandedIds.remove(manifest.id)
+            if (phone) showDetail(if (expanded) manifest.id else null)
         }
-
-        val top = LinearLayout(context).apply {
-            orientation = HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        val icon = TextView(context).apply {
-            text = manifest.name.take(1).ifEmpty { "A" }
-            gravity = Gravity.CENTER
-            typeface = Typeface.DEFAULT_BOLD
-            textSize = 15f
-            setTextColor(Material3Tokens.OnPrimaryContainer)
-            // 38dp 头像块：圆角取半径，得到正圆。
-            background = Material3Tokens.surface(Material3Tokens.PrimaryContainer, dp(19))
-        }
-        top.addView(icon, LayoutParams(dp(38), dp(38)))
-
-        val titleBox = LinearLayout(context).apply {
-            orientation = VERTICAL
-            setPadding(dp(10), 0, 0, 0)
-        }
-        titleBox.addView(TextView(context).apply {
-            text = manifest.name
-            textSize = 14f
-            typeface = Typeface.DEFAULT_BOLD
+        val card = item.details
+        card.addView(TextView(context).apply {
+            text = listOf(manifest.name, manifest.version,
+                if (manifest.isApk) "APK 安装包" else "Web 应用", manifest.author)
+                .filter { it.isNotBlank() }.joinToString(" · ")
+            setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_TitleSmall)
             setTextColor(Material3Tokens.OnSurface)
-            includeFontPadding = false
         })
-        titleBox.addView(TextView(context).apply {
-            text = "v${manifest.version} · ${if (manifest.isApk) "APK 安装包" else "Web 应用"}${manifest.author.takeIf { it.isNotEmpty() }?.let { " · $it" }.orEmpty()}"
-            textSize = 10.5f
-            setTextColor(Material3Tokens.OnSurfaceVariant)
-        })
-        top.addView(titleBox, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-        card.addView(top)
-
         if (manifest.description.isNotEmpty()) {
             card.addView(TextView(context).apply {
                 text = manifest.description
@@ -656,6 +634,7 @@ class AppMarketPanel(
         }
         card.addView(progress, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
         cardProgress[manifest.id] = progress
+        busy[manifest.id]?.let { progress.progress = it; progress.visibility = View.VISIBLE }
 
         val actions = LinearLayout(context).apply {
             orientation = HORIZONTAL
@@ -670,6 +649,7 @@ class AppMarketPanel(
             val entry = if (installed && !hasUpdate && manifest.isWeb) repository.installedEntry(manifest) else null
             if (entry != null) onOpenWebApp?.invoke(manifest.name, entry) else startInstall(manifest)
         }
+        button.isEnabled = manifest.id !in busy
         cardAction[manifest.id] = button
         actions.addView(button)
         if (installed) {
@@ -695,8 +675,12 @@ class AppMarketPanel(
                 }
             }, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(8) })
         }
-        card.addView(actions)
-        return card
+        card.addView(HorizontalScrollView(context).apply {
+            isHorizontalScrollBarEnabled = false
+            isFillViewport = true
+            addView(actions)
+        })
+        return item
     }
 
     private fun installLabel(manifest: AppManifest, installed: Boolean, hasUpdate: Boolean): String = when {
@@ -709,21 +693,24 @@ class AppMarketPanel(
     private fun startInstall(manifest: AppManifest) {
         val button = cardAction[manifest.id] ?: return
         val progress = cardProgress[manifest.id] ?: return
-        if (!busy.add(manifest.id)) return
+        if (manifest.id in busy) return
+        busy[manifest.id] = 0
         button.isEnabled = false
         progress.visibility = View.VISIBLE
         progress.progress = 0
         onStatus("开始安装 ${manifest.name}")
         repository.install(manifest, object : AppMarketRepository.InstallListener {
             override fun onProgress(fraction: Float, message: String) {
-                progress.progress = (fraction * 100).toInt().coerceIn(0, 100)
+                val percent = (fraction * 100).toInt().coerceIn(0, 100)
+                busy[manifest.id] = percent
+                cardProgress[manifest.id]?.progress = percent
                 onStatus(message)
             }
 
             override fun onFinished(result: AppMarketRepository.InstallResult) {
                 busy.remove(manifest.id)
-                button.isEnabled = true
-                progress.visibility = View.GONE
+                cardAction[manifest.id]?.isEnabled = true
+                cardProgress[manifest.id]?.visibility = View.GONE
                 onStatus(result.message)
                 // 安装尚未完成时在状态行显示交接结果或失败原因。
                 if (!result.installed) statusView.text = result.message

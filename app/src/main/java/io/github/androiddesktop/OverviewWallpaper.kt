@@ -167,6 +167,7 @@ internal class OverviewWallpaper(
         motion?.removeAllListeners()
         motion?.cancel()
         motion = null
+        image.canvasMask = null
         if (Build.VERSION.SDK_INT >= 31) {
             image.setRenderEffect(null)
             outgoing.setRenderEffect(null)

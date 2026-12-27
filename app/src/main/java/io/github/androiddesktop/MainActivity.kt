@@ -1043,6 +1043,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
                 if (browserPanels[focusedId]?.handleBack() == true) return
                 if (settingsPanels[focusedId]?.handleBack() == true) return
                 if (customization.displayMode == DesktopDisplayMode.Android && focusedId in mobileHostedWasFullscreen) {
+                    if (columnViews[focusedId]?.consumeBuiltinBack() == true) return
                     removeColumn(focusedId)
                     return
                 }
@@ -1812,6 +1813,18 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         if (action != null && !isTextNavigationShortcut(action, event) && executeDesktopAction(action)) {
             pressedDesktopShortcuts[key] = action
             return true
+        }
+        // Clicking a desktop title handle focuses the host rather than its children.
+        // Deliver app shortcuts to the active window even with no text field focused.
+        if ((event.isCtrlPressed || event.isAltPressed || event.keyCode == KeyEvent.KEYCODE_F5) &&
+            ::niriManager.isInitialized && customization.displayMode == DesktopDisplayMode.Desktop &&
+            !hasDismissibleDesktopOverlay()) {
+            val id = niriManager.snapshot().focusedWindowId
+            val target: View? = fileManagerPanels[id] ?: idePanels[id]
+            if (target != null && target.isShown && !target.hasFocus() &&
+                id !in minimizedWindowIds && id !in closingWindowIds && target.dispatchKeyEvent(event)) {
+                return true
+            }
         }
         return super.dispatchKeyEvent(event)
     }

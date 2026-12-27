@@ -1,0 +1,13 @@
+<resources>
+    <string name="asw_library_title">Windows apps</string>
+    <string name="asw_refresh">Refresh apps</string>
+    <string name="asw_launchers">Shortcuts</string>
+    <string name="asw_install">Install</string>
+    <string name="asw_runtime">Runtime</string>
+    <string name="asw_shared_data">Runtimes share app data. Long press an app window to show the keyboard.</string>
+    <string name="asw_runtime_install">Install selected runtime</string>
+    <string name="asw_unsupported">No supported runtime on this device</string>
+    <string name="asw_empty">No installed apps</string>
+    <string name="asw_choose">Add app</string>
+    <string name="asw_shortcut_options">Actions for %1$s</string>
+</resources>

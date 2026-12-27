@@ -10,6 +10,7 @@ function browserRequest(method, params = {}) {
 
 window.renderBrowserState = function(next) {
   if (next.mode !== "browser") return;
+  renderBrowserForm(next);
   const address = $("browser-address");
   if (document.activeElement !== address) address.value = next.url || "";
   address.placeholder = next.searchHint || "搜索或输入网址";
@@ -47,7 +48,7 @@ window.renderBrowserState = function(next) {
       item.setAttribute("aria-selected", String(!!tab.active)); item.tabIndex = 0;
       const title = document.createElement("span"); title.className = "tab-title"; title.textContent = tab.title || "新标签页";
       const close = document.createElement("button"); close.className = "tab-close"; close.type = "button";
-      close.setAttribute("aria-label", `关闭 ${tab.title || "新标签页"}`); close.textContent = "×";
+      close.setAttribute("aria-label", `关闭 ${tab.title || "新标签页"}`);
       close.addEventListener("pointerdown", event => event.stopPropagation());
       close.addEventListener("click", event => { event.stopPropagation(); browserRequest("browser.tab.close", { id: tab.id }); });
       item.addEventListener("keydown", event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); browserRequest("browser.tab.select", { id: tab.id }); } });
@@ -56,6 +57,60 @@ window.renderBrowserState = function(next) {
     }
   }
 };
+
+function renderBrowserForm(next) {
+  const phone = !!next.phone;
+  const tabs = next.tabs || [];
+  if (document.body.classList.contains("phone") !== phone) {
+    if (browserDrag) cancelTabDrag();
+    if (drawerKind === "mobile-tabs") closeDrawer();
+    setBrowserMenu(false);
+    document.body.classList.toggle("phone", phone);
+    const actions = document.querySelector(".browser-actions");
+    if (phone) $("browser-menu").append(actions);
+    else $("progress").before(actions);
+    requestAnimationFrame(reportSize);
+  }
+  const switcher = $("mobile-tabs");
+  switcher.hidden = !phone;
+  switcher.querySelector("span").textContent = String(tabs.length);
+  switcher.setAttribute("aria-label", "标签页，共 " + tabs.length + " 个");
+  if (drawerKind === "mobile-tabs" && browserTabsFingerprint !== JSON.stringify(tabs)) {
+    renderMobileTabs(tabs);
+  }
+}
+
+function renderMobileTabs(tabs) {
+  const list = element("div", "phone-tab-list");
+  const create = browserButton("新建标签页", () => {
+    closeDrawer();
+    browserRequest("browser.tab.new");
+  });
+  create.classList.add("filled");
+  for (const tab of tabs) {
+    const row = element("div", "phone-tab");
+    const label = tab.title || "新标签页";
+    const select = browserButton(label, () => {
+      closeDrawer();
+      browserRequest("browser.tab.select", { id: tab.id });
+    });
+    select.setAttribute("aria-pressed", String(tab.active));
+    const close = browserButton("", () => browserRequest("browser.tab.close", { id: tab.id }));
+    close.classList.add("tab-close");
+    close.setAttribute("aria-label", "关闭 " + label);
+    row.append(select, close);
+    list.append(row);
+  }
+  $("drawer-body").replaceChildren(create, list);
+}
+
+$("mobile-tabs").addEventListener("click", () => {
+  if (drawerKind === "mobile-tabs") { closeDrawer(); return; }
+  setBrowserMenu(false);
+  showDrawer("mobile-tabs", "标签页");
+  renderMobileTabs(state.tabs);
+});
+$("send").addEventListener("click", () => setBrowserMenu(false), true);
 
 function startTabDrag(event, item, id) {
   if (event.button !== 0 || browserDrag) return;
@@ -221,7 +276,7 @@ async function loadBrowserLibrary(reset) {
     current.entries.push(...page.entries.filter(entry => !known.has(entry.url)));
     current.list.replaceChildren();
     if (!current.entries.length) current.list.append(element("p", "empty", current.search.value.trim() ? "没有匹配结果" : "暂无记录"));
-    for (const entry of current.entries) renderLibraryEntry(current, entry);
+    current.entries.forEach((entry, index) => renderLibraryEntry(current, entry, index));
     current.footer.replaceChildren(element("span", "empty", `共 ${current.total} 项`));
     if (current.entries.length < current.total) current.footer.append(browserButton("加载更多", () => loadBrowserLibrary(false)));
   } catch (error) {
@@ -230,24 +285,20 @@ async function loadBrowserLibrary(reset) {
   }
 }
 
-function renderLibraryEntry(current, entry) {
-  const row = element("section", "browser-list-row");
-  const title = element("strong", "", entry.title || "未命名");
-  const url = element("small", "browser-row-url", entry.url);
-  const info = element("div", "browser-row-info"); info.append(title, url);
+function renderLibraryEntry(current, entry, index) {
   const actions = element("div", "browser-row-actions");
   const open = async newTab => {
     try { await request("browser.library.open", { url: entry.url, newTab }); closeDrawer(); }
     catch (error) { showNotice(error.message || String(error), true); }
   };
-  info.addEventListener("click", () => open(false));
+  const row = browserItems.library(current, entry, index, open, actions);
   actions.append(browserButton("打开", () => open(false)), browserButton("新标签页", () => open(true)));
   if (current.kind === "bookmarks") actions.append(browserButton("编辑", () => editLibraryEntry(current, entry, row)));
   actions.append(browserButton("删除", async () => {
     try { await request("browser.library.remove", { kind: current.kind, url: entry.url }); if (libraryState === current) loadBrowserLibrary(true); }
     catch (error) { showNotice(error.message || String(error), true); }
   }));
-  row.append(info, actions); current.list.append(row);
+  current.list.append(row);
 }
 
 function editLibraryEntry(current, entry, row) {
@@ -259,6 +310,7 @@ function editLibraryEntry(current, entry, row) {
     catch (error) { showNotice(error.message || String(error), true); }
   }), browserButton("取消", () => loadBrowserLibrary(true)));
   row.replaceChildren(title, url, actions);
+  title.focus();
 }
 
 function showBrowserDownloads() {
@@ -280,18 +332,15 @@ async function loadBrowserDownloads(list) {
     list.replaceChildren();
     if (!records.length) list.append(element("p", "empty", "暂无下载"));
     for (const item of records) {
-      const row = element("section", "browser-list-row");
-      const info = element("div", "browser-row-info");
       const labels = { 1: "等待", 2: "下载中", 4: "已暂停", 8: "已完成", 16: "失败" };
       const progress = item.totalBytes > 0 ? `${item.bytesDownloaded} / ${item.totalBytes} 字节` : `${item.bytesDownloaded} 字节`;
-      info.append(element("strong", "", item.title || item.fileName), element("small", "browser-row-url", `${labels[item.status] || "未知状态"} · ${progress}${item.reason ? ` · 原因 ${item.reason}` : ""}`));
-      const actions = element("div", "browser-row-actions");
+      const description = `${labels[item.status] || "未知状态"} · ${progress}${item.reason ? ` · 原因 ${item.reason}` : ""}`;
       const method = item.status === 8 ? "browser.downloads.open" : "browser.downloads.cancel";
-      actions.append(browserButton(item.status === 8 ? "打开" : "取消下载", async () => {
+      const action = browserButton(item.status === 8 ? "打开" : "取消下载", async () => {
         try { await request(method, { id: item.id }); if (drawerKind === "browser-downloads") loadBrowserDownloads(list); }
         catch (error) { showNotice(error.message || String(error), true); }
-      }));
-      row.append(info, actions); list.append(row);
+      });
+      list.append(browserItems.download(item, description, action));
     }
     if (browserForeground && records.some(item => item.active)) downloadsTimer = setTimeout(() => loadBrowserDownloads(list), 1000);
   } catch (error) {

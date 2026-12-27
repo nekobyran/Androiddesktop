@@ -1,0 +1,9 @@
+<resources>
+    <string name="text_search_previous">Previous</string>
+    <string name="text_search_options">Search options</string>
+    <string name="text_hide_replace">Hide replacement</string>
+    <string name="text_ignore_case">Ignore case</string>
+    <string name="text_regex">Regular expression</string>
+    <string name="text_word">Whole word</string>
+    <string name="text_invalid_regex">Invalid pattern</string>
+</resources>

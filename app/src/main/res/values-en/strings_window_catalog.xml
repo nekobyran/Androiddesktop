@@ -1,0 +1,7 @@
+<resources>
+    <string name="remote_window_list">Computer windows</string>
+    <string name="remote_filter">Search shared windows</string>
+    <string name="remote_empty">Share a window on your connected computer to open it here.</string>
+    <string name="remote_no_matches">No matching windows</string>
+    <string name="remote_window_pixels">%1$d × %2$d</string>
+</resources>

@@ -18,6 +18,8 @@
     .doc-table{border-collapse:collapse;table-layout:fixed;width:100%;margin:8pt 0}.doc-table td{vertical-align:top;padding:3pt 5.4pt;outline:1px dotted #a49bab66;outline-offset:-1px}.doc-table td>.paragraph:last-child{margin-bottom:0}.doc-container[data-role=textBox]{border:1px solid #bcb4c7;padding:6pt;margin:6pt 0}.doc-image{display:inline-block;vertical-align:middle;cursor:default}.doc-image.missing{outline:1px dashed var(--error);outline-offset:2px}.doc-table [hidden]{display:none!important}@media print{.doc-table td{outline:none}}
     dialog{width:420px;max-width:calc(100vw - 32px)}.dialog-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin:20px 0}.dialog-fields label{display:grid;min-width:0;gap:7px;color:var(--muted);font-size:.9rem}.dialog-fields input,.dialog-fields select{width:100%;min-width:0;padding:8px;color:var(--ink)}.dialog-check{display:flex;align-items:center;gap:8px;margin:0 0 20px}.dialog-check input{width:18px;min-height:18px;accent-color:var(--primary)}dialog[open]{animation:reveal 160ms ease-out}.doc-image::selection{background:var(--primary-container)}
   </style>
+<link rel="stylesheet" href="jsuites/toolbar.css">
+<link rel="stylesheet" href="office-tools.css">
 </head>
 <body>
 <svg aria-hidden="true" style="display:none"><defs>
@@ -35,19 +37,19 @@
   <symbol id="i-table" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M3 15h18M9 3v18M15 3v18"/></symbol>
   <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8" cy="8" r="1.5"/><path d="m3 17 5-5 4 4 4-6 5 7"/></symbol>
 </defs></svg>
-<div id="app" class="app">
-  <header class="header"><div class="brand" aria-hidden="true">文</div><div id="title" class="title">文档</div><span id="save-state" class="save-state" role="status">新建或打开文档</span><button id="open" title="打开文档"><svg width="19" height="19"><use href="#i-open"/></svg><span class="open-label">打开</span></button><button id="save-as" data-document disabled>另存为</button><button id="save" class="primary" data-document disabled><svg width="18" height="18"><use href="#i-save"/></svg>保存</button></header>
-  <nav id="toolbar" class="toolbar" role="toolbar" aria-label="文字格式">
-    <div class="group"><button id="undo" class="icon" aria-label="撤销" title="撤销 Ctrl+Z" disabled><svg><use href="#i-undo"/></svg></button><button id="redo" class="icon" aria-label="重做" title="重做 Ctrl+Shift+Z" disabled><svg><use href="#i-redo"/></svg></button></div><span class="separator"></span>
-    <select id="font" aria-label="字体" data-document disabled><option value="Noto Serif CJK SC">思源宋体</option><option value="Noto Sans CJK SC">思源黑体</option><option value="serif">衬线字体</option><option value="sans-serif">无衬线字体</option><option value="monospace">等宽字体</option></select><input id="size" type="number" min="1" max="400" step="0.5" value="11" aria-label="字号（磅）" data-document disabled><span class="separator"></span>
-    <div class="group"><button class="icon format" data-style="bold" aria-label="粗体" title="粗体 Ctrl+B" aria-pressed="false" data-document disabled><svg><use href="#i-bold"/></svg></button><button class="icon format" data-style="italic" aria-label="斜体" title="斜体 Ctrl+I" aria-pressed="false" data-document disabled><svg><use href="#i-italic"/></svg></button><button class="icon format" data-style="underline" aria-label="下划线" title="下划线 Ctrl+U" aria-pressed="false" data-document disabled><svg><use href="#i-underline"/></svg></button><button class="icon format" data-style="strikeout" aria-label="删除线" aria-pressed="false" data-document disabled><svg><use href="#i-strikeout"/></svg></button><input id="color" type="color" value="#202124" aria-label="文字颜色" title="文字颜色" data-document disabled></div><span class="separator"></span>
-    <div class="group"><button id="insert-table" data-document disabled><svg width="18" height="18"><use href="#i-table"/></svg>插入表格</button><select id="table-actions" aria-label="当前表格操作" disabled><option value="">表格操作</option><option value="append_table_row">末尾添加行</option><option value="append_table_column">末尾添加列</option><option value="remove_table">删除当前表格</option></select></div>
-    <div class="group"><button id="insert-image" data-document disabled><svg width="18" height="18"><use href="#i-image"/></svg>插入图片</button><button id="image-size" disabled>图片尺寸</button></div><span class="separator"></span>
-    <button id="find-open" class="icon" aria-label="查找" title="查找 Ctrl+F" data-document disabled><svg><use href="#i-search"/></svg></button><button id="print" class="icon" aria-label="打印" title="打印 Ctrl+P" data-document disabled><svg><use href="#i-print"/></svg></button>
+<div id="app" class="app office-start">
+  <header class="header"><div class="brand" aria-hidden="true"></div><div id="title" class="title">文档</div><span id="save-state" class="save-state" role="status">新建或打开文档</span><button id="open" title="打开文档"><svg width="19" height="19"><use href="#i-open"/></svg><span class="open-label">打开</span></button><button id="save-as" data-document disabled>另存为</button><button id="save" class="primary" data-document disabled><svg width="18" height="18"><use href="#i-save"/></svg>保存</button></header>
+  <nav id="toolbar" class="toolbar jtoolbar" role="toolbar" aria-label="文字格式">
+    <div class="group"><button id="undo" class="jtoolbar-item icon" aria-label="撤销" title="撤销 Ctrl+Z" disabled><svg><use href="#i-undo"/></svg></button><button id="redo" class="jtoolbar-item icon" aria-label="重做" title="重做 Ctrl+Shift+Z" disabled><svg><use href="#i-redo"/></svg></button></div><span class="separator jtoolbar-divisor"></span>
+    <select id="font" aria-label="字体" data-document disabled><option value="Noto Serif CJK SC">思源宋体</option><option value="Noto Sans CJK SC">思源黑体</option><option value="serif">衬线字体</option><option value="sans-serif">无衬线字体</option><option value="monospace">等宽字体</option></select><input id="size" type="number" min="1" max="400" step="0.5" value="11" aria-label="字号（磅）" data-document disabled><span class="separator jtoolbar-divisor"></span>
+    <div class="group"><button class="jtoolbar-item icon format" data-style="bold" aria-label="粗体" title="粗体 Ctrl+B" aria-pressed="false" data-document disabled><svg><use href="#i-bold"/></svg></button><button class="jtoolbar-item icon format" data-style="italic" aria-label="斜体" title="斜体 Ctrl+I" aria-pressed="false" data-document disabled><svg><use href="#i-italic"/></svg></button><button class="jtoolbar-item icon format" data-style="underline" aria-label="下划线" title="下划线 Ctrl+U" aria-pressed="false" data-document disabled><svg><use href="#i-underline"/></svg></button><button class="jtoolbar-item icon format" data-style="strikeout" aria-label="删除线" aria-pressed="false" data-document disabled><svg><use href="#i-strikeout"/></svg></button><input id="color" type="color" value="#202124" aria-label="文字颜色" title="文字颜色" data-document disabled></div><span class="separator jtoolbar-divisor"></span>
+    <div class="group"><button class="jtoolbar-item jtoolbar-label" id="insert-table" data-document disabled><svg width="18" height="18"><use href="#i-table"/></svg>插入表格</button><select id="table-actions" aria-label="当前表格操作" disabled><option value="">表格操作</option><option value="append_table_row">末尾添加行</option><option value="append_table_column">末尾添加列</option><option value="remove_table">删除当前表格</option></select></div>
+    <div class="group"><button class="jtoolbar-item jtoolbar-label" id="insert-image" data-document disabled><svg width="18" height="18"><use href="#i-image"/></svg>插入图片</button><button class="jtoolbar-item jtoolbar-label" id="image-size" disabled>图片尺寸</button></div><span class="separator jtoolbar-divisor"></span>
+    <button id="find-open" class="jtoolbar-item icon" aria-label="查找" title="查找 Ctrl+F" data-document disabled><svg><use href="#i-search"/></svg></button><button id="print" class="jtoolbar-item icon" aria-label="打印" title="打印 Ctrl+P" data-document disabled><svg><use href="#i-print"/></svg></button>
   </nav>
   <section id="error-strip" class="error-strip" role="alert" hidden><p id="error-text"></p><button id="copy-unsaved">复制文字</button><button id="reload">重新加载</button></section>
   <main id="workspace" class="workspace">
-    <section id="home" class="home"><h1>让想法落在纸上。</h1><p>新建一份文档或表格，也可以打开已有文件继续编辑。</p><div class="actions"><button class="primary" data-create="docx">新建 Word 文档</button><button data-create="odt">新建 ODT 文档</button><button data-create="xlsx">新建表格</button><button id="home-open">打开文档</button></div></section>
+    <section id="home" class="home"><div class="office-glyph" aria-hidden="true"></div><h1>文档</h1><div class="actions"><button class="primary" data-create="docx">新建 DOCX 文档</button><button data-create="odt">新建 ODT 文档</button><button data-create="xlsx">新建表格</button><button id="home-open">打开文档</button></div></section>
     <div id="paper-wrap" class="paper-wrap" hidden><article id="editor" class="paper" role="textbox" aria-label="文档正文" aria-multiline="true" contenteditable="true" spellcheck="false"></article></div>
     <div id="loading" class="loading" role="status" hidden><span class="spinner" aria-hidden="true"></span><span id="loading-label">正在打开文档…</span></div>
     <section id="find" class="find" aria-label="查找文字" hidden><input id="find-text" aria-label="查找内容" placeholder="查找文字"><button id="find-next">下一处</button><button id="find-close" class="icon" aria-label="关闭查找"><svg><use href="#i-close"/></svg></button><output id="find-result"></output></section>
@@ -123,6 +125,7 @@ function displayScale(message){
   const anchor=viewportChanged||uiScaleChanged?viewportAnchor():null;
   if(uiScaleChanged)root.style.setProperty('--ui-scale',uiScale);
   document.body.classList.toggle('desktop-ui',message.desktop);
+  document.body.classList.toggle('touch-ui',!message.desktop);
   if(viewportChanged){
     // WebView's DPR follows the physical display; the desktop Activity owns a separate density.
     viewport.content=content;
@@ -510,14 +513,14 @@ document.addEventListener('keydown',event=>{
 });
 async function receive(message){
   switch(message.type){
-    case 'home':$('home').hidden=false;$('loading').hidden=true;break;
+    case 'home':$('app').classList.add('office-start');$('home').hidden=false;$('loading').hidden=true;break;
     case 'loading':state.documentEpoch++;state.loaded=false;state.editEpoch++;state.dirtyWindow=null;state.structureDirty=false;state.reconciling=false;state.composition=null;state.afterComposition=[];state.barrier=false;state.buffer=[];state.dialogSelection=null;for(const dialog of document.querySelectorAll('dialog[open]'))dialog.close();inputPlan=null;editor.contentEditable='false';editor.setAttribute('aria-readonly','true');editor.blur();documentControls();for(const pending of state.pending.values())pending.reject(new Error('文档已切换'));state.pending.clear();$('loading-label').textContent=message.message;$('loading').hidden=false;break;
     case 'document':{
       const first=message.offset===0,selection=first?{anchor:{paragraph:0,offset_utf16:0},head:{paragraph:0,offset_utf16:0}}:rememberSelection();
       if(first){editor.replaceChildren();state.nodes=[];state.renderSources=[];state.containers.clear();state.nestedOwners.clear();state.structureDirty=false;state.undo=[];state.redo=[];state.storedStyle={};state.faulted=false;state.barrier=false;state.buffer=[];state.dirtyWindow=null;$('error-strip').hidden=true;$('app').classList.remove('faulted');}
       state.loaded=message.offset+message.paragraphs.length===message.total;
       editor.contentEditable=String(state.loaded);editor.setAttribute('aria-readonly',String(!state.loaded));
-      state.info=message.info;if(first)renderDocument(message,selection);else renderPatch(message,selection);$('home').hidden=true;$('paper-wrap').hidden=false;$('loading').hidden=state.loaded;$('title').textContent=message.title;
+      state.info=message.info;if(first)renderDocument(message,selection);else renderPatch(message,selection);$('app').classList.remove('office-start');$('home').hidden=true;$('paper-wrap').hidden=false;$('loading').hidden=state.loaded;$('title').textContent=message.title;
       updateInfo(message.info);break;
     }
     case 'result':{

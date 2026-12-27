@@ -170,6 +170,13 @@ object SvgAppIconRenderer {
     /** 是否为可绘制 SVG 图标的内置应用。 */
     fun supports(packageName: String): Boolean = glyphFor(packageName) != null
 
+    /** Share the same 24-unit glyph with app-owned WebViews. The host supplies the tint. */
+    internal fun maskSvg(packageName: String): String {
+        val glyph = requireNotNull(glyphFor(packageName))
+        val paths = glyph.paths.joinToString(" ")
+        return """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill-rule="evenodd" d="$paths"/></svg>"""
+    }
+
     /** 返回内置应用图标；非内置应用返回 null。 */
     fun drawableFor(packageName: String): Drawable? {
         val glyph = glyphFor(packageName) ?: return null

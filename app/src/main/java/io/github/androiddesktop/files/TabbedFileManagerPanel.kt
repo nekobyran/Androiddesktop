@@ -3,7 +3,6 @@ package io.github.androiddesktop.files
 import android.app.Activity
 import android.content.res.ColorStateList
 import android.graphics.RectF
-import android.graphics.Color
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.InputDevice
@@ -15,13 +14,15 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
-import com.google.android.material.button.MaterialButton
+import android.widget.ImageView
 import com.google.android.material.tabs.TabLayout
-import androidx.core.content.ContextCompat
 import androidx.core.view.doOnPreDraw
 import io.github.androiddesktop.AppMotion
-import io.github.androiddesktop.DesktopCapsuleControls
 import io.github.androiddesktop.DesktopMaterialDialogHost
+import io.github.androiddesktop.BuiltinDisplayTarget
+import io.github.androiddesktop.DesktopDisplayMode
+import io.github.androiddesktop.GlobalUiScale
+import io.github.androiddesktop.KotlinDesignActionMenu
 import io.github.androiddesktop.Material3Tokens
 import io.github.androiddesktop.MaterialSurfaceControls
 import io.github.androiddesktop.MotionTokens
@@ -41,8 +42,11 @@ class TabbedFileManagerPanel(
     private val onMessage: (String) -> Unit,
     private val onOpenFile: (File, String, Boolean) -> Unit,
     private val selectionMode: FileManagerSelectionMode? = null,
-) : LinearLayout(activity) {
-    private data class Slot(val page: TabPage, var tab: TabLayout.Tab, val label: TextView) {
+) : LinearLayout(activity), BuiltinDisplayTarget {
+    private var displayMode = GlobalUiScale.mode(context)
+    private val mobile get() = displayMode == DesktopDisplayMode.Android
+
+    private data class Slot(val page: TabPage, var tab: TabLayout.Tab, val label: TextView, val icon: ImageView) {
         val chip: View get() = requireNotNull(tab.customView)
     }
     private sealed class TabPage {
@@ -60,7 +64,9 @@ class TabbedFileManagerPanel(
             get() = when (panel.locationPath) {
                 controller.sharedRoot.absolutePath -> activity.getString(R.string.files_this_device)
                 controller.trashRoot.absolutePath -> "回收站"
-                else -> File(panel.locationPath).name
+                controller.aswDriveRoot.absolutePath -> "ASW C 盘"
+                else -> controller.locations.firstOrNull { it.path == panel.locationPath }?.label
+                    ?: File(panel.locationPath).name
             }
         override val locationPath: String get() = panel.locationPath
         override fun onTabShown() = panel.onTabShown()
@@ -83,18 +89,11 @@ class TabbedFileManagerPanel(
         }
     }
     private val slots = mutableListOf<Slot>()
+    private val closedDirectories = ArrayDeque<String>()
     private var activePage: TabPage? = null
-    private val strip = TabLayout(activity).apply {
-        tabMode = TabLayout.MODE_SCROLLABLE
-        tabGravity = TabLayout.GRAVITY_START
-        clipChildren = false
-        clipToPadding = false
-        setBackgroundColor(Material3Tokens.SurfaceContainerLow)
-        setSelectedTabIndicatorColor(Material3Tokens.Primary)
-        contentDescription = "androiddesktop-files-tabs"
-    }
+    private val tabRow = FileTabStrip(activity) { addTab() }
+    private val strip = tabRow.tabs
     private val host = FrameLayout(activity)
-    private lateinit var tabRow: LinearLayout
     private var shortPickerLayout = false
     private var ultraCompactPickerLayout = false
     var onLocationChanged: ((String) -> Unit)? = null
@@ -102,6 +101,29 @@ class TabbedFileManagerPanel(
         get() = slots.getOrNull(strip.selectedTabPosition)?.page as? FilesTabPage
     val locationPath: String
         get() = activeFilesPage?.panel?.locationPath ?: controller.sharedRoot.absolutePath
+
+    override fun applyBuiltinMode(mode: DesktopDisplayMode) {
+        displayMode = mode
+        updateTabVisibility()
+        slots.forEach { (it.page as? FilesTabPage)?.panel?.applyBuiltinMode(mode) }
+        updatePhoneFolders()
+    }
+
+    private fun updatePhoneFolders() {
+        if (!mobile) return
+        val current = activeFilesPage ?: return
+        val folders = slots.filter { it.page is FilesTabPage }
+        current.panel.showFolderTabs(folders.map { it.page.title }, folders.indexOfFirst { it.page === current }) {
+            folders[it].tab.select()
+        }
+    }
+
+    private fun updateTabVisibility() {
+        tabRow.visibility = if (mobile || ultraCompactPickerLayout) View.GONE else View.VISIBLE
+    }
+
+    override fun handleMobileBack(): Boolean =
+        mobile && activeFilesPage?.panel?.handleMobileBack() == true
 
     fun setShortPickerLayout(short: Boolean) {
         if (shortPickerLayout == short) return
@@ -112,7 +134,7 @@ class TabbedFileManagerPanel(
     fun setUltraCompactPickerLayout(compact: Boolean) {
         if (selectionMode == null || ultraCompactPickerLayout == compact) return
         ultraCompactPickerLayout = compact
-        tabRow.visibility = if (compact) View.GONE else View.VISIBLE
+        updateTabVisibility()
         slots.forEach { (it.page as? FilesTabPage)?.panel?.setUltraCompactPickerLayout(compact) }
     }
 
@@ -137,14 +159,8 @@ class TabbedFileManagerPanel(
 
     init {
         orientation = VERTICAL
-        val row = LinearLayout(activity).apply {
-            orientation = HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-            clipChildren = false; clipToPadding = false
-        }
-        tabRow = row
-        row.addView(strip, LayoutParams(0, dp(52), 1f))
-        row.addView(iconButton(R.drawable.ic_add_24, R.string.files_new_tab) { addTab() }, LayoutParams(dp(48), dp(48)))
-        addView(row, LayoutParams(-1, dp(52)))
+        updateTabVisibility()
+        addView(tabRow, LayoutParams(-1, tabRow.rowHeight))
         addView(host, LayoutParams(-1, 0, 1f))
         strip.addOnTabSelectedListener(object : TabLayout.OnTabSelectedListener {
             override fun onTabSelected(tab: TabLayout.Tab) { show(requireNotNull(slots.find { it.tab === tab })) }
@@ -154,7 +170,7 @@ class TabbedFileManagerPanel(
         addTab(initialTab)
     }
 
-    private fun addTab(transferred: FileTabTransfer? = null) {
+    private fun addTab(transferred: FileTabTransfer? = null, directory: String? = null) {
         lateinit var slot: Slot
         val transfer = transferred
         val page: TabPage = when {
@@ -168,33 +184,41 @@ class TabbedFileManagerPanel(
             transfer?.panel != null -> FilesTabPage(requireNotNull(transfer.panel))
             else -> FilesTabPage(
                 FileManagerPanel(activity, controller, dialogHost, onMessage, onOpenFile,
-                    initialPath = activeFilesPage?.panel?.locationPath ?: controller.sharedRoot.absolutePath,
+                    initialPath = directory ?: activeFilesPage?.panel?.locationPath?.takeIf { selectionMode != null }
+                        ?: controller.sharedRoot.absolutePath,
                     selectionMode = selectionMode).apply {
                     setShortPickerLayout(shortPickerLayout)
                     setUltraCompactPickerLayout(ultraCompactPickerLayout)
                 },
             )
         }
+        if (page is FilesTabPage) page.panel.applyBuiltinMode(displayMode)
         val tab = strip.newTab()
         val label = TextView(activity).apply {
-            textSize = 12f; maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
             gravity = Gravity.CENTER_VERTICAL
             setTextColor(Material3Tokens.OnSurface)
         }
-        slot = Slot(page, tab, label)
-        val chip = LinearLayout(activity).apply {
-            orientation = HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-            addView(label, LayoutParams(dp(130), dp(48)))
-            addView(iconButton(R.drawable.ic_close_24, R.string.files_close_tab) { close(slot) }, LayoutParams(dp(48), dp(48)))
-            isClickable = true
-            background = Material3Tokens.ripple(Color.TRANSPARENT, dp(24))
+        val icon = ImageView(activity).apply {
+            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+            scaleType = ImageView.ScaleType.FIT_CENTER
+        }
+        slot = Slot(page, tab, label, icon)
+        val chip = tabRow.chip(icon, label) { close(slot) }.apply {
             setOnClickListener { slot.tab.select() }
+            setOnContextClickListener {
+                tabMenu(slot)
+                true
+            }
         }
         tab.customView = chip
         slots += slot
         if (page is FilesTabPage) {
+            page.panel.onOpenDirectoryTab = { path -> addTab(directory = path) }
             page.panel.onLocationChanged = { path ->
                 updateLabel(slot)
+                updatePhoneFolders()
                 if (slots.getOrNull(strip.selectedTabPosition) === slot) onLocationChanged?.invoke(path)
             }
         }
@@ -212,6 +236,9 @@ class TabbedFileManagerPanel(
     private fun updateLabel(slot: Slot) {
         val name = slot.page.title
         slot.label.text = name
+        androidx.appcompat.widget.TooltipCompat.setTooltipText(slot.chip, slot.page.locationPath ?: name)
+        slot.icon.setImageResource(if (slot.page.locationPath == controller.trashRoot.absolutePath) R.drawable.ic_delete_24 else R.drawable.ic_folder_24)
+        syncTabColor(slot, strip.selectedTabPosition == slots.indexOf(slot))
         slot.tab.contentDescription = activity.getString(R.string.files_tab_title, name)
         slot.tab.customView?.contentDescription = when (val page = slot.page) {
             is FilesTabPage -> "androiddesktop-files-tab-${page.panel.locationPath}"
@@ -219,8 +246,15 @@ class TabbedFileManagerPanel(
         }
     }
 
+    private fun syncTabColor(slot: Slot, active: Boolean) {
+        val foreground = if (active) Material3Tokens.OnSurface else Material3Tokens.OnSurfaceVariant
+        slot.tab.customView?.isActivated = active
+        slot.icon.imageTintList = ColorStateList.valueOf(if (active) Material3Tokens.Primary else foreground)
+        slot.label.setTextColor(foreground)
+    }
+
     private fun show(slot: Slot) {
-        // 标签页内容切换统一 180ms 渐隐，避免整块面板硬跳。
+        slots.forEach { syncTabColor(it, it === slot) }
         val page = slot.page
         MaterialSurfaceControls.crossFade(host) {
             activePage?.onTabHidden()
@@ -230,12 +264,45 @@ class TabbedFileManagerPanel(
             host.addView(target, FrameLayout.LayoutParams(-1, -1))
             activePage = page
             page.onTabShown()
+            updatePhoneFolders()
         }
         page.locationPath?.let { onLocationChanged?.invoke(it) }
     }
 
+    private fun tabMenu(slot: Slot) {
+        val index = slots.indexOf(slot)
+        val path = slot.page.locationPath
+        val entries = buildList {
+            add(KotlinDesignActionMenu.Item(1, activity.getString(R.string.files_new_tab),
+                iconRes = R.drawable.ic_add_24, shortcut = "Ctrl+T") { addTab() })
+            if (path != null) add(KotlinDesignActionMenu.Item(2, activity.getString(R.string.files_tab_duplicate),
+                iconRes = R.drawable.ic_copy_24, shortcut = "Ctrl+Shift+K") { addTab(directory = path) })
+            add(KotlinDesignActionMenu.Item(8, activity.getString(R.string.files_tab_restore),
+                iconRes = R.drawable.ic_restore_24, enabled = closedDirectories.isNotEmpty(),
+                shortcut = "Ctrl+Shift+T") { restoreDirectory() })
+            if (selectionMode == null) add(KotlinDesignActionMenu.Item(3, activity.getString(R.string.files_tab_detach),
+                iconRes = R.drawable.ic_open_24) { detach(slot, chipScreenRect(slot)) })
+            add(KotlinDesignActionMenu.Item(4, activity.getString(R.string.files_tab_close_left),
+                groupId = 1, enabled = index > 0) { slots.takeWhile { it !== slot }.forEach(::close) })
+            add(KotlinDesignActionMenu.Item(5, activity.getString(R.string.files_tab_close_right),
+                groupId = 1, enabled = index < slots.lastIndex) {
+                slots.asReversed().takeWhile { it !== slot }.forEach(::close)
+            })
+            add(KotlinDesignActionMenu.Item(6, activity.getString(R.string.files_tab_close_others),
+                groupId = 1, enabled = slots.size > 1) { slots.filterNot { it === slot }.forEach(::close) })
+            add(KotlinDesignActionMenu.Item(7, activity.getString(R.string.files_close_tab),
+                groupId = 2, iconRes = R.drawable.ic_close_24, shortcut = "Ctrl+W") { close(slot) })
+        }
+        KotlinDesignActionMenu.show(slot.chip, entries, Gravity.START)
+    }
+
+    private fun restoreDirectory() {
+        closedDirectories.removeLastOrNull()?.let { addTab(directory = it) }
+    }
+
     private fun close(slot: Slot) {
         val last = slots.size == 1
+        if (!last) slot.page.locationPath?.let { closedDirectories.addLast(it) }
         remove(slot, dispose = true)
         if (last) onCloseWindow()
     }
@@ -265,6 +332,7 @@ class TabbedFileManagerPanel(
         // Remove the Material tab before deleting its Slot: selection callbacks still need its peer.
         strip.removeTab(slot.tab)
         slots.remove(slot)
+        updatePhoneFolders()
         if (activePage === slot.page) {
             activePage = null
             host.removeAllViews()
@@ -291,8 +359,14 @@ class TabbedFileManagerPanel(
         view.setOnTouchListener { target, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    if (event.pointerCount > 1) return@setOnTouchListener false
+                    if (event.pointerCount > 1 || event.isButtonPressed(MotionEvent.BUTTON_SECONDARY))
+                        return@setOnTouchListener false
+                    if (event.isButtonPressed(MotionEvent.BUTTON_TERTIARY)) {
+                        close(slot)
+                        return@setOnTouchListener true
+                    }
                     activeId = event.getPointerId(0)
+                    target.isPressed = true
                     downRawX = event.rawX; downRawY = event.rawY; dragging = false
                     originLeft = target.left + target.translationX.roundToInt()
                     unit = (target.parent as View).width.toFloat()
@@ -321,6 +395,7 @@ class TabbedFileManagerPanel(
                     }
                     if (!dragging && abs(dx) <= slop && abs(dy) <= slop) return@setOnTouchListener true
                     dragging = true
+                    target.isPressed = false
                     // World-left stays anchored: captured layout-left + raw delta minus the chip's current layout-left.
                     target.translationX = originLeft + dx - target.left
                     target.translationY = dy
@@ -333,6 +408,7 @@ class TabbedFileManagerPanel(
                 MotionEvent.ACTION_POINTER_UP -> {
                     if (event.getPointerId(event.actionIndex) != activeId) return@setOnTouchListener true
                     activeId = -1
+                    target.isPressed = false
                     target.removeCallbacks(armDrag)
                     clearVisuals(slot)
                     target.parent?.requestDisallowInterceptTouchEvent(false)
@@ -340,6 +416,7 @@ class TabbedFileManagerPanel(
                 }
                 MotionEvent.ACTION_UP -> {
                     target.removeCallbacks(armDrag)
+                    target.isPressed = false
                     target.parent?.requestDisallowInterceptTouchEvent(false)
                     if (activeId < 0) return@setOnTouchListener true
                     activeId = -1
@@ -360,6 +437,7 @@ class TabbedFileManagerPanel(
                 }
                 MotionEvent.ACTION_CANCEL -> {
                     target.removeCallbacks(armDrag)
+                    target.isPressed = false
                     target.parent?.requestDisallowInterceptTouchEvent(false)
                     activeId = -1
                     // Nothing is reordered during the drag, so cancellation only restores the visuals.
@@ -464,28 +542,48 @@ class TabbedFileManagerPanel(
         AppMotion.cancel(host)
         slots.forEach { it.page.dispose() }
         activePage = null
-        slots.clear(); host.removeAllViews(); strip.removeAllTabs()
+        closedDirectories.clear()
+        slots.clear()
+        host.removeAllViews()
+        strip.removeAllTabs()
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (event.action == KeyEvent.ACTION_DOWN && event.isCtrlPressed) {
+        if (!mobile && event.action == KeyEvent.ACTION_DOWN && event.isCtrlPressed && !event.isAltPressed &&
+            event.repeatCount == 0) {
             when (event.keyCode) {
-                KeyEvent.KEYCODE_T -> { addTab(); return true }
-                KeyEvent.KEYCODE_W -> { slots.getOrNull(strip.selectedTabPosition)?.let(::close); return true }
+                KeyEvent.KEYCODE_T -> {
+                    if (event.isShiftPressed) restoreDirectory() else addTab()
+                    return true
+                }
+                KeyEvent.KEYCODE_W -> {
+                    if (event.isShiftPressed) onCloseWindow()
+                    else slots.getOrNull(strip.selectedTabPosition)?.let(::close)
+                    return true
+                }
+                KeyEvent.KEYCODE_K -> if (event.isShiftPressed) {
+                    activeFilesPage?.locationPath?.let { addTab(directory = it) }
+                    return true
+                }
+                in KeyEvent.KEYCODE_1..KeyEvent.KEYCODE_9 -> {
+                    val index = event.keyCode - KeyEvent.KEYCODE_1
+                    slots.getOrNull(index)?.tab?.select()
+                    return true
+                }
                 KeyEvent.KEYCODE_TAB -> {
                     strip.getTabAt(Math.floorMod(strip.selectedTabPosition + if (event.isShiftPressed) -1 else 1, slots.size))?.select()
                     return true
                 }
             }
         }
+        if (!mobile && event.action == KeyEvent.ACTION_DOWN &&
+            (event.isAltPressed || event.keyCode == KeyEvent.KEYCODE_F5 ||
+                event.isCtrlPressed && (event.keyCode == KeyEvent.KEYCODE_F || event.keyCode == KeyEvent.KEYCODE_L))) {
+            if (activeFilesPage?.panel?.dispatchKeyEvent(event) == true) return true
+        }
         return super.dispatchKeyEvent(event)
     }
 
-    /** 新建标签 / 关闭标签统一走 48dp 圆形纯图标按钮，与文件管理工具条同一视觉语言。 */
-    private fun iconButton(iconRes: Int, description: Int, action: () -> Unit): View =
-        io.github.androiddesktop.BuiltinMaterialActions.icon(activity, iconRes, activity.getString(description)).apply {
-            setOnClickListener { action() }
-        }
     private fun dp(value: Int) = (value * resources.displayMetrics.density).roundToInt()
 }
 

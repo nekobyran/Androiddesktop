@@ -1,0 +1,25 @@
+/* Official model provider. The prompt, session and connection survive a form change. */
+.model-catalog .list {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: 16px;
+}
+.model-catalog .list-item { min-width: 0; }
+.model-catalog .row-title[aria-pressed="true"] { color: var(--accent); }
+.model-catalog .settings-row .muted { min-width: 0; overflow-wrap: anywhere; }
+.model-catalog .settings-row button { flex-shrink: 0; }
+@media (max-width: 470px) {
+  .model-catalog .list { grid-template-columns: minmax(0, 1fr); }
+}
+:root[data-display-mode="Android"] .model-catalog .list {
+  grid-template-columns: minmax(0, 1fr);
+}
+:root[data-display-mode="Android"] .model-catalog .list-item { padding-block: 4px; }
+:root[data-display-mode="Android"] .model-catalog .settings-search input,
+:root[data-display-mode="Android"] .model-catalog button { min-height: 48px; }
+:root[data-display-mode="Android"] .model-catalog .settings-row {
+  position: sticky;
+  bottom: 0;
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+  padding: 8px 0 max(8px, env(safe-area-inset-bottom));
+}

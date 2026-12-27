@@ -1,0 +1,6 @@
+<resources>
+    <string name="capture_resolution">Resolution</string>
+    <string name="capture_frame_rate">Target frame rate</string>
+    <string name="capture_fps">%1$d fps</string>
+    <string name="capture_encoding">Video format</string>
+</resources>

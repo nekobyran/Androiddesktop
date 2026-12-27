@@ -3,19 +3,24 @@
 ## 关键路径
 
 - 工程根目录：`D:\vibecoding\project\Androiddesktop`
-- 当前 APK（按 ABI 分包）：`release/androiddesktop-android/android/release/v0.0.3/Androiddesktop-0.0.3-vc<构建号>-<ABI>.apk`。构建时使用 `command/Build-Release.ps1 -OutputDirectory` 指定该目录。
-- Debug APK（按 ABI 分包）：`D:\vibecoding\release\Androiddesktop\debug\desktop-upgrade\Androiddesktop-debug-<ABI>.apk`（可通过构建脚本参数更改目录）；这是尚未迁移至工作区 `release/` 的旧全局默认路径。
+- 正式 APK 按处理器架构分包。使用受管发布目录 `D:/vibecoding/release/Androiddesktop/android/release/0.8.3/Androiddesktop-0.8.3-vc194-<ABI>.apk`。
+- 真机验收使用后缀为 `.builtinui` 的独立调试包。[双形态对照页](../test/longterm/Androiddesktop-ui.html)从同一目录读取原图。
 - APK 静态分析输出：`resource\analysis\`
 
 ## 当前产品定位
 
-Androiddesktop 是一个 clean-room Android 桌面容器原型。正常 2D 桌面现在采用无边框自由窗口：所有 App 与工具窗口都移除标题栏和常驻关闭按钮，仅在顶部中央保留半透明拖拽横条；点击横条打开“最小化 / 全屏 / 关闭”动作菜单，拖动横条移动窗口，拖动窗口边缘或角落连续缩放。新窗口默认以横向比例居中并轻微错位叠放。普通手机/平板默认横屏；VR/XR 设备由运行时 gate 自动切到专用 VR 空间桌面 Activity。当前界面内置默认壁纸、默认/真实应用图标、完整无线调试导引，以及 Windows 风格双栏文件管理器；文件管理器可浏览共享存储，并通过与 NekoStar 文件注入器同类的 Shizuku/Sui 受限 UserService 访问 Android/data 与 Android/obb。真实嵌入其他 App 画面仍需要特权核心创建/管理 display session，并转发输入。
+Androiddesktop 是一个 clean-room Android 桌面容器原型。正常 2D 桌面现在采用无边框自由窗口：所有 App 与工具窗口都移除标题栏和常驻关闭按钮，仅在顶部中央保留半透明拖拽横条；点击横条打开“最小化 / 全屏 / 关闭”动作菜单，拖动横条移动窗口，拖动窗口边缘或角落连续缩放。新窗口默认以横向比例居中并轻微错位叠放。普通手机/平板默认横屏；VR/XR 设备由运行时 gate 自动切到专用 VR 空间桌面 Activity。当前界面内置默认壁纸、默认/真实应用图标、完整无线调试导引，以及能在桌面多目录标签与手机抽屉之间切换的文件管理器；文件管理器可浏览共享存储，并通过与 NekoStar 文件注入器同类的 Shizuku/Sui 受限 UserService 访问 Android/data 与 Android/obb。真实嵌入其他 App 画面仍需要特权核心创建/管理 display session，并转发输入。
 
 ## 入口文件
 
 - `app/src/main/java/io/github/androiddesktop/MainActivity.kt`：Material 3 风格正常 2D 桌面容器 UI、默认横屏、默认壁纸、Dock、启动台、无边框自由窗口层、无线导引、内建文件管理器/浏览器入口、session contract 和核心脚本入口。
-- `app/src/main/java/io/github/androiddesktop/browser/AndroidDesktopBrowserPanel.kt`：Androiddesktop 内建浏览器薄显示层；原生 Material 主页、系统 WebView、独立多标签 WebView、标签拖出新窗口及 WebView 历史状态保存/恢复。
-- `app/src/main/java/io/github/androiddesktop/files/FileManagerPanel.kt`：Windows 风格文件管理窗口；左侧常用路径与 Android/data/obb，右侧目录列表，右上搜索，新建/重命名/删除/打开等交互。
+- `app/src/main/java/io/github/androiddesktop/browser/AndroidDesktopBrowserPanel.kt` 管理多标签 WebView、标签拆分和页面恢复。`app/src/main/assets/neko-web-app/browser-items.js` 负责收藏、历史和下载列表。
+- [内置应用双形态和上游资源](requirements/material-apps.md#桌面和手机如何切换)记录桌面和手机的差异、版本和核对范围。`BuiltinDisplayTarget.kt` 将显示模式传给已打开的面板。
+- `app/src/fileTabs/` 保存 Files 与 WinUI 的标签模板。`files/FileTabStrip.kt` 使用由模板生成的尺寸和轮廓，`files/TabbedFileManagerPanel.kt` 管理多目录与手机位置抽屉之间的切换。
+- `app/src/main/java/io/github/androiddesktop/files/FileManagerPanel.kt` 与 `files/FilePathBar.kt` 负责路径导航、列表、网格、预览和选择。文件选择器也使用这组 DocumentsUI 资源。
+- `app/src/main/assets/office/office-tools.css` 负责文档、表格的工具栏和工作表标签。
+- `app/src/main/java/io/github/androiddesktop/media/MediaWorkbench.kt` 负责图片和视频预览区与工具栏的宽窄窗布局。
+- `app/src/main/java/io/github/androiddesktop/ide/IdePanel.kt` 连接项目页、模板、文件树、编辑区和输出面板。
 - `app/src/main/java/io/github/androiddesktop/files/AndroidFileManagerController.kt`：共享存储与受限目录访问控制器；普通目录走直接文件 API，Android/data/obb 在 Android 11+ 通过 Shizuku/Sui UserService 访问。
 - `app/src/main/java/io/github/androiddesktop/files/AndroidRestrictedStorageUserService.kt`：只允许 Android/data 与 Android/obb 的 Shizuku/Sui AIDL UserService，包含规范化、越界/符号链接防护、目录搜索和文件操作。
 - `app/src/main/java/io/github/androiddesktop/BorderlessDesktopWindow.kt`：统一无边框窗口外壳；顶部中央半透明拖拽横条、最小化/全屏/关闭动作菜单、点外收起、自由移动和边缘/角落连续缩放。
@@ -32,10 +37,11 @@ Androiddesktop 是一个 clean-room Android 桌面容器原型。正常 2D 桌�
 - `app/src/main/java/io/github/androiddesktop/VrDesktopActivity.kt`：VR-only 空间桌面 Activity，承载双目漂浮面板和 VR Dock。
 - `app/src/main/java/io/github/androiddesktop/VrSpatialPreviewView.kt`：VR 专用双目空间桌面渲染，使用窗口列映射到漂浮面板。
 - `app/src/main/java/io/github/androiddesktop/DesktopCustomizationStore.kt`：桌面个性化持久化；包含 System / Wallpaper / Custom 三种 Material Monet 颜色源及种子色。
+- `app/src/main/java/io/github/androiddesktop/WallpaperTransitions.kt` 连接桌面与概览的壁纸动效。硬件着色器入口在 `WallpaperMask.kt`，较早的系统用 `CanvasWallpaperMask.kt` 和 `WallpaperStripeMesh.kt`。
 - `app/src/main/java/io/github/androiddesktop/DesktopWallpaperController.kt`：本地/远程/内置壁纸 IO、渐隐切换，并使用 Material QuantizerCelebi + Score 从当前实际壁纸提取内容动态色种子。
 - `app/src/main/java/io/github/androiddesktop/Material3Tokens.kt`：绑定官方 Material 3 语义角色与完整 SurfaceContainerLowest → Highest 层级，供经典 View 桌面壳统一使用。
 - `app/src/main/java/io/github/androiddesktop/DesktopCoreNative.kt`：Kotlin → Rust JNI 薄桥；浏览器输入解析、搜索引擎契约及其他确定性桌面逻辑由 Rust 核心实现。
-- `project/androiddesktop-rust-core/src/lib.rs`：Androiddesktop Rust 核心；包含领航工作台应用顺序/选择状态机、浏览器地址/搜索判定与搜索 URL 编码、窗口布局/路由、桌面状态等确定性逻辑和 JNI 实现。
+- `project/androiddesktop-rust-core/src/lib.rs` 连接桌面状态、浏览器和窗口管理模块。桌面原生调用入口见 `src/desktop_jni.rs`，文本查找和替换见 `src/editor_search.rs`，主题分段按钮的缩放绘制见 `src/segment_raster.rs`。
 - `app/src/main/java/io/github/androiddesktop/DesktopContainerModels.kt`：桌面 App、窗口、特权核心状态模型。
 - `app/src/main/java/io/github/androiddesktop/CoreSessionContracts.kt`：特权核心会话、显示 Surface、输入桥接和窗口生命周期契约。
 - `app/src/main/java/io/github/androiddesktop/ContainerCorePlanner.kt`：无线调试/特权核心/虚拟显示架构说明、session blueprint 与 bootstrap 脚本规划。

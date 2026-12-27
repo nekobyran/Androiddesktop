@@ -1,0 +1,20 @@
+Visual Studio Code 1.105.1, theme-defaults
+Copyright (c) 2015 - present Microsoft Corporation
+MIT License, reproduced in LICENSE.txt
+
+https://github.com/microsoft/vscode/tree/7d842fb85a0275a4a8e4d7e040d2625abbf7f084/extensions/theme-defaults/themes
+https://github.com/microsoft/vscode/blob/7d842fb85a0275a4a8e4d7e040d2625abbf7f084/extensions/theme-defaults/package.json
+https://github.com/microsoft/vscode/blob/7d842fb85a0275a4a8e4d7e040d2625abbf7f084/LICENSE.txt
+
+The following theme files are distributed unmodified in assets/ide-ui-desktop.
+dark_modern.json
+dark_plus.json
+dark_vs.json
+light_modern.json
+light_plus.json
+light_vs.json
+
+Androiddesktop uses the Modern workbench colors and selected syntax scopes
+from each Modern theme's Plus and Visual Studio base themes. The desktop
+controls are native Android views. No Visual Studio Code executable or
+Microsoft branding is included.

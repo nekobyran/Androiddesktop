@@ -18,6 +18,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.google.android.material.materialswitch.MaterialSwitch
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -53,10 +54,11 @@ class SettingsStateConsistencyTest {
         val unit = context.createConfigurationContext(config)
         val image = android.graphics.Bitmap.createBitmap(128, 64, android.graphics.Bitmap.Config.ARGB_8888)
         val canvas = android.graphics.Canvas(image)
-        val pixels = IntArray(128 * 64)
+        val pixels = java.nio.ByteBuffer.allocate(image.byteCount)
         val bytes = java.io.ByteArrayOutputStream()
         instrumentation.runOnMainSync {
             val out = java.io.DataOutputStream(bytes)
+            out.writeBytes("ROW1")
             out.writeInt(Material3Tokens.SurfaceContainer)
             out.writeInt(Material3Tokens.OnSurface)
             for (hz in listOf(60, 90, 120)) {
@@ -88,12 +90,13 @@ class SettingsStateConsistencyTest {
                     requireNotNull(surface.effects).currentPlayTime = minOf(150, local)
                     image.eraseColor(0)
                     surface.drawable.draw(canvas)
-                    image.getPixels(pixels, 0, 128, 0, 0, 128, 64)
+                    pixels.rewind()
+                    image.copyPixelsToBuffer(pixels)
                     val shape = surface.drawable.getDrawable(0) as android.graphics.drawable.GradientDrawable
                     out.writeInt(ms.toInt())
                     out.writeFloat(requireNotNull(shape.cornerRadii)[0])
                     out.writeInt(surface.stateAlpha)
-                    pixels.forEach(out::writeInt)
+                    out.write(pixels.array())
                 }
                 surface.finish()
                 surface.interact(true, false, true, false, false)
@@ -102,7 +105,7 @@ class SettingsStateConsistencyTest {
                 assertEquals(0, surface.stateAlpha)
             }
         }
-        context.openFileOutput("preference152.bin", Context.MODE_PRIVATE).use(bytes::writeTo)
+        java.util.zip.GZIPOutputStream(context.openFileOutput("rows-coverage.bin.gz", 0)).use(bytes::writeTo)
     }
 
     @Test
@@ -1410,11 +1413,12 @@ class SettingsStateConsistencyTest {
         val before = prefs.all["onboarding_complete_v1"] as Boolean?
         try {
             assertTrue(prefs.edit().putBoolean("onboarding_complete_v1", true).commit())
-            androidx.test.core.app.ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            withMigrationWindow { scenario ->
                 scenario.onActivity { activity ->
                     val bytes = java.io.ByteArrayOutputStream()
                     val out = java.io.DataOutputStream(bytes)
                     val density = activity.resources.displayMetrics.density
+                    out.writeBytes("QSG1")
                     out.writeFloat(density)
                     with(Material3Tokens) {
                         listOf(SecondaryContainer, OnSecondaryContainer, Primary, OnPrimary).forEach(out::writeInt)
@@ -1444,7 +1448,7 @@ class SettingsStateConsistencyTest {
                         val ink = track("textMotion")
                         val surface = Bitmap.createBitmap(256, button.height, Bitmap.Config.ARGB_8888)
                         val canvas = Canvas(surface)
-                        val pixels = IntArray(surface.width * surface.height)
+                        val pixels = java.nio.ByteBuffer.allocate(surface.byteCount)
                         out.writeInt(button.width)
                         button.isPressed = true
                         assertSame(DesktopTypography.uiFace(activity), button.typeface)
@@ -1485,12 +1489,14 @@ class SettingsStateConsistencyTest {
                             out.writeFloat(requireNotNull(box.cornerRadii)[0])
                             out.writeInt(requireNotNull(box.color).defaultColor)
                             out.writeInt(button.currentTextColor)
-                            surface.getPixels(pixels, 0, surface.width, 0, 0, surface.width, surface.height)
-                            pixels.forEach(out::writeInt)
+                            // Compare actual premultiplied pixels before any conversion to straight ARGB.
+                            pixels.rewind()
+                            surface.copyPixelsToBuffer(pixels)
+                            out.write(pixels.array())
                         }
                         (group.parent as ViewGroup).removeView(group)
                     }
-                    java.util.zip.GZIPOutputStream(context.openFileOutput("segments186.bin.gz", 0)).use {
+                    java.util.zip.GZIPOutputStream(context.openFileOutput("segments-coverage.bin.gz", 0)).use {
                         bytes.writeTo(it)
                     }
                 }
@@ -1504,7 +1510,6 @@ class SettingsStateConsistencyTest {
 
     @Test
     fun transitionSegmentLayout() {
-        org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT >= 33)
         onMain {
             val group = PaperEffectGroup(themedContext, "Overview", PaperEffect.Fade) {}
             val density = group.resources.displayMetrics.density
@@ -1553,7 +1558,6 @@ class SettingsStateConsistencyTest {
 
     @Test
     fun wallpaperTransitionPreferences() {
-        org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT >= 33)
         val random = WallpaperTransitions(PaperEffect.Random, PaperEasing.Bezier, setOf(PaperEffect.Iris))
         for (duration in listOf(0, 1000, 5000, 420)) {
             store.save(originalCustomization.copy(wallpaperCrossfadeMs = duration, wallpaperTransitions = random))
@@ -2295,6 +2299,43 @@ class SettingsStateConsistencyTest {
         assertEquals(DesktopDisplayMode.Desktop, changes.last().displayMode)
         assertEquals(saved.monochromeIcons, changes.last().monochromeIcons)
         assertEquals(saved.keepScreenOn, changes.last().keepScreenOn)
+    }
+
+    @Test
+    fun sameWidthUsesDisplayModeForNavigation() {
+        store.save(originalCustomization.copy(displayMode = DesktopDisplayMode.Desktop))
+        onMain {
+            val settings = panel(mutableListOf())
+            val density = settings.resources.displayMetrics.density
+            fun panes(): Int {
+                val width = (920 * density).toInt()
+                val height = (565 * density).toInt()
+                settings.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
+                settings.layout(0, 0, width, height)
+                val body = settings.getChildAt(0) as ViewGroup
+                return (0 until body.childCount).count {
+                    val pane = body.getChildAt(it)
+                    pane.visibility == View.VISIBLE && pane.width > 0 && pane.height > 0
+                }
+            }
+            settings.openPage("Display")
+            assertEquals(2, panes())
+            assertFalse(settings.handleBack())
+            store.save(originalCustomization.copy(displayMode = DesktopDisplayMode.Android))
+            settings.applyBuiltinDisplayMode(DesktopDisplayMode.Android)
+            assertEquals(1, panes())
+            assertEquals("Display", settings.visiblePage())
+            assertTrue(settings.handleBack())
+            assertEquals(1, panes())
+            assertFalse(settings.handleBack())
+            settings.openPage("MobileApps")
+            assertEquals("MobileApps", settings.visiblePage())
+            store.save(originalCustomization.copy(displayMode = DesktopDisplayMode.Desktop))
+            settings.applyBuiltinDisplayMode(DesktopDisplayMode.Desktop)
+            assertEquals("Desktop", settings.visiblePage())
+            assertEquals(2, panes())
+        }
     }
 
     @Test

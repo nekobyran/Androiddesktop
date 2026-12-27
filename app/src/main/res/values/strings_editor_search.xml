@@ -1,0 +1,9 @@
+<resources>
+    <string name="text_search_previous">上一个</string>
+    <string name="text_search_options">查找选项</string>
+    <string name="text_hide_replace">收起替换</string>
+    <string name="text_ignore_case">忽略大小写</string>
+    <string name="text_regex">正则表达式</string>
+    <string name="text_word">全词匹配</string>
+    <string name="text_invalid_regex">表达式无效</string>
+</resources>

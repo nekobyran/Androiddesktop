@@ -23,11 +23,14 @@ def premultiplied(image):
     return pixels
 
 
-capture = next((arg for arg in sys.argv[1:] if arg.endswith(".bin.gz")), "segments186.bin.gz")
+capture = next((arg for arg in sys.argv[1:] if arg.endswith(".bin.gz")), "segments-coverage.bin.gz")
 with gzip.open(folder / capture, "rb") as data:
     def read(fmt):
         return struct.unpack(fmt, data.read(struct.calcsize(fmt)))
 
+    native_rgba = data.peek(4)[:4] == b"QSG1"
+    if native_rgba:
+        data.read(4)
     density, *colors = read(">fIIII")
     height = round(density * 40)
     size = 256 * height * 4
@@ -59,13 +62,18 @@ with gzip.open(folder / capture, "rb") as data:
             if ms == 100:
                 root.setProperty("released", True)
                 app.processEvents()
-            image = win.grabWindow().convertToFormat(QImage.Format_ARGB32)
+            frame_format = QImage.Format_RGBA8888_Premultiplied if native_rgba else QImage.Format_ARGB32
+            image = win.grabWindow().convertToFormat(frame_format)
             qt = np.frombuffer(image.constBits(), dtype=np.uint8).reshape(height, 256, 4)
-            raw = np.frombuffer(pixels, dtype=">u4").astype(np.uint32)
-            android = raw.view(np.uint8).reshape(qt.shape)
+            if native_rgba:
+                android = np.frombuffer(pixels, dtype=np.uint8).reshape(qt.shape)
+            else:
+                raw = np.frombuffer(pixels, dtype=">u4").astype(np.uint32)
+                android = raw.view(np.uint8).reshape(qt.shape)
             diff = np.abs(qt.astype(np.int16) - android)
             if ms in (0, 500):
-                premul_changes = np.count_nonzero(premultiplied(qt) != premultiplied(android))
+                premul_changes = (np.count_nonzero(diff) if native_rgba else
+                                  np.count_nonzero(premultiplied(qt) != premultiplied(android)))
                 print(ms, "ms endpoint: different bytes, alpha pixels, premultiplied bytes",
                       np.count_nonzero(diff), np.count_nonzero(diff[:, :, 3]), premul_changes)
                 if capture == "segments186.bin.gz":
@@ -102,5 +110,7 @@ with gzip.open(folder / capture, "rb") as data:
         print("Different opaque bytes, different alpha pixels", opaque, coverage)
         print("Farthest changed pixel center from outline (px)", edge_distance)
         assert not mismatches.any() and not opaque and not interior
+        if native_rgba:
+            assert equal == len(records), f"{hz} Hz: {count} premultiplied RGBA bytes differ"
         win.close()
     assert not data.read(1)

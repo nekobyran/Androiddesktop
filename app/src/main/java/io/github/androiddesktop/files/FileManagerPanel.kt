@@ -5,6 +5,7 @@ import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.net.Uri
 import android.os.Handler
@@ -13,6 +14,7 @@ import android.text.Editable
 import android.text.TextWatcher
 import android.text.format.DateFormat
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.View
@@ -24,7 +26,6 @@ import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.VideoView
 import io.github.androiddesktop.KotlinDesignActionMenu
 import io.github.androiddesktop.DesktopMovingHighlight
 import io.github.androiddesktop.DesktopShape
@@ -37,6 +38,9 @@ import io.github.androiddesktop.DesktopMaterialDialogItem
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.graphics.ColorUtils
+import androidx.core.view.isVisible
+import androidx.appcompat.widget.TooltipCompat
+import androidx.drawerlayout.widget.DrawerLayout
 import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -51,9 +55,12 @@ import com.google.android.material.textfield.TextInputEditText
 import com.google.android.material.textfield.TextInputLayout
 import com.google.android.material.textfield.MaterialAutoCompleteTextView
 
+import io.github.androiddesktop.BuiltinDisplayTarget
+import io.github.androiddesktop.DesktopDisplayMode
+import io.github.androiddesktop.GlobalUiScale
 import io.github.androiddesktop.Material3Tokens
 import io.github.androiddesktop.DesktopFeedback
-import io.github.androiddesktop.DesktopCapsuleControls
+import io.github.androiddesktop.BuiltinMaterialActions
 import io.github.androiddesktop.MaterialSurfaceControls
 import io.github.androiddesktop.AppMotion
 import io.github.androiddesktop.R
@@ -82,17 +89,39 @@ class FileManagerPanel(
     private val onOpenFile: (File, String, Boolean) -> Unit,
     initialPath: String = controller.sharedRoot.absolutePath,
     private val selectionMode: FileManagerSelectionMode? = null,
-) : LinearLayout(activity) {
+) : LinearLayout(activity), BuiltinDisplayTarget {
+    private var mobile = GlobalUiScale.mode(context) == DesktopDisplayMode.Android
+    private val drawer = DrawerLayout(activity)
+    private val windowContent = LinearLayout(activity).apply { orientation = VERTICAL }
+    private lateinit var directoryBody: LinearLayout
+    private lateinit var toolbar: View
+    private lateinit var drawerButton: MaterialButton
+    private lateinit var directoryTitle: TextView
+    private lateinit var phoneDock: LinearLayout
     private val mainHandler = Handler(Looper.getMainLooper())
     private val history = ArrayDeque<String>()
+    private val forwardHistory = ArrayDeque<String>()
     private val locationButtons = LinkedHashMap<String, LocationItem>()
     private var sidebarHighlight: DesktopMovingHighlight? = null
     private var sidebarRows: LinearLayout? = null
-    private lateinit var pathView: TextView
-    private lateinit var toolbarHost: LinearLayout
+    private val openFolders = LinearLayout(activity).apply { orientation = VERTICAL }
+    private lateinit var pathView: FilePathBar
+    private lateinit var secondaryRow: LinearLayout
+    private lateinit var sortButton: MaterialButton
+    private var detailedList = false
+    private var sidebarWidth = 0
+    private var previewWidth = 0
+    private var responsiveMode = -1
+    private var compactPreview = false
+    private lateinit var previewDetails: LinearLayout
+    private lateinit var previewActions: LinearLayout
+    private lateinit var previewClose: View
+    private lateinit var previewDate: TextView
+    private lateinit var previewPath: TextView
+    private lateinit var previewScroll: ScrollView
     private lateinit var navigationRow: LinearLayout
     private lateinit var searchLayout: TextInputLayout
-    private lateinit var searchButton: View
+    private lateinit var searchButton: MaterialButton
     private lateinit var shortToolsButton: View
     private var createFolderButton: View? = null
     private var multiSelectButton: View? = null
@@ -101,19 +130,23 @@ class FileManagerPanel(
     private lateinit var bodyContent: LinearLayout
     private lateinit var locationLayout: TextInputLayout
     private lateinit var locationPicker: MaterialAutoCompleteTextView
-    private lateinit var dateHeader: TextView
-    private lateinit var typeHeader: TextView
+    private val sortLabels = linkedMapOf(
+        AndroidFileManagerController.SortField.Name to "名称",
+        AndroidFileManagerController.SortField.Date to "修改日期",
+        AndroidFileManagerController.SortField.Type to "类型",
+        AndroidFileManagerController.SortField.Size to "大小",
+    )
+
     private var compactLayout = false
     private var shortPickerLayout = false
     private var ultraCompactPickerLayout = false
-    private var appliedShortPickerLayout = false
     private var shortManagerLayout = false
     private val shortLayout get() = shortPickerLayout || shortManagerLayout
     private var shortSearchVisible = false
-        private lateinit var searchInput: TextInputEditText
+    private lateinit var searchInput: TextInputEditText
     private lateinit var accessBar: LinearLayout
     private lateinit var accessText: TextView
-        private lateinit var accessButton: MaterialButton
+    private lateinit var accessButton: MaterialButton
     private lateinit var listHost: FrameLayout
     private lateinit var listView: RecyclerView
     private lateinit var listMessageHost: FrameLayout
@@ -125,11 +158,15 @@ class FileManagerPanel(
     private lateinit var zipButton: View
     private lateinit var viewToggleButton: MaterialButton
     private var zipListingPath: String? = null
-        private lateinit var upButton: View
-        private lateinit var backButton: View
+    private lateinit var upButton: View
+    private lateinit var backButton: View
+    private lateinit var forwardButton: View
+    private lateinit var navigationButtons: LinearLayout
+    private var expandedNavigation = false
     private var currentPath = initialPath
     val locationPath: String get() = currentPath
     var onLocationChanged: ((String) -> Unit)? = null
+    internal var onOpenDirectoryTab: ((String) -> Unit)? = null
     private var currentParentPath: String? = null
     private var applicationDocumentsLocation = false
     private var generation = 0
@@ -147,12 +184,12 @@ class FileManagerPanel(
     private lateinit var selectAllButton: View
     /** 剪贴板：true=剪切，false=复制；路径列表。 */
     private var fileClipboard: Pair<Boolean, List<String>>? = null
-    private lateinit var batchBar: LinearLayout
+    private lateinit var batchBar: HorizontalScrollView
     private lateinit var pasteButton: View
     private lateinit var sortHeaders: MutableMap<TextView, AndroidFileManagerController.SortField>
     /** 列表 / 网格视图开关：只影响呈现层（布局管理器与条目布局），不改目录读取与排序逻辑。 */
     private var gridMode = false
-    private var gridSpanCount = 4
+    private var gridSpanCount = 1
     private lateinit var columnHeader: View
     private lateinit var previewPane: LinearLayout
     private lateinit var previewContent: FrameLayout
@@ -161,8 +198,6 @@ class FileManagerPanel(
     private var previewEntry: AndroidFileManagerController.FileEntry? = null
     private var previewVisible = false
     private var previewGeneration = 0
-    private var previewVideo: VideoView? = null
-    private var previewVideoButton: MaterialButton? = null
     private val thumbnailLoader by lazy { FileThumbnailLoader.get(activity) }
 
     /** 侧栏位置条目：Material 图标 + 文案 + 选中状态底衬。 */
@@ -174,14 +209,88 @@ class FileManagerPanel(
 
     init {
         orientation = VERTICAL
-        background = Material3Tokens.surface(Material3Tokens.Surface, dp(DesktopShape.RADIUS_DP), ColorUtils.setAlphaComponent(Material3Tokens.Outline, 42), 1)
+        setBackgroundColor(Material3Tokens.SurfaceContainerLow)
         setPadding(dp(6), dp(6), dp(6), dp(6))
         controller.addAccessListener(accessListener)
         sort = loadSortPreference()
-        addView(buildToolbar(), LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-        addView(buildBody(), LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f).apply { topMargin = dp(5) })
+        toolbar = buildToolbar()
+        directoryBody = buildBody()
+        windowContent.addView(toolbar, LayoutParams(-1, -2))
+        windowContent.addView(directoryBody, LayoutParams(-1, 0, 1f))
+        drawer.addView(windowContent, DrawerLayout.LayoutParams(-1, -1))
+        addView(drawer, LayoutParams(-1, -1))
+        if (mobile) attachMobileControls()
         updateSortHeaders()
         navigate(initialPath, addHistory = false)
+    }
+
+    override fun applyBuiltinMode(mode: DesktopDisplayMode) {
+        val usePhone = mode == DesktopDisplayMode.Android
+        if (mobile == usePhone) return
+        mobile = usePhone
+        responsiveMode = -1
+        if (mobile) {
+            locationPicker.dismissDropDown()
+            if (previewVisible && previewEntry != null && !multiSelectMode && selectionMode == null) {
+                compactPreview = true
+            }
+            attachMobileControls()
+        } else {
+            drawer.closeDrawer(sidebar, false)
+            openFolders.removeAllViews()
+            drawer.removeView(sidebar)
+            sidebar.background = null
+            directoryBody.addView(sidebar, 0, LayoutParams(dp(176), -1))
+            // Return the same controls, including enabled state and listeners, to their desktop slots.
+            moveAction(createFolderButton, navigationRow, navigationRow.indexOfChild(pasteButton))
+            moveAction(multiSelectButton, navigationRow, navigationRow.indexOfChild(zipButton))
+            phoneDock.removeView(refreshButton)
+            navigationButtons.addView(refreshButton, LayoutParams(resources.getDimensionPixelSize(R.dimen.files_nav_target), -1))
+            for (button in listOf(sortButton, viewToggleButton)) {
+                moveAction(button, navigationRow, navigationRow.indexOfChild(searchButton))
+            }
+        }
+        requestLayout()
+    }
+
+    /** DocumentsUI drawer_layout_m3 uses a 256 dp start drawer in place of fixed_layout_m3's roots. */
+    private fun attachMobileControls() {
+        directoryBody.removeView(sidebar)
+        sidebar.setBackgroundColor(Material3Tokens.SurfaceContainerLow)
+        sidebar.visibility = INVISIBLE
+        drawer.addView(sidebar, DrawerLayout.LayoutParams(dp(256), -1, Gravity.START))
+        drawer.setDrawerTitle(Gravity.START, activity.getString(R.string.app_file_picker_locations))
+        for (button in listOfNotNull(createFolderButton, multiSelectButton, sortButton, viewToggleButton, refreshButton)) {
+            moveAction(button, phoneDock, phoneDock.childCount)
+        }
+    }
+
+    private fun moveAction(button: View?, parent: LinearLayout, index: Int) {
+        if (button == null) return
+        (button.parent as ViewGroup).removeView(button)
+        val params = if (parent === phoneDock) LayoutParams(dp(48), dp(48), 1f)
+            else LayoutParams(dp(48), dp(48)).apply { marginStart = dp(2) }
+        parent.addView(button, index, params)
+    }
+
+    private fun closeLocations() {
+        drawer.closeDrawer(sidebar, isAttachedToWindow && !AppMotion.reducedMotion(activity))
+    }
+
+    override fun handleMobileBack(): Boolean {
+        if (!mobile) return false
+        when {
+            drawer.isDrawerVisible(sidebar) -> closeLocations()
+            compactPreview -> closeCompactPreview()
+            multiSelectMode -> exitMultiSelect()
+            shortSearchVisible -> toggleShortSearch()
+            history.isNotEmpty() -> goBack()
+            else -> {
+                val parent = currentParentPath ?: return false
+                navigate(parent, addHistory = false)
+            }
+        }
+        return true
     }
 
     fun onHostResume() {
@@ -202,13 +311,9 @@ class FileManagerPanel(
     fun setUltraCompactPickerLayout(compact: Boolean) {
         if (selectionMode == null || ultraCompactPickerLayout == compact) return
         ultraCompactPickerLayout = compact
-        val toolbarParams = navigationRow.layoutParams as LayoutParams
-        toolbarParams.height = dp(if (compact) 48 else 56)
-        navigationRow.layoutParams = toolbarParams
-        navigationRow.setPadding(dp(4), if (compact) 0 else dp(4), dp(4), if (compact) 0 else dp(4))
         if (gridMode) {
             listView.layoutManager = if (compact) LinearLayoutManager(activity)
-                else GridLayoutManager(activity, gridSpanCount.coerceAtLeast(2))
+                else GridLayoutManager(activity, gridSpanCount)
         }
         syncAccessBarVisibility()
         directoryAdapter.notifyDataSetChanged()
@@ -295,13 +400,49 @@ class FileManagerPanel(
     private fun canonicalOrAbsolute(file: File): String =
         runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
 
-    /** 标签页切走时停下内嵌播放器，避免后台继续出声。 */
+    /** Keep existing folders available from the mobile drawer without reserving a desktop tab row. */
+    internal fun showFolderTabs(names: List<String>, selected: Int, activate: (Int) -> Unit) {
+        openFolders.removeAllViews()
+        if (!mobile || names.size < 2) return
+        openFolders.addView(TextView(activity).apply {
+            setText(R.string.files_tab_open_folders)
+            setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_LabelMedium)
+            setTextColor(Material3Tokens.OnSurfaceVariant)
+            setPaddingRelative(dp(12), dp(4), dp(12), dp(6))
+        })
+        names.forEachIndexed { index, name ->
+            val entry = TextView(activity).apply {
+                text = name
+                isActivated = index == selected
+                isSelected = isActivated
+                gravity = Gravity.CENTER_VERTICAL
+                setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_BodyMedium)
+                setTextColor(if (isActivated) Material3Tokens.OnPrimaryContainer else Material3Tokens.OnSurface)
+                setPaddingRelative(dp(16), 0, dp(12), 0)
+                setSingleLine()
+                ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
+                setBackgroundResource(R.drawable.files_ui_tab_border_rounded_m3)
+                contentDescription = activity.getString(R.string.files_tab_title, name)
+                setOnClickListener {
+                    drawer.closeDrawer(sidebar, false)
+                    activate(index)
+                }
+            }
+            openFolders.addView(entry, LayoutParams(-1, dp(48)).apply { bottomMargin = dp(4) })
+        }
+    }
+
     internal fun onTabHidden() {
+        openFolders.removeAllViews()
+        pathView.cancelEditing()
         stopPreviewVideo()
     }
 
     internal fun onTabShown() {
-        if (selectionMode == null) return
+        if (selectionMode == null) {
+            if (previewEntry != null && (previewVisible || compactPreview)) showPreview(previewEntry)
+            return
+        }
         if (!selectionMode.multiple) {
             val selected = pickerSelection.keys.firstOrNull()
             previewEntry = directoryAdapter.currentList.firstOrNull { it.path == selected }
@@ -318,77 +459,141 @@ class FileManagerPanel(
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val width = View.MeasureSpec.getSize(widthMeasureSpec)
         val height = View.MeasureSpec.getSize(heightMeasureSpec)
-        val narrowControls = if (width < dp(720)) 60 + 56 else 0
-        val regularHeight = dp(56 + 56 + narrowControls + 34 + 31 + 12 + 5 + 96)
+        val scale = resources.configuration.fontScale.coerceAtLeast(1f)
         shortManagerLayout = selectionMode == null &&
-            View.MeasureSpec.getMode(heightMeasureSpec) != View.MeasureSpec.UNSPECIFIED &&
-            height < regularHeight
-        applyResponsiveLayout(width)
-        syncGridSpan(width)
+            MeasureSpec.getMode(heightMeasureSpec) != MeasureSpec.UNSPECIFIED &&
+            height < dp((if (width < dp(720)) 296 else 252) + (48 * (scale - 1)).toInt())
+        val compact = mobile || width < dp(720) || shortLayout
+        val preview = !mobile && width >= dp(900) && height >= dp(304) && !shortLayout
+        if (mobile) sidebar.layoutParams.width = minOf(dp(256), (width - dp(76)).coerceAtLeast(1))
+        sidebarWidth = if (compact) 0 else (width / 5).coerceIn(dp(176), dp(248))
+        previewWidth = if (preview) (width / 4).coerceIn(dp(228), dp(320)) else 0
+        val fileWidth = width - dp(12) - sidebarWidth - previewWidth -
+            (if (compact) 0 else dp(8)) - (if (preview) dp(8) else 0)
+        val detailed = !mobile && fileWidth >= dp((630 * scale).toInt()) && !shortLayout
+        val mode = when {
+            width < dp(240) -> 0
+            width < dp(296) -> 1
+            width < dp(360) -> 2
+            width < dp(496) -> 3
+            compact -> 4
+            width < dp(1040) -> 5
+            else -> 6
+        }
+        val wide = !mobile && !ultraCompactPickerLayout &&
+            width >= resources.getDimensionPixelSize(R.dimen.files_nav_wide)
+        if (mode != responsiveMode || wide != expandedNavigation || compact != compactLayout || preview != previewVisible ||
+            detailed != detailedList || lastShort != shortLayout || lastUltra != ultraCompactPickerLayout) {
+            val hadPreview = previewPane.isVisible
+            expandedNavigation = wide
+            compactLayout = compact
+            previewVisible = preview
+            responsiveMode = mode
+            detailedList = detailed
+            lastShort = shortLayout
+            lastUltra = ultraCompactPickerLayout
+            if (preview || !mobile && shortLayout) compactPreview = false
+            applyResponsiveLayout()
+            if (hadPreview != previewPane.isVisible && previewEntry != null) showPreview(previewEntry)
+            directoryAdapter.notifyItemRangeChanged(0, directoryAdapter.itemCount)
+        }
+        if (!compact) sidebar.layoutParams.width = sidebarWidth
+        if (preview) previewPane.layoutParams.width = previewWidth
+        previewScroll.layoutParams.height = minOf(dp(208), height / 3)
+        syncGridSpan(fileWidth, scale)
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
     }
 
-    private fun applyResponsiveLayout(width: Int) {
-        val compact = width < dp(720) || shortLayout
-        val widePreview = width >= dp(900) && !shortLayout
-        val previewChanged = previewVisible != widePreview
-        previewVisible = widePreview
-        if (::previewPane.isInitialized) {
-            previewPane.visibility = if (widePreview) View.VISIBLE else View.GONE
-            if (!widePreview) stopPreviewVideo()
-        }
-        if (previewChanged && ::listView.isInitialized) {
-            listView.post { directoryAdapter.notifyItemRangeChanged(0, directoryAdapter.itemCount) }
-        }
-        if (compact == compactLayout && shortLayout == appliedShortPickerLayout) return
-        compactLayout = compact
-        appliedShortPickerLayout = shortLayout
+    private var lastShort = false
+    private var lastUltra = false
+
+    private fun applyResponsiveLayout() {
+        pathView.setMobileLayout(mobile)
         val focused = searchInput.hasFocus()
-        if (shortLayout && focused) shortSearchVisible = true
-        (searchLayout.parent as ViewGroup).removeView(searchLayout)
-        (locationLayout.parent as ViewGroup).removeView(locationLayout)
-        if (shortLayout) {
-            navigationRow.addView(locationLayout, 2, LayoutParams(0, dp(48), 1f).apply { leftMargin = dp(4) })
-            navigationRow.addView(searchLayout, 2, LayoutParams(0, dp(48), 1f).apply { leftMargin = dp(4) })
-        } else if (compact) {
-            bodyContent.addView(locationLayout, 0, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(4) })
-            toolbarHost.addView(searchLayout, LayoutParams(LayoutParams.MATCH_PARENT, dp(56)).apply { topMargin = dp(4) })
-        } else {
-            bodyContent.addView(locationLayout, 0, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(4) })
-            navigationRow.addView(searchLayout, LayoutParams(dp(210), dp(48)).apply { leftMargin = dp(4) })
+        if (compactLayout && (focused || searchInput.text?.isNotEmpty() == true)) shortSearchVisible = true
+        fun move(view: View, parent: LinearLayout, index: Int, weight: Float, width: Int) {
+            (view.parent as? ViewGroup)?.removeView(view)
+            parent.addView(view, index, LayoutParams(width, LayoutParams.MATCH_PARENT, weight))
         }
-        pathView.visibility = if (shortLayout) View.GONE else View.VISIBLE
-        searchButton.visibility = if (shortLayout) View.VISIBLE else View.GONE
-        viewToggleButton.visibility = if (shortLayout) View.GONE else View.VISIBLE
-        refreshButton.visibility = if (shortLayout) View.GONE else View.VISIBLE
-        shortToolsButton.visibility = if (shortLayout) View.VISIBLE else View.GONE
-        createFolderButton?.visibility = if (shortLayout) View.GONE else View.VISIBLE
-        multiSelectButton?.visibility = if (shortLayout) View.GONE else View.VISIBLE
-        pasteButton.visibility = if (shortLayout) View.GONE else View.VISIBLE
-        zipButton.visibility = if (shortLayout) View.GONE else View.VISIBLE
-        searchLayout.visibility = if (!shortLayout || shortSearchVisible) View.VISIBLE else View.GONE
+        if (compactLayout) {
+            move(pathView, secondaryRow, 0, 1f, 0)
+            if (mobile) move(searchLayout, navigationRow, navigationRow.indexOfChild(directoryTitle), 1f, 0)
+            else if (shortLayout) move(searchLayout, navigationRow, 1, 1f, 0)
+            else move(searchLayout, secondaryRow, 1, 1f, 0)
+        } else {
+            move(pathView, navigationRow, 1, 1f, 0)
+            move(searchLayout, navigationRow, 2, 0f, dp(if (responsiveMode == 6) 252 else 200))
+        }
+        val navHeight = resources.getDimensionPixelSize(R.dimen.files_nav_height)
+        val rowHeight = when {
+            ultraCompactPickerLayout -> dp(48)
+            compactLayout -> maxOf(dp(56), searchInput.lineHeight + dp(12))
+            else -> maxOf(navHeight, searchInput.lineHeight + dp(12))
+        }
+        navigationRow.layoutParams.height = rowHeight
+        secondaryRow.layoutParams.height = maxOf(dp(48), searchInput.lineHeight + dp(8))
+        val inset = if (compactLayout) dp(2) else resources.getDimensionPixelSize(R.dimen.files_nav_padding)
+        navigationRow.setPadding(inset, 0, inset, 0)
+        secondaryRow.isVisible = compactLayout && !shortLayout
+        navigationButtons.isVisible = !mobile
+        backButton.isVisible = !mobile && responsiveMode >= 1
+        forwardButton.isVisible = expandedNavigation
+        upButton.isVisible = expandedNavigation
+        searchButton.isVisible = compactLayout
+        viewToggleButton.isVisible = !ultraCompactPickerLayout && (mobile || responsiveMode >= 3)
+        refreshButton.isVisible = expandedNavigation || mobile && responsiveMode >= 2
+        createFolderButton?.isVisible = mobile || responsiveMode >= 4
+        multiSelectButton?.isVisible = if (mobile) responsiveMode >= 2 else responsiveMode == 6
+        pasteButton.isVisible = !mobile && responsiveMode == 6
+        zipButton.isVisible = !mobile && responsiveMode == 6
+        sortButton.isVisible = mobile || !compactLayout || responsiveMode >= 4
+        searchLayout.setStartIconVisible(!shortLayout || responsiveMode >= 3)
+        if (!compactLayout) locationPicker.dismissDropDown()
+        syncSearchVisibility()
         if (focused) searchInput.requestFocus()
-        locationLayout.hint = if (shortLayout) null else "位置"
-        locationLayout.visibility = if (compact && (!shortLayout || !shortSearchVisible)) View.VISIBLE else View.GONE
-        if (!compact) locationPicker.dismissDropDown()
-        setPadding(dp(6), if (shortLayout) 0 else dp(6), dp(6), if (shortLayout) 0 else dp(6))
-        (getChildAt(1).layoutParams as LayoutParams).topMargin = if (shortLayout) 0 else dp(5)
-        columnHeader.visibility = if (shortLayout || gridMode) View.GONE else View.VISIBLE
-        statusView.visibility = if (shortLayout && selectionMode != null) View.GONE else View.VISIBLE
+        setPadding(dp(6), 0, dp(6), if (shortLayout) 0 else dp(6))
+        (directoryBody.layoutParams as LayoutParams).topMargin = if (shortLayout) 0 else dp(4)
+        (bodyContent.layoutParams as LayoutParams).marginStart = if (compactLayout) 0 else dp(8)
+        syncPreviewLayout()
+        columnHeader.isVisible = detailedList && !gridMode
+        statusView.isVisible = !shortLayout && !mobile
         syncAccessBarVisibility()
-        dateHeader.visibility = if (compact) View.GONE else View.VISIBLE
-        typeHeader.visibility = if (compact) View.GONE else View.VISIBLE
         updateSelection()
-        directoryAdapter.notifyItemRangeChanged(0, directoryAdapter.itemCount)
+    }
+
+    private fun syncSearchVisibility() {
+        val searching = compactLayout && shortSearchVisible
+        searchLayout.isVisible = !compactLayout || searching
+        locationLayout.isVisible = !mobile && compactLayout && !(shortLayout && searching)
+        drawerButton.isVisible = mobile
+        directoryTitle.isVisible = mobile && !searching
+        phoneDock.isVisible = mobile && !multiSelectMode && !shortLayout
+        syncMobileTitle()
+        pathView.isVisible = !shortLayout && !searching
+        searchButton.setIconResource(if (searching) R.drawable.ic_close_24 else R.drawable.ic_search_24)
+        searchButton.contentDescription = if (searching) "关闭搜索" else "搜索"
+        TooltipCompat.setTooltipText(searchButton, searchButton.contentDescription)
+    }
+
+    private fun syncMobileTitle() {
+        if (!mobile) return
+        val label = controller.locations.firstOrNull { it.path == currentPath }?.label
+        directoryTitle.text = when {
+            multiSelectMode -> activity.getString(R.string.files_ui_selected_items, selectedPaths.size)
+            currentPath == controller.trashLocation.path -> controller.trashLocation.label
+            else -> label ?: File(currentPath).name.ifBlank { currentPath }
+        }
+        drawerButton.setIconResource(if (multiSelectMode) R.drawable.ic_close_24 else R.drawable.ic_menu_24)
+        drawerButton.contentDescription = activity.getString(
+            if (multiSelectMode) R.string.files_ui_exit_selection else R.string.files_ui_open_locations
+        )
+        TooltipCompat.setTooltipText(drawerButton, drawerButton.contentDescription)
     }
 
     private fun toggleShortSearch() {
         shortSearchVisible = !shortSearchVisible
-        searchLayout.visibility = if (shortSearchVisible) View.VISIBLE else View.GONE
-        locationLayout.visibility = if (shortSearchVisible) View.GONE else View.VISIBLE
-        searchButton.contentDescription = if (shortSearchVisible) "关闭搜索" else "搜索"
-        if (android.os.Build.VERSION.SDK_INT >= 26) searchButton.tooltipText = searchButton.contentDescription
         val keyboard = activity.getSystemService(Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager
+        syncSearchVisibility()
         if (shortSearchVisible) {
             locationPicker.dismissDropDown()
             searchInput.requestFocus()
@@ -396,7 +601,53 @@ class FileManagerPanel(
         } else {
             keyboard.hideSoftInputFromWindow(searchInput.windowToken, 0)
             searchInput.clearFocus()
+            searchInput.text?.clear()
         }
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            when {
+                !mobile && event.isCtrlPressed && event.keyCode == KeyEvent.KEYCODE_L -> {
+                    if (compactLayout && shortSearchVisible) toggleShortSearch()
+                    return pathView.beginEditing()
+                }
+                event.isCtrlPressed && event.keyCode == KeyEvent.KEYCODE_F -> {
+                    pathView.cancelEditing()
+                    if (!searchLayout.isVisible) toggleShortSearch() else searchInput.requestFocus()
+                    searchInput.selectAll()
+                    return true
+                }
+                event.keyCode == KeyEvent.KEYCODE_ESCAPE -> {
+                    if (mobile && handleMobileBack()) return true
+                    if (pathView.cancelEditing()) return true
+                    when {
+                        compactPreview -> closeCompactPreview()
+                        multiSelectMode -> exitMultiSelect()
+                        compactLayout && shortSearchVisible -> toggleShortSearch()
+                        else -> return super.dispatchKeyEvent(event)
+                    }
+                    return true
+                }
+                !mobile && event.isAltPressed && event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT -> {
+                    goBack()
+                    return true
+                }
+                !mobile && event.isAltPressed && event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                    goForward()
+                    return true
+                }
+                !mobile && event.keyCode == KeyEvent.KEYCODE_F5 -> {
+                    refresh()
+                    return true
+                }
+                event.isAltPressed && event.keyCode == KeyEvent.KEYCODE_DPAD_UP -> {
+                    currentParentPath?.let { navigate(it) }
+                    return true
+                }
+            }
+        }
+        return super.dispatchKeyEvent(event)
     }
 
     fun dispose() {
@@ -408,35 +659,83 @@ class FileManagerPanel(
         searchRunnable?.let(mainHandler::removeCallbacks)
         controller.removeAccessListener(accessListener)
         onLocationChanged = null
+        onOpenDirectoryTab = null
     }
 
     private fun buildToolbar(): View {
         val row = LinearLayout(activity).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = Material3Tokens.surface(Material3Tokens.SurfaceContainerHigh, dp(DesktopShape.RADIUS_DP))
-            setPadding(dp(4), dp(4), dp(4), dp(4))
+            isBaselineAligned = false
         }
         navigationRow = row
-        backButton = iconAction(R.drawable.ic_browser_back_24, "返回") { goBack() }
-        upButton = iconAction(R.drawable.ic_arrow_up_24, "上一级") { currentParentPath?.let { navigate(it) } }
-        row.addView(backButton, LayoutParams(dp(48), dp(48)))
-        row.addView(upButton, LayoutParams(dp(48), dp(48)).apply { leftMargin = dp(2) })
-
-        pathView = TextView(activity).apply {
-            setTextColor(Material3Tokens.OnSurface)
-            textSize = 11f
+        navigationButtons = LinearLayout(activity).apply {
             gravity = Gravity.CENTER_VERTICAL
-            maxLines = 1
-            setPadding(dp(14), 0, dp(14), 0)
-            background = Material3Tokens.surface(Material3Tokens.SurfaceContainer, dp(DesktopShape.RADIUS_DP), ColorUtils.setAlphaComponent(Material3Tokens.Outline, 38), 1)
-            contentDescription = "androiddesktop-files-current-path"
+            isBaselineAligned = false
         }
-        row.addView(pathView, LayoutParams(0, dp(44), 1f).apply {
-            leftMargin = dp(4)
-            rightMargin = dp(4)
-        })
-
+        row.addView(navigationButtons, LayoutParams(-2, resources.getDimensionPixelSize(R.dimen.files_nav_height)))
+        fun navigationButton(icon: Int, label: String, action: () -> Unit): View {
+            val button = activity.layoutInflater.inflate(
+                R.layout.files_navigation_button, navigationButtons, false,
+            ) as MaterialButton
+            button.contentDescription = label
+            TooltipCompat.setTooltipText(button, label)
+            button.setIconResource(icon)
+            button.setOnClickListener { action() }
+            return button
+        }
+        backButton = navigationButton(R.drawable.ic_browser_back_24, "返回") { goBack() }
+        forwardButton = navigationButton(R.drawable.ic_browser_forward_24, activity.getString(R.string.files_nav_forward)) { goForward() }
+        upButton = navigationButton(R.drawable.ic_arrow_up_24, "上一级") { currentParentPath?.let { navigate(it) } }
+        refreshButton = navigationButton(R.drawable.ic_refresh_24, "刷新", ::refresh)
+        for (name in resources.getStringArray(R.array.files_nav_order)) {
+            navigationButtons.addView(when (name) {
+                "Back" -> backButton
+                "Forward" -> forwardButton
+                "Up" -> upButton
+                "Refresh" -> refreshButton
+                else -> error("Unknown Files navigation command $name")
+            })
+        }
+        drawerButton = iconAction(R.drawable.ic_menu_24, activity.getString(R.string.files_ui_open_locations)) {
+            if (multiSelectMode) exitMultiSelect()
+            else drawer.openDrawer(sidebar, isAttachedToWindow && !AppMotion.reducedMotion(activity))
+        }
+        directoryTitle = TextView(activity).apply {
+            textSize = 20f
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
+            gravity = Gravity.CENTER_VERTICAL
+            setTextColor(Material3Tokens.OnSurface)
+            setPaddingRelative(dp(8), 0, dp(8), 0)
+        }
+        row.addView(drawerButton, LayoutParams(dp(48), dp(48)))
+        row.addView(directoryTitle, LayoutParams(0, -1, 1f))
+        pathView = FilePathBar(activity, controller) { navigate(it) }
+        locationLayout = TextInputLayout(activity, null, com.google.android.material.R.attr.textInputOutlinedExposedDropdownMenuStyle).apply {
+            isHintEnabled = false
+            boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_OUTLINE
+            endIconMode = TextInputLayout.END_ICON_DROPDOWN_MENU
+            boxStrokeColor = Material3Tokens.Outline
+            val corner = dp(12).toFloat()
+            setBoxCornerRadii(corner, corner, corner, corner)
+        }
+        locationPicker = MaterialAutoCompleteTextView(activity).apply {
+            inputType = android.text.InputType.TYPE_NULL
+            val places = controller.locations + controller.trashLocation
+            setSimpleItems(places.map { it.label }.toTypedArray())
+            contentDescription = "androiddesktop-files-location-dropdown"
+            setTextColor(Material3Tokens.OnSurface)
+            setSingleLine()
+            ellipsize = android.text.TextUtils.TruncateAt.START
+            textSize = 14f
+            minHeight = 0
+            minimumHeight = 0
+            setPaddingRelative(dp(12), 0, dp(4), 0)
+            setOnItemClickListener { _, _, position, _ -> navigate(places[position].path) }
+        }
+        locationLayout.addView(locationPicker, LayoutParams(-1, -1))
+        row.addView(locationLayout, LayoutParams(0, -1, 1f))
         if (selectionMode == null) {
             createFolderButton = iconAction(R.drawable.ic_folder_add_24, "新建文件夹") { showCreateFolderDialog() }
                 .also { row.addView(it, LayoutParams(dp(48), dp(48))) }
@@ -450,24 +749,40 @@ class FileManagerPanel(
         }
         zipButton = iconAction(R.drawable.ic_archive_24, "创建 ZIP") {
             zipListingPath?.let { archives.create(it, directoryAdapter.currentList) }
-        }.apply { isEnabled = false }
+        }.apply {
+            isEnabled = false
+            contentDescription = "androiddesktop-files-创建 ZIP"
+        }
         if (selectionMode == null) row.addView(zipButton, LayoutParams(dp(48), dp(48)).apply { leftMargin = dp(2) })
+        sortButton = iconAction(R.drawable.ic_sort_24, "排序") {
+            KotlinDesignActionMenu.show(sortButton, sortItems())
+        }
+        row.addView(sortButton, LayoutParams(dp(48), dp(48)))
         viewToggleButton = iconAction(R.drawable.ic_view_grid_24, "切换为网格视图") { toggleViewMode() }
         row.addView(viewToggleButton, LayoutParams(dp(48), dp(48)).apply { leftMargin = dp(2) })
-        refreshButton = iconAction(R.drawable.ic_refresh_24, "刷新") { refresh() }
-        row.addView(refreshButton, LayoutParams(dp(48), dp(48)).apply { leftMargin = dp(2) })
 
         searchLayout = MaterialSurfaceControls.inputField(
             context = activity,
             hint = "搜索此文件夹",
             contentDescription = "androiddesktop-files-search",
             singleLine = true,
+            inset = true,
         ).apply {
+            isHintEnabled = false
+            setBackgroundResource(R.drawable.files_ui_docked_search_bar_background)
+            setStartIconDrawable(R.drawable.ic_search_24)
+            setStartIconTintList(ColorStateList.valueOf(Material3Tokens.OnSurfaceVariant))
             endIconMode = TextInputLayout.END_ICON_CLEAR_TEXT
         }
         searchInput = requireNotNull(searchLayout.editText as? TextInputEditText)
         searchInput.apply {
-            textSize = 11f
+            hint = "搜索此文件夹"
+            textSize = 14f
+            background = null
+            minHeight = 0
+            minimumHeight = 0
+            setPaddingRelative(dp(12), 0, dp(8), 0)
+            gravity = Gravity.CENTER_VERTICAL
             if (selectionMode != null) {
                 imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_DONE
                 setOnEditorActionListener { input, action, event ->
@@ -485,11 +800,23 @@ class FileManagerPanel(
                 override fun afterTextChanged(s: Editable?) = Unit
             })
         }
-        row.addView(searchLayout, LayoutParams(dp(210), dp(48)).apply { leftMargin = dp(4) })
         searchButton = iconAction(R.drawable.ic_search_24, "搜索") { toggleShortSearch() }.apply { visibility = View.GONE }
         row.addView(searchButton, LayoutParams(dp(48), dp(48)).apply { leftMargin = dp(2) })
         shortToolsButton = iconAction(R.drawable.ic_browser_more_24, "更多选项") {
             val items = mutableListOf<KotlinDesignActionMenu.Item>()
+            if (!backButton.isVisible) {
+                items += KotlinDesignActionMenu.Item(8, "返回", iconRes = R.drawable.ic_browser_back_24, enabled = backButton.isEnabled) { goBack() }
+            }
+            if (!mobile && !forwardButton.isVisible) {
+                items += KotlinDesignActionMenu.Item(11, activity.getString(R.string.files_nav_forward),
+                    iconRes = R.drawable.ic_browser_forward_24, enabled = forwardButton.isEnabled) { goForward() }
+            }
+            if (!upButton.isVisible) {
+                items += KotlinDesignActionMenu.Item(9, "上一级", iconRes = R.drawable.ic_arrow_up_24, enabled = upButton.isEnabled) {
+                    currentParentPath?.let { navigate(it) }
+                }
+            }
+            if (!sortButton.isVisible || mobile && !phoneDock.isVisible) items += KotlinDesignActionMenu.Item(10, "排序", iconRes = R.drawable.ic_sort_24, children = sortItems())
             if (selectionMode == null) {
                 items += KotlinDesignActionMenu.Item(3, "新建文件夹", iconRes = R.drawable.ic_folder_add_24) { showCreateFolderDialog() }
                 items += KotlinDesignActionMenu.Item(4, "粘贴", iconRes = R.drawable.ic_paste_24, enabled = fileClipboard != null) { pasteClipboard() }
@@ -500,7 +827,7 @@ class FileManagerPanel(
                     zipListingPath?.let { archives.create(it, directoryAdapter.currentList) }
                 }
             }
-            if (ultraCompactPickerLayout && accessButton.visibility == View.VISIBLE) {
+            if (!accessBar.isVisible && accessButton.isVisible) {
                 items += KotlinDesignActionMenu.Item(7, accessButton.text.toString(), iconRes = R.drawable.ic_settings_24) {
                     accessButton.performClick()
                 }
@@ -511,43 +838,30 @@ class FileManagerPanel(
             }
             items += KotlinDesignActionMenu.Item(2, "刷新", iconRes = R.drawable.ic_refresh_24) { refresh() }
             KotlinDesignActionMenu.show(shortToolsButton, items)
-        }.apply { visibility = View.GONE }
+        }
         row.addView(shortToolsButton, LayoutParams(dp(48), dp(48)).apply { leftMargin = dp(2) })
         return LinearLayout(activity).apply {
             orientation = VERTICAL
-            toolbarHost = this
             addView(row, LayoutParams(LayoutParams.MATCH_PARENT, dp(56)))
+            secondaryRow = LinearLayout(activity).apply {
+                orientation = HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            addView(secondaryRow, LayoutParams(-1, dp(48)))
         }
     }
 
-    private fun buildBody(): View {
+    private fun buildBody(): LinearLayout {
         val body = LinearLayout(activity).apply { orientation = HORIZONTAL }
         sidebar = buildSidebar()
-        body.addView(sidebar, LayoutParams(dp(132), LayoutParams.MATCH_PARENT))
+        body.addView(sidebar, LayoutParams(dp(176), LayoutParams.MATCH_PARENT))
 
         val right = LinearLayout(activity).apply {
             orientation = VERTICAL
-            setPadding(dp(6), 0, 0, 0)
+            background = Material3Tokens.surface(Material3Tokens.Surface, dp(16))
+            clipToOutline = true
         }
         bodyContent = right
-        locationLayout = TextInputLayout(activity, null, com.google.android.material.R.attr.textInputOutlinedExposedDropdownMenuStyle).apply {
-            hint = "位置"
-            boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_OUTLINE
-            endIconMode = TextInputLayout.END_ICON_DROPDOWN_MENU
-            boxStrokeColor = Material3Tokens.Outline
-            val corner = dp(12).toFloat()
-            setBoxCornerRadii(corner, corner, corner, corner)
-            visibility = View.GONE
-        }
-        locationPicker = MaterialAutoCompleteTextView(activity).apply {
-            inputType = android.text.InputType.TYPE_NULL
-            val places = controller.locations + controller.trashLocation
-            setSimpleItems(places.map { it.label }.toTypedArray())
-            contentDescription = "androiddesktop-files-location-dropdown"
-            setOnItemClickListener { _, _, position, _ -> navigate(places[position].path) }
-        }
-        locationLayout.addView(locationPicker, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-        right.addView(locationLayout, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(4) })
         accessBar = LinearLayout(activity).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -556,15 +870,15 @@ class FileManagerPanel(
         }
         accessText = TextView(activity).apply {
             setTextColor(Material3Tokens.OnSurfaceVariant)
-            textSize = 9.5f
-            maxLines = 2
+            textSize = 12f
+            maxLines = 3
         }
         accessButton = io.github.androiddesktop.BuiltinMaterialActions.tonal(activity)
         accessBar.addView(accessText, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
         accessBar.addView(accessButton, LayoutParams(LayoutParams.WRAP_CONTENT, dp(48)).apply { leftMargin = dp(6) })
         right.addView(accessBar, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         columnHeader = buildColumnHeader()
-        right.addView(columnHeader, LayoutParams(LayoutParams.MATCH_PARENT, dp(30)).apply { topMargin = dp(4) })
+        right.addView(columnHeader, LayoutParams(-1, resources.getDimensionPixelSize(R.dimen.files_ui_doc_header_height_m3)))
 
         listHost = FrameLayout(activity).apply {
             contentDescription = "androiddesktop-files-directory-list"
@@ -574,6 +888,9 @@ class FileManagerPanel(
             layoutManager = LinearLayoutManager(activity)
             adapter = directoryAdapter
             itemAnimator = null
+            isVerticalScrollBarEnabled = true
+            clipToPadding = false
+            setPadding(0, dp(4), 0, dp(4))
             overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
         }
         listMessageHost = FrameLayout(activity)
@@ -583,20 +900,20 @@ class FileManagerPanel(
 
         statusView = TextView(activity).apply {
             setTextColor(Material3Tokens.OnSurfaceVariant)
-            textSize = 9f
+            textSize = 12f
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(14), 0, dp(14), 0)
-            background = Material3Tokens.surface(Material3Tokens.SurfaceContainerHigh, dp(13))
+            setPaddingRelative(dp(16), dp(6), dp(16), dp(8))
         }
-        batchBar = LinearLayout(activity).apply {
+        val batchActions = LinearLayout(activity).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            visibility = View.GONE
             setPadding(dp(4), dp(4), dp(4), dp(4))
             background = Material3Tokens.surface(Material3Tokens.SecondaryContainer, dp(16))
             // 全选按钮的可用描述随选择状态切换；只统计当前列表可见条目，不含 ".." 返回项。
             selectAllButton = iconAction(R.drawable.ic_select_all_24, "全选") { toggleSelectAll() }
-            addView(selectAllButton, LayoutParams(0, dp(48), 1f))
+            addView(selectAllButton, LayoutParams(dp(48), dp(48), 1f))
             addView(iconAction(R.drawable.ic_archive_24, "压缩选中项") {
                 val path = zipListingPath
                 if (path == null) DesktopFeedback.show(this@FileManagerPanel, "当前目录暂不可压缩") else archives.create(
@@ -604,49 +921,135 @@ class FileManagerPanel(
                     directoryAdapter.currentList,
                     selectedPaths.toList(),
                 )
-            }, LayoutParams(0, dp(48), 1f).apply { leftMargin = dp(3) })
-            addView(iconAction(R.drawable.ic_copy_24, "复制选中项") { copySelection(cut = false) }, LayoutParams(0, dp(48), 1f).apply { leftMargin = dp(3) })
-            addView(iconAction(R.drawable.ic_content_cut_24, "剪切选中项") { copySelection(cut = true) }, LayoutParams(0, dp(48), 1f).apply { leftMargin = dp(3) })
-            addView(iconAction(R.drawable.ic_paste_24, "粘贴到当前文件夹") { pasteClipboard() }, LayoutParams(0, dp(48), 1f).apply { leftMargin = dp(3) })
-            addView(iconAction(R.drawable.ic_drive_file_move_24, "移动选中项") { moveSelectionTo() }, LayoutParams(0, dp(48), 1f).apply { leftMargin = dp(3) })
-            addView(iconAction(R.drawable.ic_delete_24, "删除选中项") { confirmDeleteSelection() }, LayoutParams(0, dp(48), 1f).apply { leftMargin = dp(3) })
-            addView(iconAction(R.drawable.ic_close_24, "取消多选") { exitMultiSelect() }, LayoutParams(0, dp(48), 1f).apply { leftMargin = dp(3) })
+            }, LayoutParams(dp(48), dp(48), 1f).apply { leftMargin = dp(3) })
+            addView(iconAction(R.drawable.ic_copy_24, "复制选中项") { copySelection(cut = false) }, LayoutParams(dp(48), dp(48), 1f).apply { leftMargin = dp(3) })
+            addView(iconAction(R.drawable.ic_content_cut_24, "剪切选中项") { copySelection(cut = true) }, LayoutParams(dp(48), dp(48), 1f).apply { leftMargin = dp(3) })
+            addView(iconAction(R.drawable.ic_paste_24, "粘贴到当前文件夹") { pasteClipboard() }, LayoutParams(dp(48), dp(48), 1f).apply { leftMargin = dp(3) })
+            addView(iconAction(R.drawable.ic_drive_file_move_24, "移动选中项") { moveSelectionTo() }, LayoutParams(dp(48), dp(48), 1f).apply { leftMargin = dp(3) })
+            addView(iconAction(R.drawable.ic_delete_24, "删除选中项") { confirmDeleteSelection() }, LayoutParams(dp(48), dp(48), 1f).apply { leftMargin = dp(3) })
+            addView(iconAction(R.drawable.ic_close_24, "取消多选") { exitMultiSelect() }, LayoutParams(dp(48), dp(48), 1f).apply { leftMargin = dp(3) })
+        }
+        batchBar = HorizontalScrollView(activity).apply {
+            visibility = GONE
+            isFillViewport = true
+            batchActions.minimumWidth = dp(8 * 48 + 7 * 3 + 8)
+            addView(batchActions, FrameLayout.LayoutParams(-2, -2))
         }
         right.addView(batchBar, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(3) })
-        right.addView(statusView, LayoutParams(LayoutParams.MATCH_PARENT, dp(28)).apply { topMargin = dp(3) })
+        phoneDock = LinearLayout(activity).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            contentDescription = "androiddesktop-files-mobile-actions"
+            setPadding(0, dp(4), 0, dp(4))
+            setBackgroundColor(Material3Tokens.SurfaceContainer)
+        }
+        right.addView(phoneDock, LayoutParams(-1, -2))
+        right.addView(statusView, LayoutParams(-1, -2))
         body.addView(right, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
         previewPane = buildPreviewPane()
-        body.addView(previewPane, LayoutParams(dp(268), LayoutParams.MATCH_PARENT).apply { leftMargin = dp(6) })
+        body.addView(previewPane, LayoutParams(0, LayoutParams.MATCH_PARENT))
         return body
     }
 
-    /** 宽屏右侧预览栏：图片看大图、视频内嵌播放器，其它类型显示类型与大小。 */
     private fun buildPreviewPane(): LinearLayout = LinearLayout(activity).apply {
         orientation = VERTICAL
-        visibility = View.GONE
-        background = Material3Tokens.surface(Material3Tokens.SurfaceContainer, dp(DesktopShape.RADIUS_DP), ColorUtils.setAlphaComponent(Material3Tokens.Outline, 42), 1)
-        setPadding(dp(10), dp(10), dp(10), dp(10))
+        visibility = GONE
+        contentDescription = "androiddesktop-files-preview"
+        setBackgroundResource(R.drawable.files_ui_get_info_item_single_m3)
+        clipToOutline = true
+        val header = LinearLayout(activity).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPaddingRelative(dp(16), 0, dp(4), 0)
+            minimumHeight = dp(56)
+        }
         previewName = TextView(activity).apply {
-            text = "预览"
-            textSize = 11f
+            textSize = 16f
             setTextColor(Material3Tokens.OnSurface)
             typeface = android.graphics.Typeface.DEFAULT_BOLD
             maxLines = 2
-            ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
+            ellipsize = android.text.TextUtils.TruncateAt.END
         }
-        addView(previewName, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) })
+        previewClose = iconAction(R.drawable.ic_close_24, "关闭预览") { closeCompactPreview() }
+        header.addView(previewName, LayoutParams(0, -2, 1f))
+        header.addView(previewClose, LayoutParams(dp(48), dp(48)))
+        addView(header, LayoutParams(-1, -2))
         previewContent = FrameLayout(activity).apply {
-            background = Material3Tokens.surface(Material3Tokens.SurfaceContainerLow, dp(DesktopShape.RADIUS_DP))
+            background = Material3Tokens.surface(Material3Tokens.SurfaceContainerLow, dp(16))
+            clipToOutline = true
         }
-        addView(previewContent, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
-        previewInfo = TextView(activity).apply {
-            text = "选择文件以预览"
-            textSize = 9.5f
-            setTextColor(Material3Tokens.OnSurfaceVariant)
-            setPadding(0, dp(8), 0, 0)
+        addView(previewContent, LayoutParams(-1, 0, 1f).apply {
+            marginStart = dp(12)
+            marginEnd = dp(12)
+        })
+        previewDetails = LinearLayout(activity).apply {
+            orientation = VERTICAL
+            setPadding(0, dp(8), 0, dp(8))
         }
-        addView(previewInfo, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        fun field(label: String, shape: Int): TextView {
+            val item = activity.layoutInflater.inflate(R.layout.files_ui_get_info_item_m3, previewDetails, false)
+            item.setBackgroundResource(shape)
+            item.findViewById<TextView>(R.id.item_label).text = label
+            previewDetails.addView(item)
+            return item.findViewById<TextView>(R.id.item_value).apply {
+                maxLines = 2
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            }
+        }
+        previewInfo = field("文件信息", R.drawable.files_ui_get_info_item_top_m3)
+        previewDate = field("修改日期", R.drawable.files_ui_get_info_item_middle_m3)
+        previewPath = field("位置", R.drawable.files_ui_get_info_item_bottom_m3)
+        previewScroll = ScrollView(activity).apply {
+            addView(previewDetails)
+            isFillViewport = false
+        }
+        addView(previewScroll, LayoutParams(-1, dp(180)))
+        previewActions = LinearLayout(activity).apply {
+            gravity = Gravity.CENTER
+            addView(BuiltinMaterialActions.tonal(activity).apply {
+                text = "打开"
+                setIconResource(R.drawable.ic_open_24)
+                setOnClickListener { previewEntry?.let { openFile(it) } }
+            }, LayoutParams(0, -2, 1f))
+            addView(iconAction(R.drawable.ic_browser_more_24, "预览文件操作") {
+                previewEntry?.let { showEntryMenu(previewActions.getChildAt(1), it) }
+            }, LayoutParams(dp(48), dp(48)))
+        }
+        addView(previewActions, LayoutParams(-1, -2).apply {
+            marginStart = dp(12)
+            marginEnd = dp(8)
+            bottomMargin = dp(8)
+        })
         showPreview(null)
+    }
+
+    private fun syncPreviewLayout() {
+        bodyContent.isVisible = !compactPreview
+        toolbar.isVisible = !mobile || !compactPreview
+        if (!mobile) sidebar.isVisible = !compactLayout && !compactPreview
+        else drawer.setDrawerLockMode(if (compactPreview || multiSelectMode) DrawerLayout.LOCK_MODE_LOCKED_CLOSED
+            else DrawerLayout.LOCK_MODE_UNLOCKED, Gravity.START)
+        previewPane.isVisible = previewVisible || compactPreview
+        previewClose.isVisible = compactPreview
+        (previewPane.layoutParams as LayoutParams).apply {
+            width = if (compactPreview) LayoutParams.MATCH_PARENT else previewWidth
+            marginStart = if (compactPreview) 0 else dp(8)
+            leftMargin = 0
+        }
+        if (!previewPane.isVisible) stopPreviewVideo()
+    }
+
+    private fun openCompactPreview(entry: AndroidFileManagerController.FileEntry) {
+        compactPreview = true
+        syncPreviewLayout()
+        selectForPreview(entry)
+        previewClose.requestFocus()
+    }
+
+    private fun closeCompactPreview() {
+        if (!compactPreview) return
+        compactPreview = false
+        syncPreviewLayout()
+        clearPreview()
     }
 
     private fun buildSidebar(): View {
@@ -654,38 +1057,38 @@ class FileManagerPanel(
         sidebarHighlight = highlight
         val host = LinearLayout(activity).apply {
             orientation = VERTICAL
-            background = Material3Tokens.surface(Material3Tokens.SurfaceContainer, dp(DesktopShape.RADIUS_DP))
-            setPadding(dp(4), dp(8), dp(4), dp(8))
+            setPadding(dp(4), dp(4), dp(4), dp(8))
         }
         host.addView(TextView(activity).apply {
-            text = "此电脑"
-            textSize = 11f
+            text = "位置"
+            textSize = 14f
             setTextColor(Material3Tokens.OnSurface)
             typeface = android.graphics.Typeface.DEFAULT_BOLD
             setPadding(dp(12), dp(3), 0, dp(6))
         })
         val scrollContent = LinearLayout(activity).apply { orientation = VERTICAL }
         sidebarRows = scrollContent
+        scrollContent.addView(openFolders, LayoutParams(-1, -2))
         controller.locations.forEachIndexed { index, location ->
-            if (index == 6) {
+            if (location.restricted && !controller.locations[index - 1].restricted) {
                 scrollContent.addView(TextView(activity).apply {
                     text = "Android"
-                    textSize = 9f
+                    textSize = 12f
                     setTextColor(Material3Tokens.OnSurfaceVariant)
                     setPadding(dp(12), dp(10), 0, dp(3))
                 })
             }
             val item = locationRow(location.label, locationIcon(location.label), location.path)
             locationButtons[location.path] = item
-            scrollContent.addView(item.row, LayoutParams(LayoutParams.MATCH_PARENT, dp(40)).apply { bottomMargin = dp(2) })
+            scrollContent.addView(item.row, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         }
         // 回收站单独放在侧栏底部：它是删除中转站，不作为「保存/解压目标」出现在通用位置列表里。
         val trash = controller.trashLocation
         val trashItem = locationRow(trash.label, R.drawable.ic_delete_24, trash.path)
         locationButtons[trash.path] = trashItem
-        scrollContent.addView(trashItem.row, LayoutParams(LayoutParams.MATCH_PARENT, dp(40)).apply { topMargin = dp(6) })
+        scrollContent.addView(trashItem.row, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) })
         val content = FrameLayout(activity).apply {
-            addView(highlight, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, dp(40)))
+            addView(highlight, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, dp(56)))
             addView(scrollContent, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
         }
         val scroll = ScrollView(activity).apply {
@@ -693,37 +1096,47 @@ class FileManagerPanel(
             addView(content)
         }
         host.addView(scroll, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
-        host.post { updateSelection() }
+        scrollContent.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updateSelection() }
         return host
     }
 
     /** 侧栏位置行：Material 图标 + 文案 + 胶囊 ripple，替代原来的 Unicode 字形。 */
     private fun locationRow(label: String, iconRes: Int, path: String): LocationItem {
-        val icon = ImageView(activity).apply {
+        val row = activity.layoutInflater.inflate(R.layout.files_ui_item_root_m3, sidebarRows, false) as LinearLayout
+        val icon = row.findViewById<ImageView>(android.R.id.icon).apply {
             setImageResource(iconRes)
-            imageTintList = android.content.res.ColorStateList.valueOf(Material3Tokens.OnSurfaceVariant)
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            imageTintList = ColorStateList.valueOf(Material3Tokens.OnSurfaceVariant)
+            scaleType = ImageView.ScaleType.FIT_CENTER
         }
-        val text = TextView(activity).apply {
+        val text = row.findViewById<TextView>(android.R.id.title).apply {
             text = label
-            textSize = 10.5f
             setTextColor(Material3Tokens.OnSurfaceVariant)
-            gravity = Gravity.CENTER_VERTICAL
-            maxLines = 1
-            ellipsize = android.text.TextUtils.TruncateAt.END
         }
-        val row = LinearLayout(activity).apply {
-            orientation = HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(8), 0, dp(6), 0)
-            background = Material3Tokens.ripple(Color.TRANSPARENT, dp(20))
-            contentDescription = "androiddesktop-files-location-$label"
-            isClickable = true
-            isFocusable = true
-            setOnClickListener { navigate(path) }
+        row.background = Material3Tokens.ripple(Color.TRANSPARENT, dp(28))
+        row.contentDescription = "androiddesktop-files-location-$label"
+        TooltipCompat.setTooltipText(row, label)
+        row.setOnClickListener {
+            if (mobile) closeLocations()
+            navigate(path)
         }
-        row.addView(icon, LayoutParams(dp(20), dp(20)).apply { rightMargin = dp(8) })
-        row.addView(text, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
+        row.setOnTouchListener { _, event ->
+            val directoryTab = onOpenDirectoryTab
+            if (!mobile && directoryTab != null && event.actionMasked == MotionEvent.ACTION_DOWN &&
+                (event.metaState and KeyEvent.META_CTRL_ON != 0 || event.isButtonPressed(MotionEvent.BUTTON_TERTIARY))) {
+                directoryTab(path)
+                true
+            } else false
+        }
+        row.setOnContextClickListener {
+            val directoryTab = onOpenDirectoryTab
+            if (mobile || directoryTab == null) false else {
+                KotlinDesignActionMenu.show(row, listOf(
+                    KotlinDesignActionMenu.Item(1, activity.getString(R.string.files_tab_open_directory),
+                        iconRes = R.drawable.ic_add_24) { directoryTab(path) },
+                ))
+                true
+            }
+        }
         return LocationItem(row, text, icon)
     }
 
@@ -742,38 +1155,39 @@ class FileManagerPanel(
     private fun buildColumnHeader(): View = LinearLayout(activity).apply {
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
-        background = Material3Tokens.surface(Material3Tokens.SurfaceContainerHigh, dp(DesktopShape.RADIUS_DP))
-        setPadding(dp(9), 0, dp(9), 0)
+        setPaddingRelative(dp(16), 0, dp(8), 0)
         sortHeaders = mutableMapOf()
-        addView(View(activity), LayoutParams(dp(36), 1))
-        addView(headerCell("名称", AndroidFileManagerController.SortField.Name), LayoutParams(0, LayoutParams.MATCH_PARENT, 2.3f))
-        dateHeader = headerCell("修改日期", AndroidFileManagerController.SortField.Date)
-        typeHeader = headerCell("类型", AndroidFileManagerController.SortField.Type)
-        addView(dateHeader, LayoutParams(0, LayoutParams.MATCH_PARENT, 1.35f))
-        addView(typeHeader, LayoutParams(0, LayoutParams.MATCH_PARENT, 0.85f))
-        addView(headerCell("大小", AndroidFileManagerController.SortField.Size), LayoutParams(0, LayoutParams.MATCH_PARENT, 0.8f))
-        addView(View(activity), LayoutParams(dp(48), 1))
+        addView(View(activity), LayoutParams(dp(47), 1))
+        val weights = floatArrayOf(2.5f, 1.6f, 1.1f, 0.85f)
+        sortLabels.keys.forEachIndexed { index, field ->
+            val cell = TextView(activity).apply {
+                textSize = 13f
+                setTextColor(Material3Tokens.OnSurfaceVariant)
+                gravity = Gravity.CENTER_VERTICAL
+                typeface = android.graphics.Typeface.DEFAULT_BOLD
+                isFocusable = true
+                maxLines = 1
+                setPaddingRelative(if (index == 0) 0 else dp(6), 0, 0, 0)
+                setBackgroundResource(R.drawable.files_ui_header_cell_background)
+                setOnClickListener { sortBy(field) }
+            }
+            sortHeaders[cell] = field
+            addView(cell, LayoutParams(0, LayoutParams.MATCH_PARENT, weights[index]))
+        }
+        if (selectionMode == null) addView(View(activity), LayoutParams(dp(48), 1))
     }
 
-    private fun headerCell(label: String, field: AndroidFileManagerController.SortField? = null): TextView = TextView(activity).apply {
-        text = label
-        textSize = 9f
-        setTextColor(Material3Tokens.OnSurfaceVariant)
-        gravity = Gravity.CENTER_VERTICAL
-        typeface = android.graphics.Typeface.DEFAULT_BOLD
-        if (field != null) {
-            sortHeaders[this] = field
-            isClickable = true
-            isFocusable = true
-            setPadding(dp(6), 0, dp(6), 0)
-            background = Material3Tokens.ripple(Color.TRANSPARENT, dp(10))
-            setOnClickListener {
-                sort = sort.next(field)
-                saveSortPreference()
-                updateSortHeaders()
-                loadCurrent()
-            }
-        }
+    private fun sortItems() = sortLabels.entries.mapIndexed { index, (field, label) ->
+        val arrow = if (sort.ascending) " ↑" else " ↓"
+        KotlinDesignActionMenu.Item(20 + index, if (field == sort.field) label + arrow else label,
+            iconRes = if (field == sort.field) R.drawable.ic_check_24 else null) { sortBy(field) }
+    }
+
+    private fun sortBy(field: AndroidFileManagerController.SortField) {
+        sort = sort.next(field)
+        saveSortPreference()
+        updateSortHeaders()
+        loadCurrent()
     }
 
     /** 读取持久化的排序偏好；字段名非法时回退默认名称升序。 */
@@ -793,23 +1207,23 @@ class FileManagerPanel(
     }
 
     private fun updateSortHeaders() {
-        val arrow = if (sort.ascending) " ▲" else " ▼"
-        val labels = mapOf(
-            AndroidFileManagerController.SortField.Name to "名称",
-            AndroidFileManagerController.SortField.Date to "修改日期",
-            AndroidFileManagerController.SortField.Size to "大小",
-            AndroidFileManagerController.SortField.Type to "类型",
-        )
+        val arrow = if (sort.ascending) " ↑" else " ↓"
         sortHeaders.forEach { (view, field) ->
-            view.text = (labels[field] ?: "") + if (sort.field == field) arrow else ""
+            view.text = sortLabels.getValue(field) + if (sort.field == field) arrow else ""
+            view.setTextColor(if (sort.field == field) Material3Tokens.Primary else Material3Tokens.OnSurfaceVariant)
         }
+        TooltipCompat.setTooltipText(sortButton, "排序 · ${sortLabels[sort.field]}$arrow")
     }
 
     private fun navigate(path: String, addHistory: Boolean = true) {
         if (disposed) return
         if (multiSelectMode) exitMultiSelect()
+        if (compactLayout && shortSearchVisible) toggleShortSearch()
         clearPreview()
-        if (addHistory && path != currentPath) history.addLast(currentPath)
+        if (addHistory && path != currentPath) {
+            history.addLast(currentPath)
+            forwardHistory.clear()
+        }
         currentPath = path
         applicationDocumentsLocation = false
         onLocationChanged?.invoke(path)
@@ -818,29 +1232,24 @@ class FileManagerPanel(
         if (searchInputOrNull()?.text?.isNotEmpty() == true) searchInput.setText("")
         searchRunnable?.let(mainHandler::removeCallbacks)
         searchRunnable = null
-        pathView.text = compactPath(path)
+        pathView.show(path)
         updateSelection()
         updateAccessBar()
         loadCurrent()
     }
 
     private fun goBack() {
+        if (compactPreview) return closeCompactPreview()
         if (history.isEmpty()) return
-        if (multiSelectMode) exitMultiSelect()
-        clearPreview()
-        val target = history.removeLast()
-        currentPath = target
-        applicationDocumentsLocation = false
-        onLocationChanged?.invoke(target)
-        listView.scrollToPosition(0)
-        currentParentPath = null
-        if (searchInput.text?.isNotEmpty() == true) searchInput.setText("")
-        searchRunnable?.let(mainHandler::removeCallbacks)
-        searchRunnable = null
-        pathView.text = compactPath(target)
-        updateSelection()
-        updateAccessBar()
-        loadCurrent()
+        forwardHistory.addLast(currentPath)
+        navigate(history.removeLast(), addHistory = false)
+    }
+
+    private fun goForward() {
+        if (forwardHistory.isEmpty()) return
+        if (compactPreview) closeCompactPreview()
+        history.addLast(currentPath)
+        navigate(forwardHistory.removeLast(), addHistory = false)
     }
 
     private fun refresh() {
@@ -861,7 +1270,7 @@ class FileManagerPanel(
                 currentParentPath = listing.parentPath
                 applicationDocumentsLocation = listing.applicationDocuments
                 updateAccessBar()
-                pathView.text = compactPath(currentPath)
+                pathView.show(currentPath)
                 renderListing(listing, query) {
                     if (!disposed && generation == requestGeneration && currentPath == requestPath) {
                         zipListingPath = listing.path
@@ -938,67 +1347,55 @@ class FileManagerPanel(
     ) {
         override fun getItemViewType(position: Int): Int = if (gridMode && !ultraCompactPickerLayout) VIEW_TYPE_GRID else VIEW_TYPE_LIST
 
-        override fun onCreateViewHolder(parent: ViewGroup, type: Int): RecyclerView.ViewHolder =
-            if (type == VIEW_TYPE_GRID) FileGridHolder(LinearLayout(activity)) else FileRowHolder(LinearLayout(activity))
+        override fun onCreateViewHolder(parent: ViewGroup, type: Int): RecyclerView.ViewHolder {
+            val grid = type == VIEW_TYPE_GRID
+            return DocumentHolder(activity.layoutInflater.documentRow(parent, grid), grid)
+        }
 
         override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
-            val item = getItem(position)
-            when (holder) {
-                is FileGridHolder -> holder.bind(item)
-                is FileRowHolder -> holder.bind(item)
-            }
+            (holder as DocumentHolder).bind(getItem(position))
         }
     }
 
-    private inner class FileRowHolder(private val row: LinearLayout) : RecyclerView.ViewHolder(row) {
+    /** Both DocumentsUI presentations share one interaction contract and one thumbnail binding. */
+    private inner class DocumentHolder(view: View, private val grid: Boolean) : RecyclerView.ViewHolder(view) {
         private lateinit var entry: AndroidFileManagerController.FileEntry
+        private val glyph = view.findViewById<ImageView>(if (grid) R.id.icon_mime_lg else R.id.icon_mime)
+        private val thumbnail = view.findViewById<ImageView>(R.id.icon_thumb)
+        private val iconFrame = view.findViewById<View>(R.id.icon)
+        private val title = view.findViewById<TextView>(android.R.id.title)
+        private val metadata = view.findViewById<TextView>(if (grid) R.id.details else R.id.metadata)
+        private val columns = view.findViewById<View>(R.id.files_ui_detail_columns)
+        private val gridDate = view.findViewById<TextView>(R.id.date)
+        private val bullet = view.findViewById<TextView>(R.id.bullet)
+        private val gridChoice = view.findViewById<ImageView>(R.id.selection_circle)
+        private val selectedIcon = view.findViewById<ImageView>(R.id.icon_check)
+        private val date = view.findViewById<TextView>(R.id.files_ui_date)
+        private val type = view.findViewById<TextView>(R.id.files_ui_type)
+        private val size = view.findViewById<TextView>(R.id.files_ui_size)
+        private val check = view.findViewById<MaterialCheckBox>(R.id.files_ui_check)
+        private val more = view.findViewById<FrameLayout>(R.id.preview_icon)
+        private val card = glyph.parent as com.google.android.material.card.MaterialCardView
         private var thumbGeneration = 0
-        private val glyph = ImageView(activity).apply {
-            scaleType = ImageView.ScaleType.CENTER_INSIDE
-            setPadding(dp(2), dp(2), dp(2), dp(2))
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        }
-        private val name = valueCell("").apply { textSize = 10.5f; setTextColor(Material3Tokens.OnSurface) }
-        private val date = valueCell("")
-        private val type = valueCell("")
-        private val size = valueCell("")
-        private val check = MaterialCheckBox(activity).apply {
-            visibility = View.GONE
-            minWidth = dp(34); minimumWidth = dp(34)
-            setPadding(0, 0, 0, 0)
-            isClickable = false
-            isFocusable = false
-        }
-        private val more = MaterialButton(activity).apply {
-            text = ""
-            contentDescription = "文件操作"
-            isAllCaps = false
-            minWidth = 0; minimumWidth = 0
-            insetTop = 0; insetBottom = 0
-            setPadding(0, 0, 0, 0)
-            setIconResource(R.drawable.ic_browser_more_24)
-            iconTint = android.content.res.ColorStateList.valueOf(Material3Tokens.OnSurfaceVariant)
-            backgroundTintList = android.content.res.ColorStateList.valueOf(Color.TRANSPARENT)
-            rippleColor = android.content.res.ColorStateList.valueOf(ColorUtils.setAlphaComponent(Material3Tokens.Primary, 64))
-            iconGravity = MaterialButton.ICON_GRAVITY_TEXT_START
-            iconPadding = 0
-            iconSize = dp(20)
-            cornerRadius = dp(24)
-            setOnClickListener { showEntryMenu(this, entry) }
-        }
+
         init {
-            row.apply {
-            orientation = HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(7), dp(2), dp(7), dp(2))
-            background = Material3Tokens.ripple(Color.TRANSPARENT, dp(14))
-            layoutParams = RecyclerView.LayoutParams(-1, dp(48))
+            more.isVisible = selectionMode == null
+            more.setOnClickListener { showEntryMenu(it, entry) }
+            selectedIcon.imageTintList = ColorStateList.valueOf(Material3Tokens.Primary)
+            bindInteractions(view)
+        }
+
+        private fun bindInteractions(view: View) = with(view) {
             setOnClickListener {
                 if (multiSelectMode) { toggleSelected(entry); return@setOnClickListener }
                 when {
                     entry.isDirectory -> navigate(entry.path)
                     selectionMode?.multiple == true -> togglePickerSelection(entry)
                     selectionMode != null -> selectForPreview(entry)
+                    mobile && when (FileFormatRegistry.family(entry.name)) {
+                        FileFamily.Image, FileFamily.Video -> true
+                        else -> false
+                    } -> openCompactPreview(entry)
                     previewVisible && previewEntry?.path == entry.path -> openFile(entry)
                     previewVisible -> selectForPreview(entry)
                     else -> openFile(entry)
@@ -1020,6 +1417,12 @@ class FileManagerPanel(
             setOnTouchListener { target, event ->
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
+                        if (!mobile && entry.isDirectory && event.isButtonPressed(MotionEvent.BUTTON_TERTIARY)) {
+                            onOpenDirectoryTab?.let { open ->
+                                open(entry.path)
+                                return@setOnTouchListener true
+                            }
+                        }
                         mouseDown = selectionMode == null && event.isFromSource(InputDevice.SOURCE_MOUSE) &&
                             event.buttonState and MotionEvent.BUTTON_PRIMARY != 0 && !entry.isDirectory
                         startX = event.rawX; startY = event.rawY
@@ -1040,181 +1443,88 @@ class FileManagerPanel(
                 false
             }
         }
-        val nameCell = LinearLayout(activity).apply {
-            orientation = HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        nameCell.addView(check, LayoutParams(dp(34), LayoutParams.MATCH_PARENT).apply { rightMargin = dp(2) })
-        nameCell.addView(glyph, LayoutParams(dp(32), LayoutParams.MATCH_PARENT))
-        nameCell.addView(name, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
-        row.addView(nameCell, LayoutParams(0, LayoutParams.MATCH_PARENT, 2.3f))
-        row.addView(date, LayoutParams(0, LayoutParams.MATCH_PARENT, 1.35f))
-        row.addView(type, LayoutParams(0, LayoutParams.MATCH_PARENT, 0.85f))
-        row.addView(size, LayoutParams(0, LayoutParams.MATCH_PARENT, 0.8f))
-        row.addView(more, LayoutParams(dp(48), dp(48)))
-        }
+
         fun bind(value: AndroidFileManagerController.FileEntry) {
+            val newItem = !::entry.isInitialized || entry != value
             entry = value
-            if (selectionMode != null) {
-                val params = row.layoutParams as RecyclerView.LayoutParams
-                val rowHeight = dp(if (ultraCompactPickerLayout) 44 else 48)
-                if (params.height != rowHeight) {
-                    params.height = rowHeight
-                    row.layoutParams = params
+            val pickerSelected = selectionMode?.multiple == true && pickerSelection.containsKey(value.path)
+            val singleSelected = selectionMode?.multiple == false && pickerSelection.containsKey(value.path)
+            val checked = value.path in selectedPaths || pickerSelected
+            val selected = checked || singleSelected ||
+                (!multiSelectMode && previewVisible && selectionMode == null && previewEntry?.path == value.path)
+            val showCheck = multiSelectMode || (selectionMode?.multiple == true && !value.isDirectory)
+            itemView.contentDescription = if (pickerSelected) activity.getString(R.string.app_file_picker_selected, value.name)
+                else "${if (value.isDirectory) "文件夹" else "文件"} ${value.name}"
+            itemView.isActivated = checked || singleSelected
+            itemView.isSelected = selected
+            more.contentDescription = "文件操作 ${value.name}"
+            if (grid) {
+                val target = if (mobile) dp(48) else resources.getDimensionPixelSize(R.dimen.button_container_size)
+                if (more.layoutParams.width != target) {
+                    more.layoutParams = more.layoutParams.apply { width = target; height = target }
                 }
             }
-            bindThumbnail(value)
-            val pickerSelected = selectionMode?.multiple == true && pickerSelection.containsKey(entry.path)
-            row.contentDescription = if (pickerSelected) activity.getString(R.string.app_file_picker_selected, entry.name)
-                else "${if (entry.isDirectory) "文件夹" else "文件"} ${entry.name}"
-            more.contentDescription = "文件操作 ${entry.name}"
-            more.visibility = if (selectionMode == null) View.VISIBLE else View.GONE
-            name.text = entry.name
-            name.alpha = if (entry.hidden) 0.64f else 1f
-            date.text = formatDate(entry.modifiedAt)
-            type.text = if (entry.isDirectory) "文件夹" else fileType(entry.name)
-            size.text = if (entry.isDirectory) "" else formatBytes(entry.size ?: 0L)
-            date.visibility = if (compactLayout) View.GONE else View.VISIBLE
-            type.visibility = if (compactLayout) View.GONE else View.VISIBLE
-            check.visibility = if (multiSelectMode || (selectionMode?.multiple == true && !entry.isDirectory)) View.VISIBLE else View.GONE
-            val selected = selectedPaths.contains(entry.path) || pickerSelected
-            val singleSelected = selectionMode?.multiple == false && pickerSelection.containsKey(entry.path)
-            check.isChecked = selected
-            row.isActivated = selected || singleSelected
-            row.isSelected = pickerSelected || singleSelected
-            row.background = if (selected) {
-                Material3Tokens.surface(Material3Tokens.SecondaryContainer, dp(8))
-            } else if (singleSelected || (previewVisible && selectionMode == null && previewEntry?.path == entry.path)) {
-                Material3Tokens.surface(Material3Tokens.SurfaceContainerHigh, dp(8))
-            } else Material3Tokens.ripple(Color.TRANSPARENT, dp(8))
+            check.isVisible = showCheck
+            check.isChecked = checked
+            gridChoice?.isVisible = singleSelected
+            selectedIcon.alpha = if (singleSelected) 1f else 0f
+            val showSource = if (singleSelected && !grid) 0f else 1f
+            glyph.alpha = showSource
+            thumbnail.alpha = showSource
+            iconFrame?.isVisible = !showCheck
+            title.text = value.name
+            title.alpha = if (value.hidden) 0.64f else 1f
+            title.setTextColor(if (selected) Material3Tokens.OnPrimaryContainer else Material3Tokens.OnSurface)
+            metadata.setTextColor(if (selected) Material3Tokens.OnPrimaryContainer else Material3Tokens.OnSurfaceVariant)
+            val kind = if (value.isDirectory) "文件夹" else fileType(value.name)
+            val bytes = if (value.isDirectory) "" else value.size?.let(::formatBytes).orEmpty()
+            val modified = formatDate(value.modifiedAt)
+            columns?.isVisible = detailedList
+            date?.text = modified
+            type?.text = kind
+            size?.text = bytes
+            val showDate = grid && !ultraCompactPickerLayout && modified.isNotBlank()
+            gridDate?.apply {
+                isVisible = showDate
+                text = modified.substringBefore(' ')
+                setTextColor(metadata.currentTextColor)
+            }
+            bullet?.isVisible = showDate
+            metadata.isVisible = (grid || !detailedList) && !ultraCompactPickerLayout
+            metadata.text = if (grid) bytes.ifEmpty { kind } else {
+                listOf(bytes.ifEmpty { kind }, modified).filter(String::isNotEmpty).joinToString("  ·  ")
+            }
+            if (!grid) {
+                itemView.minimumHeight = when {
+                    ultraCompactPickerLayout -> dp(if (mobile) 48 else 44)
+                    mobile -> maxOf(dp(64), title.lineHeight + metadata.lineHeight + dp(16))
+                    else -> resources.getDimensionPixelSize(R.dimen.files_ui_list_item_height_m3)
+                }
+            }
+            if (newItem) bindThumbnail(value)
         }
 
         private fun bindThumbnail(value: AndroidFileManagerController.FileEntry) {
             val generation = ++thumbGeneration
-            glyph.scaleType = ImageView.ScaleType.CENTER_INSIDE
-            glyph.clearColorFilter()
-            glyph.setPadding(dp(2), dp(2), dp(2), dp(2))
-            glyph.background = null
-            val iconRes = if (value.isDirectory) R.drawable.ic_folder_24 else FileFormatRegistry.iconRes(value.name)
-            glyph.setImageResource(iconRes)
-            glyph.imageTintList = android.content.res.ColorStateList.valueOf(
-                if (value.isDirectory) Material3Tokens.Primary else Material3Tokens.OnSurfaceVariant,
-            )
-            if (value.isDirectory) return
-            thumbnailLoader.load(value.path, value.name, value.modifiedAt, value.size, dp(64)) { bitmap ->
-                if (generation != thumbGeneration || bitmap == null) return@load
-                glyph.imageTintList = null
-                glyph.setImageBitmap(bitmap)
-                glyph.scaleType = if (thumbnailLoader.kindOf(value.name) == FileThumbnailLoader.Kind.Apk) {
-                    ImageView.ScaleType.CENTER_INSIDE
-                } else {
-                    ImageView.ScaleType.CENTER_CROP
-                }
-                glyph.setPadding(0, 0, 0, 0)
-                glyph.background = Material3Tokens.surface(Color.TRANSPARENT, dp(6))
-                glyph.clipToOutline = true
+            val (fill, tint) = when {
+                value.isDirectory -> Material3Tokens.PrimaryContainer to Material3Tokens.OnPrimaryContainer
+                FileFormatRegistry.family(value.name) in listOf(FileFamily.Audio, FileFamily.Video, FileFamily.Image) ->
+                    Material3Tokens.TertiaryContainer to Material3Tokens.OnTertiaryContainer
+                else -> Material3Tokens.SecondaryContainer to Material3Tokens.OnSecondaryContainer
             }
-        }
-    }
-
-    /** 网格视图条目：居中图标 + 两行文件名；选中态与列表视图共用 selectedPaths。 */
-    private inner class FileGridHolder(private val cell: LinearLayout) : RecyclerView.ViewHolder(cell) {
-        private lateinit var entry: AndroidFileManagerController.FileEntry
-        private var thumbGeneration = 0
-        private val glyph = ImageView(activity).apply {
-            scaleType = ImageView.ScaleType.CENTER_INSIDE
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        }
-        private val name = TextView(activity).apply {
-            textSize = 10.5f
-            setTextColor(Material3Tokens.OnSurface)
-            gravity = Gravity.CENTER
-            maxLines = 2
-            ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
-        }
-        private val check = MaterialCheckBox(activity).apply {
-            visibility = View.GONE
-            isClickable = false
-            isFocusable = false
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        }
-
-        init {
-            cell.apply {
-                orientation = VERTICAL
-                gravity = Gravity.CENTER
-                setPadding(dp(8), dp(10), dp(8), dp(10))
-                layoutParams = RecyclerView.LayoutParams(-1, dp(132))
-                setOnClickListener {
-                    if (multiSelectMode) { toggleSelected(entry); return@setOnClickListener }
-                    when {
-                        entry.isDirectory -> navigate(entry.path)
-                        selectionMode?.multiple == true -> togglePickerSelection(entry)
-                        selectionMode != null -> selectForPreview(entry)
-                        previewVisible && previewEntry?.path == entry.path -> openFile(entry)
-                        previewVisible -> selectForPreview(entry)
-                        else -> openFile(entry)
-                    }
-                }
-                setOnLongClickListener {
-                    if (selectionMode != null) return@setOnLongClickListener false
-                    if (fileClipboard != null) showEntryMenu(this, entry) else toggleSelected(entry)
-                    true
-                }
-                setOnContextClickListener {
-                    if (selectionMode != null) false else { showEntryMenu(this, entry); true }
-                }
-            }
-            cell.addView(FrameLayout(activity).apply {
-                addView(glyph, FrameLayout.LayoutParams(dp(62), dp(62)))
-                addView(check, FrameLayout.LayoutParams(dp(32), dp(32), Gravity.TOP or Gravity.END))
-            }, LayoutParams(dp(62), dp(62)).apply { bottomMargin = dp(8) })
-            cell.addView(name, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-        }
-
-        fun bind(value: AndroidFileManagerController.FileEntry) {
-            entry = value
-            bindThumbnail(value)
-            val pickerSelected = selectionMode?.multiple == true && pickerSelection.containsKey(entry.path)
-            cell.contentDescription = if (pickerSelected) activity.getString(R.string.app_file_picker_selected, entry.name)
-                else "${if (entry.isDirectory) "文件夹" else "文件"} ${entry.name}"
-            name.text = entry.name
-            name.alpha = if (entry.hidden) 0.64f else 1f
-            val selected = selectedPaths.contains(entry.path) || pickerSelected
-            val singleSelected = selectionMode?.multiple == false && pickerSelection.containsKey(entry.path)
-            check.visibility = if (selectionMode?.multiple == true && !entry.isDirectory) View.VISIBLE else View.GONE
-            check.isChecked = pickerSelected
-            cell.isActivated = selected || singleSelected
-            cell.isSelected = pickerSelected || singleSelected
-            cell.background = if (selected) {
-                Material3Tokens.surface(Material3Tokens.SecondaryContainer, dp(16))
-            } else if (singleSelected || (previewVisible && selectionMode == null && previewEntry?.path == entry.path)) {
-                Material3Tokens.surface(Material3Tokens.SurfaceContainerHigh, dp(16))
-            } else Material3Tokens.ripple(Color.TRANSPARENT, dp(16))
-        }
-
-        private fun bindThumbnail(value: AndroidFileManagerController.FileEntry) {
-            val generation = ++thumbGeneration
-            glyph.scaleType = ImageView.ScaleType.CENTER_INSIDE
-            glyph.setPadding(0, 0, 0, 0)
-            glyph.background = null
-            val iconRes = if (value.isDirectory) R.drawable.ic_folder_24 else FileFormatRegistry.iconRes(value.name)
-            glyph.setImageResource(iconRes)
-            glyph.imageTintList = android.content.res.ColorStateList.valueOf(
-                if (value.isDirectory) Material3Tokens.Primary else Material3Tokens.OnSurfaceVariant,
-            )
+            card.setCardBackgroundColor(fill)
+            glyph.setImageResource(if (value.isDirectory) R.drawable.ic_folder_24 else FileFormatRegistry.iconRes(value.name))
+            glyph.imageTintList = ColorStateList.valueOf(tint)
+            glyph.isVisible = true
+            if (!grid) glyph.setPadding(dp(5), dp(5), dp(5), dp(5))
+            thumbnail.setImageDrawable(null)
             if (value.isDirectory) return
-            thumbnailLoader.load(value.path, value.name, value.modifiedAt, value.size, dp(112)) { bitmap ->
+            thumbnailLoader.load(value.path, value.name, value.modifiedAt, value.size, dp(if (grid) 112 else 64)) { bitmap ->
                 if (generation != thumbGeneration || bitmap == null) return@load
-                glyph.imageTintList = null
-                glyph.setImageBitmap(bitmap)
-                glyph.scaleType = if (thumbnailLoader.kindOf(value.name) == FileThumbnailLoader.Kind.Apk) {
-                    ImageView.ScaleType.CENTER_INSIDE
-                } else {
-                    ImageView.ScaleType.CENTER_CROP
-                }
-                glyph.background = Material3Tokens.surface(Color.TRANSPARENT, dp(10))
-                glyph.clipToOutline = true
+                thumbnail.scaleType = if (thumbnailLoader.kindOf(value.name) == FileThumbnailLoader.Kind.Apk)
+                    ImageView.ScaleType.CENTER_INSIDE else ImageView.ScaleType.CENTER_CROP
+                thumbnail.setImageBitmap(bitmap)
+                glyph.isVisible = false
             }
         }
     }
@@ -1230,15 +1540,6 @@ class FileManagerPanel(
         return started
     }
 
-    private fun valueCell(value: String): TextView = TextView(activity).apply {
-        text = value
-        textSize = 9f
-        setTextColor(Material3Tokens.OnSurfaceVariant)
-        gravity = Gravity.CENTER_VERTICAL
-        maxLines = 1
-        ellipsize = android.text.TextUtils.TruncateAt.END
-    }
-
     private fun showLoading(message: String) {
         if (directoryAdapter.itemCount == 0) {
             listMessageHost.removeAllViews()
@@ -1249,7 +1550,7 @@ class FileManagerPanel(
     }
 
     private fun renderError(message: String) {
-        if (selectionMode != null && previewEntry != null) clearPreview()
+        if (previewEntry != null) clearPreview()
         directoryAdapter.submitList(emptyList())
         listMessageHost.removeAllViews()
         val box = LinearLayout(activity).apply {
@@ -1337,7 +1638,8 @@ class FileManagerPanel(
     }
 
     private fun syncAccessBarVisibility() {
-        accessBar.visibility = if (ultraCompactPickerLayout || shortLayout && accessButton.visibility != View.VISIBLE) View.GONE else View.VISIBLE
+        accessBar.isVisible = !ultraCompactPickerLayout && !shortLayout && accessButton.isVisible
+        TooltipCompat.setTooltipText(statusView, accessText.text)
     }
 
     private fun requestRestrictedAccess() {
@@ -1349,7 +1651,7 @@ class FileManagerPanel(
         }
     }
 
-        private fun materialNameInput(label: String, initialValue: String = ""): Pair<TextInputLayout, TextInputEditText> {
+    private fun materialNameInput(label: String, initialValue: String = ""): Pair<TextInputLayout, TextInputEditText> {
         // 新建文件夹 / 重命名共用的 Material 描边胶囊输入框。
         val layout = MaterialSurfaceControls.inputField(activity, hint = label, contentDescription = label)
         val input = requireNotNull(layout.editText as? TextInputEditText)
@@ -1431,6 +1733,10 @@ class FileManagerPanel(
         multiSelectMode = true
         selectedPaths.clear()
         batchBar.visibility = View.VISIBLE
+        if (mobile) {
+            syncSearchVisibility()
+            syncPreviewLayout()
+        }
         updatePasteButton()
         updateBatchBarState()
         directoryAdapter.notifyItemRangeChanged(0, directoryAdapter.itemCount)
@@ -1440,6 +1746,10 @@ class FileManagerPanel(
         multiSelectMode = false
         selectedPaths.clear()
         if (::batchBar.isInitialized) batchBar.visibility = View.GONE
+        if (mobile) {
+            syncSearchVisibility()
+            syncPreviewLayout()
+        }
         if (::statusView.isInitialized && baseStatusText.isNotEmpty()) statusView.text = baseStatusText
         directoryAdapter.notifyItemRangeChanged(0, directoryAdapter.itemCount)
     }
@@ -1472,6 +1782,7 @@ class FileManagerPanel(
             selectAllButton.tooltipText = selectAllButton.contentDescription
         }
         if (multiSelectMode) {
+            syncMobileTitle()
             statusView.text = when {
                 selectedPaths.isNotEmpty() -> "已选择 ${selectedPaths.size} 项"
                 baseStatusText.isNotEmpty() -> baseStatusText
@@ -1635,7 +1946,16 @@ class FileManagerPanel(
                     }
                 })
             }
+            if (entry.isDirectory && !mobile) {
+                onOpenDirectoryTab?.let { open ->
+                    add(KotlinDesignActionMenu.Item(13, activity.getString(R.string.files_tab_open_directory),
+                        iconRes = R.drawable.ic_add_24) { open(entry.path) })
+                }
+            }
             if (!entry.isDirectory) {
+                if (!previewVisible && !compactPreview && (mobile || !shortLayout)) {
+                    add(KotlinDesignActionMenu.Item(12, "预览", iconRes = R.drawable.ic_info_24) { openCompactPreview(entry) })
+                }
                 add(KotlinDesignActionMenu.Item(1, "打开", iconRes = R.drawable.ic_open_24) { openFile(entry) })
                 add(KotlinDesignActionMenu.Item(5, "打开方式", iconRes = R.drawable.ic_open_24) { openFile(entry, choose=true) })
             }
@@ -1658,6 +1978,7 @@ class FileManagerPanel(
     }
 
     private fun openFile(entry: AndroidFileManagerController.FileEntry, choose: Boolean = false) {
+        stopPreviewVideo()
         statusView.text = "正在准备打开 ${entry.name}…"
         controller.prepareForOpen(entry) { result ->
             result.onSuccess { file ->
@@ -1681,7 +2002,7 @@ class FileManagerPanel(
         }
         selectionMode?.onSelectionChanged?.invoke(listOf(entry))
         directoryAdapter.notifyItemRangeChanged(0, directoryAdapter.itemCount)
-        showPreview(entry)
+        if (previewVisible || compactPreview) MaterialSurfaceControls.crossFade(previewContent) { showPreview(entry) }
     }
 
     private fun togglePickerSelection(entry: AndroidFileManagerController.FileEntry) {
@@ -1689,10 +2010,14 @@ class FileManagerPanel(
         previewEntry = entry
         selectionMode?.onSelectionChanged?.invoke(pickerSelection.values.toList())
         directoryAdapter.notifyItemRangeChanged(0, directoryAdapter.itemCount)
-        showPreview(entry)
+        if (previewVisible) MaterialSurfaceControls.crossFade(previewContent) { showPreview(entry) }
     }
 
     private fun clearPreview() {
+        if (compactPreview) {
+            compactPreview = false
+            syncPreviewLayout()
+        }
         val old = previewEntry
         if (old != null && selectionMode?.multiple == false && pickerSelection.remove(old.path) != null) {
             selectionMode.onSelectionChanged(emptyList())
@@ -1707,13 +2032,31 @@ class FileManagerPanel(
         previewGeneration++
         stopPreviewVideo()
         previewContent.removeAllViews()
+        previewScroll.isVisible = entry != null
+        previewActions.isVisible = entry != null && selectionMode == null
         if (entry == null) {
             previewName.text = "预览"
             previewInfo.text = "选择文件以预览"
-            previewContent.addView(previewGlyph(FileFormatRegistry.iconRes(""), dp(56)), FrameLayout.LayoutParams(dp(56), dp(56), Gravity.CENTER))
+            previewContent.addView(ImageView(activity).apply {
+                setImageResource(R.drawable.files_ui_peek_no_preview_shape)
+                scaleType = ImageView.ScaleType.FIT_CENTER
+            }, FrameLayout.LayoutParams(dp(164), dp(164), Gravity.CENTER))
+            previewContent.addView(previewGlyph(FileFormatRegistry.iconRes(""), dp(56)))
+            previewContent.addView(TextView(activity).apply {
+                text = "选择文件以预览"
+                textSize = 14f
+                gravity = Gravity.CENTER
+                setTextColor(Material3Tokens.OnSurfaceVariant)
+                setPadding(0, 0, 0, dp(16))
+            }, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
             return
         }
+        if (!previewVisible && !compactPreview) return
         previewName.text = entry.name
+        previewDate.text = formatDate(entry.modifiedAt).ifEmpty { "未知" }
+        previewPath.text = compactPath(File(entry.path).parent ?: currentPath)
+        TooltipCompat.setTooltipText(previewPath, previewPath.text)
+        previewScroll.scrollTo(0, 0)
         if (entry.isDirectory) {
             previewInfo.text = "文件夹"
             previewContent.addView(previewGlyph(R.drawable.ic_folder_24, dp(56)), FrameLayout.LayoutParams(dp(56), dp(56), Gravity.CENTER))
@@ -1769,56 +2112,8 @@ class FileManagerPanel(
     }
 
     private fun renderVideoPreview(entry: AndroidFileManagerController.FileEntry) {
-        val box = FrameLayout(activity)
-        val video = VideoView(activity).apply {
-            setVideoURI(Uri.fromFile(File(entry.path)))
-            setOnPreparedListener { player ->
-                player.isLooping = false
-                runCatching { seekTo(1) }
-            }
-            setOnCompletionListener { updateVideoButton(false) }
-            setOnErrorListener { _, _, _ ->
-                updateVideoButton(false)
-                true
-            }
-        }
-        previewVideo = video
-        box.addView(video, FrameLayout.LayoutParams(-1, -1))
-        val play = MaterialButton(activity).apply {
-            text = ""
-            isAllCaps = false
-            contentDescription = "播放视频"
-            setIconResource(R.drawable.ic_play_arrow_24)
-            iconGravity = MaterialButton.ICON_GRAVITY_TEXT_START
-            iconPadding = 0
-            iconSize = dp(26)
-            iconTint = android.content.res.ColorStateList.valueOf(Material3Tokens.OnSurface)
-            backgroundTintList = android.content.res.ColorStateList.valueOf(Material3Tokens.PrimaryContainer)
-            rippleColor = android.content.res.ColorStateList.valueOf(ColorUtils.setAlphaComponent(Material3Tokens.Primary, 72))
-            cornerRadius = dp(24)
-            minWidth = dp(48)
-            minimumWidth = dp(48)
-            minHeight = dp(48)
-            minimumHeight = dp(48)
-            insetTop = 0
-            insetBottom = 0
-            setPadding(0, 0, 0, 0)
-            setOnClickListener {
-                if (video.isPlaying) {
-                    video.pause()
-                    updateVideoButton(false)
-                } else {
-                    video.start()
-                    updateVideoButton(true)
-                }
-            }
-        }
-        previewVideoButton = play
-        box.addView(
-            play,
-            FrameLayout.LayoutParams(dp(48), dp(48), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(10) },
-        )
-        previewContent.addView(box, FrameLayout.LayoutParams(-1, -1))
+        val video = FileVideoPreview(activity, entry) { error -> previewInfo.text = error }
+        previewContent.addView(video, FrameLayout.LayoutParams(-1, -1))
     }
 
     private fun previewGlyph(iconRes: Int, size: Int): ImageView = ImageView(activity).apply {
@@ -1829,20 +2124,8 @@ class FileManagerPanel(
         layoutParams = FrameLayout.LayoutParams(size, size, Gravity.CENTER)
     }
 
-    private fun updateVideoButton(playing: Boolean) {
-        previewVideoButton?.let { button ->
-            button.setIconResource(if (playing) R.drawable.ic_pause_24 else R.drawable.ic_play_arrow_24)
-            button.contentDescription = if (playing) "暂停视频" else "播放视频"
-        }
-    }
-
     private fun stopPreviewVideo() {
-        previewVideo?.let { video ->
-            runCatching { video.stopPlayback() }
-            video.setVideoURI(null)
-        }
-        previewVideo = null
-        previewVideoButton = null
+        if (::previewContent.isInitialized) (previewContent.getChildAt(0) as? FileVideoPreview)?.stop()
     }
 
     private fun showFileDetails(entry: AndroidFileManagerController.FileEntry) {
@@ -1883,9 +2166,11 @@ class FileManagerPanel(
         val location = placeList.filter { normalizedCurrent == it.path || normalizedCurrent.startsWith(it.path + File.separator) }
             .maxByOrNull { it.path.length }
         locationPicker.setText(if (shortLayout) compactPath(currentPath) else location?.label.orEmpty(), false)
+        syncMobileTitle()
         var selectedRow: View? = null
         locationButtons.forEach { (path, item) ->
-            val selected = File(path).absolutePath == normalizedCurrent
+            val selected = location?.path == path
+            item.row.isSelected = selected
             item.label.setTextColor(if (selected) Material3Tokens.OnPrimaryContainer else Material3Tokens.OnSurfaceVariant)
             item.label.typeface = if (selected) android.graphics.Typeface.DEFAULT_BOLD else android.graphics.Typeface.DEFAULT
             item.icon.imageTintList = android.content.res.ColorStateList.valueOf(
@@ -1894,13 +2179,16 @@ class FileManagerPanel(
             if (selected) selectedRow = item.row
         }
         val row = selectedRow
-        if (row != null && row.parent === sidebarRows) {
-            sidebarHighlight?.moveTo(row.top.toFloat(), row.height.coerceAtLeast(dp(40)), animate = true)
+        if (row != null && row.parent === sidebarRows && row.height > 0) {
+            sidebarHighlight?.moveTo(row.top.toFloat(), row.height, animate = true)
+        } else {
+            sidebarHighlight?.visibility = INVISIBLE
         }
     }
 
     private fun updateNavigationButtons() {
         setActionEnabled(backButton, history.isNotEmpty())
+        setActionEnabled(forwardButton, forwardHistory.isNotEmpty())
         setActionEnabled(upButton, currentParentPath != null)
     }
 
@@ -1919,32 +2207,38 @@ class FileManagerPanel(
         viewToggleButton.contentDescription = if (gridMode) "切换为列表视图" else "切换为网格视图"
         androidx.appcompat.widget.TooltipCompat.setTooltipText(viewToggleButton, viewToggleButton.contentDescription)
         viewToggleButton.setIconResource(if (gridMode) R.drawable.ic_view_list_24 else R.drawable.ic_view_grid_24)
-        columnHeader.visibility = if (gridMode || shortLayout) View.GONE else View.VISIBLE
+        columnHeader.isVisible = !gridMode && detailedList
+        val first = (listView.layoutManager as LinearLayoutManager).findFirstVisibleItemPosition()
         MaterialSurfaceControls.crossFade(listHost) {
             listView.layoutManager = if (gridMode) {
-                GridLayoutManager(activity, gridSpanCount.coerceAtLeast(2))
+                GridLayoutManager(activity, gridSpanCount)
             } else {
                 LinearLayoutManager(activity)
             }
             directoryAdapter.notifyDataSetChanged()
+            if (first >= 0) listView.scrollToPosition(first)
         }
     }
 
-    /** 按可用宽度换算网格列数（最小 148dp 一格），仅在变化时重建布局管理器。 */
-    private fun syncGridSpan(width: Int) {
-        if (width <= 0) return
-        val columns = (width / dp(148)).coerceIn(2, 8)
+    private fun syncGridSpan(width: Int, scale: Float) {
+        val target = resources.getDimensionPixelSize(R.dimen.grid_width_m3) +
+            2 * resources.getDimensionPixelSize(R.dimen.grid_item_margin_m3)
+        val columns = (width / (target * scale.coerceAtMost(1.5f))).toInt().coerceAtLeast(1)
         if (columns == gridSpanCount) return
         gridSpanCount = columns
-        val manager = listView.layoutManager
-        if (gridMode && manager is GridLayoutManager) manager.spanCount = columns
+        (listView.layoutManager as? GridLayoutManager)?.spanCount = columns
     }
 
-        private fun searchInputOrNull(): TextInputEditText? = if (::searchInput.isInitialized) searchInput else null
+    private fun searchInputOrNull(): TextInputEditText? = if (::searchInput.isInitialized) searchInput else null
 
     private fun compactPath(path: String): String {
         val root = controller.sharedRoot.absolutePath
         val trash = controller.trashRoot.absolutePath
+        val documents = controller.documentsRoot.absolutePath
+        if (path == documents) return "应用文档"
+        if (path.startsWith(documents + File.separator)) {
+            return "应用文档 › ${path.removePrefix(documents + File.separator).replace(File.separator, " › ")}"
+        }
         if (path == trash) return "回收站"
         if (path.startsWith(trash + File.separator)) {
             return "回收站 › ${path.removePrefix(trash + File.separator).replace(File.separator, " › ")}"

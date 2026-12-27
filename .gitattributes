@@ -9,6 +9,29 @@
 /app/src/main/res/layout/item_doc_inflated_message_content.xml -text -whitespace
 /app/src/main/res/drawable/empty_m3.xml -text -whitespace
 /app/src/main/res/drawable/empty_search.xml -text -whitespace
+/app/src/main/res/layout/remote_ui_bookmark.xml -text -whitespace
+/app/src/main/assets/licenses/freerdp/LICENSE -text -whitespace
+/app/src/main/res/layout/winlator_shortcut_list_item.xml -text -whitespace
+/app/src/main/assets/licenses/winlator/LICENSE -text -whitespace
+/app/src/main/assets/office/jsuites/*.css -text -whitespace
+/app/src/main/assets/licenses/jsuites/LICENSE -text -whitespace
+/app/src/chromium/*.css -text -whitespace
+/app/src/main/assets/licenses/chromium/LICENSE -text -whitespace
+/app/src/main/assets/termux-extra-keys.txt -text -whitespace
+/app/src/main/java/io/github/androiddesktop/media/imagetoolbox/DomainAspectRatio.kt -text -whitespace
+/app/src/main/assets/licenses/media_ui_imagetoolbox/LICENSE -text -whitespace
+/app/src/main/res/layout/media_ui_item_frame.xml -text -whitespace
+/app/src/main/res/drawable/files_ui_*.xml -text -whitespace
+/app/src/main/res/color/files_ui_*.xml -text -whitespace
+/app/src/main/res/layout/files_ui_item_*.xml -text -whitespace
+/app/src/main/res/drawable/selection_circle.xml -text -whitespace
+/app/src/main/res/drawable/circle_button_background_m3.xml -text -whitespace
+/app/src/main/res/drawable/icon_check_background.xml -text -whitespace
+/app/src/main/res/layout/files_ui_get_info_item_m3.xml -text -whitespace
+/app/src/main/res/layout/files_ui_breadcrumb_path_item.xml -text -whitespace
+/app/src/main/res/layout/ide_ui_*.xml -text -whitespace
+/app/src/main/res/layout/material_ui_filter_chip.xml -text -whitespace
+/app/src/main/assets/licenses/ide_ui/LICENSE -text -whitespace
 /app/src/main/assets/licenses/junrar/LICENSE.txt -text -whitespace
 /app/src/main/assets/licenses/slf4j/LICENSE.txt -text -whitespace
 /app/src/main/assets/licenses/desugar_jdk_libs/*.txt -text -whitespace
@@ -16,3 +39,9 @@
 # Preserve the versioned AinaVol assets byte for byte.
 /app/src/main/assets/ainavol/ainavol-siwc-*.json -text
 /app/src/main/assets/neko-web-app/ainavol-web-bridge-*.js -text
+/app/src/fileTabs/*.xaml -text -whitespace
+/app/src/main/assets/licenses/file-tabs/LICENSE-* -text -whitespace
+/app/src/main/assets/ide-ui-desktop/*.json -text -whitespace
+/app/src/main/assets/licenses/ide_ui_desktop/LICENSE.txt -text -whitespace
+/app/src/main/assets/media-ui-desktop/*/* -text -whitespace
+/app/src/main/assets/licenses/media_ui_desktop_*/* -text -whitespace

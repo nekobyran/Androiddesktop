@@ -355,6 +355,7 @@ private fun MainActivity.DesktopHost.buildColumnView(window: DesktopWindow, init
                 this,
                 kind,
                 window.app.label,
+                dialogs = this,
                 onOpen = {
                     // 需求 09：文本应用同时可选 Office/PDF，文本进文本编辑器，其余交给统一文件路由。
                     val document = kind == BuiltinMediaKind.Text
@@ -768,12 +769,18 @@ internal fun MainActivity.DesktopHost.createManagedWindow(id: Int, content: View
         chromeStyle = if (desktopWindowModeActive()) DesktopWindowChromeStyle.TitleBar else customization.windowChromeStyle,
         titleBarHeightDp = customization.windowTitleBarHeightDp,
         integratedControls = windowApps[id]?.let(::isHostedToolApp) == true && id !in aswViews && id !in remoteHostViews,
-        integratedControlsInset = desktopWindowModeActive() &&
-            windowApps[id]?.let { isAgentApp(it) || isIdeApp(it) || isFileManagerApp(it) } == true,
+        // The same window may be opened on the phone and restored to desktop later.
+        // Mobile fullscreen temporarily removes this inset together with the window buttons.
+        integratedControlsInset = windowApps[id]?.let { app ->
+            isAgentApp(app) || isIdeApp(app) || isFileManagerApp(app) || isBrowserApp(app) ||
+                isOfficeApp(app) || isMarketApp(app) || isTerminalApp(app) || mediaKind(app) != null ||
+                app.packageName == capturePackage || app.packageName == aswPackage || app.packageName == remoteHostPackage
+        } == true,
         immersiveControls = windowApps[id]?.let(::mediaKind) in setOf(BuiltinMediaKind.Image, BuiltinMediaKind.Video),
     ).apply {
         tag = id
         tiledMove = tileDrag
+        content.applyBuiltinDisplayMode(customization.displayMode)
         setContent(content)
         if (settingsPanels.containsKey(id)) background.alpha = 0
         setTitleBarEffects(
@@ -809,8 +816,11 @@ internal fun MainActivity.DesktopHost.updateMobileHostedWindows(enabled: Boolean
     with(hostActivity) {
         columnViews.forEach { (id, view) ->
             val app = windowApps[id]
-            if (app != null && isHostedToolApp(app) && !app.packageName.startsWith(internalDialogPackagePrefix)) {
-                (view as? BorderlessDesktopWindow)?.let { setMobileHostedFullscreen(id, it, enabled) }
+            if (app != null && isHostedToolApp(app)) {
+                view.applyBuiltinDisplayMode(customization.displayMode)
+                if (!app.packageName.startsWith(internalDialogPackagePrefix)) {
+                    (view as? BorderlessDesktopWindow)?.let { setMobileHostedFullscreen(id, it, enabled) }
+                }
             }
         }
         windowLayer.post {

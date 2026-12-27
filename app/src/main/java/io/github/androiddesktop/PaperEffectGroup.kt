@@ -1,7 +1,10 @@
 package io.github.androiddesktop
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.text.TextUtils
 import android.view.Gravity
@@ -11,6 +14,7 @@ import android.widget.LinearLayout
 import android.widget.LinearLayout.LayoutParams
 import android.widget.TextView
 import io.github.androiddesktop.Material3Tokens as M3
+import java.nio.IntBuffer
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
@@ -77,15 +81,33 @@ internal open class SettingsSegmentGroup<T>(
         androidx.appcompat.widget.AppCompatTextView(context) {
         private val painter = SettingsCornerPainter(context.assets)
         private val box = object : GradientDrawable() {
+            private val edgePaint = Paint().apply { isFilterBitmap = false }
+            private val area = Rect()
+            private var backgroundFrame: Bitmap? = null
+
             override fun draw(canvas: Canvas) {
-                // Android scales the display list after recording. Keep the vector
-                // outline during motion so a cached bitmap is never resampled.
-                if (scaleX != 1f) {
-                    super.draw(canvas)
-                    return
-                }
+                if (bounds.isEmpty) return
                 val radii = requireNotNull(cornerRadii)
                 val fill = requireNotNull(color).defaultColor
+                if (scaleX != 1f) {
+                    val pixels = DesktopCoreNative.segmentPixels(
+                        bounds.width(), bounds.height(), radii[0], radii[2], scaleX, fill
+                    )
+                    area.set(bounds)
+                    area.inset(-1, -1)
+                    val frame = backgroundFrame?.takeIf { it.width == area.width() && it.height == area.height() }
+                        ?: Bitmap.createBitmap(area.width(), area.height(), Bitmap.Config.ARGB_8888)
+                            .also { backgroundFrame = it }
+                    frame.copyPixelsFromBuffer(IntBuffer.wrap(pixels))
+                    // The raster already includes the spring. Cancel only the View scale for
+                    // this background; the label and touch target still follow the View.
+                    val save = canvas.save()
+                    canvas.scale(1f / scaleX, 1f / scaleY, bounds.exactCenterX(), bounds.exactCenterY())
+                    canvas.drawBitmap(frame, null, area, edgePaint)
+                    canvas.restoreToCount(save)
+                    return
+                }
+                backgroundFrame = null
                 fun paintSide(radius: Float) =
                     painter.draw(canvas, bounds, radius, radius, 0f, fill, 0, 0)
                 if (radii[0] == radii[2]) {
@@ -117,9 +139,9 @@ internal open class SettingsSegmentGroup<T>(
             }
         }
         private val bounce = SegmentMotion(curves.clickBounce, 1.0, ::segmentNumber) {
-            if ((scaleX == 1f) != (it.toFloat() == 1f)) invalidate()
             scaleX = it.toFloat()
             scaleY = scaleX
+            invalidate()
         }
         private val backgroundMotion = SegmentMotion(curves.effects, 0, ::segmentColor, box::setColor)
         private val textMotion = SegmentMotion(curves.effects, 0, ::segmentColor, ::setTextColor)

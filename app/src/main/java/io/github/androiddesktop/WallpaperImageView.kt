@@ -35,7 +35,24 @@ internal class WallpaperImageView(context: Context) : ImageView(context) {
             scaleType = WallpaperRenderSettings(scaleMode = value).imageScaleType()
         }
 
+    var canvasMask: CanvasWallpaperMask? = null
+        set(value) {
+            if (field === value) return
+            field = value
+            invalidate()
+        }
+
+    // The source includes the letterbox background. Applying the mask just to
+    // onDraw would leave opaque black in front of the outgoing wallpaper.
+    override fun draw(canvas: Canvas) {
+        val mask = canvasMask
+        if (mask == null) drawSource(canvas) else mask.draw(canvas)
+    }
+
+    fun drawSource(canvas: Canvas) = super.draw(canvas)
+
     override fun setImageDrawable(drawable: Drawable?) {
+        canvasMask = null
         if (sampled != null && (drawable as? BitmapDrawable)?.bitmap !== sampled) {
             sampled = null
             paint.shader = null

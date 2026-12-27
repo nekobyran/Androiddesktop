@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Androiddesktop · 桌面与手机界面</title>
+<style>
+:root{color-scheme:light dark;--paper:#f2f1f5;--panel:#fff;--line:#dad8e1;--fg:#1b1b20;--hint:#575563;--main:#534285;--tint:#ede7ff}
+@media(prefers-color-scheme:dark){:root{--paper:#151419;--panel:#201f25;--line:#3d3a44;--fg:#f4f2f7;--hint:#c7c4d0;--main:#d0bcff;--tint:#41325d}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--fg);font:15px/1.5 system-ui,"Microsoft YaHei",sans-serif}
+header,nav,.tools,.choice,output{display:flex;align-items:center}
+header,.tools{justify-content:space-between;gap:16px}
+header{padding:16px 24px;background:var(--panel);border-bottom:1px solid var(--line)}
+h1{margin:0;font-size:18px;letter-spacing:.01em}
+h1 span{color:var(--hint);font-size:14px;font-weight:400;margin-left:14px}
+a{color:var(--main);text-underline-offset:4px;white-space:nowrap}
+main{display:grid;grid-template-columns:188px minmax(0,1fr);height:calc(100dvh - 60px)}
+nav{display:block;padding:18px 10px;overflow:auto}
+h2{color:var(--hint);font-size:12px;margin:18px 14px 6px;letter-spacing:.12em}
+h2:first-child{margin-top:0}
+button{cursor:pointer;font:inherit;color:inherit;padding:9px 14px;border:0;background:transparent;border-radius:22px}
+button:hover{background:var(--line)}
+button:focus-visible,a:focus-visible,.frame:focus-visible{outline:3px solid var(--main);outline-offset:-3px}
+button[aria-pressed=true]{background:var(--tint);color:var(--main);font-weight:600}
+nav button{display:block;width:100%;text-align:left;white-space:nowrap}
+section{background:var(--panel);border:1px solid var(--line);border-radius:16px;overflow:hidden;margin:16px 20px 20px 0;display:flex;flex-direction:column}
+.tools{padding:14px 18px;flex-wrap:wrap}
+.choice{border:1px solid var(--line);padding:3px;border-radius:28px}
+.choice button{min-width:84px;padding:7px 18px}
+output{gap:18px;font-size:13px;color:var(--hint);font-variant-numeric:tabular-nums}
+.frame{overflow:auto;flex:1;min-height:0;background:var(--paper);border-block:1px solid var(--line);overscroll-behavior:contain}
+img{display:block;max-width:none;margin-inline:auto}
+footer{padding:12px 18px;color:var(--hint);font-size:13px}
+@media(max-width:800px){
+ header{padding:12px 14px}
+ h1 span{display:none}
+ main{height:calc(100dvh - 52px);display:flex;flex-direction:column}
+ nav{display:flex;gap:4px;flex-shrink:0;overflow:auto;padding:8px}
+ nav h2{display:none}
+ nav button{width:auto}
+ section{flex:1;margin:0;border-radius:0}
+ .tools{gap:10px;padding:10px 12px}
+ output{gap:8px}
+}
+</style>
+<header><h1>Androiddesktop<span>桌面与手机界面</span></h1><a href="../../main/requirements/material-apps.md">参照项目和许可</a></header>
+<main>
+<nav aria-label="选择应用和画面"></nav>
+<section aria-label="界面原图">
+ <div class="tools">
+  <div class="choice" role="group" aria-label="显示形态">
+   <button id="desktop">桌面</button><button id="phone">手机</button>
+  </div>
+  <output aria-live="polite"><span id="dimensions"></span><a id="source" target="_blank" rel="noopener">打开原图</a></output>
+ </div>
+ <div class="frame" tabindex="0" aria-label="滚动查看原图"><img alt=""></div>
+ <footer></footer>
+</section>
+</main>
+<script>
+const groups = [
+ ['文件', [
+  ['目录标签','files-ui-desktop-tabs','files-ui-mobile-tabs','桌面标签栏和手机位置抽屉都能切换已打开的目录。'],
+  ['路径与位置','files-ui-desktop-address','files-ui-mobile-drawer','桌面输入完整路径，手机打开位置抽屉。'],
+  ['文件浏览','files-ui-preview','files-ui-mobile-landscape','同一窗口尺寸。桌面显示停靠预览，手机一次打开一页。'],
+  ['文件窗口','files-ui-desktop-window','files-ui-phone-window','同一窗口从手机全屏切回桌面，恢复窗控区域。'],
+  ['文件选择器','files-ui-picker','files-ui-mobile-picker','同一组选中文件，手机通过抽屉选择位置。'],
+  ['单列目录','files-ui-narrow','files-ui-mobile','窄桌面保留顶部标签，手机提供底部操作。'],
+  ['真机局部','real-file-tabs','real-file-selection','Android 12 独立包。桌面截取多目录标签栏，手机截取长按后的多选界面。']
+ ]],
+ ['媒体', [
+  ['图片裁剪','media_ui_crop','media_ui_image_phone','宽桌面按左右分区，手机横屏仍使用底部工具。'],
+  ['照片调色','media_ui_color_desktop','media_ui_color_phone','同宽窗口显示同一张照片，保留裁剪比例。'],
+  ['视频播放','media_ui_video_desktop_wide','media_ui_video_phone','同宽播放窗口。纯色画面来自红绿各一段的测试视频。'],
+  ['视频剪辑','media_ui_edit_desktop_wide','media_ui_edit_phone','同宽剪辑窗口。桌面停靠时间线和速度工具，手机展开片段操作。'],
+  ['音乐播放','media_ui_music_desktop','media_ui_music_phone','桌面使用 Museeks 缺省封面，手机保留底部播放键。']
+ ]],
+ ['IDE', [
+  ['项目列表','ide-projects','ide-phone-projects','工程列表和创建入口。'],
+  ['编辑器','ide-desktop-same-width','ide-phone-editor','同一宽度、同一份未保存草稿。桌面同时显示资源管理器，手机切至单页编辑。'],
+  ['文件树','ide-tree','ide-phone-tree','窄桌面打开工程面板，手机切至文件页。'],
+  ['输出面板','ide-output','ide-phone-output','两种窗口均能查看命令输出。']
+ ]],
+ ['其他应用', [
+  ['文本编辑','text-desktop','text-phone','编辑命令随形态切换到顶部或底部。'],
+  ['文档','office-text','office-text-phone','同一文档编辑器中的工具栏位置。'],
+  ['电子表格','office-spreadsheet','office-spreadsheet-phone','检查工作表切换和工具栏位置。'],
+  ['终端','terminal','terminal-phone','同宽窗口，手机使用更高的按键。'],
+  ['应用市场','catalog','catalog-phone-detail','手机用单页显示详情。'],
+  ['电脑窗口','window-catalog','window-phone','离线窗口列表，未连接外部电脑。'],
+  ['截图与录屏','capture','capture-phone','横向排列与纵向排列。'],
+  ['Windows 应用','windows-shortcuts','windows-phone','环境分类与快捷方式入口。']
+ ]]
+];
+const nav = document.querySelector('nav');
+const frame = document.querySelector('.frame');
+const img = frame.querySelector('img');
+const toggle = Array.from(document.querySelectorAll('.choice button'));
+const size = document.querySelector('#dimensions');
+const source = document.querySelector('#source');
+const screens = new Map();
+let page;
+let mode = 0;
+for (const [title, items] of groups) {
+ const heading = document.createElement('h2');
+ heading.textContent = title;
+ nav.append(heading);
+ for (const entry of items) {
+  const button = document.createElement('button');
+  button.textContent = entry[0];
+  button.setAttribute('aria-label', title + ' ' + entry[0]);
+  button.addEventListener('click', () => show(button, mode));
+  nav.append(button);
+  screens.set(button, entry);
+ }
+}
+function show(next, form) {
+ const samePage = next === page;
+ const x = samePage ? frame.scrollLeft : 0;
+ const y = samePage ? frame.scrollTop : 0;
+ page = next;
+ mode = form;
+ for (const button of screens.keys()) button.setAttribute('aria-pressed', String(button === page));
+ toggle.forEach((button, i) => button.setAttribute('aria-pressed', String(i === mode)));
+ const entry = screens.get(page);
+ img.alt = entry[0] + ' · ' + toggle[mode].textContent;
+ const path = 'ui-' + entry[1 + mode] + '.png';
+ source.href = path;
+ document.querySelector('footer').textContent = entry[3] + ' 原始像素显示，可在图内滚动。';
+ img.onload = () => {
+  size.textContent = img.naturalWidth + ' × ' + img.naturalHeight + ' px';
+  frame.scrollTo(x, y);
+ };
+ img.onerror = () => { size.textContent = '找不到原图 ' + path; };
+ img.src = path;
+}
+toggle.forEach((button, i) => button.addEventListener('click', () => show(page, i)));
+show(screens.keys().next().value, 0);
+</script>
+</html>

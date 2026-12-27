@@ -78,9 +78,10 @@ class BuiltinMediaTest {
     fun compactTextWindowKeepsAnEditableLineAndFindWorks() {
         val input = File(folder, "compact-text.txt").apply { writeText("第一行\n要查找的内容") }
         lateinit var panel: NativeTextEditorPanel
-        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+        withMigrationWindow { scenario ->
             scenario.onActivity { activity ->
                 panel = NativeTextEditorPanel(activity, activity, Uri.fromFile(input), input.name)
+                panel.applyBuiltinMode(DesktopDisplayMode.Desktop)
                 val density = activity.resources.displayMetrics.density
                 activity.addContentView(panel, ViewGroup.LayoutParams((640 * density).toInt(), (300 * density).toInt()))
             }
@@ -93,18 +94,34 @@ class BuiltinMediaTest {
             onMainAction {
                 assertEquals(input.name, bar.title)
                 assertEquals((64 * density).toInt(), bar.height)
-                val frame = android.graphics.Bitmap.createBitmap(panel.width, panel.height, android.graphics.Bitmap.Config.ARGB_8888)
-                panel.draw(android.graphics.Canvas(frame))
-                File(panel.context.filesDir, "text177.png").outputStream().use {
-                    assertTrue(frame.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
-                }
+                captureMediaPanel(panel, File(panel.context.filesDir, "text-desktop.png"))
+                panel.applyBuiltinMode(DesktopDisplayMode.Android)
+            }
+            val actions = field<View>(panel, "actionStrip")
+            await("bottom editing actions") {
+                onMain { !panel.isLayoutRequested && actions.top >= editor.bottom && actions.bottom == panel.height }
+            }
+            onMainAction {
+                assertEquals(input.name, bar.title)
+                captureMediaPanel(panel, File(panel.context.filesDir, "text-phone.png"))
                 panel.layoutParams = panel.layoutParams.apply {
                     width = (320 * density).toInt()
                     height = (160 * density).toInt()
                 }
             }
-            await("compact toolbar") {
+            await("compact phone toolbar") {
                 onMain { !panel.isLayoutRequested && bar.height == (48 * density).toInt() }
+            }
+            onMainAction {
+                assertTrue(editor.height >= editor.lineHeight + editor.paddingTop + editor.paddingBottom)
+                editor.text!!.append("！")
+                editor.setSelection(1)
+                panel.applyBuiltinMode(DesktopDisplayMode.Desktop)
+            }
+            await("compact desktop toolbar") { onMain { !panel.isLayoutRequested && actions.parent === bar } }
+            onMainAction {
+                assertEquals(1, editor.selectionStart)
+                assertTrue(editor.text.toString().endsWith("！") && panel.hasUnsavedChanges)
             }
             onMainAction {
                 assertTrue(bar.title.isNullOrEmpty())
@@ -116,7 +133,6 @@ class BuiltinMediaTest {
                 val searchPanel = field<View>(panel, "searchPanel")
                 clickButton(searchPanel, panel.context.getString(R.string.media_text_find_next))
                 assertEquals("要查找", editor.text!!.subSequence(editor.selectionStart, editor.selectionEnd).toString())
-                editor.text!!.append("！")
                 assertTrue(panel.hasUnsavedChanges)
                 panel.dispose()
             }

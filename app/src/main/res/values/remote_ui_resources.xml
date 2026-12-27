@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- FreeRDP's unmodified bookmark layout asks for this resource before binding. -->
+    <item name="ic_more_vert" type="drawable">@drawable/ic_browser_more_24</item>
+</resources>

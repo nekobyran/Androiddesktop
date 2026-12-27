@@ -1,0 +1,4 @@
+<resources>
+    <string name="media_pick_source">Open %1$s</string>
+    <string name="media_supported_formats">Supported formats</string>
+</resources>

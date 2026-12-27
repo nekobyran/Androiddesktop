@@ -206,6 +206,7 @@ window.addEventListener("message", (event) => {
 });
 
 function applyDisplayProfile(profile) {
+  document.documentElement.dataset.displayMode = profile.displayMode;
   document.documentElement.toggleAttribute("data-reduced-motion", profile.reducedMotion === true);
   const density = Number(profile.density);
   const width = Number(profile.widthPx);

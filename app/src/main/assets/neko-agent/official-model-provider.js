@@ -53,6 +53,13 @@ export const officialModelProvider = Object.freeze({
 });
 
 export function createModelProviderPage(host) {
+  if (!document.getElementById("model-provider-style")) {
+    const sheet = document.createElement("link");
+    sheet.id = "model-provider-style";
+    sheet.rel = "stylesheet";
+    sheet.href = new URL("./official-model-provider.css", import.meta.url).href;
+    document.head.append(sheet);
+  }
   const { make, button, field, inputField, notice, send, getState, actions, row, group, select } = host;
 
   const source = select("对话方式", []);
@@ -86,30 +93,109 @@ export function createModelProviderPage(host) {
     row("应用连接", "保存后自动获取模型。兼容 API 可先留空模型 ID。", saveConnection));
 
   const refresh = button("从上游获取模型", refreshModels, "small primary");
-  const modelList = select("上游模型", []);
+  // Search and capability filtering are local to this provider plugin.
+  // The host still owns the service catalog and all connection updates.
+  const search = inputField("", "search");
+  search.placeholder = "搜索模型名称或 ID";
+  search.setAttribute("aria-label", search.placeholder);
+  search.autocomplete = "off";
+  const modelBox = make("div", "list");
+  modelBox.setAttribute("role", "group");
+  modelBox.setAttribute("aria-label", "上游模型");
+  let itemsShown = 8;
+  let imagesOnly = false;
+  let models = [];
+  let candidate = "";
+  const filter = button("支持图片", () => {
+    imagesOnly = !imagesOnly;
+    filter.setAttribute("aria-pressed", String(imagesOnly));
+    filter.classList.toggle("primary", imagesOnly);
+    resetPage();
+  });
+  filter.setAttribute("aria-pressed", "false");
+  const more = button("显示更多", () => {
+    itemsShown += 8;
+    renderCatalog();
+  });
+  const count = make("span", "muted");
+  count.setAttribute("role", "status");
   const useModel = button("设为当前模型", () => {
     const config = getState()?.config || {};
-    if (!modelList.value || source.value !== sourceOf(config) || !modelSourceEnabled(config, sourceOf(config))) {
+    if (listRow.hidden || !candidate || source.value !== sourceOf(config) || !modelSourceEnabled(config, sourceOf(config))) {
       notice("当前来源不可用，请先切换到可用来源并保存连接。", true);
       return;
     }
-    send("save-config", { model: modelList.value });
-  });
-  const listRow = row("可用模型", "", modelList, useModel);
+    send("save-config", { model: candidate });
+  }, "small primary");
+  const listRow = make("div", "model-catalog");
+  const searchRow = make("label", "settings-search");
+  searchRow.append(host.icon("search"), search);
+  const filterRow = make("div", "controls");
+  filterRow.append(filter, count);
+  const selection = make("span", "muted");
+  const confirm = make("div", "settings-row");
+  confirm.append(selection, useModel);
+  listRow.append(searchRow, filterRow, modelBox, more, confirm);
+  function resetPage() {
+    itemsShown = 8;
+    renderCatalog();
+  }
+  function renderCatalog() {
+    const terms = search.value.toLowerCase().trim().split(/\s+/).filter(Boolean);
+    const matching = models.filter(item => {
+      const haystack = [item.name, item.id].join(" ").toLowerCase();
+      return (!imagesOnly || item.imageInput === true) && terms.every(term => haystack.includes(term));
+    });
+    const current = getState()?.config?.model;
+    count.textContent = matching.length + " / " + models.length;
+    const shown = matching.slice(0, itemsShown);
+    const rows = shown.map(item => {
+      const details = [
+        item.name && item.name !== item.id ? item.id : "",
+        item.contextTokens > 0 ? formatTokens.format(item.contextTokens) + " tokens" : "",
+        item.imageInput === true ? "图片" : "",
+        item.id === current ? "当前使用" : "",
+      ].filter(Boolean);
+      const line = make("div", "list-item");
+      const choice = button("", () => {
+        candidate = item.id;
+        paintSelection();
+      }, "row-title");
+      choice.dataset.modelId = item.id;
+      const label = make("strong", "", item.name || item.id);
+      choice.append(label);
+      if (details.length) choice.append(make("div", "muted", details.join(" · ")));
+      line.append(choice, host.icon("check"));
+      return line;
+    });
+    if (!shown.length) rows.push(make("p", "muted", "没有匹配的模型"));
+    modelBox.replaceChildren(...rows);
+    more.hidden = shown.length >= matching.length;
+    paintSelection();
+  }
+  function paintSelection() {
+    for (const button of modelBox.querySelectorAll("button[data-model-id]")) {
+      const selected = candidate === button.dataset.modelId;
+      button.setAttribute("aria-pressed", String(selected));
+      button.nextElementSibling.toggleAttribute("hidden", !selected);
+    }
+    const config = getState()?.config || {};
+    const chosen = models.find(item => item.id === candidate);
+    selection.textContent = chosen ? (chosen.name || chosen.id) : "";
+    confirm.hidden = !chosen || candidate === config.model;
+    useModel.disabled = confirm.hidden || source.value !== sourceOf(config) ||
+      !modelSourceEnabled(config, sourceOf(config));
+  }
+  search.addEventListener("input", resetPage);
   endpoint.addEventListener("input", () => {
     const config = getState()?.config || {};
     const changed = endpoint.value.trim() !== (config.endpoint || "");
     if (changed) model.value = "";
     listRow.hidden = changed || source.value !== sourceOf(config) ||
-      !modelList.options.length || !modelSourceEnabled(config, sourceOf(config));
+      !models.length || !modelSourceEnabled(config, sourceOf(config));
   });
   const status = make("p", "settings-status muted");
   status.setAttribute("role", "status");
-  modelList.addEventListener("change", () => {
-    const config = getState()?.config || {};
-    useModel.disabled = !modelList.value || modelList.value === config.model ||
-      source.value !== sourceOf(config) || !modelSourceEnabled(config, sourceOf(config));
-  });
   const modelsGroup = group("上游模型", row("模型列表", "读取当前服务可用的模型。", refresh), listRow, status);
 
   const context = inputField("", "number");
@@ -205,10 +291,10 @@ export function createModelProviderPage(host) {
     model.disabled = !selectedApi || !modelSourceEnabled(config, "api");
     saveConnection.disabled = !selectedEnabled;
     saveConnection.title = selectedEnabled ? "" : "当前来源已停用，无法保存";
-    listRow.hidden = selected !== current || !modelList.options.length || !currentEnabled;
-    modelList.disabled = selected !== current || !currentEnabled;
+    listRow.hidden = selected !== current || !models.length || !currentEnabled ||
+      (selectedApi && endpoint.value.trim() !== (config.endpoint || ""));
     refresh.disabled = !selectedEnabled || !hasSource || modelsLoading;
-    useModel.disabled = !modelList.value || modelList.value === config.model || selected !== current || !currentEnabled;
+    paintSelection();
 
     const alternative = ["api", "chatgpt"].find((value) => value !== current && modelSourceEnabled(config, value));
     switchTarget = alternative || "";
@@ -285,25 +371,21 @@ export function createModelProviderPage(host) {
         const items = next?.models?.items || [];
         const previousItems = previous?.models?.items || [];
         if (connectionChanged || JSON.stringify(items) !== JSON.stringify(previousItems)) {
-          const selected = connectionChanged ? config.model : modelList.value;
-          modelList.replaceChildren(...items.map((item) => {
-            const capabilities = [
-              item.contextTokens > 0 ? `${formatTokens.format(item.contextTokens)} tokens` : "",
-              item.imageInput === true ? "图片" : "",
-            ].filter(Boolean);
-            const option = make("option", "", [item.name || item.id, ...capabilities].join(" · "));
-            option.value = item.id;
-            return option;
-          }));
-          if (items.some((item) => item.id === selected)) modelList.value = selected;
+          models = items;
+          if (connectionChanged) {
+            candidate = config.model || "";
+            search.value = "";
+            imagesOnly = false;
+            filter.classList.remove("primary");
+            filter.setAttribute("aria-pressed", "false");
+          }
+          if (!items.some(item => item.id === candidate)) candidate = "";
+          resetPage();
         }
         const currentEnabled = modelSourceEnabled(config, sourceOf(config));
         refresh.disabled = !!next?.models?.loading || !modelSourceEnabled(config, source.value);
         refresh.textContent = next?.models?.loading ? "正在读取…" : "从上游获取模型";
         refresh.setAttribute("aria-busy", String(!!next?.models?.loading));
-        listRow.hidden = source.value !== sourceOf(config) || !items.length || !currentEnabled;
-        useModel.disabled = !modelList.value || modelList.value === config.model ||
-          source.value !== sourceOf(config) || !currentEnabled;
         status.textContent = next?.models?.error || (items.length ? `已获取 ${items.length} 个模型` : "");
         status.classList.toggle("settings-error", !!next?.models?.error);
         status.hidden = !status.textContent;

@@ -1,0 +1,13 @@
+<resources>
+    <string name="asw_library_title">Windows 应用</string>
+    <string name="asw_refresh">刷新应用</string>
+    <string name="asw_launchers">快捷方式</string>
+    <string name="asw_install">安装应用</string>
+    <string name="asw_runtime">运行环境</string>
+    <string name="asw_shared_data">各运行环境共用应用数据。长按应用窗口可以打开键盘。</string>
+    <string name="asw_runtime_install">安装所选运行环境</string>
+    <string name="asw_unsupported">此设备不支持运行环境</string>
+    <string name="asw_empty">暂无已安装应用</string>
+    <string name="asw_choose">添加应用</string>
+    <string name="asw_shortcut_options">%1$s 的操作</string>
+</resources>

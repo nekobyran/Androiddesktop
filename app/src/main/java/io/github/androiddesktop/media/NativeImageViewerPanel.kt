@@ -1,26 +1,27 @@
 package io.github.androiddesktop.media
 
 import android.app.Activity
-import android.animation.ValueAnimator
 import android.graphics.BitmapFactory
 import android.net.Uri
-import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import android.transition.AutoTransition
-import android.transition.TransitionManager
 import android.view.View
-import android.widget.ArrayAdapter
-import android.widget.HorizontalScrollView
+import android.view.PointerIcon
+import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ScrollView
+import androidx.appcompat.widget.TooltipCompat
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.slider.Slider
-import com.google.android.material.textfield.MaterialAutoCompleteTextView
-import com.google.android.material.textfield.TextInputLayout
+import io.github.androiddesktop.DesktopCapsuleControls
+import io.github.androiddesktop.MaterialSurfaceControls
 import io.github.androiddesktop.DesktopMaterialDialogAction
 import io.github.androiddesktop.DesktopMaterialDialogHost
 import io.github.androiddesktop.DesktopMaterialDialogSpec
 import io.github.androiddesktop.Material3Tokens
+import io.github.androiddesktop.BuiltinDisplayTarget
+import io.github.androiddesktop.DesktopDisplayMode
+import io.github.androiddesktop.GlobalUiScale
 import io.github.androiddesktop.R
 import java.io.FileNotFoundException
 import java.util.Locale
@@ -35,7 +36,7 @@ class NativeImageViewerPanel(
     private val source: Uri,
     private val title: String,
     private val onSaveCopy: ((NativeImageViewerPanel, String) -> Unit)? = null,
-) : BuiltinMediaPanel(activity) {
+) : BuiltinMediaPanel(activity), BuiltinDisplayTarget {
     private val backgroundWorker = Executors.newSingleThreadExecutor { task ->
         Thread(task, "androiddesktop-image-editor").apply { isDaemon = true }
     }
@@ -52,21 +53,60 @@ class NativeImageViewerPanel(
             status.text = "没有可用的系统应用打开此图片"
         }
     }
-    private val layout = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-    private lateinit var saveButton: MaterialButton
-    private lateinit var undoButton: MaterialButton
-    private lateinit var redoButton: MaterialButton
-    private lateinit var cropButton: MaterialButton
-    private lateinit var brightness: Slider
-    private lateinit var contrast: Slider
-    private lateinit var saturation: Slider
-    private val previewControls = mutableListOf<View>()
-    private var controlsVisible = true
-    private lateinit var adjustments: LinearLayout
-    private lateinit var aspectInput: MaterialAutoCompleteTextView
-    private lateinit var upscaleInput: MaterialAutoCompleteTextView
+    private enum class Tool { Viewport, Crop, Color, Output }
+
+    private val workbench = MediaWorkbench(activity, canvasView)
+    private val toolRow = mediaRow(activity)
+    private val desktopTabs = toolRow.scrollingRow()
+    private val rail = ScrollView(activity).apply { setBackgroundColor(Material3Tokens.SurfaceContainerLow) }
+    private val desktopStyle by lazy { PintaWorkspaceStyle(activity) }
+    private val selectionCursor by lazy {
+        val image = activity.assets.open("media-ui-desktop/pinta/Cursor.RectangleSelect.png").use {
+            requireNotNull(BitmapFactory.decodeStream(it))
+        }
+        // Pinta.Tools/Tools/RectangleSelectTool.cs uses this hotspot on the original texture.
+        PointerIcon.create(image, 9f, 18f)
+    }
+    private val toolItems = listOf(
+        "查看" to R.drawable.ic_center_focus_strong_24,
+        activity.getString(R.string.image_editor_crop) to R.drawable.ic_crop_24,
+        "调色" to R.drawable.ic_palette_24,
+        "输出" to R.drawable.ic_tune_24,
+    )
+    private val navigation = mediaNavigation(activity, toolItems) { selectTool(Tool.entries[it]) }
+    private val historyRow = mediaRow(activity)
+    private val historyStrip = historyRow.scrollingRow()
+    private val toolPages = android.widget.FrameLayout(activity).apply {
+        background = Material3Tokens.surface(Material3Tokens.SurfaceContainer, 20)
+    }
+    private val viewport = mediaRow(activity)
+    private val colorTools = mediaColumn(activity)
+    private val colorNames = mediaRow(activity)
+    private val colorValues = mediaRow(activity)
+    private val formats = mediaRow(activity)
+    private val scaling = mediaRow(activity)
+    private val ratios = ImageAspectSelector(activity, dialogs, {
+        canvasView.sourceInfo?.let { canvasView.imageAspect }
+    }, ::selectAspect)
+    private val undoButton = icon(R.string.image_editor_undo, R.drawable.ic_undo_24, ::undo)
+    private val redoButton = icon(R.string.image_editor_redo, R.drawable.ic_redo_24, ::redo)
+    private val saveButton = materialAction(activity, activity.getString(R.string.image_editor_save_copy),
+        R.drawable.ic_save_24) {
+        if (exporting) cancelExport() else requestSaveCopy()
+    }.asMediaPrimary()
+    private val colorSlider = Slider(activity)
+    private val colorValue = statusLabel(activity).apply {
+        setTextColor(Material3Tokens.Primary)
+        textSize = 14f
+        setSingleLine()
+        gravity = android.view.Gravity.CENTER
+        // Keep the thumb and percentage still as the signed value changes digit count.
+        minWidth = kotlin.math.ceil(paint.measureText("+100%")).toInt() + paddingLeft + paddingRight
+    }
+    private val progress = com.google.android.material.progressindicator.LinearProgressIndicator(activity)
+    private var activeColor = 0
+    private var tool = Tool.Viewport
     private var previewUpscale = 1
-    private var syncingControls = false
     private var generation = 0
     private var disposed = false
     private var foreground = true
@@ -83,90 +123,70 @@ class NativeImageViewerPanel(
 
     init {
         setBackgroundColor(Material3Tokens.Surface)
-        addView(layout, LayoutParams(-1, -1))
-        val toolbar = toolStrip(activity)
-        saveButton = materialAction(activity, activity.getString(R.string.image_editor_save_copy),
-            io.github.androiddesktop.R.drawable.ic_save_24) { if (exporting) cancelExport() else requestSaveCopy() }
-        toolbar.addView(saveButton)
-        cropButton = icon(toolbar, R.string.image_editor_crop, R.drawable.ic_crop_24) {
-            canvasView.cropMode = !canvasView.cropMode
-            cropButton.isChecked = canvasView.cropMode
-            cropButton.contentDescription = activity.getString(
-                if (canvasView.cropMode) R.string.image_editor_crop_done else R.string.image_editor_crop)
-            refreshStatus()
-        }.apply { isCheckable = true }
-        icon(toolbar, R.string.media_image_rotate_left, io.github.androiddesktop.R.drawable.ic_rotate_24) { rotate(-1) }
-        icon(toolbar, R.string.media_image_rotate_right, io.github.androiddesktop.R.drawable.ic_rotate_24) { rotate(1) }
-        icon(toolbar, R.string.image_editor_flip_horizontal, R.drawable.ic_flip_24) {
-            commitEdit(liveState.mirrorHorizontal())
-        }
-        icon(toolbar, R.string.image_editor_flip_vertical, R.drawable.ic_flip_24) {
-            commitEdit(liveState.mirrorVertical())
-        }.rotation = 90f
-        undoButton = icon(toolbar, R.string.image_editor_undo, R.drawable.ic_undo_24) { undo() }
-        redoButton = icon(toolbar, R.string.image_editor_redo, R.drawable.ic_redo_24) { redo() }
-        icon(toolbar, R.string.image_editor_reset, R.drawable.ic_refresh_24) { commitEdit(ImageEditState()) }
-        icon(toolbar, R.string.media_image_zoom_in, io.github.androiddesktop.R.drawable.ic_zoom_in_24) { canvasView.zoomBy(1.35f) }
-        icon(toolbar, R.string.media_image_zoom_out, io.github.androiddesktop.R.drawable.ic_zoom_out_24) { canvasView.zoomBy(1f / 1.35f) }
-        icon(toolbar, R.string.image_editor_fit, R.drawable.ic_fullscreen_24) { canvasView.resetView() }
-
-        adjustments = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
-        icon(toolbar, R.string.image_editor_brightness, R.drawable.ic_tune_24) {
-            if (Build.VERSION.SDK_INT < 26 || ValueAnimator.areAnimatorsEnabled()) {
-                TransitionManager.beginDelayedTransition(layout, AutoTransition().apply { duration = 180 })
-            }
-            adjustments.visibility = if (adjustments.visibility == View.VISIBLE) View.GONE else View.VISIBLE
-        }
-        layout.addView(HorizontalScrollView(activity).apply {
-            isHorizontalScrollBarEnabled = false
-            addView(toolbar)
-            previewControls += this
-        }, LinearLayout.LayoutParams(-1, mediaDp(56)))
-
-        val options = toolStrip(activity)
-        aspectInput = choice(options, activity.getString(R.string.image_editor_aspect),
-            listOf(activity.getString(R.string.image_editor_free), "1:1", "4:3", "16:9")) { index ->
-            val ratio = listOf(null, 1f, 4f / 3f, 16f / 9f)[index]
-            if (ratio != null && canvasView.image != null) {
-                val info = requireNotNull(canvasView.sourceInfo)
-                try {
-                    val crop = liveState.crop.fitAspect(canvasView.imageAspect, ratio,
-                        1f / info.editedWidth(liveState), 1f / info.editedHeight(liveState))
-                    commitEdit(liveState.copy(crop = crop, cropAspect = ratio)); canvasView.cropMode = true; cropButton.isChecked = true
-                } catch (failure: IllegalArgumentException) {
-                    aspectInput.setText(activity.getString(R.string.image_editor_free), false)
-                    commitEdit(liveState.copy(cropAspect = null)); status.text = failure.localizedMessage
-                }
-            } else commitEdit(liveState.copy(cropAspect = ratio))
-        }
-        choice(options, activity.getString(R.string.image_editor_format), listOf("PNG", "JPEG")) {
-            exportExtension = if (it == 0) "png" else "jpg"
-        }
-        layout.addView(HorizontalScrollView(activity).apply {
-            isHorizontalScrollBarEnabled = false; addView(options, LayoutParams(-2, -2)); previewControls += this
-        }, LinearLayout.LayoutParams(-1, -2))
-        brightness = adjustment(adjustments, R.string.image_editor_brightness, -1f, 1f, 0f) {
-            liveEdit(liveState.copy(brightness = it))
-        }
-        contrast = adjustment(adjustments, R.string.image_editor_contrast, 0f, 2f, 1f) {
-            liveEdit(liveState.copy(contrast = it))
-        }
-        upscaleInput = choice(adjustments, "插值放大", listOf("原尺寸", "2× 插值锐化")) { index ->
-            commitEdit(liveState.copy(upscale = if (index == 0) 1 else 2))
-        }
-        saturation = adjustment(adjustments, R.string.media_saturation, 0f, 2f, 1f) {
-            liveEdit(liveState.copy(saturation = it))
-        }
-        layout.addView(adjustments)
-        layout.addView(canvasView, LinearLayout.LayoutParams(-1, 0, 1f))
-        layout.addView(status, LinearLayout.LayoutParams(-1, -2))
-        layout.addView(retry, LinearLayout.LayoutParams(-1, mediaDp(48)))
+        addView(workbench, LayoutParams(-1, -1))
+        val body = workbench.tools
+        body.addView(mediaHeading(activity, title, status, end = saveButton))
+        body.addView(progress, LinearLayout.LayoutParams(-1, mediaDp(4)))
+        body.addView(mediaRow(activity).apply {
+            addView(retry)
+            addView(systemOpen)
+        }.scrollingRow())
         retry.visibility = View.GONE
-        layout.addView(systemOpen, LinearLayout.LayoutParams(-1, mediaDp(48)))
         systemOpen.visibility = View.GONE
-        previewControls += status
-        canvasView.onPreviewTap = { setPreviewControlsVisible(!controlsVisible) }
-        canvasView.onPreviewLongPress = { setPreviewControlsVisible(true); adjustments.visibility = View.VISIBLE }
+        toolItems.forEachIndexed { index, (label, drawable) ->
+            toolRow.addView(mediaOption(activity, label, drawable) {
+                val next = Tool.entries[index]
+                selectTool(if (next == Tool.Crop && next == tool) Tool.Viewport else next)
+            })
+        }
+        body.addView(desktopTabs)
+        workbench.installDesktopRail(rail, ::placeDesktopTools)
+        workbench.installMobileBar(navigation)
+        viewport.addView(icon(R.string.media_image_zoom_out, R.drawable.ic_zoom_out_24) { canvasView.zoomBy(1f / 1.35f) })
+        viewport.addView(icon(R.string.image_editor_fit, R.drawable.ic_fullscreen_24, canvasView::resetView))
+        viewport.addView(icon(R.string.media_image_zoom_in, R.drawable.ic_zoom_in_24) { canvasView.zoomBy(1.35f) })
+        viewport.addView(icon(R.string.media_image_rotate_left, R.drawable.ic_rotate_24) { rotate(-1) }.apply {
+            icon?.isAutoMirrored = true
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+        })
+        viewport.addView(icon(R.string.media_image_rotate_right, R.drawable.ic_rotate_24) { rotate(1) })
+        viewport.addView(icon(R.string.image_editor_flip_horizontal, R.drawable.ic_flip_24) {
+            commitEdit(liveState.mirrorHorizontal())
+        })
+        viewport.addView(icon(R.string.image_editor_flip_vertical, R.drawable.ic_flip_24) {
+            commitEdit(liveState.mirrorVertical())
+        }.apply { rotation = 90f })
+        toolPages.addView(viewport.scrollingRow())
+        toolPages.addView(mediaColumn(activity).apply {
+            addView(ratios.view)
+            addView(mediaRow(activity).apply {
+                addView(icon(R.string.media_image_rotate_right, R.drawable.ic_rotate_24) { rotate(1) })
+                addView(mediaOption(activity, "重置选区") { applyCrop(ImageCrop()) })
+                addView(materialAction(activity, activity.getString(R.string.image_editor_crop_done), R.drawable.ic_check_24) {
+                    selectTool(Tool.Viewport)
+                })
+            }.scrollingRow())
+        })
+        buildColorTools()
+        toolPages.addView(colorTools)
+        toolPages.addView(outputTools())
+        body.addView(toolPages, LinearLayout.LayoutParams(-1, -2).apply {
+            marginStart = mediaDp(8)
+            marginEnd = mediaDp(8)
+        })
+        historyRow.addView(undoButton)
+        historyRow.addView(redoButton)
+        historyRow.addView(mediaOption(activity, activity.getString(R.string.image_editor_reset), R.drawable.ic_refresh_24) {
+            commitEdit(ImageEditState())
+        })
+        body.addView(historyStrip)
+        selectTool(Tool.Viewport, animate = false)
+        applyBuiltinMode(GlobalUiScale.mode(context))
+        canvasView.onPreviewTap = { workbench.showTools(!workbench.toolsVisible) }
+        canvasView.onPreviewLongPress = {
+            workbench.showTools(true)
+            selectTool(Tool.Color)
+        }
         canvasView.onTransformChanged = { refreshStatus() }
         canvasView.onEditChanged = { state, finished ->
             if (finished) commitEdit(state) else liveEdit(state)
@@ -182,46 +202,174 @@ class NativeImageViewerPanel(
         refreshStatus()
     }
 
-    private fun icon(toolbar: LinearLayout, label: Int, drawable: Int, click: () -> Unit) =
-        materialIconAction(activity, activity.getString(label), drawable, click).also { toolbar.addView(it) }
-
-    private fun choice(parent: LinearLayout, label: String, values: List<String>, selected: (Int) -> Unit):
-        MaterialAutoCompleteTextView {
-        val input = MaterialAutoCompleteTextView(activity).apply {
-            inputType = 0; contentDescription = label
-            setAdapter(ArrayAdapter(activity, android.R.layout.simple_dropdown_item_1line, values))
-            setText(values.first(), false)
-            setOnItemClickListener { _, _, index, _ -> selected(index) }
+    /** Pinta MainWindow.CreateDockAndPads puts the tool box before the canvas and history on the right. */
+    private fun placeDesktopTools(vertical: Boolean) {
+        (toolRow.parent as android.view.ViewGroup).removeView(toolRow)
+        desktopTabs.visibility = if (vertical || workbench.mobile) View.GONE else View.VISIBLE
+        toolRow.orientation = if (vertical) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+        val inset = mediaDp(if (vertical) 4 else 8)
+        toolRow.setPadding(inset, 0, inset, 0)
+        toolRow.dividerDrawable = if (vertical) desktopStyle.border() else null
+        toolRow.showDividers = if (vertical) LinearLayout.SHOW_DIVIDER_BEGINNING or LinearLayout.SHOW_DIVIDER_END
+            else LinearLayout.SHOW_DIVIDER_NONE
+        toolItems.forEachIndexed { index, (label, _) ->
+            val button = toolRow.getChildAt(index) as MaterialButton
+            button.contentDescription = label
+            TooltipCompat.setTooltipText(button, if (vertical) label else null)
+            button.text = if (vertical) "" else label
+            button.iconSize = if (vertical) desktopStyle.toolSize else 0
+            button.iconPadding = if (vertical) 0 else mediaDp(8)
+            button.gravity = android.view.Gravity.CENTER
+            button.iconGravity = MaterialButton.ICON_GRAVITY_TEXT_START
+            val padding = if (vertical) 0 else mediaDp(14)
+            button.setPaddingRelative(padding, 0, padding, 0)
+            button.layoutParams = LinearLayout.LayoutParams(if (vertical) -1 else -2, mediaDp(48)).apply {
+                if (!vertical) marginEnd = mediaDp(4)
+            }
         }
-        parent.addView(TextInputLayout(activity).apply {
-            hint = label
-            endIconMode = TextInputLayout.END_ICON_DROPDOWN_MENU
-            boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_OUTLINE
-            boxStrokeColor = Material3Tokens.Outline
-            val corner = mediaDp(io.github.androiddesktop.MaterialSurfaceControls.CORNER_DP).toFloat()
-            setBoxCornerRadii(corner, corner, corner, corner)
-            addView(input)
-        }, LinearLayout.LayoutParams(mediaDp(150), mediaDp(64)).apply { marginEnd = mediaDp(8) })
-        return input
+        val container = if (vertical) rail else desktopTabs
+        container.addView(toolRow, FrameLayout.LayoutParams(if (vertical) -1 else -2, -2))
     }
 
-    private fun adjustment(parent: LinearLayout, label: Int, from: Float, to: Float, initial: Float,
-        changed: (Float) -> Unit): Slider {
-        parent.addView(statusLabel(activity).apply { text = activity.getString(label) })
-        var trackingTouch = false
-        return Slider(activity).apply {
-            valueFrom = from; valueTo = to; value = initial
-            contentDescription = activity.getString(label)
-            addOnChangeListener { _, value, user -> if (user && !syncingControls) {
-                changed(value)
-                if (!trackingTouch) commitEdit(liveState)
-            } }
-            addOnSliderTouchListener(object : Slider.OnSliderTouchListener {
-                override fun onStartTrackingTouch(slider: Slider) { trackingTouch = true }
-                override fun onStopTrackingTouch(slider: Slider) { trackingTouch = false; commitEdit(liveState) }
-            })
-            parent.addView(this, LinearLayout.LayoutParams(-1, mediaDp(40)))
+    private fun updatePointer() {
+        canvasView.pointerIcon = if (!workbench.mobile && tool == Tool.Crop) selectionCursor else null
+    }
+
+    override fun applyBuiltinMode(mode: DesktopDisplayMode) {
+        val mobile = mode == DesktopDisplayMode.Android
+        if (mobile == workbench.mobile) return
+        workbench.applyMode(mode)
+        updatePointer()
+        desktopTabs.visibility = if (mobile) View.GONE else View.VISIBLE
+        ratios.setMobile(mobile)
+        val body = workbench.tools
+        body.removeView(historyStrip)
+        body.addView(historyStrip, if (mobile) body.indexOfChild(toolPages) else body.childCount)
+        if (mobile) navigation.menu.getItem(tool.ordinal).isChecked = true
+        workbench.reveal(toolPages)
+    }
+
+    override fun handleMobileBack(): Boolean {
+        if (!workbench.mobile) return false
+        when {
+            !workbench.toolsVisible -> workbench.showTools(true)
+            tool != Tool.Viewport -> selectTool(Tool.Viewport)
+            else -> return false
         }
+        return true
+    }
+
+    private fun icon(label: Int, drawable: Int, click: () -> Unit) =
+        materialIconAction(activity, activity.getString(label), drawable, click)
+            .also(DesktopCapsuleControls::installPressFeedback)
+
+    private fun selectTool(next: Tool, animate: Boolean = true) {
+        tool = next
+        canvasView.cropMode = next == Tool.Crop
+        updatePointer()
+        toolRow.selectMediaItem(next.ordinal)
+        if (workbench.mobile) navigation.menu.getItem(next.ordinal).isChecked = true
+        fun showPage() {
+            for (i in 0 until toolPages.childCount) {
+                toolPages.getChildAt(i).visibility = if (i == next.ordinal) View.VISIBLE else View.GONE
+            }
+        }
+        if (animate) {
+            MaterialSurfaceControls.crossFade(toolPages, ::showPage)
+            workbench.reveal(toolPages)
+        } else showPage()
+        refreshStatus()
+    }
+
+    private fun selectAspect(ratio: Float?) {
+        val info = canvasView.sourceInfo ?: return
+        try {
+            val crop = if (ratio == null) liveState.crop else liveState.crop.fitAspect(
+                canvasView.imageAspect, ratio, 1f / info.editedWidth(liveState), 1f / info.editedHeight(liveState),
+            )
+            commitEdit(liveState.copy(crop = crop, cropAspect = ratio))
+        } catch (failure: IllegalArgumentException) {
+            ratios.sync(liveState.cropAspect)
+            status.text = failure.localizedMessage
+            workbench.reveal(workbench.tools.getChildAt(0))
+        }
+    }
+
+    private fun outputTools() = mediaColumn(activity).apply {
+        formats.contentDescription = activity.getString(R.string.image_editor_format)
+        listOf("PNG" to "png", "JPEG" to "jpg").forEachIndexed { index, (label, extension) ->
+            formats.addView(mediaOption(activity, label) {
+                exportExtension = extension
+                formats.selectMediaItem(index)
+            })
+        }
+        addView(formats.scrollingRow())
+        formats.selectMediaItem(0)
+        scaling.contentDescription = "插值放大"
+        listOf("原尺寸", "2× 插值锐化").forEachIndexed { index, label ->
+            scaling.addView(mediaOption(activity, label) {
+                commitEdit(liveState.copy(upscale = index + 1))
+            })
+        }
+        addView(scaling.scrollingRow())
+        scaling.selectMediaItem(0)
+    }
+
+    private fun buildColorTools() {
+        val labels = listOf(R.string.image_editor_brightness, R.string.image_editor_contrast, R.string.media_saturation)
+        labels.forEachIndexed { index, label ->
+            colorNames.addView(mediaOption(activity, activity.getString(label)) {
+                activeColor = index
+                MaterialSurfaceControls.crossFade(colorValues) { syncColor() }
+            })
+        }
+        colorTools.addView(colorNames.scrollingRow())
+        colorSlider.apply {
+            valueFrom = -1f
+            valueTo = 1f
+            value = 0f
+            DesktopCapsuleControls.styleCapsuleSlider(this)
+            setLabelFormatter { colorPercent(it) }
+            var dragging = false
+            addOnChangeListener { _, value, user ->
+                if (user) {
+                    liveEdit(colorState(value))
+                    colorValue.text = colorPercent(value)
+                    if (!dragging) commitEdit(liveState)
+                }
+            }
+            addOnSliderTouchListener(object : Slider.OnSliderTouchListener {
+                override fun onStartTrackingTouch(slider: Slider) { dragging = true }
+                override fun onStopTrackingTouch(slider: Slider) {
+                    dragging = false
+                    commitEdit(liveState)
+                }
+            })
+        }
+        colorValues.addView(colorSlider, LinearLayout.LayoutParams(0, mediaDp(48), 1f))
+        colorValues.addView(colorValue)
+        colorValues.addView(icon(R.string.media_image_reset, R.drawable.ic_refresh_24) { commitEdit(colorState(0f)) })
+        colorTools.addView(colorValues)
+        syncColor()
+    }
+
+    private fun colorPercent(value: Float) = String.format(Locale.ROOT, "%+.0f%%", value * 100f)
+
+    private fun colorState(offset: Float) = when (activeColor) {
+        0 -> liveState.copy(brightness = offset)
+        1 -> liveState.copy(contrast = 1f + offset)
+        else -> liveState.copy(saturation = 1f + offset)
+    }
+
+    private fun syncColor() {
+        colorNames.selectMediaItem(activeColor)
+        colorSlider.contentDescription = (colorNames.getChildAt(activeColor) as MaterialButton).text
+        colorSlider.value = when (activeColor) {
+            0 -> liveState.brightness
+            1 -> liveState.contrast - 1f
+            else -> liveState.saturation - 1f
+        }
+        colorValue.text = colorPercent(colorSlider.value)
     }
 
     fun rotate(turns: Int) {
@@ -246,16 +394,9 @@ class NativeImageViewerPanel(
 
     private fun showState() {
         canvasView.setEditState(liveState)
-        syncingControls = true
-        brightness.value = liveState.brightness; contrast.value = liveState.contrast; saturation.value = liveState.saturation
-        aspectInput.setText(when (liveState.cropAspect) {
-            1f -> "1:1"
-            4f / 3f -> "4:3"
-            16f / 9f -> "16:9"
-            else -> activity.getString(R.string.image_editor_free)
-        }, false)
-        upscaleInput.setText(if (liveState.upscale == 1) "原尺寸" else "2× 插值锐化", false)
-        syncingControls = false
+        syncColor()
+        ratios.sync(liveState.cropAspect)
+        scaling.selectMediaItem(liveState.upscale - 1)
         if (previewUpscale != liveState.upscale && canvasView.image != null) loadImage()
         updateControls(); refreshStatus()
     }
@@ -264,6 +405,9 @@ class NativeImageViewerPanel(
         undoButton.isEnabled = history.canUndo
         redoButton.isEnabled = history.canRedo
         saveButton.isEnabled = exporting || (canvasView.image != null && onSaveCopy != null)
+        progress.visibility = if (exporting) View.VISIBLE else View.GONE
+        progress.isIndeterminate = exporting
+        saveButton.setIconResource(if (exporting) R.drawable.ic_close_24 else R.drawable.ic_save_24)
         saveButton.text = activity.getString(if (exporting) R.string.image_editor_cancel_export else R.string.image_editor_save_copy)
     }
 
@@ -276,6 +420,7 @@ class NativeImageViewerPanel(
         val targetHeight = max(canvasView.height, 512).coerceAtMost(4096)
         decodedForWidth = canvasView.width; decodedForHeight = canvasView.height
         retry.visibility = View.GONE
+        systemOpen.visibility = View.GONE
         status.text = activity.getString(R.string.media_image_loading)
         val context = activity.applicationContext
         backgroundWorker.execute {
@@ -304,11 +449,14 @@ class NativeImageViewerPanel(
                 result.onSuccess { (bitmap, info) ->
                     canvasView.setImage(bitmap, info)
                     retry.visibility = View.GONE; systemOpen.visibility = View.GONE
+                    ratios.sync(liveState.cropAspect)
                     updateControls(); refreshStatus()
                 }.onFailure {
                     status.text = activity.getString(R.string.media_image_error) + "：" + it.localizedMessage
                     retry.visibility = View.VISIBLE
                     systemOpen.visibility = View.VISIBLE
+                    workbench.showTools(true)
+                    workbench.reveal(workbench.tools.getChildAt(0))
                 }
             }
         }
@@ -381,25 +529,9 @@ class NativeImageViewerPanel(
             }))
     }
 
-    private fun setPreviewControlsVisible(visible: Boolean) {
-        controlsVisible = visible
-        if (!visible) adjustments.visibility = View.GONE
-        previewControls.forEach { view ->
-            view.animate().cancel()
-            if (visible) view.visibility = View.VISIBLE
-            if (Build.VERSION.SDK_INT >= 26 && !ValueAnimator.areAnimatorsEnabled()) {
-                view.alpha = if (visible) 1f else 0f
-                if (!visible) view.visibility = View.GONE
-            } else view.animate().alpha(if (visible) 1f else 0f).setDuration(180).withEndAction {
-                if (!controlsVisible) view.visibility = View.GONE
-            }.start()
-        }
-    }
-
     override fun setForeground(value: Boolean) {
         if (disposed || foreground == value) return
         foreground = value
-        if (!value) setPreviewControlsVisible(false)
         if (!value) { removeCallbacks(requestedReload); generation++ }
         else if (canvasView.image == null) { removeCallbacks(requestedReload); postDelayed(requestedReload, 100) }
     }
@@ -409,5 +541,21 @@ class NativeImageViewerPanel(
         disposed = true; generation++; exportCancellation.cancel()
         pendingAfterSave = null; removeCallbacks(requestedReload)
         backgroundWorker.shutdownNow(); canvasView.release(); removeAllViews()
+    }
+}
+
+/** Native adaptation of Pinta.Resources/Resources/style.css at 9fedfda29ef9847fa08177ff48e3630bf37f514f. */
+private class PintaWorkspaceStyle(activity: Activity) {
+    private val css = activity.assets.open("media-ui-desktop/pinta/style.css").bufferedReader().use { it.readText() }
+    private val density = activity.resources.displayMetrics.density
+    private val iconRem = css.substringAfter("-gtk-icon-size:").substringBefore("rem").trim().toFloat()
+    private val rule = css.substringAfter("#workspace_layout").substringAfter("border-top:").substringBefore(';')
+    private val stroke = rule.substringBefore("px").trim().toFloat()
+    private val ruleAlpha = rule.substringAfter("currentColor,").substringBefore(')').trim().toFloat()
+    val toolSize = (iconRem * 16 * density + 0.5f).toInt()
+
+    fun border() = android.graphics.drawable.GradientDrawable().apply {
+        setSize(1, (stroke * density + 0.5f).toInt())
+        setColor(androidx.core.graphics.ColorUtils.setAlphaComponent(Material3Tokens.OnSurface, (ruleAlpha * 255).toInt()))
     }
 }

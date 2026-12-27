@@ -1,0 +1,15 @@
+Material Components for Android 1.13.0
+Copyright 2017, 2022 The Android Open Source Project
+Apache License 2.0 (see LICENSE)
+
+https://github.com/material-components/material-components-android/tree/84c0e6d6d493fcf176d2099683245b78afbeb78d
+
+ide_ui_template.xml
+catalog/java/io/material/catalog/search/res/layout/cat_search_recycler_item.xml
+
+material_ui_filter_chip.xml
+catalog/java/io/material/catalog/chip/res/layout/cat_chip_group_item_choice.xml
+catalog/java/io/material/catalog/chip/res/layout/cat_chip_group_item_filter.xml (identical source)
+
+The layouts are distributed unmodified under local resource names.
+Androiddesktop binds the project templates, IDE and app catalog filter labels and editor tabs at runtime.

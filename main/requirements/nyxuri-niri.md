@@ -805,3 +805,25 @@ Android 15 模拟器通过 SettingsStateConsistencyTest.themeSchemeSelection。�
 模拟器通过 SettingsStateConsistencyTest 的 segmentPressFrames 和 themeSchemeSelection。读取 test/longterm/theme186.png 的两排中文按钮，240 dpi 下左边距 30 像素，行间距和列间距均为 6 像素。九项高度均为 60 像素，宽度均为每个中文字符 21 像素加上左右合计 36 像素。九项均未省略文字。该图只截取取色和配色区域。
 
 运行 python command/longterm/Compare-Segments.py 默认读取 segments186.bin.gz。附加 segments185.bin.gz 可读取上一版。60、90、120 Hz 共 138 个采样点的五项参数一致。三组起始帧背景逐字节相同。三组结束帧的透明度与预乘色相同，转为普通 ARGB 后各差 10 字节。各组透明度不同的像素累计为 7385、11221、15010。差异像素中心距轮廓均不足 0.9 像素。未将文字栅格和缩放过程视为逐字节一致。
+
+## 分段按钮的缩放背景
+
+主题配色与壁纸转场共用 SettingsSegmentGroup。按下或松开时，文字和点击区域跟随视图缩放。Rust 根据当前宽度、左右半径和弹性曲线算出圆角在屏幕上的位置，按行累加各段覆盖面积，一次生成预乘 RGBA。背景绘制时抵消视图对这张位图的二次缩放。静止时继续使用现有的圆角缓存。缩放原点遵循 [Qt Quick 的矩阵变换顺序](https://github.com/qt/qtdeclarative/blob/v6.10.2/src/quick/items/qquickwindow.cpp#L2138-L2156)，先用单精度计算围绕中心缩放产生的平移，再按变换后的宽高求右边和下边。
+
+绘制依据为 Qt 6.10.2 的 [Qt Quick 独立圆角](https://github.com/qt/qtdeclarative/blob/v6.10.2/src/quick/scenegraph/adaptations/software/qsgsoftwareinternalrectanglenode.cpp)、[曲线细分](https://github.com/qt/qtbase/blob/v6.10.2/src/gui/painting/qbezier.cpp)、[轮廓坐标](https://github.com/qt/qtbase/blob/v6.10.2/src/gui/painting/qoutlinemapper.cpp)和 [FreeType 灰度光栅](https://github.com/qt/qtbase/blob/v6.10.2/src/gui/painting/qgrayraster.c)。本项目在 Rust 中按几何关系独立实现，未链接 Qt。曲线按 0.25 像素的偏差阈值细分，顶点对齐至 1/64 像素，边缘面积用 1/256 像素单位计算。对每行存储相邻像素的面积差，只做一次前缀求和。
+
+旧样本保留原始 ARGB 记录方式。新的 segments-coverage.bin.gz 以 QSG1 开头，保存 Android Bitmap 的预乘 RGBA 原始字节。对照脚本使用 Qt Quick 软件渲染相同的曲线与圆角，比较透明背景上的全部像素。采样中途在 100 毫秒处松开并选中按钮。频率表示按对应时间点重放动画，不代表设备实际刷新率。
+
+## 设置行和壁纸转场
+
+设置行沿用同一套 Rust 轮廓计算。圆角半径不再提前量化到 1/256 或 1/32 像素。绘制状态层与搜索高亮用的 112 个整数半径遮罩保持原始内容。资源文件从 4,300,011 字节减到 98,672 字节。结果以未压缩资源文件为准。圆角比较脚本使用 128 × 64 像素，同步播放圆角、悬停、按压和松开。
+
+在 Android 12 真机录得的[设置行数据](../../test/longterm/rows-coverage.bin.gz)中，60、90、120 Hz 分别取 31、46 和 61 帧。与 Qt 的 1,130,496 个像素相比，动画参数、原始像素和预乘通道差异均为零。这个结果只适用于设置行背景，未计入文字和整页布局。
+
+壁纸设置和概览共用 [Nyxuri 的转场选项](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/plugins/wallpaper/WallpaperTransitionSurface.qml)。Android 13 及以上的硬件窗口保留 AGSL。旧系统可选擦除、圆形展开、条纹、光圈绽放、像素化和传送门。它们与淡入淡出一起参与随机选取。关闭动画和时长为零的行为不变。
+
+兼容实现不读取屏幕。Rust 用 [Android NDK 位图接口](https://developer.android.com/ndk/reference/group/bitmap)写入当前图层的预乘颜色和透明度，Canvas 用 [PorterDuff 乘法](https://developer.android.com/reference/android/graphics/PorterDuff.Mode#MULTIPLY)合成两张壁纸。淡入淡出只写一个像素，擦除只写一行或一列。圆形边缘逐行找交点，实心区域直接填色。条纹分别计算进入图和退出图的阴影。颜色按参考帧测得的量化方式先截取 12 位小数，再取最接近的 8 位值，恰在中点时向下。
+
+像素化从 WallpaperImageView 缓存已排版的图片。对每一块在中心取样，非平铺模式的边界外填黑，平铺模式按对应方向重复。前四分之三只生成降低分辨率的网格，最后四分之一才逐像素混入原图。
+
+对照程序 Compare-WallpaperFrames.py 的 compat 模式读取 [Qt 原始参考帧](../../test/longterm/wallpaper-qt.rgba.gz)及本次的安卓帧。两者均为无损压缩。每种效果按 60 Hz 取 61 个时间点，画面 64 × 40 像素，红色底图切换到蓝青棋盘图。七组参考帧的头尾均与源图一致。

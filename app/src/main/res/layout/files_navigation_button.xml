@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<com.google.android.material.button.MaterialButton xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    style="@style/Widget.Material3.Button.IconButton"
+    android:layout_width="@dimen/files_nav_target"
+    android:layout_height="@dimen/files_nav_height"
+    android:gravity="center"
+    android:insetLeft="@dimen/files_nav_inset_x"
+    android:insetRight="@dimen/files_nav_inset_x"
+    android:insetTop="@dimen/files_nav_inset_y"
+    android:insetBottom="@dimen/files_nav_inset_y"
+    android:minWidth="0dp"
+    android:minHeight="0dp"
+    android:padding="0dp"
+    app:cornerRadius="@dimen/files_tab_control_radius"
+    app:iconGravity="textStart"
+    app:iconPadding="0dp"
+    app:iconSize="@dimen/files_nav_arrow" />

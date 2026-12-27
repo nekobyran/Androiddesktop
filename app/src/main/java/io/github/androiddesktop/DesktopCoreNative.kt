@@ -1,5 +1,6 @@
 package io.github.androiddesktop
 
+import android.graphics.Bitmap
 import android.graphics.Rect
 import android.graphics.RectF
 import androidx.annotation.Keep
@@ -12,6 +13,48 @@ object DesktopCoreNative {
 
     @JvmStatic external fun archiveCommand(request: String, progress: ArchiveProgress): String
     @JvmStatic external fun shellSample(previousTicks: Long, previousMs: Long): DoubleArray
+
+    @JvmStatic
+    external fun wallpaperMask(
+        target: Bitmap, kind: Int, progress: Float, x: Float, y: Float, angle: Float,
+        count: Int, direction: Float,
+    )
+
+    @JvmStatic
+    external fun wallpaperBlocks(
+        image: Bitmap, target: Bitmap, scaleMode: Int, step: Int, progress: Float,
+    )
+
+    @JvmStatic
+    external fun settingsCoverage(side: Int, top: Float, bottom: Float): IntArray
+
+    @JvmStatic
+    external fun segmentPixels(
+        width: Int, height: Int, left: Float, right: Float, scale: Float, fill: Int,
+    ): IntArray
+
+    @JvmStatic
+    external fun editorSearch(
+        text: String,
+        query: String,
+        ignoreCase: Boolean,
+        mode: Int,
+        start: Int,
+        end: Int,
+        direction: Int,
+    ): IntArray
+
+    @JvmStatic
+    external fun editorReplacement(
+        text: String,
+        query: String,
+        ignoreCase: Boolean,
+        mode: Int,
+        start: Int,
+        end: Int,
+        replacement: String,
+        all: Boolean,
+    ): String
 
     @Keep
     interface ArchiveProgress {

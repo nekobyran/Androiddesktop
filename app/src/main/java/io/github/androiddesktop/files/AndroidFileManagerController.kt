@@ -89,7 +89,8 @@ class AndroidFileManagerController(
 
     @Suppress("DEPRECATION")
     val sharedRoot: File by lazy { Environment.getExternalStorageDirectory() }
-    val documentsRoot = File(activity.filesDir, "documents")
+    // Use the same root as direct listings even when Android aliases /data/user/0 to /data/data.
+    val documentsRoot = File(activity.filesDir.canonicalFile, "documents")
     val aswDriveRoot: File by lazy { File(activity.filesDir.canonicalFile, "asw/prefix/drive_c").absoluteFile.normalize() }
     /** 需求 05：文件管理器的回收站。删除先移动到这里，清空或再次删除才真正落盘删除。 */
     val trashRoot: File by lazy { File(sharedRoot, ".androiddesktop-trash") }

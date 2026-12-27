@@ -1,0 +1,182 @@
+/* Bind jSuites controls to the desktop palette. Document content keeps its own typography. */
+@media screen {
+  .app {
+    --jss-border-color: var(--outline);
+    --jss-background-color-highlight: var(--surface-high);
+    --jss-background-color-header: var(--surface-low);
+    --tool-height: 36px;
+  }
+
+  .header .brand, .office-glyph {
+    flex: none;
+    width: 36px;
+    height: 36px;
+    border-radius: 10px;
+    background: var(--primary-container);
+  }
+  .brand::before, .office-glyph::before {
+    content: "";
+    display: block;
+    width: 60%;
+    height: 60%;
+    background: var(--primary);
+    -webkit-mask: url("glyph.svg") center/contain no-repeat;
+    mask: url("glyph.svg") center/contain no-repeat;
+  }
+  .header { padding: 6px 12px; border: none; }
+  .header button { flex: none; white-space: nowrap; border-radius: 24px; }
+  .header button:not(.primary) { border-color: transparent; }
+
+  .toolbar.jtoolbar {
+    min-width: 0;
+    margin: 0 8px 5px;
+    align-items: center;
+    border: none;
+    border-radius: 14px;
+    flex-wrap: nowrap;
+    gap: 2px;
+    overflow-x: auto;
+    scrollbar-width: thin;
+    font-size: calc(13px * var(--ui-scale));
+    background: var(--surface-low);
+  }
+  .toolbar.jtoolbar > * { flex: none; }
+  .toolbar.jtoolbar .jtoolbar-item {
+    margin: 0;
+    min-height: var(--tool-height);
+    border-color: transparent;
+    border-radius: 10px;
+    color: var(--ink);
+  }
+  .jtoolbar-item.icon { min-width: var(--tool-height); }
+  .jtoolbar-item:not(:hover):not([aria-pressed="true"]) {
+    background-color: transparent;
+  }
+  .toolbar.jtoolbar .jtoolbar-item[aria-pressed="true"] {
+    background: var(--primary-container);
+    color: var(--primary);
+  }
+  .toolbar select { border: 1px solid var(--outline); border-radius: 8px; }
+  .formula-bar { padding-block: 4px; }
+  .sheets.jtabs { padding-block: 2px; }
+  .sheets .tabs.jtabs-headers { overflow-x: auto; }
+  .tabs .tab {
+    border-radius: 8px 8px 0 0;
+    padding: 8px 20px;
+    margin: 0 1px;
+  }
+  .tabs .tab[aria-selected="true"] {
+    background-color: var(--primary-container);
+    border-color: transparent;
+    box-shadow: none;
+  }
+  .jtabs .jtabs-headers .jtabs-border {
+    background-color: var(--primary);
+    width: 1px;
+    bottom: 0;
+    left: 0;
+  }
+
+  .office-start :is(.toolbar, .header, .formula-bar, .sheets, .statusbar) { display: none; }
+  .app.office-start { display: flex; flex-direction: column; }
+  .office-start .workspace {
+    display: flex;
+    flex: 1;
+    min-height: 0;
+    background: var(--surface);
+    scrollbar-gutter: auto;
+    padding: 0;
+  }
+  .app .home:not([hidden]), .app .empty:not([hidden]) {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: safe center;
+    overflow: auto;
+    padding: 20px;
+    width: 100%;
+    text-align: center;
+    background: var(--surface);
+  }
+  .office-glyph {
+    width: 64px;
+    height: 64px;
+    display: grid;
+    place-items: center;
+    border-radius: 18px;
+  }
+  .app :is(.home, .empty) h1 {
+    margin: 12px auto 20px;
+    color: var(--ink);
+    font-weight: 500;
+    font-size: 1.65rem;
+    line-height: 1.25;
+  }
+  .empty p:empty { display: none; }
+  .app :is(.home, .empty) .actions {
+    width: min(100%, 432px);
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(170px, 100%), 1fr));
+    gap: 10px;
+    padding: 0;
+    margin: 0;
+    position: static;
+  }
+  .app :is(.home, .empty) .actions button {
+    min-height: 48px;
+    border-radius: 24px;
+    padding: 8px 12px;
+    white-space: normal;
+  }
+  .app :is(.home, .empty) .actions button:not(.primary) {
+    color: var(--primary);
+    background: var(--surface-low);
+    border: 1px solid var(--outline);
+  }
+}
+@media screen and (pointer: coarse) {
+  .app { --tool-height: 48px; }
+}
+@media screen and (max-width: 440px) {
+  .header { padding: 4px 6px; gap: 2px; }
+  .header button { padding-inline: 7px; }
+  .header .brand, .header .save-state { display: none; }
+  .sheets .tab { padding-inline: 12px; }
+}
+@media screen and (max-height: 350px) {
+  .office-glyph { width: 40px; height: 40px; border-radius: 12px; }
+  .app :is(.home, .empty) h1 { font-size: 1.25rem; margin: 6px auto 12px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .jtabs .jtabs-border { transition: none; }
+}
+@media screen {
+  /* On a phone the action strip stays within thumb reach, even in landscape. */
+  .touch-ui .app { --tool-height:48px; }
+  .touch-ui .app:not(.office-start) { display:flex; flex-direction:column; }
+  .touch-ui .app:not(.office-start) .workspace { flex:1; min-height:0; padding:12px; }
+  .touch-ui .header { flex:none; gap:4px; padding:4px 8px; }
+  .touch-ui .header button { min-height:48px; }
+  .touch-ui .header .save-state { display:none; }
+  .touch-ui .toolbar.jtoolbar {
+    order:4;
+    margin:0;
+    flex:none;
+    padding:4px 8px max(4px,env(safe-area-inset-bottom));
+    border-radius:0;
+    border-top:1px solid var(--outline);
+    overscroll-behavior-inline:contain;
+  }
+  .touch-ui .toolbar select, .touch-ui .toolbar input[type=color] { min-height:48px; }
+  .touch-ui .sheets { flex:none; padding-block:0; }
+  .touch-ui .statusbar { flex:none; }
+  .touch-ui .app :is(.home,.empty) .actions { grid-template-columns:1fr; max-width:344px; }
+  .touch-ui .app :is(.home,.empty) .actions button { min-height:52px; }
+  .touch-ui .app :is(.home,.empty) .actions button.primary { order:-1; }
+}
+@media screen and (max-height:420px) {
+  .touch-ui .app :is(.home,.empty) .actions { max-width:500px; grid-template-columns:repeat(auto-fit,minmax(min(176px,100%),1fr)); }
+  .touch-ui .header { padding-block:0; }
+  .touch-ui .formula-bar { padding-block:1px; }
+  .touch-ui .statusbar { padding-block:0; }
+}

@@ -31,7 +31,7 @@ class TerminalPanel(
     private val bus: ShellCommandBus,
     private val initialAppearance: TerminalAppearance = TerminalAppearance(),
     private val onStatus: (String) -> Unit = {},
-) : LinearLayout(context) {
+) : LinearLayout(context), BuiltinDisplayTarget {
 
     private val emulator = TerminalEmulatorView(context)
     /** 终端会话：pty 优先，失败自动降级管道（提示写进首行）。 */
@@ -43,6 +43,11 @@ class TerminalPanel(
         onForegroundChanged = { busy -> post { setRawMode(busy) } },
     )
     private val input = EditText(context)
+    private val extraKeys = TerminalExtraKeys(context, ::sendExtraKey) { active ->
+        val target = if (active || rawMode) emulator else input
+        target.requestFocus()
+        if (active) showSoftKeyboard(target)
+    }
     private val rootContainer = LinearLayout(context)
     private var inputRow: LinearLayout? = null
     private val history = ArrayList<String>()
@@ -65,19 +70,63 @@ class TerminalPanel(
         emulator.setTextSize(appearance.normalizedFontSize)
         emulator.setTerminalBackground(terminalSurface())
         rootContainer.addView(emulator, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+        rootContainer.addView(extraKeys, LayoutParams(-1, dp(75)))
         rootContainer.addView(buildInputRow())
 
         appendLine("NEKO 终端  ·  输入 help 查看内置命令\n")
         if (bus.linuxEnvironment().isInstalled()) appendLine("[linux] 已检测到 rootfs\n")
 
         // 需求 18：pty 输入 / 尺寸接线；start() 会在首行写明用的是 pty 还是管道。
-        emulator.onInput = { bytes -> session.write(bytes) }
+        emulator.onInput = { bytes -> session.write(extraKeys.modified(bytes)) }
         emulator.onResized = { cols, rows -> session.resize(cols, rows) }
         emulator.setOnClickListener {
             emulator.requestFocus()
             if (rawMode) showSoftKeyboard(emulator)
         }
         session.start()
+        if (!session.usingPty) extraKeys.visibility = GONE
+        applyBuiltinMode(GlobalUiScale.mode(context))
+    }
+
+    override fun applyBuiltinMode(mode: DesktopDisplayMode) {
+        val phone = mode == DesktopDisplayMode.Android
+        val position = if (phone) 2 else 1
+        if (rootContainer.indexOfChild(extraKeys) != position) {
+            rootContainer.removeView(extraKeys)
+            rootContainer.addView(extraKeys, position, LayoutParams(-1, dp(if (phone) 96 else 75)))
+        }
+    }
+
+    override fun handleMobileBack(): Boolean {
+        if (!extraKeys.hasModifier) return false
+        extraKeys.clearModifiers()
+        return true
+    }
+
+    private fun sendExtraKey(key: String) {
+        if (key.length == 1) {
+            if (rawMode || extraKeys.hasModifier) emulator.onInput?.invoke(key.toByteArray())
+            else input.text.replace(minOf(input.selectionStart, input.selectionEnd),
+                maxOf(input.selectionStart, input.selectionEnd), key)
+            return
+        }
+        val code = when (key) {
+            "ESC" -> KeyEvent.KEYCODE_ESCAPE
+            "TAB" -> KeyEvent.KEYCODE_TAB
+            "HOME" -> KeyEvent.KEYCODE_MOVE_HOME
+            "END" -> KeyEvent.KEYCODE_MOVE_END
+            "PGUP" -> KeyEvent.KEYCODE_PAGE_UP
+            "PGDN" -> KeyEvent.KEYCODE_PAGE_DOWN
+            "LEFT" -> KeyEvent.KEYCODE_DPAD_LEFT
+            "RIGHT" -> KeyEvent.KEYCODE_DPAD_RIGHT
+            "UP" -> KeyEvent.KEYCODE_DPAD_UP
+            "DOWN" -> KeyEvent.KEYCODE_DPAD_DOWN
+            else -> error("Unknown terminal key $key")
+        }
+        val direct = rawMode || extraKeys.hasModifier || key in listOf("ESC", "TAB", "PGUP", "PGDN")
+        val target = if (direct) emulator else input
+        target.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
+        target.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
     }
 
     private fun buildInputRow(): View {
@@ -136,6 +185,7 @@ class TerminalPanel(
     private fun setRawMode(enabled: Boolean) {
         if (rawMode == enabled) return
         rawMode = enabled
+        extraKeys.clearModifiers()
         inputRow?.visibility = if (enabled) GONE else VISIBLE
         if (enabled) {
             emulator.requestFocus()
@@ -201,6 +251,7 @@ class TerminalPanel(
         // 这样壁纸能逐层透出，也不会出现整窗一起变淡、文字发灰的问题。
         rootContainer.setBackgroundColor(surfaceTint("#0E120E"))
         inputRow?.setBackgroundColor(surfaceTint("#141814"))
+        extraKeys.setBackgroundColor(surfaceTint(extraKeys.surfaceColor))
         setBackgroundColor(Color.TRANSPARENT)
         emulator.setTerminalBackground(terminalSurface())
         emulator.setTextSize(appearance.normalizedFontSize)
@@ -216,8 +267,9 @@ class TerminalPanel(
         if (appearance.transparentBackground) Color.TRANSPARENT else surfaceTint("#0E120E")
 
     /** 按当前外观取容器底色：非透明模式完全不透明，透明模式按不透明度给 alpha。 */
-    private fun surfaceTint(hex: String): Int {
-        val base = Color.parseColor(hex)
+    private fun surfaceTint(hex: String): Int = surfaceTint(Color.parseColor(hex))
+
+    private fun surfaceTint(base: Int): Int {
         val alpha = if (appearance.transparentBackground) {
             (255 * appearance.normalizedOpacity / 100).coerceIn(0, 255)
         } else {

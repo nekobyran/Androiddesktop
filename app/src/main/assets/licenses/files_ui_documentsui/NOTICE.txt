@@ -1,0 +1,33 @@
+DocumentsUI Material 3
+Copyright The Android Open Source Project
+Apache License 2.0. The complete terms are bundled in ../blurview/LICENSE.txt.
+
+https://github.com/LineageOS/android_packages_apps_DocumentsUI/tree/5ca1f8493f546a5ead58eae4d364375bb3abac70/res/flag%28com.android.documentsui.flags.use_material3%29
+
+The following 30 XML files are unmodified. In the local Android resource tree
+remove the files_ui_ prefix, if present, to obtain the upstream filename.
+
+layout
+breadcrumb_path_item, get_info_item_m3, item_root_m3, item_doc_list_m3,
+item_doc_grid_m3.
+
+drawable
+docked_search_bar_background, get_info_item_single_m3, get_info_item_top_m3,
+get_info_item_middle_m3, get_info_item_bottom_m3, peek_no_preview_shape,
+pick_dialog_background, list_item_background_m3, list_item_mask,
+grid_thumbnail_background, grid_nameplate_background, grid_item_mask,
+breadcrumb_item_background_m3, breadcrumb_item_mask, header_cell_background,
+tab_border_rounded_m3, profile_tab_mask, selection_circle, icon_check_background,
+circle_button_background_m3.
+
+color
+list_item_ripple_color, grid_item_ripple_color, breadcrumb_item_ripple_color,
+sort_icon_ripple_color, profile_tab_ripple_color.
+
+Androiddesktop adaptations
+values/files_ui_documentsui.xml maps names, dimensions, styles and colors to the
+desktop theme. The app supplies its own Material action icons, multi-select
+checkbox, desktop detail columns and support for padding on Android 7.
+The Kotlin versions of GridItemThumbnail and RootItemView adapt the Java
+classes in src/com/android/documentsui/ at the same revision. They retain the
+square image measurement and use desktop-managed location selection.

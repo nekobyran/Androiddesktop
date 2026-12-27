@@ -229,9 +229,7 @@ class NativeVideoEditorTest {
                     .apply { isAccessible = true }.invoke(activity, windowId, null)
             }
             await("editor restore real preview") { main { field<CompositionPlayer?>(editor, "previewPlayer")?.playbackState == Player.STATE_READY } }
-            val screenshot = requireNotNull(instrumentation.uiAutomation.takeScreenshot())
-            try { File(folder, "video-editor-window.png").outputStream().use { screenshot.compress(Bitmap.CompressFormat.PNG, 100, it) } }
-            finally { screenshot.recycle() }
+            onMain { captureMediaPanel(editor, File(folder, "video-editor-window.png"), texture) }
             val destination = File(folder, "interactive-export.mp4")
             var exportedDuration = 0L
             onMain {

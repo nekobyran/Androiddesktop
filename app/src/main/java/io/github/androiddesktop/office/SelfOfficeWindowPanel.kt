@@ -19,7 +19,9 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import io.github.androiddesktop.BuiltinDisplayTarget
 import io.github.androiddesktop.DesktopDisplayMode
+import io.github.androiddesktop.SvgAppIconRenderer
 import io.github.androiddesktop.DesktopMaterialDialogAction
 import io.github.androiddesktop.DesktopMaterialDialogHost
 import io.github.androiddesktop.DesktopMaterialDialogSpec
@@ -49,7 +51,15 @@ class SelfOfficeWindowPanel(
     private val initialCreate: String? = null,
     private val onOtherFamilyCreate: (String) -> Unit = {},
     private val onOtherFamilyOpen: (OfficeSource) -> Unit = {},
-) : FrameLayout(activity) {
+) : FrameLayout(activity), BuiltinDisplayTarget {
+    private var form = GlobalUiScale.mode(activity)
+
+    override fun applyBuiltinMode(mode: DesktopDisplayMode) {
+        if (form == mode) return
+        form = mode
+        refreshDisplayProfile()
+    }
+
     private val mainHandler = Handler(Looper.getMainLooper())
     private var uiReady = false
     private var foreground = true
@@ -263,7 +273,7 @@ class SelfOfficeWindowPanel(
                 .put("widthPx", webView.width)
                 .put("fontScale", activity.resources.configuration.fontScale)
                 .put("density", activity.resources.displayMetrics.density)
-                .put("desktop", GlobalUiScale.mode(context) == DesktopDisplayMode.Desktop),
+                .put("desktop", form == DesktopDisplayMode.Desktop),
         )
     }
 
@@ -451,9 +461,22 @@ class SelfOfficeWindowPanel(
         ByteArrayInputStream(byteArrayOf()),
     )
 
-    /** Runs on the WebView request thread: only the editor, its app-owned script and media load. */
+    /** Runs on the WebView request thread: only the editor, its local assets and document media load. */
     private fun intercepted(url: Uri): WebResourceResponse {
         if (url.toString() == editorOrigin) return editorResponse()
+        if (url.toString() == "$EDITOR_SCHEME_HOST/glyph.svg") {
+            val icon = if (family == OfficeFamily.Spreadsheet) "spreadsheet" else "office"
+            val svg = SvgAppIconRenderer.maskSvg("io.github.androiddesktop.internal.$icon")
+            return WebResourceResponse("image/svg+xml", "UTF-8", svg.byteInputStream())
+        }
+        val style = EDITOR_STYLES[url.toString()]
+        if (style != null) {
+            return try {
+                WebResourceResponse("text/css", "UTF-8", context.assets.open("office/$style"))
+            } catch (_: IOException) {
+                notFoundResponse()
+            }
+        }
         if (family == OfficeFamily.Spreadsheet && url.toString() == SPREADSHEET_GEOMETRY_URL) {
             return try {
                 WebResourceResponse(
@@ -489,7 +512,7 @@ class SelfOfficeWindowPanel(
             mapOf(
                 "Cache-Control" to "no-store",
                 "Content-Security-Policy" to
-                    "default-src 'none'; script-src 'unsafe-inline'${if (family == OfficeFamily.Spreadsheet) " $SPREADSHEET_GEOMETRY_URL" else ""}; style-src 'unsafe-inline'; " +
+                    "default-src 'none'; script-src 'unsafe-inline'${if (family == OfficeFamily.Spreadsheet) " $SPREADSHEET_GEOMETRY_URL" else ""}; style-src 'unsafe-inline' ${EDITOR_STYLES.keys.joinToString(" ")}; " +
                     "img-src data: $EDITOR_SCHEME_HOST; font-src data:; connect-src 'none'; " +
                     "frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'",
             ),
@@ -533,6 +556,8 @@ class SelfOfficeWindowPanel(
         const val EDITOR_HOST = "androiddesktop.office"
         const val EDITOR_SCHEME_HOST = "https://androiddesktop.office"
         const val SPREADSHEET_GEOMETRY_URL = "$EDITOR_SCHEME_HOST/spreadsheet-geometry.js"
+        val EDITOR_STYLES = listOf("jsuites/toolbar.css", "jsuites/tabs.css", "office-tools.css")
+            .associateBy { "$EDITOR_SCHEME_HOST/$it" }
         const val MEDIA_PREFIX = "/media/"
         const val EDITOR_ORIGIN = "$EDITOR_SCHEME_HOST/self-editor.html"
     }

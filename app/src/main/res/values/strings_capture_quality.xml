@@ -1,0 +1,6 @@
+<resources>
+    <string name="capture_resolution">录制分辨率</string>
+    <string name="capture_frame_rate">目标帧率</string>
+    <string name="capture_fps">每秒 %1$d 帧</string>
+    <string name="capture_encoding">视频格式</string>
+</resources>
