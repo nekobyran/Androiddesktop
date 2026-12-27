@@ -237,7 +237,7 @@ class MediaUiMigrationTest {
                 editor.click("清除入点和出点")
                 assertEquals(original, editor.project.selected)
             }
-            await("source marks cleared") {
+            await("source marks cleared", details = { editor.diagnostic(strip) }) {
                 editor.playerReady() && strip.framesReady(editor.project.clips, 0) && !editor.isLayoutRequested
             }
             main {
@@ -254,7 +254,7 @@ class MediaUiMigrationTest {
                 assertEquals(VideoOutputResolution.HD, editor.project.outputResolution)
                 editor.click("修剪")
             }
-            await("split frames decoded") {
+            await("split frames decoded", details = { editor.diagnostic(strip) }) {
                 strip.adapter?.itemCount == 2 && strip.findViewHolderForAdapterPosition(0) != null &&
                     strip.framesReady(editor.project.clips, 0) &&
                     editor.playerReady() && !strip.isAnimating && editor.button("修剪").isSelected
@@ -523,7 +523,11 @@ class MediaUiMigrationTest {
             val clip = clips.getOrNull(holder.bindingAdapterPosition) ?: return false
             if (holder.itemId != clip.id) return false
             val frame = holder.itemView.findViewById<ImageView>(R.id.frameImageView)
-            if (frame.drawable !is BitmapDrawable || !frame.isLaidOut || frame.isLayoutRequested) return false
+            // Moving the strip detaches its descendants. Android can reuse the same
+            // bounds on reattachment without marking the nested image laid out again.
+            val bitmap = (frame.drawable as? BitmapDrawable)?.bitmap ?: return false
+            if (!frame.isAttachedToWindow || frame.isLayoutRequested ||
+                frame.width != bitmap.width || frame.height != bitmap.height) return false
         }
         return true
     }
@@ -644,7 +648,21 @@ class MediaUiMigrationTest {
         else instrumentation.runOnMainSync(action)
     }
 
-    private fun await(label: String, ready: () -> Boolean) {
+    private fun NativeVideoEditorPanel.diagnostic(strip: VideoClipStrip): String {
+        val items = (0 until strip.childCount).joinToString { i ->
+            val holder = strip.getChildViewHolder(strip.getChildAt(i))
+            val frame = holder.itemView.findViewById<ImageView>(R.id.frameImageView)
+            "pos=${holder.bindingAdapterPosition} id=${holder.itemId} " +
+                "image=${frame.drawable?.javaClass?.simpleName} size=${frame.width}x${frame.height} " +
+                "attached=${frame.isAttachedToWindow} request=${frame.isLayoutRequested}"
+        }
+        return "ready=${playerReady()} pending=$previewPending layout=$isLayoutRequested " +
+            "clips=${project.clips.map { it.id }} adapter=${strip.adapter?.itemCount} " +
+            "change=${strip.hasPendingAdapterUpdates()} moving=${strip.isAnimating} scroll=${strip.scrollState} " +
+            "strip=${strip.width}x${strip.height} children=[$items]"
+    }
+
+    private fun await(label: String, details: () -> String = { "" }, ready: () -> Boolean) {
         val deadline = SystemClock.elapsedRealtime() + 30_000L
         while (SystemClock.elapsedRealtime() < deadline) {
             var done = false
@@ -652,7 +670,9 @@ class MediaUiMigrationTest {
             if (done) return
             SystemClock.sleep(40)
         }
-        throw AssertionError(label)
+        var detail = ""
+        main { detail = details() }
+        throw AssertionError("$label $detail".trim())
     }
 
     private fun sampleImage(output: File) {

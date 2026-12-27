@@ -150,8 +150,8 @@ def compare():
               "abs", diff.sum(), "ends", np.count_nonzero(pixels[[0, -1]]))
     print("different bytes", total, "of", reference.size, "peak", max_delta)
     if sys.argv[1] == "compat":
-        assert np.array_equal(reference[:, [0, -1]], actual[:, [0, -1]])
-        for name, source, rendered in zip(names, reference, actual):
+        assert total == 0, f"{total} RGBA bytes differ across the seven wallpaper effects"
+        for name, rendered in zip(names, actual):
             assert np.any(rendered[30] != rendered[0]), name
             assert np.any(rendered[30] != rendered[-1]), name
 

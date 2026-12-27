@@ -151,13 +151,21 @@ class FileUiMigrationTest {
                 assertEquals(controller.documentsRoot.path, tabs.locationPath)
                 assertTrue(ctrl(KeyEvent.KEYCODE_1))
                 assertEquals(folder.path, tabs.locationPath)
+            }
+            await("restored tab ready for address entry") {
+                firstPage.parent != null && firstPage.alpha == 1f && firstPage.translationY == 0f
+            }
+            main {
+                layout(tabs, 1040, 620)
                 assertTrue("Ctrl+L must reach a tab restored from phone mode", ctrl(KeyEvent.KEYCODE_L))
                 layout(tabs, 1040, 620)
                 val path = find(tabs, activity.getString(R.string.files_nav_address)) as android.widget.EditText
                 assertEquals(folder.path, path.text.toString())
                 assertEquals(0, path.selectionStart)
                 assertEquals(folder.path.length, path.selectionEnd)
-                assertTrue(path.width > 0 && path.height > 0)
+                assertTrue("address size ${path.width} x ${path.height}, visible=${path.visibility}, " +
+                    "bar=${(path.parent as View).width} x ${(path.parent as View).height}",
+                    path.visibility == View.VISIBLE && path.width > 0 && path.height > 0)
                 capture(tabs, "files-ui-desktop-address.png")
                 path.setText(controller.documentsRoot.path)
                 path.onEditorAction(android.view.inputmethod.EditorInfo.IME_ACTION_GO)

@@ -140,8 +140,12 @@ class NativeVideoEditorPanel(
     internal var previewPending = false
         private set
     private val applyPreview = Runnable {
-        previewPending = false
-        rebuildPreview()
+        // Replacing a sequence while a seek is buffering can make Media3 wait
+        // for the decoder it is trying to release. Resume from the player event.
+        if (previewPlayer?.playbackState != Player.STATE_BUFFERING || project.clips.isEmpty()) {
+            previewPending = false
+            rebuildPreview()
+        }
     }
     private var previewSurface: Surface? = null
     private var foreground = true
@@ -158,7 +162,7 @@ class NativeVideoEditorPanel(
         override fun run() {
             if (disposed || !foreground) return
             val player = previewPlayer
-            if (player != null && !seekTracking && project.clips.isNotEmpty()) {
+            if (player != null && !seekTracking && !previewPending && project.clips.isNotEmpty()) {
                 showPosition(player.currentPosition)
             }
             updatePlayButton()
@@ -194,7 +198,7 @@ class NativeVideoEditorPanel(
         splitButton = action(editing, R.string.video_editor_split, R.drawable.ic_content_cut_24) {
             val clip = project.selected ?: return@action
             val offset = project.offsetUs(clip.id)
-            val position = ((previewPlayer?.currentPosition ?: savedPositionMs) * 1000 - offset) * clip.speed
+            val position = (previewPositionMs() * 1000 - offset) * clip.speed
             splitSelected(clip.startUs + position.toLong())
         }
         leftButton = action(editing, R.string.video_editor_move_left, R.drawable.ic_skip_previous_24) { moveSelected(-1) }
@@ -288,10 +292,11 @@ class NativeVideoEditorPanel(
                 seekTracking = false
                 if (!canceled) {
                     savedPositionMs = position
-                    previewPlayer?.seekTo(position)
+                    requestPreview()
+                } else if (foreground && wantsPlayback) {
+                    previewPlayer?.play()
                 }
-                showPosition(previewPlayer?.currentPosition ?: savedPositionMs)
-                if (foreground && wantsPlayback) previewPlayer?.play()
+                showPosition(previewPositionMs())
             }
         })
         transport.addView(playhead, LinearLayout.LayoutParams(0, mediaDp(48), 1f))
@@ -415,7 +420,7 @@ class NativeVideoEditorPanel(
         if (project.clips.none { it.id == id }) return
         project = project.select(id)
         savedPositionMs = project.offsetUs(id) / 1000
-        previewPlayer?.seekTo(savedPositionMs)
+        requestPreview()
         refreshControls()
     }
 
@@ -487,10 +492,14 @@ class NativeVideoEditorPanel(
         else refreshControls()
     }
 
+    private fun previewPositionMs(): Long =
+        if (previewPending) savedPositionMs else previewPlayer?.currentPosition ?: savedPositionMs
+
     // Media3 tears down each sequence player when the composition changes.
     // Keep every edit in history but submit only the last edit in a display frame.
     private fun requestPreview() {
-        if (previewPending || !foreground || disposed) return
+        if (!foreground || disposed) return
+        if (previewPending) removeCallbacks(applyPreview)
         previewPending = true
         postOnAnimation(applyPreview)
     }
@@ -510,7 +519,10 @@ class NativeVideoEditorPanel(
         }
         val shown = renderedProject
         if (shown != null && shown.clips == project.clips && shown.outputResolution == project.outputResolution) {
-            previewPlayer?.seekTo(savedPositionMs)
+            previewPlayer?.let { player ->
+                if (player.currentPosition != savedPositionMs) player.seekTo(savedPositionMs)
+                if (wantsPlayback) player.play() else player.pause()
+            }
             return
         }
         if (previewPlayer == null) {
@@ -524,6 +536,7 @@ class NativeVideoEditorPanel(
                         }
                         override fun onPlaybackStateChanged(playbackState: Int) {
                             if (playbackState == Player.STATE_ENDED) wantsPlayback = false
+                            if (previewPending && playbackState != Player.STATE_BUFFERING) requestPreview()
                             updatePlayButton()
                         }
                         override fun onIsPlayingChanged(isPlaying: Boolean) { texture.keepScreenOn = isPlaying && foreground; updatePlayButton() }
@@ -666,9 +679,10 @@ class NativeVideoEditorPanel(
         if (disposed || foreground == value) return
         foreground = value
         if (!value) {
+            savedPositionMs = previewPositionMs()
             cancelPreviewUpdate()
             main.removeCallbacks(ticker)
-            previewPlayer?.let { savedPositionMs = it.currentPosition; it.release() }
+            previewPlayer?.release()
             previewPlayer = null; texture.keepScreenOn = false
         } else { rebuildPreview(); main.post(ticker) }
     }

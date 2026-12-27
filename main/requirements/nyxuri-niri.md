@@ -827,3 +827,16 @@ Android 15 模拟器通过 SettingsStateConsistencyTest.themeSchemeSelection。�
 像素化从 WallpaperImageView 缓存已排版的图片。对每一块在中心取样，非平铺模式的边界外填黑，平铺模式按对应方向重复。前四分之三只生成降低分辨率的网格，最后四分之一才逐像素混入原图。
 
 对照程序 Compare-WallpaperFrames.py 的 compat 模式读取 [Qt 原始参考帧](../../test/longterm/wallpaper-qt.rgba.gz)及本次的安卓帧。两者均为无损压缩。每种效果按 60 Hz 取 61 个时间点，画面 64 × 40 像素，红色底图切换到蓝青棋盘图。七组参考帧的头尾均与源图一致。
+
+## 0.8.3 真机与 Qt 的字节核对
+
+在 Android 12 的独立测试包采集图层数据。设置行和分段按钮与 Qt Quick 6.10.2 软件绘制结果比较，兼容壁纸转场与原 QSB 经 Qt 的 D3D11 后端绘制的参考帧比较。原始图层数据均使用无损压缩。
+
+| 内容 | 样本 | 帧数 | 参与比较的字节数 | 不同字节数 |
+| --- | --- | ---: | ---: | ---: |
+| [设置行背景](../../test/longterm/rows-coverage.bin.gz) | 128 × 64，60、90、120 Hz | 138 | 4,521,984 | 0 |
+| [分段按压和释放](../../test/longterm/segments-coverage.bin.gz) | 256 × 130，显示密度 3.25，60、90、120 Hz | 138 | 18,370,560 | 0 |
+| [壁纸兼容绘制](../../test/longterm/wallpaper-compat.rgba.gz) | 64 × 40，七种效果各 61 帧 | 427 | 4,372,480 | 0 |
+| 合计 | | 703 | 27,265,024 | 0 |
+
+从工程根目录运行 `python command/longterm/Compare-SettingsSurface.py`、`python command/longterm/Compare-Segments.py` 和 `python command/longterm/Compare-WallpaperFrames.py compat`。前两项需要 PySide6 6.10.2 和 NumPy，第三项直接读取已归档的两组像素。脚本比较解压后的图层，不比较压缩文件的元数据。该结果不涵盖文字、完整页面、任意壁纸、实际刷新间隔或 Android 13 及以上的 AGSL 路径。

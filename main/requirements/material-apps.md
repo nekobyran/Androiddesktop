@@ -145,7 +145,7 @@ Android 15 模拟器调试包在 240 dpi 下通过两项控件验收。文本窗
 
 在同一台 Android 12 真机上，点按测试片预览的播放键后进入完整播放器。Media3 日志按顺序记录了预览初始化、同一预览实例释放和另一播放实例初始化。[播放结束时的原图](../../test/longterm/ui-real-video-handoff.png)显示进度已到终点。该片为本地无声测试素材，未用用户视频。
 
-连续点按入点、出点和重置时，[CompositionPlayer 切换合成内容](https://github.com/androidx/media/blob/1.11.0/libraries/transformer/src/main/java/androidx/media3/transformer/CompositionPlayer.java#L1560-L1605)会释放上一组播放器。设备日志曾报告播放器释放超时。编辑器现在逐次保存可撤销的历史，只在下一帧把这一帧的最终结果送给播放器。剪辑和输出配置均未改变时直接定位。时间线按缩略图和间距预留卡片高度，避免异步读取片段时把下方按钮推出屏幕。
+连续点按入点、出点和重置时，[CompositionPlayer 切换合成内容](https://github.com/androidx/media/blob/1.11.0/libraries/transformer/src/main/java/androidx/media3/transformer/CompositionPlayer.java#L1560-L1605)会释放上一组播放器。设备日志曾报告播放器释放超时。编辑器逐次保存可撤销的历史，在下一帧集中更新预览。拖动播放头后立即分割时，分割点采用刚选中的位置。播放器处于缓冲状态时，编辑器先保留变更，等缓冲结束再切换片段。剪辑和输出配置均未改变时只需定位。时间线按缩略图和间距预留卡片高度，避免异步读取片段时把下方按钮推出屏幕。真机[分割、换序与倍速后的原图](../../test/longterm/ui-media_ui_edit.png)中，绿色的后半段已移至首位。播放速度为 2 倍，片段时长为 0.5 秒。
 
 ### 其他入口
 
@@ -187,11 +187,11 @@ Android 15 模拟器调试包在 240 dpi 下通过两项控件验收。文本窗
 | Windows 应用 | [快捷方式布局](../../app/src/main/res/layout/winlator_shortcut_list_item.xml) | 展示运行环境扫描到的程序名、可执行文件名及菜单 |
 | 终端 | [termux-extra-keys.txt](../../app/src/main/assets/termux-extra-keys.txt) | 解析两行按键和长按操作 |
 
-Git 暂存区中的 58 份输入均与上游原件逐字节相同。前 43 份用 cmp 核对，15 份桌面资源用原始字节比较。未将许可证、改名之外有改动的文件、上个版本已有的资源或 Android 编译后的二进制 XML 计入。
+本版纳入 Git 的 58 份输入均与上游原件逐字节相同。前 43 份用 cmp 核对，15 份桌面资源用原始字节比较。未将许可证、改名之外有改动的文件、上个版本已有的资源或 Android 编译后的二进制 XML 计入。
 
 ### 查看两种形态
 
-在本地打开[双形态对照页](../../test/longterm/Androiddesktop-ui.html)，选择应用后切换桌面或手机。原图按自身像素尺寸显示。切换形态时保留查看位置，换应用时回到左上角。对照页与同目录的 PNG 文件可以一起离线查看。
+在本地打开[双形态对照页](../../test/longterm/Androiddesktop-ui.html)，从 24 组场景中选择一组，再切换桌面或手机。原图按自身像素尺寸显示。切换形态时保留查看位置，换应用时回到左上角。对照页与同目录的 PNG 文件可以一起离线查看。
 
 | 画面 | 桌面 | 手机 |
 | --- | --- | --- |
@@ -202,7 +202,7 @@ Git 暂存区中的 58 份输入均与上游原件逐字节相同。前 43 份�
 
 ### 真机核对范围
 
-验收使用独立应用 ID 后缀 `.builtinui` 和 AndroidJUnitRunner。本次 Android 12 真机拒绝在私有虚拟显示区域启动 Activity，使用 `privatePanel=false` 在实体屏幕上运行。正式包未被替换。IDE 使用独立的主题和字体配置。路径以 `ui-real-` 开头的图片截取真机前台的应用区域，其他界面图由测试包按控件实际尺寸绘制，视频画面取自 TextureView。两者均不拉伸到设备屏幕。离屏输入框按 [Material 1.13 的布局回调](https://github.com/material-components/material-components-android/blob/84c0e6d6d493fcf176d2099683245b78afbeb78d/lib/java/com/google/android/material/textfield/TextInputLayout.java)留出图标位置，工具面板按自身窗口边界处理系统栏。选择器、浏览器、文档、终端和录屏的测试输入均由测试包生成。
+验收使用独立应用 ID 后缀 `.builtinui` 和 AndroidJUnitRunner。本次 Android 12 真机拒绝在私有虚拟显示区域启动 Activity，使用 `privatePanel=false` 在实体屏幕上运行。正式包未被替换。IDE 使用独立的主题和字体配置。文件名以 `ui-real-` 开头的图片以及两张终端扩展键图截取真机前台的应用区域，其他界面图由测试包按控件实际尺寸绘制，视频画面取自 TextureView。两者均不拉伸到设备屏幕。离屏输入框按 [Material 1.13 的布局回调](https://github.com/material-components/material-components-android/blob/84c0e6d6d493fcf176d2099683245b78afbeb78d/lib/java/com/google/android/material/textfield/TextInputLayout.java)留出图标位置，工具面板按自身窗口边界处理系统栏。选择器、浏览器、文档、终端和录屏的测试输入均由测试包生成。
 
 | 用例 | 验收内容 | 证据边界 |
 | --- | --- | --- |
