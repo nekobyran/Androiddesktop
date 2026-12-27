@@ -98,7 +98,7 @@ Android 15 模拟器调试包在 240 dpi 下通过两项控件验收。文本窗
 
 ## 自有应用界面迁移
 
-启动器的 16 个默认入口中，设置另见 [Nyxuri 与 niri](nyxuri-niri.md)。本章覆盖其他 15 个入口。以下区分直接打包上游文件、按相同参数适配和实际绘制结果。Android 自有窗口、主题、文字和业务数据仍由本项目提供。
+0.8.5 包含 0.8.4 的多窗口调度更新。启动器的 16 个默认入口中，设置另见 [Nyxuri 与 niri](nyxuri-niri.md)。本章覆盖其他 15 个入口。以下区分直接打包上游文件、按相同参数适配和实际绘制结果。Android 自有窗口、主题、文字和业务数据仍由本项目提供。
 
 ### 桌面和手机如何切换
 
@@ -146,6 +146,10 @@ Android 15 模拟器调试包在 240 dpi 下通过两项控件验收。文本窗
 在同一台 Android 12 真机上，点按测试片预览的播放键后进入完整播放器。Media3 日志按顺序记录了预览初始化、同一预览实例释放和另一播放实例初始化。[播放结束时的原图](../../test/longterm/ui-real-video-handoff.png)显示进度已到终点。该片为本地无声测试素材，未用用户视频。
 
 连续点按入点、出点和重置时，[CompositionPlayer 切换合成内容](https://github.com/androidx/media/blob/1.11.0/libraries/transformer/src/main/java/androidx/media3/transformer/CompositionPlayer.java#L1560-L1605)会释放上一组播放器。设备日志曾报告播放器释放超时。编辑器逐次保存可撤销的历史，在下一帧集中更新预览。拖动播放头后立即分割时，分割点采用刚选中的位置。播放器处于缓冲状态时，编辑器先保留变更，等缓冲结束再切换片段。剪辑和输出配置均未改变时只需定位。时间线按缩略图和间距预留卡片高度，避免异步读取片段时把下方按钮推出屏幕。真机[分割、换序与倍速后的原图](../../test/longterm/ui-media_ui_edit.png)中，绿色的后半段已移至首位。播放速度为 2 倍，片段时长为 0.5 秒。
+
+缩小暂停中的剪辑窗口时，[Android 的 TextureView](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-12.0.0_r1/core/java/android/view/TextureView.java#L375-L383)会把缓冲尺寸改成窗口里的预览尺寸。[Media3 的输出层](https://github.com/androidx/media/blob/1.11.0/libraries/effect/src/main/java/androidx/media3/effect/FinalShaderProgramWrapper.java#L412-L438)在继续使用同一个 Surface 时保留原有的 EGL 绘制表面。真机从 760 × 440 dp 缩到 320 × 180 dp 后，416 × 234 像素的预览区域只有左下角 121 × 68 像素出现画面，播放器报告就绪 30 秒后仍未恢复。
+
+编辑器根据项目宽高比和屏幕像素上限确定预览的缓冲尺寸。调整窗口时保留这个尺寸，让 TextureView 显示完整帧。修改输出尺寸或旋转素材导致预览缓冲规格改变时，再按 [Android 的缓冲尺寸说明](https://developer.android.com/reference/android/graphics/SurfaceTexture#setDefaultBufferSize(int,%20int)) 更换绘制表面。导出沿用项目选择的分辨率。0.8.5 在同一设备上核对了预览中心及周围共九处像素。[缩窗后的原图](../../test/longterm/ui-media_ui_edit_small.png)中，测试片段的红色画面覆盖预览区全部 97,344 个像素。
 
 ### 其他入口
 
@@ -201,6 +205,8 @@ Android 15 模拟器调试包在 240 dpi 下通过两项控件验收。文本窗
 | 视频 | [时间线与速度选项](../../test/longterm/ui-media_ui_edit_desktop_wide.png) | [同宽片段页](../../test/longterm/ui-media_ui_edit_phone.png) |
 
 ### 真机核对范围
+
+文件 4 项、IDE 3 项、图片与视频 5 项，共 12 项应用操作在真机分批通过。合入多窗口调度并修正缩窗预览后，在 0.8.5 构建号 196 上核对了受影响的三项操作。文件从手机切回桌面后保留窗口并恢复窗控。桌面剪辑在缩窗后仍显示完整片段。手机打开剪辑器后沿用触控布局，返回时确认未保存的修改。
 
 验收使用独立应用 ID 后缀 `.builtinui` 和 AndroidJUnitRunner。本次 Android 12 真机拒绝在私有虚拟显示区域启动 Activity，使用 `privatePanel=false` 在实体屏幕上运行。正式包未被替换。IDE 使用独立的主题和字体配置。文件名以 `ui-real-` 开头的图片以及两张终端扩展键图截取真机前台的应用区域，其他界面图由测试包按控件实际尺寸绘制，视频画面取自 TextureView。两者均不拉伸到设备屏幕。离屏输入框按 [Material 1.13 的布局回调](https://github.com/material-components/material-components-android/blob/84c0e6d6d493fcf176d2099683245b78afbeb78d/lib/java/com/google/android/material/textfield/TextInputLayout.java)留出图标位置，工具面板按自身窗口边界处理系统栏。选择器、浏览器、文档、终端和录屏的测试输入均由测试包生成。
 

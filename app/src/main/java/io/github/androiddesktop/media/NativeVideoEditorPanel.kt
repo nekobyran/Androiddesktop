@@ -42,6 +42,7 @@ import java.util.Locale
 import java.util.concurrent.CancellationException
 import java.util.concurrent.Executors
 import javax.xml.parsers.DocumentBuilderFactory
+import kotlin.math.roundToInt
 import org.w3c.dom.Element
 
 /** A hosted timeline editor: Media3 owns all decoding, effects, mixing, preview and encoding. */
@@ -148,6 +149,7 @@ class NativeVideoEditorPanel(
         }
     }
     private var previewSurface: Surface? = null
+    private var previewBuffer: Size? = null
     private var foreground = true
     private var wantsPlayback = false
     private var savedPositionMs = 0L
@@ -218,13 +220,20 @@ class NativeVideoEditorPanel(
         }
         texture.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
             override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
-                previewSurface = Surface(surface); attachOutput(width, height)
+                attachOutput(surface)
             }
-            override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) { attachOutput(width, height) }
+
+            override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {
+                // TextureView resets the producer size before this callback. Keep Media3's EGL
+                // buffer stable while the view scales the last frame, even when paused.
+                previewBuffer?.let { surface.setDefaultBufferSize(it.width, it.height) }
+            }
+
             override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
-                previewSurface?.let { previewPlayer?.clearVideoSurface(it); it.release() }
-                previewSurface = null; return true
+                detachOutput()
+                return true
             }
+
             override fun onSurfaceTextureUpdated(surface: SurfaceTexture) = Unit
         }
         refreshControls()
@@ -543,17 +552,49 @@ class NativeVideoEditorPanel(
                     })
                 }
         }
-        aspect.setAspectRatio(project.outputSize.let { it.width.toFloat() / it.height })
+        val output = project.outputSize
+        aspect.setAspectRatio(output.width.toFloat() / output.height)
+        val buffer = previewSize(output)
+        if (previewBuffer != buffer) {
+            detachOutput()
+            previewBuffer = buffer
+        }
         val player = requireNotNull(previewPlayer)
         player.setComposition(VideoCompositionFactory.create(project), savedPositionMs.coerceAtMost(project.durationUs / 1000))
-        attachOutput(texture.width, texture.height)
+        texture.surfaceTexture?.let(::attachOutput)
         if (player.playbackState == Player.STATE_IDLE) player.prepare()
         renderedProject = project
         if (wantsPlayback) player.play() else player.pause()
     }
 
-    private fun attachOutput(width: Int, height: Int) {
-        if (width > 0 && height > 0) previewSurface?.let { previewPlayer?.setVideoSurface(it, Size(width, height)) }
+    private fun previewSize(output: VideoOutputSize): Size {
+        val screen = resources.displayMetrics
+        val scale = minOf(
+            1f,
+            screen.widthPixels.toFloat() / output.width,
+            screen.heightPixels.toFloat() / output.height,
+        )
+        return Size(
+            (output.width * scale).roundToInt().coerceAtLeast(1),
+            (output.height * scale).roundToInt().coerceAtLeast(1),
+        )
+    }
+
+    private fun attachOutput(target: SurfaceTexture) {
+        val player = previewPlayer ?: return
+        val size = previewBuffer ?: return
+        val surface = previewSurface ?: run {
+            target.setDefaultBufferSize(size.width, size.height)
+            Surface(target).also { previewSurface = it }
+        }
+        player.setVideoSurface(surface, size)
+    }
+
+    private fun detachOutput() {
+        val surface = previewSurface ?: return
+        previewPlayer?.clearVideoSurface(surface)
+        surface.release()
+        previewSurface = null
     }
 
     private fun refreshControls() {
@@ -683,7 +724,9 @@ class NativeVideoEditorPanel(
             cancelPreviewUpdate()
             main.removeCallbacks(ticker)
             previewPlayer?.release()
-            previewPlayer = null; texture.keepScreenOn = false
+            previewPlayer = null
+            detachOutput()
+            texture.keepScreenOn = false
         } else { rebuildPreview(); main.post(ticker) }
     }
 
@@ -694,7 +737,7 @@ class NativeVideoEditorPanel(
         clips.adapter = null
         main.removeCallbacks(ticker); importer.shutdownNow()
         previewPlayer?.release(); previewPlayer = null
-        previewSurface?.release(); previewSurface = null
+        detachOutput()
         texture.keepScreenOn = false; texture.surfaceTextureListener = null
         removeAllViews()
     }

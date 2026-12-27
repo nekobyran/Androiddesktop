@@ -276,10 +276,11 @@ class MediaUiMigrationTest {
                 assertEquals("测试片段-edited.mp4", target)
                 panel.layoutParams = panel.size(320, 180)
             }
-            await("short editor retains texture") {
+            await("short editor fills the resized texture with the selected clip", details = { editor.diagnostic(strip) }) {
                 bench.orientation == LinearLayout.VERTICAL && texture.isAvailable && editor.playerReady() &&
                     strip.framesReady(editor.project.clips, 1) &&
-                    texture.height > 0 && bench.getChildAt(0).height >= editor.mediaDp(72)
+                    texture.height > 0 && bench.getChildAt(0).height >= editor.mediaDp(72) &&
+                    texture.showsRedClip()
             }
             main {
                 captureMediaPanel(editor, File(folder, "media_ui_edit_small.png"), texture)
@@ -530,6 +531,22 @@ class MediaUiMigrationTest {
                 frame.width != bitmap.width || frame.height != bitmap.height) return false
         }
         return true
+    }
+
+    // A prepared player can still display a partial frame from before the surface resize.
+    // The selected test clip is solid red across the entire 16:9 viewer.
+    private fun TextureView.showsRedClip(): Boolean {
+        val frame = bitmap ?: return false
+        try {
+            val xs = intArrayOf(frame.width / 8, frame.width / 2, frame.width * 7 / 8)
+            val ys = intArrayOf(frame.height / 8, frame.height / 2, frame.height * 7 / 8)
+            return xs.all { x -> ys.all { y ->
+                val color = frame.getPixel(x, y)
+                Color.red(color) > 180 && Color.green(color) < 45 && Color.blue(color) < 45
+            } }
+        } finally {
+            frame.recycle()
+        }
     }
 
     private fun assertLibreCutsFrame(strip: VideoClipStrip, position: Int, clip: VideoClip) {
