@@ -13,6 +13,7 @@ internal data class WindowTouch(
     val eventTimeMs: Long,
     val keepFocus: Boolean,
     val localSurface: Boolean,
+    val waking: Boolean = false,
 )
 
 /** Only the input lane calls the service. A suspended display keeps its own pending gesture. */
@@ -26,35 +27,33 @@ internal class WindowTouchQueue(
     private val touchQueue = ArrayDeque<WindowTouch>()
     private var touchDrainScheduled = false
     private var waitForAttachment = false
-    private var waitingGesture = false
+    private var firstMove: WindowTouch? = null
+    private var followingMove: WindowTouch? = null
+    private var yieldMs = 0L
     private var eventOffset = 0L
     private var targetEnded = false
 
     fun clear() = synchronized(touchQueueLock) {
         touchQueue.clear()
         waitForAttachment = false
-        waitingGesture = false
     }
 
     fun hasPendingGesture() = synchronized(touchQueueLock) { touchQueue.isNotEmpty() }
 
     fun enqueue(input: WindowTouch, waiting: Boolean) {
         synchronized(touchQueueLock) {
-            if (waiting) {
-                waitForAttachment = true
-                if (input.action == MotionEvent.ACTION_DOWN) waitingGesture = true
+            if (waiting) waitForAttachment = true
+            // Keep real movement samples for a suspended target, bounded even
+            // when a user keeps dragging during a long resume.
+            if (input.action == MotionEvent.ACTION_MOVE) {
+                val keep = if (waiting) 12 else 4
+                val first = touchQueue.size - keep
+                if (first >= 0 && touchQueue[first].action == MotionEvent.ACTION_MOVE &&
+                    touchQueue[first].downTimeMs == input.downTimeMs
+                ) touchQueue.removeAt(first + 1)
             }
-            // Keep the opening motion while waking. A single coalesced MOVE at
-            // the lift position may cross touch slop without ever scrolling.
-            if (input.action == MotionEvent.ACTION_MOVE && touchQueue.lastOrNull()?.action == MotionEvent.ACTION_MOVE &&
-                touchQueue.size >= 4
-            ) {
-                touchQueue.removeLast()
-            }
-            touchQueue.addLast(input)
+            touchQueue.addLast(if (waiting && input.action == MotionEvent.ACTION_DOWN) input.copy(waking = true) else input)
         }
-        // A waking direct display must get its real surface first. Sending DOWN
-        // earlier would attach the hidden automation sink and block the rebind.
         if (!waiting) drainTouches(input.displayId)
     }
 
@@ -64,30 +63,56 @@ internal class WindowTouchQueue(
             if (touchDrainScheduled || touchQueue.isEmpty()) return
             touchDrainScheduled = true
         }
-        CoreIoDispatcher.executeInput(displayId) {
-            while (true) {
-                val next = synchronized(touchQueueLock) {
-                    if (waitForAttachment || touchQueue.isEmpty()) {
-                        touchDrainScheduled = false
-                        null
-                    } else {
-                        val first = touchQueue.first()
-                        if (first.action == MotionEvent.ACTION_DOWN) {
-                            // The app did not see the gesture while it was suspended.
-                            // Restore relative sample times, not the age of the backlog.
-                            eventOffset = if (waitingGesture) {
-                                (SystemClock.uptimeMillis() - touchQueue.last().eventTimeMs).coerceAtLeast(0L)
-                            } else 0L
-                            waitingGesture = false
-                        }
-                        touchQueue.removeFirst()
-                    }
-                } ?: break
-                sendTouch(next)
+        CoreIoDispatcher.executeInput(displayId, ::drainReady)
+    }
+
+    private fun beginGesture(down: WindowTouch) {
+        eventOffset = 0L
+        firstMove = null
+        followingMove = null
+        if (!down.waking) return
+        var moves = 0
+        var lastTime = down.eventTimeMs
+        for (i in 1 until touchQueue.size) {
+            val sample = touchQueue[i]
+            if (sample.action == MotionEvent.ACTION_DOWN) break
+            lastTime = sample.eventTimeMs
+            if (sample.action != MotionEvent.ACTION_MOVE) break
+            moves++
+        }
+        eventOffset = (SystemClock.uptimeMillis() - lastTime).coerceAtLeast(0L)
+        if (moves < 2) return
+        // ViewRoot can combine a whole backlog into one MOVE. RecyclerView
+        // may consume that MOVE just to start scrolling. Cross the threshold
+        // early, leaving enough of the real drag to page a horizontally swiped view.
+        val early = touchQueue[(moves + 3) / 4]
+        firstMove = early
+        if (moves >= 4) followingMove = touchQueue[(moves * 2 + 2) / 3]
+        val remaining = touchQueue[moves].eventTimeMs - early.eventTimeMs
+        yieldMs = (remaining / if (followingMove == null) 1 else 2).coerceIn(16L, 32L)
+        if (debugLogging) Log.d("AndroiddesktopPerf",
+            "resume drag display=${down.displayId} samples=$moves separationMs=$yieldMs")
+    }
+
+    private fun drainReady() {
+        while (true) {
+            val next = synchronized(touchQueueLock) {
+                if (waitForAttachment || touchQueue.isEmpty()) {
+                    touchDrainScheduled = false
+                    return
+                }
+                val first = touchQueue.first()
+                if (first.action == MotionEvent.ACTION_DOWN) beginGesture(first)
+                touchQueue.removeFirst()
+            }
+            sendTouch(next)
+            if ((next === firstMove || next === followingMove) && !targetEnded) {
+                if (next === firstMove) firstMove = null else followingMove = null
+                CoreIoDispatcher.continueInputAfter(next.displayId, yieldMs, ::drainReady)
+                return
             }
         }
     }
-
     private fun sendTouch(input: WindowTouch) {
         if (input.action == MotionEvent.ACTION_DOWN) targetEnded = false
         if (targetEnded) return

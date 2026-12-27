@@ -21,6 +21,15 @@ internal class DesktopWindowRecovery(private val host: MainActivity.DesktopHost)
     private var pending = emptyList<Bundle>()
     private var checking = false
     private var recheck = false
+    var waitingForService = false
+        private set
+    private var deadlinePosted = false
+    private val fallback = Runnable {
+        waitingForService = false
+        if (pending.isNotEmpty() && host.workspaceStarted && !host.hostActivity.isDestroyed) {
+            host.probeCoreOnly()
+        }
+    }
 
     fun save(state: Bundle) = with(host) {
         val layout = niriManager.snapshot()
@@ -54,6 +63,7 @@ internal class DesktopWindowRecovery(private val host: MainActivity.DesktopHost)
     fun prepare(state: Bundle?) {
         if (state == null || state.getInt(HOST_PID) == Process.myPid()) return
         pending = state.getParcelableArrayList<Bundle>(WINDOWS) ?: return
+        waitingForService = pending.isNotEmpty()
         // A simultaneous new window must not release displays that have yet
         // to be checked by the reconnect worker.
         PrivilegedCoreClient.reserveSurfaces(pending.map { "${it.getInt("display")}:${it.getLong("instance")}" })
@@ -61,6 +71,12 @@ internal class DesktopWindowRecovery(private val host: MainActivity.DesktopHost)
 
     fun reconnect() {
         if (pending.isEmpty() || !host.workspaceStarted || !host.desktopWindowModeActive()) return
+        if (waitingForService && !deadlinePosted) {
+            // On process restart Shizuku's Binder arrives after Application.onCreate.
+            // Keep a normal fallback, but don't race it against reattaching live displays.
+            deadlinePosted = true
+            host.rootLayer.postDelayed(fallback, 2_000L)
+        }
         if (checking) {
             recheck = true
             return
@@ -78,7 +94,12 @@ internal class DesktopWindowRecovery(private val host: MainActivity.DesktopHost)
                     if (retry) reconnect()
                     return@runOnUiThread
                 }
-                if (host.desktopWindowModeActive()) attach(owned)
+                if (host.desktopWindowModeActive()) {
+                    host.rootLayer.removeCallbacks(fallback)
+                    waitingForService = false
+                    attach(owned)
+                    host.markCoreReady("已接回本机显示服务", "SHIZUKU")
+                }
             }
         }
     }

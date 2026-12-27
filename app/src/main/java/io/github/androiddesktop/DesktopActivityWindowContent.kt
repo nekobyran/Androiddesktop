@@ -131,7 +131,7 @@ internal fun MainActivity.DesktopHost.addWindow(
             setMobileHostedFullscreen(id, view, true)
         }
 
-        refreshDockApps()
+        // applyWorkspaceState updates the dock once, after the final geometry is known.
         // Opening motion cancels bounds motion, so settle this new frame before animating its entrance.
         applyWorkspaceState(state, openingWindowId = id)
         if (workspaceStarted) animateWindowOpen(view, launchOriginRect)
@@ -546,6 +546,9 @@ private fun MainActivity.DesktopHost.buildColumnView(
                 },
             ) { state ->
                 Log.i("AndroiddesktopRoute", "embedded windowId=${window.id} target=$targetPackage route=$route displayId=${state.displayId ?: -1} core=${state.coreConnected} launched=${state.launched} terminal=${state.terminalFailure} message=${state.message.take(480)}")
+                if (state.launched && windowFreezeController.onSurfaceReady(window.id)) {
+                    scheduleWindowFreezeCheck()
+                }
                 if (firstCommitPending && state.launched && state.sessionReadyMs != null &&
                     android.os.Build.VERSION.SDK_INT >= 29 && windowLayer.isHardwareAccelerated
                 ) {

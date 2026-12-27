@@ -658,7 +658,7 @@ class EmbeddedAppSurfaceView(
         mainHandler.postDelayed(runnable, 3_000L)
     }
 
-    private val coldStart = LocalWindowStart()
+    private val coldStart = LocalWindowStart(targetPackage)
     private val warmStart = LocalWindowStart(resuming = true)
     private var attachingGeneration = -1L
     private var startWhenVisible = false
@@ -682,7 +682,7 @@ class EmbeddedAppSurfaceView(
 
         startWhenVisible = false
         coldStart.finish()
-        coldStart.submit {
+        coldStart.submit(context) {
             if (released || !output.isReady || !foregroundRequested) {
                 startWhenVisible = !released
                 startInFlight = false
@@ -807,7 +807,7 @@ class EmbeddedAppSurfaceView(
     }
 
     private var gridResizeAfter = 0L
-    private var lastResizeMs = 0L
+    private var contentChangedAtMs = 0L
     @Volatile private var gridRevision = 0
 
     // The view follows the open animation immediately. Collapse consecutive
@@ -962,7 +962,7 @@ class EmbeddedAppSurfaceView(
                 }
 
                 sessionInfo = next
-                lastResizeMs = SystemClock.uptimeMillis()
+                contentChangedAtMs = SystemClock.uptimeMillis()
                 idleSampler.reset()
                 updateOutputBufferSize(next)
                 WindowPerfMetrics.recordResizeCoreMs(elapsedMs)
@@ -1376,6 +1376,7 @@ class EmbeddedAppSurfaceView(
         if (confirmedDecoderGeneration == decoderGeneration && confirmedRenderingGeneration == renderingGeneration) return
         confirmedDecoderGeneration = decoderGeneration
         confirmedRenderingGeneration = renderingGeneration
+        if (!sessionFirstFrameConfirmed) contentChangedAtMs = SystemClock.uptimeMillis()
         sessionFirstFrameConfirmed = true
         coldStart.finish()
         warmStart.finish()
@@ -2113,13 +2114,13 @@ class EmbeddedAppSurfaceView(
             context.getSystemService(android.media.AudioManager::class.java)?.isMusicActive == false
         if (!current()) return done(null)
         val now = SystemClock.uptimeMillis()
-        val quietAfter = maxOf(lastResizeMs + 12_000L,
+        val quietAfter = maxOf(contentChangedAtMs + 12_000L,
             if (gesture > 0L) gesture + WindowFreezeController.DEFAULT_IDLE_TIMEOUT_MS else 0L)
         if (now < quietAfter) {
             idleSampler.retryDelayMs = quietAfter - now
             return done(null)
         }
-        val sleepAfter = unfocusedSinceMs + unfocusedDelayMs.coerceAtLeast(15_000L)
+        val sleepAfter = maxOf(unfocusedSinceMs + unfocusedDelayMs.coerceAtLeast(15_000L), coldStart.sleepDeadline(now))
         checkIdleOutput(focused = false) { busy ->
             if (busy == null || !current()) return@checkIdleOutput done(null)
             if (idleOutputRequested) {
@@ -2495,8 +2496,8 @@ class EmbeddedAppSurfaceView(
         }
         // A restore can batch the entire swipe into one MOVE. Preserve its path
         // across touch slop without sending the entire stale history.
-        if (action == MotionEvent.ACTION_MOVE && event.historySize > 1 &&
-            event.eventTime - event.getHistoricalEventTime(0) >= 32L
+        if (action == MotionEvent.ACTION_MOVE && event.historySize > 0 &&
+            event.eventTime - event.getHistoricalEventTime(0) >= 16L
         ) {
             val middle = event.historySize / 2
             forward(event.getHistoricalX(middle), event.getHistoricalY(middle), event.getHistoricalEventTime(middle))

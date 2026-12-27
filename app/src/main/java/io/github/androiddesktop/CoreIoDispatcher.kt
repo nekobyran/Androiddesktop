@@ -3,6 +3,7 @@ package io.github.androiddesktop
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.ThreadFactory
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -42,7 +43,7 @@ object CoreIoDispatcher {
     internal fun inputLane(displayId: Int) = displayId and (INPUT_LANE_COUNT - 1)
 
     private val inputLanes = Array(INPUT_LANE_COUNT) { lane ->
-        Executors.newSingleThreadExecutor { runnable ->
+        Executors.newSingleThreadScheduledExecutor { runnable ->
             Thread(runnable, "Androiddesktop-core-input-$lane").apply {
                 priority = Thread.NORM_PRIORITY + 1
                 isDaemon = true
@@ -64,6 +65,10 @@ object CoreIoDispatcher {
      */
     fun executeWindowStart(block: () -> Unit) {
         windowStartExecutor.execute(block)
+    }
+
+    fun continueInputAfter(displayId: Int, delayMs: Long, block: () -> Unit) {
+        inputLanes[inputLane(displayId)].schedule(Runnable(block), delayMs, TimeUnit.MILLISECONDS)
     }
 
     fun executeInput(displayId: Int, block: () -> Unit) {

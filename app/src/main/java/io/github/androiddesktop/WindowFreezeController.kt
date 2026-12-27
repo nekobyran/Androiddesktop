@@ -53,6 +53,7 @@ class WindowFreezeController(
         var frame: Bitmap? = null,
         var lastCaptureAttemptAt: Long? = null,
         var retryDelayMs: Long = CAPTURE_RETRY_DELAY_MS,
+        var awaitingFrame: Boolean = false,
     )
 
     private val entries = LinkedHashMap<Int, Entry>()
@@ -149,6 +150,17 @@ class WindowFreezeController(
             .minOrNull()
     }
 
+    // A dense batch can reach its first idle deadline before a queued app
+    // has drawn anything. Its own first frame replaces the generic retry.
+    fun onSurfaceReady(id: Int): Boolean = synchronized(lock) {
+        val entry = entries[id] ?: return@synchronized false
+        if (!entry.awaitingFrame) return@synchronized false
+        entry.awaitingFrame = false
+        if (!entry.visible || entry.state != State.Idle || id in capturing) return@synchronized false
+        entry.lastCaptureAttemptAt = null
+        true
+    }
+
     private fun captureRetryDelay(entry: Entry, now: Long): Long =
         entry.lastCaptureAttemptAt?.let { (entry.retryDelayMs - (now - it)).coerceAtLeast(0L) } ?: 0L
 
@@ -188,12 +200,16 @@ class WindowFreezeController(
             remainingThisTick--
             found.value.lastCaptureAttemptAt = now
             found.value.retryDelayMs = CAPTURE_RETRY_DELAY_MS
+            found.value.awaitingFrame = false
             Triple(id, found.value, found.value.lastFocusAt)
         } ?: return onSettled()
         val id = candidate.first
         val entry = candidate.second
         if (clock() - candidate.third < idleTimeoutMs && !target.canCheckEarly(id)) {
-            synchronized(lock) { capturing.remove(id) }
+            synchronized(lock) {
+                capturing.remove(id)
+                entry.awaitingFrame = true
+            }
             processNextCandidate(onSettled)
             return
         }
