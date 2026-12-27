@@ -599,6 +599,11 @@ class ShizukuCoreBridge private constructor(context: Context) {
         return true
     }
 
+    // Reconnect to the authorized daemon without asking for permission or
+    // restarting a core that may still own live displays.
+    internal fun reconnectSurfaceService(): Boolean =
+        status().permissionGranted && connectUserService(2_000L) != null
+
     private fun connectUserService(timeoutMs: Long): IShizukuCoreService? {
         val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs.coerceAtLeast(1L))
         service?.takeIf { runCatching { it.asBinder().isBinderAlive }.getOrDefault(false) }?.let {
@@ -844,7 +849,7 @@ class ShizukuCoreBridge private constructor(context: Context) {
         const val REQUEST_PERMISSION_CODE = 0x5348
         const val SHIZUKU_PACKAGE = "moe.shizuku.privileged.api"
         private const val USER_SERVICE_TAG = "androiddesktop_privileged_core"
-        private const val USER_SERVICE_PROTOCOL_VERSION = 7
+        private const val USER_SERVICE_PROTOCOL_VERSION = 9
 
         const val OFFICIAL_SETUP_URL = "https://shizuku.rikka.app/zh-hans/guide/setup/"
         const val OFFICIAL_DOWNLOAD_URL = "https://shizuku.rikka.app/download/"

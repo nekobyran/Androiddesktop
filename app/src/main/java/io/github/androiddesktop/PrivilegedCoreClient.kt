@@ -22,6 +22,7 @@ class PrivilegedCoreClient(context: Context) {
         val codec: String,
         val trusted: Boolean,
         val mirror: Boolean = false,
+        val instanceNanos: Long = 0L,
         val inputSourceDisplayId: Int = displayId,
         val sourceWidth: Int = 0,
         val sourceHeight: Int = 0,
@@ -196,6 +197,9 @@ class PrivilegedCoreClient(context: Context) {
     fun openDisplayStream(streamName: String, readTimeoutMs: Int): CoreLocalTransport.Connection =
         CoreLocalTransport.connectStream(streamName, authToken, readTimeoutMs)
 
+    fun setDisplayIdleOutput(displayId: Int, idle: Boolean): Result =
+        request("display-idle-output|$displayId|$idle", readTimeoutMs = 2_000)
+
     fun setDisplayVisible(displayId: Int, visible: Boolean, releaseDelayMs: Long = 8_000L): Result =
         request("display-visibility|$displayId|$visible|${releaseDelayMs.coerceAtLeast(0L)}", readTimeoutMs = 8_000)
 
@@ -318,17 +322,18 @@ class PrivilegedCoreClient(context: Context) {
         )
     }
 
-    internal data class CpuSample(val started: Long, val cpuMs: Long, val elapsedMs: Long)
-
-    internal fun taskCpuSample(displayId: Int, packageName: String, userId: Int): CpuSample? {
+    internal fun taskCpuSample(displayId: Int, packageName: String, userId: Int): TaskCpuSample? {
         val result = request("task-cpu|$displayId|" + sanitizePackage(packageName) + "|$userId", readTimeoutMs = 2000)
         if (!result.success) {
             android.util.Log.w("AndroiddesktopRender", "Task CPU unavailable on display $displayId: " + result.response)
             return null
         }
         val fields = result.response.split(' ')
-        return CpuSample(fields[1].toLong(), fields[2].toLong(), fields[3].toLong())
+        return TaskCpuSample(fields[1].toLong(), fields[2].toLong(), fields[3].toLong())
     }
+
+    internal fun restoreTask(displayId: Int, packageName: String, userId: Int): Result =
+        request("restore-task|$displayId|${sanitizePackage(packageName)}|$userId", readTimeoutMs = 8_000)
 
     fun taskStatus(displayId: Int, packageName: String, userId: Int = android.os.Process.myUid() / 100_000): Result =
         request(
@@ -346,10 +351,29 @@ class PrivilegedCoreClient(context: Context) {
         y: Int,
         downTimeMs: Long,
         eventTimeMs: Long,
-    ): Result = requestInput(displayId,
-        "touch|$displayId|$action|${x.coerceAtLeast(0)}|${y.coerceAtLeast(0)}|${downTimeMs.coerceAtLeast(0L)}|${eventTimeMs.coerceAtLeast(downTimeMs)}",
-        readTimeoutMs = 1_200,
-    )
+        keepFocus: Boolean = false,
+        localSurface: Boolean = false,
+    ): Result {
+        // A local output already has a Binder connection to its owner. Keep
+        // delivery synchronous on the input lane, never on the view thread.
+        if (localSurface) {
+            val service = ShizukuCoreBridge.get(application).surfaceService
+            if (service != null) {
+                return try {
+                    val response = service.touchSurface(authToken, displayId, action, x, y, downTimeMs, eventTimeMs, keepFocus)
+                    Result(response.startsWith("OK"), response)
+                } catch (error: android.os.RemoteException) {
+                    // An uncertain delivery cannot be replayed as a second tap.
+                    Result(false, "touch service: ${error.message}")
+                }
+            }
+        }
+        return requestInput(displayId,
+            "touch|$displayId|$action|${x.coerceAtLeast(0)}|${y.coerceAtLeast(0)}|${downTimeMs.coerceAtLeast(0L)}|${eventTimeMs.coerceAtLeast(downTimeMs)}" +
+                if (keepFocus) "|keep-focus" else "",
+            readTimeoutMs = 1_200,
+        )
+    }
 
     fun key(displayId: Int, keyCode: Int): Result =
         requestInput(displayId, "key|$displayId|${keyCode.coerceAtLeast(0)}")
@@ -424,9 +448,27 @@ class PrivilegedCoreClient(context: Context) {
     fun releaseInput(displayId: Int): Result =
         requestInput(displayId, "release-input|$displayId", readTimeoutMs = 1_200)
 
+    internal data class RetainedSurface(val pkg: String, val user: Int, val info: TrustedDisplayInfo)
+
+    internal fun retainedSurfaces(): Map<Int, RetainedSurface>? {
+        if (!ShizukuCoreBridge.get(application).reconnectSurfaceService()) return null
+        val reply = request("display-retained", readTimeoutMs = 2_000)
+        if (!reply.success) {
+            android.util.Log.w("AndroiddesktopRecovery", "Cannot query retained surfaces: ${reply.response}")
+            return null
+        }
+        return reply.response.split('|').drop(1).associate { record ->
+            val parts = record.split(' ', limit = 3)
+            val info = checkNotNull(parseTrustedDisplay(parts[2]).info)
+            info.displayId to RetainedSurface(parts[0], parts[1].toInt(), info)
+        }
+    }
+
     private fun reclaimOrphanSessionsOnce(): Result = synchronized(PROCESS_SESSION_LOCK) {
         if (orphanSessionsReclaimed) return@synchronized Result(true, "OK display orphan reclaim already completed")
-        val reclaim = request("display-release-all", readTimeoutMs = 10_000)
+        val keep = pendingSurfaceKeys
+        val command = if (keep.isEmpty()) "display-release-all" else "display-release-unclaimed|$keep"
+        val reclaim = request(command, readTimeoutMs = 10_000)
         if (reclaim.success) orphanSessionsReclaimed = true
         reclaim
     }
@@ -463,6 +505,7 @@ class PrivilegedCoreClient(context: Context) {
                                 fps = fields.getValue("fps").toInt(),
                 codec = codec,
                 trusted = trusted,
+                instanceNanos = fields["instance"]?.toLong() ?: 0L,
             )
             check(info.displayId >= 0) { "displayId=${info.displayId}" }
             check(if (codec == "surface") info.streamName == "surface_${info.displayId}" else info.streamName.startsWith("adesktop_stream_")) { "invalid display endpoint" }
@@ -546,7 +589,7 @@ class PrivilegedCoreClient(context: Context) {
         command: String,
         readTimeoutMs: Int = 1_200,
     ): Result {
-        val lane = inputLanes[displayId and 1]
+        val lane = inputLanes[CoreIoDispatcher.inputLane(displayId)]
         return synchronized(lane) {
             try {
                 val channel = lane.connection ?: CoreLocalTransport.connectTrusted(CoreLocalTransport.CONTROL_SOCKET, readTimeoutMs).let { socket ->
@@ -599,11 +642,16 @@ class PrivilegedCoreClient(context: Context) {
 
     companion object {
         private val PROCESS_SESSION_LOCK = Any()
-        private val inputLanes = Array(2) { InputLane() }
+        private val inputLanes = Array(CoreIoDispatcher.INPUT_LANE_COUNT) { InputLane() }
         private const val BLUETOOTH_TAG = "DesktopBluetooth"
         @Volatile private var orphanSessionsReclaimed = false
+        @Volatile private var pendingSurfaceKeys = ""
 
-        const val CORE_PROTOCOL_VERSION = 24
+        internal fun reserveSurfaces(keys: List<String>) {
+            pendingSurfaceKeys = keys.joinToString(",")
+        }
+
+        const val CORE_PROTOCOL_VERSION = 27
 
         fun isCurrentProtocolResponse(value: String): Boolean =
             value.startsWith("OK") && value.split(' ').contains("protocol=$CORE_PROTOCOL_VERSION")

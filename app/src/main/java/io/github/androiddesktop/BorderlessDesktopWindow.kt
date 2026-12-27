@@ -43,6 +43,7 @@ class BorderlessDesktopWindow(
     private val immersiveControls: Boolean = false,
     private val onUserResize: (Int, Int, Int) -> Unit = { _, _, _ -> },
     private val edgeResizeAllowed: () -> Boolean = { true },
+    private val onSecondaryWake: ((Int) -> Unit)? = null,
     private val onPointerHover: ((BorderlessDesktopWindow) -> Boolean)? = null,
 ) : FrameLayout(context) {
     private val density get() = resources.displayMetrics.density
@@ -273,6 +274,17 @@ class BorderlessDesktopWindow(
             .setInterpolator(MotionTokens.EaseOut)
             .withEndAction { if (!resizeHudVisible) resizeHud.visibility = View.GONE }
             .start()
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        if (titleBar != null && !dialogStyle) {
+            val available = MeasureSpec.getSize(widthMeasureSpec)
+            // Keep the title and fullscreen button reachable in narrow tiles.
+            // The title menu always includes minimize, fullscreen and close.
+            minimizeButton?.visibility = if (available >= dp(192)) VISIBLE else GONE
+            closeButton?.visibility = if (available >= dp(156)) VISIBLE else GONE
+        }
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
     }
 
     private fun buildTitleBar(heightPx: Int): View = LinearLayout(context).apply {
@@ -597,7 +609,11 @@ class BorderlessDesktopWindow(
         if (event.actionMasked == MotionEvent.ACTION_DOWN) NiriWindowMotion.finishRestoreOnInput(this)
         // Reattach the input target before Android hit-tests a frozen window.
         val waking = event.actionMasked == MotionEvent.ACTION_DOWN && freezeOverlay?.visibility == View.VISIBLE
-        if (waking) onFocusRequested(windowId)
+        if (waking) {
+            if (onSecondaryWake != null && (parent as? NiriWindowLayer)?.ownsFocusGesture(event) == false) {
+                onSecondaryWake.invoke(windowId)
+            } else onFocusRequested(windowId)
+        }
         val handled = super.dispatchTouchEvent(event)
         if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
             pendingResizeEdges = 0

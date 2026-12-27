@@ -22,5 +22,7 @@ interface IShizukuCoreService {
     ParcelFileDescriptor openCoreSocket(String name, int readTimeoutMs) = 7;
     String createSurfaceDisplay(String token, int width, int height, int density, int fps) = 8;
     boolean bindDisplaySurface(String token, int displayId, in Surface surface) = 9;
+    String touchSurface(String token, int displayId, int action, int x, int y,
+            long downTime, long eventTime, boolean keepFocus) = 10;
     void destroy() = 16777114;
 }

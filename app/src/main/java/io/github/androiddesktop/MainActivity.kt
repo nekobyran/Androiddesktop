@@ -73,6 +73,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         val applicationsState = DesktopActivityAppsState()
         val servicesState = DesktopActivityServicesState()
         val windowManagementState = DesktopActivityWindowsState()
+        val windowRecovery = DesktopWindowRecovery(this)
         val tileDrag = NiriTileDrag(this)
         val dockState = DesktopActivityDockState()
         val launcherState = DesktopActivityLauncherState()
@@ -921,8 +922,8 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     }
 
     private val windowFreezeCheck = Runnable {
-        windowFreezeController.onTick()
-        scheduleWindowFreezeCheck()
+        // Schedule after asynchronous sampling releases the queue.
+        windowFreezeController.onTick { scheduleWindowFreezeCheck() }
     }
 
     private val launcherStartup = Runnable {
@@ -969,6 +970,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         if (::niriManager.isInitialized) {
+            desktopHost.windowRecovery.save(outState)
             val focused = niriManager.snapshot().focusedWindowId
             settingsPanels[focused]?.visiblePage()?.let { outState.putString("desktop_settings_page", it) }
         }
@@ -1021,6 +1023,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
                 registerCoreStateReceiver()
         registerLauncherPackageReceiver()
         customization = customizationStore.load()
+        desktopHost.windowRecovery.prepare(savedInstanceState)
         setContentView(buildDesktopShell())
         rootLayer.viewTreeObserver.addOnPreDrawListener(object : android.view.ViewTreeObserver.OnPreDrawListener {
             override fun onPreDraw(): Boolean {
@@ -1099,6 +1102,10 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         super.onStart()
         ShellSession.record(ShellEvent.Foreground)
         workspaceStarted = true
+        desktopHost.windowRecovery.reconnect()
+        desktopSystemUi?.setWorkspaceVisible(true)
+        finderClockView?.removeCallbacks(finderClockTicker)
+        finderClockView?.post(finderClockTicker)
         if (columnViews.isNotEmpty()) applyWorkspaceState(niriManager.snapshot())
         syncCoreWorkspaceVisibility()
         desktopAppWidgetController?.onStart()
@@ -1107,6 +1114,8 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     override fun onStop() {
         ShellSession.record(ShellEvent.Background)
         workspaceStarted = false
+        desktopSystemUi?.setWorkspaceVisible(false)
+        finderClockView?.removeCallbacks(finderClockTicker)
         if (windowFreezeControllerDelegate.isInitialized()) syncWindowFreezeFocus(niriManager.snapshot())
         syncCoreWorkspaceVisibility()
         embeddedSessions.values.forEach { it.setForeground(false, immediate = true) }
@@ -1224,6 +1233,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
 
     private val finderClockTicker = object : Runnable {
         override fun run() {
+            if (!workspaceStarted) return
             val clock = finderClockView ?: return
             val text = currentFinderClockText()
             if (clock.text.toString() != text) clock.text = text

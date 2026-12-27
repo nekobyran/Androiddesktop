@@ -167,6 +167,7 @@ class DesktopSystemUiController(
     private var lastCpuIdle: Long = 0L
     private var lastTopBarAppsSignature = ""
     private var lastTopBarFocusedIdentity: String? = null
+    private var visibleRunningApps = emptyMap<String, DesktopApp>()
     private var lastNotificationAppsSignature = ""
 
 
@@ -192,9 +193,17 @@ class DesktopSystemUiController(
     private var desktopPointerY = Float.NaN
 
 
+    private var workspaceVisible = true
+
+    internal fun setWorkspaceVisible(visible: Boolean) {
+        workspaceVisible = visible
+        handler.removeCallbacks(ticker)
+        if (visible && !disposed) handler.post(ticker)
+    }
+
     private val ticker = object : Runnable {
         override fun run() {
-            if (disposed) return
+            if (disposed || !workspaceVisible) return
             refreshTopBarState()
             refreshDashMediaIfVisible()
             handler.postDelayed(this, 1_000L)
@@ -630,8 +639,7 @@ class DesktopSystemUiController(
         lastTopBarAppsSignature = ""
         lastTopBarFocusedIdentity = null
         refreshRunningApps(force = true)
-        handler.removeCallbacks(ticker)
-        handler.post(ticker)
+        setWorkspaceVisible(workspaceVisible)
         bar.alpha = 0f
         bar.translationY = 0f
         bar.post { if (!disposed) AppMotion.showTopBarChrome(bar) }
@@ -687,7 +695,8 @@ class DesktopSystemUiController(
             val visibleCount = visibleRunningLimit
             val visibleApps = apps.take(visibleCount)
             val hiddenApps = apps.drop(visibleCount)
-            val visibleIds = visibleApps.mapTo(HashSet()) { it.instanceKey }
+            visibleRunningApps = visibleApps.associateBy { it.instanceKey }
+            val visibleIds = visibleRunningApps.keys
             val animateCompact = compactRunningApps && !AppMotion.reducedMotion(activity) && host.isLaidOut
             val oldPositions = if (animateCompact) runningAppButtons.mapValues { (_, button) ->
                 IntArray(2).also(button::getLocationOnScreen)[0]
@@ -727,8 +736,16 @@ class DesktopSystemUiController(
                 }
             }
         }
-        if (focusChanged) lastTopBarFocusedIdentity = focusedIdentity
+        lastTopBarFocusedIdentity = focusedIdentity
         applyRunningAppsFocus(focusedIdentity, waitForLayout = appsChanged)
+    }
+
+    internal fun refreshRunningFocus() {
+        if (disposed) return
+        val identity = callbacks.focusedAppIdentity()
+        if (identity == lastTopBarFocusedIdentity) return
+        lastTopBarFocusedIdentity = identity
+        applyRunningAppsFocus(identity, waitForLayout = false)
     }
 
     private fun runningAppLayoutParams() =
@@ -790,7 +807,7 @@ class DesktopSystemUiController(
             setOnMenuItemClickListener { item ->
                 hiddenApps.getOrNull(item.itemId)?.let { app ->
                     callbacks.focusRunningApp(app.instanceKey, anchor)
-                    refreshRunningApps()
+                    refreshRunningFocus()
                 }
                 true
             }
@@ -832,11 +849,12 @@ class DesktopSystemUiController(
 
     private fun applyRunningAppsFocus(focusedIdentity: String?, waitForLayout: Boolean) {
         updateMergedLauncherFocus(focusedIdentity)
-        val appsByIdentity = callbacks.runningApps().associateBy { it.instanceKey }
         runningAppButtons.forEach { (identity, button) ->
             val focused = identity == focusedIdentity
-            button.isSelected = focused
-            appsByIdentity[identity]?.let { button.contentDescription = topBarAppDescription(it, focused) }
+            if (button.isSelected != focused) {
+                button.isSelected = focused
+                visibleRunningApps[identity]?.let { button.contentDescription = topBarAppDescription(it, focused) }
+            }
         }
         val indicator = runningAppsFocusIndicator
         val host = runningAppsHost
@@ -990,7 +1008,7 @@ class DesktopSystemUiController(
         AppMotion.installPressFeedback(this) { runningAppButtons.size <= 1 }
         setOnClickListener {
             callbacks.focusRunningApp(app.instanceKey, this)
-            refreshRunningApps()
+            refreshRunningFocus()
         }
 
     }
@@ -1269,7 +1287,9 @@ class DesktopSystemUiController(
                 (centerRegion?.parent as? View)?.requestLayout()
             }
         }
-        refreshRunningApps()
+        // Open, close, rename and layout changes refresh the app list directly.
+        // The status ticker only needs to reconcile focus, even in a large grid.
+        refreshRunningFocus()
         focusedAppLabel?.let { title ->
             val text = callbacks.activeAppTitle()
             if (title.text.toString() != text) title.text = text

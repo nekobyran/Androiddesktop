@@ -229,7 +229,9 @@ internal fun MainActivity.DesktopHost.desktopItemProfile(mode: DesktopDisplayMod
 
 internal fun MainActivity.DesktopHost.resolveAppIdentity(identity: String): DesktopApp? {
     with(hostActivity) {
-        builtinDesktopApps().firstOrNull { it.instanceKey == identity }?.let { return it }
+        if (identity.startsWith(internalToolPackagePrefix)) {
+            builtinDesktopApps().firstOrNull { it.instanceKey == identity }?.let { return it }
+        }
         windowApps.values.firstOrNull { it.instanceKey == identity }?.let { return it }
         launchableAppsCache?.firstOrNull { it.instanceKey == identity }?.let { return it }
         // Clone entries carry their own durable label in the launcher catalog, so resolve them
@@ -881,7 +883,12 @@ internal fun MainActivity.DesktopHost.builtinDesktopApps(): List<DesktopApp> = w
     }
 }
 
-internal fun MainActivity.DesktopHost.builtinDisplayApp(app: DesktopApp): DesktopApp = with(hostActivity) { builtinDesktopApps().firstOrNull { it.instanceKey == app.instanceKey } ?: app }
+internal fun MainActivity.DesktopHost.builtinDisplayApp(app: DesktopApp): DesktopApp {
+    // A running Android app already has its label. Building the entire tool
+    // catalog per tile also crosses JNI for every tool's instance identity.
+    if (!isHostedToolApp(app)) return app
+    return builtinDesktopApps().firstOrNull { it.instanceKey == app.instanceKey } ?: app
+}
 
 internal fun MainActivity.DesktopHost.withInternalLauncherApps(systemApps: List<DesktopApp>): List<DesktopApp> {
     with(hostActivity) {

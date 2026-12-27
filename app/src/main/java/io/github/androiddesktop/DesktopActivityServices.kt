@@ -391,6 +391,7 @@ internal fun MainActivity.DesktopHost.probeCoreOnly(resetGuideDismissal: Boolean
 
 internal fun MainActivity.DesktopHost.markCoreReady(message: String, channel: String = "CORE") {
     with(hostActivity) {
+        windowRecovery.reconnect()
         syncCoreWorkspaceVisibility()
         onboardingPrefs.edit()
             .putBoolean("core_setup_complete_v2", true)

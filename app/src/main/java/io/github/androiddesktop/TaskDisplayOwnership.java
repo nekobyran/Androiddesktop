@@ -23,6 +23,7 @@ final class TaskDisplayOwnership {
     interface Restorer {
         boolean isDisplayValid(int displayId);
         boolean restore(int taskId, int displayId);
+        void onTaskRemoved(int displayId);
     }
 
     private static final String DESCRIPTOR = "android.app.ITaskStackListener";
@@ -86,6 +87,12 @@ final class TaskDisplayOwnership {
         synchronized (owned) { owned.remove(taskId); }
     }
 
+    private void removed(int taskId) {
+        final Integer display;
+        synchronized (owned) { display = owned.remove(taskId); }
+        if (display != null) handler.post(() -> restorer.onTaskRemoved(display));
+    }
+
     void forgetDisplay(int displayId) {
         synchronized (owned) { owned.values().removeIf(id -> id == displayId); }
     }
@@ -138,7 +145,7 @@ final class TaskDisplayOwnership {
                     displayChanged((Integer) args[0], (Integer) args[1]);
                     return null;
                 case "onTaskRemoved":
-                    forget((Integer) args[0]);
+                    removed((Integer) args[0]);
                     return null;
                 case "hashCode": return System.identityHashCode(target);
                 case "equals": return target == args[0];
@@ -157,7 +164,7 @@ final class TaskDisplayOwnership {
             }
             if (code == txTaskRemoved) {
                 data.enforceInterface(DESCRIPTOR);
-                forget(data.readInt());
+                removed(data.readInt());
                 return true;
             }
             if (code == INTERFACE_TRANSACTION || code == DUMP_TRANSACTION) {

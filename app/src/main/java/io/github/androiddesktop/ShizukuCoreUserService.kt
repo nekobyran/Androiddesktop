@@ -65,10 +65,24 @@ class ShizukuCoreUserService() : IShizukuCoreService.Stub() {
 
     override fun bindDisplaySurface(token: String, displayId: Int, surface: android.view.Surface): Boolean {
         val identity = android.os.Binder.clearCallingIdentity()
+        var transferred = false
         try {
-            return ShellCoreMain.bindDisplaySurface(token, displayId, surface)
+            transferred = ShellCoreMain.bindDisplaySurface(token, displayId, surface)
+            return transferred
         } finally {
-            surface.release()
+            if (!transferred) surface.release()
+            android.os.Binder.restoreCallingIdentity(identity)
+        }
+    }
+
+    override fun touchSurface(
+        token: String, displayId: Int, action: Int, x: Int, y: Int,
+        downTime: Long, eventTime: Long, keepFocus: Boolean,
+    ): String {
+        val identity = android.os.Binder.clearCallingIdentity()
+        try {
+            return ShellCoreMain.touchSurface(token, displayId, action, x, y, downTime, eventTime, keepFocus)
+        } finally {
             android.os.Binder.restoreCallingIdentity(identity)
         }
     }

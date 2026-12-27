@@ -24,6 +24,7 @@ import android.view.TextureView
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
+import androidx.core.view.doOnPreDraw
 import java.util.WeakHashMap
 import java.lang.ref.WeakReference
 import kotlin.math.pow
@@ -120,16 +121,16 @@ object NiriWindowMotion {
     ) {
         if (generation != currentGeneration(view)) return
         AppMotion.cancel(view)
-        cancelBounds(view)
+        val settled = settleOpeningBounds(view)
         if (AppMotion.reducedMotion(view.context)) {
             view.clipBounds = null
             resetTransform(view)
             return
         }
-        if (view.width <= 0 || view.height <= 0) {
+        if (settled || view.width <= 0 || view.height <= 0) {
             view.visibility = View.VISIBLE
             view.alpha = 0f
-            view.post {
+            view.doOnPreDraw {
                 if (view.parent != null && generation == currentGeneration(view)) {
                     openWindow(view, style, delayMs, generation)
                 }
@@ -452,6 +453,17 @@ object NiriWindowMotion {
         return true
     }
 
+    // A second window can change the grid before the first entrance runs.
+    // Finish at the new tile, never at an intermediate point of the old animation.
+    private fun settleOpeningBounds(view: View): Boolean {
+        val motion = activeBounds.remove(view) ?: return false
+        motion.stop()
+        motion.apply(Rect(motion.target))
+        resetBoundsTransform(view)
+        motion.onFinished?.invoke()
+        return true
+    }
+
     fun cancelBounds(view: View) {
         val motion = activeBounds.remove(view) ?: return
         motion.stop()
@@ -490,12 +502,7 @@ object NiriWindowMotion {
             }
             return
         }
-        val bounds = activeBounds.remove(view)
-        if (bounds != null) {
-            bounds.stop()
-            bounds.apply(Rect(bounds.target))
-            resetBoundsTransform(view)
-            bounds.onFinished?.invoke()
+        if (settleOpeningBounds(view)) {
             val parent = view.parent
             view.postOnAnimation {
                 if (parent != null && view.parent === parent && view.visibility == View.VISIBLE &&
@@ -910,9 +917,8 @@ object NiriWindowMotion {
         if (embedded == null) {
             captureLiveSnapshot(view, scale, liveOnly = true, callback = callback)
         } else {
-            embedded.checkIdleOutput { busy ->
-                if (busy) captureLiveSnapshot(view, scale, liveOnly = true, callback = callback)
-                else callback(null)
+            embedded.captureIdleFrame(callback) { captured ->
+                captureLiveSnapshot(view, scale, liveOnly = true, callback = captured)
             }
         }
     }

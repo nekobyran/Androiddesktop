@@ -632,11 +632,20 @@ private fun MainActivity.DesktopHost.showDockWindowMenu(anchor: View, app: Deskt
 
 internal fun MainActivity.DesktopHost.refreshDockFocus(previous: Int, current: Int) {
     with(hostActivity) {
-        desktopSystemUi?.refreshRunningApps()
+        desktopSystemUi?.refreshRunningFocus()
         if (!dockState.isDockAppsRowInitialized) return
         val oldKey = windowApps[previous]?.instanceKey
         val newKey = windowApps[current]?.instanceKey
-        if (oldKey != newKey || windowApps.values.count { it.instanceKey == newKey } > 1) {
+        val sharedIcon = oldKey == newKey || windowApps.any { (id, app) ->
+            id != previous && id != current && (app.instanceKey == oldKey || app.instanceKey == newKey)
+        }
+        if (!sharedIcon) {
+            for (id in intArrayOf(previous, current)) {
+                val app = windowApps[id] ?: continue
+                val icon = runningDockViews[app.instanceKey] ?: pinnedDockViews[app.instanceKey] ?: continue
+                updateDockTarget(icon, id, app.label)
+            }
+        } else {
             // Preserve native target selection for multiple instances sharing one icon.
             val plan = dockWindowPlan()
             for (id in plan.running) {

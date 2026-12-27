@@ -37,8 +37,11 @@ object CoreIoDispatcher {
             }
         },
     )
-    // Preserve order per display without serializing independent gestures.
-    private val inputLanes = Array(2) { lane ->
+    // Independent four-finger streams use the same lanes as their socket writers.
+    internal const val INPUT_LANE_COUNT = 4
+    internal fun inputLane(displayId: Int) = displayId and (INPUT_LANE_COUNT - 1)
+
+    private val inputLanes = Array(INPUT_LANE_COUNT) { lane ->
         Executors.newSingleThreadExecutor { runnable ->
             Thread(runnable, "Androiddesktop-core-input-$lane").apply {
                 priority = Thread.NORM_PRIORITY + 1
@@ -64,6 +67,6 @@ object CoreIoDispatcher {
     }
 
     fun executeInput(displayId: Int, block: () -> Unit) {
-        inputLanes[displayId and 1].execute(block)
+        inputLanes[inputLane(displayId)].execute(block)
     }
 }
